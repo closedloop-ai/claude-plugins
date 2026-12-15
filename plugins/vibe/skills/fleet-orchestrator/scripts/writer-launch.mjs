@@ -7,17 +7,27 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { ADD_VIBE_CORE, APPROVE_HOOKS, approveHooksStep, HookApproval, runningHookApproval, UNKNOWN_METHOD } from '../../vibe/scripts/vibe-core-hooks.mjs';
-import { issueKey, requirementsKey, trackerBound } from "../../vibe/scripts/tracker-key.mjs";
+import { issueKey, requirementsKey, trackerBound, workItemKey } from "../../vibe/scripts/tracker-key.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 export const { briefProviderProblem, briefWithProviderLine, providerLine } = await vibeCore("lib/vibe/scripts/provider-brief.mjs");
+const { isProviderBroken } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 export const VIBE_PROMPT = /^\s*\$vibe\b/;
 /**
  * The work item a `$vibe` brief names: the bound tracker's issue or requirements key (tracker-key.mjs), or with no
- * tracker a local work id (`#123`), as fleet units are named then.
+ * tracker a portable work-item key for bookkeeping.
  */
-export const vibeBriefTicket = () => new RegExp(String.raw`^\s*\$vibe[^\r\n]*?(?<![\w#])(${trackerBound() ? `${issueKey()}|${requirementsKey()}` : String.raw`#\d+`})\b`);
+export const vibeBriefTicket = () => new RegExp(String.raw`^\s*\$vibe[^\r\n]*?(?<![\w#])(${trackerBound() ? `${issueKey()}|${requirementsKey()}` : workItemKey()})\b`);
+
+/** Read a brief's ticket for bookkeeping, even when its provider is still connecting. */
+export function briefTicket(prompt) {
+  if (!VIBE_PROMPT.test(prompt)) return undefined;
+  let ticket;
+  try { ticket = vibeBriefTicket().exec(prompt)?.[1]; }
+  catch (error) { if (!isProviderBroken(error)) throw error; }
+  return ticket ?? /^\s*\$vibe[^\S\r\n]+(#\d+|[A-Z][A-Z0-9_]*-\d+)\b/.exec(prompt)?.[1];
+}
 
 const WORKTREES = path.join('.claude', 'worktrees');
 
@@ -29,6 +39,12 @@ function checkoutTop(dir) {
   }
 }
 
+/** Return the checkout under which vibe new can create this worktree. */
+export function worktreeOwnerCheckout(worktree) {
+  const owner = path.dirname(path.dirname(path.dirname(worktree)));
+  return path.dirname(worktree) === path.join(owner, WORKTREES) && existsSync(owner) && checkoutTop(owner) === realpathSync(owner) ? owner : null;
+}
+
 /**
  * The directory a writer's thread runs in. Codex runs hooks with the thread's cwd as their working
  * directory, so a worktree `vibe new` has not created yet runs no hook; such a thread starts in the
@@ -36,8 +52,8 @@ function checkoutTop(dir) {
  */
 export function launchCwd(worktree) {
   if (existsSync(worktree)) return worktree;
-  const owner = path.dirname(path.dirname(path.dirname(worktree)));
-  if (path.dirname(worktree) === path.join(owner, WORKTREES) && existsSync(owner) && checkoutTop(owner) === realpathSync(owner)) return owner;
+  const owner = worktreeOwnerCheckout(worktree);
+  if (owner) return owner;
   throw new Error(`--cwd ${worktree} does not exist and is not <checkout>/.claude/worktrees/<name> under an existing checkout; `
     + "pass the session's worktree path inside the repository's main checkout, where the writer's vibe new creates it");
 }
@@ -51,19 +67,10 @@ export function threadCwd(worktree) {
   }
 }
 
-/**
- * Whether a saved thread whose first turn ended before `vibe new` may take this turn: only a
- * `$vibe` brief for the thread's own ticket. The caller verifies any existing worktree. Returns the
- * reason it may not, or null.
- */
+/** A thread without a session record needs a Vibe brief so it can create one. */
 export function recoveryTurnProblem(saved, prompt) {
-  const recovery = `a thread whose first turn created no session takes only a $vibe ${saved.ticket ?? '<ticket>'} recovery turn`;
-  if (!VIBE_PROMPT.test(String(prompt ?? ''))) return `no vibe session record in ${saved.cwd} yet; ${recovery}`;
-  const ticket = vibeBriefTicket().exec(prompt)?.[1];
-  if (!ticket || (saved.ticket && ticket !== saved.ticket)) {
-    return `recovery turn names ticket ${ticket ?? 'none'}, but this thread is for ${saved.ticket ?? 'no recorded ticket'}; ${recovery}`;
-  }
-  return null;
+  return VIBE_PROMPT.test(String(prompt ?? '')) ? null
+    : `no vibe session record in ${saved.cwd} yet; send a $vibe recovery brief`;
 }
 
 /**

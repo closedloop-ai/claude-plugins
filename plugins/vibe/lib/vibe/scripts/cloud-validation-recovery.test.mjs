@@ -57,19 +57,41 @@ for(const variant of ["nonzero CLI","trailing frame"]) test("uncertain provider 
   assert.equal(last?.fresh && last.checks.node24,true);
 });
 
-test("expired completed capability request runs afresh while an in-flight receipt resumes",async t=>{
+test("a completed capability request replays within its validity window and refreshes after expiry",async t=>{
   const f=runtime(t);
   await recordEnvironmentPin({home:f.home,...pin});
   const old={accountUuid,requestDigest:"fixture-digest",commit,environment:env,status:"completed",runId:"old",taskId:"old",
-    startedAt:new Date(Date.now()-31*60_000).toISOString(),validationReport:f.result};
+    startedAt:new Date(Date.now()-32*60_000).toISOString(),validationReport:f.result};
   writeAtomic(f.file,old);
   let starts=0;
   const start=async()=>({status:"running",startedAt:new Date().toISOString(),taskId:"fresh",runId:"fresh",environment:env});
   const go=()=>f.run({start:async()=>{starts++;return start();},remote:()=>assert.fail("unexpected lookup"),onReport:()=>{}});
+  assert.equal((await go()).taskId,"old");
+  assert.equal(starts,0);
+  const expired={...old,startedAt:new Date(Date.now()-9*60*60_000).toISOString()};
+  writeAtomic(f.file,expired);
   await go();
   assert.equal(starts,1);assert.equal(regularJson(f.file).runId,"fresh");
-  writeAtomic(f.file,{...old,status:"running",validationReport:undefined});
+  writeAtomic(f.file,{...expired,status:"running",validationReport:undefined});
   await go(); assert.equal(starts,1);
+});
+
+test("a failed probe outcome is never replayed: an identical resend measures again",async t=>{
+  const f=runtime(t);
+  await recordEnvironmentPin({home:f.home,...pin});
+  let starts=0, parses=0;
+  const start=async()=>{starts++;return {status:"running",startedAt:new Date().toISOString(),taskId:"run"+starts,runId:"run"+starts,environment:env};};
+  const outcomes=[()=>{throw new Error("cloud validation outcome has conflicting or oversized inline evidence");},
+    ()=>({...f.result,passed:false}),()=>({...f.result,passed:true})];
+  const go=()=>f.run({start,remote:()=>assert.fail("unexpected lookup"),onReport:()=>{},parse:()=>outcomes[parses++]()});
+  await assert.rejects(go(),/conflicting or oversized inline evidence/);
+  assert.equal(starts,1);
+  assert.equal((await go()).passed,false,"the resend launched a fresh probe instead of replaying the refusal");
+  assert.equal(starts,2);
+  assert.equal((await go()).passed,true,"a failed report is not reused either");
+  assert.equal(starts,3);
+  assert.equal((await go()).passed,true);
+  assert.equal(starts,3,"a passing probe is still reused");
 });
 
 test("completed probe receipts stay with their launch account and environment",async t=>{

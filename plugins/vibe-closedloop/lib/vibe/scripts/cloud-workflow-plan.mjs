@@ -21,6 +21,11 @@ export function prepareWorkflowPlan({source, selectionKey, reporter}, directory,
   if (git("rev-parse","HEAD").trim() !== commit || source.commit !== commit) throw new Error("workflow checkout differs");
   const yaml = git("show",commit+":"+source.path);
   if (validationCommandKey(yaml) !== source.sha256) throw new Error("committed workflow SHA-256 differs");
+  if (source.base !== undefined) {
+    const remoteHead = git("ls-remote", "origin", "HEAD").trim().split("\t")[0];
+    if (remoteHead !== source.base) throw new Error("workflow default branch moved before validation");
+    writeFileSync(path.join(directory, "base-commit"), source.base, { flag: "wx", mode: 0o600 });
+  }
   const available = new Map(workflowLaneDefinitions(yaml).map(row=>[row.name,row]));
   const selected = names.map(name=>available.get(name));
   if (selected.some(row=>!row) || new Set(names).size !== names.length || workflowSelectionKey(selected) !== selectionKey)

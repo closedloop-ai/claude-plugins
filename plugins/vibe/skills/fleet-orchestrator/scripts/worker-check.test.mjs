@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { workerCheckHeartbeat } from '../../../lib/fleet-orchestrator/scripts/worker-check-schedule.mjs';
-import { readProcessIdentity } from '../../../shared/process-identity.mjs';
+import { readProcessIdentity, readProcessStart } from '../../../shared/process-identity.mjs';
+import { once } from 'node:events';
+import { bindChat, chatBinding, chatHome, programChats, programFor, refuseHeld, takenOver, unbindChat, unboundLine } from '../../../lib/fleet-orchestrator/scripts/chat-binding.mjs';
 import { CLEANUP_EVENT, runCleanupPass } from './cleanup-pass.mjs';
 import { acquireLoopLock, foldProblem, runWorkerCheck, unitFoldProblem, workerCheckFindings, workerCheckLoop } from './worker-check.mjs';
 
@@ -166,10 +168,9 @@ test('AC 21 a writer past the configured days without push-ready is reported for
   assert.ok(findings({ ...input, board: board({ writers: { w1: legacy } }) }).includes('START-UNKNOWN w1: record when it started with worker-check.mjs writer <orchDir> w1 --started <iso>'));
 });
 
-test('AC 22 a fold that would restart final review is refused, and so is one past the cap', () => {
+test('a push-ready writer can take a fold within the fix cap', () => {
   const inFlight = board({ writers: { w1: working({ ready: 'abc1234' }) } });
-  assert.equal(foldProblem({ board: inFlight, state: state(), cap: 10, writer: 'w1', tickets: ['ISS-1'], fixes: 1 }),
-    "FOLD-REFUSED ISS-1: writer w1 declared push-ready head abc1234; folding more work restarts that pull request's final review; file it as a new ticket");
+  assert.equal(foldProblem({ board: inFlight, state: state(), cap: 10, writer: 'w1', tickets: ['ISS-1'], fixes: 1 }), null);
   const open = board({ writers: { w1: working({ tickets: ['ISS-1', 'ISS-2'] }) } });
   assert.equal(foldProblem({ board: open, state: state({ tickets: { 'ISS-1': { fixes: 9 } } }), cap: 10, writer: 'w1', tickets: ['ISS-1'], fixes: 2 }),
     'FOLD-REFUSED ISS-1: it would carry 11 fixes, over the cap of 10; file it as a new ticket');
@@ -178,15 +179,10 @@ test('AC 22 a fold that would restart final review is refused, and so is one pas
   assert.equal(foldProblem({ board: open, state: state({ tickets: { 'ISS-1': { fixes: 8 } } }), cap: 10, writer: 'w1', tickets: ['ISS-3'] }), null, 'a fold that reaches the cap is allowed');
 });
 
-test('AC 22 worker-check.mjs fold refuses a fold that restarts final review and records nothing; an allowed fold counts the fixes', (t) => {
+test('worker-check.mjs counts fixes folded into a push-ready writer', (t) => {
   const { dir, env } = program(t);
   writeBoard(dir, { writers: { w1: working({ ready: 'abc1234' }) } });
   writeState(dir, { tickets: { 'ISS-1': { fixes: 3 } } });
-  const refused = cli(env, 'fold', dir, 'ISS-1', '--fixes', '1');
-  assert.equal(refused.status, 1);
-  assert.match(refused.stdout, /^FOLD-REFUSED ISS-1: writer w1 declared push-ready head abc1234/);
-  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'worker-check-state.json'), 'utf8')), { tickets: { 'ISS-1': { fixes: 3 } } });
-  writeBoard(dir, { writers: { w1: working() } });
   const folded = cli(env, 'fold', dir, 'ISS-1', '--fixes', '2');
   assert.equal(folded.status, 0, folded.stderr);
   assert.equal(JSON.parse(readFileSync(path.join(dir, 'worker-check-state.json'), 'utf8')).tickets['ISS-1'].fixes, 5);
@@ -207,17 +203,17 @@ test('AC 21 FLEET_FIX_CAP in config.env sets the cap board.mjs unit folds are he
   assert.equal(unitFoldProblem(dir, current, null, ['ISS-2']), null, 'a unit with no writer is not in flight');
 });
 
-test('AC 18 a pass writes a timestamped heartbeat to the program dir and its findings to events/worker-check.md', (t) => {
+test('AC 18 a pass writes a timestamped heartbeat to the program dir and its findings to events/worker-check.md', async (t) => {
   const { dir } = program(t, { config: 'WORKER_CHECK_SECONDS=600\n' });
   writeState(dir, { tickets: { 'ISS-7': { filed: true } } });
-  const { findings: found, error } = runWorkerCheck(dir, { now: NOW, holders: [], passes: 3 });
+  const { findings: found, error } = await runWorkerCheck(dir, { now: NOW, holders: [], passes: 3 });
   assert.equal(error, null);
   assert.deepEqual(found.map((line) => line.split(':')[0]), ['UNWORKED ISS-7']);
   assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'worker-check.json'), 'utf8')),
     { at: '2026-11-30T12:00:00.000Z', pid: process.pid, intervalSeconds: 600, passes: 3, findings: 1, lastError: null });
   assert.match(readFileSync(path.join(dir, 'events', 'worker-check.md'), 'utf8'), /^# Worker check\n[\s\S]*\n- UNWORKED ISS-7: /);
   writeState(dir, { tickets: { 'ISS-7': { filed: true, closed: true } } });
-  runWorkerCheck(dir, { now: NOW + 1000, holders: [] });
+  await runWorkerCheck(dir, { now: NOW + 1000, holders: [] });
   assert.equal(existsSync(path.join(dir, 'events', 'worker-check.md')), false, 'no findings removes the event');
   assert.equal(JSON.parse(readFileSync(path.join(dir, 'worker-check.json'), 'utf8')).at, '2026-11-30T12:00:01.000Z');
 });
@@ -234,11 +230,140 @@ test('AC 18 worker-check.mjs run prints the findings and exits 1 on any but WAIT
   assert.match(unworked.stdout, /^UNWORKED ISS-8: /m);
 });
 
+test("recording a new ETA refreshes only that writer's findings before the next pass", async (t) => {
+  const { dir, env } = program(t);
+  const eta = ago(90);
+  writeBoard(dir, { writers: { w1: working({ worktree: null }), w2: working({ worktree: null }) } });
+  writeState(dir, { writers: { w1: { eta }, w2: { eta } } });
+  await runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] });
+  await runWorkerCheck(dir, { now: NOW, holders: [], waiters: [], problem: "fixture queue failure" });
+  const reports = ["worker-check.md", "worker-check-error.md"].map(file => path.join(dir, "events", file));
+  for (const report of reports) assert.match(readFileSync(report, "utf8"), /ETA-DRIFT w1:/);
+
+  // A live holder outlasts the CLI's wait. The record still updates and the holder keeps its lock.
+  const lock = path.join(dir, "worker-check-files.lock");
+  mkdirSync(lock);
+  writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ pid: process.pid, token: "fixture-holder" }));
+  const result = cli(env, "writer", dir, "w1", "--eta", "2099-01-01T00:00:00Z");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(readFileSync(path.join(lock, "owner.json"), "utf8")).token, "fixture-holder");
+  for (const report of reports) {
+    const text = readFileSync(report, "utf8");
+    assert.doesNotMatch(text, /ETA-DRIFT w1:/);
+    assert.match(text, /ETA-DRIFT w2:/);
+  }
+  assert.match(readFileSync(reports[1], "utf8"), /fixture queue failure/);
+});
+
 test('AC 18 the loop takes the lock, runs while its program is open and releases the lock when it stops', async (t) => {
   const { dir, env } = program(t);
   assert.equal(await workerCheckLoop(dir, { passes: 1, env }), 0);
   assert.equal(JSON.parse(readFileSync(path.join(dir, 'worker-check.json'), 'utf8')).passes, 1);
   assert.equal(existsSync(path.join(dir, 'worker-check.lock')), false);
+});
+
+test('recurring pruning preserves resumable chats, enables takeover, and deletes only confirmed absent sessions', async (t) => {
+  const priorTimezone = process.env.TZ;
+  process.env.TZ = 'Etc/GMT+6';
+  t.after(() => {
+    if (priorTimezone === undefined) delete process.env.TZ;
+    else process.env.TZ = priorTimezone;
+  });
+  const { home, dir, env } = program(t);
+  env.CLAUDE_CONFIG_DIR = path.join(env.HOME, '.claude');
+  const registry = path.join(env.CLAUDE_CONFIG_DIR, 'sessions');
+  mkdirSync(registry, { recursive: true });
+  const receipt = (pid, sessionId, directory = registry) => {
+    const procStart = readProcessStart(pid, { env: { ...env, TZ: 'UTC' } });
+    assert.ok(procStart, 'the holder has an observable process birth time');
+    const file = path.join(directory, `${pid}.json`);
+    writeFileSync(file, JSON.stringify({ pid, procStart, pidDomain: process.platform, sessionId }));
+    return file;
+  };
+  const child = async () => {
+    const holder = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
+    t.after(() => holder.stdin.end());
+    await once(holder, 'spawn');
+    return holder;
+  };
+  const ended = await child();
+  const former = await child();
+  const resumed = await child();
+  const endedFile = receipt(ended.pid, 'ended-chat');
+  const formerFile = receipt(former.pid, 'shared-chat');
+  receipt(process.pid, 'live-chat');
+  for (const [name, chat] of [['p1', 'ended-chat'], ['shared', 'shared-chat'], ['live', 'live-chat']]) {
+    mkdirSync(path.join(home, 'programs', name), { recursive: true });
+    bindChat(chat, home, name, { ...env, CLAUDE_CODE_SESSION_ID: chat });
+  }
+  const defaultHome = path.join(env.HOME, 'fleet-orchestrator');
+  const secondHome = path.join(env.HOME, 'second-fleet');
+  mkdirSync(path.join(defaultHome, 'programs', 'other'), { recursive: true });
+  writeFileSync(path.join(defaultHome, 'current'), 'other\n');
+  mkdirSync(path.join(secondHome, 'programs', 'mine'), { recursive: true });
+  writeFileSync(path.join(secondHome, 'current'), 'mine\n');
+  const project = path.join(env.CLAUDE_CONFIG_DIR, 'projects', 'fixture');
+  mkdirSync(project, { recursive: true });
+  writeFileSync(path.join(project, 'chat-a.jsonl'), '{}\n');
+  receipt(ended.pid, 'chat-a');
+  bindChat('chat-a', secondHome, 'mine', { ...env, CLAUDE_CODE_SESSION_ID: 'chat-a' });
+  const chatAProgram = () => programFor(chatHome('chat-a', env), 'chat-a', env);
+  assert.equal(chatHome('chat-a', env), secondHome);
+  assert.deepEqual(chatAProgram(), { program: 'mine', source: 'bound' });
+
+  const unreadableConfig = path.join(env.HOME, 'unreadable-config');
+  const unreadableRegistry = path.join(unreadableConfig, 'sessions');
+  mkdirSync(unreadableRegistry, { recursive: true });
+  writeFileSync(path.join(unreadableConfig, 'projects'), 'not a directory');
+  mkdirSync(path.join(home, 'programs', 'unknown'), { recursive: true });
+  const unreadableFile = receipt(former.pid, 'unreadable-chat', unreadableRegistry);
+  bindChat('unreadable-chat', home, 'unknown', { ...env, CLAUDE_CONFIG_DIR: unreadableConfig, CLAUDE_CODE_SESSION_ID: 'unreadable-chat' });
+
+  const resumedFile = receipt(resumed.pid, 'shared-chat'); // A second process resumed the same session.
+  const unreadableHolder = path.join(registry, '2147483647.json');
+  writeFileSync(unreadableHolder, JSON.stringify({ sessionId: 'shared-chat' }));
+  for (const [holder, files] of [[ended, [endedFile]], [former, [formerFile, unreadableFile]]]) {
+    const exited = once(holder, 'exit');
+    holder.stdin.end();
+    await exited;
+    for (const file of files) rmSync(file);
+  }
+
+  assert.equal(await workerCheckLoop(dir, { passes: 1, env: { ...env, CLAUDE_CODE_SESSION_ID: 'ended-chat' } }), 0);
+  assert.deepEqual(programChats(home, 'p1', env), []);
+  assert.equal(chatBinding('ended-chat', env), null, 'an absent transcript permits deletion');
+  assert.deepEqual(programChats(home, 'live', env), ['live-chat']);
+  assert.deepEqual(programChats(home, 'shared', env), ['shared-chat']);
+  assert.equal(chatBinding('unreadable-chat', env)?.program, 'unknown', 'an unreadable transcript directory preserves the binding');
+  const report = readFileSync(path.join(dir, 'vibe-policy-advisories.jsonl'), 'utf8');
+  assert.doesNotMatch(report, /"code":"BINDING_HOLDER_AMBIGUOUS".*shared-chat/);
+  assert.deepEqual(chatBinding('shared-chat', env)?.claude.holders.map(holder => holder.pid), [resumed.pid]);
+  rmSync(resumedFile);
+  assert.deepEqual(programChats(home, 'shared', env), ['shared-chat'], 'the recorded resumed holder survives loss of its native receipt');
+  assert.match(report, /"code":"BINDING_HOLDER_AMBIGUOUS".*unreadable-chat/);
+
+  assert.equal(chatHome('chat-a', env), secondHome);
+  assert.deepEqual(chatAProgram(), { program: 'mine', source: 'bound' }, 'resume keeps its own program in the second home');
+  assert.deepEqual(programChats(secondHome, 'mine', env), []);
+  assert.deepEqual(refuseHeld('chat-b', secondHome, 'mine', env), []);
+  assert.deepEqual(programFor(secondHome, 'chat-b', env), { program: 'mine', source: 'current' }, 'the ended chat is not listed as a holder');
+  receipt(resumed.pid, 'chat-a');
+  assert.deepEqual(programChats(secondHome, 'mine', env), ['chat-a'], 'a new live process reactivates its hold');
+  assert.throws(() => refuseHeld('chat-b', secondHome, 'mine', env), /HELD.*chat-a/);
+  const resumedExit = once(resumed, 'exit');
+  resumed.stdin.end();
+  await resumedExit;
+  rmSync(resumedFile);
+  assert.deepEqual(programChats(home, 'shared', env), ['shared-chat'], 'the unreadable holder is ambiguous once the live holder exits');
+  rmSync(unreadableHolder);
+  assert.deepEqual(programChats(home, 'shared', env), [], 'the resumed chat is gone once all holders are confirmed dead');
+  assert.deepEqual(bindChat('chat-b', secondHome, 'mine', env), ['chat-a'], 'ended holders can be replaced without a takeover flag');
+  assert.equal(takenOver('chat-a', env)?.takenBy, 'chat-b');
+  assert.equal(chatHome('chat-a', env), secondHome);
+  assert.deepEqual(chatAProgram(), { program: null, current: 'mine', owners: ['chat-b'] });
+  assert.match(unboundLine(secondHome, chatAProgram(), env), /^UNBOUND: .*is bound to chat chat-b /);
+  unbindChat('chat-b', env);
+  assert.match(unboundLine(secondHome, chatAProgram(), env), /^UNBOUND: this chat no longer holds mine/);
 });
 
 test('AC 18 the loop stops on its own once its program is closed, and a second loop leaves a live one alone', async (t) => {
@@ -332,17 +457,17 @@ test('AC 18 a pass reads a remote writer through its configured host', (t) => {
   assert.match(run().stdout, /^REMOTE-UNREADABLE w1: its worktree could not be read on its host \(exit 255\)/m);
 });
 
-test('AC 18, AC 19 a pass that fails keeps the earlier findings, writes an event that names the error and reports it failing', (t) => {
+test('AC 18, AC 19 a pass that fails keeps the earlier findings, writes an event that names the error and reports it failing', async (t) => {
   const { dir } = program(t);
   const event = path.join(dir, 'events', 'worker-check.md');
   const failure = path.join(dir, 'events', 'worker-check-error.md');
   writeState(dir, { tickets: { 'ISS-7': { filed: true } } });
-  runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] });
+  await runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] });
   const earlier = readFileSync(event, 'utf8');
   for (const [file, text] of [['board.json', '{"writers": '], ['worker-check-state.json', '{"tickets": '], ['board.json', '{"writers": {"w1": null}}']]) {
     const kept = existsSync(path.join(dir, file)) ? readFileSync(path.join(dir, file)) : null;
     writeFileSync(path.join(dir, file), text);
-    const { error } = runWorkerCheck(dir, { now: NOW + 1000, holders: [], waiters: [] });
+    const { error } = await runWorkerCheck(dir, { now: NOW + 1000, holders: [], waiters: [] });
     assert.ok(error, text);
     assert.equal(readFileSync(event, 'utf8'), earlier, text);
     assert.ok(readFileSync(failure, 'utf8').includes(error), text);
@@ -352,13 +477,13 @@ test('AC 18, AC 19 a pass that fails keeps the earlier findings, writes an event
     if (kept) writeFileSync(path.join(dir, file), kept); else rmSync(path.join(dir, file));
   }
   writeFileSync(path.join(dir, 'board.json'), '{"writers": ');
-  assert.match(runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] }).error, /^board\.json is unreadable: /);
+  assert.match((await runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] })).error, /^board\.json is unreadable: /);
   rmSync(path.join(dir, 'board.json'));
   mkdirSync(path.join(dir, 'config.env'));
-  assert.ok(runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] }).error, 'an unreadable config.env fails the pass too');
+  assert.ok((await runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] })).error, 'an unreadable config.env fails the pass too');
   assert.match(workerCheckHeartbeat(dir, NOW).line, /^WORKER-CHECK-FAILING/);
   rmSync(path.join(dir, 'config.env'), { recursive: true });
-  runWorkerCheck(dir, { now: NOW + 2000, holders: [], waiters: [] });
+  await runWorkerCheck(dir, { now: NOW + 2000, holders: [], waiters: [] });
   assert.equal(existsSync(failure), false, 'a pass that works again removes the error event');
   assert.equal(workerCheckHeartbeat(dir, NOW + 2000).line, 'WORKER-CHECK ok');
 });
@@ -448,29 +573,29 @@ test('AC 18 an unreadable config.env or current is that pass\'s error event, and
   }
 });
 
-test('AC 18 a board.json that is no object, or a link to itself, is an error event and keeps the earlier findings', (t) => {
+test('AC 18 a board.json that is no object, or a link to itself, is an error event and keeps the earlier findings', async (t) => {
   for (const text of ['[]', '"x"', '5', 'null', null]) {
     const { dir } = withFinding(t);
     rmSync(path.join(dir, 'board.json'));
     if (text === null) symlinkSync('board.json', path.join(dir, 'board.json'));
     else writeFileSync(path.join(dir, 'board.json'), text);
-    const { error } = runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] });
+    const { error } = await runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] });
     assert.match(error ?? '', /board\.json is unreadable/, String(text));
     assert.match(readFileSync(path.join(dir, ERRORS), 'utf8'), /board\.json is unreadable/, String(text));
     assert.ok(existsSync(path.join(dir, EARLIER)), String(text));
   }
 });
 
-test('AC 19 an error that only quotes another time is the same error, so the watcher does not wake again', (t) => {
+test('AC 19 an error that only quotes another time is the same error, so the watcher does not wake again', async (t) => {
   const { dir } = withFinding(t);
-  const pass = (text, at) => {
+  const pass = async (text, at) => {
     writeFileSync(path.join(dir, 'board.json'), text);
-    runWorkerCheck(dir, { now: at, holders: [], waiters: [] });
+    await runWorkerCheck(dir, { now: at, holders: [], waiters: [] });
     return [readFileSync(path.join(dir, ERRORS), 'utf8'), workerCheckHeartbeat(dir, at).line];
   };
-  const first = pass('at 10:59 {', NOW);
-  assert.deepEqual(pass('at 11:00 {', NOW + 900_000), first);
-  assert.notDeepEqual(pass('off 11:00 {', NOW + 1_800_000), first);
+  const first = await pass('at 10:59 {', NOW);
+  assert.deepEqual(await pass('at 11:00 {', NOW + 900_000), first);
+  assert.notDeepEqual(await pass('off 11:00 {', NOW + 1_800_000), first);
 });
 
 test('the loop runs the cleanup sweep on every configured host and reports removed and kept trees once', async (t) => {
@@ -514,4 +639,22 @@ test('a failing sweep never fails the pass, and only the loop command sweeps', a
   assert.equal(looped.status, 0, looped.stdout + looped.stderr);
   assert.match(readFileSync(path.join(quiet.dir, CLEANUP_EVENT), 'utf8'), /^- local: RETIRED gone: worktree .*gone no longer exists/m,
     'the loop command runs the real local sweep');
+});
+
+test("waiting on an operator question suppresses only idle warnings until answered", (t) => {
+  const { dir, env } = program(t);
+  const quiet = working({ updatedAt: ago(31) });
+  writeBoard(dir, { writers: { w1: quiet } });
+  const boardScript = fileURLToPath(new URL('./board.mjs', import.meta.url));
+  const change = (action, ...args) => spawnSync(process.execPath, [boardScript, dir, action, 'w1', '--id', 'approval', ...args], { env, encoding: 'utf8' });
+  const current = () => JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8'));
+  const check = () => findings({ board: current(), activity: () => NOW - 31 * 60_000 });
+  assert.equal(change('question', '--text', 'Approval?', '--waiting-on-operator').status, 0);
+  assert.deepEqual(check(), []);
+  assert.match(change('ack').stderr, /answer/);
+  assert.deepEqual(check(), []);
+  assert.equal(change('answered', '--text', 'Approved.').status, 0);
+  assert.deepEqual(check().map(line => line.split(" ")[0]), ["WRITER-QUIET", "NOTHING-RUNNING"]);
+  assert.equal(change('ack').status, 0);
+  assert.equal(current().questions['w1/approval'], undefined);
 });

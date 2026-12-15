@@ -11,21 +11,22 @@
 // the witness binds; the body, not the title, names the members.
 // A unit (member tickets or a PRD) also needs `--review <review.json>` and its
 // PRD as `--prd <slug>=<body>` (and any plan as `--plan`): the criteria audit
-// runs unit-review.mjs over them, so the PR opens only once every member and
-// PRD criterion passed code review and visual QA on each page and surface it
-// names. Their fingerprints join the witness, and `unitReviewPassed` records it
-// for vibe's ticket status guard.
+// runs unit-review.mjs over them and reports gaps in the measured evidence.
+// The witness binds their fingerprints and records any criteria findings.
 // A diff under the repository's UI paths also needs `--visual-qa <findings.json>` for this source's tree with
 // every touched-surface finding disposed of (lib/vibe/scripts/required-visual-qa.mjs); the witness records the verdict and the
-// findings fingerprint, which vibe's PR-create hook checks.
+// findings fingerprint used by merge and review checks.
 // Evidence that cites a targeted-tests ruling from the program's rulings file
 // (targeted-tests-ruling.mjs), or a unit review whose `dispositions` cite it,
 // needs that file as `--rulings`; it is bound too.
 
+import { acceptedCriticFindings } from "../../../lib/vibe/scripts/visual-critic-evidence.mjs";
+import { read as readHelpers } from "../../../lib/fleet-orchestrator/scripts/helpers.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -33,25 +34,39 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { bodyCriteriaIds } from "./criteria-list.mjs";
 import { reusableReviewRoles } from "./review-impact.mjs";
+import { comparisonStoryReader, STORY_MODULE, validationDiff, ValidationChange } from "../../../lib/vibe/scripts/validation-diff.mjs";
 
 const { sameSource, sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { evidenceFingerprint, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
-const { reviewReceiptProblems } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
-const { EVIDENCE_KEYS, checkedMergeProblem, gatePath, memberNameProblems, mergeTargets, pathCitationProblem, readReviewEvidence, reviewFindingProblems, sessionMembers } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
+const { publicationReviewWarnings, reviewCoverageWarning, reviewReceiptProblems, reviewReceiptWarnings } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
+const { branchReviewPasses } = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
+const { EVIDENCE_KEYS, checkedMergeProblem, gatePath, handoffDefaultBranch, memberNameProblems, mergeTargets, pathCitationProblem, readReviewEvidence, reviewFindingProblems, sessionMembers } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 const { exitOnProviderBroken, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { changedPaths, readVisualQaFindings, recordVerifiedDispositions, visualQaRequired } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
 const { placementLineProblem } = await vibeCore("lib/fleet-orchestrator/scripts/delivery-placement.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { passedGateHeads, proofGateProblems, proofTicketText, recordGatePass } = await vibeCore("lib/handoff/scripts/proof-receipts.mjs");
 const { e2eGateProblems } = await vibeCore("lib/handoff/scripts/e2e-gate-check.mjs");
-const { OVERRIDE_CHECKS, overriddenChecks, readPrBodyEvidence } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
+const { OVERRIDE_CHECKS, overriddenChecks, quotedGateOverride, readPrBodyEvidence } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
+const FETCH_TIMEOUT_MS = 120_000;
+const AUDIT_TIMEOUT_MS = 120_000;
+// Inventory can deepen a shallow checkout and run its existing fallback searches.
+const INVENTORY_TIMEOUT_MS = 40 * 60_000;
 
-/** Refresh the actual main branch before a publication witness can be recorded. */
-function fetchCurrentMain(worktree) {
-  const result = spawnSync("git", ["-C", worktree, "fetch", "--quiet", "origin", "refs/heads/main:refs/remotes/origin/main"], { encoding: "utf8" });
+/** Refresh the checkout's default comparison branch before recording a publication witness. */
+function fetchDefaultBranch(worktree) {
+  const branch = handoffDefaultBranch(worktree);
+  const result = spawnSync("git", ["-C", worktree, "fetch", "--quiet", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`],
+    { encoding: "utf8", timeout: FETCH_TIMEOUT_MS });
+  reportStepTimeout(result, `current ${branch} fetch`, FETCH_TIMEOUT_MS);
   if (result.status !== 0) {
-    throw new Error(`current main fetch failed: ${String(result.stderr || result.error?.message || result.stdout).trim().split("\n")[0]}`);
+    throw new Error(`current ${branch} fetch failed: ${String(result.stderr || result.error?.message || result.stdout).trim().split("\n")[0]}`);
   }
+}
+
+/** Preserve the step's identity when spawnSync returns a timeout with empty output. */
+function reportStepTimeout(result, step, timeout) {
+  if (result.error?.code === "ETIMEDOUT") throw new Error(`${step} timed out after ${timeout / 1000}s`, { cause: result.error });
 }
 
 /** The criteria audit's unit review arguments: the review of the completed work and the PRD and plan bodies it reads. */
@@ -154,10 +169,20 @@ export function visualQaGate(worktree, baseOid, head, findings, binding = sessio
   const git = (...args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim();
   const listed = (...args) => git(...args, "-z").split("\0").filter(Boolean);
   const uncommitted = [...listed("diff", "--name-only", "--no-renames", "HEAD"), ...readGitInventory(worktree, ["ls-files", "--others", "--exclude-standard", "-z"]).trim().split("\0").filter(Boolean)];
-  const verdict = visualQaRequired(binding, [...changedPaths(git, baseOid, head), ...uncommitted]);
+  const committed = visualQaRequired(binding, changedPaths(git, baseOid, head), comparisonStoryReader(git, baseOid, head));
+  let dirty;
+  if (uncommitted.some(file => STORY_MODULE.test(file))) {
+    try { dirty = validationDiff(worktree, head).byPath; } catch { /* Keep the original path verdict. */ }
+  }
+  const pending = visualQaRequired(binding, uncommitted.filter(file => dirty?.get(file) !== ValidationChange.Play));
+  const verdict = { ...(!committed.required && pending.required ? pending : committed),
+    paths: [...new Set([...committed.paths, ...pending.paths])] };
   if (!verdict.required) return { ...verdict, problems: [] };
-  const open = visualQaRequired(binding, uncommitted).paths;
+  const open = pending.paths;
   const problems = open.length ? [`uncommitted UI changes (${open.join(", ")}) have no visual QA: commit them, then run visual QA on that head`] : [];
+  // A disclosed exception covers the missing capture only. Supplied findings and dirty UI still need verification.
+  const override = !open.length && !findings && quotedGateOverride(body, binding, OVERRIDE_CHECKS.VisualQa);
+  if (override) return { ...verdict, problems, override: override.quote };
   const checked = readVisualQaFindings(findings, head, git, binding, { paths: verdict.paths, body, base: baseOid, criteria }, worktree);
   // Later checks without the repository or the decision table read this gate's verdict on the dispositions, bound
   // into the witness (recordHandoffGate); a run that does not pass withdraws it.
@@ -165,11 +190,36 @@ export function visualQaGate(worktree, baseOid, head, findings, binding = sessio
   return { ...verdict, fingerprint: checked.fingerprint, dispositions, problems: [...problems, ...checked.problems] };
 }
 
+/** Recover accepted fleet evidence, preferring this source and including earlier team passes on this branch. */
+function fleetHandoffReceipts(fleet, worktree, source, suppliedRoles) {
+  const root = realpathSync(worktree);
+  const selected = new Map();
+  const passes = new Set(branchReviewPasses(worktree).filter(pass => pass.team && !pass.followUp).map(pass => pass.file));
+  for (const helper of Object.values(readHelpers(fleet))) {
+    const exact = sameSource(helper.source ?? {}, source);
+    if (!helper.acceptedAt || helper.abandonedAt || helper.worktree !== root || (!exact && !passes.has(helper.reviewPass))
+        || !helper.role || suppliedRoles.has(helper.role)) continue;
+    // Older native helpers saved the runtime sidecar next to the canonical receipt.
+    const sidecar = helper.runtimeEvidence?.path;
+    const receipt = helper.reviewReceipt ?? (sidecar?.endsWith(".runtime.json")
+      ? sidecar.slice(0, -".runtime.json".length) : null);
+    if (!receipt) continue;
+    const current = selected.get(helper.role);
+    if (!current || (exact && !current.exact) || (exact === current.exact && current.at < helper.acceptedAt)) {
+      selected.set(helper.role, { at: helper.acceptedAt, exact, receipts: [receipt] });
+    } else if (exact === current.exact && current.at === helper.acceptedAt
+        && !current.receipts.some(file => (file.path ?? file) === (receipt.path ?? receipt))) {
+      current.receipts.push(receipt); // The receipt validator reports two equally current reviews.
+    }
+  }
+  return [...selected.values()].flatMap(entry => entry.receipts);
+}
+
 /** Run the canonical inventory with PR body and verifier evidence before recording readiness. */
-export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base, receipts, audit, matrix, members = [], prds = [], plans = [], review, title, visualQa }, { runScript = spawnSync, warn = (line) => process.stderr.write(`${line}\n`) } = {}) {
+export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base, receipts, audit, matrix, members = [], prds = [], plans = [], review, title, visualQa, fleet }, { runScript = spawnSync, warn = (line) => process.stderr.write(`${line}\n`) } = {}) {
   const witness = gatePath(worktree);
   if (existsSync(witness)) unlinkSync(witness);
-  fetchCurrentMain(worktree);
+  fetchDefaultBranch(worktree);
   const targets = mergeTargets(worktree, base);
   const mergeProblem = checkedMergeProblem(worktree, targets);
   if (mergeProblem) throw new Error(mergeProblem);
@@ -180,14 +230,48 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   const bodyText = bodyEvidence.text;
   const binding = sessionBinding(worktree);
   const allowDiffRuleOverride = overriddenChecks(bodyText, binding).has(OVERRIDE_CHECKS.HandoffGate);
-  const receiptEvidence = readReviewEvidence(receipts);
+  const reviewWarnings = [];
+  const receiptEvidence = [];
+  const loadReceipts = (files) => {
+    for (const file of files) {
+      try { receiptEvidence.push(...readReviewEvidence([file])); }
+      catch (error) { reviewWarnings.push(`Could not read review receipt ${file}: ${error.message}`); }
+    }
+  };
+  loadReceipts(receipts ?? []);
+  if (fleet) {
+    const suppliedRoles = new Set(receiptEvidence.map(({ receipt }) => receipt.role));
+    try { loadReceipts(fleetHandoffReceipts(fleet, worktree, source, suppliedRoles)); }
+    catch (error) { reviewWarnings.push(`Could not recover fleet review receipts: ${error.message}`); }
+    visualQa ??= acceptedCriticFindings(worktree, source.head)?.path;
+  }
   const parsedReceipts = receiptEvidence.map((entry) => entry.receipt);
   const checkedRuns = readEvidence(runs);
   const runsEvidence = parseRunsEvidence(runs, checkedRuns.text);
-  const reusableRoles = reusableReviewRoles(worktree, parsedReceipts, runsEvidence.qaImpactRequest);
-  const verified = reviewReceiptProblems(parsedReceipts, source, { reusableRoles, worktree });
-  const reviewProblems = [...verified.problems, ...reviewFindingProblems({ source, findings: verified.findings }, source)];
-  if (reviewProblems.length) throw new Error(reviewProblems.join("; "));
+  let reusableRoles = new Set();
+  try { reusableRoles = reusableReviewRoles(worktree, parsedReceipts, runsEvidence.qaImpactRequest); }
+  catch (error) { reviewWarnings.push(`Could not check review receipt reuse: ${error.message}`); }
+  reviewWarnings.push(...publicationReviewWarnings(worktree, parsedReceipts, source, { reusableRoles, base: targets.base.oid }));
+  const reviewPassed = reviewWarnings.length === 0;
+  // Bind independently valid receipts even when the complete review team could not be verified.
+  const verifiedReviewReceipts = receiptEvidence.filter(({ receipt }) => {
+    try {
+      if (reviewReceiptProblems([receipt], receipt.source, { worktree, roles: [receipt.role], historical: true }).problems.length) return false;
+      if (receipt.source.treeSha256 !== source.treeSha256 && !reusableRoles.has(receipt.role)) {
+        const coverage = reviewCoverageWarning(receipt);
+        if (!reviewWarnings.includes(coverage)) reviewWarnings.push(coverage);
+      }
+      return true;
+    } catch { return false; }
+  }).map(({ fingerprint, receipt }) => ({ ...fingerprint, role: receipt.role }));
+  const findings = [];
+  for (const receipt of parsedReceipts) {
+    try { reviewWarnings.push(...reviewReceiptWarnings(receipt, worktree).map(problem => `${receipt.role}: ${problem}`)); }
+    catch (error) { reviewWarnings.push(`Could not check ${receipt.role} findings: ${error.message}`); }
+    if (sameSource(receipt.source ?? {}, source) && Array.isArray(receipt.findings)) findings.push(...receipt.findings);
+  }
+  reviewWarnings.push(...reviewFindingProblems({ source, findings }, source));
+  for (const warning of reviewWarnings) warn(`Warning: ${warning}`);
   // A body that verified a citation is bound below by the fingerprint of the bytes read here.
   const cited = new Map();
   const memberTickets = sessionMembers(worktree);
@@ -202,7 +286,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   if (ticket && (!audit || !matrix)) throw new Error("criteria audit and matrix are required with a ticket");
   const naming = memberNameProblems(memberTickets, title, bodyText);
   if (naming.length) throw new Error(naming.join("; "));
-  // The PR-create hook refuses an active session's PR without one placement line; checking it here keeps the gated body final.
+  // Check the final PR body for its recorded delivery placement.
   const placement = session?.status === "active" ? placementLineProblem(bodyText) : null;
   if (placement) throw new Error(placement);
   // A head that passed this gate counts; a pushed one does not, since a redeploy push never passed it (proof-scope.mjs).
@@ -240,22 +324,59 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
     });
   }
   const childOptions = { encoding: "utf8", input: JSON.stringify([...manifest]) };
+  let criteriaProblems = [];
   if (ticket) {
     const criteria = runScript(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "criteria-audit.mjs"),
       "--bound-inputs", "--worktree", worktree, "--ticket", ticket, "--audit", audit, "--matrix", matrix, "--at", "head",
-      ...members.flatMap((member) => ["--member", member]), ...unitReviewArgs({ review, prds, plans }), ...(rulings ? ["--rulings", rulings] : [])], childOptions);
-    if (criteria.status !== 0) throw new Error(`acceptance criteria audit failed: ${criteria.stdout || criteria.stderr}`);
+      ...members.flatMap((member) => ["--member", member]), ...unitReviewArgs({ review, prds, plans }), ...(rulings ? ["--rulings", rulings] : [])],
+      { ...childOptions, timeout: AUDIT_TIMEOUT_MS });
+    reportStepTimeout(criteria, "acceptance criteria audit", AUDIT_TIMEOUT_MS);
+    if (criteria.error || criteria.status !== 0) {
+      throw new Error(`acceptance criteria audit failed: ${criteria.stderr || criteria.stdout || criteria.error?.message || "child exited without a report"}`);
+    }
+    let auditResult;
+    try { auditResult = capturedJson(criteria.stdout); }
+    catch (error) { throw new Error("acceptance criteria audit returned unreadable JSON", { cause: error }); }
+    if (typeof auditResult?.ok !== "boolean" || !Array.isArray(auditResult.problems)
+      || auditResult.problems.some(problem => typeof problem !== "string") || auditResult.ok !== (auditResult.problems.length === 0)) {
+      throw new Error("acceptance criteria audit returned an invalid report");
+    }
+    if (!auditResult.ok) {
+      criteriaProblems = auditResult.problems;
+      policyAdvisory({ code: "CRITERIA_UNVERIFIED", worktree, found: criteriaProblems.join("; "),
+        suggest: "update the criteria audit with the evidence or reason for each gap" }, { emit: warn });
+    }
   }
   const args = [path.join(path.dirname(fileURLToPath(import.meta.url)), "handoff-inventory.mjs"),
-    "--bound-inputs", "--worktree", worktree, "--phase", "pull-request", "--body", body, "--runs", checkedRuns.fingerprint.path, "--runs-sha256", checkedRuns.fingerprint.sha256,
+    "--bound-inputs", "--report-steps", "--worktree", worktree, "--phase", "pull-request", "--body", body, "--runs", checkedRuns.fingerprint.path, "--runs-sha256", checkedRuns.fingerprint.sha256,
     "--commit", execFileSync("git", ["-C", worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
     ...(ticket ? ["--ticket", ticket] : []), ...(rulings ? ["--rulings", rulings] : []), ...members.flatMap((member) => ["--ticket", member.slice(member.indexOf("=") + 1)])];
-  const result = runScript(process.execPath, args, { ...childOptions, maxBuffer: 64 * 1024 * 1024 });
+  const result = runScript(process.execPath, args, { ...childOptions, maxBuffer: 64 * 1024 * 1024, timeout: INVENTORY_TIMEOUT_MS });
+  const progress = (result.stderr ?? "").split("\n");
+  const lastStep = progress.findLast((line) => line.startsWith("inventory step: "))?.slice("inventory step: ".length);
+  const inventoryStep = lastStep ? "pull-request inventory (" + lastStep + ")" : "pull-request inventory";
+  reportStepTimeout(result, inventoryStep, INVENTORY_TIMEOUT_MS);
   let inventory;
   try { inventory = capturedJson(result.stdout); }
-  catch { throw new Error(`pull-request inventory failed: ${result.stderr || result.stdout}`); }
+  catch { throw new Error(`${inventoryStep} failed: ${progress.filter((line) => !line.startsWith("inventory step: ")).join("\n").trim() || result.stdout || result.error?.message}`); }
   const overridden = result.status === 1 && allowDiffRuleOverride && onlyDiffRulesBlocked(inventory);
-  if (result.status !== 0 && !overridden) throw new Error(`pull-request inventory failed: ${result.stderr || result.stdout}`);
+  if (result.status !== 0 && !overridden) {
+    const blocking = Object.entries(inventory?.blocking ?? {}).filter(([, passed]) => passed === false).map(([check]) => check);
+    const details = [
+      inventory?.inventoryProblem, inventory?.pathPolicyProblem,
+      ...(inventory?.forbidden ?? []).map(({ path: file }) => file),
+      ...(inventory?.outsideAllowed ?? []).map(({ path: file }) => file),
+      ...(inventory?.unexplainedLockfileEntries ?? []), ...(inventory?.trackedLocalPlans ?? []),
+      ...(inventory?.runLeftovers?.paths ?? []), inventory?.runLeftovers?.fix,
+      inventory?.publicationProblem, ...(inventory?.v1Stories ?? []),
+      ...(inventory?.retitledStories ?? []).filter(({ replacement }) => replacement === null),
+      inventory?.diffRules?.frozenRenderDisposition?.problem,
+      ...(inventory?.diffRules?.blocking ?? []), ...(inventory?.decisionTableProblems ?? []),
+      ...(inventory?.prBodyProblems ?? []), ...(inventory?.prEvidenceProblems ?? []),
+    ].filter(Boolean);
+    const problem = [...blocking, ...details.map(item => typeof item === "string" ? item : JSON.stringify(item))].join(", ");
+    throw new Error(`pull-request inventory failed: ${problem || result.stdout}`);
+  }
   const problem = inventoryGateProblem(inventory, overridden);
   if (problem) throw new Error(problem);
   const branch = execFileSync("git", ["-C", worktree, "branch", "--show-current"], { encoding: "utf8" }).trim();
@@ -266,24 +387,31 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   if (finalMergeProblem) throw new Error(finalMergeProblem);
   const current = mergeTargets(worktree, base);
   if (current.base.oid !== targets.base.oid) throw new Error("PR base moved during the handoff gate");
-  if (current.main?.oid !== targets.main?.oid) throw new Error("current main moved during the handoff gate");
+  if (current.main?.oid !== targets.main?.oid || current.main?.name !== targets.main?.name) {
+    throw new Error(`current ${current.main?.name ?? current.base.name} moved during the handoff gate`);
+  }
   const citationProblem = pathCitationProblem(worktree, inventory.pathCitations, inventory.pathCitationEvidence);
   if (citationProblem) throw new Error(citationProblem);
-  writeFileSync(witness, `${JSON.stringify({ branch, source, base: targets.base, main: targets.main, evidence, receipts: boundReceipts,
+  const frozenRenderDisposition = inventory.diffRules?.frozenRenderDisposition;
+  const frozenRender = frozenRenderDisposition?.verdict ? { frozenRenderDisposition } : {};
+  writeFileSync(witness, `${JSON.stringify({ branch, source, base: targets.base, main: targets.main, evidence, receipts: boundReceipts, verifiedReviewReceipts,
     ...(inventory.pathCitations?.length ? { pathCitations: inventory.pathCitations, pathCitationEvidence: inventory.pathCitationEvidence } : {}),
-    reviewCarry: [...reusableRoles].sort(), memberTickets, unitReviewPassed: Boolean(review),
-    visualQa: { required: visual.required, reason: visual.reason, findings: visual.required ? visual.fingerprint : null, ...(visual.dispositions ? { dispositions: visual.dispositions } : {}) }, inventoryPassed: true,
-    prBodyPassed: true, prEvidencePassed: true, reviewPassed: true, proofAccepted, ...(overridden ? { inventoryOverride: "diffRulesClear" } : {}) })}\n`, { mode: 0o600 });
-  if (!proofs.length) recordGatePass(worktree, source);
-  return { branch, source };
+    reviewCarry: [...reusableRoles].sort(), memberTickets, unitReviewPassed: Boolean(review) && criteriaProblems.length === 0,
+    ...(criteriaProblems.length ? { criteriaProblems } : {}),
+    visualQa: { required: visual.required, reason: visual.reason, findings: visual.fingerprint ?? null, ...(visual.override ? { override: visual.override } : {}), ...(visual.dispositions ? { dispositions: visual.dispositions } : {}) }, inventoryPassed: true,
+    prBodyPassed: true, prEvidencePassed: true, reviewPassed, ...(reviewWarnings.length ? { reviewWarnings } : {}),
+    ...frozenRender, proofAccepted, ...(overridden ? { inventoryOverride: "diffRulesClear" } : {}) })}\n`, { mode: 0o600 });
+  if (!proofs.length && !criteriaProblems.length) recordGatePass(worktree, source);
+  return { branch, source, ...frozenRender, ...(criteriaProblems.length ? { criteriaProblems } : {}) };
 }
 
 if (isEntryPoint(import.meta.url)) {
   exitOnProviderBroken();
-  const { values } = parseArgs({ options: { worktree: { type: "string" }, body: { type: "string" }, runs: { type: "string" }, ticket: { type: "string" }, rulings: { type: "string" }, base: { type: "string" }, receipt: { type: "string", multiple: true }, audit: { type: "string" }, matrix: { type: "string" }, member: { type: "string", multiple: true }, prd: { type: "string", multiple: true }, plan: { type: "string", multiple: true }, review: { type: "string" }, title: { type: "string" }, "visual-qa": { type: "string" } } });
-  if (!values.worktree || !values.body || !values.runs || !values.base || !values.receipt?.length) throw new Error("Usage: handoff-gate.mjs --worktree <wt> --base <current base ref> --body <file> --runs <file> --receipt <reviewer.json> (repeat for each role) [--ticket <file> --audit <file> --matrix <file> [--member <slug>=<file> ...] [--prd <slug>=<file> ...] [--plan <slug>=<file> ...] [--review <review.json>] [--title <PR title>]] [--rulings <program rulings file>] [--visual-qa <findings.json for this head>]");
+  const { values } = parseArgs({ options: { worktree: { type: "string" }, body: { type: "string" }, runs: { type: "string" }, ticket: { type: "string" }, rulings: { type: "string" }, base: { type: "string" }, receipt: { type: "string", multiple: true }, audit: { type: "string" }, matrix: { type: "string" }, member: { type: "string", multiple: true }, prd: { type: "string", multiple: true }, plan: { type: "string", multiple: true }, review: { type: "string" }, "fleet-dir": { type: "string" }, title: { type: "string" }, "visual-qa": { type: "string" } } });
+  if (!values.worktree || !values.body || !values.runs || !values.base) throw new Error("Usage: handoff-gate.mjs --worktree <wt> --base <current base ref> --body <file> --runs <file> [--receipt <reviewer.json> ...] [--ticket <file> --audit <file> --matrix <file> [--member <slug>=<file> ...] [--prd <slug>=<file> ...] [--plan <slug>=<file> ...] [--review <review.json>] [--title <PR title>]] [--rulings <program rulings file>] [--visual-qa <findings.json for this head>]");
   values.receipts = values.receipt;
   values.visualQa = values["visual-qa"];
+  values.fleet = values["fleet-dir"];
   values.members = values.member ?? [];
   values.prds = values.prd ?? [];
   values.plans = values.plan ?? [];

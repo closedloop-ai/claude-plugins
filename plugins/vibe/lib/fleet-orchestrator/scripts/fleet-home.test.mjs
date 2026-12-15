@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LoadBasis, loadedSkillEvidence } from '../../vibe/scripts/loaded-skill.mjs';
 import { writeRemoteCodexStub } from '../../../../vibe/skills/fleet-orchestrator/scripts/fleet-test-support.mjs';
 import { vibeRoot } from '../../../shared/vibe-install.mjs';
-import { ambiguousHome, bindChat, captureBinding, chatBinding, programChats, programFor, reclaimStaleLock, releaseLeftoverClaims, restoreBinding, unbindChat } from './chat-binding.mjs';
+import { ambiguousHome, bindChat, captureBinding, chatBinding, programChats, programFor, pruneChatBindings, reclaimStaleLock, releaseLeftoverClaims, restoreBinding, unbindChat } from './chat-binding.mjs';
 import { closeProgram, startProgram } from './fleet-home.mjs';
 import { bindProviderInProcess, writeActiveTicketSnapshot } from '../../../../vibe/skills/vibe/scripts/test-fixtures.mjs';
 
@@ -18,6 +18,13 @@ import { bindProviderInProcess, writeActiveTicketSnapshot } from '../../../../vi
 bindProviderInProcess(after);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+// Fixtures can seed a pre-upgrade namespace before the home has recorded its stable key.
+function homeClaimKey(home) {
+  try { return readFileSync(path.join(home, '.fleet-binding-id'), 'utf8').trim(); }
+  catch { return createHash('sha256').update(realpathSync.native(home)).digest('hex').slice(0, 16); }
+}
+
 // Whether the temp volume ignores case (macOS by default; Linux CI does not), for the cases that need it.
 const CASE_INSENSITIVE_TMP = (() => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'fleet-home-case-'));
@@ -72,7 +79,8 @@ test('check reports state written outside the home or the program, and passes on
   writeFileSync(path.join(program, 'sessions.txt'), 'remote prd723-vibe\nlocal w1\nlocal audit tid-1\n');
   writeFileSync(path.join(program, 'w9-local.json'), JSON.stringify({ threadId: 't9', cwd: '/x' }));
   const out = run(['check', '--home', home]);
-  assert.equal(out.status, 1);
+  assert.equal(out.status, 0, 'vibe never blocks work: check warns and exits 0');
+  assert.match(out.stderr, /^Warning \[FLEET_HOME_PROBLEMS\]: fleet-home check found \d+ problem\(s\)/m);
   const lines = out.stdout.split('\n').filter(Boolean).map((line) => line.split(':')[0]);
   assert.deepEqual(lines.sort(), [
     'CONFIG LOCAL_STATE_DIR',
@@ -102,7 +110,8 @@ test('check reports a pending remote marker as recoverable rather than unmanaged
   const pending = path.join(program, 'sessions', 'writer.remote.pending.json');
   writeFileSync(pending, '{"host":"box","stateDir":"/remote/sessions","owner":{"pid":99,"started":"prior","attempt":"one"}}\n');
   const checked = run(['check', '--home', home]);
-  assert.equal(checked.status, 1);
+  assert.equal(checked.status, 0, 'vibe never blocks work: check warns and exits 0');
+  assert.match(checked.stderr, /^Warning \[FLEET_HOME_PROBLEMS\]/m);
   assert.match(checked.stdout, /^PENDING-REMOTE remote writer:/m);
   assert.doesNotMatch(checked.stdout, /^UNMANAGED remote writer:/m);
   rmSync(path.join(program, 'sessions.txt'));
@@ -246,7 +255,7 @@ test('resume refuses a stale loaded skill until the current installed release is
   run(['start', 'p1', '--shape', 'one-writer', '--home', home]);
   const program = path.join(home, 'programs', 'p1');
   writeFileSync(path.join(program, 'plugin-version.json'), JSON.stringify({ status: 'current', runtime: 'codex', checkedAt: 'then', loadedSkill: { ...actorLoad('same-chat'), version: '1.0.85' }, harnesses: [] }));
-  assert.match(run(['resume', '--home', home]).stdout, /PLUGIN-RELOAD-REQUIRED: target actor loaded 1\.0\.85/);
+  assert.match(run(['resume', '--home', home]).stdout, /PLUGIN-SKILL-STALE: target actor loaded 1\.0\.85/);
   writeFileSync(path.join(program, 'plugin-version.json'), JSON.stringify({ status: 'current', runtime: 'codex', checkedAt: 'now', loadedSkill: actorLoad('new-chat'), harnesses: [] }));
   assert.match(run(['resume', '--home', home]).stdout, /^PLUGIN-VERSION current at now/m);
 });
@@ -344,6 +353,9 @@ test('two chats bound to two programs in one home each resolve their own program
   assert.match(run(['close', '--home', home], chatEnv('chat-b')).stdout, /^closed prog-b for this chat; prog-a stays current/m);
   assert.equal(readFileSync(path.join(home, 'current'), 'utf8'), 'prog-a\n');
   assert.match(run(['resume', '--home', home], chatEnv('chat-a')).stdout, /^ACTIVE prog-a /m, 'closing one chat leaves the other bound');
+  for (const program of [programA, programB]) {
+    assert.equal(existsSync(path.join(program, 'worker-check.log')), false, 'the command fixture must not leave a detached writer in the program');
+  }
 });
 
 test('a chat with no binding is told how to bind, never handed the program another chat runs', (t) => {
@@ -372,6 +384,8 @@ test('a chat with no binding is told how to bind, never handed the program anoth
   const taken = run(['resume', 'prog-a', '--takeover'], { ...chatEnv('chat-c'), FLEET_HOME: home });
   assert.equal(taken.status, 0, taken.stderr);
   assert.match(taken.stdout, /^TAKEOVER chat-a: that chat ran prog-a/m, 'an explicit takeover moves the program and says from whom');
+  const takeovers = readFileSync(path.join(home, 'vibe-policy-advisories.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.ok(takeovers.some((event) => event.code === 'PROGRAM_TAKEOVER' && /prog-a was taken over from chat chat-a/.test(event.found)), 'the takeover is recorded');
   assert.match(taken.stdout, /^BOUND prog-a chat-c$/m);
   assert.match(taken.stdout, new RegExp(`^ACTIVE prog-a ${programA}$`, 'm'));
   assert.match(run(['resume'], { ...chatEnv('chat-a'), FLEET_HOME: home }).stdout, /^UNBOUND: .*is bound to chat chat-c /m, 'the chat it was taken from is told, not left writing it');
@@ -407,14 +421,17 @@ test('with one orchestrator a chat binds to the home current program on its firs
   assert.match(run(['resume', '--home', home], chatEnv('chat-a')).stdout, /^NO-ACTIVE-PROGRAM/m);
 });
 
-test('launcher prints and installs fleet-claude, which starts Claude Code with the home compaction window', (t) => {
+test('fleet-claude uses the machine default and follows an explicit home without pinning the install home', (t) => {
   const root = tempRoot(t);
-  const home = path.join(root, 'fleet');
+  const home = path.join(root, 'fleet-orchestrator');
   run(['start', 'prog-a', '--shape', 'fleet', '--home', home]);
   writeFileSync(path.join(home, 'context-guard.json'), JSON.stringify({ compactWindowTokens: 450000 }));
   assert.match(run(['launcher', '--home', home]).stdout, /^LAUNCH CLAUDE_CODE_AUTO_COMPACT_WINDOW=450000 claude$/m);
   const bin = path.join(root, 'bin');
-  const installed = run(['launcher', '--install', '--bin', bin, '--home', home]);
+  const otherHome = path.join(root, 'other');
+  mkdirSync(otherHome);
+  writeFileSync(path.join(otherHome, 'context-guard.json'), JSON.stringify({ compactWindowTokens: 600000 }));
+  const installed = run(['launcher', '--install', '--bin', bin, '--home', otherHome]);
   assert.equal(installed.status, 0, installed.stderr);
   assert.match(installed.stdout, new RegExp(`^INSTALLED ${path.join(bin, 'fleet-claude')}: `, 'm'));
   assert.match(installed.stdout, /^NOT-ON-PATH /m);
@@ -422,10 +439,7 @@ test('launcher prints and installs fleet-claude, which starts Claude Code with t
   mkdirSync(stubs);
   writeFileSync(path.join(stubs, 'claude'), '#!/bin/sh\necho "window=$CLAUDE_CODE_AUTO_COMPACT_WINDOW args=$*"\n', { mode: 0o755 });
   const launch = (env) => spawnSync(path.join(bin, 'fleet-claude'), ['--resume', 's-1'], { encoding: 'utf8', env: { PATH: `${stubs}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: root, ...env } });
-  assert.equal(launch({}).stdout, 'window=450000 args=--resume s-1\n', 'the home it was installed for, with no FLEET_HOME');
-  const otherHome = path.join(root, 'other');
-  mkdirSync(otherHome);
-  writeFileSync(path.join(otherHome, 'context-guard.json'), JSON.stringify({ compactWindowTokens: 600000 }));
+  assert.equal(launch({}).stdout, 'window=450000 args=--resume s-1\n', 'the machine default home, with no FLEET_HOME');
   assert.equal(launch({ FLEET_HOME: otherHome }).stdout, 'window=600000 args=--resume s-1\n', 'FLEET_HOME still overrides the home');
   assert.equal(launch({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' }).stdout, 'window=200000 args=--resume s-1\n', 'a window set by hand wins');
   writeFileSync(path.join(home, 'context-guard.json'), '{broken');
@@ -435,6 +449,24 @@ test('launcher prints and installs fleet-claude, which starts Claude Code with t
   assert.equal(foreign.status, 2);
   assert.match(foreign.stderr, /was not written by fleet-home\.mjs launcher/);
   assert.equal(readFileSync(path.join(bin, 'fleet-claude'), 'utf8'), '#!/bin/sh\necho mine\n');
+});
+
+test('binding pruning frees confirmed ended chats in both homes and keeps an old live binding', (t) => {
+  const root = tempRoot(t);
+  const env = { HOME: root };
+  const first = path.join(root, 'first');
+  const second = path.join(root, 'second');
+  for (const [home, program] of [[first, 'live'], [first, 'ended'], [second, 'ended']]) {
+    mkdirSync(path.join(home, 'programs', program), { recursive: true });
+  }
+  const now = new Date('2025-01-01');
+  bindChat('live', first, 'live', env, { now });
+  bindChat('end-a', first, 'ended', env, { now });
+  bindChat('end-b', second, 'ended', env, { now });
+  assert.deepEqual(pruneChatBindings(['end-a', 'end-b'], env).bindings, ['end-a', 'end-b']);
+  assert.deepEqual(programChats(first, 'ended', env), []);
+  assert.deepEqual(programChats(second, 'ended', env), []);
+  assert.deepEqual(programChats(first, 'live', env), ['live']);
 });
 
 // ISS-14024: migrate half-moved a tree on a target collision and overwrote an existing home's files.
@@ -760,7 +792,7 @@ test("several chats meeting a dead owner's lock at once: exactly one wins every 
   const userHome = path.join(root, 'user');
   const claims = path.join(userHome, '.vibe-hook-scope', 'fleet-binding', 'claims');
   mkdirSync(claims, { recursive: true });
-  const key = createHash('sha256').update(path.resolve(home)).digest('hex').slice(0, 16);
+  const key = homeClaimKey(home);
   const claimer = `import { bindChat } from ${JSON.stringify(pathToFileURL(path.join(HERE, 'chat-binding.mjs')).href)};
 const [chat, home, program, at] = process.argv.slice(1);
 while (Date.now() < Number(at)) {}
@@ -790,7 +822,7 @@ test("a bind that cannot get the lock of the program it leaves still succeeds, a
   mkdirSync(path.join(home, 'programs', 'p1'), { recursive: true });
   const env = { HOME: path.join(root, 'user') };
   bindChat('chat-leaving', home, 'p0', env);
-  const key = createHash('sha256').update(path.resolve(home)).digest('hex').slice(0, 16);
+  const key = homeClaimKey(home);
   const lock = path.join(env.HOME, '.vibe-hook-scope', 'fleet-binding', 'claims', `${key}.p0.json.lock`);
   writeFileSync(lock, `${process.pid} held-by-test\n`);
   assert.deepEqual(bindChat('chat-leaving', home, 'p1', env), [], 'the busy lock on the program left behind does not fail the bind');
@@ -854,7 +886,7 @@ test("a paused live reclaimer's tombstone is never cleared, however old: the loc
   const env = { HOME: path.join(root, 'user') };
   const claims = path.join(env.HOME, '.vibe-hook-scope', 'fleet-binding', 'claims');
   mkdirSync(claims, { recursive: true });
-  const key = createHash('sha256').update(path.resolve(home)).digest('hex').slice(0, 16);
+  const key = homeClaimKey(home);
   const lock = path.join(claims, `${key}.paused.json.lock`);
   const stale = '2147483646 dead-owner\n';
   writeFileSync(lock, stale);
@@ -891,7 +923,7 @@ test("takers meeting a dead owner's lock and a dead reclaimer's tombstone at onc
   const userHome = path.join(root, 'user');
   const claims = path.join(userHome, '.vibe-hook-scope', 'fleet-binding', 'claims');
   mkdirSync(claims, { recursive: true });
-  const key = createHash('sha256').update(path.resolve(home)).digest('hex').slice(0, 16);
+  const key = homeClaimKey(home);
   const claimer = `import { bindChat } from ${JSON.stringify(pathToFileURL(path.join(HERE, 'chat-binding.mjs')).href)};
 const [chat, home, program, at] = process.argv.slice(1);
 while (Date.now() < Number(at)) {}
@@ -964,7 +996,7 @@ test('a migrate undo that races a takeover of the migrated program leaves it wit
 });
 
 const readBindingFileForTest = (env, home, program) => {
-  const key = createHash('sha256').update(path.resolve(home)).digest('hex').slice(0, 16);
+  const key = homeClaimKey(home);
   try {
     return JSON.parse(readFileSync(path.join(env.HOME, '.vibe-hook-scope', 'fleet-binding', 'claims', `${key}.${program}.json`), 'utf8'));
   } catch {
@@ -979,7 +1011,7 @@ test('a claim whose chat is bound to nothing holds nothing', (t) => {
   const env = { HOME: path.join(root, 'user') };
   const claims = path.join(env.HOME, '.vibe-hook-scope', 'fleet-binding', 'claims');
   mkdirSync(claims, { recursive: true });
-  const key = createHash('sha256').update(path.resolve(home)).digest('hex').slice(0, 16);
+  const key = homeClaimKey(home);
   writeFileSync(path.join(claims, `${key}.ghost-prog.json`), `${JSON.stringify({ chat: 'ghost', home, program: 'ghost-prog', boundAt: '2026-11-11T00:00:00.000Z' })}\n`);
   assert.deepEqual(programChats(home, 'ghost-prog', env), [], 'a claim left by a chat that unbound, or died before writing its binding, is stale');
   assert.deepEqual(bindChat('chat-real', home, 'ghost-prog', env), [], 'and another chat binds the program without --takeover');
@@ -1051,7 +1083,7 @@ test("a rollback never restores a previous program whose captured claim was anot
   bindChat('chat-c', home, 'q', env);
   const capturedBinding = readFileSync(path.join(env.HOME, '.vibe-hook-scope', 'fleet-binding', 'chat-c.json'), 'utf8');
   bindChat('chat-z', home, 'q', env, { takeover: true });
-  const key = createHash('sha256').update(path.resolve(home)).digest('hex').slice(0, 16);
+  const key = homeClaimKey(home);
   const zClaim = readFileSync(path.join(env.HOME, '.vibe-hook-scope', 'fleet-binding', 'claims', `${key}.q.json`), 'utf8');
   // The takeover lands inside captureBinding: it read chat-c's binding on q, then z's claim on q.
   const snapshot = { chat: 'chat-c', home: path.resolve(home), program: 'p', binding: capturedBinding, taken: null, claim: null,
@@ -1181,6 +1213,28 @@ test('two spellings of one home, a path and a symlink to it, share one claim', (
   const env = { HOME: path.join(root, 'user') };
   bindChat('chat-e', home, 'p', env);
   assert.throws(() => bindChat('chat-y', path.join(root, 'fleet-alias'), 'p', env), /^Error: HELD p /);
+});
+
+test('a live claim follows its moved home even when the original alias is retargeted', (t) => {
+  const root = tempRoot(t);
+  const home = path.join(root, 'fleet');
+  const moved = path.join(root, 'moved');
+  const other = path.join(root, 'other');
+  const env = { HOME: path.join(root, 'user') };
+  for (const dir of [home, other]) mkdirSync(path.join(dir, 'programs', 'p'), { recursive: true });
+  bindChat('chat-owner', home, 'p', env);
+  renameSync(home, moved);
+  symlinkSync(moved, home);
+  assert.throws(() => bindChat('chat-second', moved, 'p', env), /^Error: HELD p /);
+  assert.throws(() => bindChat('chat-second', home, 'p', env), /^Error: HELD p /);
+  rmSync(home);
+  symlinkSync(other, home);
+  assert.deepEqual(bindChat('chat-second', home, 'p', env), []);
+  assert.throws(() => bindChat('chat-third', moved, 'p', env), /^Error: HELD p /);
+  assert.deepEqual(programFor(moved, 'chat-owner', env), { program: 'p', source: 'bound' });
+  unbindChat('chat-owner', env);
+  assert.deepEqual(programChats(moved, 'p', env), []);
+  assert.deepEqual(programChats(other, 'p', env), ['chat-second']);
 });
 
 test('two case spellings of one home share one claim', { skip: !CASE_INSENSITIVE_TMP && 'needs a case-insensitive volume' }, (t) => {

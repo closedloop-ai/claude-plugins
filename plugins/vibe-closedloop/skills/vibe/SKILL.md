@@ -21,10 +21,10 @@ Keep your context for the conversation and session state; NEVER do the work:
   installers, git, or `gh`.
 - You commit; no worker ever does, because a commit runs the repository's
   commit hooks. You commit only through `scripts/commit-worktree.mjs`, after the complete
-  change is push-ready: iterate uncommitted through all selected checks,
-  independent review and verification before the first PR commit. Each result
+  change is push-ready: run the selected checks and verification before committing.
+  Complete the code review team pass before opening the pull request. Each result
   names HEAD plus the diff/tree hashes (`scripts/tested-head.mjs`). This extends
-  the fleet-orchestrator push-ready ruling, whose human source is cited once there.
+  the fleet-orchestrator push-ready guidance.
 - You may talk to the person; run this skill's scripts
   (`scripts/vibe-preflight.sh`, `scripts/vibe-sessions.mjs`,
   `scripts/commit-worktree.mjs`, `scripts/local-plans.mjs`,
@@ -45,6 +45,9 @@ Keep your context for the conversation and session state; NEVER do the work:
   source file yourself.
 - Give workers only the worktree, session summary and mode, ticket, request,
   and an annotation's text, element and route. Ask for short results, not files.
+- Each worker brief requires reading and recording main's behavior on the same
+  copied or production-like data before attributing a failure to the change
+  (`references/quality-loop.md`, "Failures already on main").
 - Every worker brief says: after the first authentication failure, use CI logs
   or the API for the same fact, or stop and ask; never write, export or route
   around credentials. On a machine without the staging e2e identities the
@@ -216,9 +219,7 @@ explicitly installed and enabled.
   the Graph block is missing. A Graph block that says `unreachable` keeps
   that change moving; dispatch `vibe-setup-worker` to restore the
   closedloop-graph connection before the next change.
-Before creating an issue, read the tracker’s current-user record. The saved backlog project is a default, never a requirement. When the person has not named a project, run `scripts/ticket-project.mjs ask --session <conversation>` and ask its `question` (or its existing question when nothing is saved). When they name one, in the request or the answer, read it by URL, ID or slug, or read every project page for an exact name, then run `ticket-project.mjs place --session <conversation> --answer <words>` and create the ticket there at the status they asked for, weekly projects included; never ask again about a project named in the request. When they say to change their default, run `ask --answer <words>`, which replaces the saved choice. Preferences live in `~/.codex/vibe/config.json` under the authenticated person's `ticketProjects` entry.
-
-An unstarted ticket moves to a project the person names, read the same way, without changing its status. At work start, read the ticket and all project pages. `ticket-project.mjs start --session <conversation> --ticket <slug>` supplies the single In Progress update with the current-week project and expected old status.
+Use the project the person names when creating or moving an issue. To use the saved backlog preference or find the current-week project, read the tracker and supply its results to `ticket-project.mjs` with `--evidence <file>`. The JSON has `actor`, `projects`, `complete` for a full project listing, and `tickets` keyed by slug for work-start updates. Use `ask` for the saved preference, `place --answer <project>` for a named project, or `start --ticket <slug>` for the current-week update. The saved project is a default.
 
 - Every worker that edits the live ticket follows
   `references/ticket-template.md`. Say so in the brief and give the slug.
@@ -318,10 +319,9 @@ with `node scripts/plugin-version.mjs loaded --runtime codex` (or
 `--runtime claude`). The command cannot self-attest a load; where no hook has
 recorded this conversation (Codex before its hooks are trusted) it answers
 `enforced: false` and you carry on. A later check in the same conversation preserves that
-loaded release: when the installed plugin has moved ahead, worker and brief
-gates refuse until the current skill is reloaded and `loaded` is recorded
-again. Never continue from remembered steps or search the home directory for
-a plugin script the installed release no longer has.
+loaded release. Reload after an update to pick up the current instructions. Use
+the installed plugin root to find its scripts. Avoid searching the home directory
+for a plugin script the installed release no longer has.
 
 - `current`: say nothing about it and continue.
 - `unknown` from the escalated run, or after the person declined it, or the
@@ -357,26 +357,26 @@ a plugin script the installed release no longer has.
   migrated when that session resumes (`references/quality-loop.md`,
   "Recorded definition migration"). Neither is news for the person. When its
   migration runs, preserve the original recorded binding and actual writer ID until the supported command replaces them.
-  output has `hookApproval`, tell the person that line in plain words (it
-  appears only when Codex says a vibe-core hook needs approval).
-  Whatever its status, tell the person, for each harness in its `restart`,
-  in Codex: "vibe is updated. Quit the ChatGPT app completely (press Cmd and
-  Q), open it again, start a new chat and type $vibe." In Claude Code: "vibe
-  is updated. Close this Claude Code session, start a new one and type
-  /vibe:vibe." When `"status":"failed"`, also tell them in one plain line
-  that the update could not finish and state the exact restart action, if
-  available; never retry it another way. Then stop when the harness you run
-  in is in
-  `restart`: the update is used only from a new session. Otherwise carry on
-  with the version they have.
+  If the output has `hookApproval`, tell the person that line in plain words.
+  `hookApprovalState` gives watchers Codex's current trust verdict.
+  If Claude Code appears in `restart`, run `/reload-plugins` in the same Claude Code session
+  and reload the vibe skill in this conversation before continuing.
+  In Codex, reload the vibe skill in this conversation and run the loaded-release
+  check. If the thread still exposes the old plugin, refresh the Codex client and
+  reopen the same Codex thread. In CLI use `codex resume <thread-id>` from the
+  updated client. If the update failed, report which plugin did not update.
+  If the update changes the tooling identity, measure capabilities for the new
+  tooling before using protected cloud validation. Follow the `cloud-capabilities`
+  instructions in [Cloud workers](../fleet-orchestrator/SKILL.md#cloud-workers).
+
 
 ### Setup check
 
 When the check prints `"print":true` (the escalated run's output, when there
 was one), its `block` (the installed closedloop-core, vibe and vibe-core
 versions for each installed harness, each marked latest, newer available or
-not checked, a Codex line when vibe-core is missing there or its hooks need
-approval, the session's max context and autocompact sizes with a 400k
+not checked, a Codex line when vibe-core is missing there or its hook trust
+needs attention, the session's max context and autocompact sizes with a 400k
 recommendation for a Claude Code session that has no autocompact window, and
 the provider's connections when one is enabled) opens your first reply word for word, before the
 version question or the endings line. Send that reply as soon as you have the
@@ -475,6 +475,8 @@ for it.
 
 ### Finding a session to resume
 
+For follow-up work, continue in the owned worktree. The fleet turn records the current branch and the brief's ticket.
+
 Only after the person chose resume, run `node scripts/vibe-sessions.mjs list`
 (it uses the remembered checkout).
 
@@ -496,21 +498,14 @@ Only after the person chose resume, run `node scripts/vibe-sessions.mjs list`
   changes on my PR", the pull request's link). That session resumes, without
   asking resume or new, through the handoff skill's "Changes on the open pull
   request":
-  - the SAME writer fixes it;
-  - the guardrails review and checks rerun;
+  - the SAME writer fixes the advisory findings the orchestrator selects;
+  - the affected checks rerun;
   - the fixes are pushed to the same branch (never forced);
   - the pull request body is refreshed from the session record;
-  - each review thread is answered with the fixing commit and resolved once
-    fixed, in round one. One review round per pull request, only while an
-    operator's single-review ruling is in force (otherwise every valid thread
-    is fixed, every round): a thread raised
-    after the round-one fixes are pushed is never fixed in it; a valid one
-    becomes a criterion on the pull request's one follow-up ticket
-    (`scripts/review-followup.mjs`), and the thread gets that ticket's link
-    (or why it is invalid) and is resolved, so it never blocks the merge.
-  When recording this sequence, name `vibe-guardrails-reviewer`, the pull
-  request body, and the fixing commit explicitly rather than paraphrasing those
-  required steps away.
+  - when the operator requests replies and resolution for handled fixes, each review thread is answered with the fixing commit and resolved once
+    its fix is verified. Apply the same process to each new thread.
+  Complete one code review team pass before opening the PR, with the database reviewer on database changes.
+  Only the operator's explicit approval for a specific additional review authorizes that run.
 
 Before offering anything, for each `handed-off` session whose
 `livePlanStatus` is `APPROVED`, dispatch `vibe-ticket-worker` in plan mode
@@ -706,6 +701,12 @@ evidence, never by replacing the writer.
 
 ### One request through completion
 
+When a request may replace or run beside a shipped capability, pass the
+requirements worker's source-backed flag and existing code locations to the
+writer with the request (`references/quality-loop.md`, "Local plan"). Ask the
+requirements worker for that evidence when a later request names a predecessor
+it has not already researched.
+
 1. When the person attached an image or gave one as a file path, first save
    it: `node scripts/reference-images.mjs attached --worktree "<wt>"
    --request-id <id>` (or `save --file <path>`), which records it on the
@@ -879,13 +880,6 @@ No question reaches the person twice. Every question, yours or one a
 worker returns as `NEEDS_PERSON`, goes through `scripts/session-questions.mjs`,
 except the startup version question, which runs once per conversation
 (section 1, "Plugin version").
-
-For a new pull request with unwitnessed CI or package checks, the PR-create
-hook records the question itself. Wait for the person's chat reply, or act
-on their choice to run the checks. The hook records and verifies the reply
-for that head. Ask once and use the reply format shown by the hook.
-The CI decision holds creation of the new pull request. Other questions
-never hold a pull request.
 
 1. Before asking, run `node scripts/session-questions.mjs ask --key <topic>
    --question "<exact words>" --default "<what you do without an answer>"

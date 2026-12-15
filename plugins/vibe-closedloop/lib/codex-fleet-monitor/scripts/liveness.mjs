@@ -4,9 +4,11 @@
 // changes while the turn works), flag is LIMIT, TRANSIENT, SYSTEM-ERROR, ERROR, READFAIL or -.
 // With CODEX_MODEL or CODEX_EFFORT set, a thread on another model or effort adds MODEL(<model>/<effort>!=<want>).
 // It never loads a thread's history: a long thread's full read is tens of MB of JSON.
-// Self-contained: speaks the Codex App Server protocol to the managed daemon through
-// `codex app-server proxy`, so a single file is all a remote host needs.
+// Speaks the Codex App Server protocol to the managed daemon through `codex app-server proxy`. A Claude writer's
+// record (runtime "claude", fleet-orchestrator's claude-session.mjs) is read from its own logs by claude-turns.mjs
+// into the same line, before and without the daemon, so a host whose Codex is down still reports its Claude writers.
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
+import { claudeThreadState, isClaudeState, readState } from './claude-turns.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -263,7 +265,7 @@ export function parseSession(spec, dir) {
 }
 
 /**
- * The default turn and progress read a full thread (`includeTurns`), as fleet-orchestrator's `last` does.
+ * When a caller has a full thread (`includeTurns`), the defaults derive the turn and progress from it.
  * A completed turn reads the same whether the App Server still holds the thread (`idle`) or has unloaded
  * it (`notLoaded`), so a finished writer is IDLE with its final message either way.
  */
@@ -308,7 +310,17 @@ export function needsReply(text) {
 
 const ASKING = /\b(?:permission|authori[sz](?:e|ation)|approval|approve|may i|shall i|should i|do you want)\b/i;
 
-const UNKNOWN_METHOD = /unknown variant|method not found/i;
+export const UNKNOWN_THREAD_METHOD = /unknown variant|method not found/i;
+
+/** Read a page of the newest turn metadata without loading any items. */
+export function newestTurns(client, threadId, limit, cursor) {
+  return client.request('thread/turns/list', { threadId, limit, ...(cursor ? { cursor } : {}), sortDirection: 'desc', itemsView: 'notLoaded' });
+}
+
+/** Read one page of turn items in newest-first order. */
+export function newestTurnItems(client, threadId, turnId, cursor) {
+  return client.request('thread/items/list', { threadId, turnId, limit: 20, ...(cursor ? { cursor } : {}), sortDirection: 'desc' });
+}
 
 /**
  * A thread's status and last turn without its history: `thread/read` without turns, then `thread/turns/list`
@@ -319,23 +331,41 @@ export async function readThreadState(client, threadId, { progress = false } = {
   const { thread } = await client.request('thread/read', { threadId, includeTurns: false });
   let turns;
   try {
-    turns = await client.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+    turns = await newestTurns(client, threadId, 1);
   } catch (error) {
-    if (!UNKNOWN_METHOD.test(error.message)) throw error;
+    if (!UNKNOWN_THREAD_METHOD.test(error.message)) throw error;
     const full = (await client.request('thread/read', { threadId, includeTurns: true })).thread;
     const turn = (full?.turns ?? []).at(-1) ?? null;
     return { thread, turn, progress: String((turn?.items ?? []).length), lastItem: [...(turn?.items ?? [])].reverse().find((item) => item?.type === 'agentMessage') };
   }
   const turn = turns?.data?.[0] ?? null;
   if (!progress || !turn) return { thread, turn, progress: '-', lastItem: null };
-  const items = await client.request('thread/items/list', { threadId, turnId: turn.id, limit: 20, sortDirection: 'desc' });
+  const items = await newestTurnItems(client, threadId, turn.id);
   const loaded = (items?.data ?? []).map((entry) => entry.item);
   return { thread, turn, progress: loaded[0]?.id ?? '-', lastItem: loaded.find((item) => item?.type === 'agentMessage') };
+}
+
+/** A Claude writer's line, or null when `spec` names no Claude writer's record (`<name>=<id>` must name its session). */
+export function claudeSessionLine(dir, spec) {
+  const [name, id] = spec.split('=');
+  const state = readState(dir, name);
+  if (!isClaudeState(state) || (id !== undefined && id !== state.threadId)) return null;
+  try {
+    const { thread, turn, progress, lastItem } = claudeThreadState(dir, name);
+    return summarize(name, thread, turn, progress, lastItem);
+  } catch {
+    return `${name} unreadable 0 READFAIL`;
+  }
 }
 
 export async function readSessions(client, dir, specs, want = {}) {
   const lines = [];
   for (const spec of specs) {
+    const claude = claudeSessionLine(dir, spec);
+    if (claude) {
+      lines.push(claude);
+      continue;
+    }
     let label = spec.split('=')[0];
     try {
       const session = parseSession(spec, dir);
@@ -351,7 +381,14 @@ export async function readSessions(client, dir, specs, want = {}) {
 
 async function main() {
   exitAfterTotalTimeout();
-  const [dir, ...specs] = process.argv.slice(2);
+  const [dir, ...all] = process.argv.slice(2);
+  const specs = [];
+  for (const spec of all) {
+    const claude = claudeSessionLine(dir, spec);
+    if (claude) console.log(claude);
+    else specs.push(spec);
+  }
+  if (!specs.length) process.exit(0);
   const client = connectViaProxy(daemonSocket());
   try {
     await client.initialize();

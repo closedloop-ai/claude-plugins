@@ -3,6 +3,7 @@
 // private E2E capability evidence. It never launches an E2E scenario.
 
 import { spawnSync } from "node:child_process";
+import { currentMachineId } from "../../../lib/vibe/scripts/machine-id.mjs";
 import { existsSync, readFileSync, realpathSync, statfsSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
@@ -63,9 +64,9 @@ export function probeE2eCapability({ worktree, commit, run = command, diskGiB, p
     const ready = dockerReachable && memoryGiB >= MIN_MEMORY_GIB && freeDiskGiB >= MIN_DISK_GIB;
     const harnessTools = Object.fromEntries(HARNESS_TOOLS.map((tool) => [tool, run("sh", ["-c", `command -v ${tool}`]).status === 0]));
     const displayless = platform === "linux" && Object.values(harnessTools).every(Boolean);
-    // Host, tree and location let a gate on another machine bind this probe by Git tree and re-probe here.
+    // Keep the SSH route distinct from the machine identity used to match the re-probe.
     return {
-      probedCommit: commit, host, gitTree: git(worktree, ["rev-parse", "--verify", `${commit}^{tree}`]),
+      probedCommit: commit, host, machineId: currentMachineId(), gitTree: git(worktree, ["rev-parse", "--verify", `${commit}^{tree}`]),
       runnerWorktree: realpathSync(git(worktree, ["rev-parse", "--show-toplevel"])), probeScript: PROBE_SCRIPT,
       container: {
         dockerPresent, dockerReachable, memoryGiB, diskGiB: freeDiskGiB,

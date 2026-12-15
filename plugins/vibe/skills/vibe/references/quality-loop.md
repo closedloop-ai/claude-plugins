@@ -5,7 +5,7 @@ Lines that start `> Provider` stand for an optional provider's text. With no pro
 <!-- end provider-rule -->
 
 This is the shared workflow for app and owned prototype sessions. Each session
-has one worktree, one branch and one persistent implementation writer:
+has one owned worktree and one persistent implementation writer:
 `vibe-change-worker`. Keep that underlying worker/session ID and resume its
 context for every request, correction and handoff. Never create feature-unit
 branches, worktrees or replacement source writers outside the recorded definition
@@ -273,6 +273,8 @@ historical evidence; a table made now is not proof it existed before.
 Once the writer has begun a scoped request, every session-scoped worker brief
 includes the same path, current request, affected and interacting prior row IDs,
 and current findings; operational helpers do not author its rows.
+For phased plans, include one phase, its plan path, row IDs, and completion evidence.
+Resume from the same plan, table, and checkpoint.
 Read the actual table before code, advice or review; a returned path, checkbox
 or placeholder is not evidence that it exists or represents the behavior.
 Only the writer authors/extends it. Before session creation, requirements and
@@ -288,8 +290,9 @@ code and observable behavior with the affected and interacting prior row IDs.
 Apply the named skill's applicable edge-case and review-prevention passes;
 fix source gaps now, append findings/fixes and reverify. At handoff,
 independent reviewers read the same table and source evidence. A reviewer
-proposal is not a product ruling: verify it, record its disposition, and never
-expand scope or remove a live capability because a hypothetical fix suggests it.
+proposal is not a product ruling; the orchestrator treats it as advisory
+and decides which findings to address within the existing scope. A
+hypothetical fix never expands scope or removes a live capability.
 A finding that a mechanism, a one-way door, or an unratified or conflicting
 decision needs a human decision is never the writer's to resolve, downgrade
 or absorb: it becomes an `Engineering decision` item on the live ticket's
@@ -299,7 +302,13 @@ a question for the person.
 Keep implementation evidence, executed existing-test evidence and missing
 tests separate: planned tests are not coverage. `Required Tests` maps stable
 row IDs to the invariant, positive control, wrong-input/mixed-state negative
-case and real production boundary. Vibe and handoff never author tests,
+case and real production boundary. When an acceptance criterion names several
+paths, record a check for each path, such as fresh launch and restore, each
+agent runtime, or the API and CLI views of the same data. Name the executed
+case and result for each in the Checks log. For an absence assertion, link the
+matching `testIntegrityProofs` entry by file, case, and assertion location so a
+reviewer can verify its failing mutation and restored pass.
+Vibe and handoff never author tests,
 fixtures or snapshots without a top-level pull-request or `testsRequired` grant; the writer
 only repairs existing ones its change broke (`guardrails.md`, "Tests"), and
 existing tests run at handoff. A
@@ -357,6 +366,27 @@ The writer runs the existing owner and graph prep in `design-pass.md`. Load
 `/closedloop-core:plan-structure` in Claude Code), read
 `resources/plan_template.md` from that skill's own folder, and use its exact
 headings and order. Never copy the template between plugins.
+
+For a request that may replace or run beside a shipped capability, have the
+requirements worker identify the predecessor in source and pass its flag and
+code locations to the writer. Do this for later requests too. A next version of
+an engine, pipeline, service, route family, sync, upload, persistence path or
+screen qualifies even when there is no duplicate file or call. The writer
+preserves `- Replaces or parallels an existing capability: new version` (or the
+reported `replacement` or `parallel`) in `Architecture Fit` and adds the
+`### Existing path comparison` subsection there. Start with one or more lines in
+the form `` - Existing code: `src/old-path.ts` (`functionName`) ``.
+
+In the subsection, add one bullet for each label `Size and scale`,
+`Retries and idempotency`, `Request time limits`, `Memory`, and
+`Pre-existing persisted data`. Use `- <label>: Existing: <behavior> | Proposed: <behavior> | Why: <justification>`.
+Name the limits, guarantees and data assumptions that matter. Justify every
+deviation. If a dimension does not apply, use `- <label>: Not applicable because <reason>`.
+Run `node <plugin-root>/skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`
+before coding. Plan publication runs the same structural check. Reviewers verify
+that the comparison matches the code and that the reasons hold.
+
+When the plan involves database code, capture the workload and cost evidence for the final handoff team review.
 
 <!-- generic: local-plan -->
 Write the technical plan at the `plan` path
@@ -453,7 +483,7 @@ the orchestrator's push-ready commit, deploy and showing the person.
   (`guardrails.md`, "Repair, don't author"). When local heavy checks are
   barred (`LOCAL_HEAVY_BARRED=1` in the fleet's `config.env`), the affected
   typecheck runs through `fleet.sh <orchDir> remote slot heavy` after each
-  writer fix and before each review round; it is never skipped and never run
+  writer fix and before the review team starts; it is never skipped and never run
   locally.
 - Self-review: before `DONE`, the writer runs the reviewers' duplicate-helper
   and contradicting-text checks on its own diff (`../../agents/vibe-change-worker.md`,
@@ -797,6 +827,15 @@ test, never a reason to build that behavior (for example, wiring an ungated
 status write so the session's own e2e test passes).
 
 ## Failures already on main
+
+Before a worker or reviewer attributes a failure on copied or production-like
+data to the new code, read main's implementation for that same input and record
+the main commit, code locations, relevant data conditions, and observed or
+code-derived outcome in the existing validation evidence or review finding.
+Read the relevant sequences, triggers, defaults and compatibility behavior on
+copied rows when they affect the result. Reuse a permitted same-data replay when
+available. If the comparison is inconclusive, record that and leave causation
+open.
 
 This applies to handoff in Codex and Claude Code alike. A handoff check can
 fail because it is already red on main. `main-sync-validate` settles which, so neither the orchestrator nor the

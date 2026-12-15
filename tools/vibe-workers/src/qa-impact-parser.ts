@@ -1,8 +1,11 @@
+export { assertedRenderedValues } from "./asserted-rendered-value.js";
+
 export { registeredStoryNames, storyCollectionGlobs } from "./story-registration.js";
 export { storyFlagBindings, exportedStoryRenderer } from "./story-render.js";
 export { storyFlagArms } from "./story-flag-arms.js";
 import { posix } from "node:path";
 import * as ts from "typescript";
+import { storyRenderSource } from "./story-play-diff.js";
 
 export const BUNDLED_TYPESCRIPT_VERSION = ts.version;
 
@@ -29,6 +32,16 @@ function parsedSourceFile(file: string, source: string): ts.SourceFile | null {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
   const diagnostics = (tree as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics;
   return diagnostics.length === 0 ? tree : null;
+}
+
+/** Prove that a modified CSF module differs only in plays or their private dependencies. */
+export function storyPlaysOnly(file: string, before: string, after: string): boolean {
+  if (before === after) return false;
+  const oldTree = parsedSourceFile(file, before);
+  const newTree = parsedSourceFile(file, after);
+  if (!oldTree || !newTree) return false;
+  const oldRender = storyRenderSource(oldTree);
+  return oldRender !== null && oldRender === storyRenderSource(newTree);
 }
 
 /**
@@ -491,6 +504,31 @@ export function sourceComments(file: string, source: string): string[] | null {
     }
   }
   return comments;
+}
+
+/** Locate fixed waits in executable test code and identify adjacent mouse holds. */
+export function fixedTestWaits(file: string, source: string): (SourceSpan & { kind: "fixed-wait" | "fixed-hold" })[] {
+  const kind = scriptKind(file);
+  if (kind === null) return [];
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
+  const waits: (SourceSpan & { kind: "fixed-wait" | "fixed-hold" })[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+      && node.expression.name.text === "waitForTimeout" && node.arguments.length > 0) {
+      const statement = ts.isAwaitExpression(node.parent) ? node.parent.parent : node.parent;
+      const block = statement.parent;
+      const index = ts.isBlock(block) ? block.statements.findIndex(item => item === statement) : -1;
+      // Adjacent edges of a gesture establish the hold within the same block.
+      const before = ts.isBlock(block) && index > 0 ? block.statements[index - 1]?.getText(tree) : "";
+      const after = ts.isBlock(block) && index >= 0 ? block.statements[index + 1]?.getText(tree) : "";
+      const receiver = /^await\s+(\w+(?:\.\w+)*)\.mouse\.down\(/.exec(before ?? "")?.[1];
+      const hold = receiver && after?.startsWith(`await ${receiver}.mouse.up(`);
+      waits.push({ start: node.getStart(tree), end: node.end, kind: hold ? "fixed-hold" : "fixed-wait" });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  return waits;
 }
 
 /** The text of each string literal and template part, excluding template expressions; null when the file does not parse. */

@@ -60,7 +60,7 @@ def test_main_sync_capability_removal_is_a_reviewer_check_on_every_merge() -> No
     assert "no test is changed to pin a reduced behavior" in writer
     handoff = flat(skill_split.read(HANDOFF_SKILL))
     assert "Every main sync is checked for capability removal, this one included" in handoff
-    assert "dispatch `vibe-guardrails-reviewer` for its check 13 on that merge" in handoff
+    assert "requiredChecks" in handoff and "on the merged tree before accepting it" in handoff
 
 
 def test_version_history_is_one_entry_at_the_next_version_and_checked() -> None:

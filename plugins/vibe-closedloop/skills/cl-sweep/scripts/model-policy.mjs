@@ -2,8 +2,8 @@
 // plugin starts on Codex: cl-sweep ticket owners, cl-execute and cl-sweep
 // support lanes, and the vibe skill's own native workers
 // (`../../vibe/scripts/worker-model.mjs`). Claude Code workers take their
-// default model from each agent file's `model:` frontmatter instead. These
-// are defaults a person can override (`../../vibe/scripts/agent-models.mjs`).
+// defaults from `../../vibe/scripts/agent-models.mjs`. A person can override
+// the defaults on either harness there.
 //
 // The default for ticket owners and for writer, operational, reviewer and
 // verifier workers is not written here: it is `codexModel` in
@@ -70,6 +70,8 @@ export const MECHANICAL_SUPPORT_MODEL = 'gpt-6-luna';
 // New Codex workers start at high. xhigh stays available, but only when a
 // caller raises it explicitly (for example `--reasoning-effort xhigh`).
 export const DEFAULT_REASONING_EFFORT = 'high';
+/** The reasoning efforts a caller may request from Codex explicitly. */
+export const REASONING_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
 export const MECHANICAL_SUPPORT_REASONING_EFFORT = 'low';
 
 /** Role to Codex binding. Operational covers setup, record, environment and publication workers that write no product code. Explorer covers codebase exploration, graph lookups, requirements or precedent research and read-only search. */

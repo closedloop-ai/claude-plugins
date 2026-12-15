@@ -10,11 +10,13 @@ import { fakeDpkg, git, makeCheckout, makeHome, privateSudoers } from "../../../
 import { validationWorkflowWarnings, validateCommit, validationBrief, validationLanes } from "./cloud-worker.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
 import { reporterFiles } from "./cloud-outcome-instruction.mjs";
+import { cloudToolModules } from "./cloud-tool-modules.mjs";
 import { compactWorkflowBrief, WORKFLOW_BRIEF_UNAVAILABLE } from "./cloud-workflow-brief.mjs";
 import { decodeOutcomes, outcomeRecords } from "./cloud-outcome-artifact.mjs";
 
 const tools="plugins/vibe/lib/vibe/scripts";
-const fixtureFiles=["cloud-workflow-plan.mjs","workflow-lane-definitions.mjs","cloud-receipts.mjs","cloud-validation-host.mjs","cloud-workflow-runner.mjs",...reporterFiles];
+const fixtureFiles = [...cloudToolModules(["cloud-workflow-plan.mjs", "cloud-workflow-runner.mjs", ...reporterFiles()],
+  name => readFileSync(new URL(name, import.meta.url), "utf8")).keys()];
 const checksum=value=>createHash("sha256").update(value).digest("hex");
 const workflowPath=".github/workflows/ci.yml";
 // The refusal's route to the managed pnpm lanes, as a pattern (team-lead ruling (b), 2026-11-25).
@@ -251,8 +253,8 @@ test("AC-68 workflow lanes whose commit lacks the shipped runner, or holds other
   const legacy={branch:"vibe-eval-results/refused",path:"eval-results/refused.json"};
   assert.throws(()=>brief(shipped,[{name:"check"}],true,legacy),new RegExp(`^Error: ${WORKFLOW_BRIEF_UNAVAILABLE}: workflow lanes run only through the shipped runner, and the runner reports only machine outcomes, never a legacy result artifact \\(a path and branch with no kind\\); ${managedRoute}$`),
     "a workflow lane with a legacy result artifact");
-  assert.match(brief({},[{name:"check",command:"node --test"}],false,legacy),/- check: node --test/,"a command lane with a legacy result artifact still briefs");
-  assert.match(brief({},[{name:"check",command:"node --test"}],false),/- check: node --test/,"a command lane needs no runner and still briefs");
+  assert.match(brief({},[{name:"check",command:"node --test smoke.test.mjs"}],false,legacy),/- check: node --test/,"a command lane with a legacy result artifact still briefs");
+  assert.match(brief({},[{name:"check",command:"node --test smoke.test.mjs"}],false),/- check: node --test/,"a command lane needs no runner and still briefs");
 });
 
 test("AC-68 a pnpm lane or a managed-host lane never gets the workflow refusal, even on a commit without the shipped runner (team-lead ruling (b), 2026-11-25)",t=>{
@@ -346,7 +348,7 @@ test("ISS-14476 each lane's line names the packages the plan's repair finished b
   assert.match(ran.stdout.trim().split("\n").at(-1),/^CLOUD_WORKFLOW_LANE \{"exitCode":0,"steps":\[\[1,"action",\d+,0\],\[2,"actor",\d+,0\]\],"limitMinutes":15,"repaired":\["zsh:unpacked","zsh-common:unpacked"\]\}$/, "ISS-14874 AC-8: the lane line names the limit it ran under");
 });
 
-test("ISS-14874 AC-8 a workflow lane whose job allows more than the cloud's per-lane limit is routed before dispatch with its reason", (t) => {
+test("ISS-14874 AC-8 a workflow lane whose job allows more than the cloud's per-lane limit is recorded with its route before dispatch and still runs", (t) => {
   const f=makeHome("vibe-workflow-routed-");t.after(f.cleanup);
   const workflow="name: ci\non: pull_request\njobs:\n"+
     "  fits:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo fits\n"+
@@ -357,7 +359,21 @@ test("ISS-14874 AC-8 a workflow lane whose job allows more than the cloud's per-
   const request=(name)=>({provider:"claude",repository,commit,worktree,branch:"main",model:"fixture-model",lanes:[{name}],
     laneSource:{kind:"github-workflow",path:workflowPath,sha256:checksum(workflow),commit}});
   assert.deepEqual(validationLanes(request("fits")).lanes.map((lane)=>lane.name),["fits"],"a job within the limit is admitted");
-  assert.throws(()=>validationLanes(request("long")),
-    /^Error: CLOUD_LANE_ROUTED: workflow lane long: its job allows 40 min, over the cloud host's per-lane limit of 25 min.*; run it on L2 \(remote slot heavy\)$/);
-  assert.throws(()=>validationBrief(request("long")),/CLOUD_LANE_ROUTED: workflow lane long/,"no brief is written for a routed lane");
+  const written=[];
+  const write=process.stderr.write;
+  process.stderr.write=(chunk)=>{written.push(String(chunk));return true;};
+  let lanes,briefError,fitsError;
+  try{
+    lanes=validationLanes(request("long")).lanes;
+    try{validationBrief(request("long"));}catch(error){briefError=error;}
+    try{validationBrief(request("fits"));}catch(error){fitsError=error;}
+  }finally{process.stderr.write=write;}
+  assert.deepEqual(lanes.map((lane)=>lane.name),["long"],"a lane over the cloud cap still runs");
+  assert.equal(briefError?.message,fitsError?.message.replaceAll("fits","long"),"the brief for a lane over the cap is built like one within it");
+  assert.doesNotMatch(String(briefError?.message),/CLOUD_LANE_ROUTED/);
+  const warnings=written.join("").split("\n").filter((line)=>line.startsWith("Warning [CLOUD_LANE_ROUTED]"));
+  assert.equal(warnings.length,1,"one warning, though the brief resolves the lanes again");
+  assert.match(warnings[0],/^Warning \[CLOUD_LANE_ROUTED\]: workflow lane long: its job allows 40 min, over the cloud host's per-lane limit of 25 min\. Suggested route: run it in the remote heavy slot \(fleet\.sh <orchDir> remote slot heavy\); the cloud run stops it at 25 min$/);
+  const records=readFileSync(path.join(worktree,".git","vibe-policy-advisories.jsonl"),"utf8").trim().split("\n").map((line)=>JSON.parse(line));
+  assert.deepEqual(records.map(({code,found})=>[code,found]),[["CLOUD_LANE_ROUTED","workflow lane long: its job allows 40 min, over the cloud host's per-lane limit of 25 min"]]);
 });

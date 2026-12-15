@@ -4368,7 +4368,7 @@ import { join, sep } from "node:path";
 
 // vibe-core:lib/vibe/scripts/session-record.mjs
 var module2 = await vibeCore("lib/vibe/scripts/session-record.mjs");
-var { absoluteGitDir, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module2;
+var { absoluteGitDir, assertOwnedSessionLocation, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module2;
 
 // src/main-sync-validation-contracts.ts
 var validationCommitSchema = external_exports.string().regex(/^[a-f0-9]{40}$/);
@@ -4803,7 +4803,7 @@ function sessionPlace(place) {
   const record = external_exports.object({ worktree: external_exports.string().optional(), branch: external_exports.string() }).passthrough().parse(
     JSON.parse(readFileSync6(file, "utf8"))
   );
-  if (record.worktree && realpathSync6(record.worktree) !== place.root || record.branch !== place.branch) throw new Error("Session worktree or branch changed");
+  if (record.worktree && realpathSync6(record.worktree) !== place.root) throw new Error("Session worktree changed");
   return place;
 }
 function readWriterSummary(worktree) {
@@ -5238,7 +5238,8 @@ function git2(cwd, args) {
 }
 function readLedger(place) {
   const ledger = ledgerSchema.parse(JSON.parse(readFileSync6(place.file, "utf8")));
-  if (ledger.worktree !== place.root || ledger.branch !== place.branch) throw new Error("Writer ledger does not belong to this session");
+  if (ledger.worktree !== place.root) throw new Error("Writer ledger does not belong to this worktree");
+  if (!ledger.active?.lease && existsSync4(join5(place.dir, "vibe-session.json"))) ledger.branch = place.branch;
   return ledger;
 }
 function save(place, ledger) {
@@ -5395,7 +5396,8 @@ var operationContextSchema = external_exports.object({
 }).strict();
 var mainSyncInputSchema = external_exports.object({
   context: operationContextSchema,
-  transactionId: external_exports.string().uuid().optional()
+  transactionId: external_exports.string().uuid().optional(),
+  remoteProofWorktree: external_exports.string().min(1).max(4096).optional()
 }).strict();
 var runEvidenceSchema = external_exports.object({ exitCode: external_exports.number().int(), log: external_exports.string().min(1), sha256: external_exports.string().length(64) }).strict();
 var capturedMainRunSchema = external_exports.object({
@@ -5407,12 +5409,15 @@ var capturedMainRunSchema = external_exports.object({
   reason: external_exports.string().min(1).max(512).optional()
 }).strict();
 var mainComparisonSchema = external_exports.object({
-  classification: external_exports.enum(["main-preexisting", "session-caused", "flaky", "machine-limited"]),
+  classification: external_exports.enum(["main-preexisting", "session-caused", "flaky", "machine-limited", "unverified"]),
   mainSha: commitSchema,
   sessionRuns: external_exports.array(runEvidenceSchema).min(1).max(2),
-  main: capturedMainRunSchema
+  main: capturedMainRunSchema,
+  reason: external_exports.string().min(1).optional(),
+  sourceRoots: external_exports.object({ branch: external_exports.string().min(1), main: external_exports.string().min(1) }).strict().optional(),
+  failures: external_exports.array(external_exports.object({ id: external_exports.string().min(1), assertion: external_exports.string().min(1) }).strict()).min(1).max(96).optional()
 }).strict();
-var ACCEPTED_FAILURES = /* @__PURE__ */ new Set(["main-preexisting", "machine-limited"]);
+var ACCEPTED_FAILURES = /* @__PURE__ */ new Set(["main-preexisting", "machine-limited", "unverified"]);
 var commandReceiptSchema = external_exports.object({
   argv: external_exports.array(external_exports.string()).min(1).max(256),
   bindings: external_exports.record(external_exports.string()).optional(),
@@ -5534,7 +5539,7 @@ var readinessStateSchema = external_exports.object({
 var mainSyncStateSchema = external_exports.union([readinessStateSchema, mainSyncReceiptSchema]);
 var sessionSchema = external_exports.object({
   worktree: external_exports.string().optional(),
-  branch: external_exports.string().regex(/^(?:vibe|prototype)\/[^\s]+$/),
+  branch: external_exports.string().min(1),
   slug: external_exports.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   status: external_exports.literal("active"),
   mode: external_exports.enum(["seeded", "blank"]).nullable(),

@@ -6,6 +6,7 @@ import path from "node:path";
 import test, { after } from "node:test";
 import { changedPaths, dispositionProblems, readVisualQaFindings, visualQaBodySection, visualQaFindingsProblems, visualQaRequired } from "./required-visual-qa.mjs";
 import { sessionBinding } from "./provider.mjs";
+import { comparisonStoryReader } from "./validation-diff.mjs";
 import { recordAcceptedCritic } from "./visual-critic-evidence.mjs";
 import { evidenceFingerprint } from "../../handoff/scripts/handoff-evidence.mjs";
 import { bindProviderInProcess } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
@@ -51,6 +52,42 @@ test("a repository that declares no UI paths needs no visual QA, and says why", 
   const verdict = visualQaRequired(null, ["apps/app/components/header.tsx", "src/App.tsx"]);
   assert.equal(verdict.required, false);
   assert.match(verdict.reason, /declares no UI paths/);
+});
+
+test("ISS-15838 play bodies and private play helpers do not require visual QA", () => {
+  const file = "apps/storybook/stories/header.stories.tsx";
+  const before = `import { within, oldQuery } from "./testing";
+const label = /^Header/;
+function query(canvas) { return oldQuery(within(canvas), label); }
+export default { title: "Header" };
+export const Default = { args: { title: "Header" }, play: ({ canvas }) => { query(canvas); } };
+`;
+  const after = before.replace(", oldQuery", "").replace("const label = /^Header/;\n", "")
+    .replace("oldQuery(within(canvas), label)", 'within(canvas).getByText("Header")')
+    .replace("query(canvas);", "await query(canvas);").replace("play: (", "play: async (");
+  const verdict = (source) => visualQaRequired(sessionBinding(null), [file], () => ({ before, after: source }));
+  // The async signature stays fixed in the patch under test.
+  const playOnly = after.replace("play: async (", "play: (").replace("await query(canvas);", "query(canvas).click();");
+  assert.equal(verdict(playOnly).required, false);
+  assert.equal(verdict(playOnly.replace('args: { title: "Header" }', 'args: { title: "New" }')).required, true);
+  assert.equal(verdict(playOnly.replace("args:", "render: () => <span />, args:")).required, true);
+  const rendersThroughQuery = (source) => source.replace("args:", "render: () => query(document.body), args:");
+  assert.equal(visualQaRequired(sessionBinding(null), [file], () => ({
+    before: rendersThroughQuery(before), after: rendersThroughQuery(playOnly),
+  })).required, true);
+});
+
+test("ISS-15838 verifies play-only exemption against the exact committed blobs", t => {
+  const { git, commit } = repo(t);
+  const file = "apps/storybook/stories/header.stories.tsx";
+  const story = 'export default { title: "Row" };\nexport const Row = { play: () => { verify("old"); } };\n';
+  const base = commit(file, story);
+  const play = commit(file, story.replace('"old"', '"new"'));
+  const visual = commit(file, story.replace("play:", "decorators: [decorate], play:"));
+  const ask = head => visualQaRequired(sessionBinding(null), [file], comparisonStoryReader(git, base, head)).required;
+  assert.equal(ask(play), false);
+  assert.equal(ask(visual), true);
+  assert.equal(ask("0".repeat(40)), true);
 });
 
 test("findings cover a head when their head has its tree and every touched finding has a disposition", (t) => {
@@ -143,7 +180,7 @@ test("AC-7 V-01 V-02 V-03: a capture ledger listing only rendered files passes f
     "a story, MDX and a fixture can change what a screen shows, so they stay required");
   const onlyTests = visualQaRequired(binding, ["apps/app/components/header.test.tsx", "apps/app/__tests__/header-setup.ts", "apps/app/NOTES.markdown"]);
   assert.deepEqual([onlyTests.required, onlyTests.reason, onlyTests.paths],
-    [false, "every changed file under the repository's UI paths is a test or Markdown file", []]);
+    [false, "every changed file under the repository's UI paths is a test, a play-only story change or a Markdown file", []]);
 });
 
 test("AC-7 V-04: an unexplained component file is still refused", (t) => {

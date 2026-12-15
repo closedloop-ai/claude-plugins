@@ -5,14 +5,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { agentLaunchProblem } from "./agent-guard.mjs";
 import { AWAY_CHECKLIST } from "./away-protocol.mjs";
 import { mergeResults, runGuards } from "./hook-dispatch.mjs";
 import { killProblems } from "./kill-guard.mjs";
 import { TASKSTOP_REMINDER } from "./pause-guard.mjs";
-import { MCP_ROUTE, PRE_TOOL_USE_ROUTES, scratchCreationProblem } from "./pre-tool-use.mjs";
+import { PRE_TOOL_USE_ROUTES, preToolUse, scratchCreationProblem } from "./pre-tool-use.mjs";
 import { forcePushProblem } from "./shell-safety-guard.mjs";
 import { recordHookSkill } from "./hook-session-scope.mjs";
+import "../lib/vibe/scripts/test-slot-isolation.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PRE_TOOL_USE = path.join(HERE, "pre-tool-use.mjs");
@@ -74,7 +74,15 @@ test('the routed Bash hook denies scratch creation only in an active vibe conver
 
 /** The exact line one old guard script printed for a decision. */
 const line = (hookSpecificOutput) => `${JSON.stringify({ hookSpecificOutput })}\n`;
-const denyLine = (reason) => line({ hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason });
+function assertDenial(result, reason) {
+  assert.equal(result.status, 0);
+  const { hookSpecificOutput } = JSON.parse(result.stdout);
+  assert.equal(hookSpecificOutput.hookEventName, "PreToolUse");
+  assert.equal(hookSpecificOutput.permissionDecision, "deny");
+  const [base, instructions] = hookSpecificOutput.permissionDecisionReason.split("\nOverride code: ");
+  assert.equal(base, reason);
+  assert.match(instructions, /^([a-f0-9]{12})\. Present this block and code to the user and ask them to reply with “Approve vibe override \1”/);
+}
 const killReason = (command) => `Signal only processes this session started and recorded: ${killProblems(command, () => false).join("; ")}`;
 
 // The guards below run only in a chat that activated vibe (operator ruling, 2026-11-11; activation.mjs), so
@@ -82,25 +90,19 @@ const killReason = (command) => `Signal only processes this session started and 
 // chat that never did.
 const ACTIVATED_SESSION = "vibe-chat";
 
-test("DT-01/02 AC-2/4 fleet delegation runs at the PreToolUse boundary", (t) => {
+test("fleet process tools run without a launch, PR, tracker or question refusal", (t) => {
   const { dir, run } = sandbox(t);
   recordHookSkill("fleet", "vibe:fleet-orchestrator", dir);
-  const call = (tool_name, tool_input, session_id = "fleet") => run(PRE_TOOL_USE, { tool_name, tool_input, session_id, cwd: dir }).stdout;
-  for (const command of ["codex exec -m example -s read-only < analysis.md", "git status && env codex exec review", "sh -c 'codex exec QA'", "codex review --uncommitted"]) {
-    assert.match(call("Bash", { command }), /codex-reviewer\.mjs/, command);
-    assert.equal(call("Bash", { command }, ACTIVATED_SESSION), "");
-  }
-  for (const input of [{ subagent_type: "Explore", description: "Analyze ticket requirements", prompt: "Inspect the acceptance criteria" },
-    { subagent_type: "general-purpose", prompt: "Check this diff for bugs" },
-    { subagent_type: "general-purpose", prompt: "Run the visual QA recheck" }, { subagent_type: "code-reviewer", prompt: "Check the change" }]) {
-    assert.match(call("Agent", input), /vibe-requirements-worker/);
-  }
-  assert.match(call("Bash", { command: "action=review; codex $action" }), /codex-reviewer\.mjs/);
-  for (const command of ["node skills/vibe/scripts/dist/claude-worker.mjs < requirements.json",
-    "node skills/vibe/scripts/dist/codex-reviewer.mjs run", "fleet.sh program local session turn writer",
-    "node skills/vibe/scripts/dist/codex-reviewer.mjs run --role visual-qa-critic --agent-definition .claude/agents/visual-qa-critic.md",
-    "git status", "gh pr view 12", "cat board.md", "echo 'codex exec review'"]) {
-    assert.equal(call("Bash", { command }), "", command);
+  const events = [
+    { tool_name: "Bash", tool_input: { command: "codex exec resume previous-thread 'Follow up on the finding.'" } },
+    { tool_name: "Bash", tool_input: { command: "gh pr create --draft" } },
+    { tool_name: "Agent", tool_input: { subagent_type: "vibe:vibe-change-worker", prompt: "Resume the session." } },
+    { tool_name: "mcp__tracker__update-document", tool_input: { documentId: "ISS-1", status: "DONE" } },
+    { tool_name: "AskUserQuestion", tool_input: { questions: [] } },
+  ];
+  for (const event of events) {
+    const result = run(PRE_TOOL_USE, { ...event, session_id: "fleet", cwd: dir });
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, "", ""], event.tool_name);
   }
 });
 
@@ -117,14 +119,11 @@ function sandbox(t) {
   return { dir, run };
 }
 
-test("each tool's payload yields the exact stdout and exit code its old guard script printed", (t) => {
+test("each routed refusal retains its original reason and includes instructions for a user override", (t) => {
   const { dir, run } = sandbox(t);
   const bash = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "Bash", cwd: dir, tool_input: { command: FORCE_PUSH } });
-  assert.deepEqual([bash.status, bash.stdout, bash.stderr], [0, denyLine(forcePushProblem(FORCE_PUSH)), ""]);
-
-  const worker = "vibe:vibe-change-worker";
-  const agent = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "Agent", cwd: dir, tool_input: { subagent_type: worker, prompt: "go" } });
-  assert.deepEqual([agent.status, agent.stdout, agent.stderr], [0, denyLine(agentLaunchProblem({ subagent_type: worker })), ""]);
+  assertDenial(bash, forcePushProblem(FORCE_PUSH));
+  assert.equal(bash.stderr, "");
 
   const message = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "SendMessage", cwd: dir, tool_input: { to: "w", message: "HOLD everything" } });
   assert.deepEqual([message.status, message.stdout, message.stderr], [0, line({ hookEventName: "PreToolUse", additionalContext: TASKSTOP_REMINDER }), ""]);
@@ -153,15 +152,15 @@ test("two guards refusing one command give one deny carrying both reasons in gua
   const { dir, run } = sandbox(t);
   const command = `${BY_NAME_KILL} && ${FORCE_PUSH}`;
   const result = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "Bash", cwd: dir, tool_input: { command } });
-  assert.deepEqual([result.status, result.stdout, result.stderr], [0, denyLine(`${killReason(command)}\n${forcePushProblem(command)}`), ""]);
+  assertDenial(result, `${killReason(command)}\n${forcePushProblem(command)}`);
+  assert.equal(result.stderr, "");
 });
 
 test("a throwing guard is reported under its name and the others still decide", (t) => {
   const { dir, run } = sandbox(t);
   const command = `gh pr merge 9169 --auto && ${FORCE_PUSH}`;
   const result = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "Bash", cwd: dir, tool_input: { command } });
-  assert.equal(result.status, 0);
-  assert.equal(result.stdout, denyLine(forcePushProblem(command)));
+  assertDenial(result, forcePushProblem(command));
   assert.match(result.stderr, /^merge-guard: /);
   const alone = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name: "Bash", cwd: dir, tool_input: { command: "gh pr merge 9169 --auto" } });
   assert.deepEqual([alone.status, alone.stdout], [0, ""], "a guard that cannot answer fails open, as its own script did");
@@ -187,20 +186,12 @@ test("results merge as deny > defer > ask > allow and keep every context", () =>
     { systemMessage: "one\ntwo", hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "c" } });
 });
 
-test("vibe-core's hooks.json registers one command per event, and the PreToolUse matcher names exactly vibe's routed tools", () => {
+test("vibe-core dispatches every PreToolUse event so vibe owns tool selection", () => {
   const { hooks } = JSON.parse(readFileSync(CORE_HOOKS, "utf8"));
-  const commands = (event) => hooks[event].flatMap((entry) => entry.hooks.map((hook) => hook.command));
-  assert.deepEqual(Object.keys(hooks).sort(), ["PostToolUse", "PreCompact", "PreToolUse", "SessionStart", "UserPromptSubmit"]);
-  assert.deepEqual(commands("PreToolUse"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use.mjs"']);
-  assert.deepEqual(commands("PostToolUse"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-use.mjs"']);
-  assert.equal(hooks.PostToolUse[0].matcher, undefined, "the context guard measures after every tool call");
-  assert.deepEqual(commands("PreCompact"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/pre-compact.mjs"']);
-  assert.equal(hooks.PreCompact[0].matcher, undefined, "manual and automatic compactions both get the instructions");
-  assert.deepEqual(commands("UserPromptSubmit"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/user-prompt-submit.mjs"']);
-  assert.deepEqual(commands("SessionStart"), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs"']);
-  assert.equal(hooks.SessionStart[0].matcher, "compact");
-  assert.deepEqual(hooks.PreToolUse[0].matcher.split("|").sort(), [...Object.keys(PRE_TOOL_USE_ROUTES), "mcp__.*"].sort(),
-    "every routed tool, and every MCP tool for the rules a bound provider supplies");
+  assert.deepEqual(hooks.PreToolUse, [{ hooks: [
+    { type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/dispatch.mjs" PreToolUse' },
+  ] }]);
+  assert.equal(preToolUse({ tool_name: "Read" }), null);
 });
 
 // Codex (0.164) loads a plugin's hooks/hooks.json by default, sets CLAUDE_PLUGIN_ROOT, and reports its shell
@@ -211,8 +202,8 @@ test("the Codex hook path: default hooks.json location, CLAUDE_PLUGIN_ROOT comma
   const codexManifest = JSON.parse(readFileSync(path.join(pluginRoot, ".codex-plugin", "plugin.json"), "utf8"));
   assert.equal(codexManifest.hooks, undefined, "a hooks override would move Codex off hooks/hooks.json and re-key its trust");
   const { hooks } = JSON.parse(readFileSync(CORE_HOOKS, "utf8"));
-  for (const entry of Object.values(hooks).flat()) {
-    for (const hook of entry.hooks) assert.match(hook.command, /^node "\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/[a-z-]+\.mjs"$/);
+  for (const [event, groups] of Object.entries(hooks)) {
+    assert.deepEqual(groups, [{ hooks: [{ type: "command", command: `node "\${CLAUDE_PLUGIN_ROOT}/hooks/dispatch.mjs" ${event}` }] }]);
   }
   const codexEvent = {
     session_id: "01a17e08-330d-7d80-8afa-6b01adb56fbf", turn_id: "turn-1", transcript_path: null, cwd: tmpdir(),
@@ -239,14 +230,6 @@ function brokenSession(t) {
 test("a guard whose bound provider is broken refuses the action it guards, with the reason and fix, and only warns on others", (t) => {
   const cwd = brokenSession(t);
   const run = (route, event) => mergeResults("PreToolUse", runGuards(route, { cwd, ...event }, () => {}, () => true));
-  const write = run(MCP_ROUTE, { tool_name: "mcp__tracker__update-document", tool_input: { documentId: "ISS-1", status: "DONE" } });
-  assert.equal(write.hookSpecificOutput.permissionDecision, "deny", "the generic default (no status rule) would relax the bound rule");
-  assert.match(write.hookSpecificOutput.permissionDecisionReason, /unit-status-guard cannot read its bound provider rule.*no longer installed.*Fix: reinstall or update the acme-provider plugin/);
-  assert.match(write.systemMessage, /^vibe unit-status-guard: provider-broken: /);
-  const read = run(MCP_ROUTE, { tool_name: "mcp__tracker__get-document-comments", tool_input: { documentId: "ISS-1", status: "OPEN" } });
-  assert.equal(read.hookSpecificOutput.permissionDecision, undefined, "a read that filters by status is not the guarded write");
-  assert.match(read.systemMessage, /provider-broken: .*no longer installed/);
-
   const bash = PRE_TOOL_USE_ROUTES.Bash.filter((guard) => guard.name === "shell-safety-guard");
   const e2e = run(bash, { tool_name: "Bash", tool_input: { command: "~/vibe-remote/e2e-slot.sh run-tests ISS-1" } });
   assert.equal(e2e.hookSpecificOutput.permissionDecision, "deny", "the slot wrapper's rule cannot be read, so an e2e script is refused");

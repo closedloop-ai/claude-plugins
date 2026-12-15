@@ -152,7 +152,8 @@ test('each machine keeps its own band and failure count, so one machine failing 
     const snap = (...lines) => lines.join('\n');
     let previous = snap(ok('local', '00'), ok('remote', '00'));
     const step = (current) => { const events = watchUsageEvents(dir, previous, current); previous = current; return events; };
-    assert.deepEqual(step(snap(fail('local', '01'), ok('remote', '01'))), [], 'one failure is quiet');
+    assert.deepEqual(step(snap(`${ok('local', '00')} failed=2026-11-24T08:01:00Z`, ok('remote', '01'))), [],
+      'one failure with a cached reading is quiet');
     assert.deepEqual(step(snap(fail('local', '02'), ok('remote', '02'))), ['> claude-usage local unreadable READFAIL consecutive=2']);
     assert.deepEqual(step(snap(fail('local', '03'), ok('remote', '03', 'under60%'))),
       ['< claude-usage remote session=under80% week=under40%', '> claude-usage remote session=under80% week=under60%'],

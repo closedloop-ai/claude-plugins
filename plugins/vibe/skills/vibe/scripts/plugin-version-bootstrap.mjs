@@ -8,13 +8,13 @@
 // command; a bare `update` refuses. Nothing is recorded, because the record modules
 // are what is missing; the next check after the install records as usual.
 
-import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { Layout, pluginInstall } from "../../../shared/plugin-roots.mjs";
 import { VIBE_CORE_ID, vibeCoreProblem, VIBE_CORE_INSTALL } from "../../../shared/vibe-core.mjs";
 import { findCli } from "./plugin-cli.mjs";
 import { codexHookApproval, HookApproval, hookApprovalLine } from "./vibe-core-hooks.mjs";
+import { pluginUpdateProblem, updateCommandText } from "./plugin-update-command.mjs";
 
 export const Choice = Object.freeze({ Update: "update", Proceed: "proceed" });
 export const Connection = Object.freeze({ Connected: "connected", NotConnected: "not-connected" });
@@ -22,7 +22,6 @@ export const Connection = Object.freeze({ Connected: "connected", NotConnected: 
 const CLAUDE = "claude";
 const CODEX = "codex";
 const LABEL = Object.freeze({ [CLAUDE]: "Claude Code", [CODEX]: "Codex" });
-const UPDATE_TIMEOUT_MS = 180_000;
 const OPTIONS = Object.freeze({
   runtime: { type: "string" }, choice: { type: "string" }, by: { type: "string" }, connection: { type: "string", multiple: true },
   "skill-listed": { type: "string" }, state: { type: "string" }, worktree: { type: "string" }, conversation: { type: "string" },
@@ -113,19 +112,14 @@ function setupBlock(harness, problem, connections, fix) {
 
 /** Runs the add command and reports it in update's usual shape; in Codex, names an approval the new hooks need. */
 async function addVibeCore(harness, cli, fix) {
-  let reason = null;
-  try {
-    execFileSync(fix[0], fix.slice(1), { encoding: "utf8", timeout: UPDATE_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
-  } catch (error) {
-    reason = `${fix.slice(0, 4).join(" ")} failed: ${String(error.stderr || error.message).trim().split("\n")[0]}`;
-  }
+  const reason = pluginUpdateProblem(fix, { codex: harness === CODEX });
   const still = vibeCoreProblem();
   const updated = !reason && !still;
   const result = {
     status: updated ? "updated" : "failed",
     plugins: [{ harness, plugin: "vibe-core", before: null, after: updated ? "installed" : null, latest: null,
       status: updated ? "updated" : "not-updated", ...(updated ? {} : { reason: reason ?? still.message }) }],
-    restart: updated ? [harness] : [], commands: [fix.map((word) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word}'`)).join(" ")],
+    restart: updated ? [harness] : [], commands: [updateCommandText(fix)],
   };
   if (updated && harness === CODEX && cli) {
     const approval = hookApprovalLine(await codexHookApproval(cli, path.resolve(".")));

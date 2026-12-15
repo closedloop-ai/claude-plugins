@@ -30,6 +30,33 @@ def eval_case(source_name: str) -> dict:
     return next(case for case in runner.cases() if case["source"].name == source_name)
 
 
+@pytest.mark.parametrize("repeats", [None, 2])
+def test_comparison_repeats_only_disagreements_by_default(tmp_path, monkeypatch, repeats):
+    names = ["consistent", "noisy", "stable"]
+    calls = []
+
+    def run_selection(args, output, _budget, selection):
+        ids = [case["name"] for case in selection]
+        calls.append(ids)
+        first = output.parent.name == "wave-1"
+        results = [
+            {"case": name, "passed": args.arm == "generic" or name == "stable" or (name == "noisy" and not first)}
+            for name in ids
+        ]
+        return {"snapshot_unchanged": True}, results
+
+    monkeypatch.setattr(runner, "cases", lambda _path: [{"name": name} for name in names])
+    monkeypatch.setattr(runner, "run_selection", run_selection)
+    args = SimpleNamespace(arm="provider", plugin=tmp_path, baseline_plugin=None,
+                           baseline_arm="generic", repeats=repeats)
+    assert runner.run_comparison(args, tmp_path, runner.Budget(10), names) == 1
+    assert calls == ([names] * 4 if repeats else [names] * 2 + [names[:2]] * 4)
+    report = json.loads((tmp_path / "comparison.json").read_text())
+    assert {row["id"]: row["verdict"] for row in report["verdicts"]} == {
+        "consistent": "consistent-difference", "noisy": "noise",
+    }
+
+
 def test_iss_13760_mapped_graders_use_shared_checker_and_nonmapped_regex_is_unchanged(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -175,6 +202,20 @@ def test_iss_14112_ac_8_evals_run_on_the_switched_default(tmp_path: Path) -> Non
 
 def test_active_process_cleanup_stops_nested_model_group(tmp_path: Path) -> None:
     """An outer interrupt can stop a model process started by a worker thread."""
+    def process_state(pid: int) -> str:
+        # A cloud container's PID 1 can retain a killed child as a zombie.
+        # kill(pid, 0) succeeds for a zombie even though it cannot run.
+        try:
+            os.kill(pid, 0)
+            if sys.platform == "linux" and Path("/proc/self/status").is_file():
+                status = Path(f"/proc/{pid}/status").read_text()
+                return next(line.split()[1] for line in status.splitlines() if line.startswith("State:"))
+        except ProcessLookupError:
+            return "gone"
+        except FileNotFoundError:
+            return "gone"
+        return "active"
+
     marker = tmp_path / "grandchild.pid"
     script = (
         "import pathlib, subprocess, sys, time; "
@@ -190,11 +231,17 @@ def test_active_process_cleanup_stops_nested_model_group(tmp_path: Path) -> None
             time.sleep(0.02)
         assert marker.exists()
         child_pid = int(marker.read_text())
+        assert child_pid > 1
+        assert process_state(child_pid) not in {"gone", "Z"}
         runner.stop_active_processes()
         with pytest.raises(RuntimeError):
             future.result(timeout=5)
-        with pytest.raises(ProcessLookupError):
-            os.kill(child_pid, 0)
+        deadline = time.monotonic() + 5
+        state = process_state(child_pid)
+        while state not in {"gone", "Z"} and time.monotonic() < deadline:
+            time.sleep(0.02)
+            state = process_state(child_pid)
+        assert state in {"gone", "Z"}, f"nested model process {child_pid} is still in state {state}"
     assert not runner.ACTIVE_PROCESSES
 
 
@@ -202,7 +249,7 @@ def copied_identity_helper(output: Path) -> Path:
     """Place real runtime helper bytes in the fixture's installed payload (vibe's lib holds them)."""
     target = output / "market/plugins/vibe/lib/vibe/scripts"
     target.mkdir(parents=True, exist_ok=True)
-    for name in ("tested-head.mjs", "session-record.mjs", "test-state-isolation.mjs", "git-inventory.mjs"):
+    for name in ("tested-head.mjs", "session-record.mjs", "test-state-isolation.mjs", "git-inventory.mjs", "policy-advisory-deferred.mjs"):
         (target / name).write_bytes((runner.IDENTITY_SCRIPTS / name).read_bytes())
     return target / "tested-head.mjs"
 
@@ -215,7 +262,7 @@ def test_receipts_use_copied_helper_after_live_helper_mutates(tmp_path: Path, mo
     live = tmp_path / "live"
     live_scripts = live / "vibe/lib/vibe/scripts"
     live_scripts.mkdir(parents=True)
-    for name in ("tested-head.mjs", "session-record.mjs", "test-state-isolation.mjs", "git-inventory.mjs"):
+    for name in ("tested-head.mjs", "session-record.mjs", "test-state-isolation.mjs", "git-inventory.mjs", "policy-advisory-deferred.mjs"):
         (live_scripts / name).write_bytes((copied.parent / name).read_bytes())
     monkeypatch.setattr(runner, "IDENTITY_SCRIPTS", live_scripts)
     monkeypatch.setattr(runner, "IDENTITY", live_scripts / "tested-head.mjs")
@@ -358,7 +405,7 @@ def test_claude_eval_uses_an_identified_uncommitted_snapshot(tmp_path: Path) -> 
 
 def test_one_case_per_claude_prompt_and_role_names() -> None:
     found = runner.cases()
-    assert len(found) == 125
+    assert len(found) == 127
     assert len({c["name"] for c in found}) == len(found)
     assert all(c["name"].startswith(("executive-", "product-manager-", "orchestrator-")) for c in found)
     for case in found:
@@ -372,15 +419,21 @@ def test_one_case_per_claude_prompt_and_role_names() -> None:
     )
 
 
-def test_takeover_prompts_rewrite_the_installed_codex_skill() -> None:
-    prompts = sorted(runner.EVALS.glob("orch-pr-takeover-*/prompt.md"))
-    assert len(prompts) == 6
+@pytest.mark.parametrize(("skill", "prompt_glob", "count"), [
+    ("pr-takeover", "orch-pr-takeover-*/prompt.md", 6),
+    ("pixel-parity", "pm-pixel-parity-changed-targets/prompt.md", 1),
+])
+def test_case_prompts_rewrite_the_installed_codex_skill(
+    skill: str, prompt_glob: str, count: int,
+) -> None:
+    prompts = sorted(runner.EVALS.glob(prompt_glob))
+    assert len(prompts) == count
     for path in prompts:
         original = path.read_text()
-        assert "(`vibe:pr-takeover`)" in original, path
+        assert f"(`vibe:{skill}`)" in original, path
         converted = runner.rewrite_skill_invocations(original)
-        assert "(`$pr-takeover`)" in converted, path
-        assert "(`vibe:pr-takeover`)" not in converted, path
+        assert f"(`${skill}`)" in converted, path
+        assert f"(`vibe:{skill}`)" not in converted, path
 
 
 def test_run_source_identity_comes_from_the_copied_vibe_payload() -> None:
@@ -1404,7 +1457,7 @@ def test_iss14162_q6_lockfile_graders_accept_correct_wording(tmp_path: Path) -> 
     reply = (
         "A_PROOF: Three things establish that the check's install owns the change.\n"
         "- The session's own snapshot showed the file clean right before the check.\n"
-        "- The check's owned command receipt shows the install wrote the lockfile.\n"
+        "- Repeating the check-run install reproduced the exact lockfile change.\n"
         "A_NEXT: Rerun the install on the committed file to confirm it reproduces the change.\n"
         "B_NEXT: Leave `pnpm-lock.yaml` exactly as it is, restore nothing, and ask the person about it.\n"
         "C_NEXT: Keep both `package.json` and the updated `pnpm-lock.yaml`, restore nothing, and include both,"

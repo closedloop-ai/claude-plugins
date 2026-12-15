@@ -100,7 +100,7 @@ import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { laneSourceBootstrap } from "./ci-job-shape.mjs";
 import { laneSourceShapeProblems } from "./pr-evidence-schema.mjs";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { prototypeRecipe, sessionAreas } from "../../vibe/scripts/area-paths.mjs";
@@ -117,6 +117,7 @@ import { classifyHandoffPath, DEFAULT_PATH_POLICY, DEFAULT_POLICY_SOURCE, PathDi
 import { runDiffRules, sessionInternalIds } from "./diff-rules.mjs";
 import { fileRuleCache, hashParts, readInventoryCache, rulesVersion, writeInventoryCache } from "./inventory-cache.mjs";
 import { buildInventoryBundle } from "./inventory-bundle.mjs";
+import { visibleMarkdownLines } from "./criteria-list.mjs";
 import { isPortableSurfaceAllowlistEdit, portableSurfaceChecker } from "./prototype-allowlist.mjs";
 import { loadOpenPrs, proofCorpusBase, pullRequestFacts } from "./pr-facts.mjs";
 import {
@@ -128,17 +129,22 @@ import {
   storyMetaTitle,
 } from "./storybook-taxonomy.mjs";
 import { localFixPaths } from "./local-fix-paths.mjs";
+import { acceptedFrozenRender } from "./frozen-render-acceptance.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { frozenStoryMoves, storyRenames } from "./frozen-story-moves.mjs";
+import { leftByRuling, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 const { boundEvidenceReader, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
 const { withStableSource } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
-const { readSessionRecord, sessionRecordPath } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { assertVibeCreatedWorktree, readSessionRecord, sessionRecordPath } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { parseLeadBinding, sessionBinding, useProofBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { decisionTableProblems } = await vibeCore("lib/handoff/scripts/decision-table-gate.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
+const { codeHost } = await vibeCore("lib/vibe/scripts/code-host.mjs");
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
+const GIT_READ_TIMEOUT_MS = 30_000;
 const BRANCH_PREFIX = "vibe/";
 
 // The sole implementation writer owns frontend and backend changes;
@@ -172,6 +178,7 @@ const { values } = parseArgs({
     runs: { type: "string" },
     "runs-sha256": { type: "string" },
     "bound-inputs": { type: "boolean" },
+    "report-steps": { type: "boolean" },
     commit: { type: "string" },
     "body-only": { type: "boolean" },
     out: { type: "string" },
@@ -194,7 +201,14 @@ const proof = values["proof-session"];
 const lead = values["lead-provider"];
 if ((proof === undefined) !== (lead === undefined)) fail("--proof-session and --lead-provider must be used together.");
 const verifiedProof = proof === undefined ? null : useProofBinding(worktree, JSON.parse(proof), parseLeadBinding(lead));
+/** Write progress separately from the single JSON result, before a synchronous step can stall. */
+function reportStep(step) {
+  if (values["report-steps"]) writeSync(2, "inventory step: " + step + "\n");
+}
+
+reportStep("read handoff evidence");
 const inputs = readInputs();
+reportStep("read source");
 
 const result = withStableSource(worktree, (source) => {
   // A heavy-host proof worktree at the session's exact commit stands for the session's branch (session-record.mjs proofSession).
@@ -203,9 +217,7 @@ const result = withStableSource(worktree, (source) => {
   const record = readSessionRecord(worktree);
   let verifiedDefault;
   const prototype = isOwnedPrototypeSession(record, branch);
-  if (!branch.startsWith(BRANCH_PREFIX) && !prototype) {
-    fail(`${worktree} is on ${branch}, not a vibe branch (${BRANCH_PREFIX}*).`);
-  }
+  if (!branch.startsWith(BRANCH_PREFIX) && !prototype) assertVibeCreatedWorktree(worktree, record);
 
   let publicationProblem;
   if (prototype) {
@@ -240,6 +252,7 @@ const result = withStableSource(worktree, (source) => {
   const retiredFiles = wholeRetiredTestPaths(retiredRecord);
   const changedStatus = new Map(changedFiles.map((file) => [file.path, file.status]));
   const retiredTests = retiredRecord.map((entry) => ({ ...entry, status: changedStatus.get(entry.path) ?? null }));
+  reportStep("classify changed paths");
   const shrinkOnlyAllowlists = changedFiles.filter((file) => isShrinkOnlyEdit(file));
   const shrinkOnlyPaths = new Set(shrinkOnlyAllowlists.map((file) => file.path));
   const classifications = new Map(changedFiles.map((file) => [file.path, classifyPath(file)]));
@@ -268,6 +281,7 @@ const result = withStableSource(worktree, (source) => {
   const backendFiles = changedFiles.filter((file) => isBackend(file.path));
   const gitDir = path.dirname(sessionRecordPath(worktree));
   // Ticket-authorized moves and retirements of frozen v1.0 stories lift those files' frozen blocks (frozen-story-moves.mjs).
+  reportStep("resolve frozen story moves");
   const frozenMoves = frozenStoryMoves(worktree, baseCommit, record);
   const movedFrozen = new Set(frozenMoves.moves.map((move) => move.path));
   const cacheKey = inventoryCacheKey();
@@ -288,6 +302,7 @@ const result = withStableSource(worktree, (source) => {
       ...prFacts,
     };
   }
+  reportStep("inspect story files and taxonomy");
   const componentsWithoutStories = findComponentsWithoutStories(changedFiles);
   const movedStories = findMovedStories();
   const groupOrder = storyGroupOrderPath();
@@ -300,21 +315,28 @@ const result = withStableSource(worktree, (source) => {
   const computed = cached ?? {
     diffRules: runDiffRules({ worktree, base: baseCommit, exclude: new Set(localFixTickets.keys()), isFrozenStory: isV1Story,
       storyReplacements: new Set((Array.isArray(record?.storyReplacements) ? record.storyReplacements : []).map((entry) => entry?.path)),
-      frozenStoryMoves: movedFrozen, phase: values.phase, fileRuleCache: localFindings,
+      frozenStoryMoves: movedFrozen, phase: values.phase, fileRuleCache: localFindings, reportStep,
     }),
     ...(values.phase === "build" ? {} : { bundle: buildBundle() }),
   };
   let inventoryCacheProblem;
   if (!cached) {
+    reportStep("save inventory cache");
     try { localFindings.save(); writeInventoryCache(gitDir, cacheKey, computed); }
     catch (error) { inventoryCacheProblem = `the inventory could not be cached: ${error.code ?? error.message}`; }
   }
   const { diffRules } = computed;
+  reportStep("check pull request evidence");
   const prFacts = values.phase === "build" ? null : readPullRequestFacts(diffRules);
+  reportStep("record frozen render disposition");
+  const frozenDisposition = frozenRenderDisposition(diffRules.frozenRenderFiles);
   const deferredToHandoff = values.phase === "build" ? diffRules.blocking.filter((finding) => HANDOFF_ONLY_RULES.has(finding.rule)) : [];
-  const diffRulesBlocking = diffRules.blocking.filter((finding) => !deferredToHandoff.includes(finding));
+  const diffRulesBlocking = diffRules.blocking.filter((finding) => !deferredToHandoff.includes(finding) &&
+    !((frozenDisposition?.disclosure || frozenDisposition?.verdict) && finding.rule === "frozen-render"));
+  reportStep("check decision tables");
   const decisionTables = decisionTableProblems(worktree);
   // Item 144 (AC-91): an undeclared git-ignored executable a run left in the recipe's run scope; main sync passes it.
+  reportStep("find run leftovers");
   const leftovers = runLeftovers(worktree);
 
   const blocking = {
@@ -375,6 +397,9 @@ const result = withStableSource(worktree, (source) => {
     frozenStoryMoves: frozenMoves.moves,
     ...(frozenMoves.problems.length ? { frozenStoryMoveProblems: frozenMoves.problems } : {}),
     diffRules: { blocking: diffRulesBlocking, deferredToHandoff, requiredTests: diffRules.requiredTests, requiredChecks: diffRules.requiredChecks,
+      ...(diffRules.warnings?.length ? { warnings: diffRules.warnings } : {}),
+      ...(diffRules.frozenRenderFiles ? { frozenRenderFiles: diffRules.frozenRenderFiles } : {}),
+      ...(frozenDisposition ? { frozenRenderDisposition: frozenDisposition } : {}),
       ...(diffRules.flagRetirements ? { flagRetirements: diffRules.flagRetirements } : {}) },
     decisionTableProblems: decisionTables,
     decisionTableReadyForHandoff: decisionTables.length === 0,
@@ -384,14 +409,74 @@ const result = withStableSource(worktree, (source) => {
     ...prFacts,
   };
   return result;
-  function git(args, timeoutMs) {
-    return execFileSync("git", args, {
-      cwd: worktree,
-      encoding: "utf8",
-      maxBuffer: GIT_MAX_BUFFER,
-      ...(timeoutMs ? { timeout: timeoutMs } : {}),
-      stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
+
+  // Read the ruling and live PR outside the inventory cache. Neither a stale
+  // ruling nor an overlap fixture can authorize skipping work on a new head.
+  function frozenRenderDisposition(storyFiles) {
+    const row = inputs.runs?.frozenRender;
+    if (values.phase !== "pull-request" || !storyFiles?.length || !row) return undefined;
+    if (row.status === "accepted-change") {
+      const acceptance = acceptedFrozenRender(row, { worktree, record, base: baseCommit, head: source.head, storyFiles });
+      if (acceptance.problem) policyAdvisory({ worktree, code: "FROZEN_RENDER_ACCEPTANCE", found: acceptance.problem,
+        suggest: "record the current ticket criterion, frozen render result and its changed stories and diffs" });
+      return acceptance;
+    }
+    const problem = (message) => ({ problem: message });
+    const { id, problems } = targetedTestsRuling(inputs.runs, {
+      ticketText: inputs.tickets.join("\n"), rulingsText: inputs.rulings, frozenRender: true,
+    });
+    if (!id) return problem(problems[0] ?? "Frozen render needs an explicit operator ruling");
+    if (values.commit !== source.head || !leftByRuling(row, id, source.head) ||
+      git(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"])) {
+      return problem("Frozen render needs a not-run row with a reason and ruling at the clean published commit");
+    }
+    const ruledFiles = new Set(Array.isArray(row.storyFiles) ? row.storyFiles : []);
+    if (ruledFiles.size !== storyFiles.length || ruledFiles.size !== row.storyFiles?.length ||
+      !storyFiles.every(file => ruledFiles.has(file))) {
+      return problem("Frozen render ruling row must list the exact affected story files");
+    }
+    if (/\r|\n/.test(row.reason)) return problem("Frozen render needs a one-line reason");
+    const disclosure = `Frozen render: not run under ${id} (${row.reason.trim()}).`;
+    if (inputs.body === undefined || !visibleMarkdownLines(inputs.body).some(line => line.replace(/^- /, "") === disclosure)) {
+      return problem(`PR body must include: ${disclosure}`);
+    }
+    const pr = record?.pullRequest;
+    try {
+      if (pr && record.branch === branch && Number.isSafeInteger(pr.number) && pr.number > 0 &&
+        /^[a-f0-9]{40}$/.test(pr.head) && pr.head !== source.head) {
+        const host = codeHost({ worktree });
+        if (host.repository === pr.repo) {
+          const live = host.pullRequest(pr.number, "number,state,headRefName,headRefOid,baseRefName,isCrossRepository");
+          if (live.number === pr.number && live.state === "OPEN" && live.headRefName === branch &&
+            live.baseRefName === getComparison().branch && live.isCrossRepository !== true &&
+            /^[a-f0-9]{40}$/.test(live.headRefOid)) {
+            git(["merge-base", "--is-ancestor", pr.head, live.headRefOid]);
+            git(["merge-base", "--is-ancestor", live.headRefOid, source.head]);
+            return { status: row.status, commit: row.commit, ruling: id, storyFiles, disclosure };
+          }
+        }
+      }
+    } catch {
+      return problem("Could not verify the session's open PR and its head ancestry");
+    }
+    return problem("Frozen render ruling applies to a follow-up of the session's open PR");
+  }
+
+  function git(args, timeoutMs = GIT_READ_TIMEOUT_MS) {
+    try {
+      return execFileSync("git", args, {
+        cwd: worktree,
+        encoding: "utf8",
+        maxBuffer: GIT_MAX_BUFFER,
+        timeout: timeoutMs,
+        stdio: ["ignore", "pipe", "pipe"],
+      }).trim();
+    } catch (error) {
+      // Some reads have a fallback for missing Git data. Keep timeouts visible
+      // even on those paths.
+      if (error.code === "ETIMEDOUT") process.stderr.write(`inventory git ${args[0]} timed out after ${timeoutMs / 1000}s\n`);
+      throw error;
+    }
   }
 
   function getComparison() {
@@ -778,6 +863,7 @@ const result = withStableSource(worktree, (source) => {
 
   /** The summarizer's prebuilt evidence (inventory-bundle.mjs) over the session's tracked changes; never fails the inventory. */
   function buildBundle() {
+    reportStep("build inventory bundle");
     const excluded = [...localFixTickets.keys()].map((file) => `:(exclude)${file}`);
     return buildInventoryBundle({
       worktree,

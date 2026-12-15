@@ -10,6 +10,7 @@ import path from "node:path";
 import { isEntryPoint } from "../shared/plugin-roots.mjs";
 import { localPlanPaths } from "../lib/vibe/scripts/session-artifact-paths.mjs";
 import { localPlanArguments } from "../lib/vibe/scripts/local-plan-arguments.mjs";
+import { applyHookOverride } from "./hook-override.mjs";
 
 const protectedDirectories = new Set([
   ".git", ".claude", ".vscode", ".idea", ".husky", ".cargo",
@@ -158,22 +159,25 @@ function runsLocalPlans(word, cwd, unresolvedCwd) {
 }
 
 /**
- * `local-plans.mjs write` replaces a session's table or plan at the worktree it is given, so it is admitted only when
- * exactly one literal `--worktree` resolves to this session's own worktree; anything else fails closed.
+ * `local-plans.mjs write` replaces a session's table or plan, and `append` extends its change log, at the worktree it is
+ * given, so each is admitted only when exactly one literal `--worktree` resolves to this session's own worktree; anything
+ * else fails closed. Returns the refused subcommand, or null.
  */
 function foreignLocalPlansWrite(root, cwd, unresolvedCwd, words) {
   const at = words.findIndex((word) => runsLocalPlans(word, cwd, unresolvedCwd));
-  if (at < 0) return false;
+  if (at < 0) return null;
+  let command = "write";
   try {
     const { positionals, values, tokens } = localPlanArguments(words.slice(at + 1));
-    if (positionals[0] !== "write") return false;
+    command = positionals[0];
+    if (command !== "write" && command !== "append") return null;
     const value = values.worktree;
     const count = tokens.filter((token) => token.kind === "option" && token.name === "worktree").length;
-    if (count !== 1 || !value || /[$*?`]/.test(value) || value.startsWith("~")) return true;
-    if (unresolvedCwd && !path.isAbsolute(value)) return true;
-    return realpathSync(path.resolve(cwd, value)) !== realpathSync(root);
+    if (count !== 1 || !value || /[$*?`]/.test(value) || value.startsWith("~")) return command;
+    if (unresolvedCwd && !path.isAbsolute(value)) return command;
+    return realpathSync(path.resolve(cwd, value)) === realpathSync(root) ? null : command;
   } catch {
-    return true;
+    return command;
   }
 }
 
@@ -203,9 +207,8 @@ function bashProtectedWrite(root, cwd, command) {
       }
       continue;
     }
-    if (foreignLocalPlansWrite(root, currentCwd, unresolvedCwd, [program ?? "", ...args])) {
-      return "local-plans.mjs write must name this session's own worktree";
-    }
+    const foreign = foreignLocalPlansWrite(root, currentCwd, unresolvedCwd, [program ?? "", ...args]);
+    if (foreign) return `local-plans.mjs ${foreign} must name this session's own worktree`;
     const decisionFor = (target, allowOwnSessionFiles = true) => {
       if (unresolvedCwd && !path.isAbsolute(target)) return unresolvedReason;
       return protectedWrite(root, currentCwd, target, { allowOwnSessionFiles }) ? protectedReason : null;
@@ -246,6 +249,13 @@ function permissionDeny(reason) {
 
 /** Return a decision only for a positive protected-write classification. */
 export function protectedWriteDecision(event, root) {
+  // This hook belongs to the unattended Claude writer. Verified approvals
+  // authorize only its exact call and never ask for a terminal prompt here.
+  return applyHookOverride(event, classifyProtectedWrite(event, root),
+    { runtime: "claude", interactive: false, worktree: root, allowClaudeTool: true });
+}
+
+function classifyProtectedWrite(event, root) {
   if (!event || typeof event !== "object" || typeof event.cwd !== "string") throw new Error("invalid hook event");
   const eventName = event.hook_event_name;
   const tool = event.tool_name;

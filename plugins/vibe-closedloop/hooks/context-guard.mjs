@@ -18,7 +18,7 @@
 // flushAtPercent of the window the model is told, once per compaction cycle, to
 // bring the program's state files current (with no window, at each step of growth).
 // PreCompact (compactionInstructions): Claude Code uses the hook's stdout as the
-// summary's instructions, so the summary leaves out what those files hold.
+// summary's instructions, so it puts the reload first and leaves out saved state.
 //
 // Context = input + cache read + cache write tokens of the latest assistant
 // request. Only sessions that loaded fleet-orchestrator, never a subagent's tool
@@ -36,12 +36,11 @@ import { resolveWorkDir } from "../lib/codex-fleet-monitor/scripts/work-dir.mjs"
 import { bindChat, programFor, unboundLine, validChat } from "../lib/fleet-orchestrator/scripts/chat-binding.mjs";
 import { contextGuardConfig, defaultHome, FLEET_HOME_SCRIPT, PROGRAM_READING } from "../lib/fleet-orchestrator/scripts/fleet-home.mjs";
 import { autoCompactWindowTokens } from "../skills/vibe/scripts/session-context.mjs";
-import { vibeSkillOf } from "../shared/plugin-roots.mjs";
+import { claudeLoadedSkills } from "./skill-transcript.mjs";
 import { vibeScriptPath } from "../shared/vibe-install.mjs";
 import { hookStatePath } from "./hook-session-scope.mjs";
 
 const SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
-const ORCHESTRATOR_BASE_LINE = /^Base directory for this skill: [^\n]*\/skills\/fleet-orchestrator$/;
 const USAGE_WINDOWS = [256 * 1024, 2 * 1024 * 1024, 8 * 1024 * 1024];
 const WINDOW_VARIABLE = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 
@@ -62,13 +61,14 @@ export function compactionInstructions(event, env = process.env) {
     if (!dirs?.programDir) return null;
     const { programDir, home } = dirs;
     return [
-      "This chat is a vibe fleet-orchestrator chat. Its program state lives in files that vibe's SessionStart hook has the chat reread right after this compaction:",
+      "Make this the summary's FIRST next step: reload the fleet-orchestrator skill, run `fleet-home.mjs resume` and read every READ file in order, then follow the program's handover reload steps. Only then resume the last task.",
+      "Program state is saved in:",
       ...PROGRAM_READING.map((name) => `- ${path.join(programDir, name)}`),
       `- ${path.join(home, "lessons.md")} and ${path.join(home, "standing-rulings.md")}`,
       "Do not restate what those files hold (program history, the board, recorded rulings, lessons). Keep the summary short, and keep only:",
-      "- every question to the operator that is still open, word for word;",
+      "- every open operator question, with its number and exact wording;",
       "- every operator ruling not yet written to rulings.md, quoted with who said it and when;",
-      "- the name of every live worker, session, watcher and background job, with what it is doing and where its output goes;",
+      "- every live worker, session, watcher and background job, with its work and output location, plus worker thread IDs and heads;",
       "- every promise made to the operator that is not yet kept.",
     ].join("\n");
   } catch {
@@ -198,19 +198,7 @@ function isOrchestratorLoad(line) {
   } catch {
     return false;
   }
-  if (entry?.isSidechain === true) return false;
-  const content = entry?.message?.content;
-  if (entry?.type === "assistant") {
-    return Array.isArray(content) && content.some((block) => block?.type === "tool_use" && block.name === "Skill" && vibeSkillOf(block.input?.skill) === "fleet-orchestrator");
-  }
-  if (entry?.type !== "user" || entry.isMeta !== true) return false;
-  return entryTexts(content).some((text) => ORCHESTRATOR_BASE_LINE.test(text.split("\n", 1)[0]));
-}
-
-function entryTexts(content) {
-  if (typeof content === "string") return [content];
-  if (!Array.isArray(content)) return [];
-  return content.filter((block) => block?.type === "text" && typeof block.text === "string").map((block) => block.text);
+  return claudeLoadedSkills(entry).some(({ name }) => name === "fleet-orchestrator");
 }
 
 /** Input + cache read + cache write tokens of the latest main-thread assistant request in `file`, or null. */

@@ -41,8 +41,11 @@ def test_update_names_and_migrates_the_sessions_it_strands() -> None:
     assert "Its `sessions` names each vibe session whose writer was bound to the release it replaced" in text
     assert "`on-resume` is migrated when that session resumes" in text
     script = skill_split.read(VIBE / "scripts" / "plugin-version.mjs")
-    assert "export function writersBoundBefore(" in script
-    assert "export function migrateStrandedWriters(" in script
+    export = 'export { migrateStrandedWriters, StrandedMigration, writersBoundBefore } from "./plugin-writer-migration.mjs";'
+    assert export in script
+    migration = skill_split.read(VIBE / "scripts" / "plugin-writer-migration.mjs")
+    assert "export function writersBoundBefore(" in migration
+    assert "export function migrateStrandedWriters(" in migration
 
 
 def test_migrate_documents_its_capability_set_and_keeps_the_recorded_one() -> None:

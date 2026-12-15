@@ -89,8 +89,8 @@ export function createClaudeEvalIsolation(root: string, claudeExecutable: string
 const CLAUDE_EVAL_PILLOW = "Pillow==11.3.0";
 
 /**
- * sha256 of every Pillow 11.3.0 CPython macOS wheel (cp39 to cp314, arm64 and
- * x86_64), from https://pypi.org/pypi/Pillow/11.3.0/json. pip installs with
+ * SHA-256 pins for the Pillow 11.3.0 CPython macOS and glibc Linux wheels
+ * (cp39 to cp314, arm64 and x86_64) listed at https://pypi.org/project/pillow/11.3.0/#files. pip installs with
  * --require-hashes, so a file whose digest is not listed here is refused.
  */
 const CLAUDE_EVAL_PILLOW_SHA256: readonly string[] = [
@@ -110,6 +110,22 @@ const CLAUDE_EVAL_PILLOW_SHA256: readonly string[] = [
   "f8a5827f84d973d8636e9dc5764af4f0cf2318d26744b3d902931701b0d46653", // cp314-cp314t-macosx_11_0_arm64
   "48d254f8a4c776de343051023eb61ffe818299eeac478da55227d96e241de53f", // cp39-cp39-macosx_10_10_x86_64
   "7aee118e30a4cf54fdd873bd3a29de51e29105ab11f9aad8c32123f58c8f8081", // cp39-cp39-macosx_11_0_arm64
+  "f1f182ebd2303acf8c380a54f615ec883322593320a9b00438eb842c1f37ae50", // cp310-cp310-manylinux_2_27_aarch64
+  "4445fa62e15936a028672fd48c4c11a66d641d2c05726c7ec1f8ba6a572036ae", // cp310-cp310-manylinux_2_27_x86_64
+  "643f189248837533073c405ec2f0bb250ba54598cf80e8c1e043381a60632f58", // cp311-cp311-manylinux_2_27_aarch64
+  "106064daa23a745510dabce1d84f29137a37224831d88eb4ce94bb187b1d7e5f", // cp311-cp311-manylinux_2_27_x86_64
+  "97f07ed9f56a3b9b5f49d3661dc9607484e85c67e27f3e8be2c7d28ca032fec7", // cp312-cp312-manylinux_2_27_aarch64
+  "676b2815362456b5b3216b4fd5bd89d362100dc6f4945154ff172e206a22c024", // cp312-cp312-manylinux_2_27_x86_64
+  "c37d8ba9411d6003bba9e518db0db0c58a680ab9fe5179f040b0463644bc9805", // cp313-cp313-manylinux_2_27_aarch64
+  "13f87d581e71d9189ab21fe0efb5a23e9f28552d5be6979e84001d3b8505abe8", // cp313-cp313-manylinux_2_27_x86_64
+  "1f85acb69adf2aaee8b7da124efebbdb959a104db34d3a2cb0f3793dbae422a8", // cp313-cp313t-manylinux_2_27_aarch64
+  "05f6ecbeff5005399bb48d198f098a9b4b6bdf27b8487c7f38ca16eeb070cd59", // cp313-cp313t-manylinux_2_27_x86_64
+  "41742638139424703b4d01665b807c6468e23e699e8e90cffefe291c5832b027", // cp314-cp314-manylinux_2_27_aarch64
+  "93efb0b4de7e340d99057415c749175e24c8864302369e05914682ba642e5d77", // cp314-cp314-manylinux_2_27_x86_64
+  "4c96f993ab8c98460cd0c001447bff6194403e8b1d7e149ade5f00594918128b", // cp314-cp314t-manylinux_2_27_aarch64
+  "41342b64afeba938edb034d122b2dda5db2139b9a4af999729ba8818e0056477", // cp314-cp314t-manylinux_2_27_x86_64
+  "092c80c76635f5ecb10f3f83d76716165c96f5229addbd1ec2bdbbda7d496e06", // cp39-cp39-manylinux_2_27_aarch64
+  "cadc9e0ea0a2431124cde7e1697106471fc4c1da01530e679b2391c37d3fbb3a", // cp39-cp39-manylinux_2_27_x86_64
 ];
 export const CLAUDE_EVAL_PILLOW_FAILED = "eval-claude-pillow-install-failed";
 

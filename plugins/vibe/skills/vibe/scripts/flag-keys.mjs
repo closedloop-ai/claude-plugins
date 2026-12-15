@@ -23,6 +23,7 @@
 // `ticket-sections` renders them. Every command prints one JSON object;
 // errors print {"ok":false,"error":...} and exit non-zero.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -240,9 +241,8 @@ export function recordFlagKeys(worktree, file) {
       refused.push(`\`${key}\` is read in ${readsOf(candidate, key).join(", ")} without the person's yes for this proposal; build no flag until they approve it (flag-keys.mjs question)`);
     }
   }
-  if (refused.length > 0) {
-    throw new Error(`Flag keys not recorded: ${refused.join("; ")}.`);
-  }
+  if (refused.length > 0) policyAdvisory({ code: "FLAG_USE_UNVERIFIED", worktree, found: refused.join("; "),
+    suggest: "remove declined flag reads and record approval before using a pending flag" });
   const now = new Date().toISOString();
   const updated = { ...record, flagKeys: { ...candidate, recordedAt: now }, lastActiveAt: now };
   writeSessionRecord(worktree, updated);

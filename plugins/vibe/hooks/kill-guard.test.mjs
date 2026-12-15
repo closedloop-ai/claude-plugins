@@ -182,3 +182,30 @@ test("a session reads its recorded process tree as pid, parent and elapsed time,
   assert.equal(printed.status, 0, printed.stderr);
   assert.match(printed.stdout, new RegExp(`^${child.pid} ${process.pid} [\\d:-]+\n$`));
 });
+
+test("osascript quit and hide use the same live PID ownership rule as kill", async (t) => {
+  const isOwn = pid => pid === 777;
+  const appPids = target => target === "Test Editor" ? [777] : [888];
+  const check = command => killProblems(command, isOwn, appPids);
+  assert.deepEqual(check(`osascript -e 'tell application "Test Editor" to quit'`), []);
+  assert.match(check(`osascript -e 'tell application id "com.example.editor" to quit'`).join(), /osascript.*not recorded/);
+  assert.match(check(`osascript -e 'tell application "System Events"' -e 'set visible of process "Other Editor" to false' -e 'end tell'`).join(), /osascript.*not recorded/);
+  assert.match(check(`osascript -e 'tell application "Other Editor"' -e 'quit' -e 'end tell'`).join(), /osascript.*not recorded/);
+  assert.deepEqual(check(`osascript -e'quit application "Test Editor"'`), []);
+  assert.match(check(`osascript <<'APPLESCRIPT'
+tell application "Other Editor" to quit
+APPLESCRIPT`).join(), /not recorded/);
+  assert.match(check(`osascript -l JavaScript -e 'Application("Other Editor").quit()'`).join(), /not recorded/);
+  assert.deepEqual(check(`osascript -e 'tell application "Other Editor" to get name'`), []);
+  assert.deepEqual(check(`osascript -e 'display dialog "quit or hide?"'`), []);
+  const { writeFileSync } = await import("node:fs");
+  const dir = mkdtempSync(path.join(tmpdir(), "vibe-osascript-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = path.join(dir, "control.applescript");
+  writeFileSync(script, 'tell application "Other Editor" to hide');
+  assert.match(check(`osascript "${script}"`).join(), /not recorded/);
+  writeFileSync(script, 'tell application "Other Editor" to get name');
+  assert.deepEqual(check(`osascript "${script}"`), []);
+  assert.notDeepEqual(killProblems(`osascript -e 'tell application "Test Editor" to quit'`, isOwn, () => [777, 888]), []);
+  assert.notDeepEqual(killProblems(`osascript -e 'tell application "Test Editor" to quit'`, isOwn, () => []), []);
+});

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { vibeRoot } from '../../../shared/vibe-install.mjs';
 import { commitAt } from './fixtures/e2e-lock-args.mjs';
 import { LoadBasis, loadedSkillEvidence } from './loaded-skill.mjs';
+import "./test-slot-isolation.mjs";
 
 const CLI = fileURLToPath(new URL('./fixtures/e2e-lock-cli.mjs', import.meta.url));
 const HELPERS = fileURLToPath(new URL('../../fleet-orchestrator/scripts/helpers.mjs', import.meta.url));

@@ -9,7 +9,7 @@ import { capturedFindings } from "../skills/vibe/scripts/fixtures/visual-qa-capt
 import { visualQaBodySection } from "../lib/vibe/scripts/required-visual-qa.mjs";
 import { recordAcceptedCritic } from "../lib/vibe/scripts/visual-critic-evidence.mjs";
 import { evidenceFingerprint } from "../lib/handoff/scripts/handoff-evidence.mjs";
-import { mergeCalls, mergeGuard, mergeProblem } from "./merge-guard.mjs";
+import { bitbucketMergeProblem, mergeCalls, mergeGuard, mergeProblem } from "./merge-guard.mjs";
 import { PRE_TOOL_USE_ROUTES } from "./pre-tool-use.mjs";
 import { activatedChat } from "./activation-test-support.mjs";
 import { recordedBinding } from "../lib/vibe/scripts/provider.mjs";
@@ -214,6 +214,52 @@ function uiBinding(t) {
     capabilities: ["tickets", "plans", "graph", "memory", "recipes"], root: path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../vibe-closedloop-provider") } }));
   return { worktree, binding: recordedBinding({ worktree }) };
 }
+
+test("ISS-15838 merge exempts a play-only change at the verified PR refs", t => {
+  const { worktree, binding } = uiBinding(t);
+  const file = "apps/storybook/stories/row.stories.tsx";
+  const story = 'export default { title: "Row" };\nexport const Row = { play: () => { verify("old"); } };\n';
+  mkdirSync(path.dirname(path.join(worktree, file)), { recursive: true });
+  const git = (...args) => {
+    const result = spawnSync("git", ["-C", worktree, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", ...args], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const commit = source => {
+    writeFileSync(path.join(worktree, file), source);
+    git("add", file);
+    git("commit", "-qm", "story");
+    return git("rev-parse", "HEAD");
+  };
+  const base = commit(story);
+  const play = commit(story.replace('"old"', '"new"'));
+  const render = commit(story.replace("play:", "args: { label: 'changed' }, play:"));
+  const verdict = (head, comparedHead = head, baseRef = base) => mergeProblem("gh pr merge 7 --squash", args => {
+    if (args[0] === "api") return "operator\n";
+    if (args.includes("files,changedFiles,headRefOid,body")) {
+      return JSON.stringify({ files: [{ path: file }], changedFiles: 1, headRefOid: head });
+    }
+    if (args.includes("baseRefOid,headRefOid")) {
+      if (baseRef instanceof Error) throw baseRef;
+      return JSON.stringify({ baseRefOid: baseRef, headRefOid: comparedHead });
+    }
+    return JSON.stringify({ author: { login: "operator" }, headRefName: "vibe/ui" });
+  }, { cwd: worktree, environment: {}, binding });
+  assert.equal(verdict(play), null);
+  assert.match(verdict(render), /visual QA is required/);
+  assert.match(verdict(play, render), /visual QA is required/);
+  assert.match(verdict(play, play, null), /visual QA is required/, "an old GitHub response without a base keeps the path-based verdict");
+  assert.match(verdict(play, play, new Error("HTTP 502")), /visual QA is required/, "a failed extra GitHub lookup keeps the path-based verdict");
+  git("remote", "add", "origin", "https://bitbucket.org/example/product.git");
+  const host = {
+    repository: "example/product",
+    identity: () => "operator",
+    pullRequest: () => ({ state: "OPEN", headRefOid: play, headRefName: "vibe/ui", author: { login: "operator" } }),
+    changedFiles: () => [file],
+  };
+  assert.match(bitbucketMergeProblem(host, { worktree, number: 7, expectedHead: play, environment: {} }),
+    /Bitbucket PR #7 merge refused: visual QA is required/, "a path-only Bitbucket response keeps the path-based verdict");
+});
 
 test("a pull request that changes UI paths is merged only with visual QA findings for its current head (a UI PR was reported ready with none)", (t) => {
   const { worktree, binding } = uiBinding(t);

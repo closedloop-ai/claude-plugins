@@ -12,11 +12,12 @@
 //   local-plans.mjs paths --worktree <path> [--request-id <id>]         the session's paths, as JSON
 //   local-plans.mjs write --worktree <path> --kind decision-table|plan [--request-id <id>] --from <file>
 //                                                                       store the session's own table or plan there
+//   local-plans.mjs append --worktree <path> --from <file>                append a section to the session's change log
 // The check prints {"ok","committedLocalPlans"} and exits 1 when a plan is committed. `paths` prints
 // {"ok","root","plans","plan","decisionTable","inWorktree"}: `plan` is `<plans>/<request-id>.md` (only with
 // --request-id) and `decisionTable` is `<decision tables>/<session slug>.md`.
 
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { localPlanArguments } from "../../../lib/vibe/scripts/local-plan-arguments.mjs";
@@ -90,6 +91,24 @@ export function writeLocalPlanFile(worktree, { kind, requestId = null, content }
   return target;
 }
 
+/** Append `content` as a section headed by the session's slug to the change log the gates read; no session is refused. */
+export function appendChangeLog(worktree, { content }) {
+  const record = readSessionRecord(worktree);
+  if (!record) throw new Error(`${worktree} has no vibe session.`);
+  const { file } = sessionChangeLog(worktree);
+  let existing = "";
+  try {
+    if (!lstatSync(file).isFile()) throw new Error(`${file} is not a regular file.`);
+    existing = readFileSync(file, "utf8");
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  const gap = existing && (existing.endsWith("\n") ? "\n" : "\n\n");
+  const slug = record.slug ?? path.basename(path.resolve(worktree));
+  appendFileSync(file, `${gap}## ${slug} ${new Date().toISOString()}\n\n${content.trimEnd()}\n`, { mode: 0o600 });
+  return file;
+}
+
 /** Whether `filePath` (repo-relative) is in the in-worktree plan folder `prefix`; never with no such folder. */
 export function isLocalPlanPath(filePath, prefix) {
   return Boolean(prefix) && (filePath === prefix.slice(0, -1) || filePath.startsWith(prefix));
@@ -108,18 +127,19 @@ if (isEntryPoint(import.meta.url)) {
   try {
     const { values, positionals, tokens } = localPlanArguments(process.argv.slice(2));
     if (!values.worktree) throw new Error("--worktree is required.");
-    if (positionals[0] === "write") {
+    if (positionals[0] === "write" || positionals[0] === "append") {
       const worktreeOptions = tokens.filter((token) => token.kind === "option" && token.name === "worktree");
       if (worktreeOptions.length !== 1 || realpathSync(values.worktree) !== realpathSync(git(process.cwd(), ["rev-parse", "--show-toplevel"]))) {
-        throw new Error("local-plans.mjs write must name this session's own worktree.");
+        throw new Error(`local-plans.mjs ${positionals[0]} must name this session's own worktree.`);
       }
       const conversation = harnessActor()?.id;
       if (conversation && belongsToAnotherSession(values.worktree, conversation)) {
-        throw new Error(`conversation ${conversation} belongs to another session; local-plans.mjs write is for this session's own.`);
+        throw new Error(`conversation ${conversation} belongs to another session; local-plans.mjs ${positionals[0]} is for this session's own.`);
       }
       if (!values.from) throw new Error("--from <file> is required.");
-      const written = writeLocalPlanFile(values.worktree, { kind: values.kind, requestId: values["request-id"] ?? null,
-        content: readFileSync(values.from, "utf8") });
+      const content = readFileSync(values.from, "utf8");
+      const written = positionals[0] === "append" ? appendChangeLog(values.worktree, { content })
+        : writeLocalPlanFile(values.worktree, { kind: values.kind, requestId: values["request-id"] ?? null, content });
       process.stdout.write(`${JSON.stringify({ ok: true, written })}\n`);
     } else if (positionals[0] === "paths") {
       process.stdout.write(`${JSON.stringify({ ok: true, ...localPlanPaths(values.worktree, { requestId: values["request-id"] ?? null }) })}\n`);

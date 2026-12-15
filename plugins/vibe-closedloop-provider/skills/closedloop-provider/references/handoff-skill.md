@@ -52,7 +52,7 @@ reviews, the Storybook work and the ticket worker's and PLN work that does not
 
 <!-- block: selected-tests -->
 (`code_tests_for`, the repo's related-test command where the graph has none,
-and e2e specs by reference), never a broad or full local suite. Backend changes add the two review passes, not a
+and e2e specs by reference), never a broad or full local suite. Backend changes keep the same scope rather than a
 <!-- end: selected-tests -->
 
 <!-- block: feature-docs -->
@@ -129,7 +129,7 @@ prototype sessions keep their canonical single design review instead.
 verification, audit the uncommitted candidate:
 `scripts/criteria-audit.mjs --ticket <body> --worktree "<wt>" --audit <audit> --matrix <matrix>`
 (add `--member <slug>=<body>` for each of the session's `memberTickets`, the other tickets a fleet unit delivers in this PR; their rows are `<slug>:AC-n`, and run rulings-check and rollout-gate for each member too)
-(a unit, meaning member tickets or a PRD, also passes `--prd <slug>=<PRD body>` and `--review <review.json>` for `scripts/unit-review.mjs`; `../fleet-orchestrator/references/ticket-units.md`, step 4, says what the review holds: a code review row and a visual QA capture per page and surface, from the visual QA pass below, and a `measured` row per list query. Send its `GAP <ticket> <criterion>` lines to the SAME writer, and to the person before anything is called ready)
+(a unit, meaning member tickets or a PRD, also passes `--prd <slug>=<PRD body>` and `--review <review.json>` for `scripts/unit-review.mjs`; `../fleet-orchestrator/references/ticket-units.md`, step 4, says what the review holds: a visual QA capture per page and surface, from the visual QA pass below, and a `measured` row per list query. Send its `GAP <ticket> <criterion>` lines to the SAME writer, and to the person before anything is called ready)
 (audit rows: `../vibe/references/spec-card.md`, "Audit rows";
 `../vibe/scripts/spec-card.mjs audit-skeleton` prints them)
 `node scripts/rulings-check.mjs --ticket <body> --record <QA record> --plan <each linked PLN's get-document JSON> --plan-body <its latest text>`
@@ -264,7 +264,7 @@ Its tree must match the accepted candidate.
 Then follow [Main-sync before publication](../vibe/references/environment.md#main-sync-before-publication)
 for handoff. `--prepare-main-sync` fetches fresh `origin/main`; when it stages a
 merge newer than step 5's reviewed pin, the SAME writer resolves it uncommitted
-and reruns affected review, verification, and all CI lanes. ROOT then records
+and runs affected verification and CI lanes. ROOT then records
 that staged result as an ordinary merge commit through `commit-worktree.mjs`.
 This is the one extra main-sync commit allowed after the reviewed feature commit;
 it brings in main and is not iteration. Only the settled committed merge tree
@@ -272,9 +272,9 @@ reaches the same actor's one `main-sync-inputs` pass and real
 `mainSyncValidation`. Its retained reports are never PASS, readiness is not test
 authority, and `requiredE2eComplete` remains a separate final-coverage gate.
 Every main sync is checked for capability removal, this one included. Use
-`qa-impact.mjs`, dispatch `vibe-guardrails-reviewer` for its check 13 on that
+`qa-impact.mjs`, check for capability removal on that
 merge, and rerun the inventory's `requiredChecks` on the merged tree before
-accepting it; a source change returns to the uncommitted review loop.
+accepting it; revalidate affected checks when the source changes.
 
 A result listing `mainPreexistingFailures` still has `publicationReady: true`:
 carry every entry to step 8's ticket worker as a Known main failure; never send
@@ -284,7 +284,7 @@ Dispatch `vibe-environment-worker` in redeploy mode with the accepted review,
 verification and check evidence. It runs the normal pre-push hook, pushes that
 exact commit, deploys it, and carries verified main-only failures to the ticket.
 If the pre-push hook refuses after the single local commit, the SAME writer
-fixes uncommitted source and reruns the affected review and verification. ROOT runs
+fixes uncommitted source and runs affected verification. ROOT runs
 `commit-worktree.mjs --worktree "<wt>" --amend` on that still-unpushed commit,
 then reruns the normal pre-push checks; it never creates a second repair commit.
 Once pushed, that commit is immutable in this flow. Any later required source fix

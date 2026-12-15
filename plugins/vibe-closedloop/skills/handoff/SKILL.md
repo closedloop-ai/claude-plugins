@@ -82,6 +82,9 @@ Handoff authors no tests without an explicit top-level test-authoring grant (`..
 The build loop is lean (`../vibe/references/quality-loop.md`, "Lean build
 loop"), so the guardrails and adversarial reviews, browser E2E, visual QA, logical QA and product-contract QA run here. Handoff opens a pull request only when the person asks for one ("A
 requested pull request" below), the one exception to the no-tests rule.
+The code reviewers work in one advisory team pass before the PR opens in step 9.
+Use the review and triage guidance below to prepare that team and its evidence.
+An additional code review pass requires the operator's explicit approval for that run.
 
 Harness notes match the `vibe` skill: in Codex invoke as `$handoff` and spawn
 plugin agents from `../../agents/<name>.md` with the file's body as the
@@ -132,8 +135,8 @@ or builds it under its usual rules. If
 it changed any file, re-run before the ticket is finished: step 3 (inventory
 and guardrails), step 4 when a component or story changed, step 5 (checks),
 step 5's final main-sync/pre-push candidate, then step 6's reviews and
-running-app verification (lighter: both reviewers; backend: one
-`workflow-code-review` pass). Only then may step 7 commit and publish. Only then does the answer go to `vibe-ticket-worker`.
+running-app verification. Carry the relevant source and test evidence into
+step 9's single code review team pass for a requested pull request. Only then may step 7 commit and publish. Only then does the answer go to `vibe-ticket-worker`.
 Before code, extend the same session decision table with the answer's source,
 row IDs, cross-request interactions and explicit Superseded decisions, and add
 the answer to its `## Acceptance Criteria` list
@@ -181,6 +184,8 @@ never answered with a branch to merge.
 > Read `references/handoff-pr.md` (block `requested-pull-request`) once the person has asked for a pull request, in the words above.
 
 ## 0. Pick the session
+
+For a follow-up, use the current branch of the owned worktree.
 
 Run `node ../vibe/scripts/vibe-sessions.mjs list` (it uses the checkout the
 vibe preflight remembered). Use the session whose worktree you are in. If you
@@ -276,30 +281,22 @@ and any migration), the backend checks when it did. If a later inventory run
 reports `backendChanged` true (a fix or a behavior answer added backend code),
 use the backend checks from then on and update the internal checklist.
 Its `serverOnly` true skips step 4, Desktop runs and visual QA (record why).
-The checklist stops immediately when `blocking.forbiddenPaths` is false
-(every `forbidden` or `outsideAllowed` path; only inventory-proven
-`shrinkOnlyAllowlists` entries are exempt) or `blocking.diffRulesClear` is
-false: each `diffRules` finding goes to the SAME writer, which fixes it or
-records the change log line it names. A `frozen-render` finding is settled
-only by one shell step that launches no agent:
-`node scripts/frozen-render-gate.mjs --repo <worktree>` fetches GitHub main. Run it
-as its own step, never inside `fleet.sh … slot heavy`: its builds take the
-heavy lock themselves. `FROZEN PASS` has already recorded the `Frozen render
-unchanged` line. On `FROZEN BLOCK`, read the cropped diff or the screenshots
-and play errors named in the blocking entries in `results.json`. A base-only
-play failure gets a longer render and play retry on the comparison base.
-For an entry marked `baseBrokenCandidate`, check the story and its dependencies
-against the branch diff. If the branch did not cause the failure, rerun the same
-gate with `--base-broken <story-id> --base-broken-reason "<code and evidence>"`.
-The gate accepts it only when the fresh run reproduces the base-only failure
-with identical pixels and records it as `base-broken`. Include that evidence
-in Engineering review. This path needs no operator override.
-`FROZEN BUSY` waits for available capacity on retry. `FROZEN ERROR` needs a setup fix. Nobody captures
-frozen stories any other way. The line names the session files it rendered
-and counts only while their story states and dependency inputs are
-unchanged. A later commit or main merge reruns it only when `qa-impact.mjs`
-names one of those states or the frozen-render dependency digest changes.
-On a host barred from heavy work, pin the comparison base and run
+A repository-protected path can enter the inventory when the ticket worker's latest native tracker read names the exact file in a bound ticket criterion and `session-questions.mjs record-ruling` verified the operator's reply `Authorize path: <ticket> <criterion ID> <repository-relative file>`. The ticket worker reads the full current document and saves the version and body. Record the path citation in the session or locked card and include its inventory disclosure in the PR body.
+
+Stop when `blocking.forbiddenPaths` is false. When `blocking.diffRulesClear` is false,
+send its findings to the same writer for repair or the change log line the finding names.
+For `frozen-render`, run
+`node scripts/frozen-render-gate.mjs --repo <worktree>` on its own (it takes the heavy slot).
+It compares with the merge base of the verified default branch. `FROZEN PASS` records the unchanged line.
+On `FROZEN BLOCK`, inspect the diffs and plays in `results.json`. For required pixel changes, record
+`runs.frozenRender` with `status: accepted-change`, `base`, `commit`, `ticket`, `ticketVersion`, `criterion`,
+`reason`, `results` ({path, sha256}) and `stories` ([{id, diff: {path, sha256}}]). Use canonical paths.
+Report the recorded acceptance alongside `FROZEN BLOCK`.
+For an uncaused `baseBrokenCandidate`, use `--base-broken <story-id> --base-broken-reason "<evidence>"`.
+Report a reproduced base-only failure with identical pixels in Engineering review.
+Retry `FROZEN BUSY` when capacity is available and fix setup on `FROZEN ERROR`.
+Reuse the recorded verdict while `qa-impact.mjs` leaves the compared states alone and the input digest matches.
+On a host barred from heavy work, pin that merge base and run
 `frozen-render-gate.mjs --repo <worktree> --base <sha> --export-remote-selection`.
 Run the shipped `handoff/scripts/frozen-render-gate.mjs` through
 `fleet.sh <program> remote slot frozen <owner> <proof-worktree> --shipped-plugin-script`
@@ -337,7 +334,7 @@ the lighter versus backend validation and review weights below.
 ### Start the lane run in the background
 
 When `../vibe/scripts/verify-run.mjs` exists and the worktree is clean at its
-head (it refuses a dirty one), start the CPU-bound checks now, before steps 2
+head (a dirty run never counts), start the CPU-bound checks now, before steps 2
 to 6, and keep working while they run:
 `node ../vibe/scripts/verify-run.mjs --background --worktree "<wt>" --head "<full SHA>"`
 prints a run id at once. Record it. The summary, the guardrail and adversarial
@@ -424,7 +421,7 @@ backend changed (`../../agents/vibe-verify-worker.md`, "Existing checks"):
 Biome without write flags on the changed files, gates, the affected typecheck
 and only the tests selected for each file of the whole branch diff
 (`code_tests_for`, the repo's related-test command where the graph has none,
-and e2e specs by reference), never a broad or full local suite. Backend changes add the two review passes, not a
+and e2e specs by reference), never a broad or full local suite. Backend changes keep the same scope rather than a
 wider test run. It reports defects back to this same writer.
 Do not weaken tests, skip required coverage or fall back to visible automated
 browser/Electron windows. Record exact unsupported local limitations.
@@ -449,8 +446,8 @@ this preparation before independent review.
 
 ## 6. Independent integrated review
 
-Reviewer launches refuse a session with no flag-keys record; the handoff gate and push-check
-refuse missing proof receipts (vibe's `lib/handoff/scripts/proof-receipts.mjs check` with the body, live ticket and runs).
+Reviewer launches refuse a session with no flag-keys record; the handoff gate
+checks the proof receipts (vibe's `lib/handoff/scripts/proof-receipts.mjs check` with the body, live ticket and runs).
 
 Exclude exactly `.closedloop-ai/vibe-plans/` and historical `localFixes` from
 deliverable review, not other artifacts. Reviewers may read the local plans
@@ -484,12 +481,18 @@ receive the work. A requested pull request still needs every criterion met.
 Consolidated review, off unless `VIBE_CONSOLIDATED_REVIEW=1`: when a
 precomputed findings file exists (`vibe.guardrails-findings/1`), run
 `node scripts/review-scope.mjs --worktree "<wt>" --findings <file> --inventory <inventory json>`.
-Only when it prints `"mode": "consolidated"` does one `vibe-consolidated-reviewer`
-take the place of step 3's guardrails reviewer and the adversarial reviewer
-below, on the final diff; `review-soul` on a requested pull request's tests and
-the backend passes still run. Any other output, a missing script or file, a
-skipped check or an error means the existing reviewers run unchanged. The
-escalation numbers are `REVIEW_SCOPE_DEFAULTS` in that script, unruled.
+When it prints `"mode": "consolidated"`, brief the single team with the
+combined guardrails and adversarial checklist. Keep the required team roles
+and the existing test-integrity checks. Any other output, a missing script or
+file, a skipped check or an error keeps the full review scope. The escalation
+numbers are `REVIEW_SCOPE_DEFAULTS` in that script, unruled.
+
+When the diff changes vibe tooling, ask the review team whether a process rule
+can stop the requested work or an enclosing batch. Trace the callers and check
+that the script warns with the suggested route, records a countable advisory,
+alerts the orchestrator, and continues. Allow the retained safety guards, the
+approval check for an additional review pass, real failure reporting, and CLI
+usage errors.
 
 Triage manifest (ITEM 2 = A, the owner's ruling): when the session has a
 triage manifest file (`../vibe/references/triage.md`), add
@@ -497,32 +500,32 @@ triage manifest file (`../vibe/references/triage.md`), add
 findings file exists (the decision is then the existing full review). The script reads the manifest only when
 it passes `vibe-triage.mjs check`; a missing or invalid one changes nothing.
 When its `triage.applied` is `true` (the triage switch was on at classify
-time), also run each `triage.addedReviews` entry (`vibe-adversarial-reviewer`
-beside the consolidated reviewer, when the manifest scope asks for it) and each
+time), include each `triage.addedReviews` entry in the team brief
+and process each
 `triage.extraGates` entry (`workflow-code-review`, `logical-qa`) as an
 additional gate on the final diff, skipping one this handoff already ran for
-this head; their confirmed findings are handled like any handoff reviewer's.
+this head. Use the code-review entries to brief the single team pass. Run
+applicable repository QA gates on their existing path. Code review findings
+remain advisory.
 The manifest only adds review work: `mode` and its reasons stay as the diff
 decided them, so it never removes a review. With `applied` `false`, run
 nothing extra.
 
 Lighter: repo `review-soul` and `vibe-adversarial-reviewer`
-may review independently in parallel, read-only. Backend: named core
-`workflow-code-review` runs its two existing review passes
-(`$workflow-code-review` in Codex or `/closedloop-core:workflow-code-review` in
-Claude Code). ALL confirmed code/story findings resume the SAME writer,
-which verifies and corrects them; recheck its current result and repeat
-validation. A coverage gap goes on the missing tests list; nobody writes a
-test here.
+cover the applicable test and code evidence within the single team pass.
+Backend teams use the named core `workflow-code-review` checks as review
+guidance within that same pass. The orchestrator decides which advisory
+code findings to address through the SAME writer. A coverage gap goes on
+the missing tests list; nobody writes a test here.
 Save the exact JSON stdout from each mandatory vibe reviewer launcher turn in
 the private git directory. Keep its trace path and completion identity; do not
-retype a summary into a receipt. Guardrails, adversarial and Storybook
-decomposer each need a clean final-source turn before the PR gate.
+retype a summary into a receipt. Step 9 checks team completion.
 
 A finding from any handoff reviewer, step 3's guardrails check included,
 that a mechanism, a one-way door, or an unratified or conflicting decision
 needs a human decision is never the writer's to resolve, downgrade or
-absorb, including after verification. The SAME writer logs it in the change
+absorb, including after verification. When the orchestrator routes that
+decision to engineering, the SAME writer logs it in the change
 log as `Engineering decision: <question>; built: <what the session built>;
 evidence: <files, records or finding>`, and the ticket worker puts it on the
 live ticket's Engineering checklist (the provider's `../vibe/references/ticket-template.md`,
@@ -534,26 +537,16 @@ On a requested pull request, lighter and backend alike, the repo's
 those test files and the code they cover. It checks above all that each
 test can fail when the behavior it names breaks and that no test name claims
 more than its assertions pin; the handoff inventory gates their
-`testIntegrityProofs` mutation evidence. Its confirmed findings resume the SAME writer
-in its `pull-request` turn, and the pull request does not open, or take a new
-push, until its rerun on the corrected tests is clean.
+`testIntegrityProofs` mutation evidence. Apply the critic's checks within the single team pass. Its findings are
+advisory, and the required test runs and mutation evidence still apply. This
+replaces the previous review refusal, “the pull request does not open, or take a new
+push, until its rerun on the corrected tests is clean.”
 
 An authenticated web E2E mutation proof without the staging test password can
 run in a repository-owned credential-free Playwright project that collects the
 spec with no live sign-in setup on the production host. Mutate only an isolated
 exact-head checkout on the remote E2E slot, headless with retries off, then
 restore its bytes and record the passing run. Never handle or bypass a credential.
-
-### Join the background lane run
-
-Before `Final Alignment Status: Aligned`, before the PLN is left Approved and
-before anything is called ready, join the run from step 1:
-`node ../vibe/scripts/verify-run.mjs --wait <run id> --worktree "<wt>" --head "<the head under review>"`.
-Only `state: passed` (exit 0) joins. `running` (4) means keep waiting;
-`failed` (1) goes to the SAME writer; `orphaned` (3) and `head-moved` (5) mean
-start a new run at the current head. None of these is a pass, and the result's
-head must be the head under review. A required check that was a no-op with its reason (no file Biome checks, nothing for the lane report to cover) counts toward `passed`. Nothing here is counted as aligned, approved or ready
-while the lanes are pending, running or failed.
 
 ### Browser E2E and the repository's QA passes
 
@@ -633,7 +626,7 @@ Before the first commit/push, after independent review and running-app
 verification, audit the uncommitted candidate:
 `scripts/criteria-audit.mjs --ticket <body> --worktree "<wt>" --audit <audit> --matrix <matrix>`
 (add `--member <slug>=<body>` for each of the session's `memberTickets`, the other tickets a fleet unit delivers in this PR; their rows are `<slug>:AC-n`, and run rulings-check and rollout-gate for each member too)
-(a unit, meaning member tickets or a PRD, also passes `--prd <slug>=<PRD body>` and `--review <review.json>` for `scripts/unit-review.mjs`; `../fleet-orchestrator/references/ticket-units.md`, step 4, says what the review holds: a code review row and a visual QA capture per page and surface, from the visual QA pass below, and a `measured` row per list query. Send its `GAP <ticket> <criterion>` lines to the SAME writer, and to the person before anything is called ready)
+(a unit, meaning member tickets or a PRD, also passes `--prd <slug>=<PRD body>` and `--review <review.json>` for `scripts/unit-review.mjs`; `../fleet-orchestrator/references/ticket-units.md`, step 4, says what the review holds: a visual QA capture per page and surface, from the visual QA pass below, and a `measured` row per list query. Send its `GAP <ticket> <criterion>` lines to the SAME writer, and to the person before anything is called ready)
 (audit rows: `../vibe/references/spec-card.md`, "Audit rows";
 `../vibe/scripts/spec-card.mjs audit-skeleton` prints them)
 `node scripts/rulings-check.mjs --ticket <body> --record <QA record> --plan <each linked PLN's get-document JSON> --plan-body <its latest text>`
@@ -653,10 +646,10 @@ checks. Focused subsets never substitute for this full pre-PR verification.
 Each lane runs as a coordinator background job (`pre-pr-lanes.mjs run
 --background`), never inside a worker turn; an `INTERRUPTED-LANE` is run again
 and never counts as a pass or a failure, and a `REFUSED-LANE` recorded nothing.
-Classify the affected checks with `pre-pr-lanes.mjs check --reuse-unaffected
-<qa-impact request JSON>` and the last fresh boundary as `lastQa.boundary`.
-Run the jobs listed under `MISSING-LANE` and request reviews from the roles
-on its `REVIEW-ROLES` line.
+Use `pre-pr-lanes.mjs check --reuse-unaffected <qa-impact request JSON>` with
+`lastQa.boundary`. Run its printed graph call and pass the saved
+`--graph-session` and `--graph-turn` or `--graph-launcher-result`. Run
+`MISSING-LANE` jobs and request `REVIEW-ROLES`.
 
 On a requested pull request, skip assign mode: the ticket stays with the
 person, In Progress. Before dispatch, require the refreshed pinned-base
@@ -682,6 +675,26 @@ worker binds accepted evidence and deployment metadata. A metadata-only mismatch
 is corrected there; any required source correction follows the new-commit recovery
 below, never a readiness-only refusal or rewrite of a published commit.
 
+## 6. Candidate audit and running-app verification
+
+Finish the candidate checks before the code review team runs in step 9.
+Use the existing test integrity and mutation proof checks for tests the SAME writer authored in the pull-request turn.
+Give the test files and their code to the team, with the repo's `review-soul` critic required on those tests.
+
+Use the whole session decision table to record `Final Alignment Status: Aligned`.
+Missing source or required test evidence blocks final handoff.
+
+### Join the background lane run
+
+Before `Final Alignment Status: Aligned`, before the PLN is left Approved and
+before anything is called ready, join the run from step 1:
+`node ../vibe/scripts/verify-run.mjs --wait <run id> --worktree "<wt>" --head "<the head under review>"`.
+Only `state: passed` (exit 0) joins. `running` (4) means keep waiting;
+`failed` (1) goes to the SAME writer; `orphaned` (3) and `head-moved` (5) mean
+start a new run at the current head. None of these is a pass, and the result's
+head must be the head under review. A required check that was a no-op with its reason (no file Biome checks, nothing for the lane report to cover) counts toward `passed`. Nothing here is counted as aligned, approved or ready
+while the lanes are pending, running or failed.
+
 ## 7. Upload the last changes
 
 ROOT commits the reviewed deliverable LOCALLY once through normal hooks, still
@@ -691,7 +704,7 @@ Its tree must match the accepted candidate.
 Then follow [Main-sync before publication](../vibe/references/environment.md#main-sync-before-publication)
 for handoff. `--prepare-main-sync` fetches fresh `origin/main`; when it stages a
 merge newer than step 5's reviewed pin, the SAME writer resolves it uncommitted
-and reruns affected review, verification, and all CI lanes. ROOT then records
+and runs affected verification and CI lanes. ROOT then records
 that staged result as an ordinary merge commit through `commit-worktree.mjs`.
 This is the one extra main-sync commit allowed after the reviewed feature commit;
 it brings in main and is not iteration. Only the settled committed merge tree
@@ -699,9 +712,9 @@ reaches the same actor's one `main-sync-inputs` pass and real
 `mainSyncValidation`. Its retained reports are never PASS, readiness is not test
 authority, and `requiredE2eComplete` remains a separate final-coverage gate.
 Every main sync is checked for capability removal, this one included. Use
-`qa-impact.mjs`, dispatch `vibe-guardrails-reviewer` for its check 13 on that
+`qa-impact.mjs`, check for capability removal on that
 merge, and rerun the inventory's `requiredChecks` on the merged tree before
-accepting it; a source change returns to the uncommitted review loop.
+accepting it; revalidate affected checks when the source changes.
 
 A result listing `mainPreexistingFailures` still has `publicationReady: true`:
 carry every entry to step 8's ticket worker as a Known main failure; never send
@@ -711,7 +724,7 @@ Dispatch `vibe-environment-worker` in redeploy mode with the accepted review,
 verification and check evidence. It runs the normal pre-push hook, pushes that
 exact commit, deploys it, and carries verified main-only failures to the ticket.
 If the pre-push hook refuses after the single local commit, the SAME writer
-fixes uncommitted source and reruns the affected review and verification. ROOT runs
+fixes uncommitted source and runs affected verification. ROOT runs
 `commit-worktree.mjs --worktree "<wt>" --amend` on that still-unpushed commit,
 then reruns the normal pre-push checks; it never creates a second repair commit.
 Once pushed, that commit is immutable in this flow. Any later required source fix

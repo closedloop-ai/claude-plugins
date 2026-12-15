@@ -266,31 +266,15 @@ identity and callback ownership, not ticket-domain policy or surface selection.
   the operator's exception, or return the exact blocker; do not present the PR as
   waiting only on CI or manual merge. Later changes do not add another
   visual-QA pass unless the operator explicitly asks.
-- The one ordinary review-remediation push is the default review-driven code cutoff
-  for parent escalation too. Later comments alone never justify a push:
-  unresolved review findings may be source-fixed after that cutoff only when
-  another independently required repair commit exists, such as when an automatic CI failure,
-  source conflict, queue/base failure, or validation regression independently requires another source commit/push.
-  How the worker triages comments and bundles valid fixes into that commit
-  follows `$cl-execute`'s review rules; the parent never restates them and never
-  authorizes a comment-only/review-only push or a manual review/CI trigger.
-- A worker's blocker label or `parent_action` is event evidence, not authority
-  to ask the user for a second PR-comment repair push. When the first
-  PR-comment remediation push has already been consumed, the parent must apply
-  the review-remediation cutoff before surfacing a decision: require an
-  independent CI/source-conflict/queue-base/validation repair trigger, or
-  require the same worker to return a `DEFERRED_REVIEW_FINDINGS` classification
-  that states whether the comment is a current acceptance/requirements/security/
-  data-integrity/compatibility violation or a follow-up-ticket item. Without
-  one of those two evidence paths, do not ask for second-push authorization,
-  do not present replan/close as the only alternatives, and resume the exact
-  worker for bounded cutoff classification instead.
+- Route review findings to the owning worker under the [Open PR Lifecycle](references/open-pr-lifecycle.md#review-feedback).
+  The worker verifies the finding, fixes in-scope defects, and revalidates the
+  affected checks. Never manually trigger or retrigger automated review or CI.
 - If an unmerged PR cannot deliver its own approved acceptance and a proposed
   new ticket/PR would re-deliver that acceptance so the original ticket can be
   marked DONE, apply the [Cross-Ticket Replacement Gate](references/open-pr-lifecycle.md#cross-ticket-replacement-gate)
   before creating the replacement ticket, drafting its plan, changing feature
   ownership, or dispatching source work. This is not an ordinary follow-up for
-  genuinely out-of-scope work. Review-cutoff policy, a worker recommendation,
+  genuinely out-of-scope work. A worker recommendation,
   general sweep authority, and even approval of a plan that embeds the
   replacement are not separate operator approval of that delivery transfer.
 - Keep the existing parent compact routing envelope. The parent must not download
@@ -408,7 +392,7 @@ identity and callback ownership, not ticket-domain policy or surface selection.
   [Worker Prompt Packets](references/worker-prompt-packets.md) in every current
   and future `$cl-execute` child prompt and checkpoint.
 - Open-PR terminal ownership, coverage failures, external gate failures, and
-  review-remediation cutoffs are governed by
+  review feedback are governed by
   [Open PR Lifecycle](references/open-pr-lifecycle.md). Apply those sections
   instead of duplicating PR rules in the parent thread.
 - An open sweep-owned PR is a nonterminal monitored obligation even when its child

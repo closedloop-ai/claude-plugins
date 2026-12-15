@@ -1,6 +1,6 @@
 import { capturedJson } from "../../../plugins/vibe/lib/vibe/scripts/captured-json.mjs";
 import { execFileSync, spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -9,16 +9,17 @@ import { z } from "zod";
 import { checkClaudeSignIn, checkClaudeSignInAsync, checkProtectedWriteSupportAsync, checkRoleCapabilities, isAuthFailure, LaunchPrecheckError, missingMcpTools, missingServers,
   SIGN_IN_PERSON_ACTION } from "./claude-preflight.js";
 import { runFromCanonicalEntry } from "./cli.js";
-import { capabilitiesSchema, identifierSchema, mcpToolAliases, mcpToolIdentity, readInput, requireSupportedCapabilities, statusSchema, type WorkerStatus } from "./contracts.js";
+import { capabilitiesSchema, identifierSchema, mcpToolIdentity, readInput, requireSupportedCapabilities, statusSchema, type WorkerStatus } from "./contracts.js";
 import { readDefinition } from "./definition.js";
 import { acquireRecordTurnAt, attachClaudeProcess, bindTakeoverWriter, changeWriter, checkoutLocation, markClaudeStarted, readWriterSummary, recordedWriterRoot,
   readWriterUpgradeEvidence, registerWriter, writerUpgradeCompatible } from "./ledger.js";
 import { AgentRootError, installedPluginRoot, readPluginManifest, resolveAgentRoot } from "./plugin-root.js";
-import { graphCalls, reviewTraceFacts } from "../../../plugins/vibe/lib/handoff/scripts/review-receipts.mjs";
+import { graphCalls, reviewGraphAdvisory, reviewTraceFacts } from "../../../plugins/vibe/lib/handoff/scripts/review-receipts.mjs";
+import { mcpToolAliases } from "../../../plugins/vibe/lib/handoff/scripts/mcp-tool-names.mjs";
 import { pluginScriptProblems } from "../../../plugins/vibe/lib/vibe/scripts/plugin-script-references.mjs";
 import { assembleProviderText, boundWith, connectionLabel, ProviderBroken, providerProbeProblem, sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
 import { briefProviderProblem } from "../../../plugins/vibe/lib/vibe/scripts/provider-brief.mjs";
-import { isModelName, LAUNCHED_AGENT_ENV, MODEL_OVERRIDES_INVALID, ModelRuntime, resolveWorkerModel } from "../../../plugins/vibe/skills/vibe/scripts/agent-models.mjs";
+import { defaultClaudeAgentModel, isModelName, LAUNCHED_AGENT_ENV, MODEL_OVERRIDES_INVALID, ModelRuntime, resolveWorkerModel } from "../../../plugins/vibe/skills/vibe/scripts/agent-models.mjs";
 import { recordWorkerScope } from "../../../plugins/vibe/lib/vibe/scripts/worker-scope.mjs";
 import { isHandoverContext, isPublisherContext, MissingSessionError, recordContextSchema, recordModes, resolveRecordContext } from "./record-context.js";
 import { CLAUDE_OPERATION_OWNER } from "./main-sync-state.js";
@@ -29,6 +30,12 @@ import { readReferenceImages } from "./reference-images.js";
 import { asksForUsage, claudeWorkerUsage } from "./usage.js";
 import { type ClaudeRateLimit, mustStopForUsage, rateLimitFromEvent } from "./claude-usage.js";
 import { WorkerRefusal } from "./worker-refusal.js";
+import { isCodeReviewRole } from "../../../plugins/vibe/lib/handoff/scripts/code-review-roles.mjs";
+import { boundProgramDir, requireLaunchRulings } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/rulings-lookup.mjs";
+import { FABLE_REVIEW_MODELS } from "../../../plugins/vibe/lib/vibe/scripts/review-models.mjs";
+import { policyAdvisory } from "../../../plugins/vibe/lib/vibe/scripts/policy-advisory.mjs";
+import { deferredPolicyAdvisory } from "../../../plugins/vibe/lib/vibe/scripts/policy-advisory-deferred.mjs";
+import { experimentBriefProblem, prepareExperimentBrief } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/experiment-brief.mjs";
 import { capCheckpoint, capWorkerResult, type CapCheckpoint } from "./worker-result-cap.js";
 import { checkSharedHostGuards } from "./shared-host-guards.js";
 import { escalateOwnedStop, finishOwnedGroup, OwnedCleanupError, OwnedSignalRefusal, signalOwnedChild } from "./owned-process.js";
@@ -38,6 +45,7 @@ export const MAX_WORKER_TIMEOUT_MS = 30 * 60 * 1000;
 export const DEFAULT_WORKER_TIMEOUT_MS = MAX_WORKER_TIMEOUT_MS;
 
 const launchSchema = recordContextSchema.extend({
+  reviewPass: z.string().optional(),
   /** Optional: the launcher binds its own installed plugin root (or a resumed writer's recorded root) when omitted. */
   agentRoot: z.string().min(1).optional(),
   requestId: identifierSchema, input: z.string().min(1).max(64 * 1024).optional(),
@@ -53,12 +61,14 @@ const launchSchema = recordContextSchema.extend({
   model: z.string().refine(isModelName).optional(),
   /** The earlier name of `model`, still accepted; a review receipt proves the model from the trace. */
   reviewModel: z.string().refine(isModelName).optional(),
+  /** Explicit experiment dispatch searches the caller's bound fleet program before starting. */
+  experiment: z.string().min(1).optional(),
 }).strict().refine((data) => !(data.input && data.continuation), "Supply input or continuation, not both");
 type LaunchInput = z.infer<typeof launchSchema>;
 type Definition = ReturnType<typeof readDefinition>;
 const resultSchema = z.object({ type: z.literal("result"), session_id: z.string().uuid(),
   is_error: z.boolean().optional(), result: z.string().max(256 * 1024).optional(),
-  structured_output: z.unknown().optional(),
+  structured_output: z.unknown().optional(), permission_denials: z.unknown().optional(),
 }).passthrough();
 const initSchema = z.object({ type: z.literal("system"), subtype: z.literal("init"), tools: z.array(z.string()),
   mcp_servers: z.array(z.object({ name: z.string(), status: z.string() }).passthrough()).optional() }).passthrough();
@@ -70,11 +80,11 @@ const workerResultJsonSchema = { type: "object", additionalProperties: false,
     data: { type: "object", additionalProperties: true } }, required: ["status", "summary"] };
 const structuredOutputTool = "StructuredOutput";
 const readerRoles = new Set([
-  "vibe-adversarial-reviewer", "vibe-guardrails-reviewer", "vibe-consolidated-reviewer", "vibe-handoff-summarizer",
+  "vibe-database-reviewer", "vibe-adversarial-reviewer", "vibe-guardrails-reviewer", "vibe-consolidated-reviewer", "vibe-handoff-summarizer",
   "vibe-requirements-worker", "vibe-backend-worker", "vibe-primitive-worker", "vibe-storybook-decomposer",
   "vibe-verify-worker",
 ]);
-const receiptRoles = new Set(["vibe-guardrails-reviewer", "vibe-adversarial-reviewer", "vibe-storybook-decomposer", "vibe-verify-worker"]);
+const receiptRoles = new Set(["vibe-database-reviewer", "vibe-guardrails-reviewer", "vibe-adversarial-reviewer", "vibe-storybook-decomposer", "vibe-verify-worker"]);
 
 /** Only a reviewer's brief must name scripts that already exist in the review worktree; any other role may name one its change adds. */
 export function reviewsSource(agentName: string): boolean {
@@ -99,7 +109,7 @@ const STDERR_TAIL_LINES = 5;
 const STDERR_TAIL_BYTES = 800;
 const CAUSE_MESSAGE_LIMIT = 300;
 
-/** Mandatory reviewers are held to the receipt's finding and premise shape by Claude's structured-output tool. */
+/** Offer a structured field for advisory output without making findings a completion condition. */
 export function workerResultJsonSchemaFor(agentName: string) {
   const schema: Record<string, any> = structuredClone(workerResultJsonSchema);
   if (!receiptRoles.has(agentName)) return schema;
@@ -114,10 +124,7 @@ export function workerResultJsonSchemaFor(agentName: string) {
         premises: { type: "array", minItems: 1, items: { type: "object", additionalProperties: false,
           properties: { claim: { type: "string", minLength: 1 }, evidence: { type: "object", additionalProperties: true,
             properties: { kind: { type: "string", enum: ["code", "command", "official-doc", "UNVERIFIED"] } }, required: ["kind"] } },
-          required: ["claim", "evidence"] } } }, required: ["id", "blocking", "evidence"],
-      allOf: [{ if: { properties: { blocking: { const: true } }, required: ["blocking"] }, then: { required: ["premises"] } }] } } },
-    required: ["findings"] };
-  schema.required = ["status", "summary", "data"];
+          required: ["claim", "evidence"] } } } } } } };
   return schema;
 }
 
@@ -154,8 +161,8 @@ class PendingMcpError extends Error {
 /** The connections that never left pending, carried to the result so the caller knows which one to check. */
 class McpStillPendingError extends LaunchPrecheckError {
   constructor(readonly pendingConnections: string[], attempts: number, waitedMs: number) {
-    super("MCP_TOOLS_MISSING", `The worker's granted connections stayed pending during bounded startup: ${pendingConnections.join(", ") || "unknown"}`
-      + ` (still pending after ${attempts} launch attempt${attempts === 1 ? "" : "s"} over ${Math.round(waitedMs / 1000)} s; check that connection, then relaunch)`);
+    super("MCP_STARTUP_TIMEOUT", `The worker timed out waiting for its granted MCP connections: ${pendingConnections.join(", ")}`
+      + ` (still pending after ${attempts} launch attempt${attempts === 1 ? "" : "s"} over ${Math.round(waitedMs / 1000)} s).`);
   }
 }
 
@@ -283,7 +290,7 @@ export function boundDefinition(definition: Definition, input: LaunchInput) {
   if (!readerRoles.has(input.agentName) && !Object.hasOwn(modes, input.agentName)) {
     throw new WorkerRefusal("ROLE_NOT_OWNED", `The role ${input.agentName} is outside the vibe and handoff owned launcher.`);
   }
-  const { model } = resolveWorkerModel(ModelRuntime.Claude, input.agentName, definition.metadata.model,
+  const { model } = resolveWorkerModel(ModelRuntime.Claude, input.agentName, defaultClaudeAgentModel(input.agentName),
     { launchModel: input.model ?? input.reviewModel });
   const prototypeAdvice = input.agentName === "vibe-prototype-worker" && input.mode !== "record";
   const reader = readerRoles.has(input.agentName) || prototypeAdvice;
@@ -322,9 +329,10 @@ export function boundDefinition(definition: Definition, input: LaunchInput) {
     throw new WorkerRefusal("GRAPH_CAPABILITIES_REQUIRED", "Parent-discovered read-only graph capabilities are required.");
   }
   const roleTools = prototypeAdvice ? definition.tools.filter((tool) => tool !== "Write" && tool !== "Edit") : definition.tools;
-  const tools = [...new Set([...roleTools, "ToolSearch", structuredOutputTool, ...input.capabilities
+  const grants = input.capabilities
     .filter((capability) => capability.access === "read" || permittedWrites.includes(capability.operation))
-    .flatMap((capability) => mcpToolAliases(capability.name))])];
+    .map((capability) => capability.name);
+  const tools = [...new Set([...roleTools, "ToolSearch", structuredOutputTool, ...grants.flatMap(mcpToolAliases)])];
   const persistent = input.agentName === "vibe-change-worker";
   const phasePolicy = persistent
     ? "Current phase, test-authoring and test-repair authority come only from the orchestrator's top-level turn envelope, separate from raw input text. "
@@ -363,14 +371,14 @@ export function boundDefinition(definition: Definition, input: LaunchInput) {
       : `${verifyEvidencePolicy}${storybookEvidencePolicy}`)
     + (input.agentName === "vibe-prototype-worker"
       ? `Use canonical ${prototypeAdvice ? "advice" : "share"} mode; operational publication never authors source. ` : "")
-    + "Return one JSON object with status, summary (at most 4096 characters), and optional data. "
+    + "Return one JSON object with status, summary (at most 4096 characters), and optional data. Put report details in data. "
     + "Finish by calling the native StructuredOutput tool exactly once with that compact object. "
     + "Return compact facts, paths and status, never source bodies, raw tool responses, credentials or transcript text. "
     + "Use status PLAN, STORIES_READY, NEEDS_REVIEW, NEEDS_PERSON, NEEDS_COMMIT, NEEDS_CHANGE, NEEDS_PRIMITIVE, NEEDS_BACKEND, NEEDS_STORYBOOK, NEEDS_DESKTOP_STOP, DONE, BLOCKED, or FAILED. "
     + "DONE means the whole current request is complete; intermediate units keep the request active.";
   const agent = { description: definition.metadata.description, prompt, model, tools,
     ...(definition.skills.length ? { skills: definition.skills } : {}) };
-  return { agent, reader, tools, model };
+  return { agent, reader, tools, grants, model };
 }
 
 function pushPolicy(input: LaunchInput) {
@@ -384,14 +392,45 @@ function pushPolicy(input: LaunchInput) {
   return "Never start another implementation writer, commit, or push. ";
 }
 
+const reviewRoles = new Set(["vibe-adversarial-reviewer", "vibe-guardrails-reviewer", "vibe-consolidated-reviewer", "vibe-verify-worker"]);
+
+/** Look up current rulings when a fleet orchestrator starts a worker. */
+function checkFleetLaunchRulings(input: LaunchInput) {
+  const orchDir = input.input ? boundProgramDir() : null;
+  if (!orchDir) return;
+  try {
+    requireLaunchRulings({ orchDir, action: reviewRoles.has(input.agentName) ? "review" : "worker", launch: "claude-worker", cwd: input.worktree,
+      names: [input.requestId, basename(input.worktree)] });
+  } catch (error) {
+    deferredPolicyAdvisory({ code: "RULINGS_LOOKUP_FAILED", directory: orchDir, worktree: input.worktree,
+      found: `The launch rulings lookup failed (${error instanceof Error ? error.message : String(error)}); the worker starts without its admission record`,
+      suggest: "check the program's rulings.md and rulings-lookups directory, then run rulings-check.mjs --lookup for this launch" });
+  }
+}
+
 /** Launches the canonical scoped agent directly; the registered writer resumes its original context. */
 export async function runWorker(rawInput: unknown) {
   const input = launchSchema.parse(rawInput);
+  const experimentProgram = input.experiment !== undefined || input.agentName === "vibe-change-worker" ? boundProgramDir() : null;
+  const work = input.input ?? input.continuation;
+  if (input.experiment !== undefined || (experimentProgram && work)) {
+    try {
+      if (!work) throw new Error("Experiment dispatch needs fresh input or a continuation");
+      const { prompt, evidence } = prepareExperimentBrief(work, input.experiment, experimentProgram ?? undefined);
+      const problem = experimentBriefProblem(prompt, evidence);
+      if (problem) throw new Error(problem);
+      if (input.input) input.input = prompt;
+      else input.continuation = prompt;
+    } catch (error) {
+      throw new WorkerRefusal("EXPERIMENT_DISPATCH_INVALID", error instanceof Error ? error.message : String(error));
+    }
+  }
+  checkFleetLaunchRulings(input);
   const probe = providerProbeProblem(sessionBinding(input.worktree));
   if (probe) throw new WorkerRefusal("PROVIDER_PROBE_REQUIRED", probe);
   if (input.mainSyncValidation && input.timeoutMs !== undefined) {
     throw new WorkerRefusal("VALIDATION_TIMEOUT_OVERRIDE",
-      "Canonical validation derives its own envelope; caller timeout overrides are not allowed.");
+      "Canonical validation derives its own time budget, so caller timeout overrides are not allowed. Continue the same request with mainSyncValidation and omit timeoutMs.");
   }
   if (process.platform === "win32") throw new Error("Owned descendant cleanup requires a supported POSIX process-group harness");
   const recorded = input.agentName === "vibe-change-worker" && (!input.sessionless || input.sessionless.kind === "takeover")
@@ -464,7 +503,7 @@ export async function runWorker(rawInput: unknown) {
     `Read-only role ${input.agentName} has no persistent continuation. Relaunch that same role fresh with a new requestId and input; do not continue the session writer.`);
   else if (!input.input) throw new WorkerRefusal("REVIEWER_INPUT_REQUIRED", "A read-only role requires fresh input.");
   // The worker loads no skill (it runs with --agent), so its hooks learn from this record that vibe started it.
-  recordWorkerScope(workerId, place.root);
+  recordWorkerScope(workerId, place.root, undefined, undefined, input.agentName);
   const turnId = randomUUID();
   const definitionFile = join(place.dir, `vibe-agent-${turnId}.json`);
   const tracePath = join(place.dir, `vibe-worker-${turnId}.jsonl`);
@@ -502,6 +541,12 @@ export async function runWorker(rawInput: unknown) {
       ? await deriveValidationEnvelope(operationContext!, place.dir, place.branch, () => prelaunchCanceled)
       : input.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
     if (prelaunchCanceled) throw new Error("Owned worker turn canceled before Claude spawn");
+    // Verifier checks and Storybook placement advice also use these agents
+    // during the build. They join code review only with a team pass.
+    if (isCodeReviewRole(input.agentName) && (input.agentName.endsWith("-reviewer") || input.reviewPass)) {
+      const { claimReviewMember } = await import("../../../plugins/vibe/lib/handoff/scripts/code-review-pass.mjs");
+      claimReviewMember(place.root, input.reviewPass, input.agentName, input.requestId);
+    }
     if (persistent && lease) resume = markClaudeStarted(input.worktree, workerId, lease).resume;
     const args = ["--print", "--verbose", "--output-format", "stream-json", "--agent", definition.name,
       "--json-schema", JSON.stringify(workerResultJsonSchemaFor(input.agentName)),
@@ -515,7 +560,7 @@ export async function runWorker(rawInput: unknown) {
       ...protectedArgs,
       resume ? "--resume" : "--session-id", workerId,
       "--name", workerSessionName(input.agentName, place.branch, input.requestId)];
-    const launch = launchProcess(args, bound.tools, place.root, JSON.stringify({ requestId: input.requestId,
+    const launch = launchProcess(args, bound.grants, place.root, JSON.stringify({ requestId: input.requestId,
       mode: input.mode, authority: { testAuthoringAuthorized: testAuthoringGranted(input),
         testRepairAuthorized: persistent && TEST_REPAIR_MODES.has(input.mode) },
       ...(input.sessionless ? { sessionless: input.sessionless } : {}),
@@ -531,22 +576,32 @@ export async function runWorker(rawInput: unknown) {
     if (reviewCriteria && output.data) output.data = reviewQuestions(output.data, reviewCriteria);
     if (output.sessionId !== workerId) throw new Error("Claude returned a different session identity; no fresh fallback is permitted");
     const endingReviewSource = reviewSource ? reviewSourceIdentity(definition.root, place.root) : undefined;
+    const advisories: ReturnType<typeof reviewGraphAdvisory>[] = [];
     if (reviewSource && JSON.stringify(endingReviewSource) !== JSON.stringify(reviewSource)) {
-      throw new WorkerRefusal("REVIEWER_SOURCE_CHANGED",
-        `Reviewer source changed during its read-only turn from ${JSON.stringify(reviewSource)} to ${JSON.stringify(endingReviewSource)}. Rerun the review on the final settled source.`);
+      advisories.push(policyAdvisory({ code: "REVIEWER_SOURCE_CHANGED", worktree: place.root,
+        found: `Reviewer source changed from ${JSON.stringify(reviewSource)} to ${JSON.stringify(endingReviewSource)}`,
+        suggest: "keep this review for its starting tree and review subsequent changes if needed" }));
     }
     const graphCapabilities = input.capabilities.filter((capability) => capability.service === "graph" && capability.access === "read");
     const graphToolAliases = [...new Set(graphCapabilities.flatMap((capability) => mcpToolAliases(capability.name)))];
-    if (input.agentName === "vibe-storybook-decomposer" && output.status === "DONE" && graphToolAliases.length > 0
-      && graphCalls({ graphToolAliases }, reviewTraceFacts(readFileSync(tracePath, "utf8"))).length === 0) {
-      throw new WorkerRefusal("GRAPH_EVIDENCE_REQUIRED", "Storybook decomposition had read-only graph tools but made no graph call. Relaunch with the same inputs and use the granted graph before returning DONE.");
+    const reviewTrace = reviewSource && output.status === "DONE" ? readFileSync(tracePath) : undefined;
+    if (reviewTrace) {
+      const facts = reviewTraceFacts(reviewTrace.toString("utf8"));
+      if (facts.sessionId !== workerId) throw new Error("Claude trace returned a different session identity");
+      if (graphToolAliases.length > 0 && graphCalls({ graphToolAliases }, facts).length === 0) {
+        advisories.push(reviewGraphAdvisory({ role: input.agentName, worktree: place.root }));
+      }
     }
+    const reviewModelOptIn = input.model ?? input.reviewModel;
     if (operationContext && isPublisherContext(input)) checkPreparationResult(output, place.dir, input, operationContext.lease);
     checkPreviewResult(input, output, definition.root, place.root);
     if (persistent && lease) changeWriter("finish", { worktree: input.worktree, workerId, requestId: input.requestId,
       lease, status: output.status, resultSummary: output.summary });
-    const result = { ...output, runtime: "claude", agentName: input.agentName, ...(reviewSource ? { source: reviewSource, worktree: realpathSync(place.root) } : {}),
+    const result = { ...output, runtime: "claude", agentName: input.agentName, ...(reviewSource ? { source: reviewSource, worktree: realpathSync(place.root), reviewPass: input.reviewPass } : {}),
       ...(reviewCriteria ? { reviewCriteria } : {}),
+      ...(advisories.length ? { advisories } : {}),
+      ...(reviewTrace ? { traceSha256: createHash("sha256").update(reviewTrace).digest("hex") } : {}),
+      ...(reviewSource && reviewModelOptIn && FABLE_REVIEW_MODELS.includes(reviewModelOptIn) ? { reviewModelOptIn } : {}),
       ...(takeover ? { takeover } : {}),
       graphToolIdentities: graphCapabilities.map((capability) => mcpToolIdentity(capability.name)),
       graphToolAliases,
@@ -570,6 +625,11 @@ export async function runWorker(rawInput: unknown) {
     const failure = error instanceof WorkerRefusal && error.code === "STRUCTURED_OUTPUT_RETRY_EXHAUSTED" && input.mode === "record"
       ? { code: "RECORD_RESULT_UNVERIFIED", summary: "The record turn's final status failed structured output validation. Its write may have succeeded. Do not repeat the write; perform read-only reconciliation of the ticket and session record, then continue from the verified state." }
       : safeFailure(error, input);
+    if (failure.code === "MCP_STARTUP_TIMEOUT") {
+      failure.summary += persistent
+        ? ` Retry request ${input.requestId} with continuation once the connections are ready.`
+        : ` Retry the same ${input.agentName} work with fresh input and a new requestId once the connections are ready.`;
+    }
     if (!persistent && failure.code === "TURN_TIMEOUT") {
       failure.summary = `Read-only role ${input.agentName} timed out. Relaunch that same role fresh with a new requestId and input; reviewer turns cannot be continued.`;
     }
@@ -578,8 +638,22 @@ export async function runWorker(rawInput: unknown) {
       failure.summary = `CAP-HIT: the turn hit its time cap with ${capHit.dirtyFiles} changed files${capHit.midMerge ? ", mid-merge" : ""}`
         + `${capHit.patch ? `; work saved as ${capHit.patch}` : ""}. Continue this request with the same writer.`;
     }
+    let savedOutputPath: string | undefined;
+    if (error instanceof WorkerRefusal && ["STRUCTURED_OUTPUT_RETRY_EXHAUSTED", "WORKER_RESULT_JSON_INVALID",
+      "WORKER_RESULT_SCHEMA_INVALID", "CLAUDE_RESULT_EMPTY"].includes(error.code)) {
+      const file = join(place.dir, `vibe-worker-${turnId}.result.txt`);
+      try {
+        const report = lastWorkerOutput(readFileSync(tracePath, "utf8"));
+        if (report) {
+          writeFileSync(file, `${failure.summary}\n\n${report}\n`, { flag: "wx", mode: 0o600 });
+          savedOutputPath = file;
+          failure.summary += ` Worker output: ${file}.`;
+        }
+      } catch { /* The original failure still carries the private trace path. */ }
+    }
     throw new WorkerLaunchError({ status: "BLOCKED", ...failure, workerId, sessionId: workerId,
       requestId: input.requestId, tracePath, leaseRetained, recordLeaseRetained: recordLock && cleanupBlocked,
+      ...(savedOutputPath ? { savedOutputPath } : {}),
       ...(capHit ? { capHit } : {}) });
   } finally {
     process.removeListener("SIGTERM", cancelBeforeLaunch);
@@ -639,16 +713,19 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
       if (timer) killTimer = timer;
     };
     const onSignal = () => stop(new Error("Owned worker turn canceled"));
+    let awaitingRetryInit = startupTimeoutMs !== null;
+    const startupExpired = () => new LaunchPrecheckError("MCP_STARTUP_TIMEOUT", "The worker timed out before reporting its granted tools");
     // The brief is already piped. An observed init with missing grants stops the child; pending grants may retry.
     const checkInit = (event: unknown) => {
       const init = initSchema.safeParse(event);
       if (!init.success) return;
+      awaitingRetryInit = false;
       if (initTimer) clearTimeout(initTimer);
       const missing = missingMcpTools(init.data.tools, granted);
       if (missing.length) {
         const servers = missingServers(missing);
-        const statuses = new Map(init.data.mcp_servers?.map((server) => [server.name, server.status]));
-        if (servers.every((server) => statuses.get(server) === "pending")) {
+        const statuses = new Map(init.data.mcp_servers?.map((server) => [server.name.replaceAll("-", "_"), server.status]));
+        if (servers.every((server) => statuses.get(server.replaceAll("-", "_")) === "pending")) {
           stop(new PendingMcpError(servers));
         } else {
           stop(new LaunchPrecheckError("MCP_TOOLS_MISSING",
@@ -659,7 +736,7 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
     process.once("SIGTERM", onSignal);
     process.once("SIGINT", onSignal);
     // The validation envelope is derived for wall-clock lanes, so it keeps counting tool time.
-    const cap = createTurnCap(timeoutMs, (reason) => stop(new Error(reason === "tool"
+    const cap = createTurnCap(timeoutMs, (reason) => stop(awaitingRetryInit ? startupExpired() : new Error(reason === "tool"
       ? "Owned worker turn exceeded its deadline: one tool call ran past the step cap"
       : "Owned worker turn exceeded its deadline")));
     const trackTools = (event: unknown) => {
@@ -669,8 +746,7 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
       const finished = toolResultEventSchema.safeParse(event);
       if (finished.success) for (const block of finished.data.message.content) if (block.type === "tool_result" && block.tool_use_id) cap.toolFinished(block.tool_use_id);
     };
-    const initTimer = armMcpInitWatchdog(startupTimeoutMs, () => stop(new LaunchPrecheckError(
-      "MCP_TOOLS_MISSING", "The worker did not report its granted tools during bounded startup")));
+    const initTimer = armMcpInitWatchdog(startupTimeoutMs, () => stop(startupExpired()));
     child.once("spawn", () => {
       try { if (child.pid) attach(child.pid); }
       catch { stop(new Error("Unable to bind the owned process to its writer turn")); }
@@ -680,13 +756,14 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
     child.stdout.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
       if (bytes > 8 * 1024 * 1024) { stop(new Error("Worker trace exceeds its bounded limit")); return; }
-      try { writeSync(trace, chunk); }
-      catch { stop(new Error("Unable to preserve private worker trace")); return; }
       lines += decoder.write(chunk);
       let end = lines.indexOf("\n");
       while (end >= 0) {
         const line = lines.slice(0, end);
         lines = lines.slice(end + 1);
+        // Write whole records so stderr cannot split a stdout event in the saved trace.
+        try { writeSync(trace, line + "\n"); }
+        catch { stop(new Error("Unable to preserve private worker trace")); return; }
         try {
           const event: unknown = capturedJson(line);
           checkInit(event);
@@ -724,6 +801,11 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
     child.on("close", (code) => {
       releaseTimers();
       if (cleanupRefused) return;
+      const tail = lines + decoder.end();
+      if (tail) {
+        try { writeSync(trace, `${JSON.stringify({ type: "stdout_tail", text: tail })}\n`); }
+        catch { failed ??= new Error("Unable to preserve private worker trace"); }
+      }
       finishOwnedGroup(child).then(() => {
         if (authFailed && !(failed instanceof LaunchPrecheckError)) {
           reject(new LaunchPrecheckError("CLAUDE_SIGN_IN_NEEDED", "Claude refused the stored sign-in", SIGN_IN_PERSON_ACTION));
@@ -747,12 +829,22 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
           if (!parsed.success) throw new WorkerRefusal("WORKER_RESULT_SCHEMA_INVALID",
             `The worker returned an invalid compact status object: ${parsed.error.issues.map((issue) => `${issue.path.join(".") || "result"} ${issue.message}`).join("; ")}`);
           const result = parsed.data;
-          resolve({ ...result, sessionId: final.session_id, ...(rateLimit ? { rateLimit } : {}) });
+          const permissionDenials = deniedToolDetails(final.permission_denials);
+          resolve({ ...result, sessionId: final.session_id, ...(rateLimit ? { rateLimit } : {}),
+            ...(permissionDenials ? { permissionDenials } : {}) });
         } catch (error) { reject(error); }
       }, reject);
     });
     child.stdin.end(`${input}\n`);
   });
+}
+
+/** Keep only bounded tool names and counts. Tool inputs can contain private data. */
+function deniedToolDetails(denials: unknown) {
+  if (!Array.isArray(denials) || !denials.length) return undefined;
+  const names = denials.map((denial) => denial?.tool_name)
+    .filter((name): name is string => typeof name === "string" && /^[\w.-]{1,256}$/.test(name));
+  return { count: denials.length, tools: [...new Set(names)].slice(0, 32) };
 }
 
 /** Retry only a pending MCP init, after owned cleanup, under the same worker identity and deadline. */
@@ -774,6 +866,9 @@ async function launchProcess(args: string[], granted: readonly string[], cwd: st
         budget.turnTimeoutMs, readinessDeadline === null ? null : budget.startupTimeoutMs,
         trace, allowCredits, attach, excludeToolWait, agentName);
     } catch (error) {
+      if (lastPending && error instanceof LaunchPrecheckError && error.code === "MCP_STARTUP_TIMEOUT") {
+        throw new McpStillPendingError(lastPending.servers, attempts, Date.now() - started);
+      }
       if (!(error instanceof PendingMcpError)) throw error;
       lastPending = error;
       readinessDeadline ??= Math.min(turnDeadline, Date.now() + MCP_READINESS_WINDOW_MS);
@@ -801,9 +896,52 @@ async function launchProcess(args: string[], granted: readonly string[], cwd: st
 class WorkerLaunchError extends Error {
   constructor(readonly result: { status: "BLOCKED"; code: string; summary: string; personAction?: string; workerId: string;
     sessionId: string; requestId: string; tracePath: string; leaseRetained: boolean; recordLeaseRetained: boolean;
-    capHit?: CapCheckpoint } & FailureDetail) {
+    capHit?: CapCheckpoint; savedOutputPath?: string } & FailureDetail) {
     super(result.summary);
   }
+}
+
+/** Recover only the worker's answer or attempted output from its private stream trace. */
+function lastWorkerOutput(trace: string): string | undefined {
+  let summary: string | undefined;
+  let text: string | undefined;
+  const nonempty = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : undefined;
+  const report = (value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    const fields = value as Record<string, unknown>;
+    const payload = fields.data;
+    const status = nonempty(fields.status);
+    if (status && !statusSchema.safeParse(status).success) return status;
+    if (payload && typeof payload === "object" && Object.keys(payload).length > 0) {
+      return [nonempty(fields.summary), JSON.stringify(payload, null, 2)].filter(Boolean).join("\n\n");
+    }
+    summary ??= nonempty(fields.summary);
+  };
+  for (const line of trace.trimEnd().split("\n").reverse()) {
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (event?.type === "result") {
+      const structured = report(event.structured_output);
+      if (structured) return structured;
+      const raw = nonempty(event.result);
+      if (raw && !event.is_error) {
+        try {
+          const legacy = report(capturedJson(raw));
+          if (legacy) return legacy;
+        } catch { text ??= raw; }
+      }
+    } else if (event?.type === "assistant" && Array.isArray(event.message?.content)) {
+      const parts = event.message.content as Record<string, unknown>[];
+      const prose = parts.filter((part) => part?.type === "text").map((part) => nonempty(part.text)).filter(Boolean).join("\n\n");
+      text ??= nonempty(prose);
+      for (const part of parts.slice().reverse()) {
+        if (part?.type !== "tool_use" || part.name !== structuredOutputTool) continue;
+        const attempted = report(part.input);
+        if (attempted) return attempted;
+      }
+    }
+  }
+  return text ?? summary;
 }
 
 function invalidRequestSummary(error: z.ZodError, rawInput?: unknown): string {
@@ -887,6 +1025,35 @@ function failureCause(error: unknown): FailureCause {
   return { ...(message ? { message } : {}), ...(code ? { code } : {}) };
 }
 
+/** Verify a saved requirements report against its exact launcher trace and return the checked identity. */
+export function verifyRequirementsAnalysis(input: unknown, worktree: string, requestId: string) {
+  const record = z.object({ runtime: z.literal("claude"), agentName: z.literal("vibe-requirements-worker"),
+    requestId: identifierSchema, workerId: z.string().uuid(), sessionId: z.string().uuid(), tracePath: z.string() })
+    .passthrough().parse(input);
+  const file = basename(record.tracePath);
+  const directory = checkoutLocation(worktree).dir;
+  const expected = join(directory, file);
+  if (record.requestId !== requestId || record.sessionId !== record.workerId
+    || !/^vibe-worker-[\da-f-]{36}\.jsonl$/i.test(file) || record.tracePath !== expected
+    || realpathSync(expected) !== join(realpathSync(directory), file)) {
+    throw new Error("Analysis identity differs from its request or checkout");
+  }
+  const events = readFileSync(expected, "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+  const completion = events.pop();
+  events.reverse();
+  const init = events.find(event => initSchema.safeParse(event).success);
+  const terminal = resultSchema.safeParse(events.find(event => event.type === "result"));
+  if (completion?.type !== "requirements_completion" || !isDeepStrictEqual(completion.record, record)
+    || init?.session_id !== record.sessionId || !terminal.success || terminal.data.session_id !== record.sessionId || terminal.data.is_error) {
+    throw new Error("No matching requirements-worker completion in the launcher's private trace");
+  }
+  const data = terminal.data.structured_output ?? JSON.parse(terminal.data.result ?? "null");
+  const outcome = workerResultSchema.parse(capWorkerResult(data));
+  if (outcome.status !== "DONE" || record.status !== outcome.status || record.summary !== outcome.summary ||
+      !isDeepStrictEqual(record.data, outcome.data)) throw new Error("Requirements analysis has no matching completed outcome");
+  return { verified: true, requestId: record.requestId, workerId: record.workerId };
+}
+
 export async function main(argv: string[]): Promise<number> {
   if (asksForUsage(argv)) {
     process.stdout.write(`${claudeWorkerUsage()}\n`);
@@ -896,31 +1063,8 @@ export async function main(argv: string[]): Promise<number> {
   try {
     if (argv[0] === "check-analysis") {
       if (argv.length !== 3) throw new Error("Usage: check-analysis <worktree> <request-id> < result.json");
-      const record = z.object({ runtime: z.literal("claude"), agentName: z.literal("vibe-requirements-worker"),
-        requestId: identifierSchema, workerId: z.string().uuid(), sessionId: z.string().uuid(), tracePath: z.string() })
-        .passthrough().parse(await readInput());
-      const file = basename(record.tracePath);
-      const directory = checkoutLocation(argv[1]!).dir;
-      const expected = join(directory, file);
-      if (record.requestId !== argv[2] || record.sessionId !== record.workerId
-        || !/^vibe-worker-[\da-f-]{36}\.jsonl$/i.test(file) || record.tracePath !== expected
-        || realpathSync(expected) !== join(realpathSync(directory), file)) {
-        throw new Error("Analysis identity differs from its request or checkout");
-      }
-      const events = readFileSync(expected, "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
-      const completion = events.pop();
-      events.reverse();
-      const init = events.find(event => initSchema.safeParse(event).success);
-      const terminal = resultSchema.safeParse(events.find(event => event.type === "result"));
-      if (completion?.type !== "requirements_completion" || !isDeepStrictEqual(completion.record, record)
-        || init?.session_id !== record.sessionId || !terminal.success || terminal.data.session_id !== record.sessionId || terminal.data.is_error) {
-        throw new Error("No matching requirements-worker completion in the launcher's private trace");
-      }
-      const data = terminal.data.structured_output ?? JSON.parse(terminal.data.result ?? "null");
-      const outcome = workerResultSchema.parse(capWorkerResult(data));
-      if (outcome.status !== "DONE" || record.status !== outcome.status || record.summary !== outcome.summary ||
-          !isDeepStrictEqual(record.data, outcome.data)) throw new Error("Requirements analysis has no matching completed outcome");
-      process.stdout.write(JSON.stringify({ verified: true, requestId: record.requestId, workerId: record.workerId }) + "\n");
+      const verified = verifyRequirementsAnalysis(await readInput(), argv[1]!, argv[2]!);
+      process.stdout.write(JSON.stringify(verified) + "\n");
       return 0;
     }
     if (argv.length) throw new Error("Send the worker brief and capability metadata on stdin, never argv");

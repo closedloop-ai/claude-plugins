@@ -84,6 +84,16 @@ questions"), or produce an upfront summary for the person.
    guess; with no such evidence, return no `likelyFiles`.
 <!-- end generic: locate -->
 > Provider `graph+recipes` (block `locate` of `agents/vibe-requirements-worker.md`)
+
+   Check whether the requested capability replaces, upgrades or runs beside
+   one already shipped. A 2.0 engine beside its predecessor qualifies even
+   when both implementations use different files. Apply the same check to a
+   pipeline, service, route family, upload, sync or persistence of the same
+   entity, or screen. Read the existing files and functions and cite them with
+   the source that established the relationship. For a match, return
+   `- Replaces or parallels an existing capability: new version` (or
+   `replacement` or `parallel`) with an `Existing code` line for each file and
+   function. The writer carries this flag and the cited code into its plan.
 <!-- generic: in-flight -->
 4. Note in-flight work on that code: list open GitHub pull requests and
    inspect their changed files, reporting every open pull request that
@@ -198,3 +208,5 @@ can answer, with decision-research evidence and why the answer is absolutely
 necessary.
 <!-- end generic: return -->
 > Provider `graph+tickets` (block `return` of `agents/vibe-requirements-worker.md`)
+
+Include the replacement flag and existing files and functions when applicable.

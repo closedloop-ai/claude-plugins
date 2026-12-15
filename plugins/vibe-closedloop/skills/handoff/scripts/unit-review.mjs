@@ -116,7 +116,7 @@ import { listQueryGaps, listQueryShapeProblems, measuredMissing } from "./list-q
 import { readOperatorRuling, rulingNamesScope } from "./rulings-check.mjs";
 import { capturedJson, firstLine } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readBoard } from "../../fleet-orchestrator/scripts/ticket-units.mjs";
-import { trackerKey } from "../../vibe/scripts/tracker-key.mjs";
+import { workItem } from "../../vibe/scripts/tracker-key.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -133,7 +133,7 @@ export const Part = Object.freeze({ Code: "code", Visual: "visual", Measured: "m
 export const Origin = Object.freeze({ Ticket: "ticket", Prd: "prd" });
 
 // The bound tracker's ticket key and document slug prefixes (provider data); none match without a tracker.
-const slugPattern = () => new RegExp(`^${trackerKey()}$`);
+const slugPattern = workItem;
 const documentPrefix = () => new RegExp(providerDataOr(sessionBinding(null), "tickets", "documentPrefix", "(?!)"));
 const ID_LINE = /^\s*(?:[-*]\s+(?:\[[ xX]\]\s*)?)?(?:\*\*)?([A-Z]{1,6}-\d+(?:[-.]\d+)*)\.?(?:\*\*)?[.:]?\s+(\S.*)$/;
 export const NOT_VISIBLE = "NOT-VISIBLE";
@@ -323,8 +323,11 @@ function entriesByCriterion(list, key, known, combine = null) {
  * Every criterion's gaps against the review rows; `capture` and `codeRef` check one row's evidence, and `lookups`
  * (`pullRequest(repo, number)`, `ticketStatus(slug)`) verify a delivered-elsewhere citation; without them none closes.
  */
-export function reviewGaps(criteria, review, { codeRef = () => null, capture = () => ({ problem: null, sha256: null }), anchor = "unit", marks = new Map(), lookups = NO_LOOKUPS } = {}) {
+export function reviewGaps(criteria, review, { codeRef = () => null, capture = () => ({ problem: null, sha256: null }), anchor = "unit", marks = new Map(), lookups = NO_LOOKUPS, advisoryCode = false } = {}) {
   const gaps = [];
+  if (advisoryCode && Array.isArray(review?.rows)) {
+    review = { ...review, rows: review.rows.filter(row => row?.part !== Part.Code) };
+  }
   const problems = shapeProblems(review);
   if (problems.length > 0) return { gaps, problems, outOfScope: [], notVisible: [] };
   const known = new Set(criteria.map(({ id }) => id));
@@ -372,10 +375,12 @@ export function reviewGaps(criteria, review, { codeRef = () => null, capture = (
     if (marked) noSurface.push({ ...splitId(criterion.id), reason: marked.reason });
     if (exempt) notVisible.push({ ...splitId(criterion.id), reason: exempt.reason.trim() });
     missing.push(...failed);
-    const code = own.filter((row) => row.part === Part.Code && row.verdict === "MET");
-    const codeProblems = code.map((row) => codeRef(row.ref)).filter(Boolean);
-    if (code.length === 0) missing.push("no code review row (file:line)");
-    else if (codeProblems.length === code.length) missing.push(...codeProblems);
+    if (!advisoryCode) {
+      const code = own.filter((row) => row.part === Part.Code && row.verdict === "MET");
+      const codeProblems = code.map((row) => codeRef(row.ref)).filter(Boolean);
+      if (code.length === 0) missing.push("no code review row (file:line)");
+      else if (codeProblems.length === code.length) missing.push(...codeProblems);
+    }
     const declared = declarations.byId.get(criterion.id);
     const scoped = declared && !exempt && !marked ? declaredCells(criterion, required, declared, review) : null;
     if (scoped?.refusal) missing.push(`declaration refused: ${scoped.refusal}`);
@@ -673,11 +678,13 @@ function defaultLookups(worktree) {
 
 
 /** Reviews a unit's completed work from files: the criteria, the gaps and the operator's lines. */
-export function reviewUnit({ worktree, ticket, review, body, slug, members = [], prds = [], plans = [], at, unitTickets, marks, audit, lookups, rulings, record, read = file => readFileSync(file, "utf8") }) {
+export function reviewUnit({ worktree, ticket, review, body, slug, members = [], prds = [], plans = [], at, unitTickets, marks, audit, lookups, rulings, record, advisoryCode = false, read = file => readFileSync(file, "utf8") }) {
   const session = anchorSlug(worktree);
   const anchor = slug ?? session.slug;
-  if (!anchor || !slugPattern().test(anchor)) throw new Error("name the ticket with --slug <slug>; the worktree has no session ticket");
-  const { criteria, problems: criteriaProblems } = unitCriteria({ slug: anchor, ticket: read(ticket), members, prds, plans, recorded: session.members, read });
+  if (!anchor || !slugPattern(worktree).test(anchor)) throw new Error("name the ticket with --slug <slug>; the worktree has no session ticket");
+  // A board unit supplies its own membership. Session members only default a standalone session review.
+  const recorded = unitTickets === undefined && anchor === session.slug ? session.members : [];
+  const { criteria, problems: criteriaProblems } = unitCriteria({ slug: anchor, ticket: read(ticket), members, prds, plans, recorded, read });
   const parsed = JSON.parse(read(review));
   for (const key of ["rows", "applies", "deliveredElsewhere", "dispositions"]) {
     if (Array.isArray(parsed?.[key])) parsed[key] = parsed[key].map((row) => (LOCAL_CRITERION_ID.test(row?.criterion ?? "") ? { ...row, criterion: `${anchor}:${row.criterion}` } : row));
@@ -685,7 +692,7 @@ export function reviewUnit({ worktree, ticket, review, body, slug, members = [],
   const tickets = [anchor, ...members.map((entry) => entry.slice(0, entry.indexOf("=")))];
   const surface = audit ? noSurfaceMarks(read(audit), auditCriteria(criteria, anchor, tickets), { worktree, at }) : { marks: marks ?? new Map(), problems: [] };
   const unitMarks = new Map([...surface.marks].map(([id, mark]) => [LOCAL_CRITERION_ID.test(id) ? `${anchor}:${id}` : id, mark]));
-  const result = reviewGaps(criteria, parsed, { codeRef: codeRefChecker(worktree, at), capture: captureChecker(path.dirname(path.resolve(review))), anchor, marks: unitMarks, lookups: lookups ?? defaultLookups(worktree) });
+  const result = reviewGaps(criteria, parsed, { codeRef: codeRefChecker(worktree, at), capture: captureChecker(path.dirname(path.resolve(review))), anchor, marks: unitMarks, lookups: lookups ?? defaultLookups(worktree), advisoryCode });
   result.problems.unshift(...criteriaProblems, ...surface.problems);
   const overrideTickets = new Set(body ? gateOverrideEntries(readPrBodyFile(body, 8 * 1024 * 1024), sessionBinding(worktree))
     .flatMap((entry) => entry.tickets) : []);

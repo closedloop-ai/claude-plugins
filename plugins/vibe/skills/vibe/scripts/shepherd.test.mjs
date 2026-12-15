@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { EXIT, shepherd, shepherdEvent, splitThreads } from "./shepherd.mjs";
+import { EXIT, shepherd, shepherdEvent } from "./shepherd.mjs";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "shepherd.mjs");
 const OPEN = { state: "OPEN", mergeable: "MERGEABLE", headRefOid: "abc", statusCheckRollup: [{ name: "lint", conclusion: "SUCCESS" }, { name: "e2e", conclusion: null, status: "IN_PROGRESS" }] };
@@ -65,26 +65,11 @@ test("the command reads the pull request through gh and exits with the event's c
   assert.equal(replied.status, EXIT.threads);
   assert.deepEqual(JSON.parse(replied.stdout), { event: "threads", head: "abc", unresolved: 1 });
 
-  // One review round: a thread opened after the round-one fix push is triaged, never round-one work.
+  // Findings from a later review are still unresolved work on the PR.
   writeFileSync(path.join(dir, "threads.json"), JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [
     thread("review-bot", "review-bot", "2026-10-22T10:30:00Z"),
   ] } } } } }));
-  const roundTwoArgs = [SCRIPT, "--pr", "42", "--repo", "o/r", "--interval-seconds", "0", "--max-polls", "1", "--round-one-fixed-at", "2026-10-22T10:00:00Z"];
-  const retired = spawnSync(process.execPath, roundTwoArgs, { encoding: "utf8", env });
-  assert.equal(retired.status, 64, "after core work the single round is retired: a later round needs the ruling in force");
-  assert.match(JSON.parse(retired.stdout).error, /--single-review-ruling/);
-  const roundTwo = spawnSync(process.execPath, [...roundTwoArgs, "--single-review-ruling", "operator, 2026-10-22, program rulings"], { encoding: "utf8", env });
-  assert.equal(roundTwo.status, EXIT["later-threads"]);
-  assert.deepEqual(JSON.parse(roundTwo.stdout), { event: "later-threads", head: "abc", unresolved: 1 });
-  assert.equal(shepherdRun().status, EXIT.threads, "without a round-one fix push every thread is round one");
-});
-
-test("a second-round thread is never blocking work; round-one threads still are (single review round)", () => {
-  const at = (createdAt, lastAuthor = "reviewer", resolved = false) => ({ resolved, lastAuthor, createdAt });
-  const threads = [at("2026-10-22T09:00:00Z"), at("2026-10-22T10:05:00Z"), at("2026-10-22T11:00:00Z"), at("2026-10-22T11:30:00Z", "writer"), at("2026-10-22T12:00:00Z", "reviewer", true)];
-  assert.deepEqual(splitThreads(threads, "2026-10-22T10:00:00Z"), { waitingThreads: 1, laterThreads: 3 });
-  assert.deepEqual(splitThreads(threads, null), { waitingThreads: 4, laterThreads: 0 });
-  const laterOnly = shepherdEvent({ ...OPEN, ...splitThreads(threads.slice(1), "2026-10-22T10:00:00Z") });
-  assert.equal(laterOnly.event, "later-threads");
-  assert.notEqual(EXIT[laterOnly.event], EXIT.threads);
+  const later = shepherdRun();
+  assert.equal(later.status, EXIT.threads);
+  assert.deepEqual(JSON.parse(later.stdout), { event: "threads", head: "abc", unresolved: 1 });
 });

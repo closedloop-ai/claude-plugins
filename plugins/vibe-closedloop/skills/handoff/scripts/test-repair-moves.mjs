@@ -1,3 +1,4 @@
+import { lineIndex } from "./line-index.mjs";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { isTestFile } from "../../vibe/scripts/test-files.mjs";
@@ -39,6 +40,7 @@ function statementEnd(source, start, literals) {
 export function assertionStatements(source) {
   const found = [];
   let resume = 0;
+  const lineOf = lineIndex(source);
   for (const match of source.matchAll(ASSERTION_START)) {
     if (match.index < resume) continue;
     let end = statementEnd(source, match.index, true);
@@ -46,7 +48,7 @@ export function assertionStatements(source) {
     const plain = statementEnd(source, match.index, false);
     if (plain < end && source.slice(plain, end).search(ASSERTION_START) >= 0) end = plain;
     const raw = source.slice(match.index, end);
-    found.push({ line: source.slice(0, match.index).split("\n").length, raw: raw.replace(/\s+/g, " ").trim(), norm: squash(raw) });
+    found.push({ line: lineOf(match.index), raw: raw.replace(/\s+/g, " ").trim(), norm: squash(raw) });
     resume = end;
   }
   return found;
@@ -90,6 +92,7 @@ export function movedTestCases(file, before, after, files, readHead) {
     destinations.push(...cases.map((item) => ({ ...item, text })));
   }
   const moves = [];
+  const lineOf = lineIndex(before);
   for (const entry of beforeCases) {
     if (afterNames.has(entry.name) || beforeCases.filter((item) => item.name === entry.name).length !== 1) continue;
     const candidates = destinations.filter((item) => item.name === entry.name);
@@ -101,8 +104,8 @@ export function movedTestCases(file, before, after, files, readHead) {
     const endLine = before.indexOf("\n", entry.end);
     const last = endLine < 0 ? before.length : endLine;
     if (before.slice(first, entry.start).trim() || before.slice(entry.end, last).trim()) continue;
-    moves.push({ start: entry.start, end: entry.end, firstLine: before.slice(0, first).split("\n").length,
-      lastLine: before.slice(0, last).split("\n").length });
+    moves.push({ start: entry.start, end: entry.end, firstLine: lineOf(first),
+      lastLine: lineOf(last) });
   }
   return moves;
 }

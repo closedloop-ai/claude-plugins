@@ -43,8 +43,7 @@ uncommitted work until push-ready: selected checks, independent review and
 verification accept the complete diff before ROOT commits. Grader/review fixes
 never need checkpoint commits. Report HEAD plus diff/tree hashes from
 `tested-head.mjs source <worktree>`; fleet writers declare `--ready <sha>`
-through the existing board rule (fleet-orchestrator, Monitoring), where the
-operator's push-ready ruling is cited once. Freeze that final tested head: after
+through the existing board rule (fleet-orchestrator, Monitoring). Freeze that final tested head: after
 its checks pass, change nothing, an amend or recommit included, except a fix that
 reruns the checks it affects; earlier lane evidence carries to the new tree only
 through the verified unaffected-input carry.
@@ -160,9 +159,34 @@ carries a Cost Scaling table with the columns and rules in
 `../skills/cl-execute/references/planning-and-gates.md`, "Cost Scaling".
 Consolidated transactions measure limit, duration, effective/ambient timeout
 and lock hold; set/dedupe/collapse tests order, case, duplicates and whitespace.
+For changes to concurrency, transactions, locks, cron or background jobs,
+cross-release compatibility, or crash recovery, inventory failures in the plan.
+List overlapping workers, an older release running alongside, a crash or
+timeout at each step, expiry during a lock wait, cleanup progress, and readers
+seeing intermediate state. Map one failing-first integration test to each
+applicable mode.
+Before building, apply `vibe-database-reviewer.md`'s "Design assessment within
+the team pass" checklist to your own plan and record the assessment with the
+inventory.
+
+For every new size or path threshold, plan tests at threshold minus one, at the
+threshold, plus one, and a multiple for each governed table or input.
+Exercise production path selection for every case.
+
 The plan gets no review: build in the same turn right after it
-(`quality-loop.md`, "Lean build loop"). No technical plan goes to the person
-running the session for approval.
+(`quality-loop.md`, "Lean build loop"). Keep technical plans internal.
+You may suggest a separate design review. For that run, follow the
+explicit-approval rule in `../skills/handoff/references/handoff-pr.md`.
+Use the same reference for briefing the database reviewer.
+
+For a replacement, new version or parallel capability, copy the requirements
+worker's flag into `Architecture Fit` and write its `Existing path comparison`
+before code. Use the format in `quality-loop.md`, "Local plan", and run
+`session-plan.mjs check-existing-path` before editing source. For database code,
+collect the workload and measurement evidence the final code review team needs. If the requirement
+brief missed a predecessor you found in the code, record the same flag and
+comparison. Compare the existing code and all five dimensions with the proposed
+path, with a specific justification for every deviation.
 
 After the plan names every planned file, run
 `node <plugin-root>/skills/vibe/scripts/dist/scope-intake.mjs --worktree "<wt>" --phase <pull-request for a pull-request turn, otherwise build> --path <each planned file>`
@@ -214,13 +238,13 @@ is never an engineering escalation or a question for the person. Any other
 unverifiable binding remains BLOCKED internally.
 
 The canonical change log is
-`$(git -C "<wt>" rev-parse --absolute-git-dir)/vibe-changes.md`.
+`$(git -C "<wt>" rev-parse --absolute-git-dir)/vibe-changes.md`; add to it with
+`node ../skills/vibe/scripts/local-plans.mjs append --worktree "<wt>" --from <file>`.
 Keep required `Control:`, `Comparator:`, `Engineering needed`, `Feature map:`,
 compile-only repair, and other exact guardrail lines there as you make the decision.
-`diff-rules.mjs` and handoff inventory read that private file. A line only
+A line only
 in the decision table, plan, ticket or chat does not clear the guardrail.
-The decision table records behavior and provenance; this log records the
-specific machine-checked disposition. For frozen renders, copy only the
+For frozen renders, copy only the
 renderer line for the named story states and inputs.
 
 <!-- generic: precedent -->
@@ -381,10 +405,20 @@ parity test listing a sibling prop, not only the one you edited.
 
 ## Checks, review and recording
 
-Record proof as you build, not only at handoff (`../lib/handoff/scripts/proof-receipts.mjs`;
-`refresh` reruns commands and expired mutants on the final tree, then `inventory` writes the table's Mutant Inventory): `classify` the work as the ticket or plan does and record it in the plan as `Kind: bug fix` or `Kind: feature`; build a bug's
-reproduction first, red before the fix, whenever the means exist (`repro`, else `cannot-reproduce`);
-prove each new test can fail as you write it (`mutation --grant`, again in a review-fix turn); run every operator-facing command as written (`command`).
+Before attributing a failure on copied or production-like data to this change,
+read and record what main does on the same data under `quality-loop.md`,
+"Failures already on main".
+
+Record proof as you build, not only at handoff
+(`../lib/handoff/scripts/proof-receipts.mjs`). Use it to `classify` the work as the
+ticket or plan does and record it in the plan as `Kind: bug fix` or `Kind: feature`.
+To build a bug's reproduction first, red before the fix, whenever the means
+exist, use `repro`. Otherwise use `cannot-reproduce`. With test-authoring
+authorization, write each failure-mode integration test first. Record red on the
+pre-fix code, then green on the fix. Use `mutation --grant` to prove each new test
+can fail as you write it, and again in a review-fix turn. Use `command` to run
+every operator-facing command as written. On the final tree, `refresh` reruns
+commands and expired mutants, then `inventory` writes the table's Mutant Inventory.
 Only a program line accepts a cannot-reproduce reason, a feature kind over a bug report, or a ticket command that is only quoted (`accept`, `quoted`, `--ruling <file>:<line>`): the operator's in `rulings.md`, the orchestrator's in `orchestrator-decisions.md`.
 
 Before publication/main-sync, read `environment.md`, "Main-sync before
@@ -454,12 +488,11 @@ Throughout:
   the lane started; nothing was recorded. An environmental skip names the
   exact timed-out test ids of a run under `pre-pr-lanes.mjs witness --outcomes`
   (`record --result env-skip`), and every other test in that run passed.
-- Classify the affected checks with
-  `pre-pr-lanes.mjs check --reuse-unaffected <qa-impact request JSON>` whose
-  `lastQa.boundary` identifies the source the passing lanes and clean reviews
-  covered. Run only its `MISSING-LANE`s
-  and ask for a new review only from the roles its `REVIEW-ROLES` line names;
-  a `CACHED-LANE` is reported as cached, never as a fresh pass.
+- Use `pre-pr-lanes.mjs check --reuse-unaffected <qa-impact request JSON>`
+  with the last tested `lastQa.boundary`. Run its printed graph call, then
+  supply `--graph-session` and `--graph-turn` or `--graph-launcher-result`.
+  Run `MISSING-LANE`, report `CACHED-LANE`, and use `REVIEW-ROLES` if an
+  additional review is approved.
 - A workflow-recipe lane (a JSON lane report's job) can replay on the heavy
   host: `pre-pr-lanes.mjs run --fleet-where remote` runs the job's steps
   with its Node, `CI`, Python and `env` and records the result.
@@ -497,8 +530,11 @@ the changed files, the affected typecheck and the source gates
 (`quality-loop.md`, "Lean build loop"). When local heavy checks are barred
 (`LOCAL_HEAVY_BARRED=1` in the fleet's `config.env`), the affected typecheck
 runs through `fleet.sh <orchDir> remote slot heavy` after each writer fix and
-before each review round; it is never skipped and never run locally. When the
-quick checks fail on an existing test or fixture your change broke, repair it
+before the review team starts; it is never skipped and never run locally. Add
+`--detach` after the worktree so a busy load gate waits outside the turn.
+Record the run ID and end the turn while it queues. On continuation, use
+`fleet.sh <orchDir> remote slot-status <run-id>` to collect that same run.
+When the quick checks fail on an existing test or fixture your change broke, repair it
 under "Tests: repair, don't author" below. Fix your implementation, never suppress or weaken a check. Browser E2E,
 visual QA, logical QA, product-contract QA, existing test suites, Storybook footprint
 and independent guardrails, adversarial and core workflow reviews run only at

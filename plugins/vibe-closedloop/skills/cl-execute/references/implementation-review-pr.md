@@ -269,7 +269,7 @@ Telemetry does not authorize starting a review.
 
 After implementation is complete and before opening or finalizing a PR:
 
-1. Run exactly two coordinated code-review passes on the exact target changes.
+1. Run two coordinated code-review passes on the exact target changes.
    Invoke `$workflow-code-review` for each pass in both interactive Codex
    Desktop root sessions and Codex CLI sweep or ticket-worker sessions. Record
    the two immutable review attempts as `review_generation_1` and
@@ -340,10 +340,7 @@ After implementation is complete and before opening or finalizing a PR:
    treat it as actionable unless concrete code or requirement evidence
    disproves it. Trace a lone finding before rejecting it, especially a
    security or correctness finding.
-7. Never rerun, replace, restart, or add a third coordinated review pass or
-   review lane for the same PR after the second pass completes, including after
-   later fixes, rebases, or head changes. Prove later fixes with focused tests
-   and normal validation.
+7. Prove later fixes with focused tests, normal validation, and further author-side review as needed.
 8. Never manually trigger or retrigger GitHub CI or automated review. The
    two-pass sequence is author-side review work, not a GitHub review trigger.
 9. Record both review outcomes and fixes in the plan or result. The PR body gets at
@@ -523,33 +520,13 @@ Record the assumption and its evidence in the decision log and under
    repository's instructions. Reuse a verified reply already on the thread
    and confirm resolution from live GitHub. Do this without a source push
    when the only remaining action is replying or resolving.
-12. After the required two-pass coordinated review sequence, process all
-    feedback already present, make the single ordinary review-remediation push, and do
-    not make comment-only/review-only pushes.
-    Later comments alone never justify a push; include
-    valid in-scope comment fixes only when another independently
-    required source repair commit exists.
-    The ordinary review-remediation push is the first push made in response to
-    comments on the open PR, not the initial PR-opening push or a push carrying
-    pre-PR/local review remediation. Fix every valid current-PR blocker
-    available before it together in that one push; it is the default
-    review-driven code cutoff.
-    When an automatic CI failure, source conflict, queue/base failure, or
-    validation regression independently requires another source commit/push,
-    first fetch and classify every currently unresolved PR thread once, then
-    bundle every valid, in-scope comment fix into that same required
-    commit/push, even when a fix is unrelated to the triggering failure or the
-    original review-remediation push was already consumed. That exception does
-    not start another coordinated review generation, authorize a manual
-    review/CI trigger, or expand into unrelated or out-of-scope work.
-    Without such a repair commit, any review finding still unresolved after the
-    cutoff, including a pre-cutoff finding missed or only partially fixed, is
-    outside the current PR's implementation scope: route it through items 10,
-    11, and 13, and under `$cl-sweep` return the `DEFERRED_REVIEW_FINDINGS`
-    classification the parent requests.
-13. If an unresolved/deferred finding proves the current PR violates acceptance,
-    requirements, security, data integrity, or compatibility, return
-    `MANUAL_INTERVENTION_REQUIRED` and do not merge.
+12. Verify each current PR comment against the source and requirements. Group
+    validated in-scope fixes in a source repair and revalidate the affected checks.
+    Apply the same triage to later findings. Route out-of-scope work through
+    items 10 and 11. Never manually trigger or retrigger automated review or CI.
+13. If an unresolved finding proves the PR violates acceptance, requirements,
+    security, data integrity, or compatibility, keep the PR out of merge while
+    the worker fixes it or returns the exact blocker.
 14. Run the guided feature manual-QA session with the responsible human PR
     author and keep its durable record and owned PR comment current. Required
     failures remain in scope for remediation. A head change invalidates impacted

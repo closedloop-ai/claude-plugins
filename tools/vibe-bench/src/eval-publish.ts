@@ -195,28 +195,32 @@ function readPr(adapter: EvalPublishAdapter, repo: string, reference: string): P
   return value;
 }
 
-/** Prove the named branch head is a two-file regular-blob commit with exact projected bytes. */
+/** Prove the named branch head contains only the expected regular blobs, with their exact projected bytes. */
 function verifyResultHead(adapter: EvalPublishAdapter, repo: string, ref: string,
-  head: string, allowed: string[], content: string): void {
+  head: string, allowed: string[], contents: ReadonlyMap<string, string>,
+  legacyPaths: string[] = allowed): string[] {
   adapter.git(repo, ["fetch", "origin", ref]);
+  const actual = adapter.git(repo, ["diff", "--name-only", "origin/main...FETCH_HEAD"])
+    .split("\n").filter(Boolean).sort();
+  const paths = actual.join("\0");
   if (adapter.git(repo, ["rev-parse", "FETCH_HEAD"]) !== head ||
-      adapter.git(repo, ["diff", "--name-only", "origin/main...FETCH_HEAD"])
-        .split("\n").filter(Boolean).sort().join("\0") !== allowed.join("\0")) {
+      (paths !== allowed.join("\0") && paths !== legacyPaths.join("\0"))) {
     throw new Error("eval-publish-head-path-invalid");
   }
-  for (const path of allowed) {
+  for (const path of actual) {
     const tree = adapter.git(repo, ["ls-tree", "FETCH_HEAD", "--", path]);
     if (!/^100644 blob [a-f0-9]{40}\t/.test(tree) || tree.split("\t")[1] !== path) {
       throw new Error("eval-publish-head-mode-invalid");
     }
-    if (adapter.gitBlob(repo, "FETCH_HEAD", path) !== content) {
+    if (adapter.gitBlob(repo, "FETCH_HEAD", path) !== contents.get(path)) {
       throw new Error("eval-publish-head-content-invalid");
     }
   }
+  return actual;
 }
 
 function verifyPr(adapter: EvalPublishAdapter, repo: string, pr: PullRequest,
-  branch: string, allowed: string[], content: string): void {
+  branch: string, allowed: string[], contents: ReadonlyMap<string, string>): void {
   const own = JSON.parse(adapter.gh(repo, ["repo", "view", "--json", "nameWithOwner"])) as {
     nameWithOwner?: string;
   };
@@ -228,7 +232,7 @@ function verifyPr(adapter: EvalPublishAdapter, repo: string, pr: PullRequest,
     throw new Error("eval-publish-pr-identity-invalid");
   }
   verifyResultHead(adapter, repo, pr.state === "MERGED" ? `pull/${pr.number}/head` : branch,
-    pr.headRefOid, allowed, content);
+    pr.headRefOid, allowed, contents);
 }
 
 /** Publish one sanitized completed nightly through a result-only PR and CI-gated merge. */
@@ -238,8 +242,23 @@ export async function publishNightlyEval(input: { repo: string; runRoot: string;
 }> {
   const result = validatePublicEvalResult(input.result);
   const [datedPath, latestPath] = resultPaths(result);
-  const allowed = [datedPath, latestPath].sort();
-  const content = `${JSON.stringify(result, null, 2)}\n`;
+  // Keep the dated summary and latest pointer readable by strict schema-v1 clients.
+  const runtimes = result.runtimes.map((runtime) => ({ ...runtime, cases: runtime.cases.map(
+    ({ id, status, retryCount }) => ({ id, status, retryCount })) }));
+  const summaryBytes = `${JSON.stringify({ ...result, runtimes }, null, 2)}\n`;
+  const contents = new Map([[datedPath, summaryBytes], [latestPath, summaryBytes]]);
+  const failedGraders = result.runtimes.map(({ runtime, cases }) => ({ runtime,
+    cases: cases.filter((item) => item.graderVerdicts !== undefined)
+      .map(({ id, graderVerdicts }) => ({ id, graderVerdicts })),
+  }));
+  const graderPath = datedPath.replace(/\.json$/, ".graders.json");
+  if (failedGraders.some(({ cases }) => cases.length)) {
+    const { schemaVersion, pluginVersion, pluginSha, runAt } = result;
+    contents.set(graderPath, `${JSON.stringify({ schemaVersion, pluginVersion, pluginSha, runAt,
+      runtimes: failedGraders }, null, 2)}\n`);
+  }
+  const allowed = [...contents.keys()].sort();
+  const summaryPaths = [datedPath, latestPath].sort();
   const summary = counts(result);
   const title = `Vibe eval ${result.pluginVersion} ${result.runAt.slice(0, 10)} ${result.pluginSha.slice(0, 8)}`;
   const body = `Nightly vibe eval for ${result.pluginVersion} (${result.pluginSha}).\n\n` +
@@ -250,8 +269,12 @@ export async function publishNightlyEval(input: { repo: string; runRoot: string;
     branch, "--json", "number,url,state"])) as Array<{ url: string }>;
   if (!Array.isArray(listed) || listed.length > 1) throw new Error("eval-publish-pr-list-invalid");
   let pr: PullRequest;
+  let expectedPaths = allowed;
   if (listed.length) {
     pr = readPr(adapter, input.repo, listed[0]!.url);
+    // A prior publisher could have opened a summary-only PR. Verify its original exact bytes.
+    if (pr.files.map(({ path }) => path).sort().join("\0") === summaryPaths.join("\0"))
+      expectedPaths = summaryPaths;
   } else {
     adapter.git(input.repo, ["fetch", "origin", "main"]);
     const remote = adapter.git(input.repo, ["ls-remote", "--heads", "origin", branch]);
@@ -259,21 +282,21 @@ export async function publishNightlyEval(input: { repo: string; runRoot: string;
     if (remote) {
       head = remote.split(/\s+/)[0]!;
       if (!/^[a-f0-9]{40}$/.test(head)) throw new Error("eval-publish-remote-head-invalid");
-      verifyResultHead(adapter, input.repo, branch, head, allowed, content);
+      expectedPaths = verifyResultHead(adapter, input.repo, branch, head, allowed, contents, summaryPaths);
     } else {
       const worktree = join(input.runRoot, `publish-${adapter.now()}-${process.pid}`);
       if (existsSync(worktree)) throw new Error("eval-publish-worktree-exists");
       adapter.git(input.repo, ["worktree", "add", "--detach", worktree, "origin/main"]);
       try {
-        for (const path of allowed) {
+        for (const [path, content] of contents) {
           rejectSymlinkSegments(worktree, path);
           const destination = join(worktree, path);
           mkdirSync(join(destination, ".."), { recursive: true });
-          if (path === datedPath && existsSync(destination) &&
+          if (path !== latestPath && existsSync(destination) &&
               readFileSync(destination, "utf8") !== content) throw new Error("eval-publish-date-conflict");
           writeFileSync(destination, content);
         }
-        adapter.git(worktree, ["add", "--", datedPath, latestPath]);
+        adapter.git(worktree, ["add", "--", ...allowed]);
         const staged = adapter.git(worktree, ["diff", "--cached", "--name-only"]).split("\n")
           .filter(Boolean).sort();
         if (staged.join("\0") !== allowed.join("\0")) {
@@ -315,7 +338,7 @@ export async function publishNightlyEval(input: { repo: string; runRoot: string;
     if (pr.headRefOid !== head) throw new Error("eval-publish-pr-head-mismatch");
   }
   adapter.git(input.repo, ["fetch", "origin", "main"]);
-  verifyPr(adapter, input.repo, pr, branch, allowed, content);
+  verifyPr(adapter, input.repo, pr, branch, expectedPaths, contents);
   await appendTicket(adapter, ticket, `PR: ${pr.url}`);
   if (pr.state === "MERGED") {
     await appendTicket(adapter, ticket, `Merged PR: ${pr.url}`, "DONE");
@@ -327,7 +350,7 @@ export async function publishNightlyEval(input: { repo: string; runRoot: string;
     await appendTicket(adapter, ticket, `CI ${ci}: PR left open for follow-up.`);
     return { ticket: ticket.slug, pr: pr.url, outcome: ci === "red" ? "ci-red" : "ci-timeout" };
   }
-  verifyPr(adapter, input.repo, readPr(adapter, input.repo, pr.url), branch, allowed, content);
+  verifyPr(adapter, input.repo, readPr(adapter, input.repo, pr.url), branch, expectedPaths, contents);
   adapter.gh(input.repo, ["pr", "merge", pr.url, "--squash", "--match-head-commit", pr.headRefOid]);
   if (readPr(adapter, input.repo, pr.url).state !== "MERGED") {
     throw new Error("eval-publish-merge-unconfirmed");

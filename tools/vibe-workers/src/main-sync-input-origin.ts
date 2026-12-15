@@ -3,11 +3,12 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
-import { MainSyncError, type OriginProof } from "./main-sync-contracts.js";
+import { MainSyncError, commitSchema, originFileSchema, producerInputSchema, type OriginProof } from "./main-sync-contracts.js";
 import { digest, type syncContext } from "./main-sync-state.js";
 import { trackedInputs, verifyOriginProof, type inspectInputInventory } from "./main-sync-checks.js";
-import { producerFiles, producerPackage, producerOwnerInputs, verifyProducerInputs, type InputProducer } from "./main-sync-input-catalog.js";
+import { inputProducers, producerFiles, producerPackage, producerOwnerInputs, verifyProducerInputs, type InputProducer } from "./main-sync-input-catalog.js";
 import { bootstrapFor, mainSyncRecipe } from "./main-sync-recipe.js";
 import { originIdentity, sameOriginFiles, type OriginFile } from "./main-sync-input-files.js";
 import { isRefreshable, pureOriginFiles, refreshPureOutput } from "./main-sync-input-pure.js";
@@ -18,48 +19,112 @@ import { ReportExecutionOwner } from "./main-sync-report-execution.js";
 const OWNER_MS = 15 * 60 * 1000;
 type SourceIdentity = ReturnType<typeof trackedInputs>;
 
+const identitySchema = z.object({ headSha: commitSchema, treeSha: commitSchema, inputSha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+const measureRequest = z.object({ source: identitySchema, producers: z.array(z.string().min(1).max(128)).max(16) }).strict();
+const measurementSchema = measureRequest.extend({ rows: z.array(z.object({ id: z.string(),
+  expected: z.array(originFileSchema).min(1).max(10000),
+  owner: z.array(producerInputSchema).max(10000) }).strict()).max(16) }).strict();
+export type PristineRequest = z.infer<typeof measureRequest>;
+type Measured = z.infer<typeof measurementSchema>;
+type ProducerRun = (cwd: string, argv: string[]) => void;
+
+/** The proof host owns the scratch checkout; its executable producer definitions come from the bound recipe. */
+export function pristineInputReport(root: string, raw: unknown, execute: ProducerRun = canonicalRun(root)) {
+  const request = measureRequest.parse(raw);
+  const catalog = inputProducers(root);
+  const selected = new Set(request.producers);
+  const producers = catalog.filter(producer => selected.delete(producer.id));
+  if (selected.size || producers.length !== request.producers.length) throw new MainSyncError("Unknown or duplicate pristine input producer");
+  assertTracked(root, request.source);
+  verifyProducerInputs(root, request.source.headSha, producers);
+  verifyReportProducerInputs(root, root, ReportExecutionOwner.Producer, producers.flatMap(producer => producer.inputs));
+  return measurePristine(root, request.source, producers, execute);
+}
+
+function measurePristine(root: string, before: SourceIdentity, producers: InputProducer[], run: ProducerRun): Measured {
+  const needsCold = producers.some(producer => producer.argv || producer.package);
+  const cold = needsCold ? realpathSync(mkdtempSync(join(tmpdir(), "vibe-input-origin-"))) : undefined;
+  let registered = false;
+  try {
+    if (cold) {
+      git(root, ["worktree", "add", "--detach", cold, before.headSha], { timeout: OWNER_MS });
+      registered = true;
+      assertTracked(cold, before);
+      for (const producer of producers) {
+        for (const path of producer.roots) if (lstatSync(join(cold, path), { throwIfNoEntry: false })) {
+          throw new MainSyncError(`Pristine output origin was not empty: ${path}`, "NEEDS_CHANGE");
+        }
+      }
+      const { pristineEmpty } = mainSyncRecipe(root);
+      if (pristineEmpty.some(path => lstatSync(join(cold, path), { throwIfNoEntry: false }))) {
+        throw new MainSyncError("Pristine bootstrap prerequisites are not empty or contain a legacy migration artifact", "NEEDS_CHANGE");
+      }
+      const bootstrap = bootstrapFor(root, cold);
+      if (!bootstrap) throw new MainSyncError("The repository declares no bootstrap for a pristine producer checkout", "NEEDS_CHANGE");
+      run(cold, [...bootstrap]);
+      assertTracked(cold, before);
+    }
+    const rows = producers.map(producer => {
+      const owner = producerOwnerInputs(cold ?? root, producer);
+      if (producer.argv && cold) run(cold, producer.argv);
+      if (cold) assertTracked(cold, before);
+      const expected = producer.strategy === "pure" ? pureOriginFiles(root, producer, before.headSha) : producerFiles(cold!, producer);
+      if (!expected.length) throw new MainSyncError(`Canonical producer emitted no complete output set: ${producer.id}`, "NEEDS_CHANGE");
+      return { id: producer.id, owner, expected };
+    });
+    return { source: identitySchema.parse(before), producers: producers.map(producer => producer.id), rows };
+  } finally {
+    if (registered && cold) {
+      try { git(root, ["worktree", "remove", "--force", cold], { timeout: OWNER_MS }); }
+      catch { throw new MainSyncError("Owned validation checkout cleanup is unproven; preserve its operation evidence"); }
+    } else if (cold) rmSync(cold, { recursive: true });
+  }
+}
+
+/** Validate the report against the local producer inventory, before any local replacement or proof write. */
+export function boundPristineReport(raw: unknown, source: SourceIdentity, producers: InputProducer[]) {
+  const report = measurementSchema.parse(raw);
+  const ids = producers.map(producer => producer.id);
+  if (report.source.headSha !== source.headSha || report.source.treeSha !== source.treeSha ||
+      report.source.inputSha256 !== source.inputSha256 || JSON.stringify(report.producers) !== JSON.stringify(ids) ||
+      JSON.stringify(report.rows.map(row => row.id)) !== JSON.stringify(ids)) {
+    throw new MainSyncError("Pristine input report names different committed inputs or producer set", "NEEDS_CHANGE");
+  }
+  for (const [index, row] of report.rows.entries()) {
+    const producer = producers[index]!;
+    if (new Set(row.expected.map(file => file.path)).size !== row.expected.length ||
+        row.expected.some(file => !producer.roots.some(root => file.path === root || file.path.startsWith(root + "/"))) ||
+        (!producer.package && row.owner.length)) throw new MainSyncError("Pristine report includes an undeclared or duplicate file", "NEEDS_CHANGE");
+  }
+  return report;
+}
+
+
 /** Establishes complete pristine origin without deleting or copying any retained feature output. */
 export function prepareInputOrigins(value: ReturnType<typeof syncContext>, before: SourceIdentity,
-  producers: InputProducer[]): OriginProof {
+  producers: InputProducer[], capture?: (request: PristineRequest) => unknown): OriginProof {
   const root = value.place.root;
   const attempt = randomUUID();
   const files: OriginFile[] = [];
   const evidence: OriginProof["producers"] = [];
   const packages: OriginProof["packages"] = [];
   if (!producers.length) return proof();
-  const needsCold = producers.some((producer) => producer.argv || producer.package);
-  const cold = needsCold ? realpathSync(mkdtempSync(join(tmpdir(), "vibe-input-origin-"))) : undefined;
-  let registered = false;
-  const commands: { argv: string[]; exitCode: number | null; stdoutSha256: string; stderrSha256: string }[] = [];
+  const commands: CommandRecord[] = [];
   const log = join(value.place.dir, `vibe-input-origin-${attempt}.json`);
+  const run = canonicalRun(root, commands, log);
+  let measurement: Measured | undefined;
   try {
     verifyProducerInputs(root, before.headSha, producers);
     verifyReportProducerInputs(root, root, ReportExecutionOwner.Producer, producers.flatMap(producer => producer.inputs));
-   if (cold) {
-    git(root, ["worktree", "add", "--detach", cold, before.headSha], { timeout: OWNER_MS });
-    registered = true;
-    assertTracked(cold, before);
-    for (const producer of producers) {
-      for (const path of producer.roots) if (lstatSync(join(cold, path), { throwIfNoEntry: false })) {
-        throw new MainSyncError(`Pristine output origin was not empty: ${path}`, "NEEDS_CHANGE");
-      }
-    }
-    // The recipe names the paths a pristine checkout must not already hold (installed packages, legacy artifacts).
-    const { pristineEmpty } = mainSyncRecipe(root);
-    if (pristineEmpty.some((path) => lstatSync(join(cold!, path), { throwIfNoEntry: false }))) {
-      throw new MainSyncError("Pristine bootstrap prerequisites are not empty or contain a legacy migration artifact", "NEEDS_CHANGE");
-    }
-    const bootstrap = bootstrapFor(root, cold);
-    if (!bootstrap) throw new MainSyncError("The repository declares no bootstrap for a pristine producer checkout", "NEEDS_CHANGE");
-    run(cold, [...bootstrap]);
-    assertTracked(cold, before);
-   }
+    const source = { headSha: before.headSha, treeSha: before.treeSha, inputSha256: before.inputSha256 };
+    measurement = capture
+      ? boundPristineReport(capture({ source, producers: producers.map(producer => producer.id) }), source, producers)
+      : measurePristine(root, source, producers, run);
     const prepared: { producer: InputProducer; expected: OriginFile[]; actual: OriginFile[];
       ownerInputs: ReturnType<typeof producerOwnerInputs>; stale: boolean; ownerPath?: string }[] = [];
-    for (const producer of producers) {
-      producerPackage(cold ?? root, producer);
+    for (const [index, producer] of producers.entries()) {
       const sourceOwner = producerPackage(root, producer);
-      const expectedOwner = producerOwnerInputs(cold ?? root, producer);
+      const { owner: expectedOwner, expected } = measurement.rows[index]!;
       const ownerInputs = producerOwnerInputs(root, producer, new Set(expectedOwner.map((file) => file.path)));
       if (JSON.stringify(ownerInputs) !== JSON.stringify(expectedOwner)) {
         throw new MainSyncError(`Selected installed producer differs from the pristine locked owner: ${producer.id}`, "NEEDS_CHANGE");
@@ -72,10 +137,6 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
         if (!previous) packages.push(packed);
         ownerPath = packed.path;
       }
-      if (producer.argv && cold) run(cold, producer.argv);
-      if (cold) assertTracked(cold, before);
-      const expected = producer.strategy === "pure" ? pureOriginFiles(root, producer, before.headSha) : producerFiles(cold!, producer);
-      if (!expected.length) throw new MainSyncError(`Canonical producer emitted no complete output set: ${producer.id}`, "NEEDS_CHANGE");
       const names = new Set(expected.map((file) => file.path));
       const actual = producerFiles(root, producer, names);
       // A stale gitignored output (build-info, the docs bundle manifest) is rewritten below by the repository's own
@@ -123,11 +184,6 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
     return proof();
   } finally {
     writeLog();
-    if (registered && cold) {
-      // This exact temporary validation checkout is owned; retained feature artifacts are never touched.
-      try { git(root, ["worktree", "remove", "--force", cold], { timeout: OWNER_MS }); }
-      catch { throw new MainSyncError("Owned validation checkout cleanup is unproven; preserve its operation evidence"); }
-    } else if (cold) rmSync(cold, { recursive: true });
   }
 
   function proof(): OriginProof {
@@ -136,9 +192,14 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
       checkedAt: new Date().toISOString(), files, packages, producers: evidence };
   }
   function writeLog() {
-    writeFileSync(log, JSON.stringify({ headSha: before.headSha, treeSha: before.treeSha, ...(cold ? { scratch: cold } : {}), commands }), { mode: 0o600 });
+    writeFileSync(log, JSON.stringify({ headSha: before.headSha, treeSha: before.treeSha, ...(capture && measurement ? { remoteMeasurement: measurement } : {}), commands }), { mode: 0o600 });
   }
-  function run(cwd: string, argv: string[]) {
+}
+
+type CommandRecord = { argv: string[]; exitCode: number | null; stdoutSha256: string; stderrSha256: string };
+
+function canonicalRun(root: string, commands: CommandRecord[] = [], log?: string): ProducerRun {
+  return (cwd, argv) => {
     const owner = argv[0] === "bash" ? ReportExecutionOwner.Bootstrap : ReportExecutionOwner.Producer;
     verifyReportExecution(root, cwd, owner, argv, cwd);
     const executable = argv[0] === "node" ? process.execPath : argv[0]!;
@@ -149,9 +210,9 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
       const lastLine = (result.stderr ?? "").trim().split("\n").at(-1)?.slice(0, 300);
       const cause = result.error && "code" in result.error && result.error.code === "ETIMEDOUT"
         ? `timed out after ${OWNER_MS / 60000} minutes` : `exited ${result.status ?? result.signal}${lastLine ? `: ${lastLine}` : ""}`;
-      throw new MainSyncError(`Canonical generated-input producer ${command} ${cause}; private log ${log}`, "NEEDS_CHANGE");
+      throw new MainSyncError(`Canonical generated-input producer ${command} ${cause}${log ? `; private log ${log}` : ""}`, "NEEDS_CHANGE");
     }
-  }
+  };
 }
 
 function assertTracked(root: string, before: SourceIdentity) {

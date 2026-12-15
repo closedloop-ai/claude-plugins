@@ -93,6 +93,9 @@ export function readRun({ gitDir, id, currentHead, expectedHead, fs = realFs, al
   const classify = (observed) => {
     const base = { id, head: observed.head, evidenceHead: observed.evidenceHead ?? null, startedAt: observed.startedAt, finishedAt: observed.finishedAt ?? null, progress: observed.progress ?? [], evidenceFile: observed.evidenceFile, statusFile: file };
     if (observed.state === "finished") {
+      if (observed.unverified) {
+        return { base, terminal: { ...base, state: RunState.HeadMoved, summary: observed.summary ?? null, reason: `Warning: ${observed.unverified}; start a new run at the clean commit under review` } };
+      }
       if (!observed.ok) return { base, terminal: { ...base, state: RunState.Failed, summary: observed.summary ?? null, reason: observed.reason ?? "at least one required check did not pass" } };
       const wanted = (expectedHead ?? observed.head ?? "").toLowerCase();
       const matches = (head) => Boolean(head) && Boolean(wanted) && (head.startsWith(wanted) || wanted.startsWith(head));

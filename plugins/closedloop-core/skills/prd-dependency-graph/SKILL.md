@@ -5,7 +5,7 @@ description: Build an interactive dependency graph of ClosedLoop tickets from li
 
 # Ticket dependency graph
 
-Turns a scope's tickets and their BLOCKS links into an interactive HTML graph. Two scripts do all the work, so every run is deterministic and every link is drawn:
+Turns a scope's tickets, BLOCKS links, and PRODUCES lineage into an interactive HTML graph:
 
 - `scripts/refresh_server.py` reads the ClosedLoop REST API, builds the graph data, and writes the page. It is also the local helper behind the refresh button.
 - `scripts/render_graph.py` draws the graph, and embeds the graph's config in it.
@@ -29,6 +29,7 @@ Your job is to pick the scope and options, run them, name the columns, and check
 - **BLOCKS** links are drawn as solid arrows. The source blocks the target, and the target waits on it.
 - A BLOCKS arrow is **red** while its blocker is still open (any status other than DONE, CANCELED, EXECUTED, OBSOLETE or APPROVED), and grey once the blocker is finished. Box borders still show each ticket's own status, so a red border means the status is BLOCKED.
 - **The scope document** (a PRD or other document with ticket children) is drawn as the root box, with a dotted **PRODUCES** arrow to each in-scope ticket. A project scope has no root. PRODUCES arrows are not counted as BLOCKS links.
+- **Ticket lineage** uses the same dotted **PRODUCES** arrow from a parent ticket to its child when both are drawn. Hover the parent to see its children alongside the work it blocks. Ticket lineage follows the graph's existing ticket selection and adds no extra tickets or blocker links.
 - **RELATES_TO** and other link types are never drawn, even when a ticket reads like a blocker. If the user expects a dependency the graph does not show, check the link type with the API and tell them. Changing a link in ClosedLoop is the user's call.
 - **Tickets outside the scope** are drawn dashed, and the legend reads "outside <scope>":
   - tickets that in-scope tickets block are shown one layer deep, together with their other blockers, so a downstream ticket never looks as if it waits on the scope alone. Nothing is followed from those other blockers, and they are left out when outside blockers are off (depth 0);
@@ -196,8 +197,8 @@ Each graph block carries its config in `<template class="dg-config" data-dg-grap
 - The graph scrolls inside its frame, both ways, when it is wider than the page allows or taller than 80% of the window.
 - Zoom with the top-right **− / percentage / +** controls, trackpad pinch, or Ctrl/Cmd + scroll. The graph opens zoomed to fit entirely inside its frame, and the percentage button (or **0** on the keyboard) fits it again. Focus the graph (or a ticket) and use **+ / − / 0** for keyboard zoom and fit. Zoom ranges from 25% (lower if fitting needs it) to 300% of the frame width, keeps the viewport center or pointer location anchored where scroll bounds allow, and survives a refresh in the open page. Ordinary scrolling still scrolls. Zoom also works offline and on graphs without a refresh config.
 - Hover or keyboard focus on a ticket:
-  - links into it (what blocks it) turn purple;
-  - links out of it (what it blocks) turn teal;
+  - incoming BLOCKS and PRODUCES links turn purple;
+  - outgoing BLOCKS and PRODUCES links turn teal;
   - connected tickets are outlined, and everything else fades.
 - Click, or Enter on a focused ticket, pins the highlight and follows the whole chain upstream and downstream. Click empty space or press Esc to clear. Holding Shift while hovering also shows the whole chain.
 - Double-click opens the ticket in ClosedLoop.

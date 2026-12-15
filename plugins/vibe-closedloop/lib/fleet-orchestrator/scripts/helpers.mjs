@@ -45,7 +45,9 @@
 // unwatched for an hour after its watcher was stopped with no replacement.
 // `hand` marks a running app stack (a worktree path, port or URL) as handed to
 // a human QA guide; `start --stack` on a handed stack exits 1, so a rerun that
-// toggles flags or moves data launches its own stack.
+// toggles flags or moves data launches its own stack. `start` also refuses a
+// helper when the launch-time rulings lookup fails. Reviewers, verifiers and
+// critics look up review rulings; other helpers look up worker rulings.
 //
 // `status` reconciles terminal PR helpers from their records, then prints
 // `STOP`, `ORPHAN`, `LEFTOVER` or `UNKNOWN` with owner and ticket where recorded.
@@ -59,7 +61,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { boundReviewContext, reviewQuestions, unmatchedQuestionProblems } from "../../handoff/scripts/review-context.mjs";
+import { advisoryCriticQuestions, boundReviewContext } from "../../handoff/scripts/review-context.mjs";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { captureOwnedDockerResources, defaultLockDir, readHolder, removeOwnedDockerResources, sameWorktreeEntry } from "../../vibe/scripts/e2e-lock.mjs";
@@ -67,15 +69,19 @@ import { readProcessIdentity } from "../../../shared/process-identity.mjs";
 import { criticFindings, managedFindingsRecord, recordAcceptedCritic } from "../../vibe/scripts/visual-critic-evidence.mjs";
 import { EVENT_PREFIX } from "../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs";
 import { reclaimStaleLock } from "./chat-binding.mjs";
-import { sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
+import { sameSource, sourceIdentity, validSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { git, readSessionRecord } from "../../vibe/scripts/session-record.mjs";
+import { deferredPolicyAdvisory } from "../../vibe/scripts/policy-advisory-deferred.mjs";
 import { agentFrontmatterName } from "../../vibe/scripts/agent-frontmatter.mjs";
 import { evidenceArray, evidenceFingerprint, evidenceObject, expectEvidence, readEvidence } from "../../handoff/scripts/handoff-evidence.mjs";
+import { recordReviewRegistration } from "../../handoff/scripts/code-review-pass.mjs";
+import { isCodeReviewRole } from "../../handoff/scripts/code-review-roles.mjs";
 import { graphAliases } from "../../handoff/scripts/mcp-tool-names.mjs";
 import { promptProblems } from "./skill-freshness.mjs";
 import { LoadBasis, loadedSkillEvidence } from "../../vibe/scripts/loaded-skill.mjs";
 import { vibeRoot } from "../../../shared/vibe-install.mjs";
 
+import { requireLaunchRulings } from "./rulings-lookup.mjs";
 import { exportScratchProof, prepareScratchLease, reconcileExpiredScratchHelpers, registerScratchProgram, runScratchStack,
   scratchLeaseTerminal } from './scratch-cleanup.mjs';
 import { exportProofSession } from '../../vibe/scripts/session-record.mjs';
@@ -90,6 +96,11 @@ const POLL_MS = 200;
 const LEDGER_WAIT_MS = 30_000;
 const ENDINGS = new Set(["pr-terminal"]);
 const FINAL_KINDS = new Set(["reviewer", "verifier", "critic"]);
+
+/** Code reviews describe the tree registered at launch. Visual critics certify the live head. */
+function codeReviewHelper(helper) {
+  return (helper.kind === "reviewer" || helper.kind === "verifier") && isCodeReviewRole(helper.role);
+}
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 /** The helper writes this exact last line only after its deliverable is complete. */
@@ -117,19 +128,18 @@ export function finalBodyLines(text, helper, completion) {
  * A managed Codex visual-qa-critic returns its result inline, and its launcher writes the head-bound findings file
  * from that result. Bind the file's fingerprint only when its JSON is exactly the record the inline result gives.
  */
-function managedCriticFindings(helper, lines, input) {
+function managedCriticFindings(helper, lines, input, warn = () => {}) {
   if (helper.kind !== "critic" || helper.role !== "visual-qa-critic" || helper.loadedSkill?.runtime !== "codex") {
     throw new Error("only a managed Codex visual-qa-critic names its findings file at finalization");
   }
   const body = (lines.at(-1)?.startsWith(EVENT_PREFIX) ? lines.slice(0, -1) : lines).join("\n").replace(/^\uFEFF/, "");
   let result, recorded;
-  try { result = reviewQuestions(capturedJson(body), helper.reviewCriteria); } catch { result = null; }
+  try { result = advisoryCriticQuestions(capturedJson(body), helper.reviewCriteria); } catch { result = null; }
   try { recorded = JSON.parse(input.text); } catch { recorded = null; }
   if (!result || result.head !== helper.source?.head || !isDeepStrictEqual(recorded, managedFindingsRecord(result))) {
     throw new Error("managed critic findings differ from its finalized result");
   }
-  const unmatched = unmatchedQuestionProblems(result.questions);
-  if (unmatched.length) throw new Error("Critic review: " + unmatched.join("; "));
+  for (const warning of result.reviewWarnings ?? []) warn(`${helper.role}: ${warning}`);
   return input.fingerprint;
 }
 
@@ -172,7 +182,7 @@ export function completionEventProblem(event, completion, worktree, requireCheck
  * bytes. `stopping` an accepted helper ends its record: the source it reviewed may have moved on or gone, and its agent
  * definition may have been uninstalled, but its report, deliverable and completion evidence must be the accepted ones.
  */
-export function verifiedFinalReport(helper, reportFile, readInput = readEvidence, readSource = sourceIdentity, { stopping = false } = {}) {
+export function verifiedFinalReport(helper, reportFile, readInput = readEvidence, readSource, { stopping = false } = {}) {
   if (!helper?.startedAt || !helper.worktree || !helper.finalToken || !helper.requiresFinal || !reportFile) throw new Error("helper needs a registered worktree and final report");
   if (helper.abandonedAt) throw new Error("an abandoned helper cannot finalize or accept a report");
   if (helper.stoppedAt && !helper.acceptedAt) throw new Error("a stopped helper cannot finalize or accept a report");
@@ -199,11 +209,18 @@ export function verifiedFinalReport(helper, reportFile, readInput = readEvidence
   const findings = criticFindings(helper, lines)
     ?? (report.findings ? managedCriticFindings(helper, lines, readInput(report.findings.path)) : null);
   if (findings && (findings.path !== report.findings?.path || findings.sha256 !== report.findings?.sha256)) throw new Error("visual critic findings changed since finalization");
-  // Read source last: the ledger transition rechecks HEAD after its lock.
-  const source = stopping && !existsSync(helper.worktree) ? null : readSource(helper.worktree);
-  if (stopping) return { report, record, capabilities, deliverable, lines };
-  if (!sameSource(helper.source ?? {}, source)) throw new Error("helper source changed since start");
-  if (!sameSource(report.source ?? {}, source)) throw new Error("helper report is stale for the current source");
+  const codeReview = codeReviewHelper(helper);
+  if (codeReview && (!validSourceIdentity(helper.source) || !sameSource(report.source ?? {}, helper.source))) {
+    throw new Error("helper report source differs from review start");
+  }
+  // Transitions record the live revision for the lock even when the review describes an earlier tree.
+  const needsCurrent = !stopping && !codeReview;
+  const current = needsCurrent || (readSource && (!stopping || existsSync(helper.worktree)))
+    ? (readSource ?? sourceIdentity)(helper.worktree) : null;
+  if (needsCurrent) {
+    if (!sameSource(helper.source ?? {}, current)) throw new Error("helper source changed since start");
+    if (!sameSource(report.source ?? {}, current)) throw new Error("helper report is stale for the current source");
+  }
   return { report, record, capabilities, deliverable, lines };
 }
 
@@ -536,10 +553,11 @@ function prepareTransition(action, entry, values, orchDir) {
       const event = values["completion-event"] ? readInput(values["completion-event"]) : null;
       const deliverable = readInput(values.deliverable);
       const lines = finalBodyLines(deliverable.text, entry, completion);
+      const reviewWarnings = [];
       let findings = criticFindings(entry, lines);
       if (values.findings) {
         if (findings) throw new Error("--findings is only for a critic whose deliverable returns its result inline");
-        findings = managedCriticFindings(entry, lines, readInput(values.findings));
+        findings = managedCriticFindings(entry, lines, readInput(values.findings), warning => reviewWarnings.push(warning));
       }
       if (findings) rememberVersion(findings.path);
       // A native critic's findings file is accepted evidence, so its completed turn must be shown.
@@ -548,10 +566,12 @@ function prepareTransition(action, entry, values, orchDir) {
         const problem = completionEventProblem(event.text, completion, entry.worktree, nativeCritic);
         if (problem) throw new Error(problem);
       }
-      const source = readSource(entry.worktree);
-      if (!sameSource(entry.source ?? {}, source)) throw new Error("helper source changed since start");
-      result = { helper: entry.name, token: entry.finalToken, status: "FINAL", workerId: entry.workerId, source,
-        completion, ...(findings ? { findings } : {}), ...(event ? { completionEvidence: event.fingerprint } : {}), deliverable: deliverable.fingerprint };
+      const current = readSource(entry.worktree);
+      const codeReview = codeReviewHelper(entry);
+      if (!codeReview && !sameSource(entry.source ?? {}, current)) throw new Error("helper source changed since start");
+      result = { helper: entry.name, token: entry.finalToken, status: "FINAL", workerId: entry.workerId, source: codeReview ? entry.source : current,
+        completion, ...(findings ? { findings } : {}), ...(reviewWarnings.length ? { reviewWarnings } : {}),
+        ...(event ? { completionEvidence: event.fingerprint } : {}), deliverable: deliverable.fingerprint };
     } else if (action === "accepted" || (action === "stopped" && entry?.acceptedAt && !entry.abandonedAt)) {
       // Older records can carry both timestamps. Recorded abandonment already permits cleanup.
       const reportFile = action === "accepted" ? values.report : entry.report?.path;
@@ -661,7 +681,7 @@ async function main(argv) {
       worktree: { type: "string" }, report: { type: "string" },
       kind: { type: "string" },
       "worker-id": { type: "string" }, capabilities: { type: "string" },
-      role: { type: "string" }, "agent-definition": { type: "string" },
+      role: { type: "string" }, "agent-definition": { type: "string" }, "review-pass": { type: "string" },
       deliverable: { type: "string" }, out: { type: "string" }, "session-id": { type: "string" }, "turn-id": { type: "string" },
       "completion-event": { type: "string" }, findings: { type: "string" }, runtime: { type: "string" },
       reason: { type: "string" }, "if-registration": { type: "string" },
@@ -779,10 +799,17 @@ async function main(argv) {
       if (!values.worktree) requireEmptyProject(values.project);
     }
     const prepared = checkedInput();
+    // Consult current rulings before registering the helper.
+    const lookup = requireLaunchRulings({ orchDir, action: FINAL_KINDS.has(kind) ? "review" : "worker", launch: "helper", cwd: values.worktree,
+      names: [name, values.owner, values.ticket, values.worktree && path.basename(values.worktree)] });
     if (kind === 'scratch') registerScratchProgram(orchDir);
-    ledger[name] = { name, kind, requiresFinal: FINAL_KINDS.has(kind), finalToken: randomUUID(), startedAt: at,
+    const reviewPass = (kind === "reviewer" || kind === "verifier") && isCodeReviewRole(prepared.role)
+      ? recordReviewRegistration({ worktree: prepared.worktree, source: prepared.source,
+        file: values["review-pass"], role: prepared.role, owner: name })?.file : undefined;
+    ledger[name] = { name, kind, requiresFinal: FINAL_KINDS.has(kind), finalToken: randomUUID(), startedAt: lookup?.createdAt ?? at,
       ...(kind === "scratch" ? { ownerToken: randomUUID(), expiresAt: new Date(now + ttlSeconds * 1000).toISOString() } : {}),
       ...prepared,
+      ...(reviewPass ? { reviewPass } : {}),
       ...(values.brief ? { brief: values.brief } : {}), ...(values.stack ? { stack: values.stack } : {}),
       ...(values.owner ? { owner: values.owner } : {}), ...(values.ticket ? { ticket: values.ticket } : {}),
       ...(values.repo ? { repo: values.repo } : {}), ...(values.pr ? { pr: values.pr } : {}),
@@ -797,18 +824,29 @@ async function main(argv) {
       ...(values.container ? { containers: values.container } : {}),
       ...(values.volume ? { volumes: values.volume } : {}),
       ...(values.network ? { networks: values.network } : {}) });
-    if (!Number.isFinite(Date.parse(entry.startedAt))) throw new Error("Helper start has no parseable creation witness.");
+    const started = Date.parse(entry.startedAt);
+    if (!Number.isFinite(started)) throw new Error("Helper start has no parseable creation witness.");
+    const kept = { ...captured };
     for (const kind of ["containers", "volumes", "networks"]) {
+      kept[kind] = [];
       for (const witness of captured[kind]) {
-        if (!Number.isFinite(Date.parse(witness.created)) || Date.parse(witness.created) < Date.parse(entry.startedAt)) {
-          throw new Error("Docker resource predates this helper; it was not started here.");
+        const created = Date.parse(witness.created);
+        // Docker may return CreatedAt with second precision even when registration has milliseconds.
+        if (!Number.isFinite(created) || Math.floor(created / 1000) < Math.floor(started / 1000)) {
+          // Operator ruling (2026-12-11): vibe never blocks work. A resource older than the helper is never claimed
+          // (so its cleanup never removes it); it is skipped with a warning and the helper's own resources are recorded.
+          deferredPolicyAdvisory({ code: "DOCKER_RESOURCE_PREDATES_HELPER", directory: orchDir,
+            found: `Docker ${kind.slice(0, -1)} ${witness.id} was created ${witness.created}, before helper ${name} started ${entry.startedAt}; it was not started here and is not recorded`,
+            suggest: "record only resources this helper started; leave the older resource to its owner" });
+          continue;
         }
         if (entry.kind === "scratch" && witness.ownerToken !== entry.ownerToken) {
           throw new Error("Scratch Docker resource lacks its creation-time owner token label.");
         }
+        kept[kind].push(witness);
       }
     }
-    entry.dockerResources = captured;
+    entry.dockerResources = kept;
   } else if (action === "pid") {
     const pids = parsePids(positionals.slice(1));
     const identities = Object.fromEntries(pids.map((pid) => [pid, readIdentity(pid)]));
@@ -835,6 +873,7 @@ async function main(argv) {
     entry.finalReport = { path: entry.finalReportPath, sha256: createHash("sha256").update(reportText).digest("hex") };
     entry.finalizedAt = at;
     write(orchDir, ledger);
+    for (const warning of report.reviewWarnings ?? []) process.stderr.write(`Warning: ${warning}\n`);
     return 0;
   } else if (action === "accepted") {
     const entry = ledger[name];
@@ -860,7 +899,11 @@ async function main(argv) {
       if (values.owner) {
         if (values.owner !== entry.owner) throw new Error('scratch stop owner differs from its recorded owner');
         if (!values["owner-token"] || values["owner-token"] !== entry.ownerToken) {
-          throw new Error('scratch stop needs its recorded owner token');
+          await deferredPolicyAdvisory({ code: "SCRATCH_OWNER_TOKEN_MISMATCH", directory: orchDir,
+            found: `scratch stack ${name} was asked to retire with ${values["owner-token"] ? "an owner token that differs from" : "no owner token, not"} its recorded owner token; nothing was stopped or removed`,
+            suggest: "retire it with its recorded owner token, or let its TTL and terminal writer lease retire it" });
+          process.stdout.write(`KEPT ${name}: owner token does not match its record; nothing stopped\n`);
+          return 0;
         }
         const grace = values["grace-seconds"] === undefined ? DEFAULT_GRACE_SECONDS : Number(values["grace-seconds"]);
         const groups = new Set(entry.groups ?? []);

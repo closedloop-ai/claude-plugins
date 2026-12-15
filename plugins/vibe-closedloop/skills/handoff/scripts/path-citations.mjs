@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { currentTrackerBody } from "./ruling-evidence.mjs";
+import { boundProgramRulingsFile, currentTrackerBody, hasObservedTrackerRead } from "./ruling-evidence.mjs";
+import { verifiedPathRuling } from "../../vibe/scripts/session-questions.mjs";
 import { ticketCriteria, unreadCriteriaProblems, visibleMarkdownLines } from "./criteria-list.mjs";
 import { sessionPlanEvidencePaths } from "../../vibe/scripts/session-plan.mjs";
 import { CARD_FILE, cardProblems } from "../../vibe/scripts/spec-card.mjs";
@@ -46,7 +47,7 @@ export function citedCriteria(body) {
   for (const line of lines) {
     if (/^#{1,6}\s/.test(line)) inCriteria = /^#{1,6}\s+(?:Scope and )?Acceptance criteria\s*:?\s*$/i.test(line);
     if (inCriteria) {
-      const numbered = /^ {0,3}(?:AC[- ]?)?(\d+)[.):]\s+(.+)$/.exec(line);
+      const numbered = /^ {0,3}(?:AC[- ]?)?(\d+)[.):]\s+(?!\s*\[[ xX]\])(.+)$/.exec(line);
       if (numbered) rows.push({ id: "AC-" + numbered[1], text: numbered[2] });
     }
   }
@@ -74,6 +75,22 @@ export function currentLiveTicket(worktree, ticket, read, primaryBody) {
   const body = read(paths.liveTicket);
   if (currentTrackerBody(doc, ticket) !== body || (primaryBody !== undefined && primaryBody !== body)) return null;
   return { doc, body, criteria: citedCriteria(body) };
+}
+
+/** Match an exact protected path to both the live read and the CLI's verified operator reply. */
+function protectedPathRuling(worktree, current, criterion, candidate, evidence) {
+  try {
+    const program = boundProgramRulingsFile(undefined, undefined, worktree);
+    if (!program) return null;
+    const fingerprints = [];
+    const read = fingerprintedReader(fingerprints);
+    const ruling = verifiedPathRuling(worktree, program, current.doc.slug, criterion, candidate, read);
+    if (!ruling || !hasObservedTrackerRead(worktree, current, read)) return null;
+    for (const fingerprint of fingerprints) if (!evidence.some(entry => entry.path === fingerprint.path)) evidence.push(fingerprint);
+    return ruling;
+  } catch {
+    return null;
+  }
 }
 
 /** Resolve the writer's path citations against the ticket worker's latest complete read of the bound ticket. */
@@ -109,7 +126,9 @@ export function pathCitationAuthority(worktree, record, { requested, primaryBody
         const origin = /^(\S+) v([1-9]\d*)$/.exec(source);
         if (origin?.[1] !== ticket || Number(origin[2]) > doc.latestVersion) continue;
       }
+      const ruling = protectedPathRuling(worktree, current, cites, file, evidence);
       citations.push({ path: file, criterion: cites, ticket, version: doc.latestVersion, text: matching[0].text, source,
+        ...(ruling ? { ruling } : {}),
         disclosure: "Path authorization: `" + file + "` (" + ticket + " " + cites + ")." });
     }
     return citations.length ? { citations, evidence } : empty;

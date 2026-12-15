@@ -26,7 +26,7 @@ and `premises`. Each premise is `{claim, evidence}`. Evidence is one of
 `{kind:"official-doc", url, fact, checkedAt}`, or
 `{kind:"UNVERIFIED", reason}`. A blocking finding needs at least one premise,
 and every premise must have a verified evidence kind with all fields present.
-The receipt gate refuses incomplete blocking findings.
+Explain uncertainty to the orchestrator so it can evaluate the advice.
 
 Before endorsing or forwarding a finding, the orchestrator separately checks
 each premise against its source. Reopen the cited code line, rerun a safe

@@ -242,6 +242,14 @@
           ]
         }
       },
+      "changedTests": [
+        { "kind": "story-play", "file": "apps/storybook/stories/surfaces-v2/v2-branches-list.stories.tsx", "directory": "apps/storybook", "script": "test:branches-plays", "runner": "single-file-script" },
+        { "kind": "story-play", "prefix": "apps/storybook/", "directory": "apps/storybook", "script": "test:storybook", "runner": "storybook-browser" },
+        { "kind": "test", "prefix": "apps/desktop/test/", "directory": "apps/desktop", "script": "test:node", "runner": "desktop-node", "tracerPreloadModule": "@repo/vitest-config/tracer-preload-tokens.mjs" },
+        { "kind": "test", "prefix": "apps/desktop/src/renderer/", "directory": "apps/desktop", "script": "test:renderer" },
+        { "kind": "test", "prefix": "scripts/ci/", "directory": ".", "script": "test:ci" },
+        { "kind": "test", "prefix": "scripts/lint/", "directory": ".", "script": "test:lint" }
+      ],
       "prEvidence": {
         "graphSelector": "code_tests_for_changes",
         "e2eOwners": {
@@ -277,11 +285,6 @@
           "apps/app/.env.local"
         ],
         "apiRoutes": "^apps/api/app/(.*)/route\\.ts$",
-        "diagnosticRoots": [
-          "packages/app/",
-          "apps/storybook/",
-          "apps/desktop/"
-        ],
         "sharedPrefixes": [
           "packages/app/",
           "packages/design-system/"
@@ -682,7 +685,15 @@
       },
       "cloudValidation": {
         "toolRoot": "plugins/vibe-closedloop",
+        "laneAliases": [{
+          "workflow": ".github/workflows/pr-test.yml",
+          "step": "pnpm --filter=api test:integration",
+          "cloudCommand": "pnpm --filter api test:integration:cloud"
+        }],
         "desktopRoot": "apps/desktop",
+        "desktopPlaywrightReport": "apps/desktop/playwright-report-e2e/results.json",
+        "desktopSelectionEnv": ["DESKTOP_E2E_SMOKE_TAG", "DESKTOP_E2E_CHANGED_SPECS"],
+        "webWorkflows": [".github/workflows/e2e-test.yml", ".github/workflows/e2e-nightly.yml"],
         "apiDirectory": "apps/api",
         "apiTestPattern": "(?:^|[\\s;&|])pnpm(?: +--silent)? +(?:(?:--filter|-F)(?:=| +)[\"']?(?:api|@repo/api|\\.?/?apps/api)[\"']?|(?:--dir|-C)(?:=| +)[\"']?\\.?/?apps/api[\"']?) +(?:run +)?test(?:\\s|$)",
         "apiEnvironment": {
@@ -709,6 +720,15 @@
       "keyPattern": "[A-Z]+-\\d+",
       "documentPrefix": "^(?:ISS|FEA|PRD|PLN|DOC|PRO)-",
       "issueKey": "(?:ISS|FEA)-\\d+",
+      "rulingScopes": {
+        "prefixes": {
+          "issue": ["ISS"],
+          "plan": ["PLN"],
+          "requirements": ["PRD"],
+          "alias": ["FEA"]
+        },
+        "terminalStatuses": ["DONE", "CANCELED"]
+      },
       "issueCreateTool": "mcp__closedloop__create-document",
       "requirementsKey": "PRD-\\d+",
       "statusLookup": {
@@ -719,6 +739,11 @@
         "done": [
           "DONE"
         ]
+      },
+      "artifactLookups": {
+        "blocks": "https://api.closedloop.ai/artifact-links?artifactId={slug}&direction=target&linkType=BLOCKS",
+        "linkedBranches": "https://api.closedloop.ai/artifact-links/linked-branches?artifactIds={id}",
+        "branch": "https://api.closedloop.ai/branches/{id}?checks=lazy"
       },
       "unitStatusGuard": {
         "tool": "mcp__closedloop__update-document",
@@ -893,6 +918,10 @@
       }
     },
     "guards": {
+      "databaseGate": {
+        "flag": "attribution-engine",
+        "receiptRequiredPrograms": ["session-attribution"]
+      },
       "e2eSlot": {
         "script": "e2e-slot.sh",
         "headFlag": "--head",
@@ -909,6 +938,10 @@
       }
     },
     "memory": {
+      "rulingsQuery": {
+        "command": ["workflow-memory", "query", "--audience", "orchestrator"],
+        "envFile": ".workflow/.env"
+      },
       "precedent": {
         "product": "Asana"
       },

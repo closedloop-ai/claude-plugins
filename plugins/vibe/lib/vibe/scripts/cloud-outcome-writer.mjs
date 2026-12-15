@@ -22,20 +22,28 @@ import { githubRepository } from "./github-remote.mjs";
 import {
   boundedDiagnostic,
   boundedDiagnostics,
+  boundedPlaywrightReports,
+  boundedTestFailures,
   checkOutcomeArtifact,
   diagnosticSecrets,
   diagnosticLine,
   DIAGNOSTIC_BYTES,
   encodeOutcomes,
   FAILURES_LABEL,
+  inlineTestFailureLine,
   laneFailureLine,
+  mergeTestFailures,
   observeProbeLine,
   probeFailureLine,
+  outcomeArtifactTarget,
+  outcomeDiagnosticValue,
   outcomeLine,
   requireOutcomeCapacity,
   ARTIFACT_MARKER,
   OUTCOME_LOG_LIMIT,
   PUBLICATION_MARKER,
+  PUBLICATION_DETAIL_BYTES,
+  testFailureCollector,
 } from "./cloud-outcome-artifact.mjs";
 
 const deny = (message) => {
@@ -93,9 +101,12 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null) {
   const evidence={};
   let failures = "", summary = "";
   const named = [], tail = [];
+  const tests = secrets ? testFailureCollector() : null;
   function consume(final) {
     if (secrets) {
-      const clean = discard ? "[output line exceeded the diagnostic limit]" : boundedDiagnostic(Buffer.from(final, "latin1").toString("utf8"), secrets).trim();
+      const source = discard ? "[output line exceeded the diagnostic limit]" : Buffer.from(final, "latin1").toString("utf8");
+      const clean = boundedDiagnostic(source, secrets).trim();
+      tests.add(clean, discard || Buffer.byteLength(source) > DIAGNOSTIC_BYTES);
       if (PYTEST_SUMMARY.test(clean)) summary = clean;
       else if (clean && !WORKFLOW_STATUS.test(clean)) {
         const kept = NAMED_FAILURE.test(clean) ? named : tail;
@@ -157,7 +168,7 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null) {
     stream: { file, bytes, sha256: sum.digest("hex") },
     ...(frozen ? { frozen } : {}),
     ...(failures ? { failures } : {}),
-    ...(secrets ? { diagnostic: streamDiagnostic(named, summary, tail) } : {}),
+    ...(secrets ? { diagnostic: streamDiagnostic(named, summary, tail), tests: tests.report() } : {}),
     ...evidence,
   };
 }
@@ -186,6 +197,43 @@ function retainedContainerOutput(directory,index,status,secrets) {
   return checkedStream(target,false,undefined,false,secrets);
 }
 
+/** Project a private Playwright JSON report onto names, counts and first errors. */
+function playwrightEvidence(file, secrets) {
+  let fd;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 32 * 1024 * 1024) return null;
+    const report = JSON.parse(readFileSync(fd, "utf8"));
+    if (!Array.isArray(report.suites)) return null;
+    const clean = value => boundedDiagnostic(value, secrets);
+    const counts = report.stats ?? {};
+    const countsAvailable = ["expected", "unexpected", "flaky", "skipped"].every(key => Number.isSafeInteger(counts[key]) && counts[key] >= 0);
+    const failures = [];
+    let truncated = false, failed = 0;
+    const pending = report.suites.map(suite => ({ suite, parents: [] })).reverse();
+    while (pending.length) {
+      const { suite, parents } = pending.pop();
+      const titles = [...parents, suite.title].filter(Boolean);
+      for (const spec of Array.isArray(suite.specs) ? suite.specs : []) {
+        for (const test of Array.isArray(spec.tests) ? spec.tests : []) {
+          if (test.status !== "unexpected") continue;
+          failed++;
+          if (failures.length === 96) { truncated = true; continue; }
+          const error = (test.results ?? []).find(result => result.error || result.errors?.length);
+          const first = error?.errors?.[0] ?? error?.error;
+          failures.push({ test: clean([test.projectName && `[${test.projectName}]`, spec.file, ...titles.filter(title => title !== spec.file), spec.title].filter(Boolean).join(" › ")),
+            ...(first?.message ? { error: clean(first.message) } : {}) });
+        }
+      }
+      if (Array.isArray(suite.suites)) for (const child of [...suite.suites].reverse()) pending.push({ suite: child, parents: titles });
+    }
+    return { failed: countsAvailable ? counts.unexpected : failed, total: countsAvailable ?
+      counts.expected + counts.unexpected + counts.flaky + counts.skipped : null, truncated, partial: false, failures };
+  } catch { return null; }
+  finally { if (fd !== undefined) closeSync(fd); }
+}
+
 /** Read only fixed private stream files and carry bounded, redacted diagnostics from failed lanes. */
 export function machineOutcomes(spec, directory) {
   let failures = "";
@@ -208,6 +256,8 @@ export function machineOutcomes(spec, directory) {
   requireOutcomeCapacity(spec.names.length, spec.artifact);
   const records = [];
   const diagnostics = {};
+  const testFailures = {};
+  const playwrightReports = {};
   const secrets = diagnosticSecrets();
   const lanes = spec.names.map((name, index) => {
     const file = path.join(directory, index + ".json"),
@@ -220,12 +270,15 @@ export function machineOutcomes(spec, directory) {
     } finally {
       closeSync(fd);
     }
-    if (rec.name !== name || (rec.exitCode === null && !rec.notRun))
-      deny("actual lane name or missing status differs");
+    if (rec.name !== name)
+      deny(`lane ${index} expected name=${outcomeDiagnosticValue(name)}; received name=${outcomeDiagnosticValue(rec.name)}`);
+    if (rec.exitCode === null && !rec.notRun) deny(`lane ${index} is missing its recorded status`);
     records.push(rec);
     const evidence = { exitCode: rec.exitCode, diagnosis: rec.diagnosis, privateStreams: {} };
-    const capture = Number.isInteger(rec.exitCode) && rec.exitCode !== 0 && index !== spec.probe ? secrets : null;
+    const capture = index !== spec.probe && rec.exitCode !== 0
+      ? secrets : null;
     const tails = {};
+    const streamTests = {};
     for (const ch of ["stdout", "stderr"]) {
       const read = checkedStream(
         path.join(directory, index + "." + ch),
@@ -238,6 +291,7 @@ export function machineOutcomes(spec, directory) {
       if (read.failures) failures = probeFailureLine(read.failures, { redact: (value) => boundedDiagnostic(value, secrets) });
       evidence.privateStreams[ch] = read.stream;
       tails[ch] = read.diagnostic ?? "";
+      streamTests[ch] = read.tests;
       if (read.checks) evidence.checks = read.checks;
       if (read.capabilities) evidence.capabilities = read.capabilities;
     }
@@ -245,14 +299,33 @@ export function machineOutcomes(spec, directory) {
       const retained = retainedContainerOutput(directory, index, rec.exitCode, capture);
       evidence.privateStreams.stdout = retained.stream;
       tails.stdout = retained.diagnostic ?? "";
+      streamTests.stdout = retained.tests;
     }
-    if (tails.stdout || tails.stderr) diagnostics["lane" + index] = [tails.stdout, tails.stderr];
+    const laneKey = "lane" + index;
+    const playwright = capture ? [0, 1].map(position => playwrightEvidence(path.join(directory, `${index}.playwright-${position}.json`), secrets)) : [];
+    if (playwright.some(Boolean)) playwrightReports[laneKey] = playwright;
+    const failedTests = mergeTestFailures([...Object.values(streamTests), ...playwright], rec.exitCode === null);
+    if (failedTests) testFailures["lane" + index] = failedTests;
+    // This managed-runner diagnostic is more specific than named test failures in the surrounding output.
+    if (capture && typeof rec.diagnosis === "string" && rec.diagnosis.startsWith("CLOUD_EXEC_FORMAT: ")) {
+      tails.stderr = boundedDiagnostic(rec.diagnosis, secrets);
+    }
+    if (capture && Number.isInteger(rec.seconds) && (rec.exitCode === null || rec.diagnosis?.startsWith("ETIMEDOUT:") || rec.signal)) {
+      const elapsed = "Elapsed: " + (rec.elapsedLowerBound ? "at least " : "") + rec.seconds + " s";
+      tails.stderr = boundedDiagnostic([rec.signal || rec.notRun || rec.diagnosis, elapsed, tails.stderr].filter(Boolean).join("\n"), secrets);
+    }
+    if (capture && !tails.stdout && !tails.stderr) {
+      tails.stderr = boundedDiagnostic(rec.stderrTail || rec.stdoutTail || rec.notRun || rec.diagnosis ||
+        `Process exited ${rec.exitCode} without stdout or stderr`, secrets);
+    }
+    if (tails.stdout || tails.stderr) diagnostics[laneKey] = [tails.stdout, tails.stderr];
     if (spec.frozen?.includes(index) && rec.exitCode === 0 && evidence.frozen?.verdict !== 1)
       deny("missing successful frozen verdict");
     return evidence;
   });
   return { encoded: encodeOutcomes({ ...spec, directory: "/tmp/" + path.basename(directory), host: hostname(), lanes }),
-    failures: failures || laneFailureLine(records), diagnostics: boundedDiagnostics(diagnostics) };
+    failures: failures || laneFailureLine(records), diagnostics: boundedDiagnostics(diagnostics),
+    testFailures: boundedTestFailures(testFailures), playwrightReports: boundedPlaywrightReports(playwrightReports) };
 }
 /**
  * A new bare repository with no hooks installed (`--template=` copies none) that reads the checkout's objects through
@@ -282,14 +355,17 @@ function hookFreeRepository() {
  * the checkout's own push URL, so no hook of the checkout runs and none is bypassed. The checkout's HEAD, index,
  * working tree and object store stay as they were.
  */
-export function publishOutcomes(artifact, parent, encoded, diagnostics) {
-  if(artifact?.kind !== "validation-outcomes") deny("expected typed result artifact");
-  checkOutcomeArtifact({ resultArtifact: artifact });
+export function publishOutcomes(artifact, parent, encoded, diagnostics, failures, playwright) {
+  checkOutcomeArtifact({ resultArtifact: artifact }, { required: true });
   const ref = "refs/heads/" + artifact.branch;
   if (git("ls-remote", "--refs", "origin", ref))
-    deny("result reference already exists; authorize a new proof ref");
+    deny("result reference already exists for " + outcomeArtifactTarget(artifact) + "; authorize a new proof ref");
   const safe = boundedDiagnostics(diagnostics);
-  const bytes = JSON.stringify({ version: 1, encoded, ...(Object.keys(safe).length ? { diagnostics: safe } : {}) }) + "\n",
+  const tests = boundedTestFailures(failures);
+  const reports = boundedPlaywrightReports(playwright);
+  const bytes = JSON.stringify({ version: 1, encoded, ...(Object.keys(safe).length ? { diagnostics: safe } : {}),
+    ...(Object.keys(tests).length ? { testFailures: tests } : {}),
+    ...(Object.keys(reports).length ? { playwrightReports: reports } : {}) }) + "\n",
     hash = createHash("sha256").update(bytes).digest("hex");
   const url = git("remote", "get-url", "--push", "origin");
   const publisher = hookFreeRepository();
@@ -297,7 +373,7 @@ export function publishOutcomes(artifact, parent, encoded, diagnostics) {
     const at = (...args) => gitOutput(args, undefined, publisher).trim();
     const entries = gitOutput(["ls-tree", "-z", parent], undefined, publisher);
     if (entries.split("\0").some((entry) => entry.slice(entry.indexOf("\t") + 1) === artifact.path))
-      deny("outcome file already exists in the validated commit");
+      deny("outcome file already exists in the validated commit for " + outcomeArtifactTarget(artifact));
     const blob = gitOutput(["hash-object", "-w", "--stdin"], bytes, publisher).trim();
     const tree = gitOutput(["mktree", "-z"], entries + "100644 blob " + blob + "\t" + artifact.path + "\0", publisher).trim();
     const child = at("-c", "user.name=Validation outcomes", "-c", "user.email=validation@fixture.invalid",
@@ -307,26 +383,37 @@ export function publishOutcomes(artifact, parent, encoded, diagnostics) {
       at("diff-tree", "--no-commit-id", "--name-only", "-r", child) !== artifact.path ||
       git("status", "--porcelain")
     )
-      deny("unexpected outcome parent, tree or status");
+      deny("unexpected outcome parent, tree or status for " + outcomeArtifactTarget(artifact));
     at("push", "--porcelain", "--force-with-lease=" + ref + ":", url, child + ":" + ref);
     if (git("ls-remote", "--refs", "origin", ref).split(/\s+/)[0] !== child)
-      throw Object.assign(new Error("cloud outcome writer: result reference was not verified at the outcome commit"), { publication: "push-failed" });
+      throw Object.assign(new Error("cloud outcome writer: result reference was not verified at the outcome commit for " + outcomeArtifactTarget(artifact)), { publication: "push-failed" });
     return ARTIFACT_MARKER + " " + child + ":" + hash;
   } finally {
     rmSync(publisher, { recursive: true, force: true });
   }
 }
 
+/** Keep authored errors within the outcome diagnostic budget and hide raw Git and filesystem errors. */
+function outcomeErrorMessage(error, limit) {
+  const message = String(error.message);
+  return /^(cloud outcome writer:|cloud validation outcome )/.test(message)
+    ? boundedDiagnostic(message, diagnosticSecrets(), limit)
+    : "cloud outcome writer: invalid private lane evidence; inspect the session privately";
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const spec = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
-    const { encoded, failures, diagnostics } = machineOutcomes(spec, process.argv[3]);
+    const { encoded, failures, diagnostics, testFailures, playwrightReports } = machineOutcomes(spec, process.argv[3]);
     let line = outcomeLine(encoded);
     let publication = "";
     if (spec.artifact) {
-      try { line = publishOutcomes(spec.artifact, spec.commit, encoded, diagnostics); }
+      try { line = publishOutcomes(spec.artifact, spec.commit, encoded, diagnostics, testFailures, playwrightReports); }
       catch (error) {
         publication = `${PUBLICATION_MARKER} ${error.publication ?? "publication-failed"}`;
+        // Git's denial category is the diagnostic. Its raw output may contain credentials.
+        if (error.publication !== "push-denied")
+          publication += " " + JSON.stringify(outcomeErrorMessage(error, PUBLICATION_DETAIL_BYTES));
       }
     }
     if (publication && line.length > OUTCOME_LOG_LIMIT) {
@@ -334,18 +421,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.exitCode = 1;
     } else {
       const budget = 1750 - Buffer.byteLength([line, failures, publication].join(" "));
-      const detail = (!spec.artifact || publication) && diagnosticLine(diagnostics, budget, { attached: true });
+      const inline = !spec.artifact || publication;
+      const tests = inline && inlineTestFailureLine(testFailures, encoded);
+      const detail = inline && diagnosticLine(diagnostics, budget, { attached: true });
       // Keep ordinary lane excerpts on the required result line. Probe and preflight failures keep their existing line.
       const record = [line, detail, publication].filter(Boolean).join(" ");
-      process.stdout.write([record, failures].filter(Boolean).join("\n") + "\n");
+      process.stdout.write([record, tests, failures].filter(Boolean).join("\n") + "\n");
     }
   } catch (e) {
-    process.stderr.write(
-      (String(e.message).startsWith("cloud outcome writer:") ||
-      String(e.message).startsWith("cloud validation outcome")
-        ? e.message
-        : "cloud outcome writer: invalid private lane evidence; inspect the session privately") + "\n",
-    );
+    process.stderr.write(outcomeErrorMessage(e) + "\n");
     process.exitCode = 1;
   }
 }

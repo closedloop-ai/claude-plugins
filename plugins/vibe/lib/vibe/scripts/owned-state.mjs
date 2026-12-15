@@ -7,15 +7,32 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readProcessIdentity, readProcessStart } from '../../../shared/process-identity.mjs';
 import { isEntryPoint } from '../../../shared/plugin-roots.mjs';
-import { MACHINE_SLOT, machineSlotHolder } from './machine-stack-slot.mjs';
+import { processAncestorRecords } from './harness-identity.mjs';
 
 export const OWNERSHIP_VERSION = 1;
 
 /** Existing machine slot root, shared with slot-lock.sh; no additional configuration contract. */
-export function machineSlotLockDir() {
-  const root = process.env.SLOT_LOCK_DIR || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'fleet-orchestrator/locks');
+export function machineSlotLockDir(env = process.env) {
+  const root = env.SLOT_LOCK_DIR || path.join(env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), '.local/state'), 'fleet-orchestrator/locks');
   if (!path.isAbsolute(root)) throw new Error('machine slot lock root must be absolute so worktrees share one admission fence');
   return root;
+}
+
+export const EXCLUSIVE_RESERVATION = 'heavy-capture.fence';
+
+/** The live machine-wide exclusive heavy reservation slot-lock.sh publishes, or null. A command started inside it
+ * carries SLOT_LOCK_EXCLUSIVE_PID; a reservation still being published (no pid yet) counts as live. */
+export function exclusiveReservation(root = machineSlotLockDir(), env = process.env) {
+  const dir = path.join(root, EXCLUSIVE_RESERVATION);
+  let text;
+  try { text = readFileSync(path.join(dir, 'pid'), 'utf8'); }
+  catch (error) { return error.code === 'ENOENT' && !existsSync(dir) ? null : { pid: null }; }
+  const pid = Number(text.trim());
+  if (!Number.isSafeInteger(pid) || pid <= 1) return { pid: null };
+  if (String(pid) === env.SLOT_LOCK_EXCLUSIVE_PID) return null;
+  try { process.kill(pid, 0); }
+  catch (error) { if (error.code !== 'EPERM') return null; }
+  return { pid };
 }
 
 /** Physical Git worktree root (including .git files), or the physical directory for a non-Git job. */
@@ -116,6 +133,29 @@ export async function waitForReloadFence(worktree, { recordFile, owner, slotRoot
     if (Date.now() >= deadline) return { ready: false, fence: fence.owner?.token ?? 'unknown' };
     await delay(Math.min(pollMs, Math.max(1, deadline - Date.now())), undefined, { signal });
   }
+}
+
+/** A native worker can run only inside its own admitted, still-live heavy slot for this checkout. */
+export function hasAdmittedHeavySlot(worktree) {
+  try {
+    const root = machineSlotLockDir();
+    const canonical = canonicalWorktree(worktree);
+    const ancestors = new Set(processAncestorRecords()
+      .filter(({ command }) => /^(?:[^\s]+\/)?bash\s+.+\/slot-lock\.sh(?:\s|$)/.test(command))
+      .map(({ pid }) => pid));
+    return readdirSync(root, { withFileTypes: true }).some(entry => {
+      if (!entry.isDirectory() || !/^heavy-[1-9][0-9]*\.lock$/.test(entry.name)) return false;
+      const slot = path.join(root, entry.name);
+      try {
+        const owner = regularJson(path.join(slot, 'admission.json'));
+        return owner.admission === 'admitted' && owner.worktree === canonical &&
+          owner.identityKind === 'start' && ancestors.has(owner.pid) &&
+          Number(readFileSync(path.join(slot, 'pid'), 'utf8')) === owner.pid &&
+          readFileSync(path.join(slot, 'process-start'), 'utf8').trim() === owner.identity &&
+          readProcessStart(owner.pid) === owner.identity;
+      } catch { return false; }
+    });
+  } catch { return false; }
 }
 
 /** The machine-wide E2E lock path for one home directory. */
@@ -219,26 +259,6 @@ export function dockerResult(args, run = dockerRun) {
   return String(result.stdout ?? '').trim();
 }
 
-/** A held machine E2E lease uses one place in addition to the numbered slots. */
-function heavyE2eBlocker(slotRoot, cap) {
-  const holder = machineSlotHolder(MACHINE_SLOT);
-  if (!holder) return null;
-  const occupied = readdirSync(slotRoot).filter(entry => {
-    const match = /^heavy-([1-9][0-9]*)\.lock$/.exec(entry);
-    if (!match || Number(match[1]) > cap) return false;
-    try {
-      const pid = Number(readFileSync(path.join(slotRoot, entry, 'pid'), 'utf8'));
-      if (!Number.isSafeInteger(pid) || pid <= 1) return true;
-      process.kill(pid, 0);
-      return true;
-    } catch (error) {
-      if (error.code === 'ENOENT') return existsSync(path.join(slotRoot, entry));
-      return error.code !== 'ESRCH';
-    }
-  });
-  return occupied.length >= cap ? holder.label.replace(/\s+/g, ' ') : null;
-}
-
 // slot-lock.sh invokes this adapter after recording the candidate slot, before preflight or job startup.
 if (isEntryPoint(import.meta.url)) {
   try {
@@ -259,13 +279,6 @@ if (isEntryPoint(import.meta.url)) {
       if (!result.ready) {
         process.stderr.write('slot-lock: reload fence busy; job not started\n');
         process.exitCode = 75;
-      } else {
-        // Count our reservation too, so concurrent numbered-slot claims cannot both spend the last place.
-        const blocker = heavyE2eBlocker(path.dirname(slot), cap);
-        if (blocker) {
-          process.stderr.write(`slot-lock: heavy cap ${cap} reached with e2e-lock held by ${blocker}; job not started\n`);
-          process.exitCode = 75;
-        }
       }
     } finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }
   } catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 75; }

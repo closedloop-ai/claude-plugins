@@ -1,10 +1,6 @@
 #!/usr/bin/env node
-// Refuses a screenshot capture that repeats a ticket's main baseline or is too
-// big. One ticket's proof scripts once ran more than 30 capture
-// runs through the fleet heavy slot in a day, re-shooting main after every
-// main merge; one run was 1632 shots. This guard only ever refuses a capture;
-// nothing here asks for one (`../references/quality-loop-visual-qa.md`, block
-// `when-to-capture`, says when a capture is justified).
+// Records captures and advises reuse of a main baseline or smaller capture sets.
+// See `../references/quality-loop-visual-qa.md` for when to capture.
 //
 // Usage:
 //   capture-guard.mjs facts --repo <worktree> --ref <ref>
@@ -27,14 +23,14 @@
 // begins with the one double-quoted span holding the operator's words, and the
 // ticket and the marker follow its closing quote; any other shape counts for nothing.
 //
-// `begin` refuses (exit 79), in order:
+// `begin` warns about:
 //   - a main commit already captured for the ticket;
 //   - any second main baseline for the ticket (one per ticket, never retaken
 //     because main moved);
 //   - more than CAPTURE_BUDGET.maxShots shots (pages times states);
 //   - more than CAPTURE_BUDGET.maxMinutes at the higher of the floor rate and
-//     the slowest seconds per shot this ticket's finished captures measured;
-//   - a ref it cannot resolve, or a worktree with no origin default branch.
+//     the slowest seconds per shot this ticket's finished captures measured.
+// Unresolvable refs and missing default branch identity still exit 79.
 // A main commit is an ancestor of refs/remotes/origin/HEAD (else
 // refs/remotes/origin/main) in the capture worktree; a commit that merged main
 // into the branch is a branch commit. A stale origin ref on the capture host
@@ -62,6 +58,8 @@
 // given. A direct caller can name any file through `--rulings`: the guard cannot verify that a local file is the program rulings or the ticket body; fleet.sh always passes the program rulings.
 // Usage errors exit 2.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -69,7 +67,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { defaultLedgerDir, fleetLedgerFor, mergedCaptureLedger, readCaptureLedger } from "../../../lib/vibe/scripts/capture-ledger.mjs";
-import { workItem } from "./tracker-key.mjs";
+import { captureWorkItem } from "./tracker-key.mjs";
 
 const CAPTURE_BUDGET = Object.freeze({ maxShots: 240, maxMinutes: 20, floorSecondsPerShot: 5 });
 const REFUSED_EXIT = 79;
@@ -88,7 +86,6 @@ class CaptureRefusal extends Error {}
 class CaptureUsageError extends Error {}
 
 const refused = (text) => new CaptureRefusal(`capture-guard: refused: ${text}`);
-const overridable = (ticket) => ` An operator ruling recorded for ${ticket} overrides this through the spec's override.`;
 const invalid = (field) => new CaptureUsageError(`capture-guard: invalid ${field}\n${USAGE}`);
 
 function git(repo, args) {
@@ -108,17 +105,12 @@ function gitStatus(repo, args) {
 function captureFacts(repo, ref) {
   const cannotTell = () => refused(`cannot tell whether ${ref} is a main commit in ${repo}: no origin default branch.`);
   let sha;
-  let defaultRef;
   try {
     sha = git(repo, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
   } catch {
     throw cannotTell();
   }
-  try {
-    defaultRef = git(repo, ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
-  } catch {
-    defaultRef = "refs/remotes/origin/main";
-  }
+  const defaultRef = comparisonRef((...args) => git(repo, args));
   if (gitStatus(repo, ["rev-parse", "--verify", "--quiet", `${defaultRef}^{commit}`]) !== 0) throw cannotTell();
   const ancestor = gitStatus(repo, ["merge-base", "--is-ancestor", sha, defaultRef]);
   if (ancestor !== 0 && ancestor !== 1) throw cannotTell();
@@ -130,7 +122,7 @@ function positiveInteger(value) {
 }
 
 /** The checked capture spec, or a usage error naming the bad field. */
-function parseSpec(text) {
+function parseSpec(text, ticketKey) {
   let spec;
   try {
     spec = JSON.parse(text);
@@ -139,7 +131,7 @@ function parseSpec(text) {
   }
   if (!spec || typeof spec !== "object" || Array.isArray(spec)) throw invalid("spec");
   for (const key of Object.keys(spec)) if (!SPEC_KEYS.has(key)) throw invalid(`spec key ${key}`);
-  if (typeof spec.ticket !== "string" || !workItem().test(spec.ticket)) throw invalid("ticket");
+  validateTicket(spec.ticket, ticketKey);
   if (typeof spec.ref !== "string" || !spec.ref.trim()) throw invalid("ref");
   if (!positiveInteger(spec.pages)) throw invalid("pages");
   if (!positiveInteger(spec.states)) throw invalid("states");
@@ -242,13 +234,13 @@ async function findOverride(override, ticket, rulings) {
   return { rulings, quote, matched: matches.length > 0, kinds };
 }
 
-/** The refusal to raise when `found` does not lift every kind in `refusals`, or null when it lifts them all. */
+/** Explain why an optional override does not cover the capture findings. */
 function overrideRefusal(found, refusals, ticket) {
   if (!found || !found.matched) {
-    return refused(`${found?.rulings ?? "--rulings"} has no Ruling line naming ${ticket} with those quoted words; only an operator ruling recorded for this ticket overrides a refusal.`);
+    return `no Ruling line naming ${ticket} matches the supplied quote`;
   }
   const missing = refusals.find((refusal) => !found.kinds.has(refusal.kind));
-  return missing ? refused(`${found.rulings} has a Ruling line for ${ticket} with those quoted words, but it does not carry \`capture-guard override: ${missing.kind}\` for this refusal.`) : null;
+  return missing ? `the Ruling line for ${ticket} does not carry \`capture-guard override: ${missing.kind}\`` : null;
 }
 
 /**
@@ -261,32 +253,31 @@ function captureRefusals(spec, facts, ledger, { alive = processAlive, budget = C
   if (facts.main) {
     const baselines = countedEntries(ledger, alive, now).filter((entry) => entry.main);
     if (baselines.some((entry) => entry.sha === facts.sha)) {
-      refusals.push({ kind: RefusalKind.Baseline, text: `${facts.sha} is a main commit already captured for ${ticket}; reuse that baseline.${overridable(ticket)}` });
+      refusals.push({ kind: RefusalKind.Baseline, text: `${facts.sha} is a main commit already captured for ${ticket}.` });
     } else if (baselines.length > 0) {
-      refusals.push({ kind: RefusalKind.Baseline, text: `${ticket} already has its main baseline at ${baselines[0].sha}; one main baseline per ticket, never retaken because main moved.${overridable(ticket)}` });
+      refusals.push({ kind: RefusalKind.Baseline, text: `${ticket} already has its main baseline at ${baselines[0].sha}.` });
     }
   }
   const shots = pages * states;
   if (shots > budget.maxShots) {
-    refusals.push({ kind: RefusalKind.Budget, text: `${pages} pages x ${states} states is ${shots} shots, over the ${budget.maxShots} shot budget for one capture; capture only the states the change can reach.${overridable(ticket)}` });
+    refusals.push({ kind: RefusalKind.Budget, text: `${pages} pages x ${states} states is ${shots} shots, over the ${budget.maxShots} shot budget for one capture.` });
   }
   const rate = Math.max(budget.floorSecondsPerShot, measuredSecondsPerShot(ledger) ?? 0);
   const seconds = shots * rate;
   if (seconds > budget.maxMinutes * 60) {
     const shown = Number(rate.toFixed(1));
-    refusals.push({ kind: RefusalKind.Budget, text: `${shots} shots at ${shown} s each is about ${Math.ceil(seconds / 60)} minutes, over the ${budget.maxMinutes} minute budget for one capture; capture only the states the change can reach.${overridable(ticket)}` });
+    refusals.push({ kind: RefusalKind.Budget, text: `${shots} shots at ${shown} s each is about ${Math.ceil(seconds / 60)} minutes, over the ${budget.maxMinutes} minute budget for one capture.` });
   }
   return { refusals, shots, estimatedMinutes: Math.ceil(seconds / 60) };
 }
 
-function ledgerFile(dir, ticket) {
-  if (!workItem().test(ticket)) throw invalid("ticket");
-  return path.join(dir, `${ticket}.json`);
+/** Validate the selected tracker format before using the key as a ledger or lock filename. */
+function validateTicket(ticket, ticketKey) {
+  if (typeof ticket !== "string" || /[/\\\0]/.test(ticket) || !ticketKey.test(ticket)) throw invalid("ticket");
 }
 
-function readLedger(dir, ticket) {
-  ledgerFile(dir, ticket);
-  return readCaptureLedger(dir, ticket);
+function ledgerFile(dir, ticket) {
+  return path.join(dir, `${ticket}.json`);
 }
 
 function writeLedger(dir, ledger) {
@@ -327,7 +318,7 @@ function withLedger(dir, ticket, change) {
     }
   }
   try {
-    const ledger = readLedger(dir, ticket);
+    const ledger = readCaptureLedger(dir, ticket);
     const result = change(ledger);
     writeLedger(dir, ledger);
     return result;
@@ -336,19 +327,22 @@ function withLedger(dir, ticket, change) {
   }
 }
 
-/** Admits a capture and records it as running in `dir` and every mirror, or throws the first refusal. */
+/** Record a running capture in the ledger and its mirrors, with any budget or baseline advisories. */
 async function beginCapture({ spec, facts, dir, mirrors = [], owner = "", pid = process.ppid, rulings, now = new Date(), alive = processAlive }) {
   const found = spec.override ? await findOverride(spec.override, spec.ticket, rulings) : null;
   let admitted;
   const result = withLedger(dir, spec.ticket, (ledger) => {
     const seen = mergedCaptureLedger([dir, ...mirrors], spec.ticket);
     const { refusals, shots, estimatedMinutes } = captureRefusals(spec, facts, seen, { alive, now });
-    if (refusals.length && !found) throw refused(refusals[0].text);
-    if (refusals.length) {
-      const refusal = overrideRefusal(found, refusals, spec.ticket);
-      if (refusal) throw refusal;
+    const overrideProblem = found && refusals.length ? overrideRefusal(found, refusals, spec.ticket) : null;
+    const overridden = found?.matched ? refusals.filter(({ kind }) => found.kinds.has(kind)) : [];
+    for (const finding of refusals) {
+      if (overridden.includes(finding)) continue;
+      policyAdvisory({ code: "CAPTURE_LIMIT", directory: dir,
+        found: overrideProblem ? `${finding.text} ${overrideProblem}` : finding.text,
+        suggest: finding.kind === RefusalKind.Baseline ? "reuse the recorded main baseline" : "capture only the reachable states" });
     }
-    const override = refusals.length ? { rulings: path.basename(found.rulings), quote: found.quote, kinds: [...new Set(refusals.map((refusal) => refusal.kind))] } : null;
+    const override = overridden.length ? { rulings: path.basename(found.rulings), quote: found.quote, kinds: [...new Set(overridden.map(({ kind }) => kind))] } : null;
     const entry = {
       id: randomUUID(), sha: facts.sha, main: facts.main, pages: spec.pages, states: spec.states, shots,
       estimatedMinutes, owner, pid, startedAt: now.toISOString(), status: EntryStatus.Running,
@@ -364,7 +358,7 @@ async function beginCapture({ spec, facts, dir, mirrors = [], owner = "", pid = 
 
 /** Marks a running entry ok (exit 0) or failed in `dir` and every mirror that holds it; a finished entry is never rewritten. */
 function endCapture({ dir, mirrors = [], ticket, id, status, seconds, now = new Date() }) {
-  const holders = [dir, ...mirrors].filter((candidate) => readLedger(candidate, ticket).captures.some((entry) => entry.id === id));
+  const holders = [dir, ...mirrors].filter((candidate) => readCaptureLedger(candidate, ticket).captures.some((entry) => entry.id === id));
   if (holders.length === 0) throw invalid("id");
   let result;
   for (const holder of holders) {
@@ -401,7 +395,6 @@ function mirrorMainCapture(repo, ticket, input) {
 
 /** The ticket's main baseline, finished captures, their shots and the measured rate, across `dir` and its mirrors. */
 function captureStatus(dir, ticket, mirrors = [], alive = processAlive) {
-  ledgerFile(dir, ticket);
   const ledger = mergedCaptureLedger([dir, ...mirrors], ticket);
   const ok = ledger.captures.filter((entry) => entry.status === EntryStatus.Ok);
   const now = new Date();
@@ -425,7 +418,7 @@ async function main(argv) {
   const { values } = parseArgs({ args: rest, strict: true, options: {
     repo: { type: "string" }, ref: { type: "string" }, spec: { type: "string" }, facts: { type: "string" },
     ledger: { type: "string" }, owner: { type: "string" }, pid: { type: "string" }, ticket: { type: "string" }, rulings: { type: "string" },
-    id: { type: "string" }, status: { type: "string" }, seconds: { type: "string" },
+    id: { type: "string" }, status: { type: "string" }, seconds: { type: "string" }, "fleet-dir": { type: "string" },
   } });
   const cloneRepo = () => values.repo ?? (values.ledger ? undefined : process.cwd());
   const dirFor = async () => {
@@ -453,6 +446,7 @@ async function main(argv) {
     if (!values.repo || !values.ref) throw invalid("arguments");
     return captureFacts(values.repo, values.ref);
   }
+  const ticketKey = await captureWorkItem(cloneRepo(), values["fleet-dir"]);
   if (command === "begin") {
     if (!values.spec || (values.repo === undefined) === (values.facts === undefined)) throw invalid("arguments");
     let specText;
@@ -461,22 +455,25 @@ async function main(argv) {
     } catch {
       throw invalid("spec");
     }
-    const spec = parseSpec(specText);
+    const spec = parseSpec(specText, ticketKey);
     const facts = values.facts !== undefined ? parseFacts(values.facts) : captureFacts(values.repo, spec.ref);
     const pid = values.pid === undefined ? process.ppid : wholeNumber(values.pid, "pid");
     return beginCapture({ spec, facts, dir: await dirFor(), mirrors: await mirrorsFor(), owner: values.owner ?? "", pid, rulings: values.rulings });
   }
   if (command === "end") {
     if (!values.ticket || !values.id) throw invalid("arguments");
+    validateTicket(values.ticket, ticketKey);
     const seconds = values.seconds === undefined ? undefined : wholeNumber(values.seconds, "seconds");
     return endCapture({ dir: await dirFor(), mirrors: await mirrorsFor(), ticket: values.ticket, id: values.id, status: wholeNumber(values.status, "status"), seconds });
   }
   if (command === "mirror-main") {
     if (!values.repo || !values.ticket) throw invalid("arguments");
+    validateTicket(values.ticket, ticketKey);
     return mirrorMainCapture(values.repo, values.ticket, readFileSync(0, "utf8"));
   }
   if (command === "status") {
     if (!values.ticket) throw invalid("arguments");
+    validateTicket(values.ticket, ticketKey);
     return captureStatus(await dirFor(), values.ticket, await mirrorsFor());
   }
   throw invalid("command");

@@ -1,4 +1,3 @@
-import { releaseSuiteProblem } from "./board.mjs";
 import { readyVisualQa } from "./board-release.mjs";
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
@@ -14,23 +13,24 @@ import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-eviden
 import { acceptRemoteCritic } from './writer-placement-test-fixture.mjs';
 import { recordUsageReading } from '../../codex-fleet-monitor/scripts/usage-state.mjs';
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { providerDataOr, sessionBinding } from "../../../lib/vibe/scripts/provider.mjs";
 
 const { LoadBasis, loadedSkillEvidence } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
-import { ALL_CAPABILITIES, bindProvider, bindProviderInProcess, writeActiveTicketSnapshot } from "../../vibe/scripts/test-fixtures.mjs";
+import { bindProviderInProcess, writeActiveTicketSnapshot } from "../../vibe/scripts/test-fixtures.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
-const boundChat = bindProviderInProcess(after);
+bindProviderInProcess(after);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(HERE, '..', '..', '..');
 const actorLoad = (actor = 'test') => loadedSkillEvidence(actor, 'claude', PLUGIN_ROOT, 'fleet-orchestrator', LoadBasis.HookObserved);
-// A fleet home's active program dir (fleet-home.mjs), so a watched program is not reported as a flat layout.
-const tempDir = (t) => {
+const tempDir = (t, { initializedRulings = false } = {}) => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'fleet-board-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   mkdirSync(path.join(home, 'programs', 'p1'), { recursive: true });
   writeFileSync(path.join(home, 'current'), 'p1\n');
   const program = path.join(home, 'programs', 'p1');
+  if (initializedRulings) writeFileSync(path.join(program, 'rulings.md'), '# Rulings\n');
   writeActiveTicketSnapshot(program, Array.from({ length: 9 }, (_, i) => 'ISS-' + (i + 1)));
   writeFileSync(path.join(program, 'plugin-version.json'), JSON.stringify({ status: 'current', runtime: 'claude', checkedAt: 'now', loadedSkill: actorLoad(), harnesses: [] }));
   placeLocal(t, program, 'ISS-1');
@@ -49,31 +49,63 @@ const placeLocal = (t, dir, ticket) => {
   assert.equal(recorded.status, 0, recorded.stderr);
 };
 
-test('AC 11 writer and fold read the tracker and refuse until each assigned ticket can start', t => {
+test("board status is readable while provider connections await probes", t => {
+  // A flat work directory keeps this status check read-only.
+  const dir = mkdtempSync(path.join(os.tmpdir(), "board-unprobed-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const conversation = "unprobed-board-fixture";
+  const file = path.join(os.homedir(), ".codex", "vibe", "plugin-version", conversation + ".json");
+  writeFileSync(file, JSON.stringify({ provider: { state: "unprobed", name: "fixture-provider", capabilities: [] } }));
+  t.after(() => rmSync(file, { force: true }));
+  const result = run([dir, "status"], { CLAUDE_CODE_SESSION_ID: conversation });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /^TRACKER-STATUS-UNCHECKED .*connection states/m);
+  assert.match(result.stdout, /^board: 0 writers/m);
+});
+
+test('AC 11 writer and fold warn, record and proceed with unverified tracker status', t => {
   const dir = tempDir(t);
   placeLocal(t, dir, 'ISS-2');
   const file = path.join(dir, 'status-audit.json');
   const pull = { url: 'https://github.com/o/r/pull/7', state: 'OPEN' };
   const snapshot = (first, second, pr = pull) => writeFileSync(file, JSON.stringify({ prds: [{ children: [
-    { slug: 'ISS-1', status: first, pullRequests: [pr] }, { slug: 'ISS-2', status: second, pullRequests: [pr] },
+    ...(first ? [{ slug: 'ISS-1', status: first, pullRequests: [pr] }] : []),
+    { slug: 'ISS-2', status: second, pullRequests: [pr] },
   ] }] }));
   const start = () => run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--repo', 'o/r', '--pr', '7']);
   const fold = () => run([dir, 'unit', 'one', '--tickets', 'ISS-1,ISS-2', '--writer', 'w1']);
+  const board = () => JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8'));
+  const warned = (result, slug, status) => {
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, new RegExp(`^Warning \\[ASSIGNMENT_STATUS_UNVERIFIED\\]: ${slug} is ${status}.*IN_PROGRESS`, 'm'));
+    const last = readFileSync(path.join(dir, 'vibe-policy-advisories.jsonl'), 'utf8').trim().split('\n').at(-1);
+    assert.match(JSON.parse(last).found, new RegExp(`^${slug} is ${status}`));
+    assert.equal(JSON.parse(last).code, 'ASSIGNMENT_STATUS_UNVERIFIED');
+  };
+  // The 2026-12-11 advisory ruling replaces the old tracker admission failures.
+  snapshot(null, 'IN_PROGRESS');
+  warned(start(), 'ISS-1', 'unread');
+  assert.deepEqual(board().writers.w1.tickets, ['ISS-1']);
   for (const status of ['TRIAGE', 'BACKLOG', 'TODO', 'BLOCKED']) {
     snapshot(status, 'IN_PROGRESS');
-    assert.match(start().stderr, new RegExp('ISS-1.*' + status + '.*IN_PROGRESS'));
+    warned(start(), 'ISS-1', status);
   }
   snapshot('IN_REVIEW', 'TODO', { ...pull, state: 'CLOSED' });
-  assert.match(start().stderr, /ISS-1.*IN_REVIEW.*IN_PROGRESS/);
-  snapshot('IN_REVIEW', 'TODO', { ...pull, url: 'https://github.com/other/r/pull/7' });
-  assert.match(start().stderr, /ISS-1.*IN_REVIEW.*IN_PROGRESS/);
-  snapshot('IN_REVIEW', 'TODO');
-  assert.equal(start().status, 0);
-  assert.match(fold().stderr, /ISS-2.*TODO.*IN_PROGRESS/);
+  warned(start(), 'ISS-1', 'IN_REVIEW');
+  snapshot('IN_REVIEW', 'TODO', { ...pull, url: 'https://github.com/other/r/pull/8' });
+  assert.doesNotMatch(start().stderr, /ASSIGNMENT_STATUS_UNVERIFIED/);
+  const boardFile = path.join(dir, 'board.json');
+  const beforeFold = readFileSync(boardFile, 'utf8');
+  warned(fold(), 'ISS-2', 'TODO');
+  assert.deepEqual(board().units.one.tickets, ['ISS-1', 'ISS-2']);
+  writeFileSync(boardFile, beforeFold);
   snapshot('IN_PROGRESS', 'IN_REVIEW', { ...pull, state: 'MERGED' });
-  assert.match(fold().stderr, /ISS-2.*IN_REVIEW.*IN_PROGRESS/);
+  warned(fold(), 'ISS-2', 'IN_REVIEW');
+  writeFileSync(boardFile, beforeFold);
   snapshot('IN_PROGRESS', 'IN_REVIEW');
-  assert.equal(fold().status, 0);
+  const admitted = fold();
+  assert.equal(admitted.status, 0, admitted.stderr);
+  assert.doesNotMatch(admitted.stderr, /ASSIGNMENT_STATUS_UNVERIFIED/);
   for (const status of ['TRIAGE', 'BACKLOG', 'TODO']) {
     snapshot('IN_PROGRESS', status);
     const line = new RegExp('^TICKET-NOT-IN-PROGRESS ISS-2 ' + status, 'm');
@@ -82,17 +114,272 @@ test('AC 11 writer and fold read the tracker and refuse until each assigned tick
     assert.match(audit.stdout, line);
   }
   rmSync(file);
-  assert.match(start().stderr, /ISS-1.*unread.*IN_PROGRESS/);
+  warned(start(), 'ISS-1', 'unread');
   writeFileSync(file, "{");
-  assert.match(start().stderr, /ISS-1.*unread.*IN_PROGRESS/);
+  warned(start(), 'ISS-1', 'unread');
   assert.equal(run([dir, 'retire', 'w1', '--reason', 'work ended']).status, 0);
   snapshot('BACKLOG', 'TODO');
   assert.doesNotMatch(run([dir, 'status', '--pushed', 'w1=abc']).stdout, /TICKET-NOT-IN-PROGRESS/);
 });
 
-test('DT 08 AC-8 refuses overlapping board admission, records a separate reason, and allows a fold', (t) => {
+test('recorded answers admit a separation and a fold into the named existing owner', t => {
+  for (const destination of ['writer', 'unit']) {
+    const dir = tempDir(t, { initializedRulings: true });
+    const rulings = path.join(dir, 'rulings.md');
+    const record = (question, answer = 'yes') => {
+      const result = spawnSync(process.execPath, [path.join(HERE, '../../handoff/scripts/rulings-check.mjs'),
+        '--record-answer', '--program', rulings, '--date', '2026-12-10', '--source', 'operator message: chat',
+        '--question', question, '--answer', answer], { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    const workerCheck = (...args) => spawnSync(process.execPath,
+      [path.join(HERE, 'worker-check.mjs'), ...args], { encoding: 'utf8' });
+    placeLocal(t, dir, 'ISS-3');
+    const candidates = path.join(dir, 'group.json');
+    writeFileSync(candidates, JSON.stringify({ tickets: ['ISS-1', 'ISS-2', 'ISS-3'].map((slug, i) =>
+      ({ slug, repo: 'o/r', files: [i === 2 ? 'file-0' : 'file-' + i], surfaces: [] })) }));
+    const primary = run([dir, 'writer', 'primary', '--tickets', 'ISS-1', '--candidates', candidates]);
+    assert.equal(primary.status, 0, primary.stderr);
+    if (destination === 'unit') {
+      const unit = run([dir, 'unit', 'sessions', '--writer', 'primary', '--tickets', 'ISS-1']);
+      assert.equal(unit.status, 0, unit.stderr);
+    }
+    assert.equal(workerCheck('ticket', dir, 'ISS-2', '--filed').status, 0);
+    assert.match(workerCheck('run', dir).stdout, /UNWORKED ISS-2/);
+    const target = destination === 'unit' ? 'sessions' : 'primary';
+    const args = [dir, destination, target, '--tickets', 'ISS-2', '--fold-reason', 'yes'];
+    record('Should ISS-2 be separate?');
+    record('Should we fold ISS-2 into writer other?');
+    record(`Should we fold ${"ISS-2"}0 into ${destination} ${target}?`);
+    const boardFile = path.join(dir, 'board.json');
+    const before = readFileSync(boardFile, 'utf8');
+    const unmatchedFold = run(args);
+    assert.equal(unmatchedFold.status, 0, unmatchedFold.stderr);
+    assert.match(unmatchedFold.stderr, /^Warning \[FOLD_REASON_UNMATCHED\]: the fold reason for ISS-2 into (?:writer primary|unit sessions) matches no operator answer in rulings\.md: yes\./m);
+    assert.match(unmatchedFold.stderr, /^VIBE_POLICY_ADVISORY \{.*"code":"FOLD_REASON_UNMATCHED".*"recorded":true/m);
+    const unverifiedFold = JSON.parse(readFileSync(boardFile, 'utf8')).folds.at(-1);
+    assert.deepEqual([unverifiedFold.tickets, unverifiedFold.source, unverifiedFold.unverified], [['ISS-2'], null, true]);
+    writeFileSync(boardFile, before);
+    const answer = destination === 'unit' ? 'Fold it into unit sessions.' : 'yes';
+    record(`Should we put ISS-2 on the existing ${destination} ${target}?`, answer);
+    const folded = run([...args.slice(0, -1), answer]);
+    assert.equal(folded.status, 0, folded.stderr);
+    const board = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8'));
+    assert.deepEqual(board[destination === 'unit' ? 'units' : 'writers'][target].tickets, ['ISS-1', 'ISS-2']);
+    assert.equal(board.folds.at(-1).source.source, 'chat');
+    assert.doesNotMatch(workerCheck('run', dir).stdout, /UNWORKED ISS-2/);
+    const separate = [dir, 'writer', 'other', '--tickets', 'ISS-3', '--separate-reason', 'yes'];
+    const beforeSeparate = readFileSync(boardFile, 'utf8');
+    const unmatchedSeparate = run(separate);
+    assert.equal(unmatchedSeparate.status, 0, unmatchedSeparate.stderr);
+    assert.match(unmatchedSeparate.stderr, /^Warning \[SEPARATE_REASON_UNMATCHED\]: the separate reason for writer other \(ISS-3\)/m);
+    assert.equal(JSON.parse(readFileSync(boardFile, 'utf8')).separations.at(-1).unverified, true);
+    writeFileSync(boardFile, beforeSeparate);
+    record('Should ISS-3 ship in a separate pull request?');
+    const separated = run(separate);
+    assert.equal(separated.status, 0, separated.stderr);
+    assert.doesNotMatch(separated.stderr, /SEPARATE_REASON_UNMATCHED/);
+    assert.equal(JSON.parse(readFileSync(boardFile, 'utf8')).separations.at(-1).source.source, 'chat');
+  }
+});
+
+test('writer admission compares repositories before shared ticket ownership', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  placeLocal(t, dir, 'ISS-2');
+  placeLocal(t, dir, 'ISS-3');
+  const primary = run([dir, 'writer', 'primary', '--tickets', 'ISS-1', '--repo', 'o/r', '--pr', '7']);
+  assert.equal(primary.status, 0, primary.stderr);
+  const unit = run([dir, 'unit', 'primary-unit', '--tickets', 'ISS-1,ISS-2', '--writer', 'primary']);
+  assert.equal(unit.status, 0, unit.stderr);
+
+  const same = run([dir, 'writer', 'same', '--tickets', 'ISS-2', '--repo', 'O/R']);
+  assert.match(same.stderr, /ISS-2 already belongs to unit primary-unit/);
+  const other = run([dir, 'writer', 'other', '--tickets', 'ISS-2', '--repo', 'o/other']);
+  assert.equal(other.status, 0, other.stderr);
+  const boardFile = path.join(dir, 'board.json');
+  const board = JSON.parse(readFileSync(boardFile, 'utf8'));
+  assert.equal(board.writers.other.repo, 'o/other');
+  assert.equal(board.separations?.length ?? 0, 0);
+
+  const checkout = path.join(dir, 'checkout');
+  assert.equal(spawnSync('git', ['init', '-q', checkout]).status, 0);
+  assert.equal(spawnSync('git', ['-C', checkout, 'remote', 'add', 'origin', 'https://github.com/o/checkout.git']).status, 0);
+  const worktree = path.join(checkout, '.claude', 'worktrees', 'vibe-local');
+  const local = run([dir, 'writer', 'local', '--tickets', 'ISS-2', '--where', 'local', '--worktree', worktree]);
+  assert.equal(local.status, 0, local.stderr);
+  const current = JSON.parse(readFileSync(boardFile, 'utf8'));
+  assert.equal(current.writers.local.repo, undefined, 'the inferred launch repository is not a recorded PR repository');
+  const attached = run([dir, 'writer', 'local', '--repo', 'o/delivery', '--pr', '19']);
+  assert.equal(attached.status, 0, attached.stderr);
+  const updated = JSON.parse(readFileSync(boardFile, 'utf8'));
+  assert.equal(updated.writers.local.repo, 'o/delivery');
+
+  delete updated.surfaces['ISS-3'].repo;
+  writeFileSync(boardFile, JSON.stringify(updated));
+  const ambiguous = run([dir, 'writer', 'ambiguous', '--tickets', 'ISS-3']);
+  assert.equal(ambiguous.status, 2, ambiguous.stderr);
+  assert.match(ambiguous.stderr, /cannot determine the repository for writer ambiguous.*multiple repositories.*--repo/i);
+});
+
+test('legacy writer admission uses one established program repository and refuses only ambiguous fallback', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  placeLocal(t, dir, 'ISS-2');
+  placeLocal(t, dir, 'ISS-3');
+  const boardFile = path.join(dir, 'board.json');
+  const board = JSON.parse(readFileSync(boardFile, 'utf8'));
+  for (const ticket of ['ISS-1', 'ISS-2', 'ISS-3']) delete board.surfaces[ticket].repo;
+  writeFileSync(boardFile, JSON.stringify(board));
+
+  const initial = run([dir, 'writer', 'legacy', '--tickets', 'ISS-1']);
+  assert.equal(initial.status, 0, initial.stderr);
+  const unidentified = run([dir, 'writer', 'unidentified', '--tickets', 'ISS-1']);
+  assert.equal(unidentified.status, 2);
+  assert.match(unidentified.stderr, /ISS-1 already belongs to writer legacy.*cannot determine the repository for writer unidentified.*--repo/i);
+  const duplicate = run([dir, 'writer', 'duplicate', '--tickets', 'ISS-1', '--repo', 'o/elsewhere']);
+  assert.match(duplicate.stderr, /ISS-1 already belongs to writer legacy/);
+
+  const prs = path.join(dir, 'prs.txt');
+  writeFileSync(prs, 'o/r 7\nO/R 8\n');
+  const distinct = run([dir, 'writer', 'distinct', '--tickets', 'ISS-2']);
+  assert.equal(distinct.status, 0, distinct.stderr);
+  assert.equal(JSON.parse(readFileSync(boardFile, 'utf8')).writers.distinct.repo, undefined);
+  const crossRepo = run([dir, 'writer', 'separate', '--tickets', 'ISS-1', '--repo', 'o/elsewhere']);
+  assert.equal(crossRepo.status, 0, crossRepo.stderr);
+
+  const unscoped = run([dir, 'writer', 'unscoped', '--tickets', 'ISS-3']);
+  assert.match(unscoped.stderr, /cannot determine the repository for writer unscoped.*multiple repositories.*--repo/i);
+  const explicit = run([dir, 'writer', 'explicit', '--tickets', 'ISS-3', '--repo', 'o/r']);
+  assert.equal(explicit.status, 0, explicit.stderr);
+});
+
+test('writer admission refuses conflicting ticket repository evidence without an explicit target', (t) => {
+  const dir = tempDir(t);
+  placeLocal(t, dir, 'ISS-2');
+  const boardFile = path.join(dir, 'board.json');
+  const board = JSON.parse(readFileSync(boardFile, 'utf8'));
+  board.surfaces['ISS-2'].repo = 'o/elsewhere';
+  writeFileSync(boardFile, JSON.stringify(board));
+  const args = [dir, 'writer', 'multi', '--tickets', 'ISS-1,ISS-2'];
+  const ambiguous = run(args);
+  assert.equal(ambiguous.status, 2, ambiguous.stderr);
+  assert.match(ambiguous.stderr, /multiple repositories \(o\/elsewhere, o\/r\)/);
+  const explicit = run([...args, '--repo', 'o/r']);
+  assert.equal(explicit.status, 0, explicit.stderr);
+});
+
+test('writer assignment uses the selected option in the recorded operator answer', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  placeLocal(t, dir, 'ISS-2');
+  const primary = run([dir, 'writer', 'primary', '--tickets', 'ISS-1', '--repo', 'o/r', '--pr', '7']);
+  assert.equal(primary.status, 0, primary.stderr);
+  const unit = run([dir, 'unit', 'primary-unit', '--tickets', 'ISS-1', '--writer', 'primary']);
+  assert.equal(unit.status, 0, unit.stderr);
+  const args = [dir, 'writer', 'engine', '--tickets', 'ISS-1,ISS-2', '--repo', 'o/r', '--separate-reason'];
+  const advisories = path.join(dir, 'vibe-policy-advisories.jsonl');
+  const question = "PRD-8 Q121c: The M17 writer (ISS-1, then ISS-2) keeps working in parallel on its own branch, and the ISS-7 writer merges it into the one ISS-8 PR, so tests still run once. OK? 1) Yes: fastest; M17 is engine work in its own files, nothing extra runs in CI (recommended). 2) No: the one writer does M17 after the rest (serial, much slower).";
+  const program = path.join(dir, 'rulings.md');
+  const record = (answer, words = question, source = "chat 11:27") => writeFileSync(program,
+    `- Ruling 2026-12-10 (operator message: ${source}): Answer: ${JSON.stringify(answer)}; Question: ${JSON.stringify(words)}\n`);
+  for (const [index, [answer, text, source]] of [
+    ["2", question], ["3", question], ["1", question.replace('ISS-2', 'ISS-3')],
+    ["1", "Are ISS-1 and ISS-2 ready for review? 1) Yes. 2) No."],
+    ["1", "Should ISS-1 and ISS-2 stay under one writer? 1) Yes. 2) Separate the writers."],
+    ["1", "Should we separate ISS-1 and ISS-2? 1) Yes, keep the tickets together under one writer. 2) Split them."],
+    ["1", question, "orchestrator"],
+  ].entries()) {
+    record(answer, text, source);
+    const unmatched = run([...args.slice(0, 2), `engine-${index}`, ...args.slice(3), answer]);
+    assert.equal(unmatched.status, 0, unmatched.stderr);
+    assert.match(unmatched.stderr, /^Warning \[SEPARATE_REASON_UNMATCHED\]: the separate reason for writer engine-\d+ \(ISS-1, ISS-2\) matches no operator ruling in rulings\.md/m);
+    assert.match(unmatched.stderr, /^VIBE_POLICY_ADVISORY \{.*"recorded":true/m);
+    const separation = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).separations.at(-1);
+    assert.deepEqual([separation.writer, separation.reason, separation.source, separation.unverified], [`engine-${index}`, answer, null, true]);
+    assert.equal(readFileSync(advisories, 'utf8').trim().split('\n').length, index + 1);
+  }
+  record("1");
+  const accepted = run([...args, "1"]);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.doesNotMatch(accepted.stderr, /SEPARATE_REASON_UNMATCHED/);
+  const saved = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8'));
+  assert.equal(saved.separations.at(-1).reason, "1");
+  assert.equal(saved.separations.at(-1).source.source, "chat 11:27");
+  assert.equal(saved.separations.at(-1).unverified, undefined);
+});
+
+test('a numbered answer choosing its own small PR is a separation ruling', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  placeLocal(t, dir, 'ISS-2');
+  assert.equal(run([dir, 'writer', 'primary', '--tickets', 'ISS-1,ISS-2', '--repo', 'o/r']).status, 0);
+  const question = "ISS-2 is a follow-up to ISS-1. Ship it as its own small PR now, or fold it into the combined PR? 1 its own small PR now (recommended); 2 fold it into the combined PR.";
+  const record = (answer) => writeFileSync(path.join(dir, 'rulings.md'),
+    `- Ruling 2026-12-11 (operator message: chat 09:14): Answer: ${JSON.stringify(answer)}; Question: ${JSON.stringify(question)}\n`);
+  record("1");
+  const own = run([dir, 'writer', 'follow-up', '--tickets', 'ISS-2', '--repo', 'o/r', '--separate-reason', '1']);
+  assert.equal(own.status, 0, own.stderr);
+  assert.doesNotMatch(own.stderr, /SEPARATE_REASON_UNMATCHED/);
+  const saved = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).separations.at(-1);
+  assert.deepEqual([saved.writer, saved.source.source, saved.unverified], ['follow-up', 'chat 09:14', undefined]);
+  record("2");
+  const folded = run([dir, 'writer', 'follow-up-2', '--tickets', 'ISS-2', '--repo', 'o/r', '--separate-reason', '2']);
+  assert.equal(folded.status, 0, folded.stderr);
+  assert.match(folded.stderr, /^Warning \[SEPARATE_REASON_UNMATCHED\]/m, 'choosing the fold option is not a separation ruling');
+  assert.equal(JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).separations.at(-1).unverified, true);
+});
+
+test('a writer launch declares its kind\'s expected jobs in the program\'s fleetops records and never refuses', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  mkdirSync(path.join(dir, 'fleetops'));
+  writeFileSync(path.join(dir, 'fleetops', 'assignment.md'), '- LOCAL: test | no\n');
+  const bare = run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--repo', 'o/r']);
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.match(bare.stderr, /^Warning \[FLEET_JOBS_NOT_DECLARED\]: writer w1 was added without --writer-kind/m);
+  const unknown = run([dir, 'writer', 'w1', '--writer-kind', 'nope']);
+  assert.equal(unknown.status, 0, unknown.stderr);
+  assert.match(unknown.stderr, /^Warning \[FLEET_JOBS_NOT_DECLARED\]: fleet_job\.py expand for w1 failed: unknown writer kind nope/m);
+  const kind = run([dir, 'writer', 'w1', '--writer-kind', 'plugin-change']);
+  assert.equal(kind.status, 0, kind.stderr);
+  assert.match(kind.stdout, /w1: 5 job\(s\) declared, 0 already recorded/);
+  assert.doesNotMatch(kind.stderr, /FLEET_JOBS_NOT_DECLARED/);
+  const listed = spawnSync('python3', [path.join(PLUGIN_ROOT, 'skills', 'fleetops', 'scripts', 'fleet_job.py'), path.join(dir, 'fleetops'), 'list'], { encoding: 'utf8' });
+  assert.match(listed.stdout, /^w1\/full-suite\s+queued\s+writer=w1 kind=lane requires=\[heavy\]/m);
+  assert.match(listed.stdout, /^w1\/source\s+declared/m);
+});
+
+test('a separate writer can cite a complete operator ruling line for its ticket', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  assert.equal(run([dir, 'writer', 'primary', '--tickets', 'ISS-1']).status, 0);
+  const ruling = '- Ruling 2026-12-10 (operator message: chat): "Ship the follow-up separately" for ISS-1';
+  const log = path.join(dir, 'rulings.md');
+  const assign = (reason, writer = 'follow-up') => run([dir, 'writer', writer, '--tickets', 'ISS-1', `--separate-reason=${reason}`]);
+  const unmatched = (reason, writer) => {
+    const result = assign(reason, writer);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /^Warning \[SEPARATE_REASON_UNMATCHED\]: the separate reason for writer \S+ \(ISS-1\) matches no operator ruling in rulings\.md/m);
+    const separation = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).separations.at(-1);
+    assert.deepEqual([separation.writer, separation.source, separation.unverified], [writer, null, true]);
+  };
+  for (const [index, line] of [ruling.replace('ISS-1', ticket => `${ticket}0`), ruling.replace(': chat', ': orchestrator')].entries()) {
+    writeFileSync(log, line + '\n');
+    unmatched(line, `unmatched-${index}`);
+  }
+  writeFileSync(log, '```md\n' + ruling + '\n```\n');
+  unmatched(ruling, 'fenced');
+  writeFileSync(log, ruling + '\n');
+  unmatched(ruling.replace('Ship', 'Land'), 'altered');
+  const admitted = assign(ruling);
+  assert.equal(admitted.status, 0, admitted.stderr);
+  const saved = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8'));
+  assert.equal(saved.separations.at(-1).reason, ruling);
+  assert.equal(saved.separations.at(-1).source.source, 'chat');
+  const wordsAndScope = '"Ship the follow-up separately" for ISS-1';
+  writeFileSync(log, ruling.replace(': chat', '') + '\n');
+  const withoutLocator = assign(wordsAndScope, 'another-follow-up');
+  assert.equal(withoutLocator.status, 0, withoutLocator.stderr);
+});
+
+test('DT 08 AC-8 advises on overlapping board admission, records a separate reason, and allows a fold', (t) => {
   for (const kind of ['files', 'surfaces', 'collisions', 'historyFiles', 'prd']) {
-    const dir = tempDir(t);
+    const dir = tempDir(t, { initializedRulings: true });
     placeLocal(t, dir, 'ISS-2');
     const candidates = path.join(dir, 'candidates.json');
     const tickets = ['ISS-1', 'ISS-2'].map(slug => ({ slug, repo: 'a/b', files: [], surfaces: [],
@@ -101,52 +388,83 @@ test('DT 08 AC-8 refuses overlapping board admission, records a separate reason,
     writeFileSync(candidates, JSON.stringify({ tickets, collisions: kind === 'collisions' ? [{ a: 'ISS-1', b: 'ISS-2' }] : [] }));
     assert.equal(run([dir, 'unit', 'sessions', '--tickets', 'ISS-1', '--writer', 'primary']).status, 0);
     const second = [dir, 'writer', 'other', '--tickets', 'ISS-2', '--candidates', candidates];
-    const denied = run(second);
-    assert.equal(denied.status, 2);
-    assert.match(denied.stderr, /fold into unit sessions/i);
+    const boardFile = path.join(dir, 'board.json');
+    const before = readFileSync(boardFile, 'utf8');
+    // The 2026-12-11 advisory ruling replaces the previous overlap refusal.
+    const warned = run(second);
+    assert.equal(warned.status, 0, warned.stderr);
+    assert.match(warned.stderr, /^Warning \[ASSIGNMENT_OVERLAP_UNVERIFIED\]: .*fold into unit sessions/m);
+    assert.match(warned.stderr, /^VIBE_POLICY_ADVISORY \{.*"code":"ASSIGNMENT_OVERLAP_UNVERIFIED".*"recorded":true/m);
+    assert.deepEqual(JSON.parse(readFileSync(boardFile, 'utf8')).writers.other.tickets, ['ISS-2']);
+    writeFileSync(boardFile, before);
     if (kind === 'files') {
-      const first = run([dir, 'unit', 'sessions', '--tickets', 'ISS-1', '--candidates', candidates]);
-      assert.equal(first.status, 0, first.stderr);
-      const refresh = path.join(dir, 'partial.json');
-      writeFileSync(refresh, JSON.stringify({ tickets: [{ slug: 'ISS-2', repo: 'a/b' }] }));
-      assert.match(run([dir, 'writer', 'other', '--tickets', 'ISS-2', '--candidates', refresh]).stderr, /fold into unit sessions/);
-      const brief = path.join(dir, 'first-turn.md');
-      writeFileSync(brief, '$vibe ISS-2\nImplement this ticket.');
-      const launch = spawnSync('bash', [path.join(HERE, 'fleet.sh'), dir, 'local', 'session', 'turn', 'other',
-        '--ticket', 'ISS-2', '--prompt-file', brief, '--cwd', path.join(dir, 'future'), '--model', 'test-model', '--effort', 'high'], { encoding: 'utf8' });
-      assert.notEqual(launch.status, 0);
-      assert.match(launch.stderr, /fold into unit sessions/);
-      assert.equal(existsSync(path.join(dir, 'sessions', 'other.json')), false);
+      const incomplete = JSON.parse(before);
+      delete incomplete.surfaces['ISS-2'];
+      writeFileSync(boardFile, JSON.stringify(incomplete));
+      const missing = run([dir, 'writer', 'other', '--tickets', 'ISS-2']);
+      assert.equal(missing.status, 0, missing.stderr);
+      assert.match(missing.stderr, /check overlap of ISS-2 and ISS-1 with --candidates/);
+      const saved = readFileSync(path.join(dir, 'vibe-policy-advisories.jsonl'), 'utf8').trim().split('\n').at(-1);
+      assert.match(JSON.parse(saved).found, /check overlap of ISS-2 and ISS-1/);
+      assert.deepEqual(JSON.parse(readFileSync(boardFile, 'utf8')).writers.other.tickets, ['ISS-2']);
+      writeFileSync(boardFile, before);
     }
-    assert.equal(run([dir, 'unit', 'sessions', '--tickets', 'ISS-2', '--candidates', candidates]).status, 0, 'folding is allowed');
-    assert.equal(run([...second, '--separate-reason', 'Separate release date']).status, 2);
+    const unmatched = () => {
+      const before = readFileSync(boardFile, 'utf8');
+      const result = run([...second, '--separate-reason', 'Separate release date']);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stderr, /^Warning \[SEPARATE_REASON_UNMATCHED\]: the separate reason for writer other \(ISS-2\) matches no operator ruling/m);
+      const separation = JSON.parse(readFileSync(boardFile, 'utf8')).separations.at(-1);
+      assert.deepEqual([separation.reason, separation.source, separation.unverified], ['Separate release date', null, true]);
+      writeFileSync(boardFile, before);
+    };
+    unmatched();
     const rulings = path.join(dir, 'rulings.md');
     writeFileSync(rulings, '- Ruling 2026-11-23 (operator message: chat): "Separate release date" for ISS-9\n');
-    assert.equal(run([...second, '--separate-reason', 'Separate release date']).status, 2);
+    unmatched();
     writeFileSync(rulings, '- Ruling 2026-11-23 (operator message: chat): "Separate release date" for ISS-2\n');
-    assert.equal(run([...second, '--separate-reason', 'Separate release date']).status, 0);
-    assert.match(readFileSync(path.join(dir, 'board.json'), 'utf8'), /Separate release date/);
+    const verified = run([...second, '--separate-reason', 'Separate release date']);
+    assert.equal(verified.status, 0, verified.stderr);
+    assert.doesNotMatch(verified.stderr, /SEPARATE_REASON_UNMATCHED/);
+    const saved = JSON.parse(readFileSync(boardFile, 'utf8')).separations.at(-1);
+    assert.deepEqual([saved.reason, saved.source.source, saved.unverified], ['Separate release date', 'chat', undefined]);
+    writeFileSync(boardFile, before);
+    assert.equal(run([dir, 'unit', 'sessions', '--tickets', 'ISS-2', '--candidates', candidates]).status, 0, 'folding is allowed');
   }
 });
 
-test('DT 09 AC-9 refuses duplicate writer, branch and PR; records a scoped operator exception', (t) => {
+test('DT 09 AC-9 detects duplicate assignments while an existing writer can change PR and branch', (t) => {
   const dir = tempDir(t);
   assert.equal(run([dir, 'writer', 'one', '--tickets', 'ISS-1', '--pr', '21', '--branch', 'one']).status, 0);
   for (const args of [
     ['writer', 'two', '--tickets', 'ISS-1'], ['unit', 'other', '--tickets', 'ISS-1', '--writer', 'two'],
-    ['writer', 'one', '--pr', '22'], ['writer', 'one', '--branch', 'two'],
   ]) {
     const denied = run([dir, ...args]);
     assert.equal(denied.status, 2);
     assert.match(denied.stderr, /one.*--separate-reason/s);
   }
   assert.equal(run([dir, 'writer', 'one', '--pr', '21', '--status', 'tested']).status, 0);
-  writeFileSync(path.join(dir, 'rulings.md'), '- Ruling 2026-11-23 (operator message: chat): "Maintain two release lines" for ISS-1\n- Ruling 2026-11-23 (AskUserQuestion: program owner): "Client backport" for ISS-1\n');
-  assert.equal(run([dir, 'writer', 'one', '--pr', '22', '--separate-reason', 'Maintain two release lines']).status, 0);
-  assert.equal(run([dir, 'writer', 'one', '--pr', '23']).status, 2);
-  assert.match(readFileSync(path.join(dir, 'board.json'), 'utf8'), /Maintain two release lines/);
+  writeFileSync(path.join(dir, 'rulings.md'), '- Ruling 2026-11-23 (AskUserQuestion: program owner): "Client backport" for ISS-1\n');
+  assert.equal(run([dir, 'writer', 'one', '--pr', '22', '--branch', 'two']).status, 0);
+  assert.match(readFileSync(path.join(dir, 'board.json'), 'utf8'), /branch two/);
   assert.equal(run([dir, 'writer', 'two', '--tickets', 'ISS-1', '--separate-reason', 'Client backport']).status, 0);
   assert.equal(run([dir, 'writer', 'two', '--status', 'building']).status, 0);
+});
+
+test('an existing board writer follows the checked-out branch and records the brief ticket', t => {
+  const dir = tempDir(t);
+  const worktree = path.join(dir, 'checkout');
+  execFileSync('git', ['init', '-q', '-b', 'original', worktree]);
+  const brief = path.join(dir, 'turn.md');
+  writeFileSync(brief, '$vibe ISS-1\nStart in this checkout.\n');
+  assert.equal(run([dir, 'writer', 'w1', '--worktree', worktree, '--tickets', 'ISS-9', '--launch-brief', brief]).status, 0);
+  execFileSync('git', ['-C', worktree, 'symbolic-ref', 'HEAD', 'refs/heads/renamed']);
+  writeFileSync(brief, '$vibe ISS-2\nContinue in this checkout.\n');
+  const result = run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--branch', 'original', '--launch-brief', brief]);
+  assert.equal(result.status, 0, result.stderr);
+  const row = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).writers.w1;
+  assert.equal(row.branch, 'renamed');
+  assert.deepEqual(row.tickets, ['ISS-1', 'ISS-2']);
 });
 
 test('a writer that ran, whose worktree and session are both gone, no longer blocks a launch; one that may still run does', (t) => {
@@ -194,25 +512,28 @@ test('DT 09 AC-9 concurrent owners cannot both claim an unowned ticket', async t
   assert.equal(JSON.parse(readFileSync(path.join(dir, 'board.json'))).duties.monitor.owner, 'independent');
 });
 
-test('F05 an active standalone legacy PR needs ticket reconciliation before another writer starts', t => {
+test('F05 an active standalone legacy PR warns that its tickets need reconciliation', t => {
   const dir = tempDir(t);
   const state = path.join(dir, 'board.json');
   const board = JSON.parse(readFileSync(state));
   board.writers.legacy = { repo: 'o/r', pr: '123' };
   writeFileSync(state, JSON.stringify(board));
-  assert.match(run([dir, 'writer', 'next', '--tickets', 'ISS-1', '--repo', 'o/r']).stderr, /reconcile the tickets of writer legacy/);
+  const result = run([dir, 'writer', 'next', '--tickets', 'ISS-1', '--repo', 'o/r']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^Warning \[ASSIGNMENT_OVERLAP_UNVERIFIED\]: reconcile the tickets of writer legacy/m);
+  assert.match(result.stderr, /^VIBE_POLICY_ADVISORY \{.*"recorded":true/m);
+  assert.deepEqual(JSON.parse(readFileSync(state)).writers.next.tickets, ['ISS-1']);
 });
 
-test('scope delivery refuses stale loaded instructions and deleted plugin scripts', (t) => {
+test('scope delivery accepts stale loaded instructions and warns, records and delivers a brief naming deleted plugin scripts', (t) => {
   const dir = tempDir(t);
   writeFileSync(path.join(dir, 'plugin-version.json'), JSON.stringify({ status: 'current', runtime: 'claude', checkedAt: 'old', loadedSkill: { ...actorLoad('same'), version: '1.0.85' }, harnesses: [] }));
-  let result = run([dir, 'deliver', 'stale', '--to', 'w1', '--text', 'continue']);
-  assert.equal(result.status, 2);
-  assert.match(result.stderr, /loaded 1\.0\.85/);
-  writeFileSync(path.join(dir, 'plugin-version.json'), JSON.stringify({ status: 'current', runtime: 'claude', checkedAt: 'new', loadedSkill: actorLoad('reloaded'), harnesses: [] }));
-  result = run([dir, 'deliver', 'missing', '--to', 'w1', '--text', 'run handoff/scripts/qa-merge-order.mjs']);
-  assert.equal(result.status, 2);
-  assert.match(result.stderr, /qa-merge-order\.mjs: plugin script does not exist/);
+  assert.equal(run([dir, 'deliver', 'stale', '--to', 'w1', '--text', 'continue']).status, 0);
+  const result = run([dir, 'deliver', 'missing', '--to', 'w1', '--text', 'run handoff/scripts/qa-merge-order.mjs']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^Warning \[DELIVERY_BRIEF_PROBLEMS\]: delivery missing: .*qa-merge-order\.mjs: plugin script does not exist/m);
+  assertAdvised(dir, result, 'DELIVERY_BRIEF_PROBLEMS', 1);
+  assert.equal(JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).deliveries.missing.text, 'run handoff/scripts/qa-merge-order.mjs');
   assert.equal(run([dir, 'deliver', 'valid', '--to', 'w1', '--text', 'run handoff/scripts/handoff-gate.mjs']).status, 0);
 });
 
@@ -234,7 +555,7 @@ test('a writer row whose head is behind the pushed head is stale until the write
   assert.match(page, /w1: head bbb, status QA ready/);
 });
 
-test('status and watcher report every local commit not declared push-ready, even when the board head is stale', (t) => {
+test('status and watcher report undeclared local commits without blocking', (t) => {
   const dir = tempDir(t);
   const wt = path.join(dir, 'wt');
   mkdirSync(wt);
@@ -255,15 +576,13 @@ test('status and watcher report every local commit not declared push-ready, even
   const final = git('rev-parse', 'HEAD');
   run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--ready', final]);
   const status = run([dir, 'status']);
-  assert.equal(status.status, 1, status.stdout);
+  assert.equal(status.status, 0, status.stdout);
   assert.match(status.stdout, new RegExp(`UNREADY-COMMIT w ${intermediate}`));
   assert.doesNotMatch(status.stdout, new RegExp(`UNREADY-COMMIT w ${final}`));
   assert.match(run([dir, 'watch-lines']).stdout, /board UNREADY-COMMIT w/);
-  assert.equal(run([dir, 'push-check', 'w', '--head', final]).status, 1);
   run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--ready', intermediate]);
   run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--ready', final]);
   assert.equal(run([dir, 'status']).status, 0);
-  assert.equal(run([dir, 'push-check', 'w', '--head', final]).status, 0);
   const branch = git('branch', '--show-current');
   git('checkout', '--quiet', '-b', 'incoming', base);
   git('commit', '--quiet', '--allow-empty', '-m', 'main change by another author');
@@ -285,15 +604,14 @@ test('status and watcher report every local commit not declared push-ready, even
   const sideMerge = git('rev-parse', 'HEAD');
   run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--ready', sideMerge]);
   const hidden = run([dir, 'status']);
-  assert.equal(hidden.status, 1, hidden.stdout);
+  assert.equal(hidden.status, 0, hidden.stdout);
   assert.match(hidden.stdout, new RegExp(`UNREADY-COMMIT w ${checkpoint}`), 'a merge cannot launder an undeclared local checkpoint');
-  assert.equal(run([dir, 'push-check', 'w', '--head', sideMerge]).status, 1);
   run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--ready', checkpoint]);
   run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--ready', sideMerge]);
   assert.equal(run([dir, 'status']).status, 0);
 });
 
-test('remote writers report NO-HEAD without blocking status or push-check', t => {
+test('remote writers report NO-HEAD without blocking status', t => {
   const dir = tempDir(t);
   const head = 'a'.repeat(40);
   const base = 'b'.repeat(40);
@@ -310,9 +628,6 @@ test('remote writers report NO-HEAD without blocking status or push-check', t =>
   assert.equal(status.status, 0, status.stdout + status.stderr);
   assert.match(status.stdout, /NO-HEAD remote-w/);
   assert.doesNotMatch(status.stdout, /PUSH-READY-UNKNOWN/);
-  const push = run([dir, 'push-check', 'remote-w', '--head', head, '--pushed', `remote-w=${head}`]);
-  assert.equal(push.status, 0, push.stdout + push.stderr);
-  assert.match(push.stdout, /^READY remote-w /);
 });
 
 test('a retired merged writer row produces no push-readiness warning', (t) => {
@@ -370,11 +685,8 @@ test('exclude freshly fetched default ancestry with a stale PR base', (t) => {
   chmodSync(gh, 0o755);
   const env = { BOARD_GH: gh };
   const watched = run([dir, 'watch-lines'], env);
-  const pushed = run([dir, 'push-check', 'w', '--head', head], env);
   assert.equal(watched.status, 0, watched.stderr);
   assert.doesNotMatch(watched.stdout, /UNREADY-COMMIT|PUSH-READY-UNKNOWN/);
-  assert.equal(pushed.status, 0, pushed.stdout + pushed.stderr);
-  assert.match(pushed.stdout, /^READY w /);
   board.writers.w.readyHeads = [head];
   writeFileSync(file, JSON.stringify(board));
   const undeclared = run([dir, 'watch-lines'], env);
@@ -405,7 +717,6 @@ test('trusted stacked parent ancestry is excluded without declaring parent commi
   writeFileSync(file, JSON.stringify(board));
   const status = run([dir, 'status', '--pushed', `w=${published}`]);
   assert.doesNotMatch(status.stdout, new RegExp(`UNREADY-COMMIT w ${parent}`));
-  assert.equal(run([dir, 'push-check', 'w', '--head', head, '--pushed', `w=${published}`]).status, 0);
   assert.equal(run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--base', 'origin/parent']).status, 0);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).writers.w.trustedBase, { ref: 'origin/parent', oid: parent });
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).writers.w.readyHeads, [head]);
@@ -453,7 +764,7 @@ test('a ruling and a ready checkpoint stay untold until each recipient is told d
 });
 
 test('a standing duty whose owner is stopped or unknown is UNOWNED-DUTY, and its owner cannot be stopped until it moves', (t) => {
-  const dir = tempDir(t);
+  const dir = tempDir(t, { initializedRulings: true });
   const helpers = (args) => spawnSync(process.execPath, [path.join(HERE, 'helpers.mjs'), dir, ...args], { encoding: 'utf8' });
   assert.equal(run([dir, 'duty', 'main-health']).status, 2, 'a duty always names an owner');
   assert.equal(helpers(['start', 'main-ci-watch']).status, 0);
@@ -475,6 +786,18 @@ test('a standing duty whose owner is stopped or unknown is UNOWNED-DUTY, and its
   assert.equal(helpers(['stopped', 'main-ci-watch']).status, 0, 'once the duty moved, the old owner stops');
   assert.equal(run([dir, 'duty', 'main-health', '--owner', 'main-ci-watch']).status, 0);
   assert.match(run([dir, 'status']).stdout, /^UNOWNED-DUTY main-health owner main-ci-watch stopped /m);
+});
+
+test('the orchestrator can own green watch and status sweep without a writer or helper row', (t) => {
+  const dir = tempDir(t, { initializedRulings: true });
+  writeFileSync(path.join(dir, 'config.env'), 'REQUIRED_DUTIES="green-watch status-sweep"\n');
+  for (const duty of ['green-watch', 'status-sweep']) {
+    const result = run([dir, 'duty', duty, '--owner', 'orchestrator']);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const status = run([dir, 'status']);
+  assert.equal(status.status, 0, status.stdout + status.stderr);
+  assert.doesNotMatch(status.stdout, /^(?:UNOWNED|MISSING)-DUTY /m);
 });
 
 test('a Codex writer with no push for 30 minutes on a PR with unresolved human threads is SLOW', (t) => {
@@ -604,33 +927,6 @@ test('a watched program needs a green-watch owner; REQUIRED_DUTIES names others'
   assert.equal(run([dir, 'status', ...now]).status, 0);
   writeFileSync(path.join(dir, 'config.env'), 'REQUIRED_DUTIES="green-watch pr-shepherd"\n');
   assert.match(run([dir, 'status', ...now]).stdout, /^MISSING-DUTY pr-shepherd/m);
-});
-
-test('a head is pushed for a writer only when the writer declared it ready (a partial commit was pushed)', (t) => {
-  const dir = tempDir(t);
-  assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--branch', 'feat/w1', '--head', 'a77421d8fa00']).status, 0);
-  const none = run([dir, 'push-check', 'w1', '--head', 'a77421d8fa00']);
-  assert.equal(none.status, 1);
-  assert.match(none.stdout, /^NOT-READY w1 head a77421d8fa00, declared ready none/);
-  // Bound without the repository recipe, no UI paths are declared; a row with no worktree has no repository to read
-  // them from, so its ready head still carries visual QA findings (an unknown UI set counts as UI).
-  bindProvider(boundChat.home, { capabilities: ALL_CAPABILITIES.filter((capability) => capability !== 'recipes'), conversation: 'no-recipes' });
-  const chat = process.env.CLAUDE_CODE_SESSION_ID;
-  process.env.CLAUDE_CODE_SESSION_ID = 'no-recipes';
-  t.after(() => { process.env.CLAUDE_CODE_SESSION_ID = chat; });
-  const ready = `5ec6633da7ff${'0'.repeat(28)}`;
-  const unproven = run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--ready', ready]);
-  assert.equal(unproven.status, 2);
-  assert.match(unproven.stderr, /no local tree to diff[\s\S]*no visual QA findings file/);
-  // Rows W-02 and W-04: findings count only through an accepted visual-qa-critic, which the fleet ledger records for a
-  // worktree, so the declaration names the remote worktree the critic reviewed.
-  const proven = run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--ready', ready, '--where', 'remote', '--worktree', '/srv/w1',
-    '--base', 'b'.repeat(40), '--visual-qa', acceptCritic(dir, '/srv/w1', ready, findingsAt(dir, ready))]);
-  assert.equal(proven.status, 0, proven.stderr);
-  assert.equal(run([dir, 'push-check', 'w1', '--head', 'a77421d8fa00']).status, 1, 'the committed head is not the ready one');
-  assert.equal(run([dir, 'push-check', 'w1', '--head', '5ec6633da7']).status, 0);
-  assert.equal(run([dir, 'push-check', 'w1', '--head', '5ec']).status, 1, 'a short prefix proves nothing');
-  assert.match(readFileSync(path.join(dir, 'board.md'), 'utf8'), /\| w1 \|  \| a77421d8fa00 \| 5ec6633da7ff0{28} \|/);
 });
 
 test('status fails on state outside the fleet home: a flat watched dir, and a session not started through fleet.sh', (t) => {
@@ -797,7 +1093,47 @@ test('a unit closes only with its writer row\'s PR and a passing review; the boa
   assert.equal(run([dir, 'unit', 'ISS-1#2', '--tickets', 'ISS-1,ISS-3', '--writer', 'w2']).status, 0, 'a closed unit no longer owns its tickets or blocks its name');
 });
 
-test('status flags a unit whose writer has not recorded every other ticket, and every case it cannot check', (t) => {
+test("verified DONE members and their merged PR close and retire a legacy unit", t => {
+  const dir = tempDir(t);
+  placeLocal(t, dir, "ISS-2");
+  assert.equal(run([dir, "writer", "legacy", "--tickets", "ISS-1", "--repo", "o/r"]).status, 0);
+  assert.equal(run([dir, "unit", "old", "--tickets", "ISS-1,ISS-2", "--writer", "legacy"]).status, 0);
+  const status = path.join(dir, "statuses.json");
+  const preload = path.join(dir, "tracker.mjs");
+  writeFileSync(preload, `import { readFileSync } from "node:fs";
+globalThis.fetch = async url => new Response(JSON.stringify({
+  status: JSON.parse(readFileSync(${JSON.stringify(status)}, "utf8"))[String(url).split("/").at(-1)]
+}));`);
+  const pull = path.join(dir, "pull.json");
+  const gh = path.join(dir, "gh");
+  writeFileSync(gh, `#!/bin/sh\ncat '${pull}'\n`, { mode: 0o700 });
+  const { tokenEnv } = providerDataOr(sessionBinding(), "tickets", "statusLookup", null);
+  const env = { BOARD_GH: gh, [tokenEnv]: "fixture", NODE_OPTIONS: `--import ${preload}` };
+  const repo = "o/r";
+  const number = 7;
+  const merged = { number, url: `https://github.com/${repo}/pull/${number}`, state: "MERGED", title: "Deliver old unit", body: "ISS-1 and ISS-2" };
+  const mergedRef = `${repo}#${number}`;
+  const close = () => run([dir, "unit", "old", "--closed", mergedRef], env);
+  writeFileSync(status, JSON.stringify({ "ISS-1": "DONE", "ISS-2": "IN_PROGRESS" }));
+  writeFileSync(pull, JSON.stringify(merged));
+  assert.match(close().stderr, /ISS-2.*IN_PROGRESS/);
+  writeFileSync(status, JSON.stringify({ "ISS-1": "DONE", "ISS-2": "DONE" }));
+  writeFileSync(pull, JSON.stringify({ ...merged, state: "CLOSED" }));
+  assert.match(close().stderr, /verified MERGED/);
+  writeFileSync(pull, JSON.stringify({ ...merged, body: "ISS-1 only" }));
+  assert.match(close().stderr, /ISS-2/);
+  writeFileSync(pull, JSON.stringify(merged));
+  const done = close();
+  assert.equal(done.status, 0, done.stderr);
+  const retired = run([dir, "retire", "legacy", "--pr", mergedRef], env);
+  assert.equal(retired.status, 0, retired.stderr);
+  const board = JSON.parse(readFileSync(path.join(dir, "board.json"), "utf8"));
+  assert.equal(board.units.old.closed.pr, mergedRef);
+  assert.equal(board.units.old.closed.delivery.url, merged.url);
+  assert.equal(board.writers.legacy.retiredPr.state, "MERGED");
+});
+
+test('status reports advisory unit member gaps and every case it cannot check', (t) => {
   const dir = tempDir(t);
   for (const ticket of ['ISS-2', 'ISS-3', 'ISS-4', 'ISS-5', 'ISS-6']) placeLocal(t, dir, ticket);
   const worktree = mkdtempSync(path.join(os.tmpdir(), 'fleet-board-unit-wt-'));
@@ -809,10 +1145,11 @@ test('status flags a unit whose writer has not recorded every other ticket, and 
   assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--worktree', worktree]).status, 0);
   assert.equal(run([dir, 'unit', 'ISS-1', '--tickets', 'ISS-1,ISS-2,ISS-3', '--writer', 'w1']).status, 0);
   let status = run([dir, 'status']);
+  assert.equal(status.status, 0, status.stdout + status.stderr);
   assert.match(status.stdout, /^UNIT-MEMBERS-UNCHECKED ISS-1 w1: no vibe session record in its worktree yet;/m);
   record(['ISS-2']);
   status = run([dir, 'status']);
-  assert.equal(status.status, 1);
+  assert.equal(status.status, 0, status.stdout + status.stderr);
   assert.match(status.stdout, /^UNIT-MEMBERS-UNRECORDED ISS-1 w1: ISS-3; the writer runs vibe-sessions\.mjs touch/m);
   record(['ISS-2', 'ISS-3']);
   status = run([dir, 'status']);
@@ -825,7 +1162,8 @@ test('status flags a unit whose writer has not recorded every other ticket, and 
     assert.equal(run([dir, 'unit', unit, '--tickets', unit, ...(writer ? ['--writer', writer] : [])]).status, 0);
   }
   status = run([dir, 'status']);
-  assert.equal(status.status, 1);
+  assert.equal(status.status, 1, status.stdout + status.stderr);
+  assert.match(status.stdout, /^UNIT-UNREVIEWED ISS-6 w4 #9:/m);
   for (const line of [
     /^UNIT-MEMBERS-UNCHECKED ISS-4 w2: cannot read its session record/m,
     /^UNIT-MEMBERS-UNCHECKED ISS-5 w3: remote writer; its session record is on the owning machine;/m,
@@ -852,7 +1190,7 @@ test('the board refuses writes to a flat dir outside a fleet home and still repo
 });
 
 test('with no tracker bound a watched program needs only its green-watch owner, never a status sweep', (t) => {
-  const dir = tempDir(t);
+  const dir = tempDir(t, { initializedRulings: true });
   const generic = { CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: '' };
   writeFileSync(path.join(dir, 'prs.txt'), 'acme/app 7\n');
   writeFileSync(path.join(dir, 'watcher.json'), JSON.stringify({ pid: process.pid, startedAt: '2026-10-22T05:50:00Z', lastTickAt: '2026-10-22T05:59:00Z', intervalSeconds: 120 }));
@@ -861,11 +1199,30 @@ test('with no tracker bound a watched program needs only its green-watch owner, 
   const evidence = path.join(dir, 'placement.json');
   writeFileSync(evidence, JSON.stringify({ codeOnly: false, needsRunningApp: true, localEvidence: ['web screenshots'] }));
   assert.equal(run([dir, 'placement', '#1', '--evidence', evidence], generic).status, 0, 'a local work id is placed like a ticket');
-  assert.equal(run([dir, 'writer', 'keeper', '--tickets', '#1'], generic).status, 0);
+  const writer = run([dir, 'writer', 'keeper', '--tickets', '#1', '--repo', 'acme/app'], generic);
+  assert.equal(writer.status, 0, writer.stderr);
   assert.equal(run([dir, 'duty', 'green-watch', '--owner', 'keeper'], generic).status, 0);
   const status = run([dir, 'status', ...now], generic);
   assert.doesNotMatch(status.stdout, /status-sweep/);
-  assert.equal(status.status, 0, status.stdout);
+  assert.deepEqual([status.status, /^RULINGS-UNCHECKED writer keeper:/m.test(status.stdout)], [0, false], status.stdout);
+});
+
+test('a fleet helper can record tracker slugs without a bound tracker', (t) => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'fleet-board-helper-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, 'programs', 'p1');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(home, 'current'), 'p1\n');
+  const bin = path.join(home, 'bin');
+  mkdirSync(bin);
+  // The test only needs this one board process to have a readable lock identity.
+  writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\nprintf "fixture process %s\\n" "$4"\n', { mode: 0o755 });
+  const unbound = { CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: '', PATH: bin + path.delimiter + process.env.PATH };
+  const unit = (tickets) => run([dir, 'unit', 'fixes', '--tickets', tickets], unbound);
+  const recorded = unit('ISS-1,TEAM2-7,#42');
+  assert.equal(recorded.status, 0, recorded.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).units.fixes.tickets, ['ISS-1', 'TEAM2-7', '#42']);
+  assert.match(unit('ISS-nope').stderr, /unit needs --tickets/);
 });
 
 /** A writer worktree whose branch commits `files` over its trusted origin/main; returns its git runner and the heads. */
@@ -892,7 +1249,7 @@ test('ready visual QA excludes UI paths inherited from the fetched default after
   assert.throws(() => readyVisualQa(row, heads[2]), /visual QA is required/);
 });
 
-test('a UI head is called ready only with dispositioned visual QA findings for that head, and push-check rechecks them (a UI PR was reported ready with no visual QA)', (t) => {
+test('a UI head needs dispositioned visual QA to be marked ready, and status reports stale findings', (t) => {
   const dir = tempDir(t);
   const { wt, heads } = uiWriter(t, ['apps/app/header.tsx', 'apps/app/footer.tsx']);
   const head = heads.at(-1);
@@ -909,24 +1266,23 @@ test('a UI head is called ready only with dispositioned visual QA findings for t
   writeFileSync(findings, JSON.stringify(capturedFindings(dir, { head, findings: [{ ...open[0], disposition: `fixed: ${head}` }] },
     ['apps/app/header.tsx', 'apps/app/footer.tsx'])));
   assert.equal(ready('--visual-qa', acceptCritic(dir, wt, head, findings, { local: true })).status, 0);
-  // The first commit is already on the PR branch, so only the ready head is checked for a push-ready declaration.
-  const pushed = ['--pushed', `w=${heads[0]}`];
-  assert.match(run([dir, 'push-check', 'w', '--head', head, ...pushed]).stdout, /^READY w /);
+  // Match the board head so the status exit code reflects the visual QA advisory alone.
+  const pushed = ['--pushed', `w=${head}`];
   writeFileSync(findings, JSON.stringify({ head, findings: open }));
-  const changed = run([dir, 'push-check', 'w', '--head', head, ...pushed]);
-  assert.equal(changed.status, 1);
-  assert.match(changed.stdout, /^VISUAL-QA-MISSING w head [0-9a-f]+: visual QA findings .* changed since the ready declaration/m);
+  const changed = run([dir, 'status', ...pushed]);
+  assert.equal(changed.status, 0, changed.stdout);
+  assert.match(changed.stdout, /^VISUAL-QA-MISSING w [0-9a-f]+: visual QA findings .* changed since the ready declaration/m);
   rmSync(findings);
-  assert.match(run([dir, 'push-check', 'w', '--head', head, ...pushed]).stdout, /^VISUAL-QA-MISSING w head [0-9a-f]+: visual QA findings for ready head [0-9a-f]+ cannot be read/m);
+  const removed = run([dir, 'status', ...pushed]);
+  assert.equal(removed.status, 0, removed.stdout);
+  assert.match(removed.stdout, /^VISUAL-QA-MISSING w [0-9a-f]+: visual QA findings for ready head [0-9a-f]+ cannot be read/m);
   assert.match(readFileSync(path.join(dir, 'board.md'), 'utf8'), /w: ready [0-9a-f]+, tickets ISS-1, visual QA covered \(2 changed file\(s\)/, 'the log says what the verdict was');
-  assert.match(run([dir, 'status', ...pushed]).stdout, /^VISUAL-QA-MISSING w [0-9a-f]{40}: .*it is not ready/m);
 });
 
 test('a ready head outside the UI paths needs no findings, and one with no declared UI paths records why', (t) => {
   const dir = tempDir(t);
   const { wt, heads } = uiWriter(t, ['apps/api/route.ts', 'README.md']);
   assert.equal(run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--worktree', wt, '--ready', heads.at(-1)]).status, 0);
-  assert.equal(run([dir, 'push-check', 'w', '--head', heads.at(-1), '--pushed', `w=${heads[0]}`]).status, 0);
   const generic = { CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: '' };
   const ui = uiWriter(t, ['apps/app/header.tsx']);
   writeFileSync(path.join(dir, 'placement.json'), JSON.stringify({ codeOnly: false, needsRunningApp: true, localEvidence: ['web screenshots'] }));
@@ -935,20 +1291,23 @@ test('a ready head outside the UI paths needs no findings, and one with no decla
   const row = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8')).writers.g;
   assert.equal(row.visualQa.required, false);
   assert.match(row.visualQa.reason, /declares no UI paths/);
-  assert.equal(run([dir, 'push-check', 'g', '--head', ui.heads[0]], generic).status, 0);
 });
 
-test('a ready head recorded before the visual QA check is not pushed until it is declared again', (t) => {
-  const dir = tempDir(t);
+test('status reports ready-head warnings without refusing, including on a legacy board', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'fleet-board-advisory-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { wt, heads } = uiWriter(t, ['apps/api/route.ts']);
-  assert.equal(run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--worktree', wt, '--ready', heads[0]]).status, 0);
-  const file = path.join(dir, 'board.json');
-  const board = JSON.parse(readFileSync(file, 'utf8'));
-  delete board.writers.w.visualQa;
-  writeFileSync(file, JSON.stringify(board));
-  const check = run([dir, 'push-check', 'w', '--head', heads[0]]);
-  assert.equal(check.status, 1);
-  assert.match(check.stdout, /VISUAL-QA-MISSING w head [0-9a-f]+: no visual QA verdict for ready head/);
+  const base = execFileSync('git', ['-C', wt, 'rev-parse', 'origin/main'], { encoding: 'utf8' }).trim();
+  writeFileSync(path.join(dir, 'board.json'), JSON.stringify({
+    writers: { w: { worktree: wt, ready: base, trustedBase: { oid: base } } },
+  }));
+  const check = run([dir, 'status']);
+  assert.equal(check.status, 0, check.stdout);
+  assert.match(check.stdout, /VISUAL-QA-MISSING w [0-9a-f]+: no visual QA verdict for ready head/);
+  assert.match(check.stdout, new RegExp(`UNREADY-COMMIT w ${heads[0]}`));
+  const watched = run([dir, 'watch-lines']);
+  assert.equal(watched.status, 0, watched.stderr);
+  assert.match(watched.stdout, /board UNREADY-COMMIT w/);
 });
 
 test("settled fleet watcher reports a locally completed writer with no remote branch after the grace period", t => {
@@ -967,11 +1326,69 @@ test("settled fleet watcher reports a locally completed writer with no remote br
   assert.match(late.stdout, /HANDOFF-MISSING w/);
 });
 
-test("a changed plugin version requires release suite evidence for the ready commit", () => {
-  const manifest = "plugins/example/.claude-plugin/plugin.json";
-  const git = (action, object) => action === "diff" ? manifest : JSON.stringify({ version: object.startsWith("base:") ? "1.0.0" : "1.0.1" });
-  assert.match(releaseSuiteProblem(git, "base", "head", null), /release-contract suite/);
-  assert.equal(releaseSuiteProblem(() => "", "base", "head", null), null);
+test('a live writer moves to a same-ticket follow-up after GitHub verifies the old PR merged', (t) => {
+  const dir = tempDir(t);
+  const repo = 'example/widgets';
+  const oldBranch = 'vibe/original';
+  const newBranch = 'vibe/follow-up';
+  const oldHead = 'a'.repeat(40);
+  const newHead = 'b'.repeat(40);
+  const worktree = path.join(dir, 'checkout');
+  const git = (...args) => execFileSync('git', ['-C', worktree, ...args]);
+  mkdirSync(worktree);
+  git('init', '-q', '-b', oldBranch);
+  git('-c', 'user.name=Test', '-c', 'user.email=test', 'commit', '--allow-empty', '-qm', 'initial');
+  const writer = [dir, 'writer', 'live'];
+  const started = run([...writer, '--tickets', 'ISS-1', '--runtime', 'codex', '--worktree', worktree,
+    '--repo', repo, '--pr', '41', '--head', oldHead, '--status', 'DONE']);
+  assert.equal(started.status, 0, started.stderr);
+  writeFileSync(path.join(dir, 'sessions.txt'), 'local live\n');
+  assert.match(run([...writer, '--retired', '--pr', '41']).stderr, /active or unverified session still owns the writer/);
+
+  const file = path.join(dir, 'board.json');
+  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+  const board = read();
+  Object.assign(board.writers.live, {
+    ready: oldHead, readyHeads: [oldHead], visualQa: { head: oldHead }, trustedBase: { oid: 'c'.repeat(40) },
+    mergeListed: { head: oldHead }, mergeHold: { reason: 'waiting for QA' },
+  });
+  writeFileSync(file, JSON.stringify(board));
+  git('branch', '-m', newBranch);
+  const gh = path.join(dir, 'gh-follow-up');
+  const pull = { number: 41, url: `https://github.com/${repo}/pull/41`, state: 'MERGED', headRefName: oldBranch, headRefOid: oldHead };
+  const record = (response = pull) => writeFileSync(gh,
+    `#!/bin/sh\n[ "$1 $2 $3 $4 $5" = "pr view 41 --repo ${repo}" ] || exit 1\nprintf '%s\\n' '${JSON.stringify(response)}'\n`, { mode: 0o700 });
+  const followUp = [...writer, '--pr', '42', '--branch', newBranch];
+  for (const [index, response] of [{ ...pull, state: 'OPEN' }, { ...pull, url: 'https://github.com/other/widgets/pull/41' }].entries()) {
+    writeFileSync(file, JSON.stringify(board));
+    record(response);
+    const unverified = run(followUp, { BOARD_GH: gh });
+    assert.equal(unverified.status, 0, unverified.stderr);
+    assert.match(unverified.stderr, new RegExp(`^Warning \\[HELD_PR_NOT_TERMINAL\\]: the held PR example\\/widgets#41 is ${response.state}, not verified closed or merged, and its hold \\(waiting for QA\\) is released`, 'm'));
+    assertAdvised(dir, unverified, 'HELD_PR_NOT_TERMINAL', index + 1);
+    const row = read().writers.live;
+    assert.deepEqual([row.pr, row.mergeHold, row.mergedPulls], ['42', undefined, undefined], 'the writer moves on and an unverified pull is never archived as merged');
+  }
+  writeFileSync(file, JSON.stringify(board));
+  record();
+  const moved = run(followUp, { BOARD_GH: gh });
+  assert.equal(moved.status, 0, moved.stderr);
+  const { writers, log } = read();
+  const { live } = writers;
+  assert.deepEqual(Object.keys(writers), ['live']);
+  assert.equal(live.pr, '42');
+  assert.equal(live.branch, newBranch);
+  assert.equal(live.head, undefined);
+  assert.deepEqual(live.tickets, board.writers.live.tickets);
+  for (const field of ['repo', 'runtime', 'worktree', 'startedAt']) assert.equal(live[field], board.writers.live[field]);
+  for (const field of ['retiredAt', 'ready', 'readyHeads', 'visualQa', 'trustedBase', 'status', 'doneAt', 'mergeListed', 'mergeHold']) {
+    assert.equal(live[field], undefined, field);
+  }
+  assert.deepEqual(live.mergedPulls, [{ repo, number: 41, url: pull.url, state: 'MERGED', branch: oldBranch, head: oldHead }]);
+  assert.match(log.at(-1), /example\/widgets#41 merged.*pr 42/);
+  assert.equal(run([...followUp, '--head', newHead], { BOARD_GH: gh }).status, 0);
+  assert.equal(read().writers.live.head, newHead);
+  assert.deepEqual(read().writers.live.mergedPulls, live.mergedPulls);
 });
 
 test("a replacement pull request needs its own operator list admission",t=>{
@@ -984,29 +1401,42 @@ test("a replacement pull request needs its own operator list admission",t=>{
   assert.ok(!JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed);
 });
 
-test("a held pull remains bound to its original identity until verified terminal",t=>{
+test("replacing a held pull warns and records unless GitHub verifies it terminal, and the writer moves on either way",t=>{
   const dir=tempDir(t),file=path.join(dir,"board.json"),gh=path.join(dir,"gh-hold");
   assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);
   const board=JSON.parse(readFileSync(file,"utf8"));board.writers.w1.mergeHold={head:"a".repeat(40),reason:"operator QA"};
-  writeFileSync(file,JSON.stringify(board));writeFileSync(path.join(dir,"rulings.md"),'- Ruling 2026-11-24 (operator message: chat): "Replace the pull request" for ISS-1\n');
+  writeFileSync(path.join(dir,"rulings.md"),'- Ruling 2026-11-24 (operator message: chat): "Replace the pull request" for ISS-1\n');
   for(const state of ["OPEN","CLOSED"]){
+    writeFileSync(file,JSON.stringify(board));
     writeFileSync(gh,"#!/bin/sh\n[ \"$3\" = 41 ] || exit 1\necho '"+JSON.stringify({number:41,url:"https://github.com/example/widgets/pull/41",state,isDraft:false})+"'\n");chmodSync(gh,0o700);
     const result=run([dir,"writer","w1","--pr","42","--separate-reason","Replace the pull request"],{BOARD_GH:gh}),row=JSON.parse(readFileSync(file,"utf8")).writers.w1;
-    assert.equal(result.status===0,state==="CLOSED",result.stderr);
-    assert.equal(String(row.pr),state==="OPEN"?"41":"42");
-    assert.equal(Boolean(row.mergeHold),state==="OPEN");
+    assert.equal(result.status,0,result.stderr);
+    assert.equal(String(row.pr),"42");
+    assert.equal(Boolean(row.mergeHold),false);
+    if(state==="OPEN"){
+      assert.match(result.stderr,/^Warning \[HELD_PR_NOT_TERMINAL\]: the held PR example\/widgets#41 is OPEN, not verified closed or merged, and its hold \(operator QA\) is released\. Suggested route: /m);
+      assertAdvised(dir,result,"HELD_PR_NOT_TERMINAL",1);
+    } else assert.doesNotMatch(result.stderr,/HELD_PR_NOT_TERMINAL/);
   }
 });
 
-test("retiring a held writer verifies the original pull before recording retirement",t=>{
+test("retiring a held writer warns and records unless GitHub verifies the original pull terminal, and retires either way",t=>{
   const dir=tempDir(t),file=path.join(dir,"board.json"),gh=path.join(dir,"gh-held-history");
   assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);
-  const board=JSON.parse(readFileSync(file,"utf8"));board.writers.w1.mergeHold={reason:"QA"};writeFileSync(file,JSON.stringify(board));
-  for(const [state,number,allowed] of [["OPEN",41,false],["MERGED",42,false],["CLOSED",41,true]]){
+  const board=JSON.parse(readFileSync(file,"utf8"));board.writers.w1.mergeHold={reason:"QA"};
+  let warned=0;
+  for(const [state,number,verified] of [["OPEN",41,false],["MERGED",42,false],["CLOSED",41,true]]){
+    writeFileSync(file,JSON.stringify(board));
     writeFileSync(gh,"#!/bin/sh\necho '"+JSON.stringify({number,url:"https://github.com/example/widgets/pull/"+number,state})+"'\n");chmodSync(gh,0o700);
     const result=run([dir,"retire","w1","--reason","operator requested retirement"],{BOARD_GH:gh});
-    assert.equal(result.status===0,allowed,result.stderr);
-    assert.equal(Boolean(JSON.parse(readFileSync(file,"utf8")).writers.w1.retiredAt),allowed);
+    assert.equal(result.status,0,result.stderr);
+    const row=JSON.parse(readFileSync(file,"utf8")).writers.w1;
+    assert.deepEqual([Boolean(row.retiredAt),row.mergeHold],[true,undefined]);
+    if(verified) assert.doesNotMatch(result.stderr,/HELD_PR_NOT_TERMINAL/);
+    else {
+      assert.match(result.stderr,new RegExp(`^Warning \\[HELD_PR_NOT_TERMINAL\\]: the held PR example\\/widgets#41 is ${state}, not verified closed or merged, and its hold \\(QA\\) is released`,"m"));
+      assertAdvised(dir,result,"HELD_PR_NOT_TERMINAL",++warned);
+    }
   }
 });
 
@@ -1024,17 +1454,25 @@ test("merge-list-add promotes a held draft only for its pushed ready head, and t
   assert.equal(run([dir,"hold-pr","w1","--reason","operator QA"],{BOARD_GH:gh}).status,0);
   assert.equal(readFileSync(draft,"utf8").trim(),"true");
   const stale=JSON.parse(readFileSync(file,"utf8"));stale.writers.w1.ready="e".repeat(40);stale.writers.w1.visualQa={head:"e".repeat(40),required:false};writeFileSync(file,JSON.stringify(stale));
-  assert.notEqual(run([dir,"merge-list-add","w1"],{BOARD_GH:gh}).status,0,"a ready head the PR does not carry is refused");
+  const unverified=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
+  assert.equal(unverified.status,0,unverified.stderr);
+  assert.match(unverified.stderr,/^Warning \[MERGE_LIST_UNVERIFIED\]: w1 example\/widgets#41 goes on the merge list at d{40} with no recorded ready head matching the PR head\. Suggested route: /m);
+  assertAdvised(dir,unverified,"MERGE_LIST_UNVERIFIED",1);
+  assert.equal(readFileSync(draft,"utf8").trim(),"false","a ready head the PR does not carry still goes on the merge list");
+  assert.deepEqual(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed.unverified,["no recorded ready head matching the PR head"]);
+  assert.equal(run([dir,"hold-pr","w1","--reason","operator QA"],{BOARD_GH:gh}).status,0);
   assert.equal(readFileSync(draft,"utf8").trim(),"true");
   const ready=JSON.parse(readFileSync(file,"utf8"));ready.writers.w1.ready=head;ready.writers.w1.visualQa={head,required:false};writeFileSync(file,JSON.stringify(ready));
   const promoted=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
   assert.equal(promoted.status,0,promoted.stderr);
   assert.equal(readFileSync(draft,"utf8").trim(),"false","admission to the operator list is what makes the PR ready");
   assert.match(readFileSync(calls,"utf8").trim().split("\n").filter((line)=>line.startsWith("pr ready")).at(-1),/^pr ready 41 --repo example\/widgets$/);
-  assert.equal(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed.head,head);
+  const listed=JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed;
+  assert.deepEqual([listed.head,listed.unverified],[head,undefined]);
+  assert.doesNotMatch(promoted.stderr,/MERGE_LIST_UNVERIFIED/);
 });
 
-test("hold-pr persists its reason and turns the exact fleet PR to draft, and merge-list-add refuses without a verified ready head",t=>{
+test("hold-pr persists its reason and turns the exact fleet PR to draft, and merge-list-add without a verified ready head warns, records and admits",t=>{
   const dir=tempDir(t),file=path.join(dir,"board.json"),gh=path.join(dir,"gh-transition"),draft=path.join(dir,"draft"),calls=path.join(dir,"gh-calls");
   const head="c".repeat(40);
   assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);
@@ -1053,15 +1491,18 @@ test("hold-pr persists its reason and turns the exact fleet PR to draft, and mer
   assert.deepEqual({reason:row.mergeHold.reason,head:row.mergeHold.head},{reason:"operator QA",head});
   assert.equal(readFileSync(draft,"utf8").trim(),"true","GitHub draft state now protects the hold");
   assert.match(readFileSync(calls,"utf8"),/pr ready 41 --repo example\/widgets --undo/);
-  const refused=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
-  assert.notEqual(refused.status,0);assert.match(refused.stderr,/pushed, verified ready head/);
-  assert.equal(readFileSync(draft,"utf8").trim(),"true","a refused promotion leaves the PR in draft");
-  assert.equal(Boolean(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed),false);
+  const unverified=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
+  assert.equal(unverified.status,0,unverified.stderr);
+  assert.match(unverified.stderr,/^Warning \[MERGE_LIST_UNVERIFIED\]: w1 example\/widgets#41 goes on the merge list at c{40} with no recorded ready head matching the PR head/m);
+  assertAdvised(dir,unverified,"MERGE_LIST_UNVERIFIED",1);
+  assert.equal(readFileSync(draft,"utf8").trim(),"false","an unverified admission still promotes the PR");
+  const listed=JSON.parse(readFileSync(file,"utf8")).writers.w1;
+  assert.deepEqual([listed.mergeListed.head,listed.mergeListed.unverified[0],listed.mergeHold],[head,"no recorded ready head matching the PR head",undefined]);
   const other=run([dir,"hold-pr","w2","--reason","x"],{BOARD_GH:gh});
-  assert.notEqual(other.status,0);assert.match(other.stderr,/no active fleet-owned pull request/);
+  assert.notEqual(other.status,0);assert.match(other.stderr,/GitHub transition requires an active writer with a recorded PR/);
 });
 
-test("AC-6 D-09 M-01: merge-list-add admits a unit whose recorded review gaps are all disposed and refuses one with an undisposed gap",t=>{
+test("AC-6 D-09 M-01: merge-list-add admits a unit whose recorded review gaps are all disposed, and warns, records and admits one with an undisposed gap",t=>{
   const dir=tempDir(t),file=path.join(dir,"board.json"),gh=path.join(dir,"gh-transition"),draft=path.join(dir,"draft");
   const head="f".repeat(40);
   assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);
@@ -1081,18 +1522,26 @@ test("AC-6 D-09 M-01: merge-list-add admits a unit whose recorded review gaps ar
   mkdirSync(path.join(dir,"evidence"),{recursive:true});
   const record=(review)=>writeFileSync(path.join(dir,"evidence","unit-review-ISS-1.json"),JSON.stringify({tickets:["ISS-1","ISS-2"],problems:[],...review}));
   record({ok:false,gaps:[undisposed],disposedGaps:[disposed]});
-  const refused=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
-  assert.notEqual(refused.status,0);assert.match(refused.stderr,/passing unit review/);
-  assert.equal(readFileSync(draft,"utf8").trim(),"true","an undisposed gap keeps the PR in draft");
-  assert.equal(Boolean(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed),false);
+  const unverified=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
+  assert.equal(unverified.status,0,unverified.stderr);
+  assert.match(unverified.stderr,/^Warning \[MERGE_LIST_UNVERIFIED\]: w1 example\/widgets#41 goes on the merge list at f{40} with UNIT-UNREVIEWED ISS-1 w1 example\/widgets#41: unit ISS-1's review has 1 gaps and 0 problems/m);
+  assertAdvised(dir,unverified,"MERGE_LIST_UNVERIFIED",1);
+  assert.equal(readFileSync(draft,"utf8").trim(),"false","an undisposed gap no longer keeps the PR in draft");
+  const gap=JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed;
+  assert.equal(gap.head,head);
+  assert.equal(gap.unverified.length,1);assert.match(gap.unverified[0],/unit ISS-1's review has 1 gaps/);
+  assert.equal(run([dir,"hold-pr","w1","--reason","operator QA"],{BOARD_GH:gh}).status,0);
+  assert.equal(readFileSync(draft,"utf8").trim(),"true");
   record({ok:true,gaps:[],disposedGaps:[disposed]});
   const admitted=run([dir,"merge-list-add","w1"],{BOARD_GH:gh});
   assert.equal(admitted.status,0,admitted.stderr);
   assert.equal(readFileSync(draft,"utf8").trim(),"false","a review whose only gaps are disposed admits the unit");
   assert.equal(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed.head,head);
+  assert.equal(JSON.parse(readFileSync(file,"utf8")).writers.w1.mergeListed.unverified,undefined);
+  assert.doesNotMatch(admitted.stderr,/MERGE_LIST_UNVERIFIED/);
 });
 
-test("AC 22 board.mjs unit refuses a fold that would restart its writer's final review, and records nothing", (t) => {
+test("board.mjs unit can fold work into a writer with a push-ready head", (t) => {
   const dir = tempDir(t);
   for (const ticket of ['ISS-2', 'ISS-3']) placeLocal(t, dir, ticket);
   assert.equal(run([dir, 'writer', 'w1', '--tickets', 'ISS-1', '--pr', '7', '--repo', 'o/r']).status, 0);
@@ -1101,10 +1550,9 @@ test("AC 22 board.mjs unit refuses a fold that would restart its writer's final 
   const declared = JSON.parse(readFileSync(file, 'utf8'));
   declared.writers.w1.ready = 'abc1234';
   writeFileSync(file, JSON.stringify(declared));
-  const refused = run([dir, 'unit', 'ISS-1', '--tickets', 'ISS-3']);
-  assert.equal(refused.status, 2);
-  assert.ok(refused.stderr.includes("FOLD-REFUSED ISS-3: writer w1 declared push-ready head abc1234; folding more work restarts that pull request's final review"), refused.stderr);
-  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).units['ISS-1'].tickets, ['ISS-1', 'ISS-2']);
+  const folded = run([dir, 'unit', 'ISS-1', '--tickets', 'ISS-3']);
+  assert.equal(folded.status, 0, folded.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).units['ISS-1'].tickets, ['ISS-1', 'ISS-2', 'ISS-3']);
 });
 
 test("AC 21 board.mjs unit refuses a fold that would take its writer's pull request past the fix cap", (t) => {
@@ -1128,3 +1576,9 @@ test('AC 21 a new board writer row records when it started, which the worker che
   assert.equal(row.startedAt, '2026-11-28T09:00:00.000Z');
   assert.equal(row.updatedAt, '2026-11-29T09:00:00.000Z');
 });
+
+function assertAdvised(dir, result, code, count) {
+  assert.match(result.stderr, new RegExp(`^VIBE_POLICY_ADVISORY \\{"code":"${code}".*"recorded":true\\}$`, 'm'));
+  const records = readFileSync(path.join(dir, 'vibe-policy-advisories.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(records.filter((entry) => entry.code === code).length, count);
+}

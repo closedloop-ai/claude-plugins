@@ -15,11 +15,13 @@ remote_node() {
   e+=" RESTART_COOLDOWN_SECONDS=${RESTART_COOLDOWN_SECONDS:-} CONTINUE_PROMPT_FILE=${REMOTE_CONTINUE_PROMPT_FILE:-}"
   e+=" PASS_TIMEOUT_SECONDS=${PASS_TIMEOUT_SECONDS:-} LOG_MAX_BYTES=${LOG_MAX_BYTES:-} SUPERVISOR_RSS_CAP_MB=${SUPERVISOR_RSS_CAP_MB:-}"
   e+=" CODEX_MODEL=${CODEX_MODEL:-} CODEX_EFFORT=${CODEX_EFFORT:-}"
+  e+=" CLAUDE_USAGE_SECONDS=${CLAUDE_USAGE_SECONDS:-} CLAUDE_USAGE_TIMEOUT_SECONDS=${CLAUDE_USAGE_TIMEOUT_SECONDS:-}"
   local m=$d/plugins/vibe/skills/codex-fleet-monitor/scripts
   local invoke="env $e node $m/$*"
   local ship=(skills/codex-fleet-monitor/scripts/{liveness,ratelimit,recover,usage-state,work-dir}.mjs)
   [ "$1" = hook-approval.mjs ] && ship+=(skills/codex-fleet-monitor/scripts/hook-approval.mjs)
   [ "$1" = docker-disk.mjs ] && ship+=(skills/codex-fleet-monitor/scripts/docker-disk.mjs)
+  [ "$1" = claude-usage.mjs ] && ship+=(skills/codex-fleet-monitor/scripts/claude-usage.mjs)
   if [ "$1" = skill-freshness.mjs ]; then
     ship+=(skills/fleet-orchestrator/scripts/skill-freshness.mjs)
     shift
@@ -95,7 +97,7 @@ if [ -n "${REMOTE_HOST:-}" ]; then
 fi
 codex_json=$(USAGE_HIGH_PERCENT=$HIGH node $K/ratelimit.mjs local --json --source snapshot --work-dir $W 2>/dev/null)
 if [ -n "$codex_json" ]; then echo "$codex_json" | jq -r .line; else record_usage_readfail codex local snapshot; fi
-[ "${CLAUDE_USAGE:-1}" = 0 ] || USAGE_HIGH_PERCENT=$HIGH CLAUDE_USAGE_SECONDS=${CLAUDE_USAGE_SECONDS:-} node $K/claude-usage.mjs $W local --source snapshot 2>/dev/null
+[ "${CLAUDE_USAGE:-1}" = 0 ] || USAGE_HIGH_PERCENT=$HIGH CLAUDE_USAGE_SECONDS=${CLAUDE_USAGE_SECONDS:-} CLAUDE_USAGE_TIMEOUT_SECONDS=${CLAUDE_USAGE_TIMEOUT_SECONDS:-} node $K/claude-usage.mjs $W local --source snapshot 2>/dev/null
 if [ -n "${REMOTE_HOST:-}" ]; then
   remote_usage_dir=${REMOTE_FLEET_HOME:+$REMOTE_FLEET_HOME/programs/$FLEET_PROGRAM}; remote_usage_dir=${remote_usage_dir:-$REMOTE_STATE_DIR}
   out=$(remote_node ratelimit.mjs remote --json --source snapshot --work-dir $remote_usage_dir)
@@ -103,6 +105,14 @@ if [ -n "${REMOTE_HOST:-}" ]; then
     print -r -- "$out" | node $K/usage-state.mjs record-json $W >/dev/null
     print -r -- "$out" | jq -r .line
   else record_usage_readfail codex remote snapshot; fi
+  # Each configured machine's Claude is read too, so a Claude writer can be routed to either machine.
+  if [ "${CLAUDE_USAGE:-1}" != 0 ]; then
+    out=$(remote_node claude-usage.mjs $remote_usage_dir remote --source snapshot --json)
+    if [ -n "$out" ] && print -r -- "$out" | jq -e .line >/dev/null 2>&1; then
+      print -r -- "$out" | jq -e .reading >/dev/null 2>&1 && print -r -- "$out" | jq -c .reading | node $K/usage-state.mjs record-json $W >/dev/null
+      print -r -- "$out" | jq -r .line
+    else record_usage_readfail claude remote snapshot; fi
+  fi
 fi
 # Stable flags only: the last-good time changes only after a successful read, so failed retries do not wake every tick.
 node $K/usage-state.mjs watch-lines $W 2>/dev/null

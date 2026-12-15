@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -74,13 +75,26 @@ test('a related ticket arriving mid-flight folds into the running writer instead
   ]);
 });
 
+test('grouping does not fold a ticket into an open unit for a different repository', () => {
+  const units = { 'ISS-1': { tickets: ['ISS-1'], writer: 'w1', repo: APP } };
+  const candidates = { tickets: [ticket('ISS-1', { repo: 'o/infra', files: ['a.ts'] }), ticket('ISS-5', { repo: 'o/infra', files: ['a.ts'] })] };
+  for (const [repo, writers] of [[APP, {}], ['o/infra', { w1: { pr: '7', repo: APP } }]]) {
+    units['ISS-1'].repo = repo;
+    const grouping = groupTickets(candidates, units, Object.keys(units), writers);
+    assert.equal(grouping.units[0].inFlight, false);
+    assert.deepEqual(grouping.units[0].folds, []);
+    assert.deepEqual(grouping.units[0].tickets, ['ISS-1', 'ISS-5']);
+    assert.notEqual(grouping.units[0].name, 'ISS-1', 'the old unit name is still reserved');
+  }
+});
+
 test('two in-flight units that turn out related are reported as an overlap', () => {
   const units = { 'ISS-1': { tickets: ['ISS-1'], writer: 'w1', repo: APP }, 'ISS-2': { tickets: ['ISS-2'], writer: 'w2', repo: APP } };
   const lines = groupLines(groupTickets({ tickets: [ticket('ISS-1', { files: ['a.ts'] }), ticket('ISS-2', { files: ['a.ts'] })] }, units));
   assert.equal(lines[0], 'OVERLAP ISS-1 ISS-2: two in-flight units are related; give one owner or a merge order');
 });
 
-test('a file shared only through past changes is labelled history and only such a pair may be kept apart', () => {
+test('the orchestrator can keep related tickets apart regardless of why they are related', () => {
   const a = ticket('ISS-1', { files: ['a.ts'], historyFiles: ['old.ts'] });
   const b = ticket('ISS-2', { files: ['b.ts'], historyFiles: ['old.ts'] });
   assert.deepEqual(joinReasons(a, b), ['shared file old.ts (history)']);
@@ -89,10 +103,12 @@ test('a file shared only through past changes is labelled history and only such 
   assert.deepEqual(apart.units.map((unit) => unit.tickets), [['ISS-1'], ['ISS-2']]);
   assert.match(groupLines(apart)[0], /alone: .*kept apart: ISS-1~ISS-2 shared file old\.ts \(history\): old\.ts was a rename in 2025/);
   const strong = ticket('ISS-2', { files: ['a.ts'] });
-  assert.throws(() => groupTickets({ tickets: [a, strong], apart: [{ a: 'ISS-1', b: 'ISS-2', reason: 'not wanted' }] }), /share shared file a\.ts; only a pair related by history alone/);
+  const separated = groupTickets({ tickets: [a, strong], apart: [{ a: 'ISS-1', b: 'ISS-2', reason: 'separate releases' }] });
+  assert.deepEqual(separated.units.map((unit) => unit.tickets), [['ISS-1'], ['ISS-2']]);
+  assert.match(groupLines(separated)[0], /kept apart: ISS-1~ISS-2 shared file a\.ts: separate releases/);
 });
 
-test('pr-check fails until the PR body names every ticket in the unit, by the handoff gate\'s member rule', (t) => {
+test('pr-check reports unit tickets missing from PR metadata', (t) => {
   assert.deepEqual(prNameProblems({ tickets: ['ISS-1', 'I-2'] }, 'ISS-1: Fix the board', 'Fixes ISS-1 and I-23'), [
     'the PR body does not name member ticket I-2',
   ]);
@@ -104,7 +120,9 @@ test('pr-check fails until the PR body names every ticket in the unit, by the ha
   writeFileSync(path.join(home, 'programs', 'p1', 'board.json'), JSON.stringify({ units: { 'ISS-1': { tickets: ['ISS-1', 'ISS-2'] } } }));
   const body = path.join(home, 'body.md');
   const run = (title, text) => { writeFileSync(body, text); return spawnSync(process.execPath, [SCRIPT, 'pr-check', '--board', home, '--unit', 'ISS-1', '--title', title, '--body-file', body], { encoding: 'utf8' }); };
-  assert.equal(run('ISS-1: Fix the board', 'Delivers ISS-1.\n').status, 1);
+  const incomplete = run('ISS-1: Fix the board', 'Delivers ISS-1.\n');
+  assert.equal(incomplete.status, 0, incomplete.stderr);
+  assertPolicyAdvisory(incomplete.stderr, "UNIT_PR_UNVERIFIED", /ISS-2/, /name each unit ticket/);
   const passing = run('ISS-1: Fix the board', 'Delivers ISS-1 and ISS-2.\n');
   assert.equal(passing.status, 0);
   assert.equal(passing.stdout, 'pr-check: ISS-1 names ISS-1, ISS-2\n');
@@ -204,7 +222,7 @@ test('a ticket whose related neighbour is blocked says so instead of claiming no
   ]);
 });
 
-test('an apart pair that still joins through another ticket says so, and an unrelated apart pair is refused', () => {
+test('an apart pair reports an indirect join or stays in separate units', () => {
   const tickets = [
     ticket('ISS-1', { files: ['a.ts'], historyFiles: ['h.ts'] }),
     ticket('ISS-2', { files: ['b.ts'], historyFiles: ['h.ts'] }),
@@ -213,5 +231,12 @@ test('an apart pair that still joins through another ticket says so, and an unre
   const [line] = groupLines(groupTickets({ tickets, apart: [{ a: 'ISS-1', b: 'ISS-2', reason: 'a rename' }] }));
   assert.equal(line, 'UNIT ISS-1 ISS-1, ISS-2, ISS-3: ISS-1~ISS-3 shared file a.ts; ISS-2~ISS-3 shared file b.ts; asked to keep ISS-1 and ISS-2 apart (a rename), but they are joined through ISS-1~ISS-3~ISS-2');
   assert.doesNotMatch(line, /kept apart:/);
-  assert.throws(() => groupTickets({ tickets: [ticket('ISS-1', { files: ['a.ts'] }), ticket('ISS-2', { files: ['b.ts'] })], apart: [{ a: 'ISS-1', b: 'ISS-2', reason: 'x' }] }), /are not related; there is nothing to keep apart/);
+  const separated = groupTickets({
+    tickets: [ticket('ISS-1', { files: ['a.ts'] }), ticket('ISS-2', { files: ['b.ts'] })],
+    apart: [{ a: 'ISS-1', b: 'ISS-2', reason: 'independent work' }],
+  });
+  assert.deepEqual(separated.units.map((unit) => unit.tickets), [['ISS-1'], ['ISS-2']]);
+  for (const separatedLine of groupLines(separated)) {
+    assert.match(separatedLine, /kept apart: ISS-1~ISS-2: independent work/);
+  }
 });

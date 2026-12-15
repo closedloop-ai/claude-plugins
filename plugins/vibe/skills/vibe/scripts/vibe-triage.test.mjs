@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory, capturePolicyStderr } from "./policy-refusal-guard-test-support.mjs";
 import { realpathSync } from "node:fs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -25,7 +26,6 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 const { decideCloudPlacement } = await vibeCore("lib/fleet-orchestrator/scripts/cloud-placement.mjs");
 const { abandonDispatch, cloudPrProblem, codexStatus, completeFromCommit, followupClaude, generateBrief, hydrateCloudRequest, importFromGit, importResult, pollTask, readyForPr, recordCloudEvidence, refreshImportWitness, remoteTrigger, startClaude, startCodex, validateRequest, verifyAuthor } = await vibeCore("lib/vibe/scripts/cloud-worker.mjs");
 const { readSessionRecord, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
-const { prCreateGuard } = await vibeCore("hooks/pr-create-guard.mjs");
 const { captureReviewReceipt, REVIEW_ROLES } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
 const { sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const PLACEMENT = 'Delivery placement: unrelated: no in-flight unit owns this standalone fixture change.\n';
@@ -256,7 +256,8 @@ test("the review steps carry effective: apply with the switch on and as-today wi
 });
 
 
-test('AC-9: route and dispatcher share the cloud placement corpus and name local-only reasons', () => {
+test('AC-9: route and dispatcher share the cloud placement corpus and name local-only reasons', t => {
+  const stderr = capturePolicyStderr(t);
   const cases = [
     [{ codeOnly: true, needsRunningApp: false, localEvidence: [] }, 'cloud', null],
     [{ codeOnly: false, needsRunningApp: false, localEvidence: [] }, 'local', 'code-only'],
@@ -275,7 +276,8 @@ test('AC-9: route and dispatcher share the cloud placement corpus and name local
     assert.equal(direct.placement, expected);
     if (reason) {
       assert.match(direct.reason, new RegExp(reason, 'i'));
-      assert.throws(() => validateRequest({ ...cloudRequest(), placement: placementInput }), new RegExp(reason, 'i'));
+      assert.doesNotThrow(() => validateRequest({ ...cloudRequest(), placement: placementInput }));
+      assertPolicyAdvisory(stderr(), "CLOUD_PLACEMENT_UNVERIFIED", new RegExp(reason, 'i'), /use a local writer/);
     } else assert.doesNotThrow(() => validateRequest({ ...cloudRequest(), placement: placementInput }));
   }
 });
@@ -438,6 +440,13 @@ function gitAt(cwd, ...args) {
 const vibeFixture = () => linkedCloudFixture(gitAt);
 
 /** The live ticket body and criteria inputs the handoff gate reads for a session with a live ticket. */
+function passingHandoffChecks(_command, [script]) {
+  const result = script.endsWith('criteria-audit.mjs')
+    ? { ok: true, problems: [] }
+    : { ok: true, blocking: { prBody: true, prEvidence: true } };
+  return { status: 0, stdout: JSON.stringify(result), stderr: '' };
+}
+
 function ticketInputs(gitDir) {
   const file = (name, text) => { const target = path.join(gitDir, name); writeFileSync(target, text); return target; };
   return { ticket: file('ticket.md', '## Acceptance criteria\n- [ ] Dispatch autonomously.\n'), audit: file('audit.json', '{}\n'), matrix: file('matrix.json', '{}\n') };
@@ -460,6 +469,7 @@ function followupCli(request, gitDir, sessionId) {
 test('DT-19: pre-import Claude follow-up continues the recorded cloud session', () => {
   const { worktree, gitDir } = vibeFixture();
   const request = { ...sourcedCloudRequest(worktree), provider: 'claude', branch: 'cloud/iss-13804-cloud' };
+  pushedCloudCommit(worktree);
   completedReceipt(request, gitDir, 'run_1', { runId: 'run_1', sessionId: 'session_1' });
   const { result, marker } = followupCli(request, gitDir, 'session_1');
   assert.equal(result.status, 0, result.stderr);
@@ -467,7 +477,7 @@ test('DT-19: pre-import Claude follow-up continues the recorded cloud session', 
   assert.equal(JSON.parse(readFileSync(path.join(gitDir, 'cloud-worker-iss-13804.json'), 'utf8')).followups, 1);
 });
 
-test('ISS-13998 AC-5: abandon ends a dispatch for good and removes the routine its receipt names once get answers not found', async (t) => {
+test('ISS-13998 AC-5: abandon ends the old attempt and its routine, and redispatch uses the fresh-launch setup', async (t) => {
   const { worktree, gitDir } = vibeFixture();
   const home = mkdtempSync(path.join(tmpdir(), 'cloud-ledger-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -496,9 +506,10 @@ test('ISS-13998 AC-5: abandon ends a dispatch for good and removes the routine i
   assert.deepEqual([ledger.removal, ledger.removed.map((entry) => entry.id)], [[], ['trig_old_dispatch']]);
   const file = path.join(gitDir, 'cloud-request.json');
   writeFileSync(file, JSON.stringify(request));
-  const again = spawnSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), 'cloud-worker.mjs'), 'dispatch', '--request', file], { cwd: worktree, encoding: 'utf8', env: { ...process.env, HOME: home, ...bindProvider(home) } });
+  const again = spawnSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), 'cloud-worker.mjs'), 'dispatch', '--request', file], { cwd: worktree, encoding: 'utf8', env: { ...process.env, HOME: home, VIBE_CLOUD_CLAUDE_ENV: '', ...bindProvider(home) } });
   assert.equal(again.status, 2);
-  assert.match(again.stderr, /cloud task already ended: abandoned/, 'an abandoned dispatch is never resumed');
+  assert.match(again.stderr, /CLOUD_ENV_MISSING/, 'a replacement requires a fresh provider launch');
+  assert.equal(JSON.parse(readFileSync(receiptFile, 'utf8')).status, 'abandoned', 'an unacknowledged replacement preserves the old receipt');
 });
 
 /** A pushed cloud branch with one operator commit; returns its SHA with the session branch checked out again. */
@@ -564,7 +575,9 @@ test('ISS-14116 item 41: import-from-git records the witness only when the workt
   assert.match(imported.changed, /existing.txt/);
   const witness = JSON.parse(readFileSync(witnessFile, 'utf8'));
   assert.deepEqual([witness.importedBy, witness.result.commit, witness.schema], ['git', commit, 'vibe.cloud-import/1']);
-  assert.match(cloudPrProblem(worktree, { gate: () => null, reviews: () => [{ runtime: 'codex' }] }) ?? '', /stale for the current source/, 'the PR guard reads it as the import witness');
+  assert.equal(cloudPrProblem(worktree, { gate: () => null, reviews: () => [{ runtime: 'codex' }] }), null, 'the exact imported source is usable before handoff');
+  writeFileSync(path.join(worktree, 'extra.txt'), 'unrelated source\n');
+  assert.match(cloudPrProblem(worktree) ?? '', /stale for the current source/);
 });
 
 test('ISS-14116 item 41: a commit already merged into HEAD completes from its commit and imports by git, and a local commit ahead of it is refused', () => {
@@ -591,7 +604,7 @@ test('ISS-14116 item 41: a commit already merged into HEAD completes from its co
   assert.throws(() => importFromGit(aheadRequest, aheadCompleted, { commit: aheadCommit, confirm: true }), /is not .* diff/, 'the local commit is not the cloud commit');
 });
 
-test('AC-9: cloud CLI refuses local-evidence work before dispatch and generates a brief for code-only work', () => {
+test('AC-9: cloud CLI warns about local evidence and still prepares the brief', () => {
   const { worktree, gitDir } = vibeFixture();
   const file = path.join(gitDir, 'cloud-request.json');
   const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cloud-worker.mjs');
@@ -601,9 +614,10 @@ test('AC-9: cloud CLI refuses local-evidence work before dispatch and generates 
   assert.equal(yes.status, 0, yes.stderr);
   assert.match(JSON.parse(yes.stdout).brief, /Reserved plugin version: 1\.1\.61/);
   writeFileSync(file, JSON.stringify({ ...eligible, placement: { codeOnly: true, needsRunningApp: false, localEvidence: ['App Server item'] } }));
-  const no = spawnSync(process.execPath, [script, 'dispatch', '--request', file], { cwd: worktree, encoding: 'utf8' });
-  assert.equal(no.status, 2);
-  assert.match(no.stderr, /cloud dispatch refused: ticket needs local evidence: App Server item/);
+  const warned = spawnSync(process.execPath, [script, 'brief', '--request', file], { cwd: worktree, encoding: 'utf8' });
+  assert.equal(warned.status, 0, warned.stderr);
+  assert.match(JSON.parse(warned.stdout).brief, /Reserved plugin version/);
+  assertPolicyAdvisory(warned.stderr, 'CLOUD_PLACEMENT_UNVERIFIED', /needs local evidence: App Server item/, /use a local writer/);
   assert.equal(existsSync(path.join(gitDir, 'cloud-worker-iss-13804.json')), false);
 });
 
@@ -631,7 +645,7 @@ test('DT-16: a fabricated git-init Vibe record is not a creation witness', () =>
   assert.throws(() => importResult({ ...cloudRequest(worktree), provider: 'claude', branch: 'cloud/iss-13804-cloud' }, { provider: 'claude', status: 'completed' }), /Vibe-created linked worktree/);
 });
 
-test('AC-4 AC-5 AC-019: Claude import preserves source and reports stale-table handoff refusal', () => {
+test('AC-4 AC-5 AC-019: Claude import preserves source and reports stale-table handoff refusal', (t) => {
   const { worktree, gitDir } = vibeFixture();
   gitAt(worktree, 'switch', '-c', 'cloud/iss-13804-cloud');
   writeFileSync(path.join(worktree, 'existing.txt'), 'cloud edit\n');
@@ -641,10 +655,6 @@ test('AC-4 AC-5 AC-019: Claude import preserves source and reports stale-table h
   gitAt(worktree, 'switch', 'vibe/iss-13804-cloud-dispatch');
   const request = { ...sourcedCloudRequest(worktree), provider: 'claude', branch: 'cloud/iss-13804-cloud' };
   const receipt = completedReceipt(request, gitDir, 'run_1', { runId: 'run_1', sessionId: 'session_1' });
-  const preImportBody = path.join(gitDir, 'pre-import-body.md');
-  writeFileSync(preImportBody, 'PR body\n');
-  const event = { cwd: worktree, session_id: 'unscoped', transcript_path: null, tool_input: { command: `gh pr create --base main --body-file ${preImportBody}` } };
-  assert.match(prCreateGuard(event)?.reason ?? '', /no imported source witness/);
   const before = gitAt(worktree, 'rev-parse', 'HEAD');
   const table = seedAlignedDecisionTable(worktree);
   const aligned = readFileSync(table, 'utf8');
@@ -657,13 +667,25 @@ test('AC-4 AC-5 AC-019: Claude import preserves source and reports stale-table h
   assert.match(imported.handoff.decisionTableProblems.join('\n'), /Adversarial Review is empty/);
   assert.match(imported.next, /Reconcile the session decision table.*before handoff/);
   writeFileSync(table, aligned);
-  assert.throws(() => readyForPr(request, { gate: () => null, reviews: () => [{ runtime: 'codex' }] }), /stale for the current source/);
   gitAt(worktree, 'commit', '-m', 'local reviewed import');
+  const stderr = capturePolicyStderr(t);
+  for (const saved of [null, { ...receipt, status: "running" }]) {
+    const partial = readyForPr(request, { receiptReader: () => saved });
+    assert.equal(partial.ready, true);
+    assert.equal(partial.verification, "unverified");
+    assert.ok(partial.advisories.some(({ code }) => code === "CLOUD_PR_UNVERIFIED"));
+    assertPolicyAdvisory(stderr(), "CLOUD_PR_UNVERIFIED", /completed cloud receipt is missing/, /resume the matching cloud request/);
+  }
+  const missingGate = readyForPr(request);
+  assert.equal(missingGate.ready, true);
+  assert.deepEqual(missingGate.advisories.map(({ code }) => code), ['CLOUD_HANDOFF_EVIDENCE', 'CLOUD_INDEPENDENT_REVIEW']);
   writeFileSync(path.join(gitDir, 'vibe-handoff-gate.json'), '{}\n');
-  assert.throws(() => refreshImportWitness(worktree, { gate: () => null, reviews: () => [{ runtime: 'claude', model: null }] }), /independent codex or Fable 5.2 \(claude-fable-5-2\) review is missing/);
-  refreshImportWitness(worktree, { gate: () => null, reviews: () => [{ runtime: 'codex' }] });
+  const unprovenReview = { gate: () => null, reviews: () => [{ runtime: 'claude', model: null }] };
+  const refreshed = refreshImportWitness(worktree, unprovenReview);
+  assert.equal(refreshed.advisories[0].code, 'CLOUD_INDEPENDENT_REVIEW');
+  assert.equal(refreshed.reviewedSource.head, gitAt(worktree, 'rev-parse', 'HEAD'));
   assert.equal(cloudPrProblem(worktree, { gate: () => null, reviews: () => [{ runtime: 'codex' }] }), null);
-  assert.throws(() => readyForPr(request, { gate: () => null, reviews: () => [{ runtime: 'claude', model: null }] }), /independent codex or Fable 5.2 \(claude-fable-5-2\) review is missing/);
+  assert.equal(readyForPr(request, unprovenReview).advisories[0].code, 'CLOUD_INDEPENDENT_REVIEW');
   assert.equal(readyForPr(request, { gate: () => null, reviews: () => [{ runtime: 'codex' }] }).ready, true);
   assert.equal(readyForPr({ ...request, reservedVersion: '1.1.62' }, { gate: () => null, reviews: () => [{ runtime: 'codex' }] }).ready, true, 'local publication may reserve the next free version without replaying the cloud task');
   const receiptFile = path.join(gitDir, 'cloud-worker-iss-13804.json');
@@ -696,7 +718,7 @@ test('AC-5: Claude branch with an AI-authored commit is refused before applying 
   assert.equal(readFileSync(path.join(worktree, 'existing.txt'), 'utf8'), 'old\n');
 });
 
-test('ISS-14039: a Claude import accepts a Codex or trace-proven Fable 5.2 review that is not the writer', () => {
+test('ISS-14154: a Claude import recognizes independent Opus or explicitly opted-in Fable evidence', () => {
   const { worktree, gitDir } = vibeFixture();
   gitAt(worktree, 'switch', '-c', 'cloud/iss-13804-cloud');
   writeFileSync(path.join(worktree, 'existing.txt'), 'cloud edit\n');
@@ -708,7 +730,7 @@ test('ISS-14039: a Claude import accepts a Codex or trace-proven Fable 5.2 revie
   importResult(request, completedReceipt(request, gitDir, 'run_1', { runId: 'run_1', sessionId: 'session_1' }));
   gitAt(worktree, 'commit', '-m', 'local reviewed import');
   const gate = () => null;
-  const handoff = (models) => {
+  const handoff = (models, optIn) => {
     const receipts = REVIEW_ROLES.map((role, index) => {
       const sessionId = `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`;
       const tracePath = path.join(gitDir, `${role}.jsonl`);
@@ -716,7 +738,8 @@ test('ISS-14039: a Claude import accepts a Codex or trace-proven Fable 5.2 revie
         { type: 'assistant', message: { model: models[index], content: [{ type: 'tool_use', name: 'mcp__closedloop_graph__code_symbols' }] } },
         { type: 'result', session_id: sessionId }].map((event) => JSON.stringify(event)).join('\n'));
       const resultFile = path.join(gitDir, `${role}-result.json`);
-      writeFileSync(resultFile, JSON.stringify({ runtime: 'claude', agentName: role, status: 'DONE', sessionId, requestId: `request-${index}`, tracePath, worktree: realpathSync(worktree), source: sourceIdentity(worktree), graphToolAliases: ['mcp__closedloop_graph__code_symbols'], data: { findings: [] } }));
+      writeFileSync(resultFile, JSON.stringify({ runtime: 'claude', agentName: role, status: 'DONE', sessionId, requestId: `request-${index}`, tracePath, worktree: realpathSync(worktree), source: sourceIdentity(worktree),
+        ...(optIn && index === 0 ? { reviewModelOptIn: optIn } : {}), graphToolAliases: ['mcp__closedloop_graph__code_symbols'], data: { findings: [] } }));
       const outFile = path.join(gitDir, `${role}-receipt.json`);
       captureReviewReceipt({ worktree, resultFile, outFile, role });
       return { path: outFile, sessionId };
@@ -726,30 +749,33 @@ test('ISS-14039: a Claude import accepts a Codex or trace-proven Fable 5.2 revie
   };
   const opus = 'claude-opus-5-5';
   const fable = 'claude-fable-5-2';
-  const missing = /independent codex or Fable 5\.2 \(claude-fable-5-2\) review is missing/;
-  handoff([opus, opus, opus, opus]);
-  assert.throws(() => refreshImportWitness(worktree, { gate }), missing, 'a non-Fable Claude review is not independent of a Claude import');
-  const claimed = handoff([opus, opus, opus, opus]);
-  const forged = JSON.parse(readFileSync(claimed[0].path, 'utf8'));
-  writeFileSync(claimed[0].path, `${JSON.stringify({ ...forged, model: fable })}\n`);
-  assert.throws(() => refreshImportWitness(worktree, { gate }), /Evidence changed/, 'a modified receipt cannot prove the review model');
-  const reviewed = handoff([fable, opus, opus, opus]);
-  assert.equal(JSON.parse(readFileSync(reviewed[0].path, 'utf8')).model, fable, 'the receipt records the model the CLI ran');
+  const sonnet = 'claude-sonnet-5-5';
+  const missing = /independent Codex, Opus or explicitly opted-in Fable review is missing/;
+  const coverage = () => refreshImportWitness(worktree, { gate }).advisories.map(({ found }) => found).join();
+  const opusReceipts = handoff([opus, sonnet, sonnet, sonnet]);
+  assert.equal(coverage(), '', 'trace-proven Opus covers the Claude import');
   const writerFile = path.join(gitDir, 'vibe-writer.json');
-  writeFileSync(writerFile, JSON.stringify({ workerId: 'writer-now', migrations: [{ previous: { workerId: reviewed[0].sessionId } }] }));
-  assert.throws(() => refreshImportWitness(worktree, { gate }), missing, "the session writer's own Fable review is refused");
-  assert.throws(() => refreshImportWitness(worktree, { gate, reviews: () => [{ runtime: 'codex', identities: ['writer-now'] }] }), missing, "the session writer's own Codex review is refused");
+  writeFileSync(writerFile, JSON.stringify({ workerId: 'writer-now', migrations: [{ previous: { workerId: opusReceipts[0].sessionId } }] }));
+  assert.match(coverage(), missing, "the session writer's own Opus review does not qualify");
+  assert.match(refreshImportWitness(worktree, { gate, reviews: () => [{ runtime: 'codex', identities: ['writer-now'] }] }).advisories[0].found,
+    missing, "the session writer's own Codex review does not qualify");
   writeFileSync(writerFile, JSON.stringify({ workerId: 'writer-now', migrations: [] }));
-  refreshImportWitness(worktree, { gate });
-  assert.equal(cloudPrProblem(worktree, { gate }), null, 'a Fable 5.2 review proven by its trace clears the PR guard');
-  assert.equal(readyForPr(request, { gate }).ready, true);
+  handoff([fable, sonnet, sonnet, sonnet]);
+  assert.match(coverage(), missing, 'Fable requires explicit launch opt-in');
+  const reviewed = handoff([fable, sonnet, sonnet, sonnet], fable);
+  assert.equal(coverage(), '', 'explicitly opted-in Fable qualifies');
+  assert.deepEqual(readyForPr(request, { gate }).advisories, []);
   const fableTrace = JSON.parse(readFileSync(reviewed[0].path, 'utf8')).trace.path;
   writeFileSync(fableTrace, `${readFileSync(fableTrace, 'utf8')}\n`);
-  assert.match(cloudPrProblem(worktree, { gate }), /changed|trace|evidence/i, 'a trace changed after capture no longer proves the model');
+  assert.match(coverage(), missing, 'a modified trace cannot prove coverage');
+  const claimed = handoff([sonnet, sonnet, sonnet, sonnet], fable);
+  const forged = JSON.parse(readFileSync(claimed[0].path, 'utf8'));
+  writeFileSync(claimed[0].path, `${JSON.stringify({ ...forged, model: fable })}\n`);
+  assert.match(coverage(), /Evidence changed/, 'a modified receipt cannot prove the review model');
 });
 
 test('AC-4: Codex polling and import leave the Vibe candidate free of CLI error.log', async (t) => {
-  const { worktree, gitDir, remote } = vibeFixture();
+  const { worktree, gitDir } = vibeFixture();
   seedAlignedDecisionTable(worktree);
   const request = sourcedCloudRequest(worktree);
   const receipt = completedReceipt(request, gitDir, 'task_abc');
@@ -782,17 +808,13 @@ test('AC-4: Codex polling and import leave the Vibe candidate free of CLI error.
   const bodyFile = path.join(gitDir, 'body.md');
   writeFileSync(bodyFile, `PR body\n${PLACEMENT}`);
   const reviews = claudeReviewReceipts(worktree, gitDir);
-  recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: reviews[0], receipts: reviews, ...ticketInputs(gitDir) }, { runScript: () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: '' }) });
+  recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: reviews[0], receipts: reviews, ...ticketInputs(gitDir) }, { runScript: passingHandoffChecks });
   refreshImportWitness(worktree, { bodyFile });
-  placementReady(t, worktree, remote);
-  const event = { cwd: worktree, session_id: 'unscoped', transcript_path: null, tool_input: { command: `gh pr create --base main --body-file ${bodyFile}` } };
-  assert.equal(prCreateGuard(event), null, 'the actual PR hook admits the imported source after handoff and an independent Claude review');
   writeFileSync(path.join(worktree, 'existing.txt'), 'changed after review\n');
-  assert.match(prCreateGuard(event)?.reason ?? '', /cloud import witness is stale for the current source/);
 });
 
 test('ISS-14077 AC-2: a cloud import whose gate passes under a recorded targeted-tests ruling refreshes and opens its PR without an override', (t) => {
-  const { worktree, gitDir, remote } = vibeFixture();
+  const { worktree, gitDir } = vibeFixture();
   seedAlignedDecisionTable(worktree);
   const request = sourcedCloudRequest(worktree);
   const receipt = completedReceipt(request, gitDir, 'task_ruled');
@@ -813,7 +835,7 @@ test('ISS-14077 AC-2: a cloud import whose gate passes under a recorded targeted
   // The inventory needs a whole repository, so this stand-in judges only the verifier evidence, with the real
   // pr-facts check and the rulings file the gate passed it.
   const runScript = (_command, args) => {
-    if (args[0].endsWith('criteria-audit.mjs')) return { status: 0, stdout: '', stderr: '' };
+    if (args[0].endsWith('criteria-audit.mjs')) return passingHandoffChecks(_command, args);
     const value = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
     const rulings = value('--rulings');
     const problems = prEvidenceValidationProblems(JSON.parse(readFileSync(value('--runs'), 'utf8')), RULED_COMMIT,
@@ -821,21 +843,24 @@ test('ISS-14077 AC-2: a cloud import whose gate passes under a recorded targeted
     return { status: 0, stdout: JSON.stringify({ ok: problems.length === 0, blocking: { prBody: true, prEvidence: problems.length === 0 } }), stderr: '' };
   };
   const gate = (rulings) => recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: runsFile, rulings, receipts, ...ticketInputs(gitDir) }, { runScript });
-  const event = { cwd: worktree, session_id: 'unscoped', transcript_path: null, tool_input: { command: `gh pr create --base main --body-file ${bodyFile}` } };
   assert.throws(() => gate(undefined), /did not pass body and verifier evidence checks/, 'the cited ruling is unverified without its rulings file');
-  assert.throws(() => refreshImportWitness(worktree, { bodyFile }), /cloud import cannot refresh: handoff gate has not passed/);
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  const witnessFile = path.join(gitDir, 'vibe-cloud-import.json');
+  const imported = readFileSync(witnessFile, 'utf8');
+  const reported = refreshImportWitness(worktree, { bodyFile });
+  assert.match(reported.advisories[0].found, /handoff gate has not passed/);
+  assert.equal(readFileSync(witnessFile, 'utf8'), imported, 'missing handoff retains the import witness');
+  assert.ok(stderr.mock.calls.some(({ arguments: [line] }) => line.includes('Warning [CLOUD_HANDOFF_EVIDENCE]')));
+  assert.match(readFileSync(path.join(gitDir, 'vibe-policy-advisories.jsonl'), 'utf8'), /CLOUD_HANDOFF_EVIDENCE/);
   gate(rulingsFile);
   refreshImportWitness(worktree, { bodyFile });
   assert.equal(cloudPrProblem(worktree, { bodyFile }), null);
-  placementReady(t, worktree, remote);
-  assert.equal(prCreateGuard(event), null, 'the PR opens with no gate override in its body');
   writeFileSync(rulingsFile, RULINGS.replace('TARGETED inventory', 'full suites'));
-  assert.match(prCreateGuard(event)?.reason ?? '', /handoff rulings evidence changed/, 'the witness binds the rulings file it was judged with');
-  assert.throws(() => refreshImportWitness(worktree, { bodyFile }), /cloud import cannot refresh: handoff rulings evidence changed/);
+  assert.match(refreshImportWitness(worktree, { bodyFile }).advisories[0].found, /handoff rulings evidence changed/);
 });
 
 test('ISS-14077 AC-4: a cloud import whose session delivers member tickets refreshes and opens its PR when the PR title names them', (t) => {
-  const { worktree, gitDir, remote } = vibeFixture();
+  const { worktree, gitDir } = vibeFixture();
   seedAlignedDecisionTable(worktree);
   // What `vibe-sessions.mjs touch --member-ticket` leaves on the session record.
   writeSessionRecord(worktree, { ...readSessionRecord(worktree), memberTickets: ['ISS-13805', 'ISS-13806'] });
@@ -853,11 +878,12 @@ test('ISS-14077 AC-4: a cloud import whose session delivers member tickets refre
   const title = 'ISS-13804, ISS-13805, ISS-13806: Cloud dispatch';
   const oneMember = 'ISS-13804, ISS-13805: Cloud dispatch';
   const reviews = claudeReviewReceipts(worktree, gitDir);
-  recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: reviews[0], receipts: reviews, title, ...ticketInputs(gitDir) }, { runScript: () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: '' }) });
+  recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: reviews[0], receipts: reviews, title, ...ticketInputs(gitDir) }, { runScript: passingHandoffChecks });
 
   const before = readFileSync(path.join(gitDir, 'vibe-cloud-import.json'), 'utf8');
-  assert.throws(() => refreshImportWitness(worktree, { bodyFile }), /cloud import cannot refresh: the session delivers member tickets ISS-13805, ISS-13806; pass --title so the gate checks the PR names them/);
-  assert.equal(readFileSync(path.join(gitDir, 'vibe-cloud-import.json'), 'utf8'), before, 'a refused refresh leaves the import witness as it was');
+  assert.match(refreshImportWitness(worktree, { bodyFile }).advisories[0].found,
+    /the session delivers member tickets ISS-13805, ISS-13806; pass --title so the gate checks the PR names them/);
+  assert.equal(readFileSync(path.join(gitDir, 'vibe-cloud-import.json'), 'utf8'), before, 'an advisory refresh retains the import witness');
   assert.equal(refreshImportWitness(worktree, { bodyFile, title: oneMember }).reviewedSource.head, gitAt(worktree, 'rev-parse', 'HEAD'));
 
   assert.equal(refreshImportWitness(worktree, { bodyFile, title }).reviewedSource.head, gitAt(worktree, 'rev-parse', 'HEAD'));
@@ -866,10 +892,6 @@ test('ISS-14077 AC-4: a cloud import whose session delivers member tickets refre
   assert.equal(readyForPr(request, { bodyFile, title }).ready, true);
   assert.equal(readyForPr(request, { bodyFile, title: oneMember }).ready, true);
 
-  placementReady(t, worktree, remote);
-  const create = (prTitle) => prCreateGuard({ cwd: worktree, session_id: 'unscoped', transcript_path: null, tool_input: { command: `gh pr create --base main --title "${prTitle}" --body-file ${bodyFile}` } });
-  assert.equal(create(title), null, 'the PR hook admits the import with no gate override in its body');
-  assert.equal(create(oneMember), null, 'member tickets fit in the body without consuming the PR title');
 });
 
 /** One clean Claude launcher receipt per handoff review role, captured on the worktree's current source. */
@@ -894,16 +916,3 @@ test("with no provider bound, a file in no known area is unknown and Desktop rel
   assert.equal(kindIn("db/migrations/001.sql"), "backend");
   assert.equal(kindIn("apps/prototypes/a/page.ts"), "other");
 });
-
-/** A GitHub-shaped origin (served by the local bare remote) and an empty fleet home, as the PR hook's placement check reads them. */
-function placementReady(t, worktree, remote) {
-  const url = 'https://github.com/acme/cloud-fixture.git';
-  gitAt(worktree, 'remote', 'set-url', 'origin', url);
-  gitAt(worktree, 'config', `url.${remote}.insteadOf`, url);
-  const previous = process.env.FLEET_HOME;
-  process.env.FLEET_HOME = path.join(mkdtempSync(path.join(tmpdir(), 'vibe-cloud-fleet-')), 'absent');
-  t.after(() => {
-    if (previous === undefined) Reflect.deleteProperty(process.env, 'FLEET_HOME');
-    else process.env.FLEET_HOME = previous;
-  });
-}

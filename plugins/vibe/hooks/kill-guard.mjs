@@ -8,7 +8,7 @@
 // variable, a command substitution, or a pid of 1 or lower (zero and negative
 // pids signal whole process groups) are refused. `kill <pid>`
 // passes only for a pid recorded here as this session's own, still running the
-// process that was recorded.
+// process that was recorded. App quits and hides use that same ownership check.
 //
 // The hook runs from pre-tool-use.mjs.
 // Usage: kill-guard.mjs own <pid>... | stop <pid> | tree <pid> | apply-approved <program> <receipt.json> <literal original command>
@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readEvidence } from "../lib/handoff/scripts/handoff-evidence.mjs";
 import { commandSegments } from "./command-segments.mjs";
 import { deny, eventCwd } from "./hook-dispatch.mjs";
 import { isEntryPoint } from "../shared/plugin-roots.mjs";
@@ -32,12 +33,14 @@ export function ledgerFile(home = os.homedir()) {
   return path.join(home, ".claude", "vibe", "owned-pids.json");
 }
 
-/** Problems with the signal-sending commands in `command`; `isOwn(pid)` says whether a pid is recorded as this session's. */
-export function killProblems(command, isOwn) {
+/** Problems with commands that signal or control apps. `isOwn(pid)` checks live session ownership. */
+export function killProblems(command, isOwn, appPids = runningAppPids) {
   const problems = [];
-  for (const { words, remote, hasSubstitution } of commandSegments(command, { expandShellPayloads: true })) {
+  for (const { words, remote, hasSubstitution, stdin } of commandSegments(command, { expandShellPayloads: true, inspectShellStdin: true })) {
     const name = path.basename(words[0] ?? "");
-    if (name !== "kill" && BY_NAME.test(name)) {
+    if (name === "osascript") {
+      problems.push(...appControlProblems(words.slice(1), { stdin, remote, hasSubstitution, appPids, isOwn }));
+    } else if (name !== "kill" && BY_NAME.test(name)) {
       problems.push(`${name} signals by pattern, which can end other sessions' processes; ${APPROVAL_HINT}`);
     } else if (name === "xargs" && words.slice(1).some((word) => path.basename(word) === "kill")) {
       problems.push(`xargs kill signals whatever a search matched; ${APPROVAL_HINT}`);
@@ -49,6 +52,58 @@ export function killProblems(command, isOwn) {
     }
   }
   return problems;
+}
+
+/** Match all registered instances by app name or bundle ID without starting an application. */
+function runningAppPids(target) {
+  if (process.platform !== "darwin") return [];
+  try {
+    const listing = execFileSync("/usr/bin/lsappinfo", ["list"], { encoding: "utf8", timeout: 2_000 });
+    return listing.split(/^\s*\d+\)\s+/m).flatMap((entry) => {
+      const name = /^"([^"]+)"/.exec(entry)?.[1];
+      const bundle = /\bbundleID\s*=\s*"([^"]+)"/.exec(entry)?.[1];
+      const pid = Number(/\bpid\s*=\s*"?(\d+)/.exec(entry)?.[1]);
+      return [name, bundle].some((value) => value?.toLowerCase() === target.toLowerCase()) && pid > 1 ? [pid] : [];
+    });
+  } catch { return []; }
+}
+
+/** Quit and hide require ownership of every resolved target PID. Never execute AppleScript to resolve it. */
+function appControlProblems(args, { stdin, remote, hasSubstitution, appPids, isOwn }) {
+  const scripts = [];
+  let file;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "-e") scripts.push(args[++index] ?? "");
+    else if (arg.startsWith("-e")) scripts.push(arg.slice(2));
+    else if (arg === "-l" || arg === "-s") index += 1;
+    else if (!arg.startsWith("-")) {
+      file = arg;
+      break;
+    }
+  }
+  if (!scripts.length && stdin !== undefined) scripts.push(stdin);
+  if (!scripts.length && file && path.isAbsolute(file) && !remote && !hasSubstitution) {
+    try { scripts.push(readEvidence(file, undefined, 64 * 1024).text); }
+    catch { /* The predicate below rejects an opaque script. */ }
+  }
+  const script = scripts.join("\n");
+  if ((!scripts.length && (file || hasSubstitution || args.length === 0 || args.includes("-")))
+      || script.includes("\0") || /^\s*\$[{(\w]/.test(script)) {
+    return ["osascript app ownership cannot be checked for an uninspectable script"];
+  }
+  const code = script.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""').replace(/--[^\n]*/g, "");
+  const action = /(?:^|\bto\s+|\.)\s*(?:quit|hide)\b|\bset\s+(?:the\s+)?visible\b[^\n]*\bto\s+false\b|\.visible\s*=\s*false\b/im;
+  if (!action.test(code)) return [];
+  const targets = [...script.matchAll(/\b(?:(?:tell|quit|hide)\s+(?:application|app)|(?:application\s+)?process)\s+(?:id\s+)?"([^"]+)"|\bApplication\(\s*(?:"([^"]+)"|'([^']+)')\s*\)/gi)]
+    .map((match) => match[1] ?? match[2] ?? match[3])
+    .filter((name) => name.toLowerCase() !== "system events");
+  if (!targets.length) return ["osascript quit or hide has no verifiable app target"];
+  return [...new Set(targets)].flatMap((target) => {
+    const pids = remote ? [] : appPids(target);
+    return pids.length && pids.every((pid) => Number.isSafeInteger(pid) && pid > 1 && isOwn(pid))
+      ? [] : [`osascript quit or hide: "${target}" includes an app process not recorded as this session's own`];
+  });
 }
 
 function killTargets(args, isOwn) {

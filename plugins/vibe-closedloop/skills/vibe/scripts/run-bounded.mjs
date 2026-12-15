@@ -42,12 +42,12 @@ export function runBounded(command, args, options) {
  * `runBounded` with `{ code, output }`. With `capture`, stdout and stderr still stream to this
  * process unchanged and the last `captureBytes` of both are kept, so a caller can classify a failure.
  */
-export function runBoundedDetailed(command, args, { seconds, stdio = "inherit", env, capture = false, captureBytes = 256 * 1024, drainGroup = false }) {
+export function runBoundedDetailed(command, args, { seconds, stdio = "inherit", env, capture = false, captureBytes = 256 * 1024, drainGroup = false, replaceEnv = false, cwd }) {
   if (seconds !== null && (!Number.isFinite(seconds) || seconds <= 0)) {
     return Promise.reject(new Error("The time limit must be a positive number of seconds."));
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: capture ? ["inherit", "pipe", "pipe"] : stdio, detached: true, ...(env ? { env: { ...process.env, ...env } } : {}) });
+    const child = spawn(command, args, { stdio: capture ? ["inherit", "pipe", "pipe"] : stdio, detached: true, cwd, ...(env ? { env: replaceEnv ? env : { ...process.env, ...env } } : {}) });
     let timedOut = false;
     let forwarded = false;
     let killTimer;
@@ -114,7 +114,7 @@ export function runBoundedDetailed(command, args, { seconds, stdio = "inherit", 
         resolve({ code: TIMED_OUT_EXIT, output });
         return;
       }
-      resolve({ code: code ?? 128 + (os.constants.signals[signal] ?? 0), output });
+      resolve({ code: code ?? 128 + (os.constants.signals[signal] ?? 0), output, ...(forwarded ? { cancelled: true } : {}) });
     });
   });
 }

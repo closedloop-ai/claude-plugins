@@ -5,10 +5,8 @@
 // and `reasoning_effort` from here. The Codex defaults live in
 // `../../cl-sweep/scripts/model-policy.mjs`, the plugin's one Codex model
 // policy, which takes the writer, operational, reviewer and verifier model
-// from `../../../evals/codex/model-policy.json`. A Claude Code worker's default is the `model:` frontmatter of its
-// agent file, which `scripts/dist/claude-worker.mjs` passes to
-// `claude --model`. Both are defaults: `agent-models.mjs` applies the models
-// this machine's person chose, by role or by agent.
+// from `../../../evals/codex/model-policy.json`. Claude Code defaults and
+// machine overrides for both harnesses come from `agent-models.mjs`.
 //
 // Usage: worker-model.mjs <claude|codex> <agent-name> [--codex <CLI>]
 //        worker-model.mjs set <claude|codex> <role-or-agent> <model>
@@ -21,15 +19,10 @@
 // the fallback model and adds `fallback_from` and a one-line `note` for the launch output. `set` and `unset`
 // print the saved overrides.
 
-import { agentFrontmatter } from "../../../lib/vibe/scripts/agent-frontmatter.mjs";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { availableCodexModel, CODEX_FALLBACK_MODELS, codexBindingForRole } from "../../cl-sweep/scripts/model-policy.mjs";
-import { agentRole, ModelRuntime, resolveWorkerModel, setModelOverride } from "./agent-models.mjs";
+import { agentRole, defaultClaudeAgentModel, ModelRuntime, resolveWorkerModel, setModelOverride } from "./agent-models.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
-const AGENTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../agents");
 const USAGE = "Usage: worker-model.mjs <claude|codex> <agent-name> [--codex <CLI>] | set <claude|codex> <role-or-agent> <model> | unset <claude|codex> <role-or-agent>";
 
 /** The native Codex spawn binding for one vibe agent; an unknown agent is refused rather than given a default. */
@@ -39,14 +32,10 @@ export function codexWorkerBinding(agentName, options) {
   return { agent, role, model: resolveWorkerModel(ModelRuntime.Codex, agent, model, options).model, reasoning_effort: reasoningEffort };
 }
 
-/** The model the Claude launcher starts one vibe agent on: the person's override, else the agent file's `model:`. */
+/** The model the Claude launcher starts one vibe agent on: the person's override, else the role default. */
 export function claudeWorkerBinding(agentName, options) {
   const { agent, role } = agentRole(agentName);
-  const { model } = agentFrontmatter(readFileSync(path.join(AGENTS, `${agent}.md`), "utf8")).metadata;
-  if (typeof model !== "string" || !model.trim()) {
-    throw new Error(`${agent} declares no model`);
-  }
-  return { agent, role, model: resolveWorkerModel(ModelRuntime.Claude, agent, model, options).model };
+  return { agent, role, model: resolveWorkerModel(ModelRuntime.Claude, agent, defaultClaudeAgentModel(agent), options).model };
 }
 
 /** The Codex binding after the running Codex's model list is checked; the list is read only for a model with a fallback. */

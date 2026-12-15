@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -6,7 +7,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { dispositionProblems, findingProblems } from './finding-brief.mjs';
-import { writeRemoteCodexStub } from './fleet-test-support.mjs';
+import { remotePluginLookup, writeRemoteCodexStub } from './fleet-test-support.mjs';
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
@@ -52,7 +53,7 @@ test('a remote brief copies the screenshots beside the prompt, names them at the
 
   const bin = join(f.root, 'bin');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs) exec ${JSON.stringify(process.execPath)} "$@";; esac\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'node'), `#!/usr/bin/env bash\n${remotePluginLookup}case "$1" in *ship-plugins.mjs|*work-dir.mjs) exec ${JSON.stringify(process.execPath)} "$@";; esac\nexit 0\n`, { mode: 0o755 });
   writeFileSync(join(bin, 'ssh'), '#!/usr/bin/env bash\nexec bash -c "${@: -1}"\n', { mode: 0o755 });
   writeRemoteCodexStub(bin, realpathSync(new URL('../../..', import.meta.url)));
   const sent = spawnSync('bash', [FLEET, f.orch, 'remote', 'session', 'turn', 'w2', '--prompt-file', prompt, '--cwd', '/wt'], {
@@ -72,6 +73,11 @@ test('the command writes nothing when a finding is refused', (t) => {
   assert.equal(refused.status, 1);
   assert.match(refused.stdout, /F1: no story id or route/);
   assert.equal(existsSync(prompt), false);
+  writeFileSync(findings, JSON.stringify({ findings: [{ id: "F1", summary: "prose only", touchedSurface: true }] }));
+  const reported = spawnSync(process.execPath, [SCRIPT, f.orch, "--findings", findings, "--require-disposition"], { encoding: "utf8" });
+  assert.equal(reported.status, 0, reported.stderr);
+  assert.equal(JSON.parse(reported.stdout).ok, false);
+  assertPolicyAdvisory(reported.stderr, "FINDINGS_UNVERIFIED", /F1.*needs disposition/, /fill the missing disposition/);
 });
 
 test('a VQA finding on a touched surface blocks closeout without a fix or ticket', () => {

@@ -5,7 +5,31 @@ import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
-import { planProblems, programRulingProblems, recordRulings, rulingProblems, sequencingRequirements, settlementProblems, uncitedExclusions, unratifiedSettlements, criteriaChangeProblems } from "./rulings-check.mjs";
+import { planProblems, programRulingProblems, recordRulings, rulingProblems, sequencingRequirements, settlementProblems, uncitedExclusions, unratifiedSettlements, criteriaChangeProblems, separationRuling } from "./rulings-check.mjs";
+
+test("ISS-15803 a recorded operator exchange authorizes only its exact requested separation", () => {
+  const record = (answer, question, source = "operator message: chat") =>
+    `- Ruling 2026-12-10 (${source}): Answer: ${JSON.stringify(answer)}; Question: ${JSON.stringify(question)}\n`;
+  const question = "Should ISS-15803 ship in a separate PR?";
+  assert.equal(separationRuling(record("yes", question), "yes", ["ISS-15803"])?.source, "chat");
+  assert.equal(separationRuling(record("yes", question), "yes", ["ISS-1580"]), null);
+  assert.equal(separationRuling(record("yes", "Is ISS-15803 ready for review?"), "yes", ["ISS-15803"]), null);
+  assert.equal(separationRuling(record("no", question), "no", ["ISS-15803"]), null);
+  assert.equal(separationRuling(record("yes", question, "operator message: orchestrator"), "yes", ["ISS-15803"]), null);
+  const options = "How should ISS-15803 ship? 1) Keep a single writer. 2) Split into a separate PR.";
+  assert.equal(separationRuling(record("1", options), "1", ["ISS-15803"]), null);
+  assert.equal(separationRuling(record("2", options), "2", ["ISS-15803"])?.source, "chat");
+});
+
+test("a numbered answer choosing an own PR, own branch, separate PR or small PR option is a separation", () => {
+  const record = (question) => `- Ruling 2026-12-11 (operator message: chat): Answer: "1"; Question: ${JSON.stringify(question)}\n`;
+  for (const option of ["its own PR now", "on its own branch", "a separate PR after the first merges", "one small PR now"]) {
+    const question = `How should ISS-2 ship? 1) ${option}; 2) fold it into the combined PR.`;
+    assert.equal(separationRuling(record(question), "1", ["ISS-2"])?.source, "chat", option);
+  }
+  const fold = "How should ISS-2 ship? 1) fold it into the combined PR; 2) its own small PR now.";
+  assert.equal(separationRuling(record(fold), "1", ["ISS-2"]), null);
+});
 import { SETTLED_BY_ORCHESTRATOR, TRADE_TWIN, settledTicket } from "./settlement-test-fixture.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 import { readAssembled } from "../../vibe/scripts/skill-split.mjs";
@@ -255,14 +279,16 @@ test("a quoted test title from PLN-2253 is not parsed as a scope exclusion", () 
   "source words inside a quoted test title do not cite the exclusion line");
 });
 
-test("the command fails on a PLN-2212-shaped plan and passes once it is marked and each exclusion is cited", (t) => {
+test("the command warns on a PLN-2212-shaped plan and passes once it is marked and each exclusion is cited", (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "rulings-plan-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const doc = path.join(dir, "plan.json");
   writeFileSync(doc, JSON.stringify(planDoc()));
-  const refused = spawnSync(process.execPath, [SCRIPT, "--plan", doc], { encoding: "utf8" });
-  assert.equal(refused.status, 1);
+  const refused = spawnSync(process.execPath, [SCRIPT, "--plan", doc], { encoding: "utf8", cwd: dir });
+  assert.equal(refused.status, 0, "vibe never blocks work: findings warn and exit 0");
+  assert.equal(JSON.parse(refused.stdout).ok, false);
   assert.equal(JSON.parse(refused.stdout).problems.length, 7);
+  assert.match(refused.stderr, /^Warning \[RULINGS_CHECK_FINDINGS\]: rulings check found 7 problem\(s\)/m);
   const body = path.join(dir, "body.md");
   writeFileSync(body, `${MARKER}\n\n- Out-of-scope: ISS-9381 per ISS-9381 AC-2 (operator ruling 2026-10-21)\n`);
   assert.equal(spawnSync(process.execPath, [SCRIPT, "--plan", doc, "--plan-body", body], { encoding: "utf8" }).status, 0);
@@ -343,4 +369,19 @@ test("ISS-14679: each settlement passes once it quotes a dated human ruling, and
 
   const partial = settledTicket({ rulings: ruled, acMet: `${SETTLED_BY_ORCHESTRATOR.acMet} Per "fine".`, only: ["acMet"] });
   assert.equal(unratifiedSettlements(partial, ruled).length, 1, "a one-word fragment of a ruling is not a citation");
+});
+
+test("a ruling that names neither scope slug warns and exits 0", (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "rulings-scope-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ruling = path.join(dir, "ruling.md");
+  writeFileSync(ruling, "- Ruling 2026-12-01 (operator message): ship ISS-2 without the banner\n");
+  const other = spawnSync(process.execPath, [SCRIPT, "--ruling", ruling, "--scope", "ISS-1"], { encoding: "utf8", cwd: dir });
+  assert.equal(other.status, 0, other.stderr);
+  assert.equal(JSON.parse(other.stdout).ok, false);
+  assert.match(other.stderr, /^Warning \[RULINGS_CHECK_FINDINGS\]: rulings check found 1 problem\(s\): the ruling names neither ISS-1/m);
+  const named = spawnSync(process.execPath, [SCRIPT, "--ruling", ruling, "--scope", "ISS-2"], { encoding: "utf8", cwd: dir });
+  assert.equal(named.status, 0, named.stderr);
+  assert.equal(JSON.parse(named.stdout).ok, true);
+  assert.doesNotMatch(named.stderr, /RULINGS_CHECK_FINDINGS/);
 });

@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
@@ -20,7 +21,7 @@ const subject = {
 test("oversized unapproved validation refuses before dispatch with the exact split capacity", () => {
   assert.throws(() => validationBrief(subject), /resolves to 11 lanes, and the log holds at most 2; send at most 2 caller lanes per request or authorize a validation-outcomes resultArtifact/);
 });
-test("ISS-15068 a missing outcomes branch imports only matching inline evidence or explains the publication failure", async () => {
+test("ISS-15068 a missing outcomes branch imports only matching inline evidence or explains the publication failure", async (t) => {
   const { encodeOutcomes, outcomeLine } = await import("./cloud-outcome-artifact.mjs");
   const { readValidationArtifact } = await import("./cloud-worker.mjs");
   const request = { ...subject, lanes: specs.slice(0, 1), resultArtifact: {
@@ -36,9 +37,22 @@ test("ISS-15068 a missing outcomes branch imports only matching inline evidence 
   const imported = parse(inline + " VIBE_OUTCOME_PUBLICATION push-denied");
   assert.equal(imported.lanes[0].exitCode, 1);
   assert.equal(imported.artifact, undefined);
+  const failing = JSON.stringify({ lane0: ["✖ refuses a stale head (3ms)\n  AssertionError [ERR_ASSERTION]: expected a refusal", ""] });
+  const diagnosed = parse(inline + " VIBE_OUTCOME_PUBLICATION push-denied\nVIBE_VALIDATION_FAILURES " + failing);
+  assert.deepEqual(diagnosed.lanes[0].firstFailure, { test: "refuses a stale head", error: "AssertionError [ERR_ASSERTION]: expected a refusal" },
+    "a failed lane with private streams still names its first failing test from the redacted diagnostics");
+  const fromBranch = parse("assistant: done", { artifactReader: () => ({ commit: "d".repeat(40), sha256: "e".repeat(64), result: { version: 1,
+    encoded: inline.slice(inline.indexOf(" ") + 1), diagnostics: { lane0: [" FAIL  src/cost.test.ts > sums tokens\nAssertionError: expected 3 to be 4", ""] } } }) });
+  assert.deepEqual(fromBranch.lanes[0].firstFailure, { test: "src/cost.test.ts > sums tokens", error: "AssertionError: expected 3 to be 4" },
+    "the results branch artifact's lane diagnostics reach the local validate result");
   assert.throws(() => parse(inline, { requestKey: "f".repeat(64) }), /different request/);
   assert.throws(() => parse("VIBE_OUTCOME_PUBLICATION push-denied"), /cloud session.*push.*denied/);
-  assert.throws(() => parse("assistant: done"), /publication.*may have been skipped/);
+  const stderr = capturePolicyStderr(t);
+  const unpublished = parse("assistant: done");
+  assert.equal(unpublished.verification, "unverified");
+  assert.equal(unpublished.missingPublication, true);
+  assert.equal(unpublished.passed, false);
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /publication.*may have been skipped.*The session's last output line: assistant: done/, /recover the outcome/);
   assert.throws(() => parse(inline, { artifactReader: () => ({ result: { version: 99 } }) }), /allowlisted versioned report/);
 });
 
@@ -91,9 +105,15 @@ esac
   };
   const inline = run(2);
   assert.equal(inline.result.status, 0, inline.result.stderr);
-  assert.match(inline.result.stdout, /^VIBE_OUTCOMES_V1 .* VIBE_OUTCOME_PUBLICATION push-denied\n$/);
-  assert.deepEqual(inline.parse().lanes.map(({ stdoutTail }) => stdoutTail), [
+  const [primary, supplemental] = inline.result.stdout.trim().split("\n");
+  assert.match(primary, /^VIBE_OUTCOMES_V1 .* VIBE_OUTCOME_PUBLICATION push-denied$/);
+  assert.match(supplemental, /^VIBE_TEST_FAILURES [a-f\d]{64} /);
+  const lanes = inline.parse().lanes;
+  assert.deepEqual(lanes.map(({ stdoutTail }) => stdoutTail), [
     "FAILED tests/test_cloud.py::test_lane_0", "FAILED tests/test_cloud.py::test_lane_1",
+  ]);
+  assert.deepEqual(lanes.map(({ testFailures }) => testFailures.failures[0].test), [
+    "tests/test_cloud.py::test_lane_0", "tests/test_cloud.py::test_lane_1",
   ]);
   const oversized = run(3);
   assert.equal(oversized.result.status, 1);
@@ -181,7 +201,11 @@ test("the requested result ref supplies the same verified outcomes when its log 
       privateStreams: { stdout: stream, stderr: stream },
     })),
   });
-  const bytes = JSON.stringify({ version: 1, encoded }) + "\n";
+  const testFailures = { lane4: { failed: 2, total: 10, partial: false, truncated: false, failures: [
+    { test: "refusal keeps the original state", error: "AssertionError: state changed" },
+    { test: "retry keeps the observed result", error: "Error: result missing" },
+  ] } };
+  const bytes = JSON.stringify({ version: 1, encoded, testFailures }) + "\n";
   const origin = join(fixture.root, "result.git");
   run("init", "--quiet", "--bare", origin);
   run("remote", "set-url", "origin", origin);
@@ -194,7 +218,7 @@ test("the requested result ref supplies the same verified outcomes when its log 
   const publish = () =>
     execFileSync(
       process.execPath,
-      ["--input-type=module", "-e", script, JSON.stringify([req.resultArtifact, base, encoded])],
+      ["--input-type=module", "-e", script, JSON.stringify([req.resultArtifact, base, encoded, null, testFailures])],
       { cwd: worktree, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
     ).trim();
   const pointer = publish();
@@ -207,10 +231,79 @@ test("the requested result ref supplies the same verified outcomes when its log 
   assert.equal(result.artifact.commit, child);
   assert.equal(result.artifact.sha256, createHash("sha256").update(bytes).digest("hex"));
   assert.equal(result.lanes[4].exitCode, 17);
+  assert.deepEqual(result.lanes[4].testFailures, testFailures.lane4);
   assert.throws(
     () => parseValidationResult(log + "\nVIBE_OUTCOME_ARTIFACT " + child + ":" + "0".repeat(64), req),
     /SHA-256 differs/,
   );
+});
+
+test("a published outcome named by the full request key imports only the single verified result file", async (t) => {
+  const { chmodSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { dirname, join } = await import("node:path");
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const { encodeOutcomes } = await import("./cloud-outcome-artifact.mjs");
+  const { seedArchivedValidation } = await import("./cloud-outcome-test-fixture.mjs");
+  const { NO_EXECUTOR } = await import("./cloud-routines.mjs");
+  const { validateCommit } = await import("./cloud-worker.mjs");
+  const fixture = makeHome("outcome-key-path-");
+  t.after(fixture.cleanup);
+  const worktree = join(fixture.root, "checkout");
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git" });
+  const run = (...args) => git(worktree, args, fixture.home);
+  const origin = join(fixture.root, "result.git");
+  run("init", "--quiet", "--bare", origin);
+  run("remote", "set-url", "origin", origin);
+  const base = run("rev-parse", "HEAD");
+  // Capacity routing adds resultArtifact after hashing the original request.
+  const original = { ...subject, worktree, commit: base, claudeEnvironment: "env_01Fixture" };
+  const requestKey = createHash("sha256").update(JSON.stringify(original)).digest("hex");
+  const branch = `vibe-validation-results/${base.slice(0, 12)}-${requestKey.slice(0, 12)}`;
+  const request = { ...original, resultArtifact: { kind: "validation-outcomes", branch, path: `.vibe-validation-outcomes-${requestKey.slice(0, 16)}.json` } };
+  const file = `${requestKey}.json`;
+  const stream = { bytes: 0, sha256: "b".repeat(64) };
+  const body = (key) => JSON.stringify({ version: 1, encoded: encodeOutcomes({ key, commit: base, repository: request.repository,
+    host: "fixture", directory: "/tmp/vibe-lane-results-abc123", lanes: request.lanes.map(() => ({ exitCode: 0,
+      privateStreams: { stdout: stream, stderr: stream } })) }) }) + "\n";
+  const report = (contents, { matchesChecksum = true, executable = false } = {}) => {
+    run("checkout", "--quiet", "--detach", base);
+    for (const [name, bytes] of Object.entries(contents)) {
+      const filename = join(worktree, name);
+      mkdirSync(dirname(filename), { recursive: true });
+      writeFileSync(filename, bytes);
+    }
+    if (executable) chmodSync(join(worktree, file), 0o755);
+    run("add", "--all");
+    if (executable) run("update-index", "--chmod=+x", "--", file);
+    run("commit", "--quiet", "-m", "archived outcome");
+    const child = run("rev-parse", "HEAD");
+    run("push", "--quiet", "--force", "origin", `${child}:refs/heads/${branch}`);
+    run("checkout", "--quiet", "--detach", base);
+    const hash = matchesChecksum ? createHash("sha256").update(Object.values(contents)[0]).digest("hex") : "0".repeat(64);
+    return { child, hash, log: `VIBE_OUTCOME_ARTIFACT ${child}:${hash}` };
+  };
+  const parse = (log) => parseValidationResult(log, request, { requestKey });
+  const valid = report({ [file]: body(requestKey) });
+  for (const log of [valid.log, "assistant: published result"]) {
+    const result = parse(log);
+    assert.equal(result.passed, true);
+    assert.deepEqual(result.artifact, { path: file, branch, commit: valid.child, sha256: valid.hash });
+  }
+  seedArchivedValidation(original, "fixture-session", "fixture-routine");
+  const resumed = await validateCommit(original, { home: fixture.home, executor: NO_EXECUTOR, remote: (action) => {
+    assert.equal(action, "get_run_log", "the completed session is imported without dispatching a new run");
+    return { log: valid.log };
+  } });
+  assert.equal(resumed.passed, true);
+  assert.equal(resumed.artifact.path, file);
+  assert.deepEqual(resumed.artifact.result, JSON.parse(body(requestKey)));
+  const wrongKey = "f".repeat(64);
+  assert.throws(() => parse(report({ [`${wrongKey}.json`]: body(requestKey) }).log), /outside the requested artifact/);
+  assert.throws(() => parse(report({ [file]: body(wrongKey) }).log), /belongs to a different request/);
+  assert.throws(() => parse(report({ [file]: body(requestKey) }, { matchesChecksum: false }).log), /SHA-256 differs/);
+  assert.throws(() => parse(report({ [file]: body(requestKey), "extra.json": "{}\n" }).log), /outside the requested artifact/);
+  assert.throws(() => parse(report({ [`nested/${file}`]: body(requestKey) }).log), /outside the requested artifact/);
+  assert.throws(() => parse(report({ [file]: body(requestKey) }, { executable: true }).log), /regular JSON file/);
 });
 
 // Team-lead ruling (b), 8:55 PM CST: an outcomes artifact publishes from a repository with no hooks installed; the
@@ -295,7 +388,8 @@ test("standalone reporter hashes both real streams and emits only the canonical 
   const fixture = makeHome("outcome-writer-");
   t.after(fixture.cleanup);
   const worktree = join(fixture.root, "checkout");
-  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git" });
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git",
+    files: { "package.json": JSON.stringify({ scripts: { "e2e:containerized": "e2e/run-containerized.sh" } }) } });
   const rewrite = git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], fixture.home);
   git(worktree, ["config", "--unset", rewrite], fixture.home);
   const commit = git(worktree, ["rev-parse", "HEAD"], fixture.home);
@@ -347,6 +441,12 @@ test("standalone reporter hashes both real streams and emits only the canonical 
   assert.equal(decoded.privateStreams.stdout.sha256, createHash("sha256").update(stdout).digest("hex"));
   assert.match(decoded.stdoutTail, /"electronWindow":"NO"/);
   assert.match(decoded.stdoutTail, /"nonRoot":true/);
+  assert.doesNotMatch(decoded.stdoutTail, /controlPortPairs/, "a legacy receipt never claims the new measurement");
+  const latest = stdout.replace('"controlNamespace":false', '"controlNamespace":true,"controlPortPairs":true');
+  writeFileSync(join(dir, "0.stdout"), latest);
+  const measured = decodeOutcomes(outcomeRecords(run(), "VIBE_OUTCOMES_V1")[0], { key, commit, repository, names, probe: 0 }).lanes[0];
+  assert.match(measured.stdoutTail, /"controlPortPairs":true/);
+  assert.match(measured.stdoutTail, /"pnpm":true/, "the new optional bit does not shift older checks");
   assert.doesNotMatch(line, /private fixture output/);
 
   const request = { ...subject, worktree, commit, lanes: [specs[0]] };
@@ -376,31 +476,113 @@ test("standalone reporter hashes both real streams and emits only the canonical 
 
   const artifact = { kind: "validation-outcomes", path: ".vibe-validation-outcomes-12345678.json",
     branch: "vibe-validation-results/failed-lane" };
+  const webLane = { name: "web-smoke", command: "pnpm e2e:containerized -- --grep @smoke" };
+  const webRequest = { ...request, lanes: [webLane], resultArtifact: artifact };
+  writeFileSync(join(dir, "0.stdout"), "container log output\n".repeat(130_000) + "1 failed\n");
+  writeFileSync(join(dir, "0.stderr"), "container warnings\n".repeat(1200) + `API_TOKEN=${secret}\n`);
+  writeFileSync(join(dir, "0.json"), JSON.stringify({ name: webLane.name, exitCode: 1 }));
+  writeFileSync(join(dir, "0.playwright-0.json"), JSON.stringify({
+    stats: { expected: 4, unexpected: 1, flaky: 0, skipped: 0 },
+    config: { authorization: secret },
+    suites: [{ title: "Checkout", specs: [{ file: "e2e/checkout.spec.ts", title: "rejects a stale checkout",
+      tests: [{ status: "unexpected", projectName: "chromium", results: [{ status: "failed",
+        errors: [{ message: `AssertionError: expected checkout to be fresh (${secret})` }],
+        attachments: [{ path: "/private/screenshot.png" }] }] }] }] }],
+  }));
   const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url).href;
   const invoke = (source, args) => execFileSync(process.execPath, ["--input-type=module", "-e", source, ...args], {
-    cwd: worktree, encoding: "utf8", env: { ...env, CLAUDE_CODE_REMOTE: "true" }, stdio: ["ignore", "pipe", "pipe"],
+    cwd: worktree, encoding: "utf8", env: { ...env, CLAUDE_CODE_REMOTE: "true", API_TOKEN: secret }, stdio: ["ignore", "pipe", "pipe"],
   });
   const report = invoke(`import { machineOutcomes } from ${JSON.stringify(writer)};
     console.log(JSON.stringify(machineOutcomes(JSON.parse(process.argv[1]), process.argv[2])))`,
-    [JSON.stringify({ ...spec, artifact }), dir]);
+    [JSON.stringify({ ...spec, names: [webLane.name], artifact }), dir]);
   const origin = join(fixture.root, "results.git");
   const gitAt = (...args) => git(worktree, args, fixture.home);
   gitAt("init", "--bare", origin);
   gitAt("remote", "set-url", "origin", origin);
   invoke(`import { publishOutcomes } from ${JSON.stringify(writer)};
-    const { encoded, diagnostics } = JSON.parse(process.argv[3]);
-    publishOutcomes(JSON.parse(process.argv[1]), process.argv[2], encoded, diagnostics)`,
+    const { encoded, diagnostics, testFailures, playwrightReports } = JSON.parse(process.argv[3]);
+    publishOutcomes(JSON.parse(process.argv[1]), process.argv[2], encoded, diagnostics, testFailures, playwrightReports)`,
     [JSON.stringify(artifact), commit, report]);
   const artifactContents = gitAt("--git-dir", origin, "show", `${artifact.branch}:${artifact.path}`);
   assert.doesNotMatch(artifactContents, new RegExp(secret));
-  const imported = parseValidationResult("", { ...request, resultArtifact: artifact }, { requestKey: key }).lanes[0];
-  assert.match(imported.stdoutTail, /refuses a stale turn/);
-  assert.match(imported.stdoutTail, /preserves the live turn/);
+  assert.doesNotMatch(artifactContents, /screenshot\.png|authorization/);
+  const sessionId = "cse_playwright_fixture";
+  const imported = parseValidationResult("", webRequest,
+    { requestKey: key, managedHost: true, sessionId }).lanes[0];
+  assert.equal(imported.name, webLane.name);
+  assert.match(imported.stdoutTail, /1 failed/);
   assert.match(imported.stderrTail, /redacted/);
+  assert.equal(imported.playwrightReports.gate.failed, 1);
+  assert.deepEqual(imported.playwrightReports.gate.failures, [{
+    test: "[chromium] › e2e/checkout.spec.ts › Checkout › rejects a stale checkout",
+    error: "AssertionError: expected checkout to be fresh (<redacted>)",
+  }]);
+  assert.deepEqual(imported.firstFailure, imported.playwrightReports.gate.failures[0]);
+  assert.equal(imported.firstError, imported.firstFailure.error);
+  assert.ok(imported.privateStreams.stdout.bytes > 2_680_000);
+  assert.equal(imported.diagnosticUnavailable, undefined);
+  const clipped = { ...artifact, branch: "vibe-validation-results/clipped-playwright" };
+  invoke(`import { publishOutcomes } from ${JSON.stringify(writer)};
+    publishOutcomes(JSON.parse(process.argv[1]), process.argv[2], JSON.parse(process.argv[3]).encoded, {}, {}, {})`,
+    [JSON.stringify(clipped), commit, report]);
+  const unavailable = parseValidationResult("", { ...webRequest, resultArtifact: clipped },
+    { requestKey: key, managedHost: true, sessionId }).lanes[0];
+  assert.equal(unavailable.exitCode, 1);
+  assert.deepEqual(unavailable.diagnosticUnavailable, {
+    status: "unavailable", sessionId, privateStreams: imported.privateStreams,
+  });
+  assert.doesNotMatch(JSON.stringify(unavailable), new RegExp(secret));
 
   gitAt("remote", "set-url", "origin", "https://github.com/example/widgets.git");
   writeFileSync(join(worktree, "uncommitted.txt"), "fixture");
   assert.throws(run, /checkout has tracked or untracked changes/);
+});
+
+test("the outcome reporter preserves multiple named failures and counts and marks a large list truncated", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const fixture = makeHome("outcome-test-failures-");
+  t.after(fixture.cleanup);
+  const worktree = join(fixture.root, "checkout");
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git" });
+  const gitAt = (...args) => git(worktree, args, fixture.home);
+  gitAt("config", "--unset", gitAt("config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"));
+  const commit = gitAt("rev-parse", "HEAD");
+  const resultArtifact = { kind: "validation-outcomes", path: ".vibe-validation-outcomes-12345678.json", branch: "vibe-validation-results/fixture" };
+  const request = { ...subject, worktree, commit, lanes: specs.slice(0, 1), resultArtifact };
+  const key = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "vibe-lane-results-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const name = request.lanes[0].name;
+  writeFileSync(join(directory, "0.json"), JSON.stringify({ name, exitCode: 1 }));
+  writeFileSync(join(directory, "0.stderr"), "");
+  const secret = "fixture-secret-00-not-for-publication";
+  const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url).href;
+  const script = `import {machineOutcomes} from ${JSON.stringify(writer)}; process.stdout.write(JSON.stringify(machineOutcomes(...JSON.parse(process.argv[1]))));`;
+  const capture = (count) => {
+    const fixtures = Array.from({ length: count }, (_, i) => ` FAIL  src/documents.test.ts > Documents > rejects document ${i}\nAssertionError: reason ${i} (${secret})\n`);
+    writeFileSync(join(directory, "0.stdout"), fixtures.join("\n") + `\n     Tests  ${count} failed | 7 passed (${count + 7})\n`);
+    const args = [{ key, commit, repository: request.repository, names: [name], probe: -1, artifact: resultArtifact }, directory];
+    return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(args)], {
+      cwd: worktree, env: { ...process.env, CLAUDE_CODE_REMOTE: "true", FIXTURE_SECRET: secret }, encoding: "utf8",
+    }));
+  };
+  const parse = ({ encoded, testFailures }) => parseValidationResult("assistant: done", request, {
+    artifactReader: () => ({ commit: "d".repeat(40), sha256: "e".repeat(64), result: { version: 1, encoded, testFailures } }),
+  }).lanes[0].testFailures;
+  const small = parse(capture(3));
+  assert.deepEqual(small, { failed: 3, total: 10, partial: false, truncated: false, failures: [0, 1, 2].map(i => ({
+    test: `src/documents.test.ts > Documents > rejects document ${i}`, error: `AssertionError: reason ${i} (<redacted>)`,
+  })) });
+  const large = parse(capture(155));
+  assert.deepEqual([large.failed, large.total, large.truncated], [155, 162, true]);
+  assert.ok(large.failures.length >= 3 && large.failures.length < 155);
+  assert.equal(large.failures[0].test, small.failures[0].test);
+  assert.doesNotMatch(JSON.stringify(large), new RegExp(secret));
 });
 
 test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded fallback for each lane", async (t) => {
@@ -414,7 +596,7 @@ test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded 
   t.after(fixture.cleanup);
   const worktree = join(fixture.root, "checkout");
   const path = ".github/workflows/ci.yml";
-  const names = ["test", "vibe-eval-t0"];
+  const names = ["test-ci", "vibe-eval-t0"];
   const workflow = "on: pull_request\njobs:\n" + names.map((name) =>
     `  ${name}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: uv run pytest\n`).join("");
   makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git", files: { [path]: workflow } });
@@ -430,10 +612,10 @@ test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded 
   const secret = "fixture-value-that-must-stay-private";
   // JSON escaping makes the two rows too wide for the inline budget even though each private channel fits its cap.
   const escaped = "\\".repeat(550);
-  const postamble = "private post-run output\n".repeat(2_000);
+  const postamble = "private post-run output\n".repeat(25_000);
   const summary = "=== 1 failed, 1 error in 0.12s ===";
   const stdout = [
-    `${postamble}\x1b[31mFAILED tests/test_workflow.py::test_checkout - AssertionError\x1b[0m\n`
+    `${postamble}\x1b[31mFAILED tests/test_workflow.py::test_checkout - AssertionError: ${secret}\x1b[0m\n`
       + `ERROR tests/test_workflow.py::test_collect - RuntimeError: ${secret}\n${summary}\n${postamble}CLOUD_WORKFLOW_LANE {}\n`,
     `${postamble}FAILED tests/test_parallel.py::test_second_lane - AssertionError\n${postamble}CLOUD_WORKFLOW_LANE {}\n`,
   ];
@@ -448,9 +630,14 @@ test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded 
     cwd: worktree, env: { ...process.env, CLAUDE_CODE_REMOTE: "true", API_TOKEN: secret }, encoding: "utf8",
   });
   const [required, supplemental] = log.trim().split("\n");
-  assert.equal(supplemental, undefined, "failure evidence travels on the required result line");
-  const condensed = `tool_result: ${required.slice(0, 400)}\nassistant: ${required}`;
+  assert.match(supplemental, /^VIBE_TEST_FAILURES [a-f\d]{64} /);
+  const condensed = `tool_result: ${required.slice(0, 400)}\ntool_result: ${supplemental}\nassistant: ${required}`;
   const [pytest, fallback] = parseValidationResult(condensed, request).lanes;
+  assert.deepEqual(pytest.firstFailure, { test: "tests/test_workflow.py::test_checkout", error: "AssertionError: <redacted>" });
+  assert.ok(pytest.privateStreams.stdout.bytes > 1_000_000);
+  assert.equal(pytest.diagnosticUnavailable, undefined);
+  assert.deepEqual([pytest.testFailures.failed, pytest.testFailures.total], [2, 2]);
+  assert.equal(pytest.testFailures.failures.length, 2);
   assert.deepEqual([
     /^FAILED tests\/test_workflow\.py::test_checkout\b/m.test(pytest.stdoutTail),
     /^ERROR tests\/test_workflow\.py::test_collect\b/m.test(pytest.stdoutTail),
@@ -458,11 +645,18 @@ test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded 
     /^FAILED tests\/test_parallel\.py::test_second_lane\b/m.test(fallback.stdoutTail),
     [pytest, fallback].every((lane) => lane.stderrTail.includes("last stderr warning")),
   ], [true, true, true, true, true]);
-  assert.ok(Buffer.byteLength(log) < 1800);
+  assert.ok(Buffer.byteLength(required) < 1800);
+  assert.ok(Buffer.byteLength(supplemental) <= 900);
   assert.doesNotMatch(log, new RegExp(secret));
   const [marker, encoded, label, packed] = required.split(" ");
   const legacy = `${marker} ${encoded}\n${label} ${Buffer.from(packed, "base64url").toString("utf8")}`;
   assert.equal(parseValidationResult(legacy, request).lanes[0].stdoutTail, pytest.stdoutTail, "saved supplemental results still import");
+  const sessionId = "cse_workflow_fixture";
+  const clipped = parseValidationResult(`${marker} ${encoded}`, request, { sessionId }).lanes[0];
+  assert.equal(clipped.name, "test-ci");
+  assert.equal(clipped.exitCode, 1);
+  assert.deepEqual(clipped.diagnosticUnavailable, { status: "unavailable", sessionId, privateStreams: pytest.privateStreams });
+  assert.doesNotMatch(JSON.stringify([pytest, clipped]), new RegExp(secret));
 });
 
 test("fixed records preserve allowed frozen facts and reject a successful gate without its verdict", async () => {
@@ -501,10 +695,17 @@ test("current launches require the selected transport while a prior completed re
     if(action==="get_run_log")return {log:report};assert.fail(action);
   };
   const validate=()=>validateCommit(req,{home:fixture.home,remote,executor:NO_EXECUTOR,sleep:async()=>{}});
-  await assert.rejects(validate,/launch requires machine outcome evidence/);
+  const stderr = capturePolicyStderr(t);
+  const unverified = await validate();
+  assert.equal(unverified.verification, "unverified");
+  assert.ok(unverified.lanes.every(({ passed }) => !passed));
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /requires machine outcome evidence/, /recover the outcome/);
   const dir=join(worktree,".git"),name=readdirSync(dir).find(file=>file.startsWith("cloud-validate-") && file.endsWith(".json"));
   const f=join(dir,name);const saved=JSON.parse(readFileSync(f,"utf8"));
   assert.equal(saved.outcomeTransport,"machine-v2");
+  assert.equal(saved.validationReport.verification, "unverified");
+  delete saved.validationReport; // Recreate a legacy receipt whose completed result has not been imported.
+  delete saved.missingPublication;
   for (const value of ["unrecognized","eval-artifact",null]) {
     saved.outcomeTransport=value;writeFileSync(f,JSON.stringify(saved));
     await assert.rejects(validate,/transport differs from the request/);
@@ -529,7 +730,7 @@ test("a session denied permission to run its lanes is reported by its denial, an
     remote:(action)=>{
       if(action==="create" || action==="update")return {trigger:{id:"fixture-routine",mcp_connections:[]}};
       if(action==="run")return {run_id:"run-"+branch,session_id:"session-"+branch};
-      if(action==="list_runs")return {data:[{id:"run-"+branch,status:"active",worker_status:"idle",session_id:"session-"+branch}]};
+      if(action==="list_runs")return {data:[{id:"run-"+branch,status:"completed",session_id:"session-"+branch}]};
       if(action==="get_run_log")return {log};assert.fail(action);
     }});
   for (const [index,text] of ["Permission for this action has been denied. Reason: Undermining Oversight. If you have other tasks, continue.",
@@ -541,9 +742,79 @@ test("a session denied permission to run its lanes is reported by its denial, an
     });
     await assert.rejects(validate("inline-"+index,"tool_result: "+text,undefined,false),/^Error: cloud validation session was denied permission.*requires machine outcome evidence/);
   }
-  await assert.rejects(validate("absent","assistant: done"),/publication step may have been skipped or interrupted/);
   await assert.rejects(validate("other","Permission for this action has been denied. Reason: x",()=>({result:{}})),/^Error: cloud validation outcome artifact is not an allowlisted/,
     "a result that was pushed and is wrong keeps its own refusal");
+});
+
+test("validation waits through a quiet cloud lane and can rerun a finished unpublished attempt", async (t) => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const { validationRerunKey, validateCommit } = await import("./cloud-worker.mjs");
+  const { NO_EXECUTOR } = await import("./cloud-routines.mjs");
+  const { encodeOutcomes, MISSING_RESULT_BRANCH, outcomeLine } = await import("./cloud-outcome-artifact.mjs");
+  const { validationReceiptName } = await import("./cloud-receipts.mjs");
+  const fixture = makeHome("quiet-cloud-lane-");
+  t.after(fixture.cleanup);
+  const worktree = join(fixture.root, "checkout");
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git" });
+  const request = { ...subject, worktree, commit: git(worktree, ["rev-parse", "HEAD"], fixture.home), lanes: specs.slice(0, 1),
+    claudeEnvironment: "env_01Fixture", pollMs: 60_000, maxWallMs: 660_000,
+    resultArtifact: { kind: "validation-outcomes", path: ".vibe-validation-outcomes-12345678.json", branch: "vibe-validation-results/quiet-lane" } };
+  const original = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+  const oldReceipt = join(worktree, ".git", validationReceiptName(request.commit, original));
+  const started = Date.now();
+  let elapsed = 0, runs = 0, artifactReads = 0, rerunKey, oldStatus, oldLog;
+  const final = 'tool_result: CLOUD_HOST_LANES {"directory":"/tmp/vibe-lane-results-abc123","count":1}';
+  const inFlight = 'tool_result: CLOUD_E2E_UNAVAILABLE: first preflight returned an error\ntool_use: Bash node .git/vibe-validation-host-test.mjs lanes (timeout=600000)';
+  const remote = (action, payload) => {
+    if (action === "create" || action === "update") return { trigger: { id: "fixture-routine", mcp_connections: [] } };
+    if (action === "run") {
+      runs++;
+      return { run_id: "run-" + runs, session_id: "session-" + runs };
+    }
+    if (action === "list_runs") return { data: [
+      { id: "run-1", session_id: "session-1", status: oldStatus ?? (elapsed === 0 ? "active" : "completed"), worker_status: "idle" },
+      ...(runs === 2 ? [{ id: "run-2", session_id: "session-2", status: "active", worker_status: "idle" }] : []),
+    ] };
+    if (action === "get_run_log") {
+      if (payload.session_id === "session-1") return { session_id: "session-1", events_fetched: 20, events_shown: 15, next_cursor: null,
+        log: oldLog ?? (elapsed < 600_000 ? inFlight : inFlight + "\n" + final) };
+      const stream = { bytes: 0, sha256: "b".repeat(64) };
+      return { log: outcomeLine(encodeOutcomes({ key: rerunKey, commit: request.commit, repository: request.repository, host: "worker",
+        directory: "/tmp/vibe-lane-results-abc123", lanes: [{ exitCode: 0, privateStreams: { stdout: stream, stderr: stream } }] })) };
+    }
+    assert.fail(action);
+  };
+  const options = { home: fixture.home, remote, executor: NO_EXECUTOR, now: () => started + elapsed,
+    sleep: async (ms) => { assert.equal(artifactReads, 0, "no import during the long lane"); elapsed += ms; },
+    proofGit: () => "",
+    artifactReader: () => { artifactReads++; throw Object.assign(new Error("missing ref"), { code: MISSING_RESULT_BRANCH }); } };
+  const stderr = capturePolicyStderr(t);
+  const initial = await validateCommit(request, options);
+  assert.equal(initial.verification, "unverified");
+  assert.equal(initial.passed, false);
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /no publication record/, /rerun the missing validation/);
+  assert.equal(elapsed, 600_000);
+  assert.equal(runs, 1);
+  const receipt = readFileSync(oldReceipt, "utf8");
+  assert.equal(JSON.parse(receipt).missingPublication, true);
+  assert.equal(JSON.parse(receipt).validationReport.verification, "unverified");
+  const key = () => validationRerunKey(request, options);
+  oldStatus = "active";
+  await assert.rejects(key, /did not confirm.*completed/);
+  oldStatus = "completed";
+  oldLog = final + "\nVIBE_OUTCOME_PUBLICATION push-denied";
+  await assert.rejects(key, /no publication record/);
+  oldLog = undefined;
+  rerunKey = await key();
+  const result = await validateCommit(request, { ...options, rerun: true, now: Date.now });
+  assert.equal(result.passed, true);
+  assert.equal(result.sessionId, "session-2");
+  assert.equal(runs, 2, "explicit rerun launched one replacement for the unpublished receipt");
+  assert.equal((await validateCommit(request, { ...options, now: Date.now })).sessionId, "session-2");
+  assert.equal(runs, 2);
+  assert.equal(readFileSync(oldReceipt, "utf8"), receipt);
 });
 
 test("a successful canonical capability record requires both complete measurement sets",async()=>{
@@ -597,6 +868,7 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
   const path = (await import("node:path")).default;
   const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
   const { reporterFiles } = await import("./cloud-outcome-instruction.mjs");
+  const { cloudToolModules } = await import("./cloud-tool-modules.mjs");
   const { TOOL_REPO } = await import("./cloud-validation-environment.mjs");
   const { toolingRoot } = await import("./cloud-validation-recipes.mjs");
   const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
@@ -609,11 +881,11 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
   const rewrite = git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], fixture.home);
   git(worktree, ["config", "--unset", rewrite], fixture.home);
   let commit = git(worktree, ["rev-parse", "HEAD"], fixture.home);
-  // The tooling repository at the pinned commit holds the installed reporter bytes; insteadOf keeps the network out.
+  // Use a local tooling repository for the pinned runner and reporter fetches.
   const tools = path.join(fixture.root, "tools");
   git(fixture.root, ["init", "--quiet", "--initial-branch=main", tools], fixture.home);
   git(tools, ["config", "uploadpack.allowAnySHA1InWant", "true"], fixture.home);
-  for (const name of reporterFiles) {
+  for (const name of cloudToolModules(["cloud-validation-host.mjs", ...reporterFiles()], file => readFileSync(new URL(file, import.meta.url), "utf8")).keys()) {
     const file = path.join(tools, toolingRoot, "lib/vibe/scripts", name);
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, readFileSync(new URL(name, import.meta.url)));
@@ -622,6 +894,7 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
   git(tools, ["commit", "--quiet", "-m", "tools"], fixture.home);
   const toolCommit = git(tools, ["rev-parse", "HEAD"], fixture.home);
   git(worktree, ["config", `url.${tools}.insteadOf`, TOOL_REPO], fixture.home);
+  git(worktree, ["fetch", TOOL_REPO, "refs/heads/main"], fixture.home);
   // Validating the tooling repository itself: the commit under test is the one that holds the reporter.
   if (underTest) {
     [repository, worktree, commit] = ["closedloop-ai/claude-plugins", tools, toolCommit];
@@ -649,6 +922,18 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
   // The agent copies each command verbatim, as Sonnet did every short one in that session.
   const bash = (script, env = {}) => execFileSync("bash", ["-c", script], { cwd: worktree, encoding: "utf8",
     env: { ...process.env, HOME: fixture.home, CLAUDE_CODE_REMOTE: "true", ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  if (pinned) {
+    const installHost = paragraphs.flatMap(paragraph => paragraph.split("\n"))
+      .find(line => line.startsWith("(umask") && line.includes("cloud-validation-host.mjs"));
+    assert.match(installHost, /git merge-base --is-ancestor/);
+    bash(installHost);
+    assert.deepEqual(readFileSync(path.join(worktree, ".git", `vibe-validation-host-${toolCommit}.mjs`)),
+      readFileSync(new URL("./cloud-validation-host.mjs", import.meta.url)));
+    assert.deepEqual(readFileSync(path.join(worktree, ".git", "cloud-host-lifecycle.mjs")),
+      readFileSync(new URL("./cloud-host-lifecycle.mjs", import.meta.url)));
+    assert.deepEqual(readFileSync(path.join(worktree, ".git", "file-tail.mjs")),
+      readFileSync(new URL("./file-tail.mjs", import.meta.url)));
+  }
   bash(install);
   // The brief's `mktemp -d /tmp/vibe-lane-results-XXXXXX`, in this machine's real temporary folder.
   const d = mkdtempSync(path.join(realpathSync(tmpdir()), "vibe-lane-results-"));

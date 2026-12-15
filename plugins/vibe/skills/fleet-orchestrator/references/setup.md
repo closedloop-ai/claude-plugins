@@ -52,6 +52,17 @@ normal load routing and a busy machine is refused.
 
 Session, request and remote state dirs are derived per program. `fleet.sh` uses `CODEX_MODEL` and `CODEX_EFFORT` as `turn` defaults, the slot and load keys, and the `REMOTE_*` keys. Vibe's worker-model policy owns sub-agent models. `MOVE_AT_PERCENT` is yours to compare with each `codex-usage` line.
 
+Direct `slot-lock.sh heavy` calls use the host's `HEAVY_SLOTS` in `$FLEET_HOME/config.env`
+(default `~/fleet-orchestrator/config.env`). `--slots N` limits an individual call. With no configured
+count, existing lock and release records establish the observed capacity, starting at one slot.
+
+Use `fleet.sh <orchDir> <local|remote> slot-queue` (or `slot-lock.sh --queue heavy` on the host)
+to read tab-separated PID, program, label, age in seconds and optional critical-path reason.
+`slot-waiters` reports idle capacity for the invoking program. To promote a queued run, use
+`fleet.sh <orchDir> <local|remote> slot-prioritize <pid> <reason>` or
+`slot-lock.sh --prioritize heavy <pid> <reason>` on the host. The reason is recorded on
+the queue entry, on the acquired slot and in the admission output.
+
 ## First-run interview
 
 Ask once, in one question set, only for keys `config.env` lacks; offer the default first.
@@ -90,6 +101,10 @@ Then set the slot counts from this machine's core count, write the file, and run
 > Provider `graph` (block `graph-check` of `fleet/setup.md`)
 6. Check the transport with `fleet.sh <orchDir> local|remote session last <name>` on an existing session.
    For Claude cloud workers, set `CLOUD_CLAUDE_ENV=<env id>` in `config.env` then run `../vibe/scripts/cloud-worker.mjs pin` and `check --fleet-dir <orchDir>`.
+   Claude cloud validation keeps three reusable routines per account and environment by default. To change the
+   size, set `CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the fleet home's `config.env` or set
+   `VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the launcher's environment. The environment wins and both accept
+   positive integers. The launcher waits when all the configured routines are occupied or within their hourly cooldown.
    Check that vibe-core, which runs vibe's hooks, is installed beside vibe.
 7. On each Codex machine, have the person trust vibe-core's hooks by the steps
    the setup check's hook line names before relying on fleet's PreToolUse guards.

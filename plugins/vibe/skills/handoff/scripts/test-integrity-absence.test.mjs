@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { testIntegrityCandidates } from "./test-integrity.mjs";
 
-test("ISS-14881 AC-20 negated property, containment and call matchers are absence proofs", () => {
+test("ISS-14881 AC-20 negated property, containment and call matchers keep value proofs", () => {
   const source = [
     'test("hidden data and side effects are absent", () => {',
     '  expect(value).not.toHaveProperty("token");',
@@ -17,5 +17,5 @@ test("ISS-14881 AC-20 negated property, containment and call matchers are absenc
     hunks: [{ added: source.slice(1, -1).map((text, index) => ({ text, line: index + 2 })) }],
   };
   const candidates = testIntegrityCandidates([file], (name) => name === file.path ? source.join("\n") : null);
-  assert.deepEqual(candidates.filter(({ kind }) => kind === "absence").map(({ line }) => line), [2, 3, 4]);
+  assert.deepEqual(candidates.map(({ kind, line }) => [kind, line]), [["value", 2], ["value", 3], ["value", 4]]);
 });

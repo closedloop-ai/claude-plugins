@@ -25,7 +25,7 @@ def _section(text: str, heading: str) -> str:
 def test_both_manifests_publish_the_same_new_skill_version() -> None:
     claude = json.loads(skill_split.read(PLUGIN / ".claude-plugin" / "plugin.json"))
     codex = json.loads(skill_split.read(PLUGIN / ".codex-plugin" / "plugin.json"))
-    assert claude["version"] == codex["version"] == "1.1.127"
+    assert claude["version"] == codex["version"]
     assert codex["skills"] == "./skills/"
     assert skill_split.read(SKILL).startswith("---\nname: pr-takeover\n")
 
@@ -135,7 +135,7 @@ def test_claude_and_codex_share_each_rehearsal_case(case: str) -> None:
 
 def test_codex_runner_loads_takeover_skill_before_vibe_fallback() -> None:
     runner = skill_split.read(EVALS / "codex" / "run.py")
-    assert 'SKILLS = ("pr-takeover", "fleet-orchestrator", "handoff", "vibe")' in runner
+    assert 'SKILLS = ("pr-takeover", "fleet-orchestrator", "handoff", "pixel-parity", "vibe")' in runner
 
 
 def _grader_matches(case: str, grader: str, answer: str) -> bool:

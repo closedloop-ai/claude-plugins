@@ -29,7 +29,9 @@
 // (the reviewer's judgment checks are always listed as skipped and do not
 // change the exit code; they are the reviewer's by design).
 
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { lineIndex } from "./line-index.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -148,12 +150,12 @@ export function codeOnly(line) {
 }
 
 /** The 1-based lines of `text` inside an import statement, an export list or an export-from, where `as` renames. */
-export function renameLines(text) {
+export function renameLines(text, lineOf) {
   const lines = new Set();
   for (const match of text.matchAll(RENAME_STATEMENT)) {
-    const first = text.slice(0, match.index).split("\n").length;
-    const count = match[0].split("\n").length;
-    for (let at = 0; at < count; at += 1) lines.add(first + at);
+    lineOf ??= lineIndex(text);
+    const last = lineOf(match.index + match[0].length);
+    for (let line = lineOf(match.index); line <= last; line += 1) lines.add(line);
   }
   return lines;
 }
@@ -174,13 +176,13 @@ function matchingCallEnd(source, open) {
 }
 
 /** Lines inside Vitest mock factories, where a dynamic import is the supported way to read the real module. */
-function mockFactoryLines(source) {
+function mockFactoryLines(source, lineOf) {
   const lines = new Set();
   for (const match of source.matchAll(/\bvi\.(?:doMock|mock)\s*\(/g)) {
     const open = source.indexOf("(", match.index);
     const close = matchingCallEnd(source, open);
-    const first = source.slice(0, match.index).split("\n").length;
-    const last = source.slice(0, close).split("\n").length;
+    const first = lineOf(match.index);
+    const last = lineOf(close);
     for (let line = first; line <= last; line += 1) lines.add(line);
   }
   return lines;
@@ -192,8 +194,11 @@ export function scanConventions(files, readHead = () => undefined, unread = []) 
   for (const file of files.filter((entry) => entry.status !== "D" && SOURCE.test(entry.path) && !/\.(?:mjs|cjs)$/.test(entry.path))) {
     const head = TS_FILE.test(file.path) ? readHead(file.path) : "";
     if (typeof head !== "string") unread.push(file.path);
-    const renames = renameLines(head ?? "");
-    const mockLines = isTestFile(file.path) ? mockFactoryLines(head ?? "") : new Set();
+    const source = head ?? "";
+    let index;
+    const lineOf = (offset) => (index ??= lineIndex(source))(offset);
+    const renames = renameLines(source, lineOf);
+    const mockLines = isTestFile(file.path) ? mockFactoryLines(source, lineOf) : new Set();
     for (const { line, text } of file.added) {
       if (COMMENT.test(text)) continue;
       const code = codeOnly(text);
@@ -363,7 +368,7 @@ export function createGuardrailsGate({
   /** Runs every check and returns the findings report. */
   function gate({ worktree, base }) {
     const head = git(worktree, ["rev-parse", "HEAD"]).stdout.trim();
-    const baseSha = base ?? git(worktree, ["merge-base", "HEAD", "origin/main"]).stdout.trim();
+    const baseSha = base ?? git(worktree, ["merge-base", "HEAD", comparisonRef((...args) => git(worktree, args).stdout)]).stdout.trim();
     const report = {
       schema: FINDINGS_SCHEMA, head, base: baseSha, findings: [], checks_run: [], checks_skipped: [],
     };

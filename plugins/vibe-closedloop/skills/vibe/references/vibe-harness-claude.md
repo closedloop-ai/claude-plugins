@@ -39,9 +39,8 @@ Moved out of `../SKILL.md`, which says when to read it; later edits to that text
     for word, then wait for them to say they're done and launch the same
     request again. Reuse the `claude-auth-login` preflight words for every
     expired-sign-in diagnosis. Never tell them to run `claude /login`.
-  - `MCP_TOOLS_MISSING`: a granted connection did not load; dispatch
-    `vibe-setup-worker` to restore it, then relaunch. Ask the person nothing
-    unless setup returns `NEEDS_PERSON`.
+  - `MCP_TOOLS_MISSING`: send setup to restore the missing grant.
+  - `MCP_STARTUP_TIMEOUT`: retry the same work using the result's retry instructions.
   - `CLAUDE_CLI_MISSING`, `AGENT_ROOT_INVALID`, `STALE_PLUGIN_ROOT`: internal;
     fix the call (leave `agentRoot` out) or dispatch setup.
   - `PROTECTED_PATH_HOOK_UNAVAILABLE`: setup checks the Claude version and hook

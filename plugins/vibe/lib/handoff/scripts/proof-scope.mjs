@@ -2,15 +2,13 @@
 // long-lived branch built before the mutation-proof ruling (operator ruling, 2026-12-01) was refused for every test it
 // ever changed. The scope rule (operator rulings, 2026-12-02):
 // - A case unchanged from the branch's last commit before the 2026-12-01 ruling (first-parent, by committer time),
-//   after syncing it with the main the branch actually merged, is never asked about, even if its old proof expired.
-// - A case unchanged from the merged main also needs no proof, including a case taken verbatim in a conflict resolution.
-// - At push-check only, a case unchanged since the upstream head (the last pushed head) is not asked about. The handoff
-//   gate and PR create do not count a pushed head: a redeploy push never passed the gate.
-// - At all three, a case unchanged since the last head that passed the handoff gate is asked about only when its
-//   recorded mutation proof no longer holds (its test or the code it tests changed), as the 2026-12-01 ruling says.
+//   after syncing it with the comparison branch it actually merged, is never asked about, even if its old proof expired.
+// - A case unchanged from that merged comparison branch also needs no proof, including a case taken verbatim in a conflict resolution.
+// - A case unchanged since the last head that passed handoff is asked about only when its mutation proof expires
+//   because the test or the code it tests changed.
 // A case is unchanged since a snapshot when no line inside it was added or deleted between the snapshot, merged with the
-// corresponding base the way a sync with main merges it, and the checked source. A deletion inside an old case brings it
-// back into scope; what a sync with main brought into a branch's old case does not.
+// corresponding comparison base, and the checked source. A deletion inside an old case brings it back into scope;
+// what a sync brought into a branch's old case does not.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { addedLineNumbers, changedTestCases } from "./proof-parsers.mjs";
@@ -20,21 +18,18 @@ import { fetchedDefaultBranch } from "../../vibe/scripts/fetched-default.mjs";
 export const MUTATION_RULING_AT = "2026-12-01T18:55:00Z";
 
 /** Why a case needs no new proof. Passed still asks about an expired proof. */
-export const ProofExemption = Object.freeze({ Ruling: "ruling", Main: "main", Pushed: "pushed", Passed: "passed" });
+export const ProofExemption = Object.freeze({ Ruling: "ruling", ComparisonBranch: "comparison-branch", Passed: "passed" });
 
-const STRENGTH = Object.freeze({ [ProofExemption.Ruling]: 2, [ProofExemption.Main]: 2, [ProofExemption.Pushed]: 2, [ProofExemption.Passed]: 1 });
+const STRENGTH = Object.freeze({ [ProofExemption.Ruling]: 2, [ProofExemption.ComparisonBranch]: 2, [ProofExemption.Passed]: 1 });
 
-/** Whether the case has no branch change since the ruling, independent of prior proof or push evidence. */
-export const outsideCutoff = (exemption) => exemption === ProofExemption.Ruling || exemption === ProofExemption.Main;
-
-/** Whether an exemption skips the case outright, with no question about an expired proof. */
-export const skipsCase = (exemption) => outsideCutoff(exemption) || exemption === ProofExemption.Pushed;
+/** Whether the case has no branch change since the ruling, independent of prior proof. */
+export const outsideCutoff = (exemption) => exemption === ProofExemption.Ruling || exemption === ProofExemption.ComparisonBranch;
 
 /**
- * Snapshots for the cutoff and each pushed or passed head. Keep the main and ruling trees even when they are in the
- * base: inventory rows can name cases outside the changed-test scan. Pushed and passed heads in the base add nothing.
+ * Snapshots for the cutoff and each head that passed handoff. Keep the comparison and ruling trees even when they are in the
+ * base: inventory rows can name cases outside the changed-test scan. Passed heads in the base add nothing.
  */
-export function acceptedSnapshots(worktree, { comparisonBase, head, pushed = [], passed = [] }) {
+export function acceptedSnapshots(worktree, { comparisonBase, head, passed = [] }) {
   const git = (...args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   const snapshots = [];
   const add = (exemption, ref) => {
@@ -44,28 +39,27 @@ export function acceptedSnapshots(worktree, { comparisonBase, head, pushed = [],
     try { git("merge-base", "--is-ancestor", sha, comparisonBase); return; } catch { /* Not inside the base: it counts. */ }
     snapshots.push({ exemption, sha, tree: syncedTree(worktree, sha, comparisonBase) });
   };
-  // A board row can pin an older base, or a PR can target a stack parent. Only use default commits in the checked head.
+  // A board row can pin an older base, or a PR can target a stack parent. Use only comparison commits in the checked head.
   const fetched = fetchedDefaultBranch(git);
-  let mergedMain = "";
-  try { if (fetched) mergedMain = git("merge-base", "--", head ?? "HEAD", fetched.oid); } catch { /* No common commit. */ }
-  if (mergedMain) snapshots.push({ exemption: ProofExemption.Main, sha: mergedMain, tree: mergedMain });
+  let mergedComparison = "";
+  try { if (fetched) mergedComparison = git("merge-base", "--", head ?? "HEAD", fetched.oid); } catch { /* No common commit. */ }
+  if (mergedComparison) snapshots.push({ exemption: ProofExemption.ComparisonBranch, sha: mergedComparison, tree: mergedComparison });
   let ruling = "";
   try { ruling = git("rev-list", "-1", "--first-parent", `--before=${MUTATION_RULING_AT}`, head ?? "HEAD"); } catch { /* No such commit. */ }
   if (ruling) {
     let rulingBase = comparisonBase;
-    if (mergedMain && mergedMain !== comparisonBase) {
-      try { git("merge-base", "--is-ancestor", mergedMain, comparisonBase); }
-      catch { rulingBase = mergedMain; }
+    if (mergedComparison && mergedComparison !== comparisonBase) {
+      try { git("merge-base", "--is-ancestor", mergedComparison, comparisonBase); }
+      catch { rulingBase = mergedComparison; }
     }
     snapshots.push({ exemption: ProofExemption.Ruling, sha: ruling, tree: syncedTree(worktree, ruling, rulingBase) });
   }
-  for (const ref of pushed) add(ProofExemption.Pushed, ref);
   for (const ref of passed) add(ProofExemption.Passed, ref);
   return snapshots;
 }
 
 /**
- * The snapshot merged with the comparison base, as a tree: what the branch held then, synced with what main holds now.
+ * The snapshot merged with the comparison base, as a tree: what the branch held then, synced with the comparison branch.
  * A conflicted file keeps its markers, so its conflicted lines count as changed since. When Git cannot merge them at
  * all, the snapshot's own commit stands in.
  */

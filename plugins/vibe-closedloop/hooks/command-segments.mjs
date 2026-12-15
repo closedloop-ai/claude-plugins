@@ -437,7 +437,7 @@ function expandSegment(segment, depth, expandShellPayloads, remote, scope, child
   }
   const moved = prefix.chdir === undefined ? {} : { chdir: prefix.chdir };
   const entry = (extra = {}) => ({ env: prefix.env, words: current, globWords, controls, remote, scope, hasSubstitution,
-    substitutions, ...(argsMatch ? { argumentInfo: argumentInfo.slice(argumentStart), assignmentInfo } : {}),
+    substitutions, ...(syntax.inspectShellStdin && stdin !== undefined ? { stdin } : {}), ...(argsMatch ? { argumentInfo: argumentInfo.slice(argumentStart), assignmentInfo } : {}),
     ...(prefix.appended ? {appended:prefix.appended} : {}), ...(prefix.clearEnv ? {clearEnv:true} : {}), ...(prefix.unset ? {unset:prefix.unset} : {}), ...moved, ...extra });
   if (current.length === 0) return controls.length || Object.keys(prefix.env).length
     ? [entry()] : [];

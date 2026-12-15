@@ -2,7 +2,7 @@
 
 A product manager's session could never clear `frozen-render`: main's own render of a story varied between
 runs and vibe shipped no deterministic capture, so the session wrote its own loop. The command now renders
-the base twice, pins its inputs and prints the only line the gate accepts; every instruction points at it.
+the base twice, pins its inputs and prints the unchanged line the gate accepts; every instruction points at it.
 """
 
 from __future__ import annotations
@@ -28,9 +28,9 @@ def test_the_remedy_names_the_command_and_counts_story_files() -> None:
 
 def test_handoff_change_worker_and_decomposer_point_at_the_command() -> None:
     handoff = flat((HANDOFF / "SKILL.md").read_text())
-    assert "A `frozen-render` finding is settled only by one shell step that launches no agent" in handoff
-    assert "node scripts/frozen-render-gate.mjs --repo <worktree>` fetches GitHub main" in handoff
-    assert "Nobody captures frozen stories any other way" in handoff
+    assert "node scripts/frozen-render-gate.mjs --repo <worktree>` on its own" in handoff
+    assert "`FROZEN PASS` records the unchanged line" in handoff
+    assert "Report the recorded acceptance alongside `FROZEN BLOCK`" in handoff
     worker = flat((AGENTS / "vibe-change-worker.md").read_text())
     assert "done only by handoff's `scripts/frozen-render-gate.mjs`" in worker
     assert "never write that line by hand" in worker

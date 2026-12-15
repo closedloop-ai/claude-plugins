@@ -21,6 +21,8 @@ const LIST_ITEM = /^(\s*)[-*]\s+(.*)$/;
 const LABEL = /^(?:\*\*)?(?:Ruling\s+)?(R-[A-Z0-9]+(?:-[A-Z0-9]+)*)(?![\w.-])/;
 const DATE = /\b\d{4}-\d{2}-\d{2}\b/;
 const TARGETED = /\btargeted\s+(?:tests?|inventory|runs?|suites?|set|selection)\b/i;
+const FROZEN_RENDER_DISPOSITION = /(?:^|[\n.;"])[ \t]*(?:[-*][ \t]+)?Frozen render: not run(?=[.;"\n]|$)/i;
+const DATED_AUTHOR = /\([^(),\n]+,\s*\d{4}-\d{2}-\d{2}\)|\d{4}-\d{2}-\d{2}\s+\([^()\n]+\):/;
 const ORCHESTRATOR = /\(\s*orchestrator\b/i;
 const WITHDRAWN = /\b(?:withdrawn|withdrew|superseded|revoked|rescinded|overruled|cancell?ed|no longer (?:in effect|applies|applicable))\b/i;
 const WITHDRAWN_HEADING = /\b(?:withdraw\w*|supersed\w*|revok\w*|rescind\w*|overrul\w*|cancell?ed|retired|obsolete|no longer)\b/i;
@@ -33,7 +35,7 @@ const RECORD_SHAPE = Object.freeze({
 export const RULING_HOST_LANES = Object.freeze(["web-host", "desktop-host"]);
 
 /** The verified ruling id, or null, with the problems that keep it from counting. */
-export function targetedTestsRuling(evidence, { ticketText, rulingsText } = {}) {
+export function targetedTestsRuling(evidence, { ticketText, rulingsText, frozenRender = false } = {}) {
   const cited = evidence?.targetedTestsRuling;
   if (cited === undefined) return { id: null, problems: [] };
   if (!cited || typeof cited !== "object" || !RULING_ID.test(cited.id ?? "") || !SOURCES.includes(cited.source)) {
@@ -45,20 +47,22 @@ export function targetedTestsRuling(evidence, { ticketText, rulingsText } = {}) 
   }
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const entries = rulingEntries(lines, cited.id);
-  const refuse = (reason) => ({ id: null, problems: [`targeted-tests ruling ${cited.id} ${reason}`] });
+  const unverified = (reason) => ({ id: null, status: "unverified", problems: [`targeted-tests ruling ${cited.id} ${reason}`] });
   if (entries.length === 0) {
-    return refuse(`is not recorded with a date in the ${cited.source}: ${RECORD_SHAPE[cited.source]}; an existing ruling with no id needs its R-<WORDS> label added`);
+    return unverified(`is not recorded with a date in the ${cited.source}: ${RECORD_SHAPE[cited.source]}; an existing ruling with no id needs its R-<WORDS> label added`);
   }
-  if (entries.length > 1) return refuse(`is recorded ${entries.length} times in the ${cited.source}`);
+  if (entries.length > 1) return unverified(`is recorded ${entries.length} times in the ${cited.source}`);
   const [{ entry, section, start, end }] = entries;
-  if (ORCHESTRATOR.test(entry.split("\n")[0])) return refuse(`in the ${cited.source} is an orchestrator direction, not an operator ruling`);
+  if (ORCHESTRATOR.test(entry.split("\n")[0])) return unverified(`in the ${cited.source} is an orchestrator direction, not an operator ruling`);
   if (WITHDRAWN.test(section) || enclosingHeadings(lines, start).some((heading) => WITHDRAWN_HEADING.test(heading))) {
-    return refuse(`in the ${cited.source} is withdrawn or superseded`);
+    return unverified(`in the ${cited.source} is withdrawn or superseded`);
   }
   if (namedElsewhere(lines, cited.id, start, end)) {
-    return refuse(`is also named outside its own entry in the ${cited.source}; only a ruling named nowhere else can be cited, since a later line naming it may withdraw or supersede it`);
+    return unverified(`is also named outside its own entry in the ${cited.source}; only a ruling named nowhere else can be cited, since a later line naming it may withdraw or supersede it`);
   }
-  if (!TARGETED.test(entry.replaceAll(cited.id, ""))) return refuse(`in the ${cited.source} is not about targeted tests`);
+  if (!TARGETED.test(entry.replaceAll(cited.id, ""))) return unverified(`in the ${cited.source} is not about targeted tests`);
+  if (frozenRender && !DATED_AUTHOR.test(lines[start])) return unverified("needs a named, dated operator for the frozen render disposition");
+  if (frozenRender && !FROZEN_RENDER_DISPOSITION.test(entry)) return unverified("does not explicitly state \"Frozen render: not run\"");
   return { id: cited.id, problems: [] };
 }
 

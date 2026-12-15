@@ -23,11 +23,14 @@ const CLAUDE = "claude";
 export const PLUGIN_LIST_TIMEOUT_MS = 120_000;
 
 /** One CLI's raw `plugin list --json` output; a list past its bound throws naming that step. */
-export function listPlugins(cli, { timeoutMs = PLUGIN_LIST_TIMEOUT_MS } = {}) {
+export function listPlugins(cli, { timeoutMs = PLUGIN_LIST_TIMEOUT_MS, retryTimeout = false } = {}) {
   try {
-    return execFileSync(cli, ["plugin", "list", "--json"], { encoding: "utf8", timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"] });
+    return execFileSync(cli, ["plugin", "list", "--json"], {
+      encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"],
+    });
   } catch (error) {
     if (error.code !== "ETIMEDOUT") throw error;
+    if (retryTimeout) return listPlugins(cli, { timeoutMs });
     throw new Error(`${path.basename(cli)} plugin list did not answer within ${timeoutMs / 1000} s`, { cause: error });
   }
 }

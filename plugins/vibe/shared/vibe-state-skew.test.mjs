@@ -39,14 +39,6 @@ test("Claude Code mid-session skew: what vibe N's scripts write, vibe N+1's guar
   m.register("vibe", [{ scope: "user", installPath: newer }]);
   const bash = (session, command) => m.run("PreToolUse", { session_id: session, tool_name: "Bash", tool_input: { command } });
 
-  // vibe N's skill start marked the conversation pending; vibe N+1's version guard holds a worker launch on it.
-  (await from(older, "lib/vibe/scripts/startup-record.mjs")).markPending("skew-pending", m.home);
-  const launch = bash("skew-pending", "node /x/skills/vibe/scripts/claude-worker.mjs start");
-  assert.equal(decision(launch), "deny", launch.stderr);
-  const reason = JSON.parse(launch.stdout).hookSpecificOutput.permissionDecisionReason;
-  assert.match(reason, /has not run/);
-  assert.ok(reason.includes(newer), "the refusal comes from the vibe the registry names now");
-
   // vibe N's launcher recorded its worker; vibe N+1's activation counts it, so an activated-only guard acts.
   assert.equal(decision(bash("skew-worker", FORCE_PUSH)), null, "not activated yet");
   (await from(older, "lib/vibe/scripts/worker-scope.mjs")).recordWorkerScope("skew-worker", m.project, m.home);

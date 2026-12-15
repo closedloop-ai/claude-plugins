@@ -8,8 +8,8 @@ import { overflowSession, recordBaseline } from "./visual-qa-overflow-test-fixtu
 // The bound provider declares the repository's UI paths (recipes.areas.ui) each caller reads through the session.
 bindProviderInProcess(after);
 
-test("ISS-14883 AC-7 the handoff gate, the PR-create guard and the board verify a pre-existing overflow against their own base", async (t) => {
-  const { worktree, base, head, findings, create, accept } = overflowSession(t);
+test("ISS-14883 AC-7 the handoff gate and the board verify a pre-existing overflow against their own base", (t) => {
+  const { worktree, base, head, findings, accept } = overflowSession(t);
   recordBaseline(worktree, base);
   const onBase = findings(base);
   const onHead = findings(head);
@@ -22,8 +22,6 @@ test("ISS-14883 AC-7 the handoff gate, the PR-create guard and the board verify 
   assert.deepEqual(visualQaGate(worktree, base, head, onBase).problems, [], "the handoff gate verifies a round captured on its base");
   accept(onHead);
   assert.match(visualQaGate(worktree, base, head, onHead).problems.join("\n"), notOnBase, "the handoff gate refuses a round on the session head");
-  assert.equal(await create(onBase), null, "the PR-create guard verifies a round on the PR base");
-  assert.match((await create(onHead))?.reason ?? "", notOnBase, "the PR-create guard refuses a round on the session head");
   accept(onBase);
   assert.equal(readyVisualQa({ worktree }, head, onBase).required, true, "the board accepts a round on the trusted base");
   accept(onHead);

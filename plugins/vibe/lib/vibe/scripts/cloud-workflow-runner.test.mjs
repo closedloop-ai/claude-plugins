@@ -334,7 +334,7 @@ test("AC-68 a fetch-depth 0 checkout refuses the lane when the cloud checkout is
 function runnerCommand(f, definitions, umask = null, env = {}) {
   const plan = path.join(f.checkout, ".git", "vibe-workflow-fixture");
   mkdirSync(plan);
-  for (const name of ["cloud-workflow-runner.mjs", "cloud-validation-host.mjs", "cloud-redaction.mjs"]) cpSync(path.join(here, name), path.join(plan, name));
+  for (const name of ["cloud-workflow-runner.mjs", "fetched-default.mjs", "cloud-validation-host.mjs", "file-tail.mjs", "cloud-redaction.mjs"]) cpSync(path.join(here, name), path.join(plan, name));
   writeFileSync(path.join(plan, "lanes.json"), JSON.stringify(definitions.map((_, index) => `lane ${index}`)));
   for (const [index, definition] of definitions.entries()) writeFileSync(path.join(plan, `lane-${index}.json`), JSON.stringify({ version: 1, ...definition, matrix: {} }));
   writeFileSync(path.join(plan, "reporter-spec"), Buffer.from(JSON.stringify({ commit: f.commit })).toString("base64url"));
@@ -411,7 +411,9 @@ test("AC-68 the runner command runs one planned lane, removes its private copy, 
   assert.match(runner("0").stderr, /results directory must be an existing private directory/, "a results directory others can open is refused");
   assert.equal(pullRequestBase(f.checkout), "main", "the base branch is the one the checkout's origin names");
   git(f.checkout, ["remote", "set-head", "origin", "--delete"], f.home);
-  assert.equal(pullRequestBase(f.checkout), null);
+  assert.equal(pullRequestBase(f.checkout), "main", "a detached cloud checkout can discover the origin's default branch");
+  git(f.checkout, ["config", "vibe.baseRef", "release/stable"], f.home);
+  assert.equal(pullRequestBase(f.checkout), "release/stable", "replay uses the configured base before querying origin");
 });
 
 // The host's CA trust and proxy settings, every one a step receives (team-lead, 2026-11-25: "The host's CA bundle and
@@ -670,7 +672,7 @@ test("ISS-14874 AC-7 the lane clone's origin is the checkout's only when it can 
   assert.equal(origin(null), f.checkout, "no origin: the checkout itself");
 });
 
-test("ISS-14874 AC-8 a lane gets a cloud limit that fits its job, or is routed before any step when its job's budget is over the cap", (t) => {
+test("ISS-14874 AC-8 a lane gets a cloud limit that fits its job, or runs under the cap with a warning when its job's budget is over it", (t) => {
   assert.deepEqual(cloudLaneLimit({}), { minutes: 15, routed: null }, "a job with no budget keeps the host default");
   assert.deepEqual(cloudLaneLimit({ "timeout-minutes": 10 }), { minutes: 20, routed: null }, "node-tests (10 min on GitHub) gets twice its budget");
   assert.deepEqual(cloudLaneLimit({ "timeout-minutes": 3 }), { minutes: 15, routed: null });
@@ -685,7 +687,13 @@ test("ISS-14874 AC-8 a lane gets a cloud limit that fits its job, or is routed b
   assert.equal(result.exitCode, 0);
   assert.deepEqual(timeouts, [20 * 60_000], "the step runs under the lane's cloud limit, not the GitHub budget");
   assert.match(lines.at(-1), /"limitMinutes":20/, "the lane report names the limit it ran under");
-  assert.throws(() => runWorkflowLane({ checkout: f.checkout, commit: f.commit, definition: job([{ run: "true" }], { "timeout-minutes": 40 }),
-    work: mkdtempSync(path.join(f.root, "lane-")), uid: process.getuid(), gid: process.getgid(), provision: () => {}, sudo: NO_GRANT, run: () => assert.fail("no step runs") }),
-  /CLOUD_LANE_ROUTED: its job allows 40 min/);
+  timeouts.length = 0;
+  lines.length = 0;
+  const over = runWorkflowLane({ checkout: f.checkout, commit: f.commit, definition: job([{ run: "true" }], { "timeout-minutes": 40 }),
+    work: mkdtempSync(path.join(f.root, "lane-")), uid: process.getuid(), gid: process.getgid(), provision: () => {}, sudo: NO_GRANT, run,
+    log: (line) => lines.push(line), now: () => 0 });
+  assert.equal(over.exitCode, 0, "a lane over the cloud cap still runs");
+  assert.match(lines[0], /^Warning \[CLOUD_LANE_ROUTED\]: its job allows 40 min, over the cloud host's per-lane limit of 25 min\. Suggested route: run it on another machine/);
+  assert.deepEqual(timeouts, [CLOUD_LANE_MAX_MINUTES * 60_000], "it runs under the cloud cap");
+  assert.match(lines.at(-1), new RegExp(`"limitMinutes":${CLOUD_LANE_MAX_MINUTES}`));
 });

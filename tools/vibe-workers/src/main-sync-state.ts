@@ -9,7 +9,7 @@ import { checkoutLocation, readWriterSummary, verifySourceTurn } from "./ledger.
 import { nativeRecordOwnerSchema } from "./native-record.js";
 import { isPublisherContext, isRequestContext } from "./record-context.js";
 import { MainSyncError, commitSchema, mainSyncInputSchema, mainSyncReceiptSchema, mainSyncStateSchema, operationContextSchema, sessionSchema,
-  type MainSyncSession, type MainSyncState, type OperationContext } from "./main-sync-contracts.js";
+  type MainSyncSession, type MainSyncReceipt, type MainSyncState, type OperationContext } from "./main-sync-contracts.js";
 
 export const MAIN_SYNC_FILE = "vibe-main-sync.json";
 export const CLAUDE_OPERATION_OWNER = "claude-operation-owner.json";
@@ -17,13 +17,15 @@ const MAX_PRIVATE_BYTES = 1024 * 1024;
 const claudeOwnerSchema = z.object({ context: operationContextSchema, branch: z.string(),
   primaryOwner: z.object({ workerId: z.string(), lease: z.string().uuid() }).strict().optional() }).strict();
 
-/** Resolve the exact active session and authoritative checkout for read-only source provenance. */
-export function ownedSyncCheckout(worktree: string) {
+/** Resolve the owned checkout. Read-only provenance may inspect it before its branch is recorded. */
+export function ownedSyncCheckout(worktree: string, { allowStaleBranch = false } = {}) {
   const place = checkoutLocation(worktree);
   readPrivateJson(join(place.dir, "vibe-session.json"));
   const session = sessionSchema.parse(readSessionRecord(place.root));
-  if (session.branch !== place.branch || (session.worktree && realpathSync(session.worktree) !== place.root)
-    || ((session.kind === "prototype" || session.branch.startsWith("prototype/")) && !isOwnedPrototypeSession(session, place.branch))) {
+  if (session.worktree && realpathSync(session.worktree) !== place.root) {
+    throw new MainSyncError("Main-sync requires the exact owned session worktree");
+  }
+  if (!allowStaleBranch && session.branch !== place.branch) {
     throw new MainSyncError("Main-sync requires the exact active owned session branch");
   }
   return { ...place, session };
@@ -34,8 +36,12 @@ export function syncLocation(worktree: string) {
   const place = ownedSyncCheckout(worktree);
   const { session } = place;
   const prototype = isOwnedPrototypeSession(session, place.branch);
+  if ((session.kind === "prototype" || session.branch.startsWith("prototype/")) && !prototype) {
+    throw new MainSyncError("Main-sync requires the exact active owned session branch");
+  }
   if (prototype ? session.mode !== null : session.mode === null && hostedEnvironment(session)) {
-    throw new MainSyncError("Main-sync requires the exact active owned session branch and mode");
+    throw new MainSyncError(prototype ? "Main-sync requires the exact active owned session branch and mode"
+      : "Main-sync requires the exact active owned session branch and mode. Run vibe-sessions.mjs repair-mode for this worktree with its deployed data mode.");
   }
   return place;
 }
@@ -135,9 +141,14 @@ export function writePrivateSyncReport(file: string, serialized: string) {
 }
 
 /** Current state never promotes an old/missing receipt or a different session/operator into trust. */
-export function requireSyncReceipt(value: ReturnType<typeof syncContext>) {
+export function requireSyncReceipt(value: ReturnType<typeof syncContext>): MainSyncReceipt;
+export function requireSyncReceipt(value: ReturnType<typeof syncContext>, allowMissing: true): MainSyncReceipt | undefined;
+export function requireSyncReceipt(value: ReturnType<typeof syncContext>, allowMissing = false) {
   const file = join(value.place.dir, MAIN_SYNC_FILE);
-  if (!existsSync(file)) throw new MainSyncError("Canonical redeploy required: no fresh main-sync transaction", "NEEDS_CHANGE");
+  if (!lstatSync(file, { throwIfNoEntry: false })) {
+    if (allowMissing) return undefined;
+    throw new MainSyncError("Canonical redeploy required: no fresh main-sync transaction", "NEEDS_CHANGE");
+  }
   const state = mainSyncStateSchema.parse(readPrivateJson(file));
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   if (!receipt) throw new MainSyncError("Canonical redeploy required: inputs are ready but main has not been captured", "NEEDS_CHANGE");

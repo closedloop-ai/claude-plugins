@@ -7,12 +7,16 @@
 // `data.recipes.prEvidence`; without it a changed E2E spec cannot be left for
 // CI and must pass locally.
 
+import { carryLaneCommand } from "../../vibe/scripts/pre-pr-lanes-selection.mjs";
+import { comparisonRef, defaultBranchName, FALLBACK_BRANCH } from "../../../lib/vibe/scripts/fetched-default.mjs";
+import { hasEvidenceText, isMainPreexisting, passedOrMainPreexisting, pathWorkflowProblems } from "./pr-workflow-evidence.mjs";
+export { isMainPreexisting, pathWorkflowProblems } from "./pr-workflow-evidence.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, lstatSync, realpathSync } from "node:fs";
-import { hostname } from "node:os";
+import { currentMachineId, isMachineId } from "../../../lib/vibe/scripts/machine-id.mjs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { repositoryLaneReportProblems, laneReportLabel } from "./ci-job-shape.mjs";
@@ -20,8 +24,9 @@ import { isLocalPlanPath, sessionLocalPlanPrefix } from "../../vibe/scripts/loca
 import { pointerProblems } from "../../vibe/scripts/publishable-text.mjs";
 import { playVerdictProblems } from "../../vibe/scripts/story-play-verdict.mjs";
 import { GENERIC_AREAS, isUiFile, sessionAreas } from "../../vibe/scripts/area-paths.mjs";
-import { isDesktopE2eLane, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, readRecords, verifiedMainFailureEvidence } from "../../vibe/scripts/pre-pr-lanes.mjs";
+import { isDesktopE2eLane, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, readRecords } from "../../vibe/scripts/pre-pr-lanes.mjs";
 import { verifiedCredentialLimitation, engineeringBodyProblems } from "../../vibe/scripts/engineering-limitation.mjs";
+import { readRetiredTests, wholeRetiredTestPaths } from "../../vibe/scripts/retired-tests.mjs";
 import { isE2ePath, isTestFile, TEST_SPEC_PATTERN } from "../../vibe/scripts/test-files.mjs";
 import { boundProbeCommit, requiredContainerIdentity, specExecutionLimitation, tierEvidenceProblems } from "./e2e-tier.mjs";
 import { probeE2eCapability, remoteCapabilityProbe } from "./e2e-capability-probe.mjs";
@@ -33,12 +38,15 @@ import { visibleMarkdownLines } from "./criteria-list.mjs";
 import { readTemplate, templateHeadingProblems } from "./pr-template.mjs";
 import { GRAPH_CHANGE_SELECTOR, GRAPH_SELECTOR, prEvidenceShapeProblems, readTestSelection, TEST_SELECTORS, treeEquivalentCarryShapeProblems, laneReportShapeProblems } from "./pr-evidence-schema.mjs";
 import { bundleBuildEvidenceProblem, vibeWorkerBundleImpact } from "./vibe-worker-bundle-impact.mjs";
-import { QaImpact, qaImpactRequest, qaImpactRequestAtCommit, qaImpactDirectCommitScope } from "./qa-impact.mjs";
+import { committedLaneDelta, QaImpact, qaImpactRequest, qaImpactRequestAtCommit, qaImpactDirectCommitScope } from "./qa-impact.mjs";
 import { proofSourceAt, testIntegrityProblems } from "./test-integrity.mjs";
 import { leftByRuling, RULING_HOST_LANES, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
-import { pathFilteredPullRequestWorkflows, readMainSyncProvenance } from "../../vibe/scripts/dist/main-sync.mjs";
+import { readMainSyncProvenance } from "../../vibe/scripts/dist/main-sync.mjs";
 import { assertionChanges, regularTestText } from "./test-repair-moves.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { changedTestLanes } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
+import { validationChange, validationDiff, ValidationChange } from "../../../lib/vibe/scripts/validation-diff.mjs";
+import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
 
 const { withStableSource, validSourceIdentity, sameSource, sourceIdentity, committedSourceIdentity, committedFile } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -47,6 +55,7 @@ const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs"
 const { upstreamBranchName } = await vibeCore("lib/vibe/scripts/upstream-branch.mjs");
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
+// Diffs, worktree status and GitHub evidence are read in full and can exceed Node's 1 MiB default.
 const MAX_BUFFER = 64 * 1024 * 1024;
 const GH_LIST_FILE_CAP = 100;
 const SCOPED_CORPUS_AUTHORITY = Symbol("scoped pull-request corpus authenticated by inventory");
@@ -182,30 +191,17 @@ function signature(text) {
 }
 
 /** The evidence lanes a diff needs in the repository's `areas` (area-paths.mjs); none for a server-only diff. */
-export function requiredLanes(changed, touchFlows = [], areas = GENERIC_AREAS) {
+export function requiredLanes(changed, touchFlows = [], areas = GENERIC_AREAS, kinds) {
   const lanes = [];
-  if (changed.some((file) => isUiFile(file, areas))) {
+  const visual = changed.filter(file => (kinds?.get(file) ?? validationChange(file)) === ValidationChange.Other);
+  if (visual.some((file) => isUiFile(file, areas))) {
     lanes.push("web-host");
-    if (changed.some((file) => areas.desktopHost.some((prefix) => file.startsWith(prefix)))) lanes.push("desktop-host");
+    if (visual.some((file) => areas.desktopHost.some((prefix) => file.startsWith(prefix)))) lanes.push("desktop-host");
     if (touchFlows.length > 0) lanes.push("webkit-iphone", "chromium-pixel");
     if (changed.some((file) => /\.stories\.tsx?$/.test(file))) lanes.push("storybook-plays");
   }
   if (changed.some(isE2ePath)) lanes.push("e2e");
   return lanes;
-}
-
-/**
- * A run that failed the same way on the main the session captured: the
- * session did not cause it, so it never stops the pull request, and the body
- * lists it under Known main failures. `mainSha` is the captured
- * main the same command also failed on.
- */
-export function isMainPreexisting(run) {
-  return run?.status === "main-preexisting" && verifiedMainFailureEvidence(run);
-}
-
-function passedOrMainPreexisting(run) {
-  return run?.status === "passed" || isMainPreexisting(run);
 }
 
 /**
@@ -255,6 +251,9 @@ function verifiedCarryImpact(runsFile, worktree, commit) {
     const points = [carry.proof, carry.published, ...(carry.proofs ?? [])];
     for (const point of points) verifyPoint(point);
     const byCommit = new Map(points.filter(point => point.kind !== "tree").map(point => [point.commit, point]));
+    const allowedRuns = [], carried = [], carryProblems = [];
+    let laneCache;
+    const deltas = new Map();
     const scopes = new Map(); // All records from one immutable proof share one classification in this validation pass.
     const scopeFrom = boundary => {
       if (scopes.has(boundary)) return scopes.get(boundary);
@@ -270,7 +269,7 @@ function verifiedCarryImpact(runsFile, worktree, commit) {
     };
     if (!isDeepStrictEqual(runsFile.source, carry.published.source) || current.head !== commit || current.treeSha256 !== carry.published.source.treeSha256
       || git(worktree, ["status", "--porcelain", "--untracked-files=all"]) !== ""
-      || carry.proof.gitTree !== carry.published.gitTree || (treeProof ? carry.proof.treeSha256 : carry.proof.source.treeSha256) !== carry.published.source.treeSha256) {
+      || (treeProof && (carry.proof.gitTree !== carry.published.gitTree || carry.proof.treeSha256 !== carry.published.source.treeSha256))) {
       throw new Error("tree carry needs clean equal Git/source trees at proof and publication");
     }
     if (runsFile.qaImpactRequest?.since !== undefined && runsFile.qaImpactRequest.since !== runsFile.qaImpactRequest?.lastQa?.boundary) throw new Error("carry scope boundary differs from request");
@@ -281,12 +280,44 @@ function verifiedCarryImpact(runsFile, worktree, commit) {
     const metadata = realpathSync(git(worktree, ["rev-parse", "--absolute-git-dir"]));
     for (const record of carry.runs) {
       const result = record.result;
+      const { carryProof, ...originalResult } = result;
+      const differentTree = byCommit.get(result.commit)?.gitTree !== undefined
+        && byCommit.get(result.commit).gitTree !== carry.published.gitTree;
+      if (!treeProof && !byCommit.has(result.commit)) throw new Error("tree carry run needs a pinned proof point");
+      if (differentTree) {
+        let recorded = carryProof;
+        if (!recorded) {
+          laneCache ??= readRecords(worktree);
+          recorded = laneCache.find(row => row.result === "cached" && row.command === result.command
+            && row.head === commit && row.unaffectedSince === result.commit && row.reusedFrom?.head === result.commit)?.carryProof;
+        }
+        if (!deltas.has(result.commit)) {
+          const request = !carryProof && recorded?.selection?.graph?.graphEvidence
+            ? { ...runsFile.qaImpactRequest, laneSelections: recorded.selection.repository, committedSelection: recorded.selection.graph }
+            : runsFile.qaImpactRequest;
+          try { deltas.set(result.commit, committedLaneDelta(worktree, request, result.commit, commit).proof); }
+          catch (error) { deltas.set(result.commit, { problem: error.message }); }
+        }
+        const delta = deltas.get(result.commit);
+        const reject = reason => carryProblems.push(`${result.lane}: result not carried (${reason})`);
+        if (delta.problem) { reject(delta.problem); continue; }
+        if (!isDeepStrictEqual(recorded, delta)) { reject("missing or changed selection record"); continue; }
+        if (allRuns.some(run => run.commit === commit && run.lane === result.lane && run.command === result.command
+          && (run.status === "failed" || (Number.isInteger(run.exitCode) && run.exitCode !== 0 && !isMainPreexisting(run))))) {
+          reject("the lane failed on the published tree");
+          continue;
+        }
+        if (delta.selection.lanes.some(lane => lane === result.lane || carryLaneCommand(lane) === carryLaneCommand(result.command))) {
+          reject("committed delta selects this lane");
+          continue;
+        }
+      }
       if (runsFile.targetedInventory?.laneReport?.source?.kind === "github-workflow"
         && !runsFile.targetedInventory.laneReport.matches?.some(lane => lane.name === result.lane && lane.command === result.command)) {
         throw new Error("tree carry result is not an exact declared workflow lane");
       }
       if (record.scopeKey !== carry.laneKey || !allRuns.some(run => isDeepStrictEqual(run, result))) throw new Error("tree carry recorded run or lane key changed");
-      if (result.commit !== proofCommit) {
+      if (!differentTree && result.commit !== proofCommit) {
         const intervening = scopeFrom(result.commit);
         if (impact.lanes.includes(result.lane) || intervening.lanes.includes(result.lane)) throw new Error("tree carry scope includes this lane; original result is not reusable");
       }
@@ -297,22 +328,44 @@ function verifiedCarryImpact(runsFile, worktree, commit) {
       if (createHash("sha256").update(bytes).digest("hex") !== record.receipt.sha256) throw new Error("tree carry receipt hash changed");
       const receipt = JSON.parse(bytes);
       if (Object.keys(receipt).sort().join("|") !== "coveredFiles|result|source|version" || receipt.version !== 1
-        || !isDeepStrictEqual(receipt.source, { ...sourceAt(local(result.commit)), head: result.commit }) || !isDeepStrictEqual(receipt.result, result)
+        || !isDeepStrictEqual(receipt.source, { ...sourceAt(local(result.commit)), head: result.commit }) || !isDeepStrictEqual(receipt.result, differentTree ? originalResult : result)
         || !isDeepStrictEqual(receipt.coveredFiles, record.coveredFiles)) throw new Error("tree carry receipt is incomplete or its recorded result/source changed");
       const coveredPaths = new Set(record.coveredFiles.map(item => item.path));
       const laneSource = runsFile.targetedInventory?.laneReport?.source;
+      // Operator ruling (2026-12-11): vibe never blocks work. The carried command still matches the declared lane exactly.
       if (laneSource?.kind === "github-workflow" && !coveredPaths.has(laneSource.path)) {
-        throw new Error("tree carry must cover the immutable workflow definition");
+        deferredPolicyAdvisory({ code: "CARRY_WORKFLOW_UNCOVERED", worktree, found: `the tree carry for lane ${result.lane} does not cover ${laneSource.path}`,
+          suggest: "add the workflow file to the carry's coveredFiles" });
       }
       const selected = runsFile.qaImpactRequest?.laneSelections?.files ?? runsFile.qaImpactRequest?.laneSelections ?? {};
       if (impact.changedFiles.some(file => selected[file]?.includes(result.lane) && !coveredPaths.has(file))) throw new Error("tree carry omits a changed covered file");
       for (const covered of record.coveredFiles) for (const sha of new Set([local(result.commit), scopeCommit, commit])) {
         if (hashAt(sha, covered.path) !== covered.sha256) throw new Error(`${covered.path}: tree carry covered file changed`);
       }
+      allowedRuns.push(result);
+      if (differentTree) carried.push({ lane: result.lane, command: result.command, ...deltas.get(result.commit) });
     }
     // Recheck refs after all receipts/object reads, not only before the scan.
     for (const point of points) verifyPoint(point);
-    return { impact, allowedRuns: carry.runs.map(record => record.result) };
+    const currentRuns = allRuns.filter(run => run.commit === commit && passedOrMainPreexisting(run));
+    const requiredLanes = new Set(), requiredTests = new Set();
+    for (const delta of deltas.values()) {
+      for (const lane of delta.selection?.lanes ?? []) requiredLanes.add(lane);
+      for (const test of delta.selection?.tests ?? []) requiredTests.add(test);
+    }
+    const declared = runsFile.targetedInventory?.laneReport?.matches ?? [];
+    for (const lane of requiredLanes) {
+      const recipe = declared.find(row => row.name === lane || carryLaneCommand(row.command) === carryLaneCommand(lane));
+      const passed = currentRuns.some(run => run.lane && (recipe
+        ? run.lane === recipe.name && run.command === recipe.command : run.command === lane));
+      if (!passed) carryProblems.push(`${lane}: selected by the carry diff and needs a result on ${commit}`);
+    }
+    for (const test of requiredTests) {
+      if (!currentRuns.some(run => run.path === test && run.command && Array.isArray(run.cases) && run.cases.length)) {
+        carryProblems.push(`${test}: selected by the carry diff and needs a result on ${commit}`);
+      }
+    }
+    return { impact, allowedRuns, carried, carryProblems };
   });
 }
 
@@ -326,15 +379,15 @@ function recomputedImpact(runsFile, worktree, commit) {
   if (runsFile?.treeEquivalentCarry === undefined) return normal;
   try {
     return verifiedCarryImpact(runsFile, worktree, commit);
-  } catch (error) { return { problem: `tree-equivalent carry refused: ${error.message}` }; }
+  } catch (error) { return { problem: `lane results not carried: ${error.message}` }; }
 }
 
 const FOLLOW_UP_QA_LANES = new Set([...RULING_HOST_LANES, "webkit-iphone", "chromium-pixel"]);
 
 /** An exact prior published QA run may carry only across a recomputed non-rendering delta. */
 function unaffectedFollowUpQa(run, evidence, commit, worktree, rulingId) {
-  if (run?.status !== "not-run" || !FOLLOW_UP_QA_LANES.has(run.lane) || !text(run.reason)
-    || !text(run.command) || run.commit !== commit || !worktree) return false;
+  if (run?.status !== "not-run" || !FOLLOW_UP_QA_LANES.has(run.lane) || !hasEvidenceText(run.reason)
+    || !hasEvidenceText(run.command) || run.commit !== commit || !worktree) return false;
   const prior = readSessionRecord(worktree)?.pullRequest;
   const from = prior?.head;
   if (!Number.isSafeInteger(prior?.number) || !/^[a-f0-9]{40}$/.test(from ?? "") || from === commit
@@ -342,15 +395,28 @@ function unaffectedFollowUpQa(run, evidence, commit, worktree, rulingId) {
   if (leftByRuling(run, rulingId, commit)) return true;
   if (run.carriedFrom !== from || evidence.qaImpactRequest?.lastQa?.boundary !== from
     || !evidence.runs.some((entry) => entry?.lane === run.lane && entry.command === run.command
-      && entry.commit === from && entry.status === "passed" && text(entry.outcome))) return false;
+      && entry.commit === from && entry.status === "passed" && hasEvidenceText(entry.outcome))) return false;
   try {
     git(worktree, ["merge-base", "--is-ancestor", from, commit]);
     return qaImpactDirectCommitScope(worktree, evidence.qaImpactRequest, commit).outcome === QaImpact.None;
   } catch { return false; }
 }
 
+function verifiedLaneCarry(run, commit, worktree, recomputed) {
+  if (recomputed?.allowedRuns) return recomputed.allowedRuns.some(record => isDeepStrictEqual(record, run));
+  if (!worktree || !/^[a-f0-9]{40}$/.test(run.commit ?? "") || !/^[a-f0-9]{40}$/.test(commit ?? "")) return false;
+  try { return git(worktree, ["rev-parse", `${run.commit}^{tree}`]) === git(worktree, ["rev-parse", `${commit}^{tree}`]); }
+  catch { return false; }
+}
+
+/** Copy-ready test-plan rows with the verified committed changes and selection. */
+export function laneCarryTestPlan(carried) {
+  return carried.map(({ lane, fromTree, toTree, files, digest, selection }) =>
+    `Carried ${lane} from tree ${fromTree} to ${toTree}. Diff ${digest} (${files.join(", ")}). Selected lanes: ${selection.lanes.join(", ") || "none"}. Selected tests and E2E specs: ${selection.tests.join(", ") || "none"}.`);
+}
+
 /** Require each selected lane or its explicitly verified follow-up disposition. */
-export function evidenceProblems(runsFile, changed, commit, worktree, rulingId = null) {
+export function evidenceProblems(runsFile, changed, commit, worktree, rulingId = null, kinds) {
   if (!Array.isArray(runsFile?.touchFlows) || (runsFile.touchFlows.length === 0 && !runsFile.touchFlowsReason)) {
     return ["list every touched card, narrow or touch flow in touchFlows, or [] with a touchFlowsReason"];
   }
@@ -361,7 +427,7 @@ export function evidenceProblems(runsFile, changed, commit, worktree, rulingId =
   const recomputed = older || runsFile?.treeEquivalentCarry !== undefined ? recomputedImpact(runsFile, worktree, commit) : null;
   if (recomputed?.problem) return [recomputed.problem];
   const impactKey = recomputed?.impact?.laneKey;
-  return requiredLanes(changed, runsFile.touchFlows, sessionAreas(worktree)).filter((lane) => !(lane === "e2e" && e2eLeftForCi(runsFile, changed, commit, prRules(worktree), worktree))).flatMap((lane) => {
+  return [...(recomputed?.carryProblems ?? []), ...requiredLanes(changed, runsFile.touchFlows, sessionAreas(worktree), kinds).filter((lane) => !(lane === "e2e" && e2eLeftForCi(runsFile, changed, commit, prRules(worktree), worktree))).flatMap((lane) => {
     const runs = allRuns.filter((run) => run?.lane === lane && !carriedProof(run));
     if (runs.length === 0) return [`${lane}: no run recorded`];
     return runs.flatMap((run) => acceptsEngineeringLimitation(run, runsFile, worktree) ? [] : follows.has(run) || RULING_HOST_LANES.includes(lane) && leftByRuling(run, rulingId, commit)
@@ -369,17 +435,17 @@ export function evidenceProblems(runsFile, changed, commit, worktree, rulingId =
       ...(passedOrMainPreexisting(run) ? [] : [`${lane}: ${run.status ?? "no status"}; a pull request never opens on an unfinished or failed run`]),
       ...(run.command && run.outcome ? [] : [`${lane}: command or visible outcome missing`]),
       ...(impactKey && run.commit !== commit && run.laneKey !== impactKey && !recomputed?.allowedRuns?.some(record => isDeepStrictEqual(record, run)) ? [`${lane}: changed-file scope ${run.laneKey ?? "missing"} does not match recomputed ${impactKey}`] : []),
-      ...(run.commit !== commit && recomputed?.allowedRuns && !recomputed.allowedRuns.some(record => isDeepStrictEqual(record, run)) ? [`${lane}: no verified tree carry receipt for the recorded run`] : []),
+      ...(run.commit !== commit && !verifiedLaneCarry(run, commit, worktree, recomputed) ? [`${lane}: no verified tree carry receipt for the recorded run`] : []),
       ...(lane === "storybook-plays" ? playVerdictProblems(run) : []),
     ]);
-  });
+  })];
 }
 
 /** What a drafted body gets wrong against the facts. */
-export function bodyProblems(body, facts, files, prBase, template = "", runsFile = null, planPrefix = null) {
+export function bodyProblems(body, facts, files, prBase, template = "", runsFile = null, planPrefix = null, defaultBase = FALLBACK_BRANCH) {
   const flat = body.replace(/\s+/g, " ");
   const moves = (facts.frozenStoryMoves ?? []).flatMap((move) => move.disclosures);
-  const disclosures = new Set(facts.pathCitations?.length || moves.length ? visibleMarkdownLines(body).map(line => line.replace(/^- /, "")) : []);
+  const disclosures = new Set(facts.pathCitations?.length || moves.length || facts.laneCarryTestPlan?.length ? visibleMarkdownLines(body).map(line => line.replace(/^- /, "")) : []);
   const byPath = new Map(files.map((file) => [file.path, file]));
   const changedLine = (file, line) => file.hunks.some((hunk) => hunk.added.some((entry) => entry.line === line)
     || (hunk.newCount === 0 && (line === hunk.newStart || line === hunk.newStart + 1)));
@@ -387,6 +453,7 @@ export function bodyProblems(body, facts, files, prBase, template = "", runsFile
   return [
     ...(facts.pathCitations ?? []).filter(entry => !disclosures.has(entry.disclosure)).map(entry => "PR body must include: " + entry.disclosure),
     // Each moved or retired frozen story ID, with the ticket criterion that authorized it (frozen-story-moves.mjs).
+    ...(facts.laneCarryTestPlan ?? []).filter(line => !disclosures.has(line)).map(line => "PR test plan should include: " + line),
     ...moves.filter((line) => !disclosures.has(line)).map((line) => "PR body must include: " + line),
     ...[...body.matchAll(CITATION)].flatMap(([cited, file, line]) => (byPath.has(file) && byPath.get(file).status !== "D" && changedLine(byPath.get(file), Number(line))
       ? [] : [`${cited} is not a changed line of the diff`])),
@@ -400,7 +467,7 @@ export function bodyProblems(body, facts, files, prBase, template = "", runsFile
     ...facts.refusals.filter((refusal) => !body.includes(`${refusal.path}:${refusal.line}`))
       .map((refusal) => `new ${refusal.status} refusal ${refusal.path}:${refusal.line} is not listed`),
     ...facts.asks.filter((ask) => !flat.includes(ask)).map((ask) => `ticket ask not quoted and answered: ${ask}`),
-    ...(prBase !== "main" && !flat.includes(STACKED_BASE_STATEMENT) ? [`base is ${prBase}; add verbatim: ${STACKED_BASE_STATEMENT}`] : []),
+    ...(prBase !== defaultBase && !flat.includes(STACKED_BASE_STATEMENT) ? [`base is ${prBase}; add verbatim: ${STACKED_BASE_STATEMENT}`] : []),
     ...pointerProblems(body, planPrefix).map(({ line, kind }) => `body line ${line}: ${kind}`),
     ...prBodyClaimProblems(body, runsFile, facts.tree),
     ...engineeringBodyProblems(body, [runsFile?.runs, runsFile?.testRuns].flatMap(rows => Array.isArray(rows) ? rows : [])),
@@ -443,7 +510,7 @@ export function loadOpenPrs(worktree) {
 }
 
 /** The facts for the inventory's JSON, with the gates when a body or a runs file is given. */
-export function pullRequestFacts({ worktree, base, include, prs, ownBranch, ticketText, rulingsText, body, runs, commit, prBase = "main", requiredTests = [], pathCitations = [], frozenStoryMoves = [], template,
+export function pullRequestFacts({ worktree, base, include, prs, ownBranch, ticketText, rulingsText, body, runs, commit, prBase = defaultBranchName((...args) => git(worktree, args)), requiredTests = [], pathCitations = [], frozenStoryMoves = [], template,
   probeCapability = currentCapabilityProbe }) {
   return withStableSource(worktree, current => {
     const binding = runs?.source === undefined ? { testedCommit: commit, problems: [] }
@@ -453,18 +520,21 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
     const files = readDiff(worktree, base).filter((file) => include.has(file.path));
     const changed = files.map((file) => file.path);
     const bundleInputs = vibeWorkerBundleImpact(worktree, base);
-    const carriedBundleRuns = bundleInputs.length && runs?.treeEquivalentCarry
-      ? recomputedImpact(runs, worktree, testedCommit)?.allowedRuns ?? [] : [];
+    const carry = runs?.treeEquivalentCarry ? recomputedImpact(runs, worktree, testedCommit) : null;
+    const carriedBundleRuns = carry?.allowedRuns ?? [];
     const bundleProblem = bundleBuildEvidenceProblem(bundleInputs, runs, current,
       row => carriedBundleRuns.some(carried => isDeepStrictEqual(carried, row)));
     const { contracts, refusals } = contractChanges(files, prRules(worktree).refusalPaths);
     const areas = sessionAreas(worktree);
+    const kinds = validationKinds(worktree, base);
+    const changedTests = runs === undefined ? null : changedTestLanes(worktree, base);
     const facts = {
       pathCitations,
       frozenStoryMoves,
       serverOnly: !changed.some((file) => isUiFile(file, areas)),
-      requiredLanes: requiredLanes(changed, [], areas),
+      requiredLanes: requiredLanes(changed, [], areas, kinds),
       bundleInputs,
+      ...(carry ? { laneCarry: carry.carried ?? [], laneCarryTestPlan: laneCarryTestPlan(carry.carried ?? []) } : {}),
       assertionChanges: assertionChanges(files, {
         readBase: (file) => committedFile(worktree, base, file).toString("utf8"),
         readHead: (file) => regularTestText(worktree, file),
@@ -480,7 +550,8 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
       ...facts,
       ...(body === undefined ? {} : { prBodyProblems: [
         ...settlementProblems(body, settlementSources(worktree)),
-        ...bodyProblems(body, { ...facts, tree: currentPrTreeFacts(worktree, base, current.head) }, files, prBase, template ?? readTemplate(worktree, base), runs, sessionLocalPlanPrefix(worktree)),
+        ...bodyProblems(body, { ...facts, tree: currentPrTreeFacts(worktree, base, current.head) }, files, prBase, template ?? readTemplate(worktree, base), runs, sessionLocalPlanPrefix(worktree),
+          defaultBranchName((...args) => git(worktree, args))),
         ...(runs === undefined ? [] : knownMainFailureProblems(body, runs)),
         ...(/^\s*(?:[-*]\s+)?Fix surface:/m.test(body) ? surfaceFixProblems(body, files, {
           head: (file) => proofSourceAt(worktree, file), headFiles: readGitInventory(worktree, ["ls-files", "-z"]).trim().split("\0"),
@@ -494,8 +565,10 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
           scopeAuthority: SCOPED_CORPUS_AUTHORITY,
           readSource: file => proofSourceAt(worktree, file), probeCapability, currentCommit: commit,
           requiredTests, ticketText, rulingsText }),
-        ...ciCheckProblems(runs, changed, testedCommit),
-        ...pathWorkflowProblems(runs, changed, workflowsAt(worktree, current.head), testedCommit),
+        ...(changedTests ? [] : [
+          ...ciCheckProblems(runs, changed, testedCommit),
+          ...pathWorkflowProblems(runs, changed, workflowsAt(worktree, current.head), testedCommit),
+        ]),
       ] }),
     };
   });
@@ -535,7 +608,11 @@ export function capabilityProbeProblems(evidence, worktree, commit, probeCapabil
     .filter((run) => run?.status === "not-run" && typeof run.path === "string" && isE2ePath(run.path));
   if (carried.length === 0) return [];
   const recorded = evidence?.e2eCapability;
-  const remote = typeof recorded?.host === "string" && recorded.host !== hostname();
+  const hasRunnerIdentity = recorded?.host !== undefined || recorded?.machineId !== undefined;
+  if (hasRunnerIdentity && !isMachineId(recorded.machineId)) return ["E2E capability evidence is missing a machine ID; rerun the capability probe on its runner"];
+  const localId = hasRunnerIdentity ? currentMachineId() : null;
+  if (hasRunnerIdentity && !localId) return ["could not identify the local machine to verify the E2E capability probe"];
+  const remote = hasRunnerIdentity && recorded.machineId !== localId;
   const gitTree = commit && (remote || recorded?.probedCommit !== commit) ? treeOf(worktree, commit) : null;
   if (!commit || (recorded?.probedCommit !== commit && !boundProbeCommit(recorded, commit, gitTree))) return ["E2E capability probe is not bound to the final committed HEAD"];
   let current;
@@ -544,7 +621,7 @@ export function capabilityProbeProblems(evidence, worktree, commit, probeCapabil
       probeScript: recorded.probeScript, gitTree } } : { worktree, commit: currentCommit });
   } catch { return ["current E2E capability probe could not be verified; do not carry specs to CI"]; }
   const fresh = remote ? current?.host === recorded.host && Boolean(gitTree) && current.gitTree === gitTree : current?.probedCommit === currentCommit;
-  if (!current?.container || !current.desktopHarness || !fresh) {
+  if (!current?.container || !current.desktopHarness || !fresh || (hasRunnerIdentity && current.machineId !== recorded.machineId)) {
     return ["current E2E capability probe is incomplete; do not carry specs to CI"];
   }
   const named = recorded.container;
@@ -614,20 +691,27 @@ export function prEvidenceValidationProblems(evidence, commit, options = {}) {
   const readCandidates = options.readCandidates ?? (worktree ? file => {
     try { return readFileSync(path.join(worktree, file), "utf8"); } catch { return null; }
   } : readSource);
-  const specs = (Array.isArray(evidence?.targetedInventory?.entries) ? evidence.targetedInventory.entries : [])
-    .filter(entry => entry?.kind === "e2e").map(entry => entry.path);
   const ruling = targetedTestsRuling(evidence, options);
   const testRuns = Array.isArray(evidence?.testRuns) ? evidence.testRuns : [];
   const inventoryTests = (Array.isArray(evidence?.targetedInventory?.entries) ? evidence.targetedInventory.entries : [])
     .filter((entry) => testRuns.some((run) => run?.path === entry?.path && run.status === "passed" && run.commit === (entry.resultCommit ?? commit))).length;
   const rules = prRules(worktree ?? null);
+  let base = options.scopeBase;
+  if (worktree && !base) {
+    try { base = proofCorpusBase(worktree); } catch { /* Scope problems above cover an unavailable base. */ }
+  }
+  const kinds = validationKinds(worktree, base);
+  const changedTests = base ? changedTestLanes(worktree, base) : null;
+  const retired = retiredDeletionPaths(files, worktree);
+  const specs = (Array.isArray(evidence?.targetedInventory?.entries) ? evidence.targetedInventory.entries : [])
+    .filter(entry => entry?.kind === "e2e" && !retired.has(entry.path)).map(entry => entry.path);
   return [
     ...ruling.problems,
     ...(ruling.id && inventoryTests === 0 ? [`targeted-tests ruling ${ruling.id} needs at least one targeted inventory test that passed on the published commit`] : []),
-    ...evidenceProblems(evidence, files.map(file => file.path), commit, worktree, ruling.id),
-    ...selectionProblems(evidence, files, options.requiredTests ?? [], commit, rules, ruling.id, worktree),
+    ...evidenceProblems(evidence, files.map(file => file.path), commit, worktree, ruling.id, kinds),
+    ...selectionProblems(evidence, files, options.requiredTests ?? [], commit, rules, ruling.id, worktree, retired, kinds, changedTests),
     ...targetedEvidenceProblems(evidence, commit, worktree, receiptDir, ruling.id,
-      mustRunTests(options.requiredTests ?? [], files), [rules.graphSelector].filter(Boolean)),
+      mustRunTests(options.requiredTests ?? [], files), [rules.graphSelector].filter(Boolean), retired, changedTests),
     ...tierEvidenceProblems(evidence?.e2eCapability, specs),
     ...sourceProblems,
     ...scopeProblems,
@@ -635,6 +719,12 @@ export function prEvidenceValidationProblems(evidence, commit, options = {}) {
     ...testIntegrityProblems(evidence, files, readSource, commit, receiptDir, readCandidates),
     ...capabilityProbeProblems(evidence, worktree, commit, probeCapability, currentCommit),
   ];
+}
+
+/** Read source-aware facts when the caller owns the checkout and comparison base. */
+function validationKinds(worktree, base) {
+  if (!worktree || !base) return null;
+  try { return validationDiff(worktree, base).byPath; } catch { return null; }
 }
 
 /**
@@ -675,7 +765,8 @@ function gh(args) {
  * the branch may instead have a `not-run` row naming the ruling. A `worktree`
  * lets a spec left to CI bind by the head's Git tree to a probe from the host that ran it.
  */
-export function selectionProblems(runsFile, files, requiredTests, commit, rules = GENERIC_PR_RULES, rulingId = null, worktree = null) {
+export function selectionProblems(runsFile, files, requiredTests, commit, rules = GENERIC_PR_RULES, rulingId = null, worktree = null,
+  retiredDeletions = retiredDeletionPaths(files, worktree), kinds, changedTests) {
   const graphSelector = rules.graphSelector ?? GRAPH_SELECTOR;
   const graphSelectors = [...new Set([graphSelector, GRAPH_CHANGE_SELECTOR])];
   const { entries: selection, problems: shapeProblems } = readTestSelection(runsFile, [graphSelector]);
@@ -687,7 +778,8 @@ export function selectionProblems(runsFile, files, requiredTests, commit, rules 
   const coveredByWholeLane = (file) => Array.isArray(laneSelections?.[file]) && laneSelections[file].some((selected) =>
     runs.some((run) => passedOrMainPreexisting(run) && run.commit === commit && (run.lane === selected || run.command === selected)));
   const live = files.filter((file) => file.status !== "D");
-  for (const file of live.filter((entry) => SOURCE.test(entry.path) && !isTestFile(entry.path)).map((entry) => entry.path)) {
+  for (const file of live.filter((entry) => SOURCE.test(entry.path) && !isTestFile(entry.path) &&
+    kinds?.get(entry.path) !== ValidationChange.Play).map((entry) => entry.path)) {
     if (!coveredByWholeLane(file)
       && !graphSelectors.some((selector) => of(file, selector).some((entry) => entry.tests.length > 0)) && of(file, "related").length === 0) {
       problems.push(`${file}: no import selection; no graph test lookup (${graphSelector}) returned tests for it, so record the repo's related-test selection`);
@@ -698,7 +790,8 @@ export function selectionProblems(runsFile, files, requiredTests, commit, rules 
   }
   const mustRun = mustRunTests(requiredTests, files);
   const selected = new Set([
-    ...selection.filter((entry) => [...TEST_SELECTORS, graphSelector].includes(entry?.selector) && listed(entry)).flatMap((entry) => entry.tests),
+    ...(changedTests ? changedTests.map(item => item.name)
+      : selection.filter((entry) => [...TEST_SELECTORS, graphSelector].includes(entry?.selector) && listed(entry)).flatMap((entry) => entry.tests)),
     ...mustRun,
   ]);
   const inventoryEntries = Array.isArray(runsFile?.targetedInventory?.entries) ? runsFile.targetedInventory.entries : [];
@@ -713,11 +806,12 @@ export function selectionProblems(runsFile, files, requiredTests, commit, rules 
       && target(test)?.cases?.every((name) => entry.cases.includes(name)))));
   const ruled = (test) => ruledByRuling(runs, test, rulingId, commit, mustRun);
   for (const test of [...selected].sort()) {
+    if (retiredDeletions.has(test)) continue;
     if (!passed(test) && !e2eCarriedForCi(runsFile, selection, test, commit, rules, worktree) && !ruled(test)) {
       problems.push(`${test}: selected but no passing or carried run for ${commit ?? "the published commit"} in testRuns`);
     }
   }
-  for (const entry of requiredTests.filter((item) => Array.isArray(item.flagStates))) {
+  for (const entry of requiredTests.filter((item) => !retiredDeletions.has(item.path) && Array.isArray(item.flagStates))) {
     for (const flag of entry.flagStates.filter((state) => !passed(entry.path, state))) {
       problems.push(`${entry.path}: no passing run with the flag ${flag} for ${commit ?? "the published commit"} (testRuns entry with flag: "${flag}")`);
     }
@@ -773,7 +867,7 @@ function e2eCarriedForCi(evidence, selection, spec, commit, rules, worktree = nu
  * a diff-rule required test or a spec the branch edits (`mustRun`) is never
  * left this way.
  */
-export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir, rulingId = null, mustRun = new Set(), extraSelectors = []) {
+export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir, rulingId = null, mustRun = new Set(), extraSelectors = [], retiredDeletions = new Set(), changedTests = null) {
   const inventory = runsFile?.targetedInventory;
   if (!inventory || typeof inventory !== "object") return ["targeted inventory of the final committed diff is missing"];
   const { entries: selection } = readTestSelection(runsFile, extraSelectors);
@@ -786,6 +880,7 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
   const older = Boolean(commit) && (inventory.commit !== commit || laneRuns.some((run) => run?.commit && !atHead(run)));
   const recomputed = older || runsFile?.treeEquivalentCarry !== undefined ? recomputedImpact(runsFile, worktree, commit) : null;
   if (recomputed?.problem) problems.push(recomputed.problem);
+  problems.push(...(recomputed?.carryProblems ?? []));
   const impactKey = recomputed?.impact?.laneKey;
   if (inventory.actor !== "read-only") problems.push("targeted inventory must come from a read-only subagent");
   if (inventory.source !== "final-committed-diff" && !(inventory.source === "working-tree" && validSourceIdentity(runsFile?.source) && inventory.commit === runsFile.source.head)) problems.push("targeted inventory must read the final committed diff, not the plan");
@@ -794,26 +889,34 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
   }
   problems.push(...repositoryLaneReportProblems(inventory.laneReport, worktree, commit));
   const laneMatches = Array.isArray(inventory.laneReport?.matches) ? inventory.laneReport.matches : [];
-  for (const lane of laneMatches) {
+  for (const lane of changedTests ? [] : laneMatches) {
     if (!lane?.name || !lane?.command) problems.push("each matching post-merge lane needs its repository name and exact command");
-    else if (!(lane.mentionOnly === true && text(lane.notRunReason))
+    else if (!(lane.mentionOnly === true && hasEvidenceText(lane.notRunReason))
       && !runs.some((run) => run?.lane === lane.name && run.command === lane.command && leftByRuling(run, rulingId, commit))
       && !runs.some((run) => run?.lane === lane.name && run.command === lane.command
         && (!impactKey || atHead(run) || run.laneKey === impactKey || recomputed?.allowedRuns?.some(record => isDeepStrictEqual(record, run)))
-        && (!recomputed?.allowedRuns || recomputed.allowedRuns.some(record => isDeepStrictEqual(record, run)))
+        && (atHead(run) || verifiedLaneCarry(run, commit, worktree, recomputed))
         && (passedOrMainPreexisting(run) || desktopLeftForCi(run) || acceptsEngineeringLimitation(run, runsFile, worktree)))) {
-      problems.push(`lane ${lane.name}: no passing run of its lane command for changed-file scope ${impactKey ?? "missing"}; a hand-picked subset is not the lane (#9238). A lane that fails on main too is recorded with pre-pr-lanes.mjs record --result main-preexisting; only a dated human targeted-tests ruling leaves it not run`);
+      problems.push(`lane ${lane.name}: no passing run of its lane command for changed-file scope ${impactKey ?? "missing"}; a hand-picked subset is not the lane (#9238). A lane can count a verified comparison with captured main; only a dated human targeted-tests ruling leaves it not run`);
     }
   }
   if (!Array.isArray(inventory.entries) || (inventory.entries.length === 0 && !inventory.noTestsReason)) {
     problems.push("targeted inventory needs exact entries or a no-tests reason");
   }
-  const entries = Array.isArray(inventory.entries) ? inventory.entries : [];
+  const changedNames = changedTests && new Set(changedTests.map(test => test.name));
+  const entries = (Array.isArray(inventory.entries) ? inventory.entries : []).filter(entry =>
+    !changedNames || changedNames.has(entry?.path) || mustRun.has(entry?.path));
+  for (const test of changedTests ?? []) {
+    if (!entries.some(entry => entry?.path === test.name && entry.command === test.command)) {
+      problems.push(`${test.name}: targeted inventory needs the changed test's CI command: ${test.command}`);
+    }
+  }
   if (runsFile?.e2eCapability?.unavailableSpecs !== undefined && !Array.isArray(runsFile.e2eCapability.unavailableSpecs)) {
     problems.push("e2eCapability.unavailableSpecs must be an array");
   }
   const unavailable = new Set(Array.isArray(runsFile?.e2eCapability?.unavailableSpecs) ? runsFile.e2eCapability.unavailableSpecs : []);
   for (const entry of entries) {
+    if (retiredDeletions.has(entry?.path)) continue;
     if (!entry?.kind || !entry?.path || !entry?.command || !Array.isArray(entry?.cases) || entry.cases.length === 0) {
       problems.push(`targeted inventory entry for ${entry?.path ?? "unknown path"} needs kind, path, cases and exact command`);
       continue;
@@ -840,10 +943,11 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
       && run.command === entry.command && Array.isArray(run.cases) && entry.cases.every((name) => run.cases.includes(name)));
     if (!passed) problems.push(`${entry.path}: no passing targeted run with its exact cases and command on ${resultCommit}`);
   }
-  const selected = new Set(selection.flatMap((entry) => Array.isArray(entry.tests) ? entry.tests : []));
+  const selected = new Set(changedTests ? changedTests.map(item => item.name)
+    : selection.flatMap((entry) => Array.isArray(entry.tests) ? entry.tests : []));
   const inventoried = new Set(entries.map((entry) => entry?.path));
   const ruled = (test) => ruledByRuling(runs, test, rulingId, commit, mustRun);
-  for (const test of [...selected].filter(Boolean).filter((test) => !inventoried.has(test) && !ruled(test))) {
+  for (const test of [...selected].filter(Boolean).filter((test) => !retiredDeletions.has(test) && !inventoried.has(test) && !ruled(test))) {
     problems.push(`${test}: selected test is absent from the targeted inventory`);
   }
   if (!Array.isArray(runsFile?.rerunCycles)) problems.push("rerunCycles must record isolated reruns, or [] when none failed");
@@ -870,12 +974,12 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
  * and a run in that shape, or is [] with `noCiCheckReason`.
  */
 export function ciCheckProblems(runsFile, changed, commit) {
-  if (!changed.some((file) => CI_CHECK_PATH.test(file))) return [];
+  if (!changed.some(file => CI_CHECK_PATH.test(file) && validationChange(file) !== ValidationChange.Test)) return [];
   const repros = runsFile?.ciCheckRepros;
   if (!Array.isArray(repros)) return ["the diff changes a check or CI script: record ciCheckRepros from ci-job-shape.mjs (each job's tier, checkout and a passing run in that shape), or [] with noCiCheckReason"];
-  if (repros.length === 0) return text(runsFile.noCiCheckReason) ? [] : ["ciCheckRepros is empty without a noCiCheckReason"];
+  if (repros.length === 0) return hasEvidenceText(runsFile.noCiCheckReason) ? [] : ["ciCheckRepros is empty without a noCiCheckReason"];
   return repros.flatMap((repro) => {
-    if (!text(repro?.job) || !text(repro?.tier) || !text(repro?.checkout) || !text(repro?.command)) return [`ciCheckRepros entry ${repro?.job ?? "unknown"} needs job, tier, checkout and command`];
+    if (!hasEvidenceText(repro?.job) || !hasEvidenceText(repro?.tier) || !hasEvidenceText(repro?.checkout) || !hasEvidenceText(repro?.command)) return [`ciCheckRepros entry ${repro?.job ?? "unknown"} needs job, tier, checkout and command`];
     return repro.status === "passed" && repro.commit === commit ? [] : [`${repro.job}: no passing run in its CI checkout shape on ${commit}`];
   });
 }
@@ -888,7 +992,7 @@ export function ciCheckProblems(runsFile, changed, commit) {
  * in cloud validation or on the heavy host.
  */
 function desktopLeftForCi(run) {
-  return run?.status === "not-run" && isDesktopE2eLane(run.command ?? "") && text(run.reason);
+  return run?.status === "not-run" && isDesktopE2eLane(run.command ?? "") && hasEvidenceText(run.reason);
 }
 
 function acceptsEngineeringLimitation(run, evidence, worktree) {
@@ -922,10 +1026,6 @@ function finalFileHash(inventory, worktree, file) {
   return inventory.fileHashes?.[file];
 }
 
-function text(value) {
-  return typeof value === "string" && value.trim() !== "";
-}
-
 /**
  * The one session diff base for proof candidates, shared by inventory and the PR comment: the recorded
  * main-sync main, else the merge-base with the comparison branch. Inventory passes its verified remote
@@ -938,11 +1038,7 @@ export function proofCorpusBase(worktree, comparisonOperand = () => localCompari
 }
 
 function localComparisonOperand(worktree) {
-  try {
-    const configured = git(worktree, ["config", "--get", "vibe.baseRef"]);
-    if (configured) return `origin/${configured}`;
-  } catch { /* No configured base. */ }
-  try { return git(worktree, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]); } catch { return "origin/main"; }
+  return comparisonRef((...args) => git(worktree, args));
 }
 
 /** The PR evidence rules (`data.recipes.prEvidence`) of the provider `binding` binds, or GENERIC_PR_RULES. */
@@ -957,6 +1053,13 @@ export function prRules(worktree) {
 }
 
 /** The tests no ruling may leave not run: the diff rules' required tests and every spec the branch edits. */
+/** Only whole-file retirements corroborated by the current diff can waive a selected run. */
+function retiredDeletionPaths(files, worktree) {
+  if (!worktree || !files.some(file => file.status === "D")) return new Set();
+  const retired = wholeRetiredTestPaths(readRetiredTests(worktree));
+  return new Set(files.filter(file => file.status === "D" && retired.has(file.path)).map(file => file.path));
+}
+
 function mustRunTests(requiredTests, files) {
   return new Set([...requiredTests.map((entry) => entry.path),
     ...files.filter((file) => file.status !== "D" && TEST_SPEC_PATTERN.test(file.path)).map((file) => file.path)]);
@@ -967,37 +1070,9 @@ function ruledByRuling(runs, test, rulingId, commit, mustRun) {
   return !mustRun.has(test) && runs.some((run) => run?.path === test && leftByRuling(run, rulingId, commit));
 }
 
-// A step that is exactly a dependency install or tool setup checks nothing; one that reads `${{ }}` expressions or the
-// runner's files cannot run locally as written.
-const SETUP_COMMAND = /^(?:corepack\s+enable|(?:pnpm|npm|yarn|bun)\s+(?:install|ci|i|fetch|setup)|uv\s+(?:sync|pip\s+install)|pip\s+install|npx\s+playwright\s+install)(?=\s|$)[^\n;&|]*$/;
-const RUNNER_BOUND = /\$\{?(?:GITHUB|RUNNER)_[A-Z_]+|\$\{\{/;
-
 /** The session's own branch names: the local branch and the origin branch it is set to push to, when that name differs. */
 export function ownBranches(worktree, branch) {
   return new Set([branch, upstreamBranchName(worktree, branch)].filter(Boolean));
-}
-
-/**
- * A pull_request workflow whose path filter the diff satisfies runs in CI whatever the repository's lane selector names.
- * Every run step of its jobs that can run on a passing pull request needs a passing (or main-preexisting) run of exactly
- * that command on the tested commit, so no preparing step can stand in for the check; only an exact install is exempt.
- * A step that cannot run locally as written (it reads `${{ }}` expressions or the runner's files), or a job with no run
- * step, may instead carry a `not-run` row on the tested commit naming the command (or `<workflow> job <job>`) with its
- * reason, so the gap stays visible. The declared workflow lane source is checked lane by lane elsewhere.
- */
-export function pathWorkflowProblems(runsFile, changed, workflows, commit) {
-  const declared = runsFile?.targetedInventory?.laneReport?.source?.path;
-  const onCommit = [...(runsFile?.runs ?? []), ...(runsFile?.testRuns ?? [])].filter((run) => Boolean(commit) && run?.commit === commit);
-  const ran = new Set(onCommit.filter(passedOrMainPreexisting).map((run) => run.command).filter(text).map((command) => command.trim()));
-  const leftNotRun = new Set(onCommit.filter((run) => run.status === "not-run" && text(run.reason)).map((run) => run.command).filter(text).map((command) => command.trim()));
-  return pathFilteredPullRequestWorkflows(workflows.filter((workflow) => workflow.path !== declared), changed)
-    .flatMap((workflow) => workflow.jobChecks.flatMap(({ job, command }) => {
-      const name = command ?? `${workflow.path} job ${job}`;
-      if (command !== null && SETUP_COMMAND.test(command)) return [];
-      if (ran.has(name) || ((command === null || RUNNER_BOUND.test(command)) && leftNotRun.has(name))) return [];
-      const how = command === null || RUNNER_BOUND.test(command) ? "a passing run, or a not-run row with its reason," : "a passing run";
-      return [`${workflow.path} job ${job} runs on this pull request (its path filter matches ${workflow.matchedFiles.slice(0, 3).join(", ")}); record ${how} on the tested commit for \`${name}\``];
-    }));
 }
 
 /** Every workflow file under `.github/workflows` at `commit`, read strictly: a git failure throws rather than reading as none. */

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { test } from 'node:test';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { chatEnv, outsideChat, run, tempRoot } from './fleet-home-test-fixture.mjs';
 import { unbindChat } from './chat-binding.mjs';
 import { main as fleetHomeMain } from './fleet-home.mjs';
@@ -64,4 +64,52 @@ test('AC-19 resume flags a worker check whose last pass failed, with the reason'
   assert.equal(run(['start', 'wc', '--shape', 'fleet', '--home', home]).status, 0);
   writeFileSync(path.join(home, 'programs', 'wc', 'worker-check.json'), JSON.stringify({ at: new Date().toISOString(), pid: 1, intervalSeconds: 900, lastError: 'board.json is unreadable' }));
   assert.match(run(['resume', '--home', home]).stdout, /^WORKER-CHECK-FAILING\(board\.json is unreadable\): /m);
+});
+
+test('start and resume print fleetops setup for a missing directory or a stale heartbeat', (t) => {
+  const home = tempRoot(t);
+  const state = path.join(home, 'programs', 'wc', 'fleetops', 'state');
+  const resume = () => run(['resume', '--home', home]).stdout;
+  const start = run(['start', 'wc', '--shape', 'fleet', '--home', home]);
+  assert.equal(start.status, 0);
+  assert.match(start.stdout, /^FLEETOPS-MISSING\(no fleetops directory\): .*mkdir -p .*cp -n .*templates\/assignment.md.*fleetops-monitor\.py.*--dry-run --show.*fleetops-setup\.py.*--label-prefix 'com\.vibe\.fleetops\.wc'.*--out .*LaunchAgents.*operator/m);
+  assert.match(resume(), /^FLEETOPS-MISSING\(no fleetops directory\)/m);
+  mkdirSync(state, { recursive: true });
+  assert.match(resume(), /^FLEETOPS-MISSING\(no heartbeat\)/m);
+  const beat = (secondsAgo) => writeFileSync(path.join(state, 'heartbeat.json'),
+    JSON.stringify({ last_cycle_at: new Date(Date.now() - secondsAgo * 1000).toISOString() }));
+  beat(301);
+  assert.match(resume(), /^FLEETOPS-MISSING\(stale heartbeat\)/m);
+  beat(60);
+  assert.doesNotMatch(resume(), /FLEETOPS-MISSING/);
+});
+
+test('resume scopes legacy LaunchAgents to the program and identifies recorded fleetops teammates', (t) => {
+  const home = tempRoot(t);
+  const user = tempRoot(t);
+  const env = { HOME: user };
+  const program = path.join(home, 'programs', 'wc');
+  const fleetops = path.join(program, 'fleetops');
+  const agents = path.join(user, 'Library', 'LaunchAgents');
+  assert.equal(run(['start', 'wc', '--shape', 'fleet', '--home', home], env).status, 0);
+  mkdirSync(agents, { recursive: true });
+  const resume = () => run(['resume', '--home', home], env);
+  const plist = (label, script, dir) => writeFileSync(path.join(agents, `${label}.plist`), `<?xml version="1.0"?>
+<plist version="1.0"><dict><key>Label</key><string>${label}</string><key>ProgramArguments</key><array>
+<string>python3</string><string>${script}/fleetops-monitor.py</string><string>${dir}</string>
+</array></dict></plist>`);
+  const label = 'com.existing.fleetops.wc.monitor';
+  plist('com.existing.fleetops.other.monitor', '/old/bin', path.join(home, 'programs', 'other', 'fleetops'));
+  plist(label, path.join(fleetops, 'bin'), fleetops);
+  assert.doesNotMatch(resume().stdout, /FLEETOPS-LEGACY/);
+  plist(label, '/old/bin', fleetops);
+  const legacy = resume();
+  assert.equal(legacy.status, 0);
+  assert.match(legacy.stdout, /^FLEETOPS-LEGACY\(com\.existing\.fleetops\.wc\.monitor\.plist\): .*--label-prefix 'com\.existing\.fleetops\.wc'.*operator reload/m);
+  plist(label, path.join(fleetops, 'bin'), fleetops);
+  const ledger = path.join(program, 'helpers.json');
+  writeFileSync(ledger, JSON.stringify({ fleetops: { startedAt: new Date().toISOString() } }));
+  assert.match(resume().stdout, /^FLEETOPS-LEGACY\(standing fleetops teammate\)/m);
+  writeFileSync(ledger, JSON.stringify({ fleetops: { startedAt: 'then', stoppedAt: 'now' } }));
+  assert.doesNotMatch(resume().stdout, /FLEETOPS-LEGACY/);
 });

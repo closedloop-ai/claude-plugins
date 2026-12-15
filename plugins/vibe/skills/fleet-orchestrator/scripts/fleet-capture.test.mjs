@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { alive, fixture, HAS_MAC_BASH32, pinMacBash, remoteConfig, startFleet, TIMEOUT, waitFor } from './fleet-test-support.mjs';
 import { bindProvider, copyVibe } from '../../vibe/scripts/test-fixtures.mjs';
+import { assertPolicyAdvisory } from '../../vibe/scripts/policy-refusal-guard-test-support.mjs';
 
 /** A fleet fixture whose node runs capture-guard.mjs for real, with a capture worktree cloned from a bare origin. */
 function captureFixture() {
   const f = fixture();
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*capture-guard.mjs|*capture-command.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *e2e-lock.mjs) [[ "$2" == intent || "$2" == stack-intent ]] && exec ${JSON.stringify(process.execPath)} "$@"; if [ "$2" = run ]; then echo "fixture-stack-acquired $*"; while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; [ "$#" -gt 1 ] || exit 64; shift; exec "$@"; fi;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*heavy-payload.mjs|*fleet-remote-evidence.mjs|*capture-guard.mjs|*capture-command.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *e2e-lock.mjs) [[ "$2" == intent || "$2" == stack-intent ]] && exec ${JSON.stringify(process.execPath)} "$@"; if [ "$2" = run ]; then echo "fixture-stack-acquired $*"; while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; [ "$#" -gt 1 ] || exit 64; shift; exec "$@"; fi;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const git = (cwd, ...args) => {
     const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
@@ -33,11 +34,11 @@ function captureFixture() {
   const entries = () => JSON.parse(readFileSync(join(f.orch, 'captures', 'ISS-1.json'), 'utf8')).captures;
   // A capture's ticket is a tracker ticket only with a tracker bound, so the lead runs bound to the provider this repository ships.
   const home = join(f.root, 'home');
-  const bound = { HOME: home, ...bindProvider(home) };
+  const bound = { ...f.bound, HOME: home, ...bindProvider(home) };
   return { ...f, wt, spec, entries, git, bound, run: (args, env = {}) => f.run(args, { ...bound, ...env }) };
 }
 
-test('AC-3 a local --capture slot refuses a main ref already captured for the ticket before any slot or command', TIMEOUT, () => {
+test('AC-3 a local --capture warns on a repeated baseline and still checks slot load', TIMEOUT, () => {
   const f = captureFixture();
   const first = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', 'touch first-ran']);
   assert.equal(first.status, 0, first.stderr);
@@ -45,11 +46,17 @@ test('AC-3 a local --capture slot refuses a main ref already captured for the ti
   assert.deepEqual(f.entries().map((entry) => [entry.status, entry.main, entry.owner]), [['ok', true, 'w1 shots']]);
   const again = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', 'touch second-ran'],
     { FLEET_TEST_LOAD: '1000' });
-  assert.equal(again.status, 79, again.stderr);
-  assert.doesNotMatch(again.stderr, /load-check/, 'the guard refuses before the load check runs');
-  assert.match(again.stderr, /^capture-guard: refused: [0-9a-f]{40} is a main commit already captured for ISS-1; reuse that baseline\./);
-  assert.equal(existsSync(join(f.wt, 'second-ran')), false, 'a refused capture never runs');
-  assert.equal(f.entries().length, 1, 'a refused capture records nothing');
+  assert.equal(again.status, 4, again.stderr);
+  const repeated = /[0-9a-f]{40} is a main commit already captured for ISS-1/;
+  assertPolicyAdvisory(again.stderr, 'CAPTURE_LIMIT', repeated, /reuse the recorded main baseline/);
+  assert.match(again.stderr, /load-check: .*over the hard ceiling/);
+  assert.equal(existsSync(join(f.wt, 'second-ran')), false, 'the hard load ceiling still holds');
+  assert.deepEqual(f.entries().map(entry => entry.status), ['ok', 'failed']);
+  const retry = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', 'touch second-ran']);
+  assert.equal(retry.status, 0, retry.stderr);
+  assertPolicyAdvisory(retry.stderr, 'CAPTURE_LIMIT', repeated, /reuse the recorded main baseline/);
+  assert.ok(existsSync(join(f.wt, 'second-ran')));
+  assert.deepEqual(f.entries().map(entry => entry.status), ['ok', 'failed', 'ok']);
   const undeclared = f.run(['local', 'slot', 'heavy', 'w1 tests', f.wt, 'bash', '-c', 'touch undeclared-ran']);
   assert.equal(undeclared.status, 0, undeclared.stderr);
   assert.ok(existsSync(join(f.wt, 'undeclared-ran')), 'a slot without --capture is unchanged');
@@ -65,26 +72,59 @@ test('a failed --capture command is recorded failed and never blocks the retry',
   assert.deepEqual(f.entries().map((entry) => entry.status), ['failed', 'ok']);
 });
 
-test('AC-4 a remote --capture slot refuses an over-budget capture before the remote slot runs', TIMEOUT, () => {
+test('an unbound writer shell can record a tracker capture through fleet.sh', TIMEOUT, () => {
+  const f = captureFixture();
+  const result = f.run(['local', 'slot', 'heavy', 'w1', f.wt, '--capture', f.spec({}), 'true'],
+    { CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: '' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(f.entries().map(entry => entry.status), ['ok']);
+});
+
+test('a local capture closes Codex positional prompt stdin and preserves explicit stdin', { timeout: 180_000 }, async (t) => {
+  for (const slot of ['quick', 'heavy']) {
+    const variants = [
+      [['-mexample', 'Review the logs'], false],
+      [['-mexample', '-'], true],
+      [['-mexample', 'resume', '--last', 'Review the logs'], false],
+      [['resume', 'saved-session', '-'], true],
+      [['-i', 'one.png', 'two.png', '--', 'Review the logs'], false],
+      [['--image', 'one.png', 'two.png'], true],
+      [['--image=one.png', 'Review the logs'], false],
+      [['-ione.png', 'Review the logs'], false],
+      [['Review the logs'], false, ['-i', 'one.png', 'two.png', '-C', '.']],
+    ];
+    for (const [args, readsInput, global = []] of variants) {
+      const f = captureFixture();
+      t.after(() => rmSync(f.root, { recursive: true, force: true }));
+      const codex = join(f.root, 'bin', 'codex');
+      writeFileSync(codex, '#!/bin/sh\ncat\n', { mode: 0o755 });
+      const run = startFleet(f, ['local', 'slot', slot, 'writer', f.wt, '--capture', f.spec({}),
+        codex, ...global, 'exec', ...args]);
+      run.child.stdin.end('input sentinel\n');
+      const result = await run.exited;
+      assert.equal(result.code, 0, result.stderr);
+      assert.equal(result.stdout.includes('input sentinel'), readsInput, `${slot} slot, ${JSON.stringify(args)}`);
+    }
+  }
+});
+
+test('AC-4 a remote --capture reports a budget warning and runs the remote slot', TIMEOUT, () => {
   const f = captureFixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
   const over = f.run(['remote', 'slot', 'heavy', 'w2 shots', f.wt, '--capture', f.spec({ pages: 25, states: 10 }), 'bash', '-c', 'touch remote-ran']);
-  assert.equal(over.status, 79, over.stderr);
-  assert.match(over.stderr, /capture-guard: refused: 25 pages x 10 states is 250 shots, over the 240 shot budget for one capture/);
-  assert.equal(existsSync(join(f.wt, 'remote-ran')), false, 'a refused capture never reaches the remote slot');
-  const lastRemoteCall = readFileSync(join(f.root, 'ssh-args'), 'utf8');
-  assert.match(lastRemoteCall, /capture-guard\.mjs(?:\\)? facts/);
-  assert.doesNotMatch(lastRemoteCall, /slot-lock\.sh/);
-  const admitted = f.run(['remote', 'slot', 'heavy', 'w2 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', 'touch remote-ran']);
-  assert.equal(admitted.status, 0, admitted.stderr);
+  assert.equal(over.status, 0, over.stderr);
+  assertPolicyAdvisory(over.stderr, 'CAPTURE_LIMIT', /25 pages x 10 states is 250 shots, over the 240 shot budget/, /capture only the reachable states/);
+  assert.match(readFileSync(join(f.root, 'ssh-args'), 'utf8'), /capture-guard\.mjs(?:\\)? mirror-main/);
   assert.ok(existsSync(join(f.wt, 'remote-ran')));
   assert.deepEqual(f.entries().map((entry) => [entry.status, entry.main]), [['ok', true]], 'the program ledger on the orchestrator host records the remote capture');
   assert.ok(Number.isInteger(f.entries()[0].seconds), 'the remote command time comes back');
   const rebaseline = f.run(['remote', 'slot', 'heavy', 'w2 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', 'true']);
-  assert.equal(rebaseline.status, 79, rebaseline.stderr);
+  assert.equal(rebaseline.status, 0, rebaseline.stderr);
+  assertPolicyAdvisory(rebaseline.stderr, 'CAPTURE_LIMIT', /main commit already captured/, /reuse the recorded main baseline/);
+  assert.deepEqual(f.entries().map((entry) => entry.status), ['ok', 'ok']);
 });
 
-test('AC-4 a fleet capture records the seconds its command ran, and the measured rate refuses a later one over 20 minutes', { timeout: 40_000 }, () => {
+test('AC-4 a fleet capture records its run time and warns when the measured rate projects over 20 minutes', { timeout: 40_000 }, () => {
   const f = captureFixture();
   f.git(f.wt, 'checkout', '-q', '-b', 'feature');
   writeFileSync(join(f.wt, 'branch.txt'), 'branch\n');
@@ -96,9 +136,10 @@ test('AC-4 a fleet capture records the seconds its command ran, and the measured
   assert.equal(entry.status, 'ok');
   assert.ok(Number.isInteger(entry.seconds) && entry.seconds >= 6, `seconds recorded: ${entry.seconds}`);
   const longer = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', f.spec({ ref: 'HEAD', pages: 21, states: 10 }), 'bash', '-c', 'touch longer-ran']);
-  assert.equal(longer.status, 79, longer.stderr);
-  assert.match(longer.stderr, /capture-guard: refused: 210 shots at \d+ s each is about \d+ minutes, over the 20 minute budget for one capture/);
-  assert.equal(existsSync(join(f.wt, 'longer-ran')), false);
+  assert.equal(longer.status, 0, longer.stderr);
+  assertPolicyAdvisory(longer.stderr, 'CAPTURE_LIMIT', /210 shots at \d+ s each is about \d+ minutes, over the 20 minute budget/, /capture only the reachable states/);
+  assert.ok(existsSync(join(f.wt, 'longer-ran')));
+  assert.deepEqual(f.entries().map((entry) => entry.status), ['ok', 'ok']);
 });
 
 async function sigtermLocalCapture(macBash) {
@@ -128,15 +169,18 @@ test('a SIGTERM to a --capture slot stops its command, frees the slot and record
 test('under macOS /bin/bash 3.2, a SIGTERM to a --capture slot stops its command, frees the slot and records the capture failed',
   { timeout: 40_000, skip: !HAS_MAC_BASH32 && 'needs macOS /bin/bash 3.2' }, () => sigtermLocalCapture(true));
 
-test('AC-3 AC-4 a fleet capture is overridden only by a ruling in the program rulings.md', { timeout: 30_000 }, () => {
+test('AC-3 AC-4 a fleet capture records an override only with a matching program ruling', { timeout: 30_000 }, () => {
   const f = captureFixture();
   assert.equal(f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', 'true']).status, 0);
   const repeat = f.spec({ override: { quote: 'retake the baseline capture' } });
-  const refusedRun = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', repeat, 'bash', '-c', 'true']);
-  assert.equal(refusedRun.status, 79, 'no rulings.md line yet');
+  const missingRuling = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', repeat, 'bash', '-c', 'true']);
+  assert.equal(missingRuling.status, 0, missingRuling.stderr);
+  assertPolicyAdvisory(missingRuling.stderr, 'CAPTURE_LIMIT', /no Ruling line naming ISS-1 matches the supplied quote/, /reuse the recorded main baseline/);
+  assert.equal(f.entries().at(-1).override, undefined);
   writeFileSync(join(f.orch, 'rulings.md'), '- Ruling 2026-11-13 (operator): "retake the baseline capture" ISS-1 capture-guard override: baseline\n');
   const allowed = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--capture', repeat, 'bash', '-c', 'true']);
   assert.equal(allowed.status, 0, allowed.stderr);
+  assert.doesNotMatch(allowed.stderr, /CAPTURE_LIMIT/);
   assert.equal(f.entries().at(-1).override.rulings, 'rulings.md');
 });
 
@@ -208,13 +252,18 @@ test('a SIGTERM before the remote slot starts keeps it from starting and records
 test('a remote capture whose command ignores the stop and exits 0 is recorded ok', { timeout: 40_000 }, async () => {
   const f = captureFixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const wrapperStopped = join(f.root, 'wrapper-stopped');
+  writeFileSync(join(f.root, 'fixture-desktop-harness', 'dbus-run-session'),
+    `#!/usr/bin/env bash\nshift\ntrap 'touch "${wrapperStopped}"; exit 143' TERM\n"$@" &\nwait "$!"\n`);
   const pidFile = join(f.root, 'stubborn.pid');
-  const run = startFleet(f, ['remote', 'slot', 'heavy', 'w2 shots', f.wt, '--capture', f.spec({}), 'bash', '-c', `trap '' TERM; echo $$ > ${pidFile}; sleep 2; exit 0`]);
+  const run = startFleet(f, ['remote', 'slot', 'heavy', 'w2 shots', f.wt, '--capture', f.spec({}), 'bash', '-c',
+    `trap '' TERM; echo $$ > ${pidFile}; end=$((SECONDS+15)); while [ ! -e "${wrapperStopped}" ]; do ((SECONDS < end)) || exit 9; sleep 0.05; done; exit 0`]);
   await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim() !== '');
   assert.ok(run.child.pid > 1);
   run.child.kill('SIGTERM');
-  const { code } = await run.exited;
-  assert.equal(code, 0, 'the real remote exit is recorded, not an assumed failure');
+  const { code, stderr } = await run.exited;
+  assert.ok(existsSync(wrapperStopped), stderr);
+  assert.equal(code, 0, `the real remote exit is recorded, not an assumed failure: ${stderr}`);
   assert.deepEqual(f.entries().map((entry) => entry.status), ['ok']);
 });
 
@@ -246,7 +295,7 @@ test('--capture and --containerized-e2e-build are accepted in either order', TIM
     const spec = f.spec({});
     const args = flags.map((flag) => flag ?? spec);
     const ran = join(f.wt, 'ordered-ran');
-    const result = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, ...args, 'bash', '-c', `touch ${ran}`]);
+    const result = f.run(['local', 'slot', 'heavy', 'w1 shots', f.wt, '--expected-head', spawnSync('git', ['-C', f.wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), ...args, 'bash', '-c', `touch ${ran}`]);
     assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr}`);
     assert.ok(existsSync(ran), `${args.join(' ')}: the command ran`);
     assert.ok(f.argv(result).some((arg) => arg.endsWith('e2e-lock.mjs')), `${args.join(' ')}: the disk preflight ran`);
@@ -272,7 +321,7 @@ test("fleet routes the committed pnpm container entry through one shared lease",
   assert.equal(spawnSync("git", ["-c","user.name=test","-c","user.email=fixture.invalid","commit","-qm","fixture"], {cwd:f.wt}).status,0);
   const fake = join(f.root, "bin", "pnpm");
   writeFileSync(fake, "#!/bin/sh\necho fixture-pnpm-payload\n", {mode:0o755});
-  const result = f.run(["local","slot","heavy","guide",f.wt,"--capture",f.spec({}),"pnpm","--workspace-root","run","e2e:containerized","--","--list"]);
+  const result = f.run(["local","slot","heavy","guide",f.wt,"--expected-head",spawnSync('git', ['-C', f.wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(),"--capture",f.spec({}),"pnpm","--workspace-root","run","e2e:containerized","--","--list"]);
   assert.equal(result.status,0,result.stderr);
   assert.equal(result.stdout.match(/fixture-stack-acquired/g)?.length,1,result.stdout);
   assert.match(result.stdout,/--ticket ISS-1 --/);
@@ -292,13 +341,13 @@ test("ordinary fleet slot refuses a provider stack harness when the machine hold
   writeFileSync(adapter,`import {e2eLockCli} from ${JSON.stringify(entry)};const [action,...args]=process.argv.slice(2);await e2eLockCli(action==="run"?[action,"--wait-seconds","0",...args]:[action,...args],${JSON.stringify(slot)});`);
   const node=join(f.root,"bin","node");
   writeFileSync(node,readFileSync(node,"utf8").replace("case \"$1\" in",`if [[ "$1" == *e2e-lock.mjs ]]; then shift; exec ${JSON.stringify(process.execPath)} ${JSON.stringify(adapter)} "$@"; fi\ncase "$1" in`));
-  const result=f.run(["local","slot","heavy","guide",f.wt,"--stack-ticket","fixture-ticket",runner]);
+  const result=f.run(["local","slot","heavy","guide",f.wt,"--expected-head",spawnSync('git', ['-C', f.wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(),"--stack-ticket","fixture-ticket",runner],{SLOT_LOCK_STACK_WAIT_SECONDS:"1"});
   assert.notEqual(result.status,0);
   assert.match(result.stdout+result.stderr,/fixture-machine-holder/);
   assert.equal(existsSync(marker),false);
   const pnpm=join(f.root,"bin","pnpm");
   writeFileSync(pnpm,"#!/bin/sh\ntouch payload-ran\n",{mode:0o755});
-  const control=(mode,explicit=false)=>f.run(["local","slot","heavy","guide",f.wt,"--stack-ticket","fixture-ticket","pnpm",...(explicit?["run"]:[]),"control","up","web","--stack",mode]);
+  const control=(mode,explicit=false)=>f.run(["local","slot","heavy","guide",f.wt,"--expected-head",spawnSync('git', ['-C', f.wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim(),"--stack-ticket","fixture-ticket","pnpm",...(explicit?["run"]:[]),"control","up","web","--stack",mode],{SLOT_LOCK_STACK_WAIT_SECONDS:"1"});
   const explicit=control("compose",true);
   assert.notEqual(explicit.status,0);
   assert.match(explicit.stdout+explicit.stderr,/fixture-machine-holder/);

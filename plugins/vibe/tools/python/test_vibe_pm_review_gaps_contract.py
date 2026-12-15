@@ -177,14 +177,15 @@ def test_changes_on_a_vibe_pull_request_use_impact_scoped_rechecks_under_iss_134
     assert "unless they are asking for changes on the pull request it opened: then follow section 10" in flat(skill_split.read(HANDOFF_SKILL))
 
 
-def test_vibe_offers_a_handed_off_session_back_only_for_changes_on_its_pull_request() -> None:
+def test_vibe_can_resume_a_handed_off_session_for_pull_request_fixes() -> None:
     start = section(skill_split.read(VIBE_SKILL), "## 2. Start or resume")
     assert_all(start, (
         "Asking for changes on the pull request vibe opened for them (\"please fix the review comments\") is a resume too.",
         "The one exception: the person asks for changes on the pull request vibe opened for them",
         "through the handoff skill's \"Changes on the open pull request\"",
         "the pull request body is refreshed from the session record",
-        "each review thread is answered with the fixing commit and resolved once fixed",
+        "each review thread is answered with the fixing commit and resolved once its fix is verified",
+        "Apply the same process to each new thread.",
     ))
 
 

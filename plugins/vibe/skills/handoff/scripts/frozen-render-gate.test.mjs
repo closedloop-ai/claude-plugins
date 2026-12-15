@@ -8,9 +8,9 @@ import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runDiffRules, storyId } from "./diff-rules.mjs";
 import { frozenHeavySlots, frozenInputs, frozenRenders, frozenStoryFiles, rebuildStatics, selectFrozenStoryFiles } from "./frozen-render.mjs";
-import { acceptRemoteResult, frozenGate, GateExit } from "./frozen-render-gate.mjs";
+import { acceptRemoteResult, frozenComparisonBase, frozenGate, GateExit } from "./frozen-render-gate.mjs";
 import { sessionBinding } from "../../../lib/vibe/scripts/provider.mjs";
-import { BASE, BLUE, fakeBrowser, GREY, HEAD, passes, sandbox, shot } from "./frozen-render-test-fixture.mjs";
+import { BASE, BLUE, fakeBrowser, GREY, HEAD, passes, sandbox, shot, throws } from "./frozen-render-test-fixture.mjs";
 import { isFrozenStory, run } from "./diff-rules-test-fixture.mjs";
 import { bindProviderInProcess, git, makeHome } from "../../vibe/scripts/test-fixtures.mjs";
 
@@ -87,39 +87,79 @@ test("the gate prints one BLOCK line naming results.json and writes no change-lo
   assert.throws(() => readFileSync(changeLog, "utf8"), /ENOENT/);
 });
 
-test("without --base-dir the gate prepares, bootstraps and always removes its own base worktree (ISS-14395)", async (t) => {
-  const { out } = sandbox(t);
+for (const [name, headMessage, exit, reason] of [
+  ["clears color-only play differences", "\x1b[2mExpected\x1b[0m \x1b[31ma dialog\x1b[39m", GateExit.Pass,
+    "fails the same way on the base: storyThrewException fired: Expected a dialog"],
+  ["blocks genuine play differences after removing color", "\x1b[2mExpected\x1b[0m \x1b[31ma menu\x1b[39m", GateExit.Block,
+    "the failure changed: base storyThrewException fired: Expected a dialog, branch storyThrewException fired: Expected a menu"],
+]) {
+  test(`ISS-15797: the gate ${name}`, async (t) => {
+    const { out } = sandbox(t);
+    mkdirSync(out, { recursive: true });
+    const screenshot = shot(GREY);
+    const summary = await summaryFor(t, {
+      [BASE]: { "first--default": throws("Expected a dialog", screenshot) },
+      [HEAD]: { "first--default": throws(headMessage, screenshot) },
+    });
+    const result = await frozenGate({ repo: "/repo", base: "abc", baseDir: "/base", out, changeLog: path.join(out, "changes.md") }, {
+      record: () => null, select: () => [FIRST], launch: () => "launcher", compare: async () => summary,
+    });
+    assert.equal(result.exitCode, exit, summary.lines.join("\n"));
+    assert.ok(summary.lines.some((line) => line.endsWith(reason)), summary.lines.join("\n"));
+    if (exit === GateExit.Block) assert.equal(summary.blocking[0].evidence.head.play.error, "Expected a menu");
+  });
+}
+
+test("without --base-dir the gate prepares both base worktrees in private state outside Git metadata (ISS-15825)", async (t) => {
+  const { out: root } = sandbox(t);
+  const repo = path.join(root, "repo");
+  const out = path.join(repo, ".git", "vibe-frozen-render");
   mkdirSync(out, { recursive: true });
   const changeLog = path.join(out, "changes.md");
   const summary = await summaryFor(t, { [BASE]: { "first--default": passes(shot(GREY)) }, [HEAD]: { "first--default": passes(shot(GREY)) } });
   const events = [];
-  const own = path.join(out, "base-worktree");
   const dependencies = {
     record: () => null, select: () => [FIRST, SECOND], launch: () => "launcher",
     prepare: (args) => events.push(["prepare", args]),
     bootstrap: (dir) => { events.push(["bootstrap", dir]); return { status: "OK" }; },
     removeWorktree: (repo, dir) => events.push(["remove", repo, dir]),
-    compare: async (args) => { events.push(["compare", args.baseDir]); return summary; },
+    compare: async (args) => {
+      events.push(["compare", args.baseDir]);
+      await args.withCleanBase(async (dir) => events.push(["clean-main", dir]));
+      return summary;
+    },
   };
-  const result = await frozenGate({ repo: "/repo", base: "abc", out, changeLog }, dependencies);
+  const result = await frozenGate({ repo, base: "abc", out, changeLog }, dependencies);
   assert.equal(result.exitCode, GateExit.Pass, result.line);
+  const own = events[0][1].dir;
+  const main = events[3][1].dir;
+  assert.notEqual(own, main);
+  const privateRoot = path.join(fixture.home, ".codex", "vibe", "frozen-base");
+  for (const dir of [own, main]) {
+    assert.equal(path.dirname(dir), privateRoot);
+    assert.ok(!dir.split(path.sep).includes(".git"), dir);
+  }
   assert.deepEqual(events, [
-    ["prepare", { repo: "/repo", base: "abc", storyFiles: [FIRST, SECOND], dir: own }],
-    ["bootstrap", own], ["compare", own], ["remove", "/repo", own],
+    ["prepare", { repo, base: "abc", storyFiles: [FIRST, SECOND], dir: own }],
+    ["bootstrap", own], ["compare", own],
+    ["prepare", { repo, base: "abc", storyFiles: [], dir: main }],
+    ["bootstrap", main], ["clean-main", main], ["remove", repo, main], ["remove", repo, own],
   ]);
 
   events.length = 0;
-  await assert.rejects(frozenGate({ repo: "/repo", base: "abc", out, changeLog }, { ...dependencies, compare: async () => { throw new Error("render crashed"); } }), /render crashed/);
-  assert.deepEqual(events.at(-1), ["remove", "/repo", own], "a failed render still removes the base worktree");
+  await assert.rejects(frozenGate({ repo, base: "abc", out, changeLog }, { ...dependencies, compare: async () => { throw new Error("render crashed"); } }), /render crashed/);
+  assert.deepEqual(events.at(-1), ["remove", repo, events[0][1].dir], "a failed render still removes the base worktree");
 
   events.length = 0;
-  const failedBootstrap = await frozenGate({ repo: "/repo", base: "abc", out, changeLog }, { ...dependencies,
+  const failedBootstrap = await frozenGate({ repo, base: "abc", out, changeLog }, { ...dependencies,
     bootstrap: () => ({ status: "NEEDS_AGENT", reason: "pnpm install failed" }) });
   assert.deepEqual(failedBootstrap, { exitCode: GateExit.Error, line: "FROZEN ERROR the base worktree's bootstrap did not finish (NEEDS_AGENT): pnpm install failed" });
   assert.deepEqual(events.map(([name]) => name), ["prepare", "remove"]);
 
   events.length = 0;
-  await frozenGate({ repo: "/repo", base: "abc", baseDir: "/prepared", out, changeLog }, dependencies);
+  await frozenGate({ repo, base: "abc", baseDir: "/prepared", out, changeLog }, {
+    ...dependencies, compare: async (args) => { events.push(["compare", args.baseDir]); return summary; },
+  });
   assert.deepEqual(events, [["compare", "/prepared"]], "--base-dir overrides: nothing is prepared or removed");
 });
 
@@ -353,4 +393,17 @@ test("ISS-14682 AC1: the gate records an authorized frozen story move with its t
   assert.deepEqual(compared, [[SECOND]]);
   // The move is recorded once however often the gate runs.
   assert.equal(readFileSync(changeLog, "utf8").split("\n").filter((entry) => entry === line).length, 1);
+});
+
+test("frozen comparisons pin the merge base by default even when verified main has moved", (t) => {
+  const { checkout, baseSha } = run(t, { base: BASE_FILES, commit: true, head: { [COMPONENT]: "export const First = 2;\n" } });
+  const command = (...args) => git(checkout, args, fixture.home).trim();
+  const candidate = command("rev-parse", "HEAD");
+  command("checkout", "--detach", baseSha);
+  command("commit", "--allow-empty", "-m", "main moved");
+  const main = command("rev-parse", "HEAD");
+  command("checkout", "--detach", candidate);
+  const read = () => ({ ok: true, fetched: true, originMain: main });
+  assert.equal(frozenComparisonBase(checkout, undefined, read), baseSha);
+  assert.equal(frozenComparisonBase(checkout, main, read), main);
 });

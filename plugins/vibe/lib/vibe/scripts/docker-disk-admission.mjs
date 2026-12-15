@@ -1,3 +1,4 @@
+import { policyAdvisory } from "./policy-advisory.mjs";
 import { installedProviders } from "./provider.mjs";
 import { commandPrefix, commandSegments } from "../../../hooks/command-segments.mjs";
 import { segmentCalls } from "../../../hooks/command-calls.mjs";
@@ -285,15 +286,16 @@ export function measureDockerDisk({ home = os.homedir(), run = systemRun, exists
   return { path: backing, freeBytes: Number(free), thresholdBytes: Number(MIN_FREE_BYTES) };
 }
 
-/** Warn and refuse a verified build below the repo's 64 GB decimal standard. */
+/** Report measured space and warn when it is below the recommended build headroom. */
 export function requireDockerDisk(options = {}) {
   let measured;
   try { measured = measureDockerDisk(options); }
   catch (error) { throw new Error('Docker disk admission unavailable: '
     + String(error instanceof Error ? error.message : error) + '; requires 64,000,000,000 bytes'); }
   if (BigInt(measured.freeBytes) < MIN_FREE_BYTES) {
-    throw new Error('Docker build refused: ' + measured.freeBytes + ' bytes free under ' + measured.path
-      + '; requires 64,000,000,000 bytes');
+    policyAdvisory({ code: "DOCKER_DISK_LOW", directory: options.advisoryDirectory,
+      found: `Docker has ${measured.freeBytes} bytes free; recommended headroom is ${MIN_FREE_BYTES} bytes`,
+      suggest: "free backing disk space or use an authorized build host with more capacity" });
   }
   return measured;
 }

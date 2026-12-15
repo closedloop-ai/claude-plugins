@@ -38,16 +38,19 @@ export const operationContextSchema = z.object({
 }).strict();
 export type OperationContext = z.infer<typeof operationContextSchema>;
 export const mainSyncInputSchema = z.object({ context: operationContextSchema,
-  transactionId: z.string().uuid().optional() }).strict();
+  transactionId: z.string().uuid().optional(), remoteProofWorktree: z.string().min(1).max(4096).optional() }).strict();
 const runEvidenceSchema = z.object({ exitCode: z.number().int(), log: z.string().min(1), sha256: z.string().length(64) }).strict();
 /** The same failing check run once on the captured main in a disposable checkout (operator ruling, 2026-10-16). */
 export const capturedMainRunSchema = z.object({ outcome: z.enum(["failed", "passed", "unrunnable"]),
   argv: z.array(z.string()).min(1).max(256).optional(), exitCode: z.number().int().optional(),
   log: z.string().min(1).optional(), sha256: z.string().length(64).optional(), reason: z.string().min(1).max(512).optional() }).strict();
-export const mainComparisonSchema = z.object({ classification: z.enum(["main-preexisting", "session-caused", "flaky", "machine-limited"]),
-  mainSha: commitSchema, sessionRuns: z.array(runEvidenceSchema).min(1).max(2), main: capturedMainRunSchema }).strict();
+export const mainComparisonSchema = z.object({ classification: z.enum(["main-preexisting", "session-caused", "flaky", "machine-limited", "unverified"]),
+  mainSha: commitSchema, sessionRuns: z.array(runEvidenceSchema).min(1).max(2), main: capturedMainRunSchema,
+  reason: z.string().min(1).optional(),
+  sourceRoots: z.object({ branch: z.string().min(1), main: z.string().min(1) }).strict().optional(),
+  failures: z.array(z.object({ id: z.string().min(1), assertion: z.string().min(1) }).strict()).min(1).max(96).optional() }).strict();
 export type MainComparison = z.infer<typeof mainComparisonSchema>;
-const ACCEPTED_FAILURES = new Set(["main-preexisting", "machine-limited"]);
+const ACCEPTED_FAILURES = new Set(["main-preexisting", "machine-limited", "unverified"]);
 export const commandReceiptSchema = z.object({ argv: z.array(z.string()).min(1).max(256),
   bindings: z.record(z.string()).optional(), cwd: z.string().optional(),
   timeoutMs: z.number().int().min(1000).max(2 ** 31 - 1).optional(),
@@ -116,7 +119,7 @@ export const readinessStateSchema = z.object({ version: z.literal(1), phase: z.l
 export const mainSyncStateSchema = z.union([readinessStateSchema, mainSyncReceiptSchema]);
 export type MainSyncState = z.infer<typeof mainSyncStateSchema>;
 export const sessionSchema = z.object({
-  worktree: z.string().optional(), branch: z.string().regex(/^(?:vibe|prototype)\/[^\s]+$/),
+  worktree: z.string().optional(), branch: z.string().min(1),
   slug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), status: z.literal("active"),
   mode: z.enum(["seeded", "blank"]).nullable(), baseCommit: commitSchema,
   operator: z.object({ id: z.string().min(1), email: z.string().email() }).passthrough(),

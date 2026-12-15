@@ -309,9 +309,9 @@ test("a blocking story is rendered twice more on the base and becomes unstable o
   assert.equal(details[2].reason, "the render changed");
   // The unstable story's crop shows the base renders that differ, not the branch.
   assert.ok(existsSync(details[0].crop));
-  assert.deepEqual(Object.keys(details[2].renders), ["base", "base-again", "head", "base-confirm-1", "base-confirm-2"]);
+  assert.deepEqual(Object.keys(details[2].renders), ["base", "base-again", "head", "base-confirm-1", "base-confirm-2", "head-confirm-1", "head-confirm-2"]);
   const visits = (id) => browser.visits.filter((visit) => visit.id === id).map((visit) => visit.origin === BASE ? "base" : "head");
-  assert.deepEqual(visits("c--changed"), ["base", "head", "base", "base", "base"]);
+  assert.deepEqual(visits("c--changed"), ["base", "head", "base", "base", "base", "head", "head"]);
   assert.deepEqual(visits("d--same"), ["base", "head"]);
   assert.deepEqual(summary.blocking.map((story) => story.storyId), ["b--play", "c--changed"]);
   assert.ok(existsSync(path.join(out, "base-confirm-2", "c--changed.png")));

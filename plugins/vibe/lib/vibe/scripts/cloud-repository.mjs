@@ -57,14 +57,21 @@ export function installScript() {
   return `if ${branches.join("; elif ")}; else echo "no lockfile: no install"; fi`;
 }
 
-/** The brief's install instruction: the request's override, else the lockfile detection. */
-export function installInstruction(request) {
+/** A validated install override, or null when the shipped lockfile recipe applies. */
+export function validationInstallOverride(request) {
   if (request.install !== undefined) {
     if (typeof request.install !== "string" || !request.install.trim() || SHELL_CONTROL.test(request.install) || request.install.length > 1000) {
       throw new Error("install must be one command without shell control");
     }
-    return `Install dependencies with \`${request.install}\`.`;
+    return request.install;
   }
+  return null;
+}
+
+/** The brief's install instruction: the request's override, else the lockfile detection. */
+export function installInstruction(request) {
+  const override = validationInstallOverride(request);
+  if (override) return `Install dependencies with \`${override}\`.`;
   return `Install dependencies by running this command from the repository root after checkout, as one call, exactly as written, with nothing added to it; it picks the install from the lockfile and installs nothing when there is none: \`${installScript()}\``;
 }
 

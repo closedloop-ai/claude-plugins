@@ -1,7 +1,7 @@
 // The recorded review of a grouped unit's completed work: vibe's
 // handoff/scripts/unit-review.mjs --record writes it to the fleet program's
 // evidence directory, and this reads it for vibe's board.mjs and status-audit.mjs
-// and for the ticket status guard (hooks/unit-status-guard.mjs). A unit is not
+//. A unit is not
 // ready, closed or moved to In Review or Done until its recorded review passed
 // and covers every one of its tickets (operator ruling, 2026-11-10).
 

@@ -7,7 +7,7 @@
 3. A product question follows one shared order ending in live Asana in the
    operator's signed-in browser; public help centers are never precedent.
 4. Every vibe start checks the plugin version, asks "update or keep going" when
-   it is outdated, helps with the update and asks for a reopen, and carries on
+   it is outdated, helps refresh the updated skill in the current session, and carries on
    when the check cannot run (widened to every installed plugin in both
    harnesses by the 2026-10-27 ruling).
 5. The orchestrator offers visual QA at each visible milestone, never on a small
@@ -206,10 +206,9 @@ def test_the_version_check_runs_at_every_start_and_never_blocks() -> None:
         "\"A newer version of vibe is available (<versions>). Do you want me to update it now, or keep going with this one? Keeping going with an older version could give worse results.\"",
         "On \"keep going\", run `node scripts/plugin-version.mjs choose --choice proceed` and continue with this version.",
         "On \"update\", run `choose --choice update`, then `node scripts/plugin-version.mjs update --choice update`",
-        "Quit the ChatGPT app completely (press Cmd and Q), open it again, start a new chat and type $vibe.",
-        "Close this Claude Code session, start a new one and type /vibe:vibe.",
-        "the update is used only from a new session.",
-        "never retry it another way",
+        "run `/reload-plugins` in the same Claude Code session",
+        "reload the vibe skill in this conversation",
+        "If the thread still exposes the old plugin, refresh the Codex client and reopen the same Codex thread.",
     ))
     asked_once = section(skill_split.read(VIBE_SKILL), "### Questions are asked once")
     assert "except the startup version question, which runs once per conversation" in asked_once

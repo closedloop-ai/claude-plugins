@@ -10,9 +10,11 @@
 // (`.../migrations/20261021000000_name/migration.sql`, `.../migrations/20261021_name.sql`).
 //
 // Usage: migration-order.mjs --worktree <path> [--main <ref, default origin/main>]
-// Prints one JSON object {ok, problems}; exits 1 when a migration sorts too early.
+// Prints {ok, problems} and records migration ordering advice.
 // A missing main ref is not checked (nothing to compare against) and says so.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -33,8 +35,9 @@ export function migrationOf(file) {
 }
 
 /** Problems with the migrations `worktree`'s branch adds, against `main`. */
-export function migrationOrderProblems(worktree, main = "origin/main") {
+export function migrationOrderProblems(worktree, main) {
   const git = (args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: MAX_BUFFER, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  main ??= comparisonRef((...args) => git(args));
   try {
     git(["rev-parse", "--verify", "--quiet", `${main}^{commit}`]);
   } catch {
@@ -79,8 +82,10 @@ function main() {
     process.exit(1);
   }
   const result = migrationOrderProblems(path.resolve(values.worktree), values.main);
-  process.stdout.write(`${JSON.stringify({ ok: result.problems.length === 0, ...result }, null, 2)}\n`);
-  process.exit(result.problems.length === 0 ? 0 : 1);
+  process.stdout.write(`${JSON.stringify({ ok: result.checked && result.problems.length === 0, ...result }, null, 2)}\n`);
+  if (!result.checked || result.problems.length) policyAdvisory({ code: "MIGRATION_ORDER_UNVERIFIED", worktree: values.worktree,
+    found: result.reason ?? result.problems.join("; "),
+    suggest: "renumber branch migrations after the newest migration on main" });
 }
 
 if (isEntryPoint(import.meta.url)) {

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { verifiedCredentialLimitation } from "./engineering-limitation.mjs";
 import { readRecords } from "./pre-pr-lanes.mjs";
 import { parseLaneCheck } from "./verify-run.mjs";
+import { desktopHarnessFixture } from "./test-fixtures.mjs";
 import { bodyProblems, evidenceProblems, targetedEvidenceProblems } from "../../handoff/scripts/pr-facts.mjs";
 
 test("DT-07 F08 the lane gate and PR body share a verified engineer-only limitation; a failed run still blocks", t => {
@@ -50,7 +51,8 @@ test("DT-07 F08 the lane gate and PR body share a verified engineer-only limitat
   const targeted = () => targetedEvidenceProblems(evidence, record.head, worktree);
   assert.deepEqual(host(), []);
   assert.deepEqual(targeted(), []);
-  assert.equal(run("run", ["--command", command], { ...env, FIXTURE_TEST_TOKEN: "fixture" }).status, 1);
+  const runEnv = desktopHarnessFixture(dir, { ...env, FIXTURE_TEST_TOKEN: "fixture" });
+  assert.equal(run("run", ["--command", command], runEnv).status, 1);
   assert.equal(run("check").status, 1);
   assert.equal(verifiedCredentialLimitation(row, record.source, readRecords(worktree), worktree), false);
   assert.match(host().join(), /unfinished or failed/);

@@ -30,9 +30,8 @@
 // assigned to the user under that PRD should be grouped together and worked
 // on as one PR"); one in another repository is that repository's own unit for
 // the PRD, and the line says so, because a PR cannot span repositories. A pair that shares only history files
-// joins too, labelled `(history)`; the orchestrator may keep that pair apart
-// with an `apart` entry and its one-line reason. `apart` on any other pair is
-// refused. Tickets in different repositories never join. A ticket with an
+// joins too, labelled `(history)`. The orchestrator can keep any pair apart
+// with an `apart` entry and its one-line reason. Tickets in different repositories never join. A ticket with an
 // unmet blocker outside its unit stays separate and is printed BLOCKED; a
 // blocker inside the unit is built in order on the same branch (cl-sweep
 // references/feature-units.md, `scheduled_in_unit`).
@@ -58,7 +57,7 @@
 //   OVERLAP <unit> <unit>: two in-flight units are related; give one owner or a merge order
 // Exits 0. Malformed input exits 2.
 //
-// `pr-check` exits 1 until the PR body names every ticket of the unit: the handoff gate's member rule.
+// `pr-check` advises on every unit ticket missing from the PR title and body.
 // board.mjs status prints `unitMemberProblems`: UNIT-MEMBERS-UNRECORDED for a
 // local writer whose vibe session has not recorded every other ticket of its
 // unit as a member, and UNIT-MEMBERS-UNCHECKED when that cannot be read (a
@@ -66,19 +65,20 @@
 // A new unit takes the name of its first ticket; when a closed unit already
 // has that name, it gets the next free `<name>#<n>`.
 
+import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { requirementsKey, trackerKey } from "../../vibe/scripts/tracker-key.mjs";
+import { requirementsKey, workItem } from "../../vibe/scripts/tracker-key.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
-const { memberNameProblems } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
+const { memberNameProblems } = await vibeCore("lib/handoff/scripts/ticket-names.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 // The bound tracker's ticket key; ticket units exist only with a tracker bound.
-const slugPattern = () => new RegExp(`^${trackerKey()}$`);
+const slugPattern = workItem;
 const requirementsPattern = () => new RegExp(`^${requirementsKey()}$`);
 
 /** The board's open units (closed ones are finished), its writer rows, and every unit name already used. */
@@ -106,6 +106,17 @@ export function openUnits(units) {
   return Object.fromEntries(Object.entries(units).filter(([, unit]) => !unit.closed));
 }
 
+/** Repository identity for board records and grouping candidates. */
+export function repositoryKey(repo) {
+  return typeof repo === "string" && /^[\w.-]+\/[\w.-]+$/.test(repo.trim()) ? repo.trim().toLowerCase() : null;
+}
+
+/** An existing PR fixes a unit's repository. Otherwise use its recorded unit or writer scope. */
+export function unitRepository(unit, writer = {}) {
+  const writerRepo = repositoryKey(writer.repo);
+  return (writer.pr && writerRepo) || repositoryKey(unit.repo) || writerRepo;
+}
+
 /** Why two tickets are related, strongest evidence first, or an empty list. */
 export function joinReasons(a, b, collisions = []) {
   const reasons = [];
@@ -126,22 +137,28 @@ export function joinReasons(a, b, collisions = []) {
 }
 
 /** Groups the candidates against the in-flight units; pure. */
-export function groupTickets(candidates, units = {}, takenNames = Object.keys(units)) {
+export function groupTickets(candidates, recordedUnits = {}, takenNames = Object.keys(recordedUnits), writers = {}) {
   const tickets = validTickets(candidates);
   const collisions = candidates.collisions ?? [];
   // A ticket assigned to someone else never joins a unit; it is only reported as related.
   const foreign = tickets.filter((ticket) => ticket.operatorAssigned === false);
   const bySlug = new Map(tickets.filter((ticket) => ticket.operatorAssigned !== false).map((ticket) => [ticket.slug, ticket]));
   const unitOf = new Map();
-  for (const [name, unit] of Object.entries(units)) {
-    for (const slug of unit.tickets ?? []) {
+  const candidateRepos = new Map(tickets.map(({ slug, repo }) => [slug, repositoryKey(repo)]));
+  const units = {};
+  for (const [name, unit] of Object.entries(recordedUnits)) {
+    const repo = unitRepository(unit, writers[unit.writer]);
+    const members = (unit.tickets ?? []).filter(slug => !repo || !candidateRepos.has(slug) || candidateRepos.get(slug) === repo);
+    if (members.length === 0) continue;
+    units[name] = { ...unit, tickets: members };
+    for (const slug of members) {
       unitOf.set(slug, name);
-      if (!bySlug.has(slug)) bySlug.set(slug, { slug, repo: unit.repo ?? null, files: [], historyFiles: [], surfaces: [], blockers: [] });
+      if (!bySlug.has(slug)) bySlug.set(slug, { slug, repo, files: [], historyFiles: [], surfaces: [], blockers: [] });
     }
   }
   const all = [...bySlug.values()];
   const apart = apartPairs(candidates, [...all, ...foreign], collisions);
-  const related = (a, b) => (a.repo === b.repo ? joinReasons(a, b, collisions) : []);
+  const related = (a, b) => (repositoryKey(a.repo) && repositoryKey(a.repo) === repositoryKey(b.repo) ? joinReasons(a, b, collisions) : []);
   const edges = [];
   for (let i = 0; i < all.length; i += 1) {
     for (let j = i + 1; j < all.length; j += 1) {
@@ -240,14 +257,14 @@ export function validTickets(candidates, ticketPattern = slugPattern()) {
   return candidates.tickets.map((ticket) => {
     if (!ticketPattern.test(ticket?.slug ?? "")) throw new Error(`candidate ${JSON.stringify(ticket?.slug)} is not a ticket slug`);
     const slug = ticket.slug;
-    if (typeof ticket.repo !== "string" || !ticket.repo.includes("/")) throw new Error(`${slug} needs its repo as <owner>/<repo>`);
+    if (!repositoryKey(ticket.repo)) throw new Error(`${slug} needs its repo as <owner>/<repo>`);
     if (seen.has(slug)) throw new Error(`${slug} is listed twice`);
     for (const key of ["files", "historyFiles", "surfaces"]) {
       if (ticket[key] !== undefined && (!Array.isArray(ticket[key]) || ticket[key].some((entry) => typeof entry !== "string" || !entry))) {
         throw new Error(`${slug} needs ${key} as an array of strings`);
       }
     }
-    if (ticket.blockers !== undefined && (!Array.isArray(ticket.blockers) || ticket.blockers.some((blocker) => !slugPattern().test(blocker?.slug ?? "") || typeof blocker.met !== "boolean"))) {
+    if (ticket.blockers !== undefined && (!Array.isArray(ticket.blockers) || ticket.blockers.some((blocker) => !ticketPattern.test(blocker?.slug ?? "") || typeof blocker.met !== "boolean"))) {
       throw new Error(`${slug} needs blockers as an array of {"slug", "met": true|false}`);
     }
     if (ticket.prd !== undefined && !requirementsPattern().test(ticket.prd ?? "")) throw new Error(`${slug} names prd ${JSON.stringify(ticket.prd)}, not a requirements document key`);
@@ -262,18 +279,14 @@ function pairKey(a, b) {
   return [a, b].sort().join(">");
 }
 
-/** Pairs the orchestrator kept apart; only a related pair, and only one related by history alone, may be. */
+/** Record the orchestrator's grouping decision alongside the observed reasons to join. */
 function apartPairs(candidates, all, collisions) {
   const bySlug = new Map(all.map((ticket) => [ticket.slug, ticket]));
   const pairs = new Map();
   for (const entry of candidates.apart ?? []) {
     const [a, b] = [bySlug.get(entry?.a), bySlug.get(entry?.b)];
     if (!a || !b || typeof entry.reason !== "string" || !entry.reason.trim()) throw new Error("an apart entry names two candidates and its reason");
-    const reasons = a.repo === b.repo ? joinReasons(a, b, collisions) : [];
-    if (reasons.length === 0) throw new Error(`${a.slug} and ${b.slug} are not related; there is nothing to keep apart`);
-    if (!reasons.every((reason) => reason.endsWith("(history)"))) {
-      throw new Error(`${a.slug} and ${b.slug} share ${reasons[0]}; only a pair related by history alone may be kept apart`);
-    }
+    const reasons = repositoryKey(a.repo) && repositoryKey(a.repo) === repositoryKey(b.repo) ? joinReasons(a, b, collisions) : [];
     pairs.set(pairKey(a.slug, b.slug), { a: a.slug, b: b.slug, reasons, reason: entry.reason.trim() });
   }
   return pairs;
@@ -321,7 +334,7 @@ function describe(members, { bySlug, edges, unitOf, units, all, apart, blocked, 
     return { slug, unit: name, writer: units[name]?.writer, via: join.a === slug ? join.b : join.a, reasons: join.reasons };
   });
   const touching = [...apart.values()].filter((entry) => inside.has(entry.a) || inside.has(entry.b));
-  const describeApart = (entry) => `${entry.a}~${entry.b} ${entry.reasons.join(", ")}: ${entry.reason}`;
+  const describeApart = (entry) => `${[entry.a + "~" + entry.b, entry.reasons.join(", ")].filter(Boolean).join(" ")}: ${entry.reason}`;
   const keptApart = touching.filter((entry) => !(inside.has(entry.a) && inside.has(entry.b))).map(describeApart);
   const joinedThrough = touching.filter((entry) => inside.has(entry.a) && inside.has(entry.b))
     .map((entry) => `asked to keep ${entry.a} and ${entry.b} apart (${entry.reason}), but they are joined through ${joinPath(entry.a, entry.b, joins)}`);
@@ -348,14 +361,14 @@ function describe(members, { bySlug, edges, unitOf, units, all, apart, blocked, 
   return { name, writer: units[name]?.writer, tickets: members, joins, folds, overlap, inFlight: overlap.length > 0, keptApart, joinedThrough, blockedNeighbours, apartReason, prdSplits };
 }
 
-function main(argv) {
+async function main(argv) {
   const [action, ...rest] = argv;
   const { values } = parseArgs({ args: rest, options: {
     candidates: { type: "string" }, board: { type: "string" }, unit: { type: "string" }, title: { type: "string" }, "body-file": { type: "string" },
   } });
   if (action === "group" && values.candidates) {
     const board = values.board ? readBoard(values.board) : { units: {}, names: [] };
-    const grouping = groupTickets(JSON.parse(readFileSync(values.candidates, "utf8")), board.units, board.names);
+    const grouping = groupTickets(JSON.parse(readFileSync(values.candidates, "utf8")), board.units, board.names, board.writers);
     for (const line of groupLines(grouping)) process.stdout.write(`${line}\n`);
     return 0;
   }
@@ -365,14 +378,16 @@ function main(argv) {
     const problems = prNameProblems(unit, values.title, readFileSync(values["body-file"], "utf8"));
     for (const problem of problems) process.stdout.write(`${problem}\n`);
     process.stdout.write(problems.length === 0 ? `pr-check: ${values.unit} names ${unit.tickets.join(", ")}\n` : `pr-check: ${problems.length} missing\n`);
-    return problems.length === 0 ? 0 : 1;
+    if (problems.length) await deferredPolicyAdvisory({ code: "UNIT_PR_UNVERIFIED", found: problems.join('; '),
+      suggest: "name each unit ticket in the pull request title or body as shown" });
+    return 0;
   }
   throw new Error("Usage: ticket-units.mjs group --candidates <file> [--board <orchDir>] | pr-check --board <orchDir> --unit <name> --title <title> --body-file <file>");
 }
 
 if (isEntryPoint(import.meta.url)) {
   try {
-    process.exit(main(process.argv.slice(2)));
+    process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
     process.exit(failScript(error, 2));
   }

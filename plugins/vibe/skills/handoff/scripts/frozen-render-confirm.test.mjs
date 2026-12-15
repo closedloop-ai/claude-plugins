@@ -45,11 +45,21 @@ test("a branch whose failure does not reproduce still blocks when its passing re
   assert.match(story.reason, /^play PASS on the base, FAIL on the branch \(storyThrewException fired: .*\)$/);
 });
 
-test("a changed render with the base's own play outcome gets no branch confirmation renders", async (t) => {
+test("ISS-15825 a persistent pixel change blocks even when every play passes", async (t) => {
   const { summary, story, sides } = await judge(t, passes(shot(BLUE)));
   assert.equal(summary.ok, false);
-  assert.equal(story.headConfirmRenders, undefined);
-  assert.deepEqual(sides, ["base", "head", "base", "base", "base"]);
+  assert.equal(story.headConfirmRenders, CONFIRM_RENDERS);
+  assert.deepEqual(sides, ["base", "head", "base", "base", "base", "head", "head"]);
+});
+
+test("ISS-15825 a single transient branch frame clears after both head confirmations match the base", async (t) => {
+  const grey = passes(shot(GREY));
+  const blue = passes(shot(BLUE));
+  const recovered = await judge(t, [blue, grey, grey]);
+  assert.equal(recovered.summary.ok, true);
+  assert.equal(recovered.story.outcome, FrozenOutcome.Identical);
+  assert.equal(recovered.story.headConfirmRenders, CONFIRM_RENDERS);
+  assert.equal((await judge(t, [blue, grey, blue])).summary.ok, false);
 });
 test("AC-16 AC-17 AC-19 a base-only failure is retried with longer bounds and retains same-pixel evidence", async (t) => {
   const id = "a--story";

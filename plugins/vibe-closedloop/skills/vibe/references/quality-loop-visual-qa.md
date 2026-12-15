@@ -89,6 +89,9 @@ Screenshots were never a standing requirement, and nothing here adds one.
 
 At each captured width, use `captureVisualQaViewport(page, options)` from
 `lib/vibe/scripts/viewport-overflow.mjs` with the active web or Electron Page.
+Keep the tool-written `<PNG>.runtime.json` beside its PNG. Repository capture tools
+that emit `capture.json` can use that record beside the screenshot it identifies.
+The ledger checks the captured runtime before crediting the round.
 Keep each far-end PNG and its foreground coverage in the ledger. In static cells and rows, trace absolute and sr-only descendants to their
 containing block.
 
@@ -114,8 +117,7 @@ record's bytes into its witness; a later gate run that does not pass removes
 both. The merge guard reads the witness of the checkout holding the PR head
 branch, including a matching fleet writer checkout when run outside Git. The
 remote board reads that witness from its configured writer host. Both require
-the witness to bind the head, findings and dispositions. The PR-create guard's
-override path checks against its own checkout. Far-end coverage is measured only for entries the probe did
+the witness to bind the head, findings and dispositions. Far-end coverage is measured only for entries the probe did
 not block, so list a designed scroller in `horizontalScrollers` first: a
 disposition clears only the overflow refusal, and a measured blank far end
 still fails. Write dispositions before the visual QA critic's findings are
@@ -139,10 +141,11 @@ accepted; after that, any edit to the file is refused as changed evidence.
 Merging or rebasing onto main never triggers a re-baseline capture;
 differences that come from main are not reviewed as the ticket's.
 
-Before any capture of more than one state, run
+Use the fleet capture slot when working in a fleet so validation on the same host
+waits until the capture ends. Outside a fleet, before any capture of more than one state, run
 `scripts/capture-guard.mjs begin`, and `end` with the capture's exit status
-after it. It refuses a main commit already captured
-for the ticket, a second main baseline, and a capture over 240 shots or about
-20 minutes, unless an operator ruling recorded for that ticket overrides it.
-It only refuses; it never asks for a capture.
+after it. Repeat baselines and captures over 240 shots or about 20 minutes
+warn and record an advisory, and the capture continues. A matching recorded
+ruling can account for its baseline or budget finding. An unresolvable ref
+exits 79.
 <!-- end: when-to-capture -->

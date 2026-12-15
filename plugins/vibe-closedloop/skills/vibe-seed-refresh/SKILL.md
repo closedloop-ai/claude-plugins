@@ -34,8 +34,7 @@ error, then you commit again. Workers return a short status (`DONE`,
 Workers are this plugin's agents (`../../agents/<name>.md`): spawn a Codex
 subagent with the file's body as its instructions and the `model` and
 `reasoning_effort` that `node ../vibe/scripts/worker-model.mjs codex <name>`
-prints. Seed refresh has no Claude Code worker path: the vibe agent guard
-refuses these workers there. Every worker uses closedloop-graph first, per
+prints. Run seed refresh workers in Codex. Every worker uses closedloop-graph first, per
 `../vibe/references/closedloop-graph.md`; say so in each brief.
 
 | Worker | Job |

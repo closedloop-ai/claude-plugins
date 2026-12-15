@@ -499,7 +499,7 @@ test('recovers a malformed final event in the same fallback session and worktree
   assert.equal(JSON.parse(readFileSync(session, 'utf8')).callbackCorrection.status, 'corrected');
 });
 
-test('allows exactly one malformed-callback correction turn', () => {
+test('allows one malformed-callback correction turn, then warns and keeps the replacement required', () => {
   const { repo, state, fakeCodex, invocationLog } = setup();
   const session = join(state, 'session.json');
   const events = join(state, 'events.jsonl');
@@ -536,9 +536,13 @@ test('allows exactly one malformed-callback correction turn', () => {
     script, 'run', '--session-file', session, '--prompt-file', malformed,
     '--events-file', events, '--codex', fakeCodex,
   ], { encoding: 'utf8' });
-  assert.notEqual(third.status, 0);
-  assert.match(third.stderr, /correction budget is exhausted/);
-  assert.equal(readFileSync(invocationLog, 'utf8').trim().split('\n').length, before);
+  assert.equal(third.status, 0);
+  assert.match(third.stderr, /Warning \[CALLBACK_CORRECTION_EXHAUSTED\]/);
+  assert.equal(readFileSync(invocationLog, 'utf8').trim().split('\n').length, before + 1);
+  assert.equal(JSON.parse(third.stdout).event.status, 'REPLACEMENT_REQUIRED');
+  const afterThird = JSON.parse(readFileSync(session, 'utf8'));
+  assert.equal(afterThird.callbackCorrection.status, 'exhausted');
+  assert.equal(afterThird.replacementRequired.reason, 'CALLBACK_CORRECTION_EXHAUSTED');
 });
 
 test('rejects stale callbacks and replaces only a non-running generation', () => {

@@ -1,16 +1,320 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { tmpdir as osTmpDir } from "node:os";
 import test from "node:test";
-import { git, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
-import { actorNetworkEnvironment, canonicalGitTimestamp, cloudHostEnvironment, laneGroupSpawn, pinnedPnpmVersion, probeCloudHostRuntime, runLaneGroup, prepareHostChromium, reserveCloudPorts, runCloudHostPlan, hostLanesLine, hostPhaseLanes, hostResultLines, hostTimeLine, mergeHostPhases, runHostReporter, validationHostActor, writeHostRunFiles } from "./cloud-validation-host.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { git, gitEnv, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
+import { actorNetworkEnvironment, canonicalGitTimestamp, cloudHostEnvironment, laneGroupSpawn, pinnedPnpmVersion, probeCloudHostRuntime, runLaneGroup, prepareHostChromium, reserveCloudPorts, runCloudHostPlan, hostFailureLine, hostLanesLine, hostPhaseLanes, hostResultLines, hostTimeLine, mergeHostPhases, runHostReporter, validationHostActor, writeHostRunFiles } from "./cloud-validation-host.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
 
 installPnpmHelpFixture();
 
 const PASS = { exitCode: 0, stdoutTail: "ok", stderrTail: "", diagnosis: "" };
 const FAIL = { exitCode: 1, stdoutTail: "", stderrTail: "fixture failure", diagnosis: "fixture failure" };
+
+test("durations split a lane set over the background limit into ordered bounded calls", async () => {
+  const { hostLaneBatches } = await import("./cloud-host-lifecycle.mjs");
+  const { cloudHostCommands } = await import("./cloud-validation-environment.mjs");
+  const lanes = ["setup", "api", "integration", "compatibility", "typecheck", "lint"].map((name, index) =>
+    ({ name, command: "node --version", prerequisite: index === 0 }));
+  const batches = hostLaneBatches(lanes, { api: 1100, integration: 1000, compatibility: 160, typecheck: 170 });
+  assert.deepEqual(batches, [[1], [2, 3], [4], [5]]);
+  const brief = cloudHostCommands(".git/test-host.mjs", { lanes, batches }, []);
+  assert.match(brief, /node \.git\/test-host\.mjs lanes-0\nnode \.git\/test-host\.mjs lanes-1/);
+  assert.match(brief, /node \.git\/test-host\.mjs report\b/);
+  assert.match(brief, /report-interrupted/);
+});
+
+test("the batch shares a deadline and skips lanes that have no execution budget left", (t) => {
+  let now = 100;
+  const timeouts = [];
+  const lanes = ["api", "lint"].map(name => ({ name, command: "node --version" }));
+  const results = runCloudHostPlan({ ...fixture(t), lanes, uid: 1000, gid: 1000, now: () => now, deadline: 1000,
+    run(_binary, _args, options) {
+      timeouts.push(options.timeout);
+      now += 900;
+      return PASS;
+    },
+  });
+  assert.deepEqual(timeouts, [900]);
+  assert.equal(results[0].exitCode, 0);
+  assert.equal(results[1].exitCode, null);
+  assert.match(results[1].notRun, /batch reached its execution budget/);
+});
+
+test("an interrupted ordinary batch preserves its published checkpoint and leaves unrun lanes incomplete", async (t) => {
+  const { hostLaneProgress, readHostLaneProgress, recordManagedLaneStart, recordManagedLaneEnd, interruptedManagedLanes } =
+    await import("./cloud-host-lifecycle.mjs");
+  const { directory } = fixture(t);
+  const key = "a".repeat(64);
+  const lanes = ["api", "integration", "lint"].map(name => ({ name }));
+  recordManagedLaneStart(directory, "api");
+  const completed = { name: "api", exitCode: 0, seconds: 661 };
+  recordManagedLaneEnd(directory, completed);
+  recordManagedLaneStart(directory, "integration");
+  const record = hostLaneProgress(key, 0, completed);
+  assert.deepEqual(readHostLaneProgress(record + "\n" + record, key, lanes), [completed]);
+  assert.deepEqual(readHostLaneProgress(record, "b".repeat(64), lanes), []);
+  assert.deepEqual(interruptedManagedLanes(directory, lanes, []).map(({ name, exitCode, notRun }) => [name, exitCode, Boolean(notRun)]),
+    [["api", 0, false], ["integration", null, true], ["lint", null, true]]);
+});
+
+test("the runner CLI saves each batch and publishes completed lanes after a later batch stops", async (t) => {
+  const { decodeOutcomes, readOutcomeReport } = await import("./cloud-outcome-artifact.mjs");
+  const { reporterFiles } = await import("./cloud-outcome-instruction.mjs");
+  const f = makeHome("vibe-cli-batches-");
+  t.after(f.cleanup);
+  const repository = "example/widgets";
+  const { worktree, env } = reporterCheckout(f, repository);
+  env.TMPDIR = path.join(realpathSync(f.root), "cloud-tmp");
+  mkdirSync(env.TMPDIR);
+  const runner = path.join(worktree, ".git", "cloud-validation-host.mjs");
+  for (const name of ["cloud-validation-host.mjs", "file-tail.mjs", "cloud-host-lifecycle.mjs", "cloud-redaction.mjs"]) {
+    writeFileSync(path.join(worktree, ".git", name), readFileSync(new URL(name, import.meta.url)));
+  }
+  const reporterRoot = path.join(worktree, "tools", "lib", "vibe", "scripts");
+  mkdirSync(reporterRoot, { recursive: true });
+  const modules = reporterFiles();
+  for (const name of modules) writeFileSync(path.join(reporterRoot, name), readFileSync(new URL(name, import.meta.url)));
+  writeFileSync(path.join(worktree, "interrupted.mjs"), `console.log("FAIL preserves the test name\\nAssertionError: first partial failure\\nFAIL a second test\\nTypeError: second partial failure"); console.error("test failure detail"); await new Promise(resolve => setTimeout(resolve, 2500));`);
+  git(worktree, ["add", "tools", "interrupted.mjs"], f.home);
+  git(worktree, ["commit", "-m", "fixture reporter"], f.home);
+  const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "b".repeat(64);
+  const lanes = [{ name: "api", command: "node --version" }, { name: "integration", command: "node interrupted.mjs" }];
+  const plan = { commit, lanes, batches: [[0], [1]], batchKey: key,
+    reporter: { tool: commit, root: "tools", files: modules, key, repository, probe: -1, frozen: [] } };
+  const directory = path.join(env.TMPDIR, "vibe-validation-" + createHash("sha256").update(JSON.stringify(plan)).digest("hex").slice(0, 16));
+  const linux = "data:text/javascript," + encodeURIComponent('Object.defineProperty(process, "platform", { value: "linux" })');
+  const call = (phase) => spawnSync(process.execPath, ["--import", linux, runner, phase], { cwd: worktree, env, encoding: "utf8" });
+  const ok = (phase) => {
+    const result = call(phase);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  ok(JSON.stringify(plan));
+  assert.match(call("lanes-1").stderr, /wait for the previous host phase/);
+  assert.match(ok("lanes-0"), /CLOUD_HOST_LANE_FINISHED [a-f0-9]{64} 0 0 \d+/);
+  assert.match(call("lanes-0").stderr, /already started/);
+  assert.equal(readFileSync(runner + ".lanes-0.exit", "utf8"), "0\n");
+  // Kill only the fixture runner while the finite fixture lane is still executing.
+  const active = spawn(process.execPath, ["--import", linux, runner, "lanes-1"], { cwd: worktree, env, stdio: "ignore" });
+  const stopped = new Promise(resolve => active.once("exit", resolve));
+  try {
+    const manifest = path.join(directory, "lane-integration.started");
+    const deadline = Date.now() + 8000;
+    let output;
+    while (Date.now() < deadline && active.exitCode === null) {
+      if (existsSync(manifest)) {
+        const record = readFileSync(manifest, "utf8");
+        const streams = record && JSON.parse(record).streamFiles;
+        if (streams && existsSync(streams.stdout) && existsSync(streams.stderr) && readFileSync(streams.stderr, "utf8")) {
+          assert.match(streams.stdout, /\.out$/);
+          output = readFileSync(streams.stdout, "utf8");
+          break;
+        }
+      }
+      await delay(20);
+    }
+    assert.equal(active.exitCode, null, "the output is readable before the lane exits");
+    assert.match(output, /FAIL preserves the test name/);
+    assert.equal(existsSync(runner + ".lanes-1.exit"), false);
+  } finally {
+    active.kill("SIGKILL");
+    await stopped;
+  }
+  assert.match(call("report").stderr, /wait for every lane batch/);
+  const published = ok("report-interrupted");
+  const encoded = /^VIBE_OUTCOMES_V1 (\S+)(?: |$)/m.exec(published);
+  assert.ok(encoded, published);
+  const outcome = decodeOutcomes(encoded[1], { key, commit, repository, names: lanes.map(({ name }) => name), probe: -1 });
+  assert.deepEqual(outcome.lanes.map(({ exitCode }) => exitCode), [0, null]);
+  const diagnostics = / VIBE_VALIDATION_FAILURES (\S+)/.exec(published);
+  assert.ok(diagnostics, published);
+  assert.match(Buffer.from(diagnostics[1], "base64url").toString("utf8"), /FAIL preserves the test name/);
+  const recovered = readOutcomeReport(published, {}, { key, commit, repository, names: lanes.map(({ name }) => name), probe: -1 }).testFailures.lane1;
+  assert.deepEqual(recovered, { failed: 2, total: null, partial: true, truncated: false, failures: [
+    { test: "preserves the test name", error: "AssertionError: first partial failure" },
+    { test: "a second test", error: "TypeError: second partial failure" },
+  ] });
+  const record = /^CLOUD_HOST_LANES (\{.*\})$/m.exec(published);
+  assert.ok(record);
+  const { directory: saved, count } = JSON.parse(record[1]);
+  t.after(() => rmSync(saved, { recursive: true, force: true }));
+  assert.equal(count, 2);
+  const result = (index) => JSON.parse(readFileSync(path.join(saved, index + ".json"), "utf8"));
+  assert.equal(result(0).exitCode, 0);
+  assert.equal(result(1).exitCode, null);
+  assert.match(result(1).notRun, /killed or interrupted/);
+  assert.match(result(1).stdoutTail, /FAIL preserves the test name/);
+  assert.match(result(1).stderrTail, /test failure detail/);
+  assert.ok(Number.isInteger(result(1).seconds));
+  assert.match(Buffer.from(diagnostics[1], "base64url").toString("utf8"), /Elapsed: at least \d+ s/);
+  assert.match(readFileSync(path.join(saved, "1.stdout"), "utf8"), /FAIL preserves the test name/);
+  assert.match(readFileSync(path.join(saved, "1.stderr"), "utf8"), /test failure detail/);
+});
+
+test("ISS-14023 names the rejected Turbo descendant instead of the working launcher", t => {
+  const f = fixture(t);
+  const child = path.join(f.checkout, "nested-runtime");
+  const mach = Buffer.alloc(32);
+  mach.writeUInt32BE(0xfeedfacf);
+  writeFileSync(child, mach, { mode: 0o755 });
+  const trace = `55 execve("${child}", ["nested-runtime", "private argument"], 0x0) = -1 ENOEXEC (Exec format error)\n`;
+  const [result] = runCloudHostPlan({ ...f, lanes: [{ name: "test:lint", command: "pnpm test:lint" }],
+    provisioned: true, run: () => ({ ...FAIL, stderrTail: "Exec format error", execTrace: trace }) });
+  assert.match(result.diagnosis, /rejected executable.*nested-runtime.*Mach-O/);
+  assert.doesNotMatch(result.diagnosis, /private argument/);
+});
+
+test("ISS-14023 portable setup and tests carry the same non-root identity", t => {
+  const f = fixture(t);
+  const calls = [];
+  const [outcome] = runCloudHostPlan({ ...f, uid: 0, gid: 0, lanes: [{ name: "python", command: "uv run pytest" }],
+    install: "uv sync --frozen", provision: () => {}, environment: { PATH: "/usr/bin", TEST_SECRET: "private" },
+    run(command, args, options) { calls.push({ command, args, uid: options.uid, gid: options.gid, env: options.env }); return PASS; } });
+  assert.equal(outcome.exitCode, 0);
+  assert.deepEqual(calls.map(({ command, args }) => [command, args]), [["sh", ["-ec", "uv sync --frozen"]], ["uv", ["run", "pytest"]]]);
+  assert.ok(calls.every(call => call.uid === 65534 && call.gid === 65534 && call.env.TEST_SECRET === undefined));
+});
+
+/** Reporters verify the literal GitHub URL locally without inheriting hosted runner rewrites. */
+function reporterCheckout(fixture, repository) {
+  const worktree = path.join(fixture.root, "checkout");
+  const { origin } = makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/" + repository });
+  git(worktree, ["config", "--local", "--unset", `url.${origin}.insteadOf`], fixture.home);
+  const env = { ...gitEnv(fixture.home), GIT_CONFIG_GLOBAL: path.join(fixture.home, ".gitconfig"),
+    GIT_CONFIG_COUNT: "0", CLAUDE_CODE_REMOTE: "true" };
+  delete env.GIT_CONFIG_PARAMETERS;
+  return { worktree, env };
+}
+
+test("ISS-14023 ENOEXEC retains the host platform and candidate executable formats before checkout cleanup", t => {
+  const f = fixture(t);
+  const bin = path.join(f.checkout, "node_modules", ".bin");
+  mkdirSync(bin, { recursive: true });
+  const bad = path.join(bin, "pnpm");
+  writeFileSync(bad, "missing interpreter marker", { mode: 0o755 });
+  const mach = Buffer.alloc(32);
+  mach.writeUInt32BE(0xfeedfacf);
+  writeFileSync(path.join(bin, "turbo"), mach, { mode: 0o755 });
+  const pe = Buffer.alloc(68);
+  pe.writeUInt16BE(0x4d5a);
+  pe.writeUInt32LE(64, 60);
+  pe.writeUInt32BE(0x50450000, 64);
+  writeFileSync(path.join(bin, "node"), pe, { mode: 0o755 });
+  const [result] = runCloudHostPlan({ ...f, lanes: [{ name: "test:lint", command: "pnpm test:lint" }],
+    provisioned: true, environment: { PATH: bin }, run: () => ({ ...FAIL, stderrTail: "probe: Exec format error (os error 8)" }) });
+  assert.match(result.diagnosis, /CLOUD_EXEC_FORMAT.*pnpm.*unrecognized executable format/);
+  assert.ok(result.diagnosis.includes(`${process.platform}/${process.arch}`));
+  assert.match(result.diagnosis, /turbo: Mach-O/);
+  assert.match(result.diagnosis, /node: Windows PE/);
+  if (process.platform === "linux") assert.equal(result.diagnosis.match(/operating system differs from lane host/g)?.length, 2);
+});
+
+test("ISS-14023 managed ENOEXEC detection survives verbose private output and a chunk boundary", t => {
+  const host = fixture(t);
+  writeFileSync(path.join(host.checkout, "emit.cjs"), `const fs = require("node:fs");
+fs.writeSync(2, " ".repeat(65531) + "Exec format error (os error 8)\\n");
+fs.writeSync(2, "FAIL unrelated fixture postamble\\n".repeat(400));
+process.exitCode = 17;
+`);
+  const [outcome] = runCloudHostPlan({ ...host, lanes: [{ name: "verbose", command: "node emit.cjs" }] });
+  assert.equal(outcome.exitCode, 17);
+  assert.doesNotMatch(outcome.stderrTail, /Exec format error/, "the marker is absent from the original last 4 KiB");
+  assert.match(outcome.diagnosis, /^CLOUD_EXEC_FORMAT:/);
+  assert.match(readFileSync(outcome.streamFiles.stderr, "utf8"), /CLOUD_EXEC_FORMAT:/);
+});
+
+test("an untraced foreign executable is retried once and named without exposing traced arguments", t => {
+  const f = fixture(t);
+  const binary = path.join(f.checkout, "foreign.exe");
+  const pe = Buffer.alloc(68);
+  pe.write("MZ");
+  pe.writeUInt32LE(64, 60);
+  pe.write("PE\0\0", 64);
+  writeFileSync(binary, pe, { mode: 0o755 });
+  writeFileSync(path.join(f.checkout, "run.cjs"), `
+const { spawnSync } = require("node:child_process");
+require("node:fs").appendFileSync("attempts", "run\\n");
+const child = spawnSync("./foreign.exe", ["private-trace-argument"]);
+if (!child.error && child.status === 0) process.exit(0);
+console.error("Exec format error:", child.error?.message || "shell fallback");
+process.exit(17);
+`);
+  const tracer = path.join(f.checkout, "fixture-strace");
+  writeFileSync(tracer, `#!/bin/sh
+while [ "$1" != -- ]; do
+  if [ "$1" = -o ]; then trace=$2; shift; fi
+  shift
+done
+shift
+"$@"
+status=$?
+if [ -n "$trace" ]; then
+  printf '55 execve("%s/foreign.exe", ["foreign.exe", "private-trace-argument"], 0x0) = -1 ENOEXEC (Exec format error)\\n' "$PWD" >"$trace"
+fi
+exit "$status"
+`, { mode: 0o755 });
+  const traceExecutable = process.platform === "linux" && existsSync("/usr/bin/strace") ? "/usr/bin/strace" : tracer;
+  const [lane] = runCloudHostPlan({ ...f, traceExecutable, lanes: [{ name: "fixture", command: "node run.cjs" }] });
+  assert.equal(lane.exitCode, 17);
+  assert.equal(readFileSync(path.join(f.checkout, "attempts"), "utf8"), "run\nrun\n");
+  assert.match(lane.diagnosis, /CLOUD_EXEC_FORMAT.*rejected executable.*foreign\.exe: Windows PE/);
+  assert.doesNotMatch(lane.diagnosis, /private-trace-argument/);
+  assert.equal(existsSync(lane.streamFiles.stdout + ".exec-trace"), false);
+});
+
+test("ISS-14023 the machine report prioritizes a redacted executable diagnosis over ordinary failures", async t => {
+  const { execFileSync } = await import("node:child_process");
+  const { rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { fileURLToPath } = await import("node:url");
+  const { parseValidationResult } = await import("./cloud-worker.mjs");
+  const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
+  const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
+  const f = makeHome("vibe-cloud-exec-format-");
+  t.after(f.cleanup);
+  const repository = "closedloop-ai/claude-plugins";
+  const { worktree, env } = reporterCheckout(f, repository);
+  const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "a".repeat(64);
+  const request = { worktree, provider: "claude", model: "claude-sonnet-5-5", repository, branch: "main", commit,
+    lanes: [{ name: "lint", command: "node lint.cjs" }] };
+  const secret = "literal-test-secret-value";
+  const diagnosis = `CLOUD_EXEC_FORMAT: candidate pnpm /tmp/${secret}/pnpm is Mach-O`;
+  const streamFiles = { stdout: path.join(f.root, "lint.stdout"), stderr: path.join(f.root, "lint.stderr") };
+  writeFileSync(streamFiles.stdout, "FAIL another ordinary stdout fixture\n");
+  writeFileSync(streamFiles.stderr, `FAIL ordinary stderr fixture\n${diagnosis}\n`);
+  const directory = writeHostLaneFiles(realpathSync(tmpdir()), [{ name: "lint", exitCode: 1, diagnosis, streamFiles }]);
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const spec = Buffer.from(JSON.stringify({ key, commit, repository, names: ["lint"], combined: [], probe: -1, frozen: [] })).toString("base64url");
+  const report = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, directory],
+    { cwd: worktree, env: { ...env, TEST_SECRET: secret }, encoding: "utf8" });
+  const [lane] = parseValidationResult(report, request, { managedHost: true, outcomeTransport: MACHINE_OUTCOMES, requestKey: key }).lanes;
+  assert.equal(lane.exitCode, 1);
+  assert.match(lane.stderrTail, /^CLOUD_EXEC_FORMAT: candidate pnpm \/tmp\/<redacted>\/pnpm is Mach-O$/);
+  assert.doesNotMatch(report + JSON.stringify(lane), /literal-test-secret-value/);
+});
+
+test("portable Python stages root-only uv where the actor can run it", t => {
+  const f = fixture(t);
+  const privateBin = path.join(f.directory, "root-tools");
+  mkdirSync(privateBin, { mode: 0o700 });
+  const uv = path.join(privateBin, "uv");
+  writeFileSync(uv, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const calls = [];
+  runCloudHostPlan({ ...f, uid: 0, gid: 0, install: "uv sync --frozen", provision: () => {},
+    lanes: [{ name: "python", command: "uv run pytest" }], environment: { PATH: privateBin },
+    run(command, args, options) { calls.push(options.env.PATH); return PASS; } });
+  assert.equal(calls.length, 2);
+  for (const searchPath of calls) {
+    const executable = path.join(searchPath.split(path.delimiter)[0], "uv");
+    assert.notEqual(executable, uv);
+    assert.equal(readFileSync(executable, "utf8"), "#!/bin/sh\nexit 0\n");
+  }
+});
 
 function fixture(t) {
   const f = makeHome("vibe-validation-host-");
@@ -164,8 +468,8 @@ test("the nested control test gets its own loopback namespace and reports produc
 for (const scenario of [
   { name: "ip works", ipMode: 0o755, pythonExit: 1, exitCode: 0, trace: ["ip", "drop", "lane"] },
   { name: "ip cannot execute and python3 succeeds", ipMode: 0o644, pythonExit: 0, exitCode: 0, trace: ["python3", "drop", "lane"] },
-  { name: "ip cannot execute and the ioctl fails", ipMode: 0o644, pythonExit: 1, exitCode: 78, trace: ["python3"], error: /python3 loopback fallback failed/ },
-  { name: "ip cannot execute and python3 is missing", ipMode: 0o644, exitCode: 78, trace: [], error: /python3 not found/ },
+  { name: "ip cannot execute and the ioctl fails", ipMode: 0o644, pythonExit: 1, exitCode: 78, trace: ["python3"], error: /^control-lane: python3 loopback fallback failed: ioctl: Operation not permitted \(ip link set lo up failed: .*ip: Permission denied\)$/m },
+  { name: "ip cannot execute and python3 is missing", ipMode: 0o644, exitCode: 78, trace: [], error: /^control-lane: python3 not found for loopback fallback \(ip link set lo up failed: .*ip: Permission denied\)$/m },
 ]) {
   test(`ISS-15068 control namespace setup when ${scenario.name}`, t => {
     const f = fixture(t);
@@ -218,6 +522,8 @@ test("host executes quoted literal filters and the root typecheck with cloud con
 // A lane leader that ignores SIGTERM and waits on a SIGTERM-ignoring grandchild, the shape of the r17 hang
 // (pnpm waiting on its own stalled `pnpm add`).
 const HANG_LANE = `const { spawn } = require("node:child_process");
+console.log("stdout before timeout");
+console.error("stderr before timeout");
 process.on("SIGTERM", () => {});
 const child = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"], { stdio: "ignore" });
 require("node:fs").writeFileSync("grandchild.pid", String(child.pid));
@@ -234,6 +540,9 @@ test("AC-101 a lane timeout ends the lane's whole process group, its SIGTERM-ign
   t.after(()=>{ if (grandchild>1 && alive(grandchild)) process.kill(grandchild,"SIGKILL"); });
   assert.equal(outcome.exitCode,124);
   assert.match(outcome.diagnosis,/^ETIMEDOUT: the lane's process group was ended after 2 s$/);
+  assert.match(outcome.stdoutTail, /stdout before timeout/);
+  assert.match(outcome.stderrTail, /stderr before timeout/);
+  assert.ok(outcome.seconds >= 2);
   assert.ok(Date.now()-started<15_000,"the lane ends at its limit, not when its hung grandchild does");
   for (let waited=0; alive(grandchild) && waited<5000; waited+=100) await new Promise((resolve)=>setTimeout(resolve,100));
   assert.equal(alive(grandchild),false,"the SIGTERM-ignoring grandchild ended with its lane's group");
@@ -262,7 +571,11 @@ test("AC-101 the host probe runs its actor checks with node from the actor's PAT
   assert.deepEqual([calls[0].command, calls[0].args.length], ["node", 2], "the non-root check runs node from the actor's PATH");
   const control = calls.find(({ command }) => command === "unshare");
   assert.equal(control.args[control.args.indexOf("control-lane") + 1], "node", "the control namespace check execs node from the actor's PATH");
+  const pair = calls.find(({ command, args }) => command === "unshare" && args.at(-1).includes("3200"));
+  assert.match(pair.args.at(-1), /server\.listen\(\{ port, host: '::', ipv6Only: false \}/);
+  assert.match(pair.args.at(-1), /open\.push\(await bind\(port\)\);\s+open\.push\(await bind\(port \+ 1\)\);/);
   assert.equal(runtime.checks.nonRoot, true);
+  assert.equal(runtime.checks.controlPortPairs, true);
 });
 
 test("AC-101 the host probe fetches the pinned Playwright as root with the host network and the actor launches it offline; chromium1254 is the revision alone (chromium false in cse_0197q288)", (t) => {
@@ -386,15 +699,13 @@ test("ISS-14874 AC-4 a failed Chromium preflight's redacted last lines reach the
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { fileURLToPath } = await import("node:url");
-  const { makeCheckout } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
   const { parseValidationResult } = await import("./cloud-worker.mjs");
   const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
   const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
   const f = makeHome("vibe-preflight-tails-");
   t.after(f.cleanup);
-  const repository = "closedloop-ai/claude-plugins", worktree = path.join(f.root, "checkout");
-  makeCheckout({ ...f, checkout: worktree, remoteUrl: "https://github.com/" + repository });
-  git(worktree, ["config", "--unset", git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], f.home)], f.home);
+  const repository = "closedloop-ai/claude-plugins";
+  const { worktree, env } = reporterCheckout(f, repository);
   const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "c".repeat(64);
   const host = fixture(t);
   const preflight = { ...FAIL, stderrTail: ["Downloading Chromium", "proxy https://user:hunter2@proxy.invalid:3128",
@@ -408,7 +719,7 @@ test("ISS-14874 AC-4 a failed Chromium preflight's redacted last lines reach the
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const spec = Buffer.from(JSON.stringify({ key, commit, repository, names: ["browser", "unit"], combined: [], probe: -1, frozen: [] })).toString("base64url");
   const output = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, directory],
-    { cwd: worktree, env: { ...process.env, HOME: f.home, CLAUDE_CODE_REMOTE: "true" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    { cwd: worktree, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const printed = output.trim().split("\n");
   assert.match(printed[0], /^VIBE_OUTCOMES_V1 /, "the record stays first");
   assert.equal(printed.length, 2, "one failures line follows the record");
@@ -679,7 +990,7 @@ test("ISS-15038 the API test environment comes from the shipped recipe, and a re
     const [lane] = runCloudHostPlan({ checkout: path.join(root, "c"), directory: path.join(root, "w"), contract, uid: 1000, gid: 1000, provision: () => {},
       lanes: [{ name: "api", command: "pnpm --filter api test", apiTest: true }], environment: { PATH: "/bin" }, run: (...call) => { ran.push(call); return { exitCode: 0 }; } });
     assert.equal(lane.exitCode, null);
-    assert.match(lane.notRun, /declares no API test environment; run on L2/);
+    assert.match(lane.notRun, /declares no API test environment; run in the remote heavy slot/);
     assert.deepEqual(ran, []);
   } finally { cleanup(); }
 });
@@ -713,6 +1024,88 @@ test("ISS-14476 the host runner runs the shipped reporter from the exact tool co
     { ...reporter, files: [...reporter.files, "../escape.mjs"] }, { ...reporter, root: "../plugins" }, { ...reporter, key: "short" }]) {
     assert.throws(() => runHostReporter(checkout, { ...plan, reporter: bad }, lanes), /valid shipped reporter|cannot read reporter file/);
   }
+});
+
+test("ISS-14799 the managed brief's reporter publishes one exact file from a shallow checkout", async (t) => {
+  const { cloudHostInstruction } = await import("./cloud-validation-environment.mjs");
+  const { hostReporter, reporterFiles } = await import("./cloud-outcome-instruction.mjs");
+  const { artifactPointer, checkOutcomeArtifact, MISSING_RESULT_BRANCH, readOutcomeReport } = await import("./cloud-outcome-artifact.mjs");
+  const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
+  const { toolingRoot } = await import("./cloud-validation-recipes.mjs");
+  const f = makeHome("vibe-brief-publish-");
+  t.after(f.cleanup);
+  const repository = "example/widgets";
+  const remote = `ssh://git@github.com/${repository}.git`;
+  const source = path.join(f.root, "source");
+  const files = Object.fromEntries(reporterFiles().map((name) =>
+    [`${toolingRoot}/lib/vibe/scripts/${name}`, readFileSync(new URL(name, import.meta.url))]));
+  const { origin } = makeCheckout({ ...f, checkout: source, remoteUrl: remote, files });
+  git(source, ["commit", "--allow-empty", "-m", "validated"], f.home);
+  git(source, ["push", origin, "HEAD:main"], f.home);
+  const worktree = path.join(f.root, "shallow");
+  git(f.root, ["clone", "--quiet", "--depth", "1", "file://" + origin, worktree], f.home);
+  const inCloud = (...args) => git(worktree, args, f.home);
+  const inOrigin = (...args) => git(origin, args, f.home);
+  assert.equal(inCloud("rev-parse", "--is-shallow-repository"), "true");
+  inCloud("remote", "set-url", "origin", remote);
+  inCloud("remote", "set-url", "--push", "origin", origin);
+  // Keep the real GitHub-shaped fetch URL for the provenance check. Local SSH serves the bare repo's real refs.
+  writeFileSync(path.join(worktree, ".git", "fixture-upload-pack"), "#!/usr/bin/env node\n" +
+    `require("node:child_process").execFileSync("git", ["upload-pack", ${JSON.stringify(origin)}], { stdio: "inherit" });\n`,
+    { mode: 0o700 });
+
+  const commit = inCloud("rev-parse", "HEAD"), key = "a".repeat(64);
+  const tool = { commit, ref: "refs/heads/main" };
+  const lanes = ["one", "two", "three"].map((name) => ({ name, command: "node --version" }));
+  const emptyStream = path.join(f.root, "empty-stream");
+  writeFileSync(emptyStream, "");
+  const directory = writeHostLaneFiles(realpathSync(osTmpDir()), lanes.map(({ name }) => ({
+    name, exitCode: 0, stdoutTail: "", stderrTail: "", diagnosis: "",
+    streamFiles: { stdout: emptyStream, stderr: emptyStream },
+  })));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const publishFromBrief = (resultArtifact) => {
+    const request = { repository, commit, resultArtifact };
+    const brief = cloudHostInstruction({ tool, affected: [] }, {
+      lanes, commit, reporter: hostReporter(request, lanes, key),
+    });
+    const command = brief.split("\n").find((line) => /^node \.git\/[^ ]+ '\{/.test(line));
+    assert.ok(command, "the managed brief has a shell-quoted reporter plan");
+    // Let the shell parse exactly the arguments the brief hands to Node, without running host provisioning.
+    const parsed = spawnSync("bash", ["-c", 'node() { printf "%s" "$2"; }; ' + command], { encoding: "utf8" });
+    assert.equal(parsed.status, 0, parsed.stderr);
+    const plan = JSON.parse(parsed.stdout);
+    return runHostReporter(worktree, plan, directory, (binary, args, options) => spawnSync(binary, args, {
+      ...options, env: { ...gitEnv(f.home), CLAUDE_CODE_REMOTE: "true", GIT_SSH_VARIANT: "simple",
+        GIT_SSH_COMMAND: ".git/fixture-upload-pack" },
+    }));
+  };
+  const artifact = { kind: "validation-outcomes", branch: "vibe-validation-results/brief-fixture",
+    path: ".vibe-validation-outcomes-0123456789abcdef.json" };
+  const report = publishFromBrief(artifact);
+  assert.equal(report.exitCode, 0, report.stderrTail);
+  const pointer = artifactPointer(report.stdoutTail, { resultArtifact: artifact });
+  assert.ok(pointer.commit, report.stdoutTail);
+  assert.equal(inOrigin("rev-parse", "refs/heads/" + artifact.branch), pointer.commit);
+  assert.equal(inOrigin("rev-list", "--parents", "-n", "1", pointer.commit), pointer.commit + " " + commit);
+  assert.equal(inOrigin("diff-tree", "--no-commit-id", "--name-only", "-r", pointer.commit), artifact.path);
+  const bytes = inOrigin("cat-file", "blob", pointer.commit + ":" + artifact.path) + "\n";
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), pointer.sha256);
+  assert.equal(JSON.parse(bytes).version, 1);
+  assert.equal(inCloud("status", "--porcelain"), "");
+
+  const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+  const wrong = { ...artifact, branch: "refs/heads/" + artifact.branch + " ", path: artifact.path + "\t" + secret };
+  const rejected = publishFromBrief(wrong);
+  assert.equal(rejected.exitCode, 1);
+  const expected = /branch="refs\/heads\/vibe-validation-results\/brief-fixture " path="\.vibe-validation-outcomes-0123456789abcdef\.json\\t<redacted>"/;
+  assert.throws(() => checkOutcomeArtifact({ resultArtifact: wrong }), expected);
+  assert.throws(() => checkOutcomeArtifact({ resultArtifact: { ...artifact, branch: artifact.branch + "\n" } }), /\\n"/);
+  assert.ok(!rejected.stdoutTail.includes(secret));
+  assert.throws(() => readOutcomeReport(rejected.stdoutTail, { resultArtifact: artifact }, { key, names: lanes.map(({ name }) => name) },
+    () => { throw Object.assign(new Error("fixture branch missing"), { code: MISSING_RESULT_BRANCH }); }), expected);
+  assert.equal(inOrigin("for-each-ref", "--format=%(refname)", "refs/heads/vibe-validation-results"), "refs/heads/" + artifact.branch);
+  assert.equal(inOrigin("rev-parse", "refs/heads/" + artifact.branch), pointer.commit);
 });
 
 test("ISS-14476 the runner prints the reporter line before the lane pointer, so a cut tool result keeps the record", () => {
@@ -805,17 +1198,17 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { fileURLToPath } = await import("node:url");
-  const { makeCheckout } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
-  const { parseValidationResult } = await import("./cloud-worker.mjs");
+  const { parseValidationResult, validateCommit } = await import("./cloud-worker.mjs");
+  const { NO_EXECUTOR } = await import("./cloud-routines.mjs");
+  const { assertPolicyAdvisory, capturePolicyStderr } = await import("../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs");
   const { MACHINE_OUTCOMES } = await import("./cloud-outcome-artifact.mjs");
   const { hostReporter, outcomeInstruction } = await import("./cloud-outcome-instruction.mjs");
   const { cloudHostInstruction } = await import("./cloud-validation-environment.mjs");
   const { writeHostLaneFiles } = await import("./cloud-validation-host.mjs");
   const f = makeHome("vibe-host-record-read-");
   t.after(f.cleanup);
-  const repository = "closedloop-ai/claude-plugins", worktree = path.join(f.root, "checkout");
-  makeCheckout({ ...f, checkout: worktree, remoteUrl: "https://github.com/" + repository });
-  git(worktree, ["config", "--unset", git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], f.home)], f.home);
+  const repository = "closedloop-ai/claude-plugins";
+  const { worktree, env } = reporterCheckout(f, repository);
   const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "d".repeat(64);
   const request = { worktree, provider: "claude", model: "claude-opus-5-5", repository, branch: "main", commit,
     lanes: [{ name: "test-ci", command: "pnpm test:ci" }] };
@@ -829,7 +1222,7 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const spec = Buffer.from(JSON.stringify({ key, commit, repository, names: lanes.map(({ name }) => name), combined: [], probe: -1, frozen: [] })).toString("base64url");
   const record = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, directory],
-    { cwd: worktree, env: { ...process.env, HOME: f.home, CLAUDE_CODE_REMOTE: "true" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    { cwd: worktree, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   assert.match(record, /^VIBE_OUTCOMES_V1 \S+$/);
   const tool = { commit: "2fc9d54e8c726c16a042eb129f8a1e99d0ecefbe", ref: "refs/heads/main" };
   const target = path.join(worktree, ".git", `vibe-validation-host-${tool.commit}.mjs`);
@@ -851,9 +1244,56 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
     "[2026-12-02T22:03:43.839311Z] assistant: Lanes: test-ci exit 0. git status --porcelain: empty.",
   ].join("\n");
   const parse = (text) => parseValidationResult(text, request, { managedHost: true, outcomeTransport: MACHINE_OUTCOMES, requestKey: key });
-  assert.throws(() => parse(log.split("\n").filter((line) => !line.includes(`tool_result: ${printed.trim()}`)).join("\n")),
-    /requires machine outcome evidence/, "without the short read, that session's log holds no whole record");
+  const missingLog = log.split("\n").filter((line) => !line.includes(`tool_result: ${printed.trim()}`)).join("\n");
+  const stderr = capturePolicyStderr(t);
+  const missing = parse(missingLog);
+  assert.equal(missing.verification, "unverified");
+  assert.equal(missing.missingPublication, true);
+  assert.equal(missing.partial, true);
+  assert.equal(missing.passed, false);
+  assert.deepEqual(missing.lanes.map(({ name, exitCode }) => ({ name, exitCode })), [{ name: "test-ci", exitCode: null }]);
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /requires machine outcome evidence/, /rerun the missing validation/);
   const result = parse(log);
   assert.deepEqual(result.lanes.map(({ name, passed }) => ({ name, passed })), [{ name: "test-ci", passed: true }]);
   assert.equal(result.passed, true);
+
+  let launches = 0;
+  const remote = (action) => {
+    if (action === "create" || action === "update") return { trigger: { id: "routine_fixture", mcp_connections: [] } };
+    if (action === "run") return { run_id: `run-${++launches}`, session_id: `session-${launches}` };
+    if (action === "list_runs") return { data: [{ id: `run-${launches}`, session_id: `session-${launches}`, status: "completed" }] };
+    if (action === "get_run_log") return { log: missingLog + "\n[2026-12-02T22:03:50.000000Z] result: success is_error=false turns=2: Finished." };
+    assert.fail(`unexpected remote action ${action}`);
+  };
+  const retryRequest = { ...request, runtimeTool: tool, claudeEnvironment: "env_01TestRequest", pollMs: 1000 };
+  const options = { home: f.home, remote, executor: NO_EXECUTOR, sleep: async () => {},
+    toolInspector: (_worktree, _tool, inspect) => inspect(file => readFileSync(new URL(path.basename(file), import.meta.url), "utf8")) };
+  const first = await validateCommit(retryRequest, options);
+  assert.equal(first.verification, "unverified");
+  assert.equal(first.sessionId, "session-1");
+  const replacement = await validateCommit(retryRequest, options);
+  assert.equal(replacement.sessionId, "session-2");
+  assert.equal(launches, 2);
+});
+test("host failures stay visible without a reporter and remove secrets", () => {
+  assert.equal(hostFailureLine({ name: "test", exitCode: 0 }), null);
+  assert.match(hostFailureLine({ name: "control", exitCode: 78, stderrTail: "control-lane: python3 loopback fallback failed" }),
+    /^CLOUD_HOST_LANE_FAILED control \(exit 78\): control-lane: python3 loopback fallback failed$/);
+  assert.match(hostFailureLine({ name: "test", exitCode: null, notRun: "prerequisite install failed" }), /prerequisite install failed/);
+  const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+  const line = hostFailureLine({ name: "install", exitCode: 17, stderrTail: `fatal: package download failed\nGITHUB_TOKEN=${token}` });
+  assert.match(line, /fatal: package download failed/);
+  assert.ok(!line.includes(token) && !line.includes("\n") && line.length < 400);
+});
+
+test("ISS-15850 lane launch reports a real child spawn failure as exit 127", async t => {
+  const { scanText } = await import("../../../skills/vibe/scripts/policy-refusal-guard.mjs");
+  const source = readFileSync(new URL("./cloud-validation-host.mjs", import.meta.url), "utf8");
+  const group = /const LANE_GROUP = [\s\S]+?\}`;/m.exec(source)?.[0];
+  assert.ok(group);
+  assert.deepEqual(scanText("cloud-validation-host.mjs", group).filter(site => site.class === "POLICY"), []);
+  const { directory } = fixture(t);
+  const failed = runLaneGroup(path.join(directory, "missing-program"), [], { cwd: directory, encoding: "utf8" }, { timeout: 1000 });
+  assert.equal(failed.exitCode, 127);
+  assert.match(failed.stderrTail, /ENOENT/);
 });

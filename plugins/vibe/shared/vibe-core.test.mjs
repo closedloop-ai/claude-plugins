@@ -10,6 +10,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { comparePluginVersions, pluginManifest } from "./plugin-roots.mjs";
 import { VIBE_CORE_MIN, vibeCoreRoot } from "./vibe-core.mjs";
+import "../lib/vibe/scripts/test-slot-isolation.mjs";
 
 const VIBE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CORE = vibeCoreRoot();

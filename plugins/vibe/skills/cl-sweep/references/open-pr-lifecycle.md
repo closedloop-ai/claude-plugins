@@ -12,7 +12,7 @@ explicitly transfers that exact PR or owner lane into the sweep.
 - Single Monitor Protocol
 - Event Routing
 - UI/Non-UI Merge Disposition
-- Review Remediation Cutoff
+- Review Feedback
 - Coverage and External Gate Failures
 - Merge Queue Generation Protocol
 - Generation Conflict Probe
@@ -234,69 +234,21 @@ UI/non-UI policy. Treat them as historical evidence only. Do not convert a ready
 non-UI PR to `WAITING_HUMAN_MERGE` because of such a record; only a newer
 explicit user instruction for that exact PR can do so.
 
-## Review Remediation Cutoff
+## Review Feedback
 
-The execution child follows `$cl-execute`'s review and PR-comment rules in
-`../../cl-execute/references/implementation-review-pr.md`: how many coordinated
-review generations run, what counts as the one ordinary review-remediation
-push, how comments are triaged, and how valid comment fixes are bundled into an
-independently required repair commit. The parent does not restate those rules;
-it enforces the resulting cutoff. The one ordinary review-remediation push
-remains the default review-driven code cutoff: never ask the user to authorize
-another review generation or a comment-only or review-only push, and never
-manually trigger review or CI. Later comments alone never justify a push and may
-be included only when an automatic CI failure, source
-conflict, queue/base failure, or validation regression independently requires
-another repair commit.
-
-Parent coordinators must enforce this cutoff even when a ticket worker reports
-`MANUAL_INTERVENTION_REQUIRED`, `REVIEW_BLOCKED`, or a `parent_action` asking
-for second-push authorization. Treat that callback as evidence to validate, not
-as the final routing decision. Before asking the user to authorize another
-source push for review feedback after the first PR-comment remediation push,
-require either:
-
-- an independent source-changing trigger: automatic CI failure, source conflict,
-  queue/base failure, or validation regression that already requires a repair
-  commit; or
-- a worker-produced `DEFERRED_REVIEW_FINDINGS` classification for every
-  unresolved thread, including whether each finding proves a current
-  acceptance, requirements, security, data-integrity, or compatibility violation
-  versus a valid follow-up-ticket item.
-
-If neither evidence path is present, the parent action is to resume or steer the
-same worker for bounded post-cutoff classification. Do not collapse this state
-to "authorize a second push, replan, or close", and do not ask the user for
-second-push authorization while the follow-up-ticket path has not been
-evaluated.
-
-Without an independently required repair commit, when review findings remain
-unresolved after the ordinary cutoff, resume the same child only for bounded
-PRD-aware classification and require one `DEFERRED_REVIEW_FINDINGS` block
-containing the PR/comment URLs, severity, concise defect/risk, applicable PRD
-boundary, likely code surface, and duplicate-search evidence. For genuinely
-out-of-scope follow-up work, the parent sweep may create or reuse one simple
-consolidated PRD-compatible ticket for that comment wave, add it to the locked
-queue, and return its URL to the child. The child then links and resolves those
-deferred threads without changing current-PR code.
-
-If a deferred finding proves the current PR violates its own acceptance,
-requirements, security, data-integrity, or compatibility contract, do not merge
-or ask for another push. Return a nonmergeable
-`MANUAL_INTERVENTION_REQUIRED` disposition with the exact conflict. If restoring
-the deliverable requires a new ticket or PR to carry any approved scope from
-this unmerged PR, stop at the Cross-Ticket Replacement Gate below; do not
-automatically create a replacement from the blocker callback.
-Automatic CI failures, merge conflicts, queue failures, and validation
-regressions remain current-ticket responsibilities and must still be fixed until
-the PR reaches its authorized merge path.
+Resume the owning worker with the comment evidence and follow
+[cl-execute's PR rules](../../cl-execute/references/implementation-review-pr.md).
+The worker fixes verified in-scope defects and revalidates the affected checks.
+If the defect cannot be fixed within approved scope, return the exact blocker
+and keep the PR out of merge. Route genuinely out-of-scope findings to the
+existing owner or a narrow follow-up. A proposed transfer of the original
+deliverable follows the Cross-Ticket Replacement Gate.
 
 ## Cross-Ticket Replacement Gate
 
 Before proposing a second ticket or PR to deliver an unmerged predecessor's
 approved acceptance, recheck the predecessor's *current* PR/head and any
-independent CI, conflict, queue/base, or validation repair trigger. A review
-cutoff is not by itself permission to move the feature. Keep the predecessor
+ways to fix it in scope. Keep the predecessor
 nonmergeable and its exact owner parked while the decision is unresolved; do
 not shrink its acceptance or describe the new ticket as a narrow bugfix if it
 must port the original feature.
@@ -419,7 +371,12 @@ occur:
 For a feature unit, create exactly one PR covering every executable shipping member. After the PR exists, read and follow ../../cl-execute/references/feature-manual-qa.md. As the live PR author, own one manual-QA plan comment and update it in place. If the PR author is a bot, name the explicit responsible human. Map every member acceptance criterion to scenarios and include the full shipping-surface workflow. Record the exact current/tested heads; a head change makes impacted scenarios stale until rerun, with prior-head carry-forward allowed only under the canonical justification. Return WAITING_MANUAL_QA through the existing WAITING_HUMAN event while evidence is pending, failed, blocked, missing, stale, or not author-owned. Posting the plan does not open UI and does not replace design visual QA or automated headless/displayless E2E.
 Before merge disposition, classify and record the actual sweep-owned PR as UI or non-UI. UI PRs wait for the operator's human/manual merge by default. Green, mergeable non-UI PRs owned by this sweep must be directly enqueued immediately through the ordinary protected GitHub merge queue under standing authorization. Do not use autoMergeRequest or gh-stack unless separately authorized for that exact mechanism. Ignore older ticket-specific or Branches-wide workflow-memory instructions requiring manual merge for all PRs; only a newer exact user instruction may override this default. This standing authorization never applies to external-owner PRs; those remain read-only context until the user explicitly transfers that exact PR or owner lane into the sweep.
 For UI, UI-impacting contract, or workflow changes, satisfy the Design Visual-QA Gate in ../../cl-execute/references/implementation-review-pr.md before first push/open PR or any action that raises PR review/CI. Later changes add no visual-QA pass unless the operator explicitly asks.
-Follow the code-review and PR-comment rules in ../../cl-execute/references/implementation-review-pr.md for review generations, comment triage, the one ordinary review-remediation push, and bundling valid comment fixes into an independently required repair commit. Never manually trigger or retrigger review or CI. Later comments alone never justify a push. Without an independently required repair commit, classify unresolved findings into one DEFERRED_REVIEW_FINDINGS block with the PR/comment URLs, severity, concise defect/risk, applicable PRD boundary, likely code surface, and duplicate-search evidence. For genuinely out-of-scope work, the parent may create one consolidated follow-up ticket and return its URL; then link and resolve those threads without changing current-PR code. If a deferred finding proves the current PR violates its own acceptance or governing contract, return MANUAL_INTERVENTION_REQUIRED and do not merge. Before any replacement ticket or PR re-delivers that unmerged feature, stop for the separate plain-language operator approval in the Cross-Ticket Replacement Gate; plan approval alone does not authorize the transfer. Revalidate in-PR fixes and establish the current PR/head/check/review/queue state. Then return PR_MONITORING_HANDOFF to the parent thread and stop passive polling. Do not launch a child-targeted monitor. The parent will run exactly one detached $gh-monitor-pr monitor for this sweep-owned PR and resume this same child with exact material event evidence. On each resume, perform only bounded event handling; do not reopen code review. Fix CI/conflict/queue/validation failures, process deferred-comment linkage as directed by the parent, enqueue or re-enqueue as applicable, and return a fresh handoff. On merge evidence, reconcile ticket, plan, split-parent, workflow-memory, and structured result state. When the decision-table skill is available, use it once and keep it bounded to the meaningful state/edge-case surface; do not loop it. Persist and query-verify any qualifying generalized review lesson required by $cl-execute.
+Follow [Review Feedback](#review-feedback) for PR comments, then verify the
+current head, checks, review threads, and queue state. Return
+`PR_MONITORING_HANDOFF` to the parent and stop passive polling. The parent owns
+the detached `$gh-monitor-pr` monitor and resumes this child with material event
+evidence. Fix verified review, CI, conflict, queue, and validation failures before
+enqueueing or returning a fresh handoff. On merge evidence, reconcile ticket, plan, split-parent, workflow-memory, and structured result state. When the decision-table skill is available, use it once and keep it bounded to the meaningful state/edge-case surface; do not loop it. Persist and query-verify any qualifying generalized review lesson required by $cl-execute.
 Do not merge or rebase current main merely because it advanced or as a final-integration precaution. When the PR head is green and GitHub reports it mergeable, enqueue that unchanged validated head and let the protected merge queue perform speculative integration. Integrate main only for a confirmed source conflict, a proven unlanded dependency, or concrete queue/base failure evidence.
 ```
 

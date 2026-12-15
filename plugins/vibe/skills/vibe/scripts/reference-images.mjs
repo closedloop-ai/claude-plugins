@@ -26,6 +26,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { codexUserMessage } from "../../../hooks/skill-transcript.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -149,14 +150,15 @@ function claudeUserImages(item) {
 }
 
 function codexUserImages(item) {
-  const payload = item?.payload;
-  if (item?.type === "response_item" && payload?.type === "message" && payload.role === "user" && Array.isArray(payload.content)) {
-    return payload.content
+  const message = codexUserMessage(item);
+  if (message?.content) {
+    return message.content
       .filter((part) => part?.type === "input_image" && typeof part.image_url === "string")
       .map((part) => dataUrlImage(part.image_url))
       .filter(Boolean);
   }
-  if (item?.type === "event_msg" && payload?.type === "user_message") {
+  const payload = message?.event;
+  if (payload) {
     const inline = (payload.images ?? []).filter((url) => typeof url === "string").map(dataUrlImage).filter(Boolean);
     const local = (payload.local_images ?? [])
       .map((entry) => (typeof entry === "string" ? entry : entry?.path))

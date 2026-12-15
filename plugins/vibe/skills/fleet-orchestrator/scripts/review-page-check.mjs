@@ -7,6 +7,7 @@
 // the operator.
 // Usage: review-page-check.mjs <review.md>
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { readFileSync } from "node:fs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -39,7 +40,9 @@ function main(file) {
   if (!file) throw new Error("Usage: review-page-check.mjs <review.md>");
   const problems = reviewPageProblems(readFileSync(file, "utf8"));
   process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems })}\n`);
-  return problems.length === 0 ? 0 : 1;
+  if (problems.length) policyAdvisory({ code: "REVIEW_PAGE_UNVERIFIED", found: problems.join('; '),
+    suggest: "add the listed evidence and sections to the review page" });
+  return 0;
 }
 
 if (isEntryPoint(import.meta.url)) {

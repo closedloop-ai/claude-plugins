@@ -149,7 +149,7 @@ export function createPrototypeShare({
   async function share({ worktree, pollSeconds = 15, deadlineMinutes = 20, stdin }) {
     if (!useWorktree(worktree)) return { status: Status.Blocked, error: "the worktree's origin is not a GitHub repository" };
     const plans = parseJson(printedStdout(run(process.execPath, [script("local-plans.mjs"), "--worktree", worktree]), "local-plans"), {});
-    if (plans.ok !== true) return { status: Status.Blocked, problems: plans.committedLocalPlans ?? [plans.error ?? "committed local plans"] };
+    if (plans.ok !== true) return { status: Status.Blocked, problems: plans.committedLocalPlans ?? [plans.error ?? "could not verify the commit is free of private local plans"] };
     const admitted = sessions(["main-sync-share", "--worktree", worktree], { input: stdin });
     if (admitted.ok !== true) return { status: admitted.status ?? Status.Blocked, error: admitted.error ?? "main-sync-share refused" };
     if (admitted.mainSync?.alreadyPublished === true) {
@@ -163,7 +163,7 @@ export function createPrototypeShare({
     const pushed = sessions(["main-sync-push", "--worktree", worktree], { input: stdin });
     if (pushed.ok !== true) return { status: pushed.status ?? Status.Blocked, error: pushed.error ?? "main-sync-push refused" };
     const pushedAt = now();
-    const sha = stdoutOf(run("git", ["-C", worktree, "rev-parse", "HEAD"]), "git rev-parse HEAD").trim();
+    const sha = pushed.mainSync?.headSha;
     const record = sessions(["show", "--worktree", worktree]);
     const slug = (record.session ?? record).slug;
     if (!/^[0-9a-f]{40}$/.test(sha) || !slug) return { status: Status.Blocked, error: "could not read the full HEAD SHA or the session slug" };

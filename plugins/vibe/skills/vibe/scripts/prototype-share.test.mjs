@@ -51,7 +51,7 @@ function shareRoutes({ statuses = [{ state: "success", environment_url: "https:/
     ...extra,
     ["local-plans.mjs", ok({ ok: true, committedLocalPlans: [] })],
     ["main-sync-share", ok({ ok: true, mainSync: { status: "DONE" } })],
-    ["main-sync-push", ok({ ok: true, mainSync: { pushed: true } })],
+    ["main-sync-push", ok({ ok: true, mainSync: { pushed: true, headSha: SHA } })],
     ["config --get remote.origin.url", ok("git@github.com:acme/widgets.git\n")],
     ["rev-parse HEAD", ok(`${SHA}\n`)],
     ["rev-parse --absolute-git-dir", ok("/gd\n")],
@@ -72,6 +72,7 @@ test("share checks plans, admits, pushes, waits for the exact SHA's deployment a
   assert.deepEqual([...order].sort((a, b) => a - b), order);
   assert.ok(calls.find((call) => call.line.includes("main-sync-push")).options.input === "{\"ctx\":1}");
   assert.ok(calls.some((call) => call.line.includes(`repos/acme/widgets/deployments?sha=${SHA}`)));
+  assert.ok(!calls.some((call) => call.line.includes("rev-parse HEAD")), "the pushed receipt pins the SHA queried for deployment");
   assert.ok(calls.some((call) => call.line.includes("repos/acme/widgets/deployments/3/statuses")));
   const recorded = JSON.parse(written["/gd/vibe-prototype-result.json"]);
   assert.equal(recorded.deployedCommit, SHA);

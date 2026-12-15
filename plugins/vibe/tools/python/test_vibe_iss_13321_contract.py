@@ -20,6 +20,12 @@ HANDOFF = PLUGIN_ROOT / "skills" / "handoff" / "SKILL.md"
 AGENTS = PLUGIN_ROOT / "agents"
 
 
+def test_verify_worker_reports_a_failing_git_hook_as_not_ready() -> None:
+    worker = flat(skill_split.read(AGENTS / "vibe-verify-worker.md"))
+    assert "Never bypass Git hooks with `--no-verify` or `git commit -n`" in worker
+    assert "A failing hook ends the proof attempt. Report the candidate as not ready and include the hook failure" in worker
+
+
 def test_the_desktop_e2e_lane_holds_no_assignment_and_runs_off_machine_before_a_pull_request() -> None:
     handoff = flat(skill_split.read(HANDOFF))
     assert "comes back under `e2eLeftForCi` instead and does not hold it" in handoff

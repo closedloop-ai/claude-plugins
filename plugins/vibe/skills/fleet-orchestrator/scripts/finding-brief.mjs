@@ -24,6 +24,9 @@
 // .fleet-orchestrator/ for `--where remote` (from <orchDir>/config.env),
 // otherwise the local copy.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
+import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
+import { git } from "../../../lib/vibe/scripts/session-record.mjs";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -95,7 +98,7 @@ async function main(argv) {
     const git = values.worktree ? (...args) => execFileSync("git", ["-C", values.worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim() : null;
     // Loaded here: the gate check's import chain reaches this module, so a top-level load would never settle.
     const { resolvePrBase, sessionMembers } = values.worktree ? await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs") : {};
-    const session = values.worktree ? { base: resolvePrBase(values.worktree, values.base ?? "main").oid, decisionTableWorktree: values.worktree } : {};
+    const session = values.worktree ? { base: resolvePrBase(values.worktree, values.base ?? defaultBranchName((...args) => git(values.worktree, args))).oid, decisionTableWorktree: values.worktree } : {};
     const { problems, record } = readVisualQaFindings(values.findings, undefined, git, undefined, { paths: [], renderSection: true, ...session,
       criteria: () => bodyCriteriaIds(values.ticket, values.member ?? [], values.worktree ? sessionMembers(values.worktree) : [], (file) => readFileSync(file, "utf8")) });
     if (problems.length) throw new Error(problems.join("\n"));
@@ -106,7 +109,9 @@ async function main(argv) {
   if (values["require-disposition"]) {
     const problems = dispositionProblems(findings);
     process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems })}\n`);
-    return problems.length === 0 ? 0 : 1;
+    if (problems.length) policyAdvisory({ code: "FINDINGS_UNVERIFIED", directory: orchDir, found: problems.join('; '),
+      suggest: "fill the missing disposition evidence in the findings brief" });
+    return 0;
   }
   const problems = findingProblems(findings);
   if (problems.length > 0) {

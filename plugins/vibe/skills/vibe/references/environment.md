@@ -331,6 +331,14 @@ none of them is a step a worker takes by hand.
 
 ## When it fails
 
+Offload the pristine producer measurement with
+`main-sync-inputs --fleet-dir <dir> --fleet-owner <writer> --proof-worktree <tree>`.
+The lead verifies its installed package owner and outputs before recording readiness.
+
+For Claude, use `main-sync-validate --cloud-request <file>` with the issued readiness witness.
+The file supplies the exact head's `branch`, `model`, fresh `resultBranch` under `proof/`,
+and pinned `tool.ref` and `tool.commit`. Validate checks the imported report against the saved transaction and recipe.
+
 <!-- generic: build-failures -->
 - The app fails to start: `vibe-setup-worker` reads its log and reports it
   in one or two lines; a failure in the session's own change resumes the SAME

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
-  acceptCannotReproduce, acceptFeature, classifyWork, proofGateProblems, pushReadyProofProblems, readProofReceipt, recordCannotReproduce, recordCommandRun,
+  acceptCannotReproduce, acceptFeature, classifyWork, proofGateProblems, proofTicketText, readProofReceipt, recordCannotReproduce, recordCommandRun,
   recordMutationProof, recordQuotedCommand, recordReproduction, refreshProofs, TEST_RUNNERS, writeMutantInventory,
 } from "./proof-receipts.mjs";
 import { boundReviewContext } from "./review-context.mjs";
@@ -33,7 +33,7 @@ function fixture(t, { flagKeys = { surfaces: [] }, summary = "Sessions list show
   git("-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qm", "base");
   const parent = git("rev-parse", "HEAD");
   const gitDir = git("rev-parse", "--absolute-git-dir");
-  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ status: "active", ...(liveTicket ? { liveTicket } : {}), summary, ...(flagKeys ? { flagKeys } : {}) }));
+  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ status: "active", baseCommit: parent, ...(liveTicket ? { liveTicket } : {}), summary, ...(flagKeys ? { flagKeys } : {}) }));
   writeFileSync(path.join(worktree, "src", "add.mjs"), "export const add = (a, b) => a + b;\n");
   writeFileSync(path.join(worktree, "src", "add.test.mjs"), ADD_TEST);
   const evidence = (name, text) => { const file = path.join(root, name); writeFileSync(file, text); return file; };
@@ -95,7 +95,7 @@ test("AC-10 AC-2 a reproduction receipt for a different head is refused, and com
   proveAddTest(f);
   const head = f.commit();
   assert.deepEqual(gate(f), [], "ROOT committing the recorded tree keeps the receipt");
-  assert.deepEqual(gate(f, { head }), [], "push-check reads the committed tree");
+  assert.deepEqual(gate(f, { head }), [], "the committed tree has passing evidence");
   writeFileSync(path.join(f.worktree, "src", "add.mjs"), "export const add = (a, b) => b + a;\n");
   assert.ok(gate(f).includes("bug fix: the reproduction receipt covers a different head; reproduce again on this one"));
 });
@@ -694,7 +694,41 @@ test("AC-6 a mutant is credited only to the case that failed, never to a passing
   assert.equal(recordMutationProof(f.worktree, { ...sibling, case: "adds two numbers", command: "node --test src/add.test.mjs" }).mutatedExit, 1);
 });
 
-const CARD_TEST = "import { expect, test } from 'vitest';\nimport { screen } from '@testing-library/react';\ntest('renders one summary card', () => {\n  const cards = ['summary card'];\n  expect(cards).toHaveLength(1);\n});\n";
+test("ISS-15864 a changed test harness can supply its spec's mutation proof", (t) => {
+  const f = fixture(t);
+  const target = "src/__tests__/support/harness.mjs";
+  mkdirSync(path.join(f.worktree, path.dirname(target)), { recursive: true });
+  const harness = "export const add = (a, b) => a + b;\n";
+  writeFileSync(path.join(f.worktree, target), harness);
+  writeFileSync(path.join(f.worktree, "src/add.test.mjs"), ADD_TEST.replace("./add.mjs", "./__tests__/support/harness.mjs"));
+  const mutant = { path: "src/add.test.mjs", case: "adds two numbers", target,
+    mutation: "harness subtracts", find: "a + b", replace: "a - b", command: "node --test src/add.test.mjs", ...AUTHORING };
+  for (const committed of [false, true]) {
+    if (committed) f.commit();
+    assert.equal(recordMutationProof(f.worktree, mutant).restoredPass, true);
+    assert.equal(readFileSync(path.join(f.worktree, target), "utf8"), harness);
+    assert.deepEqual(gate(f, { ticketText: "" }), []);
+  }
+});
+
+test("ISS-15864 unchanged test support and changed snapshots remain ineligible targets", (t) => {
+  const f = fixture(t);
+  const support = "src/__tests__/support/harness.mjs";
+  const snapshot = "src/__tests__/support/harness.snap";
+  mkdirSync(path.join(f.worktree, path.dirname(support)), { recursive: true });
+  writeFileSync(path.join(f.worktree, support), "export const add = (a, b) => a + b;\n");
+  const baseCommit = f.commit();
+  const sessionFile = path.join(f.gitDir, "vibe-session.json");
+  writeFileSync(sessionFile, JSON.stringify({ ...JSON.parse(readFileSync(sessionFile, "utf8")), baseCommit }));
+  writeFileSync(path.join(f.worktree, snapshot), "a + b\n");
+  for (const target of [support, snapshot]) {
+    assert.throws(() => recordMutationProof(f.worktree, { path: "src/add.test.mjs", case: "adds two numbers", target,
+      mutation: "break support", find: "a + b", replace: "a - b", command: "node --test src/add.test.mjs", ...AUTHORING }),
+    /mutate the code under test/);
+  }
+});
+
+const CARD_TEST = "import { expect, test } from 'vitest';\nimport { screen } from '@testing-library/react';\ntest('renders one summary card', () => {\n  const cards = screen.queryAllByRole('article');\n  expect(cards).toHaveLength(1);\n});\n";
 
 test("AC-6 a verifier layout proof stands in only for its recomputed candidate on the tested tree", (t) => {
   const f = fixture(t, { summary: "Add a Sessions filter" });
@@ -762,7 +796,7 @@ test("AC-1 recording a reproduction or a cannot-reproduce reason marks the work 
   assert.deepEqual(gate(f, { ticketText: "" }), ["bug fix: the cannot-reproduce reason (service) has no acceptance from the operator or the fleet orchestrator (proof-receipts.mjs accept)"]);
 });
 
-test("AC-5 commands in a changed runbook need a recorded run; the push-check form reads the gate witness body", (t) => {
+test("AC-5 commands in a changed runbook and the PR body need recorded runs", (t) => {
   const f = fixture(t, { summary: "Add a Sessions filter" });
   proveAddTest(f);
   mkdirSync(path.join(f.worktree, "docs"));
@@ -772,9 +806,8 @@ test("AC-5 commands in a changed runbook need a recorded run; the push-check for
   assert.deepEqual(gate(f, { ticketText: "" }), ["operator command `node -e 'console.log(1)'` has no recorded run on this head (proof-receipts.mjs command --run <the exact text>)"]);
   recordCommandRun(f.worktree, { command: "node -e 'console.log(1)'" });
   assert.deepEqual(gate(f, { ticketText: "" }), []);
-  const body = f.evidence("body.md", "After deploy, run `node scripts/backfill.mjs --all` once.\n");
-  const witness = f.evidence("witness.json", JSON.stringify({ evidence: { body: { path: body }, ticket: { path: f.evidence("ticket.md", "## Summary\nAdd a filter.\n") } } }));
-  assert.deepEqual(pushReadyProofProblems(f.worktree, { base: f.parent, witness }),
+  const bodyText = "After deploy, run `node scripts/backfill.mjs --all` once.\n";
+  assert.deepEqual(gate(f, { ticketText: "", bodyText }),
     ["operator command `node scripts/backfill.mjs --all` has no recorded run on this head (proof-receipts.mjs command --run <the exact text>)"]);
 });
 
@@ -782,14 +815,12 @@ test("AC-1 AC-5 the gate refuses when the live ticket's body is not supplied, an
   const f = fixture(t, { summary: "Add a Sessions filter" });
   proveAddTest(f);
   assert.deepEqual(gate(f, { ticketText: undefined }), ["the live ticket ISS-1's body was not supplied (--ticket <file>); its commands and bug-report signal cannot be checked"]);
-  const body = f.evidence("body.md", "Adds the filter.\n");
   const ticket = f.evidence("ticket.md", "## Summary\nAdd an owner filter.\n");
-  const witness = (...members) => f.evidence("witness.json", JSON.stringify({ evidence: { body: { path: body }, ticket: { path: ticket }, members: members.map((file) => ({ path: file })) } }));
-  const pushCheck = (...members) => pushReadyProofProblems(f.worktree, { base: f.parent, witness: witness(...members) });
-  assert.deepEqual(pushCheck(), []);
-  assert.deepEqual(pushCheck(f.evidence("member.md", "## Rollout\n```bash\nnode -e 0\n```\n")),
+  const check = (...members) => gate(f, { bodyText: "Adds the filter.", ticketText: proofTicketText(ticket, members) });
+  assert.deepEqual(check(), []);
+  assert.deepEqual(check(f.evidence("member.md", "## Rollout\n```bash\nnode -e 0\n```\n")),
     ["operator command `node -e 0` has no recorded run on this head (proof-receipts.mjs command --run <the exact text>)"]);
-  assert.deepEqual(pushCheck(f.evidence("member-bug.md", ISS_14626)), [CLASSIFY]);
+  assert.deepEqual(check(f.evidence("member-bug.md", ISS_14626)), [CLASSIFY]);
 });
 
 test("AC-10 the CLI check exits 1 with the problems and 0 once they are met", (t) => {

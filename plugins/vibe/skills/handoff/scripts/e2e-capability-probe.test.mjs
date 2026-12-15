@@ -66,11 +66,13 @@ test("ISS-14225: a probe names the host and Git tree it ran on, and a remote re-
   const run = () => ({ status: 1, stdout: "", errorCode: "ENOENT" });
   const local = probeE2eCapability({ worktree, commit, run, diskGiB: 936, platform: "darwin", env: {} });
   assert.equal(local.host, hostname());
+  assert.match(local.machineId, /^[a-f0-9]{64}$/);
   assert.equal(local.gitTree, gitTree);
   assert.equal(local.runnerWorktree, realpathSync(worktree));
   assert.match(local.probeScript, /\/e2e-capability-probe\.mjs$/);
   const named = probeE2eCapability({ worktree, commit, run, diskGiB: 936, platform: "darwin", env: {}, host: "heavy-slot" });
   assert.equal(named.host, "heavy-slot");
+  assert.equal(named.machineId, local.machineId);
   const target = { host: "heavy-slot", runnerWorktree: "/Users/fixture/slot", probeScript: "/opt/vibe/e2e-capability-probe.mjs", gitTree };
   const asked = [];
   const reprobed = remoteCapabilityProbe(target, (request) => {

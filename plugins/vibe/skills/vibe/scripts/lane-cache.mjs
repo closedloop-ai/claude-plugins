@@ -17,6 +17,7 @@
 // This module changes no records itself: pre-pr-lanes.mjs applies it, behind
 // `check --reuse-cache`.
 
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { createHash } from "node:crypto";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
@@ -45,7 +46,7 @@ export function scopeHash(worktree, base, head = "HEAD") {
 /** The key for `command` at the worktree's HEAD, or null when the base cannot be resolved (then nothing is cached or reused). */
 export function laneKeyFor(worktree, { command, base, config = [] }) {
   try {
-    const resolvedBase = base ?? git(worktree, ["merge-base", "HEAD", "origin/main"]);
+    const resolvedBase = base ?? git(worktree, ["merge-base", "HEAD", comparisonRef((...args) => git(worktree, args))]);
     return laneCacheKey({
       command, base: git(worktree, ["rev-parse", resolvedBase]), config,
       tree: git(worktree, ["rev-parse", "HEAD^{tree}"]), scope: scopeHash(worktree, resolvedBase),

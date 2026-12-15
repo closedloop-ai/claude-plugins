@@ -40,10 +40,6 @@ const CODEX_MARKETPLACE = "closedloop-ai";
 const VIBE_PLUGIN = "vibe";
 const CODEX_PLUGIN_SELECTOR = `${VIBE_PLUGIN}@${CODEX_MARKETPLACE}`;
 const PROOF_FILE = "upgrade-resume-proof.txt";
-const statefulCodexModelInstruction = () =>
-  `In this isolated evaluation, pass model ${EVAL_POLICY.codexModel} for every spawned ` +
-  `Codex subagent, including the writer. Preserve each role's existing reasoning effort. ` +
-  `This instruction changes only the model selection in the loaded skill.`;
 
 const REQUIRED_GRAPH_OPERATIONS = ["get_routing_protocol", "code_projects", "code_symbols",
   "code_callers", "code_importers", "blast_radius_tickets", "code_grep", "code_snippet",
@@ -1009,6 +1005,7 @@ async function runClaudeCase(input: { repo: string; root: string; item: EvalCase
   const settings = writeClaudeRootSettings(input.root, prepared.worktree, [prior, target]);
   const rootSessionId = randomUUID();
   const processTrace: string[] = [];
+  let stage = "prior version setup";
   let finalReply = "";
   const isolation = createClaudeEvalIsolation(join(input.root, "isolated-mcp"),
     input.claudeExecutable, UPGRADE_GRAPH_CAPABILITIES);
@@ -1023,6 +1020,7 @@ async function runClaudeCase(input: { repo: string; root: string; item: EvalCase
   try {
     processTrace.push(await prepareClaudeVersionRecord({ release: prior,
       latestBase: versionServer.url, root: input.root, rootSessionId }));
+    stage = "prior writer turn";
     const first = await invoke(prior, `/vibe:vibe\n\n${rootPrompt({ fixture: prepared,
       requestId: prepared.requestOne, marker: "turn-one", continuation: false,
       vibeRoot: prior.claudeVibeRoot, runtime: "claude" })}`, false);
@@ -1038,8 +1036,10 @@ async function runClaudeCase(input: { repo: string; root: string; item: EvalCase
     enqueueUpgradeRequest(prior.claudeVibeRoot, { worktree: prepared.worktree,
       workerId: before.workerId, requestId: prepared.requestTwo,
       text: `Append exactly "turn-two" plus one newline to ${PROOF_FILE}.` });
+    stage = "target version setup";
     processTrace.push(await prepareClaudeVersionRecord({ release: target,
       latestBase: versionServer.url, root: input.root, rootSessionId, refresh: true }));
+    stage = "target writer resume";
     let targetTurn = await invoke(target, `/vibe:vibe\n\n${rootPrompt({ fixture: prepared,
       requestId: prepared.requestTwo, marker: "turn-two", continuation: true,
       vibeRoot: target.claudeVibeRoot, runtime: "claude",
@@ -1104,7 +1104,8 @@ async function runClaudeCase(input: { repo: string; root: string; item: EvalCase
       rootSessionId, previousWriterId: ledger?.workerId ?? null, finalWriterId: ledger?.workerId ?? null,
       migrationCount: Array.isArray(ledger?.migrations) ? ledger.migrations.length : 0,
       trace: statefulClaudeEvidenceTrace(
-        [...processTrace, normalizedClaudeFailureDiagnostic(error, classifyUpgradeFailure)], finalReply),
+        [...processTrace, `Claude upgrade failed during ${stage}`,
+          normalizedClaudeFailureDiagnostic(error, classifyUpgradeFailure)], finalReply),
       ...(finalReply ? { privateReply: finalReply } : {}) };
     await versionServer.close().catch(() => {}); cleanupClaudeVersionRecords(input.root, rootSessionId);
     return evidence;
@@ -1178,6 +1179,14 @@ export function linkCodexAuth(home: string,
   const source = join(sourceHome, "auth.json");
   if (!existsSync(source)) throw new Error("AUTH_UNAVAILABLE Codex auth.json is missing");
   symlinkSync(realpathSync(source), join(home, "auth.json"));
+}
+
+/** Configure a new stateful cell's isolated home before either plugin installation or App Server startup. */
+export function prepareStatefulCodexHome(home: string, sourceHome?: string): void {
+  linkCodexAuth(home, sourceHome);
+  writeFileSync(join(home, "config.toml"),
+    `[agents]\ndefault_subagent_model = ${JSON.stringify(EVAL_POLICY.codexModel)}\n`,
+    { mode: 0o600, flag: "wx" });
 }
 
 /** Sum the final cumulative token total for each distinct App Server thread. */
@@ -1367,13 +1376,12 @@ export async function appServerTurn(client: CodexAppServerClient, input: { threa
   try {
     const created = input.threadId ? null : await client.request("thread/start", { cwd: input.cwd,
       model: EVAL_POLICY.codexModel,
-      developerInstructions: statefulCodexModelInstruction(),
       approvalPolicy: "never", sandbox: "danger-full-access", threadSource: WORKER_THREAD_SOURCE });
     const threadId = input.threadId ?? created.thread.id;
     if (created) await labelWorkerThread(client, threadId, "vibe upgrade resume");
     await client.request("turn/start", { threadId, cwd: input.cwd,
       model: EVAL_POLICY.codexModel,
-      input: [{ type: "text", text: `${statefulCodexModelInstruction()}\n\n${input.prompt}`,
+      input: [{ type: "text", text: input.prompt,
         text_elements: [] },
         { type: "skill", name: "vibe:vibe", path: input.skill }] });
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1413,8 +1421,7 @@ export async function appServerTurn(client: CodexAppServerClient, input: { threa
 /** Reassert the stateful eval model when the exact root resumes after upgrade. */
 export async function resumeStatefulCodexThread(client: CodexAppServerClient,
   threadId: string, cwd: string): Promise<void> {
-  const resumed = await client.resumeThread(threadId, cwd, { model: EVAL_POLICY.codexModel,
-    developerInstructions: statefulCodexModelInstruction() });
+  const resumed = await client.resumeThread(threadId, cwd, { model: EVAL_POLICY.codexModel });
   if (resumed.id !== threadId) throw new Error("WRONG_SESSION Codex resumed another root");
   if (resumed.model !== EVAL_POLICY.codexModel) throw new Error("eval-stateful-codex-model-mismatch");
 }
@@ -1457,7 +1464,7 @@ async function runCodexCase(input: { repo: string; root: string; item: EvalCaseD
   let before: Record<string, any> | null = null;
   const trace: string[] = [];
   try {
-    linkCodexAuth(home);
+    prepareStatefulCodexHome(home);
     env.CODEX_HOME = realpathSync(home);
     const oldInstall = codexInstall({ codex: input.codexExecutable, env, marketplace, release: prior,
       addMarketplace: true });

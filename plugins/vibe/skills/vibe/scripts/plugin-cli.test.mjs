@@ -29,3 +29,12 @@ test("a list past the bound is reported as that step and its bound, never as an 
   assert.deepEqual(listInstalled("codex", cli, { timeoutMs: 100 }),
     { reason: "codex plugin list failed: codex plugin list did not answer within 0.1 s" });
 });
+
+test("fleet verification retries one timed-out inventory and preserves the named final timeout", (t) => {
+  const cli = slowCli(t, 20);
+  const marker = path.join(path.dirname(cli), "tried");
+  writeFileSync(cli, `#!/bin/sh\nif [ ! -e "${marker}" ]; then touch "${marker}"; exec sleep 5; fi\nprintf '%s\\n' '{"installed":[]}'\n`);
+  assert.deepEqual(JSON.parse(listPlugins(cli, { timeoutMs: 400, retryTimeout: true })), { installed: [] });
+  writeFileSync(cli, "#!/bin/sh\nexec sleep 20\n");
+  assert.throws(() => listPlugins(cli, { timeoutMs: 100, retryTimeout: true }), /codex plugin list did not answer within 0\.1 s/);
+});

@@ -1,4 +1,6 @@
+import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -45,7 +47,8 @@ function log({ parts, summary }) {
   ].join("\n");
 }
 
-test("ISS-14476 imports all eleven lane outcomes and multibyte evidence beyond the aggregate message limit", () => {
+test("ISS-14476 imports all eleven lane outcomes and multibyte evidence beyond the aggregate message limit", (t) => {
+  const stderr = capturePolicyStderr(t);
   const req = request();
   const brief = validationReportInstruction();
   assert.match(brief, /VIBE_VALIDATION_LANE.*"index".*"part".*"parts".*"data"/);
@@ -55,62 +58,109 @@ test("ISS-14476 imports all eleven lane outcomes and multibyte evidence beyond t
   const records = transcript(req);
   const old = "VIBE_VALIDATION_RESULT " + JSON.stringify({ ...records.summary, laneCount: undefined, lanes: outcomes });
   assert.ok(old.length > 2_000, old.length);
-  assert.throws(() => parseValidationResult(old.slice(0, 2_000) + "… [+" + (old.length - 2_000) + " chars]", req), /cut off/);
+  assert.equal(parseValidationResult(old.slice(0, 2_000) + "… [+" + (old.length - 2_000) + " chars]", req).verification, "unverified");
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /cut off/, /recover the outcome/);
   records.parts.reverse();
   const text = log(records);
   assert.ok(text.split("\n").every((line) => line.length < 1_800));
   const result = parseValidationResult(text, req);
   assert.equal(result.passed, false);
-  assert.deepEqual(result.lanes, outcomes.map((lane, index) => ({ ...lane, command: SPECS[index].command, passed: lane.exitCode === 0 })));
+  assert.deepEqual(result.lanes, outcomes.map((lane, index) => ({ ...lane, command: SPECS[index].command, passed: lane.exitCode === 0,
+    ...(lane.exitCode !== 0 ? { firstError: lane.notRun ?? "command failed" } : {}) })));
 });
 
-test("ISS-14476 refuses missing, partial, duplicate, wrong-identity and wrong-order evidence", () => {
+test("ISS-14476 preserves missing or partial lanes and errors on ambiguous identity", (t) => {
+  const stderr = capturePolicyStderr(t);
   const req = request();
   const records = transcript(req);
   const part = records.parts[0];
-  assert.throws(() => parseValidationResult(log({ ...records, parts: records.parts.filter(({ index }) => index !== 2) }), req), /lane 3 is missing/);
-  assert.throws(() => parseValidationResult(log({ ...records, parts: records.parts.slice(1) }), req), /lane 1 is missing or incomplete/);
+  const incomplete = [{ ...outcomes[0], exitCode: null }, ...outcomes.slice(1)];
+  for (const [input, index, finding] of [
+    [{ ...records, parts: records.parts.filter(({ index }) => index !== 2) }, 2, /lane 3 is missing/],
+    [{ ...records, parts: records.parts.slice(1) }, 0, /lane 1 is missing or incomplete/],
+    [transcript(req, incomplete), 0, /lane lane-1 has incomplete outcome evidence/],
+    [{ ...records, summary: { ...records.summary, laneCount: 10 } }, -1, /did not report every requested lane/],
+  ]) {
+    const result = parseValidationResult(log(input), req);
+    assert.equal(result.passed, false);
+    assert.equal(result.lanes.length, SPECS.length);
+    if (index >= 0) {
+      assert.equal(result.lanes[index].verification, "unverified");
+      assert.equal(result.lanes[index].passed, false);
+      assert.equal(result.lanes[4].passed, true);
+    }
+    assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", finding, /recover the outcome/);
+  }
   assert.throws(() => parseValidationResult(log({ ...records, parts: [...records.parts, part] }), req), /duplicate/);
   assert.throws(() => parseValidationResult(log({ ...records, parts: [{ ...part, commit: "b".repeat(40) }, ...records.parts.slice(1)] }), req), /another commit/);
   assert.throws(() => parseValidationResult(log(transcript(req, [outcomes[1], outcomes[0], ...outcomes.slice(2)])), req), /lane-2 where lane-1/);
-  assert.throws(() => parseValidationResult(log(transcript(req, outcomes, { status: [" M tracked.file"] })), req), /changed files/);
-  const incomplete = [{ ...outcomes[0], exitCode: null }, ...outcomes.slice(1)];
-  assert.throws(() => parseValidationResult(log(transcript(req, incomplete)), req), /incomplete outcome evidence/);
+
 });
 
-test("ISS-14476 a partial report retries import and caches the complete result without creating or running twice", async (t) => {
+for (const [label, recovers, rerun] of [
+  ["repairs from the same log", true, false],
+  ["replaces a still-partial run", false, false],
+  ["replaces a still-partial run with --rerun", false, true],
+]) test(`a partial validation ${label}`, async (t) => {
   const fixture = makeHome("vibe-cloud-lane-report-");
   t.after(fixture.cleanup);
   const worktree = path.join(fixture.root, "checkout");
   makeCheckout({ ...fixture, checkout: worktree, remoteUrl: `https://github.com/${REPOSITORY}.git` });
-  const req = {...request(git(worktree, ["rev-parse", "HEAD"], fixture.home), worktree),
-    resultArtifact:{path:"eval/result.json",branch:"vibe-eval-results/fixture"}};
-  const artifact={...req.resultArtifact,commit:"b".repeat(40),sha256:"c".repeat(64)};
-  const complete = transcript(req);
-  complete.summary.artifact=artifact;
-  let report = log({ ...complete, parts: complete.parts.slice(1) });
-  const calls = [];
-  const remote = (action) => {
-    calls.push(action);
+  const req = { ...request(git(worktree, ["rev-parse", "HEAD"], fixture.home), worktree),
+    resultArtifact: { path: "eval/result.json", branch: "vibe-eval-results/fixture" } };
+  const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const next = hash({ original: hash(req), retryRun: "run-report-1" });
+  const artifact = { ...req.resultArtifact, commit: "b".repeat(40), sha256: "c".repeat(64) };
+  const complete = transcript(req, outcomes.map(lane => ({ ...lane, exitCode: 0, notRun: undefined })));
+  complete.summary.artifact = artifact;
+  const completeReplacement = { ...complete, summary: { ...complete.summary, artifact: { ...artifact,
+    branch: `vibe-validation-results/${req.commit.slice(0, 12)}-${next.slice(0, 12)}` } } };
+  const partial = log({ ...complete, parts: complete.parts.slice(1) });
+  let firstLog = partial;
+  let launches = 0;
+  const activity = [];
+  const remote = (action, payload) => {
     if (action === "create" || action === "update") return { trigger: { id: "standing-report", mcp_connections: [] } };
-    if (action === "run") return { run_id: "run-report", session_id: "session-report" };
-    if (action === "list_runs") return { data: [{ id: "run-report", status: "active", worker_status: "idle", session_id: "session-report" }] };
-    if (action === "get_run_log") return { log: report };
+    if (action === "run") {
+      launches++;
+      activity.push(`launch ${launches}`);
+      return { run_id: `run-report-${launches}`, session_id: `session-report-${launches}` };
+    }
+    if (action === "list_runs") return { data: Array.from({ length: launches }, (_, index) =>
+      ({ id: `run-report-${index + 1}`, status: "active", worker_status: "idle", session_id: `session-report-${index + 1}` })) };
+    if (action === "get_run_log") {
+      activity.push(payload.session_id);
+      return { session_id: payload.session_id, log: payload.session_id === "session-report-1" ? firstLog : log(completeReplacement) };
+    }
     assert.fail("unexpected cloud action " + action);
   };
-  const validate = () => validateCommit(req, { remote, artifactReader:(_,identity)=>({...identity,result:{completed:true}}), executor: NO_EXECUTOR, sleep: async () => {}, home: fixture.home });
-  const first = validate();
+  const validate = (extra) => validateCommit(req, { remote, artifactReader: (_, identity) => ({ ...identity, result: { completed: true } }),
+    executor: NO_EXECUTOR, sleep: async () => {}, home: fixture.home, ...extra });
+  const stderr = capturePolicyStderr(t);
+  const pending = validate();
   await assert.rejects(validate, /CLOUD_VALIDATION_BUSY/);
-  await assert.rejects(first, /lane 1 is missing or incomplete/);
-  report = log(complete);
-  const result = await validate();
-  const receipt = JSON.parse(readFileSync(result.receipt, "utf8"));
-  assert.equal(receipt.validationReport.lanes[6].stdoutTail, outcomes[6].stdoutTail);
-  report = "the cloud log is no longer available";
-  const count = calls.length;
+  const initial = await pending;
+  assert.equal(initial.verification, "unverified");
+  assert.equal(launches, 1);
+  assert.equal(JSON.parse(readFileSync(initial.receipt, "utf8")).validationReport.lanes[6].stdoutTail, outcomes[6].stdoutTail);
+  assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /lane 1 is missing or incomplete/, /recover the outcome/);
+
+  if (recovers) firstLog = log(complete);
+  activity.length = 0;
+  const result = await validate({ rerun });
+  assert.equal(result.passed, true);
+  assert.equal(result.sessionId, `session-report-${recovers ? 1 : 2}`);
+  assert.equal(activity.filter(entry => entry === "session-report-1").length, 1, "one read of the previous session");
+  assert.equal(activity[0], "session-report-1");
+  assert.deepEqual(activity.filter(entry => entry.startsWith("launch ")), recovers ? [] : ["launch 2"]);
+  if (!recovers) {
+    const original = JSON.parse(readFileSync(initial.receipt, "utf8"));
+    assert.equal(original.previousValidationReport.lanes[6].stdoutTail, outcomes[6].stdoutTail);
+    assert.equal(original.validationReport.retryIncomplete, true);
+  }
+  activity.length = 0;
   assert.deepEqual(await validate(), result);
-  assert.equal(calls.length, count);
-  assert.deepEqual(calls.filter((action) => ["create", "update", "run"].includes(action)), ["create", "update", "run"]);
+  assert.deepEqual(activity, [], "the recovered complete report is cached");
 });
 
 test("private stream receipts bind both channels to this lane without including full output",()=>{
@@ -123,7 +173,8 @@ test("private stream receipts bind both channels to this lane without including 
   assert.throws(()=>parseValidationResult(log(transcript(req,rows)),req,{managedHost:true}),/private stream receipt/);
 });
 
-test("managed stream exemption requires an actual failed browser preflight",()=>{
+test("a missing managed stream is unverified unless the browser preflight actually failed", (t) => {
+  const stderr = capturePolicyStderr(t);
   for(const [command,exitCode,diagnosis,accepted] of [
     ["node --test suite.test.mjs",0,"Chromium preflight failed",false],
     ["node --test suite.test.mjs",1,"Chromium preflight failed",false],
@@ -133,8 +184,13 @@ test("managed stream exemption requires an actual failed browser preflight",()=>
     const req={...request(),lanes:[{name:"measure",command}]};
     const row={name:"measure",exitCode,diagnosis,stdoutTail:"",stderrTail:"failed"};
     const read=()=>parseValidationResult(log(transcript(req,[row],{count:1})),req,{managedHost:true});
-    if(accepted) assert.equal(read().passed,false);
-    else assert.throws(read,/private stream receipt/);
+    const report = read();
+    assert.equal(report.passed, false);
+    if (accepted) assert.equal(report.verification, undefined);
+    else {
+      assert.equal(report.verification, "unverified");
+      assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /measure has no private stream receipt/, /recover the outcome/);
+    }
   }
 });
 

@@ -1,4 +1,5 @@
 // Checks observable PR body claims against the session's source and recorded evidence.
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync } from "node:child_process";
 import { currentStorybookRelease } from "./story-coverage-rules.mjs";
@@ -100,7 +101,7 @@ export function currentPrTreeFacts(worktree, base, sourceHead) {
   if (!head) return null;
   const compare = base
     ? gitRead(worktree, ["rev-parse", "--verify", base + "^{commit}"])?.trim()
-    : gitRead(worktree, ["merge-base", head, "refs/remotes/origin/main"])?.trim();
+    : gitRead(worktree, ["merge-base", head, comparisonRef((...args) => gitRead(worktree, args))])?.trim();
   const files = compare ? gitRead(worktree, ["diff", "--name-only", "-z", "-M", compare, head, "--"]) : null;
   const read = (file) => gitRead(worktree, ["show", head + ":" + file]);
   let storybookPaths = [];

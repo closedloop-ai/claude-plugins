@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { BASELINE_ORDER, exactSnapshotPlugins, shapePrompt } from "./claude-task.ts";
 import { modelBudgetDeadline } from "./claude-batch.ts";
@@ -17,7 +17,7 @@ import type { PrCommands } from "./github-pr.ts";
 import { snapshotMainPlugins } from "./plugin-snapshot.ts";
 import { runOwnedProcess } from "./owned-process.ts";
 import { sourceMain } from "./phase2-driver.ts";
-import { checkVibeVersion, writeBenchmarkSessionRecord } from "./session-preflight.ts";
+import { checkVibeVersion } from "./session-preflight.ts";
 import { processGone } from "../../../plugins/vibe/skills/vibe/scripts/process-gone-test-support.mjs";
 import type { PreparedFixture } from "./fixture.ts";
 import type { BenchmarkShape, ClaudeRunIdentity } from "./result-schema.ts";
@@ -42,42 +42,6 @@ test("seeded setup time does not consume the model execution budget", () => {
   const deadline = modelBudgetDeadline(setupCompletedAt);
   assert.equal(deadline - setupCompletedAt, 10 * 60 * 1000);
   assert.ok(deadline > batchStartedAt + 10 * 60 * 1000);
-});
-
-test("main plugin hooks require a checked conversation and always refuse native vibe workers", async () => {
-  const vibeDir = join(dirname(new URL(import.meta.url).pathname), "../../../plugins/vibe");
-  // The guards live in vibe itself; vibe-core only carries the hook entry points (ISS-14116).
-  const hooksDir = vibeDir;
-  const agentModule = await import(pathToFileURL(join(hooksDir, "hooks/agent-guard.mjs")).href) as {
-    agentGuard(input: unknown): unknown;
-  };
-  const versionModule = await import(pathToFileURL(join(hooksDir, "hooks/plugin-version-guard.mjs")).href) as {
-    pluginVersionGuard(input: unknown, home: string): unknown;
-    pluginVersionPromptStart(input: unknown, home: string): unknown;
-  };
-  const { agentGuard } = agentModule;
-  const { pluginVersionGuard } = versionModule;
-  const root = mkdtempSync(join(tmpdir(), "vibe-bench-hook-guards-"));
-  try {
-    const checkout = join(root, "agent");
-    mkdirSync(checkout);
-    execFileSync("git", ["init", "-b", "main", checkout], { stdio: "ignore" });
-    const sessionId = "benchmark-hook-test";
-    const input = { tool_name: "Agent", cwd: checkout,
-      session_id: sessionId, tool_input: { subagent_type: "vibe:vibe-change-worker" } };
-    assert.ok(agentGuard(input), "direct worker must be denied before a session record");
-    const startup = join(root, ".codex/vibe/plugin-version", `${sessionId}.json`);
-    mkdirSync(dirname(startup), { recursive: true });
-    writeFileSync(startup, `${JSON.stringify({ conversation: sessionId, status: "pending" })}\n`);
-    assert.ok(pluginVersionGuard(input, root), "unverified plugin version must deny a writer");
-    await writeBenchmarkSessionRecord(vibeDir, checkout,
-      "benchmark/project-search-infix", "seeded", "a".repeat(40));
-    assert.ok(agentGuard(input), "run-owned session still requires the capability-bound launcher");
-    versionModule.pluginVersionPromptStart({ session_id: sessionId, prompt: "$vibe benchmark" }, root);
-    const hookLoad = JSON.parse(readFileSync(join(root, ".vibe-hook-scope", `${sessionId}.json`), "utf8")).loadedSkill;
-    writeFileSync(startup, `${JSON.stringify({ conversation: sessionId, status: "unknown", loadedSkill: hookLoad })}\n`);
-    assert.equal(pluginVersionGuard(input, root), null, "a completed version check admits the writer");
-  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("isolated benchmark delegates only through the capability-bound launcher", () => {

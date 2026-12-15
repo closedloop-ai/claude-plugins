@@ -1,10 +1,11 @@
+import { readTail } from "./file-tail.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, fstatSync, openSync, readSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, lchownSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, openSync, readSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, lchownSync, statSync, writeFileSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
+import { ciSecretRedactor, redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
 export { redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
 
 const NO_INPUT = "ignore";
@@ -19,6 +20,15 @@ const HEADLESS_SHELL = path.join(BROWSER_STORE, "chromium_headless_shell-1254/ch
 // took 22.8 min as one lane on a 4-core cloud VM, build included (cse_01H58iag4UozkuYjYfbQj9Pe, 2026-12-02), against
 // 15.3 min on CI's 8 cores. 60 minutes leaves that suite room to grow and stays under the 100-minute run limit.
 const HOST_TIMEOUT = 60 * 60_000;
+export const HOST_BATCH_PROTOCOL = 1;
+export const HOST_INTERRUPTED_OUTPUT_PROTOCOL = 1;
+export const HOST_MACHINE_OUTCOME_PROTOCOL = 1;
+export const HOST_MANAGED_WEB_PROTOCOL = 1;
+export const HOST_CI_SELECTION_PROTOCOL = 1;
+export const HOST_CI_RUNTIME_PROTOCOL = 1;
+export const HOST_PLAYWRIGHT_REPORT_PROTOCOL = 1;
+const WEB_REPORT_FILES = ["playwright-results.json", "playwright-results-quarantine.json"];
+const REPORT_MAX_BYTES = 32 * 1024 * 1024;
 
 function digest(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
 
@@ -97,6 +107,19 @@ export function cloudHostEnvironment(current, home, registry) {
 // UV_NATIVE_TLS).
 export const HOST_NETWORK = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO",
   "NODE_USE_SYSTEM_CA", "UV_NATIVE_TLS", "UV_SYSTEM_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];
+
+/** Stage the host's uv executables in the private tools directory the lane actor can search. */
+export function stageUvTools(directory, hostPath) {
+  const binary = String(hostPath ?? "").split(path.delimiter).filter(path.isAbsolute)
+    .map(entry => path.join(entry, "uv")).find(file => existsSync(file) && statSync(file).isFile());
+  if (!binary) return null;
+  mkdirSync(directory, { recursive: true, mode: 0o755 });
+  const resolved = realpathSync(binary);
+  copyFileSync(resolved, path.join(directory, "uv"));
+  const uvx = path.join(path.dirname(resolved), "uvx");
+  if (existsSync(uvx)) copyFileSync(uvx, path.join(directory, "uvx"));
+  return directory;
+}
 
 /** The host's own registry trust and proxy settings from `current`, and nothing else. */
 export function hostNetworkEnvironment(current) {
@@ -249,7 +272,8 @@ export function repairHostPackages({ environment = process.env, uid = process.ge
 function processResult(child) {
   const exitCode = Number.isInteger(child.status) ? child.status : child.error?.code === "ETIMEDOUT" ? 124 : 78;
   return { exitCode, stdoutTail: String(child.stdout ?? ""), stderrTail: String(child.stderr ?? ""),
-    diagnosis: child.error ? String(child.error.code ?? child.error.message) : child.signal ? `terminated by ${child.signal}` : "" };
+    diagnosis: child.error ? String(child.error.code ?? child.error.message) : child.signal ? `terminated by ${child.signal}` : "",
+    ...(child.signal ? { signal: child.signal } : {}) };
 }
 
 function execFile(command, args, options) {
@@ -266,15 +290,15 @@ const LANE_TIMED_OUT = "CLOUD_HOST_LANE_TIMEOUT";
 const LANE_GROUP = `const { spawn } = require("node:child_process");
 const [limit, grace, uid, gid, command, ...args] = process.argv.slice(1);
 const identity = uid === "" ? {} : { uid: Number(uid), gid: Number(gid) };
-const refuse = (error) => { process.stderr.write(String(error.code ?? error.message) + "\\n"); process.exit(127); };
+const spawnFailed = (error) => { process.stderr.write(String(error.code ?? error.message) + "\\n"); process.exit(127); };
 let child;
-try { child = spawn(command, args, { stdio: "inherit", detached: true, ...identity }); } catch (error) { refuse(error); }
+try { child = spawn(command, args, { stdio: "inherit", detached: true, ...identity }); } catch (error) { spawnFailed(error); }
 let timedOut = false;
 const group = (signal) => { if (child.pid > 1) try { process.kill(-child.pid, signal); } catch {} };
 const end = () => { timedOut = true; group("SIGTERM"); setTimeout(() => group("SIGKILL"), Number(grace)).unref(); };
 const timer = setTimeout(end, Number(limit));
 process.on("SIGTERM", () => { group("SIGKILL"); process.exit(143); });
-child.on("error", (error) => { clearTimeout(timer); refuse(error); });
+child.on("error", (error) => { clearTimeout(timer); spawnFailed(error); });
 child.on("exit", (code, signal) => {
   clearTimeout(timer);
   if (timedOut) { group("SIGKILL"); process.stderr.write("${LANE_TIMED_OUT}\\n"); process.exit(124); }
@@ -301,27 +325,220 @@ export function runLaneGroup(command, args, options, { timeout = HOST_TIMEOUT, g
   return result;
 }
 
-function readTail(fd) {
-  const size = fstatSync(fd).size, bytes = Buffer.alloc(Math.min(4096, size));
-  readSync(fd, bytes, 0, bytes.length, size - bytes.length);
-  return bytes.toString("utf8");
+const EXEC_FORMAT_ERROR = /Exec format error|\bENOEXEC\b/i;
+
+/** Check a failed lane's private stream without returning or buffering its contents. */
+function streamHasExecFormatError(fd) {
+  const size = fstatSync(fd).size;
+  const buffer = Buffer.alloc(Math.min(size, 64 * 1024));
+  let previous = "";
+  for (let offset = 0; offset < size;) {
+    const read = readSync(fd, buffer, 0, Math.min(buffer.length, size - offset), offset);
+    if (!read) break;
+    offset += read;
+    const text = previous + buffer.toString("latin1", 0, read);
+    // Delay an apparent word boundary at the end of a chunk until the next byte is known.
+    if (EXEC_FORMAT_ERROR.test(offset < size ? text + "_" : text)) return true;
+    previous = text.slice(-32);
+  }
+  return false;
+}
+
+/** Inspect only the executable header. A Turbo parent can run successfully and still fail to spawn a child. */
+function executableFormat(file) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(fd).isFile()) return "not a regular file";
+    const header = Buffer.alloc(64);
+    const length = readSync(fd, header, 0, header.length, 0);
+    if (length >= 2 && header[0] === 0x23 && header[1] === 0x21) return "script with shebang";
+    if (header.toString("utf8", 0, length).startsWith("# pnpm's native binary replaces this file")) return "pnpm placeholder script without a shebang";
+    const magic = length >= 4 ? header.readUInt32BE(0) : 0;
+    if (length >= 20 && magic === 0x7f454c46 && [1, 2].includes(header[5])) {
+      const machine = header[5] === 1 ? header.readUInt16LE(18) : header.readUInt16BE(18);
+      const arch = ({ 3: "ia32", 40: "arm", 62: "x64", 183: "arm64", 243: "riscv64" })[machine];
+      return `ELF ${arch ?? `e_machine=${machine}`}${arch && process.platform === "linux" && arch !== process.arch ? " (architecture differs from lane host)" : ""}`;
+    }
+    if ([0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe].includes(magic)) {
+      return `Mach-O${process.platform === "darwin" ? "" : " (operating system differs from lane host)"}`;
+    }
+    if (length === header.length && header.readUInt16BE(0) === 0x4d5a) {
+      const offset = header.readUInt32LE(60);
+      const signature = Buffer.alloc(4);
+      if (offset >= header.length && offset <= 1024 * 1024 &&
+          readSync(fd, signature, 0, signature.length, offset) === signature.length && signature.readUInt32BE(0) === 0x50450000) {
+        return `Windows PE${process.platform === "win32" ? "" : " (operating system differs from lane host)"}`;
+      }
+    }
+    return "unrecognized executable format";
+  } finally { closeSync(fd); }
+}
+
+export const HOST_SETUP_WARNING = "CLOUD_HOST_SETUP_WARNING";
+const EXEC_DIRECT = 'const file=process.argv[1]; process.execve(file,[file,"--version"],process.env)';
+const INSTALL_LINK = 'const fs=require("node:fs"); const [link,file]=process.argv.slice(1); const tmp=link+"."+process.pid+".new"; fs.symlinkSync(file,tmp); try { fs.renameSync(tmp,link); } finally { fs.rmSync(tmp,{force:true}); }';
+const within = (directory, file) => file.startsWith(directory + path.sep);
+const corepackPnpm = (env, pin) => path.join(env.XDG_CACHE_HOME ?? path.join(env.HOME, ".cache"), "node", "corepack", "v1", "pnpm", pin);
+
+function pnpmPackage(directory, pin) {
+  try {
+    const manifest = JSON.parse(readFileSync(path.join(directory, "package.json"), "utf8"));
+    return manifest.name === "pnpm" && manifest.version === pin && manifest.bin?.pnpm === "pnpm";
+  } catch { return false; }
+}
+
+/** Check the real launch path with execve, which cannot fall back to a shell on ENOEXEC. */
+export function repairPnpmLauncher(file, pin, { env, timeout = 15_000, ...actorOptions }, run = execFile) {
+  const options = { ...actorOptions, env, timeout };
+  const describe = () => {
+    try { return executableFormat(file); } catch (error) { return `unreadable (${error.code ?? "error"})`; }
+  };
+  const node = (args) => run("node", args, options);
+  const correct = result => result.exitCode === 0 && String(result.stdoutTail).trim().split("\n").at(-1) === pin;
+  const check = target => node(["-e", EXEC_DIRECT, "--", target]);
+  const initial = describe();
+  let result;
+  if (initial !== "pnpm placeholder script without a shebang") {
+    result = check(file);
+    if (correct(result)) return { file, format: initial };
+  }
+  let repairResult;
+  try {
+    const ownedHome = realpathSync(env.HOME), target = realpathSync(file);
+    const pkg = path.dirname(target);
+    if (within(ownedHome, target)) {
+      const native = [pkg, corepackPnpm(env, pin)]
+        .filter(directory => pnpmPackage(directory, pin))
+        .map(directory => path.join(directory, "pnpm-native"))
+        .find(candidate => existsSync(candidate) && correct(check(candidate)));
+      if (native) repairResult = node(["-e", INSTALL_LINK, "--", file, native]);
+      else if (pnpmPackage(pkg, pin) && existsSync(path.join(pkg, "install.js"))) repairResult = node([path.join(pkg, "install.js")]);
+    }
+  } catch (error) { repairResult = { diagnosis: error.code ?? "pnpm package manifest could not be read" }; }
+  result = check(file);
+  const format = describe();
+  if (correct(result)) return { file, format, repaired: true };
+  const reason = [setupFailureDetail(result), repairResult && repairResult.exitCode !== 0 && setupFailureDetail(repairResult)].filter(Boolean).join(". ");
+  return { file, format, warning: redactSecrets(`pnpm ${pin} launcher ${file} (${format}) failed direct execution: ${reason}. Install the pinned pnpm with its lifecycle scripts and platform optional dependency enabled.`) };
+}
+
+/** The version manager's shim wins over the outer launcher, which may only work through a shell. */
+function actorPnpmLauncher(pin, env) {
+  const selected = path.join(env.PNPM_HOME, ".tools", "pnpm", pin, "bin", "pnpm");
+  if (existsSync(selected)) return selected;
+  const corepack = path.join(corepackPnpm(env, pin), "pnpm");
+  if (existsSync(corepack)) return corepack;
+  return (env.PATH ?? "").split(path.delimiter).filter(path.isAbsolute)
+    .map(directory => path.join(directory, "pnpm")).find(existsSync);
+}
+
+/** Share the pinned launcher between managed, portable and workflow lanes using the actor's permissions. */
+export function prepareActorPnpm(pin, options, { run = execFile, onWarning = () => {} } = {}) {
+  const file = pin && actorPnpmLauncher(pin, options.env);
+  if (!file) return {};
+  const outcome = repairPnpmLauncher(file, pin, options, run);
+  if (outcome.warning) onWarning(outcome.warning);
+  const bin = path.dirname(file);
+  return { ...outcome, ...(!outcome.warning && { path: [bin, options.env.PATH].filter(Boolean).join(path.delimiter) }) };
+}
+
+/** Attach the setup advice to a lane only when the rejected executable matches. */
+export function pnpmLauncherCause(outcome, evidence) {
+  return outcome.warning && evidence.includes("CLOUD_EXEC_FORMAT: rejected executable") && evidence.includes(outcome.file + ":")
+    ? `Likely cause: ${outcome.warning}` : null;
+}
+
+/** Keep failed executable paths and their headers, excluding traced argv. */
+function rejectedExecutableDiagnosis(trace, cwd) {
+  const matches = new Set();
+  for (const line of trace.split("\n")) {
+    if (!/\)\s+= -1 ENOEXEC\b/.test(line)) continue;
+    const quoted = /\bexecve(?:at)?\((?:[^,]+, )?("(?:[^"\\]|\\.)*"),/.exec(line)?.[1];
+    if (!quoted) continue;
+    try {
+      const target = JSON.parse(quoted);
+      if (!target || /[\x00-\x1f\x7f]/.test(target)) continue;
+      matches.add(`${target}: ${executableFormat(path.resolve(cwd, target))}`);
+    } catch { /* The fixture may have removed its executable or changed its working directory. */ }
+    if (matches.size >= 4) break;
+  }
+  return [...matches].join("; ");
+}
+
+/** Collect bounded executable evidence while the exact lane checkout and actor home still exist. */
+function execFormatDiagnosis(result, command, options, descriptors = []) {
+  if (result.exitCode === 0) return null;
+  const rejected = rejectedExecutableDiagnosis(result.execTrace ?? "", options.cwd);
+  if (rejected) return redactSecrets(`CLOUD_EXEC_FORMAT: rejected executable on ${process.platform}/${process.arch}; ${rejected}`);
+  const observed = EXEC_FORMAT_ERROR.test(`${result.stderrTail}\n${result.stdoutTail}\n${result.diagnosis}`);
+  if (!observed && !descriptors.toReversed().some(streamHasExecFormatError)) return null;
+  const directories = [
+    path.join(options.cwd, "node_modules", ".bin"),
+    ...String(options.env.PATH ?? "").split(path.delimiter).filter(Boolean),
+  ];
+  const names = [...new Set([path.basename(command), "pnpm", "node", "turbo"])];
+  const candidates = names.map(name => {
+    for (const directory of directories) {
+      try {
+        const file = realpathSync(path.resolve(options.cwd, directory, name));
+        if (!(statSync(file).mode & 0o111)) continue;
+        return { name, file, format: executableFormat(file) };
+      } catch { /* This candidate disappeared or was unreadable; inspect the next PATH entry. */ }
+    }
+    return { name, format: "not found" };
+  });
+  const formats = candidates.map(({ name, format }) => `${name}: ${format}`).join("; ");
+  const locations = candidates.filter(({ file }) => file).map(({ name, file }) => `${name}=${file}`).join("; ");
+  // Retain each candidate's format before path detail if the outcome reporter must shorten the diagnostic.
+  return redactSecrets(`CLOUD_EXEC_FORMAT: Exec format error on ${process.platform}/${process.arch}; candidate executables: ${formats}${locations ? `; paths: ${locations}` : ""}`);
 }
 
 /** Direct lane streams into private files so verbose output never terminates the child or masks its exit. */
-function runLane(command, args, options, directory, index, limits) {
-  const streamFiles = {};
+function runLane(command, args, options, streamFiles, limits, requestedCommand, findTracer, traceFirst = false, clean) {
   const descriptors = [];
+  const traceFile = streamFiles.stdout + ".exec-trace";
+  const started = Date.now();
+  const remaining = () => limits.timeout - (Date.now() - started);
+  const trace = (tracer, stdio, timeout) => {
+    writeFileSync(traceFile, "", { mode: 0o600, flag: "wx" });
+    if (process.getuid?.() === 0) lchownSync(traceFile, options.uid ?? 0, options.gid ?? 0);
+    return runLaneGroup(tracer, ["-f", "-qq", "-s", "4096", "-e", "trace=execve,execveat", "-e", "status=failed",
+      "-o", traceFile, "--", command, ...args], { ...options, stdio }, { ...limits, timeout });
+  };
   try {
     for (const channel of ["stdout","stderr"]) {
-      const file = path.join(directory,index+"."+channel);
-      descriptors.push(openSync(file,"wx+",0o600));
-      streamFiles[channel] = file;
+      descriptors.push(openSync(streamFiles[channel], clean ? "a+" : "wx+", 0o600));
     }
-    const result = runLaneGroup(command, args, { ...options, stdio: [NO_INPUT, ...descriptors] }, limits);
-    for (const [position,channel] of ["stdout","stderr"].entries()) result[channel+"Tail"] = readTail(descriptors[position]);
+    const stdio = [NO_INPUT, ...descriptors];
+    const tracer = traceFirst ? findTracer?.(options, remaining()) : null;
+    const result = tracer && remaining() > 0 ? trace(tracer, stdio, remaining())
+      : runLaneGroup(command, args, { ...options, stdio }, traceFirst ? { ...limits, timeout: Math.max(1, remaining()) } : limits);
+    for (const [position,channel] of ["stdout","stderr"].entries()) result[channel+"Tail"] = clean ? ciStreamTail(descriptors[position], clean) : readTail(descriptors[position]);
+    const fallback = execFormatDiagnosis(result, requestedCommand, options, descriptors);
+    if (fallback && !existsSync(traceFile) && remaining() > 0) {
+      const retryTracer = findTracer?.(options, remaining());
+      // Keep the original failure and stdout/stderr. The one replay is solely for failed exec evidence.
+      if (retryTracer && remaining() > 0) trace(retryTracer, [NO_INPUT, "ignore", "ignore"], remaining());
+    }
+    if (result.exitCode !== 0 && existsSync(traceFile)) {
+      const fd = openSync(traceFile, "r");
+      try {
+        const size = fstatSync(fd).size, bytes = Buffer.alloc(Math.min(512 * 1024, size));
+        readSync(fd, bytes, 0, bytes.length, size - bytes.length);
+        result.execTrace = bytes.toString("utf8");
+      } finally { closeSync(fd); }
+    }
+    const diagnosis = result.execTrace ? execFormatDiagnosis(result, requestedCommand, options, descriptors) : fallback;
+    delete result.execTrace;
+    if (diagnosis) {
+      result.diagnosis = clean ? clean(diagnosis) : diagnosis;
+      appendFileSync(streamFiles.stderr, `\n${result.diagnosis}\n`);
+    }
+    if (result.exitCode === null) result.notRun = result.diagnosis || "the lane ended without an exit code";
     return {...result,streamFiles};
   } finally {
     for (const descriptor of descriptors) closeSync(descriptor);
+    rmSync(traceFile, { force: true });
   }
 }
 
@@ -343,13 +560,18 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     struct.pack_into("H", request, 16, flags | IFF_UP)
     fcntl.ioctl(sock, SIOCSIFFLAGS, request)`;
 
-const CONTROL_LAUNCH = `if ! ip link set lo up; then
+// Each exit 78 prints one line naming both causes: why ip could not bring loopback up and why the fallback could not.
+const CONTROL_LAUNCH = `oneline() (IFS='
+'; set -f; set -- $1; IFS=' '; printf '%s' "$*")
+if ! { ip_error=$(ip link set lo up 2>&1 >&3 3>&-); } 3>&1; then
+  [ -z "$ip_error" ] || printf '%s\n' "$ip_error" >&2
+  ip_cause="ip link set lo up failed: $(oneline "$ip_error")"
   if ! command -v python3 >/dev/null 2>&1; then
-    echo '${CONTROL_PYTHON_MISSING}' >&2
+    echo "${CONTROL_PYTHON_MISSING} ($ip_cause)" >&2
     exit 78
   fi
-  if ! python3 -IS -c '${CONTROL_LOOPBACK_IOCTL}'; then
-    echo '${CONTROL_PYTHON_FAILED}' >&2
+  if ! { python_error=$(python3 -IS -c '${CONTROL_LOOPBACK_IOCTL}' 2>&1 >&3 3>&-); } 3>&1; then
+    echo "${CONTROL_PYTHON_FAILED}: $(oneline "$python_error") ($ip_cause)" >&2
     exit 78
   fi
 fi
@@ -361,6 +583,33 @@ function inControlNamespace(binary, args) {
     "setpriv", "--inh-caps=-all,+net_admin", "--ambient-caps=-all,+net_admin", "--",
     "sh", "-ec", CONTROL_LAUNCH, "control-lane", binary, ...args]];
 }
+
+// Match the isolated allocator: adjacent ports in its fixed range, with dual-stack wildcard binds.
+const CONTROL_PAIR_PROBE = `const net = require('node:net');
+async function bind(port) {
+  const server = net.createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen({ port, host: '::', ipv6Only: false }, resolve);
+  });
+  return server;
+}
+async function probe() {
+  for (let port = 3200; port < 3999; port += 2) {
+    const open = [];
+    try {
+      open.push(await bind(port));
+      open.push(await bind(port + 1));
+      return;
+    } catch (error) {
+      if (error.code !== 'EADDRINUSE') throw error;
+    } finally {
+      for (const server of open) server.close();
+    }
+  }
+  throw new Error('no free app/api port pair in 3200-3999');
+}
+probe().catch(error => { console.error(error.message); process.exitCode = 1; });`;
 
 /**
  * Prove the setup script's pinned Chromium launches headless for the lane user before allowing a browser lane. The setup
@@ -408,7 +657,10 @@ export function literalArgv(command) {
 /** Check the decoded program and arguments against the managed host's allowed entry points. */
 export function routeArgv(command, bootstrap) {
   const words = literalArgv(command);
-  if (words.some((word) => !WORKSPACE.test(word)) || !["node", "pnpm", "uv", "pytest", "ruff", "pyright", bootstrap].includes(words[0])) {
+  const nodeTest = words[0] === "node" && words.includes("--test");
+  const nodeTestGlob = /^[A-Za-z0-9_./*?{},\[\]-]+$/;
+  if (words.some((word) => !WORKSPACE.test(word) && !(nodeTest && nodeTestGlob.test(word))) ||
+      !["node", "pnpm", "uv", "pytest", "ruff", "pyright", bootstrap].includes(words[0])) {
     throw new Error("cloud runtime needs a literal supported argv lane");
   }
   return words;
@@ -513,13 +765,239 @@ export function validationHostActor({ uid = process.getuid?.(), gid = process.ge
 
 function skipped(name, why) { return { name, exitCode: null, notRun: why, stdoutTail: "", stderrTail: "", diagnosis: why }; }
 
+/** Snapshot only Playwright JSON written by this lane, before another lane can replace it. */
+function webReportSnapshot(root, before, streams) {
+  const reports = {};
+  for (const [index, file] of WEB_REPORT_FILES.entries()) {
+    const source = path.join(root, file);
+    let fd;
+    try {
+      fd = openSync(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const stat = fstatSync(fd, { bigint: true });
+      if (!stat.isFile() || stat.size > BigInt(REPORT_MAX_BYTES)) continue;
+      const version = `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+      if (!streams) reports[file] = version;
+      else if (before[file] !== version) {
+        const target = streams.stdout + `.playwright-${index}`;
+        const bytes = Buffer.alloc(Number(stat.size));
+        if (readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length) continue;
+        writeFileSync(target, bytes, { flag: "wx", mode: 0o600 });
+        reports[file] = target;
+      }
+    } catch { /* The runner may fail before it writes a report. Its stream evidence is still available. */ }
+    finally { if (fd !== undefined) closeSync(fd); }
+  }
+  return reports;
+}
+
+/** The CI step's exact argv, allowing the equivalent forms of package selectors. */
+export function ciCommandKey(command) {
+  try {
+    return JSON.stringify(canonicalCloudArgv(literalArgv(command)).flatMap(word => {
+      const selector = /^(--filter|--dir|-C)=(.*)$/.exec(word);
+      return selector ? selector.slice(1) : [word];
+    }));
+  } catch { return null; }
+}
+
+function sameCiCommand(left, right) {
+  const key = ciCommandKey(left);
+  return key !== null && key === ciCommandKey(right);
+}
+
+const CI_ROUTE = "CLOUD_CI_SERVICES_UNAVAILABLE";
+const CI_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const HEALTH_OPTION = /^--health-(cmd|interval|timeout|retries|start-period|start-interval)$/;
+const CI_INSTALL = /(?:^|[;&|\n])\s*(?:(?:corepack\s+)?(?:pnpm|npm|yarn)\s+(?:install|ci|i)\b|uv\s+sync\b)/m;
+const CI_CHECK = /(?:^|[;&|\n])\s*(?:pnpm\s+(?:(?:--filter(?:=|\s+)\S+|--dir(?:=|\s+)\S+|run)\s+)*(?:test|lint|typecheck|check)(?=[:\s]|$)|node\s+--test\b)/m;
+
+function ciDirectory(value) {
+  return /^(?:\.|(?:\.\/)?[\w.-]+(?:\/[\w.-]+)*)$/.test(value) && !value.split("/").includes("..");
+}
+
+const CI_SHELL_WRAPPER = /^bash ((?:[\w.-]+\/)*[\w.-]+\.sh) (bash|sh) (-e|--noprofile --norc -eo pipefail) \{0\}$/;
+
+function ciShellSupported(shell) {
+  const wrapper = CI_SHELL_WRAPPER.exec(shell);
+  return shell === "bash" || shell === "sh" || Boolean(wrapper && ciDirectory(wrapper[1]));
+}
+
+/** Keep a committed CI shell adapter in the call chain while passing the selected command as shell input. */
+function ciShellCommand(root, shell, script) {
+  if (shell === "bash") return ["bash", ["-eo", "pipefail", "-c", script]];
+  if (shell === "sh") return ["sh", ["-ec", script]];
+  const [, file, interpreter, flags] = CI_SHELL_WRAPPER.exec(shell);
+  const target = path.join(root, file);
+  if (!existsSync(target) || realpathSync(target) !== target || !lstatSync(target).isFile()) throw new Error("the committed CI shell adapter is unavailable");
+  return ["bash", [target, interpreter, ...flags.split(" "), "-c", script]];
+}
+
+function ciQuotedArgv(command, args) {
+  return [command, ...args].map(word => "'" + word.replaceAll("'", "'\"'\"'") + "'").join(" ");
+}
+
+function healthOptions(options) {
+  if (options === undefined || options === "") return [];
+  if (typeof options !== "string" || /\$\{\{|\0/.test(options)) return null;
+  let args;
+  try { args = literalArgv(options); } catch { return null; }
+  const result = [];
+  const seen = new Set();
+  for (let at = 0; at < args.length; at++) {
+    const word = args[at];
+    const equals = word.indexOf("=");
+    const flag = equals < 0 ? word : word.slice(0, equals);
+    const option = HEALTH_OPTION.exec(flag)?.[1];
+    const value = equals < 0 ? args[++at] : word.slice(equals + 1);
+    if (!option || seen.has(flag) || !value || value.startsWith("--")) return null;
+    seen.add(flag);
+    result.push(flag, value);
+  }
+  return result;
+}
+
+/** Convert literal GitHub service declarations to Docker input without interpreting runner expressions. */
+export function ciServicePlan(declared) {
+  if (declared === undefined || declared === null) return { services: [], omittedEnv: [] };
+  if (typeof declared !== "object" || Array.isArray(declared)) return { unsupported: "the service mapping is invalid" };
+  const services = [], omittedEnv = [], used = new Set();
+  for (const [name, service] of Object.entries(declared)) {
+    const unsupported = reason => ({ unsupported: `service ${name}: ${reason}` });
+    if (!service || typeof service !== "object" || Object.keys(service).some(key => !["image", "ports", "env", "options"].includes(key))) {
+      return unsupported("the CI service has unsupported fields");
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9_./:@-]*$/.test(service.image ?? "")) return unsupported("the image is not a literal Docker reference");
+    const health = healthOptions(service.options);
+    if (!health) return unsupported("only literal Docker health options are supported");
+    const declaredEnv = service.env ?? {};
+    if (typeof declaredEnv !== "object" || Array.isArray(declaredEnv)) return unsupported("the service environment mapping is invalid");
+    const env = {};
+    for (const [key, value] of Object.entries(declaredEnv)) {
+      if (!CI_ENV_NAME.test(key) || !["string", "number", "boolean"].includes(typeof value)
+        || /[\r\n\0]/.test(String(value))) return unsupported("the environment requires a literal single-line value for each key");
+      if (String(value).includes("$" + "{{")) omittedEnv.push(key);
+      else env[key] = value;
+    }
+    const ports = [];
+    if (service.ports !== undefined && !Array.isArray(service.ports)) return unsupported("the port list is invalid");
+    for (const port of service.ports ?? []) {
+      const mapping = /^(?:(\d{1,5}):)?(\d{1,5})(\/(?:tcp|udp|sctp))?$/.exec(String(port));
+      if (!mapping) return unsupported("the port mapping is not literal");
+      const [, host, container, protocol = "/tcp"] = mapping;
+      const external = host && `${Number(host)}${protocol}`;
+      if (Number(container) < 1 || Number(container) > 65535 || host && (Number(host) < 1 || Number(host) > 65535 || used.has(external))) {
+        return unsupported("the port mapping is out of range or already used by this job");
+      }
+      if (external) used.add(external);
+      ports.push(`127.0.0.1:${host ?? ""}:${container}${protocol}`);
+    }
+    services.push({ name, image: service.image, env, ports, health });
+  }
+  return { services, omittedEnv };
+}
+
+/** Prepare only the requested suite, ignoring GitHub's scheduling condition for that explicit request. */
+export function ciStepRuntime(plan) {
+  const { suite } = plan;
+  const usesServices = plan.usesServices && !CI_INSTALL.test(suite.run);
+  const service = ciServicePlan(usesServices ? plan.services : undefined);
+  const before = usesServices ? plan.before.filter(step => !step.conditional && !step.directSkip
+    && !CI_INSTALL.test(step.run) && !CI_CHECK.test(step.run)) : [];
+  const stepOmissions = [suite, ...before].flatMap(step => step.omittedEnv);
+  const omittedEnv = [...new Set([...stepOmissions, ...(service.omittedEnv ?? [])])].sort();
+  if (!Object.keys(suite.env).length && !omittedEnv.length && !usesServices) return null;
+  const unsupported = service.unsupported ?? suite.directSkip ?? ([suite, ...before].some(step =>
+    !ciDirectory(step.directory) || !ciShellSupported(step.shell)) ? "the CI step needs an unsupported working directory or shell" : null);
+  return { ...service, unsupported, env: suite.env, directory: suite.directory, shell: suite.shell, before, omittedEnv, usesServices };
+}
+
+/** Start committed database services with private input and release exactly the containers this lane owns. */
+function startCiServices(services, { run, cleanup, work, cwd, environment, startDocker }) {
+  const containers = [];
+  const env = { PATH: environment.PATH, ...(environment.HOME ? { HOME: environment.HOME } : {}) };
+  const docker = (args, timeout) => run("docker", args, { cwd, env, timeout });
+  const release = () => {
+    for (const name of containers) cleanup("docker", ["rm", "--force", name], { cwd, env, timeout: 10_000 });
+  };
+  if (!services.length) return { release };
+  if (docker(["info", "--format", "{{.ServerVersion}}"], 10_000).exitCode !== 0
+    && (!startDocker || run("bash", ["-c", startDocker()], { cwd, env: environment, timeout: 120_000 }).exitCode !== 0)) {
+    return { release, problem: "Docker setup failed" };
+  }
+  try {
+    for (const service of services) {
+      const name = "vibe-ci-" + randomUUID();
+      const file = path.join(work, name + ".env");
+      containers.push(name);
+      try {
+        writeFileSync(file, Object.entries(service.env ?? {}).map(([key, value]) => `${key}=${value}\n`).join(""), { mode: 0o600, flag: "wx" });
+        const ports = service.ports.flatMap(port => ["--publish", port]);
+        const started = docker(["run", "--detach", "--name", name, "--env-file", file, ...ports, ...service.health, service.image], 120_000);
+        if (started.exitCode !== 0) return { release, problem: `service ${service.name} could not start` };
+      } finally { rmSync(file, { force: true }); }
+      const healthy = service.health.includes("--health-cmd");
+      let ready = false;
+      for (let attempt = 0; attempt < 60; attempt++) {
+        const state = docker(["inspect", "--format", "{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}", name], 5_000);
+        const status = String(state.stdoutTail ?? "").trim();
+        if (state.exitCode !== 0 || ["exited", "dead", "unhealthy"].includes(status)) break;
+        if (status === "healthy" || !healthy && status === "running") { ready = true; break; }
+        run("sleep", ["1"], { cwd, env, timeout: 2_000 });
+      }
+      if (!ready) return { release, problem: `service ${service.name} did not become healthy` };
+    }
+  } catch (error) {
+    release();
+    throw error;
+  }
+  return { release };
+}
+
+function readCiRuntime(root, lane, workflowSuiteSteps) {
+  const { file, job, sha256, step } = lane.ciRuntime;
+  if (!/^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(file) || !/^[\w-]+$/.test(job)
+    || !Number.isSafeInteger(step) || step < 0 || !/^[a-f0-9]{64}$/.test(sha256)) throw new Error("invalid committed CI runtime reference");
+  const workflowFile = path.join(root, file);
+  if (!existsSync(workflowFile) || realpathSync(workflowFile) !== workflowFile || !lstatSync(workflowFile).isFile()) {
+    throw new Error("CI runtime source must be a committed regular file");
+  }
+  const yaml = readFileSync(workflowFile, "utf8");
+  if (digest(yaml) !== sha256) throw new Error("CI runtime workflow digest differs from the committed plan");
+  let plan;
+  try { plan = workflowSuiteSteps(yaml, { job, index: step }); }
+  catch { throw new Error("CI runtime reference does not match the committed workflow"); }
+  if (!sameCiCommand(plan.suite.run.trim().replace(/\\\r?\n/g, " "), lane.command)) throw new Error("CI runtime step does not match the requested command");
+  const runtime = ciStepRuntime(plan);
+  if (!runtime || runtime.unsupported) throw new Error(runtime?.unsupported ?? "no usable committed CI environment");
+  return runtime;
+}
+
+function ciWorkingDirectory(root, directory) {
+  const resolved = path.resolve(root, directory);
+  if (!existsSync(resolved) || !statSync(resolved).isDirectory()) throw new Error("CI runtime working directory is unavailable");
+  const cwd = realpathSync(resolved);
+  if (cwd !== root && !cwd.startsWith(root + path.sep)) throw new Error("CI runtime working directory escapes the checkout");
+  return cwd;
+}
+
+function runtimeRedactor(runtime) {
+  return ciSecretRedactor(runtime.env, ...runtime.before.map(step => step.env), ...runtime.services.map(service => service.env));
+}
+
+function scrubCiOutcome(result, clean) {
+  return { ...result, stdoutTail: clean(result.stdoutTail), stderrTail: clean(result.stderrTail),
+    ...(result.diagnosis ? { diagnosis: clean(result.diagnosis) } : {}), ...(result.notRun ? { notRun: clean(result.notRun) } : {}) };
+}
+
 /**
  * Execute a committed plan with a non-root child, dedicated state and a port lease for every lane. Workspace
  * preparation runs before requested lanes and leaves each result available to the existing per-lane importer.
  */
 export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environment = process.env,
   contract, run = execFile, provision = ownTree, allocate = reserveCloudPorts, browser = prepareHostChromium, leaseDirectory,
-  provisioned = false, onLane = () => {}, now = Date.now, laneLimits, repair = run === execFile ? repairHostPackages : () => null,
+  install = null, provisioned = false, onLane = () => {}, onLaneStart = () => {}, onWarning = () => {}, now = Date.now, laneLimits,
+  containerCommand, containerResult, workflowSuiteSteps, startDocker, repair = run === execFile ? repairHostPackages : () => null, deadline = Infinity, startServices = true,
+  traceExecutable = process.platform === "linux" ? "/usr/bin/strace" : null,
 }) {
   const actor = validationHostActor({ uid, gid });
   const root = realpathSync(checkout);
@@ -533,27 +1011,37 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
   // An ordinary lane's actor gets the host's CA and proxy settings as a workflow step's does (AC-10); each call stages
   // its own copies, because the setup and lane phases share the work directory.
   const actorNetwork = actorNetworkEnvironment(environment, path.join(work, `ca-${randomUUID()}`), actor, asRoot);
+  const tools = path.join(work, "portable-uv");
+  if (asRoot && !existsSync(tools) && (/\buv\s/.test(install ?? "") || lanes.some(lane => /^uv\s/.test(lane.command)))) {
+    stageUvTools(tools, environment.PATH);
+  }
+  const laneEnvironment = existsSync(tools) ? { ...environment, PATH: tools + path.delimiter + environment.PATH } : environment;
+
   const streams = run === execFile ? mkdtempSync(path.join(work,"streams-")) : null;
+  if (streams) chmodSync(streams, 0o711);
   let prerequisiteFailure;
   let prerequisiteDetail = "";
+  const limits = () => ({ ...laneLimits, timeout: Math.max(1, Math.min(laneLimits?.timeout ?? HOST_TIMEOUT, deadline - now())) });
+  const boundedRun = Number.isFinite(deadline) ? (command, args, options) =>
+    run(command, args, { ...options, timeout: Math.min(options.timeout ?? HOST_TIMEOUT, limits().timeout) }) : run;
   // Environment setup is not a lane (operator ruling 2026-11-24 on AC-68, item 116): the provider's declared services
   // start once as root before any lane, and every lane command, a lane's tests included, still runs as the actor.
   const servicesStarted = now();
-  if (asRoot) {
+  if (asRoot && startServices) {
     for (const service of contract?.data?.recipes?.cloudValidation?.rootServices ?? []) {
       const started = /^[a-z0-9][a-z0-9.-]{0,63}$/.test(service)
-        ? run("service", [service, "start"], { cwd: root, env: { PATH: environment.PATH ?? "/usr/sbin:/usr/bin:/sbin:/bin" }, timeout: 120_000 })
+        ? boundedRun("service", [service, "start"], { cwd: root, env: { PATH: environment.PATH ?? "/usr/sbin:/usr/bin:/sbin:/bin" }, timeout: 120_000 })
         : { exitCode: 78 };
       if (started.exitCode !== 0) { prerequisiteFailure = `root setup: service ${service} start`; break; }
     }
   }
-  if (asRoot && (contract?.data?.recipes?.cloudValidation?.rootServices ?? []).length) {
+  if (asRoot && startServices && (contract?.data?.recipes?.cloudValidation?.rootServices ?? []).length) {
     onLane({ name: "root services", exitCode: prerequisiteFailure ? 1 : 0 }, (now() - servicesStarted) / 1000);
   }
   // The package repair the workflow path runs, once as root before any lane. One that finds nothing to finish stays out
   // of the lane list.
   if (asRoot && !provisioned && !prerequisiteFailure) {
-    const started = now(), repaired = repair();
+    const started = now(), repaired = repair({ run: boundedRun });
     if (repaired && repaired.exitCode !== 0) { prerequisiteFailure = "root setup: package repair"; prerequisiteDetail = repaired.detail; }
     if (repaired && (repaired.exitCode !== 0 || repaired.partlyInstalled?.length)) {
       onLane({ name: "root package repair", exitCode: repaired.exitCode }, (now() - started) / 1000);
@@ -561,10 +1049,10 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
   }
   // Root setup also fetches the checkout's pinned pnpm into the actor's home, so no actor command self-installs it
   // (team-lead, 2026-11-24, attempt six); the actor then owns what it wrote.
-  const pinned = asRoot && !provisioned && !prerequisiteFailure ? pinnedPnpmVersion(root) : null;
-  if (pinned) {
+  const pinned = pinnedPnpmVersion(root);
+  if (pinned && asRoot && !provisioned && !prerequisiteFailure) {
     const started = now();
-    const options = { cwd: root, env: rootSetupEnvironment(cloudHostEnvironment(environment, home, home), environment, root), timeout: 300_000 };
+    const options = { cwd: root, env: rootSetupEnvironment(cloudHostEnvironment(environment, home, home), environment, root), timeout: Math.min(300_000, limits().timeout) };
     const fetched = run === execFile
       ? runLaneGroup("pnpm", ["--version"], { ...options, encoding: "utf8", stdio: [NO_INPUT, "pipe", "pipe"] }, { timeout: options.timeout })
       : run("pnpm", ["--version"], options);
@@ -573,16 +1061,67 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
     if (exitCode !== 0) { prerequisiteFailure = `root setup: pnpm ${pinned}`; prerequisiteDetail = setupFailureDetail(fetched); }
     onLane({ name: `root pnpm ${pinned}`, exitCode }, (now() - started) / 1000);
   }
+  const actorEnv = { ...cloudHostEnvironment(laneEnvironment, home, home), ...actorNetwork };
+  const pnpm = prerequisiteFailure ? {} : prepareActorPnpm(pinned, {
+    cwd: root, env: actorEnv, ...actor, timeout: Math.min(15_000, limits().timeout),
+  }, { run: boundedRun, onWarning });
+  if (pnpm.path) actorEnv.PATH = pnpm.path;
   const reserved = [];
   try {
+    if (install && !prerequisiteFailure) {
+      const options = { cwd: root, env: actorEnv, ...actor };
+      const result = run === execFile
+        ? runLaneGroup("sh", ["-ec", install], { ...options, stdio: [NO_INPUT, "pipe", "pipe"], encoding: "utf8" }, { timeout: Math.min(20 * 60_000, limits().timeout) })
+        : run("sh", ["-ec", install], options);
+      if (result.exitCode !== 0) { prerequisiteFailure = "dependency install"; prerequisiteDetail = setupFailureDetail(result); }
+    }
+    if (install && prerequisiteFailure) {
+      const failure = { ...skipped(prerequisiteFailure, prerequisiteDetail || prerequisiteFailure), exitCode: 1 };
+      onLane(failure, 0);
+      return [failure];
+    }
+    let triedInstallingTracer = false;
+    const findTracer = (options, remaining) => {
+      if (!traceExecutable || remaining <= 0) return null;
+      const until = Date.now() + remaining;
+      if (!existsSync(traceExecutable) && asRoot && process.platform === "linux" && !triedInstallingTracer) {
+        triedInstallingTracer = true;
+        runLaneGroup("apt-get", ["-o", "Acquire::Retries=2", "install", "-y", "--no-install-recommends", "strace"],
+          { env: { ...hostNetworkEnvironment(environment), PATH: "/usr/sbin:/usr/bin:/sbin:/bin" }, stdio: [NO_INPUT, "ignore", "ignore"] },
+          { timeout: Math.min(60_000, remaining) });
+      }
+      const timeout = Math.min(5000, until - Date.now());
+      // Restricted hosts may have strace installed without permission to trace a child.
+      return timeout > 0 && existsSync(traceExecutable) &&
+        execFile(traceExecutable, ["-qq", "-e", "trace=execve", "-e", "status=failed", "--", "/usr/bin/true"], { ...options, timeout }).exitCode === 0
+        ? traceExecutable : null;
+    };
     for (const lane of lanes) reserved.push(allocate(leases));
-    const runOne = (lane, index) => {
+    const runOne = (lane, index, streamFiles) => {
       if (prerequisiteFailure) return skipped(lane.name, `prerequisite ${prerequisiteFailure} failed${prerequisiteDetail ? ": " + prerequisiteDetail : ""}`);
+      if (now() >= deadline) return skipped(lane.name, "the cloud lane batch reached its execution budget");
+      if (lane.container === true) {
+        if (!containerCommand || !containerResult) throw new Error("containerized web E2E requires the shipped managed container runner");
+        const argv = containerCommand(lane.command, (file) => {
+          const target = path.join(root, file);
+          if (!lstatSync(target).isFile() || realpathSync(target) !== target) throw new Error("the committed container input must be a regular file");
+          return readFileSync(target, "utf8");
+        }, contract?.data?.recipes?.cloudValidation);
+        // The container path starts the repository's Docker stack itself and requires the cloud runner's identity.
+        const env = rootSetupEnvironment(cloudHostEnvironment(environment, home, leases), environment, root);
+        if (environment.CLAUDE_CODE_REMOTE === "true") env.CLAUDE_CODE_REMOTE = "true";
+        const options = { cwd: root, env };
+        const before = streamFiles ? webReportSnapshot(root) : {};
+        const result = streamFiles ? runLane(...argv, options, streamFiles, limits(), argv[0], findTracer) : boundedRun(...argv, options);
+        const outcome = containerResult(result);
+        const reports = streamFiles && outcome.exitCode !== 0 ? webReportSnapshot(root, before, streamFiles) : null;
+        return { name: lane.name, ...outcome, ...(reports && Object.keys(reports).length ? { reports } : {}) };
+      }
       const ports = reserved[index];
       const registry = path.join(home, `control-${index}-${ports.first}-${ports.last}`);
       mkdirSync(registry, { recursive: true, mode: 0o700 });
       if ((uid ?? process.getuid?.()) === 0) provision(registry, actor);
-      const env = { ...cloudHostEnvironment(environment, home, registry), ...actorNetwork };
+      const env = { ...actorEnv, CONTROL_REGISTRY_DIR: registry };
       const read = file => readFileSync(path.join(root,file),"utf8");
       const [command, ...args] = cloudTypecheckArgv(routeArgv(lane.command, contract?.data?.recipes?.bootstrap?.command), read);
       const [,program] = canonicalCloudArgv([command,...args]);
@@ -599,7 +1138,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       if (command === "pnpm" && program === "typecheck") env.TURBO_TYPECHECK_CONCURRENCY = "1";
       let laneEnv = env;
       try { if (lane.apiTest === true) laneEnv = apiTestEnvironment(env, contract?.data?.recipes?.cloudValidation); }
-      catch (error) { return skipped(lane.name, `${error.message}; run on L2 (remote slot heavy)`); }
+      catch (error) { return skipped(lane.name, `${error.message}; run in the remote heavy slot (fleet.sh <orchDir> remote slot heavy)`); }
       // A setup lane runs the repository's own bootstrap, which tells a Claude cloud session from a local checkout by
       // this marker; without it the bootstrap wrote local stub settings that the API lanes refuse.
       if (lane.prerequisite === true && environment.CLAUDE_CODE_REMOTE === "true") laneEnv = { ...laneEnv, CLAUDE_CODE_REMOTE: "true" };
@@ -607,32 +1146,85 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       // actor then owns what it wrote. As the actor, a workspace build's pnpm self-install of the pinned version stalled
       // with no CPU for 39 minutes while the same bootstrap finished in 37 s as root (r17).
       const rootSetup = asRoot && lane.prerequisite === true;
-      const options = rootSetup ? { cwd: root, env: rootSetupEnvironment(laneEnv, environment, root) } : { cwd: root, env: laneEnv, ...actor };
+      const runtime = lane.ciRuntime ? readCiRuntime(root, lane, workflowSuiteSteps) : null;
+      const clean = runtime ? runtimeRedactor(runtime) : null;
+      const cwd = runtime ? ciWorkingDirectory(root, runtime.directory) : root;
+      if (runtime) laneEnv = { ...laneEnv, ...runtime.env };
+      // Root bootstrap must never search the actor-owned package manager directory.
+      const options = rootSetup
+        ? { cwd, env: rootSetupEnvironment({ ...laneEnv, PATH: laneEnvironment.PATH }, environment, root) }
+        : { cwd, env: laneEnv, ...actor };
       if (command === "pnpm" && args.slice(0, 3).join(" ") === "control up web") {
         args.push("--app-port", String(ports.first), "--api-port", String(ports.first + 1));
       }
-      const preflight = lane.browser ? browser(root, { environment: env, run, actor, home }) : null;
-      let validCommand = [command, args];
+      const preflight = lane.browser ? browser(root, { environment: env, run: boundedRun, actor, home }) : null;
+      let validCommand = runtime && !["bash", "sh"].includes(runtime.shell)
+        ? ciShellCommand(root, runtime.shell, "exec " + ciQuotedArgv(command, args)) : [command, args];
       // Nested control tests select from their own fixed port range. Give them a fresh loopback namespace.
       if (lane.isolateControlPorts) validCommand = inControlNamespace(...validCommand);
       const failedPreflight = preflight && preflight.exitCode !== 0;
-      const includingBrowser = failedPreflight
-        // Redacted here: the reporter prints this tail's last lines after its record (cloud-outcome-artifact.mjs laneFailureLine).
-        ? { ...preflight, stderrTail:redactSecrets([preflight.stderrTail,preflight.diagnosis].filter(Boolean).join("\n")), diagnosis: "Chromium preflight failed" }
-        : streams ? runLane(...validCommand, options, streams, index, laneLimits) : run(...validCommand, options);
+      const runCommand = (binary, args, options, tracer, traceFirst = false, requestedCommand = binary) => streamFiles
+        ? runLane(binary, args, options, streamFiles, limits(), requestedCommand, tracer, traceFirst, clean)
+        : boundedRun(binary, args, options);
+      let includingBrowser, services;
+      try {
+        if (runtime && !failedPreflight) {
+          try { services = startCiServices(runtime.services, { run: boundedRun, cleanup: run, work, cwd, environment, startDocker }); }
+          catch { throw new Error("the Docker service operation failed"); }
+          if (services.problem) throw new Error(services.problem);
+          for (const step of runtime.before) {
+            if (now() >= deadline) throw new Error("the cloud lane reached its execution budget during CI preparation");
+            const prepared = runCommand(...ciShellCommand(root, step.shell, step.run), {
+              ...options, cwd: ciWorkingDirectory(root, step.directory), env: { ...env, ...step.env },
+            });
+            if (prepared.exitCode !== 0) {
+              const result = { ...prepared, diagnosis: "a committed CI preparation step failed" };
+              return { name: lane.name, ...scrubCiOutcome(result, clean) };
+            }
+          }
+        }
+        includingBrowser = failedPreflight
+          ? { ...preflight, stderrTail:redactSecrets([preflight.stderrTail,preflight.diagnosis].filter(Boolean).join("\n")), diagnosis: "Chromium preflight failed" }
+          : runCommand(...validCommand, options, findTracer, command === "pnpm" && program === "test:lint", command);
+      } finally { services?.release(); }
+      if (!streamFiles && !failedPreflight) {
+        const diagnosis = execFormatDiagnosis(includingBrowser, command, options);
+        if (diagnosis) includingBrowser.diagnosis = diagnosis;
+        delete includingBrowser.execTrace;
+      }
+      const cause = includingBrowser.exitCode !== 0 && pnpmLauncherCause(pnpm, includingBrowser.diagnosis ?? "");
+      if (cause) {
+        includingBrowser.diagnosis += `\n${cause}`;
+        if (streamFiles) appendFileSync(streamFiles.stderr, `\n${cause}\n`);
+      }
       if (!failedPreflight && lane.isolateControlPorts && includingBrowser.exitCode !== 0 &&
           /unshare:|no free app\/api port pair|cannot find device|operation not permitted/i.test((includingBrowser.stderrTail + "\n" + includingBrowser.stdoutTail))) {
-        includingBrowser.diagnosis = "CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; run on L2";
+        includingBrowser.diagnosis = "CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; use the remote heavy slot";
       }
       if (rootSetup) { provision(root, actor); provision(home, actor); }
       if (lane.prerequisite && includingBrowser.exitCode !== 0) prerequisiteFailure = lane.name;
-      return { name: lane.name, ...includingBrowser, runtime: { uid: rootSetup ? 0 : actor.uid, ports: [ports.first, ports.last] } };
+      return { name: lane.name, ...(clean ? scrubCiOutcome(includingBrowser, clean) : includingBrowser), runtime: { uid: rootSetup ? 0 : actor.uid, ports: [ports.first, ports.last] } };
     };
     // Each lane reports its own wall time as it ends, so a run cut off by a host limit still shows where the time went.
     return lanes.map((lane, index) => {
       const started = now();
-      const result = runOne(lane, index);
-      onLane(result, (now() - started) / 1000);
+      const streamFiles = streams ? { stdout: path.join(streams, `${index}.out`), stderr: path.join(streams, `${index}.err`) } : null;
+      onLaneStart(lane, streamFiles);
+      let result;
+      try { result = runOne(lane, index, streamFiles); }
+      catch (error) {
+        if (!lane.ciRuntime) throw error;
+        const { file, job } = lane.ciRuntime;
+        const route = /^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(file) && /^[\w-]+$/.test(job)
+          ? `; use GitHub Actions workflow ${file}, job ${job}` : "";
+        let clean = redactSecrets;
+        try { clean = runtimeRedactor(readCiRuntime(root, lane, workflowSuiteSteps)); } catch { /* No committed env to apply. */ }
+        result = skipped(lane.name, `${CI_ROUTE}: ${clean(error.message)}${route}`);
+        if (streamFiles && Object.values(streamFiles).every(file => existsSync(file))) result.streamFiles = streamFiles;
+      }
+      const elapsed = (now() - started) / 1000;
+      if (streamFiles || lane.ciRuntime) result.seconds = Math.round(elapsed);
+      onLane(result, elapsed);
       return result;
     });
   } finally {
@@ -656,26 +1248,71 @@ function streamReceipt(file) {
 /** The compact pointer the agent reads to the private lane directory: never full streams, under 400 characters. */
 export const hostLanesLine = (directory, count) => "CLOUD_HOST_LANES " + JSON.stringify({directory,count});
 
+function ciStreamTail(fd, clean) {
+  const tail = readTail(fd);
+  // A clipped first line could start inside a credential. Emit only whole records.
+  return clean(fstatSync(fd).size > 4096 ? tail.slice(tail.indexOf("\n") < 0 ? tail.length : tail.indexOf("\n") + 1) : tail);
+}
+
+/** Copy a private CI stream for publication while bounding oversized records and preserving complete UTF-8 lines. */
+function copyCiStream(source, target, clean) {
+  const fd = openSync(source, "r");
+  try {
+    const out = openSync(target, "wx", 0o600);
+    try {
+      const chunk = Buffer.alloc(64 * 1024);
+      let pending = Buffer.alloc(0), oversize = false;
+      for (let count; (count = readSync(fd, chunk, 0, chunk.length, null)) > 0;) {
+        let at = 0;
+        while (at < count) {
+          const newline = chunk.subarray(at, count).indexOf(10);
+          const end = newline < 0 ? count : at + newline;
+          if (!oversize && pending.length + end - at <= 1024 * 1024) pending = Buffer.concat([pending, chunk.subarray(at, end)]);
+          else oversize = true;
+          if (newline >= 0) {
+            writeSync(out, (oversize ? "[oversized CI output redacted]" : clean(pending.toString("utf8"))) + "\n");
+            pending = Buffer.alloc(0);
+            oversize = false;
+          }
+          at = newline < 0 ? count : end + 1;
+        }
+      }
+      if (oversize || pending.length) writeSync(out, oversize ? "[oversized CI output redacted]" : clean(pending.toString("utf8")));
+    } finally { closeSync(out); }
+  } finally { closeSync(fd); }
+}
+
 /** Keep full per-lane evidence in a new private directory under `root`, outside the checkout, and return it. */
-export function writeHostLaneFiles(root, lanes) {
+export function writeHostLaneFiles(root, lanes, redactorForLane = () => null) {
   const directory = mkdtempSync(path.join(root,"vibe-lane-results-"));
   try {
     for (const [index,lane] of lanes.entries()) {
       let saved = lane;
       if (lane.streamFiles) {
+        const clean = redactorForLane(lane.name);
         const streamFiles = {}, privateStreams = {};
         for (const channel of ["stdout","stderr"]) {
           const target = path.join(directory,index+"."+channel);
-          copyFileSync(lane.streamFiles[channel],target);
+          if (clean) copyCiStream(lane.streamFiles[channel], target, clean);
+          else copyFileSync(lane.streamFiles[channel], target);
           streamFiles[channel] = target;
           privateStreams[channel] = streamReceipt(target);
         }
         saved = {...lane,streamFiles,privateStreams};
+        if (lane.exitCode === null) {
+          for (const channel of ["stdout", "stderr"]) {
+            const fd = openSync(streamFiles[channel], "r");
+            try { saved[channel + "Tail"] = redactSecrets(readTail(fd)); } finally { closeSync(fd); }
+          }
+        }
       }
       // A skipped command and a failed browser preflight produced no validation process streams.
       // Keep the preflight output in the private metadata, separate from the two empty lane files.
       if (!lane.streamFiles && (lane.exitCode===null && lane.notRun || lane.exitCode!==0 && lane.diagnosis==="Chromium preflight failed")) {
         for (const channel of ["stdout","stderr"]) writeFileSync(path.join(directory,index+"."+channel),"",{flag:"wx",mode:0o600});
+      }
+      for (const [position, report] of WEB_REPORT_FILES.entries()) {
+        if (lane.reports?.[report]) copyFileSync(lane.reports[report], path.join(directory, `${index}.playwright-${position}.json`));
       }
       writeFileSync(path.join(directory,index+".json"),JSON.stringify(saved),{flag:"wx",mode:0o600});
     }
@@ -719,7 +1356,7 @@ export function runHostReporter(checkout, plan, laneDirectory, run = spawnSync) 
       writeFileSync(path.join(directory, name), shown.stdout, { mode: 0o600 });
     }
     return processResult(run(process.execPath, [path.join(directory, "cloud-outcome-writer.mjs"), spec, laneDirectory],
-      { cwd: checkout, encoding: "utf8", stdio: [NO_INPUT, "pipe", "pipe"], timeout: HOST_TIMEOUT, maxBuffer: 8 * 1024 * 1024 }));
+      { cwd: checkout, encoding: "utf8", stdio: [NO_INPUT, "pipe", "pipe"], timeout: plan.batches ? 5 * 60_000 : HOST_TIMEOUT, maxBuffer: 8 * 1024 * 1024 }));
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
@@ -736,9 +1373,9 @@ export function hostResultLines(laneDirectory, count, report = null) {
   ];
 }
 
-/** The runner's own record of what it printed and how it ended; the exit file is written last so a poll sees both. */
+/** Write an output snapshot if needed, then publish the exit marker after the output is ready. */
 export function writeHostRunFiles(runner, output, exitCode) {
-  writeFileSync(runner + ".out", output, { mode: 0o600 });
+  if (output !== undefined) writeFileSync(runner + ".out", output, { mode: 0o600 });
   writeFileSync(runner + ".exit", `${exitCode}\n`, { mode: 0o600 });
 }
 
@@ -767,11 +1404,17 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
       server.listen(0, '127.0.0.1', () => server.close());`]);
     const namespace = measure("controlNamespace", [binary, ...argv.slice(0, argv.indexOf("--"))].join(" "), binary, argv, options);
     const namespaceError = (namespace.stderrTail ?? "").trimEnd();
-    if (namespaceError.endsWith(CONTROL_PYTHON_MISSING)) namespace.step = "command -v python3 (inside unshare)";
-    else if (namespaceError.endsWith(CONTROL_PYTHON_FAILED)) namespace.step = "python3 loopback fallback (inside unshare)";
+    if (namespaceError.includes(CONTROL_PYTHON_MISSING)) namespace.step = "command -v python3 (inside unshare)";
+    else if (namespaceError.includes(CONTROL_PYTHON_FAILED)) namespace.step = "python3 loopback fallback (inside unshare)";
     else if (/^setpriv:/m.test(namespaceError)) namespace.step = "setpriv (inside unshare)";
     else if (namespaceError.includes(CONTROL_BIND_FAILED)) namespace.step = "node bind to 127.0.0.1 (inside unshare)";
     runtime.controlNamespace = runtime.nonRoot && details.controlNamespace.exitCode === 0;
+    runtime.controlPortPairs = false;
+    if (runtime.controlNamespace) {
+      const [pairBinary, pairArgv] = inControlNamespace("node", ["-e", CONTROL_PAIR_PROBE]);
+      const pair = measure("controlPortPairs", "bind adjacent dual-stack ports in 3200-3999 (inside unshare)", pairBinary, pairArgv, options);
+      runtime.controlPortPairs = pair.exitCode === 0;
+    }
     const leases = [];
     try {
       for (let index = 0; index < 10; index++) leases.push(reserveCloudPorts(path.join(directory, "capability-ports")));
@@ -818,9 +1461,7 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
 }
 
 /**
- * The runner's two calls: `setup` runs the prerequisite lanes (bootstrap and workspace preparation), `lanes` runs the
- * requested lanes on the prepared checkout. Each is its own Bash call, so neither reaches the cloud's 30-minute limit
- * on one background task (cse_01H58iag5e1XeHvgFy4Fmde2 was killed there after root setup and the suite in one call).
+ * Separate prerequisite work (bootstrap and workspace preparation) from the requested lanes on the prepared checkout.
  */
 export function hostPhaseLanes(plan, phase) {
   return plan.lanes.filter((lane) => (lane.prerequisite === true) === (phase === "setup"));
@@ -840,6 +1481,29 @@ export function mergeHostPhases(plan, setupResults, runRequested) {
 export const hostTimeLine = (result, seconds) =>
   "CLOUD_HOST_LANE_TIME " + JSON.stringify({ name: result.name, exitCode: result.exitCode ?? null, seconds: Math.round(seconds) });
 
+/** Keep the reason for a failed or unstarted lane available even if the reporter stops. */
+export function hostFailureLine(result) {
+  if (result.exitCode === 0) return null;
+  const tail = redactSecrets(result.stderrTail?.trim() || result.stdoutTail?.trim() || "").slice(-220);
+  const detail = [...new Set([result.notRun, result.diagnosis, tail]
+    .filter(Boolean))].join(" ").replace(/[\x00-\x1f\x7f]+/g, " ");
+  return "CLOUD_HOST_LANE_FAILED " + redactSecrets(`${result.name} (exit ${result.exitCode ?? "none"})${detail ? `: ${detail}` : ""}`).slice(0, 332);
+}
+
+/** Validate that runner phases cover each requested lane once, in order, on the prepared checkout. */
+function batchPhases(plan) {
+  const requested = plan.lanes.flatMap((lane, index) => lane.prerequisite ? [] : [index]);
+  if (!/^[a-f0-9]{64}$/.test(plan.batchKey ?? "") || !Array.isArray(plan.batches) ||
+      !plan.batches.every((batch) => Array.isArray(batch) && batch.length >= 1 && batch.length <= 2) ||
+      JSON.stringify(plan.batches.flat()) !== JSON.stringify(requested)) throw new Error("invalid bounded lane batch plan");
+  return plan.batches.map((_, index) => `lanes-${index}`);
+}
+
+function phaseSucceeded(runner, phase) {
+  const file = `${runner}.${phase}.exit`;
+  return existsSync(file) && readFileSync(file, "utf8").trim() === "0";
+}
+
 /**
  * Whether this process runs `moduleUrl` as its script. Under `node -e` the first argument is data, which the workflow
  * bootstrap passes and which is no path, so a module it imports must not resolve it (ENAMETOOLONG in its plan step).
@@ -850,16 +1514,37 @@ export function runsAsScript(moduleUrl, entry = process.argv[1]) {
 
 if (runsAsScript(import.meta.url)) {
   const runner = fileURLToPath(import.meta.url);
-  const phase = process.argv[2] === "lanes" ? "lanes" : "setup";
-  let output = "";
-  const emit = (line, stream = process.stdout) => { stream.write(line + "\n"); output += line + "\n"; };
+  const argument = process.argv[2];
+  const batchCall = /^lanes-\d+$/.test(argument);
+  const phase = batchCall || ["lanes", "report", "report-interrupted"].includes(argument) ? argument : "setup";
+  const phaseFile = phase === "setup" || batchCall ? `${runner}.${phase}` : runner;
+  let outputStarted = false;
+  let writesExit = true;
+  let cleanupAfterExit;
+  const emit = (line, stream = process.stdout) => {
+    if (writesExit) {
+      writeFileSync(phaseFile + ".out", line + "\n", { flag: outputStarted ? "a" : "w", mode: 0o600 });
+      outputStarted = true;
+    }
+    stream.write(line + "\n");
+  };
   try {
     if (process.platform !== "linux" || process.env.CLAUDE_CODE_REMOTE !== "true" || process.argv.length !== 3) {
       throw new Error("run the exact checked Cloud validation host plan on Claude cloud Linux");
     }
-    if (phase === "setup") writeFileSync(runner + ".plan.json", process.argv[2], { mode: 0o600 });
-    else if (!existsSync(runner + ".plan.json")) throw new Error("run the setup call with the plan before the lanes call");
-    const plan = JSON.parse(readFileSync(runner + ".plan.json", "utf8"));
+    if (phase !== "setup" && !existsSync(runner + ".plan.json")) throw new Error("run the setup call with the plan before the lanes call");
+    const plan = JSON.parse(phase === "setup" ? argument : readFileSync(runner + ".plan.json", "utf8"));
+    const managedWeb = plan.lanes.some((lane) => lane.container === true);
+    if (managedWeb || plan.batches || batchCall || phase === "report" || phase === "report-interrupted" || existsSync(runner + ".setup.started")) writesExit = false;
+    const phases = plan.batches ? batchPhases(plan) : null;
+    if ((!phases && (batchCall || phase === "report")) || (phases && phase === "lanes")) throw new Error("use the lane phases named in the host plan");
+    if (phase === "report-interrupted" && !managedWeb && !phases) throw new Error("report-interrupted requires a checkpointed plan");
+    const lifecycle = !writesExit ? await import("./cloud-host-lifecycle.mjs") : null;
+    if (phase === "setup") {
+      if (lifecycle) lifecycle.claimManagedPhase(runner, phase);
+      writesExit = true;
+      writeFileSync(runner + ".plan.json", argument, { mode: 0o600 });
+    }
     const checkout = realpathSync(process.cwd());
     const head = execFile("git", ["rev-parse", "HEAD"], { cwd: checkout });
     if (head.exitCode !== 0 || head.stdoutTail.trim() !== plan.commit) throw new Error("cloud host plan checkout differs from the exact validation commit");
@@ -868,7 +1553,18 @@ if (runsAsScript(import.meta.url)) {
     const ports = path.join(os.tmpdir(), "vibe-cloud-validation-ports");
     const recipeFile = runner + ".provider.json";
     const contract = existsSync(recipeFile) ? JSON.parse(readFileSync(recipeFile, "utf8")) : null;
-    const onLane = (result, seconds) => { const line = hostTimeLine(result, seconds); emit(line); appendFileSync(runner + ".progress", line + "\n"); };
+    const onLane = (result, seconds) => {
+      const failure = hostFailureLine(result);
+      if (failure) {
+        appendFileSync(runner + ".progress", failure + "\n");
+        emit(failure, process.stderr);
+      }
+      const line = hostTimeLine(result, seconds);
+      appendFileSync(runner + ".progress", line + "\n");
+      emit(line);
+    };
+    const onWarning = (warning) => emit(HOST_SETUP_WARNING + " " + JSON.stringify(warning));
+    const deadline = phases ? Date.now() + lifecycle.HOST_BATCH_MS : Infinity;
     const setupResults = path.join(directory, "setup-results.json");
     if (phase === "setup") {
       rmSync(directory, { recursive: true, force: true });
@@ -878,25 +1574,89 @@ if (runsAsScript(import.meta.url)) {
         const checkoutHead = clone.exitCode === 0 && execFile("git", ["checkout", "--quiet", "--detach", plan.commit], { cwd: target });
         if (!checkoutHead || checkoutHead.exitCode !== 0) throw new Error("could not materialize the exact commit for a non-root lane");
         chmodSync(directory, 0o711);
-        const results = runCloudHostPlan({ checkout: target, directory, lanes: hostPhaseLanes(plan, "setup"), leaseDirectory: ports, contract, onLane });
+        const results = runCloudHostPlan({ checkout: target, directory, lanes: hostPhaseLanes(plan, "setup"), leaseDirectory: ports, contract, onLane, onWarning, install: plan.install, deadline });
         writeFileSync(setupResults, JSON.stringify(results), { mode: 0o600 });
         emit("CLOUD_HOST_SETUP_DONE " + JSON.stringify({ lanes: results.length, failed: results.filter((lane) => lane.exitCode !== 0).map((lane) => lane.name) }));
       } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error; }
     } else {
-      try {
-        if (!existsSync(setupResults)) throw new Error("the setup call did not finish; run it first");
-        const lanes = mergeHostPhases(plan, JSON.parse(readFileSync(setupResults, "utf8")), () =>
-          runCloudHostPlan({ checkout: target, directory, lanes: hostPhaseLanes(plan, "lanes"), leaseDirectory: ports, contract, onLane, provisioned: true }));
-        const laneDirectory = writeHostLaneFiles(os.tmpdir(), lanes);
+      if (!existsSync(setupResults)) throw new Error("the setup call did not finish; read its output");
+      const setup = JSON.parse(readFileSync(setupResults, "utf8"));
+      const container = managedWeb && (batchCall || phase === "lanes") ? await import("./cloud-validation-container.mjs") : null;
+      const ciRuntime = plan.lanes.some(lane => lane.ciRuntime);
+      const workflowSuiteSteps = ciRuntime ? (await import("./workflow-lane-definitions.mjs")).workflowSuiteSteps : null;
+      const ciContainer = ciRuntime ? await import("./cloud-validation-container.mjs") : null;
+      const runRequested = (lanes, callbacks = {}) => runCloudHostPlan({ checkout: target, directory, lanes,
+        leaseDirectory: ports, contract, provisioned: true, deadline, startServices: !phases, workflowSuiteSteps,
+        startDocker: ciContainer ? () => ciContainer.dockerStartCommand(contract?.data?.recipes?.cloudValidation) : null,
+        onLane, onWarning, containerCommand: container?.managedWebContainerCommand, containerResult: lifecycle?.containerLaneResult, ...callbacks });
+      if (batchCall) {
+        const index = phases.indexOf(phase);
+        if (index < 0 || !["setup", ...phases.slice(0, index)].every((name) => phaseSucceeded(runner, name))) {
+          throw new Error("wait for the previous host phase to finish successfully before starting this batch");
+        }
+        lifecycle.claimManagedPhase(runner, phase);
+        writesExit = true;
+        const positions = new Map(plan.batches[index].map((position) => [plan.lanes[position].name, position]));
+        if (setup.every(({ exitCode }) => exitCode === 0)) runRequested(plan.batches[index].map((position) => plan.lanes[position]), {
+          onLaneStart: ({ name }, streams) => lifecycle.recordManagedLaneStart(directory, name, streams),
+          onLane(result, elapsed) {
+            if (positions.has(result.name)) {
+              const checkpoint = { ...result, seconds: Math.round(elapsed) };
+              lifecycle.recordManagedLaneEnd(directory, checkpoint);
+              const line = lifecycle.hostLaneProgress(plan.batchKey, positions.get(result.name), checkpoint);
+              appendFileSync(runner + ".progress", line + "\n");
+              emit(line);
+            }
+            onLane(result, elapsed);
+          },
+        });
+      } else {
+        if (phase === "report-interrupted") lifecycle.claimInterruptedReport(runner, undefined, phases ?? undefined);
+        else if (phases && !phases.every((name) => phaseSucceeded(runner, name))) throw new Error("wait for every lane batch before reporting");
+        else if (lifecycle) lifecycle.claimManagedPhase(runner, phase);
+        writesExit = true;
+        const requested = hostPhaseLanes(plan, "lanes");
+        const requestedNames = new Set(requested.map(({ name }) => name));
+        const lanes = mergeHostPhases(plan, setup, () => (phases || phase === "report-interrupted")
+          ? lifecycle.interruptedManagedLanes(directory, requested, [])
+          : runRequested(requested, {
+            onLaneStart: lifecycle ? (lane, streams) => lifecycle.recordManagedLaneStart(directory, lane.name, streams) : undefined,
+            onLane: (result, seconds) => { if (requestedNames.has(result.name)) lifecycle?.recordManagedLaneEnd(directory, result); onLane(result, seconds); },
+          }));
+        if (phase !== "report-interrupted" && plan.legacyPath && lanes.every(lane => lane.exitCode === 0)) {
+          const source = realpathSync(path.join(target, plan.legacyPath));
+          const output = path.join(checkout, plan.legacyPath);
+          if (!source.startsWith(target + path.sep) || realpathSync(path.dirname(output)) !== path.dirname(output)) {
+            throw new Error("the legacy result artifact leaves its checkout");
+          }
+          const actor = validationHostActor();
+          // Parse the authorized file as the actor before sending its bytes across the process boundary.
+          const readJson = 'const body = require("node:fs").readFileSync(process.argv[1], "utf8"); JSON.parse(body); process.stdout.write(body)';
+          const artifact = execFile("node", ["-e", readJson, "--", source], { cwd: target, ...actor });
+          if (artifact.exitCode !== 0) throw new Error("the non-root runner could not read a valid legacy JSON result artifact");
+          writeFileSync(output, artifact.stdoutTail, { flag: "wx", mode: 0o600 });
+        }
+        const ciLanes = new Map(plan.lanes.filter(lane => lane.ciRuntime).map(lane => [lane.name, lane]));
+        const laneDirectory = writeHostLaneFiles(os.tmpdir(), lanes, name => {
+          const lane = ciLanes.get(name);
+          if (!lane) return null;
+          try { return runtimeRedactor(readCiRuntime(target, lane, workflowSuiteSteps)); }
+          catch { return () => "[CI output redacted because its committed environment is unavailable]"; }
+        });
         const report = plan.reporter ? runHostReporter(checkout, plan, laneDirectory) : null;
         for (const { line, error } of hostResultLines(laneDirectory, lanes.length, report)) emit(line, error ? process.stderr : process.stdout);
-        if (report && report.exitCode !== 0) process.exitCode = 1;
-      } finally { rmSync(directory, { recursive: true, force: true }); }
+        if (report && (report.exitCode !== 0 || !/^VIBE_(?:OUTCOMES_V1|OUTCOME_ARTIFACT) \S+/m.test(report.stdoutTail))) {
+          process.exitCode = 1;
+          if (report.exitCode === 0) emit("CLOUD_HOST_REPORTER_FAILED: no machine publication record", process.stderr);
+        }
+        cleanupAfterExit = directory;
+      }
     }
   } catch (error) {
     emit(`CLOUD_HOST_UNAVAILABLE: ${error.message}`, process.stderr);
     process.exitCode = 78;
   } finally {
-    writeHostRunFiles(phase === "setup" ? runner + ".setup" : runner, output, process.exitCode ?? 0);
+    if (writesExit) writeHostRunFiles(phaseFile, outputStarted ? undefined : "", process.exitCode ?? 0);
+    if (cleanupAfterExit) rmSync(cleanupAfterExit, { recursive: true, force: true });
   }
 }

@@ -8,6 +8,7 @@ import { isReviewCriteriaHeading, REVIEW_CRITERIA_START, ticketCriteria } from "
 import { rulingNamesScope } from "../../../skills/handoff/scripts/rulings-check.mjs";
 import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
 import { flagKeysBeforeReviewProblem } from "../../../skills/vibe/scripts/flag-keys.mjs";
+import { deferredPolicyAdvisory } from "../../vibe/scripts/policy-advisory-deferred.mjs";
 
 const fence = "```review-ticket";
 const supply = "Read the full ticket from the tracker by slug, then append a review-ticket block using review-context.mjs --ticket SLUG --read FILE [--rulings FILE].";
@@ -44,7 +45,9 @@ function checkBinding(binding, expectedTicket) {
   const section = start < 0 ? null : version.content.split(/\r\n|\n|\r/).slice(visible[start][0] + 1, visible[end]?.[0]).join("\n");
   const checklist = ticketCriteria(version.content, { forReview: true });
   if (!checklist.length && !sectionLines.some(([, line]) =>
-    /^\s*(?:[-*+]\s+|(?:AC[ -]?)?\d+[.):]\s+)\S/i.test(line))) throw new Error(supply);
+    /^\s*(?:[-*+]\s+|(?:AC[ -]?)?\d+[.):]\s+)\S/i.test(line))) {
+    throw new Error(`Ticket ${ticket} was read, but it has no acceptance criteria to review. Bind the review to a ticket with an acceptance-criteria section or review checklist, or have the ticket owner add criteria. Agents must not invent criteria.`);
+  }
   const criteria = [section?.trim(), ...checklist.map(item => item.text)].filter(Boolean);
   const amended = version.content.split(/\r?\n/).filter(line => /^\s*[-*]\s*Ruling\b/i.test(line) && !/\(orchestrator\)/i.test(line));
   return { ticket, version: read.latestVersion, sha256: createHash("sha256").update(JSON.stringify(binding)).digest("hex"),
@@ -124,32 +127,48 @@ export function boundReviewContext(brief, worktree, orchDir, ticket, { ticketles
 /**
  * Move findings that contradict a bound criterion or ruling into the review's questions. A question whose quote matches
  * no bound text is still returned, marked `unmatched`, and a finding that carries one stays a finding.
- * unmatchedQuestionProblems stops the handoff on the mark.
+ * unmatchedQuestionProblems can report the mark in review diagnostics. A question missing its quote or its question
+ * is treated the same way and recorded as an advisory (operator ruling 2026-12-11: vibe never blocks work).
  */
-export function reviewQuestions(result, binding) {
+export function reviewQuestions(result, binding, { advise = deferredPolicyAdvisory } = {}) {
   if (!Array.isArray(result?.findings)) return result;
   const conflicts = result.findings.filter(finding => finding && Object.hasOwn(finding, "contradicts"));
   if (!conflicts.length && result.questions === undefined) return result;
   if (result.questions !== undefined && !Array.isArray(result.questions)) throw new Error("Review questions must be a list.");
   const questions = [...(result.questions ?? []), ...conflicts];
-  if (questions.some(item => typeof item?.contradicts !== "string" || !item.contradicts.trim()
-      || typeof item.question !== "string" || !item.question.trim())) throw new Error("A contradiction needs quoted criteria or ruling evidence and a QUESTION.");
+  const text = value => typeof value === "string" ? value : "";
+  const complete = item => text(item?.contradicts).trim() !== "" && text(item?.question).trim() !== "";
+  const incomplete = questions.filter(item => !complete(item) && !(item?.kind === "QUESTION" && item.unmatched === true));
+  if (incomplete.length) {
+    advise({ code: "REVIEW_QUESTION_INCOMPLETE", found: `${incomplete.length} review QUESTION(s) lack a quoted criterion or ruling or the question itself; kept as unmatched questions and any finding stays a finding`,
+      suggest: "answer or complete the question, then rerun the review with the answer bound" });
+  }
   const authority = [...(binding?.criteria ?? []), ...(binding?.rulings ?? [])];
-  const matched = item => authority.some(text => text.includes(item.contradicts));
+  const matched = item => complete(item) && authority.some(bound => bound.includes(item.contradicts));
   return { ...result,
     findings: result.findings.flatMap(finding => {
       if (!conflicts.includes(finding)) return [finding];
       const { contradicts: _quote, question: _question, ...defect } = finding;
       return matched(finding) ? [] : [defect];
     }),
-    questions: questions.map(item => ({ kind: "QUESTION", contradicts: item.contradicts, question: item.question,
+    questions: questions.map(item => ({ kind: "QUESTION", contradicts: text(item?.contradicts), question: text(item?.question),
       ...(matched(item) ? {} : { unmatched: true }) })) };
 }
 
 /** What still refuses a review whose question quotes nothing bound: answer it, then review again with the answer bound. */
-export function unmatchedQuestionProblems(questions) {
+export function unmatchedQuestionProblems(questions, { advisory = false } = {}) {
   return (Array.isArray(questions) ? questions : []).filter(item => item?.unmatched).map(item =>
-    `a QUESTION quotes no bound criterion or ruling ("${item.contradicts}"): ${item.question} Answer it and rerun this review with the answer on the ticket or in the rulings.`);
+    `a QUESTION quotes no bound criterion or ruling ("${item.contradicts}"): ${item.question}`
+    + (advisory ? "" : " Answer it and rerun this review with the answer on the ticket or in the rulings."));
+}
+
+/** Normalize critic questions while retaining malformed or ungrounded questions as evidence and warnings. */
+export function advisoryCriticQuestions(result, binding) {
+  let reviewed;
+  try { reviewed = reviewQuestions(result, binding); }
+  catch (error) { return { ...result, reviewWarnings: [error.message] }; }
+  const reviewWarnings = unmatchedQuestionProblems(reviewed?.questions, { advisory: true });
+  return reviewWarnings.length ? { ...reviewed, reviewWarnings } : reviewed;
 }
 
 if (isEntryPoint(import.meta.url)) {

@@ -76,7 +76,27 @@ describe("production main-sync publication CLIs", () => {
       expect(existsSync(join(value.metadata, "request.json"))).toBe(true);
     } finally { publisher.finish(); }
   }, 30000);
-  it.each(["edited", "trimmed", "stale", "dirty-config", "staged-config", "dirty-owner", "committed-owner", "committed-import",
+  it("admits updated committed Biome producer files and refuses a working copy edit", () => {
+    const value = setup();
+    const generated = generatedBiomeFixture(value);
+    for (const file of ["lint-staged.config.js", "scripts/exec-git.ts"]) {
+      value.write(file, `${readFileSync(join(value.worktree, file), "utf8")}\n// A later committed producer revision.\n`);
+      value.git(["add", file]);
+    }
+    value.git(["commit", "-m", "Update both Biome producer inputs"]);
+    advanceMain(value);
+    const publisher = value.start("create");
+    try {
+      const prepared = invokeSync(value, "prepare", publisher.context);
+      expect(prepared.status, prepared.stdout).toBe(0);
+      expect(readFileSync(generated.artifact, "utf8")).toBe(generated.output);
+    } finally { publisher.finish(); }
+
+    const file = "lint-staged.config.js";
+    value.write(file, `${readFileSync(join(value.worktree, file), "utf8")}\n// Uncommitted working copy edit.\n`);
+    expect(() => inspectInputInventory(value.worktree)).toThrow(/lint-staged\.config\.js/);
+  });
+  it.each(["edited", "trimmed", "stale", "dirty-config", "staged-config", "dirty-owner", "committed-owner", "committed-import", "committed-impure-export",
     "missing-owner", "symlink", "dangling-symlink", "directory", "oversized", "unignored", "nested", "suffix", "temporary", "pure-throw"] as const)(
     "rejects %s generated-input counterfactual before capture/check/receipt/publication and preserves files", (failure) => {
     const value = setup(); const generated = generatedBiomeFixture(value);
@@ -99,6 +119,13 @@ describe("production main-sync publication CLIs", () => {
     if (failure === "committed-import") {
       value.write("scripts/exec-git.ts", `${readFileSync(join(value.worktree, "scripts/exec-git.ts"), "utf8")}\nimport {writeFileSync} from 'node:fs'; writeFileSync('.git/producer-executed', 'unsafe import');\n`);
       value.git(["add", "scripts/exec-git.ts"]); value.git(["commit", "-m", "Deceptive committed import"]);
+      expectedError = /producer.*not.*reviewed/i;
+    }
+    if (failure === "committed-impure-export") {
+      const file = "lint-staged.config.js";
+      const original = readFileSync(join(value.worktree, file), "utf8");
+      value.write(file, original.replace("const noScanBiomeConfig = (biomeJsonc) => {", "const noScanBiomeConfig = (biomeJsonc) => {\n  writeFileSync('.git/producer-executed', 'unsafe export');"));
+      value.git(["add", file]); value.git(["commit", "-m", "Biased producer return with a write"]);
       expectedError = /producer.*not.*reviewed/i;
     }
     if (failure === "missing-owner") {

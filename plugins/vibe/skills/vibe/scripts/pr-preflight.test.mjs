@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory } from "./policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -41,7 +42,8 @@ test("the command fails a 73-character title and passes a fitting one", (t) => {
   writeFileSync(body, "## Summary\n- Fix the reds.\n");
   const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
   const long = run("--title", "x".repeat(65), "--pr", "9188", "--body-file", body);
-  assert.equal(long.status, 1);
+  assert.equal(long.status, 0);
+  assertPolicyAdvisory(long.stderr, "PR_CLAIMS_UNVERIFIED", /title is 73 characters/, /correct the title/);
   assert.equal(JSON.parse(long.stdout).ok, false);
   assert.equal(run("--title", "x".repeat(64), "--pr", "9188", "--body-file", body).status, 0);
 });
@@ -72,15 +74,19 @@ test("a changed visual baseline needs a counted, sourced element ledger (#9188)"
   const body = path.join(dir, "body.md");
   writeFileSync(body, incomplete);
   const failed = spawnSync(process.execPath, [SCRIPT, "--title", "ISS-12901: Fix baselines", "--body-file", body, "--worktree", dir, "--base", base], { encoding: "utf8" });
-  assert.equal(failed.status, 1);
+  assert.equal(failed.status, 0);
+  assertPolicyAdvisory(failed.stderr, "PR_CLAIMS_UNVERIFIED", /./, /cite current evidence/);
   writeFileSync(body, `${incomplete}\nBaseline element: ${file}: Branches: avatar style: ISS-12576 ruling\n`.replace("header select-all checkbox: plausibly intended", "header select-all checkbox: ISS-100 AC-3"));
   assert.equal(spawnSync(process.execPath, [SCRIPT, "--title", "ISS-12901: Fix baselines", "--body-file", body, "--worktree", dir, "--base", base], { encoding: "utf8" }).status, 0);
 });
 
-function repoWithOrigin(t) {
+function repoWithOrigin(t, { commitDate } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "pr-preflight-commits-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+  const date = commitDate ?? "2020-01-01T00:00:00Z";
+  const env = { ...process.env, GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.com", GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date };
+  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env }).trim();
   const commit = (file, text, message) => {
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     writeFileSync(path.join(dir, file), text);
@@ -124,6 +130,15 @@ test("a named tested commit must be the head or an ancestor equal to it on chang
   assert.match(testedCommitProblems(`Checks at head ${tested.slice(0, 10)}.`, dir).join(), /not the pushed head .* or one of its ancestors/);
   assert.match(testedCommitProblems("Checks at head e8696cbc10 pass.", dir).join(), /cannot resolve/);
   assert.deepEqual(testedCommitProblems("Story id live-issues-v-2, 1879 stories, ISS-13897 and https://x.test/deadbeef1 are not commits.", dir), []);
+});
+
+test("an explicit all-numeric tested commit still checks changed paths", (t) => {
+  const { dir, commit } = repoWithOrigin(t, { commitDate: "2026-12-10T05:22:45Z" });
+  const tested = commit("story.tsx", "tested\n", "feature").slice(0, 10);
+  assert.match(tested, /^\d{10}$/, "the CI fixture recreates the all-numeric prefix");
+  commit("notes.md", "unrelated\n", "notes");
+  assert.match(testedCommitProblems(`Checks at ${tested} pass.`, dir).join(), /1 changed path differs .*notes\.md/);
+  assert.deepEqual(testedCommitProblems(`The change covers ${tested} rows.`, dir), []);
 });
 
 test("a check claimed for a workspace package needs that package's script (PR #9732 claimed storybook typecheck)", (t) => {
@@ -173,7 +188,9 @@ test("the command reads the session's lane receipts at the current source", (t) 
   const body = path.join(dir, ".git", "body.md");
   const run = () => spawnSync(process.execPath, [SCRIPT, "--title", "ISS-1: Fix it", "--body-file", body, "--worktree", dir], { encoding: "utf8" });
   writeFileSync(body, "## Test plan\n- Desktop E2E passed.\n");
-  assert.equal(run().status, 1, "no receipt backs the pass claim");
+  const unverified = run();
+  assert.equal(unverified.status, 0, unverified.stderr);
+  assertPolicyAdvisory(unverified.stderr, "PR_CLAIMS_UNVERIFIED", /receipt/, /cite current evidence/);
   const source = sourceIdentity(dir, head);
   const lane = "pnpm --filter desktop test:e2e";
   writeFileSync(path.join(dir, ".git", "vibe-lane-results.json"), JSON.stringify([{ command: lane, head, source, result: "pass" }]));

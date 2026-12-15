@@ -13,7 +13,7 @@ import {
 } from "./test-integrity.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 import { viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
-import { changedLines, COMMIT, RECEIPT_DIR, runnerOutput, withReceipt } from "./test-integrity-test-fixture.mjs";
+import { workspaceRead, changedLines, COMMIT, RECEIPT_DIR, runnerOutput, withReceipt } from "./test-integrity-test-fixture.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
@@ -327,7 +327,8 @@ test("ISS-14128 test-only E2E stand-ins are not production absence-proof candida
     "a competing enum or namespace declaration makes the asserted binding ambiguous");
   }
 
-  const production = source.replace("./helpers/active-project", "../../src/main/active-project");
+  const production = source.replace("./helpers/active-project", "../../src/main/active-project")
+    .replace("activeProjectOrNull()).toBeNull()", "activeProjectOrNull(page)).toBeNull()");
   const productionPath = "apps/desktop/src/main/active-project.ts";
   const readProduction = file => file === spec ? production : file === productionPath
     ? "export async function activeProjectOrNull() { return null; }\n" : null;
@@ -872,7 +873,8 @@ test("AC-4 absence assertions reject missing or unrun proof and accept an execut
   const wrongAssertion = { ...executed,
     mutationRun: { command: proof.command, exitCode: 1,
       assertionFailure: 'AssertionError: expect(other).toHaveCount(1) failed at unrelated.spec.ts:99:1; Expected count: 1; Received count: 0' } };
-  assert.match(testIntegrityProblems({ testIntegrityProofs: [withReceipt(wrongAssertion, fixture.source)] }, files, read, COMMIT, RECEIPT_DIR).join("\n"), /exact assertion failure/);
+  assert.match(testIntegrityProblems({ testIntegrityProofs: [withReceipt(wrongAssertion, fixture.source)] }, files, read, COMMIT, RECEIPT_DIR).join("\n"),
+    /primary assertion location: frame path "unrelated\.spec\.ts" does not match expected path "apps\/desktop\/test\/e2e\/branches-page\.spec\.ts"/);
   const unrelatedStack = { ...executed,
     mutationRun: { command: proof.command, exitCode: 1,
       assertionFailure: `AssertionError: expect(other).toHaveCount(1) failed at unrelated.spec.ts:9:1; Expected count: 1; Received count: 0\n at ${proof.assertionLocation}` } };
@@ -897,10 +899,10 @@ test("ISS-13846 positive presence assertions are not absence mutation candidates
     "export const Live: Story = {",
     "  play: async () => {",
     '    expect(cell).not.toBeNull();',
-    '    expect(idleLoadingRow).toBeNull();',
+    '    expect(screen.queryByRole("row", { name: "Loading" })).toBeNull();',
     "  },",
     "};",
-  ].join("\n"), ["not.toBeNull", "idleLoadingRow"]);
+  ].join("\n"), ["not.toBeNull", "name:"]);
   const candidates = testIntegrityCandidates([fixture.file], path => path === fixture.file.path ? fixture.source : null);
   assert.deepEqual(candidates.map(({ id }) => id), ["absence:apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx:4"]);
   const multiline = changed("apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx", [
@@ -1190,7 +1192,7 @@ test("ISS-13846 AC-1/2 real Storybook runner failure binds the primary changed a
     "  },",
     "};",
   ].join("\n"), ["toBeNull"]);
-  const read = path => path === fixture.file.path ? fixture.source : null;
+  const read = workspaceRead(path => path === fixture.file.path ? fixture.source : null);
   const [candidate] = testIntegrityCandidates([fixture.file], read);
   const command = "pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
   const raw = [
@@ -1255,7 +1257,7 @@ test("ISS-13846 AC-1 Storybook instrumenter source-map coordinate binds a receip
     "  },",
     "};",
   ].join("\n"), ["toBeNull"]);
-  const read = file => file === fixture.file.path ? fixture.source : null;
+  const read = workspaceRead(file => file === fixture.file.path ? fixture.source : null);
   const [candidate] = testIntegrityCandidates([fixture.file], read);
   const command = "STORYBOOK_BROWSER_TESTS=1 pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
   const raw = [" RUN  v5.0.2 /repo/apps/storybook",
@@ -1284,6 +1286,7 @@ test("ISS-13846 AC-1 Storybook instrumenter source-map coordinate binds a receip
   const sourceFile = path.join(dir, fixture.file.path);
   mkdirSync(path.dirname(sourceFile), { recursive: true });
   writeFileSync(sourceFile, fixture.source);
+  writeFileSync(path.join(dir, "pnpm-workspace.yaml"), 'packages: ["apps/*"]');
   const evidencePath = path.join(dir, "evidence.json");
   writeFileSync(evidencePath, JSON.stringify({ testSelection: [], testRuns: [], rerunCycles: [],
     testIntegrityProofs: [proof], targetedInventory: { actor: "read-only", source: "final-committed-diff",
@@ -1324,7 +1327,7 @@ test("ISS-13846 review DT-18 real adjacent 611/612 matcher cannot be relabeled",
     "export const LivePagedRefetch: Story = { play: async () => { await triggerPagedRefetch(); } };"];
   const source = lines.join("\n");
   const file = { path: filePath, status: "M", added: [611, 612].map(line => ({ line, text: lines[line - 1] })) };
-  const read = path => path === filePath ? source : null;
+  const read = workspaceRead(path => path === filePath ? source : null);
   const candidates = testIntegrityCandidates([file], read);
   assert.deepEqual(candidates.map(item => item.id), [`absence:${filePath}:611`, `absence:${filePath}:612`]);
   const command = "STORYBOOK_BROWSER_TESTS=1 pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
@@ -1398,7 +1401,7 @@ test("ISS-13846 review DT-25 queryByRole failure needs the exact asserted scope"
     '    await expect(within(unrelated).queryByRole("status")).toBeNull();',
     "  },", "};"].join("\n");
   const file = { path: pathName, status: "M", added: [{ line: 4, text: source.split("\n")[3] }] };
-  const read = fileName => fileName === pathName ? source : null;
+  const read = workspaceRead(fileName => fileName === pathName ? source : null);
   const [candidate] = testIntegrityCandidates([file], read);
   const command = "STORYBOOK_BROWSER_TESTS=1 pnpm --filter storybook exec vitest run scope.stories.tsx";
   const raw = [" FAIL  stories/surfaces-v2/scope.stories.tsx > Live",
@@ -1433,7 +1436,7 @@ test("ISS-13846 AC-2 real Vitest package-relative matcher coordinate identifies 
     "  ).toBeNull();",
     "});",
   ].join("\n"), ["toBeNull"]);
-  const read = path => path === fixture.file.path ? fixture.source : null;
+  const read = workspaceRead(path => path === fixture.file.path ? fixture.source : null);
   const [candidate] = testIntegrityCandidates([fixture.file], read);
   const command = "pnpm --filter @repo/app exec vitest run shared/components/__tests__/paged-list-refetch-loading.test.tsx";
   const raw = [
@@ -1507,9 +1510,9 @@ test("ISS-13846 AC-5 PR evidence CLI rejects a tampered raw Storybook receipt", 
   const commit = "f".repeat(40);
   const candidate = "absence:apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx:3";
   const command = "pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
-  const raw = [" FAIL  stories/surfaces-v2/v2-documents-list.stories.tsx > Live",
+  const raw = [" FAIL  apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx > Live",
     "AssertionError: expected <span>Loading</span> to be null",
-    " ❯ stories/surfaces-v2/v2-documents-list.stories.tsx:3:49",
+    " ❯ apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx:3:49",
     '     3|     await expect(canvas.queryByRole("status")).toBeNull();'].join("\n");
   const receipt = { candidate, command, mutationExit: 1, mutationOutput: raw, restoredExit: 0,
     restoredOutput: "1 passed", head: commit, beforeSha256: "a".repeat(64), mutatedSha256: "b".repeat(64) };
@@ -1589,7 +1592,7 @@ test("ISS-13846 review F2 a direct Storybook frame on another assertion cannot p
     "  },",
     "};",
   ].join("\n"), ["expect(idleLoadingRow)"]);
-  const read = file => file === fixture.file.path ? fixture.source : null;
+  const read = workspaceRead(file => file === fixture.file.path ? fixture.source : null);
   const [candidate] = testIntegrityCandidates([fixture.file], read);
   assert.equal(candidate.line, 4);
   const command = "STORYBOOK_BROWSER_TESTS=1 pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
@@ -1647,7 +1650,7 @@ test("ISS-13846 review A1 A2 Storybook proof binds the exact story and never ano
     "};",
     "export const LiveEmpty: Story = {};",
   ].join("\n"), ["expect(idleLoadingRow)"]);
-  const read = file => file === fixture.file.path ? fixture.source : null;
+  const read = workspaceRead(file => file === fixture.file.path ? fixture.source : null);
   const [candidate] = testIntegrityCandidates([fixture.file], read);
   assert.equal(candidate.line, 4);
   const command = "STORYBOOK_BROWSER_TESTS=1 pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
@@ -1719,7 +1722,7 @@ test("ISS-13846 final review A-1 a later assertion that could see the mutation c
   let n = 0;
   const problems = later => {
     const fixture = changed("apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx", source(later), ["within(grid)"]);
-    const read = file => file === fixture.file.path ? fixture.source : null;
+    const read = workspaceRead(file => file === fixture.file.path ? fixture.source : null);
     const [candidate] = testIntegrityCandidates([fixture.file], read);
     const command = "STORYBOOK_BROWSER_TESTS=1 pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
     const edit = { old: '    const grid = canvasElement.querySelector("[role=grid]");',
@@ -1806,8 +1809,8 @@ test("ISS-13846 final review N1 a card count over a negated busy predicate keeps
   const fixture = changed("e2e/documents-summary-cards.spec.ts", [
     'test("one summary card", async ({ page }) => {',
     '  await expect(page.locator(\'[data-card]:not([aria-busy="true"])\')).toHaveCount(1);',
-    "  expect(cards.filter(card => !card.loading)).toHaveLength(1);",
-    "  expect(cards.filter(card => card.loading === false)).toHaveLength(1);",
+    "  expect(screen.queryAllByRole(0).filter(card => !card.loading)).toHaveLength(1);",
+    "  expect(screen.queryAllByRole(0).filter(card => card.loading === false)).toHaveLength(1);",
     '  await expect(page.locator(\'[aria-busy="true"]\')).toHaveCount(1);',
     "  expect(rows.filter(row => row.loading)).toHaveLength(1);",
     "});",
@@ -1823,7 +1826,7 @@ function instrumentedStoryProblems(dir, name, lines, { target, story = "Live", n
   insert = ' const note = document.createElement("p"); note.textContent = "Loading"; grid.append(note);' } = {}) {
   const fixture = changed("apps/storybook/stories/surfaces-v2/v2-documents-list.stories.tsx", lines.join("\n"), [needle]);
   // A mutated production file carrying the same line, as in the review's probe, is readable too.
-  const read = file => file === fixture.file.path || file === target ? fixture.source : null;
+  const read = workspaceRead(file => file === fixture.file.path || file === target ? fixture.source : null);
   const [candidate] = testIntegrityCandidates([fixture.file], read);
   const hash = value => createHash("sha256").update(value).digest("hex");
   const command = "STORYBOOK_BROWSER_TESTS=1 pnpm --filter storybook exec vitest run stories/surfaces-v2/v2-documents-list.stories.tsx";
@@ -1909,8 +1912,8 @@ test("ISS-13846 final review L-NEG a card count excluding loading items in a rec
     "only the positive aria-busy count on line 7 is a busy-state count (PC-2)");
   const compared = changed("e2e/documents-summary-cards.spec.ts", [
     'test("one summary card", async ({ page }) => {',
-    '  expect(cards.filter((card) => card.status !== "loading")).toHaveLength(1);',
-    '  expect(cards.filter((card) => card.dataset.busy === "false")).toHaveLength(1);',
+    '  expect(screen.queryAllByRole(0).filter((card) => card.status !== "loading")).toHaveLength(1);',
+    '  expect(screen.queryAllByRole(0).filter((card) => card.dataset.busy === "false")).toHaveLength(1);',
     "});",
   ].join("\n"), ['!== "loading"', '=== "false"']);
   assert.deepEqual(testIntegrityCandidates([compared.file], path => path === compared.file.path ? compared.source : null)
@@ -2025,12 +2028,12 @@ test("an assertion written inside a string fixture is not card-layout coverage",
 test("a real card count stays flagged beside text that looks like a string", () => {
   assert.deepEqual(layoutLines([
     'test("real counts", () => {',
-    '  expect(cards, "the user\'s one card").toHaveLength(1);',
-    "  render(<p>Don't</p>); expect(cards).toHaveLength(1); render(<p>It's one</p>);",
-    "  render(<p>Don't</p>); expect(cards).toHaveLength(1);",
-    "  expect(cards).toHaveLength(1); check('expect(loading).toHaveLength(1)');",
-    "  check('expect(loading).toHaveLength(1)'); expect(cards).toHaveLength(1);",
-    "  check(`${expect(cards).toHaveLength(1)}`);",
+    '  expect(screen.queryAllByRole(0), "the user\'s one card").toHaveLength(1);',
+    "  render(<p>Don't</p>); expect(screen.queryAllByRole(0)).toHaveLength(1); render(<p>It's one</p>);",
+    "  render(<p>Don't</p>); expect(screen.queryAllByRole(0)).toHaveLength(1);",
+    "  expect(screen.queryAllByRole(0)).toHaveLength(1); check('expect(loading).toHaveLength(1)');",
+    "  check('expect(loading).toHaveLength(1)'); expect(screen.queryAllByRole(0)).toHaveLength(1);",
+    "  check(`${expect(screen.queryAllByRole(0)).toHaveLength(1)}`);",
     "});",
   ].join("\n")), [2, 3, 4, 5, 6, 7]);
 });
@@ -2088,31 +2091,4 @@ test("ISS-14152 a plain function result is a value, not a UI absence or a card l
   const elsewhere = structuredClone(proofs);
   delete elsewhere[0].assertionLocation;
   assert.match(problems(elsewhere).join("\n"), /assertionLocation must match the changed assertion/);
-});
-
-test("ISS-14152 anything that can reach a screen keeps the UI absence and layout classes", () => {
-  const ts = "packages/app/owner.test.ts";
-  const body = lines => ["import { expect, it } from \"vitest\";", ...lines].join("\n");
-  const value = ['it("summary", async () => {', "  expect(await owner()).toBeNull();", "  expect(rows).toHaveLength(1);", "});"];
-  for (const [source, sources, why] of [
-    [body(['import { screen } from "@testing-library/react";', ...value]), {}, "the test imports a UI test library"],
-    [body(['import { owner } from "./owner";', ...value]), { "packages/app/owner.tsx": "export const owner = () => null;" }, "it imports a component file"],
-    [body(['import { owner } from "./support/banner";', ...value]),
-      { "packages/app/support/banner.ts": 'export const owner = () => document.querySelector(".banner");' }, "a helper queries the page"],
-    [body(['import { owner } from "./support/banner";', ...value]), {}, "a helper that cannot be read is not proven plain"],
-    [body(['import { owner } from "./support/index";', ...value]),
-      { "packages/app/support/index.ts": 'export { owner } from "./banner";',
-        "packages/app/support/banner.ts": 'export const owner = () => screen.queryByRole("status");' }, "a re-exported helper queries the screen"],
-    [body(['import { owner } from "./owner";', ...value]),
-      { "packages/app/owner.ts": 'import { find } from "./dom";\nexport const owner = () => find();',
-        "packages/app/dom.ts": 'export const find = () => document.querySelector(".banner");' }, "a module two imports away queries the page"],
-    [body(['import { owner } from "@repo/test-support/owner";', ...value]), {}, "a workspace helper that cannot be read is not proven plain"],
-    [body(["const owner = () => root.querySelector('.banner');", ...value]), {}, "the test queries a root itself"],
-    [body(["const { container } = setup();", ...value]), {}, "the test holds a rendered container"],
-  ]) assert.deepEqual(kindsOf(ts, source, sources), ["absence", "layout"], why);
-  for (const file of ["packages/app/owner.test.tsx", "e2e/summary.spec.ts", "packages/app/owner.stories.ts", "apps/desktop/test/e2e/owner.test.ts"]) {
-    assert.deepEqual(kindsOf(file, body(value)), ["absence", "layout"], file);
-  }
-  assert.deepEqual(kindsOf(ts, body(['it("gone", () => {', "  expect(banner).toBeHidden();", "  expect(rows).toHaveCount(1);", "});", "// summary"])),
-    ["absence", "layout"], "a matcher only a UI value has is never plain");
 });

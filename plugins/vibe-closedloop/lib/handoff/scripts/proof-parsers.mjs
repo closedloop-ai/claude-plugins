@@ -3,6 +3,9 @@
 // Both compare text exactly and never map placeholders; proof-parsers.test.mjs
 // covers each layout they accept.
 
+import { lineIndex } from "../../../skills/handoff/scripts/line-index.mjs";
+import { jsonValueAt } from "../../vibe/scripts/captured-json.mjs";
+import { stripVTControlCharacters } from "node:util";
 import { proofCaseSource, proofTestCaseSpans } from "../../../skills/vibe/scripts/dist/qa-impact-parser.mjs";
 
 // Tagged shell fences always count. An untagged fence counts after a run, execute or "after deploy" line, and otherwise
@@ -90,18 +93,16 @@ function introduces(intro, line, indent) {
   return true;
 }
 
-const lineAt = (source, offset) => source.slice(0, offset).split("\n").length;
-
 // Consume comments and single-line strings as well so a triple quote inside one never starts a multiline literal.
 const PY_STRING_OR_COMMENT = /#[^\r\n]*|(['"])\1\1(?:\\[\s\S]|(?!\1\1\1)[^\\])*(?:\1\1\1|$)|(['"])(?:\\[\s\S]|(?!\2)[^\\\r\n])*\2/g;
 
 /** The lines continuing a Python string cannot start or dedent a test function. */
-function pythonStringLines(source) {
+function pythonStringLines(source, lineAt) {
   const lines = new Set();
   for (const match of source.matchAll(PY_STRING_OR_COMMENT)) {
     if (!match[0].includes("\n")) continue;
-    const last = lineAt(source, match.index + match[0].length);
-    for (let line = lineAt(source, match.index) + 1; line <= last; line += 1) lines.add(line);
+    const last = lineAt(match.index + match[0].length);
+    for (let line = lineAt(match.index) + 1; line <= last; line += 1) lines.add(line);
   }
   return lines;
 }
@@ -110,9 +111,10 @@ function pythonStringLines(source) {
 function caseSpans(filePath, source) {
   if (filePath.endsWith(".py")) {
     const lines = source.split("\n");
-    const quoted = pythonStringLines(source);
+    const lineAt = lineIndex(source);
+    const quoted = pythonStringLines(source, lineAt);
     return [...source.matchAll(new RegExp(PY_CASE.source, PY_CASE.flags))].flatMap((match) => {
-      const start = lineAt(source, match.index + match[0].search(/\S/));
+      const start = lineAt(match.index + match[0].search(/\S/));
       if (quoted.has(start)) return [];
       const indent = match[0].search(/\S/);
       let end = start;
@@ -190,24 +192,52 @@ export function unreadableTest(filePath) {
 const FAILURE_LINES = [
   /^\s*✖ (.+?)(?: \(\d[\d.]*m?s\))?\s*$/gm,
   /^\s*not ok \d+ - (.+?)(?:\s+#.*)?\s*$/gm,
-  /^\s*[×✕✗] (?:.*? > )?(.+?)(?: \d+\s?ms)?\s*$/gm,
+  /^[ \t]*[×✕✗] (.+?)(?: \d+\s?ms)?[ \t]*$/gm,
+  /^[ \t]*FAIL[ \t]+[^\n]+? > (.+?)[ \t]*$/gm,
+  /^[ \t]*● (.+?)[ \t]*$/gm,
   /^FAILED \S*?::(?:[^\s:[]+::)*([^\s:[]+)/gm,
   /::([^\s:[]+)(?:\[[^\]\n]*\])? FAILED\b/gm,
 ];
 const NAME_FILTER = /(?:^|\s)(?:--test-name-pattern|--testNamePattern|-t|-k)(?:=|\s+)(?:"([^"]*)"|'([^']*)'|(\S+))/;
 
+const VITEST_FAILURE = /^[ \t]*FAIL[ \t]+(?:\S+\s+\([^\n]*?\)[ \t]+)?([^\n]+?\.(?:test|spec|stories)\.[cm]?[jt]sx?)[ \t]+>[ \t]+([^\r\n]+?)[ \t]*$/gm;
+const DAGGER_EXIT = /^[ \t]*Error:[ \t]+exit code:[ \t]*\d+\b/m;
+
+/** Read Vitest case evidence from a reporter document or the FAIL sections of plain and Dagger output. */
+export function vitestEvidence(output) {
+  const text = stripVTControlCharacters(String(output)).replace(/\r\n/g, "\n")
+    .replace(/^[ \t]*\d+[ \t]*:[ \t]*(?:\[[^\r\n]*?\][ \t]*)?(?:\|[ \t]?)?/gm, "");
+  const wrapped = DAGGER_EXIT.test(text);
+  for (const match of text.matchAll(/^[ \t]*\{/gm)) {
+    const result = jsonValueAt(text, match.index + match[0].length - 1);
+    if (!Array.isArray(result?.testResults)) continue;
+    const cases = result.testResults.flatMap(file => typeof file?.name === "string" && Array.isArray(file.assertionResults)
+      ? file.assertionResults.flatMap(row => typeof row?.fullName === "string"
+        ? [{ file: file.name, name: row.fullName, status: row.status }] : []) : []);
+    return { text, wrapped, json: true, cases };
+  }
+  const headers = [...text.matchAll(VITEST_FAILURE)];
+  const cases = headers.map((match, index) => ({ file: match[1], name: match[2], status: "failed",
+    detail: text.slice(match.index + match[0].length, headers[index + 1]?.index)
+      .replace(DAGGER_EXIT, "") }));
+  return { text, wrapped, json: false, cases };
+}
+
 /** The names of the cases a test run's output reports as failed. */
-function failedCases(output) {
-  const names = FAILURE_LINES.flatMap((pattern) => [...String(output).matchAll(new RegExp(pattern.source, pattern.flags))].map((match) => match[1].trim()));
-  return names.filter((name) => name !== "failing tests:");
+function failedCases({ text, cases, json }) {
+  if (json) return cases.filter(row => row.status === "failed").map(row => row.name);
+  const names = FAILURE_LINES.flatMap(pattern => [...text.matchAll(pattern)].map(match => match[1].trim()));
+  return [...cases.filter(row => row.status === "failed").map(row => row.name), ...names]
+    .filter(name => name !== "failing tests:");
 }
 
 /** Whether a failing run is the named case's own failure: its failure line, or a name filter that selects it when no other case reports failing. */
 export function caseFailed(output, name, command) {
-  const failed = failedCases(output);
-  if (failed.includes(name)) return true;
+  const evidence = vitestEvidence(output);
+  const failed = failedCases(evidence);
+  if (failed.some((reported) => reported === name || reported.endsWith(` > ${name}`) || reported.endsWith(` › ${name}`))) return true;
   const filter = NAME_FILTER.exec(String(command));
-  if (!filter || failed.length) return false;
+  if (!filter || failed.length || evidence.json || evidence.wrapped) return false;
   const pattern = filter[1] ?? filter[2] ?? filter[3];
   try { return new RegExp(pattern).test(name); } catch { return name.includes(pattern); }
 }

@@ -31,6 +31,7 @@ import { deny, eventCwd } from "./hook-dispatch.mjs";
 import { harnessActor } from "../lib/vibe/scripts/harness-identity.mjs";
 import { isProviderBroken, parseLeadBinding, ProviderState, recordedBinding } from "../lib/vibe/scripts/provider.mjs";
 import { declaresUiPaths, neverRendered, visualQaFindingsProblems, visualQaRequired, VISUAL_QA_STEP } from "../lib/vibe/scripts/required-visual-qa.mjs";
+import { comparisonStoryReader, STORY_MODULE } from "../lib/vibe/scripts/validation-diff.mjs";
 import { bitbucketCiDefinition, pipelineEvidenceProblem } from "../lib/vibe/scripts/bitbucket-ci.mjs";
 import { gatePath } from "../lib/handoff/scripts/handoff-gate-check.mjs";
 import { fleetWriterRegistrations } from "../lib/vibe/scripts/capture-ledger.mjs";
@@ -149,11 +150,13 @@ function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRe
   }
   let gateWitness = checkout ? () => readFileSync(gatePath(checkout), "utf8") : null;
   let expected = checkout ? undefined : null;
+  let git = checkout ? (...gitArgs) => execFileSync("git", ["-C", checkout, ...gitArgs],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024, timeout: 15_000 }) : null;
   if (remote) {
-    if (complete && paths.every(neverRendered)) return null;
+    if (complete && paths.every(file => neverRendered(file))) return null;
     let recorded;
     try {
-      ({ binding: recorded, expected, gateWitness } = remoteMergeEvidence(remote, headBranch, headRefOid, readRemote));
+      ({ binding: recorded, expected, gateWitness, git } = remoteMergeEvidence(remote, headBranch, headRefOid, readRemote));
     } catch {
       return `${name} refused: visual QA cannot be checked from outside the remote writer checkout; run from its checkout`;
     }
@@ -165,8 +168,16 @@ function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRe
       return `${name} refused: the remote writer's session record names no provider, so visual QA cannot be ruled out; run from its checkout`;
     }
   }
+  let base = view?.baseRefOid;
+  if (complete && git && !base && !bitbucket && paths.some(file => STORY_MODULE.test(file))) {
+    try {
+      const refs = capturedJson(gh([...args.slice(0, -1), "baseRefOid,headRefOid"], { cwd: call.cwd }));
+      if (refs?.headRefOid === headRefOid) base = refs.baseRefOid;
+    } catch { /* Keep the original path verdict. */ }
+  }
+  const readStory = comparisonStoryReader(git, base, headRefOid);
   for (const side of declaring.length ? declaring : [binding]) {
-    const verdict = complete ? visualQaRequired(side, paths)
+    const verdict = complete ? visualQaRequired(side, paths, readStory)
       : { required: true, reason: "GitHub listed only part of its changed files, so it is treated as changing UI" };
     if (!verdict.required) continue;
     if (!call.findings) {
@@ -229,6 +240,7 @@ function remoteMergeEvidence({ program, writer }, branch, head, readRemote) {
   }
   const gitDir = git("rev-parse", "--absolute-git-dir");
   return {
+    git,
     binding: JSON.parse(read(["jq", "-c", ".provider // null", path.join(gitDir, "vibe-session.json")])),
     expected: fleetCriticFindings(readHelpers(program), writer.worktree, head) ?? remoteCriticFindings(read, gitDir, head) ?? null,
     gateWitness: () => read(["cat", gatePath(writer.worktree, () => gitDir)]),

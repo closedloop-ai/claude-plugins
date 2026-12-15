@@ -15,7 +15,33 @@ function throughLastAt(word, pattern, not = /[]/) {
   return word.slice(0, end).replace(pattern, "$1<redacted>@") + word.slice(end);
 }
 
-const SECRET_VALUE = /(?<![\w-])((?=[\w-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|(?:API|PRIVATE|ACCESS)[_-]?KEY|CREDENTIAL|AUTH))[\w-]+\\*["']?)(\s*[=:]\s*)(\\+"[^"]*"|"[^"]*"|'[^']*'|\S+)/gi;
+const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|(?:API|PRIVATE|ACCESS)[_-]?KEY|CREDENTIAL|AUTH/i;
+const SECRET_VALUE = new RegExp(String.raw`(?<![\w-])((?=[\w-]*(?:${SECRET_NAME.source}))[\w-]+\\*["']?)(\s*[=:]\s*)(\\+"[^"]*"|"[^"]*"|'[^']*'|\S+)`, "gi");
+
+/** Redact bare credential values from declared env without masking ordinary CI flags or test output. */
+export function ciSecretRedactor(...scopes) {
+  const secrets = new Set();
+  for (const [name, value] of scopes.flatMap(scope => Object.entries(scope))) {
+    const text = String(value);
+    if (text && SECRET_NAME.test(name)) {
+      for (const part of text.split(/[\r\n]+/).filter(Boolean)) secrets.add(part);
+    }
+    try {
+      const { password } = new URL(text);
+      if (password) {
+        secrets.add(password);
+        secrets.add(decodeURIComponent(password));
+      }
+    } catch { /* Ordinary literals and malformed URLs still use the common output redactor. */ }
+  }
+  const pattern = secrets.size ? new RegExp([...secrets].sort((a, b) => b.length - a.length)
+    .map(value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : null;
+  return value => {
+    const text = redactSecrets(value);
+    return pattern ? text.replace(pattern, "<redacted>") : text;
+  };
+}
+
 
 /** What a delimiter after the value's first `@` starts, if it can be another secret's name; else nothing. */
 function afterAt(value) {

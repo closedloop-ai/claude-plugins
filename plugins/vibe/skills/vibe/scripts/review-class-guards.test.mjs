@@ -103,6 +103,11 @@ test("mutation proof: moving a critical rule out of its raw skill fails", (t) =>
   assert(alwaysLoadedRuleFindings(root).includes(
     "writer-acceptance-gate:plugins/vibe/skills/fleet-orchestrator/SKILL.md",
   ));
+  const original = readFileSync(path.join(ROOT, "plugins/vibe/skills/fleet-orchestrator/SKILL.md"), "utf8");
+  writeFileSync(fleet, original.replace("`PUSH-READY-UNKNOWN`", "an unknown result"));
+  assert.deepEqual(alwaysLoadedRuleFindings(root).filter(finding => finding.endsWith("fleet-orchestrator/SKILL.md")), [
+    "fleet-ready-head-reporting:plugins/vibe/skills/fleet-orchestrator/SKILL.md",
+  ]);
 });
 
 test("ISS-14136: every bare-word classifier in the gate script directories is in the baseline with its reason", () => {

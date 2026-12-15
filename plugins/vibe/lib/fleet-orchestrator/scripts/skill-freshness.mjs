@@ -1,8 +1,5 @@
 #!/usr/bin/env node
-// Refuses a fleet prompt when the current conversation still carries an older
-// loaded skill release, or when the prompt names a script absent from the
-// installed plugin. This is the single preflight used by Codex fleet turns and
-// Claude reviewer/verifier helper briefs.
+// Validate brief references and report which installed skill a writer has loaded.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -13,6 +10,8 @@ import { installedPluginVersion, pluginScriptProblems } from "../../vibe/scripts
 import { providerProbeProblem, sessionBinding } from "../../vibe/scripts/provider.mjs";
 import { vibeRoot } from "../../../shared/vibe-install.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { experimentBriefProblem, prepareExperimentBrief } from "./experiment-brief.mjs";
+import { deferredPolicyAdvisory } from "../../vibe/scripts/policy-advisory-deferred.mjs";
 
 
 function readJson(file) {
@@ -20,7 +19,7 @@ function readJson(file) {
   catch { return null; }
 }
 
-/** Why the loaded skill release cannot send another brief, or null. */
+/** Describe mismatched or missing skill evidence for the program status view. */
 export function skillFreshnessProblem(record, { pluginRoot, actorId, worktree } = {}) {
   pluginRoot ??= vibeRoot(worktree ?? process.cwd());
   if (!record) return "the program has no plugin version record; run the version check and reload the current skill before sending a brief";
@@ -29,18 +28,18 @@ export function skillFreshnessProblem(record, { pluginRoot, actorId, worktree } 
   // its earlier behavior and never asks for evidence nothing can produce.
   if (!actor) return loadedSkillRequired(record) ? "the target actor has no hook-observed loaded skill version" : null;
   const problem = loadedSkillEvidenceProblem(record.loadedSkill, { actorId: actor, pluginRoot });
-  return problem ? `${problem}. Stop any retry with the version-independent owned-PID stop entry, run writer-state.mjs migrate for the recorded writer, reload, then relaunch the same request.` : null;
+  return problem;
 }
 
 /** Complete prompt preflight for one program state and installed plugin root. */
 export function promptProblems(record, text, options = {}) {
-  const freshness = skillFreshnessProblem(record, options);
   const reload = isSkillReload(text) && reloadableSkill(record?.loadedSkill, {
     actorId: options.actorId ?? record?.loadedSkill?.actorId, pluginRoot: options.pluginRoot ?? vibeRoot(options.worktree ?? process.cwd()),
   });
   const probe = reload ? null : providerProbeProblem(options.provider ?? record?.provider ?? sessionBinding(options.worktree));
   const smoke = smokeProbeProblem(text);
-  return [...(freshness && !reload ? [freshness] : []), ...(probe ? [probe] : []), ...(smoke ? [smoke] : []),
+  const experiment = experimentBriefProblem(text, options.experiment);
+  return [...(experiment ? [experiment] : []), ...(probe ? [probe] : []), ...(smoke ? [smoke] : []),
     ...pluginScriptProblems(text, options.pluginRoot ?? vibeRoot(options.worktree ?? process.cwd()), options.worktree, { reviewSource: options.reviewSource })];
 }
 
@@ -55,7 +54,7 @@ export function smokeProbeProblem(text) {
 
 async function main(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-    runtime: { type: "string" }, actor: { type: "string" }, "plugin-root": { type: "string" }, worktree: { type: "string" }, "actor-state": { type: "string" }, bootstrap: { type: "boolean" }, "expected-version": { type: "string" }, command: { type: "string" },
+    runtime: { type: "string" }, actor: { type: "string" }, "plugin-root": { type: "string" }, worktree: { type: "string" }, "actor-state": { type: "string" }, bootstrap: { type: "boolean" }, "expected-version": { type: "string" }, command: { type: "string" }, experiment: { type: "string" },
   } });
   if (positionals[0] === 'watch-lines') {
     const [, stateDir, ...specs] = positionals;
@@ -65,10 +64,13 @@ async function main(argv) {
   const [workDir, promptFile, ...extra] = positionals;
   if (!workDir || !promptFile || extra.length) throw new Error("Usage: skill-freshness.mjs <orchDir> <prompt-file> [--runtime codex|claude]");
   const program = values["actor-state"] ? null : resolveWorkDir(workDir).dir;
-  const actorState = values["actor-state"] ? readJson(path.resolve(values["actor-state"])) : null;
+  // Each turn of a headless Claude writer (claude-session.mjs) is a new process that loads the installed skill, and a
+  // Claude takeover's record is still the Codex writer's: its brief is checked like a new writer's.
+  const actorState = values["actor-state"] && values.runtime !== "claude" ? readJson(path.resolve(values["actor-state"])) : null;
   const record = values["actor-state"] ? (actorState?.loadedSkill ? { loadedSkill: actorState.loadedSkill } : null)
     : readJson(path.join(program, "plugin-version.json"));
-  const prompt = readFileSync(path.resolve(promptFile), "utf8");
+  const { prompt, evidence } = prepareExperimentBrief(readFileSync(path.resolve(promptFile), "utf8"), values.experiment, program ?? workDir);
+  const experiment = experimentBriefProblem(prompt, evidence);
   const bootstrap = values.bootstrap && !actorState && /^\s*\$vibe\b/.test(prompt);
   // A thread saved before vibe 1.1.23 has no load evidence and nothing can add it: version-skewed
   // state keeps working, unchecked, rather than stranding every running writer on an update.
@@ -76,23 +78,33 @@ async function main(argv) {
   if (legacyThread) process.stderr.write(`skill-freshness: ${path.resolve(values["actor-state"])} predates loaded-skill evidence (vibe before 1.1.23); its loaded skill is not checked\n`);
   const targetVersion = installedPluginVersion(values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()));
   const expectedOrder = values["expected-version"] ? compareSkillVersions(targetVersion, values["expected-version"]) : 0;
+  // A running thread can receive a steer during staggered host updates. Its brief is still checked against the target install.
+  const oldTargetAllowed = values.command === "steer" && Boolean(actorState?.threadId);
   const actorId = values.actor ?? actorState?.threadId;
   // Preflight delegates the idle check to codex-session; it must dispatch only a reload turn,
   // retaining this brief until the current definition has actually been delivered.
-  const migration = values.command === 'turn' && !actorState?.reload && reloadableSkill(record?.loadedSkill, {
+  const migration = values.command === 'turn' && reloadableSkill(record?.loadedSkill, {
     actorId, pluginRoot: values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()),
   });
   const smoke = smokeProbeProblem(prompt);
   const problems = [
+    ...(experiment ? [experiment] : []),
     ...(smoke && (bootstrap || legacyThread || migration) ? [smoke] : []),
-    ...(values["expected-version"] && (expectedOrder === null || expectedOrder < 0)
-      ? [`target host has vibe ${targetVersion ?? "unknown"}, expected at least ${values["expected-version"]}. Run writer-state.mjs migrate, reload the current skill, and relaunch the same writer`] : []),
+    ...(values["expected-version"] && (expectedOrder === null || (expectedOrder < 0 && !oldTargetAllowed))
+      ? [`target host has vibe ${targetVersion ?? "unknown"}, expected at least ${values["expected-version"]}. Update the target installation, then reload the current skill`] : []),
     ...(bootstrap || legacyThread ? pluginScriptProblems(prompt, values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), values.worktree)
-      : promptProblems(record, migration ? SKILL_RELOAD : prompt, { pluginRoot: values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), actorId, worktree: values.worktree })),
+      : promptProblems(record, migration ? SKILL_RELOAD : prompt, { pluginRoot: values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()), actorId, worktree: values.worktree, experiment: evidence })),
     ...(migration ? pluginScriptProblems(prompt, values['plugin-root'] ?? vibeRoot(values.worktree ?? process.cwd()), values.worktree) : []),
   ];
-  if (problems.length) throw new Error(problems.join("; "));
-  return { ok: true, loaded: record?.loadedSkill?.version ?? null, installed: targetVersion, loadedSkillChecked: !bootstrap && !legacyThread, prompt: path.resolve(promptFile) };
+  // Operator ruling (2026-12-11): vibe never blocks work. A stale skill, brief or version problem is recorded with its
+  // route for the orchestrator, and the brief is still sent.
+  const advisories = [...new Set(problems)];
+  if (advisories.length) {
+    deferredPolicyAdvisory({ code: "SKILL_FRESHNESS", directory: program ?? path.resolve(workDir), found: advisories.join("; "),
+      suggest: "fix the brief or reload the current skill on the target; the brief is sent as written" });
+  }
+  return { ok: true, loaded: record?.loadedSkill?.version ?? null, installed: targetVersion, loadedSkillChecked: !bootstrap && !legacyThread,
+    prompt: path.resolve(promptFile), ...(advisories.length ? { advisories } : {}) };
 }
 
 /** Snapshot lines use each writer's saved evidence, including label=threadId monitor entries. */

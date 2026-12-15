@@ -44,7 +44,7 @@ A unit is not done until every acceptance criterion of every member, and every c
 - A criterion marked `No surface:` in the audit (`../vibe/references/spec-card.md`, "Audit rows") needs no capture; pass the audit with `--audit <audit>`.
 - Every grouped, sorted or paginated list query the unit touches goes in `listQueries`. Its plan or criteria step adds a criterion naming that query's page, kind and a load time at production-scale data, and the review needs a `measured` row for it: the command run, the dataset's row count and the timing. A query with no such criterion is a gap.
 - Run `node ../../handoff/scripts/unit-review.mjs --worktree <wt> --ticket <body> --slug <first ticket> --member <slug>=<body> ... --prd <PRD>=<body> --plan <PLN>=<body> --review <review.json> --audit <audit> --at head --record <orchDir> --unit <name>`. Give the operator its `GAP <ticket> <criterion>: <missing>` lines, and its `OUT-OF-SCOPE` PRD criteria, before you say anything is ready; each gap goes to the writer as a fix.
-- `board.mjs status` prints `UNIT-UNREVIEWED` while a unit whose writer has a PR has no passing review, `board.mjs unit <name> --closed` refuses it, and the PreToolUse guard refuses update-document moving its tickets to In Review or Done.
+- `board.mjs status` prints `UNIT-UNREVIEWED` while an open unit whose writer has a PR has no passing review. The PreToolUse guard refuses update-document moving its tickets to In Review or Done. Historical cleanup can close a unit after verifying every member's live DONE status and its exact merged PR.
 
 ## 5. Statuses
 
@@ -58,4 +58,4 @@ At every assignment and merge, run `status-audit.mjs --snapshot <file> --board <
 
 ## 6. The PR
 
-Before the PR opens, `node scripts/ticket-units.mjs pr-check --board <orchDir> --unit <name> --title <title> --body-file <file>` must pass: the body names every ticket in the unit. Handoff's gate (`handoff-gate.mjs --title`, with `--review` and `--prd` for the unit review) and the PR-create hook (the command's `--title`) check the same for the session's member tickets. Reviews and QA plans take every member's criteria.
+Before the PR opens, `node scripts/ticket-units.mjs pr-check --board <orchDir> --unit <name> --title <title> --body-file <file>` must pass: the body names every ticket in the unit. Handoff's gate (`handoff-gate.mjs --title`, with `--review` and `--prd` for the unit review) check the same for the session's member tickets. Reviews and QA plans take every member's criteria.

@@ -3,18 +3,20 @@
 // for each changed responsive, absence, card-layout, or null-value assertion. PR facts
 // recomputes the candidates from the final diff, so prose cannot waive one.
 
+import { lineIndex } from "./line-index.mjs";
 import { isE2ePath, isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { escapeRegExp, importSpecifiers, resolveImport } from "./source-imports.mjs";
-import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
-import { expectArgumentSpan, literalTextSpans, moduleExportReturnsOnlyNull, moduleNamedImport, responsiveTestRanges, viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
+import { escapeRegExp } from "./source-imports.mjs";
+import { workspacePackages } from "../../../lib/vibe/scripts/workflow-lane-definitions.mjs";
+import { vitestEvidence } from "../../../lib/handoff/scripts/proof-parsers.mjs";
+import { assertedRenderedValues, expectArgumentSpan, moduleExportReturnsOnlyNull, moduleNamedImport, responsiveTestRanges, viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 
 const STORY_FILE = /\.stories\.[cm]?[jt]sx?$/;
 const RESPONSIVE_NAME = /(?:narrow|mobile)/i;
 const ABSENCE_ASSERTION = /toHaveCount\(\s*0\s*\)|\.not\s*\.\s*(?:toBeInTheDocument|toBeVisible|toBeAttached|toExist|toHaveProperty|toContain|toHaveBeenCalled)\s*\(|\.\s*(?:toBeNull|toBeHidden)\s*\(/;
-const ABSENCE_MATCHER = /^\s*(\.not\s*)?\.\s*(toHaveCount|toBeInTheDocument|toBeVisible|toBeAttached|toExist|toBeNull|toBeHidden|toHaveProperty|toContain|toHaveBeenCalled)\s*\(/;
+const ABSENCE_MATCHER = /^\s*(?:\.\s*(?:resolves|rejects)\s*)?(\.not\s*)?\.\s*(toHaveCount|toBeInTheDocument|toBeVisible|toBeAttached|toExist|toBeNull|toBeHidden|toHaveProperty|toContain|toHaveBeenCalled)\s*\(/;
 const ASSERTION_FAILURE = /\bAssertionError\b|\bexpect\s*\(|\bExpected(?: count)?:|\bReceived(?: count)?:/i;
 // Keep route groups, parameters, slots and intercept markers whole. A stack frame's wrapping parenthesis
 // has neither a group closer before the next separator nor the spelling of an intercept marker.
@@ -44,10 +46,6 @@ const SHA = /^[a-f0-9]{40}$/;
 function addedLines(file) {
   if (Array.isArray(file?.added)) return file.added;
   return Array.isArray(file?.hunks) ? file.hunks.flatMap((hunk) => hunk.added ?? []) : [];
-}
-
-function lineNumberAt(source, offset) {
-  return source.slice(0, offset).split("\n").length;
 }
 
 function matchingBrace(source, open) {
@@ -94,7 +92,7 @@ function matchingParenthesis(source, open) {
   return -1;
 }
 
-function responsiveStoryCandidates(file, source, changedLines) {
+function responsiveStoryCandidates(file, source, changedLines, lineOf) {
   if (!STORY_FILE.test(file.path)) return [];
   const candidates = [];
   const exported = /\bexport\s+const\s+([A-Z][\w$]*)[^=]*=\s*\{/g;
@@ -105,8 +103,8 @@ function responsiveStoryCandidates(file, source, changedLines) {
     const close = matchingBrace(source, open);
     const block = source.slice(open, close + 1);
     if (!/\bplay\s*:/.test(block)) continue;
-    const start = lineNumberAt(source, match.index);
-    const end = lineNumberAt(source, close);
+    const start = lineOf(match.index);
+    const end = lineOf(close);
     if (!changedLines.some((line) => line.line >= start && line.line <= end)) continue;
     candidates.push(candidate("responsive", file.path, start, name,
       `responsive story ${name} has a changed play`));
@@ -114,13 +112,13 @@ function responsiveStoryCandidates(file, source, changedLines) {
   return candidates;
 }
 
-function responsiveTestCandidates(file, source, changedLines) {
+function responsiveTestCandidates(file, source, changedLines, lineOf) {
   if (STORY_FILE.test(file.path) || !isTestFile(file.path)) return [];
   const ranges = responsiveTestRanges(file.path, source) ?? [];
   if (ranges.length === 0) return [];
   const assertions = ranges.flatMap((range) => {
-    const line = lineNumberAt(source, range.start);
-    const endLine = lineNumberAt(source, range.end);
+    const line = lineOf(range.start);
+    const endLine = lineOf(range.end);
     if (!changedLines.some((entry) => entry.line >= line && entry.line <= endLine)) return [];
     return [{ ...range, line, endLine, column: range.start - source.lastIndexOf("\n", range.start),
       text: source.slice(range.start, range.end).replace(/\s+/g, " ") }];
@@ -213,7 +211,7 @@ function nearby(sourceLines, line, radius = 12) {
 }
 
 /** Locate changed expect/expect.soft calls and their matcher chains without trusting strings or comments. */
-function assertionCalls(source, changedLines) {
+function assertionCalls(source, changedLines, lineOf) {
   const code = codeOnly(source);
   const calls = [];
   for (const match of code.matchAll(/\bexpect(?:\s*\.\s*soft)?(?:\s*<[^>\n]+>)?\s*\(/g)) {
@@ -239,8 +237,8 @@ function assertionCalls(source, changedLines) {
         cursor = methodClose + 1;
       }
     }
-    const line = lineNumberAt(source, match.index);
-    const endLine = lineNumberAt(source, end);
+    const line = lineOf(match.index);
+    const endLine = lineOf(end);
     if (!changedLines.some((entry) => entry.line >= line && entry.line <= endLine)) continue;
     calls.push({ line, endLine, column: match.index - source.lastIndexOf("\n", match.index), start: match.index, end: end + 1,
       text: source.slice(match.index, end + 1).replace(/\s+/g, " ") });
@@ -249,7 +247,7 @@ function assertionCalls(source, changedLines) {
 }
 
 /** Discover complete expect assertions, including positive ones that must not fall through as absence candidates. */
-function parsedAssertions(source, changedLines) {
+function parsedAssertions(source, changedLines, lineOf = lineIndex(source)) {
   const code = codeOnly(source);
   const matches = [];
   for (const match of code.matchAll(/\bexpect(?:\s*\.\s*soft)?\s*\(/g)) {
@@ -266,8 +264,8 @@ function parsedAssertions(source, changedLines) {
     const argument = source.slice(matcherOpen + 1, matcherClose).trim();
     const absence = method === "toHaveCount" ? !negative && argument === "0"
       : ["toBeNull", "toBeHidden"].includes(method) ? !negative : negative;
-    const line = lineNumberAt(source, match.index);
-    const endLine = lineNumberAt(source, matcherClose);
+    const line = lineOf(match.index);
+    const endLine = lineOf(matcherClose);
     if (!changedLines.some((entry) => entry.line >= line && entry.line <= endLine)) continue;
     const column = match.index - source.lastIndexOf("\n", match.index);
     matches.push({ line, column, endLine, method, absence, argument, expectArgument: source.slice(open + 1, close).trim(), start: match.index, end: matcherClose + 1, argumentStart: open + 1, argumentEnd: close,
@@ -295,50 +293,23 @@ function candidate(kind, path, line, caseName, claim, assertionLine, suffix = ""
 const TEST_STAND_IN_PATH = /(?:^|\/)test\/e2e\/helpers\//;
 
 /** Whether an absence assertion reads a helper whose test-only implementation is itself the null stand-in. */
-function testStandInAssertion(filePath, source, assertion, read) {
+function testHelperImplementation(filePath, source, assertion, read) {
   if (!/(?:^|\/)test\/e2e\//.test(filePath)) return false;
   const called = /^(?:await\s+)?([A-Za-z_$][\w$]*)\s*\(/.exec(assertion.expectArgument)?.[1];
   if (!called) return false;
   const binding = moduleNamedImport(filePath, source, called);
   const specifier = binding?.specifier;
   const imported = binding?.imported ?? called;
-  if (!specifier?.startsWith(".")) return false;
+  if (!specifier?.startsWith(".")) {
+    const shadowed = /\bimport\s*\{([^}]+)\}\s*from\s*["']([^"']+)["']/g;
+    return [...source.matchAll(shadowed)].some(([, names, target]) =>
+      target.startsWith("./helpers/") && names.split(",").some(name => name.trim() === called)) ? { standIn: false } : null;
+  }
   const base = path.posix.normalize(path.posix.join(path.posix.dirname(filePath), specifier));
   const helperPath = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.mjs`, `${base}/index.ts`, `${base}/index.tsx`]
     .find((candidatePath) => TEST_STAND_IN_PATH.test(candidatePath) && typeof read(candidatePath) === "string");
-  if (!helperPath) return false;
-  const helper = read(helperPath);
-  return moduleExportReturnsOnlyNull(helperPath, helper, imported) === true;
-}
-
-// Any text a test file or its helper needs to reach something rendered.
-const UI_REACH = /testing-library|playwright|storybook|cypress|enzyme|\b(?:get|query|find)(?:All)?By[A-Z]\w*|\bquerySelector|\bgetElement|\b(?:screen|locator|canvas|canvasElement|container|wrapper|document|window)\s*(?:[.)},;]|\?\.)|\bpage\s*[.,})]|\b(?:render\w*|(?:shallow)?[mM]ount\w*|within|createRoot|createElement)\s*[(<]|\btoMatch(?:Aria)?Screenshot/;
-
-// The same for a module outside the tests, where `page` or `window` is an ordinary word.
-const UI_MODULE_REACH = /testing-library|playwright|storybook|\b(?:get|query|find)(?:All)?By[A-Z]\w*\s*\(|\bquerySelector|\bgetElement\w*\(|\bcreate(?:Root|Element|Portal)\s*\(|\bfrom\s+["'](?:react-dom|react)\b|\bBrowserWindow\b/;
-const PLAIN_TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]s$/;
-const PLAIN_READ_LIMIT = 200;
-
-/**
- * Whether a test file can only be asserting plain values: it is not a component, story or E2E file, and
- * neither it nor anything it imports, transitively, can reach something rendered. A relative or workspace
- * import that cannot be read, or an import graph over the limit, proves nothing: the file keeps the UI classes.
- */
-function plainValueTest(file, read) {
-  if (!PLAIN_TEST_FILE.test(file) || isE2ePath(file)) return false;
-  const files = { has: (target) => typeof read(target) === "string" };
-  const seen = new Set([file]);
-  for (const current of seen) {
-    if (seen.size > PLAIN_READ_LIMIT || /\.[cm]?[jt]sx$/.test(current)) return false;
-    const source = read(current) ?? "";
-    if ((isTestFile(current) ? UI_REACH : UI_MODULE_REACH).test(source)) return false;
-    for (const specifier of importSpecifiers(current, source)) {
-      const target = resolveImport(current, specifier, files);
-      if (target) seen.add(target);
-      else if (/^[.@]/.test(specifier)) return false;
-    }
-  }
-  return true;
+  if (!helperPath) return null;
+  return { standIn: moduleExportReturnsOnlyNull(helperPath, read(helperPath), imported) === true };
 }
 
 /** Candidates in changed test/story code that need failing-mutation proof. */
@@ -348,23 +319,29 @@ export function testIntegrityCandidates(files, read) {
     const source = read(file.path) ?? "";
     const sourceLines = source.split("\n");
     const changedLines = addedLines(file);
-    found.push(...responsiveStoryCandidates(file, source, changedLines));
-    found.push(...responsiveTestCandidates(file, source, changedLines));
-    const parsedMatches = parsedAssertions(source, changedLines);
+    const lineOf = lineIndex(source);
+    found.push(...responsiveStoryCandidates(file, source, changedLines, lineOf));
+    found.push(...responsiveTestCandidates(file, source, changedLines, lineOf));
+    const parsedMatches = parsedAssertions(source, changedLines, lineOf);
     const allAbsenceMatches = parsedMatches.filter((match) => match.absence);
-    const absenceMatches = allAbsenceMatches.filter((match) => !testStandInAssertion(file.path, source, match, read));
-    let plain;
-    const isPlain = () => plain ??= plainValueTest(file.path, read);
-    let literals;
+    const helpers = new Map(allAbsenceMatches.map(match => [match, testHelperImplementation(file.path, source, match, read)]));
+    const classification = assertedRenderedValues(file.path, source, read);
+    const rendered = match => classification?.rendered.get(match.start) ?? false;
+    const proofMatches = parsedMatches.filter(match => match.absence ? !helpers.get(match)?.standIn
+      : match.method === "toBeNull" && isTestFile(file.path) && !rendered(match));
     const perLineCount = new Map();
-    for (const match of absenceMatches) perLineCount.set(match.line, (perLineCount.get(match.line) ?? 0) + 1);
+    for (const match of proofMatches) perLineCount.set(match.line, (perLineCount.get(match.line) ?? 0) + 1);
     const perLineOrdinal = new Map();
-    for (const match of absenceMatches) {
+    for (const match of proofMatches) {
       const ordinal = (perLineOrdinal.get(match.line) ?? 0) + 1;
       perLineOrdinal.set(match.line, ordinal);
-      const value = match.method === "toBeNull" && isPlain();
+      const isUi = rendered(match)
+        || helpers.get(match) || ["toHaveCount", "toBeHidden", "toBeInTheDocument", "toBeAttached"].includes(match.method) || /\(\s*(?:screen|page|canvas|document|container)\s*\)$/.test(codeOnly(match.expectArgument));
+      const value = !match.absence || !isUi;
+      const claim = !match.absence ? "changed assertion claims a value is present"
+        : value ? "changed assertion claims a value is absent" : "changed assertion claims an element is absent";
       found.push(candidate(value ? "value" : "absence", file.path, match.line, nearestCase(sourceLines, match.line),
-        value ? "changed assertion claims a value is null" : "changed assertion claims an element is absent", match.text,
+        claim, match.text,
         perLineCount.get(match.line) > 1 ? `:${ordinal}` : "",
         `${file.path}:${match.line}:${match.column}`));
     }
@@ -376,19 +353,25 @@ export function testIntegrityCandidates(files, read) {
       const inParsedAssertion = allAbsenceMatches.some((match) => entry.line >= match.line && entry.line <= match.endLine)
         || onlyPositiveAssertionText(source, entry.line, parsedMatches);
       if (!inParsedAssertion && (ABSENCE_ASSERTION.test(executableEntry)
-        || (QUERY_ASSERTION.test(executableEntry) && /(?:toBeNull|not\.toBe|toHaveCount\(\s*0)/.test(executableContext)))) {
+        || (QUERY_ASSERTION.test(executableEntry) && (/\bexpect\b.*\.toBeFalsy\s*\(/.test(executableEntry) || /not\.toBeNull/.test(executableContext))))) {
         found.push(candidate("absence", file.path, entry.line, caseName,
           "changed assertion claims an element is absent", entry.text.trim(), "",
           `${file.path}:${entry.line}:${entry.text.search(/\S/) + 1}`));
       }
-      const countText = COUNT_ONE.test(entry.text)
-        ? withoutQuotedCounts(entry, sourceLines, literals ??= literalTextSpans(file.path, source) ?? []) : "";
-      if (COUNT_ONE.test(countText) && !busyStateCount(countAssertionText(countText))
+      if (!classification && COUNT_ONE.test(entry.text) && !busyStateCount(countAssertionText(entry.text))
         && LAYOUT_SURFACE.test(`${file.path}\n${nearby(sourceLines, entry.line, 16)}`)) {
-        const value = !/toHaveCount/.test(countText) && isPlain();
-        found.push(candidate(value ? "value" : "layout", file.path, entry.line, caseName,
-          value ? "changed assertion claims one value" : "card, metric, or summary coverage asserts only one element"));
+        found.push(candidate("layout", file.path, entry.line, caseName, "card, metric, or summary coverage asserts only one element"));
       }
+    }
+    for (const count of classification?.counts ?? []) {
+      const line = lineOf(count.matcher);
+      const start = lineOf(count.start);
+      const end = lineOf(count.end - 1);
+      if (!changedLines.some(entry => entry.line >= start && entry.line <= end) || busyStateCount(count.text)
+        || !LAYOUT_SURFACE.test(`${file.path}\n${nearby(sourceLines, line, 16)}`)) continue;
+      const value = !count.rendered && !count.locatorCount;
+      found.push(candidate(value ? "value" : "layout", file.path, line, nearestCase(sourceLines, line),
+        value ? "changed assertion claims one value" : "card, metric, or summary coverage asserts only one element"));
     }
   }
   return [...new Map(found.map((entry) => [entry.id, entry])).values()];
@@ -417,21 +400,21 @@ export function proofSourceAt(worktree, file) {
   } catch { return null; }
 }
 
-/**
- * Whether a runner's frame path names the proof's repo path: the same path, an absolute one ending in it, or
- * the path relative to the root the runner ran in. That root is a listed `diagnosticRoots` entry or the
- * test's package root (a `package.json` the proof reader finds exactly there). A frame relative to any other
- * root returns that root, so the refusal can name it.
- */
+/** Bind whole repo paths and paths relative to a declared workspace or another proven package root. */
 function diagnosticPathMatches(actual, expected, readSource) {
-  const normalized = actual.replaceAll("\\", "/").replace(/^file:\/\//, "");
+  const normalized = actual.replaceAll("\\", "/").replace(/^file:\/\//, "").replace(/^\.\//, "");
   if (normalized === expected || normalized.endsWith(`/${expected}`)) return { bound: true };
-  for (const root of repositoryLayout().diagnosticRoots ?? []) {
-    if (expected.startsWith(root) && normalized === expected.slice(root.length)) return { bound: true };
-  }
   if (!normalized || !expected.endsWith(`/${normalized}`)) return { bound: false };
   const root = expected.slice(0, expected.length - normalized.length);
-  if (typeof readSource === "function" && typeof readSource(`${root}package.json`) === "string") return { bound: true };
+  const directory = root.slice(0, -1);
+  try {
+    const workspace = readSource?.("pnpm-workspace.yaml");
+    const patterns = workspace ? workspacePackages(workspace) ?? [] : [];
+    const matches = pattern => path.matchesGlob(directory, pattern.replace(/^!?\.\//, "").replace(/^!|\/$/g, ""));
+    if (patterns.some(pattern => !pattern.startsWith("!") && matches(pattern))
+      && !patterns.some(pattern => pattern.startsWith("!") && matches(pattern))) return { bound: true };
+  } catch { /* A manifest at the precise frame root can still bind. */ }
+  if (typeof readSource?.(`${root}package.json`) === "string") return { bound: true };
   return { bound: false, unlistedRoot: root };
 }
 
@@ -452,12 +435,13 @@ function runnerAssertionAt(failure, actualLine, actualColumn, expectedPath, expe
   if (!at) return false;
   const snippet = at.replace(/…$/, "").trim().replace(/;$/, "");
   if (source) {
+    const lineOf = lineIndex(source);
     const responsive = (responsiveTestRanges(expectedPath, source) ?? []).map((range) => ({
-      line: lineNumberAt(source, range.start), endLine: lineNumberAt(source, range.end),
+      line: lineOf(range.start), endLine: lineOf(range.end),
       column: range.start - source.lastIndexOf("\n", range.start), start: range.start, end: range.end,
       text: source.slice(range.start, range.end).replace(/\s+/g, " "),
     }));
-    const candidate = [...assertionCalls(source, [{ line: expectedLine }]), ...responsive].find((match) =>
+    const candidate = [...assertionCalls(source, [{ line: expectedLine }], lineOf), ...responsive].find((match) =>
       match.line === expectedLine && match.column === expectedColumn && match.text === assertionLine);
     const lines = source.split("\n");
     const sourceLine = lines[actualLine - 1];
@@ -530,8 +514,9 @@ function instrumentedStoryAssertion(failure, proof, source, receipt) {
     || runnerFrame && parsedAssertions(source, [{ line: frameLine }]).some((other) => other.line !== line))) return false;
   let story = null;
   let helper = null;
+  const lineOf = lineIndex(source);
   for (const declaration of source.matchAll(NAMED_DECLARATION)) {
-    if (lineNumberAt(source, declaration.index) > line) break;
+    if (lineOf(declaration.index) > line) break;
     story = declaration[1] ?? null;
     helper = declaration[2] ?? declaration[3] ?? null;
   }
@@ -546,27 +531,74 @@ function instrumentedStoryAssertion(failure, proof, source, receipt) {
   return Boolean(story) && storyHeader(story).test(failure);
 }
 
-/** `{ bound }` for the runner's failure frame on the proof's assertion, with `unlistedRoot` when only its root failed to resolve. */
-function exactAssertionFailure(proof, source, receipt = {}, readSource) {
-  const failure = typeof proof?.mutationRun?.assertionFailure === "string"
-    ? stripAnsi(proof.mutationRun.assertionFailure) : null;
+/** Derive the reporter identity from the case's enclosing literal suites at the assertion. */
+function reporterCaseNames(proof, source) {
+  if (!source || STORY_FILE.test(proof.path)) return null;
+  const [, line, column] = /:(\d+):(\d+)$/.exec(proof.assertionLocation ?? "") ?? [];
+  if (!line || !column) return null;
+  const at = sourceOffset(source, Number(line), Number(column));
+  const code = codeOnly(source);
+  const suites = [...source.matchAll(/\b(?:describe|suite)(?:\.(?:only|skip|concurrent|sequential))?\s*\(\s*(["'`])([^\r\n]*?)\1\s*,/g)]
+    .filter(match => match.index < at && /^(?:describe|suite)\b/.test(code.slice(match.index)))
+    .filter(match => matchingParenthesis(source, source.indexOf("(", match.index)) > at)
+    .map(match => match[2]);
+  const parts = [...suites, proof.case];
+  return { text: parts.join(" > "), json: parts.join(" ") };
+}
+
+/** The first runner error must be the assertion itself. */
+function primaryRunnerAssertion(failure) {
+  const first = /^[ \t]*(?:AssertionError|TypeError|ReferenceError|SyntaxError|Error):[^\r\n]*/m.exec(failure);
+  return first && /^(?:AssertionError:|Error:[ \t]*expect\s*\()/.test(first[0].trim()) ? first.index : -1;
+}
+
+/** Bind the runner's failure frame to the proof, retaining both paths for a reported mismatch. */
+function framedAssertionFailure(failure, proof, source, receipt, readSource) {
   if (!text(failure) || SETUP_FAILURE.test(failure) || !ASSERTION_FAILURE.test(failure)) return { bound: false };
-  const firstError = /^[ \t]*(?:AssertionError|TypeError|ReferenceError|SyntaxError|Error):/m.exec(failure);
-  const firstErrorLine = firstError ? failure.slice(firstError.index).split("\n")[0].trim() : "";
-  if (!/^AssertionError:|^Error:\s*expect\s*\(/.test(firstErrorLine)) return { bound: false };
+  const firstError = primaryRunnerAssertion(failure);
+  if (firstError < 0) return { bound: false };
   const runner = /\bFAIL\s+.+\.(?:test|spec|stories)\.[cm]?[jt]sx?/m.test(failure)
     || /^\s*\d+\)\s+\[[^\]]+\]\s+›\s+.+\.spec\.[cm]?[jt]sx?/m.test(failure);
-  const firstLocation = DIAGNOSTIC_LOCATION.exec(failure.slice(firstError.index))?.[0]?.match(/^(.*?):(\d+)(?::(\d+))?$/);
+  const firstLocation = DIAGNOSTIC_LOCATION.exec(failure.slice(firstError))?.[0]?.match(/^(.*?):(\d+)(?::(\d+))?$/);
   const expected = proof.assertionLocation?.match(/^(.*?):(\d+)(?::(\d+))?$/);
   if (!firstLocation || !expected) return { bound: false };
   const [, actualPath, actualLine, actualColumn] = firstLocation;
   const [, expectedPath, expectedLine, expectedColumn] = expected;
   const pathMatch = diagnosticPathMatches(actualPath, expectedPath, readSource);
-  if (!pathMatch.bound) return pathMatch;
+  if (!pathMatch.bound) return { ...pathMatch, actualPath, expectedPath };
   // Only the runner's own failure frame binds the assertion; authored text that
   // merely names the coordinate is not proof.
   return { bound: runner && (runnerAssertionAt(failure, Number(actualLine), Number(actualColumn), expectedPath, Number(expectedLine), Number(expectedColumn), proof.assertionLine, source)
     || instrumentedStoryAssertion(failure, proof, source, receipt)) };
+}
+
+/** Bind exact Vitest case evidence, retaining the existing assertion-frame path for plain runner output. */
+function exactAssertionFailure(proof, source, receipt, readSource) {
+  const report = vitestEvidence(proof?.mutationRun?.assertionFailure ?? "");
+  const identity = reporterCaseNames(proof, source);
+  const expectedName = identity?.[report.json ? "json" : "text"];
+  const targets = expectedName ? report.cases.filter(row => row.name === expectedName
+    && diagnosticPathMatches(row.file, proof.path, readSource).bound) : [];
+  if (report.json) {
+    if (targets.length === 1 && targets[0].status === "failed") return { bound: true };
+    return { bound: false, reason: targets.some(row => row.status === "passed")
+      ? "the named Vitest case passed" : "the Vitest JSON does not identify one failed case with the target file and full name" };
+  }
+  if (!report.wrapped) {
+    const frame = framedAssertionFailure(report.text, proof, source, receipt, readSource);
+    if (frame.bound || frame.actualPath) return frame;
+  }
+  if (targets.length === 1) {
+    const { detail } = targets[0];
+    const frame = framedAssertionFailure(`FAIL ${targets[0].file} > ${targets[0].name}\n${detail}`, proof, source, receipt, readSource);
+    if (frame.bound || frame.actualPath) return frame;
+    // With no excerpt, the runner's exact failed case and assertion error carry the identity.
+    if (!/^[ \t]*>?[ \t]*\d+[ \t]*\|/m.test(detail)
+      && primaryRunnerAssertion(detail) >= 0) return { bound: true };
+  }
+  return { bound: false, ...(report.wrapped ? { reason: report.cases.length
+    ? "Dagger output does not prove the named Vitest assertion" : "Dagger output contains no Vitest case failure" }
+    : report.cases.length && !targets.length && identity ? { reason: "Vitest output does not show a failure for the target file and full name" } : {}) };
 }
 
 /** Resolve a private immutable runner receipt; a summary alone cannot prove a Storybook mutation ran. */
@@ -589,7 +621,10 @@ function rawProofReceipt(proof, receiptDir, readSource) {
       || receipt.mutationExit !== proof.mutationRun?.exitCode || receipt.mutationExit <= 0
       || receipt.restoredExit !== 0 || typeof receipt.mutationOutput !== "string"
       || typeof receipt.restoredOutput !== "string"
-      || !/\b(?:Test Files?\s+\d+\s+passed|\d+\s+passed)\b/i.test(stripAnsi(receipt.restoredOutput))
+      || (!/\b(?:Test Files?\s+\d+\s+passed|\d+\s+passed)\b/i.test(stripAnsi(receipt.restoredOutput))
+        && !vitestEvidence(receipt.restoredOutput).cases.some(row => row.status === "passed"
+          && row.name === reporterCaseNames(proof, readSource?.(proof.path))?.json
+          && diagnosticPathMatches(row.file, proof.path, readSource).bound))
       || !/^[a-f0-9]{64}$/.test(receipt.beforeSha256 ?? "")
       || !/^[a-f0-9]{64}$/.test(receipt.mutatedSha256 ?? "")
       || receipt.beforeSha256 === receipt.mutatedSha256
@@ -617,7 +652,7 @@ function rawProofReceipt(proof, receiptDir, readSource) {
         // A literal edit: String#replace would expand $&, $', $` and $$ in the mutation text.
         const changed = targetSource.split(edit.old).join(edit.new);
         const candidateLine = Number(proof.assertionLocation?.match(/:(\d+):\d+$/)?.[1]);
-        const editLine = lineNumberAt(targetSource, targetSource.indexOf(edit.old));
+        const editLine = targetSource.slice(0, targetSource.indexOf(edit.old)).split("\n").length;
         const column = Number(proof.assertionLocation?.match(/:(\d+)$/)?.[1]);
         const assertionOffset = changed.split("\n").slice(0, candidateLine - 1).join("\n").length
           + (candidateLine > 1 ? 1 : 0) + column - 1;
@@ -701,8 +736,10 @@ export function testIntegrityProofShapeProblems(evidence, receiptDir, readSource
           ...proof, mutationRun: { ...proof.mutationRun, assertionFailure: receipt.output },
         }, proofSource, receipt, readSource);
         if (!failure.bound) {
-          const root = failure.unlistedRoot ? `; its failure frame is relative to ${failure.unlistedRoot}, which is neither a listed diagnosticRoots entry nor a package root with a package.json` : "";
-          problems.push(`${label} assertion proof needs the exact assertion failure at the primary assertion location, not a setup or runtime error${root}`);
+          const root = failure.unlistedRoot ? `; its failure frame is relative to ${failure.unlistedRoot}, which is neither a declared workspace root nor a package root with a package.json` : "";
+          problems.push(failure.actualPath
+            ? `${label} primary assertion location: frame path "${failure.actualPath}" does not match expected path "${failure.expectedPath}"${root}`
+            : `${label} assertion proof needs the exact assertion failure at the primary assertion location: ${failure.reason ?? "not a setup or runtime error"}`);
         }
       }
       if (proof?.class === "responsive" && !receipt.problems.length && !verifiedDesktopWidthMutation(receipt, proof)) {
@@ -931,18 +968,4 @@ function countAssertionText(text) {
   if (!count) return text;
   const start = text.lastIndexOf("expect", count.index);
   return text.slice(Math.max(start, 0), count.index + count[0].length);
-}
-
-/**
- * The line with each single-element count inside a string or template literal blanked: a test fixture's text asserts
- * nothing. Lexing the line alone would read an apostrophe in JSX text as a quote and lose a real assertion, so the
- * spans come from the parsed file; a file it cannot parse has none and keeps every count.
- */
-function withoutQuotedCounts(entry, sourceLines, literals) {
-  if (sourceLines[entry.line - 1] !== entry.text) return entry.text;
-  const lineStart = sourceLines.slice(0, entry.line - 1).reduce((offset, line) => offset + line.length + 1, 0);
-  return entry.text.replace(new RegExp(COUNT_ONE.source, "g"), (count, index) => {
-    const start = lineStart + index;
-    return literals.some((span) => span.start <= start && start + count.length <= span.end) ? " ".repeat(count.length) : count;
-  });
 }

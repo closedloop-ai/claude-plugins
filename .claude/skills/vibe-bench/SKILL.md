@@ -30,4 +30,11 @@ The nightly is the only routine model-driven eval. It runs from a dedicated clea
 
 The start-to-PR benchmark baseline is tied to the latest accepted nightly, not to plugin versions. There is no release mode, promotion command, per-PR eval, per-PR benchmark, PR body section, approver label, or bypass flow.
 
+For a focused comparison, add `--baseline-checkout=<clean-checkout>` to
+`eval-local`, or use `--baseline-plugin=<checkout>/plugins/vibe` or
+`--baseline-arm=<mode>` with the Codex Python runner. Each case runs once per
+arm. Only disagreements run twice more in both arms, so cases that agree
+use no repeat calls. Read `comparison.json` for consistent differences,
+noise and incomplete pairs. Use `--repeats=N` for N full passes per arm.
+
 Use `node --experimental-strip-types tools/vibe-bench/src/cli.ts` when the parent repository has no workspace command. Keep all run roots and result stores outside the repository, acquire the machine's heavy slot, and report exact cleanup state.

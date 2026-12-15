@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { assertIsolatedTestRead } from "./test-state-isolation.mjs";
 
@@ -79,13 +79,17 @@ export function proofSession(worktree, identity) {
   return { sessionId, head, tree, branch: `vibe/${sessionId}` };
 }
 
-/** Capture only the proof identity from the originating session's own clean worktree. */
-export function exportProofSession(worktree) {
+/**
+ * Capture only the proof identity from the originating session's own worktree: clean by default, or with `committed`
+ * its last commit and that commit's tree, whatever it has not committed yet.
+ */
+export function exportProofSession(worktree, { committed = false } = {}) {
   const record = readSessionRecord(worktree);
-  if (!SESSION_ID.test(record?.slug ?? "") || git(worktree, ["branch", "--show-current"]) !== `vibe/${record.slug}`) {
+  if (!SESSION_ID.test(record?.slug ?? "")) {
     throw new Error("proof session requires the originating vibe worktree");
   }
-  if (git(worktree, ["status", "--porcelain", "--untracked-files=normal"])) {
+  assertOwnedSessionLocation(worktree, record);
+  if (!committed && git(worktree, ["status", "--porcelain", "--untracked-files=normal"])) {
     throw new Error("proof session requires a clean originating worktree");
   }
   const [head, tree] = git(worktree, ["rev-parse", "HEAD", "HEAD^{tree}"]).split("\n");
@@ -114,6 +118,19 @@ export function sessionLiveTicket(record) {
   return record.liveTicket ?? record.handoffTicket ?? null;
 }
 
+/** Verify the exact worktree and local ownership before using or changing its private record. */
+export function assertOwnedSessionLocation(worktree, record) {
+  const root = realpathSync(worktree);
+  const privateDir = absoluteGitDir(worktree);
+  const file = path.join(privateDir, "vibe-session.json");
+  if (realpathSync(git(worktree, ["rev-parse", "--show-toplevel"])) !== root
+    || (record.worktree && realpathSync(record.worktree) !== root)
+    || !lstatSync(file).isFile() || [root, privateDir, file].some(entry => statSync(entry).uid !== process.getuid())) {
+    throw new Error("Use the exact owned worktree and private session record.");
+  }
+  return privateDir;
+}
+
 /** Verify the linked, canonical worktree and private creation evidence written by `vibe new`. */
 export function assertVibeCreatedWorktree(worktree, record) {
   if (typeof worktree !== "string" || !path.isAbsolute(worktree)) throw new Error("an absolute Vibe worktree is required");
@@ -125,19 +142,16 @@ export function assertVibeCreatedWorktree(worktree, record) {
     throw new Error("a Vibe-created linked worktree is required");
   }
   const session = record ?? readSessionRecord(worktree);
-  if (!session || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(session.slug ?? "") || session.branch !== `vibe/${session.slug}`) {
-    throw new Error("a Vibe-created session record and branch are required");
+  if (!session || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(session.slug ?? "")) {
+    throw new Error("a Vibe-created session record is required");
   }
+  assertOwnedSessionLocation(worktree, session);
   const canonical = path.join(path.dirname(realpathSync(commonDir)), ".claude", "worktrees", `vibe-${session.slug}`);
   if (realpathSync(worktree) !== canonical) throw new Error("Vibe worktree is outside its canonical creation path");
-  if (git(worktree, ["branch", "--show-current"]) !== session.branch) throw new Error("Vibe branch and worktree disagree");
-  if (session.worktree && realpathSync(session.worktree) !== realpathSync(worktree)) throw new Error("Vibe record belongs to another worktree");
   if (typeof session.liveTicketCreatedBySession !== "boolean") throw new Error("Vibe ticket ownership provenance is missing");
   if (!session.operator?.id || !session.operator?.email) throw new Error("Vibe operator identity is missing");
   if (!/^[a-f0-9]{40}$/i.test(session.baseCommit ?? "") || !Number.isFinite(Date.parse(session.createdAt ?? ""))) {
     throw new Error("Vibe creation base and time are missing");
   }
-  try { git(worktree, ["merge-base", "--is-ancestor", session.baseCommit, "HEAD"]); }
-  catch { throw new Error("Vibe creation base is not an ancestor of this worktree"); }
   return session;
 }

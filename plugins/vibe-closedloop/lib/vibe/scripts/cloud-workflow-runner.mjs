@@ -5,13 +5,14 @@
 // cloud agent runs it once per lane from its checkout, `node "$p/cloud-workflow-runner.mjs" <index> <results dir>`, where
 // $p is the private directory prepareWorkflowPlan wrote (lanes.json, lane-<index>.json and reporter-spec). The runner
 // writes the lane's record, <index>.json, into the results directory itself (writeLaneRecord).
+import { defaultBranchName } from "./fetched-default.mjs";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, ownTree, PACKAGE_REPAIR_FILE, redactUserinfo, rootSetupGitEnvironment, runLaneGroup, runsAsScript, validationHostActor, withoutUserinfo } from "./cloud-validation-host.mjs";
+import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, HOST_SETUP_WARNING, ownTree, PACKAGE_REPAIR_FILE, pinnedPnpmVersion, prepareActorPnpm, redactUserinfo, rootSetupGitEnvironment, runLaneGroup, runsAsScript, stageUvTools, validationHostActor, withoutUserinfo } from "./cloud-validation-host.mjs";
 
 export const WORKFLOW_NOT_RUN = "CLOUD_WORKFLOW_NOT_RUN";
 // The managed host's per-lane limit, for a job that sets none.
@@ -175,14 +176,8 @@ function setupNode(step, tools, hostPath, name) {
 
 /** astral-sh/setup-uv: copy the host's uv into the lane's tools and select the requested Python, as the action does. */
 function setupUv(step, tools, hostPath, name, env) {
-  const binary = onPath("uv", hostPath);
-  if (!binary) refuse(`${name}: this host has no uv`);
-  const target = path.join(tools, "uv");
-  mkdirSync(target, { recursive: true });
-  for (const tool of ["uv", "uvx"]) {
-    const source = path.join(path.dirname(binary), tool);
-    if (existsSync(source)) cpSync(source, path.join(target, tool));
-  }
+  const target = stageUvTools(path.join(tools, "uv"), hostPath);
+  if (!target) refuse(`${name}: this host has no uv`);
   if (step.with?.["python-version"] !== undefined) env.UV_PYTHON = String(step.with["python-version"]);
   return target;
 }
@@ -227,23 +222,33 @@ const PLAIN_REMOTE = /^(?:(?:https?|git):\/\/|(?:git\+)?ssh:\/\/(?:\w+@)?)(?:[\w
 const SCP_REMOTE = /^[\w.+-]+@[\w.-]+:[^@?#]+$/;
 const LOCAL_REMOTE = /^(?:\/(?!\/)|file:\/\/\/(?!\/)|file:\/\/[\w.-]+\/[^@?#]*$)/i;
 
-/** The pull request's base branch: the branch the checkout's origin names as its default, or null when unrecorded. */
+/** Use the actual origin default when a cloud checkout omitted its local symbolic ref. */
 export function pullRequestBase(checkout) {
-  const head = spawnSync("git", ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], { cwd: checkout, encoding: "utf8" });
-  const name = head.status === 0 ? head.stdout.trim() : "";
-  return name.startsWith("origin/") && name.length > 7 ? name.slice(7) : null;
+  return defaultBranchName((...args) => {
+    const result = spawnSync("git", args, { cwd: checkout, encoding: "utf8", timeout: 30_000 });
+    return result.status === 0 ? result.stdout : "";
+  }, { queryOrigin: true });
+}
+
+/** Materialize the git history and base refs requested by committed checkout steps. */
+function workflowCheckoutHistory(checkout, definition, base, commit) {
+  if (!definition.job.steps.some(step => step.uses?.split("@")[0] === "actions/checkout" && Number(step.with?.["fetch-depth"]) === 0)) return;
+  const shallow = git(checkout, ["rev-parse", "--is-shallow-repository"]).trim() === "true";
+  if (shallow || base) git(checkout, ["fetch", "--quiet", "--no-tags", ...(shallow ? ["--unshallow"] : []), "origin", ...(shallow ? [commit] : []),
+    ...(base ? [`+refs/heads/${base}:refs/remotes/origin/${base}`] : [])]);
 }
 
 /**
  * The cloud limit for one workflow job, decided before dispatch: `minutes` is the limit the lane runs
- * under, and `routed` names why the lane goes to another machine instead, when its job's own budget is already over
- * the cloud's per-lane cap, so no writer waits for a lane the cloud cannot finish.
+ * under, and `routed` names why the lane belongs on another machine, when its job's own budget is already over the
+ * cloud's per-lane cap. Such a lane still runs under the cap with a warning (operator ruling 2026-12-11: vibe never
+ * blocks work), so its result shows whether it finished.
  */
 export function cloudLaneLimit(job) {
   const budget = job?.["timeout-minutes"];
   if (budget === undefined) return { minutes: JOB_MINUTES, routed: null };
   if (budget > CLOUD_LANE_MAX_MINUTES) {
-    return { minutes: null, routed: `its job allows ${budget} min, over the cloud host's per-lane limit of ${CLOUD_LANE_MAX_MINUTES} min` };
+    return { minutes: CLOUD_LANE_MAX_MINUTES, routed: `its job allows ${budget} min, over the cloud host's per-lane limit of ${CLOUD_LANE_MAX_MINUTES} min` };
   }
   return { minutes: Math.min(CLOUD_LANE_MAX_MINUTES, Math.max(JOB_MINUTES, budget * CLOUD_SLOWDOWN)), routed: null };
 }
@@ -302,7 +307,7 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
   run = runLaneGroup, provision = ownTree, sudo = grantActorSudo, stdio = ["ignore", "inherit", "inherit"], log = (line) => process.stdout.write(line + "\n"), now = Date.now }) {
   const { workflow = {}, job } = definition;
   const plan = workflowLanePlan(definition);
-  if (limit.routed) refuse(`${CLOUD_LANE_ROUTED}: ${limit.routed}; run it on another machine`);
+  if (limit.routed) log(`Warning [${CLOUD_LANE_ROUTED}]: ${limit.routed}. Suggested route: run it on another machine; this lane stops at ${limit.minutes} min`);
   if (!conditionHolds(job.if, false)) refuse(`the job condition ${job.if} is false for a pull request`);
   if (!base && plan.some(({ step }) => step.run?.includes(BASE_REF))) refuse("a step names the pull request base branch, which the cloud checkout does not record");
   const actor = validationHostActor({ uid, gid });
@@ -330,6 +335,8 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
   const bins = [];
   const deadline = now() + limit.minutes * 60_000;
   const steps = [];
+  const pin = pinnedPnpmVersion(clone);
+  const checkedPaths = new Map();
   let exitCode = 0;
   const release = asRoot ? sudo({ actor, run, cwd: clone, env: { ...host, PATH: lanePath([], environment.PATH, actor) } }) : () => {};
   try {
@@ -354,6 +361,16 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
       const argv = shell === "sh" ? ["sh", ["-e", script]] : shell === "bash" ? ["bash", ["--noprofile", "--norc", "-eo", "pipefail", script]] : ["bash", ["-e", script]];
       const stepEnv = { ...host, ...github, ...env, ...strings(step.env), PATH: lanePath(bins, environment.PATH, actor) };
       const stepLimit = Math.max(1000, Math.min((step["timeout-minutes"] ?? Infinity) * 60_000, deadline - now()));
+      if (pin && /\b(?:pnpm|turbo)\b/.test(step.run)) {
+        // Setup actions can change PATH, and an earlier install can create a new pnpm shim.
+        const search = stepEnv.PATH;
+        if (!checkedPaths.has(search)) {
+          const checked = prepareActorPnpm(pin, { cwd: clone, env: { ...host, PATH: search }, ...actor,
+            timeout: Math.min(15_000, stepLimit) }, { onWarning: warning => log(HOST_SETUP_WARNING + " " + JSON.stringify(warning)) });
+          if (checked.path) checkedPaths.set(search, checked.path);
+        }
+        stepEnv.PATH = checkedPaths.get(search) ?? search;
+      }
       const result = run(argv[0], argv[1], { cwd: path.join(clone, directory), env: stepEnv, ...actor, stdio }, { timeout: stepLimit });
       const code = Number.isInteger(result.exitCode) ? result.exitCode : 1;
       steps.push([index + 1, role, as, code]);
@@ -419,7 +436,15 @@ if (runsAsScript(import.meta.url)) {
     if (git(checkout, ["rev-parse", "HEAD"]).trim() !== commit) refuse("the checkout is not the validation commit");
     work = mkdtempSync(path.join(os.tmpdir(), "vibe-workflow-lane-"));
     chmodSync(work, 0o711);
-    outcome = { exitCode: runWorkflowLane({ checkout, commit, definition, work, base: pullRequestBase(checkout), repaired: repair?.partlyInstalled ?? [], log }).exitCode };
+    const needsBase = definition.job.steps.some(step => step.run?.includes(BASE_REF));
+    const base = needsBase ? pullRequestBase(checkout) : null;
+    workflowCheckoutHistory(checkout, definition, base, commit);
+    const baseFile = path.join(plan, "base-commit");
+    if (base && existsSync(baseFile) &&
+        git(checkout, ["rev-parse", "--verify", `refs/remotes/origin/${base}^{commit}`]).trim() !== readFileSync(baseFile, "utf8")) {
+      refuse("workflow default branch moved before this lane fetched it");
+    }
+    outcome = { exitCode: runWorkflowLane({ checkout, commit, definition, work, base, repaired: repair?.partlyInstalled ?? [], log }).exitCode };
   } catch (error) {
     const reason = redactUserinfo(String(error.message).replace(/\s+/g, " ").slice(0, 300));
     process.stderr.write(`${WORKFLOW_NOT_RUN} ${reason}\n`);

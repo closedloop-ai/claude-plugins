@@ -42,11 +42,11 @@ export function fixture() {
   const worktree = join(base, "session");
   mkdirSync(worktree);
   execFileSync("git", ["init", "-b", "vibe/test"], { cwd: worktree, stdio: "ignore" });
-  execFileSync("git", ["config", "user.name", "Fixture"], { cwd: worktree, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "fixture@example.invalid"], { cwd: worktree, stdio: "ignore" });
-  keepFixtureMaintenanceForeground(worktree);
-  execFileSync("git", ["commit", "--allow-empty", "-m", "Fixture initial state"], { cwd: worktree, stdio: "ignore" });
   const metadata = join(worktree, ".git");
+  // Apply the fixture identity and foreground maintenance policy in a single write.
+  writeFileSync(join(metadata, "config"), "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n" +
+    "[maintenance]\n\tautoDetach = false\n[gc]\n\tautoDetach = false\n", { flag: "a" });
+  execFileSync("git", ["commit", "--allow-empty", "-m", "Fixture initial state"], { cwd: worktree, stdio: "ignore" });
   writeFileSync(join(metadata, "vibe-session.json"), JSON.stringify({ worktree, branch: "vibe/test", provider: PROVIDER_BINDING, flagKeys: { surfaces: [] } }));
   const agentRoot = join(base, "vibe");
   mkdirSync(join(agentRoot, "agents"), { recursive: true });
@@ -68,18 +68,18 @@ export function fixture() {
   }
   const bin = join(base, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "claude"), String.raw`#!/usr/bin/env node
+  // The launcher calls these cheap preflights on every turn. Reserve the Node fixture for real turns.
+  writeFileSync(join(bin, "claude"), String.raw`#!/bin/bash
+if [[ "$1" == auth && "$2" == status ]]; then
+  if [[ "$FAKE_CLAUDE_SIGNED_OUT" == 1 ]]; then printf '%s\n' '{"loggedIn":false}'; exit 1; fi
+  printf '%s\n' '{"loggedIn":true}'
+  exit 0
+fi
+if [[ "$1" == --version ]]; then printf '%s\n' '2.1.316 (Claude Code)'; exit 0; fi
+IFS= read -r -d '' fixture_body <<'VIBE_CLAUDE_FIXTURE'
 const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
-if (args[0] === 'auth' && args[1] === 'status') {
-  process.stdout.write(JSON.stringify({ loggedIn: process.env.FAKE_CLAUDE_SIGNED_OUT !== '1' }) + '\n');
-  process.exit(process.env.FAKE_CLAUDE_SIGNED_OUT === '1' ? 1 : 0);
-}
-if (args[0] === '--version') {
-  process.stdout.write('2.1.316 (Claude Code)\n');
-  process.exit(0);
-}
 const option = key => args[args.indexOf(key) + 1];
 const id = option(args.includes('--resume') ? '--resume' : '--session-id');
 const dropped = (process.env.FAKE_CLAUDE_DROP_SERVER || '').split(',').filter(Boolean);
@@ -89,12 +89,12 @@ const mcpWait = process.env.CLAUDE_CODE_MCP_STARTUP_WAIT_MS;
 // FAKE_CLAUDE_PENDING_TIMES=<n>: the connection stays pending for the first n starts, then connects.
 const pendingTimes = Number(process.env.FAKE_CLAUDE_PENDING_TIMES || 0);
 const trackStartup = process.env.FAKE_CLAUDE_PENDING_FOREVER === '1' || pendingUnlessWaited || pendingTimes > 0
-  || process.env.FAKE_CLAUDE_PENDING_ONCE === '1' || process.env.FAKE_CLAUDE_FAILED_SERVER === '1';
+  || ['1', 'stall-retry'].includes(process.env.FAKE_CLAUDE_PENDING_ONCE) || process.env.FAKE_CLAUDE_FAILED_SERVER === '1';
 const starts = trackStartup && fs.existsSync(startsFile)
   ? fs.readFileSync(startsFile, 'utf8').trim().split('\n').filter(Boolean).length : 0;
 // Models a connection that is slower than Claude's default startup hold but within a held wait (ISS-14394).
 const pending = process.env.FAKE_CLAUDE_PENDING_FOREVER === '1'
-  || (process.env.FAKE_CLAUDE_PENDING_ONCE === '1' && starts === 0)
+  || (['1', 'stall-retry'].includes(process.env.FAKE_CLAUDE_PENDING_ONCE) && starts === 0)
   || starts < pendingTimes
   || (pendingUnlessWaited && !(Number(mcpWait) >= 30000));
 const failedServer = process.env.FAKE_CLAUDE_FAILED_SERVER === '1';
@@ -105,6 +105,13 @@ if (process.env.FAKE_CLAUDE_HYPHENATE_MCP === '1') {
   initTools = [...new Set(initTools.map(tool => tool.startsWith('mcp__')
     ? tool.slice(0, tool.lastIndexOf('__') + 2) + tool.slice(tool.lastIndexOf('__') + 2).replaceAll('_', '-')
     : tool))];
+}
+if (process.env.FAKE_CLAUDE_NORMALIZE_MCP === '1') {
+  initTools = [...new Set(initTools.map(tool => tool.startsWith('mcp__') ? tool.replaceAll('-', '_') : tool))];
+}
+if (process.env.FAKE_CLAUDE_PENDING_ONCE === 'stall-retry' && args.includes('--resume')) {
+  setInterval(() => {}, 1000);
+  return;
 }
 const mcpStatus = pending ? 'pending' : failedServer ? 'failed' : dropped.includes('custom_graph') ? null : 'connected';
 process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: id, tools: initTools,
@@ -226,7 +233,12 @@ process.stdin.on('end', () => {
   if (discardReceipt) compact.data.discardReceipt = discardReceipt;
   const result = { type: 'result', session_id: reportedId, is_error: false,
     result: JSON.stringify(compact) };
-  if (payload.input.includes('PERMISSION_DENIAL')) result.permission_denials = [{ tool_name: 'Bash' }];
+  if (payload.input.includes('PERMISSION_DENIAL')) {
+    result.subtype = 'success';
+    result.terminal_reason = 'completed';
+    result.structured_output = compact;
+    result.permission_denials = [{ tool_name: 'Bash', tool_input: 'private denial input' }];
+  }
   if (payload.input.includes('TOOL_USE_STOP')) result.stop_reason = 'tool_use';
   if (payload.input.includes('REVIEW_SOURCE_CHANGE')) {
     const cp = require('node:child_process');
@@ -242,8 +254,17 @@ process.stdin.on('end', () => {
     if (schemaTool && args.includes('--json-schema')) result.structured_output = compact;
   }
   if (payload.input.includes('INVALID_STRUCTURED')) result.structured_output = { status: 'DONE' };
+  if (payload.input.includes('INVALID_REPORT_STATUS')) {
+    process.stdout.write(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use',
+      name: 'StructuredOutput', input: { status: 'Research report: the first branch contains the needed source history.' } }] } }) + '\n');
+    result.is_error = true;
+    result.terminal_reason = 'structured_output_retry_exhausted';
+    delete result.result;
+  }
   process.stdout.write(JSON.stringify(result) + '\n');
 });
+VIBE_CLAUDE_FIXTURE
+exec node -e "$fixture_body" -- claude-fixture "$@"
 `, { mode: 0o700 });
   chmodSync(join(bin, "claude"), 0o700);
   return { base, worktree, metadata, agentRoot, bin, cleanup: () => rmSync(base, { recursive: true, force: true }) };
@@ -275,11 +296,38 @@ export function keepFixtureMaintenanceForeground(directory: string): void {
 export function runClaudeWorker(value: ReturnType<typeof fixture>, input: Record<string, unknown>, entry = join(bundleDirectory, "claude-worker.mjs"),
   extraEnv: Record<string, string> = {}, includeReviewCriteria = true) {
   return spawnSync(process.execPath, [entry], {
-    input: JSON.stringify({ worktree: value.worktree, agentRoot: value.agentRoot,
-      agentName: "vibe-change-worker", capabilities: graph, mode: "request", requestId: "first",
-      ...(includeReviewCriteria ? withReviewCriteria(input, value.base) : input) }),
+    input: JSON.stringify(claudeWorkerRequest(value, input, includeReviewCriteria)),
     encoding: "utf8", env: { ...process.env, PATH: `${value.bin}:${process.env.PATH}`, ...extraEnv }, timeout: 10000,
   });
+}
+
+function claudeWorkerRequest(value: ReturnType<typeof fixture>, input: Record<string, unknown>, includeReviewCriteria = true) {
+  return { worktree: value.worktree, agentRoot: value.agentRoot,
+    agentName: "vibe-change-worker", capabilities: graph, mode: "request", requestId: "first",
+    ...(includeReviewCriteria ? withReviewCriteria(input, value.base) : input) };
+}
+
+/** Run successful fixture turns in sequence with one startup of the bundled launcher. */
+export function runClaudeWorkerTurns(value: ReturnType<typeof fixture>, turns: Array<Record<string, unknown>>, env = {}) {
+  const driver = `import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const { runWorker } = await import(pathToFileURL(process.argv[2]).href);
+const results = [];
+for (const request of JSON.parse(readFileSync(0, "utf8"))) {
+  const result = await runWorker(request);
+  if (result.status === "BLOCKED" || result.status === "FAILED") throw new Error(JSON.stringify(result));
+  results.push(result);
+}
+process.stdout.write(JSON.stringify(results));`;
+  const script = join(value.base, "fixture-turns.mjs");
+  writeFileSync(script, driver);
+  const child = spawnSync(process.execPath, [script, join(bundleDirectory, "claude-worker.mjs")], {
+    input: JSON.stringify(turns.map(turn => claudeWorkerRequest(value, turn))),
+    encoding: "utf8", env: { ...process.env, PATH: `${value.bin}:${process.env.PATH}`, ...env }, timeout: 10000,
+  });
+  if (child.error) throw child.error;
+  if (child.status !== 0) throw new Error(child.stderr || child.stdout);
+  return JSON.parse(child.stdout) as Array<{ sessionId: string }>;
 }
 
 /** The model of the last launch: the `--model` argument and the model in the definition handed to `--agents`. */

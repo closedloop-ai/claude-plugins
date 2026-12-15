@@ -11,6 +11,7 @@
 // earlier keep-local reason. `placement <ticket> --keep-local <reason>` records
 // the operator's reason to keep a cloud-placed ticket local.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import path from "node:path";
 import { readFileSync } from "node:fs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -34,8 +35,8 @@ export function readPlacementEvidence(file) {
 }
 
 /** Records the check's decision for `ticket` from `evidence`, or the operator's `keepLocal` reason against a cloud decision. */
-export function recordPlacement(placements, ticket, { evidence, keepLocal, rulingSource, rulings, imported }, at) {
-  if (!workItem().test(ticket ?? "")) throw new Error("placement needs a work item: the tracker's ticket slug, or a #number with no tracker.");
+export function recordPlacement(placements, ticket, { evidence, keepLocal, rulingSource, rulings, imported, directory }, at) {
+  if (!workItem().test(ticket ?? "")) throw new Error("placement needs a work item: a tracker slug or a GitHub issue number.");
   if (evidence === undefined && keepLocal === undefined && !imported) {
     throw new Error("placement needs --evidence <file> (the check runs on it) or --keep-local <the operator's reason>.");
   }
@@ -46,16 +47,18 @@ export function recordPlacement(placements, ticket, { evidence, keepLocal, rulin
   if (reason && decision.placement !== Placement.Cloud) {
     throw new Error(`${ticket} is placed local (${decision.reason}); a keep-local reason is only for a cloud decision.`);
   }
-  if (reason && imported) throw new Error("choose one of a human keep-local ruling or a completed cloud import");
-  if (reason && !exactOperatorRuling(rulings, { quote: reason, source: rulingSource, ticket })) {
-    throw new Error("--keep-local requires exact quoted operator words and --ruling-source matching this ticket in rulings.md.");
-  }
+  const rulingVerified = reason && exactOperatorRuling(rulings, { quote: reason, source: rulingSource, ticket });
+  if (reason && !rulingVerified) policyAdvisory({ code: "PLACEMENT_RULING_UNVERIFIED", directory,
+    found: `${ticket} has no matching keep-local ruling`, suggest: "cite exact operator words from the ticket in rulings.md" });
+  if (reason && imported) policyAdvisory({ code: "PLACEMENT_EVIDENCE_CONFLICT", directory,
+    found: `${ticket} supplied a keep-local request and a completed cloud import`, suggest: "use the verified import as the placement record" });
+  if (reason && !rulingVerified && !imported && evidence === undefined) return decision;
   if (imported && decision.placement !== Placement.Cloud) throw new Error("a completed cloud import is only for a cloud placement");
   const assignment = imported && verifyCloudImportPlacement(imported.worktree, ticket, imported.requestFile, imported.laneReceiptName);
   const { keepLocal: _earlier, imported: _priorImport, ...fresh } = decision;
   placements[ticket] = {
     ...fresh,
-    ...(reason ? { keepLocal: { reason, source: rulingSource, at } } : {}),
+    ...(rulingVerified && !assignment ? { keepLocal: { reason, source: rulingSource, at } } : {}),
     ...(assignment ? { imported: assignment } : {}),
   };
   return placements[ticket];
@@ -65,6 +68,12 @@ export function recordPlacement(placements, ticket, { evidence, keepLocal, rulin
 export function writerTickets(board, name, row = board.writers[name] ?? {}) {
   const fromUnits = Object.values(board.units ?? {}).filter((unit) => !unit.closed && unit.writer === name).flatMap((unit) => unit.tickets);
   return [...new Set([...(row.tickets ?? []), ...fromUnits])];
+}
+
+/** Active tickets that inherit this writer's placement through a recorded fold. */
+export function foldedTickets(board, writer) {
+  return new Set((board.folds ?? []).filter(record => record.writer === writer &&
+    (!record.unit || (!board.units[record.unit]?.closed && board.units[record.unit]?.writer === writer))).flatMap(record => record.tickets));
 }
 
 /** Why a board writer cannot take `tickets`, or null: each needs a recorded decision, and a cloud one the operator's keep-local reason. */
@@ -100,7 +109,8 @@ export function placementLines(board) {
   return Object.entries(board.writers).flatMap(([name, row]) => {
     const tickets = writerTickets(board, name, row);
     if (tickets.length === 0) return [`PLACEMENT ${name} - none: no ticket recorded for this writer`];
-    return tickets.map((ticket) => `PLACEMENT ${name} ${ticket} ${describe(board.placements?.[ticket])}`);
+    const folded = foldedTickets(board, name);
+    return tickets.map((ticket) => `PLACEMENT ${name} ${ticket} ${folded.has(ticket) ? "inherits writer placement through a recorded fold" : describe(board.placements?.[ticket])}`);
   });
 }
 

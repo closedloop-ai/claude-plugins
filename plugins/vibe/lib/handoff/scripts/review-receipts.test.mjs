@@ -7,9 +7,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
-import { captureNativeReviewReceipt, captureReviewReceipt, REVIEW_ROLES, reviewReceiptProblems, verifiedReviewModel } from "./review-receipts.mjs";
+import { captureNativeReviewReceipt, captureReviewReceipt, publicationReviewProblems, REVIEW_ROLES, reviewReceiptProblems, verifiedReviewModel } from "./review-receipts.mjs";
 import { finalMarker } from "../../fleet-orchestrator/scripts/helpers.mjs";
 import { evidenceFingerprint } from "./handoff-evidence.mjs";
+import { beginReviewPass, claimReviewMember } from "./code-review-pass.mjs";
 import { gatePath, handoffGateProblem, memberNameProblems, mergeabilityProblem } from "../../handoff/scripts/handoff-gate-check.mjs";
 import { recordHandoffGate } from "../../../../vibe/skills/handoff/scripts/handoff-gate.mjs";
 import { LoadBasis, loadedSkillEvidence } from "../../vibe/scripts/loaded-skill.mjs";
@@ -39,7 +40,7 @@ function gateReceipts(worktree) {
   });
 }
 
-test("review receipts require all launcher roles, completion identity, graph use and current findings", () => {
+test("review receipts require launcher identity and keep missing graph evidence advisory", (t) => {
   const worktree = mkdtempSync(path.join(tmpdir(), "review-receipts-"));
   execFileSync("git", ["init", "-q", "-b", "vibe/example", worktree]);
   writeFileSync(path.join(worktree, "app.txt"), "source\n");
@@ -81,28 +82,38 @@ test("review receipts require all launcher roles, completion identity, graph use
     writeFileSync(verifier.resultFile, JSON.stringify({ ...verifier.output, data: { findings: [], questions: [question] } }));
     captureReviewReceipt({ worktree, resultFile: verifier.resultFile, outFile: verifier.outFile, role: "vibe-verify-worker" });
     const { problems } = reviewReceiptProblems(saved(), source);
-    if (unmatched) assert.match(problems.join(), /vibe-verify-worker: a QUESTION quotes no bound criterion or ruling.*Which label does mobile use\?/);
-    else assert.deepEqual(problems, [], "a quoted question is the orchestrator's to answer, as before");
+    assert.deepEqual(problems, [], "the orchestrator decides how to handle the reviewer’s question");
   }
   writeFileSync(verifier.resultFile, JSON.stringify({ ...verifier.output,
     data: { findings: [{ id: "N1", blocking: false, evidence: "informational note" }] } }));
   assert.doesNotThrow(() => captureReviewReceipt({ worktree, resultFile: verifier.resultFile, outFile: verifier.outFile, role: "vibe-verify-worker" }),
     "a nonblocking note does not invalidate an otherwise clean receipt");
   writeFileSync(verifier.resultFile, JSON.stringify({ ...verifier.output, data: { findings: [{ id: "V1", blocking: true, evidence: "claimed check failed" }] } }));
-  assert.throws(() => captureReviewReceipt({ worktree, resultFile: verifier.resultFile, outFile: verifier.outFile, role: "vibe-verify-worker" }), /list every material premise/);
+  assert.equal(captureReviewReceipt({ worktree, resultFile: verifier.resultFile, outFile: verifier.outFile, role: "vibe-verify-worker" }).findings[0].blocking, true);
   writeFileSync(verifier.resultFile, JSON.stringify(verifier.output));
   assert.match(reviewReceiptProblems(saved().slice(1), source).problems.join(), /guardrails.*exactly one/);
   writeFileSync(receipts[0].resultFile, JSON.stringify({ ...receipts[0].output, data: { findings: [{ id: "F1", blocking: true, evidence: "assertion flipped" }] } }));
-  assert.throws(() => captureReviewReceipt({ worktree, resultFile: receipts[0].resultFile, outFile: receipts[0].outFile, role: REVIEW_ROLES[0] }), /list every material premise/);
+  assert.equal(captureReviewReceipt({ worktree, resultFile: receipts[0].resultFile, outFile: receipts[0].outFile, role: REVIEW_ROLES[0] }).findings[0].blocking, true);
   // Receipts verify the launcher output copies kept beside them, so a change after capture is made to those copies.
-  writeFileSync(saved()[0].result.path, readFileSync(receipts[0].resultFile));
+  writeFileSync(saved()[0].result.path, "{}\n");
   assert.match(reviewReceiptProblems(saved(), source).problems.join(), /launcher output or trace changed/);
   writeFileSync(receipts[0].resultFile, JSON.stringify(receipts[0].output));
   writeFileSync(receipts[0].tracePath, `${JSON.stringify({ type: "result", session_id: receipts[0].output.sessionId })}\n`);
   writeFileSync(saved()[0].result.path, readFileSync(receipts[0].resultFile));
   writeFileSync(saved()[0].trace.path, readFileSync(receipts[0].tracePath));
-  assert.throws(() => captureReviewReceipt({ worktree, resultFile: receipts[0].resultFile, outFile: receipts[0].outFile, role: REVIEW_ROLES[0] }), /no graph call/);
-  assert.match(reviewReceiptProblems(saved(), source).problems.join(), /trace changed|graph calls missing/);
+  assert.match(reviewReceiptProblems(saved(), source).problems.join(), /launcher output or trace changed/);
+  const warning = t.mock.method(process.stderr, "write", () => true);
+  const args = { worktree, resultFile: receipts[0].resultFile, outFile: receipts[0].outFile, role: REVIEW_ROLES[0] };
+  const receipt = captureReviewReceipt(args);
+  assert.equal(receipt.graphStatus, "missing");
+  assert.match(receipt.reviewWarnings.join(), /no graph call/);
+  assert.deepEqual(reviewReceiptProblems(saved(), source).problems, []);
+  assert.ok(warning.mock.calls.some(({ arguments: [line] }) => line.includes("Warning [GRAPH_EVIDENCE_REQUIRED]")));
+  assert.match(readFileSync(path.join(gitDir, "vibe-policy-advisories.jsonl"), "utf8"), /GRAPH_EVIDENCE_REQUIRED/);
+  writeFileSync(receipts[0].tracePath, JSON.stringify({ type: "result", session_id: "a-different-session" }));
+  assert.throws(() => captureReviewReceipt(args), /trace completion identity differs/);
+  rmSync(receipts[0].tracePath);
+  assert.throws(() => captureReviewReceipt(args), /ENOENT/);
 });
 
 /** A committed worktree and a capture of each review role whose launcher output lives in `scratch`, outside it. */
@@ -146,6 +157,28 @@ test("AC-1 AC-2 AC-3 an older launcher result without a worktree passes on match
     /older launcher.*relaunch/, "capturing a new receipt from an older result names the version skew and says to relaunch");
 });
 
+test("ISS-15864 captures a completed Claude reviewer on its launch tree after a writer edit", (t) => {
+  const { worktree, source, scratch, roles } = scratchReceipts("review-receipts-late-");
+  t.after(() => rmSync(worktree, { recursive: true, force: true }));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const pass = beginReviewPass({ worktree, base: source.head, team: true });
+  for (const { role, output, resultFile } of roles) {
+    claimReviewMember(worktree, pass.file, role, output.requestId);
+    writeFileSync(resultFile, JSON.stringify({ ...output, reviewPass: pass.file }));
+  }
+  writeFileSync(path.join(worktree, "app.txt"), "writer changed the source\n");
+  const receipts = roles.map(({ resultFile, outFile, role }) => captureReviewReceipt({ worktree, resultFile, outFile, role }));
+  const [receipt] = receipts;
+  assert.deepEqual(receipt.source, source);
+  assert.equal(receipt.reviewPass, pass.file);
+  const options = { worktree, roles: [receipt.role] };
+  const current = sourceIdentity(worktree);
+  assert.deepEqual(reviewReceiptProblems([receipt], source, options).problems, []);
+  assert.match(reviewReceiptProblems([receipt], current, options).problems.join(),
+    new RegExp(`review covers tree ${source.treeSha256}; changes since`));
+  assert.deepEqual(publicationReviewProblems(worktree, receipts, current, { base: source.head }), []);
+});
+
 test("AC-7 receipt capture keeps each launcher output in the session's git directory, so a deleted scratch output still verifies", () => {
   const { worktree, source, gitDir, scratch, roles } = scratchReceipts("review-receipts-kept-");
   for (const { receipt, outFile } of roles) {
@@ -184,8 +217,9 @@ test("member ticket names fit in the body without consuming the pull request tit
   ]);
 });
 
-test("Codex native FINAL helper artifacts reach the same four-role handoff gate", async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "native-review-gate-"));
+test("ISS-15864 late Codex native FINAL artifacts reach the four-role handoff gate", async t => {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "native-review-gate-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const worktree = path.join(dir, "source");
   const orchDir = path.join(dir, "orch");
   mkdirSync(worktree, { recursive: true });
@@ -203,6 +237,7 @@ test("Codex native FINAL helper artifacts reach the same four-role handoff gate"
   execFileSync("git", ["-C", worktree, "remote", "add", "origin", nativeOrigin]);
   execFileSync("git", ["-C", worktree, "push", "-q", "origin", "HEAD:refs/heads/main"]);
   const source = sourceIdentity(worktree);
+  const pass = beginReviewPass({ worktree, base: "origin/main", team: true });
   const capabilities = path.join(orchDir, "capabilities.json");
   writeFileSync(capabilities, JSON.stringify([{ name: "mcp__custom_graph__sync_status", service: "graph", operation: "sync_status", access: "read" }]));
   const helperCli = new URL("../../fleet-orchestrator/scripts/helpers.mjs", import.meta.url).pathname;
@@ -213,8 +248,10 @@ test("Codex native FINAL helper artifacts reach the same four-role handoff gate"
     writeFileSync(path.join(orchDir, `brief-${index}.md`), reviewBrief(orchDir));
     const definition = path.join(orchDir, `${role}-agent.md`);
     writeFileSync(definition, `---\nname: ${role}\n---\n`);
+    claimReviewMember(worktree, pass.file, role, role);
     const started = helper("start", role, "--runtime", "codex", "--kind", role === "vibe-verify-worker" ? "verifier" : "reviewer", "--brief", `brief-${index}.md`,
-      "--worktree", worktree, "--worker-id", workerId, "--role", role, "--agent-definition", definition, "--capabilities", capabilities);
+      "--worktree", worktree, "--worker-id", workerId, "--role", role, "--agent-definition", definition, "--capabilities", capabilities,
+      "--review-pass", pass.file);
     assert.equal(started.status, 0, started.stderr);
     if (index === 0) {
       const duplicate = helper("start", "duplicate", "--runtime", "codex", "--kind", "reviewer", "--brief", "duplicate.md", "--worktree", worktree,
@@ -228,6 +265,7 @@ test("Codex native FINAL helper artifacts reach the same four-role handoff gate"
     const payload = { runtime: "codex", role, workerId, source, completion,
       observedToolCalls: ["mcp__custom_graph__sync-status"], findings: [] };
     writeFileSync(deliverable, `${JSON.stringify(payload)}\n${finalMarker(owner, completion)}\n`);
+    if (index === REVIEW_ROLES.length - 1) writeFileSync(path.join(worktree, "app.txt"), "later writer edit\n");
     const report = path.join(orchDir, `${role}-report.json`);
     assert.equal(helper("final", role, "--deliverable", deliverable, "--session-id", completion.sessionId,
       "--turn-id", completion.turnId, "--out", report).status, 0);
@@ -237,11 +275,15 @@ test("Codex native FINAL helper artifacts reach the same four-role handoff gate"
     await assert.rejects(captureNativeReviewReceipt({ worktree, orchDir, helperName: role, outFile,
       role: REVIEW_ROLES[(index + 1) % REVIEW_ROLES.length] }), /canonical role/);
     const actualTurn = async () => ({ cwd: worktree, sessionId: workerId, turnId: completion.turnId, status: "completed",
-      toolCalls: ["mcp__custom_graph__sync-status"] });
-    await assert.rejects(captureNativeReviewReceipt({ worktree, orchDir, helperName: role, outFile, role },
-      async () => ({ cwd: worktree, sessionId: workerId, turnId: completion.turnId, status: "completed", toolCalls: [] })),
-    /no observed tool call/, "a helper's claimed call cannot replace App Server items");
-    await captureNativeReviewReceipt({ worktree, orchDir, helperName: role, outFile, role }, actualTurn);
+      toolCalls: index === 0 ? [] : ["mcp__custom_graph__sync-status"] });
+    const captured = await captureNativeReviewReceipt({ worktree, orchDir, helperName: role, outFile, role }, actualTurn);
+    if (index === 0) {
+      assert.equal(captured.graphStatus, "missing");
+      assert.deepEqual(captured.graphCalls, [], "a helper's claimed call cannot replace App Server items");
+      assert.match(captured.reviewWarnings.join(), /no graph call/);
+      const gitDir = execFileSync("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim();
+      assert.match(readFileSync(path.join(gitDir, "vibe-policy-advisories.jsonl"), "utf8"), /GRAPH_EVIDENCE_REQUIRED/);
+    }
     if (index === 0) {
       const receipt = JSON.parse(readFileSync(outFile, "utf8"));
       const saved = JSON.parse(readFileSync(path.join(orchDir, "helpers.json"), "utf8"))[role];
@@ -263,12 +305,22 @@ test("Codex native FINAL helper artifacts reach the same four-role handoff gate"
   writeFileSync(body, "PR body\n");
   writeFileSync(runs, "{}\n");
   seedAlignedDecisionTable(worktree);
-  recordHandoffGate({ worktree, base: "main", body, runs, receipts }, { runScript: () => ({ status: 0,
-    stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" }) });
+  const gateWarnings = [];
+  recordHandoffGate({ worktree, base: "main", body, runs, fleet: orchDir }, { runScript: () => ({ status: 0,
+    stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" }), warn: warning => gateWarnings.push(warning) });
+  assert.equal(JSON.parse(readFileSync(gatePath(worktree), "utf8")).reviewPassed, true);
+  assert.equal(gateWarnings.filter(warning => warning.includes(`review covers tree ${source.treeSha256}; changes since`)).length, REVIEW_ROLES.length);
+  assert.ok(gateWarnings.every(warning => !warning.includes("Complete one code review team pass")));
   assert.equal(handoffGateProblem(worktree, { base: "main", bodyFile: body }), null);
   const changed = JSON.parse(readFileSync(receipts[0], "utf8"));
   writeFileSync(changed.trace.path, "changed after native receipt\n");
-  assert.match(handoffGateProblem(worktree, { base: "main", bodyFile: body }) ?? "", /review|evidence/);
+  const warnings = [];
+  assert.equal(handoffGateProblem(worktree, { base: "main", bodyFile: body, warn: line => warnings.push(line) }), null);
+  assert.equal(warnings.length, 1);
+  assert.ok(warnings[0].includes(changed.role) && warnings[0].includes(changed.trace.path));
+  const recorded = JSON.parse(readFileSync(gatePath(worktree) + ".review-warnings.json", "utf8")).warnings;
+  assert.deepEqual(recorded.map(({ role, file }) => [role, file]), [[changed.role, changed.trace.path]]);
+  assert.match(recorded[0].reason, /evidence.*changed/i);
 });
 
 test("AC-001 DT-12 R4 R5: stacked gate checks and stores one main identity", (t) => {

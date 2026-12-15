@@ -26,3 +26,18 @@ export function readGitInventory(worktree, args, {
   }
   return run("git", ["-C", worktree, ...args], { encoding, timeoutMs: timeout, maxBuffer: Math.max(maxBuffer, MAX_INVENTORY_BYTES) });
 }
+
+/** `{ path, oldPath }` entries from `git diff --name-status -z` fields; a rename or copy names both paths. */
+export function parseNameStatus(fields) {
+  const entries = [];
+  for (let index = 0; index < fields.length;) {
+    const status = fields[index++];
+    if (status.startsWith("R") || status.startsWith("C")) {
+      entries.push({ oldPath: fields[index], path: fields[index + 1] });
+      index += 2;
+    } else {
+      entries.push({ path: fields[index++], oldPath: null });
+    }
+  }
+  return entries;
+}

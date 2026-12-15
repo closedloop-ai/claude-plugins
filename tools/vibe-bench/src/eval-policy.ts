@@ -4,7 +4,7 @@ import { TICKET_OWNER_MODEL } from "../../../plugins/vibe/skills/cl-sweep/script
 export type EvalRuntime = "claude" | "codex";
 
 /** Skill tags derived from the `vibe:<skill>` invocation in each case prompt. */
-export type EvalSkill = "vibe" | "handoff" | "fleet-orchestrator" | "pr-takeover";
+export type EvalSkill = "vibe" | "handoff" | "fleet-orchestrator" | "pr-takeover" | "pixel-parity";
 
 /**
  * One reviewed policy for local nightly evaluation.

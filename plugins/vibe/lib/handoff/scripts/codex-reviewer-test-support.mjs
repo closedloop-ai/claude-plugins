@@ -22,8 +22,15 @@ export function reviewFixture(t, { finalBody = JSON.stringify, markerSeparator =
   writeFileSync(capabilities, JSON.stringify([{ name: "mcp__test_graph__code_symbols", service: "graph", access: "read", operation: "code_symbols" }]));
   const input = { orchDir, worktree, role, helper, model: "gpt-6.2-astra", capabilities, brief,
     definitionPath };
-  const calls = [];
   const threadId = directory ? "thread-" + helper : "thread-1";
+  const { client, calls, items } = reviewClientFixture(worktree, { threadId, finalBody, markerSeparator });
+  const runtimeRead = (threadId, turnId) => readCodexReviewTurn(threadId, turnId, client);
+  return { input, calls, client, items, runtimeRead, readHelper: () => JSON.parse(readFileSync(path.join(orchDir, "helpers.json"), "utf8"))[input.helper] };
+}
+
+/** The same in-memory App Server replies for runtime and spawned CLI tests. */
+export function reviewClientFixture(worktree, { threadId = "thread-1", finalBody = JSON.stringify, markerSeparator = "\n" } = {}) {
+  const calls = [];
   const turnId = "turn-1";
   const items = [{ type: "mcpToolCall", server: "test-graph", tool: "code_symbols",
     status: "completed" }];
@@ -56,6 +63,5 @@ export function reviewFixture(t, { finalBody = JSON.stringify, markerSeparator =
       }
     },
   };
-  const runtimeRead = (threadId, turnId) => readCodexReviewTurn(threadId, turnId, client);
-  return { input, calls, client, items, runtimeRead, readHelper: () => JSON.parse(readFileSync(path.join(orchDir, "helpers.json"), "utf8"))[input.helper] };
+  return { client, calls, items };
 }

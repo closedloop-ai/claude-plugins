@@ -58,6 +58,7 @@
 // It also prints SEQUENCING-UNRESOLVED or SEQUENCING-BLOCKS-MISSING when a
 // sourced human sequencing ruling cannot be resolved or lacks its graph edge.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { ticketProblems } from "../../handoff/scripts/executed-check.mjs";
@@ -190,14 +191,14 @@ function snapshotChildren(snapshot) {
     .flatMap((prd) => (Array.isArray(prd?.children) ? prd.children : []).map((child) => ({ child, prdSlug: prd?.slug })));
 }
 
-/** Admission requires a current ticket read. An existing writer PR must match the delivering link. */
-export function assignmentStatusProblems(snapshot, tickets, writer) {
+/** Admission uses current tracker status and can recognize any open linked delivery. */
+export function assignmentStatusProblems(snapshot, tickets) {
   const children = snapshotChildren(snapshot);
   return tickets.flatMap(slug => {
     const reads = children.filter(({ child }) => child?.slug === slug).map(({ child }) => child);
     const valid = row => row.status === "IN_PROGRESS" || (row.status === "IN_REVIEW" &&
       Array.isArray(row.pullRequests) && row.pullRequests.some(pr => pr?.state === "OPEN" &&
-        (writer.pr ? isWriterPull(pr.url, writer) : /^https:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(pr.url ?? ""))));
+        /^https:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(pr.url ?? "")));
     if (reads.length && reads.every(valid)) return [];
     const status = [...new Set(reads.map(row => row.status ?? "unread"))].join(", ") || "unread";
     return [`${slug} is ${status}; set the ticket to IN_PROGRESS and refresh status-audit.json, or verify an open delivering PR for IN_REVIEW`];
@@ -295,7 +296,9 @@ function main(argv) {
   for (const entry of outOfScope) process.stdout.write(`OUT-OF-SCOPE ${entry.slug}: ${entry.reason}\n`);
   const count = (kind) => findings.filter((finding) => finding.kind === kind).length;
   process.stdout.write(`status audit: ${children} children, ${count("MISMATCH")} mismatched, ${count("UNOWNED")} unowned, ${count("UNREAD") + count("UNCHECKED") + count("UNREAD-MEMBER") + count("UNIT-PR-UNREAD") + count("UNIT-UNREVIEWED")} unchecked, ${count("UNSCOPED")} unscoped, ${count("PLAN-OPEN")} open plans, ${count("ABSORBED-OPEN")} absorbed open\n`);
-  return findings.length === 0 ? 0 : 1;
+  if (findings.length) policyAdvisory({ code: "TICKET_STATUS_UNVERIFIED", found: findings.map(({ kind, slug }) => `${kind} ${slug}`).join(", "),
+    suggest: "check the reported ticket status and evidence against the merged work" });
+  return 0;
 }
 
 if (isEntryPoint(import.meta.url)) {

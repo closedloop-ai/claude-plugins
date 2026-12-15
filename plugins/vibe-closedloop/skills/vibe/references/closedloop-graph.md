@@ -1,5 +1,11 @@
 # Using closedloop-graph
 
+## Look up scoped fleet rulings
+
+Discover the read-only server by its `ticket_detail` document-lineage capability. Read the requested ticket, its producing plans and their PRDs. Read the PRDs and their producing plan children to find sibling issues. Use explicit `PRODUCES` document links as the lineage evidence. Save the returned objects in the private program directory as the `lineage` array of the lookup evidence JSON.
+
+The lookup reads current issue status through the provider's configured tracker API when available. With MCP-only access, run the scoped lookup with that evidence and `--history` to see which matching rulings use `all-scopes-terminal`. Re-read every issue in those rulings through live ClosedLoop `get-document`, even when the graph already reports a terminal status. Add a `live` array with each response's canonical `slug` and `status` and the ISO `observedAt` time of that live read, then run the lookup with the updated evidence. If the tracker or lineage is unavailable, leave that observation absent and keep the receipt's unresolved state visible.
+
 closedloop-graph is the ClosedLoop ticket and code intelligence server: a
 ticket ledger, a semantic ticket graph, and a code graph of the repository.
 It is required. Every vibe and handoff worker that locates, changes, or

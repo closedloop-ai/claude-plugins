@@ -15,6 +15,7 @@ import { completionEventProblem, endProcesses, finalMarker, isAlive, orphans, pa
   reconcileTerminalHelpers, stopCandidates } from './helpers.mjs';
 import { captureScratchLease, reconcileExpiredScratchHelpers, sweepScratchHelpers } from './scratch-cleanup.mjs';
 import { vibeRoot } from '../../../shared/vibe-install.mjs';
+import "../../vibe/scripts/test-slot-isolation.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = vibeRoot();
@@ -239,6 +240,32 @@ function emptyDockerProject(dir) {
   return docker;
 }
 
+test('ISS-15839 helper registration records a pass and never refuses a second registration', (t) => {
+  const dir = tempDir(t);
+  const worktree = path.join(dir, 'source');
+  execFileSync('git', ['init', '-q', '-b', 'review', worktree]);
+  execFileSync('git', ['-C', worktree, '-c', 'user.email=fixture.invalid', '-c', 'user.name=Test', 'commit', '--allow-empty', '-qm', 'base']);
+  const role = 'vibe-guardrails-reviewer';
+  const definition = path.join(dir, 'reviewer.md');
+  const brief = path.join(dir, 'review.md');
+  const capabilities = path.join(dir, 'capabilities.json');
+  writeFileSync(brief, reviewBrief(dir, 'Review the current diff.'));
+  writeFileSync(definition, `---\nname: ${role}\n---\n`);
+  writeFileSync(capabilities, '[]\n');
+  const start = (name, ...options) => run([dir, 'start', name, '--kind', 'reviewer', '--runtime', 'codex',
+    '--brief', brief, '--worktree', worktree, '--worker-id', name, '--role', role,
+    '--agent-definition', definition, '--capabilities', capabilities, ...options]);
+  const first = start('first-reviewer');
+  assert.equal(first.status, 0, first.stderr);
+  const second = start('second-reviewer', '--review-pass', 'different-pass-file');
+  assert.equal(second.status, 0, second.stderr);
+  const ledger = JSON.parse(readFileSync(path.join(dir, 'helpers.json'), 'utf8'));
+  assert.ok(ledger['first-reviewer'].reviewPass);
+  assert.equal(ledger['second-reviewer'].reviewPass, ledger['first-reviewer'].reviewPass);
+  const pass = JSON.parse(readFileSync(ledger['first-reviewer'].reviewPass, 'utf8'));
+  assert.equal(pass.number, 1);
+});
+
 test('DT-03: project-backed reviewer registers and finalizes the source captured after Docker discovery', (t) => {
   const dir = tempDir(t);
   const worktree = path.join(dir, 'source');
@@ -338,7 +365,7 @@ exec "${git}" "$@"
   assert.deepEqual(readFileSync(ledger), before);
 });
 
-test('ISS-14222 scratch lease refusal names both machine-local proof paths and keeps cwd and ended guards', (t) => {
+test('scratch lease refusal names both machine-local proof paths and keeps cwd and ended guards', (t) => {
   const dir = tempDir(t);
   const worktree = path.join(dir, 'remote-writer-worktree');
   mkdirSync(worktree);
@@ -392,8 +419,17 @@ test('generic stopped and pr-terminal paths cannot bypass scratch TTL and writer
   assert.notEqual(wrong.status, 0);
   assert.match(wrong.stderr, /owner differs/);
   const wrongToken = explicit('writer', 'other-token');
-  assert.notEqual(wrongToken.status, 0);
-  assert.match(wrongToken.stderr, /recorded owner token/);
+  assert.equal(wrongToken.status, 0, wrongToken.stderr);
+  assert.match(wrongToken.stderr, /Warning \[SCRATCH_OWNER_TOKEN_MISMATCH\]: .*differs from its recorded owner token; nothing was stopped/);
+  assert.match(wrongToken.stdout, /^KEPT scratch: /);
+  assert.equal(JSON.parse(readFileSync(ledgerFile, 'utf8')).scratch.stoppedAt, undefined, 'a mismatched token retires nothing');
+  assert.doesNotThrow(() => process.kill(child.pid, 0), 'a mismatched token stops no recorded process');
+  const missingToken = spawnSync(process.execPath, [path.join(HERE, 'helpers.mjs'), dir, 'stopped', 'scratch', '--owner', 'writer'],
+    { encoding: 'utf8', env: { ...process.env, VIBE_E2E_DOCKER: docker } });
+  assert.equal(missingToken.status, 0, missingToken.stderr);
+  assert.match(missingToken.stderr, /no owner token, not its recorded owner token/);
+  assert.equal(JSON.parse(readFileSync(ledgerFile, 'utf8')).scratch.stoppedAt, undefined, 'a missing token retires nothing');
+  assert.doesNotThrow(() => process.kill(child.pid, 0), 'a missing token stops no recorded process');
   const owned = explicit('writer');
   assert.equal(owned.status, 0, owned.stderr);
   assert.ok(JSON.parse(readFileSync(ledgerFile, 'utf8')).scratch.stoppedAt, 'recorded owner can retire before TTL');
@@ -451,6 +487,63 @@ test('expired scratch PostgreSQL/perf/seed stacks reconcile only exact owner-lab
     assert.equal(removed.length, 1, category);
     assert.ok(ledger[category].stoppedAt, category);
   }
+});
+
+for (const [created, accepted] of [['2026-12-11T18:49:26Z', true], ['2026-12-11T18:49:25Z', false]]) {
+  test(`scratch resource CreatedAt ${accepted ? 'in the registration second is accepted' : 'one second earlier is skipped with a warning and never claimed'}`, t => {
+    const dir = tempDir(t);
+    const ledger = path.join(dir, 'helpers.json');
+    const project = 'scratch-one';
+    const ownerToken = 'owner-one';
+    writeFileSync(ledger, JSON.stringify({ scratch: { name: 'scratch', kind: 'scratch', owner: 'writer', ticket: 'ticket-one',
+      project, ownerToken, startedAt: '2026-12-11T18:49:26.209Z' } }));
+    const docker = path.join(dir, 'docker');
+    const volume = { Name: 'data', CreatedAt: created, Labels: {
+      'com.docker.compose.project': project, 'vibe.owner-token': ownerToken,
+    } };
+    writeFileSync(docker, `#!/bin/sh
+if [ "$1 $2" = 'volume inspect' ]; then printf '%s\n' '${JSON.stringify([volume])}'; else exit 0; fi
+`, { mode: 0o755 });
+    writeFileSync(path.join(dir, 'ps'), '#!/bin/sh\nprintf "fixture process %s\\n" "$4"\n', { mode: 0o755 });
+    const result = spawnSync(process.execPath, [path.join(HERE, 'helpers.mjs'), dir, 'resources', 'scratch', '--volume', 'data'],
+      { encoding: 'utf8', env: { ...process.env, PATH: dir + path.delimiter + process.env.PATH, VIBE_E2E_DOCKER: docker } });
+    assert.equal(result.status, 0, result.stderr);
+    const captured = JSON.parse(readFileSync(ledger, 'utf8')).scratch.dockerResources;
+    if (accepted) {
+      assert.equal(captured.volumes[0].created, created);
+    } else {
+      assert.match(result.stderr, /^Warning \[DOCKER_RESOURCE_PREDATES_HELPER\]: Docker volume data was created 2026-12-11T18:49:25Z, before helper scratch started .*; it was not started here and is not recorded\. Suggested route: /m);
+      assert.match(result.stderr, /^VIBE_POLICY_ADVISORY .*"code":"DOCKER_RESOURCE_PREDATES_HELPER"/m);
+      assert.deepEqual(captured.volumes, [], "the older resource is never claimed, so cleanup never removes it");
+      const [record] = readFileSync(path.join(dir, 'vibe-policy-advisories.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      assert.equal(record.code, 'DOCKER_RESOURCE_PREDATES_HELPER');
+    }
+  });
+}
+
+test('resources skips only the resource that predates the helper and records the rest', t => {
+  const dir = tempDir(t);
+  const ledger = path.join(dir, 'helpers.json');
+  const project = 'scratch-one';
+  const ownerToken = 'owner-one';
+  writeFileSync(ledger, JSON.stringify({ scratch: { name: 'scratch', kind: 'scratch', owner: 'writer', ticket: 'ticket-one',
+    project, ownerToken, startedAt: '2026-12-11T18:49:26.209Z' } }));
+  const volume = (name, created) => ({ Name: name, CreatedAt: created, Labels: {
+    'com.docker.compose.project': project, 'vibe.owner-token': ownerToken,
+  } });
+  const docker = path.join(dir, 'docker');
+  writeFileSync(docker, `#!/bin/sh
+if [ "$1 $2 $3" = 'volume inspect old' ]; then printf '%s\n' '${JSON.stringify([volume('old', '2026-12-11T18:00:00Z')])}'
+elif [ "$1 $2" = 'volume inspect' ]; then printf '%s\n' '${JSON.stringify([volume('fresh', '2026-12-11T18:50:00Z')])}'; else exit 0; fi
+`, { mode: 0o755 });
+  writeFileSync(path.join(dir, 'ps'), '#!/bin/sh\nprintf "fixture process %s\\n" "$4"\n', { mode: 0o755 });
+  const result = spawnSync(process.execPath, [path.join(HERE, 'helpers.mjs'), dir, 'resources', 'scratch', '--volume', 'old', '--volume', 'fresh'],
+    { encoding: 'utf8', env: { ...process.env, PATH: dir + path.delimiter + process.env.PATH, VIBE_E2E_DOCKER: docker } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr.match(/^Warning \[DOCKER_RESOURCE_PREDATES_HELPER\]: Docker volume old /gm)?.length, 1);
+  assert.doesNotMatch(result.stderr, /volume fresh/);
+  const captured = JSON.parse(readFileSync(ledger, 'utf8')).scratch.dockerResources;
+  assert.deepEqual(captured.volumes.map(({ id }) => id), ['fresh']);
 });
 
 test('first scratch resource capture still requires the recorded owner token label', () => {
@@ -678,7 +771,7 @@ test('a helper whose result was accepted and that still runs is a stop candidate
   assert.deepEqual(stopCandidates({ x: { startedAt: 'a' } }, Date.now()), [], 'a running helper with no accepted result is not idle');
 });
 
-test('ISS-14117 an interrupted reviewer closes through recorded abandonment without becoming accepted', (t) => {
+test('an interrupted reviewer closes through recorded abandonment without becoming accepted', (t) => {
   const dir = tempDir(t);
   const source = path.join(dir, 'source-abandoned');
   mkdirSync(source);

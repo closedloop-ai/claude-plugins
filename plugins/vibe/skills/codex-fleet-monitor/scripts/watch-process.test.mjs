@@ -178,3 +178,14 @@ test("AC-089 review watcher TERM records the owned generation exit", async t => 
   assert.ok(Number.isFinite(Date.parse(record.exitedAt)));
   assert.equal(existsSync(join(dir,"watch.lock")),false);
 });
+
+test("ISS-15204 bash starts the watcher from its own script directory", (t) => {
+  const dir = workDir(t);
+  const snapshot = join(dir, "fake-snapshot.sh");
+  writeFileSync(snapshot, 'print "session local a RUN"\n');
+  writeFileSync(join(dir, "config.env"), "HEARTBEAT_SECONDS=1\n");
+  const run = spawnSync("bash", [WATCH, dir, "1"], { encoding: "utf8", timeout: 15_000,
+    env: { ...process.env, WATCH_SNAPSHOT: snapshot } });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /^HEARTBEAT /m);
+});

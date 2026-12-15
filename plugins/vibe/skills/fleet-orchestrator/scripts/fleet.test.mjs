@@ -8,13 +8,13 @@ import { fixture, HAS_MAC_BASH32, loadEvidence, pinMacBash, PLUGIN_ROOT, remoteC
 import { readAssembled } from '../../vibe/scripts/skill-split.mjs';
 import { bindProvider, makeHome, PROVIDER_BINDING } from '../../vibe/scripts/test-fixtures.mjs';
 import { OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
+import { importSpecifiers } from "../../handoff/scripts/source-imports.mjs";
 
 const SCRIPTS = fileURLToPath(new URL('.', import.meta.url));
 const FLEET = join(SCRIPTS, 'fleet.sh');
 const ADMISSION = join(SCRIPTS, 'fleet-admission.sh');
 const LOAD_CHECK = join(SCRIPTS, 'load-check.sh');
 const REMOTE_TRANSITION_WAIT_ATTEMPTS = 600;
-const RELATIVE_IMPORT = /^import [^;]*? from (['"])(\.{1,2}\/[^'"]+)\1;/gms;
 const VIBE_CORE_LOAD = /\b(?:vibeCore|runVibeCoreMain)\("([^"]+)"\)/g;
 function shippedRoot(f) {
   return realpathSync(join(f.root, 'remote', 'sessions', '.fleet-orchestrator.current'));
@@ -22,7 +22,7 @@ function shippedRoot(f) {
 /** Exercise the shipped remote launcher while keeping App Server calls inside a nonexistent test socket. */
 function realRemoteSession(f) {
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'CODEX_EFFORT=high\n'));
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs|*codex-session.mjs) exec ${JSON.stringify(process.execPath)} "$@";; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs|*codex-session.mjs) exec ${JSON.stringify(process.execPath)} "$@";; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   writeFileSync(join(f.root, 'bin', 'codex'), `#!${process.execPath}\nif (process.argv.slice(2).join(' ') === 'app-server daemon start') console.log(JSON.stringify({ socketPath: ${JSON.stringify(join(f.root, 'missing.sock'))} }));\nelse console.log(JSON.stringify({ installed: [{ name: ${JSON.stringify(OWN_PLUGIN)}, installed: true, enabled: true, source: { path: ${JSON.stringify(PLUGIN_ROOT)} } }] }));\n`);
   chmodSync(join(f.root, 'bin', 'codex'), 0o755);
@@ -72,6 +72,32 @@ test('a single machine needs no config: local sessions use <orchDir>/sessions', 
   assert.ok(existsSync(join(f.orch, 'sessions')));
 });
 
+test('fresh and turn carry only the owning program and configured host into the writer launcher', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const program = join(f.root, 'programs', 'example');
+  const state = join(program, 'sessions');
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(program, 'config.env'), 'REMOTE_HOST=fixture-user@fixture-box\n');
+  writeFileSync(join(program, 'rulings.md'), '# Rulings\n');
+  writeFileSync(join(program, 'plugin-version.json'), readFileSync(join(f.orch, 'plugin-version.json')));
+  writeFileSync(join(state, 'w1.json'), JSON.stringify({ threadId: 'test', cwd: '/wt', ticket: 'ISS-1', loadedSkill: loadEvidence('test') }));
+  const call = (command, args = []) => spawnSync('bash', [FLEET, program, 'local', 'session', command, 'w1', '--prompt-file', f.prompt, ...args], {
+    encoding: 'utf8', env: { ...process.env, ...f.bound, CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: '' },
+  });
+  for (const command of ['turn', 'fresh']) {
+    const result = call(command);
+    assert.equal(result.status, 0, result.stderr);
+    const argv = f.argv(result);
+    const context = argv.indexOf('--fleet-context');
+    assert.notEqual(context, -1);
+    assert.deepEqual(JSON.parse(argv[context + 1]), { program: 'example', remoteHost: 'fixture-box' });
+  }
+  const spoof = call('turn', ['--fleet-context={"program":"other","remoteHost":"other-box"}']);
+  assert.equal(spoof.status, 2);
+  assert.match(spoof.stderr, /comes from this program's configuration/);
+});
+
 test('local turn, steer and reload send the target Codex installed root to skill-freshness and the session', TIMEOUT, () => {
   const f = fixture();
   const installed = join(f.root, 'installed');
@@ -89,9 +115,35 @@ test('local turn, steer and reload send the target Codex installed root to skill
   }
   const unresolved = f.run(['local', 'session', 'reload', 'w1', '--prompt-file', f.prompt], { FAKE_REMOTE_PLUGIN_ROOT: join(f.root, 'missing') });
   assert.equal(unresolved.status, 2);
-  assert.match(unresolved.stderr, /cannot verify the active Codex plugin\. Stop any owned retry with fleet\.sh <program> local stop-owned <recorded-pid>\. For an updated writer, run writer-state\.mjs migrate, reload the installed skill, then relaunch the same writer\./,
+  assert.match(unresolved.stderr, /cannot verify the active Codex plugin\. Stop any owned retry with fleet\.sh <program> local stop-owned <recorded-pid>\. Update or enable the target Codex installation, then run fleet\.sh <program> local session reload <name>\. If reload cannot complete, use session fresh with a resume brief\./,
     "a version mismatch names the version-independent stop, migration, reload and same-writer relaunch");
   assert.deepEqual(f.argv(unresolved), []);
+});
+
+test('fleet session turn records missing overlap evidence and dispatches the new writer', TIMEOUT, (t) => {
+  const f = fixture('CODEX_MODEL=m\nCODEX_EFFORT=high\n');
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const shim = join(f.root, 'bin', 'node');
+  const text = readFileSync(shim, 'utf8');
+  writeFileSync(shim, text.replace('case "$1" in ', 'case "$1" in *board.mjs) exec ' + JSON.stringify(process.execPath) + ' "$@";; '));
+  const program = join(f.orch, 'programs', 'example');
+  mkdirSync(program, { recursive: true });
+  writeFileSync(join(f.orch, 'current'), 'example\n');
+  writeFileSync(join(program, 'plugin-version.json'), readFileSync(join(f.orch, 'plugin-version.json')));
+  const board = join(program, 'board.json');
+  writeFileSync(board, JSON.stringify({ writers: { prior: { tickets: ['ISS-2'], repo: 'example/repo', pr: '7' } } }));
+  const result = f.run(['local', 'session', 'turn', 'w1', '--ticket', 'ISS-1', '--prompt-file', f.prompt, '--cwd', '/wt']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^Warning \[ASSIGNMENT_OVERLAP_UNVERIFIED\]: check overlap of ISS-1 and ISS-2/m);
+  assert.match(result.stderr, /^VIBE_POLICY_ADVISORY \{.*"code":"ASSIGNMENT_OVERLAP_UNVERIFIED".*"recorded":true/m);
+  assert.deepEqual(JSON.parse(readFileSync(board, 'utf8')).writers.w1.tickets, ['ISS-1']);
+  assert.match(readFileSync(join(program, 'vibe-policy-advisories.jsonl'), 'utf8'), /check overlap of ISS-1 and ISS-2/);
+  assert.equal(f.argv(result)[1], 'turn');
+
+  const duplicate = f.run(['local', 'session', 'turn', 'w2', '--ticket', 'ISS-1', '--prompt-file', f.prompt, '--cwd', '/wt']);
+  assert.equal(duplicate.status, 2, duplicate.stderr);
+  assert.match(duplicate.stderr, /ISS-1 already belongs to writer w1/);
+  assert.deepEqual(f.argv(duplicate), []);
 });
 
 test('turn takes model and effort from config unless given; other commands get neither', TIMEOUT, () => {
@@ -107,16 +159,12 @@ test('turn takes model and effort from config unless given; other commands get n
   assert.deepEqual(steer.slice(4), ['--prompt-file', f.prompt, '--plugin-root', PLUGIN_ROOT]);
 });
 
-test('prompt preflight delegates stale turns to checked idle migration, admits reload-only steers and refuses deleted scripts', TIMEOUT, () => {
+test('prompt preflight delegates stale turns to checked idle migration, admits ordinary and reload steers and warns on deleted scripts', TIMEOUT, () => {
   const f = fixture('CODEX_MODEL=m\nCODEX_EFFORT=high\n');
   mkdirSync(join(f.orch, 'sessions'), { recursive: true });
   writeFileSync(join(f.orch, 'sessions', 'w1.json'), JSON.stringify({ threadId: 'same-chat', cwd: '/wt', loadedSkill: { ...loadEvidence('same-chat'), version: '1.0.85' } }));
   let result = f.run(['local', 'session', 'steer', 'w1', '--prompt-file', f.prompt]);
-  assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.match(result.stderr, /loaded 1\.0\.85/);
-  writeFileSync(f.prompt, 'VIBE_SKILL_RELOAD v1\ncontinue');
-  result = f.run(['local', 'session', 'steer', 'w1', '--prompt-file', f.prompt]);
-  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.equal(result.status, 0, result.stderr);
   writeFileSync(f.prompt, 'VIBE_SKILL_RELOAD v1');
   result = f.run(['local', 'session', 'steer', 'w1', '--prompt-file', f.prompt]);
   assert.equal(result.status, 0, result.stderr);
@@ -130,11 +178,45 @@ test('prompt preflight delegates stale turns to checked idle migration, admits r
   writeFileSync(join(f.orch, 'sessions', 'w1.json'), JSON.stringify({ threadId: 'reloaded', cwd: '/wt', loadedSkill: loadEvidence('reloaded') }));
   writeFileSync(f.prompt, '$vibe ISS-1\nRun handoff/scripts/qa-merge-order.mjs.\n');
   result = f.run(['local', 'session', 'turn', 'w1', '--prompt-file', f.prompt, '--cwd', '/wt']);
-  assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.match(result.stderr, /qa-merge-order\.mjs: plugin script does not exist/);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout + result.stderr, /Warning \[SKILL_FRESHNESS\]: \S*qa-merge-order\.mjs: plugin script does not exist/);
   writeFileSync(f.prompt, '$vibe ISS-1\nRun handoff/scripts/handoff-gate.mjs.\n');
   result = f.run(['local', 'session', 'turn', 'w1', '--prompt-file', f.prompt, '--cwd', '/wt']);
   assert.equal(result.status, 0, result.stderr);
+});
+
+test('an active remote writer can receive an ordinary steer with older skill evidence', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const remoteState = join(f.root, 'remote', 'sessions');
+  mkdirSync(remoteState, { recursive: true });
+  writeFileSync(join(remoteState, 'w1.json'), JSON.stringify({
+    threadId: 'remote-writer', cwd: '/wt', loadedSkill: { ...loadEvidence('remote-writer'), version: '1.0.85' },
+  }));
+  const result = f.run(['remote', 'session', 'steer', 'w1', '--prompt-file', f.prompt]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(f.argv(result).includes('steer'));
+});
+
+test('remote session steer and reload use an already-running writer on an older target release', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const remoteRoot = join(f.root, 'remote-vibe');
+  remotePlugin(remoteRoot, '1.0.85', true);
+  const remoteState = join(f.root, 'remote', 'sessions');
+  mkdirSync(remoteState, { recursive: true });
+  writeFileSync(join(remoteState, 'w1.json'), JSON.stringify({ threadId: 'remote-writer', cwd: '/wt',
+    loadedSkill: { ...loadEvidence('remote-writer'), version: '1.0.84' } }));
+  writeFileSync(f.prompt, 'Please stop after the current check.\n');
+  const env = { FAKE_REMOTE_PLUGIN_ROOT: remoteRoot };
+  for (const [command, extra] of [['steer', ['--prompt-file', f.prompt]], ['reload', []]]) {
+    const result = f.run(['remote', 'session', command, 'w1', ...extra], env);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(f.argv(result).slice(1, 4), [command, remoteState, 'w1']);
+    assert.deepEqual(f.argv(result).slice(-2), ['--plugin-root', remoteRoot]);
+  }
 });
 
 test('a remote session ships the scripts and prompt file and runs in the remote state dir', TIMEOUT, () => {
@@ -181,7 +263,7 @@ test('a remote new writer refuses an existing worktree without a Vibe record on 
   const result = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt, '--cwd', worktree,
     '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
   assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.match(result.stderr, /not-yet-existing path.*vibe new.*cloud-worker\.mjs.*pr-takeover/s);
+  assert.match(result.stderr, /existing --cwd .* needs an owned Vibe-created session: no vibe session record.*first \$vibe turn must create it before any resume/);
   assert.equal(existsSync(join(f.root, 'remote', 'sessions', 'writer.json')), false);
   assert.equal(existsSync(join(f.orch, 'sessions', 'writer.remote.json')), false);
   assert.equal(existsSync(join(f.orch, 'sessions', 'writer.remote.pending.json')), false);
@@ -202,7 +284,7 @@ test('a refused remote new writer preserves an existing local remote marker byte
   const result = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt, '--cwd', worktree,
     '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
   assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.match(result.stderr, /not-yet-existing path.*vibe new.*cloud-worker\.mjs.*pr-takeover/s);
+  assert.match(result.stderr, /existing --cwd .* needs an owned Vibe-created session: no vibe session record.*first \$vibe turn must create it before any resume/);
   assert.equal(readFileSync(marker, 'utf8'), previous);
   assert.equal(existsSync(join(f.orch, 'sessions', 'writer.remote.pending.json')), false);
 });
@@ -330,7 +412,7 @@ test('an ambiguous remote failure after state creation keeps a recoverable pendi
 test('thread acceptance before remote state save never clears pending ownership', TIMEOUT, () => {
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'CODEX_EFFORT=high\n'));
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"thread-created","threadId":"accepted-thread"}' > "$3/$4.launch.json"; exit 1;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\nif [[ "$1" == *codex-session.mjs && "$2" == verified-plugin-root ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"thread-created","threadId":"accepted-thread"}' > "$3/$4.launch.json"; exit 1;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const result = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt,
     '--cwd', join(f.root, 'future-worktree'), '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
@@ -346,7 +428,7 @@ test('thread acceptance before remote state save never clears pending ownership'
 test('missing state without an attempt-bound refusal receipt keeps pending ownership', TIMEOUT, () => {
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'CODEX_EFFORT=high\n'));
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"may-have-started"}' > "$3/$4.launch.json"; exit 1;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\nif [[ "$1" == *codex-session.mjs && "$2" == verified-plugin-root ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"may-have-started"}' > "$3/$4.launch.json"; exit 1;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const result = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt,
     '--cwd', join(f.root, 'future-worktree'), '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
@@ -363,7 +445,7 @@ test('concurrent recovery cannot clear an in-flight remote launch before state a
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'CODEX_EFFORT=high\n'));
   const release = join(f.root, 'release-remote-launch');
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"may-have-started"}' > "$3/$4.launch.json"; while [ ! -f ${JSON.stringify(release)} ]; do sleep 0.05; done; printf '%s\\n' '{"threadId":"remote-thread","cwd":"/fixture"}' > "$3/$4.json"; exit 0;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\nif [[ "$1" == *codex-session.mjs && "$2" == verified-plugin-root ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"may-have-started"}' > "$3/$4.launch.json"; while [ ! -f ${JSON.stringify(release)} ]; do sleep 0.05; done; printf '%s\\n' '{"threadId":"remote-thread","cwd":"/fixture"}' > "$3/$4.json"; exit 0;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const child = spawn('bash', [FLEET, f.orch, 'remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt,
     '--cwd', join(f.root, 'future-worktree'), '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high'], {
@@ -399,7 +481,7 @@ test('signal-stopped dispatch keeps uncertain thread-before-state ownership for 
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'CODEX_EFFORT=high\n'));
   const release = join(f.root, 'release-crashed-launch');
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"may-have-started"}' > "$3/$4.launch.json"; while [ ! -f ${JSON.stringify(release)} ]; do sleep 0.05; done; exit 1;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\nif [[ "$1" == *codex-session.mjs && "$2" == verified-plugin-root ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"may-have-started"}' > "$3/$4.launch.json"; while [ ! -f ${JSON.stringify(release)} ]; do sleep 0.05; done; exit 1;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const child = spawn('bash', [FLEET, f.orch, 'remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt,
     '--cwd', join(f.root, 'future-worktree'), '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high'], {
@@ -503,15 +585,15 @@ test('remote preflight uses the target host plugin and target actor state', TIME
   const remoteRoot = join(f.root, 'remote-vibe');
   remotePlugin(remoteRoot, '1.0.85', true);
   let result = f.run(['remote', 'session', 'turn', 'w1', '--prompt-file', f.prompt, '--cwd', '/remote wt'], { FAKE_REMOTE_PLUGIN_ROOT: remoteRoot });
-  assert.equal(result.status, 2, result.stdout + result.stderr);
-  assert.match(result.stderr, /target host has vibe 1\.0\.85/);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout + result.stderr, /Warning \[SKILL_FRESHNESS\]: target host has vibe 1\.0\.85/);
   assert.equal(existsSync(join(f.orch, 'sessions', 'w1.remote.pending.json')), false,
-    'pre-dispatch skill refusal clears the exact pending attempt');
+    'a skill-freshness advisory leaves no pending attempt behind');
   writeFileSync(join(remoteRoot, '.codex-plugin', 'plugin.json'), JSON.stringify({ name: 'vibe', version: JSON.parse(readFileSync(join(PLUGIN_ROOT, '.codex-plugin', 'plugin.json'))).version }));
   rmSync(join(remoteRoot, 'skills', 'handoff', 'scripts', 'handoff-gate.mjs'));
   result = f.run(['remote', 'session', 'turn', 'w1', '--prompt-file', f.prompt, '--cwd', '/remote wt'], { FAKE_REMOTE_PLUGIN_ROOT: remoteRoot });
-  assert.equal(result.status, 2);
-  assert.match(result.stderr, /handoff-gate\.mjs: plugin script does not exist/);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout + result.stderr, /Warning \[SKILL_FRESHNESS\]: \S*handoff-gate\.mjs: plugin script does not exist/);
   assert.equal(existsSync(join(f.orch, 'sessions', 'w1.remote.pending.json')), false);
   writeFileSync(join(remoteRoot, 'skills', 'handoff', 'scripts', 'handoff-gate.mjs'), 'export {};\n');
   result = f.run(['remote', 'session', 'turn', 'w1', '--prompt-file', f.prompt, '--cwd', '/remote wt'], { FAKE_REMOTE_PLUGIN_ROOT: remoteRoot });
@@ -533,8 +615,8 @@ test('a writer thread saved before loaded-skill evidence keeps working, local an
   }
   writeFileSync(f.prompt, 'Run handoff/scripts/qa-merge-order.mjs.\n');
   const removed = f.run(['local', 'session', 'steer', 'w1', '--prompt-file', f.prompt]);
-  assert.equal(removed.status, 2, removed.stdout + removed.stderr);
-  assert.match(removed.stderr, /qa-merge-order\.mjs: plugin script does not exist/);
+  assert.equal(removed.status, 0, removed.stdout + removed.stderr);
+  assert.match(removed.stdout + removed.stderr, /Warning \[SKILL_FRESHNESS\]: \S*qa-merge-order\.mjs: plugin script does not exist/);
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'CODEX_EFFORT=high\n'));
   mkdirSync(join(f.root, 'remote', 'sessions'), { recursive: true });
   writeFileSync(join(f.root, 'remote', 'sessions', 'w1.json'), JSON.stringify(legacy));
@@ -561,11 +643,14 @@ test('a remote session ships every module codex-session.mjs and skill-freshness.
     seen.add(file);
     assert.ok(existsSync(join(shipped, 'plugins', file)), `${file} is imported but not shipped`);
     const source = readFileSync(join(plugins, file), 'utf8');
-    for (const [, , spec] of source.matchAll(RELATIVE_IMPORT)) pending.push(relative(plugins, join(plugins, dirname(file), spec)));
+    for (const spec of importSpecifiers(file, source)) {
+      if (/^\.{1,2}\//.test(spec)) pending.push(relative(plugins, join(plugins, dirname(file), spec)));
+    }
     for (const [, spec] of source.matchAll(VIBE_CORE_LOAD)) pending.push(join('vibe', spec));
   }
   assert.ok(seen.has('vibe/skills/codex-fleet-monitor/scripts/thread-sidebar.mjs'));
   assert.ok(seen.has('vibe/lib/vibe/scripts/session-record.mjs'));
+  assert.ok(seen.has('vibe/skills/vibe/scripts/dist/main-sync.mjs'));
 });
 
 test('remote without REMOTE_HOST fails and names the missing key', TIMEOUT, () => {
@@ -613,7 +698,7 @@ test('a remote slot uses REMOTE_HEAVY_SLOTS and the remote dir', TIMEOUT, () => 
   assert.equal(result.stdout, `${dir}\nheavy-1.lock\nheavy-2.lock\n`);
 });
 
-test('fleet heavy admission counts the execution host E2E holder', TIMEOUT, (t) => {
+test('the execution host E2E lease is independent of the numbered heavy cap', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   const config = join(f.orch, 'config.env');
@@ -641,17 +726,16 @@ test('fleet heavy admission counts the execution host E2E holder', TIMEOUT, (t) 
     writeFileSync(join(leaseDir, 'owner'), where === 'local' ? 'writer web E2E since 09:41' : JSON.stringify({
       owner: 'writer', label: 'writer web E2E', ticket: 'TASK-4', composeProject: 'fixture-web',
     }));
-    const blocked = run(where);
-    assert.equal(blocked.status, 75, `${where}: ${blocked.stderr}`);
-    assert.match(blocked.stderr, /e2e-lock.*writer web E2E/i);
-    assert.equal(blocked.stdout, '');
+    const admitted = run(where);
+    assert.equal(admitted.status, 0, `${where}: ${admitted.stderr}`);
+    assert.equal(admitted.stdout, 'ran\n');
     assert.equal(run(where, 'shared').stdout, 'ran\n');
     cap(2);
-    assert.equal(run(where).stdout, 'ran\n', 'one E2E holder consumes one slot');
+    assert.equal(run(where).stdout, 'ran\n');
     const other = join(f.root, 'locks', 'heavy-2.lock');
     mkdirSync(other);
     writeFileSync(join(other, 'pid'), String(process.pid));
-    assert.equal(run(where).status, 75, 'the E2E holder and a live numbered slot consume both places');
+    assert.equal(run(where).stdout, 'ran\n', 'the E2E holder does not consume the second numbered slot');
     writeFileSync(join(other, 'pid'), String(spawnSync('true').pid));
     assert.equal(run(where).stdout, 'ran\n', 'a stale numbered slot does not use the remaining place');
     rmSync(other, { recursive: true });
@@ -821,17 +905,18 @@ exit 72
 
 test('typed local and remote E2E build slots route a post-acquisition disk preflight', TIMEOUT, () => {
   const f = fixture();
-  const local = f.run(['local', 'slot', 'heavy', 'writer', f.root, '--containerized-e2e-build',
+  const head = committedHead(f.root);
+  const local = f.run(['local', 'slot', 'heavy', 'writer', f.root, '--expected-head', head, '--containerized-e2e-build',
     'node', 'e2e/run-containerized.sh']);
   assert.equal(local.status, 0, local.stderr);
   assert.ok(f.argv(local).some((arg) => arg.endsWith('e2e-lock.mjs')), 'local slot has disk preflight');
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
-  const remote = f.run(['remote', 'slot', 'heavy', 'writer', f.root, '--containerized-e2e-build',
+  const remote = f.run(['remote', 'slot', 'heavy', 'writer', f.root, '--expected-head', head, '--containerized-e2e-build',
     'node', 'e2e/run-containerized.sh']);
   assert.equal(remote.status, 0, remote.stderr);
   const installed = join(PLUGIN_ROOT, 'skills', 'vibe', 'scripts', 'e2e-lock.mjs');
   assert.ok(f.argv(remote).includes(installed), 'remote slot invokes the version-checked installed helper');
-  const refused = f.run(['remote', 'slot', 'heavy', 'writer', f.root, '--containerized-e2e-build',
+  const refused = f.run(['remote', 'slot', 'heavy', 'writer', f.root, '--expected-head', head, '--containerized-e2e-build',
     'node', 'e2e/run-containerized.sh'], { FAKE_REMOTE_PLUGIN_ROOT: join(f.root, 'missing-vibe') });
   assert.equal(refused.status, 78);
   assert.match(refused.stderr, /remote vibe plugin is missing or not version/);
@@ -839,15 +924,16 @@ test('typed local and remote E2E build slots route a post-acquisition disk prefl
 
 test('deterministic runner and Dagger e-2-e build shapes get preflight; --no-build skips it', TIMEOUT, () => {
   const f = fixture();
-  const runner = f.run(['local', 'slot', 'heavy', 'writer', f.root, 'node', 'e2e/run-containerized.sh']);
+  const head = committedHead(f.root);
+  const runner = f.run(['local', 'slot', 'heavy', 'writer', f.root, '--expected-head', head, 'node', 'e2e/run-containerized.sh']);
   assert.equal(runner.status, 0, runner.stderr);
   assert.ok(f.argv(runner).some((arg) => arg.endsWith('e2e-lock.mjs')));
   const dagger = join(f.root, 'bin', 'dagger');
   writeFileSync(dagger, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  const built = f.run(['local', 'slot', 'heavy', 'writer', f.root, 'dagger', 'call', 'e-2-e']);
+  const built = f.run(['local', 'slot', 'heavy', 'writer', f.root, '--expected-head', head, 'dagger', 'call', 'e-2-e']);
   assert.equal(built.status, 0, built.stderr);
   assert.ok(f.argv(built).some((arg) => arg.endsWith('e2e-lock.mjs')));
-  const reused = f.run(['local', 'slot', 'heavy', 'writer', f.root, 'node', 'e2e/run-containerized.sh', '--no-build']);
+  const reused = f.run(['local', 'slot', 'heavy', 'writer', f.root, '--expected-head', head, 'node', 'e2e/run-containerized.sh', '--no-build']);
   assert.equal(reused.status, 0, reused.stderr);
   assert.ok(f.argv(reused).includes('run'), 'the machine stack lock covers image reuse');
   assert.ok(!f.argv(reused).includes('check'), 'image reuse needs no disk probe');
@@ -867,6 +953,65 @@ test('ordinary heavy checks have no Docker admission preflight', TIMEOUT, () => 
     { VIBE_E2E_DOCKER: join(f.root, 'missing-docker') });
   assert.equal(remote.status, 0, remote.stderr);
   assert.equal(f.argv(remote).some((arg) => arg.endsWith('e2e-lock.mjs')), false);
+});
+
+test('heavy slots accept shell command strings and preserve explicit argv', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const executable = join(f.root, 'one command');
+  writeFileSync(executable, '#!/bin/sh\nprintf "%s\\n" literal\n', { mode: 0o755 });
+  for (const where of ['remote', 'local']) {
+    const run = (...args) => f.run([where, 'slot', 'heavy', 'writer', f.root, ...args]);
+    const shell = run("printf '%s\\n' 'two words' | cat");
+    assert.equal(shell.status, 0, shell.stderr);
+    assert.equal(shell.stdout, 'two words\n');
+    const argv = run('printf', '%s\n', 'two words; exit 7');
+    assert.equal(argv.status, 0, argv.stderr);
+    assert.equal(argv.stdout, 'two words; exit 7\n');
+    assert.equal(run(executable).stdout, 'literal\n');
+    assert.equal(run('true; exit 23').status, 23);
+  }
+});
+
+test('heavy preflight checks a quoted command before it can launch', (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const result = spawnSync(process.execPath, [join(SCRIPTS, 'heavy-payload.mjs'),
+    '--preflight', '--cwd', f.root, 'echo harmless; electron --version'], {
+    encoding: 'utf8', env: { ...process.env, PATH: f.root },
+  });
+  assert.equal(result.status, 78, result.stderr);
+  assert.match(result.stderr, /This payload could start Electron: it runs electron/);
+});
+
+test('a heavy payload without a verified slot admission warns, records and still runs', (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const result = spawnSync(process.execPath, [join(SCRIPTS, 'heavy-payload.mjs'), 'echo ran'], {
+    cwd: f.root, encoding: 'utf8', env: { ...process.env, HOME: f.root },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^ran$/m);
+  assert.match(result.stderr, /Warning \[HEAVY_SLOT_UNADMITTED\]/);
+  const record = readFileSync(join(f.root, '.local', 'state', 'vibe', 'vibe-policy-advisories.jsonl'), 'utf8');
+  assert.equal(JSON.parse(record).code, 'HEAVY_SLOT_UNADMITTED');
+});
+
+test('remote session last explains a failed or timed-out SSH transport', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const ssh = join(f.root, 'bin', 'ssh');
+  writeFileSync(ssh, '#!/bin/sh\necho "Connection refused" >&2\nexit 255\n');
+  const failure = f.run(['remote', 'session', 'last', 'w1']);
+  assert.equal(failure.status, 255, failure.stderr);
+  assert.match(failure.stderr, /Connection refused/);
+  assert.match(failure.stderr, /w1.*unreachable.*SSH/);
+  writeFileSync(ssh, '#!/bin/sh\nexit 124\n');
+  const timeout = f.run(['remote', 'session', 'last', 'w1']);
+  assert.equal(timeout.status, 124, timeout.stderr);
+  assert.match(timeout.stderr, /w1.*unreachable.*exceeded 25s/);
 });
 
 test('rejects unknown machines and actions with usage', TIMEOUT, () => {
@@ -962,3 +1107,46 @@ test('LOCAL_HEAVY_BARRED=1 refuses a local heavy slot with 78 and points at the 
   assert.equal(remote.status, 0, remote.stderr);
   assert.match(remote.stdout, /^ran$/m, 'the bar is for this machine only');
 });
+
+test("fleet forwards only the recorded update choice to the target updater", TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, "config.env"), remoteConfig(f.root));
+  const denied = f.run(["remote", "plugin-update"]);
+  assert.equal(denied.status, 2, denied.stderr);
+  assert.match(denied.stderr, /record the operator choice/);
+  assert.equal(existsSync(join(f.root, "ssh-args")), false);
+  const node = join(f.root, "bin", "node");
+  writeFileSync(node, readFileSync(node, "utf8").replace("#!/usr/bin/env bash\n",
+    '#!/usr/bin/env bash\nif [[ "$1" == *plugin-version.mjs && "$2" == update-target ]]; then cat "$4"; exit; fi\n'));
+  writeFileSync(join(f.orch, "plugin-version.json"),
+    JSON.stringify({ choice: { choice: "update", note: "local decision note" }, unrelated: "local only" }));
+  const updated = f.run(["remote", "plugin-update"]);
+  assert.equal(updated.status, 0, updated.stderr);
+  assert.deepEqual(JSON.parse(updated.stdout), { choice: { choice: "update" } });
+});
+
+test("closes Codex prompt stdin after fleet exact-head wrapping", TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const git = (...args) => spawnSync("git", ["-C", f.root, ...args], { encoding: "utf8" });
+  assert.equal(git("init", "-q").status, 0);
+  assert.equal(git("-c", "user.name=Test", "-c", "user.email=fixture", "commit", "--allow-empty", "-qm", "base").status, 0);
+  const codex = join(f.root, "bin", "codex");
+  writeFileSync(codex, "#!/bin/sh\ncat\n");
+  const result = spawnSync("bash", [FLEET, f.orch, "local", "slot", "quick", "writer", f.root,
+    "--expected-head", git("rev-parse", "HEAD").stdout.trim(), codex, "exec", "-mexample", "Review logs"], {
+    encoding: "utf8", input: "open input\n",
+    env: { ...process.env, SLOT_LOCK_DIR: join(f.root, "slot-locks") },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "");
+});
+
+/** Commit `root` as a repository so a stack lane can name its exact head. */
+function committedHead(root) {
+  const git = (...args) => spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=fixture.invalid', ...args], { encoding: 'utf8' });
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'fixture');
+  return git('rev-parse', 'HEAD').stdout.trim();
+}

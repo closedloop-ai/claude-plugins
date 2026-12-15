@@ -203,6 +203,8 @@ for a file the session changed ("pins count 1, but only 0 remain"), delete
 the entry or lower its count, and rerun the gate. Never add an entry or raise
 a count. The handoff inventory checks the file only shrank.
 
+Scope intake can admit an otherwise forbidden file when the current ticket criterion names the exact file and the bound program records the operator's quoted path authorization. Check the intake result before treating that file as forbidden.
+
 When a request genuinely needs a change in a Never path beyond that one
 exception (a source gate under `scripts/**`, a workflow under `.github/**`, a
 rule in an `AGENTS.md`), that part is engineering's. The writer never edits
@@ -375,6 +377,17 @@ at handoff, and stories remain part of component work.
 Never ask the person about tests or any other engineering choice. These rules
 decide it, or it goes to engineering, never to the person.
 
+When authorized to add coverage, first check whether a Storybook play on the
+shared component can exercise the behavior on every page that uses it. Put
+component-owned behavior in that story. Use E2E for behavior that needs real
+routing, data flow, or a host integration. Give the reason for each new E2E
+spec in the PR test plan.
+
+In changed E2E specs, helpers, and story plays, wait for the visible element,
+settled request, or stable value the next step depends on. Check that gesture
+and animation paths, paging and refetch assertions, and story timeouts hold
+under load. Use the repository's gesture helpers where available.
+
 ### Repair, don't author
 
 When the session's own change breaks an EXISTING test or test fixture (an
@@ -493,17 +506,17 @@ reported.
 
 Before a session-owned install or a check that runs an install, capture the
 tracked and staged state of each install-managed file and its owning
-dependency manifest. Compare the state after the command with that snapshot
-and the owned command receipt. If the requested change intentionally edits
+dependency manifest. Compare the state after the command with that snapshot.
+If the requested change intentionally edits
 `package.json` or another owning manifest and requires the resulting lockfile
 change, preserve that manifest and lockfile together, even when the session's
 install wrote the lockfile. Do not classify that pair as accidental drift.
 
 Restore a committed install-managed file only when an install ran as part of
 a check, the file was clean before that command, no intended dependency
-manifest change requires the result, and the receipt or a bounded
-reproduction establishes that the session's own check-run install changed
-it. A later person edit, an earlier change, or uncertain attribution is
+manifest change requires the result, and rerunning the same check-run install
+against the clean before-state reproduces the same change. A later person
+edit, an earlier change, or uncertain attribution is
 never session owned merely because the file is dirty now. A standalone
 install outside a check never authorizes automatic restoration.
 

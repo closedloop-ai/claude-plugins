@@ -1,6 +1,7 @@
 export const CodexWorkerRole: Readonly<{ Writer: "writer"; Operational: "operational"; Reviewer: "reviewer"; Verifier: "verifier";
   Explorer: "explorer"; Mechanical: "mechanical" }>;
 export const VIBE_AGENT_ROLES: Readonly<Record<string, string>>;
+export function defaultClaudeAgentModel(agentName: string): string;
 export const LAUNCHED_AGENT_ENV: "VIBE_LAUNCHED_AGENT";
 export function launchedReviewerOrVerifier(env?: Record<string, string | undefined>): string | null;
 export const ModelRuntime: Readonly<{ Claude: "claude"; Codex: "codex" }>;

@@ -37,7 +37,9 @@ export function classifyHandoffPath({
   pathCitations = [],
   retiredDeletion = false,
 }) {
-  if (isForbiddenHandoffPath(policy, file)) {
+  const forbidden = isForbiddenHandoffPath(policy, file);
+  let operatorCitation;
+  if (forbidden) {
     if (publisherRootInstructions(repository) && file.path === PATH_POLICY_BASENAME && file.status === "M" &&
       declaration && !policy.allowedFiles.includes("AGENTS.md") &&
       isDeepStrictEqual(declaration, { ...policy, allowedFiles: [...policy.allowedFiles, "AGENTS.md"] })) {
@@ -47,7 +49,10 @@ export function classifyHandoffPath({
     if (publisherRootInstructions(repository) && file.path === "AGENTS.md" && file.status === "M") {
       return { disposition: PathDisposition.Allowed, reason: "root-instruction-edit" };
     }
-    return { disposition: PathDisposition.Forbidden, reason: "forbidden" };
+    if (path.posix.basename(file.path) !== PATH_POLICY_BASENAME) {
+      operatorCitation = pathCitations.find(entry => entry.path === file.path && entry.ruling);
+    }
+    if (!operatorCitation) return { disposition: PathDisposition.Forbidden, reason: "forbidden" };
   }
   const allowedPath = isAllowedSourcePath({
     filePath: file.path,
@@ -56,23 +61,24 @@ export function classifyHandoffPath({
     portableSurfaceAllowed,
   });
   // A citation changes location eligibility only. Test phase, snapshot and retirement rules still apply.
-  const citation = allowedPath ? undefined : pathCitations.find(entry => entry.path === file.path);
+  const citation = operatorCitation ?? (allowedPath ? undefined : pathCitations.find(entry => entry.path === file.path));
   const cited = citation ? { citation } : {};
   if (isTestFile(file.path)) {
     const rootTest = Boolean(policy?.rootTests && isRootTest(file.path));
     const testLocationAllowed = allowedPath || rootTest || citation;
     if (file.status === "M" && !isSnapshot(file.path) && testLocationAllowed) {
-      return { disposition: PathDisposition.Allowed, reason: "test-repair", ...(rootTest ? {} : cited) };
+      return { disposition: PathDisposition.Allowed, reason: "test-repair", ...(rootTest && !operatorCitation ? {} : cited) };
     }
     if (file.status === "D" && retiredDeletion && testLocationAllowed) {
-      return { disposition: PathDisposition.Allowed, reason: "retired-test", ...(rootTest ? {} : cited) };
+      return { disposition: PathDisposition.Allowed, reason: "retired-test", ...(rootTest && !operatorCitation ? {} : cited) };
     }
     const standard = allowedPath || (rootTest && TEST_SPEC_PATTERN.test(file.path));
     const pullRequestTest = standard || citation;
     return phase === "pull-request" && pullRequestTest
-      ? { disposition: PathDisposition.Allowed, reason: "pull-request-test", ...(standard ? {} : cited) }
+      ? { disposition: PathDisposition.Allowed, reason: "pull-request-test", ...(standard && !operatorCitation ? {} : cited) }
       : { disposition: PathDisposition.Outside, reason: "test-not-admitted" };
   }
+  if (operatorCitation) return { disposition: PathDisposition.Allowed, reason: "operator-path-authorization", citation };
   if (allowedPath) return { disposition: PathDisposition.Allowed, reason: "allowed-path" };
   if (citation) return { disposition: PathDisposition.Allowed, reason: "ticket-criterion", citation };
   return { disposition: PathDisposition.Outside, reason: "outside-allowed" };

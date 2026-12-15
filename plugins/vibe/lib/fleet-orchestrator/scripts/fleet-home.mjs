@@ -12,8 +12,9 @@
 //   <fleetHome>/current                                                   the program of a chat with none bound
 //   <fleetHome>/programs/<slug>/                                          that program's state
 //
-// Usage: fleet-home.mjs start <slug> --shape no-writer|one-writer|fleet [--home <fleetHome>]
+// Usage: fleet-home.mjs start <slug> --shape no-writer|one-writer|fleet [--questions-desk <address>] [--home <fleetHome>]
 //        fleet-home.mjs shape no-writer|one-writer|fleet [--home <fleetHome>]
+//        fleet-home.mjs questions-desk <address> [--home <fleetHome>]
 //        fleet-home.mjs close [--home <fleetHome>]
 //        fleet-home.mjs resume [<slug> [--takeover]] [--home <fleetHome>]
 //        fleet-home.mjs check [--home <fleetHome or program dir>]
@@ -21,6 +22,7 @@
 //        fleet-home.mjs handoff --successor <SendMessage name> --mesh <id> [--peer <name>]... [--cron <id>]... [--notes <file>]
 //        fleet-home.mjs handoff --told <recipient> --via sendmessage|mesh | --cron-deleted <id> | --stop-watcher | --check
 //        fleet-home.mjs launcher [--install] [--bin <dir, default ~/.local/bin>] [--home <fleetHome>]
+//        fleet-home.mjs prune-bindings [<confirmed ended chat id> ...]
 //
 // Each orchestrator chat is bound to its own program (chat-binding.mjs):
 // `start`, `resume` and `migrate` bind the chat that runs them, and
@@ -61,7 +63,7 @@
 // `WORKER-CHECK-SCHEDULED <pid>` or `WORKER-CHECK-LIVE <pid>`; the reading list prints
 // `WORKER-CHECK-MISSING(<why>)` while its heartbeat is missing or older than two intervals,
 // and `WORKER-CHECK-FAILING(<reason>)` while its last pass failed.
-// `check` prints, and exits 1 on, state outside the home or the program:
+// `check` prints, and records a warning for, state outside the home or the program:
 // `FLAT <name>` (program state at the home's top), `OUTSIDE <link> -> <target>`
 // (a symlink in the home resolving outside it), `CONFIG <key>` (a per-program
 // key in the home's config.env), `SHARED-REMOTE` (REMOTE_STATE_DIR without
@@ -80,12 +82,13 @@
 // has to know CLAUDE_CODE_AUTO_COMPACT_WINDOW.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
 import { PER_PROGRAM_KEYS, parseConfig, resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
-import { bindChat, canonicalHome, canonicalProgram, chatBinding, chatHome, commandChat, currentProgram, programChats, programFor, refuseHeld, unbindChat, unboundLine } from "./chat-binding.mjs";
+import { bindChat, bindingInHome, canonicalHome, canonicalProgram, chatBinding, chatHome, commandChat, currentProgram, programChats, programFor, pruneChatBindings, refuseHeld, unbindChat, unboundLine } from "./chat-binding.mjs";
 import { completeHandoff, HANDOVER_FILE, handoffProblems, recordCronDeleted, recordTold, startHandoff, stopRecordedWatcher, stopWatcher } from "./fleet-handoff.mjs";
 import { migrate } from "./fleet-migrate.mjs";
 import { skillFreshnessProblem } from "./skill-freshness.mjs";
@@ -93,6 +96,8 @@ import { scheduleWorkerCheck, workerCheckHeartbeat } from "./worker-check-schedu
 import { vibeScriptPath } from "../../../shared/vibe-install.mjs";
 import { COMPACT_WINDOW_RANGE } from "../../../skills/vibe/scripts/session-context.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { regularJson, writeAtomic } from "../../vibe/scripts/owned-state.mjs";
+import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
 
 export const REUSABLE = ["config.env", "standing-rulings.md", "lessons.md", "handover.md", "context-guard.json", "current", "programs"];
 const PROGRAM_DIRS = ["sessions", "prompts", "requests", "findings", "evidence"];
@@ -200,7 +205,7 @@ function unmanagedState(dir) {
 }
 
 /** The reading list a new chat follows; `chat` (default: this command's) picks its program in a home that runs several. */
-export function resumeLines(home, { env = process.env, chat = commandChat(env) } = {}) {
+export function resumeLines(home, { env = process.env, chat = commandChat(env), fleetops = false } = {}) {
   const lines = ["config.env", "standing-rulings.md", "lessons.md"].filter((name) => existsSync(path.join(home, name)))
     .map((name) => `READ ${path.join(home, name)}`);
   lines.push(...contextGuardLines(home));
@@ -211,9 +216,10 @@ export function resumeLines(home, { env = process.env, chat = commandChat(env) }
     if (String(error?.message).startsWith("UNBOUND")) return [...lines, error.message, ...programLines(home, env)];
   }
   if (!resolved.program) return [...lines, `NO-ACTIVE-PROGRAM: start one with fleet-home.mjs start <slug>; it reads no earlier program's state`];
-  lines.push(`ACTIVE ${resolved.program} ${resolved.dir}`, shapeLine(resolved.dir), pluginVersionLine(resolved.dir));
+  lines.push(`ACTIVE ${resolved.program} ${resolved.dir}`, shapeLine(resolved.dir), ...deskLines(resolved.dir), pluginVersionLine(resolved.dir));
   const workerCheck = workerCheckHeartbeat(resolved.dir);
   if (!workerCheck.ok) lines.push(workerCheck.line);
+  if (fleetops) lines.push(...fleetopsLines(resolved.dir, env, chat));
   // Each chat writes its own program's handover (fleet-handoff.mjs); the home's shared one is read only while a program has none.
   const handover = [path.join(resolved.dir, HANDOVER_FILE), path.join(home, HANDOVER_FILE)].find((file) => existsSync(file));
   if (handover) lines.push(`READ ${handover}`);
@@ -241,12 +247,8 @@ function programLines(home, env) {
 }
 
 function relaunchLines(programDir) {
-  let board;
-  try {
-    board = JSON.parse(readFileSync(path.join(programDir, "board.json"), "utf8"));
-  } catch {
-    return [];
-  }
+  const board = jsonOrNull(path.join(programDir, "board.json"));
+  if (!board) return [];
   const prompts = existsSync(path.join(programDir, "prompts")) ? readdirSync(path.join(programDir, "prompts")).sort() : [];
   return Object.entries(board.writers ?? {}).filter(([, row]) => row.runtime === "claude").map(([name]) => {
     const prompt = prompts.filter((file) => file.startsWith(`${name}-`)).at(-1);
@@ -260,6 +262,65 @@ function readOr(file, fallback) {
   } catch {
     return fallback;
   }
+}
+
+/** Read optional program records without turning unreadable records into startup failures. */
+function jsonOrNull(file) {
+  try { return JSON.parse(readOr(file, "null")); } catch { return null; }
+}
+
+/** Find a recorded fleetops teammate in the program's ledger or its Claude team. */
+function standingFleetops(dir, env, chat) {
+  const named = (name) => typeof name === "string" && /(?:^|:)fleetops$/.test(name);
+  const helpers = jsonOrNull(path.join(dir, "helpers.json"));
+  if (Object.entries(helpers ?? {}).some(([name, row]) => row?.startedAt && !row.stoppedAt && (named(name) || named(row.kind)))) return true;
+  const board = jsonOrNull(path.join(dir, "board.json"));
+  if (Object.entries(board?.writers ?? {}).some(([name, row]) => named(name) && row && !row.retiredAt && String(row.status ?? "").trim().toUpperCase() !== "DONE")) return true;
+  const assignment = readOr(path.join(dir, "fleetops", "assignment.md"), "");
+  const team = /^- CLAUDE_CUTOFF:.*? \| ([\w-][\w.-]*) \|/m.exec(assignment)?.[1];
+  const teams = path.join(env.CLAUDE_CONFIG_DIR || path.join(env.HOME || os.homedir(), ".claude"), "teams");
+  if (!team && !chat) return false;
+  try {
+    return (team ? [team] : readdirSync(teams)).some((name) => {
+      const record = jsonOrNull(path.join(teams, name, "config.json"));
+      return (name === team || record?.leadSessionId === chat) && Array.isArray(record?.members)
+        && record.members.some((member) => named(member?.name) || named(member?.agentType));
+    });
+  } catch { return false; }
+}
+
+/** Print adoption commands on explicit start/resume. Loading the generated agents is the operator's step. */
+function fleetopsLines(dir, env, chat) {
+  const fleetops = path.join(dir, "fleetops");
+  let installed = false;
+  try { installed = statSync(fleetops).isDirectory(); } catch { /* Report missing or inaccessible fleetops. */ }
+  const lastCycle = Date.parse(jsonOrNull(path.join(fleetops, "state", "heartbeat.json"))?.last_cycle_at);
+  const missing = !installed ? "no fleetops directory" : !Number.isFinite(lastCycle) ? "no heartbeat"
+    : Date.now() - lastCycle > 5 * 60_000 ? "stale heartbeat" : null;
+  const launchDir = path.join(env.HOME || os.homedir(), "Library", "LaunchAgents");
+  const setup = vibeScriptPath("skills/fleetops/scripts/fleetops-setup.py");
+  let agents;
+  if (existsSync(launchDir)) {
+    try {
+      agents = capturedJson(execFileSync("python3", [setup, "inspect-launchagents", fleetops, launchDir],
+        { env, encoding: "utf8", timeout: 2_000, stdio: ["ignore", "pipe", "ignore"] }));
+    } catch { /* Setup advice still works if LaunchAgents cannot be inspected. */ }
+  }
+  const lines = [];
+  const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+  const prefix = agents?.prefix ?? `com.vibe.fleetops.${path.basename(dir)}`;
+  const command = `python3 ${quote(setup)} launchagents ${quote(fleetops)} --label-prefix ${quote(prefix)}`;
+  const install = `${command} --out ${quote(launchDir)}`;
+  if (missing) {
+    const template = quote(vibeScriptPath("skills/fleetops/templates/assignment.md"));
+    const monitor = quote(vibeScriptPath("skills/fleetops/scripts/fleetops-monitor.py"));
+    const assignment = quote(path.join(fleetops, "assignment.md"));
+    lines.push(`FLEETOPS-MISSING(${missing}): run mkdir -p ${quote(fleetops)} && cp -n ${template} ${assignment}; fill in ${assignment}, then run python3 ${monitor} ${quote(fleetops)} --dry-run --show, ${command}, and ${install}. Give the printed launchctl commands to the operator.`);
+  }
+  const legacy = agents?.legacy ?? [];
+  if (standingFleetops(dir, env, chat)) legacy.push("standing fleetops teammate");
+  if (legacy.length) lines.push(`FLEETOPS-LEGACY(${legacy.join(", ")}): write the program's agents with ${install}, have the operator reload them, then retire any standing teammate once the monitor is healthy.`);
+  return lines;
 }
 
 function alive(pid) {
@@ -284,7 +345,28 @@ export function programShape(programDir) {
 /** Records a program's shape. */
 export function setShape(programDir, shape) {
   requireShape(shape);
-  writeFileSync(path.join(programDir, "program.json"), `${JSON.stringify({ shape }, null, 2)}\n`);
+  updateProgram(programDir, { shape });
+}
+
+function updateProgram(dir, update) {
+  const file = path.join(dir, "program.json");
+  const program = existsSync(file) ? regularJson(file) : {};
+  writeAtomic(file, { ...program, ...update });
+}
+
+const DESK_ADDRESS = /^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127}$/;
+
+/** The address recorded by the program holder, independent of conversation history. */
+export function questionsDesk(dir) {
+  try {
+    const desk = regularJson(path.join(dir, "program.json")).questionsDesk;
+    return typeof desk === "string" && DESK_ADDRESS.test(desk) ? desk : null;
+  } catch { return null; }
+}
+
+export function deskLines(dir) {
+  const desk = questionsDesk(dir);
+  return desk ? [`QUESTIONS-DESK ${desk}`] : [];
 }
 
 function requireShape(shape) {
@@ -309,7 +391,7 @@ function pluginVersionLine(programDir) {
     return `PLUGIN-VERSION-UNANSWERED ${record.versions}: ask the operator to update now or proceed knowing an outdated plugin could give worse results, and record it with plugin-version.mjs choose --state ${file}`;
   }
   const freshness = skillFreshnessProblem(record);
-  if (freshness) return `PLUGIN-RELOAD-REQUIRED: ${freshness}`;
+  if (freshness) return `PLUGIN-SKILL-STALE: ${freshness}`;
   return `PLUGIN-VERSION ${record.status}${record.choice ? ` ${record.choice.choice}` : ""} at ${record.checkedAt}: run \`${check}\` in every chat; in the same chat it keeps the recorded answer`;
 }
 
@@ -318,7 +400,7 @@ function pluginVersionLine(programDir) {
  * program the chat resolves is open (its own, or `current` while no other chat holds it; with no chat,
  * `current`), as before bindings. The program becomes current only when the home has none.
  */
-export function startProgram(home, slug, shape, { env = process.env, chat = commandChat(env), takeover = false } = {}) {
+export function startProgram(home, slug, shape, { env = process.env, chat = commandChat(env), takeover = false, onTakeover } = {}) {
   if (!/^[a-z0-9][a-z0-9._-]*$/i.test(slug)) throw new Error(`invalid program slug ${slug}`);
   requireShape(shape);
   slug = canonicalProgram(home, slug);
@@ -334,13 +416,13 @@ export function startProgram(home, slug, shape, { env = process.env, chat = comm
   for (const name of PROGRAM_FILES) if (!existsSync(path.join(dir, name))) writeFileSync(path.join(dir, name), "");
   setShape(dir, shape);
   if (!current || current === slug) writeFileSync(path.join(home, "current"), `${slug}\n`);
-  return { dir, takenFrom: bindChat(chat, home, slug, env, { takeover }) };
+  return { dir, takenFrom: bindChat(chat, home, slug, env, { takeover, onTakeover }) };
 }
 
 /** The program `chat` is bound to in `home` when its dir still exists, else null. */
 function boundProgram(home, chat, env) {
   const binding = chatBinding(chat, env);
-  return binding && canonicalHome(binding.home) === canonicalHome(home) && existsSync(path.join(home, "programs", binding.program)) ? canonicalProgram(home, binding.program) : null;
+  return bindingInHome(binding, home) && existsSync(path.join(home, "programs", binding.program)) ? canonicalProgram(home, binding.program) : null;
 }
 
 /** Unbinds `chat` from its program in `home` and clears `current` when it named that program; returns a line. */
@@ -385,10 +467,10 @@ function closeSettledProgram(home, chat, env) {
 }
 
 /** Binds `chat` to `slug` in `home` for `resume <slug>`; returns the TAKEOVER and BOUND lines. Another chat's program needs `takeover`. */
-function resumeProgram(home, slug, chat, env, takeover) {
+function resumeProgram(home, slug, chat, env, takeover, onTakeover) {
   if (!existsSync(path.join(home, "programs", slug))) throw new Error(`no program ${slug} in ${home}: start it with fleet-home.mjs start ${slug} --shape no-writer|one-writer|fleet`);
   slug = canonicalProgram(home, slug);
-  const taken = chat ? bindChat(chat, home, slug, env, { takeover }) : [];
+  const taken = chat ? bindChat(chat, home, slug, env, { takeover, onTakeover }) : [];
   if (!currentProgram(home)) writeFileSync(path.join(home, "current"), `${slug}\n`);
   if (!chat) return [`NO-CHAT: this command runs outside Claude Code and Codex, so no chat is bound; ${slug} resolves only as current or through its program dir`];
   return [...taken.map((other) => `TAKEOVER ${other}: that chat ran ${slug}; if it is still open, stop it there so only this chat writes the program`), `BOUND ${slug} ${chat}`];
@@ -452,8 +534,8 @@ function contextGuardLines(home) {
 const LAUNCHER_NAME = "fleet-claude";
 const LAUNCHER_MARK = "# Written by vibe fleet-home.mjs launcher (ISS-14028).";
 
-/** The `fleet-claude` script: Claude Code with `home`'s compaction window (FLEET_HOME overrides it), every argument passed through. */
-export function launcherScript(home) {
+/** The machine-wide launcher uses the default home unless the launch explicitly sets FLEET_HOME. */
+export function launcherScript() {
   const [min, max] = COMPACT_WINDOW_RANGE;
   const fallback = CONTEXT_GUARD_DEFAULTS.compactWindowTokens;
   const read = `try{const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).compactWindowTokens;process.stdout.write(String(Number.isInteger(v)&&v>=${min}&&v<=${max}?v:${fallback}))}catch{process.stdout.write("${fallback}")}`;
@@ -462,10 +544,9 @@ export function launcherScript(home) {
     LAUNCHER_MARK,
     "# Starts Claude Code for a fleet-orchestrator chat with CLAUDE_CODE_AUTO_COMPACT_WINDOW, which Claude Code",
     "# reads only at launch, set to compactWindowTokens in the fleet home's context-guard.json",
-    "# (FLEET_HOME, else the home it was installed for). A window already set in the environment wins.",
+    "# (FLEET_HOME, else ~/fleet-orchestrator). A window already set in the environment wins.",
     "# Every argument goes to claude: fleet-claude, fleet-claude --resume <id>.",
-    `installed_home='${String(path.resolve(home)).replaceAll("'", "'\\''")}'`,
-    'home="${FLEET_HOME:-$installed_home}"',
+    'home="${FLEET_HOME:-$HOME/fleet-orchestrator}"',
     `window=$(node -e '${read}' "$home/context-guard.json" 2>/dev/null) || window=${fallback}`,
     'CLAUDE_CODE_AUTO_COMPACT_WINDOW="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-${window:-' + fallback + '}}" exec claude "$@"',
     "",
@@ -491,7 +572,7 @@ export function launcherLines(home, { install = false, bin, env = process.env } 
   }
   if (existsSync(file) && !readOr(file, "").includes(LAUNCHER_MARK)) throw new Error(`${file} exists and was not written by fleet-home.mjs launcher: move it aside or pass --bin <dir>`);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(file, launcherScript(home), { mode: 0o755 });
+  writeFileSync(file, launcherScript(), { mode: 0o755 });
   chmodSync(file, 0o755);
   const onPath = String(env.PATH ?? "").split(path.delimiter).some((entry) => entry && path.resolve(entry) === dir);
   return [`INSTALLED ${file}: start every orchestrator chat with ${LAUNCHER_NAME} (any claude arguments pass through)`,
@@ -510,14 +591,15 @@ function scheduleLines(home, chat, env, spawnLoop) {
   return existsSync(dir) ? [scheduleWorkerCheck(dir, { env, ...(spawnLoop ? { spawnLoop } : {}) })] : [];
 }
 
-/** The command line; `spawnLoop` replaces the worker check's detached start (tests). */
-export function main(argv, env = process.env, { spawnLoop } = {}) {
+/** The command line; `spawnLoop` replaces the worker check's detached start (tests); `onTakeover` records an explicit takeover. */
+export function main(argv, env = process.env, { spawnLoop, onTakeover = recordProgramTakeover } = {}) {
   const [command, ...rest] = argv;
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
     home: { type: "string" }, from: { type: "string" }, program: { type: "string" }, shape: { type: "string" }, "dry-run": { type: "boolean" }, settled: { type: "boolean" },
     install: { type: "boolean" }, bin: { type: "string" }, takeover: { type: "boolean" },
     successor: { type: "string" }, mesh: { type: "string" }, peer: { type: "string", multiple: true }, cron: { type: "string", multiple: true },
     notes: { type: "string" }, told: { type: "string" }, via: { type: "string" }, "cron-deleted": { type: "string" },
+    "questions-desk": { type: "string" },
     "stop-watcher": { type: "boolean" }, check: { type: "boolean" },
   } });
   const chat = commandChat(env);
@@ -525,9 +607,12 @@ export function main(argv, env = process.env, { spawnLoop } = {}) {
   const print = (lines) => process.stdout.write(lines.map((line) => `${line}\n`).join(""));
   if (command === "start") {
     if (!positionals[0]) throw new Error("Usage: fleet-home.mjs start <slug> --shape no-writer|one-writer|fleet [--home <fleetHome>]");
-    const { dir, takenFrom } = startProgram(home, positionals[0], values.shape, { env, chat, takeover: values.takeover });
-    print([`started ${dir}`, shapeLine(dir), ...takenFrom.map((other) => `TAKEOVER ${other}: that chat ran ${positionals[0]}; if it is still open, stop it there`),
-      ...(chat ? [`BOUND ${positionals[0]} ${chat}`] : []), ...scheduleLines(home, chat, env, spawnLoop)]);
+    const desk = values["questions-desk"];
+    if (desk !== undefined && !DESK_ADDRESS.test(desk)) throw new Error("--questions-desk needs a teammate name or address");
+    const { dir, takenFrom } = startProgram(home, positionals[0], values.shape, { env, chat, takeover: values.takeover, onTakeover });
+    if (desk) updateProgram(dir, { questionsDesk: desk });
+    print([`started ${dir}`, shapeLine(dir), ...deskLines(dir), ...takenFrom.map((other) => `TAKEOVER ${other}: that chat ran ${positionals[0]}; if it is still open, stop it there`),
+      ...(chat ? [`BOUND ${positionals[0]} ${chat}`] : []), ...fleetopsLines(dir, env, chat), ...scheduleLines(home, chat, env, spawnLoop)]);
     return 0;
   }
   if (command === "shape") {
@@ -536,14 +621,27 @@ export function main(argv, env = process.env, { spawnLoop } = {}) {
     print([shapeLine(dir)]);
     return 0;
   }
+  if (command === "questions-desk") {
+    const [address] = positionals;
+    if (positionals.length !== 1 || !DESK_ADDRESS.test(address)) {
+      throw new Error("Usage: fleet-home.mjs questions-desk <teammate address>");
+    }
+    const { dir, program } = chatProgramDir(home, chat, env);
+    if (!chat || !program || chatBinding(chat, env)?.program !== program) {
+      throw new Error("Bind this orchestrator chat to the program before setting its questions desk");
+    }
+    updateProgram(dir, { questionsDesk: address });
+    print(deskLines(dir));
+    return 0;
+  }
   if (command === "close") {
     print([values.settled ? closeSettledProgram(home, chat, env) : closeProgram(home, { env, chat })]);
     return 0;
   }
   if (command === "resume") {
     const seeded = seedLines(home);
-    const bound = positionals[0] ? resumeProgram(home, positionals[0], chat, env, values.takeover) : bindCurrent(home, chat, env);
-    print([...seeded, ...bound, ...resumeLines(home, { env, chat }), ...scheduleLines(home, chat, env, spawnLoop)]);
+    const bound = positionals[0] ? resumeProgram(home, positionals[0], chat, env, values.takeover, onTakeover) : bindCurrent(home, chat, env);
+    print([...seeded, ...bound, ...resumeLines(home, { env, chat, fleetops: true }), ...scheduleLines(home, chat, env, spawnLoop)]);
     return 0;
   }
   if (command === "check") {
@@ -558,7 +656,9 @@ export function main(argv, env = process.env, { spawnLoop } = {}) {
     }
     const problems = homeProblems(dir);
     print(problems.length > 0 ? problems : [`fleet-home: ok ${resolveWorkDir(dir, { env, chat }).dir}`]);
-    return problems.length > 0 ? 1 : 0;
+    if (problems.length > 0) policyAdvisory({ code: "FLEET_HOME_PROBLEMS", directory: dir === home ? undefined : dir,
+      found: `fleet-home check found ${problems.length} problem(s) in ${dir}`, suggest: "fix each printed line, then run fleet-home.mjs check again" });
+    return 0;
   }
   if (command === "migrate") {
     if (!values.from || !values.program) throw new Error("Usage: fleet-home.mjs migrate --from <flat work dir> --program <slug> [--home <fleetHome>] [--dry-run]");
@@ -566,7 +666,7 @@ export function main(argv, env = process.env, { spawnLoop } = {}) {
     const pid = Number(readOr(path.join(fromDir, "watch.lock", "pid"), "").trim());
     if (pid > 1 && alive(pid)) throw new Error(`WATCHER-LIVE ${pid}: stop the watcher for ${fromDir} first`);
     const { lines, refused } = migrate(fromDir, values.home ? home : fromDir, values.program, {
-      dryRun: values["dry-run"], reusable: REUSABLE, skip: ["programs", "current"], programDirs: PROGRAM_DIRS, chat, takeover: values.takeover, env,
+      dryRun: values["dry-run"], reusable: REUSABLE, skip: ["programs", "current"], programDirs: PROGRAM_DIRS, chat, takeover: values.takeover, onTakeover, env,
     });
     print(lines);
     return refused ? 1 : 0;
@@ -576,7 +676,11 @@ export function main(argv, env = process.env, { spawnLoop } = {}) {
     print(launcherLines(home, { install: values.install, bin: values.bin, env }));
     return 0;
   }
-  throw new Error("Usage: fleet-home.mjs start|shape|close|resume|check|migrate|handoff|launcher ...");
+  if (command === "prune-bindings") {
+    print([JSON.stringify(pruneChatBindings(positionals, env, { automatic: true }))]);
+    return 0;
+  }
+  throw new Error("Usage: fleet-home.mjs start|shape|close|resume|check|migrate|handoff|launcher|prune-bindings ...");
 }
 
 /** `handoff`: start it (--successor), record one send, cron or watcher stop, or --check; prints what is still missing. */
@@ -592,7 +696,9 @@ function handoffCommand(dir, values, print, outgoingChat) {
   const problems = handoffProblems(dir);
   if (problems.length === 0) completeHandoff(dir);
   print(problems.length > 0 ? problems : ["HANDOFF-COMPLETE"]);
-  return values.check && problems.length > 0 ? 1 : 0;
+  if (values.check && problems.length > 0) policyAdvisory({ code: "HANDOFF_INCOMPLETE", directory: dir,
+    found: `the handoff has ${problems.length} item(s) left`, suggest: "finish each printed item, then run fleet-home.mjs handoff --check again" });
+  return 0;
 }
 
 /** For a plain `resume`: binds `chat` to the home's current program when no other chat holds it. */
@@ -611,4 +717,10 @@ if (isEntryPoint(import.meta.url)) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(2);
   }
+}
+
+/** Records an explicit program takeover in the fleet home (orchestrator ruling 2026-12-11: ownership check, recorded takeover). */
+function recordProgramTakeover({ home, program, holders }) {
+  policyAdvisory({ code: "PROGRAM_TAKEOVER", directory: home, found: `${program} was taken over from ${holders}`,
+    suggest: "the earlier chat is told it has no program" });
 }

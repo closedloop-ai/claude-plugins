@@ -1,5 +1,6 @@
 import path from "node:path";
-import { mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
 
 // Small controls use one band. Tall scrollers prove foreground across most of eight.
 const FAR_END_BANDS = Object.freeze({ max: 8, minHeight: 24 });
@@ -215,6 +216,12 @@ function restoreScrollOffsets({ path: selector, offsets }) {
   }
 }
 
+/** Observe the runtime of the active page, independent of the requested capture label. */
+function inspectCaptureRuntime() {
+  if (globalThis.process?.versions?.electron || /\bElectron\//i.test(navigator.userAgent)) return "electron";
+  return globalThis.__STORYBOOK_PREVIEW__ ? "storybook" : "web";
+}
+
 /**
  * Capture one settled viewport through its existing Playwright Page. The caller owns the
  * headless web or displayless Electron process, navigation, and exact source-bound QA round.
@@ -228,7 +235,8 @@ export async function captureVisualQaViewport(page, { evidenceDir, name, capture
   const viewport = overflow.width + "x" + overflow.height;
   if (capture?.viewport && capture.viewport !== viewport) throw new Error("visual QA viewport differs from the captured page");
   const png = name + ".png";
-  await page.screenshot({ path: path.join(evidenceDir, png) });
+  const runtime = await page.evaluate(inspectCaptureRuntime);
+  const bytes = await page.screenshot({ path: path.join(evidenceDir, png) });
   for (const [index, entry] of overflow.entries.entries()) {
     const end = await page.evaluate(revealScrollEnd, { ...entry, bandRecipe: FAR_END_BANDS });
     try {
@@ -243,5 +251,7 @@ export async function captureVisualQaViewport(page, { evidenceDir, name, capture
       await page.evaluate(restoreScrollOffsets, { path: entry.path, offsets: end.offsets });
     }
   }
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  writeFileSync(path.join(evidenceDir, png + ".runtime.json"), JSON.stringify({ runtime, sha256 }), { mode: 0o600 });
   return { ...capture, viewport, png, overflow };
 }

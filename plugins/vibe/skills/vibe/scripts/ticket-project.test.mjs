@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { bindProviderInProcess, makeHome } from "./test-fixtures.mjs";
-import { backlogProjectQuestion, namedTicketProject, projectWriteProblem, rememberBacklogProject, readTicketProjectEvidence, recordTicketProjectObservation, resolveBacklogProject, savedBacklogProject, ticketWorkStart } from "./ticket-project.mjs";
+import { backlogProjectQuestion, namedTicketProject, rememberBacklogProject, resolveBacklogProject, savedBacklogProject, ticketWorkStart } from "./ticket-project.mjs";
 import { readVibeUserConfig, updateVibeUserConfig } from "../../../lib/vibe/scripts/vibe-user-config.mjs";
 
 bindProviderInProcess(test.after);
@@ -20,9 +21,6 @@ const NOW = Date.parse("2026-11-19T21:25:00Z");
 const expected = { id: PROJECT.id, name: PROJECT.name, slug: PROJECT.slug };
 // The live tracker reply shapes (read-only get-me, list-projects and get-document calls, 2026-11-24): only the current-user
 // record carries organizationId; a project page and a ticket do not, and a project's slug may be null.
-const projectsPage = (projects, { offset = 0, limit = 50, total = projects.length } = {}) => ({ total, offset, limit,
-  returned: projects.length, hasMore: offset + projects.length < total, nextOffset: offset + projects.length < total ? offset + projects.length : null,
-  items: projects.map(({ id, name, slug }) => ({ id, name, slug, status: "NOT_STARTED", updatedAt: "2026-11-02T23:58:19.474Z" })) });
 const liveTicket = (slug, status) => ({ id: "01a1f1d2-9e26-745f-8907-28c7dbab95e6", title: "Fixture ticket", slug, type: "FEATURE", status,
   projectId: PROJECT.id, priority: null, assigneeId: ACTOR.id, latestVersion: 1, updatedAt: "2026-11-19T16:48:05.017Z" });
 
@@ -66,47 +64,16 @@ test("AC-76 ISS-14476 asks once, asks anew only after unresolved answers, and sa
   assert.equal(readVibeUserConfig(home).repo, "/existing");
 });
 
-test("ISS-14476 ADV-1 live list-projects and get-document replies without organizationId resolve the backlog by name and start work", (t) => {
-  const { home, cleanup } = makeHome("vibe-project-live-shape-");
-  t.after(cleanup);
-  const session = "live-shape-reads";
-  const write = (action, input, output) => recordTicketProjectObservation(session, action, input, output, { home, now: NOW });
-  write("identity", {}, { ...ACTOR, email: "person@example.invalid", role: "ENGINEER" });
-  write("projects", { limit: 2 }, projectsPage([PROJECT, WEEK], { limit: 2 }));
-  write("ticket", { documentId: "ISS-7" }, liveTicket("ISS-7", "BACKLOG"));
-  const evidence = readTicketProjectEvidence(session, home, NOW);
-  assert.equal(evidence.complete, true);
-  assert.equal(evidence.projects.length, 2, "project rows without organizationId are kept");
-  assert.deepEqual(resolveBacklogProject(PROJECT.name, evidence.projects, evidence.actor), { status: "confirmed", project: expected });
-  assert.deepEqual(ticketWorkStart(evidence.actor, evidence.tickets["ISS-7"], evidence.projects, NOW), {
-    documentId: "ISS-7", projectId: WEEK.id, status: "IN_PROGRESS", expectedStatus: "BACKLOG",
-  });
-  const elsewhere = { ...liveTicket("ISS-7", "BACKLOG"), organizationId: PERSON.id };
-  assert.throws(() => ticketWorkStart(evidence.actor, elsewhere, evidence.projects, NOW), /unstarted ticket/, "another organization is still refused");
-  assert.equal(resolveBacklogProject(PROJECT.id, [{ ...PROJECT, organizationId: PERSON.id }], ACTOR).status, "not-found");
-});
-
-test("ISS-14476 combines contiguous tracker pages and produces only the verified start-work project/status update", (t) => {
-  const { home, cleanup } = makeHome("vibe-project-observation-");
-  t.after(cleanup);
-  const session = "tracker-reads";
-  const write = (action, input, output) => recordTicketProjectObservation(session, action, input, output, { home, now: NOW });
-  write("identity", {}, ACTOR);
-  write("projects", { offset: 1, limit: 1 }, [WEEK]);
-  assert.equal(readTicketProjectEvidence(session, home, NOW).complete, false);
-  write("projects", { offset: 0, limit: 1 }, [PROJECT]);
-  assert.equal(readTicketProjectEvidence(session, home, NOW).complete, false);
-  write("projects", { offset: 2, limit: 1 }, []);
+test("project selection and work start accept tracker rows without an organization ID", () => {
   const ticket = liveTicket("ISS-7", "BACKLOG");
-  write("ticket", {}, ticket);
-  const evidence = readTicketProjectEvidence(session, home, NOW);
-  assert.equal(evidence.complete, true);
-  assert.deepEqual(ticketWorkStart(evidence.actor, evidence.tickets["ISS-7"], evidence.projects, NOW), {
+  assert.deepEqual(resolveBacklogProject(PROJECT.name, [PROJECT, WEEK], ACTOR), { status: "confirmed", project: expected });
+  assert.deepEqual(ticketWorkStart(ACTOR, ticket, [PROJECT, WEEK], NOW), {
     documentId: "ISS-7", projectId: WEEK.id, status: "IN_PROGRESS", expectedStatus: "BACKLOG",
   });
+  assert.throws(() => ticketWorkStart(ACTOR, { ...ticket, organizationId: PERSON.id }, [WEEK], NOW), /unstarted ticket/);
   assert.throws(() => ticketWorkStart(ACTOR, { ...ticket, status: "IN_PROGRESS" }, [WEEK], NOW), /unstarted ticket/);
   assert.throws(() => ticketWorkStart(ACTOR, ticket, [WEEK, { ...WEEK, id: DUPLICATE.id }], NOW), /exactly one/);
-  assert.equal(readTicketProjectEvidence(session, home, NOW + 31 * 60_000).actor, undefined);
+  assert.equal(resolveBacklogProject(PROJECT.id, [{ ...PROJECT, organizationId: PERSON.id }], ACTOR).status, "not-found");
 });
 
 test("ISS-15021 AC-1 AC-6 the saved backlog project is offered by name as a default, and a new answer replaces it", async (t) => {
@@ -139,38 +106,12 @@ test("ISS-15021 AC-2 a project the person names resolves for one ticket, weekly 
   assert.deepEqual(savedBacklogProject(ACTOR, home), expected);
 });
 
-test("ISS-15021 AC-2 AC-3 AC-4 AC-5 create and move accept a tracker-confirmed project; start-work keeps the current-week move", (t) => {
-  const { home, cleanup } = makeHome("vibe-project-write-");
-  t.after(cleanup);
-  const write = (input, extra = {}) => projectWriteProblem({ actor: ACTOR, projects: [PROJECT, WEEK], complete: true, home, now: NOW, ...extra, input });
-  return rememberBacklogProject(ACTOR, PROJECT, home).then(() => {
-    for (const status of ["TRIAGE", "BACKLOG", "TODO"]) {
-      assert.equal(write({ projectId: WEEK.id, status }, { action: "create" }), null, `named weekly project at ${status}`);
-    }
-    assert.equal(write({ projectId: PROJECT.id }, { action: "create" }), null, "the default answer creates in the saved project");
-    assert.match(write({ projectId: DUPLICATE.id, status: "TRIAGE" }, { action: "create" }), /read that project/,
-      "a project the tracker did not confirm in this conversation is refused");
-    assert.match(write({ projectId: WEEK.id, status: "IN_PROGRESS" }, { action: "create" }), /separate In Progress/);
-    const triage = liveTicket("ISS-7", "TRIAGE");
-    assert.equal(write({ documentId: "ISS-7", projectId: WEEK.id }, { action: "move", ticket: triage }), null, "a Triage ticket moves to a named project");
-    assert.equal(write({ documentId: "ISS-7", projectId: WEEK.id, status: "BACKLOG" }, { action: "move", ticket: triage }), null);
-    assert.match(write({ documentId: "ISS-7", projectId: DUPLICATE.id }, { action: "move", ticket: triage }), /read that project/);
-    assert.match(write({ documentId: "ISS-7", projectId: WEEK.id }, { action: "move", ticket: liveTicket("ISS-7", "IN_PROGRESS") }), /unstarted ticket/);
-    assert.match(write({ documentId: "ISS-7", projectId: null }, { action: "move", ticket: triage }), /unstarted ticket/);
-    const start = { documentId: "ISS-7", projectId: WEEK.id, status: "IN_PROGRESS", expectedStatus: "BACKLOG" };
-    assert.equal(write(start, { action: "move", ticket: liveTicket("ISS-7", "BACKLOG") }), null, "start-work still moves into the current sprint");
-    assert.match(write({ ...start, projectId: PROJECT.id }, { action: "move", ticket: liveTicket("ISS-7", "BACKLOG") }), /ticket-project.mjs start/);
-  });
-});
-
 test("ISS-15021 AC-2 the place command resolves the project the person named from this conversation's tracker reads", (t) => {
   const { home, cleanup } = makeHome("vibe-place-cli-");
   t.after(cleanup);
-  const session = "place-cli";
-  const now = Date.now();
-  recordTicketProjectObservation(session, "identity", {}, ACTOR, { home, now });
-  recordTicketProjectObservation(session, "projects", { limit: 50 }, projectsPage([PROJECT, WEEK]), { home, now });
-  const place = (...args) => spawnSync(process.execPath, [SCRIPT, "place", "--session", session, ...args],
+  const evidence = path.join(home, "project-reads.json");
+  writeFileSync(evidence, JSON.stringify({ actor: ACTOR, projects: [PROJECT, WEEK], complete: true }));
+  const place = (...args) => spawnSync(process.execPath, [SCRIPT, "place", "--evidence", evidence, ...args],
     { env: { ...process.env, HOME: home }, encoding: "utf8", timeout: 10_000 });
   const named = place("--answer", WEEK.name);
   assert.equal(named.status, 0, named.stderr);

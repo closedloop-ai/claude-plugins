@@ -1,3 +1,4 @@
+import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -6,6 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { isContainerizedBuild, measureDockerDisk, requireDockerDisk } from './docker-disk-admission.mjs';
+import "./test-slot-isolation.mjs";
 
 const HOME = '/fixture/home';
 const ROOT = '/docker/native-root';
@@ -53,9 +55,11 @@ test('tcp and ssh Docker contexts never borrow local free-space measurements', (
   }
 });
 
-test('64 GB decimal boundary uses integer df -Pk blocks without rounding', () => {
-  assert.throws(() => requireDockerDisk({ home: HOME, ...probe({ blocks: 62_499_999 }) }),
-    /64,000,000,000|64000000000/);
+test('64 GB decimal boundary uses integer df -Pk blocks without rounding', (t) => {
+  const stderr = capturePolicyStderr(t);
+  const low = requireDockerDisk({ home: HOME, ...probe({ blocks: 62_499_999 }) });
+  assert.equal(low.freeBytes, 63_999_998_976);
+  assertPolicyAdvisory(stderr(), "DOCKER_DISK_LOW", /recommended headroom is 64000000000 bytes/, /free backing disk space/);
   const admitted = requireDockerDisk({ home: HOME, ...probe({ blocks: 62_500_000 }) });
   assert.equal(admitted.freeBytes, 64_000_000_000);
   assert.equal(admitted.path, ROOT);

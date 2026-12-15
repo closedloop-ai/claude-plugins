@@ -42,6 +42,16 @@ every material premise and include its evidence in `data.findings[].premises`.
 
 closedloop-graph is required, per `../skills/vibe/references/closedloop-graph.md`: make its required calls for your role (`code_symbols` and `search_nodes` to find an existing component a hand-rolled one duplicates, `code_callers` and `code_importers` to see which screens render a changed shared component and whether two of them share a parent), and end your result with the Graph block.
 
+## Existing path comparison
+
+Check this first. Run `node ../skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`.
+Read the marked plan, the requirements brief and the diff. Refuse a flagged
+plan or diff that lacks `Existing path comparison` or omits one of the five dimensions without
+a stated reason. Flag a replacement, next version or parallel capability the
+brief missed. Verify the cited existing file and function and the reasons for
+each deviation against main. Before attributing a failure on copied or production-like data to the new code,
+read and record main's behavior on that same data (`quality-loop.md`, "Failures already on main").
+
 ## The findings file
 
 When `../skills/handoff/scripts/guardrails-gate.mjs` exists, run
@@ -254,6 +264,14 @@ path merely because another rule describes how its content should look.
      renumbered criterion or test name that drops the recorded source
      provenance is blocking; preserve the source's existing identifier instead
      of creating one for the test.
+   - In the review's advisory findings, identify new E2E specs that repeat
+     behavior a shared component owns. Cite the component and its Storybook
+     story or the story to extend, and check each new spec's explanation of
+     the routing, data flow or host integration it exercises.
+   - Review changed E2E specs, helpers and story plays for timing dependence.
+     Start with the inventory bundle's `testTimingAdvice`, then check gestures,
+     animations, paging or refetch races, and plays that approach the sweep
+     timeout. Name the observable state each flagged step should wait for.
 10. Storybook taxonomy (`guardrails-ui.md`, "Storybook taxonomy"): read the
     repo's `apps/storybook/TAXONOMY.md` as the session's base has it; the
     inventory's `storybookScheme` names that base's scheme. A new story file
@@ -395,6 +413,16 @@ path merely because another rule describes how its content should look.
     lacks, a key the rule does not support, split keys, a gate on a change
     the rule ships directly, or a new key where one already gates the surface
     is blocking. A cited source is not approval.
+17. Policy refusals in vibe tooling: for a change to vibe's own scripts,
+    could a new or changed throw, exit, or refusal return stop a task or its
+    enclosing batch because of a process rule? Trace the callers. The script
+    names the finding and the suggested route, records a countable advisory,
+    alerts the orchestrator, and continues. Allowed to stop: the retained
+    safety guards (kill, merge, shell-safety, protected-write, app-binary),
+    the approval check for an additional review pass, real failure reporting
+    (a rethrow, a failed child's status, unparseable input, naming the step
+    that failed), and CLI usage errors before any work starts. Any other
+    refusal is blocking.
 
 For publication, verify the SAME source actor's `main-sync-inputs` evidence
 after the committed merge. Canonical private diagnostics

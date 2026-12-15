@@ -425,7 +425,7 @@ snapshots:
   });
   write(f.worktree, "apps/storybook/package.json", JSON.stringify({ dependencies: { wrapper: "^1.0.1" } }));
   write(f.worktree, "pnpm-lock.yaml", before.replace("specifier: ^1.0.0", "specifier: ^1.0.1")
-    .replace("child: 1.0.0", "child: 2.0.0\n    optional: true"));
+    .replace("child: 1.0.0", "child: 2.0.0\n    transitivePeerDependencies: [react]"));
   const result = runNode(INVENTORY, ["--worktree", f.worktree, "--phase", "pull-request"], f.home);
   assert.equal(result.json.blocking.forbiddenPaths, false);
   assert.deepEqual(result.json.unexplainedLockfileEntries, ["snapshots/wrapper@1.0.0"]);
@@ -443,7 +443,7 @@ test("AC-002: a reachable same-key package and snapshot metadata mutation is une
   write(f.worktree, "pnpm-lock.yaml", lockfile()
     .replace("specifier: ^19.0.0", "specifier: ^19.0.1")
     .replace("sha512-react", "sha512-tampered")
-    .replace("  react@19.0.0: {}", "  react@19.0.0:\n    optional: true"));
+    .replace("  react@19.0.0: {}", "  react@19.0.0:\n    transitivePeerDependencies: [react-dom]"));
   const result = runNode(INVENTORY, ["--worktree", f.worktree, "--phase", "pull-request"], f.home);
   assert.equal(result.json.blocking.forbiddenPaths, false);
   assert.deepEqual(result.json.unexplainedLockfileEntries, ["packages/react@19.0.0", "snapshots/react@19.0.0"]);
@@ -501,4 +501,59 @@ test("AC-004: a declared root package.json can explain the root importer", (t) =
   write(f.worktree, "pnpm-lock.yaml", lockfile({ query: true }).replace("  apps/storybook:", "  .:"));
   const result = runNode(INVENTORY, ["--worktree", f.worktree, "--phase", "pull-request"], f.home);
   assert.equal(result.json.blocking.forbiddenPaths, true, JSON.stringify(result.json.unexplainedLockfileEntries));
+});
+
+test("ISS-15825 attributes optional docgen snapshots to the Storybook upgrade", async (t) => {
+  const lock = (version, doctrine = "", unrelated = "", esutils = "2.0.3") => `lockfileVersion: '9.0'
+importers:
+  apps/storybook:
+    dependencies:
+      storybook:
+        specifier: ${version}
+        version: ${version}
+packages: {}
+snapshots:
+  storybook@${version}:
+    ${version === "11.0.1" ? "optionalDependencies" : "dependencies"}:
+      react-docgen: 8.0.2(supports-color@7.2.0)
+  react-docgen@8.0.2(supports-color@7.2.0):
+    dependencies:
+      doctrine: 3.0.0
+  doctrine@3.0.0:
+    dependencies:
+      esutils: ${esutils}
+${doctrine}  esutils@2.0.2: {}
+  esutils@2.0.3: {}
+  unrelated@1.0.0:
+    dependencies:
+      esutils: 2.0.3
+${unrelated}`;
+  const optional = "    optional: true\n";
+  const oldVersion = "10.6.10";
+  const newVersion = "11.0.1";
+  const manifest = (version) => JSON.stringify({ dependencies: { storybook: version } });
+  const check = (before, after, from = oldVersion, to = newVersion) =>
+    unexplainedLockfileEntries({ before, after, manifests: [{ file: "apps/storybook/package.json",
+      before: manifest(from), after: manifest(to) }] });
+
+  const before = lock(oldVersion);
+  const after = lock(newVersion, optional);
+  const f = setup(t, "lock-optional-docgen", { "apps/storybook/package.json": manifest(oldVersion), "pnpm-lock.yaml": before });
+  write(f.worktree, "apps/storybook/package.json", manifest(newVersion));
+  write(f.worktree, "pnpm-lock.yaml", after);
+  const result = runNode(INVENTORY, ["--worktree", f.worktree, "--phase", "pull-request"], f.home);
+  assert.deepEqual(result.json.unexplainedLockfileEntries, []);
+  assert.deepEqual(check(after, before, newVersion, oldVersion), []);
+  assert.deepEqual(check(before, lock(newVersion, optional, optional)), ["snapshots/unrelated@1.0.0"]);
+  assert.deepEqual(check(before, lock(oldVersion, optional), oldVersion, oldVersion), ["snapshots/doctrine@3.0.0"]);
+  assert.deepEqual(check(before, lock(newVersion, "    optional: false\n")), ["snapshots/doctrine@3.0.0"]);
+  assert.deepEqual(check(before, lock(newVersion, optional + "    transitivePeerDependencies: [react]\n")), ["snapshots/doctrine@3.0.0"]);
+
+  await t.test("adding or removing the optional marker preserves attribution for a reachable edge change", () => {
+    const edgeChange = lock(newVersion, "", "", "2.0.2");
+    const edgeAndMarkerChange = lock(newVersion, optional, "", "2.0.2");
+    assert.deepEqual(check(before, edgeChange), []);
+    assert.deepEqual(check(before, edgeAndMarkerChange), []);
+    assert.deepEqual(check(edgeAndMarkerChange, before, newVersion, oldVersion), []);
+  });
 });

@@ -13,12 +13,18 @@
 //          --links <confirmed BLOCKS links JSON> [--pr-tickets <PR-number-to-ticket JSON>]
 //        rulings-check.mjs --record-answer --program <rulings.md> --date <YYYY-MM-DD> --source <channel: locator>
 //          --question <recorded question> --answer <verbatim answer> [--operator <configured name>]
+//        rulings-check.mjs --lookup --orch-dir <program> --action review|worker|retry|claim --target <ticket or writer> --query <words>
+//        rulings-check.mjs --require --orch-dir <program> --action review|worker|retry --target <name>[,<name>] [--launch <what>] [--worktree <checkout>]
+//
+// `--lookup` prints every matching program, standing and repo-memory ruling with its source line and writes the
+// dated lookup receipt. Shell launchers call `--require` to do a fresh lookup (exit 3 on refusal).
+// lib/fleet-orchestrator/scripts/rulings-lookup.mjs holds both.
 //
 // A ruling in a record is a line `Ruling <anything>: <decision>` (the resume
 // log's `- Ruling (operator): ...`, or the same line in a QA record). The
 // ticket's Scope and acceptance criteria section carries each one as
 // `- Ruling <date> (<who>): "<decision>"; amends: <criteria, or none>`. Prints
-// {"ok","problems"} and exits 1 when a record's ruling is missing from the
+// {"ok","problems"} and records a warning when a record's ruling is missing from the
 // ticket or a ticket ruling names no amended criteria. With
 // `--criteria-before`, every acceptance criterion of the earlier ticket body
 // that the ticket no longer carries word for word needs a ticket ruling that
@@ -48,6 +54,8 @@ import { issueKey, requirementsKey, trackerKey } from "../../vibe/scripts/tracke
 import { criteriaStates, visibleMarkdownLines } from "./criteria-list.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { lookupLines, lookupRulings, requireLaunchRulings } from "../../../lib/fleet-orchestrator/scripts/rulings-lookup.mjs";
+import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
 
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
@@ -237,13 +245,81 @@ export function exactOperatorRuling(program, { quote, source, ticket }) {
   });
 }
 
+const AFFIRMATIVE_ANSWER = /^(?:yes|approved)[.!]?$/i;
+const SEPARATION = /\b(?:separat(?:e|ely|ing|ion)|split(?:ting)?)\b/i;
+
+/** Return the question lead and selected option from an unambiguous, sequential numbered exchange. */
+export function readNumberedRulingOption(question, answer) {
+  if (!/^[1-9]\d*$/.test(answer)) return null;
+  const sequential = (found) => found.length >= 2 && found.every((option, index) => Number(option[1]) === index + 1);
+  let options = [...question.matchAll(/(?:^|\s)([1-9]\d*)\)\s+/g)];
+  if (!sequential(options)) options = [...question.matchAll(/(?:^|[?:;.]\s+)([1-9]\d*)\s+(?=[A-Za-z])/g)];
+  if (!sequential(options)) return null;
+  const index = Number(answer) - 1;
+  const option = options[index];
+  if (!option) return null;
+  return {
+    prompt: question.slice(0, options[0].index),
+    selected: question.slice(option.index + option[0].length, options[index + 1]?.index).trim(),
+  };
+}
+
+/** Apply the board's separation policy to the selected option and question lead. */
+function numberedSeparationScope(question, answer) {
+  const choice = readNumberedRulingOption(question, answer);
+  if (!choice) return null;
+  const { prompt, selected } = choice;
+  const describesSeparation = (text) => SEPARATION.test(text) || (/\bin parallel\b/i.test(text) && /\b(?:own|different) branch\b/i.test(text));
+  const ownDelivery = /\b(?:own|separate|small)\s+(?:(?:small|own)\s+)?(?:PR|pull request|branch)\b/i.test(selected);
+  if (/^(?:no|never|reject|decline)\b/i.test(selected) ||
+      /\b(?:serial|sequential(?:ly)?|together|(?:one|single|same) writer|same branch|not|never|don['’]t)\b/i.test(selected)) return null;
+  const agrees = /^(?:yes|approved)\b/i.test(selected);
+  const directs = /^(?:please\s+)?(?:separate|split|run in parallel|keep .+? in parallel)\b/i.test(selected);
+  const approves = (agrees && describesSeparation(prompt) && !/\b(?:not|never|without)\b/i.test(prompt)) ||
+    ((agrees || directs) && describesSeparation(selected)) || ownDelivery;
+  return approves ? `${prompt}\n${selected}` : null;
+}
+
 /** Locate the program's exact quoted operator decision and its ticket scope. Operational notes cannot authorize a split. */
 export function separationRuling(program, reason, tickets) {
-  for (const match of program.matchAll(PROGRAM_RULING)) {
+  for (const match of visibleMarkdownLines(program).join("\n").matchAll(PROGRAM_RULING)) {
     const [, date, channel, source, decision] = match;
-    if (recordedExchange(decision)) continue;
+    if (channel === "ticket" || isAgentAttribution(source)) continue;
+    const exchange = recordedExchange(decision);
+    if (exchange) {
+      const { quote, question } = exchange;
+      if (quote !== reason) continue;
+      const affirmative = AFFIRMATIVE_ANSWER.test(quote.trim()) || /^(?:yes[,.!]?\s+)?(?:please\s+)?(?:separate|split)\b/i.test(quote.trim());
+      const numbered = numberedSeparationScope(question, quote.trim());
+      const scope = numbered && readOperatorRuling(match[0].trimStart()).ruling ? numbered : affirmative && SEPARATION.test(question) ? question : null;
+      if (scope && tickets.length && tickets.every(ticket => rulingNamesScope(scope, [ticket], { exact: true }))) {
+        return { date, channel, source, decision };
+      }
+      continue;
+    }
     const quoted = /^["“]([^"”]+)["”]/u.exec(decision)?.[1] ?? decision;
     if (quoted === reason && rulingNamesScope(decision, tickets)) return { date, channel, source, decision };
+  }
+  return null;
+}
+
+/** Match an operator answer to a fold naming all added tickets and the existing destination. */
+export function foldRuling(program, reason, tickets, destinations) {
+  const namesFold = (text, allowPronoun = false) => {
+    const fold = /^([\s\S]*?\b(?:fold|folded|folding|add|added|adding|put|putting)\b[\s\S]*?)\b(?:into|to|on)\b\s*(?:(?:the|existing)\s+)*(?:(writer|unit)\s+)?([\w#.-]+)/i.exec(text);
+    const matching = fold?.[2] ? [destinations[fold[2].toLowerCase()]] : Object.values(destinations);
+    if (!fold || !tickets.length || !rulingNamesScope(fold[3], matching, { exact: true }) || /\b(?:not|never|or)\b/i.test(text)) return false;
+    const pronoun = /^\s*(?:yes[,.!]\s+)?(?:please\s+)?(?:fold|add|put)\s+(?:it|them)\s*$/i;
+    return (allowPronoun && pronoun.test(fold[1])) || tickets.every(ticket => rulingNamesScope(fold[1], [ticket], { exact: true }));
+  };
+  const shortAnswer = /^(?:yes[,.!]\s+)?(?:please\s+)?fold(?:\s+(?:it|them))?[.!]?$/i;
+  const directive = /^(?:yes[,.!]\s+)?(?:please\s+)?(?:fold|add|put)\b/i;
+  for (const line of visibleMarkdownLines(program)) {
+    const { ruling } = readOperatorRuling(line);
+    if (ruling?.question && ruling.quote === reason && namesFold(ruling.question)) {
+      const answer = reason.trim();
+      if (AFFIRMATIVE_ANSWER.test(answer) || shortAnswer.test(answer) || (directive.test(answer) && namesFold(answer, true))) return ruling;
+    }
   }
   return null;
 }
@@ -253,9 +329,12 @@ export function separationRuling(program, reason, tickets) {
  * copied from a ticket (`ticket:` channel) or one with no quoted words is never the operator's authority for a worker.
  */
 export function operatorTicketRuling(program, ticket) {
-  for (const match of String(program ?? "").matchAll(PROGRAM_RULING)) {
+  for (const match of visibleMarkdownLines(String(program ?? "")).join("\n").matchAll(PROGRAM_RULING)) {
     const [, date, channel, source, decision] = match;
-    if (channel !== "ticket" && !recordedExchange(decision) && /"[^"\n]+"|“[^”\n]+”/u.test(decision) && rulingNamesScope(decision, [ticket], { exact: true })) return { date, channel, source, decision };
+    if (channel === "ticket" || isAgentAttribution(source) || /^["“]Authorize path:/u.test(decision)) continue;
+    if (!recordedExchange(decision) && /"[^"\n]+"|“[^”\n]+”/u.test(decision) && rulingNamesScope(decision, [ticket], { exact: true })) {
+      return { date, channel, source, decision };
+    }
   }
   return null;
 }
@@ -311,6 +390,18 @@ export function readOperatorRuling(line, { operator = null } = {}) {
   const [, date, channel, source = "", decision] = match;
   if (!operatorSource(source, operator)) return { problem: `is not an operator ruling: its source "${source}" ${OPERATOR_SOURCE_REFUSAL}` };
   return { ruling: { date, channel, source, decision, quote, ...(exchange ? { question: exchange.question } : {}) } };
+}
+
+/** Read a ruling from a live ticket body, including dated legacy records with a named chat source. */
+export function readRecordedTicketRuling(line, { operator } = {}) {
+  const parsed = readOperatorRuling(line, { operator });
+  if (parsed.ruling) return parsed;
+  const legacy = /^\s*[-*]\s*Ruling\s+([A-Z0-9-]+)\s+(\d{4}-\d{2}-\d{2})\s+\(([^)]+)\):\s*(.+)$/.exec(line);
+  if (!legacy || !operator) return parsed;
+  const [, , date, source, decision] = legacy;
+  const namedSource = source.toLowerCase().startsWith(`${operator.toLowerCase()},`);
+  if (!namedSource || !operatorSource(source, operator) || !/\bchat\s+~?\d{1,2}:\d{2}/i.test(source)) return parsed;
+  return { ruling: { date, source, quote: decision } };
 }
 
 /** Decode only the named answer/question fields of an exchange, keeping either string verbatim. */
@@ -509,19 +600,38 @@ function recordSequencing(candidateFile, programFile, prTicketsFile, linksFile) 
   return { ok: true, ...requirements, missing: [], problems: [] };
 }
 
-/** Append a dated, citable decision to the program index, including an index organized by Markdown headings. */
-function recordAnswer({ program, date, source, operator, question, answer }) {
+/** Append a dated, citable decision to the program index without rewriting existing entries. */
+export function recordAnswer({ program, date, source, operator, question, answer, verifiedAuthorization = false }) {
   if (!program || path.basename(program) !== "rulings.md" || !/^\d{4}-\d{2}-\d{2}$/.test(date ?? "")
       || !source || !/^(?:operator message|AskUserQuestion):\s*\S/.test(source) || /[()\r\n]/.test(source) || !question?.trim() || !answer?.trim()) {
     throw new Error("--record-answer needs --program <rulings.md>, --date YYYY-MM-DD, --source <channel: locator>, --question and --answer");
   }
-  const entry = `- Ruling ${date} (${source}): Answer: ${JSON.stringify(answer)}; Question: ${JSON.stringify(question)}`;
+  // Only the native question transcript reader requests the direct authorization form.
+  const decision = verifiedAuthorization ? `"${answer}"` : `Answer: ${JSON.stringify(answer)}; Question: ${JSON.stringify(question)}`;
+  const entry = `- Ruling ${date} (${source}): ${decision}`;
   const { problem } = readOperatorRuling(entry, { operator });
   if (problem) throw new Error(problem);
   const read = () => readFileSync(program, "utf8");
   const current = read();
   if (!current.split(/\r?\n/).includes(entry)) appendFileSync(program, `${current && !current.endsWith("\n") ? "\n" : ""}${entry}\n`);
   return { ok: true, line: read().split(/\r?\n/).indexOf(entry) + 1 };
+}
+
+/** Run a standalone lookup or the shell launcher admission check. */
+function rulingsLookupMain(values) {
+  const keys = ["lookup", "require", "orch-dir", "action", "target", "query", "launch", "worktree"];
+  if (Object.keys(values).some(key => !keys.includes(key)) || (values.lookup && values.require) || !values["orch-dir"] || !values.action || !values.target) {
+    throw new Error("Usage: rulings-check.mjs --lookup --orch-dir <program> --action review|worker|retry|claim --target <ticket or writer> --query <words> | --require --orch-dir <program> --action review|worker|retry --target <name>[,<name>]");
+  }
+  if (values.lookup) {
+    const receipt = lookupRulings({ orchDir: values["orch-dir"], action: values.action, target: values.target, query: values.query });
+    process.stdout.write(`${lookupLines(receipt).join("\n")}\n`);
+  } else {
+    if (values.query !== undefined) throw new Error("Launch admission derives its own query.");
+    const names = values.target.split(",").map(word => word.trim()).filter(Boolean);
+    requireLaunchRulings({ orchDir: values["orch-dir"], action: values.action, names, launch: values.launch, cwd: values.worktree });
+  }
+  return 0;
 }
 
 function main(argv) {
@@ -532,7 +642,10 @@ function main(argv) {
     "record-sequencing": { type: "string" }, "pr-tickets": { type: "string" }, links: { type: "string" },
     "record-answer": { type: "boolean" }, date: { type: "string" }, source: { type: "string" }, operator: { type: "string" },
     question: { type: "string" }, answer: { type: "string" },
+    lookup: { type: "boolean" }, require: { type: "boolean" }, "orch-dir": { type: "string" }, action: { type: "string" },
+    target: { type: "string" }, query: { type: "string" }, launch: { type: "string" }, worktree: { type: "string" },
   } });
+  if (values.lookup || values.require) return rulingsLookupMain(values);
   if (values["record-answer"]) {
     if (Object.keys(values).some(key => !["record-answer", "program", "date", "source", "operator", "question", "answer"].includes(key))) {
       throw new Error("--record-answer cannot be combined with other checks");
@@ -565,7 +678,7 @@ function main(argv) {
     const slugs = values.scope.split(",").map((slug) => slug.trim()).filter(Boolean);
     const problems = rulingNamesScope(readFileSync(values.ruling, "utf8"), slugs) ? [] : [`the ruling names neither ${slugs.join(" nor ")}; a ruling about another ticket or surface does not cover this one`];
     process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems }, null, 2)}\n`);
-    return problems.length === 0 ? 0 : 1;
+    return rulingsWarning(problems, values.worktree);
   }
   const plans = values.plan ?? [];
   const bodies = values["plan-body"] ?? [];
@@ -584,7 +697,14 @@ function main(argv) {
     problems.push(...planProblems(doc, bodies[index] === undefined ? undefined : readFileSync(bodies[index], "utf8")));
   });
   process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems }, null, 2)}\n`);
-  return problems.length === 0 ? 0 : 1;
+  return rulingsWarning(problems, values.worktree);
+}
+
+/** Operator ruling (2026-12-11): vibe never blocks work; a rulings finding is printed, recorded and the command exits 0. */
+function rulingsWarning(problems, worktree) {
+  if (problems.length > 0) deferredPolicyAdvisory({ code: "RULINGS_CHECK_FINDINGS", worktree: worktree ?? process.cwd(),
+    found: `rulings check found ${problems.length} problem(s): ${problems[0]}`, suggest: "fix the ticket, plan or ruling each printed problem names, then run the check again" });
+  return 0;
 }
 
 if (isEntryPoint(import.meta.url)) {

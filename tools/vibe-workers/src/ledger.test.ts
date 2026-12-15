@@ -180,15 +180,16 @@ describe("persistent writer ledger", () => {
     expect(next.turn?.input).toBe("Second private request");
     expect(next.workerId).toBe(first.workerId);
   });
-  it("bounds the queue, validates identity and branch, and never exposes inputs in summary", () => {
+  it("bounds the queue, validates identity, and claims on the checked-out branch without exposing inputs", () => {
     const value = registered();
     const input = { worktree: value.worktree, workerId: value.workerId };
     for (let index = 0; index < 32; index++) changeWriter("enqueue", { ...input, requestId: `r${index}`, input: "PRIVATE_REQUEST_TEXT" });
     expect(() => changeWriter("enqueue", { ...input, requestId: "overflow", input: "PRIVATE_REQUEST_TEXT" })).toThrow(/full/);
     expect(() => changeWriter("claim", { ...input, requestId: "r0", workerId: "wrong" })).toThrow(/registered/);
     expect(JSON.stringify(readWriterSummary(value.worktree))).not.toContain("PRIVATE_REQUEST_TEXT");
-    writeFileSync(join(value.metadata, "vibe-session.json"), JSON.stringify({ worktree: value.worktree, branch: "vibe/different" }));
-    expect(() => readWriterSummary(value.worktree)).toThrow(/branch/);
+    execFileSync("git", ["-C", value.worktree, "switch", "-qc", "renamed"]);
+    expect(changeWriter("claim", { ...input, requestId: "r0" }).turn?.input).toBe("PRIVATE_REQUEST_TEXT");
+    expect(readWriterSummary(value.worktree)).toMatchObject({ branch: "renamed", activeRequestId: "r0" });
   });
   it("executes the production writer-state CLI and exports its summary API without private inputs", () => {
     const value = setup();

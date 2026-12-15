@@ -14,12 +14,17 @@ export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..
 export const VIBE_CORE_DIR = join(REPO_ROOT, "plugins", "vibe-core");
 export const BUNDLE_PIN_FILE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "vibe-core-bundle.json");
 
-/** The hook entry modules hooks/hooks.json runs, one per event. */
-export const ENTRY_FILES = Object.freeze([
+/** All registered events call this single entry module. */
+export const DISPATCH_FILE = "hooks/dispatch.mjs";
+
+/** Keep the old direct entry paths available to callers from earlier releases. */
+export const LEGACY_ENTRY_FILES = Object.freeze([
+  "hooks/post-tool-use-failure.mjs",
   "hooks/post-tool-use.mjs",
   "hooks/pre-compact.mjs",
   "hooks/pre-tool-use.mjs",
   "hooks/session-start.mjs",
+  "hooks/stop.mjs",
   "hooks/user-prompt-submit.mjs",
 ]);
 
@@ -29,7 +34,8 @@ export const THIN_FILES = Object.freeze([
   ".codex-plugin/plugin.json",
   "README.md",
   "hooks/hooks.json",
-  ...ENTRY_FILES,
+  DISPATCH_FILE,
+  ...LEGACY_ENTRY_FILES,
   "hooks/vibe-runtime.mjs",
   "shared/plugin-roots.mjs",
   "shared/vibe-install.mjs",
@@ -55,11 +61,10 @@ export const HOOK_COMMAND_STUBS = Object.freeze(["hooks/protected-write-guard.mj
  */
 export const STUB_FILES = Object.freeze([
   ...[
-    "activation-test-support", "activation", "agent-guard", "app-binary-guard", "away-protocol", "command-calls",
-    "command-segments", "context-guard", "delivery-placement-guard", "fleet-resume", "foreground-guard",
-    "hook-dispatch", "hook-session-scope", "kill-guard", "merge-guard", "pause-guard", "plugin-version-guard",
-    "pr-create-guard", "program-change", "protected-write-guard", "question-guard", "shell-safety-guard",
-    "skill-transcript", "unit-status-guard",
+    "activation-test-support", "activation", "app-binary-guard", "away-protocol", "command-calls",
+    "command-segments", "context-guard", "fleet-resume", "foreground-guard", "hook-dispatch", "hook-session-scope",
+    "kill-guard", "merge-guard", "pause-guard", "program-change", "protected-write-guard", "shell-safety-guard",
+    "skill-transcript",
   ].map((name) => `hooks/${name}.mjs`),
   ...[
     "liveness", "work-dir",

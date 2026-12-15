@@ -8,7 +8,7 @@ const LIMIT = 400;
 export const OUTCOME_LOG_LIMIT = LIMIT;
 const HEX = /^[a-f0-9]{64}$/;
 const DIRECTORY = /^\/tmp\/vibe-lane-results-([a-zA-Z0-9]{6})$/;
-const CHECKS = [
+const REQUIRED_CHECKS = [
   "workspace",
   "nonRoot",
   "ports",
@@ -25,13 +25,21 @@ const CHECKS = [
   "node24",
   "pnpm",
 ];
+// Preserve all historical V1 bit positions. Old probe records decode without the new measurement.
+const CHECKS = [...REQUIRED_CHECKS, "controlPortPairs"];
+export const INTERRUPTED_LANE = "the managed lane was killed or interrupted before it completed";
+const UNSTARTED_LANE = "the managed runner stopped before this lane started";
+const incompleteManagedLane = (diagnosis) => diagnosis === INTERRUPTED_LANE || diagnosis === UNSTARTED_LANE;
+const PORT_RANGE_DIAGNOSIS = "CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable";
 const DIAGNOSES = [
   "",
   "Chromium preflight failed",
-  "CLOUD_PORT_RANGE_UNAVAILABLE: isolated control port pairs unavailable; run on L2",
+  PORT_RANGE_DIAGNOSIS + "; use the remote heavy slot",
   "a prerequisite failed",
   "lane was not run",
   "process failed; see private stream evidence",
+  INTERRUPTED_LANE,
+  UNSTARTED_LANE,
 ];
 const STATUS = [
   "defaultDaemon",
@@ -91,7 +99,8 @@ function sets(values, keys, test) {
 }
 /** A measured NO is valid. A successful canonical probe must have actually emitted every promised field. */
 function completeProbe(checks, capabilities) {
-  if (!CHECKS.every(key=>typeof checks?.[key]==="boolean") ||
+  if (!REQUIRED_CHECKS.every(key=>typeof checks?.[key]==="boolean") ||
+      (Object.hasOwn(checks, "controlPortPairs") && typeof checks.controlPortPairs !== "boolean") ||
       !STATUS.every(key=>capabilities?.[key]==="YES" || capabilities?.[key]==="NO")) fail("incomplete canonical capability measurements");
 }
 
@@ -221,8 +230,127 @@ export function probeFailureLine(text, { bytes = FAILURES_MESSAGE_BYTES, redact 
 }
 
 export const DIAGNOSTIC_LABEL = "VIBE_VALIDATION_FAILURES";
+export const TEST_FAILURES_LABEL = "VIBE_TEST_FAILURES";
 export const DIAGNOSTIC_BYTES = 320;
 const ARTIFACT_DIAGNOSTIC_BYTES = 512 * 1024;
+const FAILURE_ROWS = 96;
+const FAILURE_FIELD_BYTES = 320;
+const FAILURE_REPORT_BYTES = 64 * 1024;
+const FAILURE_COUNT = Number.isSafeInteger;
+
+/** Accumulate named failures and summary counts without retaining a test runner's raw stream. */
+export function testFailureCollector() {
+  const named = new Map();
+  let truncated = false, detail, detailLines = 0, failed = null, total = null;
+  return {
+    add(line, clipped = false) {
+      truncated ||= clipped;
+      const text = line.trim().replace(/^(?:[\w@./-]+:){2,4}\s+/, "").replace(/^(?:ℹ|#)\s+/, "");
+      const vitest = /^Tests\s+(?:(\d+) failed\b.*)?\((\d+)\)\s*$/.exec(text);
+      const node = /^(tests|fail)\s+(\d+)$/.exec(text);
+      const pytest = /^=+\s+(.*)\s+in [\d.]+s\s+=+$/.exec(text);
+      if (vitest) { failed = Number(vitest[1] ?? 0); total = Number(vitest[2]); }
+      else if (node) { if (node[1] === "fail") failed = Number(node[2]); else total = Number(node[2]); }
+      else if (pytest) {
+        const counts = [...pytest[1].matchAll(/(\d+)\s+(failed|errors?|passed|skipped|xfailed|xpassed|deselected)\b/g)];
+        if (counts.length) {
+          failed = counts.filter(([, , kind]) => /^(?:failed|errors?)$/.test(kind)).reduce((sum, [, value]) => sum + Number(value), 0);
+          total = counts.filter(([, , kind]) => kind !== "deselected").reduce((sum, [, value]) => sum + Number(value), 0);
+        }
+      }
+      const match = /^(?:FAILED|ERROR)\s+(\S+(?:::\S+)+)(?: - (.*))?$/.exec(text) ??
+        /^(?:FAIL\s+|✖\s+(?!failing tests:|\d+\b)|not ok \d+ - |\d+\) (?=\[))(.+?)(?: \([\d.]+m?s\))?$/.exec(text) ??
+        /^×\s+(.+?)(?:\s+[\d.]+m?s)?$/.exec(text);
+      if (match) {
+        const test = truncateDiagnostic(match[1], FAILURE_FIELD_BYTES);
+        truncated ||= test !== match[1];
+        detail = named.get(test);
+        detailLines = 0;
+        if (!detail && named.size === FAILURE_ROWS) { truncated = true; return; }
+        if (!detail) { detail = { test }; named.set(test, detail); }
+        if (match[2]) detail.error = truncateDiagnostic(match[2], FAILURE_FIELD_BYTES);
+      } else if (detail && !detail.error && detailLines++ < 24 && /^(?:[\w.]*Error\b|AssertionError\b|E\s{2,}\S|error:|message:)/i.test(text)) {
+        detail.error = truncateDiagnostic(text, FAILURE_FIELD_BYTES);
+        truncated ||= detail.error !== text;
+      }
+    },
+    report() { return { failed, total, truncated, failures: [...named.values()] }; },
+  };
+}
+
+/** Merge the lane's streams and keep the richer fully qualified names when a runner repeats a case. */
+export function mergeTestFailures(reports, partial) {
+  const rows = new Map();
+  const counts = { failed: null, total: null };
+  for (const report of reports) {
+    if (!report) continue;
+    for (const key of ["failed", "total"]) if (report[key] !== null) counts[key] = Math.max(counts[key] ?? 0, report[key]);
+    for (const item of report.failures) if (item.error || !rows.has(item.test)) rows.set(item.test, item);
+  }
+  for (const qualified of rows.keys()) {
+    const last = qualified.split(" > ").at(-1);
+    if (last !== qualified) rows.delete(last);
+  }
+  if (!rows.size && !counts.failed && !reports.some(report => report?.truncated)) return null;
+  const truncated = reports.some(report => report?.truncated) || rows.size > FAILURE_ROWS || (counts.failed ?? 0) > rows.size;
+  return { ...counts, failed: counts.failed ?? (truncated ? null : rows.size), partial, truncated, failures: [...rows.values()].slice(0, FAILURE_ROWS) };
+}
+
+/** Keep lane counts even when report transport can carry only a prefix of the named failures. */
+export function boundedTestFailures(value, maxBytes = FAILURE_REPORT_BYTES) {
+  const reports = {};
+  let remaining = maxBytes - 2;
+  const entries = Object.entries(value ?? {}).filter(([key, lane]) => /^lane\d{1,5}$/.test(key) && Array.isArray(lane?.failures));
+  for (const [key, lane] of entries) {
+    const count = (n) => FAILURE_COUNT(n) && n >= 0 ? n : null;
+    const row = { failed: count(lane.failed), total: count(lane.total), partial: lane.partial === true,
+      truncated: lane.truncated === true || lane.failures.length > FAILURE_ROWS, failures: [] };
+    const room = Math.floor(remaining / (entries.length - Object.keys(reports).length));
+    const size = () => Buffer.byteLength(JSON.stringify({ [key]: row })) - 1;
+    if (size() > room) continue;
+    for (const item of lane.failures.slice(0, FAILURE_ROWS)) {
+      if (typeof item?.test !== "string" || !item.test.trim()) continue;
+      const clean = (s) => truncateDiagnostic(boundedDiagnostic(s), FAILURE_FIELD_BYTES);
+      row.failures.push({ test: clean(item.test), ...(typeof item.error === "string" ? { error: clean(item.error) } : {}) });
+      if (size() > room) { row.failures.pop(); row.truncated = true; break; }
+    }
+    remaining -= size();
+    reports[key] = row;
+  }
+  return reports;
+}
+
+/** Keep only numeric counts and bounded names/errors from the Playwright JSON report. */
+export function boundedPlaywrightReports(value) {
+  const slots = Object.entries(value ?? {}).filter(([key]) => /^lane\d{1,5}$/.test(key));
+  const reports = {};
+  for (const position of [0, 1]) {
+    const selected = Object.fromEntries(slots.flatMap(([key, entries]) => entries?.[position] ? [[key, entries[position]]] : []));
+    for (const [key, report] of Object.entries(boundedTestFailures(selected))) {
+      reports[key] ??= [null, null];
+      reports[key][position] = report;
+    }
+  }
+  return reports;
+}
+
+/** Bind a bounded supplementary log line to the exact inline machine record. */
+export function inlineTestFailureLine(reports, encoded, budget = 900) {
+  const prefix = `${TEST_FAILURES_LABEL} ${createHash("sha256").update(encoded).digest("hex")} `;
+  const compact = boundedTestFailures(reports, Math.floor((budget - prefix.length) * 3 / 4));
+  return Object.keys(compact).length ? prefix + Buffer.from(JSON.stringify(compact)).toString("base64url") : "";
+}
+
+function readInlineTestFailures(log, encoded) {
+  const id = createHash("sha256").update(encoded).digest("hex");
+  const attachment = new RegExp(`(?<![A-Za-z0-9_])${TEST_FAILURES_LABEL} ${id} ([A-Za-z0-9_-]+)`, "g");
+  for (const [, packed] of String(log ?? "").matchAll(attachment)) {
+    if (packed.length > 1800) continue;
+    const reports = boundedTestFailures(jsonValueAt(Buffer.from(packed, "base64url").toString("utf8"), 0));
+    if (Object.keys(reports).length) return reports;
+  }
+  return {};
+}
 
 /** Values to redact even when a command prints a secret without its variable name. */
 export function diagnosticSecrets(env = process.env) {
@@ -231,11 +359,23 @@ export function diagnosticSecrets(env = process.env) {
     .map(([, value]) => value))].sort((a, b) => b.length - a.length);
 }
 
+function cleanDiagnostic(value, secrets) {
+  const plain = String(value ?? "").replace(/\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+  return redactSecrets(secrets.reduce((text, secret) => text.replaceAll(secret, "<redacted>"), plain));
+}
+
 /** Redact before truncating so a clipped token never becomes an unrecognized secret. */
-export function boundedDiagnostic(value, secrets = []) {
-  const plain = String(value ?? "").replace(/\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]/g, "");
-  const clean = redactSecrets(secrets.reduce((text, secret) => text.replaceAll(secret, "<redacted>"), plain));
-  return truncateDiagnostic(clean, DIAGNOSTIC_BYTES);
+export function boundedDiagnostic(value, secrets = [], limit = DIAGNOSTIC_BYTES) {
+  return truncateDiagnostic(cleanDiagnostic(value, secrets).replaceAll("\r", ""), limit);
+}
+
+/** Quote received scalar values so empty strings and stray whitespace remain distinguishable. */
+export function outcomeDiagnosticValue(value, secrets = diagnosticSecrets()) {
+  if (typeof value !== "string")
+    return value === undefined ? "<missing>" : value === null ? "null" : "<" + typeof value + ">";
+  const quoted = JSON.stringify(cleanDiagnostic(value, secrets));
+  if (Buffer.byteLength(quoted) <= 152) return quoted;
+  return truncateDiagnostic(quoted, 148) + '…"';
 }
 
 /** Shorten a redacted channel at a UTF-8 character boundary. */
@@ -338,6 +478,7 @@ export function encodeOutcomes({ key, commit, host, repository, directory, lanes
     if(index===probe && lane.exitCode===0) completeProbe(lane.checks,lane.capabilities);
     if (lane.exitCode !== null && (!Number.isInteger(lane.exitCode) || lane.exitCode < 0 || lane.exitCode > 255))
       fail("has an invalid process status");
+    if (lane.exitCode !== null && incompleteManagedLane(lane.diagnosis)) fail("cannot assign a process exit to an interrupted managed lane");
     bytes.writeUInt16BE(lane.exitCode === null ? 256 : lane.exitCode, at);
     at += 2;
     for (const channel of ["stdout", "stderr"]) {
@@ -357,7 +498,9 @@ export function encodeOutcomes({ key, commit, host, repository, directory, lanes
     );
     bytes[at++] = observed;
     bytes[at++] = positive;
-    const diagnosis = DIAGNOSES.indexOf(lane.diagnosis);
+    // Preserve the V1 diagnosis index for hosts still emitting the original routing suffix.
+    const portRange = typeof lane.diagnosis === "string" && lane.diagnosis.startsWith(PORT_RANGE_DIAGNOSIS);
+    const diagnosis = portRange ? 2 : DIAGNOSES.indexOf(lane.diagnosis);
     bytes[at++] = diagnosis > 0 ? diagnosis : lane.exitCode === 0 ? 0 : lane.exitCode === null ? 4 : 5;
     const frozen = lane.frozen;
     bytes[at++] = frozen?.verdict ?? 0;
@@ -419,6 +562,7 @@ export function decodeOutcomes(encoded, { key, commit, repository, names, probe,
     if(index===probe && status===0) completeProbe(checks,measured);
     const diagnosis = DIAGNOSES[take(1)[0]];
     if (diagnosis === undefined) fail("contains an unknown diagnosis");
+    if (status !== 256 && incompleteManagedLane(diagnosis)) fail("cannot assign a process exit to an interrupted managed lane");
     const verdict = take(1)[0],
       files = take(4).readUInt32BE(),
       stories = take(4).readUInt32BE(),
@@ -449,7 +593,7 @@ export function decodeOutcomes(encoded, { key, commit, repository, names, probe,
     return {
       name,
       exitCode: status === 256 ? null : status,
-      ...(status === 256 ? { notRun: "machine recorded no process exit" } : {}),
+      ...(status === 256 ? { notRun: incompleteManagedLane(diagnosis) ? diagnosis : "machine recorded no process exit" } : {}),
       ...(combined.includes(index) && status!==256
         ? {combinedOutput:{...privateStreams.stdout,file:directory+"/"+index+".combined"}}
         : {privateStreams}),
@@ -482,14 +626,33 @@ export function outcomeRecords(log, marker) {
 }
 export const ARTIFACT_MARKER = "VIBE_OUTCOME_ARTIFACT";
 export const PUBLICATION_MARKER = "VIBE_OUTCOME_PUBLICATION";
+export const PUBLICATION_DETAIL_BYTES = 380;
 export const MISSING_RESULT_BRANCH = "VIBE_RESULT_BRANCH_MISSING";
+const publicationPattern = () =>
+  new RegExp(`\\b${PUBLICATION_MARKER} (push-denied|push-failed|publication-failed)\\b`, "g");
+
+/** The reporter's recorded reason code, including from logs written by older reporters. */
+export const publicationFailure = (log) => publicationPattern().exec(String(log ?? ""))?.[1];
+
+function publicationDetail(log, code) {
+  const text = String(log ?? "");
+  for (const match of text.matchAll(publicationPattern())) {
+    if (match[1] !== code) continue;
+    const start = match.index + match[0].length + 1;
+    if (text[start] !== '"') continue;
+    const detail = jsonValueAt(text.slice(start, start + 1700), 0);
+    if (typeof detail === "string") return boundedDiagnostic(detail, diagnosticSecrets(), PUBLICATION_DETAIL_BYTES);
+  }
+  return "";
+}
+
 export function artifactPointer(log, request) {
   // A plain word the agent writes after the marker in prose ("VIBE_OUTCOME_ARTIFACT recorded") is not a second
   // pointer; anything else that is not one exact commit:sha256 pair still refuses.
   const all = outcomeRecords(log, ARTIFACT_MARKER).filter((record) => !/^[A-Za-z]+\.?$/.test(record)),
     found = all.length === 1 && /^([0-9a-f]{40}):([0-9a-f]{64})$/.exec(all[0]);
   if (!all.length) return { path: request.resultArtifact.path, branch: request.resultArtifact.branch };
-  if (!found) fail("has no unique complete result artifact pointer");
+  if (!found) fail("has no unique complete result artifact pointer for " + outcomeArtifactTarget(request.resultArtifact));
   return {
     path: request.resultArtifact.path,
     branch: request.resultArtifact.branch,
@@ -497,24 +660,43 @@ export function artifactPointer(log, request) {
     sha256: found[2],
   };
 }
-export function checkOutcomeArtifact(request) {
-  if (request.resultArtifact?.kind !== undefined && !outcomeArtifact(request))
-    fail("has an unsupported resultArtifact kind");
-  if (!outcomeArtifact(request)) return;
+/** Bounded, redacted ref and path for both preflight and publication errors. */
+export function outcomeArtifactTarget({ branch, path } = {}) {
+  const secrets = diagnosticSecrets();
+  return `branch=${outcomeDiagnosticValue(branch, secrets)} path=${outcomeDiagnosticValue(path, secrets)}`;
+}
+
+/** Validate the exact result ref and path before Git can write anything. */
+export function checkOutcomeArtifact({ resultArtifact }, { required = false } = {}) {
+  if (!outcomeArtifact({ resultArtifact })) {
+    if (required || resultArtifact?.kind !== undefined)
+      fail("has an unsupported resultArtifact kind " + outcomeDiagnosticValue(resultArtifact?.kind) +
+        " for " + outcomeArtifactTarget(resultArtifact ?? undefined));
+    return;
+  }
+  const { branch, path } = resultArtifact;
   if (
-    !/^\.vibe-validation-outcomes-[a-f0-9]{8,64}\.json$/.test(request.resultArtifact.path) ||
-    !/^vibe-validation-results\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/.test(request.resultArtifact.branch)
+    typeof path !== "string" || !/^\.vibe-validation-outcomes-[a-f0-9]{8,64}\.json$/.test(path) ||
+    typeof branch !== "string" || !/^vibe-validation-results\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/.test(branch)
   )
-    fail(
-      "needs an owned vibe-validation-results/<fresh-name> branch and .vibe-validation-outcomes-<8–64 hex digits>.json path",
-    );
+    fail("received " + outcomeArtifactTarget(resultArtifact) +
+      "; needs an owned vibe-validation-results/<fresh-name> branch and .vibe-validation-outcomes-<8–64 hex digits>.json path");
 }
 export const outcomeArtifact = (request) => request.resultArtifact?.kind === "validation-outcomes";
 
+/** Some published machine outcomes use the full validation request key as their JSON filename. */
+export function matchesOutcomePath(requested, published, requestKey) {
+  return typeof published === "string" && (published === requested || (HEX.test(requestKey ?? "") && published === `${requestKey}.json`));
+}
+
+/** Read records of the expected width, discarding prose and clipped copies before identity verification. */
+export function inlineOutcomeRecords(log, laneCount) {
+  const size = outcomeTransportBytes(laneCount) - MARKER.length;
+  return outcomeRecords(log, OUTCOMES_MARKER).filter((record) => record.length === size);
+}
+
 function inlineOutcome(log, context) {
-  // Exact width discards prose and clipped copies. The decoder still verifies the request identity and all lanes.
-  const size = 4 * Math.ceil((HEADER + LANE * (context?.names?.length ?? 0)) / 3);
-  const records = outcomeRecords(log, OUTCOMES_MARKER).filter((record) => record.length === size);
+  const records = inlineOutcomeRecords(log, context?.names?.length ?? 0);
   if (!records.length) return null;
   if (records.length !== 1 || MARKER.length + records[0].length > LIMIT) fail("has conflicting or oversized inline evidence");
   return records[0];
@@ -522,39 +704,42 @@ function inlineOutcome(log, context) {
 
 /** A missing branch can use a complete inline outcome for this request. Other fetch and integrity errors still refuse. */
 export function readOutcomeReport(log, request, context, artifactReader) {
-  let encoded, artifact, diagnostics;
+  let encoded;
   if (outcomeArtifact(request)) {
-    artifact = artifactPointer(log, request);
+    let artifact = artifactPointer(log, request);
     let fetched;
     try {
-      fetched = artifactReader(request, artifact);
+      fetched = artifactReader(request, artifact, { requestKey: context.key });
     } catch (error) {
       if (error.code !== MISSING_RESULT_BRANCH) throw error;
       encoded = outcomeTransportBytes(context.names.length) <= LIMIT ? inlineOutcome(log, context) : null;
-      if (encoded) return { ...decodeOutcomes(encoded, context), diagnostics: readDiagnosticLine(log, encoded) };
-      const publication = String(log ?? "").match(new RegExp(`\\b${PUBLICATION_MARKER} (push-denied|push-failed|publication-failed)\\b`))?.[1];
+      if (encoded) return { ...decodeOutcomes(encoded, context), diagnostics: readDiagnosticLine(log, encoded), testFailures: readInlineTestFailures(log, encoded) };
+      const publication = publicationFailure(log);
       const reason = {
         "push-denied": "the cloud session's Git push was denied",
         "push-failed": "the cloud session's Git push failed or could not be verified",
         "publication-failed": "the cloud session's reporter stopped while preparing the result branch",
       }[publication] ?? (artifact.commit ? "the cloud session reported publication, but the result branch is now missing"
         : "the cloud session returned no publication record. The publication step may have been skipped or interrupted");
-      throw Object.assign(new Error(`cloud validation result branch ${artifact.branch} is missing: ${reason}. No complete inline outcome was returned.`),
-        { code: MISSING_RESULT_BRANCH });
+      const detail = publicationDetail(log, publication);
+      throw Object.assign(new Error(`cloud validation result branch ${artifact.branch} is missing: ${detail || reason}. No complete inline outcome was returned.`),
+        { code: MISSING_RESULT_BRANCH, missingPublication: !publication && !artifact.commit });
     }
     const stored = fetched?.result;
     artifact = {
       ...artifact,
+      path: fetched?.path ?? artifact.path,
       commit: fetched?.commit ?? artifact.commit,
       sha256: fetched?.sha256 ?? artifact.sha256,
     };
-    if (!stored || Object.keys(stored).some((key) => !["diagnostics", "encoded", "version"].includes(key)) || stored.version !== 1)
-      fail("artifact is not an allowlisted versioned report");
+    if (!stored || Object.keys(stored).some((key) => !["diagnostics", "encoded", "playwrightReports", "testFailures", "version"].includes(key)) || stored.version !== 1)
+      fail("artifact is not an allowlisted versioned report for " + outcomeArtifactTarget(artifact));
     encoded = stored.encoded;
-    diagnostics = boundedDiagnostics(stored.diagnostics);
+    return { ...decodeOutcomes(encoded, context), diagnostics: boundedDiagnostics(stored.diagnostics),
+      testFailures: boundedTestFailures(stored.testFailures), playwrightReports: boundedPlaywrightReports(stored.playwrightReports), artifact };
   } else {
     encoded = inlineOutcome(log, context);
     if (!encoded) return null;
   }
-  return { ...decodeOutcomes(encoded, context), diagnostics: diagnostics ?? readDiagnosticLine(log, encoded), ...(artifact ? { artifact } : {}) };
+  return { ...decodeOutcomes(encoded, context), diagnostics: readDiagnosticLine(log, encoded), testFailures: readInlineTestFailures(log, encoded) };
 }

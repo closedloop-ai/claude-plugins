@@ -10,8 +10,8 @@
 // run bind to the source they ran on by tree, the way review receipts do, so
 // committing that tree keeps them. A mutation proof holds until its own test or
 // the code it tests changes (operator ruling, 2026-12-01). Which changed cases need one is proof-scope.mjs's rule
-// (operator rulings, 2026-12-01 and 2026-12-02). The handoff gate, its PR-create read side and the fleet push-check
-// refuse through proofGateProblems (a non-vibe row: bodyCommandProblems); the
+// (operator rulings, 2026-12-01 and 2026-12-02). The handoff gate and its PR-create read side
+// use proofGateProblems. The
 // review launch refuses a session with no flag-keys record through
 // flag-keys.mjs's flagKeysBeforeReviewProblem.
 //
@@ -33,7 +33,7 @@
 //   proof-receipts.mjs refresh   --worktree <wt>   (reruns every recorded command and expired mutant on the current source)
 //   proof-receipts.mjs inventory --worktree <wt>   (writes the decision table's Mutant Inventory from the mutation log)
 //   proof-receipts.mjs show      --worktree <wt>
-//   proof-receipts.mjs check     --worktree <wt> --base <sha> --body <file> --ticket <file> [--member <file> ...] [--runs <file>] [--head <sha>] [--pushed <sha> (push-check only)]
+//   proof-receipts.mjs check     --worktree <wt> --base <sha> --body <file> --ticket <file> [--member <file> ...] [--runs <file>] [--head <sha>]
 // Every command prints one JSON object; a refusal exits 1.
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -41,17 +41,17 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { absoluteGitDir, readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
+import { absoluteGitDir, git, readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
 import { acceptanceProblem, acceptanceRecord } from "./proof-acceptance.mjs";
 import { committedSourceIdentity, sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { evidenceFingerprint } from "./handoff-evidence.mjs";
 import { addedLineNumbers, caseDependencies, caseFailed, caseText, changedTestCases, mutantInventoryRows, operatorCommands, unreadableTest, withMutantInventory } from "./proof-parsers.mjs";
 import { localPlanPaths, sessionDecisionTable } from "../../vibe/scripts/session-artifact-paths.mjs";
-import { isCollectedTestFile, isTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
+import { isCollectedTestFile, isSnapshot, isTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
 import { flagKeyProblems } from "../../../skills/vibe/scripts/flag-keys.mjs";
 import { testIntegrityCandidates, testIntegrityProblems } from "../../../skills/handoff/scripts/test-integrity.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
-import { acceptedSnapshots, outsideCutoff, ProofExemption, proofExemptions, skipsCase } from "./proof-scope.mjs";
+import { acceptedSnapshots, outsideCutoff, ProofExemption, proofExemptions } from "./proof-scope.mjs";
 
 const RECEIPT_FILE = "vibe-proof-receipt.json";
 const KINDS = new Set(["bug-fix", "feature"]);
@@ -348,6 +348,14 @@ function editHashes({ find, replace, findSha256, replaceSha256 }) {
   return [typeof find === "string" ? sha256(find) : findSha256, typeof replace === "string" ? sha256(replace) : replaceSha256];
 }
 
+/** Test support can be the code under test when it is part of the session's own diff. */
+function changedTestSupport(worktree, target) {
+  const recordedBase = readSessionRecord(worktree)?.baseCommit;
+  if (!recordedBase) return false;
+  const base = git(worktree, ["merge-base", "--", "HEAD", recordedBase]);
+  return changedFiles(worktree, base, null, target).files.includes(target);
+}
+
 /**
  * Run one named mutation of the code under test and restore it, appending the run to the mutation log with its outcome
  * (killed, survived, unattributed, or restore-failed when the test does not pass once restored) and everything needed to replay it. Returns the outcome and the proof entry it
@@ -357,7 +365,10 @@ function runMutant(worktree, { path: testPath, case: caseName, target, mutation,
   const file = repoPath(testPath, "path");
   const code = repoPath(target, "target");
   if (!isTestFile(file) && !isCollectedTestFile(file)) throw new Error(`${file} is not a test file`);
-  if (code === file || isTestFile(code) || isCollectedTestFile(code)) throw new Error("mutate the code under test, not the test");
+  if (code === file || isCollectedTestFile(code) || isSnapshot(code)
+      || (isTestFile(code) && !changedTestSupport(worktree, code))) {
+    throw new Error("mutate the code under test, not the test; test support is eligible only when changed in this session");
+  }
   const named = { case: required(caseName, "case"), mutation: required(mutation, "mutation"), command: required(command, "command") };
   if (typeof find !== "string" || !find || typeof replace !== "string" || find === replace) throw new Error("find and replace must be different, non-empty text");
   const authoring = authoringRecord(worktree, { request, grant, authoring: saved });
@@ -496,13 +507,14 @@ function sourceBytes(worktree, head, file) {
 }
 
 /** Files changed against `base` (at `head`, or in the worktree with its untracked files), deletions left out, with a reader for each. */
-function changedFiles(worktree, base, head) {
+function changedFiles(worktree, base, head, file) {
   const git = (...args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const range = head ? [base, head] : [base];
-  const entries = git("diff", "--name-status", "-z", "--no-renames", ...range).split("\0").filter(Boolean);
+  const scope = file ? ["--", `:(literal)${file}`] : [];
+  const entries = git("diff", "--name-status", "-z", "--no-renames", ...range, ...scope).split("\0").filter(Boolean);
   const tracked = [];
   for (let index = 0; index < entries.length; index += 2) if (entries[index] !== "D") tracked.push(entries[index + 1]);
-  const untracked = head ? [] : git("ls-files", "--others", "--exclude-standard", "-z").split("\0").filter(Boolean);
+  const untracked = head ? [] : git("ls-files", "--others", "--exclude-standard", "-z", ...scope).split("\0").filter(Boolean);
   return { git, range, files: [...tracked, ...untracked], untracked, read: (file) => sourceBytes(worktree, head, file).toString("utf8") };
 }
 
@@ -583,7 +595,7 @@ function testProofProblems(worktree, base, head, receipt, current, runs, view, s
     const { cases, fileLevel } = changes;
     for (const name of cases) {
       const exemption = exempt.testCase(file, source, name);
-      if (skipsCase(exemption) || substitutes(file, name)) continue;
+      if (outsideCutoff(exemption) || substitutes(file, name)) continue;
       const proof = receipt.mutations.find((entry) => entry.path === file && entry.case === name);
       const label = `test ${file} case "${name}"`;
       if (exemption === ProofExemption.Passed) {
@@ -599,7 +611,7 @@ function testProofProblems(worktree, base, head, receipt, current, runs, view, s
     if (!fileLevel || cases.length) continue;
     const exemption = exempt.fileLevel(file, source);
     const fileProofs = receipt.mutations.filter((proof) => proof.path === file);
-    if (skipsCase(exemption) || (exemption === ProofExemption.Passed && !fileProofs.length)) continue;
+    if (outsideCutoff(exemption) || (exemption === ProofExemption.Passed && !fileProofs.length)) continue;
     if (exemption === ProofExemption.Passed ? !fileProofs.some(holds) : !fileProofs.some((proof) => holds(proof) && authored(proof) && loggedProof(receipt, proof, view))) {
       problems.push(`test ${file} changed outside any case and has no mutation proof that still holds with its test-authoring record (proof-receipts.mjs mutation)`);
     }
@@ -715,10 +727,8 @@ const quotedIn = (entry) => entry.in ?? "ticket";
  * or a session plan that classifies the work as one) without a reproduction or accepted reason, an operator command
  * in the body, the ticket or a changed runbook without a matching passing run, and an added or changed test without a
  * mutation proof. Diff-scoped checks start at the common ancestor with the base
- * branch. With `head` the committed tree is checked (fleet push-check);
- * otherwise the worktree's current source is checked. `accepted` names the heads
- * whose cases the gate already accepted ({ pushed, passed }: proof-scope.mjs).
- * Only push-check passes a pushed head. Every path uses the ruling cutoff for missing inventory runs.
+ * branch. With `head` the committed tree is checked. Otherwise the check reads the worktree.
+ * `accepted.passed` names heads that already passed the handoff gate.
  */
 export function proofGateProblems(worktree, { base, head, bodyText = "", ticketText: suppliedTicket, runs = {}, accepted = {} } = {}) {
   const record = readSessionRecord(worktree);
@@ -765,26 +775,10 @@ function commandProblems(receipt, commands, current, ticket) {
   return problems;
 }
 
-/** The push-check form for a row that is not a vibe session: only the PR body's commands, against the head's committed tree. */
-export function bodyCommandProblems(worktree, { head, bodyText }) {
-  const fullHead = execFileSync("git", ["-C", worktree, "rev-parse", "--verify", "--end-of-options", `${head}^{commit}`], { encoding: "utf8" }).trim();
-  return commandProblems(readProofReceipt(worktree), found(operatorCommands(bodyText), "body"), committedSourceIdentity(worktree, fullHead), null);
-}
-
 /** The ticket text the proof gate reads: the session ticket's body and each member ticket's, or null when no ticket file was given. */
 export function proofTicketText(ticketFile, memberFiles = []) {
   if (!ticketFile) return null;
   return [ticketFile, ...memberFiles].map((file) => readFileSync(file, "utf8")).join("\n\n");
-}
-
-/** The push-check form: the head's committed tree, with the body, tickets and runs the handoff gate witness bound when no body is given. */
-export function pushReadyProofProblems(worktree, { base, head, bodyFile, witness, pushed = [] }) {
-  const evidence = witness && existsSync(witness) ? JSON.parse(readFileSync(witness, "utf8")).evidence ?? {} : {};
-  const read = (file) => file && existsSync(file) ? readFileSync(file, "utf8") : "";
-  const ticketFile = evidence.ticket?.path && existsSync(evidence.ticket.path) ? evidence.ticket.path : null;
-  return proofGateProblems(worktree, { base, head, bodyText: read(bodyFile ?? evidence.body?.path),
-    ticketText: proofTicketText(ticketFile, (evidence.members ?? []).map((saved) => saved.path)), runs: JSON.parse(read(evidence.runs?.path) || "{}"),
-    accepted: { pushed, passed: passedGateHeads(worktree) } });
 }
 
 /** The last head that passed the handoff gate, as a list for `accepted.passed`; empty when none is recorded. */
@@ -806,7 +800,7 @@ if (isEntryPoint(import.meta.url)) {
   const { values } = parseArgs({ args: process.argv.slice(3), options: { ...Object.fromEntries(["worktree", "kind", "source", "parent", "surface", "data", "steps",
     "parent-evidence", "fix-evidence", "parent-command", "fix-command", "missing", "reason", "by", "run", "timeout", "path", "case", "target", "mutation",
     "find", "replace", "command", "request", "grant", "base", "head", "body", "ticket", "runs", "ruling", "for", "in"].map((name) => [name, { type: "string" }])),
-    member: { type: "string", multiple: true }, pushed: { type: "string", multiple: true } } });
+    member: { type: "string", multiple: true } } });
   try {
     const worktree = required(values.worktree, "--worktree");
     const timeoutSeconds = values.timeout ? Number(values.timeout) : undefined;
@@ -828,7 +822,7 @@ if (isEntryPoint(import.meta.url)) {
       check: () => {
         const problems = proofGateProblems(worktree, { base: required(values.base, "--base"), head: values.head, bodyText: read(values.body),
           ticketText: proofTicketText(values.ticket, values.member ?? []), runs: values.runs ? JSON.parse(read(values.runs)) : {},
-          accepted: { pushed: values.pushed ?? [], passed: passedGateHeads(worktree) } });
+          accepted: { passed: passedGateHeads(worktree) } });
         return { ok: problems.length === 0, problems };
       },
     };

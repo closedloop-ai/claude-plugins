@@ -10,11 +10,13 @@
 // under main-sync's own per-command preamble, and prints one `EXACT-TREE-REPORT <json>` line. The
 // owned `vibe-sessions.mjs main-sync-record-remote` action launches the fleet transport and captures it directly.
 // The logic lives in the main-sync bundle (tools/vibe-workers/src/main-sync-exact-tree.ts); this is its command line.
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { isEntryPoint } from '../../../shared/plugin-roots.mjs';
-import { exactTreeLeadProvider, exactTreeReport, exactTreeRequest, gitLines, reportLine, requestArgument } from '../../vibe/scripts/dist/main-sync.mjs';
+import { exactTreeLeadProvider, exactTreeReport, exactTreeRequest, gitLines, prepareExactTreeCloudInputs, pristineInputReport, reportLine, requestArgument } from '../../vibe/scripts/dist/main-sync.mjs';
 import { parseLeadBinding, useLeadBinding } from '../../../lib/vibe/scripts/provider.mjs';
+import { redactSecrets } from '../../../lib/vibe/scripts/cloud-redaction.mjs';
 
 if (isEntryPoint(import.meta.url)) {
   try {
@@ -24,12 +26,28 @@ if (isEntryPoint(import.meta.url)) {
     const command = positionals.join(' ');
     if (command === 'request' && values.worktree && values.witness && !values.request && !values['request-base64']) {
       console.log(requestArgument(exactTreeRequest(gitLines(values.worktree, ['rev-parse', '--absolute-git-dir'])[0], JSON.parse(values.witness))));
-    } else if (command === 'main-sync' && !values.worktree && !values.witness && Boolean(values.request) !== Boolean(values['request-base64'])) {
+    } else if (command === 'main-sync-inputs' && values['request-base64'] && !values.worktree && !values.witness && !values.request) {
+      const { request, leadProvider } = JSON.parse(Buffer.from(values['request-base64'], 'base64').toString('utf8'));
+      useLeadBinding(parseLeadBinding(JSON.stringify(leadProvider)));
+      console.log(`PRISTINE-INPUT-REPORT ${JSON.stringify(pristineInputReport(process.cwd(), request))}`);
+    } else if (['main-sync', 'main-sync-artifact', 'main-sync-cloud-inputs'].includes(command) && !values.worktree && !values.witness && Boolean(values.request) !== Boolean(values['request-base64'])) {
       const text = values.request ? readFileSync(values.request, 'utf8') : Buffer.from(values['request-base64'], 'base64').toString('utf8');
       const request = JSON.parse(text);
       const binding = exactTreeLeadProvider(request);
       if (binding) useLeadBinding(parseLeadBinding(JSON.stringify(binding)));
-      console.log(reportLine(exactTreeReport(request, { dir: process.cwd() })));
+      if (command === 'main-sync-cloud-inputs') prepareExactTreeCloudInputs(request, process.cwd());
+      else if (command === 'main-sync') console.log(reportLine(exactTreeReport(request, { dir: process.cwd() })));
+      else {
+        const report = exactTreeReport(request, { dir: process.cwd() });
+        const failure = report.validation.commands.find(row => row.exitCode !== 0);
+        report.validation.commands = report.validation.commands.map(row => {
+          const logText = redactSecrets(row.logText).slice(-2000);
+          return { ...row, logText, sha256: createHash('sha256').update(logText).digest('hex') };
+        });
+        writeFileSync('vibe-main-sync-report.json', JSON.stringify(report), { mode: 0o600, flag: 'wx' });
+        console.log('main-sync report saved for the exact validation witness');
+        if (failure) throw new Error(`main-sync check failed with exit ${failure.exitCode}: ${failure.argv.join(' ')}`);
+      }
     } else {
       throw new Error(usage);
     }

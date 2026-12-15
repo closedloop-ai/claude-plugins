@@ -1,0 +1,871 @@
+{
+ "schema": 1,
+ "entries": [
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/chat-binding.mjs:07796c0c8045",
+   "class": "ALLOWED-SAFETY",
+   "reason": "A live binding belongs to another chat. A takeover must explicitly transfer ownership."
+  },
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/fleet-home.mjs:1f234bc844e1",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Propagates a fleet migration collision that could overwrite the other program state."
+  },
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/scratch-cleanup.mjs:071060564858",
+   "class": "ALLOWED-SAFETY",
+   "reason": "A lease carried from the same host would give two processes custody of one scratch area."
+  },
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/scratch-cleanup.mjs:1bb14f2266b8",
+   "class": "ALLOWED-SAFETY",
+   "reason": "An invalid lease host ID cannot prove exclusive custody."
+  },
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/scratch-cleanup.mjs:851e015d1a1d",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Without the local host identity, lease transfer cannot distinguish source and destination."
+  },
+  {
+   "key": "plugins/vibe/lib/fleet-orchestrator/scripts/scratch-cleanup.mjs:a6f7b993fd91",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The live carried lease must match the scratch owner and ticket and come from another host."
+  },
+  {
+   "key": "plugins/vibe/lib/handoff/scripts/proof-acceptance.mjs:cf5e0cf93752",
+   "class": "USAGE",
+   "reason": "argument shape of --ruling"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-account-pin.mjs:5b17c3b1a35d",
+   "class": "ERROR",
+   "reason": "the child `claude auth status` failed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:18a9159a4ca1",
+   "class": "ALLOWED-SAFETY",
+   "reason": "An unexpected connector set exposes access outside the explicit allowlist."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:42b047d4ff93",
+   "class": "ERROR",
+   "reason": "rethrow"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:5b366484663e",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The routine service did not attach the approved connector, so dispatch cannot use the requested connector set."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:93391907704b",
+   "class": "ERROR",
+   "reason": "routine pool busy: resource unavailable, retried by the caller"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:c839b9fed044",
+   "class": "ALLOWED-SAFETY",
+   "reason": "A failed clear could leave old connectors attached to the run."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-admission.mjs:abfe0dcfdaf0",
+   "class": "ALLOWED-SAFETY",
+   "reason": "A different admission token means launch metadata would overwrite another request."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-admission.mjs:abfe0dcfdaf0#2",
+   "class": "ALLOWED-SAFETY",
+   "reason": "A different admission token means rollback would release or rewrite another request."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-report.mjs:b079e15b9c86",
+   "class": "ERROR",
+   "reason": "the cloud result payload cannot be parsed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-report.mjs:e98890a08c79",
+   "class": "ALLOWED-SAFETY",
+   "reason": "A lane chunk for another commit must never enter this receipt."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-report.mjs:f3b36aa5c1dd",
+   "class": "ERROR",
+   "reason": "Duplicate or inconsistent chunks cannot establish which byte sequence is the lane result."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-report.mjs:f7e63768f7eb",
+   "class": "ERROR",
+   "reason": "the cloud result payload cannot be parsed"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:0fd998d11964",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Replaying a receipt for another request would poll or import the wrong task."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:243c07158121",
+   "class": "ERROR",
+   "reason": "The tool rejected its input before the routine operation ran."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:461c63ae57ba",
+   "class": "ERROR",
+   "reason": "The Codex validation transport cannot execute this report protocol. Claude implements it."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:69e3e7cdcf1a",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The workflow request shape names a committed recipe. Caller commands conflict with that executable identity."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:6f2f69cb2fab",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The saved and requested transports have different parsing and identity contracts."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:73139462070e",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Caller values could replace protected test environment or credential inputs."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:9e76a0928620",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The report names a different lane at this position. Its outcome cannot authenticate the requested lane."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:b356dc2e1bf6",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The reported Git tree explicitly differs from the requested tree."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:da0693b4180d",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The reported validation commit differs from the exact requested commit."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-brief.mjs:17a8ada1638f",
+   "class": "ERROR",
+   "reason": "The pinned workflow runner cannot publish the legacy eval result artifact requested by this mode."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-brief.mjs:94f69d5a029b",
+   "class": "ERROR",
+   "reason": "The requested commit lacks a required executable runner file."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-brief.mjs:ddb28355894d",
+   "class": "ERROR",
+   "reason": "The requested runner differs from the inspected installed copy."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:00c3de79c6b0",
+   "class": "ERROR",
+   "reason": "Propagates a typed lane operation failure into its own lane result."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:07988d62aad7",
+   "class": "ERROR",
+   "reason": "The requested shell cannot run through the shipped runner."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:19aa6c4d16ef",
+   "class": "ERROR",
+   "reason": "The Git child process failed."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:3a3182862379",
+   "class": "ERROR",
+   "reason": "The runner cannot implement this action input and would execute a different recipe."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:5a9c269cd663",
+   "class": "ERROR",
+   "reason": "The checkout HEAD differs from the requested validation commit."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:612c07a1aa36",
+   "class": "ERROR",
+   "reason": "The lane’s required uv executable is absent."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:6b3a2bf6dfd0",
+   "class": "ERROR",
+   "reason": "The requested Node version is incompatible with the supported major-version selection."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:6ec993095645",
+   "class": "ERROR",
+   "reason": "The checkout HEAD differs from the requested validation commit."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:80d0830228bf",
+   "class": "ERROR",
+   "reason": "The actor cannot access its required temporary directory."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:84220a986b38",
+   "class": "ERROR",
+   "reason": "The step would execute outside the validation checkout."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:876550389e74",
+   "class": "ERROR",
+   "reason": "The caller does not own a private directory in which this worker can safely publish output."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:95ac2de86836",
+   "class": "ERROR",
+   "reason": "The requested Node binary is absent from the host."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:9cdfe2ab73fd",
+   "class": "ERROR",
+   "reason": "The host package repair step failed before any lane started."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:a733b75ba9d2",
+   "class": "ERROR",
+   "reason": "The lane-index or results-directory argument cannot select a runner invocation."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:a77a8d245603",
+   "class": "ERROR",
+   "reason": "The requested action has no implementation in the pinned runner."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:b52948cbb992",
+   "class": "ERROR",
+   "reason": "A false committed job condition yields no run for this lane. Other lanes proceed."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:cc5489aba584",
+   "class": "ERROR",
+   "reason": "The lane-index or results-directory argument cannot select a runner invocation."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:cea1c6a2444b",
+   "class": "ERROR",
+   "reason": "The lane refers to an unavailable pull request base in this checkout."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:d3f5bdff70fc",
+   "class": "ERROR",
+   "reason": "The requested lane needs Git history absent from the shallow checkout."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:e4f3b3fb0422",
+   "class": "ERROR",
+   "reason": "The runner cannot interpret this workflow condition."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:e6b70cd757d8",
+   "class": "ERROR",
+   "reason": "The fetched workflow ref changed, so the checkout contains a different recipe."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-workflow-runner.mjs:f731aed9464e",
+   "class": "ERROR",
+   "reason": "The host cannot perform the requested root prerequisite."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloudcheck-proof.mjs:853177fefe4d",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The remote proof ref did not resolve to the requested full SHA. Dispatch could use a different commit."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/docker-disk-admission.mjs:1b99fdf4b8c5",
+   "class": "ERROR",
+   "reason": "The backing store probe failed or cannot prove a local Docker target."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/e2e-lock.mjs:83abdf5df590",
+   "class": "USAGE",
+   "reason": "unknown action"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/owned-docker.mjs:9b757520faa9",
+   "class": "ALLOWED-SAFETY",
+   "reason": "cleanup removes only Docker resources this session recorded (safety)"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/owned-state.mjs:1ea8ebb81f0e",
+   "class": "ERROR",
+   "reason": "misconfigured lock root"
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/owned-state.mjs:6f05dfc2a0dd",
+   "class": "ALLOWED-SAFETY",
+   "reason": "An unverified slot token cannot readmit or release another owner."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/session-record.mjs:1789d3434661",
+   "class": "ALLOWED-SAFETY",
+   "reason": "A proof session cannot replace an existing session record."
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/app-server-worker-session.mjs:048510bf00ae",
+   "class": "ERROR",
+   "reason": "malformed callback or artifact kind"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/app-server-worker-session.mjs:a1e175ae9753",
+   "class": "ERROR",
+   "reason": "malformed callback or artifact kind"
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/checkpoint-worktree.mjs:45c96ce65139",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Creating the checkpoint would overwrite an existing snapshot."
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/checkpoint-worktree.mjs:b21e4039b31c",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Restoring this item would overwrite target data."
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/cli-worker-session.mjs:de52d1a061b6",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The session file already exists and may belong to another worker."
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/cli-worktree.mjs:83a739fc4e53",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The branch already exists and may identify another worker’s history."
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/cli-worktree.mjs:e2bb00109368",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The destination path already exists and could contain another checkout or data."
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/native-app-server-orchestrator.mjs:09cd9b654e2f",
+   "class": "ALLOWED-SAFETY",
+   "reason": "A secret-like value must not be written to persistent state."
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/native-app-server-orchestrator.mjs:6bfad807afd8",
+   "class": "ALLOWED-SAFETY",
+   "reason": "A raw credential field must not be written to persistent state."
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/native-app-server-orchestrator.mjs:73542f4197be",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Ambiguous turn recovery could repeat a remote operation or steer the wrong turn."
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/native-app-server-orchestrator.mjs:86a0ea7eddb4",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Ambiguous thread recovery could launch a duplicate thread or take over the wrong one."
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/native-app-server-orchestrator.mjs:bb7f57ae6663",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Multiple recoverable first turns leave the previous operation identity ambiguous."
+  },
+  {
+   "key": "plugins/vibe/skills/cl-sweep/scripts/sweep-root-state.mjs:cccbc6a97bc6",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The Desktop fence proves the old sweep root stopped before a replacement can take ownership."
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/board.mjs:5119525b8ec9",
+   "class": "USAGE",
+   "reason": "The delivery is missing a recipient, or the delivery kind cannot be parsed."
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/board.mjs:d434a5f9cf01",
+   "class": "USAGE",
+   "reason": "A ruling delivery needs its canonical reference as its data source."
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/codex-session.mjs:1c5d6e161758",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The journal must match the saved thread and cwd and its launcher must be proven dead."
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/codex-session.mjs:1c5d6e161758#2",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The interrupted replacement has no verified launched thread or loaded-skill identity."
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/codex-session.mjs:1c5d6e161758#3",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The live thread or turn differs from the journal or the provider reports a thread error."
+  },
+  {
+   "key": "plugins/vibe/skills/fleet-orchestrator/scripts/codex-session.mjs:1c5d6e161758#4",
+   "class": "ALLOWED-SAFETY",
+   "reason": "A thread with no recorded turn cannot be replaced while it may still be active."
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/frozen-render.mjs:bc56b19561b7",
+   "class": "ERROR",
+   "reason": "source moved during the build; the measurement is void"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/frozen-render.mjs:e7e205269b2a",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The configured host is not authorized to start this resource-intensive build. The named remote route keeps the pinned inputs."
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/pr-evidence-comment.mjs:2bfc81bf0d74",
+   "class": "USAGE",
+   "reason": "missing arguments"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:39e671337dbc",
+   "class": "USAGE",
+   "reason": "argument combination"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:9289b409eed8",
+   "class": "USAGE",
+   "reason": "argument combination"
+  },
+  {
+   "key": "plugins/vibe/skills/handoff/scripts/rulings-check.mjs:f473762b8935",
+   "class": "USAGE",
+   "reason": "argument combination"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:2ba58e5892de",
+   "class": "ERROR",
+   "reason": "the models file cannot be parsed or has the wrong shape"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:2c6bce88e3c9",
+   "class": "USAGE",
+   "reason": "invalid override argument"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:49da409d7441",
+   "class": "ERROR",
+   "reason": "the models file cannot be parsed or has the wrong shape"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:5f07415feeca",
+   "class": "ERROR",
+   "reason": "the models file cannot be parsed or has the wrong shape"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:653dbdc053a6",
+   "class": "ERROR",
+   "reason": "the models file cannot be parsed or has the wrong shape"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:7afe82f77dd6",
+   "class": "ERROR",
+   "reason": "the models file cannot be parsed or has the wrong shape"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/agent-models.mjs:ca5965170255",
+   "class": "ERROR",
+   "reason": "the models file cannot be parsed or has the wrong shape"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/capture-guard.mjs:0c4752f1866f",
+   "class": "ALLOWED-SAFETY",
+   "reason": "A capture ID collides with a different ledger entry. The mirror cannot overwrite it."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/capture-guard.mjs:cd8865f636dc",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The supplied main receipt names a commit outside this clone’s default branch."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/capture-guard.mjs:e434ad11d655",
+   "class": "ERROR",
+   "reason": "malformed capture spec"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/code-host-cli.mjs:86c54b97c655",
+   "class": "ALLOWED-SAFETY",
+   "reason": "merge check on a Bitbucket pull request (merge safety)"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/commit-worktree.mjs:238822532efa",
+   "class": "ALLOWED-SAFETY",
+   "reason": "A failed remote lookup cannot establish that amending preserves shared history."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/commit-worktree.mjs:5a01b628b587",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Amending would rewrite a published commit."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/commit-worktree.mjs:5b158305efe0",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The remote ancestry lookup failed. A rewritten commit could already be published."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/commit-worktree.mjs:bd0bb276d04f",
+   "class": "ERROR",
+   "reason": "the commit hook failed; names the failed step"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/commit-worktree.mjs:e392a00e21ca",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Remote branches moved during verification, invalidating the amend safety check."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/control-evidence.mjs:93b174cb8f9f",
+   "class": "ALLOWED-SAFETY",
+   "reason": "would overwrite private control evidence"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:01798800bdc2",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "committed private plans must not be published and an unreadable inventory cannot establish their absence"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:19d25d6b8835",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:2c62a8ceef5c",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:3e9d1844afa9",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:48cf7bcb20a9",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:49e6c45d4ff8",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:4fdd75e158e6",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:5f470654996e",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:5f9b0ede146e",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:62038dbd745b",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "propagates an actual failure to publish the exact commit"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:66080f235da4",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:6c65d0b4d1ff",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:6cfdbf6944a3",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:81c14aa310c2",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:a17cbf8da989",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "checks both local Bitbucket source branch and commit against the requested publication"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:ab21ac632b75",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:b81dea48a2f4",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:b92183e7200d",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:be24c5f800bf",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:c5419070e7d1",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:ce43fd6e9c87",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:cfac531960bb",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:d439e4b12ef0",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:dfe804ae3597",
+   "class": "USAGE",
+   "reason": "missing argument"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:e0ee5d52d9f6",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:e201c83f4561",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:f083502ad149",
+   "class": "ERROR",
+   "reason": "a remote service or child step failed, or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/lane-record-store.mjs:23b9e6209147",
+   "class": "ERROR",
+   "reason": "lock wait timed out"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:86c54b97c655",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "lane records belong to the owning writer and the process must have write access"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:c98a20c98a97",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "environment skip evidence must distinguish the named timeouts from real test failures"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:e7c352e7f23e",
+   "class": "POLICY",
+   "status": "held",
+   "reason": "the supplied witness must match the source, command, environment and log"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:29ac68ef4b5a",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Share admission authenticates the owned prototype branch before a generic push could publish another session."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:2a49078ecf84",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Publishing known private notes, or publishing when the inspection itself failed, can disclose session data."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:4ad7504c6618",
+   "class": "ERROR",
+   "reason": "The push returned no exact published SHA or the session returned no slug, so the deployment cannot be identified."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:62038dbd745b",
+   "class": "ERROR",
+   "reason": "The exact-ref push did not complete, so there is no authenticated deployment to poll."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:8efea2a205ab",
+   "class": "ERROR",
+   "reason": "The completed deployment response does not contain a usable preview URL."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:acb40db7b006",
+   "class": "ERROR",
+   "reason": "The deployment API cannot select a GitHub repository from this origin."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:ad363a4061af",
+   "class": "ERROR",
+   "reason": "The exact-SHA deployment lookup or its wait failed."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/prototype-share.mjs:fc00f53de6c9",
+   "class": "ERROR",
+   "reason": "Saving the publication failed its operation or identity check. The result still includes the deployed commit and URL."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:04d4c5b72345",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:0a5fe2b7d422",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:0e5737390c0a",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:17622b316fcd",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:424749bc6183",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:675bd31f6fff",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:872f63f39884",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:8c85f217dedb",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:900a40d8c14e",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:a047a2860121",
+   "class": "ALLOWED-SAFETY",
+   "reason": "destructive discard needs confirmation and a checkout outside the target"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:b572a5621c6c",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:c450a6cdcafd",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:c7064767ce88",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:d62ad30feabc",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:df585db199e2",
+   "class": "ALLOWED-SAFETY",
+   "reason": "destructive discard needs confirmation and a checkout outside the target"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:eb96868a706a",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/setup-ctl.mjs:fc5d7cbc5a83",
+   "class": "ERROR",
+   "reason": "a setup step failed or required data is absent"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:1d4e4edda95a",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:20ae1da7735c",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:287c85d2611b",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:3ef81e7eb3b3",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:3ef81e7eb3b3#2",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:5eff14eebc52",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:92ebfb811fc1",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/storybook-version-merge.mjs:dcb8d240f475",
+   "class": "ERROR",
+   "reason": "the narrow automatic merge cannot settle this conflict; the writer resolves it"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/ticket-ctl.mjs:d25796ec4220",
+   "class": "ERROR",
+   "reason": "no transport configured"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/verify-run.mjs:1b2d07298c1b",
+   "class": "ERROR",
+   "reason": "The requested check cannot start without the named executable or repo command."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/verify-run.mjs:2d2bd14de34a",
+   "class": "ERROR",
+   "reason": "The requested check timed out and is reported as not run."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/verify-run.mjs:da17efca2cee",
+   "class": "ERROR",
+   "reason": "The repository-owned lane report process failed."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/verify-run.mjs:faa52991a135",
+   "class": "ERROR",
+   "reason": "The lane report has no interpretable lane selection."
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/verify-storybook-process.mjs:7998388c832b",
+   "class": "ALLOWED-SAFETY",
+   "reason": "signals only a Storybook process this session owns (kill safety)"
+  }
+ ]
+}

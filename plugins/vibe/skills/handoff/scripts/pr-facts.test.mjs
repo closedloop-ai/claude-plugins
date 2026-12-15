@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import os, { hostname } from "node:os";
+import { currentMachineId } from "../../../lib/vibe/scripts/machine-id.mjs";
 import path from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -14,7 +15,7 @@ import { seedAlignedDecisionTable } from "../../vibe/scripts/test-fixtures.mjs";
 import { GENERIC_AREAS, repositoryAreas } from "../../vibe/scripts/area-paths.mjs";
 import { workflowLaneDefinitions } from "./ci-job-shape.mjs";
 import { renderEvidenceComment } from "./pr-evidence-comment.mjs";
-import { qaImpact, qaImpactRequest } from "./qa-impact.mjs";
+import { committedLaneDelta, qaImpact, qaImpactRequest } from "./qa-impact.mjs";
 import { RULING_ID, RULINGS, TICKET } from "./targeted-tests-ruling-test-fixture.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { PLAYS, ROUTE, TEST, SOURCES, SELECTED, selectionProblemsBound, siblingCarry, pairedMainFailure } from "./pr-facts-test-fixtures.mjs";
@@ -546,7 +547,7 @@ test("ISS-14225: the gate accepts a fresh probe from the host that ran the lanes
   const wt = path.join(f.root, "wt"); mkdirSync(wt);
   git(wt, ["init", "--quiet"], f.home); git(wt, ["commit", "--quiet", "--allow-empty", "-m", "published head"], f.home);
   const commit = git(wt, ["rev-parse", "HEAD"], f.home); const gitTree = git(wt, ["rev-parse", "HEAD^{tree}"], f.home);
-  const probe = { probedCommit: "1".repeat(40), host: "heavy-slot", gitTree, runnerWorktree: "/Users/fixture/slot", probeScript: "/opt/vibe/e2e-capability-probe.mjs",
+  const probe = { probedCommit: "1".repeat(40), host: "heavy-slot", machineId: "a".repeat(64), gitTree, runnerWorktree: "/Users/fixture/slot", probeScript: "/opt/vibe/e2e-capability-probe.mjs",
     container: { dockerPresent: true, dockerReachable: true, memoryGiB: 23.4, diskGiB: 936, minimumMemoryGiB: 20, minimumDiskGiB: 64, command: "docker info",
       runnable: false, notRunnableReason: "CLERK_SECRET_KEY unset", secretsSet: { CLERK_SECRET_KEY: false, NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: true, DEVOPS_CLOSEDLOOP_APP_PWD: true } },
     desktopHarness: { available: false, reason: "no supported displayless Linux Electron harness", probe: "darwin" } };
@@ -556,6 +557,9 @@ test("ISS-14225: the gate accepts a fresh probe from the host that ran the lanes
   assert.deepEqual(capabilityProbeProblems(evidence, wt, commit, reprobe(probe)), []);
   assert.deepEqual(asked.map((request) => request.remote?.host), ["heavy-slot"], "the recorded host is re-probed, never this machine");
   assert.equal(asked[0].remote.gitTree, gitTree);
+  const sameHostname = { ...probe, host: hostname() };
+  assert.deepEqual(capabilityProbeProblems({ ...evidence, e2eCapability: sameHostname }, wt, commit, reprobe(sameHostname)), []);
+  assert.equal(asked.at(-1).remote?.host, hostname(), "a different machine with the same hostname still uses the remote route");
   const refused = (candidate, answer, pattern) => assert.match(capabilityProbeProblems(candidate, wt, commit, reprobe(answer)).join(), pattern);
   refused({ ...evidence, e2eCapability: { ...evidence.e2eCapability, gitTree: "2".repeat(40) } }, probe, /not bound to the final committed HEAD/);
   const { host, ...hostless } = evidence.e2eCapability;
@@ -563,11 +567,13 @@ test("ISS-14225: the gate accepts a fresh probe from the host that ran the lanes
   refused(evidence, { ...probe, container: { ...probe.container, dockerReachable: false } }, /Docker runtime probe differs/);
   refused(evidence, { ...probe, gitTree: "2".repeat(40) }, /incomplete/);
   refused(evidence, { ...probe, host: "other-slot" }, /incomplete/);
+  refused(evidence, { ...probe, machineId: "b".repeat(64) }, /incomplete/);
+  refused({ ...evidence, e2eCapability: { ...evidence.e2eCapability, machineId: undefined } }, probe, /missing a machine ID/);
   refused(evidence, () => { throw new Error("ssh refused"); }, /could not be verified/);
   asked.length = 0;
-  const here = { ...evidence, e2eCapability: { ...evidence.e2eCapability, host: hostname() } };
-  assert.deepEqual(capabilityProbeProblems(here, wt, commit, reprobe({ ...probe, host: hostname(), probedCommit: commit })), []);
-  assert.equal(asked[0].remote, undefined, "a probe from this machine is compared with this machine");
+  const here = { ...evidence, e2eCapability: { ...evidence.e2eCapability, host: "local-alias", machineId: currentMachineId() } };
+  assert.deepEqual(capabilityProbeProblems(here, wt, commit, reprobe({ ...probe, host: hostname(), machineId: currentMachineId(), probedCommit: commit })), []);
+  assert.equal(asked[0].remote, undefined, "a probe from this machine is local even under a different SSH name");
 });
 
 test("the verifier's private shape check rejects path-only evidence and accepts exact entries", (t) => {
@@ -655,7 +661,7 @@ function remoteTreeCarry(t) {
 
 test("ISS-14225: a lane run on another host against an absent proof commit with the head's tree passes prEvidence", t => {
   const f = remoteTreeCarry(t);
-  assert.match(targetedEvidenceProblems(f.commitKind, f.published, f.wt).join(), /tree-equivalent carry refused/, "a commit point still needs its proof object");
+  assert.match(targetedEvidenceProblems(f.commitKind, f.published, f.wt).join(), /lane results not carried/, "a commit point still needs its proof object");
   assert.deepEqual(targetedEvidenceProblems(f.evidence, f.published, f.wt), []);
   const runs = { ...f.evidence, touchFlows: [], touchFlowsReason: "fixture", runs: [], testSelection: [
     { file: "service.mjs", selector: "related", tests: [] }, { file: "service.mjs", selector: "e2e-reference", tests: [] }],
@@ -663,7 +669,7 @@ test("ISS-14225: a lane run on another host against an absent proof commit with 
     minimumMemoryGiB: 20, minimumDiskGiB: 64, command: "fixture probe" }, native: { available: false, forbidden: false }, remote: { available: false } } };
   const gate = evidence => pullRequestFacts({ worktree: f.wt, base: f.base, include: new Set(["service.mjs"]), runs: evidence, commit: f.published }).prEvidenceProblems;
   assert.deepEqual(gate(runs), []);
-  assert.match(gate({ ...runs, treeEquivalentCarry: f.commitKind.treeEquivalentCarry }).join(), /tree-equivalent carry refused/);
+  assert.match(gate({ ...runs, treeEquivalentCarry: f.commitKind.treeEquivalentCarry }).join(), /lane results not carried/);
   // A targeted test row at the absent proof commit carries through its inventory entry, read from this worktree.
   const targeted = structuredClone(runs); const testPath = "service.test.mjs"; const command = `node --test ${testPath}`;
   targeted.testSelection[0].tests = [testPath];
@@ -690,7 +696,7 @@ for (const [name, mutate] of [
   const f = remoteTreeCarry(t);
   assert.deepEqual(targetedEvidenceProblems(f.evidence, f.published, f.wt), [], "positive control");
   mutate(f);
-  assert.match(targetedEvidenceProblems(f.evidence, f.published, f.wt).join(), /tree-equivalent carry refused/);
+  assert.match(targetedEvidenceProblems(f.evidence, f.published, f.wt).join(), /lane results not carried/);
 });
 
 
@@ -724,6 +730,13 @@ function multiProofCarry(t) {
   const stableLanes = lanes.filter(lane => ![...finalLanes, ...scopedLanes].includes(lane.name)).map(lane => lane.name); assert.equal(stableLanes.length, 8);
   const request = { lastQa: { boundary: scoped }, evidence: { screens: [] }, featureMap: { entries: [] }, graphImporters: { importers: {} },
     laneSelections: { files: { "node.mjs": nodeLanes, "worker.ts": [worker], "contract.py": finalLanes, "stable.txt": stableLanes } }, config: { docs: [] } };
+  const selectionFor = (base, files) => ({ base, head: published, complete: true,
+    testSelection: files.flatMap(file => ["change-tests", "e2e-reference"].map(selector => ({ file, selector, tests: [] }))) });
+  request.committedSelection = [
+    selectionFor(full, ["node.mjs", "worker.ts", "contract.py"]),
+    selectionFor(scoped, ["contract.py"]),
+    selectionFor(repaired, ["node.mjs", "worker.ts", "contract.py"]),
+  ];
   const impact = qaImpact({ worktree: wt, since: scoped, ...request });
   const run = (lane, commit, status = "passed") => ({ lane: lane.name, command: lane.command, commit, status, exitCode: status === "passed" ? 0 : 1, laneKey: "9".repeat(16) });
   const history = lanes.map(lane => run(lane, full, [...nodeLanes, "test"].includes(lane.name) ? "failed" : "passed"));
@@ -735,6 +748,7 @@ function multiProofCarry(t) {
     const bytes = JSON.stringify({ version: 1, source: committedSourceIdentity(wt, origin), result, coveredFiles });
     const receipt = { path: `lane-${index}.json`, sha256: createHash("sha256").update(bytes).digest("hex") };
     writeFileSync(path.join(g("rev-parse", "--absolute-git-dir"), receipt.path), bytes);
+    if (origin !== final) result.carryProof = committedLaneDelta(wt, request, origin, published).proof;
     return { scopeKey: impact.laneKey, result, coveredFiles, receipt };
   });
   const carry = { kind: "tree-equivalent", version: 1, proof: point(final, "refs/heads/proof/final"), published: point(published, "refs/heads/main"),
@@ -743,11 +757,12 @@ function multiProofCarry(t) {
     targetedInventory: { actor: "read-only", source: "final-committed-diff", commit: published, impactKey: impact.laneKey,
       laneReport: { source: { kind: "github-workflow", path: workflowPath, commit: published, sha256: createHash("sha256").update(workflow).digest("hex") },
         matches: lanes.map(({ name, command }) => ({ name, command })) }, entries: [], noTestsReason: "all fifteen declared workflow recipes" },
-    testRuns: [...history, ...records.map(record => record.result)], rerunCycles: [] };
+    testRuns: [...history, ...records.map(record => record.result),
+      ...lanes.filter(lane => [...finalLanes, ...scopedLanes].includes(lane.name)).map(lane => run(lane, published))], rerunCycles: [] };
   return { wt, g, evidence: JSON.parse(JSON.stringify(evidence)), published, full, repaired, scoped, final, finalLanes, scopedLanes, stableLanes, nodeLanes };
 }
 
-test("all fifteen recipes survive the real multi-proof sibling chain without another full sweep", t => {
+test("multiple proof trees carry stable lanes and retain fresh results for the selected recipes", t => {
   const f = multiProofCarry(t);
   assert.throws(() => qaImpactRequest(f.wt, f.evidence.qaImpactRequest), /ancestor/);
   assert.deepEqual(targetedEvidenceProblems(f.evidence, f.published, f.wt), []);
@@ -791,7 +806,10 @@ test("direct sibling scope rejects an impacted older passing lane even with cons
   const bytes=JSON.stringify({version:1,source:committedSourceIdentity(f.wt,f.repaired),result:record.result,coveredFiles:record.coveredFiles});
   writeFileSync(path.join(f.g("rev-parse","--absolute-git-dir"),record.receipt.path),bytes);
   record.receipt.sha256=createHash("sha256").update(bytes).digest("hex");
-  assert.match(targetedEvidenceProblems(e,f.published,f.wt).join(),/scope includes this lane/);
+  record.result.carryProof = committedLaneDelta(f.wt, e.qaImpactRequest, f.repaired, f.published).proof;
+  const recorded = e.testRuns.find(run => run.commit === f.repaired && run.lane === f.nodeLanes[0]);
+  recorded.carryProof = record.result.carryProof;
+  assert.match(targetedEvidenceProblems(e,f.published,f.wt).join(),/committed delta selects this lane/);
 });
 
 /** A checkout whose origin remote is `origin`, for the session-repository cases. */
@@ -808,6 +826,8 @@ test("a malformed SCP-style GitHub origin is shown as Git reports it", (t) => {
   t.after(fixture.cleanup);
   const origin = "git@github.com:example-workspace";
   const checkout = sessionCheckout(fixture, origin);
+  // Keep this malformed origin literal even when the runner rewrites GitHub URLs.
+  git(checkout, ["config", `url.${origin}.insteadOf`, origin], fixture.home);
   assert.throws(() => sessionRepository(checkout), {
     message: "the worktree's origin remote (" + origin + ") is not a github.com repository, so its open pull requests cannot be listed",
   });

@@ -17,7 +17,7 @@ const requiredReads: Readonly<Record<string, readonly string[]>> = {
 };
 const workers = [
   "vibe-adversarial-reviewer", "vibe-backend-worker", "vibe-change-worker", "vibe-consolidated-reviewer",
-  "vibe-environment-worker", "vibe-guardrails-reviewer", "vibe-handoff-summarizer", "vibe-primitive-worker", "vibe-prototype-worker",
+  "vibe-database-reviewer", "vibe-environment-worker", "vibe-guardrails-reviewer", "vibe-handoff-summarizer", "vibe-primitive-worker", "vibe-prototype-worker",
   "vibe-requirements-worker", "vibe-setup-worker", "vibe-storybook-decomposer", "vibe-ticket-worker",
   "vibe-verify-worker",
 ] as const;

@@ -28,9 +28,9 @@ export function harnessOfCommand(command) {
   return null;
 }
 
-/** Command lines of this process's ancestors, nearest first; empty when `ps` cannot be read. */
-export function processAncestry(pid = process.ppid, { ps = "ps" } = {}) {
-  const commands = [];
+/** Process IDs and command lines of this process's ancestors, nearest first. */
+export function processAncestorRecords(pid = process.ppid, { ps = "ps" } = {}) {
+  const records = [];
   let current = pid;
   try {
     for (let depth = 0; depth < MAX_ANCESTORS && current > 1; depth += 1) {
@@ -39,13 +39,18 @@ export function processAncestry(pid = process.ppid, { ps = "ps" } = {}) {
       }).trim();
       const match = /^(\d+)\s+(.*)$/.exec(line);
       if (!match) break;
-      commands.push(match[2]);
+      records.push({ pid: current, command: match[2] });
       current = Number(match[1]);
     }
   } catch {
     // A sandbox that refuses `ps` leaves the ancestry it read so far.
   }
-  return commands;
+  return records;
+}
+
+/** Command lines of this process's ancestors, nearest first. */
+export function processAncestry(pid, options) {
+  return processAncestorRecords(pid, options).map(({ command }) => command);
 }
 
 /**

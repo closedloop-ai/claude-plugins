@@ -31,7 +31,7 @@ export function probeNativeGit(value: Pick<ReturnType<typeof fixture>, "bin" | "
     } };
 }
 
-export function syncFixture(source = "committed-good") {
+export function syncFixture(source = "committed-good", filesOnMain: Record<string, string> = {}) {
   const value = fixture();
   const git = (args: string[]) => execFileSync("git", ["-c", "user.name=Fixture", "-c",
     "user.email=fixture@example.invalid", ...args], { cwd: value.worktree, encoding: "utf8", maxBuffer: 1024 * 1024 }).trim();
@@ -52,7 +52,7 @@ export async function loadOutOfGraphLanes() {return [{script:'test:skills', root
 export function lanesCoveringPaths(paths, lanes) {return lanes.flatMap(lane => {const found=paths.filter(path => path.startsWith('scripts/')); return found.length ? [{lane,paths:found}] : [];});}
 export function referencedLanes() {return [];}
 `);
-  write("scripts/lint/report-test-lanes.ts", "export function laneCiCommand(script) {return {script};}\nexport function execPlan(_, commands) {return commands;}\n");
+  write("scripts/lint/report-test-lanes.ts", "export function laneCiCommand(script) {return {script};}\n");
   write("scripts/lint/desktop-e2e-lane.ts", "export function desktopE2eLane(paths) {return paths.includes('apps/desktop/test/reveal-window.spec.ts') ? {ci:{script:'test:e2e',dir:'apps/desktop'},paths} : undefined;}\n");
   write("scripts/lint/workflow-shell-harness.ts", "export function loadWorkflowOrThrow() {return {jobs:{'desktop-e2e':{steps:[{name:'Run Electron e2e','working-directory':'apps/desktop',run:'unsupported bare Electron fixture'}]}}};}\n");
   write("scripts/affected-filter.sh", "#!/bin/sh\nset -eu\nbase=$(git merge-base origin/main HEAD)\nprintf '...[%s]\\n' \"$base\"\n");
@@ -65,7 +65,10 @@ export function referencedLanes() {return [];}
     "desktop-node": { "timeout-minutes": 30, strategy: { matrix: { shard: [1, 2, 3] } } },
     "desktop-renderer": { "timeout-minutes": 30 },
   } }));
+  for (const [file, content] of Object.entries(filesOnMain)) write(file, content);
   git(["add", "."]);
+  const mainFiles = Object.keys(filesOnMain);
+  if (mainFiles.length) git(["add", "-f", "--", ...mainFiles]);
   git(["commit", "-m", "Committed validation fixture"]);
   git(["branch", "main"]);
   const origin = join(value.base, "origin.git");
@@ -118,6 +121,16 @@ const mode = modes[key];
 const counter = path.join(gitDir, 'fixture-runs-' + key.replace(/[^a-z]/g, '-'));
 const runs = !linked && fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) : 0;
 if (!linked) fs.writeFileSync(counter, String(runs + 1));
+if (mode === 'mixed') {
+  process.stderr.write('not ok 1 - existing case\nAssertionError: expected old value\n');
+  if (!linked) process.stderr.write('not ok 2 - branch-only case\nAssertionError: expected new value\n');
+  process.stderr.write('# fail ' + (linked ? 1 : 2) + '\n'); process.exit(1);
+}
+if (mode === 'diagnostic') {
+  process.stderr.write(path.resolve('apps/app/probe.ts') + (linked ? '(4,3)' : '(15,7)') +
+    ": error TS2322: Type 'string' is not assignable to type 'number'.\n");
+  process.exit(2);
+}
 if (mode === 'always' || (mode === 'session' && !linked) || (mode === 'once' && !linked && runs === 0)) {
   process.stderr.write('fixture failure for ' + command + '\n'); process.exit(1);
 }
@@ -157,7 +170,8 @@ process.stdout.write(command === 'test:lanes' ? 'pnpm --filter app test\n' : 'ac
   };
   let registered = false;
   const sourceTurn = (purpose?: "build" | "handoff", agentRoot = value.agentRoot,
-    options?: { ciRun?: { runId: number; attempt: number } }) => {
+    options?: { ciRun?: { runId: number; attempt: number };
+      validation?: import("./main-sync-validation-contracts.js").ValidationWitness }) => {
     if (!registered) {
       registerWriter({ worktree: value.worktree, runtime: "codex", workerId: "fixture-source",
         agentRoot: value.agentRoot, agentName: "vibe-change-worker", capabilities: graph });
@@ -174,11 +188,13 @@ process.stdout.write(command === 'test:lanes' ? 'pnpm --filter app test\n' : 'ac
       recordAction: "progress" as const, exclusiveRecordTurn: true as const,
       primaryOwner: { workerId: source.workerId, lease }, ...(purpose ? { publicationPurpose: purpose } : {}),
       ...(mainSyncTransactionId ? { mainSyncTransactionId } : {}),
+      ...(options?.validation ? { mainSyncValidation: options.validation } : {}),
       ...(options?.ciRun ? { mainSyncCiRun: options.ciRun } : {}) };
     const acquired = acquireNativeRecord(grant);
     return { context: { runtime: "codex", worktree: value.worktree, agentName: grant.agentName, mode: grant.mode,
       recordAction: grant.recordAction, workerId: source.workerId, requestId, lease: acquired.lease,
       ...(purpose ? { publicationPurpose: purpose } : {}), ...(mainSyncTransactionId ? { mainSyncTransactionId } : {}),
+      ...(options?.validation ? { mainSyncValidation: options.validation } : {}),
       ...(options?.ciRun ? { mainSyncCiRun: options.ciRun } : {}) }, finish: () => {
         releaseNativeRecord({ ...grant, lease: acquired.lease,
           stoppedTurn: { runtime: "codex", workerId: source.workerId, requestId, lease: acquired.lease, state: "completed" } });

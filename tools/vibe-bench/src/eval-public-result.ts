@@ -7,6 +7,29 @@ import { verifyLocalEvalHash } from "./eval-collector.ts";
 
 export type PublicCaseStatus = "pass" | "fail" | "unavailable";
 
+/** A published failure carries stable grader IDs and verdicts, without grader explanations. */
+type PublicCaseResult = {
+  id: string;
+  status: PublicCaseStatus;
+  retryCount: number;
+  graderVerdicts?: Array<{ id: string; verdict: "fail" }>;
+};
+
+const MAX_PUBLIC_GRADERS = 64;
+
+function isPublicGraderId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,79}$/.test(value) &&
+    !/^(?:sk-|bearer-|token-)/.test(value);
+}
+
+/** Collect distinct failures across the initial run and its retries for one failing runtime case. */
+function publicGraderVerdicts(status: PublicCaseStatus, ids: string[]): Pick<PublicCaseResult, "graderVerdicts"> {
+  if (status !== "fail" || ids.length === 0) return {};
+  const safeIds = [...new Set(ids.map((id) => isPublicGraderId(id) ? id : "grader-id-withheld"))]
+    .sort().slice(0, MAX_PUBLIC_GRADERS);
+  return { graderVerdicts: safeIds.map((id) => ({ id, verdict: "fail" })) };
+}
+
 /** The complete public schema. No private eval artifact is serialized directly. */
 export interface PublicEvalResult {
   schemaVersion: 1;
@@ -17,7 +40,7 @@ export interface PublicEvalResult {
   runtimes: Array<{
     runtime: "claude" | "codex";
     totalCostUsd?: number;
-    cases: Array<{ id: string; status: PublicCaseStatus; retryCount: number }>;
+    cases: PublicCaseResult[];
   }>;
 }
 
@@ -71,7 +94,7 @@ function validateEvalResult(value: unknown, allowSingleRuntime: boolean): Public
     const ids = new Set<string>();
     for (const rawCase of runtime.cases) {
       const item = record(rawCase);
-      keys(item, ["id", "status", "retryCount"]);
+      keys(item, ["id", "status", "retryCount"], ["graderVerdicts"]);
       if (typeof item.id !== "string" || !/^[a-z0-9][a-z0-9-]{0,159}$/.test(item.id) ||
           ids.has(item.id) || typeof item.status !== "string" ||
           !["pass", "fail", "unavailable"].includes(item.status) ||
@@ -79,6 +102,21 @@ function validateEvalResult(value: unknown, allowSingleRuntime: boolean): Public
           (item.retryCount as number) > 2 ||
           (item.status === "unavailable" && item.retryCount !== 0)) {
         throw new Error("eval-public-case-invalid");
+      }
+      if (item.graderVerdicts !== undefined) {
+        if (item.status !== "fail" || !Array.isArray(item.graderVerdicts) ||
+            item.graderVerdicts.length === 0 || item.graderVerdicts.length > MAX_PUBLIC_GRADERS) {
+          throw new Error("eval-public-graders-invalid");
+        }
+        const graderIds = new Set<string>();
+        for (const rawGrader of item.graderVerdicts) {
+          const grader = record(rawGrader);
+          keys(grader, ["id", "verdict"]);
+          if (!isPublicGraderId(grader.id) || grader.verdict !== "fail" || graderIds.has(grader.id)) {
+            throw new Error("eval-public-grader-invalid");
+          }
+          graderIds.add(grader.id);
+        }
       }
       ids.add(item.id);
     }
@@ -122,9 +160,11 @@ export function projectPublicEvalResult(baseline: EvalBaselineArtifact,
       }
       const status: PublicCaseStatus = outcome.latestAvailability?.status === "unavailable"
         ? "unavailable" : latest!.passes === 1 ? "pass" : "fail";
-      const retryCount = results.slice(1).filter((result) => result.runtimes.some((entry) =>
-        entry.runtime === runtime && entry.result?.cases.some((candidate) => candidate.id === item.id))).length;
-      return { id: item.id, status, retryCount };
+      const attempts = results.map((result) => result.runtimes.find((entry) =>
+        entry.runtime === runtime)?.result?.cases.find((candidate) => candidate.id === item.id));
+      const retryCount = attempts.slice(1).filter(Boolean).length;
+      const failedGraders = attempts.flatMap((attempt) => attempt?.failedGraders ?? []);
+      return { id: item.id, status, retryCount, ...publicGraderVerdicts(status, failedGraders) };
     }).sort((a, b) => a.id.localeCompare(b.id));
     const totalCostUsd = baseline.costs?.[runtime]?.totalUsd;
     return { runtime, ...(totalCostUsd === null || totalCostUsd === undefined
@@ -190,9 +230,10 @@ export function localRunForCompare(value: unknown, baseline: PublicEvalResult): 
   if (local.runtimes.length < 1 || local.runtimes.length > 2 || local.runtimes.some((item) =>
     item.invalidReason || !item.result)) throw new Error("eval-compare-local-incomplete");
   const runtimes = local.runtimes.map((entry) => ({ runtime: entry.runtime,
-    cases: entry.result!.cases.map((item) => ({ id: item.id,
-      status: item.unavailableReason !== undefined ? "unavailable" as const :
-        item.passed ? "pass" as const : "fail" as const, retryCount: 0 })) }));
+    cases: entry.result!.cases.map((item) => {
+      const status = item.unavailableReason !== undefined ? "unavailable" : item.passed ? "pass" : "fail";
+      return { id: item.id, status, retryCount: 0, ...publicGraderVerdicts(status, item.failedGraders) };
+    }) }));
   return validateEvalResult({ schemaVersion: 1,
     pluginVersion: baseline.pluginVersion, pluginSha: local.pluginSha,
     runAt: local.createdAt, models: baseline.models, runtimes }, true);

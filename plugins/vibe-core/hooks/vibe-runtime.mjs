@@ -1,5 +1,5 @@
-// vibe-core's hook loader. Each entry module beside this one is the command hooks.json registers for one event;
-// it calls runEvent, which finds the vibe the event's session uses (shared/vibe-install.mjs), imports that vibe's
+// vibe-core's hook loader. The dispatcher passes the registered event to runEvent, which finds the vibe the
+// event's session uses (shared/vibe-install.mjs), imports that vibe's
 // hooks/runtime.mjs, picks the highest hook contract both sides know, and prints what vibe's runHook returns.
 // vibe's guards live in vibe, so a vibe release leaves this bundle, and Codex's approval of its hooks, unchanged;
 // that approval covers this loader and not the guard code it loads.
@@ -13,7 +13,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { ownPluginRoot } from "../shared/plugin-roots.mjs";
+import { Layout, ownPluginRoot } from "../shared/plugin-roots.mjs";
 import { hookStandDown, VibeProblem, vibeLookup } from "../shared/vibe-install.mjs";
 
 /** The hook contracts this vibe-core can call, oldest first (vibe's hooks/runtime.mjs CONTRACTS). */
@@ -36,7 +36,7 @@ export function sharedContract(ours, theirs) {
 }
 
 /**
- * Runs hook `event` ("PreToolUse", "PostToolUse", "PreCompact", "UserPromptSubmit", "SessionStart"): reads the
+ * Runs a registered hook `event`: reads the
  * event from `read()`, prints through `write(text)` and reports through `report(line)`. `from` locates this
  * vibe-core. Never throws or rejects, and leaves the exit code 0: it sets process.exitCode and installs a
  * process-wide uncaughtException handler, so drive it in its own process, never inside a test runner.
@@ -70,7 +70,9 @@ export async function runEvent(event, { read = () => readFileSync(0, "utf8"), wr
     if (contract === null) throw problem(Math.min(...theirs) > Math.max(...SHIM_CONTRACTS) ? VibeProblem.Newer : VibeProblem.Older);
     stage = VibeProblem.Failed;
     const core = ownPluginRoot(from);
-    const output = await runtime.runHook({ event, input, core: { root: core.root, version: core.version, contract }, report,
+    // Contract 1 uses runtime for installed-layout metadata. Vibe interprets the event.
+    const output = await runtime.runHook({ event, input, core: { root: core.root, version: core.version, contract,
+      runtime: install.layout === Layout.Checkout ? undefined : install.layout }, report,
       afterOutput(callback) { settle = callback; } });
     if (typeof output !== "string" && (output === null || typeof output !== "object")) return;
     const text = typeof output === "string" ? output : JSON.stringify(output);

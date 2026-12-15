@@ -105,7 +105,7 @@ test("ISS-14162 with no python3 on PATH the wrapper adds no shim and no install"
 const PYPI_CP39_ARM64 = "7aee118e30a4cf54fdd873bd3a29de51e29105ab11f9aad8c32123f58c8f8081";
 const PYPI_CP39_X86_64 = "48d254f8a4c776de343051023eb61ffe818299eeac478da55227d96e241de53f";
 
-test("ISS-14162 the Pillow install is hash-locked to the PyPI 11.3.0 macOS wheels", () => {
+test("the Pillow install is hash-locked to the PyPI 11.3.0 macOS and Linux wheels", () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-eval-pillow-hash-")));
   try {
     const pipLog = join(root, "pip.log");
@@ -125,7 +125,9 @@ test("ISS-14162 the Pillow install is hash-locked to the PyPI 11.3.0 macOS wheel
     const lines = readFileSync(requirementsFile, "utf8").trim().split(/\s*\\\n\s*/);
     assert.equal(lines[0], "Pillow==11.3.0");
     const hashes = lines.slice(1);
-    assert.equal(hashes.length, 16, "cp39 to cp314, free-threaded included, on arm64 and x86_64");
+    assert.ok(hashes.includes("--hash=sha256:106064daa23a745510dabce1d84f29137a37224831d88eb4ce94bb187b1d7e5f"), "Linux x86_64 CPython 3.11");
+    assert.ok(hashes.includes("--hash=sha256:97f07ed9f56a3b9b5f49d3661dc9607484e85c67e27f3e8be2c7d28ca032fec7"), "Linux arm64 CPython 3.12");
+    assert.equal(new Set(hashes).size, 32, "macOS and glibc Linux x86_64 and arm64, CPython 3.9 through 3.14 including free-threaded variants");
     for (const line of hashes) assert.match(line, /^--hash=sha256:[0-9a-f]{64}$/);
     assert.ok(hashes.includes(`--hash=sha256:${PYPI_CP39_ARM64}`));
     assert.ok(hashes.includes(`--hash=sha256:${PYPI_CP39_X86_64}`));

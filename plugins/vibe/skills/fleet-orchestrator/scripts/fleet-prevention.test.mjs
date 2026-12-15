@@ -14,7 +14,16 @@ import { verifiedPluginRoot } from "./codex-session.mjs";
 import { classifyScreen, classifyThread, guiHooks, LaunchState } from "./launch-check.mjs";
 import { turnEndProblems } from "./turn-end-check.mjs";
 
-test("prevention skips completed and verified merged rows but observes unresolved open ones", () => {
+test("prevention skips completed and verified merged rows but observes unresolved open ones", (t) => {
+  const { root, cleanup } = makeHome("vibe-unready-commit-");
+  const previousGh = process.env.BOARD_GH;
+  // Simulate an unavailable PR base lookup for the unresolved row.
+  process.env.BOARD_GH = path.join(root, "unavailable-gh");
+  t.after(() => {
+    if (previousGh === undefined) delete process.env.BOARD_GH;
+    else process.env.BOARD_GH = previousGh;
+    cleanup();
+  });
   const row = { worktree: "/unused/missing-worktree", repo: "example/widgets", pr: 3 };
   const queried = [];
   const findings = unreadyCommits({ writers: {

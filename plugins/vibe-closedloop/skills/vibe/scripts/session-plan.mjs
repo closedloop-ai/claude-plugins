@@ -10,6 +10,8 @@
 //
 // Usage: session-plan.mjs --worktree <path> [--out <file>] [--published <file>]
 //        session-plan.mjs paths --worktree <path>
+//        session-plan.mjs check-existing-path --worktree <path>
+//        session-plan.mjs check-database-design --worktree <path>
 //
 // Prints one JSON object: `{ ok, empty, plans, out, digest }`, plus `current`
 // with `--published` (the latest plan document version's text saved by the ticket
@@ -24,7 +26,7 @@
 // tickets on an uncited Out-of-scope line of such a plan.
 
 import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -32,6 +34,7 @@ import { knownLocalPlanPrefixes, localPlanPaths, sessionLocalPlanPrefix } from "
 import { checkPublishableText } from "./publishable-text.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { existingPathComparisonProblems } from "../../../lib/vibe/scripts/existing-path-comparison.mjs";
 
 const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { scriptExitCode } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -127,7 +130,7 @@ export function planDigest(body) {
  * are the publishable-text context. Returns `{ plans, body, problems }`; each
  * problem names the plan file and its line.
  */
-export function renderSessionPlan(worktree, { roots, privateWords }) {
+export function renderSessionPlan(worktree, { roots, privateWords, comparisonOnly = false }) {
   const plans = localPlanFiles(worktree);
   const problems = [];
   const bodies = plans.map((file) => {
@@ -136,11 +139,25 @@ export function renderSessionPlan(worktree, { roots, privateWords }) {
       problems.push({ file, line: 0, kind: "plan is a symlink" });
       return "";
     }
-    const checked = checkPublishableText(readFileSync(absolute, "utf8"), { roots, privateWords });
+    const text = readFileSync(absolute, "utf8");
+    problems.push(...existingPathComparisonProblems(text).map((problem) => ({ file, ...problem })));
+    if (comparisonOnly) return "";
+    const checked = checkPublishableText(text, { roots, privateWords });
     problems.push(...checked.problems.map((problem) => ({ file, ...problem })));
     return checked.text.trim();
   });
-  return { plans, body: plans.length ? `${SELF_APPROVED_MARKER}\n\n${bodies.join(PLAN_SEPARATOR)}\n` : "", problems };
+  return { plans, body: plans.length && !comparisonOnly ? `${SELF_APPROVED_MARKER}\n\n${bodies.join(PLAN_SEPARATOR)}\n` : "", problems };
+}
+
+/** Identify the exact bytes the launcher's design finding must cover. */
+function databaseDesign(plans, worktree, role, needsReview) {
+  const text = plans.map(file => {
+    const absolute = path.resolve(worktree, file);
+    return lstatSync(absolute).isFile() ? readFileSync(absolute, "utf8") : "";
+  }).join(PLAN_SEPARATOR);
+  if (!needsReview(text)) return null;
+  return { role, finding: `database-design-${planDigest(text)}`,
+    receipt: path.join(sessionPlanEvidencePaths(worktree).root, "database-design-review.json") };
 }
 
 /** The checkout paths that become repo-relative: the session worktree, then the main checkout. */
@@ -151,7 +168,8 @@ function checkoutRoots(worktree) {
   return [worktree, top, realpathSync(top), main, realpathSync(main)];
 }
 
-function main() {
+async function main() {
+  const { DATABASE_REVIEW_ROLE, databaseDesignNeeded } = await vibeCore("lib/handoff/scripts/database-change-gate.mjs");
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: { worktree: { type: "string" }, out: { type: "string" }, published: { type: "string" } },
@@ -165,6 +183,37 @@ function main() {
     chmodSync(evidence.root, 0o700);
     chmodSync(evidence.users, 0o700);
     return { ok: true, ...evidence };
+  }
+  if (positionals[0] === "check-existing-path") {
+    const { plans, problems } = renderSessionPlan(worktree, { comparisonOnly: true });
+    const plan = databaseDesign(plans, worktree, DATABASE_REVIEW_ROLE, databaseDesignNeeded);
+    return { ok: problems.length === 0, plans, problems, ...(plan ? { databaseReview: plan } : {}) };
+  }
+  if (positionals[0] === "check-database-design") {
+    const plans = localPlanFiles(worktree);
+    const design = databaseDesign(plans, worktree, DATABASE_REVIEW_ROLE, databaseDesignNeeded);
+    if (!design) return { ok: true, plans, findings: [] };
+    let evidence = null;
+    if (existsSync(design.receipt)) {
+      try {
+        const { evidenceObject, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
+        const { reviewReceiptProblems } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
+        const receipt = evidenceObject(readEvidence(design.receipt));
+        const verified = reviewReceiptProblems([receipt], receipt.source, { worktree, roles: [DATABASE_REVIEW_ROLE] });
+        if (!verified.problems.length) {
+          const findings = verified.findings.filter(item => item.blocking);
+          if (findings.length || verified.findings.some(item => item.id === design.finding && !item.blocking)) {
+            return { ok: true, plans, databaseReview: design, findings };
+          }
+        }
+        evidence = "the database design review is stale or incomplete";
+      } catch {
+        evidence = "the database design review receipt cannot be read";
+      }
+    }
+    return { ok: true, plans, databaseReview: design, findings: [{ id: design.finding, blocking: true,
+      evidence: evidence ?? "the database design review receipt is missing",
+      fix: "Run the database specialist on these plans and capture the matching launcher receipt." }] };
   }
   if (positionals.length) throw new Error(`Unknown command ${positionals[0]}.`);
   const { plans, body, problems } = renderSessionPlan(worktree, {
@@ -190,12 +239,11 @@ function main() {
 }
 
 if (isEntryPoint(import.meta.url)) {
-  try {
-    const result = main();
+  main().then(result => {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     process.exitCode = result.ok ? 0 : 1;
-  } catch (error) {
+  }).catch(error => {
     process.stdout.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) })}\n`);
     process.exitCode = scriptExitCode(error, 1);
-  }
+  });
 }

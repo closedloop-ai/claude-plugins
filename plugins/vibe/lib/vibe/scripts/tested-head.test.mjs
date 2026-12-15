@@ -58,6 +58,27 @@ test('testedHead stays clean-only while sourceIdentity identifies dirty inputs',
   assert.deepEqual(identity.testedSource(source, head), sourceIdentity(source, head));
 });
 
+test('a source at another HEAD warns and records what is tested; testedHead and strictHead stay strict', t => {
+  const { source, plugins, home } = snapshotFixture(t);
+  const old = git(source, ['rev-parse', 'HEAD'], home).trim();
+  git(source, ['commit', '--quiet', '--allow-empty', '-m', 'next'], home);
+  const next = git(source, ['rev-parse', 'HEAD'], home).trim();
+  git(source, ['checkout', '--quiet', old], home);
+  writeFileSync(path.join(plugins, 'vibe/input.md'), 'dirty candidate');
+  assert.throws(() => identity.testedHead(source, next), /^Error: HEAD-MISMATCH /);
+  assert.throws(() => sourceIdentity(source, next, { strictHead: true }), /^Error: HEAD-MISMATCH /);
+  const module = new URL('./tested-head.mjs', import.meta.url).href;
+  const probe = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import { testedSource } from ${JSON.stringify(module)}; process.stdout.write(JSON.stringify(testedSource(${JSON.stringify(source)}, ${JSON.stringify(next)})));`],
+  { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  assert.equal(probe.status, 0, probe.stderr);
+  const tested = JSON.parse(probe.stdout);
+  assert.equal(tested.head, old, 'the identity names the HEAD that is actually there');
+  assert.match(probe.stderr, new RegExp(`Warning \\[HEAD_MISMATCH\\]: asked to test ${next} but the worktree is at ${old.slice(0, 12)}; what is tested and recorded: head ${old}, tree ${tested.treeSha256}, diff ${tested.diffSha256}, uncommitted paths plugins/vibe/input.md`));
+  const recorded = readFileSync(path.join(source, '.git', 'vibe-policy-advisories.jsonl'), 'utf8');
+  assert.match(recorded, /"code":"HEAD_MISMATCH"/);
+});
+
 test('source identity refuses unselected symlink targets and nested repositories', t => {
   const { root, source, plugins, home } = snapshotFixture(t);
   const outside = path.join(root, 'outside.txt');

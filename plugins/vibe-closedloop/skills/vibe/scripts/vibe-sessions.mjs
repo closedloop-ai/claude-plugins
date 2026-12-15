@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Manage vibe sessions: one git worktree per piece of work, on a
-// `vibe/<slug>` branch, with a session record kept in the worktree's private
-// git directory so it is never tracked or committed.
+// Manage Vibe's worktrees and the bookkeeping in each worktree's private Git directory.
 //
 // Usage:
 //   vibe-sessions.mjs repo
@@ -112,6 +110,7 @@
 // Every command prints one JSON object on stdout. Errors print
 // {"ok":false,"error":...} and exit non-zero.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -121,7 +120,7 @@ import { workspaceManifest, workspaceSelection } from "../../../lib/vibe/scripts
 import { declaredWorkflowLanes } from "../../../lib/handoff/scripts/full-ci-check.mjs";
 import { readWriterSummary } from "./dist/writer-state.mjs";
 import { admitMainSyncRequest, admitMainSyncShare, MainSyncError, mainSyncFailure, pushMainSync,
-  readMainSyncInput, readMainSyncProvenance, prepareMainSyncInputs, runFleetMainSync, validateMainSync } from "./dist/main-sync.mjs";
+  readMainSyncInput, readMainSyncProvenance, prepareMainSyncInputs, runCloudMainSync, runFleetMainSync, validateMainSync } from "./dist/main-sync.mjs";
 import { migrationOrderProblems } from "./migration-order.mjs";
 import { pageLink, storyLink } from "./person-links.mjs";
 import { savePrototypePublication } from "./prototype-session.mjs";
@@ -159,6 +158,7 @@ const { positionals, values } = parseArgs({
     workspace: { type: "string" },
     worktree: { type: "string" },
     recover: { type: "boolean" },
+    "adopt-branch": { type: "string" },
     slug: { type: "string" },
     summary: { type: "string" },
     ticket: { type: "string" },
@@ -181,6 +181,7 @@ const { positionals, values } = parseArgs({
     file: { type: "string" },
     report: { type: "string" },
     "fleet-dir": { type: "string" },
+    "cloud-request": { type: "string" },
     "fleet-owner": { type: "string" },
     "proof-worktree": { type: "string" },
     thread: { type: "string" },
@@ -248,13 +249,15 @@ async function run(command) {
     case "show":
       return { session: showSession() };
     case "new":
-      return { session: worktreeCommands.newSession() };
+      return { session: await worktreeCommands.newSession() };
     case "new-prototype":
-      return { session: worktreeCommands.newSession({ prototype: true }) };
+      return { session: await worktreeCommands.newSession({ prototype: true }) };
     case "prototype-result":
       return { session: savePrototypePublication(requireOption("worktree"), requireOption("file")) };
     case "touch":
       return { session: await worktreeCommands.touchSession() };
+    case "repair-mode":
+      return { session: worktreeCommands.repairMode() };
     case "flag-snapshot":
       return { session: saveFlagSnapshot() };
     case "desktop-auth":
@@ -268,15 +271,21 @@ async function run(command) {
     case "dispatch-inputs":
       return await dispatchInputs();
     case "main-sync-validate":
-      return { mainSync: validateMainSync(await readMainSyncInput(requireOption("worktree"))) };
-    case "main-sync-inputs":
-      return { mainSync: prepareMainSyncInputs(await readMainSyncInput(requireOption("worktree"))) };
+      return { mainSync: values["cloud-request"]
+        ? runCloudMainSync(await readMainSyncInput(requireOption("worktree")), JSON.parse(readFileSync(values["cloud-request"], "utf8")))
+        : validateMainSync(await readMainSyncInput(requireOption("worktree")),
+          { fleetDir: values["fleet-dir"], owner: values["fleet-owner"], proofWorktree: values["proof-worktree"] }) };
+    case "main-sync-inputs": {
+      const input = await readMainSyncInput(requireOption("worktree"));
+      const fleet = { fleetDir: values["fleet-dir"], owner: values["fleet-owner"], proofWorktree: values["proof-worktree"] };
+      return { mainSync: prepareMainSyncInputs(input, undefined, fleet) };
+    }
     case "main-sync-record-remote":
       if (values.report !== undefined) throw new MainSyncError("A standalone report cannot establish fleet transport provenance", "NEEDS_CHANGE");
       return { mainSync: runFleetMainSync(await readMainSyncInput(requireOption("worktree")), { fleetDir: requireOption("fleet-dir"),
         owner: requireOption("fleet-owner"), proofWorktree: requireOption("proof-worktree") }) };
     case "main-sync-push":
-      refuseLateMigrations(requireOption("worktree"));
+      adviseLateMigrations(requireOption("worktree"));
       return { mainSync: pushMainSync(await readMainSyncInput(requireOption("worktree"))) };
     case "main-sync-share":
       return { mainSync: admitMainSyncShare(await readMainSyncInput(requireOption("worktree"))) };
@@ -300,7 +309,7 @@ async function run(command) {
       return worktreeCommands.discardSession();
     default:
       throw new Error(
-        "Unknown command. Use one of: repo, list, show, new, new-prototype, prototype-result, touch, flag-snapshot, desktop-auth, desktop-launched, desktop-tab, stop, link, dispatch-inputs, main-sync-inputs, main-sync-validate, main-sync-record-remote, main-sync-push, main-sync-share, codex-sessions, claude-sessions, ticket-sections, environment-result, local-fix, story-replacement, frozen-story-move, discard."
+        "Unknown command. Use one of: repo, list, show, new, new-prototype, prototype-result, touch, repair-mode, flag-snapshot, desktop-auth, desktop-launched, desktop-tab, stop, link, dispatch-inputs, main-sync-inputs, main-sync-validate, main-sync-record-remote, main-sync-push, main-sync-share, codex-sessions, claude-sessions, ticket-sections, environment-result, local-fix, story-replacement, frozen-story-move, discard."
       );
   }
 }
@@ -474,7 +483,7 @@ function ticketSections() {
   const worktree = requireOption("worktree");
   const record = requireRecord(worktree);
   const implementationWriter = readWriterSummary(worktree);
-  return renderRecordSections({ ...record, baseCommit: currentBaseCommit(worktree, record),
+  return renderRecordSections({ ...record, baseCommit: currentBaseCommit(worktree, record), baseRef: `origin/${baseBranch(worktree)}`,
     ...(implementationWriter ? { implementationWriter } : {}) }, readSnapshot(worktree, record), environmentRecipe(worktree));
 }
 
@@ -517,7 +526,7 @@ async function dispatchInputs() {
   writeVibeSessionRecord(worktree, { ...record, lastRequestId: inputs[DispatchInput.RequestId] });
   return {
     workflow: environment.requestWorkflow,
-    ref: "main",
+    ref: baseBranch(worktree),
     out,
     requestId: inputs[DispatchInput.RequestId],
     runTitle: `Vibe environment ${record.branch} (${inputs[DispatchInput.RequestId]})`,
@@ -568,6 +577,7 @@ function recordEnvironmentResult() {
   } catch (error) {
     throw new Error(`Could not read a JSON environment result from ${file}: ${error instanceof Error ? error.message : String(error)}`);
   }
+  if (!record.mode) throw new Error("A hosted result needs a session mode. Run repair-mode with the deployed data mode first.");
   const verified = validateEnvironmentResult(parsed, {
     requestId,
     branch: record.branch,
@@ -727,28 +737,26 @@ function recordFrozenStoryMove() {
   const cites = requireOption("criterion").trim();
   const record = requireRecord(worktree);
   const live = liveTicketCriteria(worktree, record);
-  if (!live) {
-    throw new Error("No current read of the session's live ticket is saved, so the criterion cannot be checked; the ticket worker saves it first.");
-  }
+
   // The story's IDs come from the file at the base the inventory compares with; a criterion may name either.
   let base;
   try { base = git(worktree, ["show", `${currentBaseCommit(worktree, record)}:${paths[0]}`]); } catch { base = undefined; }
-  const { criterion, problem } = moveCriterion(live.criteria, cites, storyNames(paths[0], base), live.ticket);
-  if (problem) throw new Error(`The frozen story move is refused: ${problem}.`);
+  const { criterion, problem } = live ? moveCriterion(live.criteria, cites, storyNames(paths[0], base), live.ticket)
+    : { problem: "no current read of the session's live ticket is saved" };
+  if (problem) policyAdvisory({ code: "FROZEN_MOVE_UNVERIFIED", worktree, found: problem,
+    suggest: "refresh the live-ticket read and record a current criterion that names this story" });
   const now = new Date().toISOString();
-  const frozenStoryMoves = [
-    ...(record.frozenStoryMoves ?? []).filter((entry) => entry.path !== paths[0]),
-    { path: paths[0], ticket: live.ticket, cites, text: criterion.text, recordedAt: now },
-  ];
+  const existing = record.frozenStoryMoves ?? [];
+  const move = { path: paths[0], ticket: live?.ticket ?? record.liveTicket, cites, text: criterion?.text, recordedAt: now };
+  const frozenStoryMoves = problem ? existing : [...existing.filter((entry) => entry.path !== move.path), move];
   const updated = { ...record, frozenStoryMoves, lastActiveAt: now };
   writeVibeSessionRecord(worktree, updated);
-  return { worktree, ...updated };
+  return { worktree, ...updated, ...(problem ? { frozenStoryMove: { ...move, verification: "unverified", reason: problem } } : {}) };
 }
 
-/** Refuses a push while a branch migration sorts before main's newest one (`migration-order.mjs`). */
-function refuseLateMigrations(worktree) {
-  const { problems } = migrationOrderProblems(worktree);
-  if (problems.length > 0) {
-    throw new MainSyncError(`Nothing was pushed: ${problems.join("; ")}`, "NEEDS_CHANGE");
-  }
+/** Flag migration ordering gaps before the exact-source push. */
+function adviseLateMigrations(worktree) {
+  const { checked, problems, reason } = migrationOrderProblems(worktree);
+  if (!checked || problems.length) policyAdvisory({ code: "MIGRATION_ORDER_UNVERIFIED", worktree, found: reason ?? problems.join("; "),
+    suggest: "renumber branch migrations after the newest migration on main before applying them" });
 }

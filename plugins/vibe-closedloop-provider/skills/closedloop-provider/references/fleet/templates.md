@@ -11,5 +11,5 @@ Inherited scope: trace every exclusion, deferral, "obsolete" or narrowed criteri
 <!-- end: inherited-scope-b -->
 
 <!-- block: graph-first -->
-Graph first: ticket/PRD, collisions, blast radius, then shared callers/importers. Tests use `code_tests_for_changes` over the diff (`code_tests_for` for one file); E2E uses lanes/behavior refs. A managed Codex reviewer reads graph first or returns its approval refusal.
+Graph first: ticket/PRD, collisions, blast radius, then shared callers/importers. Tests use `code_tests_for_changes` over the diff (`code_tests_for` for one file); E2E uses lanes/behavior refs. Managed reviewers report missing graph coverage.
 <!-- end: graph-first -->

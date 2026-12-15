@@ -2,6 +2,7 @@
 // sort comparator with no tie fixture (it was not a total order), and new
 // exports nothing uses (left behind by descoped work). diff-rules.mjs runs them.
 
+import { lineIndex } from "./line-index.mjs";
 import path from "node:path";
 import { isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { escapeRegExp, SOURCE_FILE } from "./source-imports.mjs";
@@ -147,6 +148,7 @@ export function checkOrphanedTypeMembers(files, repo, add) {
   })));
   if (!removed.size) return;
   const acted = new Set();
+  const indexes = new Map();
   for (const file of files.filter((entry) => /\.tsx?$/.test(entry.path) && !isTestFile(entry.path) && entry.removed.length)) {
     for (const member of removed) {
       if (!file.removed.some(({ text }) => new RegExp("^\\s*" + member + "\\s*:").test(text))) continue;
@@ -166,7 +168,8 @@ export function checkOrphanedTypeMembers(files, repo, add) {
             .some((related) => hasObjectLiteralMember(related, repo.head(related) ?? "", member));
           if (stillProduced) continue;
           acted.add(identity);
-          const line = source.slice(0, match.index).split("\n").length;
+          if (!indexes.has(owner)) indexes.set(owner, lineIndex(source));
+          const line = indexes.get(owner)(match.index);
           add("orphaned-type-member", owner, line, match[1] + "." + member + " lost its producer but is still part of the exported type",
             "delete the orphaned field or identify the remaining real producer and its consumers");
         }

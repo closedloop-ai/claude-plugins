@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { assertVibeSession, requireResumeSession } from './codex-session.mjs';
 
-test('fleet writer requires a matching active vibe session record in its worktree', t => {
+test('fleet writer reads its session across branch changes and after handoff', t => {
   const dir = mkdtempSync(join(tmpdir(), 'fleet-session-record-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   execFileSync('git', ['init', '-q', '-b', 'vibe/example', dir]);
@@ -16,7 +16,7 @@ test('fleet writer requires a matching active vibe session record in its worktre
   const valid = { status: 'active', branch: 'vibe/example', slug: 'example', summary: 'Example', operator: { id: 'operator' },
     baseCommit: 'a'.repeat(40), createdAt: '2026-10-30T12:00:00Z' };
   writeFileSync(record, JSON.stringify({ ...valid, branch: 'vibe/other' }));
-  assert.throws(() => assertVibeSession(dir), /does not match/);
+  assert.equal(assertVibeSession(dir).branch, 'vibe/other');
   writeFileSync(record, JSON.stringify({ ...valid, status: 'stopped' }));
   assert.throws(() => assertVibeSession(dir), /no active vibe session/);
   writeFileSync(record, JSON.stringify({ status: 'active', branch: 'vibe/example' }));
@@ -27,6 +27,7 @@ test('fleet writer requires a matching active vibe session record in its worktre
   assert.equal(requireResumeSession({ cwd: dir }, dir).branch, 'vibe/example');
   const pullRequest = { repo: 'org/example', number: 42 };
   writeFileSync(record, JSON.stringify({ ...valid, status: 'handed-off', pullRequest }));
-  assert.throws(() => requireResumeSession({ cwd: dir }, dir, `section-10 changes for ${pullRequest.repo}-other#${pullRequest.number}`), /section-10/);
-  assert.equal(requireResumeSession({ cwd: dir }, dir, `section-10 changes for ${pullRequest.repo}#${pullRequest.number}`).status, 'active');
+  const resumed = requireResumeSession({ cwd: dir }, dir, 'Continue with the next task.');
+  assert.equal(resumed.status, 'handed-off');
+  assert.deepEqual(resumed.pullRequest, pullRequest);
 });

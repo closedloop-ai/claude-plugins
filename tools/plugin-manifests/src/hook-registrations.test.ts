@@ -27,28 +27,29 @@ function writeJson(plugin: string, file: string, body: unknown): void {
 const command = (script: string) => ({ type: "command", command: `node "\${CLAUDE_PLUGIN_ROOT}/hooks/${script}"` });
 
 describe("findHookRegistrationProblems", () => {
-  it("reports vibe 1.0.81's layout: six PreToolUse commands across three matchers", () => {
-    writeJson("vibe", "hooks/hooks.json", {
+  it("reports multiple PreToolUse commands even when they match different tools", () => {
+    writeJson("vibe-core", "hooks/hooks.json", {
       hooks: {
         PreToolUse: [
-          { matcher: "Bash", hooks: ["kill-guard.mjs", "foreground-guard.mjs", "merge-guard.mjs", "shell-safety-guard.mjs"].map(command) },
-          { matcher: "Agent", hooks: [command("agent-guard.mjs")] },
-          { matcher: "SendMessage", hooks: [command("pause-guard.mjs")] },
+          { matcher: "Bash", hooks: ["kill-guard.mjs", "merge-guard.mjs", "shell-safety-guard.mjs"].map(command) },
+          { matcher: "Write|Edit", hooks: [command("protected-write-guard.mjs")] },
         ],
-        UserPromptSubmit: [{ hooks: [command("away-protocol.mjs")] }],
+        UserPromptSubmit: [{ hooks: [command("user-prompt-submit.mjs")] }],
       },
     });
 
     expect(findHookRegistrationProblems(pluginsDir)).toEqual([
-      { plugin: "vibe", event: "PreToolUse", count: 6, sources: ["hooks/hooks.json"] },
+      { plugin: "vibe-core", event: "PreToolUse", count: 4, sources: ["hooks/hooks.json"] },
     ]);
   });
 
-  it("passes one command per event", () => {
-    writeJson("vibe", "hooks/hooks.json", {
+  it("passes vibe-core's single dispatcher per event", () => {
+    const dispatcher = command("dispatch.mjs");
+    const dispatch = (event: string) => ({ ...dispatcher, command: `${dispatcher.command} ${event}` });
+    writeJson("vibe-core", "hooks/hooks.json", {
       hooks: {
-        PreToolUse: [{ matcher: "Bash|Agent|SendMessage", hooks: [command("pre-tool-use.mjs")] }],
-        UserPromptSubmit: [{ hooks: [command("user-prompt-submit.mjs")] }],
+        PreToolUse: [{ hooks: [dispatch("PreToolUse")] }],
+        UserPromptSubmit: [{ hooks: [dispatch("UserPromptSubmit")] }],
       },
     });
 

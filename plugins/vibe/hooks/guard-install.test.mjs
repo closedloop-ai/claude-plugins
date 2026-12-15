@@ -56,26 +56,3 @@ process.stdout.write(JSON.stringify(readHookSkillRecord("session-1", ${JSON.stri
   assert.equal(record(path.join(f.project, "src")).pluginRoot, f.projectVibe);
   assert.equal(record(f.elsewhere).pluginRoot, f.userVibe);
 });
-
-test("the version guard and skill freshness judge evidence against the vibe the event's directory or worktree uses", (t) => {
-  const f = claudeInstall(t);
-  const verdicts = f.run(`import { versionProblem } from ${f.module("hooks/plugin-version-guard.mjs")};
-import { skillFreshnessProblem } from ${f.module("lib/fleet-orchestrator/scripts/skill-freshness.mjs")};
-import { LoadBasis, loadedSkillEvidence } from ${f.module("lib/vibe/scripts/loaded-skill.mjs")};
-import { mkdirSync, writeFileSync } from "node:fs";
-const home = ${JSON.stringify(f.root)};
-const loadedSkill = loadedSkillEvidence("session-1", "claude", ${JSON.stringify(f.projectVibe)}, "vibe", LoadBasis.HookObserved);
-const record = { conversation: "session-1", status: "current", loadedSkill };
-mkdirSync(home + "/.codex/vibe/plugin-version", { recursive: true });
-writeFileSync(home + "/.codex/vibe/plugin-version/session-1.json", JSON.stringify(record));
-process.stdout.write(JSON.stringify({
-  guardInProject: versionProblem("session-1", home, ${JSON.stringify(path.join(f.project, "src"))}),
-  guardElsewhere: versionProblem("session-1", home, ${JSON.stringify(f.elsewhere)}),
-  freshInProject: skillFreshnessProblem(record, { worktree: ${JSON.stringify(f.project)} }),
-  freshElsewhere: skillFreshnessProblem(record, { worktree: ${JSON.stringify(f.elsewhere)} }),
-}));`);
-  assert.equal(verdicts.guardInProject, null, "the project's own vibe loaded the evidence");
-  assert.match(verdicts.guardElsewhere, /loaded 1\.1\.72 from another skill definition/);
-  assert.equal(verdicts.freshInProject, null);
-  assert.match(verdicts.freshElsewhere, /loaded 1\.1\.72 from another skill definition/);
-});

@@ -48,7 +48,9 @@ the writer only repairs existing tests its change broke
 in the build loop, whose only checks are the writer's quick hook checks and
 its acceptance criterion checks (`quality-loop.md`, "Lean build loop" and
 "Acceptance criteria before ready"). Never commit, push or create a
-worktree/branch.
+worktree/branch. Never bypass Git hooks with `--no-verify` or `git commit -n`.
+A failing hook ends the proof attempt. Report the candidate as not ready and
+include the hook failure.
 
 ## Inputs and references
 
@@ -84,6 +86,10 @@ checks below by hand.
 > Provider `recipes` (block `script` of `agents/vibe-verify-worker.md`)
 
 ## Existing checks
+
+Before attributing a failure on copied or production-like data to the change,
+read and record main's behavior on the same data (`quality-loop.md`, "Failures
+already on main"). Leave causation open if the comparison is inconclusive.
 
 macOS has no `timeout` or `gtimeout` command. To bound or wait on a long check,
 use your tool's own timeout setting or `node ../skills/vibe/scripts/run-bounded.mjs <seconds> <command>` (exit 124 on time out), never `timeout <n> ...`. Stop a hung run only by its own pid, never with `pkill`, `killall` or a pattern.

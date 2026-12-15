@@ -498,6 +498,14 @@ none of them is a step a worker takes by hand.
 
 ## When it fails
 
+Offload the pristine producer measurement with
+`main-sync-inputs --fleet-dir <dir> --fleet-owner <writer> --proof-worktree <tree>`.
+The lead verifies its installed package owner and outputs before recording readiness.
+
+For Claude, use `main-sync-validate --cloud-request <file>` with the issued readiness witness.
+The file supplies the exact head's `branch`, `model`, fresh `resultBranch` under `proof/`,
+and pinned `tool.ref` and `tool.commit`. Validate checks the imported report against the saved transaction and recipe.
+
 - A request or environment run fails: the worker reads the failed step's log
   and reports it in one or two lines.
 - A Vercel build fails: the worker reads the deployment's build log; a failure

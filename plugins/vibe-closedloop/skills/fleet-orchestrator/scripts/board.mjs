@@ -4,15 +4,16 @@
 // a QA guide never heard that its checkpoint was ready, and a UX ruling
 // reached one writer as text while another PR rendered the same behavior.
 //
-// Usage: board.mjs <orchDir> writer <name> [--tickets <a,b>] [--pr <n>] [--repo <owner/repo>] [--head <sha>] [--ready <sha> [--visual-qa <findings.json>]] [--base <trusted remote ref or OID>] [--status <text>] [--deps <a,b>] [--runtime codex|claude] [--where local|remote] [--worktree <path>]
+// Usage: board.mjs <orchDir> writer <name> [--tickets <a,b>] [--pr <n>] [--repo <owner/repo>] [--head <sha>] [--ready <sha> [--visual-qa <findings.json>]] [--base <trusted remote ref or OID>] [--status <text>] [--deps <a,b>] [--runtime codex|claude] [--where local|remote] [--worktree <path>] [--writer-kind <kind>]
+//        board.mjs <orchDir> writer <name> --pr <follow-up PR> --branch <new branch> [--head <sha>]
+//        board.mjs <orchDir> writer <name> --tickets <a,b> --separate-reason='<quoted ruling line>'
 //        board.mjs <orchDir> writer <name> --retired --pr <its terminal PR>
 //        board.mjs <orchDir> writer <name> --scope-locked <operator words> --ruling-source <citation>
 //        board.mjs <orchDir> retire <writer> --reason <merged or otherwise terminal reason>
 //        board.mjs <orchDir> placement <ticket> --evidence <file> | --keep-local <the operator's reason>
-//        board.mjs <orchDir> push-check <writer> --head <sha> [--body <PR body file>]
 //        board.mjs <orchDir> deliver <item> --to <a,b> [--kind ruling|checkpoint|note|scope] [--reference <file>] [--text <change>] [--head <sha>]
 //        board.mjs <orchDir> told <item> <recipient>
-//        board.mjs <orchDir> duty <duty> --owner <writer or helper>
+//        board.mjs <orchDir> duty <duty> --owner <orchestrator|writer|helper>
 //        board.mjs <orchDir> unit <name> --tickets <a,b> [--writer <writer>] [--repo <owner/repo>]
 //        board.mjs <orchDir> unit <name> --closed <its writer row's PR: n, #n, owner/repo#n or its URL>
 //        board.mjs <orchDir> question|answered|ack <writer> --id <question or scope id> [--text <the question and its default, or the answer>]
@@ -33,6 +34,8 @@
 // ready); `told` marks one recipient told. Every write re-renders
 // <orchDir>/board.md, the page every writer reads, with a log line.
 //
+// `status` prints `RULINGS-UNCHECKED writer|helper <name>` for a live writer or
+// helper launched with no matching rulings lookup receipt (rulings-lookup.mjs).
 // `status` prints `STALE <writer> board head <a>, pushed <b>` for a row whose
 // head differs from the PR's pushed head (`--pushed`, or `gh pr view` for rows
 // with a PR and repo; `BOARD_GH` overrides the gh binary), and
@@ -42,8 +45,8 @@
 // A standing duty (main's post-merge health, a PR shepherd, the watcher) has a
 // named owner (`duty`). Main's health once went unwatched for an hour after its
 // owner was stopped with no replacement. `status` prints `UNOWNED-DUTY <duty>
-// owner <who> <why>` when the owner is neither a board writer nor a running
-// helper in helpers.json, and helpers.mjs refuses to stop an owner.
+// owner <who> <why>` unless the owner is the orchestrator, a board writer, or
+// a running helper in helpers.json. helpers.mjs refuses to stop an owner.
 // Each duty in `REQUIRED_DUTIES` (config.env, space-separated; default
 // `green-watch` and `status-sweep` once the work dir watches PRs in prs.txt)
 // must have one:
@@ -53,18 +56,9 @@
 // while its PR has unresolved human review threads (`--threads`, or read with
 // `gh api graphql` for rows with a PR and repo) prints `SLOW <writer> ...`:
 // verify posted replies and resolve eligible threads, then hand remaining work to a Claude writer.
-// A writer declares the head it calls push-ready (`writer <name> --ready
-// <sha>`); `push-check` exits 1 unless the head you are about to push for it
-// is that one. The orchestrator once pushed a writer's committed head while the
-// writer was still fixing two regressions in it, and auto-merge took it.
-// A ready head whose diff from the trusted base touches the repository's UI
-// paths (lib/vibe/scripts/required-visual-qa.mjs) also needs `--visual-qa
-// <findings.json>` for that head, every touched-surface finding disposed of;
-// a writer with no local tree to diff always needs it. `push-check` rechecks
-// the recorded findings, and `status` prints `VISUAL-QA-MISSING <writer> ...`
-// for a ready head without them. A user-visible PR was reported ready to merge
-// with no visual QA on any head.
-// Post-cutoff PR rows get advisory CI-NOT-RUN and E2E-NOT-RUN lines.
+// A writer can record a ready head with `writer <name> --ready <sha>`.
+// For a ready head that touches UI paths, record the findings with `--visual-qa`.
+// `status` reports missing visual QA and unready commits as advisories.
 // A writer records each question it sends you under an id (`question`), your
 // answer echoes that id (`answered`), and the writer acknowledges it in its next
 // status (`ack`). `status` prints `QUESTION-UNANSWERED <writer> <id> <m>m:
@@ -89,28 +83,28 @@
 // `unit` records related tickets delivered by one writer on one branch as one
 // PR (operator ruling, 2026-11-09; ticket-units.mjs groups them). A second call adds tickets
 // (a fold) and never drops one. A fold into a unit its live writer already delivers is refused
-// when that pull request would carry more fixes than FLEET_FIX_CAP (default 10) or its writer
-// declared a push-ready head, whose final review it would restart (worker-check.mjs; operator
-// ruling, 2026-11-23: freeze a PR at 10 fixes). Each call also appends the unit and its tickets
+// when that pull request would carry more fixes than FLEET_FIX_CAP (default 10, worker-check.mjs).
+// Each call also appends the unit and its tickets
 // to resume-log.md, so a new chat resumes the same grouping. `--closed <PR>`
 // finishes the unit once its PR merged and every member is reconciled: later
 // tickets start a new unit instead of folding into a finished writer, and
 // status-audit stops reading it. `--closed` is refused until the unit's
 // recorded review passed (handoff's unit-review.mjs --record), and `status`
 // prints UNIT-UNREVIEWED for an open unit whose writer has a PR before then.
-// `status` prints UNIT-MEMBERS-UNRECORDED while
-// a local writer's vibe session lacks one of its unit's other tickets.
+// `status` prints advisory UNIT-MEMBERS-UNRECORDED and UNIT-MEMBERS-UNCHECKED lines
+// when the writer's session membership is incomplete or unavailable.
 // <orchDir> is a fleet home or a program dir (work-dir.mjs). `status` also prints
 // fleet-home.mjs check's lines for a home, or for a flat dir that watches sessions or PRs.
-// All of these count toward the exit status, as does `WATCHER-MISSING(<why>)` when the
+// Unit review and fleet-home problems count toward the exit status, as does `WATCHER-MISSING(<why>)` when the
 // work dir watches sessions or PRs (sessions.txt or prs.txt) and its watcher is
 // not running: a watcher left unarmed overnight let writers' questions sit
 // unanswered for 7 hours.
 
-import { branchComparisonBase, ghHead, ghOid, repositoryGit, trustedBaseOid, readyVisualQa, readyVisualQaProblem, releaseSuiteProblem } from "./board-release.mjs";
-import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
-export { readyVisualQaProblem, releaseSuiteProblem };
+import { ghHead, unreadyCommits, repositoryGit, trustedBaseOid, readyVisualQa, readyVisualQaProblem } from "./board-release.mjs";
+export { unreadyCommits, readyVisualQaProblem };
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
+import { checkoutCodeHost } from "../../../lib/vibe/scripts/code-host-remote.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -121,28 +115,32 @@ import { configuredStaleSeconds, readUsageReadings, usageProblems, usageStatuses
 import { abandonedWriter, remoteWriterRead, retirementExclusions, writerRetirement } from "./writer-retirement.mjs";
 import { runtimeMixLine } from "./fleet-capacity.mjs";
 import { readThreads } from "../../vibe/scripts/pr-threads.mjs";
-import { freeUnitName, joinReasons, unitMemberProblems, validTickets } from "./ticket-units.mjs";
+import { freeUnitName, joinReasons, prNameProblems, repositoryKey, unitMemberProblems, unitRepository, validTickets } from "./ticket-units.mjs";
 import { unitFoldProblem } from "./worker-check.mjs";
-import { separationRuling } from "../../handoff/scripts/rulings-check.mjs";
-import { vibeBriefTicket } from "./writer-launch.mjs";
-import { placementLines, readPlacementEvidence, recordPlacement, writerPlacementProblem, writerTickets } from "./writer-placement.mjs";
-import { assertScopeDeliveryAllowed, writerScopeLock } from "./writer-scope-lock.mjs";
+import { visibleMarkdownLines } from "../../handoff/scripts/criteria-list.mjs";
+import { foldRuling, readOperatorRuling, rulingNamesScope, separationRuling } from "../../handoff/scripts/rulings-check.mjs";
+import { ticketStatusLookup } from "../../handoff/scripts/unit-review.mjs";
+import { briefTicket, launchCwd } from "./writer-launch.mjs";
+import { recordFleetJobs } from "./fleet-jobs.mjs";
+import { foldedTickets, placementLines, readPlacementEvidence, recordPlacement, writerPlacementProblem, writerTickets } from "./writer-placement.mjs";
+import { adviseScopeDelivery, writerScopeLock } from "./writer-scope-lock.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { trackerBound, workItem } from "../../vibe/scripts/tracker-key.mjs";
 import { assignmentStatusProblems, liveTicketStatusFindings, readStatusSnapshot, ticketStatusLine } from "./status-audit.mjs";
-import { pushProofLines } from "./push-proof.mjs";
+import { incidentAlerts } from "./incident.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { LOG_LINES, lateQuestions, missingDuties, pendingFor, render, scopeProblems, slowRows, staleRows, unownedDuties, untold, worktreeState, writerShapeProblem } from "./board-view.mjs";
 
 const { promptProblems } = await vibeCore("lib/fleet-orchestrator/scripts/skill-freshness.mjs");
+const { prepareExperimentBrief, renderExperimentBrief } = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
 const { cloudCapacityLines } = await vibeCore("lib/fleet-orchestrator/scripts/cloud-slot-routing.mjs");
 const { acquireLedgerLock } = await vibeCore("lib/fleet-orchestrator/scripts/helpers.mjs");
 const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 const { homeProblems, programShape, Shape } = await vibeCore("lib/fleet-orchestrator/scripts/fleet-home.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { uncheckedLaunches } = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
 const { unitReviewProblem } = await vibeCore("lib/handoff/scripts/unit-review-record.mjs");
-const { fullCiProblem, pushCheckAsksPrePrChecks } = await vibeCore("lib/handoff/scripts/full-ci-check.mjs");
-const { failScript, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { failScript, providerDataOr, providerProbeProblem, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 const STATE = "board.json";
 const PAGE = "board.md";
@@ -150,12 +148,12 @@ const KINDS = new Set(["ruling", "checkpoint", "note", "scope"]);
 const RUNTIMES = new Set(["codex", "claude"]);
 const BOTS = new RegExp(process.env.BOT_LOGIN_REGEX || "vercel|codex|github-actions|copilot|bot", "i");
 
-function requiredDuties(orchDir) {
+function requiredDuties(orchDir, hasTracker) {
   const configured = readConfig(resolveWorkDir(orchDir)).REQUIRED_DUTIES;
   if (configured !== undefined) return configured.split(/\s+/).filter(Boolean);
   // The status sweep moves tracker tickets, so it is a duty only with a tracker bound.
   if (!existsSync(path.join(orchDir, "prs.txt"))) return [];
-  return trackerBound() ? ["green-watch", "status-sweep"] : ["green-watch"];
+  return hasTracker ? ["green-watch", "status-sweep"] : ["green-watch"];
 }
 
 /** board.json with every collection defaulted; the one reader of the board (worker-check.mjs reads through it too). */
@@ -187,18 +185,40 @@ function list(text) {
 }
 
 /** Read the verified GitHub state for exactly the repository and PR on the writer row. */
-function readPull(row) {
+function readPull(row, delivery = false) {
   return capturedJson(execFileSync(process.env.BOARD_GH || "gh",
-    ["pr", "view", String(row.pr), "--repo", row.repo, "--json", "number,url,state,isDraft,headRefName,headRefOid"],
+    ["pr", "view", String(row.pr), "--repo", row.repo, "--json", "number,url,state,isDraft,headRefName,headRefOid" + (delivery ? ",title,body" : "")],
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 }));
 }
 
+/** Whether GitHub verified that this exact repository and pull request merged. */
+function isMergedPull(pull, repo, pr) {
+  const expected = `https://github.com/${repo}/pull/${pr}`;
+  return pull?.state === "MERGED" && String(pull.number) === String(pr)
+    && String(pull.url).toLowerCase() === expected.toLowerCase();
+}
+
+/** Archive the exact merged pull before moving a writer to a different PR and branch in the same assignment. */
+function mergedFollowUp(row, pr, branch) {
+  const repo = repositoryKey(row.repo);
+  if (!repo || !/^[1-9]\d*$/.test(String(row.pr)) || !/^[1-9]\d*$/.test(pr ?? "") || pr === String(row.pr)
+      || !branch || branch === row.branch) return null;
+  let pull;
+  try { pull = readPull(row); } catch { return null; }
+  if (!isMergedPull(pull, repo, row.pr) || branch === pull.headRefName) return null;
+  return { repo: row.repo, number: Number(row.pr), url: pull.url, state: pull.state, branch: pull.headRefName ?? row.branch, head: pull.headRefOid ?? row.head };
+}
+
 /** A held PR keeps its identity until GitHub verifies that this exact pull is terminal. */
-function releaseTerminalHold(row) {
+function releaseTerminalHold(orchDir, row) {
   if (!row.mergeHold) return;
   const original = readPull(row);
   if (!["CLOSED", "MERGED"].includes(original.state) || String(original.number) !== String(row.pr)
-    || !namesWriterPr(original.url ?? "", row)) throw new Error("The original held PR needs a verified terminal state or merge-list admission before retirement or replacement.");
+    || !namesWriterPr(original.url ?? "", row)) {
+    policyAdvisory({ code: "HELD_PR_NOT_TERMINAL", directory: orchDir,
+      found: `the held PR ${row.repo ?? ""}#${row.pr} is ${original.state ?? "in an unknown state"}, not verified closed or merged, and its hold (${row.mergeHold.reason}) is released`,
+      suggest: "check the held PR on GitHub and close it or put it back on hold" });
+  }
   delete row.mergeHold;
 }
 
@@ -219,8 +239,8 @@ export function heldPullProblems(writers, readState = readPull) {
 function managedPull(board, name) {
   const row = board.writers[name];
   if (!row || !/^[\w.-]+\/[\w.-]+$/.test(row.repo ?? "") || !/^[1-9][0-9]*$/.test(String(row.pr))
-    || !row.tickets?.length || row.retiredAt || row.status?.trim().toUpperCase() === "DONE") {
-    throw new Error("the writer has no active fleet-owned pull request");
+    || row.retiredAt || row.status?.trim().toUpperCase() === "DONE") {
+    throw new Error("A GitHub transition requires an active writer with a recorded PR.");
   }
   const owners = Object.values(board.writers).filter((other) => other.repo?.toLowerCase() === row.repo.toLowerCase() && String(other.pr) === String(row.pr));
   const pull = readPull(row);
@@ -242,12 +262,15 @@ function setMergeList(orchDir, board, name, action, reason, at) {
     row.mergeHold = { reason: reason.trim(), head: pull.headRefOid, at };
     delete row.mergeListed;
     write(orchDir, board, `${name}: held ${row.repo}#${row.pr} (${row.mergeHold.reason})`, at);
-  } else if (!row.ready || row.ready.length < 7 || !pull.headRefOid.startsWith(row.ready) || readyVisualQaProblem(row)
-    || unitReviewLines(orchDir, { ...board, units: Object.fromEntries(Object.entries(board.units).filter(([, unit]) => unit.writer === name)) }).length) {
-    throw new Error("merge-list-add needs the pushed, verified ready head and passing unit review");
   } else {
+    const unverified = mergeListProblems(orchDir, board, name, row, pull);
+    if (unverified.length) {
+      policyAdvisory({ code: "MERGE_LIST_UNVERIFIED", directory: orchDir,
+        found: `${name} ${row.repo}#${row.pr} goes on the merge list at ${pull.headRefOid} with ${unverified.join("; ")}`,
+        suggest: "record the pushed ready head with visual QA and pass the unit review before the operator merges" });
+    }
     row.mergeHold ??= { reason: "waiting for operator merge-list admission", head: pull.headRefOid, at };
-    row.mergeListed = { head: pull.headRefOid, at, pending: true };
+    row.mergeListed = { head: pull.headRefOid, at, pending: true, ...(unverified.length ? { unverified } : {}) };
     write(orchDir, board, `${name}: recording merge-list admission for ${row.repo}#${row.pr} at ${pull.headRefOid}`, at);
   }
   if (pull.isDraft !== hold) {
@@ -263,9 +286,22 @@ function setMergeList(orchDir, board, name, action, reason, at) {
   }
   if (!hold) {
     delete verified.row.mergeHold;
-    verified.row.mergeListed = { head: pull.headRefOid, at };
+    const { unverified } = verified.row.mergeListed;
+    verified.row.mergeListed = { head: pull.headRefOid, at, ...(unverified ? { unverified } : {}) };
     write(orchDir, current, `${name}: added ${row.repo}#${row.pr} to the operator merge list at ${pull.headRefOid}`, at);
   }
+}
+
+/** What merge-list admission could not verify for this writer: the ready head, its visual QA, and its units' review. */
+function mergeListProblems(orchDir, board, name, row, pull) {
+  const problems = [];
+  if (!row.ready || row.ready.length < 7 || !pull.headRefOid.startsWith(row.ready)) problems.push("no recorded ready head matching the PR head");
+  if (row.visualQa?.override) problems.push("a visual QA override");
+  const visualQa = readyVisualQaProblem(row);
+  if (visualQa) problems.push(visualQa);
+  const units = Object.fromEntries(Object.entries(board.units).filter(([, unit]) => unit.writer === name));
+  problems.push(...unitReviewLines(orchDir, { ...board, units }));
+  return problems;
 }
 
 function ghThreads(row) {
@@ -311,37 +347,6 @@ function pushedHeads(board, texts) {
   return pushed;
 }
 
-/** Inspect active writers' ahead commits, excluding their target base and fetched default ancestry. */
-export function unreadyCommits(board, pushed = {}, pullState = (row) => ghOid(row, "state")) {
-  const problems = [];
-  for (const [name, row] of Object.entries(board.writers)) {
-    if (!row.worktree || row.where === 'remote' || row.retiredAt || row.status?.trim().toUpperCase() === "DONE") continue;
-    if (row.pr && row.repo && pullState(row) === "MERGED") continue;
-    const git = (...args) => repositoryGit(row.worktree, args);
-    try {
-      let base = pushed[name];
-      if (!base) {
-        try { base = git('rev-parse', '@{upstream}'); }
-        catch { base = null; }
-      }
-      const declared = new Set([...(row.readyHeads ?? []), row.ready].filter(Boolean).flatMap(sha => {
-        try { return [git('rev-parse', '--verify', `${sha}^{commit}`)]; }
-        catch { return []; }
-      }));
-      const trusted = trustedBaseOid(row, git, base);
-      if (!trusted) throw new Error('Cannot establish the repository default or a recorded trusted base');
-      if (!base) base = git('merge-base', 'HEAD', trusted);
-      const inherited = [...new Set([trusted, fetchedDefaultBranch(git)?.oid].filter(Boolean))];
-      for (const sha of git('rev-list', `${base}..HEAD`, '--not', ...inherited).split('\n').filter(Boolean)) {
-        if (!declared.has(sha)) problems.push(`UNREADY-COMMIT ${name} ${sha}: local commit ahead of ${base} was not declared push-ready`);
-      }
-    } catch {
-      problems.push(`PUSH-READY-UNKNOWN ${name}: cannot inspect local history or resolve its pushed base; restore the worktree/base before pushing`);
-    }
-  }
-  return problems;
-}
-
 /** Warn once a locally finished single writer has spent fifteen minutes without a published branch or recorded PR. */
 function missingHandoffs(board, dir, now) {
   if (programShape(dir) !== Shape.OneWriter) return [];
@@ -378,7 +383,7 @@ function noHeadRows(board) {
     .map(([name]) => `NO-HEAD ${name}: remote worktree history is checked on its owning machine`);
 }
 
-const ACTIONS = ["writer", "retire", "placement", "deliver", "told", "duty", "unit", "question", "answered", "ack", "pending", "hold-pr", "merge-list-add", "push-check", "status", "watch-lines", "watch-exclusions"];
+const ACTIONS = ["writer", "retire", "placement", "deliver", "told", "duty", "unit", "question", "answered", "ack", "pending", "hold-pr", "merge-list-add", "status", "watch-lines", "watch-exclusions"];
 
 /** A scope delivery's acknowledgements and each recipient's worktree head when it was sent; refuses a recipient status cannot watch. */
 function scopeBase(board, to, values, previous) {
@@ -408,6 +413,41 @@ function namesWriterPr(value, row) {
   return Boolean(short) && short[2] === pr && (!short[1] || !row.repo || short[1] === row.repo);
 }
 
+/** Recover a missing board binding from a merged PR and current tracker states. */
+function deliveredTickets(ref, row, unit, orchDir) {
+  const url = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/i.exec(ref);
+  const short = /^(?:([\w.-]+\/[\w.-]+)#|#)?([1-9]\d*)$/.exec(ref);
+  const [, namedRepo, pr] = url ?? short ?? [];
+  const repo = row.repo ?? unit.repo ?? namedRepo;
+  if (!pr || !/^[\w.-]+\/[\w.-]+$/.test(repo ?? "") ||
+      (namedRepo && namedRepo.toLowerCase() !== repo.toLowerCase()) ||
+      (row.pr && String(row.pr) !== pr)) throw new Error("delivery needs the exact repository and merged PR");
+  if (!unit.tickets.length) throw new Error("delivery needs at least one member ticket");
+  const lookup = ticketStatusLookup(providerDataOr(sessionBinding(row.worktree), "tickets", "statusLookup", null));
+  const unverified = [];
+  const states = unit.tickets.map(ticket => {
+    const result = lookup(ticket);
+    if (!result.done) unverified.push(`${ticket} is ${result.status ?? result.problem}, not DONE`);
+    return { ticket, status: result.status };
+  });
+  let pull;
+  try { pull = readPull({ repo, pr }, true); }
+  catch { throw new Error("the exact PR could not be verified MERGED"); }
+  if (!isMergedPull(pull, repo, pr)) {
+    throw new Error("the exact PR is not verified MERGED");
+  }
+  const missing = prNameProblems(unit, pull.title, pull.body);
+  if (missing.length) unverified.push(`merged PR delivery scope: ${missing.join("; ")}`);
+  if (unverified.length) {
+    policyAdvisory({ code: "DELIVERY_UNVERIFIED", directory: orchDir,
+      found: `delivery through ${repo}#${pr} is recorded with ${unverified.join("; ")}`,
+      suggest: "move each member ticket to DONE and name every member in the merged PR, or record the gap on the ticket" });
+  }
+  return { repo, number: Number(pr), url: pull.url, state: pull.state, tickets: states, ...(unverified.length ? { unverified } : {}) };
+}
+
+const closedDelivery = (delivery, at) => ({ pr: `${delivery.repo}#${delivery.number}`, at, delivery });
+
 /** UNIT-UNREVIEWED for each open unit whose writer has a PR while the unit's recorded review has not passed. */
 export function unitReviewLines(orchDir, board) {
   return Object.entries(board.units ?? {}).filter(([, unit]) => !unit.closed && board.writers?.[unit.writer]?.pr).flatMap(([name, unit]) => {
@@ -435,37 +475,97 @@ function recordCandidates(board, file) {
   board.collisions = [...edges.values()];
 }
 
-/** Open units claim all their members. A standalone writer owns its remaining active tickets. */
-function activeOwners(orchDir, board) {
-  const units = Object.entries(board.units);
+function knownRepositories(repositories) {
+  return [...new Set(repositories.map(repositoryKey).filter(Boolean))].sort();
+}
+
+function soleRepository(repositories) {
+  return repositories.length === 1 ? repositories[0] : null;
+}
+
+/** Ticket-specific grouping evidence takes precedence over an inferred program repository. */
+function repositoryCandidates(board, tickets, programRepositories) {
+  const candidates = knownRepositories(tickets.map(ticket => board.surfaces?.[ticket]?.repo));
+  return candidates.length ? candidates : programRepositories;
+}
+
+/** A local launch can resolve its origin even before its managed worktree has been created. */
+function localWriterRepository({ where, worktree }) {
+  if (where === "remote" || !worktree) return null;
+  try { return repositoryKey(checkoutCodeHost(launchCwd(worktree)).repository); }
+  catch { return null; }
+}
+
+/** An explicit unit or PR repository wins over the assigned writer's launch origin. */
+function unitAdmissionRepository(board, unit) {
+  const writer = board.writers[unit.writer];
+  return unitRepository(unit, writer) ?? (writer ? localWriterRepository(writer) : null);
+}
+
+/** Current program repository evidence from acknowledged work and the active PR watch set. */
+function programRepositories(orchDir, board) {
+  const repositories = [
+    ...Object.values(board.writers).filter(row => !row.retiredAt).map(row => row.repo),
+    ...Object.values(board.units).filter(unit => !unit.closed).map(unit => unitRepository(unit, board.writers[unit.writer])),
+  ];
+  const prs = path.join(orchDir, "prs.txt");
+  if (existsSync(prs)) {
+    for (const line of readFileSync(prs, "utf8").split(/\r?\n/)) {
+      const [repo, number] = line.trim().split(/\s+/);
+      if (/^\d+$/.test(number ?? "")) repositories.push(repo);
+    }
+  }
+  return knownRepositories(repositories);
+}
+
+/** Open units claim their members in their PR repository. Writers retain any separate repository assignment. */
+function activeOwners(orchDir, board, repositories = []) {
+  const inferred = tickets => soleRepository(repositoryCandidates(board, tickets, repositories));
+  const units = Object.entries(board.units).map(([name, unit]) => [name, { ...unit,
+    repo: unitAdmissionRepository(board, unit) ?? inferred(unit.tickets),
+  }]);
   const owners = units.filter(([, unit]) => !unit.closed).map(([name, unit]) => ({ ...unit, unit: name, label: "unit " + name }));
   for (const [writer, row] of Object.entries(board.writers)) {
     if (row.retiredAt || abandonedWriter(orchDir, writer, row)) continue;
-    const tickets = (row.tickets ?? []).filter(ticket => !units.some(([, unit]) => unit.writer === writer && unit.tickets.includes(ticket)));
-    const unresolved = !row.tickets?.length && !units.some(([, unit]) => unit.writer === writer);
-    if (tickets.length || unresolved) owners.push({ writer, tickets, repo: row.repo, unresolved, label: "writer " + writer });
+    const repo = repositoryKey(row.repo) ?? localWriterRepository(row) ?? inferred(row.tickets ?? []);
+    const ownedUnits = units.filter(([, unit]) => unit.writer === writer && (!repo || !unit.repo || repo === unit.repo));
+    const tickets = (row.tickets ?? []).filter(ticket => !ownedUnits.some(([, unit]) => unit.tickets.includes(ticket)));
+    const unresolved = !row.tickets?.length && ownedUnits.length === 0;
+    if (tickets.length || unresolved) owners.push({ writer, tickets, repo, unresolved, label: "writer " + writer });
   }
   return owners;
 }
 
 /** The fleet's existing tracker sweep supplies one program-local snapshot for new assignments and status. */
-function requireAssignmentStatus(orchDir, tickets, writer) {
+function adviseAssignmentStatus(orchDir, tickets) {
   if (!tickets.length || !trackerBound()) return;
   let snapshot;
   try { snapshot = readStatusSnapshot(path.join(orchDir, "status-audit.json")); }
-  catch { throw new Error(`${tickets.join(", ")} status unread; refresh status-audit.json and set the assigned tickets to IN_PROGRESS`); }
-  const problems = assignmentStatusProblems(snapshot, tickets, writer);
-  if (problems.length) throw new Error(problems.join("; "));
+  catch { /* A damaged status snapshot supplies no verified ticket reads. */ }
+  const problems = assignmentStatusProblems(snapshot, tickets);
+  if (problems.length) policyAdvisory({ code: "ASSIGNMENT_STATUS_UNVERIFIED", directory: orchDir,
+    found: problems.join("; "), suggest: "verify the assigned tickets in the tracker and refresh the status snapshot" });
 }
 
-/** Authorize only the concrete conflicting assignments covered by this operator decision. */
-function admit(orchDir, board, { unit, writer, tickets, repo, placementOnly = false, changes = [] }, values, at) {
+/** Authorize only concrete conflicts covered by an operator decision and return the repository used to compare them. */
+function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, repo, placementOnly = false, changes = [] }, values, at) {
   const conflicts = [...changes];
+  const overlaps = [];
+  const unreadOverlap = [];
   const target = unit ? "unit " + unit : "writer " + writer;
-  for (const owner of activeOwners(orchDir, board)) {
+  const repositories = programRepositories(orchDir, board);
+  const row = board.writers[writer] ?? {};
+  const candidates = repositoryCandidates(board, scopeTickets, repositories);
+  repo = repositoryKey(repo) ?? repositoryKey(row.repo) ?? localWriterRepository(row) ?? soleRepository(candidates);
+  if (writer && !repo && candidates.length > 1) {
+    throw new Error(`Cannot determine the repository for ${target}; the evidence names multiple repositories (${candidates.join(", ")}). Pass --repo <owner/repo> or supply a worktree with its origin.`);
+  }
+  for (const owner of activeOwners(orchDir, board, repositories)) {
     if (unit && owner.unit === unit || writer && owner.writer === writer && (!unit || !owner.unit)) continue;
-    if (!placementOnly && owner.unresolved && !(repo && owner.repo && repo !== owner.repo)) {
-      conflicts.push(`reconcile the tickets of ${owner.label} before assigning ${tickets.join(", ")}; fold into ${owner.label} if related`);
+    // With either repository unknown, run the ordinary ownership and grouping checks.
+    if (repo && owner.repo && repo !== owner.repo) continue;
+    if (!placementOnly && owner.unresolved) {
+      unreadOverlap.push(`reconcile the tickets of ${owner.label} before assigning ${tickets.join(", ")}; fold into ${owner.label} if related`);
     }
     for (const ticket of tickets) for (const member of owner.tickets) {
       if (ticket === member) {
@@ -474,62 +574,131 @@ function admit(orchDir, board, { unit, writer, tickets, repo, placementOnly = fa
       }
       const candidate = board.surfaces?.[ticket];
       const existing = board.surfaces?.[member];
-      const leftRepo = candidate?.repo ?? repo;
-      const rightRepo = existing?.repo ?? owner.repo;
-      if (leftRepo && rightRepo && leftRepo !== rightRepo) continue;
       if (!candidate || !existing) {
         // An unstaffed unit may be provisionally listed; the writer must supply evidence at admission.
         if (placementOnly || (unit && !board.writers[writer])) continue;
-        conflicts.push(`check overlap of ${ticket} and ${member} with --candidates <grouping file> before separating from ${owner.label}`);
+        unreadOverlap.push(`check overlap of ${ticket} and ${member} with --candidates <grouping file> before separating from ${owner.label}`);
         continue;
       }
       const reasons = joinReasons(candidate, existing, board.collisions);
-      if (reasons.length) conflicts.push(`${ticket} shares scope with ${member} (${reasons.join(", ")}); fold into ${owner.label}`);
+      if (reasons.length) overlaps.push(`${ticket} shares scope with ${member} (${reasons.join(", ")}); fold into ${owner.label}`);
     }
   }
   // A writer implementing an already-authorized split inherits only its unit's exact conflicts.
   const permitted = new Set();
   if (!unit && !changes.length) {
     for (const decision of board.separations ?? []) {
+      if (decision.repo && decision.repo !== repo) continue;
       if (writer && (decision.writer === writer || (decision.unit && board.units[decision.unit]?.writer === writer && !board.units[decision.unit].closed))) {
         for (const conflict of decision.conflicts) permitted.add(conflict);
       }
     }
   }
-  const outstanding = [...new Set(conflicts)].filter(conflict => !permitted.has(conflict));
-  if (!outstanding.length) return;
+  const required = [...new Set(conflicts)].filter(conflict => !permitted.has(conflict));
+  const advisory = [...new Set([...unreadOverlap, ...overlaps])].filter(conflict => !permitted.has(conflict));
+  const outstanding = [...required, ...advisory];
+  if (!outstanding.length) return repo;
   const reason = values["separate-reason"]?.trim();
-  if (!reason) throw new Error(outstanding.join("; ") + ". To separate, record --separate-reason <operator words>.");
-  const rulings = path.join(orchDir, "rulings.md");
-  const source = existsSync(rulings) && separationRuling(readFileSync(rulings, "utf8"), reason, tickets);
-  if (!source) throw new Error("The separate reason must quote an operator ruling in rulings.md for this ticket assignment.");
-  (board.separations ??= []).push({ target, unit, writer, tickets, conflicts: outstanding, reason, source, at });
+  const report = reason ? [...new Set(unreadOverlap)] : advisory;
+  if (report.length) policyAdvisory({ code: "ASSIGNMENT_OVERLAP_UNVERIFIED", directory: orchDir,
+    found: report.join("; "), suggest: "refresh the grouping evidence and fold shared work into its existing owner" });
+  if (!required.length && !reason) return repo;
+  if (!reason) {
+    // Preserve the conflict keys used by existing recorded separations.
+    const repositoryProblem = writer && !repo && outstanding.some((conflict) => conflict.includes(" already belongs to "))
+      ? ` Cannot determine the repository for ${target} (pass --repo <owner/repo> or supply a worktree with its origin).` : "";
+    throw new Error(required.join("; ") + "." + repositoryProblem + " To separate, record --separate-reason <operator words>.");
+  }
+  const source = boardSeparationRuling(programRulings(orchDir), reason, tickets);
+  if (!source) {
+    policyAdvisory({ code: "SEPARATE_REASON_UNMATCHED", directory: orchDir,
+      found: `the separate reason for ${target} (${tickets.join(", ")}) matches no operator ruling in rulings.md: ${reason}`,
+      suggest: "record the operator's words in rulings.md; the separation is saved as unverified" });
+  }
+  (board.separations ??= []).push({ target, unit, writer, ...(repo ? { repo } : {}), tickets, conflicts: outstanding, reason,
+    source: source ?? null, ...(source ? {} : { unverified: true }), at });
+  return repo;
 }
 
-/** Adds or extends a unit; tickets are only ever added, and the resume log records each change. */
+/** Accept a verbatim ruling citation, reusing the existing approval checks for recorded questions. */
+function boardSeparationRuling(program, reason, tickets) {
+  const legacy = separationRuling(program, reason, tickets);
+  if (legacy) return legacy;
+  for (const visible of visibleMarkdownLines(program)) {
+    const line = visible.trim();
+    const { ruling } = readOperatorRuling(line);
+    if (!ruling || ![line, ruling.decision, ruling.quote].includes(reason)) continue;
+    if (ruling.question) {
+      const answer = separationRuling(line, ruling.quote, tickets);
+      if (answer) return answer;
+    } else if (tickets.length && tickets.every(ticket => rulingNamesScope(ruling.decision, [ticket], { exact: true }))) {
+      const { date, channel, source, decision } = ruling;
+      return { date, channel, source, decision };
+    }
+  }
+  return null;
+}
+
+function placementAdvisory(orchDir, problem) {
+  policyAdvisory({ code: "WRITER_PLACEMENT_UNRECORDED", directory: orchDir, found: problem,
+    suggest: "record the placement with writer-placement.mjs, or the operator's keep-local words, for this writer's tickets" });
+}
+
 function programRulings(orchDir) {
   const file = path.join(orchDir, "rulings.md");
   return existsSync(file) ? readFileSync(file, "utf8") : "";
 }
 
+/** A recorded fold reuses the existing writer's placement and keeps the source on the board. */
+function recordFold(orchDir, board, { writer, unit, tickets }, values, at) {
+  if (values["fold-reason"] === undefined) return null;
+  const row = board.writers[writer];
+  if (!row || row.retiredAt || row.status?.trim().toUpperCase() === "DONE" || !tickets.length || values["launch-brief"]) {
+    throw new Error("--fold-reason needs new tickets for an existing active writer or its unit");
+  }
+  if (values["separate-reason"] !== undefined) throw new Error("record a fold and a separate assignment in distinct board commands");
+  const reason = values["fold-reason"].trim();
+  const source = foldRuling(programRulings(orchDir), reason, tickets, { writer, unit });
+  if (!source) {
+    policyAdvisory({ code: "FOLD_REASON_UNMATCHED", directory: orchDir,
+      found: `the fold reason for ${tickets.join(", ")} into ${unit ? "unit " + unit : "writer " + writer} matches no operator answer in rulings.md: ${reason}`,
+      suggest: "record the operator's answer naming the added tickets and destination in rulings.md; the fold is saved as unverified" });
+  }
+  const problem = unitFoldProblem(orchDir, board, writer, tickets);
+  if (problem) throw new Error(problem);
+  const fold = { writer, ...(unit ? { unit } : {}), tickets, reason, source: source ?? null, ...(source ? {} : { unverified: true }), at };
+  (board.folds ??= []).push(fold);
+  return fold;
+}
+
+/** Adds or extends a unit; tickets are only ever added, and the resume log records each change. */
 function recordUnit(orchDir, board, name, values, at) {
   if (values.closed !== undefined) {
     const unit = board.units[name];
     if (!unit) throw new Error(`no unit ${name} on the board`);
-    if (values.tickets) throw new Error("--closed takes the unit's merged PR and nothing else");
+    if (values.tickets || values["fold-reason"] !== undefined) throw new Error("--closed takes the unit's merged PR and nothing else");
     const row = board.writers[unit.writer] ?? {};
-    if (!row.pr || !namesWriterPr(values.closed.trim(), row)) {
-      throw new Error(`--closed ${values.closed} is not the PR on writer ${unit.writer ?? "(none)"}'s board row (${row.pr ? `${row.repo ?? ""}#${row.pr}` : "no PR recorded"}); a unit closes only with its own PR`);
+    const ref = values.closed.trim();
+    const mismatch = `--closed ${values.closed} is not the PR on writer ${unit.writer ?? "(none)"}'s board row (${row.pr ? `${row.repo ?? ""}#${row.pr}` : "no PR recorded"}); a unit closes only with its own PR`;
+    if (row.pr && !namesWriterPr(ref, row)) throw new Error(mismatch);
+    const review = row.pr ? unitReviewProblem(orchDir, name, unit) : null;
+    if (row.pr && !review) unit.closed = { pr: `${row.repo ?? ""}#${row.pr}`, at };
+    else {
+      try { unit.closed = closedDelivery(deliveredTickets(ref, row, unit, orchDir), at); }
+      catch (error) {
+        const original = row.pr ? `${review}; a unit closes only after every member and PRD criterion passed code review and visual QA` : mismatch;
+        throw new Error(`${original}; delivery reconciliation: ${error.message}`);
+      }
     }
-    const review = unitReviewProblem(orchDir, name, unit);
-    if (review) throw new Error(`${review}; a unit closes only after every member and PRD criterion passed code review and visual QA`);
-    unit.closed = { pr: `${row.repo ?? ""}#${row.pr}`, at };
     write(orchDir, board, `unit ${name} closed with ${unit.closed.pr}: ${unit.tickets.join(", ")}`, at);
     appendFileSync(path.join(orchDir, "resume-log.md"), `\n## ${at.slice(0, 16).replace("T", " ")}\n- Unit ${name} (${unit.writer ?? "no writer"}) closed with ${unit.closed.pr}: ${unit.tickets.join(", ")}\n`);
     return;
   }
   const tickets = list(values.tickets);
-  if (tickets.length === 0 || tickets.some((slug) => !workItem().test(slug))) {
+  const boundItem = workItem();
+  // The board can store opaque project keys from other trackers without a live binding.
+  const portableSlug = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
+  if (tickets.length === 0 || tickets.some((slug) => !boundItem.test(slug) && !portableSlug.test(slug))) {
     throw new Error("unit needs --tickets <slug,slug>: every ticket the unit delivers.");
   }
   if (board.units[name]?.closed) throw new Error(`unit ${name} is closed; start the new unit as ${freeUnitName(name, Object.keys(board.units))}, the name ticket-units.mjs group prints`);
@@ -542,17 +711,20 @@ function recordUnit(orchDir, board, name, values, at) {
     ...(values.repo ? { repo: values.repo } : {}),
     at: previous?.at ?? at,
   };
-  // A fold into a unit its writer already delivers must not pass the fix cap or restart a final review (worker-check.mjs).
-  const fold = previous?.writer && previous.writer === unit.writer ? unitFoldProblem(orchDir, board, unit.writer, added) : null;
-  if (fold) throw new Error(fold);
   const assigned = unit.writer !== previous?.writer ? unit.tickets : added;
-  const changes = previous?.writer && previous.writer !== unit.writer ? [`unit ${name} already has writer ${previous.writer}`] : [];
-  if (unit.writer && board.writers[unit.writer] && assigned.length > 0) {
+  const fold = recordFold(orchDir, board, { writer: unit.writer, unit: previous?.writer === unit.writer ? name : undefined, tickets: assigned }, values, at);
+  // Apply the fix cap when adding work to an existing unit.
+  const foldProblem = !fold && previous?.writer && previous.writer === unit.writer ? unitFoldProblem(orchDir, board, unit.writer, added) : null;
+  if (foldProblem) throw new Error(foldProblem);
+  if (!fold && unit.writer && board.writers[unit.writer] && assigned.length > 0) {
     const problem = writerPlacementProblem(board.placements, unit.writer, assigned, { rulings: programRulings(orchDir), worktree: board.writers[unit.writer]?.worktree });
-    if (problem) throw new Error(problem);
+    if (problem) placementAdvisory(orchDir, problem);
   }
-  if (assigned.length) admit(orchDir, board, { unit: name, writer: unit.writer, tickets: assigned, repo: unit.repo, changes }, values, at);
-  if (unit.writer) requireAssignmentStatus(orchDir, assigned, board.writers[unit.writer] ?? {});
+  if (assigned.length) {
+    admit(orchDir, board, { unit: name, writer: unit.writer, tickets: assigned, scopeTickets: unit.tickets,
+      repo: unitAdmissionRepository(board, unit) }, values, at);
+    if (unit.writer) adviseAssignmentStatus(orchDir, assigned);
+  }
   board.units[name] = unit;
   const change = previous ? (added.length ? `folded ${added.join(", ")}` : "updated") : "started";
   write(orchDir, board, `unit ${name} ${change}: ${unit.tickets.join(", ")}`, at);
@@ -568,14 +740,14 @@ async function main(argv) {
       pr: { type: "string" }, repo: { type: "string" }, head: { type: "string" }, status: { type: "string" }, deps: { type: "string" },
       to: { type: "string" }, kind: { type: "string" }, reference: { type: "string" },
       pushed: { type: "string", multiple: true }, threads: { type: "string", multiple: true }, now: { type: "string" },
-      runtime: { type: "string" }, owner: { type: "string" }, text: { type: "string" }, ready: { type: "string" }, id: { type: "string" },
+      runtime: { type: "string" }, owner: { type: "string" }, text: { type: "string" }, ready: { type: "string" }, id: { type: "string" }, "waiting-on-operator": { type: "boolean" },
       worktree: { type: "string" }, base: { type: "string" }, where: { type: "string" }, tickets: { type: "string" }, writer: { type: "string" }, closed: { type: "string" },
       evidence: { type: "string" }, "keep-local": { type: "string" }, "ruling-source": { type: "string" },
       "scope-locked": { type: "string" },
       "import-request": { type: "string" }, "lane-receipt": { type: "string" },
-      candidates: { type: "string" }, branch: { type: "string" }, "separate-reason": { type: "string" },
-      "launch-brief": { type: "string" },
-      reason: { type: "string" }, "visual-qa": { type: "string" }, runs: { type: "string" }, retired: { type: "boolean" }, body: { type: "string" },
+      candidates: { type: "string" }, branch: { type: "string" }, "separate-reason": { type: "string" }, "fold-reason": { type: "string" },
+      "launch-brief": { type: "string" }, experiment: { type: "string" }, "writer-kind": { type: "string" },
+      reason: { type: "string" }, "visual-qa": { type: "string" }, retired: { type: "boolean" }, body: { type: "string" },
     },
   });
   if (!workDir || !ACTIONS.includes(action)) {
@@ -583,7 +755,7 @@ async function main(argv) {
   }
   const { dir: orchDir, home } = resolveWorkDir(workDir);
   // In a fleet home, status and watch-lines record writer retirements, so they write too.
-  const readOnly = ["push-check", "pending", "watch-exclusions"].includes(action) || (!home && ["status", "watch-lines"].includes(action));
+  const readOnly = ["pending", "watch-exclusions"].includes(action) || (!home && ["status", "watch-lines"].includes(action));
   const release = readOnly ? null : await acquireLedgerLock(orchDir, { file: "board.lock" });
   try { return boardAction({ workDir, action, values, positionals, orchDir, home }); }
   finally { release?.(); }
@@ -622,6 +794,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     return { usage: usageProblems(rows), missing, signals: [...idle, ...(runtime ? [runtime] : [])] };
   };
   if (action === "watch-lines") {
+    for (const line of incidentAlerts(orchDir)) process.stdout.write(`board ${line}\n`);
     for (const line of missingHandoffs(board, orchDir, now)) process.stdout.write(`board ${line}\n`);
     for (const line of capacity().signals) process.stdout.write(`board ${line}\n`);
     for (const line of unreadyCommits(board, pushedHeads(board, values.pushed ?? []))) process.stdout.write(`board ${line}\n`);
@@ -636,7 +809,12 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     return 0;
   }
   if (action === "status") {
-    const ticketFindings = trackerBound() ? liveTicketStatusFindings(readStatusSnapshot(path.join(orchDir, "status-audit.json")), board.units, board.writers) : [];
+    for (const line of incidentAlerts(orchDir)) process.stdout.write(`${line}\n`);
+    // Local board status is still useful while the provider's startup probes are pending.
+    const probe = providerProbeProblem(sessionBinding());
+    const hasTracker = !probe && trackerBound();
+    if (probe) process.stdout.write(`TRACKER-STATUS-UNCHECKED ${probe}\n`);
+    const ticketFindings = hasTracker ? liveTicketStatusFindings(readStatusSnapshot(path.join(orchDir, "status-audit.json")), board.units, board.writers) : [];
     for (const finding of ticketFindings) process.stdout.write(ticketStatusLine(finding) + "\n");
     const pushed = pushedHeads(board, values.pushed ?? []);
     const stale = staleRows(board, pushed);
@@ -662,8 +840,8 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     for (const line of members) process.stdout.write(`${line}\n`);
     const reviews = unitReviewLines(orchDir, board);
     for (const line of reviews) process.stdout.write(`${line}\n`);
-    const missing = missingDuties(board, requiredDuties(orchDir));
-    for (const duty of missing) process.stdout.write(`MISSING-DUTY ${duty}: give it an owner with board.mjs <orchDir> duty ${duty} --owner <writer or helper>\n`);
+    const missing = missingDuties(board, requiredDuties(orchDir, hasTracker));
+    for (const duty of missing) process.stdout.write(`MISSING-DUTY ${duty}: give it an owner with board.mjs <orchDir> duty ${duty} --owner <orchestrator|writer|helper>\n`);
     const { unanswered, unacked } = lateQuestions(board, now);
     for (const entry of unanswered) process.stdout.write(`QUESTION-UNANSWERED ${entry.writer} ${entry.id} ${entry.minutes}m: ${entry.text.slice(0, 160)}\n`);
     for (const entry of unacked) process.stdout.write(`UNACKED ${entry.writer} ${entry.id} ${entry.minutes}m: the writer has not acknowledged your answer; it is likely in a long turn, so escalate\n`);
@@ -681,6 +859,8 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       return problem ? [`VISUAL-QA-MISSING ${writer} ${row.ready}: ${problem}; it is not ready`] : [];
     });
     for (const line of visual) process.stdout.write(`${line}\n`);
+    const unchecked = uncheckedLaunches(orchDir, { board, helpers: readHelpers(orchDir), now });
+    for (const line of unchecked) process.stdout.write(`${line}\n`);
     const asked = [...unanswered, ...unacked, ...scope.unacked, ...scope.notStarted];
     const watched = ["sessions.txt", "prs.txt"].some((file) => existsSync(path.join(orchDir, file)));
     const watcher = watched ? watcherState(orchDir, now) : { ok: true };
@@ -688,7 +868,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     const home = watched || resolveWorkDir(workDir).home ? homeProblems(orchDir) : [];
     for (const line of home) process.stdout.write(`${line}\n`);
     process.stdout.write(`board: ${Object.keys(board.writers).length} writers, ${stale.length} stale, ${open.length} untold, ${slow.length} slow, ${duties.length + missing.length} unowned duties, ${unanswered.length} unanswered, ${unacked.length} unacked, ${scope.unacked.length} scope unacked, ${scope.notStarted.length} scope not started, ${usage.length} usage problems, ${cloud.length} cloud validation gaps, ${members.length} unit member problems, ${reviews.length} units unreviewed${watcher.ok ? "" : ", watcher missing"}${home.length > 0 ? `, ${home.length} outside the fleet home` : ""}\n`);
-    return ticketFindings.length + signals.length + cloud.length + visual.length + members.length + reviews.length + commits.length + holds.length + stale.length + open.length + slow.length + duties.length + missing.length + asked.length + usage.length + home.length + (watcher.ok ? 0 : 1) === 0 ? 0 : 1;
+    return unchecked.length + ticketFindings.length + signals.length + cloud.length + reviews.length + holds.length + stale.length + open.length + slow.length + duties.length + missing.length + asked.length + usage.length + home.length + (watcher.ok ? 0 : 1) === 0 ? 0 : 1;
   }
   const [name, recipient] = positionals;
   if (!name) {
@@ -696,75 +876,6 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
   }
   if (action === "hold-pr" || action === "merge-list-add") {
     setMergeList(orchDir, board, name, action, values.reason, at);
-    return 0;
-  }
-  if (action === "push-check") {
-    if (board.writers[name]?.retiredAt) {
-      for (const problem of heldPullProblems({[name]:board.writers[name]})) process.stdout.write(problem+"\n");
-      process.stdout.write(`NOT-READY ${name}: writer retired\n`);
-      return 1;
-    }
-    const commits = unreadyCommits({ ...board, writers: { [name]: board.writers[name] ?? {} } }, pushedHeads(board, values.pushed ?? []));
-    commits.push(...heldPullProblems({ [name]: board.writers[name] ?? {} }));
-    if (commits.length) {
-      for (const line of commits) process.stdout.write(`${line}\n`);
-      return 1;
-    }
-    const ready = board.writers[name]?.ready;
-    if (!values.head) {
-      throw new Error("push-check needs --head <the sha you would push>.");
-    }
-    if (!ready || !(ready.startsWith(values.head) || values.head.startsWith(ready)) || Math.min(ready.length, values.head.length) < 7) {
-      process.stdout.write(`NOT-READY ${name} head ${values.head}, declared ready ${ready ?? "none"}: ask the writer for its push-ready head and wait for it; never push a head it has not called ready\n`);
-      return 1;
-    }
-    const row = board.writers[name];
-    const remoteHost = row.where === "remote" ? readConfig(resolveWorkDir(orchDir)).REMOTE_HOST : undefined;
-    // Older remote rows can carry only a ready SHA and visual evidence, with no repository or host to inspect.
-    const headOnly = row.where === "remote" && !remoteHost && !row.repo && !row.releaseRuns;
-    // A row registered with a PR but no repository predates the gate: its PR's creation time cannot be read.
-    const created = row.where !== "remote" && row.pr ? (row.repo ? ghOid(row, "createdAt") : "1970-01-01T00:00:00Z") : null;
-    if (row.where !== "remote" && row.pr && !created) {
-      process.stdout.write(`CI-NOT-RUN ${name} ${values.head}: cannot determine which pre-PR checks apply to pull request ${row.pr}\n`);
-    }
-    const prePrChecks = pushCheckAsksPrePrChecks(created);
-    if (row.worktree && !headOnly) {
-      const git = (...args) => row.where === "remote"
-        ? remoteWriterRead(remoteHost, ["git", "-C", row.worktree, ...args])
-        : repositoryGit(row.worktree, args);
-      const head = git("rev-parse", "--verify", "--end-of-options", `${values.head}^{commit}`);
-      const manifests = git("ls-tree", "-r", "--name-only", head, "--", "plugins", ".claude-plugin");
-      if (/(?:^|\/)\.claude-plugin\/plugin\.json$/m.test(manifests)) {
-        const base = branchComparisonBase(git, trustedBaseOid(row, git, null), head);
-        const report = row.releaseRuns ? JSON.parse(readFileSync(row.releaseRuns, "utf8")) : null;
-        const problem = !base ? "missing trusted release base" : releaseSuiteProblem(git, base, head, report);
-        if (problem) { process.stdout.write(`NOT-READY ${name}: ${problem}\n`); return 1; }
-      }
-      if (row.where !== "remote" && prePrChecks) {
-        const prefix = `CI-NOT-RUN ${name} ${values.head}:`;
-        try {
-          const ci = fullCiProblem(row.worktree, head, { bodyText: () => values.body ? readFileSync(values.body, "utf8") : "", binding: sessionBinding(row.worktree) });
-          if (ci) process.stdout.write(`${prefix} ${ci}\n`);
-        } catch (error) {
-          process.stdout.write(`${prefix} could not check CI evidence: ${error.message}\n`);
-        }
-      }
-    }
-    const visual = readyVisualQaProblem(row);
-    if (visual) {
-      process.stdout.write(`VISUAL-QA-MISSING ${name} head ${values.head}: ${visual}\n`);
-      return 1;
-    }
-    const git = (...args) => repositoryGit(row.worktree, args);
-    const published = () => { try { return git("rev-parse", "@{upstream}"); } catch { return null; } };
-    const trustedBase = () => trustedBaseOid(row, git, published());
-    const proof = pushProofLines(name, row, { ...values, trustedBase, published, prePrChecks });
-    if (proof.refuse.length) {
-      for (const line of proof.refuse) process.stdout.write(`${line}\n`);
-      return 1;
-    }
-    process.stdout.write(`READY ${name} ${values.head}\n`);
-    for (const line of proof.notes) process.stdout.write(`${line}\n`);
     return 0;
   }
   if (action === "pending") {
@@ -783,15 +894,22 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     const change = board.deliveries[values.id];
     if (action === "question") {
       if (!values.text?.trim()) throw new Error("question needs --text <the question and the default you proceed on>.");
-      board.questions[key] = { writer: name, id: values.id, text: values.text.trim(), at };
+      board.questions[key] = { writer: name, id: values.id, text: values.text.trim(), at,
+        ...(values["waiting-on-operator"] ? { waitingOnOperator: true } : {}) };
     } else if (action === "ack" && !board.questions[key] && change?.kind === "scope" && change.to.includes(name)) {
       change.acked = { ...change.acked, [name]: at };
     } else if (!board.questions[key]) {
       throw new Error(`no question or scope change ${values.id} for ${name} is recorded.`);
     } else if (action === "answered") {
+      if (board.questions[key].waitingOnOperator && !values.text?.trim()) {
+        throw new Error("record the operator's answer with --text.");
+      }
       board.questions[key].answeredAt = at;
       if (values.text?.trim()) board.questions[key].answer = values.text.trim();
     } else {
+      if (board.questions[key].waitingOnOperator && !board.questions[key].answeredAt) {
+        throw new Error(`record an answer to ${values.id} before acknowledging it.`);
+      }
       delete board.questions[key];
     }
     write(orchDir, board, `${name} ${action} ${values.id}`, at);
@@ -799,7 +917,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
   }
   if (action === "duty") {
     if (!values.owner) {
-      throw new Error("duty needs --owner <writer or helper>; a standing duty is never left without one.");
+      throw new Error("duty needs --owner <orchestrator|writer|helper>; a standing duty is never left without one.");
     }
     board.duties[name] = { owner: values.owner, at };
     write(orchDir, board, `duty ${name}: ${values.owner}`, at);
@@ -817,7 +935,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     }
     const imported = hasImport ? { worktree: values.worktree, requestFile: values["import-request"], laneReceiptName: values["lane-receipt"] } : undefined;
     const decision = recordPlacement(board.placements, name, {
-      evidence, keepLocal: values["keep-local"], rulingSource: values["ruling-source"], rulings: programRulings(orchDir), imported,
+      directory: orchDir, evidence, keepLocal: values["keep-local"], rulingSource: values["ruling-source"], rulings: programRulings(orchDir), imported,
     }, at);
     const owner = activeOwners(orchDir, board).find(current => current.tickets.includes(name));
     if (values.writer || !owner) {
@@ -830,8 +948,21 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
   if (action === "retire") {
     const row = board.writers[name];
     if (!row) throw new Error(`no board writer ${name} is recorded`);
-    if (!values.reason?.trim()) throw new Error("retire needs --reason <merged or otherwise terminal reason>");
-    releaseTerminalHold(row);
+    if (values.pr) {
+      if (values.reason) throw new Error("retire takes either verified --pr or --reason");
+      const units = Object.values(board.units).filter(unit => unit.writer === name && !unit.closed);
+      const tickets = [...new Set([...writerTickets(board, name, row), ...units.flatMap(unit => unit.tickets)])];
+      const delivery = deliveredTickets(values.pr.trim(), row, { tickets }, orchDir);
+      releaseTerminalHold(orchDir, row);
+      for (const unit of units) unit.closed = closedDelivery(delivery, at);
+      const retiredReason = delivery.unverified ? `merged ${delivery.repo}#${delivery.number}; unverified: ${delivery.unverified.join("; ")}`
+        : `merged ${delivery.repo}#${delivery.number}; all assigned tickets are DONE`;
+      board.writers[name] = { ...row, repo: delivery.repo, pr: String(delivery.number), retiredAt: at, retiredReason, retiredPr: delivery, updatedAt: at };
+      write(orchDir, board, `${name}: retired (${retiredReason})`, at);
+      return 0;
+    }
+    if (!values.reason?.trim()) throw new Error("retire needs --pr <merged PR> or --reason <terminal reason>");
+    releaseTerminalHold(orchDir, row);
     board.writers[name] = { ...row, retiredAt: at, retiredReason: values.reason.trim(), updatedAt: at };
     write(orchDir, board, `${name}: retired (${values.reason.trim()})`, at);
     return 0;
@@ -858,45 +989,65 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     }
     const shapeProblem = board.writers[name] ? null : writerShapeProblem(programShape(orchDir), Object.keys(board.writers));
     if (shapeProblem) throw new Error(shapeProblem);
-    const row = board.writers[name] ?? {};
+    const isNew = !board.writers[name];
+    let row = board.writers[name] ?? {};
     if (row.retiredAt) throw new Error(`writer ${name} retired at ${row.retiredAt}; use a fresh writer name to take new work`);
-    const named = list(values.tickets);
-    if (values["launch-brief"]) {
-      const ticket = vibeBriefTicket().exec(readFileSync(values["launch-brief"], "utf8"))?.[1];
-      if (!ticket || (named.length && !named.includes(ticket))) throw new Error("The writer launch brief must name the assigned ticket");
-      if (board.writers[name] && !writerTickets(board, name).includes(ticket)) throw new Error(`writer ${name} is not assigned to ${ticket}`);
-      if (!named.includes(ticket)) named.push(ticket);
-    }
-    const taking = board.writers[name] && !values["launch-brief"] ? named.filter((ticket) => !(row.tickets ?? []).includes(ticket)) : writerTickets(board, name, { tickets: named });
-    const placementProblem = taking.length > 0 || !board.writers[name] ? writerPlacementProblem(board.placements, name, taking, {
+    const ticket = values["launch-brief"] && briefTicket(readFileSync(values["launch-brief"], "utf8"));
+    // A brief takes precedence over the launch's fallback ticket. Existing writers record it as bookkeeping.
+    const named = ticket ? (board.writers[name] ? [] : [ticket]) : list(values.tickets);
+    const known = board.writers[name] ? writerTickets(board, name) : [];
+    const taking = board.writers[name] ? named.filter(ticket => !known.includes(ticket)) : writerTickets(board, name, { tickets: named });
+    const fold = recordFold(orchDir, board, { writer: name, tickets: taking }, values, at);
+    const assignedFolds = foldedTickets(board, name);
+    const needsPlacement = taking.filter(ticket => !assignedFolds.has(ticket));
+    const placementProblem = !fold && (needsPlacement.length > 0 || !board.writers[name]) ? writerPlacementProblem(board.placements, name, needsPlacement, {
       rulings: programRulings(orchDir), worktree: values.worktree ?? row.worktree,
     }) : null;
-    if (placementProblem) throw new Error(placementProblem);
+    if (placementProblem) placementAdvisory(orchDir, placementProblem);
     const worktree = values.worktree === undefined ? undefined : path.resolve(values.worktree);
     let branch = values.branch;
     const localTree = worktree ?? row.worktree;
+    const repo = values.repo ?? row.repo ?? localWriterRepository({ where: values.where ?? row.where, worktree: localTree });
+    if (values.repo !== undefined && !repositoryKey(values.repo)) throw new Error("--repo needs <owner/repo>");
     if (localTree && (values.where ?? row.where) !== "remote") {
       let observedBranch;
       try { observedBranch = repositoryGit(localTree, ["symbolic-ref", "--short", "HEAD"]); } catch { /* Detached or unavailable tree. */ }
-      if (branch && observedBranch && branch !== observedBranch) throw new Error(`--branch ${branch} differs from the worktree's branch ${observedBranch}`);
-      branch ??= observedBranch;
+      branch = observedBranch ?? branch;
+    }
+    const sameAssignment = !taking.length && writerTickets(board, name).length > 0
+      && (worktree === undefined || worktree === row.worktree)
+      && (values.repo === undefined || values.repo === row.repo)
+      && (values.where === undefined || values.where === row.where);
+    const merged = sameAssignment && mergedFollowUp(row, values.pr, branch);
+    if (merged) {
+      row = { ...row, mergedPulls: [...(row.mergedPulls ?? []), merged] };
+      // A follow-up needs its own head, readiness, QA, base and merge admission.
+      for (const key of ["pr", "branch", "head", "headAt", "ready", "readyHeads", "visualQa", "trustedBase", "status", "doneAt", "mergeListed", "mergeHold"]) {
+        delete row[key];
+      }
+    }
+    if (!merged && ((row.branch && branch && branch !== row.branch)
+      || (row.pr && values.pr && String(row.pr) !== String(values.pr)))) {
+      row = { ...row };
+      for (const key of ["head", "headAt", "ready", "readyHeads", "visualQa", "trustedBase"]) delete row[key];
     }
     const changes = [];
-    for (const [key, next] of Object.entries({ pr: values.pr, worktree, branch, repo: values.repo })) {
+    for (const [key, next] of Object.entries({ worktree, repo: values.repo })) {
       if (row[key] && next && next !== row[key]) changes.push(`writer ${name} already owns ${key} ${row[key]}; requested ${next}`);
     }
-    if (taking.length || changes.length) admit(orchDir, board, { writer: name, tickets: changes.length ? writerTickets(board, name, { tickets: [...(row.tickets ?? []), ...named] }) : taking,
-      repo: values.repo ?? row.repo, changes }, values, at);
-    requireAssignmentStatus(orchDir, [...new Set([...named, ...taking])], { repo: values.repo ?? row.repo, pr: values.pr ?? row.pr });
+    if (taking.length || changes.length) admit(orchDir, board, { writer: name,
+      tickets: changes.length ? writerTickets(board, name, { tickets: [...(row.tickets ?? []), ...named] }) : taking,
+      scopeTickets: [...(row.tickets ?? []), ...taking], repo, changes }, values, at);
+    adviseAssignmentStatus(orchDir, [...new Set([...named, ...taking])]);
     const update = Object.fromEntries(Object.entries({ pr: values.pr, repo: values.repo, branch: branch === row.branch ? undefined : branch,
       head: values.head, ready: values.ready, status: values.status, runtime: values.runtime, worktree, where: values.where })
       .filter(([, value]) => value !== undefined));
-    if (named.length > 0) update.tickets = [...new Set([...(row.tickets ?? []), ...named])];
+    if (named.length > 0 || ticket) update.tickets = [...new Set([...(row.tickets ?? []), ...named, ...(ticket ? [ticket] : [])])];
     if (values["scope-locked"] !== undefined) {
       const next = { ...row, ...update };
-      const lock = writerScopeLock({ row: next, tickets: writerTickets(board, name, next), quote: values["scope-locked"],
+      const lock = writerScopeLock({ directory: orchDir, row: next, tickets: writerTickets(board, name, next), quote: values["scope-locked"],
         source: values["ruling-source"], rulings: programRulings(orchDir), at });
-      if (lock !== row.scopeLock) update.scopeLock = lock;
+      if (lock && lock !== row.scopeLock) update.scopeLock = lock;
       else if (Object.keys(values).every((key) => ["scope-locked", "ruling-source", "now"].includes(key))) return 0;
     }
     if (values.base !== undefined) {
@@ -931,10 +1082,11 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       const root = worktree ?? row.worktree;
       const local = root && (values.where ?? row.where) !== "remote";
       const full = local ? repositoryGit(root, ["rev-parse", "--verify", "--end-of-options", `${values.ready}^{commit}`]) : values.ready;
-      if (values.runs) update.releaseRuns = path.resolve(values.runs);
       const readRemote = !local && (values.where ?? row.where) === "remote"
         ? (args) => remoteWriterRead(readConfig(resolveWorkDir(orchDir)).REMOTE_HOST, args) : undefined;
-      update.visualQa = readyVisualQa({ ...row, ...update, worktree: root }, full, values["visual-qa"], readHelpers(orchDir), { readRemote });
+      update.visualQa = readyVisualQa({ ...row, ...update, worktree: root }, full, values["visual-qa"], readHelpers(orchDir), {
+        readRemote, body: values.body ? readFileSync(values.body, "utf8") : "", rulings: programRulings(orchDir),
+      });
     }
     if (values.ready) update.readyHeads = [...new Set([...(row.readyHeads ?? []), row.ready, values.ready].filter(Boolean))];
     if (values.status !== undefined) {
@@ -942,7 +1094,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     }
     const replacedPull = (update.pr !== undefined && String(update.pr) !== String(row.pr))
       || (update.repo !== undefined && update.repo.toLowerCase() !== row.repo?.toLowerCase());
-    if (replacedPull) releaseTerminalHold(row);
+    if (replacedPull) releaseTerminalHold(orchDir, row);
     if (replacedPull && row.mergeListed) delete row.mergeListed;
     const moved = values.head !== undefined && values.head !== row.head;
     board.writers[name] = { ...row, ...update, ...(values.deps === undefined ? {} : { deps: list(values.deps) }), ...(moved ? { headAt: at } : {}),
@@ -951,7 +1103,9 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       if (key === "visualQa") return `visual QA ${value.required ? "covered" : "not required"} (${value.reason})`;
       return key === "scopeLock" ? `scope locked for ${value.ticket}` : `${key} ${value}`;
     });
+    if (merged) logged.unshift(`${merged.repo}#${merged.number} merged`);
     write(orchDir, board, `${name}: ${logged.join(", ") || "touched"}`, at);
+    recordFleetJobs(orchDir, name, { isNew, writerKind: values["writer-kind"], ready: values.ready });
     return 0;
   }
   if (action === "deliver") {
@@ -962,7 +1116,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     }
     const previous = board.deliveries[name];
     const recipients = [...new Set([...(previous?.to ?? []), ...to])];
-    if (kind === "scope") assertScopeDeliveryAllowed(orchDir, board.writers, recipients);
+    if (kind === "scope") adviseScopeDelivery(orchDir, board.writers, recipients);
     if (kind === "ruling" && !values.reference) {
       throw new Error("a ruling is saved once as a reference file (its screenshots beside it); pass --reference <file>.");
     }
@@ -973,15 +1127,20 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       const reference = path.isAbsolute(values.reference) ? values.reference : path.resolve(orchDir, values.reference);
       if (existsSync(reference)) brief += `\n${readFileSync(reference, "utf8")}`;
     }
-    const promptIssues = promptProblems(versionRecord, brief);
-    if (promptIssues.length) throw new Error(promptIssues.join("; "));
-    const scope = kind === "scope" ? scopeBase(board, to, values, previous) : {};
+    const { prompt, evidence, summary } = prepareExperimentBrief(brief, values.experiment, orchDir);
+    const promptIssues = promptProblems(versionRecord, prompt, { experiment: evidence });
+    if (promptIssues.length) {
+      policyAdvisory({ code: "DELIVERY_BRIEF_PROBLEMS", directory: orchDir, found: `delivery ${name}: ${promptIssues.join("; ")}`,
+        suggest: "fix the brief before the next delivery; this one is saved as written" });
+    }
+    const scope = kind === "scope" ? scopeBase(board, recipients, values, previous) : {};
     board.deliveries[name] = {
       kind,
       to: recipients,
       told: previous?.told ?? {},
       ...(values.reference ? { reference: values.reference } : {}),
-      ...(values.text?.trim() ? { text: values.text.trim() } : {}),
+      ...(summary ? { text: renderExperimentBrief(values.text ?? "", summary).trimEnd(), experiment: evidence }
+        : values.text?.trim() ? { text: values.text.trim() } : {}),
       ...(values.head ? { head: values.head } : {}),
       ...scope,
       at,

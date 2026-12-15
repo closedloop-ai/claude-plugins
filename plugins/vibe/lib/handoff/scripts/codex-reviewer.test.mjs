@@ -1,4 +1,4 @@
-import { parseArgs, promisify } from "node:util";
+import { promisify } from "node:util";
 import { visualQaFindingsProblems } from "../../vibe/scripts/required-visual-qa.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { acquireLedgerLock, finalMarker, read as readLedger, write as writeLedger } from "../../fleet-orchestrator/scripts/helpers.mjs";
+import { acquireLedgerLock, finalMarker, read as readLedger, readHelperInput, write as writeLedger } from "../../fleet-orchestrator/scripts/helpers.mjs";
 import { sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { captureReviewReceipt, reviewReceiptProblems } from "./review-receipts.mjs";
 import { acceptManagedReviewer, readCodexReviewTurn, runManagedReviewer } from "./codex-review-runtime.mjs";
@@ -23,6 +23,72 @@ test("AC 12 refuses an ungrounded review before connecting to a model", async t 
   writeFileSync(input.brief, "Review the list of changes.");
   await assert.rejects(runManagedReviewer(input, async () => { throw new Error("opened client"); }),
     /read.*tracker.*slug.*review-ticket/i);
+});
+
+test("follow-up resumes the finalized reviewer with read-only policy and saves its answer beside the report", async t => {
+  const { input, client } = reviewFixture(t);
+  const threadId = "thread-1";
+  const directory = path.join(input.orchDir, "codex-review-finished");
+  mkdirSync(directory);
+  const report = path.join(directory, "report.json");
+  const deliverable = path.join(directory, "final.txt");
+  const completion = { sessionId: threadId, turnId: "first-turn", status: "completed" };
+  const helper = { name: input.helper, workerId: threadId, kind: "reviewer", worktree: input.worktree,
+    finalToken: "fixture-final-token", requiresFinal: true, startedAt: "2026-12-10T09:00:00Z", finalizedAt: "2026-12-10T09:01:00Z",
+    finalReportPath: report, loadedSkill: { runtime: "codex" }, source: sourceIdentity(input.worktree),
+    capabilities: readHelperInput(input.capabilities).fingerprint, agentDefinition: readHelperInput(input.definitionPath).fingerprint };
+  writeFileSync(deliverable, `Review answer.\n${finalMarker(helper, completion)}\n`);
+  writeFileSync(report, JSON.stringify({ helper: input.helper, token: helper.finalToken, status: "FINAL", workerId: threadId,
+    completion, source: helper.source, deliverable: readHelperInput(deliverable).fingerprint }));
+  helper.finalReport = readHelperInput(report).fingerprint;
+  writeLedger(input.orchDir, { [input.helper]: helper });
+  const oldReport = readFileSync(report, "utf8");
+  const brief = path.join(input.orchDir, "follow-up.md");
+  writeFileSync(brief, "Why did you consider this path safe?\n");
+  const { followUpManagedReviewer } = await import("./codex-review-runtime.mjs");
+  let approval = "Yes";
+  const admissionDependencies = { verifyReply: () => ({ chat: "operator", text: approval, timestamp: new Date().toISOString() }) };
+  const calls = [];
+  let notify;
+  let status = "active";
+  let sendAnswer = true;
+  const turn = { id: "follow-up-turn", status: "completed" };
+  const final = { type: "agentMessage", phase: "final_answer", text: "The guard rejects it." };
+  const followClient = {
+    ...client,
+    onNotification(handler) { notify = handler; return () => {}; },
+    async request(method, params) {
+      calls.push({ method, params });
+      if (method === "thread/resume" || method === "thread/read") return { thread: { id: threadId, cwd: input.worktree, status: { type: status } } };
+      if (method === "thread/turns/list") return { data: [turn] };
+      if (method === "thread/items/list") return { data: [{ item: final }] };
+      if (method !== "turn/start") throw new Error("Unexpected " + method);
+      if (sendAnswer) notify("item/completed", { threadId, turnId: turn.id, item: final });
+      notify("turn/completed", { threadId, turn });
+      return { turn };
+    },
+  };
+  await assert.rejects(followUpManagedReviewer({ ...input, threadId: "writer-thread", brief }, async () => followClient), /finalized managed reviewer/);
+  await assert.rejects(followUpManagedReviewer({ ...input, threadId, brief, approval, admissionDependencies }, async () => followClient), /idle in its recorded worktree/);
+  assert.deepEqual(calls.map(call => call.method), ["thread/read"]);
+  status = "idle";
+  approval = "Go ahead.";
+  const result = await followUpManagedReviewer({ ...input, threadId, brief, approval, admissionDependencies }, async () => followClient);
+  assert.equal(path.dirname(result.record), path.dirname(report));
+  assert.equal(readFileSync(report, "utf8"), oldReport);
+  assert.equal(JSON.parse(readFileSync(result.record, "utf8")).answer, "The guard rejects it.");
+  assert.equal(calls.find(call => call.method === "thread/resume").params.sandbox, "read-only");
+  const started = calls.find(call => call.method === "turn/start").params;
+  assert.equal(started.threadId, threadId);
+  assert.equal(started.approvalPolicy, "never");
+  assert.equal(started.sandboxPolicy.type, "readOnly");
+  assert.match(started.input[0].text, /Why did you consider this path safe/);
+  assert.equal(calls.filter(call => call.method === "turn/start").length, 1);
+  sendAnswer = false;
+  approval = "1";
+  const recovered = await followUpManagedReviewer({ ...input, threadId, brief, approval, admissionDependencies }, async () => followClient);
+  assert.equal(recovered.answer, final.text);
+  assert.notEqual(result.record, recovered.record);
 });
 
 test("AC-1, AC-2, AC-3, AC-6, AC-7: the named read-only managed reviewer yields an independently accepted native receipt", async t => {
@@ -51,6 +117,21 @@ test("AC-1, AC-2, AC-3, AC-6, AC-7: the named read-only managed reviewer yields 
   assert.equal(captured.trace.path, deliverable);
   assert.ok(readHelper().acceptedAt);
   assert.deepEqual(reviewReceiptProblems([captured], captured.source).problems.filter(problem => problem.startsWith(input.role)), []);
+});
+
+test("keeps the completed Codex review when its granted graph call is denied", async t => {
+  const { input, client, items, runtimeRead } = reviewFixture(t);
+  items[0] = { ...items[0], status: "failed", error: { message: "Graph tool requires approval" } };
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  const { report, advisories } = await runManagedReviewer(input, async () => client);
+  assert.equal(advisories[0].code, "GRAPH_EVIDENCE_REQUIRED");
+  assert.match(advisories[0].found, /approval policy/);
+  const accepted = await acceptManagedReviewer({ ...input, report }, runtimeRead);
+  const receipt = JSON.parse(readFileSync(accepted.receipt, "utf8"));
+  assert.equal(receipt.graphStatus, "missing");
+  assert.deepEqual(reviewReceiptProblems([receipt], receipt.source, { roles: [input.role] }).problems, []);
+  assert.ok(stderr.mock.calls.some(({ arguments: [line] }) => line.includes("Warning [GRAPH_EVIDENCE_REQUIRED]")));
+  assert.match(readFileSync(path.join(input.worktree, ".git", "vibe-policy-advisories.jsonl"), "utf8"), /GRAPH_EVIDENCE_REQUIRED/);
 });
 
 // ISS-14552 receipt hardening moved to ISS-14476 (AC-88): handoff replay, capture and cached publication.
@@ -324,7 +405,7 @@ test("reviewer start captures a tracked save during the capability read and can 
   assert.ok(fixture.readHelper().finalizedAt);
 });
 
-test("an edit during evidence validation leaves the review unaccepted", async t => {
+test("ISS-15864 an edit during acceptance preserves the reviewed source", async t => {
   const { input, client, readHelper } = reviewFixture(t);
   const { report } = await runManagedReviewer(input, async () => client);
   const saved = path.join(input.worktree, "edited.txt");
@@ -332,9 +413,11 @@ test("an edit during evidence validation leaves the review unaccepted", async t 
   const attempted = spawnSync(process.execPath, ["--require", editor, helperCli, input.orchDir,
     "accepted", input.helper, "--report", report], { encoding: "utf8" });
   assert.ok(existsSync(saved));
-  assert.notEqual(attempted.status, 0);
-  assert.match(attempted.stderr, /helper source changed since start/);
-  assert.equal(readHelper().acceptedAt, undefined);
+  assert.equal(attempted.status, 0, attempted.stderr);
+  const reviewed = readHelper().source;
+  assert.notEqual(sourceIdentity(input.worktree).treeSha256, reviewed.treeSha256);
+  const captured = await acceptManagedReviewer({ ...input, report }, (thread, turn) => readCodexReviewTurn(thread, turn, client));
+  assert.deepEqual(JSON.parse(readFileSync(captured.receipt, "utf8")).source, reviewed);
 });
 
 test("a reviewer abandoned during source verification keeps its abandonment and receives no acceptance", async t => {
@@ -350,7 +433,7 @@ test("a reviewer abandoned during source verification keeps its abandonment and 
   assert.equal(readHelper().acceptedAt, undefined);
 });
 
-test("acceptance rechecks the worktree when its fingerprint predates a ledger wait", async t => {
+test("acceptance retains the reviewed source after an edit during a ledger wait", async t => {
   const { input, client, readHelper } = reviewFixture(t);
   const { report } = await runManagedReviewer(input, async () => client);
   const waiting = path.join(input.orchDir, "waiting-for-fixture-owner");
@@ -365,8 +448,9 @@ test("acceptance rechecks the worktree when its fingerprint predates a ledger wa
   } finally {
     releaseLedger();
   }
-  await assert.rejects(accepted, /helper source changed since start/);
-  assert.equal(readHelper().acceptedAt, undefined);
+  await accepted;
+  assert.ok(readHelper().acceptedAt);
+  assert.equal(readHelper().source.treeSha256, JSON.parse(readFileSync(report, "utf8")).source.treeSha256);
 });
 
 for (const action of ["final", "accepted"]) {
@@ -579,10 +663,62 @@ test("AC-1, AC-5, AC-7: the shipped launcher requires the selected model and ref
   assert.match(missing.stderr, /Missing --model/);
   const writer = spawnSync(process.execPath, [...args, "--model", input.model], { encoding: "utf8" });
   assert.equal(writer.status, 1);
-  assert.match(writer.stderr, /Unknown native review role: vibe-change-worker/);
+  assert.match(writer.stderr, /Unknown review role: vibe-change-worker\. Use one of /);
   for (const doc of ["../../../skills/handoff/references/handoff-pr.md", "../../../skills/fleet-orchestrator/SKILL.md"]) {
     assert.match(readFileSync(new URL(doc, import.meta.url), "utf8"), /vibe\/scripts\/dist\/codex-reviewer\.mjs/);
   }
+});
+
+test("the shipped reviewer launches after an accepted review and recognizes a hyphenated graph server", t => {
+  const home = realpathSync(mkdtempSync(path.join(tmpdir(), "review-ruling-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const directory = path.join(home, "programs", "fixture");
+  mkdirSync(directory, { recursive: true });
+  const { input, readHelper } = reviewFixture(t, { directory });
+  writeFileSync(input.capabilities, JSON.stringify([{ name: "mcp__test-graph__code_symbols", service: "graph", access: "read", operation: "code_symbols" }]));
+  const target = "TASK-42";
+  const ledger = path.join(directory, "helpers.json");
+  writeFileSync(ledger, JSON.stringify({ previous: {
+    kind: "reviewer", ticket: target, worktree: input.worktree, acceptedAt: "2026-12-08T16:00:00Z",
+  } }));
+  const rulings = path.join(directory, "rulings.md");
+  writeFileSync(rulings, [
+    "- Ruling 2026-12-08 (operator message: chat 16:00): One final review round per PR.",
+  ].join("\n") + "\n");
+  writeFileSync(input.brief, formatReviewContext("TASK-42", path.join(directory, "review-ticket.json"), rulings));
+
+  // Replace only the App Server connection boundary in the spawned CLI.
+  // The launcher, rulings checks, helper subprocess and turn lifecycle are real.
+  const preload = path.join(home, "fake-review-transport.mjs");
+  const stub = `
+    import { reviewClientFixture } from ${JSON.stringify(new URL("./codex-reviewer-test-support.mjs", import.meta.url).href)};
+    export function AppServerClient() { return reviewClientFixture(${JSON.stringify(input.worktree)}).client; }
+    export function managedDaemon() { return { socketPath: "fixture" }; }
+    export async function initializeClient() {}
+  `;
+  writeFileSync(preload, `
+    import { registerHooks } from "node:module";
+    registerHooks({ resolve(specifier, context, nextResolve) {
+      if (specifier.endsWith("/core-client-process.mjs") && context.parentURL?.endsWith("/codex-review-runtime.mjs")) {
+        return { url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(stub))}, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    } });
+  `);
+  writeFileSync(path.join(home, "codex"), "#!/bin/sh\nexit 97\n", { mode: 0o700 });
+  // Give the isolated ledger a process identity even when ps is sandboxed.
+  writeFileSync(path.join(home, "ps"), `#!/bin/sh
+if [ "$1 $2 $3" = "-o lstart=,command= -p" ]; then printf 'Thu Dec 10 16:00:00 2026 fixture-%s\\n' "$4"; else exit 1; fi
+`, { mode: 0o700 });
+  const cli = fileURLToPath(new URL("../../../skills/vibe/scripts/dist/codex-reviewer.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, ["--import", preload, cli, "run", "--orch-dir", directory,
+    "--helper", input.helper, "--worktree", input.worktree, "--role", input.role, "--model", input.model,
+    "--capabilities", input.capabilities, "--brief", input.brief, "--target", target],
+  { encoding: "utf8", env: { ...process.env, HOME: home, PATH: home + path.delimiter + process.env.PATH }, timeout: 20_000 });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  assert.equal(readHelper().reviewCriteria.ticket, target);
+  const { report } = JSON.parse(result.stdout);
+  assert.equal(JSON.parse(readFileSync(report, "utf8")).completion.turnId, "turn-1");
 });
 
 function criticFixture(t, options) {
@@ -608,7 +744,7 @@ test("AC 12 keeps a contradiction out of defects in a reviewer receipt and criti
   }
 });
 
-test("an unmatched QUESTION is in the reviewer's receipt and stops the handoff, and a critic's still refuses the turn by its text", async t => {
+test("an unmatched question is recorded while the reviewer and critic both finish", async t => {
   const questions = [{ contradicts: "a paraphrase of the label ruling", question: "Should mobile use the new label?" }];
   const finalBody = identity => JSON.stringify({ ...identity, findings: [], questions });
   const { input, client, runtimeRead } = reviewFixture(t, { finalBody });
@@ -616,14 +752,14 @@ test("an unmatched QUESTION is in the reviewer's receipt and stops the handoff, 
   const { receipt } = await acceptManagedReviewer({ ...input, report }, runtimeRead);
   const saved = JSON.parse(readFileSync(receipt, "utf8"));
   assert.deepEqual(saved.questions, [{ kind: "QUESTION", ...questions[0], unmatched: true }]);
-  // The second read replays the saved result; the one problem it reports is the question.
   const problems = reviewReceiptProblems([saved], saved.source).problems.filter(problem => problem.startsWith(input.role + ":"));
-  assert.equal(problems.length, 1, problems.join());
-  assert.match(problems[0], /QUESTION quotes no bound criterion or ruling.*Should mobile use the new label\?/);
+  assert.deepEqual(problems, []);
   const critic = criticFixture(t, { finalBody });
-  await assert.rejects(runManagedReviewer(critic.input, async () => critic.client),
-    /QUESTION quotes no bound criterion or ruling.*Should mobile use the new label\?/);
-  assert.ok(critic.readHelper().abandonedAt);
+  const finished = await runManagedReviewer(critic.input, async () => critic.client);
+  const criticReport = JSON.parse(readFileSync(finished.report, "utf8"));
+  assert.match(criticReport.reviewWarnings.join(" "), /QUESTION quotes no bound criterion or ruling.*Should mobile use the new label\?/);
+  assert.equal(critic.readHelper().abandonedAt, undefined);
+  assert.ok(critic.readHelper().finalizedAt);
 });
 
 test("AC-8 R-09 R-10: a managed reviewer of a two-ticket unit gets both tickets' criteria and rulings, and a contradiction in the second ticket becomes a QUESTION", async t => {
@@ -810,19 +946,17 @@ test("AC-10 W-09: final binds a managed critic's findings file only when it is e
   assert.notEqual(differs.status, 0);
   assert.match(differs.stderr, /managed critic findings differ from its finalized result/);
   assert.equal(readHelper().finalizedAt, undefined, "nothing is finalized");
-  // The visual QA gate reads no questions, so a question that quotes nothing bound is never accepted as findings.
+  // The finalized report carries the warning without changing the fingerprinted findings.
   const asked = { contradicts: "a paraphrase of the label ruling", question: "Should mobile use the new label?" };
   writeFileSync(output, JSON.stringify({ head, findings: [], questions: [asked] }) + "\n" + finalMarker(readHelper(), { sessionId: session, turnId: turn }));
   writeFileSync(findings, JSON.stringify({ head, findings: [], questions: [{ kind: "QUESTION", ...asked, unmatched: true }] }));
   const unmatched = final("unmatched.json");
-  assert.notEqual(unmatched.status, 0);
+  assert.equal(unmatched.status, 0, unmatched.stderr);
   assert.match(unmatched.stderr, /QUESTION quotes no bound criterion or ruling.*Should mobile use the new label\?/);
-  assert.equal(readHelper().finalizedAt, undefined, "nothing is finalized");
-  writeFileSync(output, JSON.stringify({ head, findings: [] }) + "\n" + finalMarker(readHelper(), { sessionId: session, turnId: turn }));
-  writeFileSync(findings, JSON.stringify({ head, findings: [] }) + "\n");
-  const bound = final("report.json");
-  assert.equal(bound.status, 0, bound.stderr);
-  assert.equal(JSON.parse(readFileSync(path.join(input.orchDir, "report.json"), "utf8")).findings.path, realpathSync(findings));
+  assert.ok(readHelper().finalizedAt, "the warning is recorded on the finalized report");
+  const bound = JSON.parse(readFileSync(path.join(input.orchDir, "unmatched.json"), "utf8"));
+  assert.equal(bound.findings.path, realpathSync(findings));
+  assert.match(bound.reviewWarnings.join(" "), /QUESTION quotes no bound criterion or ruling/);
 });
 
 test("DT-10 AC-10 rejects mismatched heads and malformed findings before publishing", async t => {
@@ -967,36 +1101,11 @@ test("changed launch inputs stop the registered helper before its review turn", 
   }
 });
 
-test("documented reviewer, verifier and critic recipes reach the native receipt and visual-QA consumers", async t => {
+test("documented team and critic recipes reach the native receipt and visual-QA consumers", async t => {
   const fleet = readFileSync(new URL("../../../skills/fleet-orchestrator/SKILL.md", import.meta.url), "utf8");
   const handoff = readFileSync(new URL("../../../skills/handoff/references/handoff-pr.md", import.meta.url), "utf8");
-  const runArgs = /`node [^`]*codex-reviewer\.mjs run ([^`]+)`/.exec(handoff)?.[1];
-  const acceptArgs = /`accept ([^`]+)`/.exec(handoff)?.[1];
-  function argumentsFrom(recipe, substitutions, required) {
-    assert.ok(recipe);
-    const args = recipe.split(" ").map(token => substitutions[token] ?? token);
-    const options = Object.fromEntries(required.map(key => [key, { type: "string" }]));
-    const { values } = parseArgs({ args, options });
-    for (const key of required) assert.ok(values[key], "documented recipe needs --" + key);
-    const { "orch-dir": orchDir, ...rest } = values;
-    return { ...rest, orchDir };
-  }
-  for (const role of ["vibe-adversarial-reviewer", "vibe-verify-worker"]) {
-    const { input, client, runtimeRead } = reviewFixture(t, { role });
-    const substitutions = { "<dir>": input.orchDir, "<fresh-name>": input.helper, "<name>": input.helper, "<wt>": input.worktree,
-      "<agent>": role, "<model>": input.model, "<parent-discovered-capabilities.json>": input.capabilities, "<file>": input.brief };
-    const run = argumentsFrom(runArgs, substitutions, ["orch-dir", "helper", "worktree", "role", "model", "capabilities", "brief"]);
-    const { report } = await runManagedReviewer(run, async () => client);
-    const accept = argumentsFrom(acceptArgs, { ...substitutions, "<returned-report>": report }, ["orch-dir", "helper", "report"]);
-    const { receipt } = await acceptManagedReviewer(accept, runtimeRead);
-    const saved = JSON.parse(readFileSync(receipt, "utf8"));
-    // Check against the reviewed checkout's live source, never the receipt's own record of it.
-    assert.deepEqual(reviewReceiptProblems([saved], sourceIdentity(input.worktree)).problems.filter(line => line.startsWith(role)), []);
-    writeFileSync(path.join(input.worktree, "changed-after-review.txt"), "edit\n");
-    assert.ok(reviewReceiptProblems([saved], sourceIdentity(input.worktree)).problems.includes(`${role}: review source differs from current source`),
-      "a receipt for an older source is refused");
-    rmSync(path.join(input.worktree, "changed-after-review.txt"));
-  }
+  assert.match(handoff, /codex-reviewer\.mjs team .*--base <target-ref> .*--brief <file>/);
+  assert.match(handoff, /Findings are advisory/);
   const { input, readHelper } = reviewFixture(t);
   const cli = fileURLToPath(new URL("../../fleet-orchestrator/scripts/helpers.mjs", import.meta.url));
   const run = (...args) => execFileSync(process.execPath, [cli, input.orchDir, ...args], { encoding: "utf8" });

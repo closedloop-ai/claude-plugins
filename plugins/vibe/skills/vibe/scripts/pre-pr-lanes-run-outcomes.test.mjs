@@ -8,14 +8,35 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { bindChat } from "../../../lib/fleet-orchestrator/scripts/chat-binding.mjs";
 import { fixture as fleetFixture, remoteConfig } from "../../fleet-orchestrator/scripts/fleet-test-support.mjs";
-import { environmentalSkipProblem, laneRunOutcome, laneWaste, readLaneOutcomes, rerunOf } from "./lane-outcomes.mjs";
+import { environmentalSkipProblem, laneRunOutcome, laneWaste, readLaneOutcomes, rerunOf, retryRemoteAdmission, runRemoteLaneQueue } from "./lane-outcomes.mjs";
 import * as processIdentity from "../../../shared/process-identity.mjs";
 import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
-import { git, makeHome } from "./test-fixtures.mjs";
+import { desktopHarnessFixture, git, makeHome } from "./test-fixtures.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./pre-pr-lanes.mjs", import.meta.url));
 const WORKER_CHECK = fileURLToPath(new URL("../../fleet-orchestrator/scripts/worker-check.mjs", import.meta.url));
 const TIMEOUT = { timeout: 60_000 };
+
+test("ISS-15803 busy remote admission backs off, stays not started and continues on the next grant", async () => {
+  const holds = [];
+  const attempts = [{ status: 75 }, { status: 75 }, { status: 0 }];
+  const result = await retryRemoteAdmission(() => attempts.shift(), {
+    sleep: async ms => holds.push(ms), notify: event => holds.push(event),
+  });
+  assert.equal(result.status, 0);
+  assert.deepEqual(holds.map(item => typeof item === "number" ? item : item.result),
+    ["not-started", 1000, "not-started", 2000]);
+  let calls = 0;
+  const exhausted = await retryRemoteAdmission(() => { calls++; return { status: 75 }; }, { sleep: async () => {}, notify: () => {} });
+  assert.equal(exhausted.status, 75);
+  assert.equal(calls, 6);
+  assert.equal((await retryRemoteAdmission(() => ({ status: 78 }), { sleep: () => assert.fail("not a busy slot") })).status, 78);
+  const reported = [];
+  const queue = await runRemoteLaneQueue(["busy", "next"], async lane => lane === "busy" ? 75 : 0,
+    (lane, state) => reported.push([lane, state]));
+  assert.equal(queue, 75);
+  assert.deepEqual(reported, [["busy", "not-started"], ["next", "pass"]]);
+});
 
 /** A committed repository on a ticket branch, a lane report naming `lanes`, and the pre-pr-lanes CLI run in it. */
 function lanes(t, lanes, { files = {} } = {}) {
@@ -32,7 +53,7 @@ function lanes(t, lanes, { files = {} } = {}) {
   const head = git(worktree, ["rev-parse", "HEAD"], home).trim();
   const report = path.join(root, "lanes.txt");
   writeFileSync(report, lanes.map((lane) => `    ${lane}\n`).join(""));
-  const baseEnv = { ...process.env, HOME: home, FLEET_HOME: "", LOCAL_HEAVY_BARRED: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" };
+  const baseEnv = desktopHarnessFixture(root, { ...process.env, HOME: home, FLEET_HOME: "", LOCAL_HEAVY_BARRED: "", CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" });
   const cli = (args, env = {}) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", timeout: 50_000, env: { ...baseEnv, ...env } });
   const run = (command, extra = [], env = {}) => cli(["run", "--worktree", worktree, "--head", head, "--command", command, "--report", report, ...extra], env);
   const check = (env = {}) => cli(["check", "--worktree", worktree, "--report", report], env);
@@ -204,6 +225,58 @@ test("AC-3 a reserved exit from the lane payload is a failure after admission", 
   assert.deepEqual(repo.records().map(({ result }) => result), ["fail"]);
 });
 
+test("ISS-15294 a host without the displayless harness runs a plain lane natively and refuses a Desktop lane before the slot, recording no fail", TIMEOUT, (t) => {
+  const f = fleetFixture();
+  runRealNodeEval(f);
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const ran = path.join(f.root, "ran");
+  const desktop = "pnpm --filter desktop test:e2e";
+  const repo = lanes(t, [touch(ran), desktop]);
+  const darwin = path.join(f.root, "darwin.cjs");
+  writeFileSync(darwin, 'Object.defineProperty(process, "platform", { value: "darwin" });\n');
+  const env = { PATH: `${path.join(f.root, "bin")}${path.delimiter}${process.env.PATH}`, SLOT_LOCK_DIR: path.join(f.root, "locks"),
+    NODE_OPTIONS: `--require ${JSON.stringify(darwin)}` };
+  const fleet = ["--fleet-where", "local", "--fleet-orch", f.orch, "--fleet-owner", "w1"];
+
+  const refused = repo.run(desktop, fleet, env);
+  assert.equal(refused.status, 78, refused.stdout + refused.stderr);
+  assert.match(refused.stderr, /displayless Linux Electron harness.*native Desktop e2e slot/);
+  assert.match(refused.stdout, /^REFUSED-LANE pnpm --filter desktop test:e2e \(fleet slot exit 78: .*the lane never started, nothing recorded\)$/m);
+  assert.deepEqual(repo.records(), [], "a refusal before the payload starts is never a fail row");
+
+  const plain = repo.run(touch(ran), fleet, env);
+  assert.equal(plain.status, 0, plain.stdout + plain.stderr);
+  assert.equal(readFileSync(ran, "utf8"), "ran");
+  assert.deepEqual(repo.records().map(({ command, result }) => ({ command, result })), [{ command: touch(ran), result: "pass" }]);
+
+  const direct = repo.run(desktop, [], env);
+  assert.notEqual(direct.status, 0);
+  assert.match(direct.stderr, /native Desktop e2e slot/);
+  assert.deepEqual(repo.records().map(({ result }) => result), ["pass"], "the direct local path refuses the Desktop lane before it starts, too");
+});
+
+test("ISS-15294 a fail row left by an earlier refusal is superseded by a later pass of the same lane at the head", TIMEOUT, (t) => {
+  const f = fleetFixture();
+  runRealNodeEval(f);
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const ready = path.join(f.root, "ready");
+  const lane = `node -e "process.exit(require('node:fs').existsSync(${JSON.stringify(ready).replaceAll('"', "'")}) ? 0 : 78)"`;
+  const repo = lanes(t, [lane]);
+  const env = { PATH: `${path.join(f.root, "bin")}${path.delimiter}${process.env.PATH}`, SLOT_LOCK_DIR: path.join(f.root, "locks") };
+  const fleet = ["--fleet-where", "local", "--fleet-orch", f.orch, "--fleet-owner", "w1"];
+  const stale = repo.run(lane, fleet, env);
+  assert.equal(stale.status, 1, "fixture: the old in-slot refusal surfaced as a started lane's reserved exit");
+  assert.deepEqual(repo.records().map(({ result }) => result), ["fail"]);
+  assert.match(repo.check().stdout, /1 lanes, 1 missing/);
+  writeFileSync(ready, "");
+  const passed = repo.run(lane, fleet, env);
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  assert.deepEqual(repo.records().map(({ command, head, result }) => ({ command, head, result })), [{ command: lane, head: repo.head, result: "pass" }],
+    "the later pass replaces the fail row for the same lane and scope");
+  const check = repo.check();
+  assert.equal(check.status, 0, check.stdout + check.stderr);
+});
+
 test("AC-18 fleet reports a live heavy waiter only when a configured slot is free", TIMEOUT, (t) => {
   const f = fleetFixture("HEAVY_SLOTS=2\n");
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
@@ -320,7 +393,7 @@ function witnessedOutcomes(repo, lane, outcomes) {
   writeFileSync(path.join(repo.root, "next.json"), JSON.stringify(outcomes));
   writeFileSync(path.join(bin, "pnpm"), `#!/bin/sh\ncp '${path.join(repo.root, "next.json")}' '${file}'\nexit 1\n`, { mode: 0o755 });
   const run = repo.cli(["witness", "--worktree", repo.worktree, "--head", repo.head, "--command", lane, "--outcomes", file],
-    { PATH: `${bin}:${process.env.PATH}` });
+    { PATH: `${bin}${path.delimiter}${repo.baseEnv.PATH}` });
   assert.equal(run.status, 1, run.stdout + run.stderr);
   return { file, witness: /^witness (\S+)$/m.exec(run.stdout)[1] };
 }
@@ -345,15 +418,23 @@ test("AC-5 an environmental skip is bound to the witnessed run that wrote its ou
     assert.match(result.stderr, why);
     assert.deepEqual(repo.records(), []);
   };
-  refused(skipArgs(repo, lane, ["a"], file), /env-skip needs --witness/);
+  const unwitnessed = repo.cli(skipArgs(repo, lane, ["a"], file));
+  assert.equal(unwitnessed.status, 0, unwitnessed.stdout + unwitnessed.stderr);
+  assert.match(unwitnessed.stderr, /^Warning \[LANE_RECORD_UNWITNESSED\]: record --result env-skip of pnpm test:e2e has no --witness, so it is kept on file and never counts as a pass\./m);
+  assert.match(unwitnessed.stderr, /^VIBE_POLICY_ADVISORY \{.*"code":"LANE_RECORD_UNWITNESSED".*"recorded":true/m);
+  assert.deepEqual(repo.records().map(({ result, witness }) => ({ result, witness })), [{ result: "env-skip", witness: undefined }]);
+  assert.match(repo.check().stdout, /^WITNESS-MISMATCH-LANE pnpm test:e2e \(it has no run witness\)$/m, "an unwitnessed env-skip never counts");
+  assert.equal(readFileSync(path.join(repo.worktree, ".git", "vibe-policy-advisories.jsonl"), "utf8").trim().split("\n").length, 1);
+  rmSync(path.join(repo.worktree, ".git", "vibe-lane-results.json"));
   const mine = path.join(repo.root, "mine.json");
   writeFileSync(mine, JSON.stringify([...good, { id: "c", status: "pass" }]));
   refused(skipArgs(repo, lane, ["a"], mine, witness), /outcomes differ from its witness/);
-  const bare = repo.cli(["witness", "--worktree", repo.worktree, "--head", repo.head, "--command", lane], { PATH: `${path.join(repo.root, "bin")}:${process.env.PATH}` });
+  const fixturePath = `${path.join(repo.root, "bin")}${path.delimiter}${repo.baseEnv.PATH}`;
+  const bare = repo.cli(["witness", "--worktree", repo.worktree, "--head", repo.head, "--command", lane], { PATH: fixturePath });
   refused(skipArgs(repo, lane, ["a"], file, /^witness (\S+)$/m.exec(bare.stdout)[1]), /outcomes differ from its witness/);
   const other = witnessedOutcomes(repo, "pnpm test:other", good);
   refused(skipArgs(repo, lane, ["a"], other.file, other.witness), /command differs from its witness/);
-  const early = repo.cli(["witness", "--worktree", repo.worktree, "--head", repo.head, "--command", lane, "--outcomes", mine], { PATH: `${path.join(repo.root, "bin")}:${process.env.PATH}` });
+  const early = repo.cli(["witness", "--worktree", repo.worktree, "--head", repo.head, "--command", lane, "--outcomes", mine], { PATH: fixturePath });
   assert.equal(early.status, 2, "outcomes written before the run are not the run's");
   assert.match(early.stderr, /--outcomes .* already exists/);
   const only = witnessedOutcomes(repo, lane, [{ id: "a", status: "timeout" }]);

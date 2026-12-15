@@ -130,8 +130,13 @@ export function graphSelectionFromItem(item, selector) {
   return call ? graphSelection([call], selector, "the graph result") : null;
 }
 
+/** The bound provider's graph tool for lane and test selection. */
+export function graphSelectorFor(worktree) {
+  return providerDataOr(sessionBinding(worktree), "recipes", "prEvidence", null)?.graphSelector;
+}
+
 async function nativeGraphSelection(values, readTurn = readCodexTurnItems) {
-  const selector = values.graphSelector ?? providerDataOr(sessionBinding(values.worktree), "recipes", "prEvidence", "graphSelector", null);
+  const selector = values.graphSelector ?? graphSelectorFor(values.worktree);
   if (typeof selector !== "string" || !selector) throw new Error("the bound provider does not name a graph selector for targeted E2E");
   const native = await readTurn(values["graph-session"], values["graph-turn"]);
   const calls = native.items.map((item) => nativeGraphCall(item, selector)).filter(Boolean);
@@ -165,7 +170,7 @@ function claudeGraphSelection(values, selector) {
 }
 
 export async function observedGraphSelection(values, readTurn = readCodexTurnItems) {
-  const selector = values.graphSelector ?? providerDataOr(sessionBinding(values.worktree), "recipes", "prEvidence", "graphSelector", null);
+  const selector = values.graphSelector ?? graphSelectorFor(values.worktree);
   if (typeof selector !== "string" || !selector) throw new Error("the bound provider does not name a graph selector for targeted E2E");
   if (values["graph-launcher-result"]) return claudeGraphSelection(values, selector);
   return nativeGraphSelection({ ...values, graphSelector: selector }, readTurn);

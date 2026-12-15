@@ -9,14 +9,6 @@
 // names the test or missing-tests entry pinning flag-off behavior to main.
 // Every unresolved thread from the pull request needs a result.
 // Validation problems prevent all resolution calls.
-// One review round per pull request (operator ruling, 2026-10-22): a thread
-// raised after the round-one fixes were pushed (`"round": "later"`) is never
-// fixed in it; its result is `followup` (`followupUrl`, the pull request's one
-// follow-up ticket, from review-followup.mjs) or `invalid` (`reason`), and it
-// is resolved after that reply, so it never blocks the merge. That holds only
-// during the delivery phase: once the program's core work is done the ruling
-// is retired (operator, 2026-10-22) and every valid finding is fixed here, so
-// a `later` result needs `singleReviewRuling` (the ruling in force) in results.json.
 // A scheduled review bot posts under a teammate's account and can ask for a fix
 // on one pull request and the opposite on the next (2026-10-24). Its thread
 // (`"source": "bot"`) is fixed only when the finding reproduces and the fix
@@ -28,10 +20,9 @@
 //
 // results.json: {"writer": "<writer id>", "threads": [{"threadId", "commentId",
 //   "result": "fixed"|"partial"|"reason", "fixingCommit", "remaining", "reason",
-//   "round": "later" with "result": "followup"|"invalid" and "followupUrl" or "reason",
 //   "verification": {"by", "verdict": "verified"|"not-verified", "evidence"},
 //   "flagGated", "flagOffEqualsMain": "test:<path>"|"missing-test:<entry>",
-//   "source": "bot"|"human" (default human), "evidence" for a bot thread answered reason}], "singleReviewRuling"}
+//   "source": "bot"|"human" (default human), "evidence" for a bot thread answered reason}]}
 // threads.json: the environment worker's `reviewThreads: read` list.
 // Prints {"ok", "resolved", "problems"}; exits 1 on any problem.
 
@@ -61,9 +52,6 @@ export function checkThreads(results, unresolved) {
       continue;
     }
     const found = problemsFor(thread, writer);
-    if (thread.round === "later" && !text(results.singleReviewRuling)) {
-      found.push("a later round is deferred only while the single-review ruling is in force (singleReviewRuling); after core work, fix it here");
-    }
     problems.push(...found.map((problem) => `${id}: ${problem}`));
     if (!found.length) resolve.push(id);
   }
@@ -97,11 +85,6 @@ export function resolveThreads(results, unresolved, gh = "gh", resolve = null) {
 
 /** Checks whether a single result has the evidence and disposition needed to resolve its thread. */
 function problemsFor(thread, writer) {
-  if (thread.round === "later") {
-    if (thread.result === "followup") return /^https:\/\/\S+$/.test(thread.followupUrl ?? "") ? [] : ["a later-round finding replies with its follow-up ticket's link (followupUrl)"];
-    if (thread.result === "invalid") return text(thread.reason) ? [] : ["an invalid later-round finding carries its reason"];
-    return ["a later-round thread is never fixed in this pull request; its result is followup (the one follow-up ticket) or invalid"];
-  }
   if (!["fixed", "partial", "reason"].includes(thread.result)) return [`result must be fixed, partial or reason, not ${JSON.stringify(thread.result)}`];
   const problems = [];
   if (thread.result === "partial") {

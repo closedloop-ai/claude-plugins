@@ -61,10 +61,8 @@ const COVERED_ELSEWHERE = [
     "refuses a missing, multi-line, or over-long subject and commits nothing"],
   ["D15 lanes from the AGENTS.md test command", "plugins/vibe/skills/handoff/scripts/ci-job-shape.test.mjs",
     "with no declaration a lane command is the AGENTS.md test command"],
-  ["D15 the built-in path default", "plugins/vibe/skills/handoff/scripts/handoff-inventory.test.mjs",
+  ["D15 the built-in path default", "plugins/vibe/skills/handoff/scripts/handoff-inventory-paths.test.mjs",
     "with no target declaration the built-in default admits every path"],
-  ["D18 the PR override takes any reference", "plugins/vibe/hooks/pr-create-guard.test.mjs",
-    "the override names its ticket the way the session's tracker does"],
   ["D21 no status sweep without a tracker", "plugins/vibe/skills/fleet-orchestrator/scripts/board.test.mjs",
     "with no tracker bound a watched program needs only its green-watch owner"],
   ["D23 hooks stay silent in a plain chat", "plugins/vibe/hooks/activation.test.mjs",
@@ -113,9 +111,9 @@ test("the generic walk's deterministic steps leave an empty blocker ledger", asy
   });
   await step("D15 handoff paths without a declaration", () =>
     DEFAULT_PATH_POLICY.allowedPrefixes.includes("") ? null : "the default path policy classifies nothing");
-  await step("D20 fleet units are local work ids", () => {
+  await step("D20 fleet work-item syntax accepts portable references", () => {
     const item = workItem(root);
-    return item.test("#12") && !item.test("ISS-12") ? null : `work item ${item}`;
+    return item.test("#12") && item.test("ISS-12") && !item.test("not a work item") ? null : `work item ${item}`;
   });
   await step("D22 cloud dispatch attaches no connector", () => {
     const rules = cloudRules(null);

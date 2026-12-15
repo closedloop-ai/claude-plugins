@@ -41,6 +41,22 @@ function unitFixture(t, { members = ["TASK-43"] } = {}) {
 
 const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
 
+test("a read ticket without review criteria names the ticket and gives both ways forward", (t) => {
+  const { reads } = unitFixture(t);
+  const content = "## Why\nExplain the change.\n\n## Scope\nUpdate the header.\n";
+  writeFileSync(reads["TASK-42"], JSON.stringify({ slug: "TASK-42", latestVersion: 2, version: { version: 2, content } }));
+  assert.throws(() => formatReviewContext("TASK-42", reads["TASK-42"]), {
+    message: "Ticket TASK-42 was read, but it has no acceptance criteria to review. Bind the review to a ticket with an acceptance-criteria section or review checklist, or have the ticket owner add criteria. Agents must not invent criteria.",
+  });
+});
+
+test("a ticket without a tracker read still asks for the full ticket and a review-ticket block", (t) => {
+  const { worktree, orchDir } = unitFixture(t);
+  assert.throws(() => boundReviewContext("Review the header.", worktree, orchDir), {
+    message: "Read the full ticket from the tracker by slug, then append a review-ticket block using review-context.mjs --ticket SLUG --read FILE [--rulings FILE].",
+  });
+});
+
 test("ISS-15191 Done when binds the same criteria and continuation text as Acceptance criteria", (t) => {
   const { orchDir, worktree, reads } = unitFixture(t, { members: null });
   const bind = (heading) => {
@@ -210,9 +226,21 @@ test("a finding leaves the defects only when it quotes a bound criterion or ruli
   assert.deepEqual(reviewQuestions(result, binding), result, "reading a captured result again changes nothing");
 });
 
-test("a QUESTION with no quote or no question still fails the turn", () => {
+test("a QUESTION with no quote or no question warns, is kept unmatched, and the turn continues", () => {
   for (const item of [{ contradicts: " ", question }, { question }, { contradicts: "one label everywhere" }, { contradicts: "one label everywhere", question: "" }]) {
-    assert.throws(() => reviewQuestions({ findings: [], questions: [item] }, binding), /quoted criteria or ruling evidence/);
+    const advised = [];
+    const result = reviewQuestions({ findings: [finding("F1")], questions: [item] }, binding, { advise: (advisory) => advised.push(advisory) });
+    assert.deepEqual(advised.map(({ code }) => code), ["REVIEW_QUESTION_INCOMPLETE"], JSON.stringify(item));
+    assert.match(advised[0].found, /lack a quoted criterion or ruling or the question itself/);
+    assert.deepEqual(result.questions, [{ kind: "QUESTION", contradicts: item.contradicts ?? "", question: item.question ?? "", unmatched: true }]);
+    assert.deepEqual(result.findings.map(({ id }) => id), ["F1"], "the review's findings are kept");
+    assert.deepEqual(reviewQuestions(result, binding, { advise: (advisory) => advised.push(advisory) }), result, "reading a captured result again changes nothing");
+    assert.equal(advised.length, 1, "and records nothing new");
   }
+  const advised = [];
+  const incompleteFinding = reviewQuestions({ findings: [finding("F2", { contradicts: "keeps the label on mobile" })] }, binding,
+    { advise: (advisory) => advised.push(advisory) });
+  assert.deepEqual(incompleteFinding.findings, [finding("F2")], "a finding with an incomplete QUESTION stays a finding");
+  assert.equal(advised.length, 1);
   assert.throws(() => reviewQuestions({ findings: [], questions: "none" }, binding), /must be a list/);
 });

@@ -34,6 +34,7 @@ import { committedLocalPlans, isLocalPlanPath, sessionLocalPlanPrefix } from "./
 import { mainSyncFailure, prepareMainSync, readMainSyncInput } from "./dist/main-sync.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { verifySeedWalkWorktree } from "../../vibe-seed-refresh/scripts/seed-walk-guard.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 
 const { git, readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 
@@ -83,8 +84,10 @@ function commitWorktree() {
 
   const planPrefix = sessionLocalPlanPrefix(worktree);
   const committedPlans = committedLocalPlans(worktree, planPrefix);
+  // Operator ruling (2026-12-11): vibe never blocks work. The commit goes ahead; publication keeps its own plan guard.
   if (committedPlans.length) {
-    throw new Error(`Local technical plans are already committed; publication is blocked: ${committedPlans.join(", ")}`);
+    policyAdvisory({ code: "LOCAL_PLANS_COMMITTED", worktree, found: `local technical plans are already committed: ${committedPlans.join(", ")}`,
+      suggest: "remove them from the branch history before publication; local-plans.mjs names them" });
   }
 
   const foreign = foreignFiles(worktree, values.exclude);

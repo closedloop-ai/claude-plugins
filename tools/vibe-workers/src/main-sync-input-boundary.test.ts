@@ -9,12 +9,41 @@ import { prismaInputFixture, fumadocsInputFixture, buildInfoInputFixture, largeP
 import { gzipSync, gunzipSync } from "node:zlib";
 import { inspectInputInventory } from "./main-sync-checks.js";
 import { originIdentity } from "./main-sync-input-files.js";
+import { prepareMainSyncInputs } from "./main-sync.js";
+import { pristineInputReport } from "./main-sync-input-origin.js";
 
 const fixtures: ReturnType<typeof syncFixture>[] = [];
 afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
 function setup() { const value = syncFixture(); fixtures.push(value); return value; }
 
 describe("production committed-input privacy and origin boundaries", () => {
+  it.each([false, true])("ISS-15803 binds a separate pristine measurement to its source (match=%s)", (matches) => {
+    const value = setup();
+    const owner = buildInfoInputFixture(value);
+    const proof = join(value.worktree, "..", "pristine-proof");
+    const oldPath = process.env.PATH;
+    const pnpm = join(value.bin, "pnpm");
+    writeFileSync(pnpm, readFileSync(pnpm, "utf8").replace("path.join(process.cwd(), '.git', 'validation-calls.jsonl')",
+      "path.join(require('node:child_process').execFileSync('git',['rev-parse','--absolute-git-dir'],{cwd:process.cwd(),encoding:'utf8'}).trim(),'validation-calls.jsonl')"));
+    value.git(["worktree", "add", "--detach", proof, "HEAD"]);
+    const turn = value.sourceTurn();
+    process.env.PATH = `${value.bin}:${oldPath}`;
+    try {
+      const measure = () => prepareMainSyncInputs({ context: turn.context }, request => {
+        const report = pristineInputReport(proof, request);
+        return matches ? report : { ...report, source: { ...request.source, treeSha: "0".repeat(40) } };
+      });
+      if (!matches) expect(measure).toThrow(/different committed inputs/);
+      else {
+        expect(measure().generatedFiles).toBe(1);
+        expect(readFileSync(join(value.worktree, owner.output), "utf8")).toBe(owner.body);
+      }
+    } finally {
+      process.env.PATH = oldPath;
+      turn.finish();
+      value.git(["worktree", "remove", proof]);
+    }
+  });
   it("AC-092 refuses preparation without a parent-issued purpose before creating a transaction", () => {
     const value = setup();
     const turn = value.start("redeploy", null);

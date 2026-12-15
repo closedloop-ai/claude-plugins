@@ -4,10 +4,11 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readAssembled } from './skill-split.mjs';
+import "../../../lib/vibe/scripts/test-slot-isolation.mjs";
 
 const read = relative => readAssembled(fileURLToPath(new URL(relative, import.meta.url)));
 
-test('writer and fleet extend the existing ready rule and cite the human source once', () => {
+test('writers verify their work before recording readiness for the board and watcher', () => {
   const writer = read('../../../agents/vibe-change-worker.md');
   const fleet = read('../../fleet-orchestrator/SKILL.md');
   const template = read('../../fleet-orchestrator/references/templates.md');
@@ -16,13 +17,12 @@ test('writer and fleet extend the existing ready rule and cite the human source 
   const cadence = read('./push-cadence.mjs');
   const commitHelper = read('./commit-worktree.mjs');
   assert.match(writer, /uncommitted.*push-ready/s);
-  assert.match(fleet, /--ready.*UNREADY-COMMIT/s);
+  assert.match(fleet, /`writer --ready <sha>` for the board and watcher[^\n]*`UNREADY-COMMIT`[^\n]*`PUSH-READY-UNKNOWN`/);
   assert.match(template, /--ready.*uncommitted/s);
   assert.doesNotMatch(fleet + template, /checkpoint at least every 45 minutes|review findings.*follow-up commits/);
   assert.doesNotMatch(quality, /writer commits every change that compiles/);
-  assert.equal((fleet + writer + template + quality).split("we don't commit until we're sure that commit is push ready").length - 1, 1);
-  assert.match(writer, /(?:ruling.*fleet-orchestrator|fleet-orchestrator.*ruling)/is);
-  assert.match(vibe, /(?:ruling.*fleet-orchestrator|fleet-orchestrator.*ruling)/is);
+  assert.match(writer, /\bdeclare `--ready <sha>`\s+through the existing board rule \(fleet-orchestrator, Monitoring\)/);
+  assert.match(vibe, /extends\s+the fleet-orchestrator push-ready guidance/);
   assert.doesNotMatch(cadence + commitHelper + fleet, /follow-up commits|push a checkpoint|checkpoint is pushed at least every 45 minutes/i);
 });
 

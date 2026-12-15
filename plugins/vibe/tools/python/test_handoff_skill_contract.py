@@ -154,22 +154,12 @@ def test_ticket_worker_fills_grading_at_handoff_and_never_rederives_it() -> None
     assert "adding the section after Handoff when the ticket has none" in handoff
 
 
-def test_check_weight_follows_whether_the_session_changed_backend_code() -> None:
+def test_targeted_checks_are_separate_from_the_pre_pr_review_team() -> None:
     skill = skill_split.read(HANDOFF_SKILL)
-    task_list = section(skill, "## 1. Internal checklist")
     checks = section(skill, "## 5. Checks and the missing tests list")
-    reviews = section(skill, "## 6. Independent integrated review")
-
-    assert "handoff-inventory.mjs --worktree" in task_list
-    assert "`backendChanged`" in task_list
-    assert "use the backend checks from then on" in task_list
+    reviews = section(skill, "## 6. Candidate audit and running-app verification")
     assert "Read-only verify checks mode runs the same targeted checks whether or not backend changed" in checks
-    assert "Backend changes add the two review passes, not a wider test run" in checks
-    assert "Lighter: repo `review-soul`" in reviews
-    assert "`vibe-adversarial-reviewer`" in reviews
-    assert "parallel, read-only" in reviews
-    assert "Backend: named core `workflow-code-review`" in reviews
-    assert "two existing review passes" in reviews
+    assert "Finish the candidate checks before the code review team runs in step 9" in reviews
 
 
 def test_draft_scope_is_retired() -> None:
@@ -220,7 +210,7 @@ def test_handoff_verifies_coverage_from_the_whole_session_table() -> None:
     for required in ("whole session decision table", "all requests", "stable row IDs",
                      "Required Tests", "negative", "cross-request interactions"):
         assert required in checks, required
-    review = section(skill_split.read(HANDOFF_SKILL), "## 6. Independent integrated review")
+    review = section(skill_split.read(HANDOFF_SKILL), "## 6. Candidate audit and running-app verification")
     assert "whole session decision table" in review
     assert "Final Alignment Status: Aligned" in review
     assert "blocks final handoff" in review

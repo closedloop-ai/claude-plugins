@@ -12,6 +12,7 @@ import { captureOwnedDockerResources, plannedLocalTags, removeOwnedDockerResourc
   reserveGeneratedE2E } from "./owned-docker.mjs";
 import { sourceIdentity } from './tested-head.mjs';
 import { readProcessIdentity } from "../../../shared/process-identity.mjs";
+import "./test-slot-isolation.mjs";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "e2e-lock.mjs");
 const CHILD_TIMEOUT_MS = 60_000;
@@ -307,6 +308,28 @@ process.stderr.write('unexpected '+args.join(' '));process.exit(9);
   assert.equal(JSON.parse(readFileSync(path.join(gitDir, 'vibe-e2e-results', receipts[0]), 'utf8')).exitCode, 0);
 });
 
+test('a run with no ticket label warns, records the advisory and still runs its command', () => {
+  const dir = path.join(root, 'unticketed-run');
+  const repo = path.join(dir, 'repo');
+  mkdirSync(repo, { recursive: true });
+  const head = commitAt(repo);
+  const docker = path.join(dir, 'docker');
+  writeFileSync(docker, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  const marker = path.join(dir, 'ran');
+  // The shared CLI fixture adds a ticket, so call the CLI directly with the same private machine slot it uses.
+  const args = ['run', '--head', head, '--lock-dir', path.join(dir, 'lock'),
+    process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`];
+  const direct = `import { e2eLockCli } from ${JSON.stringify(SCRIPT)}; await e2eLockCli(${JSON.stringify(args)}, ${JSON.stringify(path.join(dir, 'lock.machine-slot'))});`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', direct],
+    { cwd: repo, encoding: 'utf8', env: { ...process.env, VIBE_E2E_DOCKER: docker } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(marker, 'utf8'), 'ran');
+  assert.match(result.stderr, /Warning \[E2E_SLOT_UNTICKETED\]: E2E slot .* has no ticket label/);
+  assert.match(result.stderr, /^VIBE_POLICY_ADVISORY .*"code":"E2E_SLOT_UNTICKETED"/m);
+  const gitDir = spawnSync('git', ['-C', repo, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).stdout.trim();
+  assert.equal(JSON.parse(readFileSync(path.join(gitDir, 'vibe-policy-advisories.jsonl'), 'utf8')).code, 'E2E_SLOT_UNTICKETED');
+});
+
 test('SIGHUP reaches the detached command and the lock stays held until its group exits', async () => {
   const dir = path.join(root, 'sighup-forwarding');
   const repo = path.join(dir, 'repo');
@@ -555,7 +578,7 @@ process.stderr.write('unexpected '+args.join(' '));process.exit(9);
   }
 });
 
-test("E2E lock refuses a Dagger e-2-e build below 64 GB after taking its lock", () => {
+test("E2E lock records a low-disk warning and runs the Dagger e-2-e build", () => {
   const dir = path.join(root, "e2e-low-disk");
   const bin = path.join(dir, "bin");
   mkdirSync(bin, { recursive: true });
@@ -581,10 +604,11 @@ printf ran > "${marker}"
   delete env.COMPOSE_PROJECT_NAME;
   const result = spawnSync(process.execPath, [SCRIPT, "run", "--head", SHA, "--lock-dir", path.join(dir, "lock"),
     dagger, "call", "e-2-e"], { encoding: "utf8", env });
-  assert.notEqual(result.status, 0, "the low-disk build must be refused");
-  assert.match(result.stderr, /64,000,000,000|64000000000/);
-  assert.equal(existsSync(marker), false, "Dagger never started");
-  assert.equal(existsSync(path.join(dir, "lock")), false, "the admission releases the E2E lock");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Warning \[DOCKER_DISK_LOW\]: Docker has 63999998976 bytes free; recommended headroom is 64000000000 bytes/);
+  assert.match(result.stderr, /^VIBE_POLICY_ADVISORY .*"code":"DOCKER_DISK_LOW".*"recorded":true/m);
+  assert.equal(readFileSync(marker, "utf8"), "ran");
+  assert.equal(existsSync(path.join(dir, "lock")), false, "the completed build releases the E2E lock");
 });
 
 test("mixed GHCR overlay still requires its one local build tag while cleanup retains the persistent builder", () => {
@@ -910,6 +934,16 @@ test("options after the command belong to the command, not the lock", () => {
   assert.equal(existsSync(lockDir), false);
 });
 
+test("ISS-15294 a run with no --head is refused instead of testing whatever HEAD is checked out", () => {
+  const lockDir = path.join(root, "no-head");
+  const ran = path.join(root, "no-head-ran");
+  const result = spawnSync(process.execPath, [SCRIPT, "run", "--lock-dir", lockDir, process.execPath, "-e",
+    `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "ran")`], { encoding: "utf8" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /run needs --head <sha>/);
+  assert.equal(existsSync(ran), false);
+});
+
 test("a missing command is refused with usage", () => {
   const result = spawnSync(process.execPath, [SCRIPT, "run"], { encoding: "utf8" });
   assert.equal(result.status, 2);
@@ -975,7 +1009,7 @@ async function waitFor(predicate) {
   return false;
 }
 
-test("run tests only the named commit of a clean worktree and names it (23/23 reported for an untested PR)", () => {
+test("run names the commit it actually tests and warns when it is not the named one (23/23 reported for an untested PR)", () => {
   const lockDir = path.join(root, "tested-head");
   const wt = path.join(root, "wt-head");
   mkdirSync(wt);
@@ -987,8 +1021,9 @@ test("run tests only the named commit of a clean worktree and names it (23/23 re
   const run = (sha, ...command) => spawnSync(process.execPath, [SCRIPT, "run", "--head", sha, "--lock-dir", lockDir, ...command], { encoding: "utf8", cwd: wt });
   const ok = [process.execPath, "-e", "0"];
   const stale = run(SHA, ...ok);
-  assert.equal(stale.status, 2);
-  assert.match(stale.stderr, /^HEAD-MISMATCH /);
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.match(stale.stderr, new RegExp(`^Warning \\[HEAD_MISMATCH\\]: asked to test ${SHA} but the worktree is at ${head.slice(0, 12)}; what is tested and recorded: head ${head}, tree [a-f0-9]{64}`, "m"));
+  assert.match(stale.stderr, new RegExp(`^e2e-lock: testing ${head}$`, "m"), "the run names the commit it actually tested, never the one asked for");
   writeFileSync(path.join(wt, "tracked.txt"), "leftover\n");
   const dirty = run(head, ...ok);
   assert.equal(dirty.status, 0, dirty.stderr);

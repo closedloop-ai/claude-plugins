@@ -4,11 +4,12 @@ import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { mcpToolIdentity, TRACKER_SERVICE, type Capability } from "./contracts.js";
+import { mcpToolAliases } from "../../../plugins/vibe/lib/handoff/scripts/mcp-tool-names.mjs";
 import { providerDataOr, sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
 
 /** A launch refused before or at worker start, carrying the one plain step a person can take when there is one. */
 export class LaunchPrecheckError extends Error {
-  constructor(readonly code: "CLAUDE_SIGN_IN_NEEDED" | "CLAUDE_CLI_MISSING" | "MCP_TOOLS_MISSING" | "MISSING_CAPABILITIES"
+  constructor(readonly code: "CLAUDE_SIGN_IN_NEEDED" | "CLAUDE_CLI_MISSING" | "MCP_TOOLS_MISSING" | "MCP_STARTUP_TIMEOUT" | "MISSING_CAPABILITIES"
     | "USAGE_LIMIT_REACHED" | "PROTECTED_PATH_HOOK_UNAVAILABLE" | "GUARDS_DISABLED",
     message: string, readonly personAction?: string) { super(message); }
 }
@@ -123,11 +124,9 @@ export function checkRoleCapabilities(agentName: string, capabilities: readonly 
 
 /** The granted MCP tools the started worker does not actually have, from its own init event. */
 export function missingMcpTools(initTools: readonly string[], granted: readonly string[]): string[] {
-  const available = new Set(initTools.map(mcpToolIdentity).filter((name): name is string => name !== null));
-  return granted.filter((name) => {
-    const identity = mcpToolIdentity(name);
-    return identity !== null && !available.has(identity);
-  });
+  const available = new Set(initTools.flatMap(mcpToolAliases));
+  return granted.filter((name) => mcpToolIdentity(name) !== null
+    && !mcpToolAliases(name).some((alias) => available.has(alias)));
 }
 
 /** Names the connections behind missing tools, for the parent's diagnosis (never shown to the person). */

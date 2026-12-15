@@ -17,7 +17,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 QUALITY = PLUGIN_ROOT / "skills" / "vibe" / "references" / "quality-loop.md"
 SETUP = PLUGIN_ROOT / "skills" / "fleet-orchestrator" / "references" / "setup.md"
 REMOTE_TYPECHECK = ("the affected typecheck runs through `fleet.sh <orchDir> remote slot heavy` after each writer fix "
-                    "and before each review round; it is never skipped and never run locally.")
+                    "and before the review team starts; it is never skipped and never run locally.")
 
 
 def test_the_lean_loop_sends_the_typecheck_to_the_remote_slot_when_local_heavy_work_is_barred() -> None:
