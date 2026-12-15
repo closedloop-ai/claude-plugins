@@ -16,6 +16,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - **The companion assertion is structured data**, carried in the existing `other_locations[]` field (`{file, line, issue}`) rather than in prose.
 - `skills/fix/SKILL.md` routes `Correctness`/`pinned-file-pair` to the **manual-surface** bucket with a new `templates/correctness_pinned_file_pair.md`. Without that row the finding fell through to the `Correctness` auto-fix row, whose drift check and edit both anchor on `finding.file` — the changed config or workflow — so `--apply` would have reverted the intended change rather than updating the unchanged assertion. The template renders both sides and leaves the choice of which one is wrong to the operator.
 
+### code-review v3.13.3
+
+#### Fixed
+- The Bug Hunter A, Design Critic and shared reviewer prompts no longer ask for reasoning in `<thinking>` tags. Claude's safeguards read that as a request for the model's internal reasoning and stopped Bug Hunter A before it wrote findings, so the review could not finish. The checks are the same; the evidence now goes in each finding's `explanation` or `evidence`.
+
 ### code-review v3.13.2
 
 #### Fixed

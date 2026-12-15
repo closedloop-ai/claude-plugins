@@ -293,7 +293,7 @@ Why it's wrong: You found this while grepping for context, but session-manager.t
 </example>
 </examples>
 
-Before outputting your findings, reason through each one in <thinking> tags:
+Before outputting your findings, check each one against this list. Put the facts that settle it (file:line and what is there) in the finding's `explanation` or `evidence`:
 1. Is this finding about code AFFECTED by the diff — either a file in <files_assigned>, or an unchanged file/line the diff demonstrably broke? (If it's about entirely unrelated unchanged code, discard.)
 2. PREMISE: What is this code supposed to do? [one sentence citing function/context]
 3. EVIDENCE: What concrete evidence proves the issue? For correctness bugs, trace the execution path. For DRY or convention findings, cite the structural or rule-based contradiction. [cite file:line for each evidence point]
