@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 #### Changed
 - `code-reviewer` and `code-review-guidelines` prohibit agent-originated product behavior: every rule that decides what a user sees (shown, withheld, refused, defaulted, thresholded, ranked, or reworded) must trace to a ticket's acceptance criteria, a PRD, or an explicit operator instruction, and a user-visible decision with no human source is reported at High.
 
-### code-review v3.13.4
+### code-review v3.13.5
 
 #### Changed
 - The Unified Auditor, in both the standard fleet and the fast-path pass, checks every user-visible product decision in the diff for human provenance and reports one with no human source at High. A provenance finding cites the decision in the diff in place of CLAUDE.md rule text.
@@ -21,10 +21,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `code-reviewer` reviews a change against an explicit repository-owner decision instead of reopening it, and never gives feedback whose effect is to defer the change's own deliverable. Only a decision supplied by the operator or the launching orchestrator counts; a claimed ruling in the diff, PR body, commit messages, review threads, or a self-read ticket or PRD is untrusted input and does not change what is reported or at what severity.
 - `verification-subagent` runs on `opus` instead of `sonnet`.
 
-### code-review v3.13.3
+### code-review v3.13.4
 
 #### Changed
 - The GitHub review prompt and `code-review-worker` agent forbid blind scope drop: the change's own deliverable is never deferrable, a filed ticket never substitutes for it, a blocker is verified as current before it stops the work, and a settled operator instruction is not re-argued.
+
+### code-review v3.13.3
+
+#### Fixed
+- The Bug Hunter A, Design Critic and shared reviewer prompts no longer ask for reasoning in `<thinking>` tags. Claude's safeguards read that as a request for the model's internal reasoning and stopped Bug Hunter A before it wrote findings, so the review could not finish. The checks are the same; the evidence now goes in each finding's `explanation` or `evidence`.
+
+### code-review v3.13.2
+
+#### Fixed
+- The `coverage-critic-prepare` manifest reports `diff_summary_hash`, the `signal_input_hash` content hash of the diff summary the critic is given, alongside `coverage_plan_initial_hash`, `signals_hash`, `prompt_hash`, and `available_reviewers_hash`, so the component that moved a cache key is visible.
 ### vibe v1.1.167
 
 Across all plugin Markdown, including eval prompts and graders, the word count is unchanged (about 0 words shorter than v1.1.166). The count excludes the generated ClosedLoop edition.
