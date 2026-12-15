@@ -4,6 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.168
+
+Across all plugin Markdown, including eval prompts and graders, the word count is unchanged (about 0 words longer than v1.1.167). The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15976: Give cloud validation routine updates 10 ms per serialized UTF-8 byte, with a 90-second minimum subject to the request's wall-time cap. On 2026-12-15, three runs took 160, 178, and 222 seconds to write a 34.5 KB update. The new rate allows about 345 seconds for that payload, with 123 seconds of margin over the slowest measurement.
+
 ### code-review v3.13.3
 
 #### Fixed
