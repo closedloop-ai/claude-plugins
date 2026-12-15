@@ -211,19 +211,20 @@ if [[ -n "$CLOSEDLOOP_ACTIVE_GOAL" ]]; then
     GOAL_FILE="$CLOSEDLOOP_WORKDIR/.learnings/goal.yaml"
     if [[ -f "$GOAL_FILE" ]] && command -v python3 &> /dev/null; then
         # Extract pattern priority using Python (more reliable for YAML)
-        PATTERN_PRIORITY=$(python3 -c "
+        PATTERN_PRIORITY=$(python3 - "$GOAL_FILE" "$CLOSEDLOOP_ACTIVE_GOAL" 2>/dev/null <<'PYTHON_EOF'
 import yaml
 import sys
 try:
-    with open('$GOAL_FILE') as f:
+    with open(sys.argv[1]) as f:
         config = yaml.safe_load(f)
-    goal = config.get('goals', {}).get('$CLOSEDLOOP_ACTIVE_GOAL', {})
+    goal = config.get('goals', {}).get(sys.argv[2], {})
     priority = goal.get('pattern_priority', [])
     if priority:
         print(','.join(priority))
-except:
+except Exception:
     pass
-" 2>/dev/null || true)
+PYTHON_EOF
+) || true
     fi
 fi
 

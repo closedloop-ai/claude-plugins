@@ -33,21 +33,22 @@ load_retention_config() {
 
     if [[ -f "$config_file" ]] && command -v python3 &> /dev/null; then
         # Parse YAML using Python
-        eval "$(python3 -c "
+        eval "$(python3 - "$config_file" 2>/dev/null <<'PYTHON_EOF'
 import yaml
 import sys
 try:
-    with open('$config_file') as f:
+    with open(sys.argv[1]) as f:
         config = yaml.safe_load(f) or {}
-    print(f'MAX_RUNS={config.get(\"max_runs\", 100)}')
-    print(f'MAX_SESSIONS={config.get(\"max_sessions\", 50)}')
-    print(f'MAX_LOG_LINES={config.get(\"max_log_lines\", 10000)}')
-    print(f'MAX_ARCHIVE_AGE_DAYS={config.get(\"max_archive_age_days\", 30)}')
-    print(f'LOCK_STALE_HOURS={config.get(\"lock_stale_hours\", 4)}')
-    print(f'PROTECTED_WINDOW_MINUTES={config.get(\"protected_window_minutes\", 30)}')
-except:
+    print(f'MAX_RUNS={config.get("max_runs", 100)}')
+    print(f'MAX_SESSIONS={config.get("max_sessions", 50)}')
+    print(f'MAX_LOG_LINES={config.get("max_log_lines", 10000)}')
+    print(f'MAX_ARCHIVE_AGE_DAYS={config.get("max_archive_age_days", 30)}')
+    print(f'LOCK_STALE_HOURS={config.get("lock_stale_hours", 4)}')
+    print(f'PROTECTED_WINDOW_MINUTES={config.get("protected_window_minutes", 30)}')
+except Exception:
     pass
-" 2>/dev/null)" || true
+PYTHON_EOF
+)" || true
     fi
 }
 

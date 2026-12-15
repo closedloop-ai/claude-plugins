@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### code v2.0.5
+
+#### Fixed
+- The subagent-start hook reads goal YAML paths and active goal names as literal Python arguments, so apostrophes in a workdir or goal name preserve the configured learning-pattern priority.
+
+### self-learning v1.2.8
+
+#### Fixed
+- The pruning script reads the retention YAML path as a literal Python argument, so workdirs containing apostrophes use their configured retention limits.
+
 ### code-review v3.13.3
 
 #### Fixed
