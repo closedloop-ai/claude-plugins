@@ -15,17 +15,23 @@
 // Prints one JSON object; exits 0 when the document may be marked EXECUTED (a
 // ticket DONE) and 1 otherwise. Changes nothing.
 //
+// Use --worktree <path> to record advisories in a checkout other than the current one.
 // Usage: executed-check.mjs --kind plan --file <document body .md> --last-merge <iso time of the last merged pull request>
 //        executed-check.mjs --kind prd --file <...> --last-merge <...> --children <children.json>
 //        executed-check.mjs --kind ticket --file <ticket body .md, read just now> --slug <ticket slug> [--prd <PRD slug>]
 // children.json: the PRODUCES children read just now, `[{"slug", "status"}]`.
 
+import { git } from "../../../lib/vibe/scripts/session-record.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { criteriaStates } from "./criteria-audit.mjs";
 import { rulingNamesScope } from "./rulings-check.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { exitOnProviderBroken } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 export const SECTION = "Production visual QA";
 const HEADING = /^##\s+(.+?)\s*$/;
@@ -85,7 +91,7 @@ export function executedProblems(body, lastMerge) {
 }
 
 function main() {
-  const { values } = parseArgs({ options: { kind: { type: "string" }, file: { type: "string" }, "last-merge": { type: "string" }, children: { type: "string" }, slug: { type: "string" }, prd: { type: "string" } } });
+  const { values } = parseArgs({ options: { kind: { type: "string" }, worktree: { type: "string" }, file: { type: "string" }, "last-merge": { type: "string" }, children: { type: "string" }, slug: { type: "string" }, prd: { type: "string" } } });
   const error = !KINDS.has(values.kind) ? "--kind plan, --kind prd or --kind ticket is required."
     : !values.file ? "--file is required."
     : values.kind !== "ticket" && !values["last-merge"] ? "--last-merge is required."
@@ -102,9 +108,19 @@ function main() {
     ...(values.kind === "prd" ? childProblems(JSON.parse(readFileSync(path.resolve(values.children), "utf8"))) : []),
   ];
   process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems }, null, 2)}\n`);
-  process.exit(problems.length === 0 ? 0 : 1);
+  if (problems.length) {
+    let worktree = values.worktree;
+    if (!worktree) {
+      // Standalone reports can point at a document in a checkout other than the caller's.
+      try { worktree = git(path.dirname(path.resolve(values.file)), ["rev-parse", "--show-toplevel"]); }
+      catch { /* Out-of-tree evidence uses the advisory helper's normal caller-directory fallback. */ }
+    }
+    policyAdvisory({ code: "EXECUTED_UNVERIFIED", worktree, found: problems.join("; "),
+      suggest: "record the missing execution evidence or the follow-up in the ticket or plan" });
+  }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
+  exitOnProviderBroken();
   main();
 }

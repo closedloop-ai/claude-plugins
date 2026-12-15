@@ -1,5 +1,9 @@
 # Plain words for the person
 
+<!-- provider-rule -->
+Lines that start `> Provider` stand for an optional provider's text. With no provider bound, follow the generic text.
+<!-- end provider-rule -->
+
 The person running a vibe session may be an executive, a designer, a product
 manager or an engineer. Some describe the work and pass it on; others bring
 screenshots and may open the pull request themselves. Nobody should have to
@@ -20,7 +24,10 @@ say what it means for the person, or leave it out.
 | commit, push, deploy, redeploy | save; update your copy of the app |
 | worktree, checkout, repo, repository | (leave it out) |
 | session slug | the name of this work (the session summary) |
-| MCP, MCP server, connector | the ClosedLoop connection |
+<!-- generic: connection-word -->
+| MCP, MCP server, connector | the connection |
+<!-- end generic: connection-word -->
+> Provider `tickets` (block `connection-word` of `vibe/plain-words.md`)
 | Storybook, storybook server, story | the component gallery; a component |
 | seeded, seed, blank mode | example data; empty |
 | environment, Vercel environment, preview deployment | your copy of the app |
@@ -28,11 +35,16 @@ say what it means for the person, or leave it out.
 | worker, subagent, agent, launcher | (leave it out; say "I") |
 | CLI, OAuth, token, `/login` | your Claude sign-in; the Terminal app |
 | lint, typecheck, test suite, CI | the automatic checks |
-| Clerk, org id, admin role | your organization; you can manage it |
+> Provider `recipes` (block `auth-words` of `vibe/plain-words.md`)
 | feature flag, flag snapshot | the settings that switch features on and off |
 | a story id, file path, component name or route pattern to look at | a link to that exact thing ("Links to what the person should look at") |
+| a script or command name, such as `vibe-sessions.mjs link --page` | (leave it out; give only the URL it printed) |
+| a file name, CSS property, design token name or "decision table" in a description of a change | what changed on the screen, in words ("the project name is now larger and bold") |
 
-A product or app name the person signs in to (Vercel, GitHub, ClosedLoop)
+<!-- generic: sign-in-names -->
+A product or app name the person signs in to (Vercel, GitHub)
+<!-- end generic: sign-in-names -->
+> Provider `tickets` (block `sign-in-names` of `vibe/plain-words.md`)
 stays. "Pull request", "review", "merge", "design" and "engineering" are the
 approved plain names for how a session ends (`SKILL.md`, section 8). Names the
 person passes on at the end, such as the ticket link, the branch name and the
@@ -55,7 +67,7 @@ sign-in, a choice between endings, or an answer to a product question. Every
 other remedy is the session's own work, or engineering's on the live ticket's
 Engineering checklist. A check's or a script's suggested fix, a worker's
 remedy and a stop's reason are written for the writer or for engineering,
-never relayed to the person as a step, even in plain words (ISS-13321: a
+never relayed to the person as a step, even in plain words (a
 person who asked "what should I do first" was told to pause an animation in
 a component, which only engineering could do).
 
@@ -104,19 +116,12 @@ the person.
   slug and the record's real id (read from the open app tab's address bar or
   the API). It refuses a route pattern (`[id]`, `:id`, `<id>`), so look up
   the real path first.
-- A preview, pull request or ticket: the URL its tool returned (the
-  prototype's recorded preview URL, the pull request's URL, the ticket's
-  `webUrl`).
-- When `link` prints `url: null`, nothing is running or deployed to open yet.
-  Where the step you are on already starts it (a new component's gallery
-  link, `SKILL.md` section 5), start it and run `link` again. Otherwise say so in plain words and offer to start it, such as "Your copy of the app
-  isn't ready to open yet; want me to start it?" or "The component gallery
-  isn't running; want me to start it so you can see this?", asked once like
-  every question (`SKILL.md`, "Questions are asked once"), and name no place
-  to go look in the meantime ("your copy of the app" with nothing deployed is
-  not a place the person can open). On yes, start it
-  (`vibe-setup-worker` starts the local gallery; `SKILL.md` section 6 deploys
-  the app), then send the link. Never send the id or path in its place.
+- Share the verified preview or pull request URL, or the ticket's `webUrl`. Include access instructions
+  when a preview requires team sign-in and share progress while waiting.
+- Send URLs without commands or flags. When `link` prints `url: null`, nothing is running or deployed to open yet. Start the
+  documented environment if the current step calls for it, then run `link` again.
+  Otherwise say so in plain words and offer to start it.
+  Only send the verified link once it exists. Never send the id or path in its place.
 
 ## When the person asks for technical detail
 

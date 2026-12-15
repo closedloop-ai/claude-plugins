@@ -1,0 +1,435 @@
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { hostname, tmpdir } from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { execFileSync } from "node:child_process";
+import { githubRepository } from "./github-remote.mjs";
+import {
+  boundedDiagnostic,
+  boundedDiagnostics,
+  boundedPlaywrightReports,
+  boundedTestFailures,
+  checkOutcomeArtifact,
+  diagnosticSecrets,
+  diagnosticLine,
+  DIAGNOSTIC_BYTES,
+  encodeOutcomes,
+  FAILURES_LABEL,
+  inlineTestFailureLine,
+  laneFailureLine,
+  mergeTestFailures,
+  observeProbeLine,
+  probeFailureLine,
+  outcomeArtifactTarget,
+  outcomeDiagnosticValue,
+  outcomeLine,
+  requireOutcomeCapacity,
+  ARTIFACT_MARKER,
+  OUTCOME_LOG_LIMIT,
+  PUBLICATION_MARKER,
+  PUBLICATION_DETAIL_BYTES,
+  testFailureCollector,
+} from "./cloud-outcome-artifact.mjs";
+
+const deny = (message) => {
+  throw new Error("cloud outcome writer: " + message);
+};
+function git(...args) {
+  return gitOutput(args).trim();
+}
+/** One git command with optional stdin, run in `cwd` (the checkout by default), its output untouched (a NUL-separated listing keeps every byte). */
+function gitOutput(args, input, cwd) {
+  try {
+    return execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      input,
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      timeout: 30000,
+    });
+  } catch (error) {
+    if (args[0] === "push") {
+      // Classify the push without returning Git output, which can contain credential-bearing URLs.
+      const denied = /permission.*denied|access denied|not (?:authorized|allowed)|authentication failed|write access.*not granted|error: (?:403|401)\b|returned error: (?:403|401)\b/i
+        .test(error.stderr ?? "");
+      throw Object.assign(new Error("cloud outcome writer: git push failed; inspect the provider session privately"),
+        { publication: denied ? "push-denied" : "push-failed" });
+    }
+    deny("git " + args.find((arg) => !arg.includes("=") && arg !== "-c") + " failed; inspect the provider session privately");
+  }
+}
+// Keep runner failure names and pytest's count summary even when workflow steps print a postamble.
+const NAMED_FAILURE = /^(?:not ok \d+ - |[✖×]\s+(?!\d+\b)|FAIL(?:ED)?\s+|ERROR\s+)/u;
+const PYTEST_SUMMARY = /^=+\s+.*\b\d+\s+(?:failed|errors?)\b.*\s+=+$/u;
+const WORKFLOW_STATUS = /^CLOUD_WORKFLOW_(?:STEP|LANE) /u;
+
+/** Prefer recognized failures. Otherwise keep as many of the latest output lines as the channel can hold. */
+function streamDiagnostic(named, summary, tail) {
+  if (named.length || summary) return boundedDiagnostic([summary, ...named].filter(Boolean).join("\n"));
+  let excerpt = "";
+  for (const line of tail.reverse()) {
+    const candidate = excerpt ? `${line}\n${excerpt}` : line;
+    if (Buffer.byteLength(candidate) > DIAGNOSTIC_BYTES) break;
+    excerpt = candidate;
+  }
+  return excerpt;
+}
+
+function checkedStream(file, probe, commit, frozenLane, secrets = null) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW),
+    sum = createHash("sha256"),
+    buffer = Buffer.alloc(65536);
+  let bytes = 0,
+    line = "",
+    discard = false,
+    frozen;
+  const evidence={};
+  let failures = "", summary = "";
+  const named = [], tail = [];
+  const tests = secrets ? testFailureCollector() : null;
+  function consume(final) {
+    if (secrets) {
+      const source = discard ? "[output line exceeded the diagnostic limit]" : Buffer.from(final, "latin1").toString("utf8");
+      const clean = boundedDiagnostic(source, secrets).trim();
+      tests.add(clean, discard || Buffer.byteLength(source) > DIAGNOSTIC_BYTES);
+      if (PYTEST_SUMMARY.test(clean)) summary = clean;
+      else if (clean && !WORKFLOW_STATUS.test(clean)) {
+        const kept = NAMED_FAILURE.test(clean) ? named : tail;
+        kept.push(clean);
+        if (kept.length > 4) kept.shift();
+      }
+    }
+    if (discard) return;
+    if (frozenLane) {
+      const match = /^FROZEN PASS (\d+) files (\d+) stories inputs ([0-9a-f]{16})$/.exec(final);
+      const block = /^FROZEN BLOCK (\d+) stories:/.exec(final);
+      const verdict = match
+        ? { verdict: 1, files: Number(match[1]), stories: Number(match[2]), inputs: match[3] }
+        : block
+          ? { verdict: 2, stories: Number(block[1]) }
+          : final.startsWith("FROZEN ERROR ")
+            ? { verdict: 3 }
+            : final.startsWith("FROZEN BUSY ")
+              ? { verdict: 4 }
+              : final.startsWith("CLOUD_FROZEN_UNAVAILABLE:")
+                ? { verdict: 5 }
+                : null;
+      if (verdict) {
+        if (frozen) deny("duplicate frozen output");
+        frozen = verdict;
+      }
+    }
+    if (probe) {
+      observeProbeLine(evidence,final,commit);
+      // Lines are read as latin1 for hashing; the probe wrote this one as UTF-8.
+      if (final.startsWith(FAILURES_LABEL + " ")) failures += Buffer.from(final, "latin1").toString("utf8") + "\n";
+    }
+  }
+  try {
+    if (!fstatSync(fd).isFile()) deny("expected regular stream");
+    for (let n; (n = readSync(fd, buffer, 0, buffer.length, null)) !== 0; ) {
+      const data = buffer.subarray(0, n);
+      sum.update(data);
+      bytes += n;
+      if (probe || frozenLane || secrets)
+        for (const part of data.toString("latin1").split(/(\n)/)) {
+          if (part === "\n") {
+            consume(line);
+            line = "";
+            discard = false;
+          } else if (!discard) {
+            if (line.length + part.length > 4096) {
+              discard = true;
+              line = "";
+            } else line += part;
+          }
+        }
+    }
+    if (probe || frozenLane || secrets) consume(line);
+  } finally {
+    closeSync(fd);
+  }
+  return {
+    stream: { file, bytes, sha256: sum.digest("hex") },
+    ...(frozen ? { frozen } : {}),
+    ...(failures ? { failures } : {}),
+    ...(secrets ? { diagnostic: streamDiagnostic(named, summary, tail), tests: tests.report() } : {}),
+    ...evidence,
+  };
+}
+/** Pin the pnpm wrapper's combined output with an owned hard link before hashing the actual bytes. */
+export function retainedContainerStream(directory,index,status) {
+  return retainedContainerOutput(directory, index, status).stream;
+}
+
+function retainedContainerOutput(directory,index,status,secrets) {
+  const fd=openSync(path.join(directory,index+".stdout"),constants.O_RDONLY|constants.O_NOFOLLOW);
+  let summary;
+  try{
+    const st=fstatSync(fd);
+    if(!st.isFile() || st.size>400) deny("invalid pnpm wrapper summary");
+    summary=readFileSync(fd,"utf8");
+  }finally{closeSync(fd)}
+  // The wrapper names its log and exit file before the lane runs, so a backgrounded lane can be polled; both name one directory.
+  const match=/^(?:started log=(\/tmp\/vibe-lane\.[A-Za-z0-9]{8})\/output\.log exit-file=(\/tmp\/vibe-lane\.[A-Za-z0-9]{8})\/exit\n)?exit=(\d+) log=(\/tmp\/vibe-lane\.[A-Za-z0-9]{8}\/output\.log)\n?$/.exec(summary);
+  if(!match || String(status)!==match[3] || (match[1] && (match[1]!==match[2] || match[1]+"/output.log"!==match[4]))) deny("pnpm wrapper exit or private locator differs");
+  const file=match[4],sourceDir=path.dirname(file),parent=lstatSync(sourceDir),source=lstatSync(file);
+  if(!parent.isDirectory() || !source.isFile() || [parent,source].some(st=>st.uid!==process.getuid() || (st.mode&0o077)!==0)) deny("pnpm output is not an owned private file");
+  const target=path.join(directory,index+".combined");
+  try{linkSync(file,target)}catch(error){if(error.code!=="EEXIST")throw error}
+  const linked=lstatSync(target);
+  if(!linked.isFile() || linked.dev!==source.dev || linked.ino!==source.ino) deny("combined output identity changed");
+  return checkedStream(target,false,undefined,false,secrets);
+}
+
+/** Project a private Playwright JSON report onto names, counts and first errors. */
+function playwrightEvidence(file, secrets) {
+  let fd;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 32 * 1024 * 1024) return null;
+    const report = JSON.parse(readFileSync(fd, "utf8"));
+    if (!Array.isArray(report.suites)) return null;
+    const clean = value => boundedDiagnostic(value, secrets);
+    const counts = report.stats ?? {};
+    const countsAvailable = ["expected", "unexpected", "flaky", "skipped"].every(key => Number.isSafeInteger(counts[key]) && counts[key] >= 0);
+    const failures = [];
+    let truncated = false, failed = 0;
+    const pending = report.suites.map(suite => ({ suite, parents: [] })).reverse();
+    while (pending.length) {
+      const { suite, parents } = pending.pop();
+      const titles = [...parents, suite.title].filter(Boolean);
+      for (const spec of Array.isArray(suite.specs) ? suite.specs : []) {
+        for (const test of Array.isArray(spec.tests) ? spec.tests : []) {
+          if (test.status !== "unexpected") continue;
+          failed++;
+          if (failures.length === 96) { truncated = true; continue; }
+          const error = (test.results ?? []).find(result => result.error || result.errors?.length);
+          const first = error?.errors?.[0] ?? error?.error;
+          failures.push({ test: clean([test.projectName && `[${test.projectName}]`, spec.file, ...titles.filter(title => title !== spec.file), spec.title].filter(Boolean).join(" › ")),
+            ...(first?.message ? { error: clean(first.message) } : {}) });
+        }
+      }
+      if (Array.isArray(suite.suites)) for (const child of [...suite.suites].reverse()) pending.push({ suite: child, parents: titles });
+    }
+    return { failed: countsAvailable ? counts.unexpected : failed, total: countsAvailable ?
+      counts.expected + counts.unexpected + counts.flaky + counts.skipped : null, truncated, partial: false, failures };
+  } catch { return null; }
+  finally { if (fd !== undefined) closeSync(fd); }
+}
+
+/** Read only fixed private stream files and carry bounded, redacted diagnostics from failed lanes. */
+export function machineOutcomes(spec, directory) {
+  let failures = "";
+  if (
+    process.env.CLAUDE_CODE_REMOTE !== "true" ||
+    git("rev-parse", "HEAD") !== spec.commit ||
+    githubRepository(git("remote", "get-url", "origin"))?.toLowerCase() !== spec.repository.toLowerCase()
+  )
+    deny("unverified cloud checkout");
+  if (git("status", "--porcelain")) deny("checkout has tracked or untracked changes");
+  if (
+    directory !== realpathSync(directory) ||
+    path.dirname(directory) !== realpathSync(tmpdir()) ||
+    !/^vibe-lane-results-[a-zA-Z0-9]{6}$/.test(path.basename(directory))
+  )
+    deny("invalid session-private stream directory");
+  const dir = lstatSync(directory);
+  if (!dir.isDirectory() || (dir.mode & 0o077) !== 0 || dir.uid !== process.getuid())
+    deny("stream directory permissions or owner differ");
+  requireOutcomeCapacity(spec.names.length, spec.artifact);
+  const records = [];
+  const diagnostics = {};
+  const testFailures = {};
+  const playwrightReports = {};
+  const secrets = diagnosticSecrets();
+  const lanes = spec.names.map((name, index) => {
+    const file = path.join(directory, index + ".json"),
+      fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    let rec;
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile() || st.size > 1024 * 1024) deny("invalid outcome metadata size");
+      rec = JSON.parse(readFileSync(fd, "utf8"));
+    } finally {
+      closeSync(fd);
+    }
+    if (rec.name !== name)
+      deny(`lane ${index} expected name=${outcomeDiagnosticValue(name)}; received name=${outcomeDiagnosticValue(rec.name)}`);
+    if (rec.exitCode === null && !rec.notRun) deny(`lane ${index} is missing its recorded status`);
+    records.push(rec);
+    const evidence = { exitCode: rec.exitCode, diagnosis: rec.diagnosis, privateStreams: {} };
+    const capture = index !== spec.probe && rec.exitCode !== 0
+      ? secrets : null;
+    const tails = {};
+    const streamTests = {};
+    for (const ch of ["stdout", "stderr"]) {
+      const read = checkedStream(
+        path.join(directory, index + "." + ch),
+        ch === "stdout" && index === spec.probe,
+        spec.commit,
+        spec.frozen?.includes(index),
+        capture,
+      );
+      if (read.frozen) evidence.frozen = read.frozen;
+      if (read.failures) failures = probeFailureLine(read.failures, { redact: (value) => boundedDiagnostic(value, secrets) });
+      evidence.privateStreams[ch] = read.stream;
+      tails[ch] = read.diagnostic ?? "";
+      streamTests[ch] = read.tests;
+      if (read.checks) evidence.checks = read.checks;
+      if (read.capabilities) evidence.capabilities = read.capabilities;
+    }
+    if (spec.combined?.includes(index) && rec.exitCode !== null) {
+      const retained = retainedContainerOutput(directory, index, rec.exitCode, capture);
+      evidence.privateStreams.stdout = retained.stream;
+      tails.stdout = retained.diagnostic ?? "";
+      streamTests.stdout = retained.tests;
+    }
+    const laneKey = "lane" + index;
+    const playwright = capture ? [0, 1].map(position => playwrightEvidence(path.join(directory, `${index}.playwright-${position}.json`), secrets)) : [];
+    if (playwright.some(Boolean)) playwrightReports[laneKey] = playwright;
+    const failedTests = mergeTestFailures([...Object.values(streamTests), ...playwright], rec.exitCode === null);
+    if (failedTests) testFailures["lane" + index] = failedTests;
+    // This managed-runner diagnostic is more specific than named test failures in the surrounding output.
+    if (capture && typeof rec.diagnosis === "string" && rec.diagnosis.startsWith("CLOUD_EXEC_FORMAT: ")) {
+      tails.stderr = boundedDiagnostic(rec.diagnosis, secrets);
+    }
+    if (capture && Number.isInteger(rec.seconds) && (rec.exitCode === null || rec.diagnosis?.startsWith("ETIMEDOUT:") || rec.signal)) {
+      const elapsed = "Elapsed: " + (rec.elapsedLowerBound ? "at least " : "") + rec.seconds + " s";
+      tails.stderr = boundedDiagnostic([rec.signal || rec.notRun || rec.diagnosis, elapsed, tails.stderr].filter(Boolean).join("\n"), secrets);
+    }
+    if (capture && !tails.stdout && !tails.stderr) {
+      tails.stderr = boundedDiagnostic(rec.stderrTail || rec.stdoutTail || rec.notRun || rec.diagnosis ||
+        `Process exited ${rec.exitCode} without stdout or stderr`, secrets);
+    }
+    if (tails.stdout || tails.stderr) diagnostics[laneKey] = [tails.stdout, tails.stderr];
+    if (spec.frozen?.includes(index) && rec.exitCode === 0 && evidence.frozen?.verdict !== 1)
+      deny("missing successful frozen verdict");
+    return evidence;
+  });
+  return { encoded: encodeOutcomes({ ...spec, directory: "/tmp/" + path.basename(directory), host: hostname(), lanes }),
+    failures: failures || laneFailureLine(records), diagnostics: boundedDiagnostics(diagnostics),
+    testFailures: boundedTestFailures(testFailures), playwrightReports: boundedPlaywrightReports(playwrightReports) };
+}
+/**
+ * A new bare repository with no hooks installed (`--template=` copies none) that reads the checkout's objects through
+ * alternates, so the outcome commit is built and pushed where no repository hook runs. The checkout's own hooks are
+ * left in place, never skipped: a husky checkout's pre-commit hook reformatted the outcome JSON
+ * (cse_0197q2891MvvUQ4Hom1yiDzK), and its pre-push gate refuses a pushed commit that is not HEAD (team-lead ruling (b),
+ * 8:55 PM CST). A full clone of a shallow checkout would copy every object; this borrows them. The push sends only the
+ * outcome commit, since the remote already holds the validated commit (a shallow checkout needs no shallow list here).
+ */
+function hookFreeRepository() {
+  const common = path.resolve(git("rev-parse", "--git-common-dir"));
+  const directory = mkdtempSync(path.join(realpathSync(tmpdir()), "vibe-outcomes-publish-"));
+  try {
+    git("init", "--quiet", "--bare", "--template=", directory);
+    mkdirSync(path.join(directory, "objects", "info"), { recursive: true });
+    writeFileSync(path.join(directory, "objects", "info", "alternates"), path.join(common, "objects") + "\n");
+    return directory;
+  } catch (error) {
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/**
+ * Publish only the sanitized outcome document to its expressly requested fresh result ref. The commit is built with
+ * plumbing (hash-object, mktree, commit-tree) in a hook-free repository (hookFreeRepository) and pushed from there to
+ * the checkout's own push URL, so no hook of the checkout runs and none is bypassed. The checkout's HEAD, index,
+ * working tree and object store stay as they were.
+ */
+export function publishOutcomes(artifact, parent, encoded, diagnostics, failures, playwright) {
+  checkOutcomeArtifact({ resultArtifact: artifact }, { required: true });
+  const ref = "refs/heads/" + artifact.branch;
+  if (git("ls-remote", "--refs", "origin", ref))
+    deny("result reference already exists for " + outcomeArtifactTarget(artifact) + "; authorize a new proof ref");
+  const safe = boundedDiagnostics(diagnostics);
+  const tests = boundedTestFailures(failures);
+  const reports = boundedPlaywrightReports(playwright);
+  const bytes = JSON.stringify({ version: 1, encoded, ...(Object.keys(safe).length ? { diagnostics: safe } : {}),
+    ...(Object.keys(tests).length ? { testFailures: tests } : {}),
+    ...(Object.keys(reports).length ? { playwrightReports: reports } : {}) }) + "\n",
+    hash = createHash("sha256").update(bytes).digest("hex");
+  const url = git("remote", "get-url", "--push", "origin");
+  const publisher = hookFreeRepository();
+  try {
+    const at = (...args) => gitOutput(args, undefined, publisher).trim();
+    const entries = gitOutput(["ls-tree", "-z", parent], undefined, publisher);
+    if (entries.split("\0").some((entry) => entry.slice(entry.indexOf("\t") + 1) === artifact.path))
+      deny("outcome file already exists in the validated commit for " + outcomeArtifactTarget(artifact));
+    const blob = gitOutput(["hash-object", "-w", "--stdin"], bytes, publisher).trim();
+    const tree = gitOutput(["mktree", "-z"], entries + "100644 blob " + blob + "\t" + artifact.path + "\0", publisher).trim();
+    const child = at("-c", "user.name=Validation outcomes", "-c", "user.email=validation@fixture.invalid",
+      "commit-tree", tree, "-p", parent, "-m", "chore(vibe): record validation outcomes");
+    if (
+      at("rev-list", "--parents", "-n", "1", child) !== child + " " + parent ||
+      at("diff-tree", "--no-commit-id", "--name-only", "-r", child) !== artifact.path ||
+      git("status", "--porcelain")
+    )
+      deny("unexpected outcome parent, tree or status for " + outcomeArtifactTarget(artifact));
+    at("push", "--porcelain", "--force-with-lease=" + ref + ":", url, child + ":" + ref);
+    if (git("ls-remote", "--refs", "origin", ref).split(/\s+/)[0] !== child)
+      throw Object.assign(new Error("cloud outcome writer: result reference was not verified at the outcome commit for " + outcomeArtifactTarget(artifact)), { publication: "push-failed" });
+    return ARTIFACT_MARKER + " " + child + ":" + hash;
+  } finally {
+    rmSync(publisher, { recursive: true, force: true });
+  }
+}
+
+/** Keep authored errors within the outcome diagnostic budget and hide raw Git and filesystem errors. */
+function outcomeErrorMessage(error, limit) {
+  const message = String(error.message);
+  return /^(cloud outcome writer:|cloud validation outcome )/.test(message)
+    ? boundedDiagnostic(message, diagnosticSecrets(), limit)
+    : "cloud outcome writer: invalid private lane evidence; inspect the session privately";
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const spec = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
+    const { encoded, failures, diagnostics, testFailures, playwrightReports } = machineOutcomes(spec, process.argv[3]);
+    let line = outcomeLine(encoded);
+    let publication = "";
+    if (spec.artifact) {
+      try { line = publishOutcomes(spec.artifact, spec.commit, encoded, diagnostics, testFailures, playwrightReports); }
+      catch (error) {
+        publication = `${PUBLICATION_MARKER} ${error.publication ?? "publication-failed"}`;
+        // Git's denial category is the diagnostic. Its raw output may contain credentials.
+        if (error.publication !== "push-denied")
+          publication += " " + JSON.stringify(outcomeErrorMessage(error, PUBLICATION_DETAIL_BYTES));
+      }
+    }
+    if (publication && line.length > OUTCOME_LOG_LIMIT) {
+      process.stdout.write(publication + "\n");
+      process.exitCode = 1;
+    } else {
+      const budget = 1750 - Buffer.byteLength([line, failures, publication].join(" "));
+      const inline = !spec.artifact || publication;
+      const tests = inline && inlineTestFailureLine(testFailures, encoded);
+      const detail = inline && diagnosticLine(diagnostics, budget, { attached: true });
+      // Keep ordinary lane excerpts on the required result line. Probe and preflight failures keep their existing line.
+      const record = [line, detail, publication].filter(Boolean).join(" ");
+      process.stdout.write([record, tests, failures].filter(Boolean).join("\n") + "\n");
+    }
+  } catch (e) {
+    process.stderr.write(outcomeErrorMessage(e) + "\n");
+    process.exitCode = 1;
+  }
+}

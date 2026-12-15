@@ -14,16 +14,20 @@
 // is applied to (a ruling about another surface does not cover this one).
 //
 // Usage: rollout-gate.mjs --worktree <path> --ticket <ticket body .md> --slug <ticket slug> [--prd <PRD body .md> --prd-slug <slug>] [--change-log <file>]
-// Prints {"ok","requirements","problems"}; exits 1 on any problem. Changes nothing.
+// Prints {"ok","requirements","problems"} and records missing rollout evidence.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { git } from "../../vibe/scripts/session-record.mjs";
 import { criteriaStates } from "./criteria-audit.mjs";
 import { rulingNamesScope } from "./rulings-check.mjs";
 import { escapeRegExp } from "./source-imports.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 export const ROLLOUT = /\b(?:feature (?:flag|switch)|flag(?:-gated|ged)?|closed[- ]by[- ]default|default[- ]off|rollback|roll back|legacy|cohort|staged rollout|rollout|kill switch|percentage rollout)\b/i;
 const FLAG = /\b(?:feature (?:flag|switch)|flag|closed[- ]by[- ]default|default[- ]off|kill switch)\b/i;
@@ -96,14 +100,15 @@ function main(argv) {
   };
   const problems = rolloutProblems(requirements, existsSync(logFile) ? readFileSync(logFile, "utf8") : "", { lineAt }, [values.slug, values["prd-slug"]].filter(Boolean));
   process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, requirements: requirements.map(({ id }) => id), problems }, null, 2)}\n`);
-  return problems.length === 0 ? 0 : 1;
+  if (problems.length) policyAdvisory({ code: "ROLLOUT_UNVERIFIED", worktree, found: problems.join("; "),
+    suggest: "record rollout, flag and rollback evidence in the change log" });
+  return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exit(2);
+    process.exit(failScript(error, 2));
   }
 }

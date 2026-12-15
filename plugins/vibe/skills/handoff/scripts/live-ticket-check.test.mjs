@@ -2,15 +2,22 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkLiveTicket, parseSections, TICKET_SECTIONS } from "./live-ticket-check.mjs";
+import { APPENDED_SECTIONS, checkLiveTicket, parseSections, TICKET_SECTIONS, VIBE_TICKET_MARKER } from "./live-ticket-check.mjs";
 import { renderRecordSections, vercelAliases } from "../../vibe/scripts/vibe-session-data.mjs";
-import { git, makeCheckout, makeHome, runNode } from "../../vibe/scripts/test-fixtures.mjs";
+import { localPlanPrefix } from "../../vibe/scripts/local-plans.mjs";
+import { bindProviderInProcess, PROVIDER_BINDING, git, makeCheckout, makeHome, runNode } from "../../vibe/scripts/test-fixtures.mjs";
+import { HUMAN_RULINGS, SETTLED_BY_ORCHESTRATOR, TRADE_TWIN } from "./settlement-test-fixture.mjs";
+
+// The live ticket exists only with a tracker bound, so these run bound to the ClosedLoop provider.
+bindProviderInProcess(after);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, "live-ticket-check.mjs");
-const TEMPLATE = path.join(HERE, "..", "..", "vibe", "references", "ticket-template.md");
+const PROVIDER = path.join(HERE, "..", "..", "..", "..", "vibe-closedloop-provider");
+const TEMPLATE = path.join(PROVIDER, "skills", "closedloop-provider", "references", "ticket-template.md");
+const RECIPE = JSON.parse(readFileSync(path.join(PROVIDER, "provider.json"), "utf8")).data.recipes.environment;
 const TEMPLATE_BODY = /````markdown\n([\s\S]*?)\n````\n?$/;
 
 const ENVIRONMENT = [
@@ -32,7 +39,7 @@ const DESIGN_REVIEW = [
 
 function completeTicket(overrides = {}) {
   const sections = {
-    "What this is": "Bulk select with tag editing on Sessions and Branches.",
+    "What this is": `Bulk select with tag editing on Sessions and Branches.\n\n${VIBE_TICKET_MARKER} Dana Lee.`,
     "Scope and acceptance criteria": "- Scope: both lists\n- Newest ruling: ISS-12592, 2026-10-15, \"tag editing stays on the list page\"\n- Prior removal: none found (searched: fts_search tag editor remove)\n- Acceptance criteria:\n  - [ ] Select several rows and edit their tags",
     Environment: ENVIRONMENT,
     Progress: "- 2026-10-06: added bulk select to `<SessionsTable>`",
@@ -40,7 +47,7 @@ function completeTicket(overrides = {}) {
     "Backend still missing": "None.",
     "Production flag snapshot": "Taken 2026-10-06T15:00:00Z as PostHog user `user_1`. 1 flags.\n\n| Flag | Value |\n|---|---|\n| `a` | true |\n\n### Keys to see this work\n\n| Surface | Hosts | Key | Origin | Approval | In this snapshot |\n|---|---|---|---|---|---|\n| Tags | web | `a` | existing key | on main | true |",
     Sessions: "- Codex session (orchestrator): `01a11209-54a0-72c0-8255-68692884c10f`",
-    Handoff: "- Checks: all pass",
+    Handoff: "- Checks: all pass\n- Assumptions: None: no Spec Card",
     "Design Review": DESIGN_REVIEW,
     Grading: "Set `Design grade` or `Eng grade`.\n\n```\nGrade: High / Medium / Low\n```",
     "Engineering checklist": "- [ ] Open the pull request",
@@ -53,10 +60,79 @@ test("the checked sections are exactly the template's headings, in order", () =>
   const body = TEMPLATE_BODY.exec(readFileSync(TEMPLATE, "utf8"))?.[1];
   assert.ok(body, "the template has a fenced markdown body");
   assert.deepEqual([...parseSections(body).keys()], TICKET_SECTIONS);
+  assert.ok(body.includes(VIBE_TICKET_MARKER), "a ticket created from the template carries the marker that keeps it fully checked");
 });
 
 test("a complete ticket passes", () => {
   assert.deepEqual(checkLiveTicket(completeTicket()), { ok: true, problems: [] });
+});
+
+test("ISS-14304: a classified no-UI diff accepts a recorded no-environment ruling, never fake URLs", () => {
+  const ruling = "- No environment: operator, 2026-11-16, AskUserQuestion: approved code-only handoff";
+  const noEnvironment = completeTicket({
+    Environment: `${ENVIRONMENT.split("\n").slice(0, 2).join("\n")}\n${ruling}`,
+    "Production flag snapshot": ruling,
+  });
+  const rulingsText = `${ruling}\n`;
+  assert.deepEqual(checkLiveTicket(noEnvironment, { diffFiles: [{ path: "tools/vibe-workers/src/ledger.ts", status: "M" }], rulingsText }),
+    { ok: true, problems: [] });
+  assert.ok(checkLiveTicket(noEnvironment, { diffFiles: [{ path: "tools/vibe-workers/src/ledger.ts", status: "M" }] }).problems
+    .some(({ problem }) => /canonical private vibe-changes/.test(problem)));
+  const orchestratorOnly = noEnvironment.replace("operator, 2026-11-16, AskUserQuestion: approved", "(orchestrator), approved");
+  assert.ok(checkLiveTicket(orchestratorOnly, { diffFiles: [{ path: "tools/vibe-workers/src/ledger.ts", status: "M" }], rulingsText }).problems
+    .some(({ problem }) => /canonical private vibe-changes/.test(problem)));
+  for (const untrusted of [
+    "reviewer, 2026-11-16, chat: approved code-only handoff",
+    "vibe agent, 2026-11-16, ticket: approved code-only handoff",
+    "operator, approved code-only handoff",
+    "operator, 2026-11-16, approved code-only handoff",
+  ]) {
+    const body = noEnvironment.replace("operator, 2026-11-16, AskUserQuestion: approved code-only handoff", untrusted);
+    assert.ok(checkLiveTicket(body, { diffFiles: [{ path: "tools/vibe-workers/src/ledger.ts", status: "M" }], rulingsText }).problems
+      .some(({ problem }) => /canonical private vibe-changes/.test(problem)), untrusted);
+  }
+  const ui = checkLiveTicket(noEnvironment, { diffFiles: [{ path: "packages/app/issues/page.tsx", status: "M" }], rulingsText });
+  assert.ok(ui.problems.some(({ problem }) => /diff touches a UI path/.test(problem)));
+  for (const rendered of ["apps/web/index.html", "apps/web/logo.png", "apps/web/brand.woff2", "apps/web/intro.mp4"]) {
+    assert.ok(checkLiveTicket(noEnvironment, { diffFiles: [{ path: rendered, status: "M" }], rulingsText }).problems
+      .some(({ problem }) => /diff touches a UI path/.test(problem)), `${rendered} remains a UI change`);
+  }
+
+  const fake = completeTicket({ Environment: ENVIRONMENT.replaceAll("preview.closedloop-stage.ai", "preview.closedloop-stage.ai (not deployed)") });
+  const problems = checkLiveTicket(fake).problems.filter(({ section }) => section === "Environment");
+  assert.deepEqual(problems.map(({ problem }) => problem), ["has no App URL", "has no API URL", "has no Storybook URL"]);
+});
+
+test("ISS-14304: the CLI trusts only the worktree's canonical private rulings log", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "live-ticket-no-environment-"));
+  try {
+    const worktree = path.join(root, "wt");
+    mkdirSync(worktree);
+    git(worktree, ["init", "--quiet", "--initial-branch=main"], process.env.HOME);
+    mkdirSync(path.join(worktree, "src"));
+    writeFileSync(path.join(worktree, "src/logic.ts"), "export const value = 1;\n");
+    git(worktree, ["add", "."], process.env.HOME);
+    git(worktree, ["-c", "user.name=t", "-c", "user.email=fixture.invalid", "commit", "--quiet", "-m", "base"], process.env.HOME);
+    const base = git(worktree, ["rev-parse", "HEAD"], process.env.HOME);
+    writeFileSync(path.join(worktree, "src/logic.ts"), "export const value = 2;\n");
+    const ruling = "- No environment: operator, 2026-11-16, AskUserQuestion: approved code-only handoff";
+    const ticket = path.join(root, "ticket.md");
+    writeFileSync(ticket, completeTicket({
+      Environment: `${ENVIRONMENT.split("\n").slice(0, 2).join("\n")}\n${ruling}`,
+      "Production flag snapshot": ruling,
+    }).replace("abcdef1234", base.slice(0, 10)));
+    const gitDir = git(worktree, ["rev-parse", "--absolute-git-dir"], process.env.HOME);
+    writeFileSync(path.join(gitDir, "vibe-changes.md"), `${ruling}\n`);
+    const run = () => runNode(SCRIPT, ["--file", ticket, "--worktree", worktree, "--base-commit", base], process.env.HOME);
+    const accepted = run();
+    assert.equal(accepted.status, 0, JSON.stringify(accepted.json) + accepted.stderr);
+    writeFileSync(path.join(gitDir, "vibe-changes.md"), "No human no-environment ruling.\n");
+    const refused = run();
+    assert.equal(refused.status, 1);
+    assert.match(JSON.stringify(refused.json), /canonical private vibe-changes/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a real Claude orchestrator session satisfies the Sessions contract without a Codex thread", () => {
@@ -89,7 +165,7 @@ test("the template itself is never complete", () => {
 test("pending markers, placeholders, and missing record fields are each reported", () => {
   const ticket = completeTicket({
     Progress: "Pending.",
-    "What this is": "<Two or three sentences in the person's words>",
+    "What this is": `<Two or three sentences in the person's words>\n\n${VIBE_TICKET_MARKER} Dana Lee.`,
     Environment: ENVIRONMENT.replace(/- Storybook: \S+/, "- Storybook: Pending."),
     Sessions: "Pending.",
     "Production flag snapshot": "Pending.",
@@ -165,11 +241,11 @@ test("the sections ticket-sections renders from a finished record pass the check
     branch,
     baseCommit: "abcdef1234567890",
     mode: "seeded",
-    vercel: { ...vercelAliases(branch), lastDeployedCommit: null, lastDeployedAt: null },
+    vercel: { ...vercelAliases(branch, RECIPE), lastDeployedCommit: null, lastDeployedAt: null },
     flagSnapshot: null,
     codexSessions: { orchestrators: [], subagents: [] },
   };
-  const rendered = parseSections(renderRecordSections(fresh, null));
+  const rendered = parseSections(renderRecordSections(fresh, null, RECIPE));
   const pending = checkLiveTicket(completeTicket(Object.fromEntries(rendered)));
   assert.deepEqual(
     pending.problems.map(({ section }) => section),
@@ -198,13 +274,13 @@ test("the sections ticket-sections renders from a finished record pass the check
   };
   const snapshot = { takenAt: "2026-10-06T15:00:00Z", distinctId: "user_1", flags: { a: true } };
   // Operator ruling, 2026-10-20: the keys to see the work stay Pending until recorded.
-  const unrecordedKeys = parseSections(renderRecordSections(finished, snapshot));
+  const unrecordedKeys = parseSections(renderRecordSections(finished, snapshot, RECIPE));
   assert.deepEqual(checkLiveTicket(completeTicket(Object.fromEntries(unrecordedKeys))).problems, [
     { section: "Production flag snapshot", problem: "still has a Pending. marker" },
   ]);
 
   const flagKeys = { surfaces: [{ surface: "Tags", hosts: ["web"], keys: [{ key: "a", origin: "existing", readAt: ["apps/app/tags.tsx"] }] }] };
-  const filled = parseSections(renderRecordSections({ ...finished, flagKeys }, snapshot));
+  const filled = parseSections(renderRecordSections({ ...finished, flagKeys }, snapshot, RECIPE));
   assert.deepEqual(checkLiveTicket(completeTicket(Object.fromEntries(filled))).problems, []);
 });
 
@@ -216,7 +292,7 @@ test("the scope must carry the newest ruling on the capability, dated, or the se
   }
   const ruled = "- Newest ruling: none found (searched: fts_search tag editing, search_memory_facts, ticket comments)\n";
   assert.equal(scope(ruled).ok, true);
-  for (const prior of ["", "- Prior removal: none\n", "- Prior removal: the pill was removed once\n"]) {
+  for (const prior of ["", "- Prior removal: none\n", "- Prior removal: the pill was removed once\n", "- Prior removal: checked the UTF-8 encoder only\n"]) {
     assert.deepEqual(scope(ruled, prior).problems.map(({ problem }) => problem), ["has no Prior removal line (the removing ticket, or none found with the searches run)"]);
   }
 });
@@ -231,15 +307,16 @@ test("a flag snapshot without the keys to see the work fails the check", () => {
 });
 
 test("a ticket naming a path on the operator's machine or a local plan fails the check", () => {
-  const body = completeTicket({ Handoff: "- Screenshot: /Users/x/file.png\n- Log: ~/foo\n- Capture: `.control/runs/a.png`\n- QA plan: .closedloop-ai/vibe-plans/qa.md\n- Attached: `qa-plan.md`" });
-  const problems = checkLiveTicket(body).problems;
+  const body = completeTicket({ Handoff: "- Screenshot: /Users/x/file.png\n- Log: ~/foo\n- Capture: `.control/runs/a.png`\n- QA plan: .closedloop-ai/vibe-plans/qa.md\n- Attached: `qa-plan.md`\n- Assumptions: None: no Spec Card" });
+  // The provider keeps the plans in its in-worktree folder.
+  const problems = checkLiveTicket(body, { planPrefix: localPlanPrefix(PROVIDER_BINDING) }).problems;
   const lines = body.split("\n");
   assert.deepEqual(problems.map(({ section, problem }) => [section, lines[Number(/^line (\d+)/.exec(problem)[1]) - 1]]), [
     ["Body", "- Screenshot: /Users/x/file.png"], ["Body", "- Log: ~/foo"], ["Body", "- Capture: `.control/runs/a.png`"],
     ["Body", "- QA plan: .closedloop-ai/vibe-plans/qa.md"],
   ]);
   assert.match(problems[0].problem, /upload and embed/);
-  assert.match(problems[3].problem, /link the PLN or attach the file/);
+  assert.match(problems[3].problem, /link the plan document or attach the file/);
   assert.ok(problems.every(({ problem }) => !problem.includes("/Users/x") && !problem.includes("~/foo")));
 });
 
@@ -275,7 +352,7 @@ test("a session with local plans needs its PLN recorded and APPROVED before the 
   const record = { branch: "vibe/tags", livePlan: null, livePlanStatus: null, flagKeys: { surfaces: [] } };
   assert.deepEqual(checkLiveTicket(ticket, { record, planCount: 0 }).problems, []);
   assert.deepEqual(checkLiveTicket(ticket, { record, planCount: 1 }).problems, [
-    { section: "Session plan", problem: "the session has a local plan but no PLN is recorded" },
+    { section: "Session plan", problem: "the session has a local plan but no plan document is recorded" },
   ]);
   assert.deepEqual(checkLiveTicket(ticket, { record: { ...record, livePlan: "PLN-7", livePlanStatus: "DRAFT" }, planCount: 1 })
     .problems, [{ section: "Session plan", problem: "PLN-7 is DRAFT, not APPROVED" }]);
@@ -320,4 +397,102 @@ test("a session's flag keys must be recorded, and every proposed key approved an
   // A cited source is not approval, and an answer given for another proposal does not carry over.
   const stale = { ...flagKeys, approvals: { "branches-list-v2": { decision: "approved", fingerprint: "000000000000" } } };
   assert.match(problems({ branch: "vibe/tags", flagKeys: stale })[0].problem, /no approval from the person \(pending\)/);
+});
+
+test("a Handoff section with no Assumptions line fails the check", () => {
+  const body = completeTicket({ Handoff: "- Checks: all pass" });
+  assert.ok(checkLiveTicket(body).problems.some((entry) => entry.section === "Handoff" && entry.problem.includes("no Assumptions line")));
+});
+
+// A human-authored engineering ticket from a PRD, adopted by a session, with the sections vibe appended.
+const PRD_CHILD_TICKET = [
+  "## Summary", "", "Engineering ticket from PRD-321: show the owner on each Branch row.", "",
+  "## Requirements", "", "- [ ] AC-1 The owner column shows the assignee's name", "",
+  "## Technical notes", "", "Reuse the existing owner chip.", "",
+  "## Sessions", "", "- Codex session (orchestrator): `01a11209-54a0-72c0-8255-68692884c10f`", "",
+  "## Handoff", "", "- Checks: all pass", "- Assumptions: None: no Spec Card", "",
+  "## Grading", "", "Set `Design grade` or `Eng grade`.", "",
+].join("\n");
+
+test("ISS-14116: a ticket vibe did not create is checked only for the sections vibe appends", () => {
+  const created = { liveTicketCreatedBySession: true, flagKeys: { surfaces: [] } };
+  const adopted = { liveTicketCreatedBySession: false, flagKeys: { surfaces: [] } };
+  const withoutHandoff = PRD_CHILD_TICKET.replace(/## Handoff\n[\s\S]*?(?=## Grading)/, "");
+  const vibeTicketMissing = completeTicket().replace(/## Backend still missing\n\nNone\.\n/, "");
+  // Decision table: template marker in the body x the record's ticket provenance.
+  const rows = [
+    ["human PRD child, no record", PRD_CHILD_TICKET, undefined, []],
+    ["human PRD child, adopted record", PRD_CHILD_TICKET, adopted, []],
+    ["human PRD child body, created record", PRD_CHILD_TICKET, created, "full"],
+    ["human PRD child missing Handoff, adopted record", withoutHandoff, adopted, [{ section: "Handoff", problem: "missing" }]],
+    ["vibe ticket missing a section, no record", vibeTicketMissing, undefined, [{ section: "Backend still missing", problem: "missing" }]],
+    ["vibe ticket missing a section, created record", vibeTicketMissing, created, [{ section: "Backend still missing", problem: "missing" }]],
+    ["vibe-template body, adopted record", vibeTicketMissing, adopted, []],
+  ];
+  for (const [name, body, record, problems] of rows) {
+    if (problems === "full") {
+      assert.ok(checkLiveTicket(body, { record }).problems.some((item) => item.section === "Environment" && item.problem === "missing"), name);
+      continue;
+    }
+    assert.deepEqual(checkLiveTicket(body, { record }).problems, problems, name);
+  }
+  const pendingGrading = PRD_CHILD_TICKET.replace("Set `Design grade` or `Eng grade`.", "Pending.");
+  assert.deepEqual(checkLiveTicket(pendingGrading, { record: adopted }).problems,
+    [{ section: "Grading", problem: "still has a Pending. marker" }]);
+  assert.deepEqual(APPENDED_SECTIONS.filter((heading) => !TICKET_SECTIONS.includes(heading)), []);
+});
+
+test("ISS-14679: the handoff ticket check refuses an orchestrator's AC reading and accepted cost, and passes once each quotes a human ruling", (t) => {
+  const scope = (entries) => [
+    "- Scope: both lists",
+    "- Newest ruling: ISS-12592, 2026-10-15, \"tag editing stays on the list page\"",
+    "- Prior removal: none found (searched: fts_search tag editor remove)",
+    "- Acceptance criteria:",
+    "  - [ ] Select several rows and edit their tags",
+    ...HUMAN_RULINGS,
+    ...entries,
+  ].join("\n");
+  const settled = completeTicket({
+    "Scope and acceptance criteria": scope([`- ${SETTLED_BY_ORCHESTRATOR.optionC}`, `- ${SETTLED_BY_ORCHESTRATOR.acMet}`, `- ${SETTLED_BY_ORCHESTRATOR.lanes}`]),
+    "Engineering checklist": `- [ ] Open the pull request\n- ${TRADE_TWIN}`,
+  });
+  const refused = checkLiveTicket(settled);
+  assert.equal(refused.ok, false);
+  assert.deepEqual(refused.problems.map(({ section }) => section), ["Rulings", "Rulings", "Rulings"]);
+  assert.match(refused.problems[1].problem, /^"- Decision \(orchestrator\): ISS-13117 AC-3 .* reads an acceptance criterion with no cited human ruling.*NEEDS_PERSON \(behavior\)/);
+
+  const ruling = '- Ruling 2026-11-24 (designer): "a new saved view is fine for AC-3"; amends: AC-3';
+  const answered = completeTicket({
+    "Scope and acceptance criteria": scope([ruling, `- ${SETTLED_BY_ORCHESTRATOR.acMet} Per Ruling 2026-11-24 (designer): "a new saved view is fine for AC-3".`]),
+  });
+  assert.equal(checkLiveTicket(answered).ok, false, "the candidate cannot authenticate its own ruling");
+  assert.deepEqual(checkLiveTicket(answered, { rulingSources: [ruling] }), { ok: true, problems: [] });
+  const fromRecord = completeTicket({
+    "Scope and acceptance criteria": scope([`- ${SETTLED_BY_ORCHESTRATOR.acMet} Per "a new saved view is fine for AC-3".`]),
+  });
+  assert.equal(checkLiveTicket(fromRecord).ok, false, "a quote no ruling carries is refused");
+  assert.equal(checkLiveTicket(fromRecord, { rulingsText: ruling }).ok, false, "a private change-log entry cannot settle behavior");
+  assert.deepEqual(checkLiveTicket(fromRecord, { rulingSources: [ruling] }), { ok: true, problems: [] });
+  const { root, home, cleanup } = makeHome("settlement-authority-");
+  t.after(cleanup);
+  const file = path.join(root, "candidate.md");
+  writeFileSync(file, answered);
+  const chat = "settlement-operator";
+  const run = () => runNode(SCRIPT, ["--file", file], home, { CODEX_THREAD_ID: chat, CLAUDE_CODE_SESSION_ID: chat });
+  assert.equal(run().status, 1, "a ticket draft's self-citation fails at the CLI");
+  const program = path.join(home, "programs", "scope");
+  const binding = path.join(home, ".vibe-hook-scope", "fleet-binding");
+  mkdirSync(program, { recursive: true });
+  mkdirSync(binding, { recursive: true });
+  writeFileSync(path.join(binding, chat + ".json"), JSON.stringify({ chat, home, program: "scope" }));
+  writeFileSync(path.join(program, "rulings.md"), '- Ruling 2026-11-24 (operator message: transcript 8): "a new saved view is fine for AC-3"');
+  assert.equal(run().status, 0, "the same CLI accepts independently recorded program words");
+});
+
+test("ISS-14679: on an adopted ticket only the sections vibe appends are checked for settlements", () => {
+  const adopted = { liveTicketCreatedBySession: false, flagKeys: { surfaces: [] } };
+  const humanScope = PRD_CHILD_TICKET.replace("Reuse the existing owner chip.", `- ${SETTLED_BY_ORCHESTRATOR.acMet}`);
+  assert.deepEqual(checkLiveTicket(humanScope, { record: adopted }).problems, [], "a human-authored section is never vibe's to refuse");
+  const appended = PRD_CHILD_TICKET.replace("- Assumptions: None: no Spec Card", `- Assumptions: None: no Spec Card\n- ${SETTLED_BY_ORCHESTRATOR.acMet}`);
+  assert.deepEqual(checkLiveTicket(appended, { record: adopted }).problems.map(({ section }) => section), ["Rulings"]);
 });

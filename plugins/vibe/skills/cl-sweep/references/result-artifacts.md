@@ -126,7 +126,7 @@ derive only that same narrow session-local default when first publishing an
 artifact.
 
 Before callback acceptance, durable enqueue, parent delivery or retry,
-completed-turn reconciliation, and idle root rebind, the runtime verifies:
+completed-turn reconciliation, and idle root transfer, the runtime verifies:
 
 - the canonical event-id path is inside the session-authorized result root;
 - the root is a real private UID-owned directory;

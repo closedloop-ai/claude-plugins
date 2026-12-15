@@ -1,12 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
-import { actionSchema, ledgerSchema, migrateSchema, registerSchema, type Capability, type Ledger, type RetainedRecord } from "./contracts.js";
+import { actionSchema, capabilityIdentity, dropPendingSchema, ledgerSchema, migrateSchema, registerSchema, requireSupportedCapabilities, type Capability, type Ledger, type RetainedRecord } from "./contracts.js";
+import { recordModes } from "./record-context.js";
+import { isVibePlugin } from "../../../plugins/vibe/shared/plugin-roots.mjs";
+import { sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
+import { assertIsolatedTestRead } from "../../../plugins/vibe/lib/vibe/scripts/test-state-isolation.mjs";
 import { observeDefinitionDigest, readDefinition } from "./definition.js";
 import { installedPluginRoot, readPluginManifest } from "./plugin-root.js";
 import { readReferenceImages } from "./reference-images.js";
+import { WorkerRefusal } from "./worker-refusal.js";
 
 /** Resolves an exact existing checkout for pre-session operations or a parent-authorized cancellation. */
 export function checkoutLocation(worktree: string) {
@@ -21,19 +26,25 @@ export function checkoutLocation(worktree: string) {
   return { root, dir, branch, file: join(dir, "vibe-writer.json"), lock: join(dir, "vibe-writer.lock") };
 }
 
-/** Implementation and publishing always require the real private session's exact branch and checkout. */
+/** Implementation and publishing use the real private session's exact checkout. */
 export function location(worktree: string) {
-  const place = checkoutLocation(worktree);
+  return sessionPlace(checkoutLocation(worktree));
+}
+
+/** The session check of `location` for a checkout the caller already resolved. */
+export function sessionPlace(place: ReturnType<typeof checkoutLocation>) {
+  const file = join(place.dir, "vibe-session.json");
+  assertIsolatedTestRead(file);
   const record = z.object({ worktree: z.string().optional(), branch: z.string() }).passthrough().parse(
-    JSON.parse(readFileSync(join(place.dir, "vibe-session.json"), "utf8")),
+    JSON.parse(readFileSync(file, "utf8")),
   );
-  if ((record.worktree && realpathSync(record.worktree) !== place.root) || record.branch !== place.branch) throw new Error("Session worktree or branch changed");
+  if (record.worktree && realpathSync(record.worktree) !== place.root) throw new Error("Session worktree changed");
   return place;
 }
 
 /** Compact identity only; private queued inputs remain in git metadata. */
 export function readWriterSummary(worktree: string) {
-  const place = location(worktree);
+  const place = writerLocation(worktree);
   if (!existsSync(place.file)) return undefined;
   const ledger = readLedger(place);
   return { ...summary(ledger), recordedDefinition: recordedDefinitionState(ledger) };
@@ -42,7 +53,7 @@ export function readWriterSummary(worktree: string) {
 /**
  * Whether the writer can run under this installed release: `removed` (a plugin update deleted its root) and
  * `changed` (the recorded or proven newer installed definition differs) need migration before launch
- * (ISS-13321: a launch failed after three minutes and a setup worker migrated four minutes later).
+ * (a launch failed after three minutes and a setup worker migrated four minutes later).
  */
 function recordedDefinitionState(ledger: Ledger): "present" | "removed" | "changed" | "unreadable" {
   try {
@@ -58,7 +69,7 @@ function recordedDefinitionState(ledger: Ledger): "present" | "removed" | "chang
 /** The persistent writer's recorded definition root, so a resumed writer keeps its binding; undefined without one. */
 export function recordedWriterRoot(worktree: string): string | undefined {
   try {
-    const place = location(worktree);
+    const place = writerLocation(worktree);
     return existsSync(place.file) ? readLedger(place).binding.agentRoot : undefined;
   } catch { return undefined; }
 }
@@ -69,7 +80,7 @@ function definitionUpgradeEvidence(ledger: Ledger, installedRoot: string) {
   const observedDigest = observeDefinitionDigest(agentRoot, agentName, capabilities);
   const installed = readDefinition(installedRoot, agentName, capabilities);
   const recordedVersion = observedDigest === null ? undefined : readPluginManifest(agentRoot).version;
-  const cacheVersion = basename(dirname(agentRoot)) === "vibe" ? basename(agentRoot) : undefined;
+  const cacheVersion = isVibePlugin(basename(dirname(agentRoot))) ? basename(agentRoot) : undefined;
   const provenNewer = typeof recordedVersion === "string" && cacheVersion === recordedVersion
     && Boolean(installed.version && isNewerRelease(installed.version, cacheVersion));
   // A versioned cache root whose manifest disagrees with its directory has no trusted release provenance.
@@ -81,7 +92,13 @@ function definitionUpgradeEvidence(ledger: Ledger, installedRoot: string) {
 
 /** Read-only upgrade decision for the installed Claude launcher; migration uses the same evidence under the ledger lock. */
 export function readWriterUpgradeEvidence(worktree: string, installedRoot: string) {
-  return definitionUpgradeEvidence(readLedger(location(worktree)), installedRoot);
+  return definitionUpgradeEvidence(readLedger(writerLocation(worktree)), installedRoot);
+}
+
+/** Resume and migration use one compatibility predicate for the recorded and installed definitions. */
+export function writerUpgradeCompatible(evidence: ReturnType<typeof definitionUpgradeEvidence>) {
+  const unchangedUpgrade = evidence.provenNewer && evidence.installedDigest === evidence.recordedDigest;
+  return evidence.observedDigest === evidence.recordedDigest && (evidence.sameRelease || unchangedUpgrade);
 }
 
 /** Checks the existing active source lease atomically without returning private request text. */
@@ -114,10 +131,11 @@ export function takeWriterInput(input: unknown) {
 /** Atomically binds the one persistent writer to its runtime, canonical definition and exact session. */
 export function registerWriter(input: unknown) {
   const data = registerSchema.parse(input);
+  requireSupportedCapabilities(data.capabilities, sessionBinding(data.worktree));
   const definition = readDefinition(data.agentRoot, data.agentName, data.capabilities);
   if (data.agentName !== "vibe-change-worker") throw new Error("Session writer must be vibe-change-worker");
   if (data.runtime === "codex" && !data.workerId) throw new Error("Native writer registration requires its worker ID");
-  const place = location(data.worktree);
+  const place = writerLocation(data.worktree);
   return locked(place, () => {
     if (existsSync(place.file)) {
       const ledger = readLedger(place);
@@ -141,12 +159,20 @@ export type StrandedRecordVerifier = (lock: string, ledger: Ledger, retained: Re
 
 /**
  * Rebinds only a stopped writer with proven definition loss or upgrade, or moves a stopped writer whose runtime
- * cannot run to the other harness, retaining every prior state.
+ * cannot run to the other harness, retaining every prior state. A harness switch requires the capabilities in the new
+ * runtime's names. Supplied capabilities for a Claude binding keep only the record writes some change-worker action
+ * declares, since the Claude launcher refuses any other; capabilities left out keep the recorded binding as it is.
+ * A switch or a definition change may add only what the current definition declares. A same-runtime rebind whose capabilities differ from the recorded ones only
+ * in naming (`capabilityIdentity`) is allowed, so a writer a harness switch left with the old runtime's names can run.
  * With a verifier and the parent's stopped-turn evidence, it also releases the writer's own record grant
  * that only the removed definition could have released, in the same atomic ledger update.
  */
 export function migrateWriter(input: unknown, currentPluginRoot: string, verifyRetained?: StrandedRecordVerifier) {
   const data = migrateSchema.parse(input);
+  if (data.harnessSwitch && !data.capabilities) {
+    throw new Error("A harness switch requires the capabilities the parent discovered in the new runtime's names; the recorded ones are spelled for the old runtime");
+  }
+  if (data.capabilities) requireSupportedCapabilities(data.capabilities, sessionBinding(data.worktree));
   const currentDefinition = (capabilities: Capability[]) => {
     const found = readDefinition(currentPluginRoot, "vibe-change-worker", capabilities);
     if (realpathSync(data.agentRoot) !== found.root || data.agentName !== "vibe-change-worker") {
@@ -162,7 +188,11 @@ export function migrateWriter(input: unknown, currentPluginRoot: string, verifyR
     const ledger = readLedger(place);
     if (ledger.runtime !== data.runtime || ledger.workerId !== data.previousWorkerId
       || ledger.binding.digest !== data.previousDigest) throw new Error("Migration requires the exact recorded writer and digest");
-    const definition = currentDefinition(data.capabilities ?? ledger.binding.capabilities);
+    const runtime = data.harnessSwitch?.to ?? data.runtime;
+    // Capabilities left out keep the recorded binding as it is, with no provider read: a plugin update migrates a
+    // stranded writer this way even while the update's check left the provider unprobed.
+    const capabilities = data.capabilities ? keptCapabilities(data.worktree, runtime, data.capabilities) : ledger.binding.capabilities;
+    const definition = currentDefinition(capabilities);
     const lock = join(place.dir, "vibe-record-turn.lock");
     const retained = existsSync(lock);
     if (ledger.active?.lease || (retained && !(data.retainedRecord && verifyRetained))) {
@@ -173,13 +203,16 @@ export function migrateWriter(input: unknown, currentPluginRoot: string, verifyR
     if (harnessSwitch && (harnessSwitch.to === ledger.runtime || data.retainedRecord)) {
       throw new Error("A harness switch moves a stopped writer to the other runtime and releases no record grant");
     }
+    if (harnessSwitch) refuseDroppedCapabilities(keptCapabilities(ledger.worktree, runtime, ledger.binding.capabilities), capabilities);
     const evidence = definitionUpgradeEvidence(ledger, currentPluginRoot);
     const observedDigest = evidence.observedDigest;
-    const reason = harnessSwitch ? "harness-switch" as const : provenDefinitionChange(evidence);
+    const reason = harnessSwitch ? "harness-switch" as const
+      : renamedOnly(ledger, data.runtime, data.capabilities, capabilities, evidence) ? "capability-names" as const : provenDefinitionChange(evidence);
+    // A naming-only rebind refuses any addition itself (renamedOnly); the other paths rebind to the current definition.
+    if (reason !== "capability-names") refuseUndeclaredAdditions(ledger, capabilities);
     const releasedRecord = retained && data.retainedRecord && verifyRetained
       ? verifyRetained(lock, ledger, data.retainedRecord) : undefined;
-    const block = migratableBlock(ledger, observedDigest, releasedRecord);
-    const runtime = harnessSwitch?.to ?? data.runtime;
+    const block = migratableBlock(ledger, evidence, releasedRecord);
     const workerId = runtime === "claude" ? randomUUID() : data.workerId;
     if (!workerId) throw new Error("Native migration requires the new read-only held worker's actual ID");
     const oldIds = [ledger.workerId, ...ledger.migrations.map((item) => item.previous.workerId)];
@@ -205,8 +238,68 @@ export function migrateWriter(input: unknown, currentPluginRoot: string, verifyR
       try { save(place, ledger); } catch (error) { renameSync(parked, lock); throw error; }
       rmSync(parked, { recursive: true, force: true });
     }
-    return { ...summary(ledger), ...(carriedBlock ? { carriedBlock } : {}) };
+    return { ...summary(ledger), capabilities: ledger.binding.capabilities, ...(carriedBlock ? { carriedBlock } : {}) };
   });
+}
+
+/**
+ * A harness switch renames capabilities into the new runtime's spelling and may drop the writes it does not declare,
+ * never another: the new binding holds, under one name or the other, every recorded capability the new runtime keeps
+ * (`kept`). A dropped one could not come back, since a later rebind refuses any change but naming.
+ */
+function refuseDroppedCapabilities(kept: Capability[], target: Capability[]) {
+  const present = new Set(target.map(capabilityIdentity));
+  const dropped = kept.filter((capability) => !present.has(capabilityIdentity(capability))).map((capability) => capability.name).sort().join(", ");
+  if (dropped) throw new Error(`A harness switch may rename capabilities and drop undeclared writes, never drop a declared one: ${dropped}`);
+}
+
+/**
+ * Every migration that rebinds to the current definition (a harness switch, or a missing or upgraded definition) may
+ * add a capability the recorded binding lacks only when the current definition declares it: a read the bound provider
+ * offers, or a record write some change-worker action declares. A release can make a provider read bindable and require
+ * it in the change worker's prompt, and a writer registered before that gains it only here. Any other addition refuses.
+ */
+function refuseUndeclaredAdditions(ledger: Ledger, target: Capability[]) {
+  const known = new Set(ledger.binding.capabilities.map(capabilityIdentity));
+  const added = target.filter((capability) => !known.has(capabilityIdentity(capability)));
+  // Only an addition is checked against the definition, so a migration that adds nothing never reads the provider.
+  if (!added.length) return;
+  const declared = new Set(declaredByChangeWorker(ledger.worktree, added).map(capabilityIdentity));
+  const undeclared = added.filter((capability) => !declared.has(capabilityIdentity(capability)));
+  if (undeclared.length) {
+    throw new Error(`A migration may add only the capabilities the current definition declares: ${undeclared.map((capability) => capability.name).sort().join(", ")}`);
+  }
+}
+
+/** The recorded `capabilities` a `runtime` binding keeps: every one for Codex, and only the declared ones for Claude. */
+function keptCapabilities(worktree: string, runtime: Ledger["runtime"], capabilities: Capability[]) {
+  return runtime === "claude" ? declaredByChangeWorker(worktree, capabilities) : capabilities;
+}
+
+/** Reads, and only the record writes some change-worker record action declares: the Claude launcher refuses any other. */
+function declaredByChangeWorker(worktree: string, capabilities: Capability[]) {
+  const declared = new Set(Object.values(recordModes(sessionBinding(worktree))["vibe-change-worker"] ?? {}).flat());
+  return capabilities.filter((capability) => capability.access === "read" || declared.has(capability.operation));
+}
+
+/**
+ * A same-runtime rebind whose definitions still match and whose new binding `target` (the `supplied` capabilities,
+ * less the writes the runtime does not declare) differs from the recorded binding, as recorded, only in naming and in
+ * dropping writes the runtime does not declare. Nothing supplied, or nothing different, is no rebind; adding a
+ * capability, or dropping or changing a declared one, refuses here.
+ */
+function renamedOnly(ledger: Ledger, runtime: Ledger["runtime"], supplied: Capability[] | undefined, target: Capability[],
+  evidence: ReturnType<typeof definitionUpgradeEvidence>) {
+  if (!supplied || runtime !== ledger.runtime || evidence.observedDigest !== evidence.recordedDigest
+    || evidence.installedDigest !== evidence.recordedDigest) return false;
+  const names = (values: Capability[]) => JSON.stringify(values.map((value) => value.name).sort());
+  if (names(target) === names(ledger.binding.capabilities)) return false;
+  const kept = keptCapabilities(ledger.worktree, runtime, ledger.binding.capabilities);
+  const identities = (values: Capability[]) => JSON.stringify(values.map(capabilityIdentity).sort());
+  if (identities(target) !== identities(kept)) {
+    throw new Error("A rebind may change capabilities only in naming and by dropping record writes the runtime does not declare; the supplied capabilities add, drop or change one");
+  }
+  return true;
 }
 
 /** Only an absent recorded definition or a proven newer installed definition replaces the writer. */
@@ -225,16 +318,17 @@ function provenDefinitionChange(evidence: ReturnType<typeof definitionUpgradeEvi
  * A BLOCKED request whose recorded cause is the removed definition migrates. A ledger written before block
  * reasons existed carries none; there the writer's own unreleasable grant for that request, under an absent
  * definition, is the mechanical proof of that cause.
- * Any other BLOCKED request migrates only when the recorded definition is absent: the old writer can never run
- * again to settle it, so it moves unchanged, still the active request, to the new writer, and `claim` lets that
- * writer take nothing else until it continues it (ISS-13291). While the old writer can still run, the refusal stays.
+ * Any other BLOCKED request migrates when the recorded definition is absent, or when an intact cached definition
+ * belongs to a proven older release and differs from the installed definition. In either state the launcher refuses
+ * the old writer, so migration carries the request unchanged and `claim` admits nothing else until it is continued.
  */
-function migratableBlock(ledger: Ledger, observedDigest: string | null,
+function migratableBlock(ledger: Ledger, evidence: ReturnType<typeof definitionUpgradeEvidence>,
   releasedRecord: ReturnType<StrandedRecordVerifier> | undefined) {
   const active = ledger.active;
   if (active?.status !== "BLOCKED" || active.blockReason === "recorded-definition-removed") return "migratable";
-  if (active.blockReason === undefined && observedDigest === null && releasedRecord?.requestId === active.id) return "proven-legacy";
-  if (observedDigest === null) return "carried";
+  if (active.blockReason === undefined && evidence.observedDigest === null && releasedRecord?.requestId === active.id) return "proven-legacy";
+  if (evidence.observedDigest === null
+    || (!writerUpgradeCompatible(evidence) && evidence.provenNewer && evidence.observedDigest === evidence.recordedDigest)) return "carried";
   throw new Error("Migration cannot bypass a writer refusal while the recorded writer can still run; resolve the blocked request first");
 }
 
@@ -249,24 +343,63 @@ function isNewerRelease(current: string, previous: string) {
   return false;
 }
 
-/** Serialized mutations preserve active requests across review, person and commit continuations. */
-export function changeWriter(action: "enqueue" | "claim" | "finish", input: unknown) {
-  const data = actionSchema.parse(input);
-  const place = location(data.worktree);
+function activeContinuationSummary(requestId: string, queuedId?: string) {
+  const continuation = `Continue active requestId "${requestId}" with {"requestId":"${requestId}","continuation":"<next step>"}`;
+  return queuedId
+    ? `${continuation} first; requestId "${queuedId}" stays queued: claim it by id after that, or cancel it with writer-state.mjs drop-pending.`
+    : `${continuation}; the refused request was not queued.`;
+}
+
+function oldestPendingSummary(ledger: Ledger) {
+  const next = ledger.pending[0]?.id;
+  return next ? `Claim the oldest pending requestId "${next}" without input or continuation.`
+    : "There is no oldest pending request to claim. Use a new requestId with original input.";
+}
+
+function duplicateRefusal(ledger: Ledger, requestId: string) {
+  const queued = ledger.pending.some((item) => item.id === requestId) ? requestId : undefined;
+  const recovery = ledger.active ? activeContinuationSummary(ledger.active.id, queued) : oldestPendingSummary(ledger);
+  return new WorkerRefusal("REQUEST_ID_EXISTS", `Request ID "${requestId}" already exists. ${recovery}`);
+}
+
+function inputDigest(input: string) { return createHash("sha256").update(input).digest("hex"); }
+
+/** Drop a parent's obsolete request under the same mutex, without touching active work or exposing queued input. */
+export function dropPendingWriter(input: unknown) {
+  const data = dropPendingSchema.parse(input);
+  const place = writerLocation(data.worktree);
   return locked(place, () => {
     const ledger = readLedger(place);
-    if (data.workerId !== ledger.workerId) throw new Error("Request must name the registered persistent writer");
+    if (data.workerId !== ledger.workerId) throw new WorkerRefusal("WRITER_ID_MISMATCH", "The request must name the registered persistent writer.");
+    if (existsSync(join(place.dir, "vibe-record-turn.lock"))) throw new WorkerRefusal("WRITER_BUSY", "Wait for the owned record turn before dropping pending work.");
+    const index = ledger.pending.findIndex((item) => item.id === data.requestId);
+    const pending = ledger.pending[index];
+    if (!pending) throw new WorkerRefusal("REQUEST_NOT_PENDING", `Request ID "${data.requestId}" is not pending. ${ledger.active ? activeContinuationSummary(ledger.active.id) : oldestPendingSummary(ledger)}`);
+    if (inputDigest(pending.input) !== data.evidence.inputSha256) throw new WorkerRefusal("PENDING_INPUT_MISMATCH",
+      `Request ID "${data.requestId}" does not match the parent's evidence. Check its inputSha256 with writer-state status.`);
+    ledger.pending.splice(index, 1);
+    ledger.dropped = [...(ledger.dropped ?? []).slice(-63), { id: data.requestId, ...data.evidence, at: new Date().toISOString() }];
+    save(place, ledger);
+    return summary(ledger);
+  });
+}
+
+/** Serialized mutations preserve active requests across review, person and commit continuations. */
+export function changeWriter(action: "enqueue" | "start" | "claim" | "finish", input: unknown) {
+  const data = actionSchema.parse(input);
+  const place = writerLocation(data.worktree);
+  return locked(place, () => {
+    const ledger = readLedger(place);
+    if (data.workerId !== ledger.workerId) throw new WorkerRefusal("WRITER_ID_MISMATCH",
+      "The request must name the registered persistent writer.");
     const requestId = data.requestId;
-    if (!requestId) throw new Error("Request ID is required");
-    if (action === "enqueue") {
-      if (!data.input || data.continuation) throw new Error("Enqueue requires one original request input");
-      if (ledger.pending.some((item) => item.id === requestId) || ledger.active?.id === requestId || ledger.completed.includes(requestId)) {
-        throw new Error("Request ID already exists");
+    if (!requestId) throw new WorkerRefusal("REQUEST_ID_REQUIRED", "A requestId is required.");
+    const duplicateRequest = () => ledger.pending.some((item) => item.id === requestId)
+      || ledger.active?.id === requestId || ledger.completed.includes(requestId) || ledger.dropped?.some((item) => item.id === requestId);
+    const prepareClaim = () => {
+      if (existsSync(join(place.dir, "vibe-record-turn.lock"))) {
+        throw new WorkerRefusal("WRITER_BUSY", "A record turn is already running; retain the queued writer request.");
       }
-      if (ledger.pending.length >= 32) throw new Error("Pending queue is full; keep the new input with the parent");
-      ledger.pending.push({ id: requestId, input: data.input });
-    } else if (action === "claim") {
-      if (existsSync(join(place.dir, "vibe-record-turn.lock"))) throw new Error("A record turn is already running; retain the queued writer request");
       if (ledger.active?.lease && ledger.runtime === "claude" && staleClaudeLease(ledger.active)) {
         ledger.active.status = "FAILED";
         ledger.active.resultSummary = "The launcher that owned this turn stopped; the turn was closed.";
@@ -275,29 +408,65 @@ export function changeWriter(action: "enqueue" | "claim" | "finish", input: unkn
         delete ledger.active.processGroupId;
         delete ledger.active.continuation;
       }
-      if (ledger.active?.lease) throw new Error("Writer already has an owned running turn");
+      if (ledger.active?.lease) throw new WorkerRefusal("WRITER_BUSY", "The writer already has an owned running turn.");
+    };
+    const claim = (continuation?: string) => {
+      prepareClaim();
       // A stopped or rejected turn finishes FAILED. A new request supersedes it
-      // instead of waiting on a continuation nobody sends (ISS-13043, ISS-13051).
-      if (ledger.active?.status === "FAILED" && !data.continuation && ledger.pending[0]?.id === requestId) {
+      // instead of waiting on a continuation nobody sends.
+      if (ledger.active?.status === "FAILED" && !continuation && ledger.pending[0]?.id === requestId) {
         ledger.completed = [...ledger.completed.slice(-63), ledger.active.id];
         delete ledger.active;
       }
-      if (!ledger.active && data.continuation && ledger.completed.at(-1) === requestId) {
+      if (!ledger.active && continuation && ledger.completed.at(-1) === requestId) {
         // The writer's last request returned DONE and its follow-up step (the main-sync validation after the
-        // input step) continues it: reopen that request rather than fail the continuation (ISS-13321).
+        // input step) continues it: reopen that request rather than fail the continuation.
         ledger.completed = ledger.completed.slice(0, -1);
-        ledger.active = { id: requestId, input: data.continuation, status: "PLAN", continuation: data.continuation };
+        ledger.active = { id: requestId, input: continuation, status: "PLAN", continuation };
       } else if (ledger.active) {
-        if (ledger.active.id !== requestId || !data.continuation) throw new Error("Continue the active request before the next queued request");
-        ledger.active.continuation = data.continuation;
+        if (ledger.active.id !== requestId || !continuation) throw new WorkerRefusal("ACTIVE_REQUEST_PENDING",
+          activeContinuationSummary(ledger.active.id, ledger.pending.some((item) => item.id === requestId) ? requestId : undefined));
+        ledger.active.continuation = continuation;
       } else {
-        if (data.continuation || ledger.pending[0]?.id !== requestId) throw new Error("Claim must take the oldest pending request");
+        if (continuation || ledger.pending[0]?.id !== requestId) throw new WorkerRefusal("REQUEST_ORDER_INVALID", oldestPendingSummary(ledger));
         const next = ledger.pending.shift();
-        if (!next) throw new Error("No pending request");
+        if (!next) throw new WorkerRefusal("NO_PENDING_REQUEST", "There is no pending request to claim.");
         ledger.active = { ...next, status: "PLAN" };
       }
       ledger.active.lease = randomUUID();
       ledger.active.ownerPid = process.pid;
+    };
+    let queuedBehind: { requestId: string; status: string; next: string } | undefined;
+    if (action === "enqueue") {
+      if (!data.input || data.continuation) throw new WorkerRefusal("ENQUEUE_INPUT_REQUIRED", "Enqueue requires one original request input.");
+      if (duplicateRequest()) throw duplicateRefusal(ledger, requestId);
+      if (ledger.pending.length >= 32) throw new WorkerRefusal("REQUEST_QUEUE_FULL",
+        "The pending queue is full; keep the new input with the parent.");
+      ledger.pending.push({ id: requestId, input: data.input });
+      // A request queued behind a stopped open one (BLOCKED, NEEDS_PERSON and the like) is not silent: claim
+      // refuses it until that request is continued. A running turn reports its own completion.
+      if (ledger.active && !ledger.active.lease && ledger.active.status !== "FAILED") {
+        queuedBehind = { requestId: ledger.active.id, status: ledger.active.status,
+          next: activeContinuationSummary(ledger.active.id, requestId) };
+      }
+    } else if (action === "start" && data.input && !data.continuation
+      && ledger.pending.some((item) => item.id === requestId && item.input === data.input)) {
+      // Relaunching a queued request with its own input claims it by id; other input stays a duplicate refusal.
+      claim();
+    } else if (action === "start") {
+      if (!data.input || data.continuation) throw new WorkerRefusal("START_INPUT_REQUIRED", "Starting a request requires one original input.");
+      if (duplicateRequest()) throw duplicateRefusal(ledger, requestId);
+      prepareClaim();
+      if (ledger.active?.status === "FAILED") {
+        ledger.completed = [...ledger.completed.slice(-63), ledger.active.id];
+        delete ledger.active;
+      }
+      if (ledger.active) throw new WorkerRefusal("ACTIVE_REQUEST_PENDING",
+        activeContinuationSummary(ledger.active.id));
+      if (ledger.pending.length) throw new WorkerRefusal("REQUEST_ORDER_INVALID", oldestPendingSummary(ledger));
+      ledger.active = { id: requestId, input: data.input, status: "PLAN", lease: randomUUID(), ownerPid: process.pid };
+    } else if (action === "claim") {
+      claim(data.continuation);
     } else {
       if (!ledger.active || ledger.active.id !== requestId || !data.lease || ledger.active.lease !== data.lease || !data.status) {
         throw new Error("Finish requires ownership of the active turn lease");
@@ -326,7 +495,8 @@ export function changeWriter(action: "enqueue" | "claim" | "finish", input: unkn
       }
     }
     save(place, ledger);
-    return { ...summary(ledger), ...(action === "claim" ? { turn: ledger.active } : {}) };
+    return { ...summary(ledger), ...(["start", "claim"].includes(action) ? { turn: ledger.active } : {}),
+      ...(queuedBehind ? { queuedBehind } : {}) };
   });
 }
 
@@ -345,10 +515,16 @@ export function acquireRecordTurnAt(place: ReturnType<typeof checkoutLocation>, 
         throw new Error("Record continuation requires the exact current source lease");
       }
       if (ledger.active?.lease && (owner?.workerId !== ledger.workerId || owner?.lease !== ledger.active.lease)) {
-        throw new Error("The implementation writer has a running turn; wait before changing shared records");
+        throw new WorkerRefusal("WRITER_BUSY", "The implementation writer has a running turn; wait before changing shared records.");
       }
     } else if (owner) throw new Error("Record continuation requires its registered source writer");
-    mkdirSync(file, { mode: 0o700 });
+    try { mkdirSync(file, { mode: 0o700 }); }
+    catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+        throw new WorkerRefusal("WRITER_BUSY", "A record turn is already running; wait before changing shared records.");
+      }
+      throw error;
+    }
     return file;
   });
 }
@@ -364,7 +540,7 @@ export function releaseRecordTurnAt(place: ReturnType<typeof checkoutLocation>, 
 
 /** Keeps the actual owned Claude group in the turn, not the short-lived coordinator CLI PID. */
 export function attachClaudeProcess(worktree: string, workerId: string, lease: string, processGroupId: number) {
-  const place = location(worktree);
+  const place = writerLocation(worktree);
   locked(place, () => {
     const ledger = readLedger(place);
     if (ledger.runtime !== "claude" || ledger.workerId !== workerId || ledger.active?.lease !== lease) {
@@ -377,7 +553,7 @@ export function attachClaudeProcess(worktree: string, workerId: string, lease: s
 
 /** Marks the first launch before spawning; failed startup never silently creates a second session. */
 export function markClaudeStarted(worktree: string, workerId: string, lease: string) {
-  const place = location(worktree);
+  const place = writerLocation(worktree);
   return locked(place, () => {
     const ledger = readLedger(place);
     if (ledger.runtime !== "claude" || ledger.workerId !== workerId || ledger.active?.lease !== lease) {
@@ -396,7 +572,9 @@ function git(cwd: string, args: string[]) {
 }
 function readLedger(place: ReturnType<typeof location>) {
   const ledger = ledgerSchema.parse(JSON.parse(readFileSync(place.file, "utf8")));
-  if (ledger.worktree !== place.root || ledger.branch !== place.branch) throw new Error("Writer ledger does not belong to this session");
+  if (ledger.worktree !== place.root) throw new Error("Writer ledger does not belong to this worktree");
+  // A live lease retains its source identity. The next idle request follows the checked-out branch.
+  if (!ledger.active?.lease && existsSync(join(place.dir, "vibe-session.json"))) ledger.branch = place.branch;
   return ledger;
 }
 function save(place: ReturnType<typeof location>, ledger: Ledger) {
@@ -406,7 +584,12 @@ function save(place: ReturnType<typeof location>, ledger: Ledger) {
 }
 function locked<T>(place: ReturnType<typeof location>, operation: () => T): T {
   try { mkdirSync(place.lock, { mode: 0o700 }); }
-  catch { throw new Error("Writer state is locked by another operation; retry without starting a worker"); }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+      throw new WorkerRefusal("WRITER_BUSY", "Writer state is locked by another operation; retry without starting a worker.");
+    }
+    throw error;
+  }
   try { return operation(); } finally { rmSync(place.lock, { recursive: true }); }
 }
 function summary(ledger: Ledger) {
@@ -414,6 +597,8 @@ function summary(ledger: Ledger) {
   return { runtime: ledger.runtime, workerId: ledger.workerId, agentName: ledger.binding.agentName,
     definitionDigest: ledger.binding.digest, branch: ledger.branch, worktree: ledger.worktree,
     queuedRequestIds: ledger.pending.map((item) => item.id), activeRequestId: ledger.active?.id,
+    queuedRequests: ledger.pending.map((item) => ({ requestId: item.id, inputSha256: inputDigest(item.input) })),
+    droppedRequestIds: ledger.dropped?.map((item) => item.id) ?? [],
     status: ledger.active?.status, running: Boolean(ledger.active?.lease), processGroupId: ledger.active?.processGroupId,
     migrationCount: ledger.migrations.length,
     lastMigration: lastMigration ? { id: lastMigration.id, reason: lastMigration.reason, at: lastMigration.at } : undefined };
@@ -439,4 +624,47 @@ function proveGroupStopped(processGroupId: number) {
     throw new Error("Unable to prove the owned process group stopped; retain the lease");
   }
   throw new Error("Owned process group is still running; retain the lease");
+}
+
+const TAKEOVER_RECORD = "vibe-takeover.json";
+const takeoverRecordSchema = z.object({ version: z.literal(1), kind: z.literal("takeover"), worktree: z.string().min(1),
+  branch: z.string().min(1), prUrl: z.string().min(1), headSha: z.string().regex(/^[0-9a-f]{40}$/),
+  sourceBranch: z.string().min(1) }).strict();
+export type TakeoverBinding = Pick<z.infer<typeof takeoverRecordSchema>, "prUrl" | "headSha" | "sourceBranch">;
+
+/**
+ * The persistent writer's ledger lives beside the private session record, or, in an engineer PR takeover with no
+ * session, beside the launcher-written takeover record that stands in for it. Every other session operation keeps
+ * requiring the real session record through `location`.
+ */
+function writerLocation(worktree: string) {
+  const place = checkoutLocation(worktree);
+  const file = join(place.dir, TAKEOVER_RECORD);
+  if (existsSync(join(place.dir, "vibe-session.json")) || !existsSync(file)) return sessionPlace(place);
+  const record = takeoverRecordSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+  if (realpathSync(record.worktree) !== place.root || record.branch !== place.branch) throw new Error("Takeover worktree or branch changed");
+  return place;
+}
+
+/**
+ * Binds one takeover worktree to one pull request and source branch before its writer registers. The first launch
+ * writes the record; a later launch for another pull request or source branch is a second writer and is refused.
+ */
+export function bindTakeoverWriter(worktree: string, binding: TakeoverBinding) {
+  const place = checkoutLocation(worktree);
+  const file = join(place.dir, TAKEOVER_RECORD);
+  const record = { version: 1 as const, kind: "takeover" as const, worktree: place.root, branch: place.branch, ...binding };
+  return locked(place, () => {
+    if (!existsSync(file)) {
+      if (existsSync(place.file)) throw new Error("Takeover worktree already has a writer from another binding");
+      writeFileSync(file, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: "wx" });
+      return record;
+    }
+    const existing = takeoverRecordSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+    if (existing.worktree !== record.worktree || existing.branch !== record.branch || existing.prUrl !== record.prUrl
+      || existing.sourceBranch !== record.sourceBranch) {
+      throw new Error("Takeover worktree already has a writer bound to another pull request or source branch");
+    }
+    return existing;
+  });
 }

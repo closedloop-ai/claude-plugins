@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import test from "node:test";
+import { processGone } from "./process-gone-test-support.mjs";
 import { fileURLToPath } from "node:url";
 import { runBounded, TIMED_OUT_EXIT } from "./run-bounded.mjs";
 
@@ -36,17 +37,7 @@ test("the stopped command's whole process group is gone after a time out", async
   assert.match(result.stderr, /stopped after 1s/);
   const grandchild = Number(result.stdout.trim());
   assert.ok(grandchild > 1);
-  // A killed grandchild whose parent already exited still answers a liveness probe until it is reaped, so wait, bounded, for it to go.
-  const gone = () => {
-    try {
-      process.kill(grandchild, 0);
-      return false;
-    } catch (error) {
-      return error?.code === "ESRCH";
-    }
-  };
-  for (let waited = 0; waited < 5000 && !gone(); waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.throws(() => process.kill(grandchild, 0), { code: "ESRCH" });
+  assert.ok(await processGone(grandchild));
 });
 
 test("a missing limit or command is refused instead of running unbounded", () => {
@@ -56,4 +47,36 @@ test("a missing limit or command is refused instead of running unbounded", () =>
   const noCommand = spawnSync(process.execPath, [SCRIPT, "5"], { encoding: "utf8" });
   assert.equal(noCommand.status, 2);
   assert.match(noCommand.stderr, /Usage/);
+});
+
+test("a heavy command takes a worker budget and a lease and its environment is capped; a non-heavy command is untouched (ISS-13584)", async () => {
+  const { runBudgeted } = await import("./run-bounded.mjs");
+  const taken = [];
+  const snapshot = { cores: 8, capacity: 8, available: 4, belowMinimum: false, workers: 4, leases: 0, unleasedCores: 0 };
+  const fakeBudget = { snapshot: () => snapshot, acquire: (request) => { taken.push(request); return { workers: 4, env: { TURBO_TEST_CONCURRENCY: "2", VITEST_MAX_WORKERS: "2" }, budget: { available: 4, capacity: 8, leases: 0, unleasedCores: 0 }, release: () => taken.push("released") }; } };
+  const printEnv = ["-e", "process.exit(process.env.VITEST_MAX_WORKERS === '2' ? 0 : 9)"];
+  // Not heavy: no lease, and the child does not see the cap.
+  const on = { VIBE_HEAVY_BUDGET: "on" };
+  assert.equal((await runBudgeted(process.execPath, printEnv, { seconds: 20, budget: fakeBudget, env: on })).exitCode, 9);
+  assert.deepEqual(taken, []);
+  // Heavy (names vitest): leased, capped, released after the child ends.
+  assert.equal((await runBudgeted(process.execPath, [...printEnv, "vitest"], { seconds: 20, budget: fakeBudget, env: on, loadAverage: () => 0 })).exitCode, 0);
+  assert.equal(taken.length, 2);
+  assert.equal(taken[1], "released");
+  // Unset (the default) or off: previous behavior, no lease.
+  taken.length = 0;
+  for (const env of [{}, { VIBE_HEAVY_BUDGET: "off" }]) {
+    assert.equal((await runBudgeted(process.execPath, [...printEnv, "vitest"], { seconds: 20, budget: fakeBudget, env })).exitCode, 9);
+    assert.deepEqual(taken, []);
+  }
+});
+
+test("a SIGTERM to run-bounded reaches the child's process group instead of orphaning it", async () => {
+  const { spawn } = await import("node:child_process");
+  const { once } = await import("node:events");
+  const wrapper = spawn(process.execPath, [SCRIPT, "60", process.execPath, "-e", "console.log(process.pid);setInterval(()=>{},1000)"], { stdio: ["ignore", "pipe", "inherit"] });
+  const childPid = Number(await new Promise((resolve) => wrapper.stdout.once("data", (chunk) => resolve(String(chunk).trim()))));
+  wrapper.kill("SIGTERM");
+  await once(wrapper, "close");
+  assert.ok(await processGone(childPid), "the child is gone once its wrapper was terminated");
 });

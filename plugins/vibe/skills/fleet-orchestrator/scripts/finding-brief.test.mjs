@@ -1,12 +1,17 @@
+import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { dispositionProblems, findingProblems } from './finding-brief.mjs';
-import { writeRemoteCodexStub } from './fleet-test-support.mjs';
+import { remotePluginLookup, writeRemoteCodexStub } from './fleet-test-support.mjs';
+import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
+
+// Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
+bindProviderInProcess(after);
 
 const SCRIPT = fileURLToPath(new URL('./finding-brief.mjs', import.meta.url));
 const FLEET = fileURLToPath(new URL('./fleet.sh', import.meta.url));
@@ -48,7 +53,7 @@ test('a remote brief copies the screenshots beside the prompt, names them at the
 
   const bin = join(f.root, 'bin');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'node'), `#!/usr/bin/env bash\ncase "$1" in *work-dir.mjs) exec ${JSON.stringify(process.execPath)} "$@";; esac\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'node'), `#!/usr/bin/env bash\n${remotePluginLookup}case "$1" in *ship-plugins.mjs|*work-dir.mjs) exec ${JSON.stringify(process.execPath)} "$@";; esac\nexit 0\n`, { mode: 0o755 });
   writeFileSync(join(bin, 'ssh'), '#!/usr/bin/env bash\nexec bash -c "${@: -1}"\n', { mode: 0o755 });
   writeRemoteCodexStub(bin, realpathSync(new URL('../../..', import.meta.url)));
   const sent = spawnSync('bash', [FLEET, f.orch, 'remote', 'session', 'turn', 'w2', '--prompt-file', prompt, '--cwd', '/wt'], {
@@ -68,6 +73,11 @@ test('the command writes nothing when a finding is refused', (t) => {
   assert.equal(refused.status, 1);
   assert.match(refused.stdout, /F1: no story id or route/);
   assert.equal(existsSync(prompt), false);
+  writeFileSync(findings, JSON.stringify({ findings: [{ id: "F1", summary: "prose only", touchedSurface: true }] }));
+  const reported = spawnSync(process.execPath, [SCRIPT, f.orch, "--findings", findings, "--require-disposition"], { encoding: "utf8" });
+  assert.equal(reported.status, 0, reported.stderr);
+  assert.equal(JSON.parse(reported.stdout).ok, false);
+  assertPolicyAdvisory(reported.stderr, "FINDINGS_UNVERIFIED", /F1.*needs disposition/, /fill the missing disposition/);
 });
 
 test('a VQA finding on a touched surface blocks closeout without a fix or ticket', () => {
@@ -92,4 +102,19 @@ test('a clean QA pass with no findings clears the disposition gate, never needin
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.deepEqual(JSON.parse(run.stdout), { ok: true, problems: [] });
   assert.deepEqual(findingProblems([]), ['no findings'], 'the brief path still refuses an empty brief');
+});
+
+test('V-08 VER-R13-4: --pr-body-section renders the Visual QA section for a ledger whose every required file has an accepted reason and no capture round', (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'finding-brief-reasons-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const findings = join(root, 'findings.json');
+  const record = { head: 'a'.repeat(40), findings: [], uncaptured: [{ path: 'apps/app/header.types.ts', reason: 'type-only module; no screen renders it', verdict: 'accepted' }] };
+  writeFileSync(findings, JSON.stringify(record));
+  const run = spawnSync(process.execPath, [SCRIPT, root, '--findings', findings, '--pr-body-section'], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.stdout, '## Visual QA\n\n\nFindings\n- None\n', 'the section the handoff gate compares with the PR body');
+  writeFileSync(findings, JSON.stringify({ head: 'a'.repeat(40), findings: [] }));
+  const empty = spawnSync(process.execPath, [SCRIPT, root, '--findings', findings, '--pr-body-section'], { encoding: 'utf8' });
+  assert.notEqual(empty.status, 0, 'a ledger with neither rounds nor reasons still needs captured rounds');
+  assert.match(empty.stderr, /visual QA needs captured rounds/);
 });

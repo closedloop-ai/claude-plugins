@@ -1,11 +1,12 @@
+import { readGitInventory } from "../../../plugins/vibe/lib/vibe/scripts/git-inventory.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import picomatch from "picomatch";
-import { git } from "../../../plugins/vibe/skills/vibe/scripts/session-record.mjs";
-import { isLocalPlanPath } from "../../../plugins/vibe/skills/vibe/scripts/local-plans.mjs";
+import { isPlanFile, planPrefixOf } from "./main-sync-plan-folder.js";
 import { isCommittedFile } from "./main-sync-committed-tree.js";
+import { MainSyncError } from "./main-sync-contracts.js";
 
 const MODULE_PATH = /\.(?:[cm]?[jt]sx?|json)$/;
 const CONFIG_PATH = /(?:^|\/)(?:tsconfig[^/]*\.json|(?:vitest|playwright|storybook|next|source)\.config\.[cm]?[jt]s|\.storybook\/main\.[cm]?[jt]s)$/;
@@ -29,8 +30,8 @@ export type NativeReferenceEnvironment = { cwd?: string; argv: readonly (string 
 const nativeEnvironments = new WeakMap<ts.SourceFile, NativeReferenceEnvironment>();
 
 /** Public code/config paths supported by the shared parser; other imported files remain data. */
-export function isInputModulePath(file: string) {
-  return MODULE_PATH.test(file) && !isLocalPlanPath(file);
+export function isInputModulePath(file: string, root: string) {
+  return MODULE_PATH.test(file) && !isPlanFile(root, file);
 }
 
 /** Receiver-specific references preserve complete targets; unknown pieces never become separate paths. */
@@ -38,16 +39,56 @@ export type InputReference = { kind: "path"; value: string; base: "module" | "ru
   kind: "collector" | "vite"; values: string[]; excludes: string[]; base: string; dot: boolean; unresolved: boolean;
 };
 
-/** One finite syntax owner serves both private evidence and retained-report admission. */
-export function committedInputReferences(root: string, matches: (file: string, reference: InputReference) => boolean) {
-  const files = git(root, ["ls-tree", "-r", "-z", "--name-only", "HEAD"]).split("\0").filter(Boolean);
-  return files.some((file) => isInputModulePath(file)
-    && inputModuleReferences(root, file, matches, parseInputModule(root, file)));
+/** The committed-reference scan's phase, named in its progress lines and in its time-bound refusal. */
+export const REFERENCE_SCAN_PHASE = "private-input-references";
+/**
+ * A committed module above this size is a generated or vendored bundle: its text is searched, never parsed. Parsing the
+ * two 10.7 MB main-sync bundles alone held one main-sync step at full CPU for 37 minutes.
+ */
+export const MAX_PARSED_MODULE_BYTES = 1024 * 1024;
+/** How long the whole scan may run before it fails with its phase named, and how often it reports progress. */
+export const REFERENCE_SCAN_BUDGET_MS = 10 * 60 * 1000;
+export const REFERENCE_SCAN_PROGRESS_MS = 15 * 1000;
+export type ReferenceScanOptions = {
+  /** Whether an unparsed large module's text names a target; it stands in for `matches` there. */
+  unparsed: (file: string, text: string) => boolean;
+  maxParsedBytes?: number; budgetMs?: number; progressMs?: number;
+  now?: () => number; report?: (line: string) => void;
+};
+
+/**
+ * One finite syntax owner serves the private-evidence walk. Each committed module up to `maxParsedBytes` is parsed;
+ * a larger one is read as text for `unparsed`. Progress goes to stderr every `progressMs`, and the walk fails with its
+ * phase named once it has run for `budgetMs`.
+ */
+export function committedInputReferences(root: string, matches: (file: string, reference: InputReference) => boolean,
+  { unparsed, maxParsedBytes = MAX_PARSED_MODULE_BYTES, budgetMs = REFERENCE_SCAN_BUDGET_MS, progressMs = REFERENCE_SCAN_PROGRESS_MS,
+    now = Date.now, report = (line) => process.stderr.write(`${line}\n`) }: ReferenceScanOptions) {
+  const modules = readGitInventory(root, ["ls-tree", "-r", "-z", "-l", "HEAD"]).split("\0").filter(Boolean).flatMap((entry) => {
+    const tab = entry.indexOf("\t");
+    const file = entry.slice(tab + 1);
+    return isInputModulePath(file, root) ? [{ file, bytes: Number(entry.slice(0, tab).trim().split(/\s+/).at(-1)) }] : [];
+  });
+  const started = now();
+  let reported = started;
+  return modules.some(({ file, bytes }, index) => {
+    const at = now();
+    if (at - started >= budgetMs) {
+      throw new MainSyncError(`Main-sync phase ${REFERENCE_SCAN_PHASE} stopped at its ${Math.round(budgetMs / 1000)} s bound after `
+        + `${index} of ${modules.length} committed modules (next ${file}); nothing was published`);
+    }
+    if (at - reported >= progressMs) {
+      report(`main-sync ${REFERENCE_SCAN_PHASE}: ${index} of ${modules.length} committed modules checked in ${Math.round((at - started) / 1000)} s`);
+      reported = at;
+    }
+    if (!(bytes <= maxParsedBytes)) return unparsed(file, readFileSync(join(root, file), "utf8"));
+    return inputModuleReferences(root, file, matches, parseInputModule(root, file));
+  });
 }
 
 /** The global private walk and selected report walk share the same syntax/binding owner. */
 export function readInputModule(root: string, file: string, environment?: NativeReferenceEnvironment) {
-  if (!isInputModulePath(file)) throw new Error("Input module is not a public committed source path");
+  if (!isInputModulePath(file, root)) throw new Error("Input module is not a public committed source path");
   if (!isCommittedFile(root, file)) throw new Error("Selected input module is not committed");
   return parseInputModule(root, file, environment);
 }
@@ -127,14 +168,18 @@ export function explicitPlanningReference(root: string, file: string, reference:
   if (reference.kind !== "path") return false;
   if (reference.value.includes(UNKNOWN) || reference.possibleOnly || reference.unknownPrefix) {
     const suffix = reference.value.slice(reference.value.lastIndexOf(UNKNOWN) + UNKNOWN.length).replace(/^\/+/, "");
-    return suffix === ".closedloop-ai/vibe-plans" || suffix.startsWith(".closedloop-ai/vibe-plans/")
-      || reference.uncertainTerms.some((term) => term.includes(".closedloop-ai/vibe-plans"))
-      || (reference.uncertainTerms.includes(".closedloop-ai") && reference.uncertainTerms.includes("vibe-plans"));
+    const prefix = planPrefixOf(root);
+    if (!prefix) return false;
+    const folder = prefix.slice(0, -1);
+    const [artifactRoot, plans] = [folder.slice(0, folder.lastIndexOf("/")), folder.slice(folder.lastIndexOf("/") + 1)];
+    return suffix === folder || suffix.startsWith(prefix)
+      || reference.uncertainTerms.some((term) => term.includes(folder))
+      || (reference.uncertainTerms.includes(artifactRoot) && reference.uncertainTerms.includes(plans));
   }
   const target = reference.base === "runtime" && !isAbsolute(reference.value)
     ? normalize(reference.value).replace(LEADING_PARENTS, "")
     : relative(root, resolve(dirname(join(root, file)), reference.value));
-  return isLocalPlanPath(target) || target === ".closedloop-ai/vibe-plans";
+  return isPlanFile(root, target);
 }
 
 function callName(expression: ts.Expression): string {
@@ -578,7 +623,7 @@ function importedConstant(root: string, source: ts.SourceFile, declaration: ts.I
   const files = [stem, stem.replace(/\.js$/, ".ts"), `${stem}.ts`, `${stem}.mjs`, `${stem}/index.ts`];
   const name = (declaration.propertyName ?? declaration.name).text;
   for (const file of files) {
-    if (!existsSync(join(root, file)) || !MODULE_PATH.test(file) || isLocalPlanPath(file)) continue;
+    if (!existsSync(join(root, file)) || !MODULE_PATH.test(file) || isPlanFile(root, file)) continue;
     const module = readInputModule(root, file, environment);
     for (const statement of module.statements) {
       if (!ts.isVariableStatement(statement) || !statement.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)
@@ -731,4 +776,15 @@ function nativeArgumentChoices(environment: NativeReferenceEnvironment, indexes:
     choices = next;
   }
   return choices;
+}
+
+/** An uncertain path whose every known piece is the file name names no directory, so it locates no nested file. */
+export function inputUnlocatedFileName(reference: InputReference) {
+  if (reference.kind !== "path" || !(reference.possibleOnly || reference.unknownPrefix || reference.value.includes(UNKNOWN))) return false;
+  const terms = [reference.unknownPrefix ? `${UNKNOWN}${reference.value}` : reference.value, ...reference.uncertainTerms];
+  return terms.every((term) => {
+    const cut = term.lastIndexOf("/");
+    if (cut < 0) return !term.split(UNKNOWN).join("");
+    return term.slice(0, cut).split("/").every((part) => ["", ".", ".."].includes(part.split(UNKNOWN).join("")));
+  });
 }

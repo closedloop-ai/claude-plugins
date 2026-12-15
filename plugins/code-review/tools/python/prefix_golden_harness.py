@@ -673,6 +673,7 @@ _VOLATILE_KEYS = {
     "review_id": "<REVIEW_ID>",
     "prompt_hash": "<PROMPT_HASH>",
     "cache_key": "<CACHE_KEY>",
+    "input_hash": "<INPUT_HASH>",
     "taxonomy_hash": "<TAXONOMY_HASH>",
     # Cache-keying hashes computed over extract_signals.json, whose generated_at
     # is wall-clock — so these vary run-to-run. The underlying .initial plan and
@@ -680,6 +681,11 @@ _VOLATILE_KEYS = {
     # only nondeterminism, not coverage.
     "signals_hash": "<SIGNALS_HASH>",
     "coverage_plan_initial_hash": "<PLAN_INITIAL_HASH>",
+    # Fixture-coupled rather than wall-clock: deterministic for a given
+    # fixture, but pinning it would make every edit to a fixture's diff
+    # require a hand-updated digest here. Its composition is pinned by a
+    # literal-digest unit test instead (same treatment as prompt_hash).
+    "diff_summary_hash": "<DIFF_SUMMARY_HASH>",
     "emitted_at": "<TS>",
     "timestamp": "<TS>",
     "generated_at": "<TS>",

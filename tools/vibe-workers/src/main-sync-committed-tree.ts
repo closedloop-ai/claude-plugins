@@ -1,7 +1,8 @@
+import { readGitInventory } from "../../../plugins/vibe/lib/vibe/scripts/git-inventory.mjs";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { git } from "../../../plugins/vibe/skills/vibe/scripts/session-record.mjs";
+import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
 
 const WORKSPACE_MANIFEST = /^(?:apps|packages|containers)\/[^/]+\/package\.json$/;
 const manifestSchema = z.object({ name: z.string().optional() }).passthrough();
@@ -46,7 +47,7 @@ function tree(root: string): CommittedTree {
 }
 
 function load(root: string): CommittedTree {
-  const files = git(root, ["ls-tree", "-r", "-z", "--name-only", "HEAD"]).split("\0").filter(Boolean);
+  const files = readGitInventory(root, ["ls-tree", "-r", "-z", "--name-only", "HEAD"]).split("\0").filter(Boolean);
   return { root, files, tracked: new Set(files) };
 }
 

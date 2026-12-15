@@ -1,17 +1,32 @@
 import { readFileSync } from "node:fs";
-import { git, readSessionRecord, writeSessionRecord } from "./session-record.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { prototypeRecipe } from "./area-paths.mjs";
 
-export const PROTOTYPE_BRANCH_PREFIX = "prototype/";
+const { git, readSessionRecord, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+
+export const LEGACY_PROTOTYPE_BRANCH_PREFIX = "prototype/";
+export const SESSION_BRANCH_PREFIX = "vibe/";
 const SLUG = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const ISO_DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-const STAGE_DEPLOYMENT_HOST = /^prototypes-[a-z0-9]+\.preview\.closedloop-stage\.ai$/;
 
 /** Only a private record created for this branch admits a prototype to vibe. */
 export function isOwnedPrototypeSession(record, branch = record?.branch) {
   return Boolean(record && SLUG.test(record.slug ?? "") &&
-    branch === `${PROTOTYPE_BRANCH_PREFIX}${record.slug}` && record.branch === branch &&
+    (branch === `${LEGACY_PROTOTYPE_BRANCH_PREFIX}${record.slug}` ||
+      (record.kind === "prototype" && branch === `${SESSION_BRANCH_PREFIX}${record.slug}`)) && record.branch === branch &&
     record.operator?.id && record.operator?.email && record.createdAt);
+}
+
+/** Check prototype support and slug uniqueness on the exact freshly fetched comparison tree. */
+export function assertPrototypeSource(repo, ref, slug) {
+  if (!git(repo, ["ls-tree", "--name-only", ref, ".claude/skills/prototype/SKILL.md"])) {
+    throw new Error("This repository uses its app and Storybook previews for mockups. Start the regular Vibe session for this work.");
+  }
+  const root = prototypeRecipe()?.sessionRoot;
+  if (root && git(repo, ["ls-tree", "--name-only", ref, `${root}/${slug}`])) {
+    throw new Error(`Prototype ${slug} already exists on the fresh base. Pick another slug.`);
+  }
 }
 
 /** Validates the canonical worker's publication against the owned branch HEAD. */
@@ -31,9 +46,9 @@ export function validatePrototypePublication(result, record, headSha) {
   } catch {
     throw new Error("The prototype preview URL is invalid.");
   }
-  const deploymentHost = url.hostname.endsWith(".vercel.app") || STAGE_DEPLOYMENT_HOST.test(url.hostname);
+  const deployment = url.hostname.endsWith(".vercel.app") || deploymentHost(url.hostname);
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
-    !deploymentHost || url.hostname.includes("-git-") ||
+    !deployment || url.hostname.includes("-git-") ||
     url.pathname !== `/p/${record.slug}`) {
     throw new Error("Use the canonical deployment's immutable HTTPS preview URL with /p/<slug>, not an alias.");
   }
@@ -41,7 +56,8 @@ export function validatePrototypePublication(result, record, headSha) {
   if (!ISO_DATETIME.test(verifiedAt) || Number.isNaN(Date.parse(verifiedAt))) {
     throw new Error("The prototype verification timestamp must be an ISO datetime.");
   }
-  return { slug: result.slug, previewUrl: url.href, deployedCommit: headSha, verifiedAt };
+  const access = ["public", "vercel-team", "unverified"].includes(result.access) ? result.access : undefined;
+  return { slug: result.slug, previewUrl: url.href, deployedCommit: headSha, verifiedAt, ...(access ? { access } : {}) };
 }
 
 /** Publication is required at handoff, and must still match the current HEAD. */
@@ -67,4 +83,10 @@ export function savePrototypePublication(worktree, file) {
   const updated = { ...record, prototype, lastActiveAt: new Date().toISOString() };
   writeSessionRecord(worktree, updated);
   return { worktree, ...updated };
+}
+
+/** Whether `host` is the provider's prototype deployment host (`recipes.prototypes.deploymentHost`); none without one. */
+function deploymentHost(host) {
+  const pattern = prototypeRecipe()?.deploymentHost;
+  return typeof pattern === "string" && new RegExp(pattern).test(host);
 }

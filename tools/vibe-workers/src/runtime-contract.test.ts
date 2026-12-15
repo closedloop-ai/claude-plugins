@@ -1,7 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { capabilitiesSchema, type Capability } from "./contracts.js";
+import { assembleProviderText, sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
+import { capabilitiesSchema, unsupportedCapabilities, type Capability } from "./contracts.js";
 import { missingMcpTools } from "./claude-preflight.js";
 import { readDefinition } from "./definition.js";
 import { recordModes } from "./record-context.js";
@@ -14,8 +16,8 @@ const requiredReads: Readonly<Record<string, readonly string[]>> = {
   "vibe-ticket-worker": ["get_document"],
 };
 const workers = [
-  "vibe-adversarial-reviewer", "vibe-backend-worker", "vibe-change-worker", "vibe-environment-worker",
-  "vibe-guardrails-reviewer", "vibe-handoff-summarizer", "vibe-primitive-worker", "vibe-prototype-worker",
+  "vibe-adversarial-reviewer", "vibe-backend-worker", "vibe-change-worker", "vibe-consolidated-reviewer",
+  "vibe-database-reviewer", "vibe-environment-worker", "vibe-guardrails-reviewer", "vibe-handoff-summarizer", "vibe-primitive-worker", "vibe-prototype-worker",
   "vibe-requirements-worker", "vibe-setup-worker", "vibe-storybook-decomposer", "vibe-ticket-worker",
   "vibe-verify-worker",
 ] as const;
@@ -41,11 +43,11 @@ function capabilitiesFor(worker: typeof workers[number], runtime: keyof typeof r
   const capabilities: Capability[] = [{ name: toolName("closedloop-graph", graphOperation, runtime),
     service: "graph", operation: graphOperation, access: "read" }];
   for (const operation of requiredReads[worker] ?? []) capabilities.push({
-    name: toolName("closedloop", operation, runtime), service: "closedloop", operation, access: "read",
+    name: toolName("closedloop", operation, runtime), service: "tracker", operation, access: "read",
   });
-  const writes = new Set(Object.values(recordModes[worker] ?? {}).flat());
+  const writes = new Set(Object.values(recordModes()[worker] ?? {}).flat());
   for (const operation of writes) capabilities.push({
-    name: toolName("closedloop", operation, runtime), service: "closedloop", operation, access: "write",
+    name: toolName("closedloop", operation, runtime), service: "tracker", operation, access: "write",
   });
   return capabilities;
 }
@@ -73,6 +75,33 @@ describe("vibe worker cross-runtime tool contract", () => {
     }
   });
 
+  it("keeps every role's record actions with no tracker bound, each writing nothing in a tracker", () => {
+    const bound = recordModes();
+    const generic = recordModes(null);
+    expect(Object.keys(generic)).toEqual(Object.keys(bound));
+    for (const [role, actions] of Object.entries(generic)) {
+      expect(Object.keys(actions), role).toEqual(Object.keys(bound[role] ?? {}));
+      for (const operations of Object.values(actions)) expect(operations).toEqual([]);
+    }
+    expect(bound["vibe-ticket-worker"]?.handoff).toContain("upload_attachment");
+  });
+
+  it("documents every ticket-worker handoff capability the provider grant requires", () => {
+    const handoff = readFileSync(resolve(pluginRoot,
+      "../vibe-closedloop-provider/skills/closedloop-provider/references/handoff-skill.md"), "utf8");
+    expect(recordModes(sessionBinding())["vibe-ticket-worker"]?.handoff).toContain("upload_attachment");
+    expect(handoff).toMatch(/complete handoff record grant[\s\S]*upload_attachment/);
+  });
+
+  it("parses a ledger's capabilities by shape in any chat and checks a grant against the session's provider", () => {
+    const write = { name: "mcp__closedloop__create_document", service: "tracker", operation: "create_document", access: "write" } as const;
+    const graphRead = { name: "mcp__closedloop-graph__code_symbols", service: "graph", operation: "code_symbols", access: "read" } as const;
+    expect(capabilitiesSchema.safeParse([write, graphRead]).success, "a stored ledger stays readable with no provider bound").toBe(true);
+    expect(unsupportedCapabilities([write, graphRead], null).map((item) => item.name)).toEqual([write.name, graphRead.name]);
+    expect(unsupportedCapabilities([write, graphRead], sessionBinding())).toEqual([]);
+    expect(capabilitiesSchema.safeParse([{ ...graphRead, access: "write" }]).success, "a graph write is never a shape").toBe(false);
+  });
+
   it("treats hyphenated and underscored operation aliases as the same granted MCP tool", () => {
     expect(missingMcpTools(["mcp__closedloop__create-document"],
       ["mcp__closedloop__create_document"])).toEqual([]);
@@ -85,9 +114,9 @@ describe("vibe worker cross-runtime tool contract", () => {
   it("binds the ticket worker's exact Claude document tools", () => {
     const capabilities = capabilitiesFor("vibe-ticket-worker", "claude");
     expect(capabilities).toEqual(expect.arrayContaining([
-      { name: "mcp__closedloop__create-document", service: "closedloop", operation: "create_document", access: "write" },
-      { name: "mcp__closedloop__update-document", service: "closedloop", operation: "update_document", access: "write" },
-      { name: "mcp__closedloop__create-artifact-link", service: "closedloop", operation: "create_artifact_link", access: "write" },
+      { name: "mcp__closedloop__create-document", service: "tracker", operation: "create_document", access: "write" },
+      { name: "mcp__closedloop__update-document", service: "tracker", operation: "update_document", access: "write" },
+      { name: "mcp__closedloop__create-artifact-link", service: "tracker", operation: "create_artifact_link", access: "write" },
     ]));
     expect(missingMcpTools(capabilities.map(({ name }) => name), ["mcp__closedloop__create_document"])).toEqual([]);
   });
@@ -111,23 +140,29 @@ describe("vibe worker cross-runtime tool contract", () => {
   });
 
   it("keeps each runtime's public vibe invocation distinct", () => {
-    const skillText = readFileSync(join(pluginRoot, "skills", "vibe", "SKILL.md"), "utf8");
+    const skillText = ["SKILL.md", "references/vibe-harness-codex.md", "references/vibe-harness-claude.md"]
+      .map((file) => readFileSync(join(pluginRoot, "skills", "vibe", file), "utf8")).join("\n");
     const templateText = readFileSync(join(pluginRoot, "skills", "fleet-orchestrator", "references", "templates.md"), "utf8");
     expect(skillText).toContain("Codex: invoke as `$vibe`");
-    expect(skillText).toContain("Claude Code: invoke as `/vibe:vibe`");
+    // The source names its own plugin, vibe-generic; the ClosedLoop build names vibe.
+    expect(skillText).toContain("Claude Code: invoke as `/vibe-generic:vibe`");
     expect(templateText).toContain("A Codex writer's prompt starts with `$vibe");
-    expect(templateText).toContain("Invoke vibe:vibe first:");
+    expect(templateText).toContain("Invoke vibe-generic:vibe first:");
   });
   it("uses current ClosedLoop grants after sign-in and relocates owned control captures", () => {
-    const environment = readFileSync(join(pluginRoot, "agents", "vibe-environment-worker.md"), "utf8");
-    const verify = readFileSync(join(pluginRoot, "agents", "vibe-verify-worker.md"), "utf8");
+    // Both roles' text here is the ClosedLoop provider's, assembled into each role as it runs bound.
+    const environment = assembleProviderText(readFileSync(join(pluginRoot, "agents", "vibe-environment-worker.md"), "utf8"), sessionBinding());
+    const verify = assembleProviderText(readFileSync(join(pluginRoot, "agents", "vibe-verify-worker.md"), "utf8"), sessionBinding());
     expect(environment).toContain("statusShown.closedloop");
     expect(environment).toContain("currently loaded ClosedLoop tool");
     expect(verify).toContain("vibe-control-runs/");
     expect(verify).toMatch(/Leave any other session's\s+captures alone/);
-    expect(verify).toMatch(/`testSelection` is an\s+array/);
+    // The evidence field guide moved from the verifier's prose into the schema tool's `--example` output.
+    const guide = execFileSync(process.execPath, [join(pluginRoot, "skills", "handoff", "scripts", "pr-evidence-schema.mjs"), "--example"], { encoding: "utf8" });
+    expect(verify).toContain("pr-evidence-schema.mjs --example");
+    expect(guide).toMatch(/`testSelection` is an\s+array/);
     expect(verify).toContain("pr-evidence-schema.mjs --file");
-    expect(verify).toContain("status: \"passed\"");
+    expect(guide).toContain("status: \"passed\"");
     expect(verify).toContain("e2e-capability-probe.mjs --worktree");
     expect(verify).toContain("Never set `dockerPresent: false`");
   });

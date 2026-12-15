@@ -10,9 +10,19 @@
       "description": "Shared ClosedLoop planning, intelligence, review, QA, measurement, and PR monitoring"
     },
     {
+      "name": "vibe-core",
+      "source": "./plugins/vibe-core",
+      "description": "The hooks behind vibe sessions and the modules they run, released apart from vibe so its hook approval lasts"
+    },
+    {
       "name": "vibe",
-      "source": "./plugins/vibe",
+      "source": "./plugins/vibe-closedloop",
       "description": "Vibe sessions, handoff, seed refresh, and ClosedLoop ticket workflows"
+    },
+    {
+      "name": "vibe-generic",
+      "source": "./plugins/vibe",
+      "description": "Vibe sessions and handoff in any git repository, with fleet orchestration, seed refresh and ticket workflows"
     },
     {
       "name": "bootstrap",

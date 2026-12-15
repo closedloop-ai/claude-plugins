@@ -7,22 +7,30 @@
 // Importer JSON shape: {"importers":{"changed/file":["importer/file"]}}.
 // Evidence JSON shape: {"screens":[{"id":"screen","states":[],"flagArms":[]}]}.
 
+import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs, TextDecoder } from "node:util";
-import { withStableSource } from "../../vibe/scripts/tested-head.mjs";
-import { isTestFile } from "../../vibe/scripts/test-files.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { GRAPH_CHANGE_SELECTOR, readTestSelection } from "./pr-evidence-schema.mjs";
+import { isTestFile, isE2ePath, TEST_SPEC_PATTERN } from "../../vibe/scripts/test-files.mjs";
 import { commentlessAst, sourceComments } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { validationChange, ValidationChange } from "../../../lib/vibe/scripts/validation-diff.mjs";
+
+const { withStableSource } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
+const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 export const QaImpact = Object.freeze({ None: "None", LanesOnly: "Lanes only", Visual: "Visual QA" });
 
 const SAFE_ROOT_FILES = new Set(["CHANGELOG.md", "CHANGES.md", "HISTORY.md", "RELEASE.md", "RELEASES.md", "README.md"]);
 const CI_CONFIG = /^(?:\.github\/(?:workflows\/[^/]+\.ya?ml|dependabot\.ya?ml|CODEOWNERS)|\.circleci\/config\.ya?ml|\.buildkite\/[^/]+\.ya?ml|Jenkinsfile)$/i;
 const TOKENIZED_SOURCE = /\.(?:[cm]?[jt]sx?)$/i;
-const UI_CAPABLE = /\.(?:tsx|jsx|vue|svelte|css|scss|sass|less|svg|png|jpe?g|gif|webp|avif|ico|html?|mdx|woff2?|ttf|otf|eot)$/i;
+const UI_CAPABLE = /\.(?:tsx|jsx|vue|svelte|css|scss|sass|less|svg|png|jpe?g|gif|webp|avif|ico|html?|mdx|woff2?|ttf|otf|eot|mp4|webm|og[gv]|mp3|wav)$/i;
 const UI_TOKEN_SOURCE = /(?:^|\/)(?:(?:tokens?|themes?)\.[cm]?[jt]s|(?:tokens?|themes?)(?:\/|-).+\.[cm]?[jt]s)$/i;
 const DOC_FILE = /\.(?:md|rst|txt)$/i;
 const LOCKFILE = /(?:^|\/)(?:pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?)$/;
@@ -30,7 +38,6 @@ const UI_PACKAGES = new Set(["react", "react-dom", "next", "tailwindcss", "story
 const UI_PACKAGE_SCOPES = ["@radix-ui/", "@tailwindcss/", "@storybook/", "@floating-ui/", "@tanstack/", "@tiptap/"];
 const UI_CONFIG = /(?:^|\/)(?:tailwind|postcss)\.config\.(?:[cm]?[jt]s)$|(?:^|\/)\.storybook\/preview\.(?:[cm]?[jt]sx?)$/i;
 const VERSIONED_JSON = /(?:^|\/)(?:package|plugin)\.json$/;
-const FEATURE_MAP_DEFAULT = ".claude/skills/control/feature-map.json";
 const CONFIG_DEFAULT = ".vibe/qa-impact.json";
 const BARE_FIXTURE = /(?:^|\/)fixtures\//;
 const BEHAVIOR_DIRECTIVE = /(?:@jsx(?:ImportSource|Runtime)?\b|webpack(?:ChunkName|Mode|Prefetch|Preload|Ignore|Exports|FetchPriority)\b|@vite-ignore\b|@ts-(?:ignore|expect-error|nocheck|check)\b|(?:eslint|stylelint|oxlint)-(?:disable|enable)\b|(?:prettier|biome|format)-ignore\b|deno-lint-ignore\b)/i;
@@ -176,13 +183,22 @@ function inConfiguredPath(file, paths) {
   return paths.some((owner) => pathMatches(file, owner.endsWith("/") ? owner : `${owner}/`));
 }
 
-function normalizeImporters(raw) {
+export function normalizeImporters(raw) {
   if (raw === undefined || raw === null) return null;
-  const source = raw?.importers ?? raw?.files ?? raw ?? {};
-  if (Array.isArray(source)) {
-    return new Map(source.map((entry) => [entry.file, entry.importers ?? entry.paths ?? []]));
+  const envelopes = [raw?.importers, raw?.files].filter((value) => value !== undefined);
+  if (envelopes.length > 1) return null;
+  const source = envelopes[0] ?? raw;
+  if (!Array.isArray(source)) return source && typeof source === "object" ? new Map(Object.entries(source)) : null;
+  const importers = new Map();
+  for (const entry of source) {
+    const lists = [entry?.importers, entry?.paths].filter((value) => value !== undefined);
+    if (typeof entry?.file !== "string" || lists.length !== 1 || !Array.isArray(lists[0]) || importers.has(entry.file)) {
+      if (typeof entry?.file === "string") importers.set(entry.file, undefined);
+      continue;
+    }
+    importers.set(entry.file, lists[0]);
   }
-  return new Map(Object.entries(source));
+  return importers;
 }
 
 function normalizeLaneSelections(raw) {
@@ -237,10 +253,10 @@ function differsBetween(worktree, from, to, file) {
 }
 
 /** Files changed by branch commits versus files arriving only through main merges. */
-export function changeOrigins(worktree, since) {
+export function changeOrigins(worktree, since, head = "HEAD") {
   const ownFiles = new Set();
   const mergeFiles = new Set();
-  for (const row of lines(git(worktree, ["rev-list", "--first-parent", "--reverse", "--parents", `${since}..HEAD`]))) {
+  for (const row of lines(git(worktree, ["rev-list", "--first-parent", "--reverse", "--parents", `${since}..${head}`]))) {
     const [commit, firstParent, secondParent] = row.split(/\s+/);
     if (!firstParent) continue;
     if (!secondParent) {
@@ -270,13 +286,14 @@ function rawEntries(worktree, refs) {
   return result;
 }
 
-function changedEntries(worktree, since) {
+function changedEntries(worktree, since, atCommit) {
+  if (atCommit) return rawEntries(worktree, [since, atCommit]);
   const result = rawEntries(worktree, [since]);
   // A gitlink can leave a regular file on disk; preserve the committed type change.
   for (const entry of rawEntries(worktree, [since, 'HEAD']).filter(entry => entry.newMode === '160000')) {
     if (!result.some(item => item.path === entry.path)) result.push(entry);
   }
-  for (const file of git(worktree, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean)) {
+  for (const file of readGitInventory(worktree, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean)) {
     if (!result.some(entry => entry.path === file)) result.push({ path: file, status: "A", oldMode: "000000", newMode: "100644", modeChanged: true });
   }
   return result;
@@ -323,7 +340,8 @@ export function classifyQaImpact({ files, before, after, changes = new Map(), im
     const readablePair = oldText !== null && newText !== null && !change?.modeChanged && !["A", "D"].includes(change?.status);
     const commentImpact = readablePair ? commentOnlyImpact(file, oldText, newText, inConfiguredPath(file, tailwind)) : null;
     if (commentImpact === "tailwind") tailwindComments.add(file);
-    if (isTestFile(file) && !BARE_FIXTURE.test(file)) {
+    const kind = validationChange(file, () => ({ before: oldText, after: newText }), change);
+    if (kind !== ValidationChange.Other || (isTestFile(file) && !BARE_FIXTURE.test(file))) {
       tests.push(file);
       unsafe.push(file);
     } else if (readablePair && ((!file.includes("/") && SAFE_ROOT_FILES.has(file))
@@ -398,17 +416,17 @@ export function classifyQaImpact({ files, before, after, changes = new Map(), im
 }
 
 /** Classify the current working tree against a recorded QA boundary, with exact input evidence. */
-export function qaImpact({ worktree, since, evidence, graphImporters, featureMap, laneSelections, config }) {
+export function qaImpact({ worktree, since, evidence, graphImporters, featureMap, laneSelections, config, atCommit, directTree = false }) {
   return withStableSource(worktree, () => {
     const problems = evidenceProblems(evidence);
     if (problems.length) throw new Error(problems.join("; "));
-    const entries = changedEntries(worktree, since);
+    const entries = changedEntries(worktree, since, atCommit);
     const files = entries.map((entry) => entry.path);
     const before = new Map(files.map((file) => [file, readAt(worktree, since, file)]));
-    const after = new Map(files.map((file) => [file, readHead(worktree, file)]));
-    const origins = changeOrigins(worktree, since);
-    for (const file of [...git(worktree, ['diff', '--name-only', '-z', 'HEAD']).split('\0'),
-      ...git(worktree, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0')].filter(Boolean)) {
+    const after = new Map(files.map((file) => [file, (atCommit ? readAt(worktree, atCommit, file) : readHead(worktree, file))]));
+    const origins = directTree ? { ownFiles: new Set(files), mergeFiles: new Set() } : changeOrigins(worktree, since, atCommit ?? "HEAD");
+    for (const file of (atCommit ? [] : [...git(worktree, ['diff', '--name-only', '-z', 'HEAD']).split('\0'),
+      ...readGitInventory(worktree, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0')]).filter(Boolean)) {
       origins.ownFiles.add(file);
       origins.mergeFiles.delete(file);
     }
@@ -426,24 +444,116 @@ export function qaImpact({ worktree, since, evidence, graphImporters, featureMap
   });
 }
 
+const SHARED_LANE_INPUT = /(?:^|\/)(?:[^/]*lock(?:\.json|\.yaml|\.yml|\.toml)?|npm-shrinkwrap\.json|go\.sum|Pipfile\.lock|package\.json|deno\.jsonc?|pnpm-workspace\.yaml|lerna\.json|nx\.json|workspace\.json|Cargo\.toml|go\.work|pyproject\.toml|\.gitmodules|turbo\.json|[^/]*[.-]config\.[^/]+|tsconfig[^/]*\.json|(?:Dockerfile|Makefile)[^/]*|\.npmrc|\.yarnrc(?:\.yml)?)$/i;
+
+export function turboInputsOnly(before, after) {
+  if (before === null || after === null) return null;
+  const old = JSON.parse(before), next = JSON.parse(after);
+  if (!old || !next || typeof old !== "object" || typeof next !== "object") return null;
+  const tasks = old.tasks ?? old.pipeline;
+  const updated = next.tasks ?? next.pipeline;
+  const changed = Object.keys(tasks ?? {}).filter(task => !isDeepStrictEqual(tasks[task], updated?.[task]));
+  if (changed.length !== 1) return null;
+  const [task] = changed;
+  const prior = tasks[task]?.inputs, added = updated?.[task]?.inputs;
+  if (!Array.isArray(prior) || !Array.isArray(added) || added.length <= prior.length
+    || added.some(input => typeof input !== "string" || !input) || new Set(added).size !== added.length
+    || !prior.every(input => added.includes(input))
+    || added.some(input => !prior.includes(input) && /^(?:!|\$(?!TURBO_ROOT\$\/))/.test(input))) return null;
+  const reconstructed = structuredClone(old);
+  (reconstructed.tasks ?? reconstructed.pipeline)[task].inputs = added;
+  return isDeepStrictEqual(reconstructed, next) ? task : null;
+}
+
+/** Classifies carry from a committed delta and its exact repository and graph selections. */
+export function committedLaneDelta(worktree, request, base, head) {
+  const entries = changedEntries(worktree, base, head);
+  const files = entries.map(entry => entry.path).sort();
+  const trees = [base, head].map(sha => git(worktree, ["rev-parse", `${sha}^{tree}`]));
+  const proof = { base, head, fromTree: trees[0], toTree: trees[1], files,
+    digest: createHash("sha256").update(JSON.stringify({ trees, files })).digest("hex") };
+  const candidates = Array.isArray(request.committedSelection) ? request.committedSelection : [request.committedSelection];
+  const matching = candidates.filter(row => row?.base === base && row.head === head);
+  const selection = matching.length === 1 ? matching[0] : null;
+  const laneMap = normalizeLaneSelections(request.laneSelections) ?? new Map();
+  const lanes = new Set(), tests = new Set();
+  const names = list => Array.isArray(list) && list.every(value => typeof value === "string" && value.trim());
+  const addLanes = (file, mapped) => {
+    if (!names(mapped) || !mapped.length) throw new Error(`repository lane selector did not classify ${file}`);
+    mapped.forEach(lane => lanes.add(lane));
+  };
+  for (const { path: file, newMode, oldMode } of entries) {
+    if ([newMode, oldMode].some(mode => !["000000", "100644", "100755"].includes(mode))
+      || CI_CONFIG.test(file) || /^(?:\.github\/(?:actions|workflows)\/|\.buildkite\/|\.circleci\/)/.test(file)) throw new Error(`shared lane input changed: ${file}`);
+    if (!SHARED_LANE_INPUT.test(file)) { addLanes(file, laneMap?.get(file)); continue; }
+    const task = file === "turbo.json" && turboInputsOnly(readAt(worktree, base, file), readAt(worktree, head, file));
+    if (!task) throw new Error(`shared lane input changed: ${file}`);
+    const taskLanes = selection?.turboTasks?.[task];
+    const guardLanes = selection?.turboInputsGuard;
+    addLanes(`turbo task ${task}`, taskLanes);
+    addLanes("turbo inputs guard", guardLanes);
+    laneMap.set(file, [...taskLanes, ...guardLanes]);
+  }
+  if (selection?.base !== base || selection.head !== head || selection.complete !== true) {
+    throw new Error("missing or incomplete graph selection for the committed delta");
+  }
+  if (selection.supplementalLanes !== undefined) addLanes("full lanes selected by the graph", selection.supplementalLanes);
+  const graph = readTestSelection(selection);
+  if (graph.problems.length) throw new Error(graph.problems.join("; "));
+  for (const file of files) {
+    for (const selector of [GRAPH_CHANGE_SELECTOR, "e2e-reference"]) {
+      const rows = graph.entries.filter(entry => entry.file === file && entry.selector === selector);
+      if (rows.length !== 1 || !names(rows[0].tests)) throw new Error(`missing or incomplete ${selector} selection for ${file}`);
+      for (const test of rows[0].tests) tests.add(test);
+    }
+  }
+  for (const { path: file, status } of entries) {
+    if (status !== "D" && isTestFile(file)) tests.add(file);
+    if (status !== "D" && isE2ePath(file) && TEST_SPEC_PATTERN.test(file)) tests.add(file);
+  }
+  for (const test of tests) addLanes(test, laneMap?.get(test));
+  const impact = qaImpactDirectCommitScope(worktree, { ...request, since: base, lastQa: { boundary: base },
+    laneSelections: { files: Object.fromEntries(laneMap) } }, head);
+  return { impact, proof: { ...proof, selection: { repository: request.laneSelections, graph: selection,
+    lanes: [...lanes].sort(), tests: [...tests].sort() } } };
+}
+
 /** Recomputes a caller's impact request in the current worktree. */
 export function qaImpactRequest(worktree, request) {
+  return impactRequestAt(worktree, request);
+}
+
+/** Recompute from immutable proof objects; ancestry is still mandatory at that exact proof. */
+export function qaImpactRequestAtCommit(worktree, request, commit) {
+  if (!/^[a-f0-9]{40}$/.test(commit ?? "") || git(worktree, ["rev-parse", "--verify", `${commit}^{commit}`]) !== commit) throw new Error("unverified proof commit");
+  return impactRequestAt(worktree, request, commit);
+}
+
+/** Classify a direct immutable tree delta; only the carry validator and the lane reuse after an amend use non-ancestor evidence. */
+export function qaImpactDirectCommitScope(worktree, request, commit) {
+  for (const sha of [request?.lastQa?.boundary, commit]) {
+    if (!/^[a-f0-9]{40}$/.test(sha ?? "") || git(worktree, ["rev-parse", "--verify", `${sha}^{commit}`]) !== sha) throw new Error("direct scope needs verified full commit SHAs");
+  }
+  return impactRequestAt(worktree, request, commit, true);
+}
+
+function impactRequestAt(worktree, request, atCommit, directTree = false) {
   const since = request?.lastQa?.boundary;
   if (typeof since !== "string" || !since.trim() || (request.since !== undefined && request.since !== since)) {
     throw new Error("impact request needs lastQa.boundary as its recorded last-QA point");
   }
-  const head = git(worktree, ["rev-parse", "HEAD"]);
+  const head = atCommit ?? git(worktree, ["rev-parse", "HEAD"]);
   let boundary;
   try {
     boundary = git(worktree, ["rev-parse", "--verify", `${since}^{commit}`]);
-    execFileSync("git", ["-C", worktree, "merge-base", "--is-ancestor", boundary, head], { stdio: "ignore" });
+    if (!directTree) execFileSync("git", ["-C", worktree, "merge-base", "--is-ancestor", boundary, head], { stdio: "ignore" });
   } catch {
     throw new Error("lastQa.boundary must resolve to an ancestor of HEAD");
   }
-  if (boundary === head && !git(worktree, ["status", "--porcelain"])) throw new Error("lastQa.boundary must precede HEAD");
+  if (boundary === head && (atCommit || !git(worktree, ["status", "--porcelain"]))) throw new Error("lastQa.boundary must precede HEAD");
   const laneMap = normalizeLaneSelections(request.laneSelections);
   if (!laneMap?.size || ![...laneMap.values()].some((lanes) => lanes.length > 0)) throw new Error("impact request needs non-empty laneSelections");
-  return qaImpact({ worktree, since: boundary, evidence: request.evidence, graphImporters: request.graphImporters,
+  return qaImpact({ worktree, since: boundary, atCommit, directTree, evidence: request.evidence, graphImporters: request.graphImporters,
     featureMap: request.featureMap, laneSelections: request.laneSelections, config: request.config });
 }
 
@@ -468,7 +578,9 @@ function main(argv) {
     process.stdout.write(`${JSON.stringify(qaImpactRequest(values.worktree, load(values.request, "classification request")), null, 2)}\n`);
     return;
   }
-  const featureMapFile = values["feature-map"] ?? path.join(values.worktree, FEATURE_MAP_DEFAULT);
+  // The repository's feature map (the provider's layout recipe), when it has one.
+  const featureMapDefault = repositoryLayout().qaFeatureMap;
+  const featureMapFile = values["feature-map"] ?? (featureMapDefault ? path.join(values.worktree, featureMapDefault) : null);
   const configFile = values.config ?? path.join(values.worktree, CONFIG_DEFAULT);
   const result = qaImpact({
     worktree: values.worktree,
@@ -482,11 +594,10 @@ function main(argv) {
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   try {
     main(process.argv.slice(2));
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exit(2);
+    process.exit(failScript(error, 2));
   }
 }

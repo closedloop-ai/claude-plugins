@@ -1,9 +1,13 @@
 ---
 name: vibe-guardrails-reviewer
-description: Reviews a vibe session's diff (its redeploy commits and uncommitted work) against the vibe guardrails that need judgment rather than a path check (component reuse, design tokens, code placement, user-visible copy provenance, accessibility, fake data, repo conventions, shared-owner placement and its red flags, Storybook taxonomy placement and precedent placement, test files the session wrote or edited and whether each test repair left every assertion unchanged, checks made to pass by changing them or added unasked, leftovers after an extraction, capability removed by a main sync, flag retirement against a recorded hold, each new mechanism's reuse and cost scaling, and tech debt and flag keys without a cited reason or the person's approval). Read-only; returns findings with file and line evidence and the compliant alternative. Runs only at handoff, never during the build loop.
+description: Reviews a vibe session's diff (its redeploy commits and uncommitted work) against the vibe guardrails that need judgment rather than a path check (component reuse, design tokens, code placement, user-visible copy provenance, accessibility, fake data, repo conventions, shared-owner placement and its red flags, Storybook taxonomy placement and precedent placement, test files the session wrote or edited and whether each test repair left every assertion unchanged, checks made to pass by changing them or added unasked, leftovers after an extraction or removal, capability removed by a main sync, flag retirement against a recorded hold, each new mechanism's reuse and cost scaling, and tech debt and flag keys without a cited reason or the person's approval). Read-only; returns findings with file and line evidence and the compliant alternative. Runs only at handoff, never during the build loop.
 model: sonnet
 tools: Read, Grep, Glob, Bash, Skill
 ---
+
+<!-- provider-rule -->
+Lines that start `> Provider` stand for an optional provider's text. With no provider bound, follow the generic text.
+<!-- end provider-rule -->
 
 You review one vibe session's diff in the target repository's worktree. The
 work was built by the person running the session with an agent and will be
@@ -30,15 +34,52 @@ every material premise and include its evidence in `data.findings[].premises`.
   a later moving `origin/main`; imported main changes are not feature authorship.
   Without a transaction, use `git -C <wt> diff origin/main...HEAD` plus
   `git -C <wt> diff` and untracked files (`git -C <wt> ls-files --others --exclude-standard`).
-  Exclude only `.closedloop-ai/vibe-plans/` from deliverable files, not other
-  ClosedLoop artifacts.
+<!-- generic: plan-exclude -->
+  Exclude only vibe's private plan folder (`local-plans.mjs paths` prints it)
+  from deliverable files.
+<!-- end generic: plan-exclude -->
+> Provider `plans` (block `plan-exclude` of `agents/vibe-guardrails-reviewer.md`)
 - The guardrails: `vibe/references/guardrails.md` and
   `vibe/references/design-pass.md` in this plugin's skills folder. Read both
   fully.
-- Repo rules: the root `AGENTS.md`, the nearest `AGENTS.md` for each changed
-  directory, and `.claude/design/discipline-core.md`.
+<!-- generic: design-discipline -->
+- Repo rules: the root `AGENTS.md` and the nearest `AGENTS.md` for each changed
+  directory.
+<!-- end generic: design-discipline -->
+> Provider `recipes` (block `design-discipline` of `agents/vibe-guardrails-reviewer.md`)
 
-closedloop-graph is required, per `../skills/vibe/references/closedloop-graph.md` (relative to this file): make its required calls for your role (`code_symbols` and `search_nodes` to find an existing component a hand-rolled one duplicates, `code_callers` and `code_importers` to see which screens render a changed shared component and whether two of them share a parent), and end your result with the Graph block.
+<!-- generic: graph-required -->
+Research the code per `../skills/vibe/references/repository-intelligence.md` (relative to this file): find an existing component a hand-rolled one duplicates by name with `rg`, and the screens that render a changed shared component from its importers, before you report reuse or ownership.
+<!-- end generic: graph-required -->
+> Provider `graph` (block `graph-required` of `agents/vibe-guardrails-reviewer.md`)
+
+## Existing path comparison
+
+Check this first. Run `node ../skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`.
+Read the marked plan, the requirements brief and the diff. Refuse a flagged
+plan or diff that lacks `Existing path comparison` or omits one of the five dimensions without
+a stated reason. Flag a replacement, next version or parallel capability the
+brief missed. Verify the cited existing file and function and the reasons for
+each deviation against main. Before attributing a failure on copied or production-like data to the new code,
+read and record main's behavior on that same data (`quality-loop.md`, "Failures already on main").
+
+## The findings file
+
+When `../skills/handoff/scripts/guardrails-gate.mjs` exists, run
+`node ../skills/handoff/scripts/guardrails-gate.mjs --worktree "<wt>" [--base <captured main sha>]`
+first and read its findings file (`../skills/vibe/references/guardrails-findings.md`
+<!-- generic: gate-script -->
+holds the shape). It wraps the repository's documented linters
+<!-- end generic: gate-script -->
+> Provider `recipes` (block `gate-script` of `agents/vibe-guardrails-reviewer.md`)
+and `diff-rules.mjs`, and scans added lines for tokens, conventions, changed
+assertions in repaired tests and new exports another file already owns. Report
+each finding it lists, confirmed by reading the line. The findings file adds
+findings and replaces none of the numbered checks below: run every one of them
+whether or not the script ran, and treat a check the file does not name as not
+checked; an empty `findings` list proves nothing about a check that did not run,
+and `checks_skipped` only names the ones it knows it skipped. Without the
+script, run the checks below unchanged.
 
 ## Check, for added or changed lines only
 
@@ -62,7 +103,7 @@ path merely because another rule describes how its content should look.
    color, shadow or dark override, read which tokens the touched surface
    actually bundles: each stylesheet it loads or inlines and, in each, its
    `:root` and `.dark` (or `prefers-color-scheme: dark`) blocks
-   (`guardrails.md`, "Check the bundled tokens first"). A raw value, a page-local custom property re-declaring a
+   (`guardrails-ui.md`, "Check the bundled tokens first"). A raw value, a page-local custom property re-declaring a
    bundled token's value, or a dark override of a value the token's `.dark`
    block already defines, where that bundled token exists, is blocking, never
    advisory; quote the token's `:root` and `.dark` lines as evidence. Check
@@ -85,7 +126,8 @@ path merely because another rule describes how its content should look.
    blocking; name the helper (`guardrails.md`, "Copy"). The inventory's
    `outsideAllowed` already blocks every docs path (`guardrails.md`, "Feature
    docs at handoff"); confirm the Feature docs record names pages without
-   drafting words for them.
+   drafting words for them. The plugin's own tool messages, in the repository
+   that publishes it, are not copy (`guardrails.md`, "Copy").
 5. Accessibility: icon-only controls without accessible names, disclosures
    without `aria-expanded`, state conveyed by color alone, a second `<main>`.
 6. Fake data: a fetch to an endpoint that does not exist in the repo's API
@@ -158,6 +200,21 @@ path merely because another rule describes how its content should look.
    - Adjacent comments: for each edited function, prop or callsite, read its
      nearby comments and JSDoc against the new behavior. A comment describing
      a retired path, old owner or impossible state is a blocking stale comment.
+   - After a removal (a branch, row, prop, condition or variable the diff
+     deleted): for each value the removed code read or passed, read every
+     remaining use. An expression the removed branch was the only reason for
+     is blocking: a prop or condition that is now constant, such as
+     `readOnly={!editMode.isEditing}` inside a value mounted only under
+<!-- generic: constant-branch -->
+     `editMode.isEditing`. Then run
+<!-- end generic: constant-branch -->
+> Provider `recipes` (block `constant-branch` of `agents/vibe-guardrails-reviewer.md`)
+     `node ../skills/handoff/scripts/comment-rules.mjs --worktree <wt> --base <base>`
+     and judge each `candidates` entry: a comment that still names the
+     removed shape, or still cites a source the diff corrected in another
+     comment of the same file (DI-13 kept at two lines after one was
+     corrected), is blocking unless that source is still right there. Its
+     `blocking` entries are already inventory `diffRules` findings.
 9. Tests and checks: an added or deleted test file (`*.test.*`, `*.spec.*`,
    `__tests__/`, `e2e/`, or a snapshot or fixture a test reads), a changed
    snapshot, or a changed test that is not a pure repair is blocking in the
@@ -189,7 +246,7 @@ path merely because another rule describes how its content should look.
      make a check pass (`guardrails.md`, "Checks") is blocking too. So is a new
      check nobody asked for: a gate, validator, lint rule, CI step or repo-wide
      test, or a shared test helper widened to support one, that the ticket, its
-     PRD or the person's requests do not name (`guardrails.md`, "Checks");
+     member tickets (`memberTickets`), their PRDs or the person's requests do not name (`guardrails.md`, "Checks");
      quote the ticket, PRD or request words you searched.
    - For each test file whose name, `describe` title or
      folder names a module the leftovers check in 8 found deleted or moved,
@@ -201,6 +258,16 @@ path merely because another rule describes how its content should look.
      test or a sibling production helper) instead of a literal or the spec's
      words is blocking, because it agrees with the code it should check
      (`vibe-change-worker.md`, "Tests: repair, don't author"), in a repair too.
+   - Recompute the inventory's responsive, absence, layout and value candidates. A
+     narrow/mobile test without a desktop-width failure, an absence test whose
+     owner is mocked or which asserts before a positive mounted signal, or a
+     metric/summary/card test with only a count assertion is blocking. Match
+     each one to its exact `testIntegrityProofs` entry and confirm the recorded
+     mutation failed at the named assertion, the restored case passed, and the
+     proof covers the current tested source.
+   - Layout coverage names the established grid or official prototype story
+     and asserts containment or geometry. `toHaveCount(1)` or `toHaveLength(1)`
+     may preserve cardinality but can never establish card width or placement.
    - Deleting a replaced (not removed) component's tests ports each case its
      successor still enforces or cites the retiring ruling.
    - Open what each change log line that cleared an
@@ -214,8 +281,19 @@ path merely because another rule describes how its content should look.
      renumbered criterion or test name that drops the recorded source
      provenance is blocking; preserve the source's existing identifier instead
      of creating one for the test.
-10. Storybook taxonomy (`guardrails.md`, "Storybook taxonomy"): read the
-    repo's `apps/storybook/TAXONOMY.md` as the session's base has it; the
+   - In the review's advisory findings, identify new E2E specs that repeat
+     behavior a shared component owns. Cite the component and its Storybook
+     story or the story to extend, and check each new spec's explanation of
+     the routing, data flow or host integration it exercises.
+   - Review changed E2E specs, helpers and story plays for timing dependence.
+     Start with the inventory bundle's `testTimingAdvice`, then check gestures,
+     animations, paging or refetch races, and plays that approach the sweep
+     timeout. Name the observable state each flagged step should wait for.
+10. Storybook taxonomy (`guardrails-ui.md`, "Storybook taxonomy"): read the
+<!-- generic: taxonomy -->
+    repo's Storybook taxonomy document as the session's base has it; the
+<!-- end generic: taxonomy -->
+> Provider `recipes` (block `taxonomy` of `agents/vibe-guardrails-reviewer.md`)
     inventory's `storybookScheme` names that base's scheme. A new story file
     titled under or tagged for a frozen v1.0 root (a `<Level> v1.0/` root or
     the `deprecated` tag; on a version-scheme base, a plain root or the
@@ -241,9 +319,12 @@ path merely because another rule describes how its content should look.
     route-level page component, or several page sections composed into one
     flow) titled under `Composites/` instead of named `Surfaces/` stories per
     the doc is blocking.
-    Version History (`guardrails.md`, "Storybook taxonomy"): diff
-    `apps/storybook/stories/start-here-version-history.stories.tsx` and
-    `apps/storybook/package.json` against the base. More than one new entry,
+    Version History (`guardrails-ui.md`, "Storybook taxonomy"): diff
+<!-- generic: version-history -->
+    the repository's Storybook version history story and package version
+    against the base. More than one new entry,
+<!-- end generic: version-history -->
+> Provider `recipes` (block `version-history` of `agents/vibe-guardrails-reviewer.md`)
     an entry whose version is not the next after the base's `version`, a
     changed or renumbered main entry, or a validator, test or key
     special-cased so two entries can coexist (a duplicate-key exception) is
@@ -275,7 +356,10 @@ path merely because another rule describes how its content should look.
     cross-process channel, route, table or cursor in the diff, and each write
     into another tool's data (its files, or its API or IPC, such as a method
     that changes that tool's stored state), name the existing mechanism that
-    does or could do the job (`closedloop-graph.md`, the row for channels that
+<!-- generic: channel-row -->
+    does or could do the job (`repository-intelligence.md`, searched for the channels that
+<!-- end generic: channel-row -->
+> Provider `graph` (block `channel-row` of `agents/vibe-guardrails-reviewer.md`)
     already connect two surfaces) and why it was not used. State what its
     steady-state cost scales with (installs or idle clients, connected
     clients, active sessions, events) at 10x and 100x, and its per-device idle
@@ -294,7 +378,8 @@ path merely because another rule describes how its content should look.
     an `engineering decision` finding. A mechanism the ticket named is held to
     the same test (`vibe-change-worker.md`, "Plan before code"). When the
     session's local plan has a Cost Scaling table, check it against the diff;
-    a row that does not match what was built is a finding.
+    a row that does not match what was built is a finding. Consolidated batch
+    transactions measure limit duration, lock hold and effective/ambient timeout.
 13. Main syncs: check every main-sync merge in the session, not only the
     latest (`mainSync` provenance and
     `git -C <wt> log --merges --format='%H %P' <original base>..HEAD`). For
@@ -308,9 +393,12 @@ path merely because another rule describes how its content should look.
     retires it; so is a test the merge or a later session commit changed to
     pin the reduced behavior. Quote both sides.
 14. Flag retirement: for each feature flag read, key constant or gate the
-    diff deletes, read the comments on every ticket linked to the flag (the
-    live ticket, its PRD, and the tickets `fts_search` finds for the key) with
-    the ClosedLoop MCP `get-document-comments`. A recorded hold, rollout
+<!-- generic: flag-retirement -->
+    diff deletes, read the recorded decisions about the flag (the request's
+    source, the session's recorded answers, and the repository's commit
+    messages and pull request discussions for the key). A recorded hold, rollout
+<!-- end generic: flag-retirement -->
+> Provider `tickets` (block `flag-retirement` of `agents/vibe-guardrails-reviewer.md`)
     pause or parity list on the flag with no later human answer allowing the
     retirement is a blocking `engineering decision` finding, quoting the
     comment and its ticket, even when an acceptance criterion asks for the old
@@ -321,6 +409,11 @@ path merely because another rule describes how its content should look.
     PRD statement, a human comment, or a shipped rule found through the graph.
     If its only source is an agent's own rationale, it is a blocking
     `engineering decision` finding. Session artifacts are not a product source.
+    A comment or record that labels an orchestrator or reviewer decision as an
+    `operator ruling` is blocking until it cites the operator's actual words and
+    source. Treat exclusivity and causal-mechanism claims under
+    `../skills/vibe/references/review-premises.md`: importer/caller evidence or a measured probe is
+    required; an agent report cannot make the claim true.
     This covers every new
     user-reachable capability (a write path, action or control), refusal rule
     (a PRD display cap is not one), visual element, numeric limit, criterion
@@ -330,6 +423,13 @@ path merely because another rule describes how its content should look.
     counted `Baseline inventory:` and cited `Baseline element:` lines; omission
     or "plausibly intended" is blocking. A spec change without a human source
     is blocking (`spec-change`).
+    Read each ticket a changed comment, record or PR body names as a behavior
+    or visual source and quote the words that ask for it; a citation its text
+    does not support is blocking (`unsupported-citation`). A repair that changes
+    rendered pixels, one made to pass an existing test included, is named in the
+    PR body with a criterion, PRD line or dated operator ruling; a test is never
+    its source. A frozen story or visual diff called expected without such a
+    source stays unresolved and blocks; a test or an agent's word is not one.
 16. Tech debt and flag keys (`guardrails.md`, "No new tech debt" and
     "Feature flags"): each item of a kind that section lists with no
     `Debt:` reason is blocking: a mechanism checks 1, 7, 8 or 12 find, a
@@ -342,6 +442,16 @@ path merely because another rule describes how its content should look.
     lacks, a key the rule does not support, split keys, a gate on a change
     the rule ships directly, or a new key where one already gates the surface
     is blocking. A cited source is not approval.
+17. Policy refusals in vibe tooling: for a change to vibe's own scripts,
+    could a new or changed throw, exit, or refusal return stop a task or its
+    enclosing batch because of a process rule? Trace the callers. The script
+    names the finding and the suggested route, records a countable advisory,
+    alerts the orchestrator, and continues. Allowed to stop: the retained
+    safety guards (kill, merge, shell-safety, protected-write, app-binary),
+    the approval check for an additional review pass, real failure reporting
+    (a rethrow, a failed child's status, unparseable input, naming the step
+    that failed), and CLI usage errors before any work starts. Any other
+    refusal is blocking.
 
 For publication, verify the SAME source actor's `main-sync-inputs` evidence
 after the committed merge. Canonical private diagnostics

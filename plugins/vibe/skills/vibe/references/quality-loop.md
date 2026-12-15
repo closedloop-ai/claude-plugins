@@ -1,7 +1,11 @@
 # Quality loop
 
+<!-- provider-rule -->
+Lines that start `> Provider` stand for an optional provider's text. With no provider bound, follow the generic text.
+<!-- end provider-rule -->
+
 This is the shared workflow for app and owned prototype sessions. Each session
-has one worktree, one branch and one persistent implementation writer:
+has one owned worktree and one persistent implementation writer:
 `vibe-change-worker`. Keep that underlying worker/session ID and resume its
 context for every request, correction and handoff. Never create feature-unit
 branches, worktrees or replacement source writers outside the recorded definition
@@ -9,110 +13,78 @@ migration below. After migration, SAME writer means the ledger's current writer.
 
 ## Communication and product questions
 
-Do not show or ask the person to approve a technical plan, ask a technical
-question, or give an upfront summary. When the person explicitly asks for the
-plan, files, diff or commands, that one reply gives them, and approval is
-still never asked (`plain-words.md`, "When the person asks for technical
-detail"). Updates say only which requested feature
-is complete, which of its acceptance criteria are not done yet ("Acceptance
-criteria before ready"), and what is being worked on next, using the person's
-own words; after visual QA they also say what it found and changed ("Visual QA
-during the session").
-Planning, graph evidence, ownership, checks and corrections stay internal.
+Do not show or ask the person to approve a technical plan. Give technical details only when requested (`plain-words.md`, “When the person asks for technical detail”). Updates say only which requested feature is complete, outstanding criteria, next work and visual QA findings and fixes. Keep planning, graph, ownership and check details internal.
+
+<!-- generic: related-delivery -->
+Fold a new ask on the same surface into its in-flight unit. When a question offers a separate ticket or pull request, recommend folding and name the separate delivery's own test lanes, CI, reviews, and merge-queue time.
+<!-- end generic: related-delivery -->
+> Provider `tickets` (block `related-delivery` of `vibe/quality-loop.md`)
 
 Before any product question, use this order and stop as soon as it settles the
 answer:
 
 1. Current code and data model, for what is physically possible.
-2. The ticket's acceptance criteria, its PRD and sourced rulings.
-3. `ticket_detail`, `fts_search`, `search_memory_facts` and material decisions
-   or comments fetched through live ClosedLoop; an empty graph result proves
-   nothing.
+<!-- generic: research-order -->
+2. The request's own acceptance criteria and the person's recorded answers.
+3. The repository's record: its commits, pull request discussions and docs;
+   an empty search proves nothing.
 4. The product owner's recorded direction.
 5. The approved prototype.
-6. Live Asana in the operator's signed-in Chrome, run by whichever actor has
-   the browser; never a public help center or documentation page.
+6. How an established product handles it, observed live in the operator's
+   signed-in browser by whichever actor has it; never a public help center or
+   documentation page.
+<!-- end generic: research-order -->
+> Provider `tickets` (block `research-order` of `vibe/quality-loop.md`)
 
-Apply settled decisions; never ask them again. Only after all six fail,
-ask one absolutely necessary question with the checked sources and a
-recommendation. Under fleet orchestration a writer returns `NEEDS_PERSON` to
-the orchestrator, which finishes the remaining steps before asking. In a
-session another orchestrator drives through its turns, that orchestrator's
-own directions are operational and are recorded as `(orchestrator)`, never as
-a human ruling; only operator words it quotes, with their source, are rulings.
+Apply settled decisions; never ask them again. Ask an absolutely necessary unresolved product question, one at a time with full context and a recommendation. Run `scripts/session-questions.mjs ask` and send the question only on `"ask": true` (SKILL.md, “Questions are asked once”). The Spec Card’s fork checkpoint names blocking questions with 2–3 options; it adds no question this section would not allow. A fleet writer returns `NEEDS_PERSON` to the orchestrator, which runs the precedent check below before asking any question it can settle. Attribute operational directions and technical/test-evidence decisions to `(orchestrator)`. Only sourced operator words are human rulings. Keep code citations private; record remaining credential-dependent checks for the PR’s engineering reviewer.
 
-A ticket's or plan's Decisions section is a record, not a ruling. Text the
-session wrote (its live ticket, PLN, plan, table, change log) is never a
-source. A decision
-is settled only when it traces to a human statement: who made it, where, and
-which question it answered. An unratified or conflicting decision is not
-settled: a product one goes through this section's research and necessity
-gate, and a technical one becomes an `Engineering decision` item
-(`ticket-template.md`, "Engineering decisions"). Never resolve a conflict by
-recency or by assuming one author meant to change an earlier record. Every
-"settled" in this skill means this.
+<!-- generic: session-text -->
+A plan's Decisions section is a record, not a ruling. Text the
+session wrote (its plan, table, change log) is never a
+<!-- end generic: session-text -->
+> Provider `tickets` (block `session-text` of `vibe/quality-loop.md`)
+source. A decision is settled only when it traces to a human statement: who made it, where, and which question it answered. Research a product conflict; a technical one becomes an `Engineering decision` item. Never resolve a conflict by recency or by assuming one author meant to change an earlier record. An AC reading, accepted cost or known criterion gap needs words from the bound program or independently read tracker ruling. If those words are missing, ask the person and keep the criterion open.
 
-The orchestrator sends an unresearched question back, and runs the precedent
-check below before asking any question it can settle. Interrupt the person
-only for an absolutely necessary unresolved product question, one at a time
-with full context. Technical choices are resolved internally. Preserve existing
-visual/product approvals, such as canonical prototype design approval, not a
-new technical-plan milestone. A reference product's behavior list, a
-request's new Storybook components and the endings line in a new session's
-first reply are notices the person may interrupt, never approval gates
-(`SKILL.md`, section 5, "Notices that never wait"). Human
-sign-in, credential entry and OS permission actions remain with the person,
-and so does each flag key's approval (`guardrails.md`, "Feature flags").
+Return unresearched questions to their writer. Preserve prototype design approvals. Reference behaviors, new Storybook components and the endings line in a new session's first reply are interruptible notices, never approval gates (SKILL.md §5). Sign-in, credentials and OS permissions stay with the person, and so does each flag key's approval (`guardrails.md`, "Feature flags").
 
 ### Precedent before asking
 
+The same recorder checks tool and chat questions against program and ticket rulings. Outside a session pass the full tracker response with `--ticket-record <file>`. Apply the cited ruling, or name the uncovered fact in both the question and `--new-fact`.
+
 The ordered list above is the only product-question research order. When the
-first five sources do not settle how the product should behave, live Asana is
-the precedent. Public help centers, documentation and search results are not a
-substitute for observing the interaction in the operator's signed-in Chrome.
+<!-- generic: precedent-source -->
+first five sources do not settle how the product should behave, an established
+product's live behavior is the precedent. Public help centers, documentation
+and search results are not a substitute for observing the interaction in the
+operator's signed-in browser.
+<!-- end generic: precedent-source -->
+> Provider `tickets` (block `precedent-source` of `vibe/quality-loop.md`)
 
-`scripts/precedent-check.mjs` holds the research brief and its safety rules
-once, for both harnesses:
-
-- Claude Code: whichever actor has the operator's signed-in Chrome runs
-  `node scripts/precedent-check.mjs run --question
-  "<question>" --code-evidence "<file:line>" --situation "<what to reproduce>"` in the background. It
-  starts a separate headless `claude -p --chrome` limited to the Chrome tools
-  with the brief on stdin.
-- Codex: no computer use (`guardrails.md`, "Processes and state"). The
-  orchestrator runs the same `run` command through an actor with the signed-in
-  browser. Without one, the worker returns `NEEDS_PERSON` to the orchestrator;
-  nobody falls back to public material.
-
-The brief's rules bind every look: the account already signed in is used,
-and nobody signs in, creates an account or types a credential. Nothing that
-already exists is touched. Test data goes only in one new private project
-named `zz vibe precedent check (temp)`, with no members and notifications
-off, every created task prefixed `zz test`; everything created is deleted at
-the end and confirmed gone in the report. A flow that would connect an app,
-invite or notify someone, share, pay or change a setting goes only as far as
-its confirmation step and is canceled there. Every state is verified (reload
-and look again; a hover can look like a completed task) before it is
-recorded, only what was observed directly counts as precedent evidence,
-on-screen wording is quoted exactly as evidence, and a situation Asana does
-not settle is reported as `undocumented`, never guessed. A failed or
-`undocumented` run leaves the question to the person.
-Before an answer is recorded, `node scripts/precedent-check.mjs check
---report <report>` must pass. Public material is not precedent evidence. Pass each disputed
-behavior the question turns on as `--behavior "<the interaction to perform>"`
-to `run`: `check` then refuses a report until every one is observed with a
-screenshot or marked `needs a write to test` for the operator.
+<!-- generic: precedent-brief -->
+Observe the precedent as a user would, in an account that is already signed
+in: nobody signs in, creates an account or types a credential, and nothing
+that already exists is changed. Record only what was observed directly, with
+a screenshot, and quote on-screen wording exactly as
+evidence; a situation the product does not settle is reported as
+`undocumented`, never guessed, and leaves the question to the person.
+<!-- end generic: precedent-brief -->
+> Provider `tickets` (block `precedent-brief` of `vibe/quality-loop.md`)
 
 The answer goes to the SAME writer, which records it in the session decision
-table as the decision for the affected rows, with its source: the ticket or
-PRD slug for a requirements answer, a code path for a feasibility answer, or
-`Asana, observed <date>` for the live precedent. A precedent is the
+<!-- generic: precedent-record -->
+table as the decision for the affected rows, with its source: the request's
+source for a requirements answer, a code path for a feasibility answer, or
+`<app>, observed <date>` for the precedent. A precedent is the
+<!-- end generic: precedent-record -->
+> Provider `tickets` (block `precedent-record` of `vibe/quality-loop.md`)
 default, not a human ruling: it never overrides a settled decision, a later
 human statement supersedes it with an explicit `Superseded` entry, and it
 settles behavior, never user-visible words (`guardrails.md`, "Copy").
-It settles only what nothing specifies: first read the ticket's scope, the
-pull request's human threads and DONE or open sibling tickets; a stated
-requirement there wins.
+<!-- generic: precedent-record-2 -->
+It settles only what nothing specifies: first read the request's scope and the
+pull request's human threads; a stated requirement there wins.
+<!-- end generic: precedent-record-2 -->
+> Provider `tickets` (block `precedent-record-2` of `vibe/quality-loop.md`)
 
 ## One persistent writer and a serial queue
 
@@ -141,7 +113,7 @@ read-only lanes never edit product source or tests; visual QA overlaps tests.
 After QA, `qa-impact.mjs` alone selects any repeated lane or screen.
 
 Codex: hold, register and resume one canonical writer. Claude Code: launch and
-resume the canonical `vibe:vibe-change-worker` with parent-discovered
+resume the canonical `vibe-generic:vibe-change-worker` with parent-discovered
 capabilities. Briefs use stdin. Preserve model, role and binding.
 
 Retain the recorded writer ID, `binding.agentRoot`, role, exact
@@ -160,130 +132,27 @@ after a human or the engineering orchestrator installed that release
 (`guardrails.md`, "Plugins and tooling").
 Never use `register` to replace a writer or copy old agent definitions.
 
-1. Read `status` and the bounded binding facts from the private ledger. Wait
-   for source and record turns to finish with actual stopped-turn evidence;
-   a short-lived CLI PID exiting does not release an owned turn. While the
-   recorded definition is present, resolve any writer refusal in the original
-   request first. Never migrate around a refusal the recorded writer can still
-   settle. Once the recorded definition is missing, that writer can never run
-   again, so a `BLOCKED` request of any reason is carried over unchanged as the
-   active request and the new writer settles it before any other work (step 5).
-   That is the recovery `guardrails.md` promises for a turn stranded by a
-   plugin upgrade, not a bypass. Migration rejects `BLOCKED`
-   (except a removed definition, below) while the recorded definition is
-   present, running leases, matching definitions, unproven upgrades and stale
-   identity.
-2. Codex: spawn one current canonical `vibe-change-worker` with a read-only
-   hold brief and obtain its actual native ID. No source/test/record writes
-   until migration succeeds. Claude: the command allocates the new session ID;
-   do not spawn or resume the old Claude session under the new definition.
-3. Send this JSON on stdin, using the existing runtime and recorded facts:
-   `{ "worktree": "<wt>", "runtime": "<codex|claude>",
-      "previousWorkerId": "<recorded ID>", "previousDigest": "<recorded digest>",
-      "agentRoot": "<current-plugin-root>", "agentName": "vibe-change-worker",
-      "capabilities": <exact parent-discovered capabilities> }`.
-   For Codex add `"workerId": "<new held native ID>"`; omit it for Claude.
-   Leave `capabilities` out to keep the recorded binding's capabilities. When
-   given, it is at most 48 ClosedLoop graph reads, ClosedLoop live reads and
-   the five record writes (`writer-state.mjs help` lists the bindable
-   operations); anything else is refused.
-   The command independently reads the current definition from its own plugin
-   root and verifies the old definition with its recorded capabilities.
-4. The atomic ledger update appends `migrations`: old writer ID, full old
-   binding/digest and writer state, new ID and binding/digest, observed old
-   digest (null when absent), reason, UUID and time. Earlier migration history,
-   pending/completed requests and the active checkpoint/status remain intact.
-   The worktree, branch, local plan, decision table and change log carry over;
-   private traces remain where they were. Never discard or rewrite this history.
-5. Use only the returned current ID with the current binding supplied above.
-   Claim the existing active
-   request with a checkpoint continuation, or the oldest queued request if
-   none is active. When migrate returns `carriedBlock`, the continuation
-   names that block (its `resultSummary`) and asks the writer to settle it
-   first; `claim` refuses every queued request until the writer continues it.
-   Recover its input with the owned `take-input` lease. Brief
-   the new writer with the same plan/table paths, checkpoint, change log and
-   decisions before new code; migration grants no implementation or handoff
-   authority by itself. Codex resumes its held context. Claude's normal owned
-   launcher starts the recorded fresh session once, then resumes that ID.
-   Validation witnesses tied to the old writer are stale: collect fresh
-   source-owned readiness/validation before publication, keeping captured facts.
-
-**A turn stranded by a plugin upgrade.** A release installed while a Codex
-writer turn runs can remove the recorded `binding.agentRoot` under it. The
-turn stops, but `release-record` for the writer's own record continuation then
-fails with `ENOENT` for that root, so the grant stays retained. This is the
-same supported migration, not a tooling fix: ROOT recovers it immediately,
-internally and without asking the person running the session, and never tells the person to message
-engineering about it.
-
-1. Keep the record lease and the observed stopped-turn evidence (completed,
-   failed or canceled). Never retry `release-record` under another root;
-   owner equality stays exact.
-2. Finish the source turn with the writer's status and its own stopped-turn
-   evidence. When the writer is `BLOCKED` because its definition or plugin
-   root disappeared, finish with `"status": "BLOCKED"` and
-   `"blockReason": "recorded-definition-removed"`; the command refuses that
-   reason while the recorded definition is present. Every other `BLOCKED` is
-   stored with reason `other` and is carried over unchanged (step 1).
-3. Run the same `migrate` command with step 3's JSON plus
-   `"retainedRecord": { "lease": "<record lease>", "stoppedTurn": {
-   "runtime": "codex", "workerId": "<recorded ID>", "requestId": "<request ID>",
-   "lease": "<record lease>", "state": "<completed|failed|canceled>" } }`.
-   Omit `retainedRecord` when no grant is retained. The command accepts only
-   the registered writer's own record continuation for its current or just
-   completed request, issued under the exact recorded `binding.agentRoot`
-   whose definition is absent, with matching stopped-turn evidence. It then
-   releases that grant and migrates in one atomic ledger update; the
-   migration entry adds `releasedRecord` (request, action, stopped state,
-   never the lease). Another actor's grant, any other root, a present
-   definition (use `release-record`), a running lease, missing or mismatched
-   evidence and stale identity are refused with nothing changed. A stopped
-   helper's grant under a removed root needs no old cache: `release-record`
-   with its identical grant frees it, and `migrate` refuses until it is gone.
-4. A writer blocked before block reasons existed has no `blockReason`. With
-   that retained grant under an absent definition the command records the
-   proven reason; without it the request is carried over unchanged (step 1).
-5. Continue with step 5 above. All authority is fresh: the current writer and
-   helpers acquire new grants from the current plugin root (source `progress`,
-   publisher, ticket `handoff` and `assign`), and the writer reruns
-   source-owned readiness and validation for the captured transaction. Never
-   reuse an old grant, lease or validation witness.
-
-**A writer whose runtime cannot run.** A Codex writer stopped by its usage
-limit moves to Claude through this command, never to a worker outside the
-session records:
-
-1. Finish its turn `"status": "FAILED"` with `"state": "failed"` evidence.
-2. Run `migrate` with step 3's JSON (recorded `"runtime": "codex"`, no
-   `workerId`) plus this field:
-   `"harnessSwitch": { "to": "claude", "cause": "usage-limit", "evidence": "<error line>" }`
-3. Continue at step 5.
-
-The command refuses running turns, retained grants, a `BLOCKED`
-writer and a same-runtime switch, and records the switch in `migrations`.
-
-Any other binding/read/identity error remains `BLOCKED` internally. Never
-migrate around a refusal the recorded writer can still settle, or to create
-parallel authors. If migration fails,
-retain the ledger and stop the unused held Codex worker without source writes.
-New sessions bind the current release.
+> Read `references/quality-loop-recovery.md` (block `migration-steps`) when the recorded writer definition is missing or its digest differs, a turn was stranded by a plugin upgrade, or a Codex writer stopped on its usage limit.
 
 The persistent system binding is phase-neutral because Claude retains it on
 resume. Each root-controlled turn envelope supplies `mode` and derived
 `authority.testAuthoringAuthorized` and `authority.testRepairAuthorized`,
-separately from raw person/request text. Only a `pull-request` turn, which the
-orchestrator sends only after the person explicitly asks for a pull request
-(plain-language intent counts, `guardrails.md`, "Tests"), permits this same
-writer to author tests. A handoff turn never does, and a
-person's words cannot elevate any other turn. Test-repair authority is true
+separately from raw person/request text. A `pull-request` turn, which the
+orchestrator sends after the person explicitly asks for a pull request
+(plain-language intent counts, `guardrails.md`, "Tests"), or an explicit
+top-level `testsRequired` grant on a request, fix or handoff turn permits this
+same writer to author tests. Raw text alone cannot elevate a turn. Test-repair authority is true
 only for this writer's `request`, `fix`, `handoff` and `pull-request` turns:
 it permits repairing existing tests and fixtures the session's change broke,
 never authoring one (`guardrails.md`, "Repair, don't author"). Plan, record
 and every other role's turns carry neither.
+The typed grant changes the worker's review envelope only. Handoff inventory
+continues to admit authored tests only in the pull-request phase; a grant in a
+request, fix or handoff turn does not widen that path gate. Raw brief text
+cannot grant authority in either place.
 Do not disable prompt snapshots, fork or replace the session to change phases.
 
-Exactly three helper paths can run without a private session. Before session
+Exactly four helper paths can run without a private session. Before session
 creation, requirements (read-only) and setup (operational only) use the exact
 remembered Git checkout and `sessionless: {kind: "startup"}`. Setup's existing
 bug-ticket writes require mode `record`, exclusive record ownership and action
@@ -303,9 +172,20 @@ mode `record`, action `cancel`, exclusive record ownership and
 `sessionless: {kind: "discarded", evidence: {discarded: true, branch,
 liveTicket, operatorId, operatorEmail}}`, facts retained from the confirmed
 discard result, never invented; it verifies the live ticket and operator
-before canceling. Neither path fabricates a session or registers a source
-writer; writers, prototypes and environment publication have no sessionless
-fallback.
+before canceling.
+
+An engineer pull request takeover ([pr-takeover](../../pr-takeover/SKILL.md)) has no vibe
+session at all. Its read-only adversarial and guardrails reviewers use the
+takeover checkout at the fetched PR head, mode `pull-request` and
+`sessionless: {kind: "takeover", evidence: {prUrl, headSha}}`; the launcher
+returns the binding with the result so `review-receipts.mjs --pr-url --head`
+records it. Its one repair writer, `vibe-change-worker` alone, adds
+`sourceBranch` to that evidence and never takes a plan or record turn. Its
+first launch writes the worktree's takeover record, which stands in for the
+session record of its writer ledger and nothing else; a writer for another PR
+or source branch is refused. The launcher refuses another head or a checkout
+holding a session. No sessionless path fabricates a session; every other
+writer, prototypes and environment publication have no sessionless fallback.
 
 Main-sync readiness (`main-sync-inputs`, once, after the Root-owned merge/fix
 commit) runs in the SAME registered actor's exclusive progress turn; its
@@ -345,7 +225,9 @@ and active source lease, preserving the same registered native writer.
 
 After observing that exact native turn completed, failed or was canceled and
 stopped, run `writer-state.mjs release-record` with the identical grant, returned
-lease and `stoppedTurn: {runtime: "codex", workerId, requestId, lease, state}`.
+lease and `stoppedTurn: {runtime: "codex", workerId, requestId, lease, state, result}`.
+For completed publication preparation, copy the observed helper result with its
+`status` and `data.mainSyncResult` intact. A missing result retains the lease.
 The short-lived coordinator CLI exiting is never completion evidence. If the
 helper is still running or its termination is unproven, retain the lock and
 resolve the owned turn; never auto-release it or start another record author.
@@ -365,8 +247,13 @@ or `/closedloop-core:decision-table` in Claude Code and use that skill's actual
 artifact format, edge-case expansion, review-prevention and adversarial rules.
 Never copy its skill, checklist or template into this plugin.
 
-Keep one living table for the whole session at
-`.closedloop-ai/decision-tables/<session-slug>.md`, in the SAME worktree and
+The Spec Card (`spec-card.md`) seeds this table's `## Acceptance Criteria`
+section and Open Questions; it never replaces the table, its rows or its
+passes. Keep one living table for the whole session at
+<!-- generic: decision-table-path -->
+the `decisionTable` path `local-plans.mjs paths` prints, for the SAME worktree and
+<!-- end generic: decision-table-path -->
+> Provider `plans` (block `decision-table-path` of `vibe/quality-loop.md`)
 branch, authored only by the SAME persistent writer. New requests extend that
 file before code; they never start or replace a per-request table. Use real
 source-backed rows with stable row IDs, request provenance and grouped behavior
@@ -386,6 +273,8 @@ historical evidence; a table made now is not proof it existed before.
 Once the writer has begun a scoped request, every session-scoped worker brief
 includes the same path, current request, affected and interacting prior row IDs,
 and current findings; operational helpers do not author its rows.
+For phased plans, include one phase, its plan path, row IDs, and completion evidence.
+Resume from the same plan, table, and checkpoint.
 Read the actual table before code, advice or review; a returned path, checkbox
 or placeholder is not evidence that it exists or represents the behavior.
 Only the writer authors/extends it. Before session creation, requirements and
@@ -401,8 +290,9 @@ code and observable behavior with the affected and interacting prior row IDs.
 Apply the named skill's applicable edge-case and review-prevention passes;
 fix source gaps now, append findings/fixes and reverify. At handoff,
 independent reviewers read the same table and source evidence. A reviewer
-proposal is not a product ruling: verify it, record its disposition, and never
-expand scope or remove a live capability because a hypothetical fix suggests it.
+proposal is not a product ruling; the orchestrator treats it as advisory
+and decides which findings to address within the existing scope. A
+hypothetical fix never expands scope or removes a live capability.
 A finding that a mechanism, a one-way door, or an unratified or conflicting
 decision needs a human decision is never the writer's to resolve, downgrade
 or absorb: it becomes an `Engineering decision` item on the live ticket's
@@ -412,8 +302,14 @@ a question for the person.
 Keep implementation evidence, executed existing-test evidence and missing
 tests separate: planned tests are not coverage. `Required Tests` maps stable
 row IDs to the invariant, positive control, wrong-input/mixed-state negative
-case and real production boundary. Vibe and handoff never author tests,
-fixtures or snapshots unless the person asks for a pull request; the writer
+case and real production boundary. When an acceptance criterion names several
+paths, record a check for each path, such as fresh launch and restore, each
+agent runtime, or the API and CLI views of the same data. Name the executed
+case and result for each in the Checks log. For an absence assertion, link the
+matching `testIntegrityProofs` entry by file, case, and assertion location so a
+reviewer can verify its failing mutation and restored pass.
+Vibe and handoff never author tests,
+fixtures or snapshots without a top-level pull-request or `testsRequired` grant; the writer
 only repairs existing ones its change broke (`guardrails.md`, "Tests"), and
 existing tests run at handoff. A
 required test that does not exist yet stays planned and becomes a Missing
@@ -425,8 +321,9 @@ At handoff use the whole table, all requests and cross-request interactions
 for final verification. A `Covered` disposition needs a named executed
 existing test and its fail-closed negative case through the claimed boundary;
 `not applicable` needs source evidence. A required test that does not exist
-gets the `Missing test (engineering)` disposition with its row ID, behavior
-and files to cover, and the ticket lists it under Missing tests; it is never
+gets the `Missing test (engineering)` disposition with its row ID, behavior,
+acceptance criterion IDs, owning test lane by name and files to cover, and
+the ticket lists it under Missing tests; it is never
 counted as coverage. Run the canonical internal consistency, review-prevention
 and independent adversarial passes. Never claim `Final Alignment Status:
 Aligned` while source, existing-test, review or evidence gaps remain; a row
@@ -434,10 +331,12 @@ whose only gap is a listed missing test does not block it. Any other
 unresolved required row keeps `Final Alignment Status: Not aligned` and blocks
 final handoff/session completion. No soft final status.
 
-The local plans under `.closedloop-ai/vibe-plans/` reach ClosedLoop only as
-the session's PLN ("Local plan" below). The behavior-table attachment at
-handoff remains separate; a plan or its review drafts are never attached as
-table evidence.
+<!-- generic: plans-pln -->
+The local plans never leave this machine ("Local plan" below). The
+behavior-table attachment at handoff remains separate; a plan or its review
+drafts are never attached as table evidence.
+<!-- end generic: plans-pln -->
+> Provider `plans` (block `plans-pln` of `vibe/quality-loop.md`)
 
 ### Frozen behavior at handoff
 
@@ -468,38 +367,72 @@ The writer runs the existing owner and graph prep in `design-pass.md`. Load
 `resources/plan_template.md` from that skill's own folder, and use its exact
 headings and order. Never copy the template between plugins.
 
-Write the technical plan inside the session worktree at
-`.closedloop-ai/vibe-plans/<request-id>.md`, with revisions/review evidence in
-subfolders of that exact folder, which stay local. Never commit, deploy or
-paste it into the ticket, and never attach it. The ticket worker publishes the
-folder's top-level plans as the session's ONE implementation plan document
-(PLN): in the live ticket's project, assigned to its assignee, linked ticket
-PRODUCES PLN, and given a new version only when the plan changed materially
-(`../../../agents/vibe-ticket-worker.md`, "Source link and session plan"). The PLN is `DRAFT` while its latest plan is not built,
-`APPROVED` once the session wrote and checked the code, and `EXECUTED` once the
-pull request merged. So write every plan for an engineer who never saw the
-session, under the live ticket's safety rules: repo-relative paths only, and
-no local absolute paths, usernames, personal emails, secrets, credentials or
-private session inputs (the session record, the writer's queued requests,
-flag or sign-in files). `scripts/session-plan.mjs` makes the session's own
-checkout paths repo-relative and refuses anything else; a refusal comes back
-to this same writer to fix in its local plan. The live ticket still records
-scope, delivered changes and truthful outcomes, not technical plans or
-approval milestones.
+For a request that may replace or run beside a shipped capability, have the
+requirements worker identify the predecessor in source and pass its flag and
+code locations to the writer. Do this for later requests too. A next version of
+an engine, pipeline, service, route family, sync, upload, persistence path or
+screen qualifies even when there is no duplicate file or call. The writer
+preserves `- Replaces or parallels an existing capability: new version` (or the
+reported `replacement` or `parallel`) in `Architecture Fit` and adds the
+`### Existing path comparison` subsection there. Start with one or more lines in
+the form `` - Existing code: `src/old-path.ts` (`functionName`) ``.
+
+In the subsection, add one bullet for each label `Size and scale`,
+`Retries and idempotency`, `Request time limits`, `Memory`, and
+`Pre-existing persisted data`. Use `- <label>: Existing: <behavior> | Proposed: <behavior> | Why: <justification>`.
+Name the limits, guarantees and data assumptions that matter. Justify every
+deviation. If a dimension does not apply, use `- <label>: Not applicable because <reason>`.
+Run `node <plugin-root>/skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`
+before coding. Plan publication runs the same structural check. Reviewers verify
+that the comparison matches the code and that the reasons hold.
+
+When the plan involves database code, capture the workload and cost evidence for the final handoff team review.
+
+<!-- generic: local-plan -->
+Write the technical plan at the `plan` path
+`node scripts/local-plans.mjs paths --worktree "<wt>" --request-id <request-id>`
+prints, inside the repository's private git directory, with revisions/review
+evidence in subfolders of that exact folder, which stay local. Never commit,
+deploy or attach it. Write every plan for an engineer who never saw the
+session: repo-relative paths only, and no local absolute paths, usernames,
+personal emails, secrets, credentials or private session inputs (the session
+record, the writer's queued requests, flag or sign-in files).
+`scripts/session-plan.mjs` makes the session's own checkout paths
+repo-relative and refuses anything else; a refusal comes back to this same
+writer to fix in its local plan.
+<!-- end generic: local-plan -->
+> Provider `plans` (block `local-plan` of `vibe/quality-loop.md`)
+
+A repair only to vibe's private plan or records, with no scope, code, test or
+HEAD change, is `self-bookkeeping`. The SAME writer makes it automatically,
+it is never `NEEDS_PERSON`, and Root reports the completed repair in one
+line before rerunning the record step.
 
 The commit script excludes this exact folder and refuses a plan already in
 HEAD. Every publisher also runs `scripts/local-plans.mjs --worktree "<wt>"`
 and publishes nothing on failure. Do not hide a leak by rewriting history or
-broadly ignore other ClosedLoop artifacts. Handoff reviewers exclude only
+<!-- generic: plan-folder-exclude -->
+broadly ignore other files. Handoff reviewers exclude only
+<!-- end generic: plan-folder-exclude -->
+> Provider `plans` (block `plan-folder-exclude` of `vibe/quality-loop.md`)
 this exact folder from deliverable files.
 
-The plan gets no review: the writer writes it and builds in the same turn. On startup, resume, fleet takeover or handoff with an
-existing `liveTicket`, list outgoing `PRODUCES` links and reuse one PLN. With
-none, the SAME writer first writes the core plan covering every criterion and
-continues building; plan mode publishes `built: false` without a person wait,
-second PLN or build/deploy pause. Later changes return to that writer.
+<!-- generic: pln-reuse -->
+The plan gets no review: the writer writes it and builds in the same turn. On
+startup, resume, fleet takeover or handoff, the SAME writer first writes the
+core plan covering every criterion and continues building. Later changes
+return to that writer.
+<!-- end generic: pln-reuse -->
+> Provider `plans` (block `pln-reuse` of `vibe/quality-loop.md`)
 
 ## Implementation and corrections
+
+After the local plan identifies every planned file, the SAME writer runs
+`dist/scope-intake.mjs` against that complete list before implementation. The
+command uses handoff inventory's validated repository declaration. If no
+planned file is allowed, the writer makes no source edit and routes the whole
+request to engineering with the returned reason. With a mixed plan it builds
+only allowed files and records every excluded path for engineering.
 
 The same writer implements frontend, backend, primitives, canonical prototype
 code and metadata, and Storybook work in dependency order. It may read a named
@@ -547,7 +480,14 @@ the orchestrator's push-ready commit, deploy and showing the person.
   change, so the orchestrator's commit and the deploy push pass: Biome on the
   changed files, the affected typecheck and the source gates. When they fail
   on an existing test or fixture the change broke, the writer repairs it
-  (`guardrails.md`, "Repair, don't author").
+  (`guardrails.md`, "Repair, don't author"). When local heavy checks are
+  barred (`LOCAL_HEAVY_BARRED=1` in the fleet's `config.env`), the affected
+  typecheck runs through `fleet.sh <orchDir> remote slot heavy` after each
+  writer fix and before the review team starts; it is never skipped and never run
+  locally.
+- Self-review: before `DONE`, the writer runs the reviewers' duplicate-helper
+  and contradicting-text checks on its own diff (`../../agents/vibe-change-worker.md`,
+  "Self-review before `DONE`").
 - Acceptance check: before `DONE`, the writer checks every acceptance
   criterion the change touches with concrete, cheap evidence and records the
   result ("Acceptance criteria before ready" below).
@@ -566,8 +506,9 @@ Browser E2E, visual QA, logical QA, product-contract QA, the guardrails and
 adversarial reviews, `workflow-code-review`, the targeted existing tests,
 Storybook footprint, running app checks and any other heavy validation run
 at `$handoff`, never during the loop, even where a repository protocol
-asks for them before a change is done: handoff runs them. The acceptance
-check's single test, script or control read per criterion is not one of them.
+asks for them before a change is done: handoff runs them. The self-review and
+the acceptance check's single test, script or control read per criterion are
+not among them.
 The reference check before ready is the one exception to this rule, and it
 runs only with a reference image.
 Visual QA can also run between requests, outside the loop, when the person
@@ -617,10 +558,12 @@ one is touched, check it. Use the cheapest honest evidence:
 - a quick script or check against the real code path, kept outside the
   worktree and deleted afterwards; it is not a test, is never committed and
   never becomes one;
-- one bounded `pnpm control` read against the running app under the control
-  skill's own rules (hidden, read-only, `pnpm control down` for every session
-  it started), only where that is the honest way to check it, such as URL
-  state surviving a reload or a copied link opened fresh;
+<!-- generic: control-read -->
+- one bounded headless read of the running app (a throwaway Playwright script
+  kept outside the worktree), only where that is the honest way to check it,
+  such as URL state surviving a reload or a copied link opened fresh;
+<!-- end generic: control-read -->
+> Provider `recipes` (block `control-read` of `vibe/quality-loop.md`)
 - a source trace that follows the behavior end to end, with file and line,
   through every surface the criterion names: each view, and web and Desktop
   where their adapters differ. A trace through one view does not check a
@@ -665,7 +608,8 @@ drop shadow, a larger text size, bold type). This
 section is the rule's one canonical statement; the skills and workers point
 at it. The build loop stays lean: the reference check below is the one
 exception to its no-automated-visual-QA rule, and it runs only when there is
-a reference image.
+a reference image. Never copy a reference's words as our copy; user copy
+follows `guardrails.md`, "Copy".
 
 It serves every person running a session, and nobody is asked which kind
 they are. Someone who works from references (a screenshot or image, a
@@ -686,17 +630,24 @@ above `### Checks`; only check lines go below it.
   now included), before any criterion or code for that request, a correction
   included.
 - `## Acceptance Criteria`: `AC-n (source: <request ID>, reference <image
-  path>): <one property as the reference shows it>; <the design token or
-  catalog component that delivers it>`. One property per criterion: a shadow,
-  a type size and a type weight are three criteria, never one "match the
-  reference". A correction ("it still doesn't look like it") adds a criterion
+  path>): <one property as the reference shows it>; <the design token that
+  delivers it, with any catalog component beside it; a component alone only
+  when no token can deliver the property>`. One property per criterion: a
+  shadow, a type size and a type weight are three criteria, never one "match
+  the reference". Each state the reference shows or implies (hover, selected,
+  disabled) is a property with its own criterion. A correction ("it still doesn't look like it") adds a criterion
   for each property the reference shows that no criterion names yet, even
   when a broad one such as "make ours like the second one" exists, before it
   fixes anything.
 - `### Checks`: `<request ID>, AC-n, AC-m: reference check (<light|dark>),
-  compared <screenshot path> with <image path> after the last edit:
-  <differences found and fixed>; met`, or `not met yet` with the difference
-  that remains, one line per theme the surface supports.
+  compared <screenshot path> with <image path> after the last edit; touched
+  elements: <each element the change touched, by the name the person sees,
+  such as the Save button or the card heading>: <differences found and
+  fixed, regressions on those elements included>; met`, or `not met yet`
+  with the difference that remains, one line per theme the surface
+  supports. Any edit after a comparison voids it: render again, open the new
+  screenshots beside the reference and look at them, and only then write this
+  line.
 
 With no reference image, a criterion from the person's words quotes them,
 `AC-n (source: <request ID>): "<their words>"`, and is checked with the
@@ -762,7 +713,7 @@ requirement with no design-system equivalent goes to the existing
 missing-primitive path (`NEEDS_PRIMITIVE`, built by the writer from the
 read-only design-system steward's spec). Before any raw value, the writer
 reads the tokens the touched surface actually bundles, in each stylesheet's
-`:root` and `.dark` blocks (`guardrails.md`, "Check the bundled tokens
+`:root` and `.dark` blocks (`guardrails-ui.md`, "Check the bundled tokens
 first").
 
 - A bundled token is always used.
@@ -775,12 +726,9 @@ first").
 The log line:
 `Engineering needed (token not bundled): <surface>; <token>; checked <each stylesheet and block searched>; uses <the token's exact value>`
 
-Never copy the outside product's words; user copy follows `guardrails.md`,
-"Copy".
-
 The writer adds each requirement to the session's `## Acceptance Criteria`
-as a criterion (source: the request ID and the reference image path), naming
-its token or component. A correction adds each property the reference shows
+as a criterion (source: the request ID and the reference image path), in the shape
+"Recording it in the table" gives. A correction adds each property the reference shows
 that the list still lacks, before it fixes anything. The same applies to a reference in our own product:
 each visible property becomes a criterion. A visual criterion with a
 reference image is met by the reference check below, never by a source trace
@@ -808,13 +756,16 @@ this change and are not now, such as a removed tap-target minimum height or
 button text turned too bold by a font change. It fixes each difference with
 design tokens, never arbitrary values, and takes the screenshots again until
 no difference remains in either theme. Each comparison is a line in the
-`### Checks` log: request ID, criterion IDs, the theme, both image paths and
-the result. `DONE` on such a change carries a Reference check line per
+`### Checks` log: request ID, criterion IDs, the theme, both image paths,
+each touched element and the result. `DONE` on such a change carries a Reference check line per
 touched screen and theme (the screenshot path, the reference path and the
 differences found and fixed); without them the `DONE` is incomplete. When
 the writer cannot screenshot a touched screen locally, it says so in that
 line and the orchestrator's look after the deploy is the comparison
-(`SKILL.md`, section 6, step 5).
+(`SKILL.md`, section 6, step 5). A single property the render cannot show
+is logged in the `### Checks` log as an engineering note for the
+orchestrator's look after the deploy; the writer's result names it as not
+verified yet, and the person is never asked to look at it or confirm it.
 
 The result gates the ready message. A difference still visible is not ready:
 it goes back to the SAME writer in the same request and is deployed again
@@ -836,81 +787,13 @@ and the ready message names it as not done yet.
 
 ## Visual QA during the session
 
-This section adds an opt-in visual QA the orchestrator offers during the
-session, in Codex and Claude Code alike; it takes precedence over the lean build loop's rule that leaves
-visual QA to handoff alone. This section
-is the rule's one canonical statement, and handoff's visual QA compares
-against the same basis.
+> Read `references/quality-loop-visual-qa.md` (block `visual-qa-body`) when a user-visible change is ready to look at or the person asks for polish; skip it when the change shows nothing visible.
 
-### What it checks
-
-Visual QA uses the repository's own design pack: its read-only visual
-QA skill (`/visual-qa` in Claude Code, `$visual-qa` in Codex), which `/design`
-and `$design` route production review through.
-
-- When the linked ticket or its PRD has acceptance criteria, visual QA checks
-  the change against them: the run gets the session decision table's
-  `## Acceptance Criteria` list (those criteria, plus any the person's
-  requests added) and reports each visual and UX criterion as met or not,
-  with what it saw. For shared scope it compares each consumer page against
-  that page's approved prototype route, flags every control present in the
-  prototype but missing in production, and inventories rendered controls for
-  any with no requirement naming that control on that surface.
-- When neither has any, it falls back to the design pack's best-practice
-  review, against `.claude/design/soul.md`, as the skill does when there is
-  no spec.
-
-Run it the way handoff runs its visual QA (the handoff skill, "Browser E2E
-and the repository's QA passes"): the skill dispatches its own read-only
-agents on the session's last deployed commit, with the session's app link
-and the screens the change touched. It changes no code. Its confirmed
-findings go to the SAME writer as one fix request in the queue, under the
-usual rules: design tokens and catalog components,
-never new user-visible words (`guardrails.md`, "Copy"), and a finding that
-needs a product choice goes through the research and necessity gate above.
-That fix deploys like any other request, and the ready message names what
-the check found and changed, in the person's terms. Owned prototype sessions
-keep their canonical single design review at handoff instead.
-
-### When it is offered
-
-At each visible milestone, the ready message offers it, without waiting for
-the person to think of it: when a user-visible change is first ready to look
-at, and again after a major visible change (a new screen or part of one, or
-a reworked layout). Never on a small edit (a spacing, color, wording or
-single-control fix), and never for a change that shows nothing visible. Ask
-it through `scripts/session-questions.mjs` with the key `visual-qa:<request
-ID>` of the milestone's request, so each milestone's offer is asked once, in
-exactly these words when the ticket or its PRD has acceptance criteria:
-
-```
-Want me to check how it looks against the ticket's requirements and fix anything that's off?
-```
-
-and otherwise:
-
-```
-Want me to check how it looks against our design standards and fix anything that's off?
-```
-
-A yes runs it. A no is recorded and declines visual QA for that version of
-the change, until the next visible milestone.
-
-### When the person asks for polish
-
-When the person says it looks good and wants to see it polished ("looks
-good, make it polished", "polish it", "clean it up so it looks finished",
-"make it look production ready", or words meaning the same), run visual QA
-before handoff without asking, and send its findings and the request to the
-SAME writer together. Skip it only when the change shows nothing visible, or
-when the person already declined visual QA for this version of the change
-(the recorded no for the latest milestone, with no major visible change
-since); then the request goes to the writer as an ordinary request under
-`guardrails.md`, "Making something look better".
+> Read `references/quality-loop-visual-qa.md` (block `when-to-capture`) before any screenshot capture or visual QA pass, in the loop or at handoff.
 
 ## Tests: repair, don't author
 
-No test authoring in the build loop or at handoff, including new
+No test authoring in the build loop or at handoff without an explicit top-level grant, including new
 fixtures/snapshots (`guardrails.md`, "Tests"). The SAME writer repairs an existing test or fixture its own change
 broke, in the loop or at handoff, without changing what any test asserts, and
 records it in the change log as a repair. It may delete a test file or case
@@ -932,10 +815,10 @@ made obsolete, with that exact ruling, for engineering to update. Verify
 helpers and reviewers remain read-only. Preserve valid evidence when resuming
 an interrupted handoff.
 
-The only exception is the person explicitly asking for a pull request to be
+The exception is the person explicitly asking for a pull request to be
 raised, in any plain words that say they will take it through review and
-merge themselves (`guardrails.md`, "Tests").
-Then the SAME writer, in an explicit `pull-request` turn, writes full
+merge themselves (`guardrails.md`, "Tests"), or an explicit top-level
+`testsRequired` grant from the orchestrator. Then the SAME writer writes full
 tests for every change in the session, records their paths, criteria and
 rulings in the change log, runs them and fixes implementation defects, and
 independent reviewers examine that coverage before the pull request opens.
@@ -945,6 +828,15 @@ status write so the session's own e2e test passes).
 
 ## Failures already on main
 
+Before a worker or reviewer attributes a failure on copied or production-like
+data to the new code, read main's implementation for that same input and record
+the main commit, code locations, relevant data conditions, and observed or
+code-derived outcome in the existing validation evidence or review finding.
+Read the relevant sequences, triggers, defaults and compatibility behavior on
+copied rows when they affect the result. Reuse a permitted same-data replay when
+available. If the comparison is inconclusive, record that and leave causation
+open.
+
 This applies to handoff in Codex and Claude Code alike. A handoff check can
 fail because it is already red on main. `main-sync-validate` settles which, so neither the orchestrator nor the
 writer judges it:
@@ -952,7 +844,10 @@ writer judges it:
 - When a handoff check fails, the executor runs that same check on the main
   the session captured (the transaction's `mainSha`) in a disposable checkout
   of that commit. The checkout is bootstrapped once with the repository's own
-  `.closedloop-ai/loops-setup.sh`, the same pristine bootstrap the input
+<!-- generic: main-bootstrap -->
+  bootstrap (`preflight.md`, "Bootstrap"), the same pristine bootstrap the input
+<!-- end generic: main-bootstrap -->
+> Provider `recipes` (block `main-bootstrap` of `vibe/quality-loop.md`)
   readiness uses, shared by every failing check, and removed afterwards. A
   check whose selection follows the session's diff (the affected wrappers, the
   pinned Turbo filter) runs the same task over the packages the session
@@ -969,7 +864,7 @@ writer judges it:
   passed, returned under `flakyChecks` with both session runs kept.
 - `machine-limited`: it ran out of its time limit on the session commit and
   on the captured main alike. That is this machine's limit, not the session's
-  failure (ISS-13321): it is returned under `machineLimitedChecks`, blocks
+  failure: it is returned under `machineLimitedChecks`, blocks
   neither publication nor assignment, and goes on the live ticket's
   Engineering checklist (`ticket-template.md`, "Checks that ran out of
   time") for a faster machine or CI to run.

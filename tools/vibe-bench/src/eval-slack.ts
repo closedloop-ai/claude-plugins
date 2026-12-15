@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { EvalQuarantineEntry } from "./eval-baseline.ts";
+import { claudeFailureClass } from "./eval-nightly-diagnostics.ts";
 
 const SLACK_POST_TIMEOUT_MS = 20_000;
 const SLACK_HEALTH_TIMEOUT_MS = 10_000;
@@ -14,6 +15,13 @@ const SLACK_PLUGIN_ID = "slack@anthropic-plugin-directory";
 const SLACK_MCP_SERVER = "plugin:slack:slack";
 const SLACK_DETAIL_LIMIT = 50;
 const SLACK_FIELD_LIMIT = 500;
+
+/**
+ * Prefix of the nightly's kept-sandbox log lines. The eval driver builds the
+ * lines from it and the scheduler forwards every line that starts with it, so
+ * a rename cannot make the scheduler drop them.
+ */
+export const KEPT_SANDBOX_LINE_PREFIX = "VIBE_NIGHTLY_KEPT_";
 const SLACK_MESSAGE_BYTE_LIMIT = 30_000;
 const CHANGE_ATTRIBUTION_LIMIT = 1_000;
 
@@ -118,7 +126,7 @@ export function formatNightlyInfrastructureMessage(notice: NightlyInfrastructure
     ":warning: Vibe nightly infrastructure failure",
     `Reason: ${slackText(notice.reason)}`,
     `Occurred at: ${slackText(notice.occurredAt)}`,
-    "No model result was accepted. Inspect the nightly machine log before the next run.",
+    "Inspect the nightly machine log before the next run.",
   ].join("\n");
 }
 
@@ -363,6 +371,15 @@ function requireSlackGateOutcome(attemptPath: string): void {
   }
 }
 
+/** Classify only failed relay processes, without forwarding untrusted stdout or stderr to Slack. */
+function requireSlackRelaySuccess(result: SlackClaudeResult): void {
+  if (!result.error && result.status === 0) return;
+  const output = [result.error?.message, result.stderr, result.stdout].join("\n");
+  const reason = { "timeout": "eval-slack-claude-timeout", "not-logged-in": "eval-slack-claude-auth-unavailable",
+    "usage-limit": "eval-slack-claude-usage-limit", "other": "eval-slack-claude-failed" }[claudeFailureClass(output)];
+  throw new SlackDeliveryError(reason, false);
+}
+
 /** Post a pre-rendered notice through the authenticated Slack MCP connection. */
 export class SlackNightlyRegressionReporter implements NightlyRegressionReporter {
   private readonly claudeExecutable: string;
@@ -430,19 +447,13 @@ export class SlackNightlyRegressionReporter implements NightlyRegressionReporter
       const result = this.run(this.claudeExecutable, args, {
         input: deliveryPrompt(text), timeout: SLACK_POST_TIMEOUT_MS,
       });
+      requireSlackRelaySuccess(result);
       try {
         requireSlackGateOutcome(attemptPath);
         return verifySlackTranscript(result.stdout, text);
       }
       catch (error) {
         if (error instanceof SlackDeliveryError) throw error;
-        if (result.error?.message.includes("ETIMEDOUT") ||
-            result.error?.message.includes("timed out")) {
-          throw new SlackDeliveryError("eval-slack-claude-timeout", false);
-        }
-        if (result.error || result.status !== 0) {
-          throw new SlackDeliveryError("eval-slack-claude-failed", false);
-        }
         throw new SlackDeliveryError(error instanceof Error ? error.message
           : "eval-slack-transcript-invalid", false);
       }

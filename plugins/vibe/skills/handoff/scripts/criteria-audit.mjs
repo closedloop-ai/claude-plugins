@@ -5,79 +5,106 @@
 // flag-off path with the base, and the audit against the criteria ran only
 // after merge.
 //
-// Usage: criteria-audit.mjs --ticket <ticket body .md> --audit <audit .md> --matrix <matrix .json>
+// Usage: criteria-audit.mjs --worktree <path> --ticket <ticket body .md> --audit <audit .md> --matrix <matrix .json> [--at head]
+//          [--member <slug>=<that ticket's body .md> ...] [--prd <slug>=<PRD body .md> ...] [--plan <slug>=<plan body .md> ...] [--review <review.json>] [--slug <ticket slug>]
 //
 // The criteria are the ticket's `- Acceptance criteria:` checklist, numbered
-// AC-1, AC-2, ... in order.
+// AC-1, AC-2, ... in order, or by their own ids when every box leads with one
+// (AC-6a), or, with no boxes, the numbered list under its Acceptance criteria
+// heading with each item's own number (criteria-list.mjs auditedCriteria). A fleet unit's session delivers other
+// tickets in the same PR; it records them with `vibe-sessions.mjs touch
+// --member-ticket`, and each needs `--member <slug>=<body>`, whose criteria are
+// <slug>:AC-1, <slug>:AC-2, ... in the audit and the matrix. A recorded member
+// with no `--member` body is a problem, so no member's criteria go unaudited.
 // The audit is a fresh-context reviewer's table given only those criteria and
-// the diff: one `| AC-n | MET|PARTIAL|MISSED | <evidence> |` row per
-// criterion. Every criterion must be MET. Later work is classified by
-// qa-impact.mjs, which reruns this audit only when its affected scope changed.
+// the diff: one `| AC-n | MET|PARTIAL|MISSED | <type> | <ref> |` row per
+// criterion, so the verdict, its evidence type and its ref live in one place
+// (vibe/references/spec-card.md, "Audit rows"). Every criterion needs a MET row
+// whose type is test, script, screenshot, api-read or source-trace and whose ref names the
+// evidence; a criterion with no such row blocks "done", and so does any
+// PARTIAL or MISSED row. Checkboxes that read as criteria outside that checklist are a problem, never
+// skipped (criteria-list.mjs). A test ref must name a file that exists: in the worktree
+// for a candidate audit (the writer's new tests are not committed yet), at HEAD with `--at head`, which handoff-gate.mjs passes. Later work is classified by qa-impact.mjs, which reruns this
+// audit only when its affected scope changed.
 // The matrix: {"surfaces": [...], "inputs": [...], "flags": ["on", "off"] or [],
 // "rows": [{"criterion", "surface", "input", "flag", "evidence"}]}. Every
 // criterion x surface x input x flag cell needs a row with evidence; `"input":
 // "*"` covers every input only with evidence starting `not input-driven:`.
 // A flag-off cell's evidence starts `no behavior change:` (a story,
 // accessibility or snapshot diff against the base) or `ruling:` (the human
-// source). Prints {"ok","problems"}; exits 1 on any problem.
+// source). A criterion that needs the product running on a surface (it names
+// Web, Desktop, the browser or the running app, as in "verified on web and
+// Desktop") is never MET by typecheck, unit-test or source evidence alone: it
+// needs a MET screenshot row, or a test or script row whose ref is an e2e spec
+// or a control run. A PR once claimed such a criterion met by tests and
+// typecheck only. A reviewer may mark such a criterion as having no surface, with a reason and a named
+// test (`No surface: <id>: <reason>`, criterion-surface.mjs); the audit then asks for that test instead
+// of an app run and prints each accepted mark under `noSurface`. When the person chose passing the work on instead of a pull
+// request (`--passing-on`), a criterion whose only gap is another ticket's
+// work may carry a PARTIAL row whose ref is `not met yet: waits on <ticket>`;
+// it is accepted when `--ticket-status <ticket>=<STATUS>` shows that ticket
+// open, and listed under `waiting` for the next owner. A pull request needs
+// a sourced post-merge ruling, a current directed BLOCKS edge to an open ticket,
+// and an explicit unmet disclosure in the body. A unit (member tickets, or a PRD with `--prd <slug>=<body>`) also
+// needs `--review <review.json>`: unit-review.mjs checks that every member and
+// PRD criterion passed both a code review and a visual QA capture on each page
+// and surface it names, and its GAP lines join the problems.
+// Prints {"ok","problems"} and records audit findings.
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { EVIDENCE_TYPES } from "../../vibe/scripts/spec-card.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { auditedCriteria, criteriaStates, memberCriteria, ticketCriteria, visibleMarkdownLines } from "./criteria-list.mjs";
+import { auditRows, EvidenceAt, missingTestProblem, needsRunningSurface, noSurfaceLine, noSurfaceMarks, testFileExists, testRef } from "./criterion-surface.mjs";
+import { readOperatorRuling, readRecordedTicketRuling } from "./rulings-check.mjs";
+import { worktreePrograms } from "../../../lib/fleet-orchestrator/scripts/chat-binding.mjs";
+import path from "node:path";
+import { trackerArtifacts } from "../../../lib/vibe/scripts/tracker-artifacts.mjs";
+import { escapeRegExp } from "./source-imports.mjs";
+import { workItemKey } from "../../vibe/scripts/tracker-key.mjs";
+import { reviewUnit } from "./unit-review.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
-const CRITERIA_START = /^\s*-\s*Acceptance criteria:\s*$/;
-const CRITERIA_HEADING = /^(#{1,6})\s+Acceptance criteria\b/i;
-const HEADING = /^(#{1,6})\s/;
-const CHECKBOX = /^\s+-\s*\[([ xX])\]\s*(\S.*)$/;
-const TOP_CHECKBOX = /^\s*[-*]\s*\[([ xX])\]\s*(\S.*)$/;
-const AUDIT_ROW = /^\|\s*(AC-\d+)\s*\|\s*(MET|PARTIAL|MISSED)\s*\|\s*(.*?)\s*\|\s*$/gm;
+export { criteriaStates, memberCriteria, ticketCriteria };
+
+const { boundEvidenceReader } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
+const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
+
 const FLAG_OFF_EVIDENCE = /^(?:no behavior change:|ruling:)\s*\S/;
 const ANY_INPUT_EVIDENCE = /^not input-driven:\s*\S/;
+const waitsRef = (worktree = null) => new RegExp(String.raw`^not met yet: waits on(?:\s+(${workItemKey(worktree)})\b)?`);
+const CLOSED_TICKET = new Set(["DONE", "CANCELED"]);
+const RUNTIME_REF = /\be2e\b|\.spec\.[cm]?[jt]sx?\b|\bplaywright\b|\bcontrol\b/i;
 
-/** The ticket's acceptance criteria as AC-n ids with their text. */
-export function ticketCriteria(ticket) {
-  return criteriaStates(ticket).map(({ id, text }) => ({ id, text }));
-}
-
-/**
- * The acceptance criteria with whether each box is checked: the template's
- * `- Acceptance criteria:` list, or the checkboxes under an `Acceptance
- * criteria` heading up to the next heading of the same or a higher level.
- */
-export function criteriaStates(ticket) {
-  const criteria = [];
-  const push = (match) => criteria.push({ id: `AC-${criteria.length + 1}`, text: match[2], checked: match[1] !== " " });
-  let inList = false;
-  let headingLevel = 0;
-  for (const line of ticket.split("\n")) {
-    const heading = HEADING.exec(line);
-    if (heading) {
-      inList = false;
-      headingLevel = CRITERIA_HEADING.test(line) ? heading[1].length : headingLevel && heading[1].length > headingLevel ? headingLevel : 0;
+/** Criteria with no valid MET row, rows that are not MET or are unproven, and rows for criteria the ticket does not list. */
+export function auditProblems(audit, criteria, worktree = null, at = EvidenceAt.Worktree, { passingOn = false, statuses = {}, waiting = [], marks = new Map(), postMerge = new Map() } = {}) {
+  const rows = auditRows(audit);
+  const problems = [];
+  for (const { id, text } of criteria) {
+    const entries = rows.filter((row) => row.criterion === id);
+    if (entries.length === 0) {
+      problems.push(`${id}: not audited`);
       continue;
     }
-    if (CRITERIA_START.test(line)) {
-      inList = true;
+    const waits = entries.filter((row) => row.verdict === "PARTIAL" && waitsRef(worktree).test(row.ref));
+    const waitProblems = waits.flatMap((row) => waitingRowProblems(id, row, { passingOn, statuses, postMerge, worktree }));
+    const rowProblems = [...waitProblems, ...entries.filter((row) => !waits.includes(row)).flatMap((row) => auditRowProblems(id, row, worktree, at))];
+    problems.push(...rowProblems);
+    if (rowProblems.length === 0 && waits.length > 0) {
+      waiting.push(...waits.map((row) => `${id} waits on ${waitsRef(worktree).exec(row.ref)[1]}`));
       continue;
     }
-    const item = inList ? CHECKBOX.exec(line) : headingLevel ? TOP_CHECKBOX.exec(line) : null;
-    if (item) {
-      push(item);
-    } else if (inList && line.trim() !== "" && !/^\s{4,}\S/.test(line)) {
-      inList = false;
+    if (rowProblems.length === 0 && !entries.some((row) => row.verdict === "MET")) problems.push(`${id}: no MET audit row`);
+    else if (rowProblems.length === 0 && needsRunningSurface({ id, text }, marks) && !entries.some((row) => row.verdict === "MET" && isRuntimeRow(row))) {
+      problems.push(`${id}: it needs the product running on a surface, so typecheck, unit-test or source evidence alone does not meet it; add a screenshot, e2e or control row`);
     }
   }
-  return criteria;
-}
-
-/** Problems with the audit table against the criteria. */
-export function auditProblems(audit, criteria) {
-  const problems = [];
-  const rows = new Map([...audit.matchAll(AUDIT_ROW)].map((match) => [match[1], { verdict: match[2], evidence: match[3] }]));
-  for (const { id } of criteria) {
-    const row = rows.get(id);
-    if (!row) problems.push(`${id}: not audited`);
-    else if (row.verdict !== "MET") problems.push(`${id}: ${row.verdict}${row.evidence ? ` (${row.evidence})` : ""}`);
+  const known = new Set(criteria.map(({ id }) => id));
+  for (const row of rows) {
+    if (!known.has(row.criterion)) problems.push(`${row.criterion}: audit row for a criterion the ticket does not list`);
   }
   return problems;
 }
@@ -114,26 +141,159 @@ export function matrixProblems(matrix, criteria) {
   return problems;
 }
 
-function main(argv) {
-  const { values } = parseArgs({ args: argv, options: { ticket: { type: "string" }, audit: { type: "string" }, matrix: { type: "string" } } });
-  if (!values.ticket || !values.audit || !values.matrix) {
-    throw new Error("Usage: criteria-audit.mjs --ticket <ticket body .md> --audit <audit .md> --matrix <matrix .json>");
-  }
-  const criteria = ticketCriteria(readFileSync(values.ticket, "utf8"));
-  const problems = [
-    ...(criteria.length === 0 ? ["the ticket has no acceptance criteria checklist"] : []),
-    ...auditProblems(readFileSync(values.audit, "utf8"), criteria),
-    ...matrixProblems(JSON.parse(readFileSync(values.matrix, "utf8")), criteria),
-  ];
-  process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, criteria: criteria.map(({ id }) => id), problems }, null, 2)}\n`);
-  return problems.length === 0 ? 0 : 1;
+/**
+ * A PARTIAL `not met yet: waits on <ticket>` row: accepted only when the person chose passing the work on
+ * (a pull request needs every criterion met) and the caller's `--ticket-status` shows that ticket still open.
+ */
+function waitingRowProblems(id, row, { passingOn, statuses, postMerge, worktree }) {
+  const slug = waitsRef(worktree).exec(row.ref)[1];
+  if (!slug) return [`${id}: a waiting row names the ticket it waits on: not met yet: waits on <ticket>`];
+  if (!passingOn) return postMerge.get(id) === slug ? [] : [`${id}: waits on ${slug}; a pull request needs a sourced post-merge operator ruling, a live open BLOCKS target, and an explicit unmet disclosure in its body`];
+  const status = statuses[slug];
+  if (!status) return [`${id}: waits on ${slug}, whose status was not given; pass --ticket-status ${slug}=<its status>`];
+  if (CLOSED_TICKET.has(status)) return [`${id}: waits on ${slug}, which is ${status}; check the criterion against the shipped work instead`];
+  return [];
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const OPEN_TICKET = new Set(["TRIAGE", "BACKLOG", "TODO", "IN_PROGRESS", "IN_REVIEW", "BLOCKED"]);
+
+/** Verify each waiting criterion against the operator's words, the PR body and a live directed ticket edge. */
+export async function verifyPostMergeWaiting({ audit, body, lead, operator, worktree, tracker }) {
+  let program = "";
+  if (worktree) {
+    const programs = worktreePrograms(worktree);
+    if (programs.length === 1) {
+      try { program = readFileSync(path.join(programs[0], "rulings.md"), "utf8"); }
+      catch { /* A missing program record carries no ruling. */ }
+    }
+  }
+  const approved = new Map();
+  if (!lead || !body) return approved;
+  const memo = new Map();
+  const ticket = slug => {
+    if (!memo.has(slug)) memo.set(slug, tracker.ticket(slug));
+    return memo.get(slug);
+  };
+  for (const row of auditRows(audit)) {
+    const slug = row.verdict === "PARTIAL" ? waitsRef(worktree).exec(row.ref)?.[1] : null;
+    if (!slug) continue;
+    const [owner, criterion] = row.criterion.includes(":") ? row.criterion.split(":", 2) : [lead, row.criterion];
+    const disclosure = new RegExp(`(?:^|[^\\w-])${escapeRegExp(row.criterion)}(?:\\s*[:(]\\s*|\\s+(?:is\\s+)?)(?:unmet|not met|partial)\\b`, "i");
+    if (!visibleMarkdownLines(body).some(line => disclosure.test(line))) continue;
+    const source = await ticket(owner);
+    if (source?.slug !== owner || !source.id) continue;
+    const callsPostMerge = text => new RegExp(`\\b${escapeRegExp(criterion)}(?![\\w-])`).test(text) && /\bpost[ -]merge\b/i.test(text);
+    const ruled = (text, requireOwner) => visibleMarkdownLines(text ?? "").some(line => {
+      const { ruling } = requireOwner ? readOperatorRuling(line, { operator })
+        : readRecordedTicketRuling(line, { operator });
+      return ruling?.source && callsPostMerge(ruling.quote) && (!requireOwner
+        || new RegExp(`(?:^|[^\\w#-])${escapeRegExp(owner)}(?![\\w-])`).test(ruling.quote));
+    });
+    if (!ruled(program, true) && !ruled(source.version?.content ?? source.latestVersionContent, false)) continue;
+    const waiting = await ticket(slug);
+    if (waiting?.slug !== slug || !waiting.id || !OPEN_TICKET.has(waiting.status)) continue;
+    const links = await tracker.blockers(owner);
+    if (Array.isArray(links) && links.some(link => link.linkType === "BLOCKS" && link.sourceId === source.id && link.targetId === waiting.id)) {
+      approved.set(row.criterion, slug);
+    }
+  }
+  return approved;
+}
+
+/** A row that saw the product run: a screenshot, or a test or script run through e2e or the repo's control skill. */
+function isRuntimeRow(row) {
+  return row.type === "screenshot" || ((row.type === "test" || row.type === "script") && RUNTIME_REF.test(row.ref));
+}
+
+function auditRowProblems(id, row, worktree, at) {
+  if (row.verdict !== "MET") return [`${id}: ${row.verdict}${row.ref ? ` (${row.ref})` : ""}`];
+  if (!EVIDENCE_TYPES.includes(row.type)) return [`${id}: evidence type must be one of ${EVIDENCE_TYPES.join(", ")}`];
+  if (row.ref.trim() === "") return [`${id}: MET needs a ref naming the ${row.type}`];
+  if (row.type === "test" && worktree !== null) {
+    const { file } = testRef(row.ref);
+    if (!testFileExists(worktree, file, at)) return [missingTestProblem(id, file, at)];
+  }
+  return [];
+}
+
+/** The member tickets the session recorded; none when the worktree has no session record. */
+function recordedMembers(worktree) {
+  try { return readSessionRecord(worktree)?.memberTickets ?? []; }
+  catch { return []; }
+}
+
+async function main(argv) {
+  const { values } = parseArgs({ args: argv, options: { "bound-inputs": { type: "boolean" }, worktree: { type: "string" }, ticket: { type: "string" }, audit: { type: "string" }, matrix: { type: "string" }, at: { type: "string" }, body: { type: "string" }, member: { type: "string", multiple: true }, prd: { type: "string", multiple: true }, plan: { type: "string", multiple: true }, review: { type: "string" }, slug: { type: "string" }, rulings: { type: "string" }, "passing-on": { type: "boolean" }, "ticket-status": { type: "string", multiple: true } } });
+  if (!values.worktree || !values.ticket || !values.audit || !values.matrix) {
+    throw new Error("Usage: criteria-audit.mjs --worktree <path> --ticket <ticket body .md> --audit <audit .md> --matrix <matrix .json> [--member <slug>=<body> ...] [--prd <slug>=<body> ...] [--plan <slug>=<body> ...] [--review <review.json>] [--slug <ticket slug>] [--passing-on --ticket-status <slug>=<STATUS> ...]");
+  }
+  const manifest = values["bound-inputs"] ? JSON.parse(readFileSync(0, "utf8")) : null;
+  const read = manifest ? boundEvidenceReader(manifest) : file => readFileSync(file, "utf8");
+  const audited = auditedCriteria(read(values.ticket));
+  const own = audited.criteria;
+  const recorded = recordedMembers(values.worktree);
+  const members = memberCriteria(values.member ?? [], recorded, read);
+  const criteria = [...own, ...members.criteria];
+  const at = values.at === EvidenceAt.Head ? EvidenceAt.Head : EvidenceAt.Worktree;
+  const waiting = [];
+  const audit = read(values.audit);
+  let session;
+  try { session = readSessionRecord(values.worktree); } catch { /* Standalone audits can use a ticket slug. */ }
+  // The parent gate sends its authenticated PR body first in the evidence manifest.
+  const bodyFile = manifest?.[0]?.[0] ?? values.body;
+  const postMerge = values["passing-on"] || !bodyFile ? new Map() : await verifyPostMergeWaiting({
+    audit, body: read(bodyFile),
+    lead: session?.liveTicket ?? session?.ticket ?? values.slug, operator: session?.operator?.name,
+    worktree: values.worktree, tracker: trackerArtifacts(values.worktree),
+  });
+  const surface = noSurfaceMarks(audit, criteria, { worktree: values.worktree, at, rowsAudited: true });
+  const problems = [
+    ...(own.length === 0 ? ["the ticket has no acceptance criteria checklist"] : []),
+    ...audited.problems,
+    ...members.problems,
+    ...auditProblems(audit, criteria, values.worktree, at, { passingOn: values["passing-on"] === true, statuses: ticketStatuses(values["ticket-status"] ?? [], values.worktree), waiting, marks: surface.marks, postMerge }),
+    ...surface.problems,
+    ...matrixProblems(JSON.parse(read(values.matrix)), criteria),
+  ];
+  const unit = unitReview(values, recorded, at, surface.marks, read);
+  problems.push(...unit.problems);
+  const noSurface = [...surface.marks].map(([id, mark]) => noSurfaceLine(id, mark.reason, values.slug));
+  const exemptions = unit.notVisible.length ? { notVisible: unit.notVisible.map((entry) => `NOT-VISIBLE ${entry.ticket} ${entry.criterion}: ${entry.reason}`) } : {};
+  for (const [key, prefix] of [["notApplicable", "N/A "], ["deliveredElsewhere", "DELIVERED-ELSEWHERE "], ["disposed", "DISPOSED "]]) {
+    const lines = unit.lines.filter((line) => line.startsWith(prefix));
+    if (lines.length) exemptions[key] = lines;
+  }
+  process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, criteria: criteria.map(({ id }) => id), problems, ...exemptions, ...(noSurface.length ? { noSurface } : {}), ...(waiting.length ? { waiting } : {}) }, null, 2)}\n`);
+  // The handoff gate records bound audits itself after reading the report.
+  if (problems.length && !manifest) policyAdvisory({ code: "CRITERIA_UNVERIFIED", worktree: values.worktree, found: problems.join("; "),
+    suggest: "update the criteria audit with the evidence or reason for each gap" });
+  return 0;
+}
+
+/** `--ticket-status <slug>=<status>` entries as a map. */
+function ticketStatuses(entries, worktree) {
+  return Object.fromEntries(entries.map((entry) => {
+    const match = new RegExp(String.raw`^(${workItemKey(worktree)})=([A-Z_]+)$`).exec(entry);
+    if (!match) throw new Error(`--ticket-status needs <slug>=<STATUS>, got ${entry}`);
+    return [match[1], match[2]];
+  }));
+}
+
+/** Check a unit's applicable visual and measured evidence per criterion, page and surface. */
+function unitReview(values, recorded, at, marks, read) {
+  const isUnit = recorded.length > 0 || (values.member ?? []).length > 0 || (values.prd ?? []).length > 0;
+  if (!values.review) {
+    return { notVisible: [], lines: [], problems: isUnit ? ["this session delivers a unit (member tickets or a PRD); pass --review <review.json> and --prd <slug>=<body> for its PRD, so every member and PRD criterion is checked for applicable visual QA (unit-review.mjs)"] : [] };
+  }
+  const result = reviewUnit({ worktree: values.worktree, ticket: values.ticket, review: values.review, slug: values.slug, members: values.member ?? [], prds: values.prd ?? [], plans: values.plan ?? [], at, marks, read, advisoryCode: true, rulings: values["bound-inputs"] ? values.rulings : undefined });
+  const problems = result.ok ? [] : result.lines.filter((line) => /^(?:GAP|PROBLEM) /.test(line)).map((line) => line.replace(/^PROBLEM /, "unit review: "));
+  return { notVisible: result.notVisible, lines: result.lines, problems };
+}
+
+if (isEntryPoint(import.meta.url)) {
   try {
-    process.exit(main(process.argv.slice(2)));
+    process.exit(await main(process.argv.slice(2)));
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exit(2);
+    process.exit(failScript(error, 2));
   }
 }

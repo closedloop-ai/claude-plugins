@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 
+import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
+import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -24,7 +27,11 @@ import {
   initializeFeatureOwnership,
   verifyFeatureOwnership,
 } from './feature-ownership.mjs';
-import { isLegacyTicketOwnerModel, TICKET_OWNER_MODEL } from './model-policy.mjs';
+import {
+  assertNoReplacementNeeded, sessionModelFields, ticketOwnerModel, ticketOwnerReplacementStatus, validateModelFallback,
+  validateModelName,
+} from './model-policy.mjs';
+import { startWithModelList } from './model-catalog.mjs';
 
 const SESSION_SCHEMA = 'CL_SWEEP_CLI_WORKER_SESSION v1';
 const EVENT_PREFIX = 'CL_SWEEP_EVENT v1 ';
@@ -101,7 +108,7 @@ function currentCheckpointFingerprint(worktree) {
   const working = command(['diff', 'HEAD', '--binary', '--no-ext-diff']);
   const index = command(['diff', '--cached', '--binary', '--no-ext-diff']);
   const status = command(['status', '--porcelain=v1', '-z', '--untracked-files=all']);
-  const paths = command(['ls-files', '--others', '--exclude-standard', '-z'])
+  const paths = readGitInventory(worktree, ['ls-files', '--others', '--exclude-standard', '-z'], { encoding: 'buffer' })
     .toString('utf8').split('\0').filter(Boolean);
   const untracked = paths.map((path) => {
     const absolute = resolve(worktree, path);
@@ -127,7 +134,7 @@ function verifyCutoverCheckpoint(pathValue, binding) {
   if (!pathValue) return null;
   const checkpoint = realpathSync(pathValue);
   const helper = resolve(dirname(fileURLToPath(import.meta.url)), 'checkpoint-worktree.mjs');
-  const verified = JSON.parse(execFileSync(process.execPath, [helper, 'verify', '--checkpoint', checkpoint], {
+  const verified = capturedJson(execFileSync(process.execPath, [helper, 'verify', '--checkpoint', checkpoint], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   }));
@@ -159,9 +166,9 @@ function validateWorktreeBinding(session) {
 function validateBinding(session) {
   const current = validateWorktreeBinding(session);
   verifyFeatureOwnership(session);
-  if (session.requestedModel !== TICKET_OWNER_MODEL && !isLegacyTicketOwnerModel(session.requestedModel)) {
-    fail(`Worker session requires a proven ${TICKET_OWNER_MODEL} or persisted legacy model binding`);
-  }
+  // A saved session keeps the exact model it was started on; no model is required of it.
+  validateModelName(session.requestedModel, 'requestedModel');
+  validateModelFallback(session);
   return current;
 }
 
@@ -207,9 +214,7 @@ function statusSession(args) {
     parentGeneration: session.parentGeneration ?? 1,
     codexSessionId: session.codexSessionId,
     requestedModel: session.requestedModel ?? null,
-    modelReplacement: session.requestedModel !== TICKET_OWNER_MODEL
-      ? { targetModel: TICKET_OWNER_MODEL, requiredBeforeNextTurn: true, idleCandidate: processes.length === 0 }
-      : null,
+    ...ticketOwnerReplacementStatus(session, processes.length === 0),
     worktree: session.worktree,
     branch: session.branch,
     bindingValid,
@@ -225,7 +230,8 @@ function statusSession(args) {
   };
 }
 
-function initialize(args) {
+/** `modelCatalog` is the Codex CLI's model list (`model-catalog.mjs`); a chosen model it does not name runs on its fallback. */
+function initialize(args, { modelCatalog } = {}) {
   const path = resolve(required(args, 'session-file'));
   const binding = inspectWorktree(realpathSync(required(args, 'worktree')));
   const cutoverCheckpoint = verifyCutoverCheckpoint(args['cutover-checkpoint'], binding);
@@ -246,7 +252,8 @@ function initialize(args) {
     ...binding,
     cutoverCheckpoint,
     transport: 'codex_exec',
-    requestedModel: TICKET_OWNER_MODEL,
+    // The resolved model can come from this machine's overrides file, which accepts names a session cannot store.
+    ...sessionModelFields(validateModelName(ticketOwnerModel(), 'requestedModel'), modelCatalog),
     codexSessionId: null,
     state: 'READY',
     acceptedEventIds: [],
@@ -375,7 +382,7 @@ function callbackRejectionEvent(session, message, error, exhausted) {
 
 function rejectCompletedCallback(path, session, message, error, eventsFile) {
   const correction = session.callbackCorrection;
-  const exhausted = correction?.status === 'in_progress' && correction.attempts >= 1;
+  const exhausted = correction?.status === 'exhausted' || (correction?.status === 'in_progress' && correction.attempts >= 1);
   session.state = exhausted ? 'FAILED' : 'INTERRUPTED';
   session.lastFailure = error.message;
   session.lastRejectedCallback = {
@@ -464,8 +471,14 @@ async function runTurn(args) {
   const { path, session } = loadSession(required(args, 'session-file'));
   if (['RUNNING', 'REPLACED', 'TERMINAL'].includes(session.state)) fail(`Session cannot run from state ${session.state}`);
   if (session.callbackCorrection?.status === 'exhausted') {
-    fail('Malformed-callback correction budget is exhausted; replace by policy');
+    policyAdvisory({
+      code: 'CALLBACK_CORRECTION_EXHAUSTED', worktree: session.worktree,
+      found: `session ${session.ticket} generation ${session.generation} runs after its one callback correction turn was used`,
+      suggest: 'replace this worker under the exact-worker replacement protocol; a malformed callback from this turn stays REPLACEMENT_REQUIRED',
+    });
   }
+  // Refused before anything is written: a session that must be replaced keeps its file exactly as saved.
+  assertNoReplacementNeeded(session);
   if (session.callbackCorrection?.status === 'required') {
     session.callbackCorrection = {
       ...session.callbackCorrection,
@@ -476,9 +489,6 @@ async function runTurn(args) {
     writeJsonPrivate(path, session);
   }
   validateBinding(session);
-  if (session.requestedModel !== TICKET_OWNER_MODEL) {
-    fail(`Persisted ${session.requestedModel} worker requires idle-boundary replacement with a new ${TICKET_OWNER_MODEL} session before another turn`);
-  }
   probe({ codex: args.codex });
   const prompt = guardedWorkerPrompt(
     readFileSync(resolve(required(args, 'prompt-file')), 'utf8'),
@@ -552,7 +562,7 @@ async function runTurn(args) {
   }
 }
 
-function replaceSession(args) {
+function replaceSession(args, { modelCatalog } = {}) {
   const prior = loadSession(required(args, 'session-file'));
   if (prior.session.state === 'RUNNING') fail('Cannot replace a running worker session');
   validateWorktreeBinding(prior.session);
@@ -570,7 +580,7 @@ function replaceSession(args) {
     'parent-cwd': prior.session.parentCwd,
     'root-generation': String(prior.session.parentGeneration ?? 1),
     'replacement-of': `${prior.session.ownerId}:${prior.session.generation}`,
-  });
+  }, { modelCatalog });
   prior.session.state = 'REPLACED';
   prior.session.replacedBy = required(args, 'owner-id');
   prior.session.replacementReason = required(args, 'reason');
@@ -623,10 +633,10 @@ try {
   let result;
   if (args.command === 'probe') result = probe(args);
   else if (args.command === 'status') result = statusSession(args);
-  else if (args.command === 'init') result = initialize(args);
+  else if (args.command === 'init') result = await startWithModelList(args.codex ?? 'codex', (modelCatalog) => initialize(args, { modelCatalog }));
   else if (args.command === 'run') result = await runTurn(args);
   else if (args.command === 'validate-callback') result = validateCallbackFile(args);
-  else if (args.command === 'replace') result = replaceSession(args);
+  else if (args.command === 'replace') result = await startWithModelList(args.codex ?? 'codex', (modelCatalog) => replaceSession(args, { modelCatalog }));
   else if (args.command === 'rebind-parent') result = rebindParent(args);
   else fail('Usage: cli-worker-session.mjs <probe|status|init|run|validate-callback|replace|rebind-parent> [options]');
   process.stdout.write(`${JSON.stringify(result)}\n`);

@@ -1,8 +1,15 @@
 # Setup
 
+<!-- provider-rule -->
+Lines that start `> Provider` stand for an optional provider's text. With no provider bound, follow the generic text.
+<!-- end provider-rule -->
+
 ## Prerequisites
 
-- `codex`, `node`, `jq` and `gh` (authenticated) on every machine that hosts sessions or checks, and this plugin installed for Codex and Claude on every machine that hosts writers, since every writer is a vibe session; the closedloop-graph MCP server (from the closedloop-core plugin) connected on every machine that runs the orchestrator or writers; `jq` also where codex-fleet-monitor runs. `fleet.sh ... session` reads the plugin version with `jq` on the orchestrating machine, and for a remote session runs `codex plugin list --json | jq` in the remote host's `REMOTE_SHELL`, so both must be on that shell's PATH; a missing `codex` there stops the command with exit 127 naming the host.
+<!-- generic: graph-everywhere -->
+- `codex`, `node`, `jq` and `gh` (authenticated) on every machine that hosts sessions or checks, and this plugin installed for Codex and Claude on every machine that hosts writers, since every writer is a vibe session; `jq` also where codex-fleet-monitor runs. `fleet.sh ... session` reads the plugin version with `jq` on the orchestrating machine, and for a remote session runs `codex plugin list --json | jq` in the remote host's `REMOTE_SHELL`, so both must be on that shell's PATH; a missing `codex` there stops the command with exit 127 naming the host.
+<!-- end generic: graph-everywhere -->
+> Provider `graph` (block `graph-everywhere` of `fleet/setup.md`)
 - For more than one machine: ssh key auth from the orchestrating machine to each other machine, so `ssh <host> true` runs with no password prompt. That is the one thing this skill cannot set up for you.
 
 ## config.env
@@ -19,8 +26,10 @@ CODEX_MODEL=<model for each Codex writer thread>
 CODEX_EFFORT=<the high effort level, not the maximum>
 
 HEAVY_SLOTS=<concurrent heavy checks this machine can take>
+LOCAL_HEAVY_BARRED=1                        # set only when the operator bars heavy work here; absent or any other value means not barred
 MAX_LOAD_PER_CORE=1.5                       # a heavy slot refuses this machine above this load per core
 MOVE_AT_PERCENT=<codex-usage band at which to move writers off a machine>
+USAGE_STALE_SECONDS=1800                   # reader freshness limit; absent defaults to 30 minutes
 
 # The target repo's own names for the program practices
 GREEN_REF=<the ref post-merge CI advances when main is healthy>
@@ -36,7 +45,23 @@ REMOTE_HEAVY_SLOTS=<concurrent heavy checks that machine can take>
 REMOTE_MAX_LOAD_PER_CORE=1.5
 ```
 
+`FLEET_FORCE_HERE=1` and `FLEET_FORCE_REASON=<operator reason>` are per-command
+inputs read by `fleet.sh` and `load-check.sh`; only the operator sets them, and
+they are never stored in `config.env`. With either absent, heavy work uses the
+normal load routing and a busy machine is refused.
+
 Session, request and remote state dirs are derived per program. `fleet.sh` uses `CODEX_MODEL` and `CODEX_EFFORT` as `turn` defaults, the slot and load keys, and the `REMOTE_*` keys. Vibe's worker-model policy owns sub-agent models. `MOVE_AT_PERCENT` is yours to compare with each `codex-usage` line.
+
+Direct `slot-lock.sh heavy` calls use the host's `HEAVY_SLOTS` in `$FLEET_HOME/config.env`
+(default `~/fleet-orchestrator/config.env`). `--slots N` limits an individual call. With no configured
+count, existing lock and release records establish the observed capacity, starting at one slot.
+
+Use `fleet.sh <orchDir> <local|remote> slot-queue` (or `slot-lock.sh --queue heavy` on the host)
+to read tab-separated PID, program, label, age in seconds and optional critical-path reason.
+`slot-waiters` reports idle capacity for the invoking program. To promote a queued run, use
+`fleet.sh <orchDir> <local|remote> slot-prioritize <pid> <reason>` or
+`slot-lock.sh --prioritize heavy <pid> <reason>` on the host. The reason is recorded on
+the queue entry, on the acquired slot and in the admission output.
 
 ## First-run interview
 
@@ -47,7 +72,10 @@ ticket, not a fleet they run) or the program is `one-writer` or `no-writer`:
 the defaults already fit one writer, so the answers would change nothing.
 Write every default below and report
 them in one plain line, such as "I set this up with the defaults: this
-machine, Claude writers, no outside product for UX precedent." Ask about
+machine, Claude writers, no outside product for UX precedent." Always
+offer the launcher in that line ("Want me to install fleet-claude, which
+starts orchestrator chats with their compaction window?") and install it
+only on a yes; never install it silently. Ask about
 machines only when the operator already named another machine, never about
 writers, models, effort, budget or the move threshold.
 
@@ -57,6 +85,7 @@ writers, models, effort, budget or the move threshold.
 | Writers: Claude only, Codex only, or both? | Claude only | `WRITERS` |
 | Codex (when chosen): which machine's account has budget, at what usage band to move work, and which thread model and effort? | this machine; move at 80 | `CODEX_MACHINES`, `MOVE_AT_PERCENT`, `CODEX_MODEL`, `CODEX_EFFORT` |
 | Which product does the team follow for UX precedent? | none; repo siblings only | `UX_PRECEDENT` |
+| Install `fleet-claude` to start orchestrator chats, so each compacts at the window in `context-guard.json` without anyone setting `CLAUDE_CODE_AUTO_COMPACT_WINDOW`? | not installed until the operator says yes | on yes, runs `fleet-home.mjs launcher --install` (writes `~/.local/bin/fleet-claude`; `--bin <dir>` for another directory) |
 
 Then set the slot counts from this machine's core count, write the file, and run steps 3 and 5 of the checklist below plus a check that this plugin is installed on each machine. Report each check as passed or failed.
 
@@ -64,12 +93,21 @@ Then set the slot counts from this machine's core count, write the file, and run
 
 1. Run `scripts/fleet-home.mjs start <slug> --shape no-writer|one-writer|fleet` ([layout](./state.md)) and write `<fleetHome>/config.env`.
 2. Fill `sessions.txt` and `prs.txt` as codex-fleet-monitor describes; a session started through `fleet.sh` is listed as `local|remote <name>`.
-3. For each other machine: create its fleet home the same way, then check ssh and its login shell with `ssh <host> "<REMOTE_SHELL> 'command -v node codex jq gh'"`, which must print four paths. Install this plugin there in a persistent path.
+3. For each other machine: create its fleet home the same way, then check ssh and its login shell with `ssh <host> "<REMOTE_SHELL> 'command -v node codex jq gh'"`, which must print four paths. Install this plugin there in a persistent path. Run its `skills/fleet-orchestrator/scripts/launch-check.mjs gui-hooks` there: each `GUI-HOOK` line is a user-level hook needing the desktop session, which can stall tools over SSH. Fix it with an `ITERM_SESSION_ID` guard before the host takes work, then run a first-tool launch check.
 4. Get a branch to another machine's clone without going through the code host: `git push <host>:<path to its clone> <branch>:<branch>`, then on that machine `git worktree add <worktree path> <branch>` and run the bootstrap the target repo's docs name. Push to a branch that is not checked out there.
-5. On each machine, check closedloop-graph answers (its `sync_status` tool) from Claude Code and from Codex.
+<!-- generic: graph-check -->
+5. On each machine, check each connection the bound provider names answers, from Claude Code and from Codex; with no provider there is nothing to check.
+<!-- end generic: graph-check -->
+> Provider `graph` (block `graph-check` of `fleet/setup.md`)
 6. Check the transport with `fleet.sh <orchDir> local|remote session last <name>` on an existing session.
-7. On each Codex machine, open `/hooks` for the person to review and trust the
-   current vibe hook definition before relying on fleet's PreToolUse guards.
+   For Claude cloud workers, set `CLOUD_CLAUDE_ENV=<env id>` in `config.env` then run `../vibe/scripts/cloud-worker.mjs pin` and `check --fleet-dir <orchDir>`.
+   Claude cloud validation keeps three reusable routines per account and environment by default. To change the
+   size, set `CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the fleet home's `config.env` or set
+   `VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the launcher's environment. The environment wins and both accept
+   positive integers. The launcher waits when all the configured routines are occupied or within their hourly cooldown.
+   Check that vibe-core, which runs vibe's hooks, is installed beside vibe.
+7. On each Codex machine, have the person trust vibe-core's hooks by the steps
+   the setup check's hook line names before relying on fleet's PreToolUse guards.
    Plugin installation alone does not activate trusted hooks. Until a hook
    has recorded the conversation, `plugin-version.mjs loaded` reports
    `enforced: false` and the loaded-skill gate is not applied there. The current
@@ -78,4 +116,4 @@ Then set the slot counts from this machine's core count, write the file, and run
 
 ## Desktop app sidebars
 
-In the Codex app every Codex thread the fleet starts is an ordinary chat, so `fleet.sh ... session turn` names each new thread `<writer> · <ticket>` (the writer alone without `--ticket`) and moves it into one "Fleet workers" sidebar section, and `session end` archives it once the writer is merged or stopped. Each worker thread also starts with `threadSource: "chatgpt_hidden"`, the app's marker for threads it keeps out of the sidebar. Today it does not keep workers out of the app, because `thread/list` does not return it (after an app restart a marked worker is listed); workers drop out once a server returns it. The orchestrator's own thread never gets it, and the Codex CLI (`codex resume`, its picker) and `thread/list` ignore it. Most of the rest of the clutter is Claude Code sessions, which the Codex app pulls in through Import from Claude and, when Keep imports in sync is on, every 12 hours: each Claude worker, QA guide and teammate session becomes a chat. Workers carry readable names, and the usage probe and the precedent look save no session. To keep them out of the sidebar, leave recent chats out of a Claude import and turn Keep imports in sync off. The fleet never changes the app's settings. The Claude desktop app lists only the sessions started in it.
+In the Codex app every Codex thread the fleet starts is an ordinary chat, so `fleet.sh ... session turn` names each new thread `<writer> · <ticket>` (the writer alone without `--ticket`) and moves it into one "Fleet workers" sidebar section, and `session end` archives it once the writer is merged or stopped. Each worker thread also starts with `threadSource: "chatgpt_hidden"`, the app's marker for threads it keeps out of the sidebar. Today it does not keep workers out of the app, because `thread/list` does not return it (after an app restart a marked worker is listed); workers drop out once a server returns it. The orchestrator's own thread never gets it, and the Codex CLI (`codex resume`, its picker) and `thread/list` ignore it. Most of the rest of the clutter is Claude Code sessions, which the Codex app pulls in through Import from Claude and, when Keep imports in sync is on, every 12 hours: each Claude worker and teammate session becomes a chat. Workers carry readable names, and the usage probe and the precedent look save no session. To keep them out of the sidebar, leave recent chats out of a Claude import and turn Keep imports in sync off. The fleet never changes the app's settings. The Claude desktop app lists only the sessions started in it.

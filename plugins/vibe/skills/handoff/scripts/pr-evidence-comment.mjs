@@ -2,22 +2,36 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { tierEvidenceProblems } from "./e2e-tier.mjs";
-import { targetedEvidenceProblems } from "./pr-facts.mjs";
+import { prEvidenceValidationProblems } from "./pr-facts.mjs";
+import { leftByRuling, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
+import { laneReportLabel } from "./ci-job-shape.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { withStableSource } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
+
+function tableCell(value) {
+  return String(value).replace(/\|/g, "\\|").replace(/\r\n?|\n/g, "<br>");
+}
 
 /** Render a reviewable comment only from complete pre-PR evidence. */
-export function renderEvidenceComment(evidence) {
+export function renderEvidenceComment(evidence, worktree, options = {}) {
+  return worktree ? withStableSource(worktree, current => ({ comment: renderValidatedComment(evidence, worktree, options, current.head) })).comment
+    : renderValidatedComment(evidence, worktree, options, null);
+}
+
+function renderValidatedComment(evidence, worktree, options, publishedHead) {
   const commit = evidence?.targetedInventory?.commit;
-  const e2eSpecs = (Array.isArray(evidence?.targetedInventory?.entries) ? evidence.targetedInventory.entries : []).filter((entry) => entry?.kind === "e2e").map((entry) => entry.path);
-  const problems = [...targetedEvidenceProblems(evidence, commit), ...tierEvidenceProblems(evidence?.e2eCapability, e2eSpecs)];
+  const problems = prEvidenceValidationProblems(evidence, commit, { ...options, worktree });
   if (problems.length) throw new Error(`pre-PR evidence is incomplete:\n${problems.map((problem) => `- ${problem}`).join("\n")}`);
   const capability = evidence.e2eCapability;
   const probe = capability.container;
   const lines = [
     "## Targeted pre-PR evidence",
     "",
-    `Final committed diff: \`${commit}\``,
-    `Inventory: read-only worker using \`${evidence.targetedInventory.laneReport.command}\``,
+    `Published HEAD: ${publishedHead ? `\`${publishedHead}\`` : "unverified (no worktree)"}`,
+    `Tested inventory commit: \`${commit}\``,
+    `Inventory: read-only worker using \`${laneReportLabel(evidence.targetedInventory.laneReport)}\``,
     `E2E tier: ${capability.selectedTier ?? "none"}`,
     `Capability probe: \`${probe.command}\` (Docker present ${probe.dockerPresent}, reachable ${probe.dockerReachable}, memory ${probe.memoryGiB}/${probe.minimumMemoryGiB} GiB, disk ${probe.diskGiB}/${probe.minimumDiskGiB} GiB)`,
     "",
@@ -32,13 +46,31 @@ export function renderEvidenceComment(evidence) {
   if (evidence.targetedInventory.laneReport.matches.length) {
     lines.push("", `Matching post-merge lanes: ${evidence.targetedInventory.laneReport.matches.map((lane) => `${lane.name}: \`${lane.command}\``).join("; ")}.`);
   }
+  if ((evidence.testIntegrityProofs ?? []).length) {
+    lines.push("", "## Test integrity mutations", "", "| Class | Test | Intentional regression | Observed result |", "| --- | --- | --- | --- |");
+    for (const proof of evidence.testIntegrityProofs) {
+      const failure = proof.class === "absence"
+        ? `${proof.mutationRun.assertionFailure} (exit ${proof.mutationRun.exitCode})`
+        : proof.observedFailure;
+      lines.push(`| ${tableCell(proof.class)} | \`${tableCell(proof.path)}\`: ${tableCell(proof.case)} | ${tableCell(proof.mutation)} | ${tableCell(failure)}; passed after restore with \`${tableCell(proof.command)}\` at \`${tableCell(proof.commit)}\` |`);
+    }
+  }
+  const ruling = targetedTestsRuling(evidence, options).id;
+  const ruled = [...(evidence.testRuns ?? []), ...(evidence.runs ?? [])].filter((run) => leftByRuling(run, ruling));
+  if (ruled.length) {
+    lines.push("", `Not run under targeted-tests ruling ${ruling} (${evidence.targetedTestsRuling.source}): ${ruled.map((run) => `\`${run.path ?? run.lane}\``).join(", ")}.`);
+  }
   if ((capability.unavailableSpecs ?? []).length) lines.push("", `Left for CI: ${capability.unavailableSpecs.map((spec) => `\`${spec}\``).join(", ")} via ${(capability.ciCoverage ?? []).join(", ")}.`);
   if ((capability.notRunLocally ?? []).length) lines.push("", `Host-incompatible visual baselines left for CI: ${capability.notRunLocally.map((spec) => `\`${spec}\``).join(", ")}.`);
   return `${lines.join("\n")}\n`;
 }
 
-if (process.argv[1] === new URL(import.meta.url).pathname) {
-  const { values } = parseArgs({ options: { evidence: { type: "string" }, output: { type: "string" } } });
-  if (!values.evidence || !values.output) throw new Error("--evidence and --output are required");
-  writeFileSync(values.output, renderEvidenceComment(JSON.parse(readFileSync(values.evidence, "utf8"))));
+if (isEntryPoint(import.meta.url)) {
+  const { values } = parseArgs({ options: { evidence: { type: "string" }, output: { type: "string" }, worktree: { type: "string" },
+    ticket: { type: "string" }, rulings: { type: "string" } } });
+  if (!values.evidence || !values.output) throw new Error("--evidence and --output are required (--ticket or --rulings when the evidence cites a targeted-tests ruling)");
+  writeFileSync(values.output, renderEvidenceComment(JSON.parse(readFileSync(values.evidence, "utf8")), values.worktree, {
+    ticketText: values.ticket ? readFileSync(values.ticket, "utf8") : undefined,
+    rulingsText: values.rulings ? readFileSync(values.rulings, "utf8") : undefined,
+  }));
 }

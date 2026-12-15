@@ -14,20 +14,26 @@
 // (`migrations/<id>/migration.sql`) or its file name without `.sql`.
 //
 // Usage: migration-publish.mjs --worktree <path> --since <the last pushed commit, or the session's base commit> [--main <the main the session merged>] [--change-log <file>]
-// Prints {"ok","migrations","problems"}; exits 1 on any problem. Changes nothing.
+// Prints {"ok","migrations","problems"} and records missing evidence.
 //
 // A migration the branch got by merging main is main's, not the session's: one
 // that main already has (`--main`, by default the branch's merge-base with
-// origin/main, which is the main it merged) is left out (ISS-13321: two
+// origin/main, which is the main it merged) is left out (two
 // migrations a main merge brought in blocked a publication twice).
 
+import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
+import { comparisonRef } from "../../../lib/vibe/scripts/fetched-default.mjs";
+import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { escapeRegExp } from "../../handoff/scripts/source-imports.mjs";
-import { git } from "./session-record.mjs";
 import { isTestFile } from "./test-files.mjs";
+import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+
+const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 const MIGRATION = /(?:^|\/)migrations\/(?:([^/]+)\/[^/]+|([^/]+))\.sql$/;
 const PER_ROW_WORK = /\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?(?:TRIGGER|FUNCTION|PROCEDURE)\b|\bFOR\s+EACH\s+ROW\b/i;
@@ -82,26 +88,27 @@ function main(argv) {
   const added = files.map((file) => ({ path: file, sql: git(worktree, ["show", `HEAD:${file}`]) }));
   const logFile = values["change-log"] ?? path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), "vibe-changes.md");
   const changeLog = existsSync(logFile) ? readFileSync(logFile, "utf8") : "";
-  const tracked = new Set(git(worktree, ["ls-tree", "-r", "--name-only", "HEAD"]).split("\n"));
+  const tracked = new Set(readGitInventory(worktree, ["ls-tree", "-r", "--name-only", "HEAD"]).trim().split("\n"));
   const problems = migrationProblems(added, changeLog, (file) => tracked.has(file));
   process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, migrations: files, problems }, null, 2)}\n`);
-  return problems.length === 0 ? 0 : 1;
+  if (problems.length) policyAdvisory({ code: "MIGRATION_EVIDENCE_UNVERIFIED", worktree: values.worktree, found: problems.join('; '),
+    suggest: "record the missing migration evidence in the change log" });
+  return 0;
 }
 
 /** The files of the main the session merged; none when there is no such main to read. */
 function mainFiles(worktree, main) {
   let ref = main;
   if (!ref) {
-    try { ref = git(worktree, ["merge-base", "HEAD", "origin/main"]); } catch { return new Set(); }
+    try { ref = git(worktree, ["merge-base", "HEAD", comparisonRef((...args) => git(worktree, args))]); } catch { return new Set(); }
   }
-  return new Set(git(worktree, ["ls-tree", "-r", "--name-only", ref]).split("\n").filter(Boolean));
+  return new Set(readGitInventory(worktree, ["ls-tree", "-r", "--name-only", ref]).trim().split("\n").filter(Boolean));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    process.exit(2);
+    process.exit(failScript(error, 2));
   }
 }

@@ -6,6 +6,7 @@ import type { EvalRuntime, EvalSkill } from "./eval-policy.ts";
 import { EVAL_POLICY } from "./eval-policy.ts";
 import type { LocalEvalResult } from "./eval-collector.ts";
 import { verifyLocalEvalHash } from "./eval-collector.ts";
+import { isClaudeNativeFailure } from "./eval-nightly-diagnostics.ts";
 
 /** Human-owned waiver for one runtime-case pair that is failing on main. */
 export interface EvalQuarantineEntry {
@@ -24,6 +25,8 @@ export interface EvalBaselineOutcome {
   reliable: boolean;
   nightlies: number;
   recentNightlyOutcomes: Array<{ passes: number; runs: number }>;
+  /** Latest nightly observation state. Missing on legacy artifacts means observed. */
+  latestAvailability?: { status: "observed" } | { status: "unavailable"; reason: string };
 }
 
 /** Content-keyed case evidence retained by the stored T2 baseline. */
@@ -89,15 +92,21 @@ function hash(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-/** Load the reviewed main-failure quarantine with its shared owner and deadline. */
-export function loadEvalQuarantine(): EvalQuarantineEntry[] {
-  const raw = JSON.parse(readFileSync(new URL("../eval-quarantine.json", import.meta.url), "utf8")) as {
+const EVAL_QUARANTINE_FILE = new URL("../eval-quarantine.json", import.meta.url);
+
+/**
+ * Load the reviewed main-failure quarantine with its shared owner and deadline.
+ * An empty entries list is valid (orchestrator ruling Q-14162-15 (A)): every
+ * case passed its bar. `file` is a test seam; callers use the committed file.
+ */
+export function loadEvalQuarantine(file: string | URL = EVAL_QUARANTINE_FILE): EvalQuarantineEntry[] {
+  const raw = JSON.parse(readFileSync(file, "utf8")) as {
     schemaVersion?: unknown; owner?: unknown; deadline?: unknown;
     entries?: Array<{ runtime?: unknown; case?: unknown; reason?: unknown }>;
   };
   if (raw.schemaVersion !== 1 || typeof raw.owner !== "string" || !raw.owner ||
       typeof raw.deadline !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw.deadline) ||
-      !Array.isArray(raw.entries) || raw.entries.length === 0) {
+      !Array.isArray(raw.entries)) {
     throw new Error("eval-quarantine-invalid");
   }
   const entries = raw.entries.map((entry): EvalQuarantineEntry => {
@@ -114,9 +123,25 @@ export function loadEvalQuarantine(): EvalQuarantineEntry[] {
   return entries;
 }
 
+/**
+ * Name the runtime that was rejected and why, so the alert does not read as
+ * if no runtime produced a result. The reason stays one scheduler-safe token:
+ * a stateful infrastructure code such as AUTH_UNAVAILABLE is folded to
+ * auth-unavailable, and a reason with any other character is left out.
+ */
+function runtimeIncomplete(runtime: EvalRuntime, invalidReason: string | null | undefined): Error {
+  if (runtime === "claude" && invalidReason && isClaudeNativeFailure(invalidReason)) {
+    return new Error(`eval-baseline-runtime-incomplete:claude:${invalidReason}`);
+  }
+  const reason = (invalidReason || "eval-runtime-artifact-missing").toLowerCase().replaceAll("_", "-");
+  return new Error(/^[a-z0-9:-]+$/.test(reason)
+    ? `eval-baseline-runtime-incomplete:${runtime}:${reason}`
+    : `eval-baseline-runtime-incomplete:${runtime}`);
+}
+
 function runtimeCases(result: LocalEvalResult, runtime: EvalRuntime) {
   const record = result.runtimes.find((item) => item.runtime === runtime);
-  if (!record?.result || record.invalidReason) throw new Error("eval-baseline-runtime-incomplete");
+  if (!record?.result || record.invalidReason) throw runtimeIncomplete(runtime, record?.invalidReason);
   return new Map(record.result.cases.map((item) => [item.id, item]));
 }
 
@@ -163,14 +188,22 @@ export function buildEvalBaseline(input: {
     for (const result of input.results) {
       const record = result.runtimes.find((item) => item.runtime === runtime);
       if (!record) continue;
-      if (!record.result || record.invalidReason) throw new Error("eval-baseline-runtime-incomplete");
+      if (!record.result || record.invalidReason) throw runtimeIncomplete(runtime, record.invalidReason);
       for (const item of record.result.cases) {
+        if (item.unavailableReason !== undefined) continue;
         const outcomes = prior.get(item.id) ?? [];
         if (outcomes.some(Boolean)) throw new Error("eval-baseline-passing-case-rerun");
         outcomes.push(item.passed);
         prior.set(item.id, outcomes);
       }
     }
+  }
+  const firstCodex = input.results[0].runtimes.find((record) => record.runtime === "codex")?.result;
+  const ordinaryCases = input.catalog.some((item) => item.kind !== "upgrade-resume");
+  if ((firstCodex?.model && firstCodex.model !== EVAL_POLICY.codexModel) ||
+      (ordinaryCases && (firstCodex?.model !== EVAL_POLICY.codexModel ||
+        firstCodex.judgeModel !== EVAL_POLICY.codexJudgeModel))) {
+    throw new Error("eval-baseline-codex-model-mismatch");
   }
   const cases = input.catalog.map((definition): EvalBaselineCase => {
     const outcomes: EvalBaselineCase["outcomes"] = {};
@@ -182,20 +215,31 @@ export function buildEvalBaseline(input: {
       if (!observations.length || observations.length > 1 + EVAL_POLICY.failureReruns) {
         throw new Error("eval-baseline-case-missing");
       }
-      const currentPasses = observations.some((item) => item.passed) ? 1 : 0;
+      const unavailable = observations.filter((item) => item.unavailableReason !== undefined);
+      const observed = observations.filter((item) => item.unavailableReason === undefined);
+      if (unavailable.length > 1 || (unavailable.length > 0 && observed.length > 0)) {
+        throw new Error("eval-baseline-case-availability-conflict");
+      }
+      const currentPasses = observed.some((item) => item.passed) ? 1 : 0;
       const previous = previousCases.get(definition.id);
       const prior = previous?.contentHash === definition.contentHash ? previous.outcomes[runtime] : undefined;
-      const totalObservations = 1 + (prior?.observations ?? 0);
+      const observedThisNight = unavailable.length === 0 ? 1 : 0;
+      const totalObservations = observedThisNight + (prior?.observations ?? 0);
       const passes = currentPasses + (prior?.passes ?? 0);
-      const passRate = passes / totalObservations;
-      const recentNightlyOutcomes = [...(prior?.recentNightlyOutcomes ?? []),
-        { passes: currentPasses, runs: 1 }].slice(-5);
+      const passRate = totalObservations > 0 ? passes / totalObservations : 0;
+      const recentNightlyOutcomes = unavailable.length
+        ? [...(prior?.recentNightlyOutcomes ?? [])]
+        : [...(prior?.recentNightlyOutcomes ?? []),
+          { passes: currentPasses, runs: 1 }].slice(-5);
       const recentObservations = recentNightlyOutcomes.reduce((sum, item) => sum + item.runs, 0);
       const recentPasses = recentNightlyOutcomes.reduce((sum, item) => sum + item.passes, 0);
       outcomes[runtime] = { observations: totalObservations, passes, passRate,
         reliable: recentObservations >= EVAL_POLICY.reliabilityMinimumObservations &&
           recentPasses / recentObservations >= EVAL_POLICY.reliabilityThreshold,
-        nightlies: (prior?.nightlies ?? 0) + 1, recentNightlyOutcomes };
+        nightlies: (prior?.nightlies ?? 0) + 1, recentNightlyOutcomes,
+        latestAvailability: unavailable.length
+          ? { status: "unavailable", reason: unavailable[0]!.unavailableReason! }
+          : { status: "observed" } };
     }
     return { ...definition, outcomes };
   });
@@ -204,7 +248,8 @@ export function buildEvalBaseline(input: {
     schemaVersion: 2, createdAt: input.createdAt ?? new Date().toISOString(), pluginSha,
     pluginTreeSha: input.pluginTreeSha ?? pluginSha, pluginVersion: input.pluginVersion, runs: 1,
     models: { claude: EVAL_POLICY.claudeModel, claudeJudge: EVAL_POLICY.claudeJudgeModel,
-      codex: EVAL_POLICY.codexModel, codexJudge: EVAL_POLICY.codexJudgeModel },
+      codex: firstCodex?.model ?? EVAL_POLICY.codexModel,
+      codexJudge: firstCodex?.judgeModel ?? EVAL_POLICY.codexJudgeModel },
     costs: { claude: runtimeCosts(input.results, "claude"),
       codex: runtimeCosts(input.results, "codex") },
     sourceResultHashes: input.results.map((result) => result.resultHash),
@@ -212,6 +257,22 @@ export function buildEvalBaseline(input: {
       ? [...input.previous.historyResultHashes, input.previous.resultHash].slice(-5) : [], cases, quarantine,
   };
   return { ...payload, resultHash: hash(payload) };
+}
+
+function baselineOutcomeInvalid(outcome: EvalBaselineOutcome | undefined): boolean {
+  if (!outcome) return true;
+  const availability = outcome.latestAvailability as { status?: unknown; reason?: unknown } | undefined;
+  if (availability?.status !== undefined && availability.status !== "observed" &&
+      availability.status !== "unavailable") return true;
+  const unavailable = availability?.status === "unavailable";
+  if (unavailable && (typeof availability.reason !== "string" || !availability.reason.trim())) return true;
+  return outcome.observations < (unavailable ? 0 : 1) || outcome.passes < 0 ||
+    outcome.passes > outcome.observations || outcome.nightlies < 1 ||
+    outcome.recentNightlyOutcomes.length < (unavailable ? 0 : 1) ||
+    outcome.recentNightlyOutcomes.length > 5 ||
+    outcome.recentNightlyOutcomes.some((item) => !Number.isInteger(item.passes) ||
+      !Number.isInteger(item.runs) || ![1, 3].includes(item.runs) ||
+      item.passes < 0 || item.passes > item.runs);
 }
 
 /** Reject a modified or structurally invalid immutable T2 baseline. */
@@ -226,13 +287,8 @@ export function verifyEvalBaseline(result: EvalBaselineArtifact): void {
           value !== null && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) ||
         (cost.agentUsd !== null && cost.judgeUsd !== null && cost.totalUsd !== null &&
           Math.abs(cost.agentUsd + cost.judgeUsd - cost.totalUsd) > 0.000001))) ||
-      result.cases.some((item) => [item.outcomes.claude, item.outcomes.codex].some((outcome) =>
-        !outcome || outcome.observations < 1 || outcome.passes < 0 ||
-        outcome.passes > outcome.observations || outcome.nightlies < 1 ||
-        outcome.recentNightlyOutcomes.length < 1 || outcome.recentNightlyOutcomes.length > 5 ||
-        outcome.recentNightlyOutcomes.some((item) => !Number.isInteger(item.passes) ||
-          !Number.isInteger(item.runs) || ![1, 3].includes(item.runs) ||
-          item.passes < 0 || item.passes > item.runs)) ||
+      result.cases.some((item) => [item.outcomes.claude, item.outcomes.codex]
+        .some(baselineOutcomeInvalid) ||
         (item.deterministic !== undefined && item.deterministic !== true) ||
         (item.kind !== undefined && item.kind !== "upgrade-resume"))) {
     throw new Error("eval-baseline-hash-mismatch");
@@ -248,11 +304,11 @@ export function evalBaselineModelsMatchPolicy(result: EvalBaselineArtifact): boo
 }
 
 /** Load source-owned quarantine and identify entries whose waiver has expired. */
-export function evalQuarantineStatus(now = new Date()): {
+export function evalQuarantineStatus(now = new Date(), file: string | URL = EVAL_QUARANTINE_FILE): {
   entries: EvalQuarantineEntry[];
   expired: EvalQuarantineEntry[];
 } {
-  const entries = loadEvalQuarantine();
+  const entries = loadEvalQuarantine(file);
   const today = now.toISOString().slice(0, 10);
   return { entries, expired: entries.filter((entry) => entry.deadline < today) };
 }
@@ -391,6 +447,7 @@ export function isGreenEvalBaseline(artifact: EvalBaselineArtifact): boolean {
     .map((entry) => `${entry.runtime}:${entry.case}`));
   return artifact.cases.every((item) => (["claude", "codex"] as const).every((runtime) => {
     const outcome = item.outcomes[runtime];
+    if (outcome?.latestAvailability?.status === "unavailable") return false;
     const last = outcome?.recentNightlyOutcomes.at(-1);
     return last?.passes === last?.runs ||
       quarantined.has(`${runtime}:${item.id}`);

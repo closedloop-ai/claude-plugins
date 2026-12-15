@@ -32,6 +32,7 @@ REMOTE_STATE_DIR=/path/on/remote # remote scratch dir; also holds state files fo
 REMOTE_SHELL="zsh -lic"          # login shell so node/codex are on PATH (default)
 STALL_SECONDS=720                # no new thread items for this long means STALLED (default 12m)
 # CLAUDE_USAGE=0                 # turn off the claude-usage line; CLAUDE_USAGE_SECONDS=600 sets how often it is read
+# CLAUDE_USAGE_TIMEOUT_SECONDS=90 # bound the Claude probe within the watcher's 120-second sleep and 360-second lapse budget
 # QUESTION_SECONDS=900          # an idle writer's question unanswered this long is QUESTION-UNANSWERED (default 15m)
 # STALE_PR_SECONDS=2700         # a PR needing its writer with no push this long is STALE-PR (default 45m)
 # HEARTBEAT_SECONDS=1800         # with no change, watch.sh exits with HEARTBEAT after this long (default 30m)
@@ -40,6 +41,7 @@ WATCH_NEW_PR_REPOS="owner/repo"  # open PRs here that PR_SEARCH lists or WATCH_P
 PR_SEARCH="head:feature/"        # optional: search filter for that list
 BOT_LOGIN_REGEX="vercel|codex|github-actions|copilot|bot"  # authors not counted as human feedback
 # USAGE_HIGH_PERCENT=80         # usage below this prints one band (default MOVE_AT_PERCENT, else 80)
+# USAGE_STALE_SECONDS=1800      # status flags the last good reading after this age (default 30m)
 # CODEX_MODEL=<model>            # with CODEX_EFFORT, a thread on another model or effort gets a MODEL(...) word
 # CODEX_EFFORT=high
 RECOVERY_BACKOFF_SECONDS="120 300 600"  # wait before each resume of a transient failure; one retry per value
@@ -92,17 +94,23 @@ Start it as its own `run_in_background` call, never with `&` (a second copy exit
 | `session remote <host> UNREACHABLE` | ssh failed | check the host |
 | `codex-usage <local\|remote> under80% ok resets=<n>` / `HIGH(<band>%)` | Codex usage on that machine: one band below `USAGE_HIGH_PERCENT` (80 here), then the used percent floored to 10; `resets` counts available limit resets | on `HIGH`, warn the user at once with the band and `resets` (applying one is theirs); if they are away, move the busiest writers to Claude writers |
 | `claude-usage local session=<band> week=<band>` | Claude usage from `claude -p "/usage"` on the same bands (read at most every `CLAUDE_USAGE_SECONDS`, 600) | on `HIGH`, warn the user at once with its `resets=` time; if they are away, move the busiest Claude writers to Codex writers |
+| `usage <runtime> <machine> ... STALE last-good=<time>` | The last successful reading is older than `USAGE_STALE_SECONDS`, or no successful reading exists | run a fresh read before any runtime or machine routing decision; if it fails, ask the operator |
 | `codex-usage ... LIMIT` / `LIMIT-STOPPED` | usage limit reached; `LIMIT` means ordinary usage is still allowed, `LIMIT-STOPPED` means sessions cannot run | tell the user right away; a reset or second account is theirs to do |
 | `codex-usage ... LIMIT-SPENDING-CREDITS` | limit reached and turns are now consuming paid credits | tell the user at once and stop sending turns unless they approve paid credits |
 | `codex-usage ... unknown` / `unreadable READFAIL` | the App Server answered without rate limits, or it or the remote host could not be read | check `codex` on that machine |
+| `HOOK-APPROVAL <local\|remote> vibe <v> vibe-core <v>: ...` | that machine's Codex vibe or vibe-core changed version and Codex's `hooks/list` says a vibe-core hook needs approval (or vibe-core is missing, or approval could not be checked); it stays unchanged until the answer changes and goes away once approved | tell the user at once, the line word for word (it names the approval steps); approving is theirs to do |
+| `docker-disk <local\|remote> ok free=<bytes>` / `LOW free=<bytes> threshold=80000000000` / `UNREADABLE(<reason>)` | free bytes on that machine's Docker backing disk, measured as Docker disk admission measures them; `LOW` is under 1.25 times the 64,000,000,000-byte admission minimum; free bytes alone never raise an EVENT, a state change does | on `LOW`, free Docker space there or move e2e work before a run is refused; on `UNREADABLE`, check Docker on that machine |
+| `watch-load-gap <start>-<end> <duration> load <l>/core over <max>; held, ...` | a late tick the host's load explains (load per core above `MAX_LOAD_PER_CORE`) after a load `WATCH-GAP` was already raised within the hour; it never raises an EVENT by itself | none; the next load gap after the hour raises `WATCH-GAP <d> (load ...)` |
 | `requests <local\|remote> <count> <newest file>` / `requests ... UNREADABLE` | a session dropped (or you removed) a delegated-work request file | hand the new request to a Claude worker, then steer its result back to the session that asked |
 | `board UNACKED-SCOPE`, `SCOPE-NOT-STARTED`, `UNACKED`, `QUESTION-UNANSWERED`, `UNREADY-COMMIT`, `PUSH-READY-UNKNOWN` | a fleet-orchestrator `board.json` flag | act as fleet-orchestrator says |
 | `open-prs <repo> <numbers>` | open PR list changed | add it to `prs.txt`; observe automatically started checks and reviews |
-| `pr ... BLOCKED(unresolved threads)` | unresolved review threads (`threads=<n>`) block the merge even when approved with auto-merge armed | route each thread to the owning writer now; it is not a missing approval |
+| `pr ... BLOCKED(unresolved threads)` | unresolved review threads (`threads=<n>`) block the merge even when approved with auto-merge armed | verify existing replies and resolve eligible threads now; route remaining work to the owning writer |
 | `pr ... STALE-PR(...)` | an open PR with unresolved threads, a conflict, a draft flag or a failed check has had no push for `STALE_PR_SECONDS` (45 minutes) | ask its writer for an ETA, unblock it, or reassign it, however busy the writer looks |
 | `pr ... <state> <head> <reviewDecision> <mergeable> comments= reviews= inline= threads= checks=` | any field changed | new head: re-review; count up: read the feedback; `CONFLICTING`: tell the owning session to merge the base branch; checks: act on failures (counts change only once settled, with ` (running)` meanwhile) |
 
 Surface everything that needs a human to the user immediately: limits, paid-credit spending, stalls, failures, and new human review comments.
+
+Every usage line includes `read=<ISO time>` and `source=<reader>`. Each actual probe, including READFAIL, updates `<workDir>/usage-readings.json` through an atomic replacement. The file retains the latest reading, latest good reading and 100 recent readings per runtime and machine. Run `node scripts/usage-state.mjs status <workDir>` for one latest-reading report per runtime and machine with ages and stale flags. The watcher ignores only changing `read=` and `source=` fields when deciding whether to emit an EVENT; band changes and stale-state transitions still wake it.
 
 ## Recovery
 
