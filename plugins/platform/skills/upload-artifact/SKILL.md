@@ -23,11 +23,41 @@ Upload file content as a ClosedLoop MCP artifact. Two modes:
 
 2. **MCP fallback** — reads the file into context and calls `mcp__closedloop__create-document`
    directly. Uses Claude Code's existing MCP auth. Used when the required
-   script-mode environment variables are not available.
+   script-mode environment variables are not available and the MCP tool is
+   available in the current session.
 
 ## Workflow
 
 Follow these steps in order:
+
+### Step 0: Check Prerequisites
+
+Before collecting upload parameters, check whether both
+`CLOSEDLOOP_API_KEY` and `NEXT_PUBLIC_MCP_SERVER_URL` are present in the current
+shell environment, and whether `mcp__closedloop__list-projects` is available
+in the current session. Check environment-variable presence without displaying
+their values. Do not read or source `.env.local` files.
+
+| Script environment variables | MCP tool | Result |
+|---|---|---|
+| Both present | Either | Script mode |
+| Either missing | Available | MCP fallback |
+| Either missing | Unavailable | Stop |
+
+If the result is **Stop**, show this message and return immediately:
+
+> **Artifact Upload — Coming Soon**
+>
+> This feature requires the ClosedLoop platform integration, which is not currently configured in this environment.
+>
+> To enable artifact uploads, configure either:
+> - `CLOSEDLOOP_API_KEY` and `NEXT_PUBLIC_MCP_SERVER_URL` in the current shell environment
+> - The ClosedLoop MCP server in your Claude Code settings
+>
+> Visit https://closedloop.ai to learn more.
+
+Do not call an unavailable MCP tool. Do not ask for project, file, title, or type
+when neither upload mode is configured. Do not proceed to any further steps.
 
 ### Step 1: Resolve Credentials and Choose Mode
 
@@ -37,7 +67,8 @@ otherwise rely on a `.env.local` file in the current working directory:
 - `NEXT_PUBLIC_MCP_SERVER_URL` — the MCP server URL
 
 **If both exist** → use **script mode** (Steps 2a–5a).
-**If either variable is missing** → use **MCP fallback** (Steps 2b–5b).
+**If either variable is missing and the MCP tool is available** → use **MCP fallback** (Steps 2b–5b).
+**If either variable is missing and the MCP tool is unavailable** → stop as described in Step 0.
 
 ---
 

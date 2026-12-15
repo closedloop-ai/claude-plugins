@@ -4,6 +4,11 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### platform v1.1.8
+
+#### Fixed
+- The upload-artifact skill checks that either both script-mode environment variables or the MCP tool are available before collecting upload parameters. When neither mode is configured, it shows setup guidance and stops without calling an unavailable tool.
+
 ### code-review v3.13.3
 
 #### Fixed
