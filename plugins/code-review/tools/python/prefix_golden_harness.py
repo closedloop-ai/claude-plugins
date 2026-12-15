@@ -274,7 +274,6 @@ class PrefixContext:
     overrides: dict[str, str] = field(default_factory=dict)
     #: Gate B route decision, populated after stage_19_cache_check.
     fast_path: bool = False
-    max_bha_agents: int | None = None
 
 
 def _resolve_token(token: str, ctx: PrefixContext) -> str:
@@ -388,9 +387,10 @@ def _augment_partition_args(resolved: list[str], ctx: PrefixContext) -> list[str
     """Apply Gate B's partition augmentation (start.md Gate B step 4).
 
     The walker, for the standard (non-fast-path) flow, passes
-    ``--loc-budget 500 --max-files 25 --max-bha-agents <N>`` on top of the
-    plan args and — when a cache dir is active — swaps ``--diff-data`` to
-    ``uncached_diff_data.json`` so partitions only contain uncached files.
+    ``--loc-budget 500 --max-files 25`` on top of the plan args and — when a
+    cache dir is active — swaps ``--diff-data`` to ``uncached_diff_data.json``
+    so partitions only contain uncached files. ``partition`` derives its Bug
+    Hunter A cap from ``--cr-dir`` itself.
     """
     out = list(resolved)
     cache_dir = _resolve_token("<CACHE_DIR>", ctx)
@@ -401,8 +401,6 @@ def _augment_partition_args(resolved: list[str], ctx: PrefixContext) -> list[str
             for a in out
         ]
     out += ["--loc-budget", "500", "--max-files", "25"]
-    if ctx.max_bha_agents is not None:
-        out += ["--max-bha-agents", str(ctx.max_bha_agents)]
     return out
 
 
@@ -538,8 +536,6 @@ def _run_route_gate_b(ctx: PrefixContext, parser: argparse.ArgumentParser) -> No
 
     route = _read_json(cr / "spawn.json").get("route", {})
     ctx.fast_path = bool(route.get("fast_path", False))
-    mba = route.get("max_bha_agents")
-    ctx.max_bha_agents = int(mba) if isinstance(mba, (int, float)) else None
     if ctx.fast_path:
         cached_bha = cr / "agent_cached_bha.json"
         if cached_bha.exists():
@@ -975,8 +971,6 @@ def _run_route_gate_b_subprocess(
     )
     route = _read_json(cr / "spawn.json").get("route", {})
     ctx.fast_path = bool(route.get("fast_path", False))
-    mba = route.get("max_bha_agents")
-    ctx.max_bha_agents = int(mba) if isinstance(mba, (int, float)) else None
     if ctx.fast_path:
         cached_bha = cr / "agent_cached_bha.json"
         if cached_bha.exists():
