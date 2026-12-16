@@ -335,6 +335,8 @@ export function portableSurfaceChecker(entries = []) {
 
 // The ClosedLoop provider plugin beside vibe in this repository, bound as a start would bind it.
 export const PROVIDER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../vibe-closedloop-provider");
+/** The real session entry point in the generated provider edition. */
+export const BUILT_PROVIDER_SESSION_SCRIPT = path.resolve(PROVIDER_ROOT, "../vibe-closedloop/skills/vibe/scripts/vibe-sessions.mjs");
 export const ALL_CAPABILITIES = ["tickets", "plans", "graph", "memory", "recipes"];
 /**
  * Puts that provider into the vibe plugin at `vibeRoot` where vibe-core's discovery finds a built one

@@ -49,7 +49,7 @@ every material premise and include its evidence in `data.findings[].premises`.
 > Provider `recipes` (block `design-discipline` of `agents/vibe-guardrails-reviewer.md`)
 
 <!-- generic: graph-required -->
-Research the code per `../skills/vibe/references/repository-intelligence.md` (relative to this file): find an existing component a hand-rolled one duplicates by name with `rg`, and the screens that render a changed shared component from its importers, before you report reuse or ownership.
+Research the code per `../skills/vibe/references/repository-intelligence.md` (relative to this file): trace existing owners and callers of duplicated UI or domain logic before reporting reuse or ownership.
 <!-- end generic: graph-required -->
 > Provider `graph` (block `graph-required` of `agents/vibe-guardrails-reviewer.md`)
 

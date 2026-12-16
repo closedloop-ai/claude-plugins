@@ -13,7 +13,10 @@ Each block replaces the stub of the same id there, in a session bound to this pr
 <!-- end: design-discipline -->
 
 <!-- block: graph-required -->
-closedloop-graph is required, per `provider:closedloop-graph.md`: make its required calls for your role (`code_symbols` and `search_nodes` to find an existing component a hand-rolled one duplicates, `code_callers` and `code_importers` to see which screens render a changed shared component and whether two of them share a parent), and end your result with the Graph block.
+Use `code_symbols` and `search_nodes` to find existing UI or domain owners,
+then `code_callers` and `code_importers` to trace consumers and shared parents.
+End with the Graph block in `provider:closedloop-graph.md`.
+If graph reads are unavailable, report the Graph fallback before continuing.
 <!-- end: graph-required -->
 
 <!-- block: gate-script -->

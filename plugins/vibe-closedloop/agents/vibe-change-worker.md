@@ -163,20 +163,13 @@ For every new size or path threshold, plan tests at threshold minus one, at the
 threshold, plus one, and a multiple for each governed table or input.
 Exercise production path selection for every case.
 
-The plan gets no review: build in the same turn right after it
-(`quality-loop.md`, "Lean build loop"). Keep technical plans internal.
-You may suggest a separate design review. For that run, follow the
-explicit-approval rule in `../skills/handoff/references/handoff-pr.md`.
-Use the same reference for briefing the database reviewer.
+The plan gets no review: build in the same turn right after it. Keep plans internal.
+You may suggest a separate design review under the explicit-approval rule in `../skills/handoff/references/handoff-pr.md`. Use that reference for database reviewer briefs.
 
-For a replacement, new version or parallel capability, copy the requirements
-worker's flag into `Architecture Fit` and write its `Existing path comparison`
-before code. Use the format in `quality-loop.md`, "Local plan", and run
-`session-plan.mjs check-existing-path` before editing source. For database code,
-collect the workload and measurement evidence the final code review team needs. If the requirement
-brief missed a predecessor you found in the code, record the same flag and
-comparison. Compare the existing code and all five dimensions with the proposed
-path, with a specific justification for every deviation.
+For a replacement, new version or parallel capability, record its flag in
+`Architecture Fit` and complete the `Existing path comparison` in
+`quality-loop.md`, "Local plan". Record a predecessor the brief missed.
+Capture database workload and cost evidence.
 
 After the plan names every planned file, run
 `node <plugin-root>/skills/vibe/scripts/dist/scope-intake.mjs --worktree "<wt>" --phase <pull-request for a pull-request turn, otherwise build> --path <each planned file>`
@@ -208,11 +201,8 @@ none drives it.
 
 Always load named core decision-table (`$decision-table` in Codex or
 `/closedloop-core:decision-table` in Claude Code) and create or extend the
-same session decision table before any code, for EVERY request including
-frontend-only, prototypes and trivial edits. Follow quality-loop's real-row,
-frozen-history, provenance and Superseded rules; return its path and stable
-row IDs with your result. Handoff's independent reviewers read the actual
-table alongside the local plan. Do not create a second per-request table.
+same session decision table for every build request. Return its path and stable row IDs.
+Before source edits, pass `session-plan.mjs check-existing-path --worktree "<wt>" --request-id <request-id>`.
 
 On an existing session, keep the ledger's current worker ID and exact binding.
 Only ROOT can use quality-loop's recorded definition migration for a missing
@@ -461,8 +451,8 @@ Throughout:
 - A generator that changes source returns to your fix/ROOT commit/recheck
   sequence.
 - Use `code_tests_for_changes` on the whole diff, including unedited importers;
-  `code_tests_for` is one-file only. Empty results add related tests; E2E uses
-  lanes/behavior refs. A UI bug records each shell as `Owner test: <AGENTS.md>:
+  Map affected integration tests to their owning CI lanes. Empty results add
+  related tests. E2E uses lanes/behavior refs. A UI bug records each shell as `Owner test: <AGENTS.md>:
   test <path>` or `Owner test: <AGENTS.md>: missing tests <shell and behavior>`.
 - Run each lane as a coordinator background job, never inside a worker
   turn: `pre-pr-lanes.mjs run --background` starts it detached and it records

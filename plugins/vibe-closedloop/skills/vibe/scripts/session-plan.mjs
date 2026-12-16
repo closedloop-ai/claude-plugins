@@ -10,7 +10,7 @@
 //
 // Usage: session-plan.mjs --worktree <path> [--out <file>] [--published <file>]
 //        session-plan.mjs paths --worktree <path>
-//        session-plan.mjs check-existing-path --worktree <path>
+//        session-plan.mjs check-existing-path --worktree <path> [--request-id <id>]
 //        session-plan.mjs check-database-design --worktree <path>
 //
 // Prints one JSON object: `{ ok, empty, plans, out, digest }`, plus `current`
@@ -34,6 +34,8 @@ import { knownLocalPlanPrefixes, localPlanPaths, sessionLocalPlanPrefix } from "
 import { checkPublishableText } from "./publishable-text.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { decisionTableRows, sessionDecisionTable } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
+import { proseLines } from "../../../shared/markdown-lines.mjs";
 import { existingPathComparisonProblems } from "../../../lib/vibe/scripts/existing-path-comparison.mjs";
 
 const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -168,14 +170,37 @@ function checkoutRoots(worktree) {
   return [worktree, top, realpathSync(top), main, realpathSync(main)];
 }
 
+/** A build request needs its own plan and a real row in the shared session table. */
+function buildArtifactProblems(worktree, requestId) {
+  const { plan } = localPlanPaths(worktree, { requestId });
+  const table = sessionDecisionTable(worktree);
+  const problems = [];
+  const check = (file, description, hasContent) => {
+    try {
+      if (lstatSync(file).isFile() && realpathSync(file) === file && hasContent(readFileSync(file, "utf8"))) return;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    problems.push({ file: path.basename(file), line: 0, kind: description });
+  };
+  check(plan, "the current request plan is missing or empty", text => Boolean(text.trim()));
+  check(table, "the session decision table needs a decision row",
+    text => decisionTableRows([...proseLines(text)].map(([, line]) => line).join("\n"))
+      .some(row => /^(?:DT|ROW|DEC)-[A-Za-z0-9][A-Za-z0-9.-]*$/.test(row.id)));
+  return problems;
+}
+
 async function main() {
   const { DATABASE_REVIEW_ROLE, databaseDesignNeeded } = await vibeCore("lib/handoff/scripts/database-change-gate.mjs");
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { worktree: { type: "string" }, out: { type: "string" }, published: { type: "string" } },
+    options: { worktree: { type: "string" }, "request-id": { type: "string" }, out: { type: "string" }, published: { type: "string" } },
   });
   if (!values.worktree) throw new Error("--worktree is required.");
-  const worktree = path.resolve(values.worktree);
+  const worktree = realpathSync(path.resolve(values.worktree));
+  if (values["request-id"] !== undefined && positionals[0] !== "check-existing-path") {
+    throw new Error("--request-id is for check-existing-path.");
+  }
   const evidence = sessionPlanEvidencePaths(worktree);
   if (positionals[0] === "paths") {
     mkdirSync(evidence.root, { recursive: true, mode: 0o700 });
@@ -186,6 +211,7 @@ async function main() {
   }
   if (positionals[0] === "check-existing-path") {
     const { plans, problems } = renderSessionPlan(worktree, { comparisonOnly: true });
+    if (values["request-id"] !== undefined) problems.push(...buildArtifactProblems(worktree, values["request-id"]));
     const plan = databaseDesign(plans, worktree, DATABASE_REVIEW_ROLE, databaseDesignNeeded);
     return { ok: problems.length === 0, plans, problems, ...(plan ? { databaseReview: plan } : {}) };
   }

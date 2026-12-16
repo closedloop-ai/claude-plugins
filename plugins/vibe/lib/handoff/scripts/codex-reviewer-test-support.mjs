@@ -8,13 +8,15 @@ import { readCodexReviewTurn } from "./codex-review-runtime.mjs";
 import { reviewBrief } from "./review-context-test-support.mjs";
 
 /** A deterministic App Server boundary. All session, helper and receipt code runs unchanged. */
-export function reviewFixture(t, { finalBody = JSON.stringify, markerSeparator = "\n", role = "vibe-adversarial-reviewer", directory, helper = "first-pass" } = {}) {
+export function reviewFixture(t, { finalBody = JSON.stringify, markerSeparator = "\n", role = "vibe-adversarial-reviewer", directory, provider, helper = "first-pass" } = {}) {
   const orchDir = directory ?? realpathSync(mkdtempSync(path.join(tmpdir(), "managed-review-")));
   if (!directory) t.after(() => rmSync(orchDir, { recursive: true, force: true }));
   const worktree = path.join(orchDir, "worktree-" + helper);
   mkdirSync(worktree);
   execFileSync("git", ["init", "-q", "-b", "main", worktree]);
   execFileSync("git", ["-C", worktree, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", "commit", "-qm", "base", "--allow-empty"]);
+  if (provider) writeFileSync(path.join(worktree, ".git", "vibe-session.json"),
+    JSON.stringify({ provider, flagKeys: { surfaces: [] } }));
   const definitionPath = fileURLToPath(new URL("../../../agents/" + role + ".md", import.meta.url));
   const capabilities = path.join(orchDir, "capabilities.json");
   const brief = path.join(orchDir, "brief.md");
@@ -44,6 +46,7 @@ export function reviewClientFixture(worktree, { threadId = "thread-1", finalBody
       switch (method) {
         case "model/list": return { data: [{ model: "gpt-6.2-astra" }] };
         case "thread/list": return { data: [] };
+        case "mcpServerStatus/list": return { data: [{ name: "test-graph", tools: { code_symbols: {} } }] };
         case "thread/start":
         case "thread/read": return { thread: { id: threadId, cwd: worktree, turns: [], status: { type: "idle" } } };
         case "turn/start": return { turn: { id: turnId } };

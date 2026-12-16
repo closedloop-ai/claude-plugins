@@ -20,7 +20,6 @@ import { commandSegments } from "./command-segments.mjs";
 import path from "node:path";
 import { isEntryPoint } from "../shared/plugin-roots.mjs";
 
-
 /**
  * The guards each tool runs, in order. A guard
  * marked `activated` runs only in a chat that activated vibe (activation.mjs); the others check their own
