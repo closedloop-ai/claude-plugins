@@ -86,7 +86,7 @@ function vibeCore(relative) {
 
 // vibe-core:lib/handoff/scripts/codex-review-runtime.mjs
 var module = await vibeCore("lib/handoff/scripts/codex-review-runtime.mjs");
-var { acceptManagedReviewer, codexGraphSetupProblem, followUpManagedReviewer, launchQaGuide, managedReviewClient, observedCodexTurn, readCodexReviewTurn, readCodexTurnItems, reviewReadClient, runManagedReviewTeam, runManagedReviewer } = module;
+var { acceptManagedReviewer, codexGraphSetupProblem, followUpManagedReviewer, graphReadConfig, launchQaGuide, managedReviewClient, observedCodexTurn, readCodexReviewTurn, readCodexTurnItems, reviewReadClient, runManagedReviewTeam, runManagedReviewer } = module;
 
 // vibe-core:lib/handoff/scripts/review-receipts.mjs
 var module2 = await vibeCore("lib/handoff/scripts/review-receipts.mjs");

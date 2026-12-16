@@ -8,5 +8,5 @@ Each block replaces the stub of the same id there, in a session bound to this pr
 
 <!-- block: graph-block -->
 findings" when that is the result. End with the Graph block
-(`provider:closedloop-graph.md`).
+(`provider:closedloop-graph.md`). If graph reads are unavailable, report the Graph fallback before continuing.
 <!-- end: graph-block -->

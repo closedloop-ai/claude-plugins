@@ -57,6 +57,7 @@ test("the real check builds a committed carry from the repository selector and a
   const first = commit("source and repository selector", {
     "src/feature.ts": "export const value = 1;\n",
     "checks/lint.test.ts": "export {};\n",
+    "checks/cost.integration.test.ts": "import '../src/feature';\n",
     "scripts/lint/affected-test-lanes.ts": "export async function loadOutOfGraphLanes() { return []; }",
     "scripts/lint/packaged-lanes.ts": "export function workspacePackageDirectories() { return new Map(); }",
     "scripts/lint/report-test-lanes.ts": `
@@ -65,7 +66,8 @@ test("the real check builds a committed carry from the repository selector and a
       export function uncoveredPaths() { return []; }
       export function formatLaneReport(row) {
         if (row.changedPaths.length !== 1) throw new Error("needs an exact path");
-        return "    pnpm lint\\n";
+        return row.changedPaths[0].endsWith(".integration.test.ts")
+          ? "    ${UNIT}\\n" : "    pnpm lint\\n";
       }`,
   });
   git(worktree, ["remote", "add", "origin", "https://github.com/fixture/widgets.git"], home);
@@ -87,10 +89,10 @@ test("the real check builds a committed carry from the repository selector and a
   const missing = check();
   assert.match(missing.stdout, /code_tests_for_changes\(\{"repo":"fixture\/widgets","files":\["src\/feature\.ts"\]\}\)/);
   assert.doesNotMatch(missing.stdout, /^CACHED-LANE/m);
-  const saveGraph = (files, candidates) => writeFileSync(trace, JSON.stringify({ message: { content: [
+  const saveGraph = (files, candidates, rows = ["checks/lint.test.ts"]) => writeFileSync(trace, JSON.stringify({ message: { content: [
     { type: "tool_use", id: "exact", name: "mcp__fixture_graph__code_tests_for_changes", input: { repo: "fixture/widgets", files } },
     { type: "tool_result", tool_use_id: "exact", content: JSON.stringify({
-      repo: "fixture/widgets", mode: "SELECTED", selected: [], tier1: { candidates_total: candidates, rows: ["checks/lint.test.ts"] },
+      repo: "fixture/widgets", mode: "SELECTED", selected: [], tier1: { candidates_total: candidates, rows },
     }) },
   ] } }) + "\n");
   for (const [files, candidates] of [[["src/feature.ts"], 2], [["src/another.ts"], 1]]) {
@@ -109,6 +111,11 @@ test("the real check builds a committed carry from the repository selector and a
   assert.match(check().stdout, /^CACHED-LANE pnpm --filter @repo\/api test /m);
   saveGraph(["src/another.ts"], 1);
   assert.doesNotMatch(check("--graph-launcher-result", launcher).stdout, /^CACHED-LANE/m);
+
+  saveGraph(["src/feature.ts"], 1, ["checks/cost.integration.test.ts"]);
+  const withIntegration = check("--graph-launcher-result", launcher);
+  assert.match(withIntegration.stdout, /^MISSING-LANE pnpm --filter @repo\/api test:/m);
+  assert.doesNotMatch(withIntegration.stdout, /^CACHED-LANE pnpm --filter @repo\/api test/m);
 });
 
 test("a lane the changes since an earlier fresh pass do not touch is reused as cached, never as a pass", (t) => {

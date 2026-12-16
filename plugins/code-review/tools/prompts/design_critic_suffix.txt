@@ -60,7 +60,7 @@ A **deep** module has a simple interface over a powerful implementation; a **sha
 - **Humble Object:** branching/calculation/validation/formatting embedded in a hard-to-test shell (a view, JSX/React component, controller action, template, framework callback, `main()`) instead of an extractable, framework-free Presenter/ViewModel/use case. The tell: the new logic can only be exercised by rendering the component, starting the server, or hitting the DB.
 - **Consistency:** changed code that diverges from established sibling conventions (a different naming style, a hand-rolled solution where a shared helper exists, a new ad-hoc error type beside an established hierarchy, a parallel API with a divergent return contract, an invariant maintained on one path but dropped on a newly-added parallel one). A lone "improvement" to a convention is itself a cost.
 
-## Reasoning per finding (complete in <thinking> before emitting)
+## Evidence per finding (establish before emitting; state it in the finding's `explanation`)
 
 PRINCIPLE: Which named principle does this violate? (cite it exactly — e.g. "Temporal Decomposition", "DIP — inner layer imports outer concrete", "OCP — type-switch requires modification", "Information Leakage")
 EVIDENCE: The exact code/import/structure that proves it — cite file:line, or for structural findings the representative file and the pattern.

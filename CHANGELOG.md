@@ -4,15 +4,48 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.168
+### vibe v1.1.170
 
-Across all plugin Markdown, including eval prompts and graders, the word count is unchanged (about 0 words shorter than v1.1.167). The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, the word count is unchanged (about 0 words shorter than v1.1.169). The count excludes the generated edition.
 
 #### Fixed
 
 - ISS-15882: Find operator rulings written as Markdown headings or dated entries. Cite the matching source line and show unclassified matches separately.
 - ISS-15882: Report counts and line ranges for the remaining unread entries. Record incomplete lookups and continue launches.
 
+### vibe v1.1.169
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 96 words shorter than v1.1.168. The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15980: Check for the request plan and a session decision row before implementation, and map affected integration tests to their owning CI lanes.
+- ISS-15980: Format review advisories consistently and scope managed reviewer approvals to discovered graph reads.
+- ISS-15980: Start fleet and interactive sessions during tracker outages, keep the requested ticket as a local reference, and record an advisory for the orchestrator.
+
+### vibe-closedloop-provider v1.0.26
+
+#### Fixed
+
+- ISS-15980: Map affected integration tests to their owning CI lanes, check existing implementation paths, and report unavailable graph reads during reviews.
+
+### vibe v1.1.168
+
+Across all plugin Markdown, including eval prompts and graders, the word count is unchanged (about 0 words longer than v1.1.167). The count excludes the generated ClosedLoop edition.
+
+#### Fixed
+
+- ISS-15976: Give cloud validation routine updates 10 ms per serialized UTF-8 byte, with a 90-second minimum subject to the request's wall-time cap. On 2026-12-15, three runs took 160, 178, and 222 seconds to write a 34.5 KB update. The new rate allows about 345 seconds for that payload, with 123 seconds of margin over the slowest measurement.
+
+### code-review v3.13.3
+
+#### Fixed
+- The Bug Hunter A, Design Critic and shared reviewer prompts no longer ask for reasoning in `<thinking>` tags. Claude's safeguards read that as a request for the model's internal reasoning and stopped Bug Hunter A before it wrote findings, so the review could not finish. The checks are the same; the evidence now goes in each finding's `explanation` or `evidence`.
+
+### code-review v3.13.2
+
+#### Fixed
+- The `coverage-critic-prepare` manifest reports `diff_summary_hash`, the `signal_input_hash` content hash of the diff summary the critic is given, alongside `coverage_plan_initial_hash`, `signals_hash`, `prompt_hash`, and `available_reviewers_hash`, so the component that moved a cache key is visible.
 ### vibe v1.1.167
 
 Across all plugin Markdown, including eval prompts and graders, the word count is unchanged (about 0 words shorter than v1.1.166). The count excludes the generated ClosedLoop edition.

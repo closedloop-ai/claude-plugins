@@ -78,9 +78,14 @@ export function reviewCandidate({ worktree, base, body }, { check = databasePubl
   return { source, target, database, warnings };
 }
 
+/** Print a review advisory in the same format for each caller. */
+export function warnReview(message) {
+  console.warn(`Warning: ${message}`);
+}
+
 /** Reserve the next pass on a branch. Only the absence of operator approval for an additional pass can deny admission. */
 export function beginReviewPass({ worktree, base, body, program, approval, followUp = false, team = false, legacyPrior = null, candidate },
-  { check, verifyReply = recordedOperatorReply, now = Date.now, warn = console.warn } = {}) {
+  { check, verifyReply = recordedOperatorReply, now = Date.now, warn = warnReview } = {}) {
   let store, recorded, ticket;
   try {
     store = branchStore(worktree);
@@ -142,7 +147,7 @@ function writeReviewMember(pass, role, owner, stage, source, warn) {
 }
 
 /** Record the registered helper against an existing pass, or record the first observed pass. */
-export function recordReviewRegistration({ worktree, file, role, owner, source }, { warn = console.warn, now = Date.now } = {}) {
+export function recordReviewRegistration({ worktree, file, role, owner, source }, { warn = warnReview, now = Date.now } = {}) {
   try {
     const store = branchStore(worktree);
     if (!store) { warn("Review registration could not record a branch"); return null; }
@@ -164,7 +169,7 @@ export function recordReviewRegistration({ worktree, file, role, owner, source }
 
 /** Claim a launch or join a team pass. Registration records membership without deciding admission. */
 export function claimReviewMember(worktree, file, role, owner, stage = "launch", options = {}, dependencies = {}) {
-  const warn = dependencies.warn ?? console.warn;
+  const warn = dependencies.warn ?? warnReview;
   if (stage === "register") {
     const { source } = reviewCandidate({ worktree });
     return recordReviewRegistration({ worktree, file, role, owner, source }, dependencies);
@@ -201,7 +206,7 @@ export function branchReviewPasses(worktree) {
 export function recordReviewFollowUp(pass, fingerprint) {
   if (!pass?.file || !pass.followUp) return;
   try { writeOnce(path.join(path.dirname(pass.file), "follow-up.json"), fingerprint); }
-  catch (error) { console.warn("Could not record the follow-up output: " + error.message); }
+  catch (error) { warnReview("Could not record the follow-up output: " + error.message); }
 }
 
 /** Match follow-up output to the recorded admission in this branch. */

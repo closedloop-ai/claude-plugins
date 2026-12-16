@@ -206,6 +206,7 @@ function threadOptions(session) {
     approvalPolicy: session.options.approvalPolicy,
     sandbox: session.options.sandbox,
     serviceName: session.options.serviceName,
+    config: session.options.config,
     model: session.options.model,
   }).filter(([, value]) => value !== null && value !== undefined));
 }
@@ -285,6 +286,7 @@ export function initializeSession(options) {
       approvalPolicy: options.approvalPolicy || null,
       sandbox: options.sandbox || null,
       serviceName: options.serviceName || null,
+      ...(options.config ? { config: options.config } : {}),
       threadName: validateThreadName(options.threadName),
       model: requestedModel,
       effort: validateEffortOption(options.effort),

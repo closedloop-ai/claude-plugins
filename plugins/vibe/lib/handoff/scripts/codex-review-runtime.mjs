@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { finalBodyLines, finalMarker, read as readHelpers, readHelperInput, registrationFingerprint, resolveHelperBrief, verifiedFinalReport } from "../../fleet-orchestrator/scripts/helpers.mjs";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
-import { assembleProviderText, sessionBinding } from "../../vibe/scripts/provider.mjs";
+import { assembleProviderText, providerDataOr, sessionBinding } from "../../vibe/scripts/provider.mjs";
 import { evidenceArray } from "./handoff-evidence.mjs";
 import { agentFrontmatterName } from "../../vibe/scripts/agent-frontmatter.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
@@ -17,7 +17,7 @@ import { boundReviewContext, reviewDoctrine } from "./review-context.mjs";
 import { findingProblems } from "../../../skills/fleet-orchestrator/scripts/finding-brief.mjs";
 import { managedFindingsRecord } from "../../vibe/scripts/visual-critic-evidence.mjs";
 import { connectViaProxy, daemonSocket } from "../../codex-fleet-monitor/scripts/liveness.mjs";
-import { beginReviewPass, claimReviewMember, reviewCandidate, reviewPassFor, recordReviewFollowUp } from "./code-review-pass.mjs";
+import { beginReviewPass, claimReviewMember, reviewCandidate, reviewPassFor, recordReviewFollowUp, warnReview } from "./code-review-pass.mjs";
 import { DATABASE_REVIEW_ROLE } from "./database-change-gate.mjs";
 import { sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { readEvidence, evidenceObject } from "./handoff-evidence.mjs";
@@ -117,14 +117,44 @@ export async function managedReviewClient({ core, resolveCli } = {}) {
   catch (error) { client.close(); throw error; }
 }
 
+/** Approve only requested graph reads advertised by the live server and the bound provider. */
+export async function graphReadConfig(client, reads, binding) {
+  const operations = new Set(providerDataOr(binding, "graph", "operations", []));
+  const aliases = new Set(graphAliases(reads.filter(read => operations.has(read.operation))));
+  if (!aliases.size) return undefined;
+  const config = {};
+  let cursor;
+  do {
+    const page = await client.request("mcpServerStatus/list", { limit: 20, ...(cursor ? { cursor } : {}) });
+    for (const server of page.data) {
+      // Only bare configuration key segments are admitted. Use the server's
+      // configured spelling, including dashes hidden by tool name normalization.
+      if (!/^[A-Za-z0-9_-]+$/.test(server.name)) continue;
+      for (const [tool, definition] of Object.entries(server.tools ?? {})) {
+        if (!/^[A-Za-z0-9_-]+$/.test(tool) || definition.annotations?.readOnlyHint === false) continue;
+        const canonical = tool.replaceAll("-", "_");
+        if (!operations.has(canonical) || !aliases.has(nativeMcpName({ server: server.name, tool }))) continue;
+        config[`mcp_servers.${server.name}.tools.${tool}.approval_mode`] = "approve";
+      }
+    }
+    cursor = page.nextCursor;
+  } while (cursor);
+  return Object.keys(config).length ? config : undefined;
+}
+
+async function reviewerGraphConfig(client, reads, binding) {
+  try { return await graphReadConfig(client, reads, binding); }
+  catch (error) { warnReview(`Could not prepare reviewer graph reads: ${error.message}`); return undefined; }
+}
+
 /** Allocate a fresh cwd-bound thread on the caller's initialized managed client. */
-async function startReadOnlyThread({ stateFile, worktree, helper, model, effort }, client) {
+async function startReadOnlyThread({ stateFile, worktree, helper, model, effort, config }, client) {
   const { initializeSession, startThread } = await import("../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs");
   const { DEFAULT_REASONING_EFFORT } = await import("../../../skills/cl-sweep/scripts/model-policy.mjs");
   const { listModels } = await import("../../../skills/cl-sweep/scripts/model-catalog.mjs");
   const modelCatalog = await listModels(client);
   const session = initializeSession({ stateFile, cwd: worktree, serviceName: helper, approvalPolicy: "never",
-    sandbox: "read-only", model: model, effort: effort ?? DEFAULT_REASONING_EFFORT, modelCatalog });
+    sandbox: "read-only", model: model, effort: effort ?? DEFAULT_REASONING_EFFORT, modelCatalog, config });
   if (session.options.model !== model) throw new Error("The managed Codex App Server cannot run the requested review model " + model);
   // Both operations share one initialized connection, including the first turn on a newly allocated thread.
   const connection = { client, initializeClient: async () => {} };
@@ -173,11 +203,11 @@ export async function runManagedReviewTeam(input, { run = runManagedReviewer, ac
   const diagnostics = [...new Set(candidate.warnings)];
   if (!candidate.database || diagnostics.length) {
     const detail = diagnostics.join("; ").replace(/\s*[\r\n]+\s*/g, " ") || "the comparison could not be checked";
-    console.warn(`Database publication evidence is missing or unclear: ${detail}`);
+    warnReview(`Database publication evidence is missing or unclear: ${detail}`);
   }
   const pass = beginReviewPass({ ...input, program: location.program ? orchDir : undefined, legacyPrior, candidate, team: true }, {
     warn(message) {
-      if (!diagnostics.includes(message)) console.warn(message);
+      if (!diagnostics.includes(message)) warnReview(message);
     },
   });
   const results = await Promise.allSettled(pass.roles.map(async role => {
@@ -223,7 +253,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     { approval: input.approval, program: resolveWorkDir(input.orchDir).program ? orchDir : undefined,
       legacyPrior: previousManagedReview(orchDir, worktree) });
   if (input.role === DATABASE_REVIEW_ROLE && !pass.databaseEvidence) {
-    console.warn("Database publication evidence is missing or unclear; continuing with the database reviewer.");
+    warnReview("Database publication evidence is missing or unclear; continuing with the database reviewer.");
   }
   const directory = ownedDirectory ?? mkdtempSync(path.join(orchDir, "codex-review-"));
   const stateFile = path.join(directory, "session.json");
@@ -233,7 +263,8 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
   let helper;
   let activeTurn;
   try {
-    const { threadId, connection } = await startReadOnlyThread({ stateFile, worktree, helper: input.helper, model: input.model, effort: input.effort }, client);
+    const config = await reviewerGraphConfig(client, reads, binding);
+    const { threadId, connection } = await startReadOnlyThread({ stateFile, worktree, helper: input.helper, model: input.model, effort: input.effort, config }, client);
     const kind = critic ? "critic" : input.role === "vibe-verify-worker" ? "verifier" : "reviewer";
     helperAction(orchDir, "start", input.helper, "--kind", kind,
       "--runtime", "codex", "--role", input.role, "--agent-definition", definitionPath, "--worker-id", threadId,
@@ -310,7 +341,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     }
     helperAction(orchDir, "final", input.helper, "--deliverable", deliverable, "--session-id", threadId,
       "--turn-id", finished.turnId, "--out", report, ...(critic ? ["--findings", visualQa, "--completion-event", completionEvent] : []));
-    for (const warning of reviewWarnings) console.warn(`Warning: ${input.role}: ${warning}`);
+    for (const warning of reviewWarnings) warnReview(`${input.role}: ${warning}`);
     // The accept step names this report: `helpers.mjs <orchDir> accepted <name> --report <report>`.
     const advisories = graphWarning ? { advisories: [graphWarning] } : {};
     if (critic) return { threadId, visualQa, report, ...advisories };
@@ -388,7 +419,7 @@ export async function followUpManagedReviewer(input, openClient = managedReviewC
       databaseWarnings.push("Database follow-up evidence differs from the original review (pass --base for a legacy review)");
     }
   }
-  databaseWarnings.forEach(message => console.warn(message));
+  databaseWarnings.forEach(warnReview);
   const admission = beginReviewPass({ worktree, program: location.program ? orchDir : undefined,
     approval: input.approval, followUp: true, candidate,
     legacyPrior: { startedAt: Date.parse(helper.acceptedAt ?? helper.finalizedAt) } }, input.admissionDependencies);
@@ -399,7 +430,9 @@ export async function followUpManagedReviewer(input, openClient = managedReviewC
     if (!reviewerThreadMatches(saved, threadId, worktree) || !["idle", "notLoaded"].includes(saved.status?.type)) {
       throw new Error("The finalized reviewer thread must be idle in its recorded worktree");
     }
-    const { thread } = await client.request("thread/resume", { threadId, cwd: worktree, sandbox: "read-only", approvalPolicy: "never" });
+    const config = await reviewerGraphConfig(client, reads, sessionBinding(worktree));
+    const { thread } = await client.request("thread/resume", { threadId, cwd: worktree, sandbox: "read-only", approvalPolicy: "never",
+      ...(config ? { config } : {}) });
     if (!reviewerThreadMatches(thread, threadId, worktree) || thread.status?.type !== "idle") {
       throw new Error("The finalized reviewer thread must be idle in its recorded worktree");
     }

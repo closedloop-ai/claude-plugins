@@ -3,9 +3,10 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { codexGraphSetupProblem, managedReviewClient, observedCodexTurn, readCodexReviewTurn, readCodexTurnItems, reviewReadClient, runManagedReviewer, runManagedReviewTeam } from "./codex-review-runtime.mjs";
+import { codexGraphSetupProblem, followUpManagedReviewer, graphReadConfig, managedReviewClient, observedCodexTurn, readCodexReviewTurn, readCodexTurnItems, reviewReadClient, runManagedReviewer, runManagedReviewTeam } from "./codex-review-runtime.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
 import { branchReviewPasses } from "./code-review-pass.mjs";
+import { PROVIDER_BINDING } from "../../../skills/vibe/scripts/test-fixtures.mjs";
 import { reviewFixture } from "./codex-reviewer-test-support.mjs";
 
 test("launch and receipt clients use the bundled Codex executable for both daemon discovery and proxy", async t => {
@@ -69,6 +70,69 @@ test("a managed Codex reviewer names a graph approval refusal and the suggested 
   ] }] }, "thread-1", "turn-1");
   assert.match(codexGraphSetupProblem(runtime, ["mcp__closedloop_graph__code_symbols"]), /Approve graph reads for any follow-up checks/);
   assert.equal(codexGraphSetupProblem(runtime, ["mcp__other__code_symbols"]), null);
+});
+
+test("reviewer approvals are scoped to discovered reads of the bound graph", async () => {
+  const capability = (operation, overrides = {}) => ({
+    name: `mcp__team_graph__${operation}`, service: "graph", access: "read", operation, ...overrides,
+  });
+  const reads = [capability("code_importers"), capability("get_routing_protocol"), capability("code_symbols"),
+    capability("write_file"), capability("code_callers", { access: "write" }),
+    capability("ticket_detail", { service: "tracker" })];
+  const client = { async request(method, params) {
+    assert.equal(method, "mcpServerStatus/list");
+    if (!params.cursor) return { data: [{ name: "other-graph", tools: { code_importers: {} } }], nextCursor: "next" };
+    assert.equal(params.cursor, "next");
+    return { data: [{ name: "team-graph", tools: { code_importers: {}, "get-routing-protocol": {},
+      code_symbols: { annotations: { readOnlyHint: false } }, code_callers: {}, ticket_detail: {}, write_file: {} } }] };
+  } };
+  assert.deepEqual(await graphReadConfig(client, reads, PROVIDER_BINDING), {
+    "mcp_servers.team-graph.tools.code_importers.approval_mode": "approve",
+    "mcp_servers.team-graph.tools.get-routing-protocol.approval_mode": "approve",
+  });
+  assert.equal(await graphReadConfig(null, reads, null), undefined);
+});
+
+test("managed reviewer thread/start and thread/resume receive the discovered graph approval", async t => {
+  const provider = { ...PROVIDER_BINDING, capabilities: ["graph"] };
+  const { input, client, calls } = reviewFixture(t, { provider });
+  const original = await runManagedReviewer(input, async () => client);
+  const assertReadApproval = (params) => {
+    assert.equal(params.sandbox, "read-only");
+    assert.equal(params.approvalPolicy, "never");
+    assert.deepEqual(params.config, { "mcp_servers.test-graph.tools.code_symbols.approval_mode": "approve" });
+  };
+  assertReadApproval(calls.find(([method]) => method === "thread/start")[1]);
+
+  const approval = "Go ahead.";
+  let notify;
+  const followClient = { ...client, onNotification(handler) { notify = handler; return () => {}; },
+    async request(method, params) {
+      if (method === "thread/resume") {
+        assert.equal(params.threadId, original.threadId);
+        assertReadApproval(params);
+        return client.request("thread/read", params);
+      }
+      if (method !== "turn/start") return client.request(method, params);
+      const turn = { id: "follow-up", status: "completed" };
+      notify("item/completed", { threadId: original.threadId, turnId: turn.id,
+        item: { type: "agentMessage", phase: "final_answer", text: "Same evidence reviewed." } });
+      notify("turn/completed", { threadId: original.threadId, turn });
+      return { turn };
+    } };
+  const follow = await followUpManagedReviewer({ ...input, threadId: original.threadId, approval,
+    admissionDependencies: { verifyReply: () => ({ chat: "operator", text: approval, timestamp: new Date().toISOString() }) } },
+  async () => followClient);
+  assert.equal(follow.answer, "Same evidence reviewed.");
+});
+
+test("the managed review prints uncommitted changes as an advisory and reaches the reviewer", async t => {
+  const { input } = reviewFixture(t);
+  writeFileSync(path.join(input.worktree, "dirty.txt"), "pending source\n");
+  const warning = t.mock.method(console, "warn", () => {});
+  const reachedLauncher = new Error("reached the reviewer client");
+  await assert.rejects(runManagedReviewer(input, async () => { throw reachedLauncher; }), reachedLauncher);
+  assert.ok(warning.mock.calls.some(call => call.arguments[0] === "Warning: The review candidate includes uncommitted changes"));
 });
 
 test("native reviewer receipt refuses absent items after a completed summary", async () => {
@@ -141,7 +205,7 @@ test("a database change includes the specialist in the first team pass when publ
   assert.equal(branchReviewPasses(worktree)[0].databaseEvidence, null);
   const messages = warning.mock.calls.map(call => call.arguments[0]);
   assert.equal(messages.length, 1);
-  assert.match(messages[0], /^Database publication evidence is missing or unclear: /);
+  assert.match(messages[0], /^Warning: Database publication evidence is missing or unclear: /);
   assert.match(messages[0], /workload manifest and cost evidence.*vibe-database-evidence/);
   assert.match(messages[0], /review candidate includes uncommitted changes/i);
   assert.doesNotMatch(messages[0], /[\r\n]/);

@@ -103,6 +103,8 @@ export const MAX_WALL_MS = 100 * 60 * 1000;
 const DEFAULT_WALL_MS = MAX_WALL_MS;
 const DEFAULT_POLL_MS = 30 * 1000;
 export const COMMAND_MS = 90 * 1000;
+// A 34.5 KB routine update took up to 222 s to write. Allow about 345 s for that size.
+const VALIDATION_UPDATE_MS_PER_BYTE = 10;
 /**
  * The poll's reads and the run's update are idempotent: under load their local `claude -p` gets a longer bound and two
  * retries. `run` and `create` get neither, and `get` and `list` keep one 90 s call: the removal sweep sends `get` per
@@ -1816,9 +1818,11 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, s
 }
 
 /** Bound the update while it holds the shared routine lock and save failures separately from accepted runs. */
-function validationLaunchTransport(remote, { file, requestDigest, commit, environmentId, timeout, retryCommand }) {
+function validationLaunchTransport(remote, { file, requestDigest, commit, environmentId, maxWallMs, retryCommand }) {
   return (action, payload, options) => {
     if (action !== "update") return remote(action, payload, options);
+    const bytes = Buffer.byteLength(JSON.stringify({ action, ...payload }));
+    const timeout = Math.min(maxWallMs, Math.max(COMMAND_MS, bytes * VALIDATION_UPDATE_MS_PER_BYTE));
     try { return remote(action, payload, { ...options, timeout, retryTimeouts: false }); }
     catch (error) {
       if (error?.code !== CloudCallError.Timeout) throw error;
@@ -1921,7 +1925,7 @@ export async function validateCommit(request, options = {}) {
   const refreshed = receipt && (receipt.validationReport?.verification === "unverified" || receipt.previousValidationReport)
     ? await reopenPartialValidation(selected, digest) : false;
   const launchRemote = validationLaunchTransport(remote, { file: selected, requestDigest: digest, commit: request.commit,
-    environmentId: env.id, timeout: Math.min(COMMAND_MS, request.maxWallMs ?? DEFAULT_WALL_MS),
+    environmentId: env.id, maxWallMs: request.maxWallMs ?? DEFAULT_WALL_MS,
     retryCommand: `${command} <same request file>` });
   const resume = `${requestFile ? `run ${resumeCommand}` : `run the same ${command} again`}; its receipt ${selected} resumes this poll`;
   const readPoll = (receipt, deadline) => validationPollReader(receipt, routed, { remote, resume, sleep, now, deadline });

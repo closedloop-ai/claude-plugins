@@ -62,4 +62,4 @@ Mark each finding blocking or not under
 Then one line per area checked and found clean, and one line naming every
 check you ran yourself because the file did not cover it. Return "No proven
 findings" when that is the result. End with the Graph block
-(`../skills/vibe/references/closedloop-graph.md`).
+(`../skills/vibe/references/closedloop-graph.md`). If graph reads are unavailable, report the Graph fallback before continuing.

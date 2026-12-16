@@ -1749,6 +1749,45 @@ test('ISS-14116 a RemoteTrigger read that times out locally is retried with a lo
   assert.equal(always, 3, 'the retry is bounded');
 });
 
+/** Capture the timeout and serialized tool input at the validation transport boundary. */
+async function validationUpdate(t, { compact = false, maxWallMs } = {}) {
+  const worktree = checkout(t);
+  const request = { ...validationRequest(worktree), maxWallMs, install: 'npm ci',
+    lanes: [{ name: 'node', command: compact ? 'node --check fixture.mjs' : `node --test fixtures/${'界'.repeat(300)}.test.mjs` }],
+    ...(compact ? { resultArtifact: { branch: 'test-result', path: 'results.json' } } : {}) };
+  const stopAtUpdate = new Error('routine update captured');
+  const service = routineService();
+  const remote = (action, payload, options) => {
+    const reply = service.remote(action, payload, options);
+    if (action === 'update') throw stopAtUpdate;
+    return reply;
+  };
+  await assert.rejects(validateCommit(request, { remote, home: homeOf(worktree), executor: NO_EXECUTOR }),
+    (error) => error === stopAtUpdate);
+  const { action, payload, extra } = service.calls.find(({ action }) => action === 'update');
+  return { timeout: extra.timeout, bytes: Buffer.byteLength(JSON.stringify({ action, ...payload })) };
+}
+
+test('ISS-15976: a large routine update gets 10 ms per serialized UTF-8 byte', async (t) => {
+  const update = await validationUpdate(t);
+  assert.ok(update.bytes >= 34_500);
+  assert.equal(update.timeout, update.bytes * 10);
+});
+
+test('ISS-15976: a small routine update keeps 90 s as the payload crosses the floor', async (t) => {
+  const small = await validationUpdate(t, { compact: true });
+  const large = await validationUpdate(t);
+  assert.ok(small.bytes < 9_000 && large.bytes > 9_000, `payload sizes: ${small.bytes}, ${large.bytes}`);
+  assert.deepEqual([small.timeout, large.timeout], [90_000, large.bytes * 10]);
+});
+
+test('ISS-15976: maxWallMs caps the scaled routine update timeout', async (t) => {
+  const maxWallMs = 120_000;
+  const update = await validationUpdate(t, { maxWallMs });
+  assert.ok(update.bytes * 10 > maxWallMs);
+  assert.equal(update.timeout, maxWallMs);
+});
+
 test('a slow routine update records its failed submit while two peer validations keep their sessions', async (t) => {
   const worktree = checkout(t);
   const home = homeOf(worktree);
@@ -1757,7 +1796,7 @@ test('a slow routine update records its failed submit while two peer validations
   const oldSize = process.env[poolSize];
   process.env[poolSize] = '3';
   t.after(() => { if (oldSize === undefined) delete process.env[poolSize]; else process.env[poolSize] = oldSize; });
-  const base = validationRequest(worktree);
+  const base = { ...validationRequest(worktree), maxWallMs: 90_000 };
   const request = (branch) => ({ ...base, branch, lanes: base.lanes.slice(0, 1) });
   const peers = ['peer-a', 'peer-b'].map(request);
   const third = request('slow-update');
