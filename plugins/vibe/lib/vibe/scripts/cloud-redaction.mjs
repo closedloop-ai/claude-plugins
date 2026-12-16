@@ -34,12 +34,24 @@ export function ciSecretRedactor(...scopes) {
       }
     } catch { /* Ordinary literals and malformed URLs still use the common output redactor. */ }
   }
-  const pattern = secrets.size ? new RegExp([...secrets].sort((a, b) => b.length - a.length)
-    .map(value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : null;
+  const pattern = literalSecretPattern(secrets);
   return value => {
     const text = redactSecrets(value);
     return pattern ? text.replace(pattern, "<redacted>") : text;
   };
+}
+
+
+function literalSecretPattern(secrets) {
+  return secrets.size ? new RegExp([...secrets].sort((a, b) => b.length - a.length)
+    .map(value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : null;
+}
+
+/** Redact declared identity values even when they have no secret-like variable name or log prefix. */
+export function declaredIdentityRedactor(environment) {
+  const values = new Set(Object.values(environment).flatMap(value => value.split(/[\r\n]+/)).filter(Boolean));
+  const exact = literalSecretPattern(values);
+  return value => redactSecrets(exact ? String(value ?? "").replace(exact, "<redacted>") : value);
 }
 
 

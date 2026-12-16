@@ -16,6 +16,10 @@ const main = path.join(root, "base");
 const output = { head, base, rebuild: [], failingFirst: [] };
 const trees = [];
 const redact = ciSecretRedactor(process.env);
+const identityCases = [
+  ["plugins/vibe/lib/vibe/scripts/cloud-validation-host.test.mjs", "only the managed web suite gets the provider"],
+  ["plugins/vibe/lib/vibe/scripts/cloud-failure-window.test.mjs", "declared browser identity is redacted"],
+];
 
 function run(cwd, bin, args) {
   const result = spawnSync(bin, args, { cwd, encoding: "utf8", maxBuffer: 24 * 1024 * 1024, env: process.env });
@@ -49,7 +53,9 @@ function baselineRegressions() {
     ["plugins/vibe/skills/fleet-orchestrator/scripts/fleet-cloud-writer.test.mjs", "one cloud writer command converts"],
     ["plugins/vibe/lib/vibe/scripts/cloud-failure-window.test.mjs", "failed cloud receipt keeps the first error"],
   ];
-  for (const [file, pattern] of process.argv[2] === "diagnostics" ? cases.slice(-1) : cases) {
+  const selected = process.argv[2] === "identity" ? identityCases
+    : process.argv[2] === "diagnostics" ? cases.slice(-1) : [...cases, ...identityCases];
+  for (const [file, pattern] of selected) {
     const target = path.join(main, file);
     mkdirSync(path.dirname(target), { recursive: true });
     copyFileSync(path.join(repo, file), target);
@@ -58,6 +64,21 @@ function baselineRegressions() {
     console.log(`BASE ${file}: ${result.exit === null ? "did not complete" : `exit ${result.exit}`}`);
     if (result.exit !== 1) process.exitCode = 1;
   }
+}
+
+function identityChecks() {
+  const tests = [
+    ["managed and portable E2E contracts", build, process.execPath, ["--test", "--test-reporter=spec", "--test-name-pattern",
+      "only the managed web suite gets the provider|declared browser identity is redacted", ...identityCases.map(([file]) => file)]],
+    ["provider recipe contract", path.join(build, "tools", "vibe-closedloop-build"), "npm",
+      ["test", "--", "-t", "declares every authenticated browser input"]],
+  ];
+  output.identityChecks = tests.map(([name, cwd, command, args]) => {
+    const result = run(cwd, command, args);
+    console.log(`${name}: exit ${result.exit}`);
+    if (result.exit !== 0) process.exitCode = 1;
+    return { name, ...result };
+  });
 }
 
 function rebuild() {
@@ -124,6 +145,7 @@ function candidateTests() {
 }
 const actions = {
   integration: [rebuild, candidateTests],
+  identity: [rebuild, identityChecks, baselineRegressions],
   candidate: [candidateTests],
   diagnostics: [rebuild, baselineRegressions],
 }[process.argv[2]] ?? [rebuild, baselineRegressions];

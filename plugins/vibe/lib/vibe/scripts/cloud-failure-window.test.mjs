@@ -15,7 +15,7 @@ const marker = "[failure window truncated]";
 const firstError = "ERROR: web sign-in entry returned HTTP 400";
 const padding = "web-1 | service startup request detail ".repeat(5) + "\n";
 
-function fixture(t) {
+function fixture(t, identity = {}) {
   const { root, home, cleanup } = makeHome("cloud-failure-window-");
   t.after(cleanup);
   const worktree = path.join(root, "checkout");
@@ -30,10 +30,11 @@ function fixture(t) {
   const request = { provider: "claude", model: "fixture", branch: "main", worktree, repository, commit,
     lanes: [{ name: "web-smoke", command: "node web-smoke.mjs" }] };
   const key = createHash("sha256").update(JSON.stringify(request)).digest("hex");
-  const spec = { key, commit, repository, names: ["web-smoke"], probe: -1 };
+  const spec = { key, commit, repository, names: ["web-smoke"], probe: -1,
+    ...(Object.keys(identity).length ? { identity: { 0: Object.keys(identity) } } : {}) };
   const run = (args) => execFileSync(process.execPath, args, {
     cwd: worktree, encoding: "utf8", maxBuffer: 5 * 1024 * 1024,
-    env: { ...env, HOME: home, CLAUDE_CODE_REMOTE: "true", TEST_PASSWORD: "fixture-value-printing-by-itself" },
+    env: { ...env, HOME: home, CLAUDE_CODE_REMOTE: "true", TEST_PASSWORD: "fixture-value-printing-by-itself", ...identity },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const streams = (stdout, stderr, exitCode = 1) => {
@@ -124,4 +125,15 @@ test("passing lane keeps the existing inline record and artifact shape even if i
   assert.deepEqual(Object.keys(JSON.parse(blob)), ["version", "encoded"]);
   assert.equal(lane.passed, true);
   assert.equal(lane.failureWindow, undefined);
+});
+
+test("declared browser identity is redacted from inline receipts and published outcomes even when printed bare", (t) => {
+  const value = "browser-identity-marker@example.invalid";
+  const { inline, publish, request, streams } = fixture(t, { FIXTURE_CONTACT: value });
+  streams("the test account is " + value + "\n", "fixture rejection\n");
+  const imported = parseValidationResult(inline(), request, { managedHost: true }).lanes[0];
+  assert.equal(imported.stdoutTail, "the test account is <redacted>");
+  const { blob, lane } = publish();
+  assert.equal(lane.stdoutTail, imported.stdoutTail);
+  assert.ok(!blob.includes(value));
 });

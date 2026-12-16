@@ -774,6 +774,57 @@ test("the actor's standard environment carries no host trust, proxy or secret se
   assert.equal(env.HOME, "/home/actor");
 });
 
+test("only the managed web suite gets the provider's present identity values and its failure log is redacted", (t) => {
+  const f = fixture(t);
+  const recipes = { e2e: {
+    identityKey: "FIXTURE_LOGIN",
+    sandboxOrgIdentityKey: "FIXTURE_ORG",
+    containerIdentity: ["FIXTURE_WEB_KEY", { name: "FIXTURE_CONTACT", required: false }, "FIXTURE_UNSET", "FIXTURE_EMPTY"],
+  } };
+  const identity = {
+    FIXTURE_LOGIN: "plain password with whitespace ",
+    FIXTURE_ORG: "sandbox-org.abc",
+    FIXTURE_WEB_KEY: "publishable/fixture+key=",
+    FIXTURE_CONTACT: "operator-fixture@example.invalid",
+    FIXTURE_EMPTY: "",
+  };
+  const environment = { PATH: "/bin", CI: "1", TERM: "dumb", EXTRA_HOST_INPUT: "do-not-copy", ...identity };
+  const lanes = [
+    { name: "setup", command: "pnpm install --frozen-lockfile", prerequisite: true },
+    { name: "app-check", command: "node --version" },
+    { name: "daemon", command: "pnpm docker:ensure", container: true },
+    { name: "web-e2e", command: "pnpm e2e:containerized", container: true },
+  ];
+  const observed = new Map();
+  const condensed = [];
+  const report = runCloudHostPlan({ ...f, environment, lanes, uid: 0, gid: 0, provision: () => {},
+    contract: { data: { recipes } }, containerCommand: command => [command, []], containerResult: result => result,
+    run(command, args, options) {
+      observed.set([command, ...args].join(" "), options);
+      return command === "pnpm e2e:containerized"
+        ? { exitCode: 1, stdoutTail: "application output " + identity.FIXTURE_ORG, stderrTail: "failure " + identity.FIXTURE_LOGIN,
+          diagnosis: identity.FIXTURE_CONTACT, notRun: identity.FIXTURE_WEB_KEY }
+        : PASS;
+    },
+    onLane(result) { condensed.push(hostFailureLine(result)); },
+  });
+  const web = observed.get("pnpm e2e:containerized").env;
+  assert.deepEqual(Object.fromEntries(Object.entries(web).filter(([key]) => key.startsWith("FIXTURE_"))), identity);
+  assert.ok(!Object.hasOwn(web, "FIXTURE_UNSET"));
+  assert.ok(!Object.hasOwn(web, "EXTRA_HOST_INPUT"));
+  for (const command of ["pnpm install --frozen-lockfile", "node --version", "pnpm docker:ensure"]) {
+    const { env } = observed.get(command);
+    assert.ok(!Object.keys(env).some(key => key.startsWith("FIXTURE_") || key === "EXTRA_HOST_INPUT"));
+    assert.equal(env.TERM, "dumb");
+  }
+  assert.equal(observed.get("pnpm install --frozen-lockfile").uid, undefined);
+  assert.equal(observed.get("node --version").uid, validationHostActor({ uid: 0, gid: 0 }).uid);
+  assert.match(report.at(-1).stdoutTail, /application output <redacted>/);
+  assert.match(condensed.at(-1), /failure <redacted>/);
+  const evidence = JSON.stringify({ report, condensed });
+  for (const value of Object.values(identity).filter(Boolean)) assert.ok(!evidence.includes(value));
+});
+
 test("AC-101 root fetches the checkout's pinned pnpm into the actor's pnpm home before any lane and hands it back", (t) => {
   const f = fixture(t);
   writeFileSync(path.join(f.checkout, "package.json"), JSON.stringify({ packageManager: "pnpm@12.14.0+sha512.abc123" }));

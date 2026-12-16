@@ -19,6 +19,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { githubRepository } from "./github-remote.mjs";
+import { e2eIdentityEnvironment } from "./cloud-e2e-identity.mjs";
 import {
   boundedDiagnostic,
   boundedDiagnostics,
@@ -324,7 +325,8 @@ export function machineOutcomes(spec, directory) {
     records.push(rec);
     const evidence = { exitCode: rec.exitCode, diagnosis: rec.diagnosis, privateStreams: {} };
     const capture = index !== spec.probe && rec.exitCode !== 0
-      ? secrets : null;
+      ? [...secrets, ...Object.values(e2eIdentityEnvironment(spec.identity?.[index] ?? []))
+        .flatMap(value => value.split(/[\r\n]+/)).filter(Boolean)].sort((a, b) => b.length - a.length) : null;
     const tails = {};
     const windows = {};
     const streamTests = {};
@@ -359,15 +361,15 @@ export function machineOutcomes(spec, directory) {
     if (failedTests) testFailures["lane" + index] = failedTests;
     // This managed-runner diagnostic is more specific than named test failures in the surrounding output.
     if (capture && typeof rec.diagnosis === "string" && rec.diagnosis.startsWith("CLOUD_EXEC_FORMAT: ")) {
-      tails.stderr = boundedDiagnostic(rec.diagnosis, secrets);
+      tails.stderr = boundedDiagnostic(rec.diagnosis, capture);
     }
     if (capture && Number.isInteger(rec.seconds) && (rec.exitCode === null || rec.diagnosis?.startsWith("ETIMEDOUT:") || rec.signal)) {
       const elapsed = "Elapsed: " + (rec.elapsedLowerBound ? "at least " : "") + rec.seconds + " s";
-      tails.stderr = boundedDiagnostic([rec.signal || rec.notRun || rec.diagnosis, elapsed, tails.stderr].filter(Boolean).join("\n"), secrets);
+      tails.stderr = boundedDiagnostic([rec.signal || rec.notRun || rec.diagnosis, elapsed, tails.stderr].filter(Boolean).join("\n"), capture);
     }
     if (capture && !tails.stdout && !tails.stderr) {
       tails.stderr = boundedDiagnostic(rec.stderrTail || rec.stdoutTail || rec.notRun || rec.diagnosis ||
-        `Process exited ${rec.exitCode} without stdout or stderr`, secrets);
+        `Process exited ${rec.exitCode} without stdout or stderr`, capture);
     }
     if (Object.values(windows).some((window) => window?.marked)) {
       failureWindows["window" + index] = [windows.stdout?.text ?? "", windows.stderr?.text ?? ""];

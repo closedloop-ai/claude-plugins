@@ -16,6 +16,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - ISS-16017: Select contract tests that read changed files and include the generic guards when tests change.
 - ISS-13900: Attribute a reloaded skill to the harness that observed its load.
 - ISS-16020: Preserve the first cloud validation error and the following redacted logs in failure receipts.
+- ISS-16021: Pass the provider's declared sign-in variables to cloud E2E and redact their values from validation evidence.
 
 #### Added
 
