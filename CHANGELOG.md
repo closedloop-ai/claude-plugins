@@ -11,7 +11,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 #### Fixed
 
 - ISS-15980: Check for the request plan and a session decision row before implementation, and map affected integration tests to their owning CI lanes.
-- ISS-15980: Show uncommitted review candidates as warnings. Scope managed reviewer approvals to discovered graph reads and route adversarial reviews through the launcher that grants graph access.
+- ISS-15980: Show uncommitted review candidates as warnings. Scope managed reviewer approvals to discovered graph reads and route adversarial reviews through the launcher that grants graph access in both plugin editions.
 - ISS-15980: Require a tracker connection before starting a tracker-backed session and use the saved provider binding to identify its live ticket.
 
 ### vibe v1.1.168

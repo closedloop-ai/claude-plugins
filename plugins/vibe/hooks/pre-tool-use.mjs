@@ -18,13 +18,15 @@ import { runsE2eScript, shellSafetyGuard } from "./shell-safety-guard.mjs";
 import { conversationSkill } from "./hook-session-scope.mjs";
 import { commandSegments } from "./command-segments.mjs";
 import path from "node:path";
-import { isEntryPoint } from "../shared/plugin-roots.mjs";
+import { isEntryPoint, VIBE_PLUGIN_NAMES } from "../shared/plugin-roots.mjs";
 
+const ADVERSARIAL_REVIEWER = "vibe-adversarial-reviewer";
+const ADVERSARIAL_ROLES = new Set([ADVERSARIAL_REVIEWER,
+  ...VIBE_PLUGIN_NAMES.map(name => `${name}:${ADVERSARIAL_REVIEWER}`)]);
 
 /** Route the adversarial review through the launcher that grants discovered MCP reads. */
 function adversarialReviewRoute(event) {
-  const role = event.tool_input?.subagent_type;
-  return ["vibe-adversarial-reviewer", "vibe:vibe-adversarial-reviewer", "vibe-generic:vibe-adversarial-reviewer"].includes(role)
+  return ADVERSARIAL_ROLES.has(event.tool_input?.subagent_type)
     ? deny("Start the adversarial reviewer through skills/vibe/scripts/dist/claude-worker.mjs with the discovered graph read capabilities.")
     : null;
 }
