@@ -7340,7 +7340,7 @@ var require_dist = __commonJS({
 
 // ../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/lib/constants.js
 var require_constants = __commonJS({
-  "../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/lib/constants.js"(exports, module15) {
+  "../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/lib/constants.js"(exports, module16) {
     "use strict";
     var WIN_SLASH = "\\\\/";
     var WIN_NO_SLASH = `[^${WIN_SLASH}]`;
@@ -7411,7 +7411,7 @@ var require_constants = __commonJS({
       word: "A-Za-z0-9_",
       xdigit: "A-Fa-f0-9"
     };
-    module15.exports = {
+    module16.exports = {
       DEFAULT_MAX_EXTGLOB_RECURSION,
       MAX_LENGTH: 1024 * 64,
       POSIX_REGEX_SOURCE,
@@ -7606,7 +7606,7 @@ var require_utils = __commonJS({
 
 // ../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/lib/scan.js
 var require_scan = __commonJS({
-  "../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/lib/scan.js"(exports, module15) {
+  "../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/lib/scan.js"(exports, module16) {
     "use strict";
     var utils = require_utils();
     var {
@@ -7938,13 +7938,13 @@ var require_scan = __commonJS({
       }
       return state;
     };
-    module15.exports = scan;
+    module16.exports = scan;
   }
 });
 
 // ../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/lib/parse.js
 var require_parse = __commonJS({
-  "../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/lib/parse.js"(exports, module15) {
+  "../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/lib/parse.js"(exports, module16) {
     "use strict";
     var constants = require_constants();
     var utils = require_utils();
@@ -8953,13 +8953,13 @@ var require_parse = __commonJS({
       }
       return source;
     };
-    module15.exports = parse5;
+    module16.exports = parse5;
   }
 });
 
 // ../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/lib/picomatch.js
 var require_picomatch = __commonJS({
-  "../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/lib/picomatch.js"(exports, module15) {
+  "../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/lib/picomatch.js"(exports, module16) {
     "use strict";
     var scan = require_scan();
     var parse5 = require_parse();
@@ -9093,13 +9093,13 @@ var require_picomatch = __commonJS({
       }
     };
     picomatch4.constants = constants;
-    module15.exports = picomatch4;
+    module16.exports = picomatch4;
   }
 });
 
 // ../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/index.js
 var require_picomatch2 = __commonJS({
-  "../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/index.js"(exports, module15) {
+  "../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/picomatch/index.js"(exports, module16) {
     "use strict";
     var pico = require_picomatch();
     var utils = require_utils();
@@ -9110,7 +9110,7 @@ var require_picomatch2 = __commonJS({
       return pico(glob, options, returnState);
     }
     Object.assign(picomatch4, pico);
-    module15.exports = picomatch4;
+    module16.exports = picomatch4;
   }
 });
 
@@ -15180,8 +15180,8 @@ function builtin(expression, names) {
   if (import_typescript.default.isIdentifier(expression)) {
     const declaration2 = localDeclaration(expression);
     if (!declaration2 || !import_typescript.default.isImportSpecifier(declaration2)) return false;
-    const module15 = declaration2.parent.parent.parent;
-    return import_typescript.default.isImportDeclaration(module15) && import_typescript.default.isStringLiteral(module15.moduleSpecifier) && names.includes(module15.moduleSpecifier.text);
+    const module16 = declaration2.parent.parent.parent;
+    return import_typescript.default.isImportDeclaration(module16) && import_typescript.default.isStringLiteral(module16.moduleSpecifier) && names.includes(module16.moduleSpecifier.text);
   }
   if (!import_typescript.default.isPropertyAccessExpression(expression) || !import_typescript.default.isIdentifier(expression.expression)) return false;
   const declaration = localDeclaration(expression.expression);
@@ -15498,8 +15498,8 @@ function importedConstant(root, source, declaration, environment) {
   const name = (declaration.propertyName ?? declaration.name).text;
   for (const file of files) {
     if (!existsSync6(join7(root, file)) || !MODULE_PATH.test(file) || isPlanFile(root, file)) continue;
-    const module15 = readInputModule(root, file, environment);
-    for (const statement of module15.statements) {
+    const module16 = readInputModule(root, file, environment);
+    for (const statement of module16.statements) {
       if (!import_typescript.default.isVariableStatement(statement) || !statement.modifiers?.some((modifier) => modifier.kind === import_typescript.default.SyntaxKind.ExportKeyword) || !(statement.declarationList.flags & import_typescript.default.NodeFlags.Const)) continue;
       const item = statement.declarationList.declarations.find((item2) => import_typescript.default.isIdentifier(item2.name) && item2.name.text === name);
       if (item?.initializer) return { expression: item.initializer, file };
@@ -16129,8 +16129,8 @@ function constant(node) {
 function declares(statement, declaration) {
   return Boolean(statement && import_typescript2.default.isVariableStatement(statement) && statement.declarationList.declarations.length === 1 && statement.declarationList.declarations[0] === declaration);
 }
-function nativeCall(node, name, module15) {
-  return import_typescript2.default.isCallExpression(node) && inputCallName(node.expression) === name && inputBuiltin(node.expression, [`node:${module15}`, module15]);
+function nativeCall(node, name, module16) {
+  return import_typescript2.default.isCallExpression(node) && inputCallName(node.expression) === name && inputBuiltin(node.expression, [`node:${module16}`, module16]);
 }
 function sameIdentifier(expression, declaration) {
   return Boolean(expression && import_typescript2.default.isIdentifier(expression) && inputDeclaration(expression) === declaration);
@@ -16582,9 +16582,13 @@ import { join as join20 } from "node:path";
 // ../../plugins/vibe/skills/vibe/scripts/pre-pr-lanes-failures.mjs
 import path4 from "node:path";
 
+// vibe-core:lib/handoff/scripts/handoff-evidence.mjs
+var module14 = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
+var { MAX_EVIDENCE_BYTES, boundEvidenceReader, evidenceArray, evidenceFingerprint, evidenceObject, evidenceReaderSource, expectEvidence, readEvidence } = module14;
+
 // vibe-core:lib/vibe/scripts/cloud-outcome-artifact.mjs
-var module14 = await vibeCore("lib/vibe/scripts/cloud-outcome-artifact.mjs");
-var { ARTIFACT_MARKER, DIAGNOSTIC_BYTES, DIAGNOSTIC_LABEL, FAILURES_LABEL, FAILURES_LINE_BYTES, FAILURES_MESSAGE_BYTES, INTERRUPTED_LANE, LANE_FAILURES_LABEL, MACHINE_OUTCOMES, MISSING_RESULT_BRANCH, OUTCOMES_MARKER, OUTCOME_LOG_LIMIT, PUBLICATION_DETAIL_BYTES, PUBLICATION_MARKER, TEST_FAILURES_LABEL, artifactPointer, boundedDiagnostic, boundedDiagnostics, boundedFailureLine, boundedPlaywrightReports, boundedTestFailures, checkOutcomeArtifact, decodeOutcomes, diagnosticLine, diagnosticSecrets, encodeOutcomes, inlineOutcomeRecords, inlineTestFailureLine, laneFailureLine, logLaneCapacity, matchesOutcomePath, measuredProbeTranscript, mergeTestFailures, observeProbeLine, outcomeArtifact, outcomeArtifactTarget, outcomeDiagnosticValue, outcomeLine, outcomeRecords, outcomeTransportBytes, probeFailureLine, publicationFailure, readOutcomeReport, requireOutcomeCapacity, testFailureCollector, withCarriedFailures } = module14;
+var module15 = await vibeCore("lib/vibe/scripts/cloud-outcome-artifact.mjs");
+var { ARTIFACT_MARKER, DIAGNOSTIC_BYTES, DIAGNOSTIC_LABEL, FAILURES_LABEL, FAILURES_LINE_BYTES, FAILURES_MESSAGE_BYTES, INTERRUPTED_LANE, LANE_FAILURES_LABEL, MACHINE_OUTCOMES, MISSING_RESULT_BRANCH, OUTCOMES_MARKER, OUTCOME_LOG_LIMIT, PUBLICATION_DETAIL_BYTES, PUBLICATION_MARKER, TEST_FAILURES_LABEL, artifactPointer, boundedDiagnostic, boundedDiagnostics, boundedFailureLine, boundedPlaywrightReports, boundedTestFailures, checkOutcomeArtifact, decodeOutcomes, diagnosticLine, diagnosticSecrets, encodeOutcomes, inlineOutcomeRecords, inlineTestFailureLine, laneFailureLine, logLaneCapacity, matchesOutcomePath, measuredProbeTranscript, mergeTestFailures, observeProbeLine, outcomeArtifact, outcomeArtifactTarget, outcomeDiagnosticValue, outcomeLine, outcomeRecords, outcomeTransportBytes, probeFailureLine, publicationFailure, readOutcomeReport, requireOutcomeCapacity, testFailureCollector, withCarriedFailures } = module15;
 
 // ../../plugins/vibe/skills/vibe/scripts/pre-pr-lanes-failures.mjs
 function tapAssertions(lines, failed, root) {

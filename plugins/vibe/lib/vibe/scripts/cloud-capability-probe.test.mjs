@@ -35,7 +35,7 @@ test("ISS-14476 fixed cloud capability lane refuses caller argv and uses only th
   }
 });
 
-function fixture(t, { missingDocker = false, missingSocket = false, pullFails = false, electronFails = false, composeFails = false, root = false, electronOutput } = {}) {
+function fixture(t, { missingDocker = false, missingSocket = false, pullFails = false, pullError, electronFails = false, composeFails = false, root = false, electronOutput } = {}) {
   const home = makeHome("vibe-probe-capability-");
   t.after(home.cleanup);
   const calls = [];
@@ -60,7 +60,7 @@ function fixture(t, { missingDocker = false, missingSocket = false, pullFails = 
         return YES(args.includes("--version") ? "v43.8.4" : "Electron loaded about:blank on its virtual display");
       }
       if (args[0] === "compose") return composeFails ? NO("compose unavailable", "no plugin") : YES("Docker Compose version v5.7.1");
-      if (args.includes("hello-world") && pullFails) return NO("rate limited", "Docker Hub pull failed", 125);
+      if (args.includes("hello-world") && pullFails) return NO(pullError ?? "pull failed", "Docker Hub pull failed", 125);
       return YES(args.includes("info") ? "daemon ready" : "Hello from Docker!");
     },
   });
@@ -106,6 +106,22 @@ test("ISS-14476 missing binary or socket, image/compose failure and Xvfb failure
   assert.equal(third.defaultDriver.daemon.result, "YES");
   assert.equal(third.defaultDriver.helloWorld.exitCode, 125);
   assert.equal(third.vfsDriver.helloWorld.result, "NO");
+});
+
+test("ISS-16011 the capability probe reports registry rate limits separately from daemon readiness", async t => {
+  for (const pullError of ["toomanyrequests: unauthenticated pull limit", "registry response: HTTP 429"]) {
+    const fixtureResult = fixture(t, { pullFails: true, pullError });
+    const outcome = await fixtureResult.run();
+    for (const driver of [outcome.defaultDriver, outcome.vfsDriver]) {
+      assert.equal(driver.daemon.result, "YES");
+      assert.equal(driver.helloWorld.reason, "CLOUD_DOCKER_RATE_LIMIT_FAILED");
+      assert.equal(driver.helloWorld.exitCode, 125);
+    }
+    const line = capabilityFailureLine(outcome);
+    assert.equal((line.match(/CLOUD_DOCKER_RATE_LIMIT_FAILED/g) ?? []).length, 2);
+    const pulls = fixtureResult.calls.filter(call => call.includes("hello-world"));
+    assert.deepEqual(pulls.map(call => call.slice(-3)), [["run", "--rm", "hello-world"], ["run", "--rm", "hello-world"]]);
+  }
 });
 
 test("ISS-14476 timed-out daemon cleanup signals only the child this probe started", async () => {

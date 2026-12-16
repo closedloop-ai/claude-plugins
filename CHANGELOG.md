@@ -6,15 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.171
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 37 words shorter than v1.1.170. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 39 words shorter than v1.1.170. The count excludes the generated edition.
 
 #### Fixed
 
 - ISS-15981: Keep sibling entry-point checks in both editions, preserve the writer's predecessor instruction, and check for new blocking hooks.
 - ISS-15983: Review reactivation, replay, retries, list request budgets, rollback and missing guard keys at production entry points.
-- ISS-15983: Surface PR workflow checks the lane report misses and return completed helper reports with unexecuted remote validation identified.
+- ISS-15983: Surface PR workflow checks the lane report misses. Share failure-evidence verification across pre-PR and publication checks, and return completed helper reports with unexecuted remote validation identified.
 
 - ISS-16005: Refuse shell commands that disclose the live environment or print secret-looking variables.
+- ISS-16011: Default cloud Docker to a public mirror and report image-pull rate limits separately from daemon failures.
 
 ### vibe v1.1.170
 

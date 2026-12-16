@@ -1,7 +1,7 @@
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { committedFile } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { pathFilteredPullRequestWorkflows } from "../../vibe/scripts/dist/main-sync.mjs";
-import { verifiedMainFailureEvidence } from "../../vibe/scripts/pre-pr-lanes.mjs";
+import { verifiedMainFailureEvidence } from "../../vibe/scripts/pre-pr-lanes-failures.mjs";
 
 /**
  * A run that failed the same way on the main the session captured: the

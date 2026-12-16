@@ -1,4 +1,5 @@
 import path from "node:path";
+import { readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { testFailureCollector } from "../../../lib/vibe/scripts/cloud-outcome-artifact.mjs";
 
 /** Read complete TAP diagnostics, retaining assertion fields and omitting runner location and stack. */
@@ -199,4 +200,25 @@ export function sharedMainFailures(input) {
   const compared = compareLaneFailures(input.branch, input.main);
   if (compared.classification !== "main-preexisting") throw new Error(compared.reason);
   return compared.failures.map(({ id, assertion }) => ({ id, assertion }));
+}
+
+/** Read the log identified by the recorded lane witness. */
+export function witnessedLog(recorded) {
+  const receipt = JSON.parse(readEvidence(recorded.witness.path, recorded.witness).text);
+  return readEvidence(receipt.log.path, receipt.log).text;
+}
+
+/** Compares the exact recorded failure IDs and assertions from both lane runs. */
+export function verifiedMainFailureEvidence(record) {
+  if (!/^[a-f0-9]{40}$/.test(record?.mainSha ?? "")) return false;
+  try {
+    const compared = sharedMainFailures({ branch: record.failures, main: record.mainFailures });
+    if (record.recordedBy === "run") {
+      const fromLogs = sharedMainFailures({ branch: laneFailures(witnessedLog(record), record.comparisonRoots?.branch),
+        main: laneFailures(witnessedLog(record.mainWitness), record.comparisonRoots?.main) });
+      return matchesRecordedMainFailures(fromLogs, compared);
+    }
+    return compared.length > 0;
+  }
+  catch { return false; }
 }

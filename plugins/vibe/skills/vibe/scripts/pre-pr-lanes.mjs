@@ -131,6 +131,7 @@ import { credentialLimitation } from "./engineering-limitation.mjs";
 import { fileURLToPath } from "node:url";
 import { committedLaneDelta, qaImpactRequest, turboInputsOnly } from "../../handoff/scripts/qa-impact.mjs";
 import { repositoryLaneReportProblems } from "../../handoff/scripts/ci-job-shape.mjs";
+import { pathWorkflowProblems, workflowsAt } from "../../handoff/scripts/pr-workflow-evidence.mjs";
 import { containerizedE2eIdentityProblem } from "../../handoff/scripts/e2e-tier.mjs";
 import { targetedTestsRuling } from "../../handoff/scripts/targeted-tests-ruling.mjs";
 import { reviewRolePlan } from "../../handoff/scripts/review-impact.mjs";
@@ -138,8 +139,8 @@ import { CACHED_RESULT, cachedRecord, findReusable, laneKeyFor, Provenance } fro
 import { storyTypecheckLane } from "./story-typecheck.mjs";
 import { laneWriteRefusal, readRecords, recordsFile, storeRecords, withRecordsLock, writeRecords } from "./lane-record-store.mjs";
 export { laneWriteRefusal, readRecords };
-import { compareLaneFailures, laneFailures, matchesRecordedMainFailures, sharedMainFailures } from "./pre-pr-lanes-failures.mjs";
-export { sharedMainFailures } from "./pre-pr-lanes-failures.mjs";
+import { compareLaneFailures, laneFailures, sharedMainFailures, verifiedMainFailureEvidence, witnessedLog } from "./pre-pr-lanes-failures.mjs";
+export { sharedMainFailures, verifiedMainFailureEvidence } from "./pre-pr-lanes-failures.mjs";
 import { carryLaneCommand, observedCarrySelection, repositoryCarrySelection } from "./pre-pr-lanes-selection.mjs";
 import { E2E_SPEC, graphSelectorFor, observedGraphSelection, relativePath } from "./lane-graph.mjs";
 import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, missingE2eSpecs, RUN_ELSEWHERE } from "./e2e-requirement.mjs";
@@ -677,13 +678,12 @@ function withStoryTypecheck(values, lanes) {
 }
 
 /** Surface PR jobs whose committed commands are outside the lane report and its witnessed runs. */
-async function adviseAdditionalPrChecks(values, selected, witnessedRecords) {
+function adviseAdditionalPrChecks(values, selected, witnessedRecords) {
   const { worktree } = values;
   const { head } = selected.source;
   let base;
   try { base = targetBase(values); } catch { return; }
   try {
-    const { pathWorkflowProblems, workflowsAt } = await import("../../handoff/scripts/pr-workflow-evidence.mjs");
     const changed = readGitInventory(worktree, ["diff", "--name-only", "--no-renames", "-z", base, head, "--"]).split("\0").filter(Boolean);
     if (!changed.length) return;
     const runs = witnessedRecords.filter(record => record.head === head && sameSource(record.source, selected.source)
@@ -1021,7 +1021,7 @@ async function main(argv) {
         process.stdout.write(`WITNESS-MISMATCH-LANE ${record.command} (${problem})\n`);
       }
       const witnessedRecords = records.filter((record) => !unwitnessed.has(record));
-      await adviseAdditionalPrChecks(values, selected, witnessedRecords);
+      adviseAdditionalPrChecks(values, selected, witnessedRecords);
       const targeted = targetedLaneDecision(values, named);
       const targetedRuns = await targetedE2eCoverage(values, named, witnessedRecords, selected, undefined,
         (warning) => process.stdout.write(`${warning}\n`));
@@ -1150,28 +1150,6 @@ export function verifiedMainCommit(worktree, sha) {
   if (sha !== main.oid) throw new Error(`--main-sha ${sha} is not this clone's exact fetched ${main.ref.replace(/^refs\/remotes\//, "")} ${main.oid}; compare runs on that commit`);
   return sha;
 }
-
-function witnessedLog(recorded) {
-  const receipt = JSON.parse(readEvidence(recorded.witness.path, recorded.witness).text);
-  return readEvidence(receipt.log.path, receipt.log).text;
-}
-
-/** Compares the exact recorded failure IDs and assertions from both lane runs. */
-export function verifiedMainFailureEvidence(record) {
-  if (!COMMIT.test(record?.mainSha ?? "")) return false;
-  try {
-    const compared = sharedMainFailures({ branch: record.failures, main: record.mainFailures });
-    if (record.recordedBy === "run") {
-      const fromLogs = sharedMainFailures({ branch: laneFailures(witnessedLog(record), record.comparisonRoots?.branch),
-        main: laneFailures(witnessedLog(record.mainWitness), record.comparisonRoots?.main) });
-      return matchesRecordedMainFailures(fromLogs, compared);
-    }
-    return compared.length > 0;
-  }
-  catch { return false; }
-}
-
-
 
 /** An unparsed comparison is usable only while both failing run witnesses still verify. */
 function verifiedUnparsedMainComparison(record) {

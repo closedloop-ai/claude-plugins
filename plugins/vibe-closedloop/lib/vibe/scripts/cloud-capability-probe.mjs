@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
-import { dockerDaemonArgs } from "./cloud-docker-daemon.mjs";
+import { DOCKER_HELLO_WORLD, DOCKER_RATE_LIMIT, DOCKER_RATE_LIMIT_PATTERN, dockerDaemonArgs } from "./cloud-docker-daemon.mjs";
 import { boundedFailureLine, boundedDiagnostic, FAILURES_LINE_BYTES, diagnosticSecrets } from "./cloud-outcome-artifact.mjs";
 import { probeCloudHostRuntime, redactSecrets } from "./cloud-validation-host.mjs";
 import { runBoundedDetailed } from "../../../skills/vibe/scripts/run-bounded.mjs";
@@ -16,6 +16,7 @@ const READINESS_MS = 25_000;
 const CAPTURE_BYTES = 7000;
 const DEFAULT_DATA_PARENT = "/var/lib";
 const STEP_GRACE_MS = 30_000;
+const RATE_LIMIT = new RegExp(DOCKER_RATE_LIMIT_PATTERN, "i");
 
 function result(code, output, reason) {
   return { result: code === 0 ? "YES" : "NO", exitCode: code, output, ...(reason ? { reason } : {}) };
@@ -139,7 +140,8 @@ async function dockerDriver(driver, dir, { command, start, socketExists, wait, n
     started = healthy ? result(0, daemon.output() + readiness.output)
       : { ...fail(ended?.reason ?? readiness.reason ?? "Docker daemon readiness timed out", daemon.output() + readiness.output),
         exitCode: ended?.exitCode ?? readiness.exitCode ?? null };
-    helloWorld = healthy ? await command("docker", [...host, "run", "--rm", "hello-world"], 75) : fail("daemon did not become ready");
+    helloWorld = healthy ? await command("docker", [...host, ...DOCKER_HELLO_WORLD], 75) : fail("daemon did not become ready");
+    if (helloWorld.result === "NO" && RATE_LIMIT.test(helloWorld.output)) helloWorld = { ...helloWorld, reason: DOCKER_RATE_LIMIT };
   } finally {
     stopped = await daemon.stop();
   }
@@ -288,8 +290,9 @@ if (isEntryPoint(import.meta.url)) {
         const host = probeCloudHostRuntime(root);
         const docker = await boundedSteps(run)("docker", ["info", "--format", "{{.ServerVersion}}"], 10);
         const laneToolFailures = {};
-        const checks = { ...host.checks, ...await measureLaneTools(boundedSteps(run), laneToolFailures), docker: docker.result === "YES" && outcome.compose.result === "YES",
-          dockerBootstrap: dockerBootstrapMeasured(outcome, docker),
+        const dockerReady = dockerBootstrapMeasured(outcome, docker);
+        const checks = { ...host.checks, ...await measureLaneTools(boundedSteps(run), laneToolFailures), docker: dockerReady,
+          dockerBootstrap: dockerReady,
           display: outcome.electron.version.result === "YES" && outcome.electron.window.result === "YES" };
         process.stdout.write(`CLOUD_HOST_DETAILS ${JSON.stringify(host.details)}\n`);
         process.stdout.write(capabilityStatusLine(outcome)+"\n");
