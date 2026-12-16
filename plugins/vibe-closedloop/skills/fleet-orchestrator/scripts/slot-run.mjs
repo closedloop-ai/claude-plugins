@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, fstatSync, mkdirSync, openSync, readSync, readdirSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { processStartStatus, readProcessStart } from '../../../shared/process-identity.mjs';
+import { copyRunReports, runCommit } from '../../../lib/fleet-orchestrator/scripts/run-ledger.mjs';
 import { regularJson, writeAtomic } from '../../../lib/vibe/scripts/owned-state.mjs';
 
 const entry = fileURLToPath(import.meta.url);
@@ -18,11 +19,13 @@ function readStatus(dir, kind) {
 }
 
 /** Give the run its own process group and file descriptors before returning its ID to the caller. */
-async function start(root, command, args, label) {
+async function start(root, command, args, label, input, reports) {
   const id = randomUUID();
   const dir = join(root, id);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   mkdirSync(dir, { mode: 0o700 });
+  if (input) writeAtomic(statusFile(dir, 'input'), input);
+  if (reports) writeAtomic(statusFile(dir, 'requested-reports'), reports);
   const fd = openSync(join(dir, 'run.log'), 'wx', 0o600);
   try {
     const child = spawn(process.execPath, [entry, 'run', dir, command, ...args], {
@@ -42,10 +45,22 @@ async function run(dir, command, args) {
   try {
     const child = spawn(command, args, { stdio: 'inherit', env: { ...process.env, FLEET_SLOT_RUN_DIR: dir } });
     const [exitCode, signal] = await once(child, 'exit');
+    copySlotReports(dir);
     writeAtomic(statusFile(dir, 'result'), { status: 'finished', exitCode, signal });
   } catch (error) {
     console.error(error.message);
+    copySlotReports(dir);
     writeAtomic(statusFile(dir, 'result'), { status: 'failed', exitCode: 1 });
+  }
+}
+
+/** Snapshot requested reports before publishing terminal status. */
+function copySlotReports(dir) {
+  try {
+    const request = readStatus(dir, 'requested-reports');
+    if (request) writeAtomic(statusFile(dir, 'reports'), copyRunReports(request.cwd, request.files));
+  } catch (error) {
+    console.error(`slot-run: report collection failed (${error.code ?? 'read failed'})`);
   }
 }
 
@@ -109,19 +124,36 @@ function status(root, value, holders) {
     ?? { status: { live: 'running', dead: 'orphaned', unknown: 'unknown' }[live] };
   const coTenants = recordCoTenants(dir, owner, holders, state.status === 'running');
   const payload = readStatus(dir, 'payload');
-  console.log(JSON.stringify({ id, ...state, ...(payload ? { payload } : {}), coTenants, logTail: tail(join(dir, 'run.log')) }));
+  const input = readStatus(dir, 'input');
+  console.log(JSON.stringify({ id, ...state, ...(input ? { input } : {}), ...(payload ? { payload } : {}), coTenants, logTail: tail(join(dir, 'run.log')) }));
+}
+
+/** Return only owned reports for this exact run, independently of the console status tail. */
+function evidence(root, value) {
+  const id = resolveRunId(root, value);
+  const dir = join(root, id);
+  console.log(JSON.stringify({ log: readFileSync(join(dir, 'run.log'), 'utf8'), result: readStatus(dir, 'result'),
+    payload: readStatus(dir, 'payload'), reports: readStatus(dir, 'reports') ?? [] }));
 }
 
 const [action, root, ...rest] = process.argv.slice(2);
 const labelled = action === 'start' && rest[0] === '--label';
 const label = labelled ? rest[1] : undefined;
-const [value, ...args] = labelled ? rest.slice(2) : rest;
+const argumentsAfterLabel = labelled ? rest.slice(2) : rest;
+const described = action === 'start' && argumentsAfterLabel[0] === '--describe';
+const afterDescription = described ? argumentsAfterLabel.slice(3) : argumentsAfterLabel;
+const requested = described && afterDescription[0] === '--reports';
+const [value, ...args] = requested ? afterDescription.slice(2) : afterDescription;
 try {
-  if (action === 'start' && root && value && (!labelled || label)) await start(root, value, args, label);
+  const input = described ? { command: argumentsAfterLabel[2], commit: runCommit(argumentsAfterLabel[1]) } : undefined;
+  const reports = requested ? { cwd: argumentsAfterLabel[1], files: JSON.parse(afterDescription[1]) } : undefined;
+  if (action === 'start' && root && value && (!labelled || label)) await start(root, value, args, label, input, reports);
   else if (action === 'run' && root && value) await run(root, value, args);
   else if (action === 'status' && root && value && args.length === 0) status(root, value);
   else if (action === 'status' && root && value && args.length === 2 && args[0] === '--holders') status(root, value, args[1]);
-  else throw new Error('expected start <run-dir> [--label <owner>] <command...> or status <run-dir> <id or prefix> [--holders <holders>]');
+  else if (action === 'reports' && root && value && args.length === 0) console.log(JSON.stringify(copyRunReports(root, JSON.parse(value))));
+  else if (action === 'evidence' && root && value && args.length === 0) evidence(root, value);
+  else throw new Error('expected start <run-dir> [--label <owner>] <command...> or status|evidence <run-dir> <id or prefix>');
 } catch (error) {
   console.error(`slot-run: ${error.message}`);
   process.exitCode = 1;

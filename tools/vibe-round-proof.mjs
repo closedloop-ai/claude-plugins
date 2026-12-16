@@ -81,7 +81,45 @@ function rebuild() {
   if (words.exit !== 0 || words.stderr) process.exitCode = 1;
 }
 
-for (const action of [rebuild, baselineRegressions]) {
+/** Validate every discovered reader plus the whole Python contract lane. */
+function candidateTests() {
+  const changed = new Set(git(repo, "diff", "--name-only", base, head).split("\n"));
+  changed.add("plugins/vibe/tools/python/test_vibe_ws8_load_contract.py");
+  const names = [...new Set([...changed].map(file => path.basename(file)))].join("\n") + "\n";
+  const found = spawnSync("git", ["grep", "-lI", "-z", "-F", "-f", "-", head, "--",
+    ":(glob)**/*.test.*", ":(glob)**/*.spec.*", ":(glob)**/test_*.py", ":(glob)**/*_test.py"],
+    { cwd: repo, input: names, encoding: "utf8", maxBuffer: 12 * 1024 * 1024 });
+  if (![0, 1].includes(found.status)) throw new Error(found.stderr || "reader discovery failed");
+  const files = new Set([...changed, ...found.stdout.split("\0").filter(Boolean).map(file => file.slice(head.length + 1))]);
+  files.add("plugins/vibe/skills/fleet-orchestrator/scripts/generic.test.mjs");
+  files.add("plugins/vibe/tools/python/test_vibe_generic_scan.py");
+  const node = [...files].filter(file => /^plugins\/.*\.test\.[cm]?js$/.test(file)).sort();
+  const toolDirs = [...new Set([...files].flatMap(file => /^tools\/([^/]+)\/.*\.test\.ts$/.exec(file)?.[1] ?? []))].sort();
+  const loose = [...files].filter(file => /^tools\/.*\.test\.mjs$/.test(file)).sort();
+  output.readerFiles = [...files].filter(file => /\.test\.|\/test_[^/]+\.py$/.test(file)).sort();
+  output.candidate = [];
+  const check = (name, cwd, bin, args) => {
+    const result = run(cwd, bin, args);
+    output.candidate.push({ name, ...result });
+    console.log(`${name}: exit ${result.exit}`);
+    if (result.exit !== 0) process.exitCode = 1;
+  };
+  for (const tool of toolDirs) check(`install ${tool}`, path.join(repo, "tools", tool), "npm", ["ci"]);
+  for (let shard = 1; shard <= 3; shard++) {
+    check(`reader node ${shard}`, repo, process.execPath, ["--test", "--test-reporter=spec", `--test-shard=${shard}/3`, ...node]);
+  }
+  check("python contracts", repo, "uv", ["run", "pytest", "plugins/"]);
+  for (const tool of toolDirs) {
+    check(`test ${tool}`, path.join(repo, "tools", tool), "npm", ["test"]);
+    if (["vibe-workers", "vibe-closedloop-build"].includes(tool)) {
+      check(`typecheck ${tool}`, path.join(repo, "tools", tool), "npm", ["run", "typecheck"]);
+    }
+  }
+  if (loose.length && !toolDirs.includes("vibe-bench")) {
+    check("release smoke fixtures", repo, process.execPath, ["--test", "--test-reporter=spec", ...loose]);
+  }
+}
+for (const action of process.argv[2] === "candidate" ? [candidateTests] : [rebuild, baselineRegressions]) {
   try { action(); }
   catch (error) {
     (output.errors ??= []).push(error.message);

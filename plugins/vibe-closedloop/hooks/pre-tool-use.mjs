@@ -42,7 +42,10 @@ export const PRE_TOOL_USE_ROUTES = Object.freeze({
 export function preToolUse(event, report, _afterOutput, options) {
   const tool = event?.tool_name;
   const guards = typeof tool === "string" && Object.hasOwn(PRE_TOOL_USE_ROUTES, tool) ? PRE_TOOL_USE_ROUTES[tool] : [];
-  return applyHookOverride(event, mergeResults("PreToolUse", runGuards(guards, event, report)), options);
+  const routed = tool === "Skill" && options?.runtime ? guards.map(guard => ({
+    ...guard, run: input => guard.run(input, undefined, options.runtime),
+  })) : guards;
+  return applyHookOverride(event, mergeResults("PreToolUse", runGuards(routed, event, report)), options);
 }
 
 /** Recognize a raw per-ticket PostgreSQL/perf/seed launch, never a Docker read. */

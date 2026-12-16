@@ -16,6 +16,8 @@ import { installedProviders } from "../../vibe/scripts/provider.mjs";
 import { deferredPolicyAdvisory } from "../../vibe/scripts/policy-advisory-deferred.mjs";
 import { recordedOperatorName } from "../../vibe/scripts/session-record.mjs";
 
+import { programRunMatches } from "./run-ledger.mjs";
+
 export const LOOKUP_ACTIONS = Object.freeze(["review", "worker", "retry", "claim"]);
 export const DEFAULT_RECEIPT_MINUTES = 60;
 export const RECEIPTS_DIR = "rulings-lookups";
@@ -141,7 +143,8 @@ export function lookupRulings({ orchDir, action, target, query, cwd }) {
   if (!target?.trim() || !/^[A-Za-z0-9][A-Za-z0-9._#/-]{0,119}$/.test(target)) throw new Error("--target names one ticket or writer (letters, digits, . _ # /)");
   if (!query?.trim()) throw new Error("--query needs the words of the decision you are about to act on");
   const program = resolveWorkDir(orchDir);
-  return saveReceipt(program.dir, collectRulings(program, { action, target, query, cwd }));
+  return saveReceipt(program.dir, { ...collectRulings(program, { action, target, query, cwd }),
+    programMatches: programRunMatches(program.dir, query) });
 }
 
 /** Print cited rulings and unclassified matches, diagnostics, memory matches, and the receipt. */
@@ -159,6 +162,7 @@ export function lookupLines(receipt) {
   if (receipt.memory.status === "ok") lines.push(...receipt.memory.matches.map(({ source, line, text }) => `MEMORY ${source}:${line} ${text}`));
   else if (receipt.memory.status === "unconfigured") lines.push("MEMORY unconfigured: no provider memory query is installed");
   else lines.push(`MEMORY ${receipt.memory.status}: the repo memory lookup returned nothing usable; see the RULINGS_MEMORY_UNAVAILABLE warning`);
+  for (const { source, line, text } of receipt.programMatches ?? []) lines.push(`RUN ${source}:${line} ${text}`);
   lines.push(`receipt ${receipt.path}`);
   return lines;
 }

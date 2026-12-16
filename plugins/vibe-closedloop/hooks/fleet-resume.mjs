@@ -21,7 +21,7 @@ import { validChat } from "../lib/fleet-orchestrator/scripts/chat-binding.mjs";
 import { defaultHome, FLEET_HOME_SCRIPT, resumeLines } from "../lib/fleet-orchestrator/scripts/fleet-home.mjs";
 import { loadsSkill, readTranscript } from "./skill-transcript.mjs";
 import { readHookSkill } from "./hook-session-scope.mjs";
-import { approvedRulingSkillIds } from "../lib/fleet-orchestrator/scripts/ruling-skill-ids.mjs";
+import { readMigratedRulingSkillIds } from "../lib/fleet-orchestrator/scripts/ruling-skill-ids.mjs";
 import { vibeScriptPath, vibeSkill } from "../shared/vibe-install.mjs";
 
 const ENTRY_HEADING = /^## /m;
@@ -37,7 +37,7 @@ function ruledSkillLines(home, programDir) {
   const skills = new Map();
   for (const file of [path.join(home, "standing-rulings.md"), path.join(programDir, "rulings.md")]) {
     if (!existsSync(file)) continue;
-    for (const specified of approvedRulingSkillIds(readFileSync(file, "utf8"))) {
+    for (const specified of readMigratedRulingSkillIds(file)) {
       const name = specified.split(":").at(-1);
       if (name !== "fleet-orchestrator" && (!skills.has(name) || specified.includes(":"))) skills.set(name, specified);
     }

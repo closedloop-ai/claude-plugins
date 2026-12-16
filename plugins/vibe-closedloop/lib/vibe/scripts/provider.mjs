@@ -472,6 +472,9 @@ export function parseLeadBinding(text) {
   let value;
   try { value = JSON.parse(text); } catch { throw new Error("--lead-provider takes the JSON provider.mjs show prints"); }
   if (value?.state === ProviderState.None) return { state: ProviderState.None };
+  if (value?.state === ProviderState.Unprobed) {
+    throw new Error(`--lead-provider is unprobed. ${providerProbeProblem(value)} Rerun plugin-version.mjs check with the connection states before retrying.`);
+  }
   const valid = value?.state === ProviderState.Bound && typeof value.name === "string" && /^[a-z0-9-]+$/.test(value.name)
     && Array.isArray(value.capabilities) && value.capabilities.every((capability) => typeof capability === "string")
     && (value.root === undefined || typeof value.root === "string");

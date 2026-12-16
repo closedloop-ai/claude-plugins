@@ -99,11 +99,13 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { regularJson, writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
 
+import { missingRunFiles, RESEARCH_INDEX, RUN_LEDGER } from "./run-ledger.mjs";
+
 export const REUSABLE = ["config.env", "standing-rulings.md", "lessons.md", "handover.md", "context-guard.json", "current", "programs"];
 const PROGRAM_DIRS = ["sessions", "prompts", "requests", "findings", "evidence"];
-const PROGRAM_FILES = ["resume-log.md", "rulings.md", "attention.md"];
+const PROGRAM_FILES = ["resume-log.md", "rulings.md", "attention.md", RUN_LEDGER, RESEARCH_INDEX];
 /** The program files a new chat's reading list rereads, in reading order. */
-export const PROGRAM_READING = Object.freeze(["rulings.md", "attention.md", "resume-log.md", "board.md"]);
+export const PROGRAM_READING = Object.freeze(["rulings.md", "attention.md", "resume-log.md", "board.md", RUN_LEDGER, RESEARCH_INDEX]);
 export const Shape = Object.freeze({ NoWriter: "no-writer", OneWriter: "one-writer", Fleet: "fleet" });
 const SHAPE_NOTES = Object.freeze({
   [Shape.NoWriter]: "nobody writes code; the resume log, rulings, research and evidence rules apply, the board, watcher, slots, QA and merge sections do not",
@@ -230,7 +232,7 @@ export function resumeLines(home, { env = process.env, chat = commandChat(env), 
   for (const name of PROGRAM_READING) {
     if (existsSync(path.join(resolved.dir, name))) lines.push(`READ ${path.join(resolved.dir, name)}`);
   }
-  lines.push(...relaunchLines(resolved.dir));
+  lines.push(...missingRunFiles(resolved.dir, handover), ...relaunchLines(resolved.dir));
   const pid = Number(readOr(path.join(resolved.dir, "watch.lock", "pid"), "").trim());
   if (pid > 1 && alive(pid)) lines.push(`WATCHER-LIVE ${pid}: the previous chat still watches; stop its watcher there, then arm yours`);
   return lines;
