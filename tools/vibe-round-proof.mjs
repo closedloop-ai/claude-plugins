@@ -39,22 +39,34 @@ function baselineRegressions() {
   checkout(main, base);
   const cases = [
     ["plugins/vibe/skills/vibe/scripts/session-branch-lifecycle.test.mjs", "new reports required options together"],
+    ["plugins/vibe/lib/vibe/scripts/provider.test.mjs", "an unprobed lead binding names the version check"],
     ["plugins/vibe/skills/fleet-orchestrator/scripts/fleet-remote-transaction.test.mjs", "remote writer option rejected before thread creation"],
+    ["plugins/vibe/skills/fleet-orchestrator/scripts/fleet.test.mjs", "a remote new writer refuses an existing worktree"],
     ["plugins/vibe/skills/fleet-orchestrator/scripts/fleet.test.mjs", "heavy-slot completion logs both outcomes"],
+    ["plugins/vibe/lib/vibe/scripts/cloud-worker.test.mjs", "a validate request starts a Claude session bound"],
     ["plugins/vibe/lib/fleet-orchestrator/scripts/fleet-home.test.mjs", "start and resume surface the run ledger"],
     ["plugins/vibe/lib/fleet-orchestrator/scripts/helpers-receipt-hardening.test.mjs", "research helper final and acceptance"],
     ["plugins/vibe/lib/fleet-orchestrator/scripts/rulings-lookup.test.mjs", "keyword lookup cites the run ledger"],
     ["plugins/vibe/lib/fleet-orchestrator/scripts/experiment-brief.test.mjs", "ordinary briefs cannot claim experiment search evidence"],
+    ["plugins/vibe/skills/fleet-orchestrator/scripts/board.test.mjs", "board delivery computes explicit experiment searches"],
+    ["plugins/vibe/skills/fleet-orchestrator/scripts/codex-session.test.mjs", "steering an explicit experiment sends genuine zero counts"],
+    ["plugins/vibe/skills/fleet-orchestrator/scripts/codex-session-recovery.test.mjs", "a fresh fleet thread accepts plain prose"],
     ["plugins/vibe/skills/fleet-orchestrator/scripts/claude-session.test.mjs", "Claude fleet dispatch gets real experiment counts"],
     ["plugins/vibe/hooks/fleet-resume.test.mjs", "compaction migrates active rulings"],
+    ["plugins/vibe/skills/vibe/scripts/session-questions.test.mjs", "a verified operator reply preserves its wording"],
     ["plugins/vibe/skills/vibe/scripts/changed-test-selection.test.mjs", "pre-PR adds instruction readers"],
     ["plugins/vibe/skills/vibe/scripts/plugin-version.test.mjs", "reloaded Skill tool uses Claude hook provenance"],
     ["plugins/vibe/skills/fleet-orchestrator/scripts/writer-placement.test.mjs", "fleet launch records all brief tickets"],
+    ["plugins/vibe/skills/fleet-orchestrator/scripts/writer-placement.test.mjs", "the fleet skill declares placement as the writer default"],
     ["plugins/vibe/skills/fleet-orchestrator/scripts/fleet-cloud-writer.test.mjs", "one cloud writer command converts"],
+    ["plugins/vibe/lib/vibe/scripts/cloud-worker.test.mjs", "start-only records one cloud writer"],
     ["plugins/vibe/lib/vibe/scripts/cloud-failure-window.test.mjs", "failed cloud receipt keeps the first error"],
   ];
-  const selected = process.argv[2] === "identity" ? identityCases
-    : process.argv[2] === "diagnostics" ? cases.slice(-1) : [...cases, ...identityCases];
+  const selected = {
+    identity: identityCases,
+    diagnostics: cases.slice(-1),
+    criteria: cases.slice(0, -1),
+  }[process.argv[2]] ?? [...cases, ...identityCases];
   for (const [file, pattern] of selected) {
     const target = path.join(main, file);
     mkdirSync(path.dirname(target), { recursive: true });
@@ -63,6 +75,12 @@ function baselineRegressions() {
     output.failingFirst.push({ file, pattern, ...result });
     console.log(`BASE ${file}: ${result.exit === null ? "did not complete" : `exit ${result.exit}`}`);
     if (result.exit !== 1) process.exitCode = 1;
+    if (process.argv[2] === "criteria") {
+      const headResult = run(repo, process.execPath, ["--test", "--test-reporter=spec", "--test-name-pattern", pattern, file]);
+      (output.acceptance ??= []).push({ file, pattern, ...headResult });
+      console.log(`HEAD ${file}: exit ${headResult.exit}`);
+      if (headResult.exit !== 0) process.exitCode = 1;
+    }
   }
 }
 
@@ -146,6 +164,7 @@ function candidateTests() {
 const actions = {
   integration: [rebuild, candidateTests],
   identity: [rebuild, identityChecks, baselineRegressions],
+  criteria: [baselineRegressions],
   candidate: [candidateTests],
   diagnostics: [rebuild, baselineRegressions],
 }[process.argv[2]] ?? [rebuild, baselineRegressions];

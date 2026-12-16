@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  assembleProviderText, bindForRepository, boundWith, Capability, installedProviders, knownProviderContracts, probeProvider, providerBlock, providerCandidate, providerData,
+  assembleProviderText, bindForRepository, boundWith, Capability, installedProviders, knownProviderContracts, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerData,
   providerDataOr, providerPath, ProviderBroken, ProviderState, ProviderUnavailable, readContract, recordedBinding, ticketReference,
 } from "./provider.mjs";
 
@@ -500,6 +500,11 @@ test("an unprobed binding is never generic: provider reads and scripts stop with
   const run = spawnSync(process.execPath, [script, "--worktree", repo, "--base", "HEAD"], { encoding: "utf8", cwd: home,
     env: { ...process.env, HOME: home, CLAUDE_CODE_SESSION_ID: "chat-b", CODEX_THREAD_ID: "" } });
   assert.deepEqual([run.status, run.stdout], [4, `provider-broken: ${rerun}\n`], run.stderr);
+});
+
+test("an unprobed lead binding names the version check and its connection states", () => {
+  const binding = JSON.stringify({ state: ProviderState.Unprobed, name: "acme-provider", capabilities: [] });
+  assert.throws(() => parseLeadBinding(binding), /--lead-provider is unprobed.*plugin-version\.mjs check with the connection states/);
 });
 
 test("a provider built into vibe binds from vibe's own folder, and only there may a contract lack its own manifest", (t) => {
