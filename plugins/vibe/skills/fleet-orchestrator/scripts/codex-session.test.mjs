@@ -533,6 +533,7 @@ test("steering an explicit experiment sends genuine zero counts to the active tu
   const delivered = active.calls.find(({ method }) => method === "turn/steer").params.input[0].text;
   assert.match(delivered, /rulings completed: 0 matches; ledger completed: 0 matches/);
   assert.doesNotMatch(delivered, /fabricated counts/);
+  assert.match(readFileSync(join(dir, "experiments.md"), "utf8"), /codex-session\.mjs steer --experiment \| rulings=0, ledger=0/);
 });
 
 test('steer targets the active turn and refuses when no turn is running', async () => {

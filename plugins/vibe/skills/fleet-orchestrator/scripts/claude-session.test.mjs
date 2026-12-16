@@ -227,5 +227,5 @@ test("Claude fleet dispatch gets real experiment counts and leaves incomplete se
   await waitFor(() => f.claudeCalls().length === 2);
   assert.match(f.claudeCalls()[1].input, /Experiment dispatch unavailable/);
   writeFileSync(f.gate, "");
-  await waitFor(() => ["complete", "missing"].every(name => exitRecords(f, join(f.orch, "sessions"), name) === 1));
+  await waitFor(() => ["complete", "missing"].every(name => exitRecords(join(f.orch, "sessions"), name) === 1));
 });

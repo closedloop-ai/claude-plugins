@@ -363,7 +363,7 @@ test('a validate request starts a Claude session bound to the branch and the exa
   const worktree = checkout(t);
   const request = validationRequest(worktree);
   const { calls, remote } = fakeRemote(machineTestReport(request,[0,1]));
-  const program = mkdtempSync(path.join(os.tmpdir(), "validation-program-"));
+  const program = mkdtempSync(path.join(tmpdir(), "validation-program-"));
   t.after(() => rmSync(program, { recursive: true, force: true }));
   const result = await validateCommit(request, { remote, sleep: async () => {}, home: homeOf(worktree), program });
   const runs = readFileSync(path.join(program, "experiments.md"), "utf8");

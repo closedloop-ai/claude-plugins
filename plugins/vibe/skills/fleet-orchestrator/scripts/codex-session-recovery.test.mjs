@@ -1130,6 +1130,7 @@ test("a fresh fleet thread accepts plain prose, records a new ticket, and archiv
   await run(client, options, f.lockDirs);
   assert.match(text, /^Resume work in the existing session\./);
   assert.match(text, /rulings completed: 0 matches; ledger completed: 0 matches/);
+  assert.match(readFileSync(join(f.dir, "experiments.md"), "utf8"), /codex-session\.mjs fresh --experiment \| rulings=0, ledger=0/);
   assert.match(text, /same operator's fleet orchestrator \(orchestrator\)/);
   assert.match(text, /Program: example\b/);
   assert.match(text, /Configured remote host: fixture-box\b/);
