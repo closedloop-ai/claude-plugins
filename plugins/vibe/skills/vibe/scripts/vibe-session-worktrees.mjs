@@ -86,7 +86,7 @@ export function createSessionWorktreeCommands(values, requireOption) {
   return {
     resolveRepo: () => resolveRepo(values),
     listSessions,
-    newSession: (options) => newSession(values, requireOption, options),
+    newSession: (options) => newSession(values, options),
     touchSession: () => touchSession(values, requireOption),
     repairMode: () => repairMode(requireOption("worktree"), requireMode(requireOption("mode"))),
     stopSession: () => stopSession(requireOption),
@@ -230,21 +230,36 @@ function compareLastActive(a, b) {
   return a.slug.localeCompare(b.slug);
 }
 
-async function newSession(values, requireOption, { prototype = false } = {}) {
+async function newSession(values, { prototype = false } = {}) {
   const adopting = values["adopt-branch"];
-  if (adopting && (prototype || values.recover || !values.ticket)) throw new Error("Adoption requires a ticket and a non-prototype session.");
-  const slug = requireOption("slug");
-  const summary = requireOption("summary");
+  const { slug, summary } = values;
+  let branch = `${BRANCH_PREFIX}${slug}`;
+  if (adopting && slug && adopting !== branch) {
+    throw new Error(`Adoption requires the branch to match the session slug: ${branch}. Use pr-takeover for a branch with a pull request. Otherwise add the branch at .claude/worktrees/vibe-${slug} with git worktree add, then run vibe-sessions.mjs new --recover --worktree <path>.`);
+  }
+  const startup = readStartupRecord(conversationId());
+  const initialBinding = startup?.provider ?? sessionBinding(null);
+  const trackerOperator = initialBinding?.state === ProviderState.Bound && initialBinding.capabilities?.includes("tickets");
+  const required = ["slug", "summary"];
+  if (adopting) required.push("ticket");
+  if (values.recover) required.push("worktree");
+  if (trackerOperator || ["operator-id", "operator-email", "operator-name"].some(name => values[name] !== undefined)) {
+    required.push("operator-id", "operator-email");
+  }
+  const missing = required.filter(name => !values[name]);
+  if (missing.length) {
+    const context = adopting ? "Adoption requires a ticket and a non-prototype session. " : "";
+    throw new Error(`${context}Missing required options: ${missing.map(name => `--${name}`).join(", ")}.`);
+  }
+  if (adopting && (prototype || values.recover)) throw new Error("Adoption requires a ticket and a non-prototype session.");
   if (prototype && (values.mode || !/^[a-z]/.test(slug))) {
     throw new Error("A prototype slug must start with a letter and has no seeded or blank mode.");
   }
-  const startup = readStartupRecord(conversationId());
   const versionProblem = blockingProblem(startup);
   if (versionProblem) {
     policyAdvisory({ code: "SESSION_VERSION_UNCHOSEN", found: `session ${slug} starts while ${versionProblem}`,
       suggest: "ask the person and record the answer with plugin-version.mjs choose; the session does not carry this check's record" });
   }
-  const initialBinding = startup?.provider ?? sessionBinding(null);
   const unprobed = initialBinding?.state === ProviderState.Unprobed;
   if (!SLUG_PATTERN.test(slug) || slug.length > MAX_SLUG_LENGTH) {
     throw new Error(
@@ -260,8 +275,6 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
       suggest: "run plugin-version.mjs check with the connection states; this session records no provider and reads as generic" });
   }
   const givenOperator = operatorFromArgs(values, { required: false });
-  let branch = `${BRANCH_PREFIX}${slug}`;
-  if (adopting && adopting !== branch) throw new Error(`Adoption requires the branch to match the session slug: ${branch}.`);
   const operator = givenOperator ?? operatorFromArgs(values, { required: true, cwd: repo, binding: startBinding });
   const worktree = path.join(git(repo, ["rev-parse", "--show-toplevel"]), WORKTREE_DIR, worktreeName);
   const base = baseBranch(repo);

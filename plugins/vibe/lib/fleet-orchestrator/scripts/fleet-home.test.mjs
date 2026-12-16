@@ -1335,3 +1335,22 @@ test('close names the program it closed, for the chat that owns it and for a hom
   startProgram(home, 'iss-2', 'one-writer', { env, chat: null });
   assert.equal(closeProgram(home, { env, chat: null }), `closed iss-2 in ${home}`);
 });
+
+test('start and resume surface the run ledger, research index and each dead handover or evidence link', t => {
+  const home = path.join(tempRoot(t), 'fleet');
+  assert.equal(run(['start', 'sample', '--shape', 'no-writer', '--home', home]).status, 0);
+  const dir = path.join(home, 'programs', 'sample');
+  assert.equal(readFileSync(path.join(dir, 'experiments.md'), 'utf8'), '');
+  assert.equal(readFileSync(path.join(dir, 'research.md'), 'utf8'), '');
+  writeFileSync(path.join(dir, 'handover.md'), 'READ research.md\nOpen `findings/missing.md` and [notes](notes.md).\n');
+  writeFileSync(path.join(dir, 'experiments.md'), '- [report](evidence/missing.json) and [same report](evidence/missing.json)\n');
+  const resumed = run(['resume', '--home', home]);
+  assert.equal(resumed.status, 0);
+  assert.match(resumed.stdout, /READ .*\/experiments\.md/);
+  assert.match(resumed.stdout, /READ .*\/research\.md/);
+  assert.deepEqual(resumed.stdout.split('\n').filter(line => line.startsWith('WARNING missing')), [
+    'WARNING missing notes.md (from handover.md)',
+    'WARNING missing findings/missing.md (from handover.md)',
+    'WARNING missing evidence/missing.json (from experiments.md)',
+  ]);
+});

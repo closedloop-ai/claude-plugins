@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -153,4 +153,22 @@ test("compaction follows recorded skill IDs and legacy rulings can be migrated w
   assert.match(context, /Invoke the program's `review-kit:chosen-review` skill again/);
   assert.match(context, /Invoke the program's `old-review` skill again/);
   assert.doesNotMatch(context, /\$retired-review|\$fake-review/);
+});
+
+
+test("compaction migrates active rulings, then re-invokes only recorded IDs", t => {
+  const { home, program, transcript } = fleetHome(t);
+  const file = path.join(program, "rulings.md");
+  const legacy = "- Ruling 2026-12-07 (operator message): Use $prior-review.\n";
+  writeFileSync(file, legacy);
+  const resume = () => fleetResume({ source: "compact", transcript_path: transcript }, { FLEET_HOME: home }).context;
+  assert.match(resume(), /Invoke the program's `prior-review` skill again/);
+  const saved = readFileSync(file, "utf8");
+  assert.ok(saved.startsWith(legacy));
+  assert.match(saved, /vibe-skill-ids-for: [a-f0-9]+ \["prior-review"\]/);
+  writeFileSync(file, saved + '- Ruling 2026-12-08 (operator message): Use $unrecorded-review.\n'
+    + '- Ruling 2026-12-08 (operator message): Follow the approved review practice.\n'
+    + '<!-- vibe-skill-ids: ["review-kit:approved"] -->\n');
+  assert.doesNotMatch(resume(), /Invoke the program's `unrecorded-review` skill again/);
+  assert.match(resume(), /Invoke the program's `review-kit:approved` skill again/);
 });

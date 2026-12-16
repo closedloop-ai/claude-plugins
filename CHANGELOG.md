@@ -4,6 +4,22 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.172
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 170 words shorter than v1.1.171. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16016: Report missing writer options together, explain how to adopt or recover a branch, and clear remote ownership markers after a confirmed pre-start rejection.
+- ISS-15994: Keep completed runs, research and copied evidence in one searchable program ledger and warn about missing handover files.
+- ISS-15236: Dispatch experiments explicitly using recorded search results and restore approved skill IDs after compaction.
+- ISS-16017: Select contract tests that read changed files and include the generic guards when tests change.
+- ISS-13900: Attribute a reloaded skill to the harness that observed its load.
+
+#### Added
+
+- ISS-16018: Record placement on writer launch, start eligible cloud writers from the same fleet brief, and report laptop writers whose placement calls for the cloud.
+
 ### vibe v1.1.171
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 5 words shorter than v1.1.170. The count excludes the generated edition.

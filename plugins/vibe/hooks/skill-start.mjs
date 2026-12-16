@@ -15,16 +15,15 @@ const PROMPT_SKILL = {
 const CONVERSATION = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 /** Record a Skill tool launch without gating subsequent work. */
-export function observeSkillStart(event, home) {
-  recordHookSkill(event?.session_id, event?.tool_input?.skill, home, new Date(), hookRuntime(event), eventCwd(event));
+export function observeSkillStart(event, home, runtime = hookRuntime(event)) {
+  recordHookSkill(event?.session_id, event?.tool_input?.skill, home, new Date(), runtime, eventCwd(event));
   return null;
 }
 
 /** Record the skill named at the start of a prompt. */
-export function observeSkillPrompt(event, home) {
+export function observeSkillPrompt(event, home, runtime = hookRuntime(event)) {
   if (!CONVERSATION.test(event?.session_id ?? "")) return null;
   const prompt = String(event?.prompt ?? "");
-  const runtime = hookRuntime(event);
   const cwd = eventCwd(event);
   const name = PROMPT_SKILL[runtime].exec(prompt)?.[1];
   if (!name) return null;

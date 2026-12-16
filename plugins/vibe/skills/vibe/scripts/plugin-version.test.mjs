@@ -1,6 +1,6 @@
 import { localMarketplaceProblem } from "./plugin-version.mjs";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1042,4 +1042,39 @@ test("ISS-15204 remote update reports one failed harness and still verifies the 
   assert.match(result.harnesses[1].reason, /marketplace upgrade.*failed/);
   assert.equal(codex.state().calls.filter((call) => call === "plugin marketplace upgrade closedloop-ai").length, 1);
   assert.ok(result.harnesses[1].reason.includes(`To retry, run \`${result.commands.find((command) => command.includes("marketplace upgrade"))}\``));
+});
+
+
+test("a reloaded Skill tool uses Claude hook provenance even when the event contains a model field", async t => {
+  const { root, home, bin } = sandbox(t);
+  const actor = "claude-reload";
+  const env = { CLAUDE_CODE_SESSION_ID: actor, CODEX_THREAD_ID: "" };
+  const state = path.join(root, "plugin-version.json");
+  const expected = loadedSkillEvidence(actor, "claude", PLUGIN_ROOT, "fleet-orchestrator", LoadBasis.HookObserved);
+  const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe", version: expected.version }] });
+  const command = ["loaded", "--runtime", "claude", "--state", state, "--claude", claude.file];
+  const scope = path.join(home, ".vibe-hook-scope", `${actor}.json`);
+  mkdirSync(path.dirname(scope), { recursive: true });
+  writeFileSync(scope, JSON.stringify({ sessionId: actor, skill: "fleet-orchestrator", activated: true,
+    loadedSkill: { ...expected, runtime: "codex" } }));
+  assert.match((await run(home, command, env)).result.error, /has not observed this actor loading/);
+
+  const runtime = new URL("../../../hooks/runtime.mjs", import.meta.url).href;
+  const entry = `import {readFileSync} from "node:fs"; import {runHook} from ${JSON.stringify(runtime)};
+    const input = JSON.parse(readFileSync(0, "utf8"));
+    await runHook({ event:"PreToolUse", input, core:{runtime:"claude"} });`;
+  const event = (tool, tool_input) => spawnSync(process.execPath, ["--input-type=module", "-e", entry], {
+    encoding: "utf8", env: { ...env, HOME: home, PATH: SYSTEM_PATH },
+    input: JSON.stringify({ hook_event_name: "PreToolUse", session_id: actor, cwd: root, model: "fixture-model", tool_name: tool, tool_input }),
+  });
+  const read = event("Read", { file_path: path.join(PLUGIN_ROOT, expected.definition) });
+  assert.equal(read.status, 0, read.stderr);
+  assert.match((await run(home, command, env)).result.error, /has not observed this actor loading/);
+
+  const skill = event("Skill", { skill: "vibe:fleet-orchestrator" });
+  assert.equal(skill.status, 0, skill.stderr);
+  const observed = await run(home, command, env);
+  assert.equal(observed.code, 0, observed.result.error);
+  assert.deepEqual(observed.result.loadedSkill, expected);
+  assert.deepEqual(JSON.parse(readFileSync(state, "utf8")).loadedSkill, expected);
 });

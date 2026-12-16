@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { fencedLineRanges, markdownTextBlocks } from "../../vibe/scripts/markdown-blocks.mjs";
 import { isAgentAttribution, readOperatorRuling } from "../../../skills/handoff/scripts/rulings-check.mjs";
+import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
+import path from "node:path";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const PROGRAM_RULING = /^\s*[-*]\s+Ruling \d{4}-\d{2}-\d{2} \(((?:operator message|AskUserQuestion|ticket)(?:: [^)]*)?)\):\s+(.+)$/i;
@@ -89,26 +91,54 @@ function capturedIds(lines) {
   return records;
 }
 
-/** Read approved IDs first. Unannotated legacy records remain readable during migration. */
+/** Read only approved metadata. Human-readable ruling prose is not dispatch input. */
 export function* approvedRulingSkillIds(source) {
   const lines = source.split(/\r\n|\n|\r/);
   const captured = capturedIds(lines);
   for (const record of operatorRecords(source, lines)) {
-    yield* captured.get(rulingKey(record.raw)) ?? recordedIds(lines[record.line + 1]) ?? legacyIds(record);
+    yield* captured.get(rulingKey(record.raw)) ?? recordedIds(lines[record.line + 1]) ?? [];
   }
 }
 
 /** Append structured IDs for a verified answer. The key keeps the receipt tied to that exact ruling across appends. */
-export function captureRulingSkillIds(file, lineNumber, answer) {
+export function captureRulingSkillIds(file, lineNumber, answer, ids = []) {
   const lines = readFileSync(file, "utf8").split(/\r\n|\n|\r/);
   const entry = lines[lineNumber - 1];
   const record = entry && operatorRecords(entry, [entry]).next().value;
   if (!record || readOperatorRuling(entry).ruling?.quote !== answer) return;
-  const ids = legacyIds(record);
-  if (!ids.length) return;
+  const approved = [...new Set(ids)].filter(id => QUALIFIED_ID.test(id));
+  if (!approved.length) return;
   const key = rulingKey(entry);
   if (capturedIds(lines).has(key)) return;
-  appendFileSync(file, `\n<!-- vibe-skill-ids-for: ${key} ${JSON.stringify(ids)} -->\n`);
+  appendFileSync(file, `\n<!-- vibe-skill-ids-for: ${key} ${JSON.stringify(approved)} -->\n`);
+}
+
+const MIGRATED = "<!-- vibe-skill-ids-migrated: 1 -->";
+
+/** Migrate active legacy rulings once, preserving original lines and existing approvals. */
+export function readMigratedRulingSkillIds(file) {
+  let source;
+  try {
+    source = readFileSync(file, "utf8");
+    const lines = source.split(/\r\n|\n|\r/);
+    if (!lines.includes(MIGRATED)) {
+      const captured = capturedIds(lines);
+      const entries = [...operatorRecords(source, lines)].flatMap(record => {
+        const key = rulingKey(record.raw);
+        if (captured.has(key) || recordedIds(lines[record.line + 1]) !== null) return [];
+        const ids = legacyIds(record);
+        return ids.length ? [`<!-- vibe-skill-ids-for: ${key} ${JSON.stringify(ids)} -->`] : [];
+      });
+      const tail = ["", ...entries, MIGRATED, ""].join("\n");
+      appendFileSync(file, tail);
+      source += tail;
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") policyAdvisory({ code: "RULING_SKILLS_MIGRATION", directory: path.dirname(file),
+      found: `Could not migrate ${path.basename(file)} (${error.code ?? "read or write failed"})`,
+      suggest: "restore file access and resume to complete the skill ID migration" });
+  }
+  return approvedRulingSkillIds(source ?? "");
 }
 
 function skillIdsMarker(ids) {

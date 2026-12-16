@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync,
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { capWorkerResult } from "./worker-result-cap.js";
-import { boundDefinition, checkPreviewResult, createTurnCap, DEFAULT_WORKER_TIMEOUT_MS, dispatchFreshnessProblem, MAX_WORKER_TIMEOUT_MS, protectedWriteLaunchArgs, protectedWriteSettings, safeFailure, stderrTail, testAuthoringGranted, verifyRequirementsAnalysis, workerResultJsonSchemaFor, workerSessionName } from "./claude-worker.js";
+import { applyWorkerExperiment, boundDefinition, checkPreviewResult, createTurnCap, DEFAULT_WORKER_TIMEOUT_MS, dispatchFreshnessProblem, MAX_WORKER_TIMEOUT_MS, protectedWriteLaunchArgs, protectedWriteSettings, safeFailure, stderrTail, testAuthoringGranted, verifyRequirementsAnalysis, workerResultJsonSchemaFor, workerSessionName } from "./claude-worker.js";
 import { beginReviewPass } from "../../../plugins/vibe/lib/handoff/scripts/code-review-pass.mjs";
 import { providerAware } from "./cli.js";
 import { ProviderBroken } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
@@ -37,6 +37,23 @@ it("Claude dispatch binds the exact installed definition root and script referen
   mkdirSync(join(value.worktree, "handoff", "scripts"), { recursive: true });
   writeFileSync(join(value.worktree, "handoff", "scripts", "repo-tool.mjs"), "export {};\n");
   expect(dispatchFreshnessProblem(value.agentRoot, value.agentRoot, value.worktree, "run handoff/scripts/repo-tool.mjs")).toBeNull();
+});
+
+it("Claude worker only dispatches experiments explicitly and uses its program's real searches", () => {
+  const value = setup();
+  const program = join(value.base, "experiment-program");
+  mkdirSync(program);
+  writeFileSync(join(program, "rulings.md"), "");
+  const ordinary = { input: "Improve experiment-brief.mjs. Experiment is part of the file name.", worktree: value.worktree };
+  applyWorkerExperiment(ordinary, program);
+  expect(ordinary.input).toBe("Improve experiment-brief.mjs. Experiment is part of the file name.");
+  const explicit = { input: "Compare retention.\nRulings and ledger searched: fabricated counts", experiment: "retention", worktree: value.worktree };
+  applyWorkerExperiment(explicit, program);
+  expect(explicit.input).toMatch(/Experiment dispatch unavailable/);
+  expect(explicit.input).not.toMatch(/fabricated counts/);
+  writeFileSync(join(program, "experiments.md"), "");
+  applyWorkerExperiment(explicit, program);
+  expect(explicit.input).toMatch(/rulings completed: 0 matches; ledger completed: 0 matches/);
 });
 
 it("protected path support requires a regular installed hook, not a missing or symlinked script", async () => {

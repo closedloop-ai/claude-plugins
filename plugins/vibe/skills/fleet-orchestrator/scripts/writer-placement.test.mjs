@@ -147,3 +147,40 @@ test('folding a ticket into a writer on the board is assigning it: the same plac
   assert.equal(later.status, 0, later.stderr);
   assert.match(later.stderr, /Warning \[WRITER_PLACEMENT_UNRECORDED\]: no placement decision for ISS-7/);
 });
+
+test("a fleet launch records all brief tickets and prints one executable cloud advisory", t => {
+  const { dir, run, keep } = fixture(t);
+  const brief = path.join(dir, "brief.md");
+  writeFileSync(brief, `$vibe ISS-1, ISS-2\nPlacement: ${JSON.stringify(CODE_ONLY)}\nBuild the parser.\n`);
+  const cloud = "fleet.sh program cloud session turn runner --runtime codex --prompt-file brief.md";
+  const launchArgs = ["writer", "runner", "--where", "local", "--runtime", "codex",
+    "--launch-brief", brief, "--cloud-command", cloud, "--status", "running"];
+  const launch = run(...launchArgs);
+  assert.equal(launch.status, 0, launch.stderr);
+  assert.equal(launch.stderr.match(/^Warning \[WRITER_CLOUD_PLACEMENT\]/gm)?.length, 1);
+  assert.ok(launch.stderr.includes(cloud));
+  assert.match(launch.stderr, /ISS-1 \(code-only .+\), ISS-2 \(code-only .+\)/);
+  const board = JSON.parse(readFileSync(path.join(dir, "board.json"), "utf8"));
+  assert.deepEqual(board.writers.runner.tickets, ["ISS-1", "ISS-2"]);
+  assert.deepEqual(Object.values(board.placements).map(decision => decision.placement), ["cloud", "cloud"]);
+  const mismatch = run("status").stdout.split("\n").filter(line => line.startsWith("PLACEMENT-MISMATCH "));
+  assert.equal(mismatch.length, 1);
+  assert.match(mismatch[0], /^PLACEMENT-MISMATCH runner local: ISS-1 .*ISS-2/);
+  const quote = "Use the prepared local checkout for both tickets.";
+  assert.equal(keep("ISS-1", quote).status, 0);
+  const firstRuling = readFileSync(path.join(dir, "rulings.md"), "utf8");
+  assert.equal(keep("ISS-2", quote).status, 0);
+  const secondRuling = readFileSync(path.join(dir, "rulings.md"), "utf8");
+  writeFileSync(path.join(dir, "rulings.md"), firstRuling + secondRuling);
+  const continued = run(...launchArgs);
+  assert.equal(continued.status, 0, continued.stderr);
+  assert.doesNotMatch(continued.stderr, /WRITER_CLOUD_PLACEMENT/);
+  assert.doesNotMatch(run("status").stdout, /PLACEMENT-MISMATCH/);
+});
+
+test("the fleet skill declares placement as the writer default and points to the same brief", () => {
+  const skill = readFileSync(new URL("../SKILL.md", import.meta.url), "utf8");
+  assert.match(skill, /^A writer goes where its placement says\.$/m);
+  assert.match(skill, /the same brief with `fleet\.sh <program> cloud session turn/);
+  assert.doesNotMatch(skill, /Before assigning a writer, record placement with/);
+});

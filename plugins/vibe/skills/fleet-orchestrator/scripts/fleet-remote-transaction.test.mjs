@@ -423,3 +423,26 @@ test('a failed remote turn names recover-marker only while its prepared marker e
     }
   }
 });
+
+test('a remote writer option rejected before thread creation clears only its own pending marker', TIMEOUT, t => {
+  const f = fixture(remoteConfig('unused'));
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash
+case "$1" in
+  */vibe/scripts/provider.mjs) printf '%s\\n' '{"state":"unprobed"}';;
+  *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*codex-session.mjs) exec ${JSON.stringify(process.execPath)} "$@";;
+  *) printf 'arg:%s\\n' "$@";;
+esac
+`);
+  const args = ['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt, '--cwd', join(f.root, 'future-worktree'),
+    '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high'];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = f.run(args);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /plugin-version\.mjs check with the connection states/);
+    assert.equal(existsSync(join(f.orch, 'sessions', 'writer.remote.pending.json')), false);
+    assert.equal(existsSync(join(f.root, 'remote', 'sessions', 'writer.json')), false);
+    assert.doesNotMatch(result.stderr, /recover-marker/);
+  }
+});

@@ -11,9 +11,10 @@
 // earlier keep-local reason. `placement <ticket> --keep-local <reason>` records
 // the operator's reason to keep a cloud-placed ticket local.
 
+import { fencedLineRanges } from "../../../lib/vibe/scripts/markdown-blocks.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import path from "node:path";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { exactOperatorRuling } from "../../handoff/scripts/rulings-check.mjs";
 import { workItem } from "../../vibe/scripts/tracker-key.mjs";
@@ -62,6 +63,59 @@ export function recordPlacement(placements, ticket, { evidence, keepLocal, rulin
     ...(assignment ? { imported: assignment } : {}),
   };
   return placements[ticket];
+}
+
+/** Read structured metadata from a single brief line. Ordinary prose is not placement evidence. */
+export function fleetBriefField(brief, field) {
+  const fences = fencedLineRanges(brief);
+  const line = brief.split(/\r?\n/).find((text, index) => text.startsWith(`${field}: `)
+    && !fences.some(([from, to]) => index >= from && index < to));
+  if (!line) return null;
+  try {
+    const value = JSON.parse(line.slice(field.length + 2));
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch { return null; }
+}
+
+/** Reuse saved evidence when the brief has no new evidence, retaining an operator's cloud override. */
+export function recordLaunchPlacements(placements, tickets, brief, at) {
+  const input = fleetBriefField(brief, "Placement");
+  for (const ticket of tickets) {
+    let known;
+    try { known = workItem().test(ticket); }
+    catch { known = /^(?:#\d+|[A-Z][A-Z0-9_]*-\d+)$/.test(ticket); }
+    if (!known) continue;
+    const previous = placements[ticket];
+    const evidence = input?.tickets?.[ticket] ?? (input && !input.tickets ? input : previous?.evidence) ?? null;
+    const decision = decideCloudPlacement(evidence);
+    placements[ticket] = { ...decision, evidence, at,
+      ...(decision.placement === Placement.Cloud && previous?.keepLocal ? { keepLocal: previous.keepLocal } : {}),
+      ...(decision.placement === Placement.Cloud && previous?.imported ? { imported: previous.imported } : {}) };
+  }
+}
+
+/** The unoverridden cloud decisions for a writer. */
+export function cloudPlacementCandidates(placements, tickets, { rulings, worktree } = {}) {
+  return tickets.flatMap(ticket => {
+    const decision = placements[ticket];
+    if (decision?.placement !== Placement.Cloud ||
+        exactOperatorRuling(rulings, { quote: decision.keepLocal?.reason, source: decision.keepLocal?.source, ticket })) return [];
+    if (decision.imported && worktree && path.resolve(worktree) === decision.imported.worktree) return [];
+    return [{ ticket, reason: decision.reason }];
+  });
+}
+
+/** Report once per active laptop writer with a cloud placement, including all affected tickets. */
+export function cloudPlacementLines(dir, board, rulings) {
+  return Object.entries(board.writers).flatMap(([name, row]) => {
+    if (row.retiredAt || row.doneAt || !["local", "remote"].includes(row.where)) return [];
+    const state = row.where === "remote" ? `${name}.remote.json` : `${name}.json`;
+    if (!existsSync(path.join(dir, "sessions", state)) && !/^(?:running|active)$/i.test(row.status ?? "")) return [];
+    const folded = foldedTickets(board, name);
+    const findings = cloudPlacementCandidates(board.placements, writerTickets(board, name).filter(ticket => !folded.has(ticket)),
+      { rulings, worktree: row.worktree });
+    return findings.length ? [`PLACEMENT-MISMATCH ${name} ${row.where}: ${findings.map(({ ticket, reason }) => `${ticket} (${reason})`).join(", ")}`] : [];
+  });
 }
 
 /** The tickets a writer delivers: those on its row and those of every open unit it writes. */

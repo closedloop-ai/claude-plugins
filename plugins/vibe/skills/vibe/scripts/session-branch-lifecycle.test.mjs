@@ -153,3 +153,14 @@ test("new adopts the linked existing branch at its merge base and refuses an unr
   assert.equal(adopted.json.session.baseCommit, base);
   assert.equal(git(adopted.json.session.worktree, ["rev-parse", "HEAD"], home), tip);
 });
+
+
+test("new reports required options together and explains adoption before inspecting the checkout", t => {
+  const { home } = checkout(t, "https://github.com/example/adoption.git");
+  const missing = runNode(cli, ["new", "--recover", "--operator-name", "Example"], home);
+  assert.match(missing.json.error, /--slug, --summary, --worktree, --operator-id, --operator-email/);
+  const adopt = runNode(cli, ["new", "--slug", "sample", "--adopt-branch", "handoff/sample"], home);
+  assert.match(adopt.json.error, /match the session slug: vibe\/sample/);
+  assert.match(adopt.json.error, /pr-takeover.*pull request.*git worktree add.*new --recover/);
+  assert.doesNotMatch(adopt.json.error, /Missing required options/);
+});

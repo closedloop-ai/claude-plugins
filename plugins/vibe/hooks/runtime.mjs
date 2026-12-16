@@ -28,6 +28,8 @@ const DISPATCH = Object.freeze(Object.assign(Object.create(null), {
 export async function runHook({ event, input, core, report = (line) => process.stderr.write(`${line}\n`), afterOutput }) {
   const load = DISPATCH[event];
   // Native Codex events use transcript approval, including when hooks run from a checkout.
-  const runtime = typeof input?.turn_id === "string" ? "codex" : core?.runtime;
+  // The loader resolved the installed harness. Event fields such as model
+  // can be present in either harness and cannot override that provenance.
+  const runtime = core?.runtime ?? (typeof input?.turn_id === "string" ? "codex" : undefined);
   return load ? (await load())(input ?? {}, report, afterOutput, { runtime }) ?? null : null;
 }

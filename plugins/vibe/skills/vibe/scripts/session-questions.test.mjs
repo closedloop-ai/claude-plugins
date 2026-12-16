@@ -249,7 +249,8 @@ function checkOperatorRuling(t, { resumed = false, skills = false } = {}) {
   const other = cli("ask", "--key", "other", "--question", "Authorize a different writer for ISS-15204?",
     "--default", "keep the other launch blocked", "--deadline-minutes", "5", "--transcript", transcript);
   assert.equal(other.json.ask, true);
-  const record = () => cli("record-ruling", "--key", "writer", "--ticket", "ISS-15204", "--answer", answer);
+  const record = () => cli("record-ruling", "--key", "writer", "--ticket", "ISS-15204", "--answer", answer,
+    ...(skills ? ["--skill-id", "review-kit:verify"] : []));
   const unverified = (result, key, message) => {
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual([result.json.recorded, result.json.answer], [false, answer], message);

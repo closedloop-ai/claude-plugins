@@ -453,3 +453,22 @@ test("AR-06 board and worker-check audit recorded launches after retirement or s
     assert.doesNotMatch(result.stdout, /^RULINGS-UNCHECKED helper verified:/m);
   }
 });
+
+test("the keyword lookup cites the run ledger and research index alongside existing sources", t => {
+  const { dir, home, env } = program(t);
+  const body = "unit lanes laptop memory entry";
+  const memory = path.join(home, "workflow-memory");
+  const notes = path.join(home, "notes.md");
+  writeFileSync(notes, body + "\n");
+  const response = JSON.stringify({ selection: { entries: [{ body, sourcePath: notes }] } });
+  writeFileSync(memory, `#!/bin/sh\nprintf '%s\\n' '${response}'\n`, { mode: 0o755 });
+  env.PATH = `${home}${path.delimiter}${env.PATH}`;
+  writeFileSync(path.join(dir, "experiments.md"), "- unit lanes laptop result\n");
+  writeFileSync(path.join(dir, "research.md"), "- unit lanes laptop research\n");
+  const result = spawnSync(process.execPath, [PROVIDER_CHECK, "--lookup", "--orch-dir", dir, "--action", "worker", "--target", "TASK-9", "--query", "unit lanes laptop"], { encoding: "utf8", env });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^RULING .*standing-rulings\.md:1 /m);
+  assert.match(result.stdout, /^MEMORY .*notes\.md:1 unit lanes laptop memory entry$/m);
+  assert.match(result.stdout, /^RUN experiments\.md:1 - unit lanes laptop result$/m);
+  assert.match(result.stdout, /^RUN research\.md:1 - unit lanes laptop research$/m);
+});

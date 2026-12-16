@@ -196,8 +196,13 @@ Recommendation: <one option>
 ```
 
 
+## Cloud writer brief
+
+Add one `Cloud request:` JSON line to the same brief. Use `reservedVersion`, `codexEnvironment` for that runtime, and either `evidenceSha256` or `evidence` with graph excerpts, validation commands and sources. A new worktree can carry its operator and locked `specCard` in the same line.
+
+
 ## Experiment briefs
 
-Name the proposed experiment on an `Experiment:` line. Dispatch with `fleet.sh <program> local|remote session turn <writer> --experiment "<search phrase>" --prompt-file <brief>`, `board.mjs <program> deliver <id> --experiment "<search phrase>"`, or the Claude worker request's `experiment` search phrase. The dispatcher searches `<orchDir>/rulings.md` and `<orchDir>/experiments.md` and writes the count line. An empty experiment ledger is valid. Include any previous result that rules out repeating the run.
+Dispatch experiments with `--experiment "<search phrase>"` on a fleet turn or board delivery, or `experiment` on a Claude worker request. The dispatcher searches rulings and the run ledger and supplies the counts.
 
 For full package and end-to-end validation through a heavy slot, use `pre-pr-lanes.mjs run` with the exact head and lane command. For an ordinary package command also pass the lane report. Independent testers use the repository's receipt-capable runner and its native lane command. From a separate checkout, import its completed receipt using `pre-pr-lanes.mjs native-import --worktree <pr checkout> --head <head> --receipt <receipt JSON>`. Import runs no tests. Vibe verifies the receipt's GitHub issuer, digest, clean source, executed legs, and effective selection before giving credit. For the native command through fleet, use `pre-pr-lanes.mjs run --fleet-where remote` with the fleet program and owner. The admitted host resolves the committed plan in the displayless harness, matches its legs and selections to the completion receipt, and returns the receipt to the PR checkout. Only a full executed Desktop lane clears whole-lane debt.

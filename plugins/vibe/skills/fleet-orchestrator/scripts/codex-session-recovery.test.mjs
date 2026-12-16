@@ -1123,8 +1123,13 @@ test("a fresh fleet thread accepts plain prose, records a new ticket, and archiv
   } };
   const options = { ...f.options('turn'), command: 'fresh', ticket: '#999', fleetContext: { program: 'example', remoteHost: 'fixture-box' } };
   writeFileSync(f.promptFile, 'Resume work in the existing session.');
+  writeFileSync(join(f.dir, "rulings.md"), "");
+  writeFileSync(join(f.dir, "experiments.md"), "");
+  options.experiment = "retention";
+  options.fleetProgram = f.dir;
   await run(client, options, f.lockDirs);
   assert.match(text, /^Resume work in the existing session\./);
+  assert.match(text, /rulings completed: 0 matches; ledger completed: 0 matches/);
   assert.match(text, /same operator's fleet orchestrator \(orchestrator\)/);
   assert.match(text, /Program: example\b/);
   assert.match(text, /Configured remote host: fixture-box\b/);

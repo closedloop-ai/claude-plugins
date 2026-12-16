@@ -363,7 +363,13 @@ test('a validate request starts a Claude session bound to the branch and the exa
   const worktree = checkout(t);
   const request = validationRequest(worktree);
   const { calls, remote } = fakeRemote(machineTestReport(request,[0,1]));
-  const result = await validateCommit(request, { remote, sleep: async () => {}, home: homeOf(worktree) });
+  const program = mkdtempSync(path.join(os.tmpdir(), "validation-program-"));
+  t.after(() => rmSync(program, { recursive: true, force: true }));
+  const result = await validateCommit(request, { remote, sleep: async () => {}, home: homeOf(worktree), program });
+  const runs = readFileSync(path.join(program, "experiments.md"), "utf8");
+  assert.match(runs, /cloud-worker\.mjs validate \| passed=1, total=2 \| validation failed/);
+  const evidence = /\[evidence\]\(([^)]+)\)/.exec(runs)[1];
+  assert.equal(JSON.parse(readFileSync(path.join(program, evidence), "utf8")).sessionId, result.sessionId);
   assert.deepEqual(calls.map((call) => call.action), ['create', 'update', 'run', 'list_runs', 'get_run_log', 'get_run_log']);
   const body = calls[0].payload.body;
   // Operator ruling 2026-11-13 (q1, q3): every run uses the one standing routine "vibe cloud worker", not a routine named per commit.
@@ -1997,4 +2003,24 @@ test('ISS-15038 a run may poll for 100 minutes, under the 117 minutes one cloud 
   const rules = { ...cloudRules(null), ticket: /^#\d+$/ };
   assert.equal(validateRequest({ ...request, maxWallMs: 100 * 60_000 }, rules).maxWallMs, 100 * 60_000);
   assert.throws(() => validateRequest({ ...request, maxWallMs: 100 * 60_000 + 1 }, rules), /^Error: maxWallMs must be between 1 second and 100 minutes$/);
+});
+
+
+test("start-only records one cloud writer, returns before polling and resumes that task", async t => {
+  const worktree = checkout(t);
+  const request = { worktree, ticket: "ISS-1", provider: "codex", branch: "cloud/sample", reservedVersion: "1.2.3", model: "fixture-model" };
+  let starts = 0;
+  let polls = 0;
+  const options = {
+    async start() { starts++; return { provider: "codex", taskId: "task_fixture", status: "running" }; },
+    async poll(saved) { polls++; return { ...saved, status: "completed" }; },
+    hasResult: () => true,
+  };
+  const started = await runCloudDispatch("dispatch", request, { ...options, startOnly: true });
+  assert.equal(started.taskId, "task_fixture");
+  assert.equal(JSON.parse(readFileSync(receiptPath(worktree, request.ticket), "utf8")).taskId, "task_fixture");
+  assert.equal((await runCloudDispatch("dispatch", request, { ...options, startOnly: true })).taskId, "task_fixture");
+  assert.deepEqual([starts, polls], [1, 0]);
+  assert.equal((await runCloudDispatch("poll", request, options)).status, "completed");
+  assert.deepEqual([starts, polls], [1, 1]);
 });
