@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { ciSecretRedactor } from "../plugins/vibe/lib/vibe/scripts/cloud-redaction.mjs";
+import { ensureGitCommits } from "./shared/git-commit-fixture.mjs";
 
 const repo = process.cwd();
 const root = mkdtempSync(path.join(os.tmpdir(), "fleet-release-proof-"));
@@ -21,28 +22,28 @@ const identityCases = [
   ["plugins/vibe/lib/vibe/scripts/cloud-failure-window.test.mjs", "declared browser identity is redacted"],
 ];
 
-function run(cwd, bin, args, env = process.env) {
-  const result = spawnSync(bin, args, { cwd, encoding: "utf8", maxBuffer: 24 * 1024 * 1024, env });
+function run(cwd, bin, args) {
+  const result = spawnSync(bin, args, { cwd, encoding: "utf8", maxBuffer: 24 * 1024 * 1024, env: process.env });
   return { command: [bin, ...args].join(" "), exit: result.status, signal: result.signal,
     stdout: redact(result.stdout ?? ""), stderr: redact(result.stderr ?? ""), error: result.error?.message };
 }
 
-/** The cloud actor owns its checkout. Its exact local upstream belongs to the validation host. */
-function releaseHistoryEnv() {
-  const origin = git(repo, "remote", "get-url", "origin").trim();
-  if (!path.isAbsolute(origin)) return process.env;
-  // Git strips per-process settings for a local upload-pack. Give the test's disposable home the same exact
-  // trust entries as the managed workflow runner, with an empty entry clearing any preexisting wildcard.
-  const gitHome = path.join(root, "release-history-home");
-  mkdirSync(gitHome, { recursive: true });
-  writeFileSync(path.join(gitHome, ".gitconfig"), `[safe]\n\tdirectory =\n\tdirectory = ${JSON.stringify(origin)}\n\tdirectory = ${JSON.stringify(path.join(origin, ".git"))}\n`);
-  return { ...process.env, HOME: gitHome };
+/** The shallow local upstream omits the published release snapshots that these tool suites archive. */
+function prepareReleaseHistory() {
+  const bench = readFileSync(path.join(repo, "tools/vibe-bench/src/upgrade-resume-eval.test.ts"), "utf8");
+  const refs = /const RELEASE_REFS = \[([\s\S]*?)\] as const;/.exec(bench)?.[1];
+  if (!refs) throw new Error("cannot read benchmark release fixtures");
+  const worker = readFileSync(path.join(repo, "tools/vibe-workers/src/pinned-releases.ts"), "utf8");
+  const commits = [...new Set([...(`${refs}\n${worker}`).matchAll(/"([a-f0-9]{40})"/g)].map(([, sha]) => sha))];
+  ensureGitCommits(repo, commits, "https://github.com/closedloop-ai/claude-plugins.git");
+  console.log(`available release fixtures: ${commits.length}`);
 }
 
 function historicalReleaseChecks() {
+  prepareReleaseHistory();
   output.historicalReleaseChecks = ["vibe-bench", "vibe-workers"].flatMap(tool =>
     [["ci"], ["test"]].map(args => {
-      const result = run(path.join(repo, "tools", tool), "npm", args, releaseHistoryEnv());
+      const result = run(path.join(repo, "tools", tool), "npm", args);
       console.log(`${tool} ${args.join(" ")}: exit ${result.exit}`);
       if (result.exit !== 0) process.exitCode = 1;
       return { tool, ...result };
@@ -55,6 +56,7 @@ function contractRepairs() {
     "plugins/vibe/skills/handoff/scripts/unit-review-imports.test.mjs",
     "plugins/vibe/skills/vibe/scripts/review-class-guards.test.mjs",
     "plugins/vibe/skills/vibe/scripts/vibe-sessions.test.mjs",
+    "plugins/vibe/skills/fleet-orchestrator/scripts/fleet-cloud-writer.test.mjs",
   ];
   output.contractRepairs = run(repo, process.execPath, ["--test", "--test-reporter=spec", ...files]);
   console.log(`release contract repairs: exit ${output.contractRepairs.exit}`);
@@ -189,8 +191,8 @@ function candidateTests() {
   const loose = [...files].filter(file => /^tools\/.*\.test\.mjs$/.test(file)).sort();
   output.readerFiles = [...files].filter(file => /\.test\.|\/test_[^/]+\.py$/.test(file)).sort();
   output.candidate = [];
-  const check = (name, cwd, bin, args, env) => {
-    const result = run(cwd, bin, args, env);
+  const check = (name, cwd, bin, args) => {
+    const result = run(cwd, bin, args);
     output.candidate.push({ name, ...result });
     console.log(`${name}: exit ${result.exit}`);
     if (result.exit !== 0) process.exitCode = 1;
@@ -200,8 +202,9 @@ function candidateTests() {
     check(`reader node ${shard}`, repo, process.execPath, ["--test", "--test-reporter=spec", `--test-shard=${shard}/3`, ...node]);
   }
   check("python contracts", repo, "uv", ["run", "pytest", "plugins/"]);
+  if (toolDirs.some(tool => ["vibe-bench", "vibe-workers"].includes(tool))) prepareReleaseHistory();
   for (const tool of toolDirs) {
-    check(`test ${tool}`, path.join(repo, "tools", tool), "npm", ["test"], releaseHistoryEnv());
+    check(`test ${tool}`, path.join(repo, "tools", tool), "npm", ["test"]);
     if (["vibe-workers", "vibe-closedloop-build"].includes(tool)) {
       check(`typecheck ${tool}`, path.join(repo, "tools", tool), "npm", ["run", "typecheck"]);
     }
