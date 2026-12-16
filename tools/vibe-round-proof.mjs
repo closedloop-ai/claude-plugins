@@ -4,6 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
+import { ciSecretRedactor } from "../plugins/vibe/lib/vibe/scripts/cloud-redaction.mjs";
 
 const repo = process.cwd();
 const root = mkdtempSync(path.join(os.tmpdir(), "fleet-release-proof-"));
@@ -14,11 +15,12 @@ const build = path.join(root, "build");
 const main = path.join(root, "base");
 const output = { head, base, rebuild: [], failingFirst: [] };
 const trees = [];
+const redact = ciSecretRedactor(process.env);
 
 function run(cwd, bin, args) {
   const result = spawnSync(bin, args, { cwd, encoding: "utf8", maxBuffer: 24 * 1024 * 1024, env: process.env });
   return { command: [bin, ...args].join(" "), exit: result.status, signal: result.signal,
-    stdout: result.stdout ?? "", stderr: result.stderr ?? "", error: result.error?.message };
+    stdout: redact(result.stdout ?? ""), stderr: redact(result.stderr ?? ""), error: result.error?.message };
 }
 
 function checkout(cwd, ref) {
@@ -28,7 +30,7 @@ function checkout(cwd, ref) {
 
 function baselineRegressions() {
   if (run(repo, "git", ["cat-file", "-e", base + "^{commit}"]).exit !== 0) {
-    git(repo, "fetch", "--depth=2", "origin", head);
+    git(repo, "fetch", "--depth=1", "origin", base);
   }
   checkout(main, base);
   const cases = [
@@ -45,8 +47,9 @@ function baselineRegressions() {
     ["plugins/vibe/skills/vibe/scripts/plugin-version.test.mjs", "reloaded Skill tool uses Claude hook provenance"],
     ["plugins/vibe/skills/fleet-orchestrator/scripts/writer-placement.test.mjs", "fleet launch records all brief tickets"],
     ["plugins/vibe/skills/fleet-orchestrator/scripts/fleet-cloud-writer.test.mjs", "one cloud writer command converts"],
+    ["plugins/vibe/lib/vibe/scripts/cloud-failure-window.test.mjs", "failed cloud receipt keeps the first error"],
   ];
-  for (const [file, pattern] of cases) {
+  for (const [file, pattern] of process.argv[2] === "diagnostics" ? cases.slice(-1) : cases) {
     const target = path.join(main, file);
     mkdirSync(path.dirname(target), { recursive: true });
     copyFileSync(path.join(repo, file), target);
@@ -119,7 +122,12 @@ function candidateTests() {
     check("release smoke fixtures", repo, process.execPath, ["--test", "--test-reporter=spec", ...loose]);
   }
 }
-for (const action of process.argv[2] === "candidate" ? [candidateTests] : [rebuild, baselineRegressions]) {
+const actions = {
+  integration: [rebuild, candidateTests],
+  candidate: [candidateTests],
+  diagnostics: [rebuild, baselineRegressions],
+}[process.argv[2]] ?? [rebuild, baselineRegressions];
+for (const action of actions) {
   try { action(); }
   catch (error) {
     (output.errors ??= []).push(error.message);
@@ -132,4 +140,13 @@ for (const tree of trees.reverse()) {
   catch (error) { console.error(error.message); process.exitCode = 1; }
 }
 rmSync(root, { recursive: true, force: true });
+// The legacy carrier only transfers its result file after the report-producing lane exits zero.
+// Test commands keep their own status in the evidence. This exit status reports the evidence transfer only.
+output.checksExit = process.exitCode ?? 0;
+const candidate = output.candidate;
+if (candidate) {
+  output.candidate = candidate.map(({ stdout, stderr, ...result }) => result);
+  output.fullLogsGzip = gzipSync(JSON.stringify(candidate.map(({ name, stdout, stderr }) => ({ name, stdout, stderr })))).toString("base64");
+}
 writeFileSync(path.join(repo, ".vibe-round-proof.json"), JSON.stringify(output) + "\n");
+process.exitCode = 0;

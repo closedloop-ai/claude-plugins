@@ -26,7 +26,7 @@ One fleet home per machine holds everything (default `~/fleet-orchestrator`; `FL
     plugin-version.json   the plugin version check, the operator's answer and any update
 ```
 
-Start binds a new program, and close unbinds it. Migrate moves flat state into a home without overwriting existing files. Resume reads the run ledger and research index and warns about missing handover files and evidence links.
+`fleet-home.mjs start <slug> --shape <shape>` binds a new program, and close unbinds it. `fleet-home.mjs migrate` moves flat state into a home and merges `standing-rulings.md`. Resume reads the run ledger and research index and warns about missing handover files and evidence links.
 
 The run ledger records date, commit, machine role, command, counts, findings and evidence. Slots collect logs and declared `--run-report` files. Use `helpers.mjs start --research` for indexed research. Search all program records and repo memory with `rulings-check.mjs --lookup`.
 
