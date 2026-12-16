@@ -12,7 +12,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 - ISS-15980: Check for the request plan and a session decision row before implementation, and map affected integration tests to their owning CI lanes.
 - ISS-15980: Format review advisories consistently and scope managed reviewer approvals to discovered graph reads.
-- ISS-15980: Start sessions during tracker outages, keep the requested ticket as a local reference, and record an advisory for the orchestrator.
+- ISS-15980: Start fleet and interactive sessions during tracker outages, keep the requested ticket as a local reference, and record an advisory for the orchestrator.
 
 ### vibe-closedloop-provider v1.0.26
 

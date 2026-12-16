@@ -396,9 +396,7 @@ test("ISS-15839 a same-session database follow-up proves only the original role,
   const { reviewFixture } = await import("./codex-reviewer-test-support.mjs");
   const { spawnSync } = await import("node:child_process");
   const { fileURLToPath } = await import("node:url");
-  const { PROVIDER_BINDING } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
-  const provider = { ...PROVIDER_BINDING, capabilities: ["graph"] };
-  const { input, client } = reviewFixture(t, { role: "vibe-database-reviewer", provider });
+  const { input, client } = reviewFixture(t, { role: "vibe-database-reviewer" });
   const { worktree } = input;
   const git = (...args) => execFileSync("git", ["-C", worktree, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", ...args], { encoding: "utf8" }).trim();
   const base = git("rev-parse", "HEAD");
@@ -476,12 +474,7 @@ test("ISS-15839 a same-session database follow-up proves only the original role,
   let notify;
   const followClient = { ...client, onNotification(handler) { notify = handler; return () => {}; },
     async request(method, params) {
-      if (method === "thread/resume") {
-        assert.equal(params.sandbox, "read-only");
-        assert.equal(params.approvalPolicy, "never");
-        assert.deepEqual(params.config, { "mcp_servers.test-graph.tools.code_symbols.approval_mode": "approve" });
-        return { thread: { id: original.threadId, cwd: worktree, status: { type: "idle" } } };
-      }
+      if (method === "thread/resume") return { thread: { id: original.threadId, cwd: worktree, status: { type: "idle" } } };
       if (method !== "turn/start") return client.request(method, params);
       const turn = { id: "follow-up", status: "completed" };
       notify("item/completed", { threadId: original.threadId, turnId: turn.id,

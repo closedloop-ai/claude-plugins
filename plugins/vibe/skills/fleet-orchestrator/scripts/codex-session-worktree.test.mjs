@@ -4,7 +4,6 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { linkedVibeWorktreeFixture } from './codex-session-test-support.mjs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { launchWriter, loadState, parseCli, requireResumeSession, run, saveState } from './codex-session.mjs';
 import { launchCwd, vibeHookTrustProblem } from './writer-launch.mjs';
 import { VIBE_CORE_INSTALL } from '../../../shared/vibe-core.mjs';
@@ -12,7 +11,7 @@ import { APPROVE_HOOKS, approveHooksStep } from '../../vibe/scripts/vibe-core-ho
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 const { readProcessIdentity } = await vibeCore("shared/process-identity.mjs");
-import { bindProviderInProcess, makeCheckout, makeHome, PROVIDER_BINDING, runNode } from "../../vibe/scripts/test-fixtures.mjs";
+import { bindProviderInProcess, BUILT_PROVIDER_SESSION_SCRIPT, makeCheckout, makeHome, PROVIDER_BINDING, runNode } from "../../vibe/scripts/test-fixtures.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
@@ -269,6 +268,7 @@ test('the fleet startup turn with a tracker outage creates its requested worktre
   t.after(home.cleanup);
   const checkout = join(home.root, 'checkout');
   makeCheckout({ root: home.root, home: home.home, checkout });
+  const operatorEmail = git(checkout, 'log', '-1', '--format=%ae');
   const worktree = join(checkout, '.claude', 'worktrees', 'vibe-iss-1');
   const threadId = 'fixture-fleet-thread';
   const startupDir = join(home.home, '.codex', 'vibe', 'plugin-version');
@@ -289,10 +289,9 @@ test('the fleet startup turn with a tracker outage creates its requested worktre
     assert.equal(params.cwd, checkout);
     assert.equal(existsSync(worktree), false);
     // Stand in for the writer's first tool call at the App Server boundary.
-    const script = new URL('../../../../vibe-closedloop/skills/vibe/scripts/vibe-sessions.mjs', import.meta.url);
-    const started = runNode(fileURLToPath(script), ['new', '--repo', checkout, '--worktree', worktree,
+    const started = runNode(BUILT_PROVIDER_SESSION_SCRIPT, ['new', '--repo', checkout, '--worktree', worktree,
       '--slug', 'iss-1', '--summary', 'Fleet startup', '--mode', 'seeded', '--ticket', 'ISS-1',
-      '--operator-id', 'fixture', '--operator-email', 'operator@example.invalid'], home.home,
+      '--operator-id', 'fixture', '--operator-email', operatorEmail], home.home,
       { CODEX_THREAD_ID: params.threadId, CLAUDE_CODE_SESSION_ID: '' }, undefined, { cwd: params.cwd });
     assert.equal(started.status, 0, started.stderr + JSON.stringify(started.json));
     assert.match(started.stderr, /VIBE_POLICY_ADVISORY .*"code":"SESSION_PROVIDER_UNPROBED".*"recorded":true/);

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { codexGraphSetupProblem, graphReadConfig, managedReviewClient, observedCodexTurn, readCodexReviewTurn, readCodexTurnItems, reviewReadClient, runManagedReviewer, runManagedReviewTeam } from "./codex-review-runtime.mjs";
+import { codexGraphSetupProblem, followUpManagedReviewer, graphReadConfig, managedReviewClient, observedCodexTurn, readCodexReviewTurn, readCodexTurnItems, reviewReadClient, runManagedReviewer, runManagedReviewTeam } from "./codex-review-runtime.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
 import { branchReviewPasses } from "./code-review-pass.mjs";
 import { PROVIDER_BINDING } from "../../../skills/vibe/scripts/test-fixtures.mjs";
@@ -93,14 +93,37 @@ test("reviewer approvals are scoped to discovered reads of the bound graph", asy
   assert.equal(await graphReadConfig(null, reads, null), undefined);
 });
 
-test("managed reviewer thread/start receives the discovered graph approval", async t => {
+test("managed reviewer thread/start and thread/resume receive the discovered graph approval", async t => {
   const provider = { ...PROVIDER_BINDING, capabilities: ["graph"] };
   const { input, client, calls } = reviewFixture(t, { provider });
-  await runManagedReviewer(input, async () => client);
-  const [, params] = calls.find(([method]) => method === "thread/start");
-  assert.equal(params.sandbox, "read-only");
-  assert.equal(params.approvalPolicy, "never");
-  assert.deepEqual(params.config, { "mcp_servers.test-graph.tools.code_symbols.approval_mode": "approve" });
+  const original = await runManagedReviewer(input, async () => client);
+  const assertReadApproval = (params) => {
+    assert.equal(params.sandbox, "read-only");
+    assert.equal(params.approvalPolicy, "never");
+    assert.deepEqual(params.config, { "mcp_servers.test-graph.tools.code_symbols.approval_mode": "approve" });
+  };
+  assertReadApproval(calls.find(([method]) => method === "thread/start")[1]);
+
+  const approval = "Go ahead.";
+  let notify;
+  const followClient = { ...client, onNotification(handler) { notify = handler; return () => {}; },
+    async request(method, params) {
+      if (method === "thread/resume") {
+        assert.equal(params.threadId, original.threadId);
+        assertReadApproval(params);
+        return client.request("thread/read", params);
+      }
+      if (method !== "turn/start") return client.request(method, params);
+      const turn = { id: "follow-up", status: "completed" };
+      notify("item/completed", { threadId: original.threadId, turnId: turn.id,
+        item: { type: "agentMessage", phase: "final_answer", text: "Same evidence reviewed." } });
+      notify("turn/completed", { threadId: original.threadId, turn });
+      return { turn };
+    } };
+  const follow = await followUpManagedReviewer({ ...input, threadId: original.threadId, approval,
+    admissionDependencies: { verifyReply: () => ({ chat: "operator", text: approval, timestamp: new Date().toISOString() }) } },
+  async () => followClient);
+  assert.equal(follow.answer, "Same evidence reviewed.");
 });
 
 test("the managed review prints uncommitted changes as an advisory and reaches the reviewer", async t => {
