@@ -1011,7 +1011,17 @@ async function main(argv) {
   if (action === "publish-workflow-receipt") return publishCompletedWorkflow(raw);
   if (action === "validate") {
     if (raw.provider === "claude") requireOrganizationPin(raw);
-    return validateCommit(raw, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity, requestFile: values.request, program: values["fleet-dir"] ? resolveWorkDir(values["fleet-dir"]).dir : boundProgramDir() });
+    let program = boundProgramDir();
+    const selectedProgram = values["fleet-dir"] ?? (!program ? process.env.FLEET_HOME : null);
+    if (selectedProgram) {
+      try { program = resolveWorkDir(selectedProgram).dir; }
+      catch (error) {
+        policyAdvisory({ code: "CLOUD_RUN_LEDGER_UNAVAILABLE", found: redactedLine(error.message),
+          suggest: "identify the fleet program for the next validation; this run continues" });
+      }
+    }
+    return validateCommit(raw, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity,
+      requestFile: values.request, program });
   }
   if (action === "followup" && raw.commit !== undefined) {
     return followupValidation(raw, values["session-id"], values.message);
@@ -1324,7 +1334,11 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     if (first) result.firstFailure = first;
     if (!result.passed) {
       const output = [result.stderrTail, result.stdoutTail, result.tail].filter(Boolean).join("\n");
-      const reason = first?.error || cloudFailureDetail(output) || result.notRun || firstLine(output) || result.diagnosis;
+      const window = machine?.failureWindows?.["window" + index];
+      if (window) result.failureWindow = { stdout: window[0], stderr: window[1] };
+      const windowError = window?.flatMap(channel => channel.split("\n").slice(0, 1))
+        .find(line => /(?:^|[\s|\]])error\s*:/iu.test(line));
+      const reason = first?.error || windowError || cloudFailureDetail(output) || result.notRun || firstLine(output) || result.diagnosis;
       if (reason) result.firstError = reason;
       const likelyCause = setupWarnings.map(warning => {
         const file = /^pnpm \S+ launcher (.+?) \(/.exec(warning)?.[1];
