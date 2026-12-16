@@ -41,6 +41,48 @@ test("the review-class guard passes the current raw repository", async () => {
   assert(BASELINE.configurationEnvironment.every((name) => names.includes(name)));
 });
 
+test("reviewer rules shared by both editions cannot live in a provider replacement block", t => {
+  const root = temporaryRoot(t);
+  const relative = "plugins/vibe/agents/vibe-adversarial-reviewer.md";
+  const rule = "Verify every sibling entry point in source";
+  const finding = `sibling-entry-points:${relative}`;
+  const published = relative.replace("plugins/vibe/", "plugins/vibe-closedloop/");
+  assert.match(readFileSync(path.join(ROOT, published), "utf8"), /Verify every sibling entry point in source/);
+  put(root, relative, rule);
+  assert.ok(!alwaysLoadedRuleFindings(root).includes(finding));
+  put(root, relative, `<!-- generic: graph-required -->\n${rule}\n<!-- end generic: graph-required -->`);
+  assert.ok(alwaysLoadedRuleFindings(root).includes(finding));
+});
+
+test("removing the writer's predecessor instruction fails the shared contract", t => {
+  const root = temporaryRoot(t);
+  const relative = "plugins/vibe/agents/vibe-change-worker.md";
+  const source = readFileSync(path.join(ROOT, relative), "utf8");
+  const finding = `writer-discovered-predecessor:${relative}`;
+  put(root, relative, source);
+  assert.ok(!alwaysLoadedRuleFindings(root).includes(finding));
+  put(root, relative, source.replace("Record a predecessor the brief missed.", ""));
+  assert.ok(alwaysLoadedRuleFindings(root).includes(finding));
+});
+
+test("a new process hook cannot return a deny result", async t => {
+  const root = temporaryRoot(t);
+  for (const file of ["review-class-guard-baseline.json", "fixtures/review-class-path-fixture.json"]) {
+    put(root, `plugins/vibe/skills/vibe/scripts/${file}`, readFileSync(path.join(HERE, file), "utf8"));
+  }
+  put(root, "plugins/vibe/hooks/merge-guard.mjs", 'export const check = () => deny("merge");');
+  put(root, "plugins/vibe/hooks/pre-tool-use.mjs", "return problem ? deny(problem) : null;");
+  put(root, "plugins/vibe/hooks/review-process.mjs", [
+    '// A warning may not return deny("review")',
+    'export const check = () => deny("review required");',
+    'export const permission = () => ({ behavior: "deny" });',
+  ].join("\n"));
+  const result = await reviewClassGuard(root);
+  assert.deepEqual(result.problems.filter(problem => problem.startsWith("new-hook-refusal:")), [
+    "new-hook-refusal:plugins/vibe/hooks/review-process.mjs:2", "new-hook-refusal:plugins/vibe/hooks/review-process.mjs:3",
+  ]);
+});
+
 test("mutation proof: parsing stdout without process status fails", (t) => {
   const root = temporaryRoot(t);
   put(root, "plugins/vibe/skills/vibe/scripts/bad-runtime.mjs", 'const checked = parseLaneCheck(run("check").stdout);\n');

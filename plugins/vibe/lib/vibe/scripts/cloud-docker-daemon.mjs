@@ -2,6 +2,12 @@
 export const DOCKER_DRIVERS = ["default", "vfs"];
 /** The vfs daemon keeps its own data root, apart from state a failed default daemon left. */
 export const VFS_DATA_ROOT = "/var/lib/vibe-docker-vfs";
+const HUB_MIRROR = "--registry-mirror=https://mirror.gcr.io";
+/** The identical Docker Hub smoke command used by both consumers. */
+export const DOCKER_HELLO_WORLD = Object.freeze(["run", "--rm", "hello-world"]);
+/** The Docker CLI reports limits as a registry code or an HTTP status. Compatible with grep -E. */
+export const DOCKER_RATE_LIMIT_PATTERN = "toomanyrequests|(^|[^0-9])429([^0-9]|$)";
+export const DOCKER_RATE_LIMIT = "CLOUD_DOCKER_RATE_LIMIT_FAILED";
 const DAEMON_ARGUMENT = /^--[a-z][a-z0-9-]*(?:=[A-Za-z0-9._:/@%+,=-]+)?$/;
 
 /**
@@ -26,5 +32,8 @@ export function providerDaemonArgs(recipe) {
  */
 export function dockerDaemonArgs(driver, recipe) {
   if (!DOCKER_DRIVERS.includes(driver)) throw new Error(`unknown Docker storage driver ${driver}`);
-  return [...providerDaemonArgs(recipe), ...(driver === "vfs" ? ["--data-root", VFS_DATA_ROOT, "--storage-driver", "vfs"] : [])];
+  const args = providerDaemonArgs(recipe);
+  // Honor configured mirrors first. Docker tries upstream Hub after its mirrors.
+  if (!args.includes(HUB_MIRROR)) args.push(HUB_MIRROR);
+  return [...args, ...(driver === "vfs" ? ["--data-root", VFS_DATA_ROOT, "--storage-driver", "vfs"] : [])];
 }

@@ -1,4 +1,4 @@
-import { DOCKER_DRIVERS, dockerDaemonArgs } from "./cloud-docker-daemon.mjs";
+import { DOCKER_DRIVERS, DOCKER_HELLO_WORLD, DOCKER_RATE_LIMIT, DOCKER_RATE_LIMIT_PATTERN, dockerDaemonArgs } from "./cloud-docker-daemon.mjs";
 
 export const WEB_LIST = "e2e/run-containerized.sh -- --list";
 const WEB_RUNNER = "e2e/run-containerized.sh";
@@ -62,20 +62,26 @@ function selectionWords(input) {
  */
 export function dockerStartCommand(recipe) {
   const daemon = (driver) => ["dockerd", ...dockerDaemonArgs(driver, recipe).map(quoted)].join(" ");
-  const hello = `if command -v timeout >/dev/null; then timeout ${DOCKER_HELLO_SECONDS} docker run --rm hello-world; else docker run --rm hello-world; fi`;
+  const smoke = ["docker", ...DOCKER_HELLO_WORLD].join(" ");
+  const hello = `if command -v timeout >/dev/null; then timeout ${DOCKER_HELLO_SECONDS} ${smoke}; else ${smoke}; fi`;
   return `command -v docker >/dev/null && docker compose version >/dev/null 2>&1 || ${unavailable("Docker daemon and Compose are required by this containerized lane.")}; ` +
     `if ! docker info >/dev/null 2>&1; then ` +
     `command -v dockerd >/dev/null && [ "$(id -u)" = 0 ] || ${unavailable("Docker daemon and Compose are required by this containerized lane; no daemon runs and this lane cannot start one as root.")}; ` +
-    `dd=$(mktemp -d /tmp/vibe-dockerd.XXXXXXXX) || exit 1; up=; for driver in ${DOCKER_DRIVERS.join(" ")}; do ` +
+    `dd=$(mktemp -d /tmp/vibe-dockerd.XXXXXXXX) || exit 1; up=; rate_limited=; for driver in ${DOCKER_DRIVERS.join(" ")}; do ` +
     `printf '%s\\n' "CLOUD_E2E_DOCKER starting dockerd with the $driver storage driver" >&2; ` +
     `if [ "$driver" = vfs ]; then ${daemon("vfs")} >"$dd/$driver.log" 2>&1 & else ${daemon("default")} >"$dd/$driver.log" 2>&1 & fi; dp=$!; w=0; ` +
     // A daemon that already exited ends the wait at once; the check after the loop still decides whether one answers.
     `until docker info >/dev/null 2>&1; do kill -0 "$dp" 2>/dev/null && [ "$w" -lt ${DOCKER_READY_SECONDS} ] || break; w=$((w+1)); sleep 1; done; ` +
-    `if docker info >/dev/null 2>&1 && { ${hello}; } >>"$dd/$driver.log" 2>&1; then up=$driver; break; fi; ` +
+    `if docker info >/dev/null 2>&1 && { ${hello}; } >"$dd/$driver.pull" 2>&1; then up=$driver; break; fi; ` +
+    `if [ -f "$dd/$driver.pull" ]; then ` +
+    `if grep -Eiq ${quoted(DOCKER_RATE_LIMIT_PATTERN)} "$dd/$driver.pull"; then rate_limited=1; fi; ` +
+    `tail -n 20 "$dd/$driver.pull" >&2; fi; ` +
     `printf '%s\\n' "CLOUD_E2E_DOCKER the dockerd with the $driver storage driver did not answer and run hello-world:" >&2; tail -n 20 "$dd/$driver.log" >&2; ` +
     // Stop only the daemon this lane started, and wait for it to release the socket and pid file before the next start.
     `if [ "$dp" -gt 1 ] && kill -0 "$dp" 2>/dev/null; then kill -TERM "$dp" 2>/dev/null; w=0; ` +
     `while kill -0 "$dp" 2>/dev/null && [ "$w" -lt ${DOCKER_STOP_SECONDS} ]; do w=$((w+1)); sleep 1; done; fi; done; ` +
+    `if [ -z "$up" ] && [ -n "$rate_limited" ]; then ` +
+    `printf '%s\\n' '${DOCKER_RATE_LIMIT}: Docker Hub image pull was rate-limited during the hello-world check.' >&2; exit 78; fi; ` +
     `[ -n "$up" ] || ${unavailable("no dockerd this lane started answered and ran hello-world, with the default or the vfs storage driver.")}; ` +
     `printf '%s\\n' "CLOUD_E2E_DOCKER dockerd runs with the $up storage driver" >&2; fi`;
 }

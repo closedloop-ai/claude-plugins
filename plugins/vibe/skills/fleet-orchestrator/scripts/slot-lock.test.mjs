@@ -83,6 +83,34 @@ test('a direct heavy lane can use the second slot in the host configuration', TI
   assert.match(result.stdout, /^direct pid /);
 });
 
+test('medium and heavy have independent capacity', TIMEOUT, (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'config.env'), 'HEAVY_SLOTS=1\n');
+  const run = (tier, ...command) => runSync(root,
+    ['--wait-seconds', '0', tier, 'writer', ...command], undefined, { FLEET_HOME: root });
+  const heavy = holdSlot(root, 'heavy', 1, 'full suite');
+  holdSlot(root, 'medium', 1, 'typecheck');
+  assert.equal(run('heavy', 'true').status, 75);
+  const targeted = run('medium', 'cat', join(root, 'medium-2.lock', 'owner'));
+  assert.equal(targeted.status, 0, targeted.stderr);
+  assert.match(targeted.stdout, /^writer pid /);
+  holdSlot(root, 'medium', 2, 'lint');
+  assert.equal(run('medium', 'true').status, 75);
+  rmSync(heavy, { recursive: true });
+  assert.equal(run('heavy', 'true').status, 0);
+});
+
+test('unqualified status shows both tiers', TIMEOUT, (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  holdSlot(root, 'heavy', 1, 'full suite');
+  holdSlot(root, 'medium', 1, 'targeted Vitest');
+  const status = runSync(root, ['--status']);
+  assert.equal(status.status, 0, status.stderr);
+  assert.equal(status.stdout, 'heavy: full suite\nmedium: targeted Vitest\n');
+});
+
 test('the queue lists both programs, detects a free host slot and admits the promoted waiter first', TIMEOUT, async (t) => {
   const root = lockRoot();
   writeFileSync(join(root, 'config.env'), 'HEAVY_SLOTS=2\n');
@@ -274,7 +302,7 @@ test('SIGTERM stops the command and frees the slot', TIMEOUT, async () => {
 
 test('rejects bad arguments with usage and exit 2', TIMEOUT, () => {
   const root = lockRoot();
-  for (const args of [[], ['e2e', 'w1'], ['--slots', '0', 'e2e', 'w1', 'true'], ['--slots', 'x', 'e2e', 'w1', 'true'], ['../e2e', 'w1', 'true'], ['--status']]) {
+  for (const args of [[], ['e2e', 'w1'], ['--slots', '0', 'e2e', 'w1', 'true'], ['--slots', 'x', 'e2e', 'w1', 'true'], ['../e2e', 'w1', 'true'], ['--status', 'heavy', 'medium']]) {
     const result = runSync(root, args);
     assert.equal(result.status, 2, `args ${JSON.stringify(args)}`);
     assert.match(result.stderr, /Usage: slot-lock\.sh/);
@@ -327,6 +355,29 @@ test("capture waits for an existing heavy lane and prevents another starting on 
   capture.child.stdin.end('done\n');
   assert.equal((await capture.exited).code, 0);
   assert.equal(runSync(root, ['heavy', 'tests', 'true']).status, 0);
+});
+
+test('the timing fence drains medium and blocks both tiers', TIMEOUT, async (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const medium = holdSlot(root, 'medium', 2, 'targeted Vitest');
+  const timingArgs = ['--exclusive', 'heavy', 'timing'];
+  const fenced = runSync(root, ['--wait-seconds', '0', ...timingArgs, 'printf', 'overlap']);
+  assert.equal(fenced.status, 75, fenced.stderr);
+  assert.equal(fenced.stdout, '');
+  rmSync(medium, { recursive: true });
+
+  const timing = start(root, [...timingArgs, 'sh', '-c', 'echo timing; read -r line']);
+  t.after(() => timing.child.stdin.end());
+  await timing.waitFor('stdout', 'timing');
+  for (const tier of ['heavy', 'medium']) {
+    const next = runSync(root, ['--wait-seconds', '0', tier, 'writer', 'printf', 'overlap']);
+    assert.equal(next.status, 75, `${tier}: ${next.stderr}`);
+    assert.equal(next.stdout, '');
+  }
+  timing.child.stdin.end('done\n');
+  assert.equal((await timing.exited).code, 0);
+  assert.equal(runSync(root, ['medium', 'writer', 'true']).status, 0);
 });
 
 test('a heavy waiter queues outside every slot while its checkout reload fence is held', TIMEOUT, async (t) => {

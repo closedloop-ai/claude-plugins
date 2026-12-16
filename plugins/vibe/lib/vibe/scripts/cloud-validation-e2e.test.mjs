@@ -236,6 +236,8 @@ function fakeDocker(f, outcome) {
   ].join("\n"));
   f.command("docker", [
     `case "$1" in compose) exit 0;; info) [ -f "${state}/up" ];; run) d=$(cat "${state}/up" 2>/dev/null)`,
+    `  if [ "$d" = vfs ] && [ "${Boolean(outcome.vfsRateLimit)}" = true ]; then echo "registry replied HTTP 429" >&2; exit 125; fi`,
+    `  if [ "$d" = default ] && [ "${Boolean(outcome.defaultRateLimit)}" = true ]; then echo "toomanyrequests: anonymous pull limit" >&2; exit 125; fi`,
     `  if [ "$d" = vfs ]; then exit ${bit(outcome.vfsHello)}; elif [ "$d" = default ]; then exit ${bit(outcome.defaultHello)}; else exit 1; fi;; esac`,
   ].join("\n"));
   const args = (driver) => existsSync(path.join(state, `${driver}.args`)) ? readFileSync(path.join(state, `${driver}.args`), "utf8").trim().split("\n").filter(Boolean) : null;
@@ -506,7 +508,7 @@ test("ISS-14874 AC-9 a containerized pnpm lane starts Docker before its command,
 test("ISS-14874 AC-9 measurement and lane start agree on every default and vfs outcome and start dockerd with the same arguments", async (t) => {
   const f = fixture(t);
   const recipe = { dockerDaemonArgs: ["--registry-mirror=https://mirror.example.test"] };
-  const mirror = "--registry-mirror=https://mirror.example.test";
+  const mirrors = ["--registry-mirror=https://mirror.example.test", "--registry-mirror=https://mirror.gcr.io"];
   const yes = (output = "") => ({ result: "YES", exitCode: 0, output }), no = (output = "") => ({ result: "NO", exitCode: 1, output });
   const isolation = new Set(["--host", "--exec-root", "--pidfile"]);
   const laneArgs = (args) => args.filter((arg, index) => !isolation.has(arg) && !isolation.has(args[index - 1]));
@@ -551,29 +553,47 @@ test("ISS-14874 AC-9 measurement and lane start agree on every default and vfs o
   const docker = fakeDocker(f, corpus[1][0]);
   f.run(dockerStartCommand(recipe), DOCKER_RUN_MS);
   docker.stop();
-  assert.deepEqual(docker.args("default"), [mirror], "the repository's daemon arguments reach the default dockerd");
-  assert.deepEqual(docker.args("vfs"), [mirror, "--data-root", "/var/lib/vibe-docker-vfs", "--storage-driver", "vfs"],
+  assert.deepEqual(docker.args("default"), mirrors, "the repository's daemon arguments reach the default dockerd");
+  assert.deepEqual(docker.args("vfs"), [...mirrors, "--data-root", "/var/lib/vibe-docker-vfs", "--storage-driver", "vfs"],
     "and the vfs dockerd, on the vfs data root the probe measures");
   const { started } = await measure(corpus[1][0]);
-  assert.deepEqual(laneArgs(started.vfs), [mirror, "--data-root", "/var/lib/vibe-docker-vfs", "--storage-driver", "vfs"]);
-  assert.ok(started.default.includes(mirror));
+  assert.deepEqual(laneArgs(started.vfs), [...mirrors, "--data-root", "/var/lib/vibe-docker-vfs", "--storage-driver", "vfs"]);
+  assert.ok(mirrors.every(mirror => started.default.includes(mirror)));
 });
 
-test("ISS-14874 AC-9 AC-5 with no provider daemon arguments neither dockerd gets extra arguments", async (t) => {
+test("ISS-14874 AC-9 AC-5 without provider data both the lane and probe use the public mirror", async (t) => {
   const f = fixture(t);
   const docker = fakeDocker(f, { defaultDaemon: true, defaultHello: false, vfsDaemon: true, vfsHello: true });
   const ran = f.run(dockerStartCommand({}), DOCKER_RUN_MS);
   docker.stop();
   assert.equal(ran.status, 0, ran.stderr);
   assert.ok(docker.args("default") && docker.args("vfs"), "both dockerds started, so their argument lists are real");
-  assert.deepEqual(docker.args("default"), [], "the default dockerd is a plain dockerd");
-  assert.deepEqual(docker.args("vfs"), ["--data-root", "/var/lib/vibe-docker-vfs", "--storage-driver", "vfs"]);
+  const mirror = "--registry-mirror=https://mirror.gcr.io";
+  assert.deepEqual(docker.args("default"), [mirror]);
+  assert.deepEqual(docker.args("vfs"), [mirror, "--data-root", "/var/lib/vibe-docker-vfs", "--storage-driver", "vfs"]);
   const starts = [];
   await probeCloudCapabilities({ directory: f.root, recipe: {}, now: () => 0, wait: async () => {}, socketExists: () => true,
     start: (args) => { starts.push(args); return { status: () => null, output: () => "", stop: async () => true }; },
     command: async () => ({ result: "YES", exitCode: 0, output: "v43.8.4 Electron loaded about:blank on its virtual display" }) });
   assert.equal(starts.length, 2);
-  assert.ok(starts.every((args) => !args.some((arg) => arg.startsWith("--registry-mirror"))), "the probe adds none either");
+  assert.ok(starts.every((args) => args.includes(mirror)), "the probe uses the same default mirror");
+});
+
+test("ISS-16011 the container lane reports registry rate limits after trying both drivers", t => {
+  const f = fixture(t);
+  const run = outcome => {
+    const docker = fakeDocker(f, { defaultDaemon: true, vfsDaemon: true, defaultRateLimit: true, ...outcome });
+    try { return f.run(dockerStartCommand({}), DOCKER_RUN_MS); }
+    finally { docker.stop(); }
+  };
+  const limited = run({ vfsRateLimit: true });
+  assert.equal(limited.status, 78, limited.stderr);
+  assert.match(limited.stderr, /CLOUD_DOCKER_RATE_LIMIT_FAILED/);
+  assert.doesNotMatch(limited.stderr, /CLOUD_E2E_UNAVAILABLE/);
+  const recovered = run({ vfsHello: true });
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.match(recovered.stderr, /dockerd runs with the vfs storage driver/);
+  assert.doesNotMatch(recovered.stderr, /CLOUD_DOCKER_RATE_LIMIT_FAILED/);
 });
 
 test("AC-101 committed pnpm container lanes retain private output and a compact status", (t) => {

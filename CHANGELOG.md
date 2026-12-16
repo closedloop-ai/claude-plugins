@@ -4,6 +4,20 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.171
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 5 words shorter than v1.1.170. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-15981: Keep sibling entry-point checks in both editions, preserve the writer's predecessor instruction, and check for new blocking hooks.
+- ISS-15983: Review reactivation, replay, retries, list request budgets, rollback and missing guard keys at production entry points.
+- ISS-15983: Surface PR workflow checks the lane report misses. Use the committed diff for pre-PR workflow checks and share failure-evidence verification with publication checks. Return completed helper reports and identify unexecuted remote validation.
+
+- ISS-16005: Refuse shell commands that disclose the live environment or print secret-looking variables.
+- ISS-16011: Default cloud Docker to a public mirror and report image-pull rate limits separately from daemon failures.
+- ISS-16012: Add medium fleet slots for targeted checks and fence both tiers for timing runs.
+
 ### closedloop-core v1.6.5
 
 #### Added

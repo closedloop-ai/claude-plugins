@@ -80,6 +80,41 @@ export function credentialProblem(command) {
   return "credential workaround refused: after the first authentication failure, use CI logs or the API for the same evidence, or stop and ask; never write, export or route around the operator's credentials";
 }
 
+const SECRET_NAME = /TOKEN|KEY|SECRET|PASSWORD|PASSWD|CREDENTIAL/i;
+const VARIABLE_EXPANSION = /\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g;
+const PROCESS_ENVIRONMENT = /^\/proc\/(?:[0-9]+|self|thread-self|\$\$|\$!?[A-Za-z_]\w*)\/environ$/;
+const VARIABLE_NAME = /^[A-Za-z_]\w*$/;
+const ENVIRONMENT_READERS = new Set(["awk", "cat", "cut", "dd", "grep", "head", "less", "od", "sed", "sort", "strings", "tail", "tr", "wc", "xxd"]);
+const READ_ONLY_ENV_OPTIONS = new Set(["--help", "--version"]);
+
+/** Spot a direct environment dump or secret expansion without reading any values. */
+function liveEnvironmentProblem(command) {
+  for (const segment of commandSegments(command, { expandShellPayloads: true, inspectShellStdin: true, trackArguments: true, inspectEnvironment: true })) {
+    const [executable, ...args] = segment.words;
+    const program = path.basename(executable ?? "");
+    const named = args.filter(word => !word.startsWith("-"));
+    const query = program === "printenv" && !args.some(arg => READ_ONLY_ENV_OPTIONS.has(arg))
+      && (!named.length || named.some(name => SECRET_NAME.test(name)));
+    const declaration = ["export", "declare", "typeset"].includes(program)
+      && (args.length === 0 || (args.some(arg => /^-[a-z]*[px][a-z]*$/i.test(arg)) && !named.length)
+        || (args.some(arg => /^-[a-z]*p[a-z]*$/i.test(arg)) && named.some(name => VARIABLE_NAME.test(name) && SECRET_NAME.test(name))));
+    const procRead = segment.inputFiles?.some(file => PROCESS_ENVIRONMENT.test(file))
+      || (ENVIRONMENT_READERS.has(program) && args.some(arg => PROCESS_ENVIRONMENT.test(arg.replace(/^if=/, ""))));
+    const processListing = program === "ps" && args.some((arg, index) => arg === "--environment"
+      || (/^[a-zA-Z]*e[a-zA-Z]*$/.test(arg) && !/^-(?:o|O|p|t|u|U|g|G)$/.test(args[index - 1] ?? "")));
+    const printingSecret = ["echo", "printf"].includes(program) && args.some((arg, index) => {
+      const info = segment.argumentInfo?.[index + 1];
+      return info?.expandable && !info.literalExpansion
+        && [...arg.matchAll(VARIABLE_EXPANSION)].some(([, braced, bare]) => SECRET_NAME.test(braced ?? bare));
+    });
+    const envQuery = segment.environmentDump || (program === "env" && commandPrefix([...segment.words], 0, { inspectEnvironment: true }).environmentDump);
+    if (envQuery || query || declaration || (program === "set" && args.length === 0) || procRead || processListing || printingSecret) {
+      return "live environment disclosure refused: read only the variable you need and do not print its value";
+    }
+  }
+  return null;
+}
+
 /** The force-push refusal for a shell command, or null. */
 export function forcePushProblem(command) {
   if (!gitCalls(command).some(forcesPush)) return null;
@@ -387,7 +422,7 @@ export function shellSafetyGuard(event) {
   const command = event?.tool_input?.command;
   if (typeof command !== "string") return null;
   const rule = providerRules(event);
-  const problem = credentialProblem(command) ?? forcePushProblem(command) ?? noVerifyProblem(command)
+  const problem = liveEnvironmentProblem(command) ?? credentialProblem(command) ?? forcePushProblem(command) ?? noVerifyProblem(command)
     ?? watcherLaunchProblem(event.tool_input) ?? wordSplitProblem(command) ?? equalsWordProblem(command)
     ?? workerDeleteProblem(event, command) ?? launchedAgentProblem(command) ?? e2eSlotProblem(command, rule("e2eSlot"), { cwd: eventCwd(event) }) ?? heavySlotProblem(command, rule("heavySlot"));
   return problem ? deny(problem) : null;

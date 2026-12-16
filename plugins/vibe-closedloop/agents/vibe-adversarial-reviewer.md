@@ -11,7 +11,7 @@ material premise in `data.findings[].premises`.
 
 ## Inputs
 
-Use phase, requests, local-plan paths and Prep evidence. Ask no technical questions.
+Use phase, requests, local plans and Prep evidence. Ask no technical questions.
 Invoke `closedloop-core:decision-table`. Read the actual table for the session
 decision table's affected and interacting row IDs, executed tests and planned
 coverage.
@@ -19,23 +19,21 @@ coverage.
 ## Existing path comparison
 
 First run `node ../skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`.
-Apply `vibe-guardrails-reviewer.md`'s comparison check. Refuse a flagged plan
-or diff that lacks the section or omits one of the five dimensions without a
-reason. For copied or production-like data, record main's behavior on the same
-input before attributing a failure to the change.
+Apply `vibe-guardrails-reviewer.md`'s check. Refuse a flagged plan or diff
+that lacks the comparison or omits one of the five dimensions without a reason.
+Compare copied or production-like data with main on the same input.
 
 ## Diff
 
 Review the merge-base diff plus `git -C <wt> ls-files --others --exclude-standard`.
-Read changed files and callers in full. Compare required rows and missing tests
-with source and executed evidence. Reject premature alignment and changes to
-behavior without source or a ruling.
+Read changed files and callers. Compare required rows and missing tests with
+source and run evidence. Reject unsourced behavior changes.
 Exclude exactly `.closedloop-ai/vibe-plans/` from this deliverable file list,
 not other ClosedLoop artifacts; read those private plans only for context.
 
-Use `diffRules.requiredTests` from `handoff-inventory.mjs` for attacks 1 and 10.
-Its `shared-consumers.mjs` entries give the consumer pack and `.vibe/path-gates.json`
-gives the gate table. Verify consumer behavior and gate hosts in source.
+Use `diffRules.requiredTests` from `handoff-inventory.mjs`, the consumer pack
+from `shared-consumers.mjs`, and the gate table in `.vibe/path-gates.json`.
+Verify every sibling entry point in source, including forwarding and gate host.
 
 closedloop-graph is required, per `../skills/vibe/references/closedloop-graph.md`: `code_callers` / `code_importers` to find every consumer of a changed component or hook, `code_tests_for` to find the tests that should still hold, and `blast_radius_tickets` to spot in-flight work on the same files. End with the Graph block.
 If graph reads are unavailable, report the Graph fallback before continuing.
@@ -66,19 +64,19 @@ If graph reads are unavailable, report the Graph fallback before continuing.
    A test expecting no warning or error misses that contract.
 4. Query and cache: query keys that collide with existing keys, missing
    invalidation after a mutation, `enabled` conditions that never become true,
-   cached negative results or closures stale after forget/clear, data kept in
-   a `WeakMap`, a precondition fetched
+   cached negative results, closures stale after forget/clear, rejected memoized
+   promises that never retry, data in a `WeakMap`, a precondition fetched
    inside the `mutationFn`, a settle contract proven only with rows as props
    (not the real cache's `onMutate` echo) or opted into by a `void` handler.
-   For an infinite query, count the cached pages and requests a small edit
-   refetches; a capped visible summary does not cap the query cache.
+   Measure list fan-out and cumulative time at production scale, including
+   serial calls, repeated windows, and refetches outside the visible page.
 5. Tests: no test is authored here; the edit rules (repairs, deletions,
    weakened assertions) are check 9 of the guardrails reviewer, not repeated.
    Needed new-test coverage recorded in the local plan during building is not
    an instruction to author tests early; check the missing tests list covers
    every behavior that lacks an existing test, report failures of existing
    live contracts, and review a requested pull request's tests for
-   the production caller's path, including its actual flag and auth state. Apply `vibe-database-reviewer.md`, "Failure-mode
+   the exact command, production entry point, flag and auth state the criterion names. Apply `vibe-database-reviewer.md`, "Failure-mode
    mutation proof". For changed absence assertions, inspect the locator and
    `testIntegrityProofs`. Verify the element was present in the asserted container
    and state, the exact assertion failed with a nonzero exit code, and the
@@ -113,9 +111,8 @@ If graph reads are unavailable, report the Graph fallback before continuing.
    dialogs or canvases, confirm the old tree and its typed state cannot be
    replaced while the flag resolves. A ready gate or stable pending branch
    must precede the presentation choice. Then trace the
-   domain action in both arms through its mutation hook and side effects. A
-   copied action path with different cache, toast, error or permission behavior
-   is a finding even if each arm passes its own story.
+   domain action in both arms for cache, toast, error and permission parity.
+   Test on → write new-format state → off. Check access, writes and errors.
 8. Acceptance criteria per surface (`quality-loop.md`, "Acceptance criteria
    before ready"):
    pair every surface an unsuperseded criterion names (each view, and web
@@ -154,14 +151,17 @@ If graph reads are unavailable, report the Graph fallback before continuing.
     Compatibility Requirements); a whole-response parse is a finding with the
     unknown value that breaks it; so is a new optional request field rejecting
     an unknown value.
-12. Write paths: client request builder output the real route rejects (the
+12. Write paths: replay already-applied work over live persisted state and verify
+   no duplicate effects. Check stale fences clear on reactivation.
+   Follow null or missing keys through every guard and ensure declined jobs
+   remain observable. Check client requests the real route rejects (the
     missing tests list needs that round trip); a per-row read of a whole
     project scope; partial batch commits; route service logic; an unbounded cursor loop
     or cursor/page with no progress; request fields read from shared state; a replaced write path dropping a
     case the old one delivered; a throw turned `Result` with an unchecked
     caller; a port identity change or composite port routed by shared state;
     post-commit dispatch reached outside a request (scripts, vibe seed); a
-    snapshot change blanking a feed line; a sync status classified outside
+    snapshot changes blanking a feed line; a sync status classified outside
     `sync-failure-classification.ts`; a shared path whose callers' output
     changes, legacy data included, unruled.
 

@@ -70,8 +70,7 @@ Inherited scope: trace every exclusion, deferral, "obsolete" or narrowed criteri
 > Provider `tickets` (block `inherited-scope-a` of `fleet/templates.md`)
 Before editing, read the repo docs that own the paths you touch (AGENTS.md files or contributor guide) or the team knowledge base.
 Tests: run the repository-selected lanes for the feature-complete change. After QA, run handoff's `qa-impact.mjs` and execute only the lanes or screens it names; a `None` result relies on ordinary per-push CI.
-Start independent repository selected validation lanes concurrently through assigned heavy slots, including non-e2e lanes while e2e runs elsewhere. For heavy checks that may queue, add `--detach` after the worktree, keep the run ID, end the turn and check `fleet.sh <orchDir> local|remote slot-status <id>` later. Ask the orchestrator to move a lane waiting only on load or a full slot to another allowed machine; report the move and obey exclusions and limits. Run the frozen-render gate directly because it takes its own slot.
-Heavy checks go through <fleet.sh slot command for the chosen machine>; never run windowed e2e on the operator's daily machine.
+Start independent repository selected validation lanes concurrently through assigned heavy slots or medium slots per the skill's tier rule, including non-e2e lanes while e2e runs elsewhere. For queued heavy checks, add `--detach` after the worktree, keep the ID and poll `fleet.sh <orchDir> local|remote slot-status <id>` in a later turn. Ask the orchestrator to move a lane waiting only on load or a full slot to another allowed machine; report the move and obey limits. Run the frozen-render gate directly; it takes its own slot. Never run windowed e2e on the operator's daily machine.
 Record every long-lived QA helper's owner, ticket, PR and ending condition. Reserve its empty Compose project before startup and record exact process and Docker identities when started; the fleet status check reconciles only those recorded resources after the PR merges or closes.
 For a PR-owned stack, set `--ending pr-terminal` at `helpers.mjs start` and run `helpers.mjs resources` with its recorded `--project` after startup to capture every exact resource and creation witness before it can stop.
 Messages reach you only when your turn ends: commands expected to take more than a few minutes run in the background, never a foreground wait or a `sleep` poll. A wait on one checks its launcher process is alive, not only its result file; a launcher gone with no result is a failure to report. A Claude subagent writer ends the turn while they run. A Codex writer, or a headless Claude writer `fleet.sh` started (`--runtime claude`), ends a turn only when `node <turn-end-check.mjs on this machine> <orchDir> <you> --worktree <path>` prints `turn-end ok`: a step still running is first detached and its launcher recorded with `helpers.mjs <orchDir> pid <job> <pid>` while the fleet watcher runs.
@@ -111,7 +110,7 @@ Research the code before changing it, as vibe's repository-intelligence referenc
 <!-- end generic: graph-first -->
 > Provider `graph` (block `graph-first` of `fleet/templates.md`)
 Tests: run the repository-selected lanes for the feature-complete change. After QA, run handoff's `qa-impact.mjs` and execute only the lanes or screens it names; a `None` result relies on ordinary per-push CI.
-Start independent repository selected validation lanes concurrently through assigned heavy slots, including non-e2e lanes while e2e runs elsewhere. Ask the orchestrator to move a lane waiting only on load or a full slot to another allowed machine; report the move and obey exclusions and limits.
+Start independent repository selected validation lanes concurrently through assigned heavy slots or medium slots per the skill's tier rule, including non-e2e lanes while e2e runs elsewhere. Ask the orchestrator to move a lane waiting only on load or a full slot to another allowed machine; report the move and obey limits.
 Budget: effort <CODEX_EFFORT>; no computer use (no browser, in-app browser, desktop app UI or screenshots).
 Turn end: only when `node <turn-end-check.mjs on this machine> <orchDir> <you> --worktree <path>` prints `turn-end ok`; a wait on a background step checks its launcher is alive, not only its result file.
 Record every long-lived QA helper's owner, ticket, PR and ending condition. Reserve its empty Compose project before startup and record exact process and Docker identities when started; the fleet status check reconciles only those recorded resources after the PR merges or closes.
@@ -125,15 +124,11 @@ Artifacts for people (tickets, PR bodies, PR comments, review replies): never na
 
 ## Disjoint helper branch brief
 
-Use only after fleet verifies exact file ownership and machine capacity. One
-helper is the only writer on its own branch; it does not join the ticket's
-vibe session. Fill every field before dispatch.
+Verify file ownership and capacity first. Each helper owns its branch.
 
 Launch a local Codex helper with
 `fleet.sh <program> local helper turn <name> --owner <writer> --worktree <helper worktree> --writer-paths <JSON list file> --allow <file> --brief <file> --model <model>`.
-Repeat `--allow` for each exclusive file. After the turn ends,
-`fleet.sh <program> local helper result <name>` checks its branch and every
-changed path before returning evidence for the writer.
+Repeat `--allow` per file. Read the final report through `fleet.sh <program> local session last <name>` or `local helper result <name>`. Declare external checks with `--requires-remote-heavy`.
 
 Ticket writer: <owner and ticket branch; no helper edits there>
 Helper branch and worktree: <one new branch and its own worktree>

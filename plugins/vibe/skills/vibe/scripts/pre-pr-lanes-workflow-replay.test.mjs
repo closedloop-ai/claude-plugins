@@ -119,6 +119,53 @@ test("AC-018 pre-PR lanes records the exact declared workflow recipe for non-pnp
   assert.match(tampered.stderr, /every exact workflow job\/matrix recipe/);
 });
 
+test("pre-PR checks advise on unfiltered workflow steps outside the lane report", t => {
+  const { worktree, home, report } = workflowRepo(t, undefined, "uv run pytest -q");
+  const definition = JSON.parse(readFileSync(report, "utf8"));
+  writeFileSync(path.join(worktree, "vibe-handoff-paths.json"),
+    JSON.stringify({ laneSource: { kind: "github-workflow", path: definition.source.path } }));
+  writeFileSync(path.join(worktree, ".github/workflows/smoke.yml"), `on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          node scripts/check-migration.js
+          node scripts/check-index.js
+`);
+  writeFileSync(path.join(worktree, ".github/workflows/deploy.yml"), `on: push
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - run: node deploy.js
+`);
+  git(worktree, ["add", "."], home);
+  git(worktree, ["commit", "--quiet", "-m", "configure alternate PR workflows"], home);
+  const base = git(worktree, ["rev-parse", "HEAD"], home);
+  writeFileSync(path.join(worktree, "migration.sql"), "CREATE INDEX sample ON records (id);\n");
+  git(worktree, ["add", "."], home);
+  git(worktree, ["commit", "--quiet", "-m", "migration"], home);
+  const head = git(worktree, ["rev-parse", "HEAD"], home);
+  definition.source.commit = head;
+  writeFileSync(report, JSON.stringify(definition));
+  const result = spawnSync(process.execPath, [SCRIPT, "check", "--worktree", worktree, "--base", base, "--report", report], {
+    cwd: worktree, env: { ...process.env, HOME: home, CODEX_THREAD_ID: "", CLAUDE_CODE_SESSION_ID: "" }, encoding: "utf8",
+  });
+  const withoutDiff = spawnSync(process.execPath, [SCRIPT, "check", "--worktree", worktree, "--base", head, "--report", report], {
+    cwd: worktree, env: { ...process.env, HOME: home, CODEX_THREAD_ID: "", CLAUDE_CODE_SESSION_ID: "" }, encoding: "utf8",
+  });
+  assert.equal(result.status, withoutDiff.status, result.stderr);
+  assert.match(result.stderr, /PR_WORKFLOW_CHECKS_UNVERIFIED/);
+  assert.match(result.stderr, /smoke\.yml job smoke.*node scripts\/check-migration\.js.*node scripts\/check-index\.js/);
+  assert.doesNotMatch(result.stderr, /ci\.yml|deploy\.yml/);
+  assert.doesNotMatch(withoutDiff.stderr, /PR_WORKFLOW_CHECKS_UNVERIFIED/);
+  const metadata = git(worktree, ["rev-parse", "--absolute-git-dir"], home);
+  assert.match(readFileSync(path.join(metadata, "vibe-policy-advisories.jsonl"), "utf8"), /PR_WORKFLOW_CHECKS_UNVERIFIED/);
+});
+
 /** A committed repository whose workflow job writes what its environment saw to `out`, and its JSON lane report. */
 function workflowRepo(t, out, step = `printf '%s\\n' "CI=$CI" "JOB=$JOB_VAR" "WORKFLOW=$WORKFLOW_VAR" "AGENT=\${CLAUDECODE-unset}" "NODE=$(node --version)" "PYTHON=$UV_PYTHON" "UV=$(uv --version)" > ${JSON.stringify(out)}`) {
   const { root, home, cleanup } = makeHome("vibe-workflow-replay-");

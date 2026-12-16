@@ -4,13 +4,11 @@ import { dockerDaemonArgs, providerDaemonArgs } from "./cloud-docker-daemon.mjs"
 import { dockerStartCommand } from "./cloud-validation-e2e.mjs";
 import { dockerStartCommand as providerStartCommand } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-e2e.mjs";
 
-test("ISS-14874 AC-9 AC-5 the provider's daemon arguments reach both drivers, and none come without provider data", () => {
+test("ISS-14874 AC-9 AC-5 provider daemon arguments retain priority ahead of the default mirror on both drivers", () => {
   const recipe = { dockerDaemonArgs: ["--registry-mirror=https://mirror.example.test", "--max-concurrent-downloads=2"] };
-  assert.deepEqual(dockerDaemonArgs("default", recipe), ["--registry-mirror=https://mirror.example.test", "--max-concurrent-downloads=2"]);
+  assert.deepEqual(dockerDaemonArgs("default", recipe), ["--registry-mirror=https://mirror.example.test", "--max-concurrent-downloads=2", "--registry-mirror=https://mirror.gcr.io"]);
   assert.deepEqual(dockerDaemonArgs("vfs", recipe),
-    ["--registry-mirror=https://mirror.example.test", "--max-concurrent-downloads=2", "--data-root", "/var/lib/vibe-docker-vfs", "--storage-driver", "vfs"]);
-  assert.deepEqual(dockerDaemonArgs("default", {}), [], "a plain dockerd");
-  assert.deepEqual(dockerDaemonArgs("vfs", {}), ["--data-root", "/var/lib/vibe-docker-vfs", "--storage-driver", "vfs"]);
+    ["--registry-mirror=https://mirror.example.test", "--max-concurrent-downloads=2", "--registry-mirror=https://mirror.gcr.io", "--data-root", "/var/lib/vibe-docker-vfs", "--storage-driver", "vfs"]);
   assert.deepEqual(providerDaemonArgs(undefined), []);
   assert.throws(() => dockerDaemonArgs("overlay2", recipe), /unknown Docker storage driver overlay2/);
 });
@@ -26,13 +24,19 @@ test("ISS-14874 AC-9 provider daemon arguments that are not one --flag or --flag
     ["--debug", "--registry-mirror=https://mirror.example.test:5000/path"]);
 });
 
-test("ISS-14874 AC-9 AC-5 the built provider's lane start passes its declared registry mirror to both dockerds, and vibe's own passes none", () => {
+test("ISS-14874 AC-9 AC-5 the built provider's lane start passes its declared registry mirror to both dockerds, and generic vibe starts with the same public mirror", () => {
   const built = providerStartCommand();
   assert.ok(built.includes(`dockerd '--registry-mirror=https://mirror.gcr.io' >"$dd/$driver.log"`), "the default dockerd");
   assert.ok(built.includes(`dockerd '--registry-mirror=https://mirror.gcr.io' '--data-root' '/var/lib/vibe-docker-vfs' '--storage-driver' 'vfs' >"$dd/$driver.log"`),
     "the vfs dockerd");
   const generic = dockerStartCommand();
-  assert.ok(generic.includes(`dockerd >"$dd/$driver.log"`) && generic.includes(`dockerd '--data-root' '/var/lib/vibe-docker-vfs' '--storage-driver' 'vfs' >"$dd/$driver.log"`),
+  assert.ok(generic.includes(`dockerd '--registry-mirror=https://mirror.gcr.io' >"$dd/$driver.log"`) && generic.includes(`dockerd '--registry-mirror=https://mirror.gcr.io' '--data-root' '/var/lib/vibe-docker-vfs' '--storage-driver' 'vfs' >"$dd/$driver.log"`),
     "vibe's own start runs both dockerds");
-  assert.doesNotMatch(generic, /registry-mirror/);
+  assert.equal(built.match(/--registry-mirror=https:\/\/mirror\.gcr\.io/g)?.length, 2, "each built daemon gets the mirror once");
+});
+
+test("ISS-16011 both cloud Docker drivers default to a public mirror", () => {
+  assert.deepEqual(dockerDaemonArgs("default", {}), ["--registry-mirror=https://mirror.gcr.io"]);
+  assert.deepEqual(dockerDaemonArgs("vfs", {}), ["--registry-mirror=https://mirror.gcr.io",
+    "--data-root", "/var/lib/vibe-docker-vfs", "--storage-driver", "vfs"]);
 });

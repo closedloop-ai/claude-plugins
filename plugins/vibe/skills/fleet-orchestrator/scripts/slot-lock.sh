@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Usage: slot-lock.sh [--slots N] [--exclusive] [--wait-seconds N] [--preflight-node <file>] [--stack-head <sha>] [--admission-note <text>] <lockName> <ownerLabel> <command...>
-#        slot-lock.sh --status <lockName> | --waiters <lockName> <program> [hostCount] | --queue heavy | --prioritize heavy <pid> <reason>
-# Runs <command> once one of N slots named <lockName> is free (heavy defaults to the host count), and frees the
+#        slot-lock.sh --status [lockName] | --waiters <lockName> <program> [hostCount] | --queue heavy | --prioritize heavy <pid> <reason>
+# Runs <command> once one of N slots named <lockName> is free (heavy uses the host count, medium defaults to two), and frees the
 # slot when the command exits or this script is interrupted. A slot whose holder pid is dead is reclaimed.
-# --exclusive drains and fences the machine's heavy slots before starting a capture or another timing run.
+# --exclusive drains and fences both tiers before starting a capture or another timing run.
 # Locks live in absolute SLOT_LOCK_DIR (default ~/.local/state/fleet-orchestrator/locks); SLOT_LOCK_POLL_SECONDS
 # sets the wait between tries (default 20); SLOT_LOCK_STACK_WAIT_SECONDS bounds the queue behind the e2e stack (default 3600).
 set -u
@@ -165,8 +165,11 @@ waiters() {
 }
 
 if [ "${1:-}" = "--status" ]; then
-  [ $# -eq 2 ] || usage
-  printf '%s\n' "$(holders "$2")"
+  case $# in
+    1) printf 'heavy: %s\nmedium: %s\n' "$(holders heavy)" "$(holders medium)" ;;
+    2) printf '%s\n' "$(holders "$2")" ;;
+    *) usage ;;
+  esac
   exit 0
 fi
 if [ "${1:-}" = "--waiters" ]; then
@@ -206,7 +209,11 @@ name=$1 owner=$2
 shift 2
 case "$name" in '' | *[!A-Za-z0-9._-]*) usage ;; esac
 if [ -z "$slots" ]; then
-  if [ "$name" = heavy ]; then slots=$(host_heavy_slots || observed_heavy_slots); else slots=1; fi
+  case "$name" in
+    heavy) slots=$(host_heavy_slots || observed_heavy_slots) ;;
+    medium) slots=2 ;;
+    *) slots=1 ;;
+  esac
 fi
 [[ "$slots" =~ ^[1-9][0-9]*$ ]] || usage
 [ -z "$exclusive" ] || [ "$name" = heavy ] || usage
@@ -258,7 +265,7 @@ heavy_wait_busy() {
   return 1
 }
 
-# A published capture fence drains every numeric heavy slot before admitting a capture.
+# A published capture fence drains the heavy and medium slots before admitting a capture.
 # Ordinary lanes check again after taking their slot so concurrent arrivals cannot cross the fence.
 prune_dead_holder() {
   if [ -f "$1/pid" ] && ! kill -0 "$(cat "$1/pid")" 2>/dev/null; then rm -rf "$1"; fi
@@ -284,8 +291,8 @@ clear_waiter() {
 
 acquire() {
   local n candidate critical_reason=
-  if [ "$name" = heavy ]; then
-    if [ -z "$exclusive" ] && ancestor_holds_slot; then return 0; fi
+  if [ "$name" = heavy ] && [ -z "$exclusive" ] && ancestor_holds_slot; then return 0; fi
+  if [[ "$name" == heavy || "$name" == medium ]]; then
     prune_dead_holder "$exclusive_dir"
     if [ -n "$exclusive" ]; then
       if [ -z "$exclusive_held" ]; then
@@ -293,13 +300,15 @@ acquire() {
         exclusive_held=1
         printf '%s\n' "$$" >"$exclusive_dir/pid"
       fi
-      for candidate in "$lock_root"/heavy-[0-9]*.lock; do
+      for candidate in "$lock_root"/heavy-[0-9]*.lock "$lock_root"/medium-[0-9]*.lock; do
         prune_dead_holder "$candidate"
         [ ! -d "$candidate" ] || return 1
       done
     elif [ -d "$exclusive_dir" ]; then
       return 1
     fi
+  fi
+  if [ "$name" = heavy ]; then
     if [ -n "$stack_node$exclusive" ]; then heavy_wait_busy --stack && return 1
     else heavy_wait_busy && return 1
     fi
@@ -309,8 +318,9 @@ acquire() {
     candidate="$lock_root/$name-$n.lock"
     prune_dead_holder "$candidate"
     if mkdir "$candidate" 2>/dev/null; then
-      if [ "$name" = heavy ] && [ -z "$exclusive" ] &&
-          { [ -d "$exclusive_dir" ] || critical_precedes "$n"; }; then
+      if [ -z "$exclusive" ] &&
+          { { [[ "$name" == heavy || "$name" == medium ]] && [ -d "$exclusive_dir" ]; } ||
+            { [ "$name" = heavy ] && critical_precedes "$n"; }; }; then
         rmdir "$candidate"
         return 1
       fi

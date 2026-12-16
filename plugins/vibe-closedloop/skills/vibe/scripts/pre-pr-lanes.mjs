@@ -131,6 +131,7 @@ import { credentialLimitation } from "./engineering-limitation.mjs";
 import { fileURLToPath } from "node:url";
 import { committedLaneDelta, qaImpactRequest, turboInputsOnly } from "../../handoff/scripts/qa-impact.mjs";
 import { repositoryLaneReportProblems } from "../../handoff/scripts/ci-job-shape.mjs";
+import { pathWorkflowProblems, workflowsAt } from "../../handoff/scripts/pr-workflow-evidence.mjs";
 import { containerizedE2eIdentityProblem } from "../../handoff/scripts/e2e-tier.mjs";
 import { targetedTestsRuling } from "../../handoff/scripts/targeted-tests-ruling.mjs";
 import { reviewRolePlan } from "../../handoff/scripts/review-impact.mjs";
@@ -138,8 +139,8 @@ import { CACHED_RESULT, cachedRecord, findReusable, laneKeyFor, Provenance } fro
 import { storyTypecheckLane } from "./story-typecheck.mjs";
 import { laneWriteRefusal, readRecords, recordsFile, storeRecords, withRecordsLock, writeRecords } from "./lane-record-store.mjs";
 export { laneWriteRefusal, readRecords };
-import { compareLaneFailures, laneFailures, matchesRecordedMainFailures, sharedMainFailures } from "./pre-pr-lanes-failures.mjs";
-export { sharedMainFailures } from "./pre-pr-lanes-failures.mjs";
+import { compareLaneFailures, laneFailures, sharedMainFailures, verifiedMainFailureEvidence, witnessedLog } from "./pre-pr-lanes-failures.mjs";
+export { sharedMainFailures, verifiedMainFailureEvidence } from "./pre-pr-lanes-failures.mjs";
 import { carryLaneCommand, observedCarrySelection, repositoryCarrySelection } from "./pre-pr-lanes-selection.mjs";
 import { E2E_SPEC, graphSelectorFor, observedGraphSelection, relativePath } from "./lane-graph.mjs";
 import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, missingE2eSpecs, RUN_ELSEWHERE } from "./e2e-requirement.mjs";
@@ -334,9 +335,14 @@ export function lanesTouchedSince(request, impact) {
   return touched;
 }
 
+/** Read the committed change set for workflow and lane evidence, including both names of a rename. */
+function committedChangedFiles(worktree, base, head) {
+  return git(worktree, ["diff", "--name-only", "--no-renames", "-z", base, head, "--"]).split("\0").filter(Boolean).sort();
+}
+
 /** Build a carry selection from the exact committed delta, owning lane report, and saved graph call. */
 async function selectCarryRequest(values, request, base, head, lanes) {
-  const files = git(values.worktree, ["diff", "--name-only", "--no-renames", "-z", base, head, "--"]).split("\0").filter(Boolean).sort();
+  const files = committedChangedFiles(values.worktree, base, head);
   const repo = githubRepository(git(values.worktree, ["config", "--get", "remote.origin.url"]));
   if (!repo) throw new Error("graph lane selection needs the checkout's GitHub origin");
   const graphSelector = graphSelectorFor(values.worktree);
@@ -469,12 +475,14 @@ function selectedScope(values, command) {
   }
   const report = readFileSync(values.report, "utf8");
   let workflowCommands = [];
+  let workflowSource;
   if (report.trimStart().startsWith("{")) {
     const parsed = JSON.parse(report);
     if (parsed.source?.kind !== "github-workflow") throw new Error("a JSON --report needs a github-workflow source");
     const head = git(values.worktree, ["rev-parse", "HEAD"]);
     const problems = repositoryLaneReportProblems(parsed, values.worktree, head);
     if (problems.length) throw new Error(problems.join("; "));
+    workflowSource = parsed.source;
     workflowCommands = parsed.matches.map(({ command: recipe }) => recipe);
     if (new Set(workflowCommands).size !== workflowCommands.length) throw new Error("workflow recipes must identify each lane unambiguously");
   }
@@ -482,7 +490,7 @@ function selectedScope(values, command) {
   const lanes = named === null ? null : withStoryTypecheck(values, named);
   if (lanes === null || (command && !lanes.includes(command))) throw new Error("--report must name this lane or explicitly say nothing changed");
   const laneKey = createHash("sha256").update(JSON.stringify(named)).update("\n").update(report).digest("hex").slice(0, 16);
-  return { lanes, laneKey, impact: null, workflowCommands };
+  return { lanes, laneKey, impact: null, workflowCommands, workflowSource };
 }
 
 function targetBase(values) {
@@ -672,6 +680,28 @@ function withStoryTypecheck(values, lanes) {
   }
   const lane = base ? storyTypecheckLane(values.worktree, base) : null;
   return lane && !lanes.includes(lane) ? [...lanes, lane] : lanes;
+}
+
+/** Surface PR jobs whose committed commands are outside the lane report and its witnessed runs. */
+function adviseAdditionalPrChecks(values, selected, witnessedRecords) {
+  const { worktree } = values;
+  const { head } = selected.source;
+  let base;
+  try { base = targetBase(values); } catch { return; }
+  try {
+    const changed = committedChangedFiles(worktree, base, head);
+    if (!changed.length) return;
+    const runs = witnessedRecords.filter(record => record.head === head && sameSource(record.source, selected.source)
+      && (record.result === "pass" || verifiedMainFailureEvidence(record)))
+      .map(record => ({ command: record.command, commit: record.head, status: "passed" }));
+    const targetedInventory = { laneReport: { source: selected.workflowSource } };
+    const problems = pathWorkflowProblems({ runs, targetedInventory }, changed, workflowsAt(worktree, head), head, { includeUnfiltered: true });
+    if (problems.length) policyAdvisory({ code: "PR_WORKFLOW_CHECKS_UNVERIFIED", worktree,
+      found: problems.join("; "), suggest: "Review the named PR workflow jobs and record the applicable checks on the candidate commit" });
+  } catch (error) {
+    policyAdvisory({ code: "PR_WORKFLOW_CHECKS_UNVERIFIED", worktree,
+      found: `Could not inspect committed PR workflows: ${error.message}`, suggest: "Review the candidate's PR workflows and record the applicable checks" });
+  }
 }
 
 async function main(argv) {
@@ -996,6 +1026,7 @@ async function main(argv) {
         process.stdout.write(`WITNESS-MISMATCH-LANE ${record.command} (${problem})\n`);
       }
       const witnessedRecords = records.filter((record) => !unwitnessed.has(record));
+      adviseAdditionalPrChecks(values, selected, witnessedRecords);
       const targeted = targetedLaneDecision(values, named);
       const targetedRuns = await targetedE2eCoverage(values, named, witnessedRecords, selected, undefined,
         (warning) => process.stdout.write(`${warning}\n`));
@@ -1124,28 +1155,6 @@ export function verifiedMainCommit(worktree, sha) {
   if (sha !== main.oid) throw new Error(`--main-sha ${sha} is not this clone's exact fetched ${main.ref.replace(/^refs\/remotes\//, "")} ${main.oid}; compare runs on that commit`);
   return sha;
 }
-
-function witnessedLog(recorded) {
-  const receipt = JSON.parse(readEvidence(recorded.witness.path, recorded.witness).text);
-  return readEvidence(receipt.log.path, receipt.log).text;
-}
-
-/** Compares the exact recorded failure IDs and assertions from both lane runs. */
-export function verifiedMainFailureEvidence(record) {
-  if (!COMMIT.test(record?.mainSha ?? "")) return false;
-  try {
-    const compared = sharedMainFailures({ branch: record.failures, main: record.mainFailures });
-    if (record.recordedBy === "run") {
-      const fromLogs = sharedMainFailures({ branch: laneFailures(witnessedLog(record), record.comparisonRoots?.branch),
-        main: laneFailures(witnessedLog(record.mainWitness), record.comparisonRoots?.main) });
-      return matchesRecordedMainFailures(fromLogs, compared);
-    }
-    return compared.length > 0;
-  }
-  catch { return false; }
-}
-
-
 
 /** An unparsed comparison is usable only while both failing run witnesses still verify. */
 function verifiedUnparsedMainComparison(record) {
