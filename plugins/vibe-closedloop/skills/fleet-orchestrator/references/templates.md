@@ -112,15 +112,11 @@ Artifacts for people (tickets, PR bodies, PR comments, review replies): never na
 
 ## Disjoint helper branch brief
 
-Use only after fleet verifies exact file ownership and machine capacity. One
-helper is the only writer on its own branch; it does not join the ticket's
-vibe session. Fill every field before dispatch.
+Verify file ownership and capacity first. Each helper owns its branch.
 
 Launch a local Codex helper with
 `fleet.sh <program> local helper turn <name> --owner <writer> --worktree <helper worktree> --writer-paths <JSON list file> --allow <file> --brief <file> --model <model>`.
-Repeat `--allow` for each exclusive file. After the turn ends,
-`fleet.sh <program> local helper result <name>` checks its branch and every
-changed path before returning evidence for the writer.
+Repeat `--allow` per file. Read the final report through `fleet.sh <program> local session last <name>` or `local helper result <name>`. Declare external checks with `--requires-remote-heavy`.
 
 Ticket writer: <owner and ticket branch; no helper edits there>
 Helper branch and worktree: <one new branch and its own worktree>

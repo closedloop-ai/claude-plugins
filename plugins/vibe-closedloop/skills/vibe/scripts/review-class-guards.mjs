@@ -391,6 +391,37 @@ export function wildcardTrustFindings(root) {
   return findings.sort();
 }
 
+const REFUSAL_HOOKS = new Set(["kill-guard", "merge-guard", "shell-safety-guard", "protected-write-guard", "app-binary-guard"]);
+// These existing boundaries implement or adapt an existing denial. The
+// foreground and scratch decisions predate this check and cannot expand here.
+const EXISTING_HOOK_REFUSALS = new Map(Object.entries({
+  "plugins/vibe/hooks/foreground-guard.mjs": ["return problem && inVibeSession(eventCwd(event)) ? deny(problem) : null;"],
+  "plugins/vibe/hooks/pre-tool-use.mjs": ["return problem ? deny(problem) : null;"],
+  "plugins/vibe/hooks/hook-dispatch.mjs": [
+    "export function deny(reason) {",
+    'return { decision: "deny", reason };',
+    'return refuse ? { decision: "deny", reason: `${name} cannot read its bound provider rule, so it refuses this action: ${error.message}`, systemMessage }',
+  ],
+  "plugins/vibe/hooks/hook-override.mjs": ['? { ...detail, decision: { behavior: "deny", message: reason } }'],
+}));
+const HOOK_REFUSAL = /\bdeny\s*\(|\b(?:permissionDecision|decision|behavior)\s*:\s*["']deny["']/;
+
+/** Find new uses of the standard hook denial forms outside the five refusal guards. */
+function hookRefusalFindings(root) {
+  const findings = [];
+  for (const file of runtimeFiles(root)) {
+    if (!/^plugins\/vibe(?:-core)?\/hooks\//.test(file)) continue;
+    if (file.startsWith("plugins/vibe/hooks/") && REFUSAL_HOOKS.has(path.basename(file, ".mjs"))) continue;
+    const existing = new Set(EXISTING_HOOK_REFUSALS.get(file));
+    readFileSync(path.join(root, file), "utf8").split("\n").forEach((line, index) => {
+      if (!COMMENT_LINE.test(line) && HOOK_REFUSAL.test(line) && !existing.delete(line.trim())) {
+        findings.push(`${file}:${index + 1}`);
+      }
+    });
+  }
+  return findings;
+}
+
 export const ALWAYS_LOADED_RULES = Object.freeze([
   { id: "writer-acceptance-gate", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /A writer starts only once its plan holds a numbered acceptance-criteria list/ },
   { id: "running-app-check", file: "plugins/vibe/skills/handoff/SKILL.md", pattern: /^### Running app verification$/m },
@@ -399,18 +430,22 @@ export const ALWAYS_LOADED_RULES = Object.freeze([
   { id: "kill-guard", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /kill-guard\.mjs` refuses the rest/ },
   { id: "heavy-slot", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /Run heavy checks .* slot heavy/s },
   { id: "e2e-slot", file: "plugins/vibe/skills/fleet-orchestrator/SKILL.md", pattern: /shared e2e stack .* machine-wide e2e lock/s },
+  { id: "sibling-entry-points", file: "plugins/vibe/agents/vibe-adversarial-reviewer.md", shared: true, pattern: /Verify every sibling entry point in source/ },
+  { id: "writer-discovered-predecessor", file: "plugins/vibe/agents/vibe-change-worker.md", shared: true, pattern: /Record a predecessor the brief missed/ },
   // Review defect classes 11, 1 and 9: judgment no text check can encode, kept in the reviewer that attacks every changed guard.
   { id: "guard-unreadable-input", file: "plugins/vibe/agents/vibe-adversarial-reviewer.md", pattern: /An unreadable, failed or missing read/ },
   { id: "guard-added-source", file: "plugins/vibe/agents/vibe-adversarial-reviewer.md", pattern: /a second source keeps the refusal of a missing value/ },
   { id: "guard-caller-evidence", file: "plugins/vibe/agents/vibe-adversarial-reviewer.md", pattern: /evidence binds to the run or head it describes/ },
 ]);
 
-/** Verify critical rules in raw skill files, never pytest's assembled content. */
+/** Verify critical rules in source, excluding replaceable provider blocks for shared rules. */
 export function alwaysLoadedRuleFindings(root) {
   const findings = [];
   for (const rule of ALWAYS_LOADED_RULES) {
     const absolute = path.join(root, rule.file);
-    if (!existsSync(absolute) || !rule.pattern.test(readFileSync(absolute, "utf8"))) {
+    const source = existsSync(absolute) ? readFileSync(absolute, "utf8") : "";
+    const content = rule.shared ? source.replace(/<!-- generic: ([\w-]+) -->[\s\S]*?<!-- end generic: \1 -->/g, "") : source;
+    if (!rule.pattern.test(content)) {
       findings.push(`${rule.id}:${rule.file}`);
     }
   }
@@ -437,6 +472,7 @@ export async function reviewClassGuard(root, options = {}) {
   const environment = environmentInventory(root, baseline);
   const classifiers = await realPathClassifierFindings(root, fixture);
   const rules = alwaysLoadedRuleFindings(root);
+  const hookRefusals = hookRefusalFindings(root);
   const redaction = await redactionFindings(root);
   const wildcardTrust = wildcardTrustFindings(root);
   const bareWords = bareWordClassifierFindings(root);
@@ -446,6 +482,7 @@ export async function reviewClassGuard(root, options = {}) {
     ...environment.filter((entry) => entry.classification === "unreviewed-default-on").map((entry) => `default-on-switch:unreviewed:${entry.name}:${entry.locations.join(",")}`),
     ...classifiers.map((entry) => `real-path:${entry}`),
     ...rules.map((entry) => `always-loaded:${entry}`),
+    ...hookRefusals.map((entry) => `new-hook-refusal:${entry}`),
     ...redaction.map((entry) => `redaction:${entry}`),
     ...wildcardTrust.map((entry) => `wildcard-trust:${entry}`),
     ...bareWordClassifierProblems(bareWords, baseline.bareWordClassifiers),

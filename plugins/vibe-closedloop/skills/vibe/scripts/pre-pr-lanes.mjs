@@ -469,12 +469,14 @@ function selectedScope(values, command) {
   }
   const report = readFileSync(values.report, "utf8");
   let workflowCommands = [];
+  let workflowSource;
   if (report.trimStart().startsWith("{")) {
     const parsed = JSON.parse(report);
     if (parsed.source?.kind !== "github-workflow") throw new Error("a JSON --report needs a github-workflow source");
     const head = git(values.worktree, ["rev-parse", "HEAD"]);
     const problems = repositoryLaneReportProblems(parsed, values.worktree, head);
     if (problems.length) throw new Error(problems.join("; "));
+    workflowSource = parsed.source;
     workflowCommands = parsed.matches.map(({ command: recipe }) => recipe);
     if (new Set(workflowCommands).size !== workflowCommands.length) throw new Error("workflow recipes must identify each lane unambiguously");
   }
@@ -482,7 +484,7 @@ function selectedScope(values, command) {
   const lanes = named === null ? null : withStoryTypecheck(values, named);
   if (lanes === null || (command && !lanes.includes(command))) throw new Error("--report must name this lane or explicitly say nothing changed");
   const laneKey = createHash("sha256").update(JSON.stringify(named)).update("\n").update(report).digest("hex").slice(0, 16);
-  return { lanes, laneKey, impact: null, workflowCommands };
+  return { lanes, laneKey, impact: null, workflowCommands, workflowSource };
 }
 
 function targetBase(values) {
@@ -672,6 +674,29 @@ function withStoryTypecheck(values, lanes) {
   }
   const lane = base ? storyTypecheckLane(values.worktree, base) : null;
   return lane && !lanes.includes(lane) ? [...lanes, lane] : lanes;
+}
+
+/** Surface PR jobs whose committed commands are outside the lane report and its witnessed runs. */
+async function adviseAdditionalPrChecks(values, selected, witnessedRecords) {
+  const { worktree } = values;
+  const { head } = selected.source;
+  let base;
+  try { base = targetBase(values); } catch { return; }
+  try {
+    const { pathWorkflowProblems, workflowsAt } = await import("../../handoff/scripts/pr-workflow-evidence.mjs");
+    const changed = readGitInventory(worktree, ["diff", "--name-only", "--no-renames", "-z", base, head, "--"]).split("\0").filter(Boolean);
+    if (!changed.length) return;
+    const runs = witnessedRecords.filter(record => record.head === head && sameSource(record.source, selected.source)
+      && (record.result === "pass" || verifiedMainFailureEvidence(record)))
+      .map(record => ({ command: record.command, commit: record.head, status: "passed" }));
+    const targetedInventory = { laneReport: { source: selected.workflowSource } };
+    const problems = pathWorkflowProblems({ runs, targetedInventory }, changed, workflowsAt(worktree, head), head, { includeUnfiltered: true });
+    if (problems.length) policyAdvisory({ code: "PR_WORKFLOW_CHECKS_UNVERIFIED", worktree,
+      found: problems.join("; "), suggest: "Review the named PR workflow jobs and record the applicable checks on the candidate commit" });
+  } catch (error) {
+    policyAdvisory({ code: "PR_WORKFLOW_CHECKS_UNVERIFIED", worktree,
+      found: `Could not inspect committed PR workflows: ${error.message}`, suggest: "Review the candidate's PR workflows and record the applicable checks" });
+  }
 }
 
 async function main(argv) {
@@ -996,6 +1021,7 @@ async function main(argv) {
         process.stdout.write(`WITNESS-MISMATCH-LANE ${record.command} (${problem})\n`);
       }
       const witnessedRecords = records.filter((record) => !unwitnessed.has(record));
+      await adviseAdditionalPrChecks(values, selected, witnessedRecords);
       const targeted = targetedLaneDecision(values, named);
       const targetedRuns = await targetedE2eCoverage(values, named, witnessedRecords, selected, undefined,
         (warning) => process.stdout.write(`${warning}\n`));

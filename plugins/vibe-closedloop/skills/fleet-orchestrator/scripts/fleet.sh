@@ -300,6 +300,9 @@ session() {
   fi
   if [ "$where" = local ]; then
     local state=${LOCAL_STATE_DIR:-$orch/sessions}
+    if [ "$command" = last ] && [ ! -s "$state/$name.json" ] && [ -f "$orch/disjoint-helpers/$name/turn.json" ]; then
+      exec node "$here/codex-disjoint-helper.mjs" "$orch" last "$name"
+    fi
     # Board admission refuses an overlapping writer before any installed-plugin check can mask that refusal.
     if [ "$command" = turn ] && [ ! -s "$state/$name.json" ]; then admit_writer_turn "$name" "$prompt" "$target_cwd" "$ticket" "$runtime"; fi
     if [ "$runtime" = claude ] && { [ "$command" = turn ] || [ "$command" = fresh ]; }; then mark_claude_row "$name"; fi

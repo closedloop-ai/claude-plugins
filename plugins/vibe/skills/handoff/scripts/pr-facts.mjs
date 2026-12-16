@@ -9,7 +9,7 @@
 
 import { carryLaneCommand } from "../../vibe/scripts/pre-pr-lanes-selection.mjs";
 import { comparisonRef, defaultBranchName, FALLBACK_BRANCH } from "../../../lib/vibe/scripts/fetched-default.mjs";
-import { hasEvidenceText, isMainPreexisting, passedOrMainPreexisting, pathWorkflowProblems } from "./pr-workflow-evidence.mjs";
+import { hasEvidenceText, isMainPreexisting, passedOrMainPreexisting, pathWorkflowProblems, workflowsAt } from "./pr-workflow-evidence.mjs";
 export { isMainPreexisting, pathWorkflowProblems } from "./pr-workflow-evidence.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
@@ -1073,11 +1073,4 @@ function ruledByRuling(runs, test, rulingId, commit, mustRun) {
 /** The session's own branch names: the local branch and the origin branch it is set to push to, when that name differs. */
 export function ownBranches(worktree, branch) {
   return new Set([branch, upstreamBranchName(worktree, branch)].filter(Boolean));
-}
-
-/** Every workflow file under `.github/workflows` at `commit`, read strictly: a git failure throws rather than reading as none. */
-function workflowsAt(worktree, commit) {
-  return readGitInventory(worktree, ["ls-tree", "-r", "--name-only", commit, "--", ".github/workflows/"]).trim().split("\n")
-    .filter((file) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file))
-    .map((file) => ({ path: file, text: committedFile(worktree, commit, file).toString("utf8") }));
 }

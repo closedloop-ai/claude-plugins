@@ -72,6 +72,24 @@ test('a single machine needs no config: local sessions use <orchDir>/sessions', 
   assert.ok(existsSync(join(f.orch, 'sessions')));
 });
 
+test('session last routes a disjoint helper through its recorded turn', TIMEOUT, t => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const directory = join(f.orch, 'disjoint-helpers', 'proof');
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, 'turn.json'), '{"threadId":"thread","turnId":"turn"}');
+  const result = f.run(['local', 'session', 'last', 'proof']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(f.argv(result), [join(SCRIPTS, 'codex-disjoint-helper.mjs'), f.orch, 'last', 'proof']);
+
+  const sessions = join(f.orch, 'sessions');
+  mkdirSync(sessions, { recursive: true });
+  writeFileSync(join(sessions, 'proof.json'), '{}');
+  const writer = f.run(['local', 'session', 'last', 'proof']);
+  assert.equal(writer.status, 0, writer.stderr);
+  assert.deepEqual(f.argv(writer), [join(SCRIPTS, 'codex-session.mjs'), 'last', sessions, 'proof']);
+});
+
 test('fresh and turn carry only the owning program and configured host into the writer launcher', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));

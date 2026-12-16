@@ -16,8 +16,8 @@ type PathFilteredWorkflow = { path: string; matchedFiles: string[]; commands: st
 
 /**
  * The workflows triggered on pull_request (or pull_request_target) through a `paths` or `paths-ignore` filter that the
- * changed files satisfy, with the files that matched and every `run` command their jobs hold. A workflow with no path
- * filter is the repository's general CI, which the lane report already covers, so it is not listed. GitHub's rules: a
+ * changed files satisfy, with the files that matched and every `run` command their jobs hold. With includeUnfiltered, a workflow
+ * without a path filter is also listed for any nonempty diff. GitHub's rules: a
  * `paths` list runs when a changed file's last matching pattern is not `!`-negated; `paths-ignore` runs when some changed
  * file matches none of its patterns. `jobChecks` holds every run step of every job that can run on a passing pull
  * request, and one `command: null` entry for such a job with no run step (a reusable workflow) or with an action that
@@ -25,15 +25,16 @@ type PathFilteredWorkflow = { path: string; matchedFiles: string[]; commands: st
  * that is certainly off there (`certainlyOffOnPassingPullRequest`) is left out, so a condition this cannot read keeps
  * its step required rather than letting an earlier step stand in for the check. A file that is not valid YAML is an error naming the file.
  */
-export function pathFilteredPullRequestWorkflows(workflows: { path: string; text: string }[], changedFiles: string[]): PathFilteredWorkflow[] {
+export function pathFilteredPullRequestWorkflows(workflows: { path: string; text: string }[], changedFiles: string[],
+  { includeUnfiltered = false } = {}): PathFilteredWorkflow[] {
   const matched: PathFilteredWorkflow[] = [];
   for (const file of workflows) {
     let parsed;
     try { parsed = workflow.parse(parse(file.text, { maxAliasCount: 0 })); }
     catch (error) { throw new Error(`${file.path}: not a readable workflow (${error instanceof Error ? error.message : String(error)})`); }
     for (const filter of pullRequestFilters(parsed.on)) {
-      const files = filteredFiles(filter, changedFiles);
-      if (files === null || files.length === 0) continue;
+      const files = filteredFiles(filter, changedFiles) ?? (includeUnfiltered ? changedFiles : []);
+      if (files.length === 0) continue;
       matched.push({ path: file.path, matchedFiles: files, commands: runCommands(parsed.jobs ?? {}),
         jobChecks: jobChecks(parsed.jobs ?? {}, parsed.defaults?.run?.["working-directory"]) });
       break;
@@ -43,7 +44,9 @@ export function pathFilteredPullRequestWorkflows(workflows: { path: string; text
 }
 
 function pullRequestFilters(on: unknown): z.infer<typeof eventFilter>[] {
-  if (typeof on === "string" || Array.isArray(on)) return [];
+  if (typeof on === "string" || Array.isArray(on)) {
+    return PULL_REQUEST_EVENTS.some(event => [on].flat().includes(event)) ? [null] : [];
+  }
   if (!on || typeof on !== "object") return [];
   return PULL_REQUEST_EVENTS.filter((event) => event in on).map((event) => eventFilter.parse((on as Record<string, unknown>)[event] ?? null));
 }

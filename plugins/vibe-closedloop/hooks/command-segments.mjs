@@ -29,12 +29,13 @@ const envSplit = value => {
  * Peel executable wrappers and assignments at any shell boundary; return the first actual program,
  * its environment and, when `env -C` or `sudo -D` moves it, the directory it runs in.
  */
-export function commandPrefix(words, start = 0) {
+export function commandPrefix(words, start = 0, { inspectEnvironment = false } = {}) {
   const env = {};
   let chdir;
   const unset = new Set();
   const appended = new Set();
   let clearEnv = false;
+  let usedEnv = false;
   let index = start;
   while (index < words.length) {
     const assignment = ENV_ASSIGN.exec(words[index]);
@@ -50,6 +51,7 @@ export function commandPrefix(words, start = 0) {
     if (!WRAPPERS.has(wrapper)) break;
     // command -v/-V only inspect names; they never execute the argument.
     if (wrapper === 'command' && ['-v', '-V'].includes(words[index + 1])) break;
+    usedEnv ||= wrapper === 'env';
     index += 1;
     const boolean = wrapper === 'env' ? ['-i', '--ignore-environment']
       : wrapper === 'exec' ? ['-c', '-l'] : wrapper === 'command' ? ['-p'] : wrapper === 'time' ? ['-p']
@@ -91,7 +93,10 @@ export function commandPrefix(words, start = 0) {
       else break;
     }
   }
-  return { env, index, ...(appended.size ? {appended:[...appended]} : {}), ...(chdir === undefined ? {} : {chdir}), ...(clearEnv ? {clearEnv} : {}), ...(unset.size ? {unset:[...unset]} : {}) };
+  // zsh can expand an assignment list into words; that list does not name a command.
+  const environmentDump = inspectEnvironment && usedEnv && words.slice(index)
+    .every(word => /^\$(?:=[A-Za-z_]\w*|\{=[A-Za-z_]\w*\})$/.test(word));
+  return { env, index, ...(environmentDump ? { environmentDump } : {}), ...(appended.size ? {appended:[...appended]} : {}), ...(chdir === undefined ? {} : {chdir}), ...(clearEnv ? {clearEnv} : {}), ...(unset.size ? {unset:[...unset]} : {}) };
 }
 
 /** The value `word` attaches to `option` (`--chdir=dir`, `-Cdir`), or null. */
@@ -150,7 +155,7 @@ function shellWords(value, globs = null, argumentInfo = null) {
 }
 
 /** Keep executable words while removing attached redirection operators and their targets. */
-function commandWords(segment, globs, argumentInfo) {
+function commandWords(segment, globs, argumentInfo, inputFiles) {
   let text = '';
   let quote = null;
   for (let index = 0; index < segment.length; index += 1) {
@@ -167,6 +172,7 @@ function commandWords(segment, globs, argumentInfo) {
     text = text.replace(/(^|\s)\d+$/, '$1') + ' ';
     while (segment[index + 1] === char || segment[index + 1] === '&') index += 1;
     while (segment[index + 1] === ' ' || segment[index + 1] === '\t') index += 1;
+    const operandStart = index + 1;
     if (segment[index + 1] === '"' || segment[index + 1] === "'") {
       const marker = segment[++index];
       while (index + 1 < segment.length && segment[index + 1] !== marker) index += 1;
@@ -174,6 +180,7 @@ function commandWords(segment, globs, argumentInfo) {
     } else {
       while (index + 1 < segment.length && !/[\s;|&()<>]/.test(segment[index + 1])) index += 1;
     }
+    if (char === '<' && inputFiles) inputFiles.push(...shellWords(segment.slice(operandStart, index + 1)));
   }
   return shellWords(text, globs, argumentInfo);
 }
@@ -422,9 +429,10 @@ function expandSegment(segment, depth, expandShellPayloads, remote, scope, child
   const hasSubstitution = inheritedSubstitution || substitutions.length > 0;
   const globWords = new Set();
   const argumentInfo = syntax.trackArguments ? [] : null;
-  const words = commandWords(segment, globWords, argumentInfo);
+  const inputFiles = syntax.inspectEnvironment ? [] : null;
+  const words = commandWords(segment, globWords, argumentInfo, inputFiles);
   const originalWords = argumentInfo ? [...words] : null;
-  const prefix = commandPrefix(words);
+  const prefix = commandPrefix(words, 0, syntax);
   const current = words.slice(prefix.index);
   const controls = [];
   while (CONTROL.has(current[0])) controls.push(current.shift());
@@ -437,9 +445,9 @@ function expandSegment(segment, depth, expandShellPayloads, remote, scope, child
   }
   const moved = prefix.chdir === undefined ? {} : { chdir: prefix.chdir };
   const entry = (extra = {}) => ({ env: prefix.env, words: current, globWords, controls, remote, scope, hasSubstitution,
-    substitutions, ...(syntax.inspectShellStdin && stdin !== undefined ? { stdin } : {}), ...(argsMatch ? { argumentInfo: argumentInfo.slice(argumentStart), assignmentInfo } : {}),
+    substitutions, ...(prefix.environmentDump ? { environmentDump: true } : {}), ...(inputFiles?.length ? { inputFiles } : {}), ...(syntax.inspectShellStdin && stdin !== undefined ? { stdin } : {}), ...(argsMatch ? { argumentInfo: argumentInfo.slice(argumentStart), assignmentInfo } : {}),
     ...(prefix.appended ? {appended:prefix.appended} : {}), ...(prefix.clearEnv ? {clearEnv:true} : {}), ...(prefix.unset ? {unset:prefix.unset} : {}), ...moved, ...extra });
-  if (current.length === 0) return controls.length || Object.keys(prefix.env).length
+  if (current.length === 0) return controls.length || Object.keys(prefix.env).length || prefix.environmentDump || inputFiles?.length
     ? [entry()] : [];
   if (!expandShellPayloads) return [entry()];
   const program = path.basename(current[0]);
@@ -642,10 +650,10 @@ function expandCommand(command, depth, expandShellPayloads, remote, rootScope, c
 }
 
 /** Ordered executable commands with child scope and remote metadata for the guards. */
-export function commandSegments(command, { expandShellPayloads = false, inspectShellStdin = false, trackArguments = false } = {}) {
+export function commandSegments(command, { expandShellPayloads = false, inspectShellStdin = false, trackArguments = false, inspectEnvironment = false } = {}) {
   let sequence = 0;
   const childScope = (parent) => `${parent}/${++sequence}`;
-  return expandCommand(command, 0, expandShellPayloads, false, 'root', childScope, false, new Map(), [], { inspectShellStdin, trackArguments });
+  return expandCommand(command, 0, expandShellPayloads, false, 'root', childScope, false, new Map(), [], { inspectShellStdin, trackArguments, inspectEnvironment });
 }
 
 /** Recover the original spelling of shell substitutions for a refusal message. */

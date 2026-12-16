@@ -33,6 +33,14 @@ describe("pathFilteredPullRequestWorkflows", () => {
     if (runs) expect(matched[0]?.jobChecks).toEqual([{ job: "plays", command: "pnpm install --frozen-lockfile" }, { job: "plays", command: PLAYS }]);
   });
 
+  it.each([" pull_request", " [push, pull_request]", "\n  pull_request:\n    types: [opened, synchronize]"])(
+    "can include PR workflows without path filters (%s)", on => {
+      const [matched] = pathFilteredPullRequestWorkflows([workflow(on)], ["migrations/change.sql"], { includeUnfiltered: true });
+      expect(matched?.matchedFiles).toEqual(["migrations/change.sql"]);
+      expect(matched?.commands).toContain(PLAYS);
+    },
+  );
+
   it("names only the changed files the filter matched", () => {
     const [matched] = pathFilteredPullRequestWorkflows([workflow("\n  pull_request:\n    paths:\n      - 'packages/design-system/**'\n")],
       ["packages/design-system/button.tsx", "apps/api/route.ts"]);

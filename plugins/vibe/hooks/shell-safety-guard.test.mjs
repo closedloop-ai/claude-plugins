@@ -359,6 +359,27 @@ const NEUTRAL_CWD = mkdtempSync(path.join(os.tmpdir(), "vibe-guard-cwd-"));
 /** The guard's reason for `command` in a chat with no provider bound and no launcher record, or null. */
 const guardReason = (command, event = {}) => shellSafetyGuard({ cwd: NEUTRAL_CWD, ...event, tool_input: { command } })?.reason ?? null;
 
+test("the shell safety guard refuses live environment disclosure in every command segment", () => {
+  const refused = [
+    "env", "printenv", "env VAR=x", "env $=E 2>/dev/null;", "env -u NAME",
+    "export", "export -p", "set", "declare -x", "declare -p", "typeset -x", "typeset -p",
+    "cat /proc/123/environ", "strings /proc/123/environ", "cat </proc/self/environ",
+    "ps e", "ps eww", "ps auxe",
+    "printenv ACCESS_TOKEN", 'echo "$SERVICE_KEY"', 'echo "${WEBHOOK_SECRET}"',
+    "printenv ACCOUNT_PASSWORD", "printenv DB_PASSWD", "printenv DEPLOY_CREDENTIAL", "printenv API_KEY",
+    'bash -c "printenv"', 'if true; then env; fi',
+  ];
+  for (const command of refused) {
+    assert.match(guardReason(command) ?? "", /read only the variable you need and do not print its value/, command);
+    assert.match(guardReason(`true && ${command}`) ?? "", /live environment disclosure refused/, command);
+  }
+  for (const command of [
+    "env VAR=x node a.mjs", "printenv PATH", "env -u NAME node a.mjs", "PATH=/bin",
+    "export WORKER_MODE=check", "declare -x WORKER_MODE=check", "set -euo pipefail", "ps -e",
+    "echo '$SERVICE_KEY'", "echo /proc/123/environ", "command -v env",
+  ]) assert.equal(guardReason(command), null, command);
+});
+
 test("Git safety checks use the resolved option and refspec", () => {
   assert.match(forcePushProblem('OPTION=-f; git push "$OPTION" origin HEAD'), /force push refused/);
   assert.match(forcePushProblem('REF=+HEAD:target; git push origin "$REF"'), /force push refused/);

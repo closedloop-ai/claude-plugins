@@ -40,9 +40,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
-// node_modules/typescript/lib/typescript.js
+// ../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/typescript/lib/typescript.js
 var require_typescript = __commonJS({
-  "node_modules/typescript/lib/typescript.js"(exports, module) {
+  "../../../../../../claude-plugins-iss15191/tools/vibe-workers/node_modules/typescript/lib/typescript.js"(exports, module) {
     var ts = {};
     ((module2) => {
       "use strict";
