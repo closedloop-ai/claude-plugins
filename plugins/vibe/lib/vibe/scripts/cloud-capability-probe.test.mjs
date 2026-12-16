@@ -60,7 +60,7 @@ function fixture(t, { missingDocker = false, missingSocket = false, pullFails = 
         return YES(args.includes("--version") ? "v43.8.4" : "Electron loaded about:blank on its virtual display");
       }
       if (args[0] === "compose") return composeFails ? NO("compose unavailable", "no plugin") : YES("Docker Compose version v5.7.1");
-      if (args.includes("hello-world") && pullFails) return NO(pullError ?? "pull failed", "Docker Hub pull failed", 125);
+      if (args.includes("hello-world") && pullFails) return NO(pullError ?? "rate limited", "Docker Hub pull failed", 125);
       return YES(args.includes("info") ? "daemon ready" : "Hello from Docker!");
     },
   });

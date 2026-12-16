@@ -42,7 +42,7 @@ function git(cwd, ...args) {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 }).trim();
 }
 
-function expectRegression(checkout, testFile, testName, label) {
+function expectRegression(checkout, testFile, testName, label, expectedError) {
   const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "--test-name-pattern", testName, testFile],
     { cwd: checkout, encoding: "utf8", timeout: 120_000 });
   process.stdout.write(result.stdout ?? "");
@@ -51,6 +51,7 @@ function expectRegression(checkout, testFile, testName, label) {
   assert.equal(result.status, 1, label);
   const failure = result.stdout.split("\n").some(line => /^not ok \d+ - /.test(line) && line.endsWith(testName));
   assert.ok(failure && /code: 'ERR_ASSERTION'/.test(result.stdout), `${label}: the named assertion must fail`);
+  if (expectedError) assert.match(result.stdout, expectedError, label);
 }
 
 /** Reproduce CI's isolated edition builder setup before running the selected version assertion. */
@@ -69,32 +70,45 @@ function validateVersionContract() {
 
 const mode = process.argv[2];
 if (mode === "--version-contract") process.exit(validateVersionContract());
-assert.ok(mode === undefined || mode === "--docker-and-pr", "use --docker-and-pr, --version-contract, or omit the mode for every proof");
+assert.ok(mode === undefined || mode === "--docker-and-pr" || mode === "--last-fixes",
+  "use --docker-and-pr, --last-fixes, --version-contract, or omit the mode for every proof");
+const lastFixes = mode === "--last-fixes";
+const revertSource = lastFixes ? "77644d969214171f8065f13c663276ab3957ca25" : base;
 const selected = mode === "--docker-and-pr"
   ? cases.filter(([label, file]) => label === "unreported PR workflow" || file.startsWith(cloud + "/"))
   : cases;
+const individualReverts = lastFixes ? [
+  ["committed workflow diff", scripts + "/pre-pr-lanes-workflow-replay.test.mjs",
+    "pre-PR checks advise on unfiltered workflow steps outside the lane report",
+    [scripts + "/pre-pr-lanes.mjs"], null, /a worktree and Git inventory command are required/],
+  ["retained pull diagnostic", probe + ".test.mjs",
+    "ISS-14874 AC-2 a failed capability check returns each failing command's last lines, secrets redacted",
+    [probe + ".test.mjs"], null, /'pull failed'/],
+] : selected;
 
 const scratch = mkdtempSync(path.join(tmpdir(), "vibe-review-proof-"));
 try {
-  try { git(root, "cat-file", "-e", base + "^{commit}"); }
-  catch { git(root, "fetch", "--no-tags", "origin", base); }
+  try { git(root, "cat-file", "-e", revertSource + "^{commit}"); }
+  catch { git(root, "fetch", "--no-tags", "origin", revertSource); }
   const head = git(root, "rev-parse", "HEAD");
   const original = path.join(scratch, "original");
   const reverted = path.join(scratch, "reverted");
-  git(root, "worktree", "add", "--detach", original, base);
-  try {
-    for (const file of new Set(selected.map(([, file]) => file))) {
-      mkdirSync(path.dirname(path.join(original, file)), { recursive: true });
-      copyFileSync(path.join(root, file), path.join(original, file));
-    }
-    for (const [label, testFile, testName] of selected) {
-      process.stdout.write(`Baseline ${base} · ${label}\n`);
-      expectRegression(original, testFile, testName, label);
-    }
-  } finally { git(root, "worktree", "remove", "--force", original); }
+  if (!lastFixes) {
+    git(root, "worktree", "add", "--detach", original, base);
+    try {
+      for (const file of new Set(selected.map(([, file]) => file))) {
+        mkdirSync(path.dirname(path.join(original, file)), { recursive: true });
+        copyFileSync(path.join(root, file), path.join(original, file));
+      }
+      for (const [label, testFile, testName] of selected) {
+        process.stdout.write(`Baseline ${base} · ${label}\n`);
+        expectRegression(original, testFile, testName, label);
+      }
+    } finally { git(root, "worktree", "remove", "--force", original); }
+  }
   git(root, "worktree", "add", "--detach", reverted, head);
   try {
-    for (const [label, testFile, testName, files, mutation] of selected) {
+    for (const [label, testFile, testName, files, mutation, expectedError] of individualReverts) {
       process.stdout.write(`Revert on ${head} · ${label}\n`);
       if (mutation === "remove-mirror") {
         // Keep the new shared exports available while removing only default mirror injection.
@@ -104,11 +118,12 @@ try {
         assert.notEqual(withoutMirror, source, "the mutation must remove default mirror injection");
         writeFileSync(file, withoutMirror);
       } else {
-        git(reverted, "restore", "--source", base, "--", ...files);
+        git(reverted, "restore", "--source", revertSource, "--", ...files);
       }
-      try { expectRegression(reverted, testFile, testName, label); }
+      try { expectRegression(reverted, testFile, testName, label, expectedError); }
       finally { git(reverted, "restore", "--source", head, "--", ...files); }
     }
   } finally { git(root, "worktree", "remove", reverted); }
-  process.stdout.write(`${selected.length} baseline failures and ${selected.length} individual revert failures matched their assertions\n`);
+  const baseline = lastFixes ? "" : `${selected.length} baseline failures and `;
+  process.stdout.write(`${baseline}${individualReverts.length} individual revert failures matched their assertions\n`);
 } finally { rmSync(scratch, { recursive: true, force: true }); }

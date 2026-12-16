@@ -120,7 +120,7 @@ test("AC-018 pre-PR lanes records the exact declared workflow recipe for non-pnp
 });
 
 test("pre-PR checks advise on unfiltered workflow steps outside the lane report", t => {
-  const { worktree, home, head: base, report } = workflowRepo(t, undefined, "uv run pytest -q");
+  const { worktree, home, report } = workflowRepo(t, undefined, "uv run pytest -q");
   const definition = JSON.parse(readFileSync(report, "utf8"));
   writeFileSync(path.join(worktree, "vibe-handoff-paths.json"),
     JSON.stringify({ laneSource: { kind: "github-workflow", path: definition.source.path } }));
@@ -142,6 +142,9 @@ jobs:
     steps:
       - run: node deploy.js
 `);
+  git(worktree, ["add", "."], home);
+  git(worktree, ["commit", "--quiet", "-m", "configure alternate PR workflows"], home);
+  const base = git(worktree, ["rev-parse", "HEAD"], home);
   writeFileSync(path.join(worktree, "migration.sql"), "CREATE INDEX sample ON records (id);\n");
   git(worktree, ["add", "."], home);
   git(worktree, ["commit", "--quiet", "-m", "migration"], home);

@@ -12,7 +12,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 - ISS-15981: Keep sibling entry-point checks in both editions, preserve the writer's predecessor instruction, and check for new blocking hooks.
 - ISS-15983: Review reactivation, replay, retries, list request budgets, rollback and missing guard keys at production entry points.
-- ISS-15983: Surface PR workflow checks the lane report misses. Share failure-evidence verification across pre-PR and publication checks, and return completed helper reports with unexecuted remote validation identified.
+- ISS-15983: Surface PR workflow checks the lane report misses. Use the committed diff for pre-PR workflow checks and share failure-evidence verification with publication checks. Return completed helper reports and identify unexecuted remote validation.
 
 - ISS-16005: Refuse shell commands that disclose the live environment or print secret-looking variables.
 - ISS-16011: Default cloud Docker to a public mirror and report image-pull rate limits separately from daemon failures.

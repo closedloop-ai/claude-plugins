@@ -335,9 +335,14 @@ export function lanesTouchedSince(request, impact) {
   return touched;
 }
 
+/** Read the committed change set for workflow and lane evidence, including both names of a rename. */
+function committedChangedFiles(worktree, base, head) {
+  return git(worktree, ["diff", "--name-only", "--no-renames", "-z", base, head, "--"]).split("\0").filter(Boolean).sort();
+}
+
 /** Build a carry selection from the exact committed delta, owning lane report, and saved graph call. */
 async function selectCarryRequest(values, request, base, head, lanes) {
-  const files = git(values.worktree, ["diff", "--name-only", "--no-renames", "-z", base, head, "--"]).split("\0").filter(Boolean).sort();
+  const files = committedChangedFiles(values.worktree, base, head);
   const repo = githubRepository(git(values.worktree, ["config", "--get", "remote.origin.url"]));
   if (!repo) throw new Error("graph lane selection needs the checkout's GitHub origin");
   const graphSelector = graphSelectorFor(values.worktree);
@@ -684,7 +689,7 @@ function adviseAdditionalPrChecks(values, selected, witnessedRecords) {
   let base;
   try { base = targetBase(values); } catch { return; }
   try {
-    const changed = readGitInventory(worktree, ["diff", "--name-only", "--no-renames", "-z", base, head, "--"]).split("\0").filter(Boolean);
+    const changed = committedChangedFiles(worktree, base, head);
     if (!changed.length) return;
     const runs = witnessedRecords.filter(record => record.head === head && sameSource(record.source, selected.source)
       && (record.result === "pass" || verifiedMainFailureEvidence(record)))
