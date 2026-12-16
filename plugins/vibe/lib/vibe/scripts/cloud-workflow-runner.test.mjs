@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
@@ -8,6 +8,7 @@ import { git, makeCheckout, makeHome, privateSudoers } from "../../../skills/vib
 import { actorCanSearch, validationHostActor } from "./cloud-validation-host.mjs";
 import { CLOUD_LANE_MAX_MINUTES, cloudLaneLimit, conditionHolds, grantActorSudo, lanePath, pullRequestBase, runWorkflowLane, workflowLanePlan } from "./cloud-workflow-runner.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
+import { cloudToolModules } from "./cloud-tool-modules.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = fileURLToPath(new URL("../../../../../", import.meta.url));
@@ -334,7 +335,9 @@ test("AC-68 a fetch-depth 0 checkout refuses the lane when the cloud checkout is
 function runnerCommand(f, definitions, umask = null, env = {}) {
   const plan = path.join(f.checkout, ".git", "vibe-workflow-fixture");
   mkdirSync(plan);
-  for (const name of ["cloud-workflow-runner.mjs", "fetched-default.mjs", "cloud-validation-host.mjs", "file-tail.mjs", "cloud-redaction.mjs"]) cpSync(path.join(here, name), path.join(plan, name));
+  for (const [name, source] of cloudToolModules(["cloud-workflow-runner.mjs"], file => readFileSync(path.join(here, file), "utf8"))) {
+    writeFileSync(path.join(plan, name), source);
+  }
   writeFileSync(path.join(plan, "lanes.json"), JSON.stringify(definitions.map((_, index) => `lane ${index}`)));
   for (const [index, definition] of definitions.entries()) writeFileSync(path.join(plan, `lane-${index}.json`), JSON.stringify({ version: 1, ...definition, matrix: {} }));
   writeFileSync(path.join(plan, "reporter-spec"), Buffer.from(JSON.stringify({ commit: f.commit })).toString("base64url"));

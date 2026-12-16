@@ -66,6 +66,7 @@ function baselineRegressions() {
     identity: identityCases,
     diagnostics: cases.slice(-1),
     criteria: cases.slice(0, -1),
+    "criteria-and-diagnostics": cases.slice(0, -1),
   }[process.argv[2]] ?? [...cases, ...identityCases];
   for (const [file, pattern] of selected) {
     const target = path.join(main, file);
@@ -75,7 +76,7 @@ function baselineRegressions() {
     output.failingFirst.push({ file, pattern, ...result });
     console.log(`BASE ${file}: ${result.exit === null ? "did not complete" : `exit ${result.exit}`}`);
     if (result.exit !== 1) process.exitCode = 1;
-    if (process.argv[2] === "criteria") {
+    if (process.argv[2] === "criteria" || process.argv[2] === "criteria-and-diagnostics") {
       const headResult = run(repo, process.execPath, ["--test", "--test-reporter=spec", "--test-name-pattern", pattern, file]);
       (output.acceptance ??= []).push({ file, pattern, ...headResult });
       console.log(`HEAD ${file}: exit ${headResult.exit}`);
@@ -100,13 +101,17 @@ function identityChecks() {
 }
 
 function diagnosticChecks() {
-  const files = ["cloud-failure-window", "cloud-outcome-transport", "cloud-validation-report", "cloud-validation-host"]
+  const files = ["cloud-failure-window", "cloud-outcome-transport", "cloud-validation-report", "cloud-validation-host",
+    "cloud-worker", "cloud-workflow-runner"]
     .map(name => `plugins/vibe/lib/vibe/scripts/${name}.test.mjs`);
   files.push("plugins/vibe/skills/fleet-orchestrator/scripts/generic.test.mjs");
   const result = run(repo, process.execPath, ["--test", "--test-reporter=spec", ...files]);
   output.diagnosticChecks = result;
   console.log(`failure window readers: exit ${result.exit}`);
   if (result.exit !== 0) process.exitCode = 1;
+  output.genericScan = run(repo, "uv", ["run", "pytest", "plugins/vibe/tools/python/test_vibe_generic_scan.py"]);
+  console.log(`generic scan: exit ${output.genericScan.exit}`);
+  if (output.genericScan.exit !== 0) process.exitCode = 1;
 }
 
 function rebuild() {
@@ -175,6 +180,7 @@ const actions = {
   integration: [rebuild, candidateTests],
   identity: [rebuild, identityChecks, baselineRegressions],
   criteria: [baselineRegressions],
+  "criteria-and-diagnostics": [diagnosticChecks, baselineRegressions],
   candidate: [candidateTests],
   diagnostics: [rebuild, diagnosticChecks, baselineRegressions],
 }[process.argv[2]] ?? [rebuild, baselineRegressions];

@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { git, gitEnv, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { actorNetworkEnvironment, canonicalGitTimestamp, cloudHostEnvironment, laneGroupSpawn, pinnedPnpmVersion, probeCloudHostRuntime, runLaneGroup, prepareHostChromium, reserveCloudPorts, runCloudHostPlan, hostFailureLine, hostLanesLine, hostPhaseLanes, hostResultLines, hostTimeLine, mergeHostPhases, runHostReporter, validationHostActor, writeHostRunFiles } from "./cloud-validation-host.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
+import { cloudToolModules } from "./cloud-tool-modules.mjs";
 
 installPnpmHelpFixture();
 
@@ -72,8 +73,8 @@ test("the runner CLI saves each batch and publishes completed lanes after a late
   env.TMPDIR = path.join(realpathSync(f.root), "cloud-tmp");
   mkdirSync(env.TMPDIR);
   const runner = path.join(worktree, ".git", "cloud-validation-host.mjs");
-  for (const name of ["cloud-validation-host.mjs", "file-tail.mjs", "cloud-host-lifecycle.mjs", "cloud-redaction.mjs"]) {
-    writeFileSync(path.join(worktree, ".git", name), readFileSync(new URL(name, import.meta.url)));
+  for (const [name, source] of cloudToolModules(["cloud-validation-host.mjs"], file => readFileSync(new URL(file, import.meta.url), "utf8"))) {
+    writeFileSync(path.join(worktree, ".git", name), source);
   }
   const reporterRoot = path.join(worktree, "tools", "lib", "vibe", "scripts");
   mkdirSync(reporterRoot, { recursive: true });

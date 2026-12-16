@@ -393,6 +393,13 @@ export const FAILURE_WINDOW_TRUNCATED = "[failure window truncated]";
 const FAILURE_WINDOWS_BYTES = 2 * 1024 * 1024;
 const FAILURE_WINDOW_LABEL = "VIBE_FAILURE_WINDOW";
 const INLINE_FAILURE_WINDOW_BYTES = 1500;
+const WINDOW_ANNOUNCEMENT = " W";
+const WINDOW_LIMIT_NOTICE = "[failure windows truncated]";
+
+/** Leave a witness on the existing identity line in case the provider drops a supplemental line. */
+export function announceFailureWindow(line, supplemental) {
+  return supplemental ? line + WINDOW_ANNOUNCEMENT : line;
+}
 
 /** Shorten sanitized text only at a UTF-8 character boundary and disclose the loss. */
 export function clipFailureWindow(value, limit, clipped = false) {
@@ -410,7 +417,9 @@ export function boundedFailureWindows(records, maxBytes = FAILURE_WINDOWS_BYTES)
     /^window\d{1,5}$/.test(key) && Array.isArray(channels) && channels.length === 2 &&
     channels.every((value) => typeof value === "string") && channels.some(Boolean));
   const windows = {};
-  let remaining = maxBytes - 2;
+  const omitKey = "windowLimit";
+  let remaining = maxBytes - Buffer.byteLength(JSON.stringify({ [omitKey]: WINDOW_LIMIT_NOTICE })) - 1;
+  let omitted = records?.[omitKey] === WINDOW_LIMIT_NOTICE;
   for (const [position, [key, channels]] of entries.entries()) {
     const budget = Math.floor(remaining / (entries.length - position));
     const clean = channels.map((value) => cleanDiagnostic(value, []).replaceAll("\r", ""));
@@ -427,12 +436,15 @@ export function boundedFailureWindows(records, maxBytes = FAILURE_WINDOWS_BYTES)
           low = limit + 1;
         } else high = limit - 1;
       }
-      // There are at most two inline outcomes. The artifact budget has room for markers for all supported lanes.
-      if (size(kept) > budget) continue;
+      if (size(kept) > budget) {
+        omitted = true;
+        continue;
+      }
     }
     remaining -= size(kept);
     windows[key] = kept;
   }
+  if (omitted) windows[omitKey] = WINDOW_LIMIT_NOTICE;
   return windows;
 }
 
@@ -445,12 +457,14 @@ export function inlineFailureWindowLine(windows, encoded) {
 function readInlineFailureWindows(log, encoded) {
   const id = createHash("sha256").update(encoded).digest("hex");
   const attachment = new RegExp(`(?<![A-Za-z0-9_])${FAILURE_WINDOW_LABEL} ${id} ([A-Za-z0-9_-]+)`, "g");
-  for (const [, packed] of String(log ?? "").matchAll(attachment)) {
+  const text = String(log ?? "");
+  for (const [, packed] of text.matchAll(attachment)) {
     if (packed.length > INLINE_FAILURE_WINDOW_BYTES) continue;
     const windows = boundedFailureWindows(jsonValueAt(Buffer.from(packed, "base64url").toString("utf8"), 0));
     if (Object.keys(windows).length) return windows;
   }
-  return {};
+  const announced = new RegExp(`(?<![A-Za-z0-9_])${MARKER}${escaped(encoded)}${WINDOW_ANNOUNCEMENT}(?=\\s|$)`);
+  return announced.test(text) ? { windowLimit: "[provider clipped the supplemental failure window]" } : {};
 }
 
 /** Keep only bounded channels for numeric lane positions. The size applies to the actual JSON bytes. */
@@ -500,7 +514,7 @@ export function diagnosticLine(records, bytes = 1200, { attached = false } = {})
 /** Use an attachment only on the selected machine record, skipping cut copies in the run log. */
 function readDiagnosticLine(log, encoded) {
   const text = String(log ?? "");
-  const attachment = new RegExp("(?<![A-Za-z0-9_])" + MARKER + escaped(encoded) + " " + DIAGNOSTIC_LABEL + " ([A-Za-z0-9_-]+)", "g");
+  const attachment = new RegExp("(?<![A-Za-z0-9_])" + MARKER + escaped(encoded) + "(?:" + WINDOW_ANNOUNCEMENT + ")? " + DIAGNOSTIC_LABEL + " ([A-Za-z0-9_-]+)", "g");
   for (const [, packed] of text.matchAll(attachment)) {
     if (packed.length > FAILURES_LINE_BYTES) continue;
     const json = Buffer.from(packed, "base64url").toString("utf8");

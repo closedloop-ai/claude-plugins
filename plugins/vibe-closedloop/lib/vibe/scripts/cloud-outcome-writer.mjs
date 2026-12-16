@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import { githubRepository } from "./github-remote.mjs";
 import { e2eIdentityEnvironment } from "./cloud-e2e-identity.mjs";
 import {
+  announceFailureWindow,
   boundedDiagnostic,
   boundedDiagnostics,
   boundedFailureWindows,
@@ -479,11 +480,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.stdout.write(publication + "\n");
       process.exitCode = 1;
     } else {
-      const budget = 1750 - Buffer.byteLength([line, failures, publication].join(" "));
       const inline = !spec.artifact || publication;
       const tests = inline && inlineTestFailureLine(testFailures, encoded);
-      const detail = inline && diagnosticLine(diagnostics, budget, { attached: true });
       const window = inline && inlineFailureWindowLine(diagnostics, encoded);
+      line = announceFailureWindow(line, window);
+      const budget = 1750 - Buffer.byteLength([line, failures, publication].join(" "));
+      const detail = inline && diagnosticLine(diagnostics, budget, { attached: true });
       // Keep ordinary lane excerpts on the required result line. Probe and preflight failures keep their existing line.
       const record = [line, detail, publication].filter(Boolean).join(" ");
       process.stdout.write([record, tests, failures, window].filter(Boolean).join("\n") + "\n");

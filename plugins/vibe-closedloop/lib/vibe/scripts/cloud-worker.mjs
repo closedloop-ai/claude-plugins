@@ -1335,7 +1335,8 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     if (!result.passed) {
       const output = [result.stderrTail, result.stdoutTail, result.tail].filter(Boolean).join("\n");
       const window = machine?.failureWindows?.["window" + index];
-      if (window) result.failureWindow = { stdout: window[0], stderr: window[1] };
+      const notice = machine?.failureWindows?.windowLimit;
+      if (window || notice) result.failureWindow = { stdout: window?.[0] ?? "", stderr: window?.[1] ?? "", ...(notice ? { notice } : {}) };
       const windowError = window?.flatMap(channel => channel.split("\n").slice(0, 1))
         .find(line => /(?:^|[\s|\]])error\s*:/iu.test(line));
       const reason = first?.error || windowError || cloudFailureDetail(output) || result.notRun || firstLine(output) || result.diagnosis;
