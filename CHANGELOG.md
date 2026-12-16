@@ -18,6 +18,12 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - ISS-16011: Default cloud Docker to a public mirror and report image-pull rate limits separately from daemon failures.
 - ISS-16012: Add medium fleet slots for targeted checks and fence both tiers for timing runs.
 
+### closedloop-core v1.6.5
+
+#### Added
+
+- Dependency graph document nodes open their full ClosedLoop URLs in a new tab. Shift-click or Space pins a dependency chain.
+
 ### vibe v1.1.170
 
 Across all plugin Markdown, including eval prompts and graders, the word count is unchanged (about 0 words shorter than v1.1.169). The count excludes the generated edition.

@@ -1,6 +1,6 @@
 ---
 name: prd-dependency-graph
-description: Build an interactive dependency graph of ClosedLoop tickets from live BLOCKS links, for a PRD or any other document (PRD-751, ISS-123) or a whole project (PRO-67). Hovering a ticket lights up what blocks it (purple) and what it blocks (teal); clicking pins the whole upstream and downstream chain. Tickets outside the scope that block it are shown too, one layer up by default or the whole chain on request. Use when the user asks for a "dependency graph", "blocker graph", "blocks graph", "graph of PRD-NNN" or "graph of PRO-NN", "what blocks what", or wants to visualize ticket dependencies. Produces a standalone HTML file (default on the Desktop) or a graph embedded in an existing report, with a refresh button that pulls the latest tickets and links through a local helper. The page carries its own config, so a copy refreshes on any machine with the skill and a ClosedLoop API key.
+description: Build an interactive dependency graph of ClosedLoop tickets from live BLOCKS links, for a PRD or any other document (PRD-751, ISS-123) or a whole project (PRO-67). Hovering a ticket lights up what blocks it (purple) and what it blocks (teal); clicking a document opens it in a new tab and Shift-clicking pins its whole upstream and downstream chain. Tickets outside the scope that block it are shown too, one layer up by default or the whole chain on request. Use when the user asks for a "dependency graph", "blocker graph", "blocks graph", "graph of PRD-NNN" or "graph of PRO-NN", "what blocks what", or wants to visualize ticket dependencies. Produces a standalone HTML file (default on the Desktop) or a graph embedded in an existing report, with a refresh button that pulls the latest tickets and links through a local helper. The page carries its own config, so a copy refreshes on any machine with the skill and a ClosedLoop API key.
 ---
 
 # Ticket dependency graph
@@ -73,7 +73,7 @@ Your job is to pick the scope and options, run them, name the columns, and check
 
 5. **Verify.**
    - The printed counts must match what the API holds. Never drop edges to make a picture cleaner.
-   - Headless browser check: `node scripts/check_graph.cjs <file.html> <a ticket with many links> <screenshot.png>`. It works on a copy of the file and confirms there are no script errors, hover highlights exactly the ticket's incoming and outgoing links, click pins the chain, Esc clears, zoom changes the graph size without disturbing a pinned chain, a refresh from a file sends the file's path and reloads with the change dialog and the same zoom, a refresh of a page served from this machine swaps in place and says no file changed, only one toolbar menu is open at a time, Save Image downloads a PNG, and Copy Image puts a PNG on the clipboard. It never calls ClosedLoop. It needs `playwright-core` and Chrome; set `PLAYWRIGHT_CORE` and `CHROME_PATH` if the defaults do not exist. Look at the screenshot.
+   - Headless browser check: `node scripts/check_graph.cjs <file.html> <a ticket with many links> <screenshot.png>`. It works on a copy of the file and confirms there are no script errors, hover highlights exactly the ticket's incoming and outgoing links, single-click and Enter open the document URL in a new tab, Shift-click pins the chain, Esc clears, zoom changes the graph size without disturbing a pinned chain, a refresh from a file sends the file's path and reloads with the change dialog and the same zoom, a refresh of a page served from this machine swaps in place and says no file changed, only one toolbar menu is open at a time, Save Image downloads a PNG, and Copy Image puts a PNG on the clipboard. It never calls ClosedLoop. It needs `playwright-core` and Chrome; set `PLAYWRIGHT_CORE` and `CHROME_PATH` if the defaults do not exist. Look at the screenshot.
 
 6. **Report back** with:
    - the file path;
@@ -200,8 +200,8 @@ Each graph block carries its config in `<template class="dg-config" data-dg-grap
   - incoming BLOCKS and PRODUCES links turn purple;
   - outgoing BLOCKS and PRODUCES links turn teal;
   - connected tickets are outlined, and everything else fades.
-- Click, or Enter on a focused ticket, pins the highlight and follows the whole chain upstream and downstream. Click empty space or press Esc to clear. Holding Shift while hovering also shows the whole chain.
-- Double-click opens the ticket in ClosedLoop.
+- Click a document or press Enter when it is focused to open it in a new tab.
+- Shift-click or press Space on a focused node to pin the whole chain upstream and downstream. Click empty space or press Esc to clear. Holding Shift while hovering also previews the whole chain.
 - The save button (download icon, top right) opens a menu with **Save Image**, which downloads `<title>.png`, and **Copy Image**, which puts the PNG on the clipboard for pasting into Slack or a doc. The image is the whole graph with its legend, as currently shown (a pinned chain stays highlighted), at 2x in the viewer's light or dark colors. The status line confirms each; a failure opens a dialog. It works without the helper.
 - Works in light and dark mode.
 
