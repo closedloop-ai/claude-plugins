@@ -4,6 +4,12 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### closedloop-core v1.6.5
+
+#### Added
+
+- Dependency graph document nodes open their full ClosedLoop URLs in a new tab. Shift-click or Space pins a dependency chain.
+
 ### vibe v1.1.170
 
 Across all plugin Markdown, including eval prompts and graders, the word count is unchanged (about 0 words shorter than v1.1.169). The count excludes the generated edition.
