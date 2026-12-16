@@ -19,18 +19,23 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { githubRepository } from "./github-remote.mjs";
+import { e2eIdentityEnvironment } from "./cloud-e2e-identity.mjs";
 import {
   boundedDiagnostic,
   boundedDiagnostics,
+  boundedFailureWindows,
   boundedPlaywrightReports,
   boundedTestFailures,
   checkOutcomeArtifact,
+  clipFailureWindow,
   diagnosticSecrets,
   diagnosticLine,
   DIAGNOSTIC_BYTES,
   encodeOutcomes,
+  FAILURE_WINDOW_BYTES,
   FAILURES_LABEL,
   inlineTestFailureLine,
+  inlineFailureWindowLine,
   laneFailureLine,
   mergeTestFailures,
   observeProbeLine,
@@ -77,6 +82,46 @@ function gitOutput(args, input, cwd) {
 const NAMED_FAILURE = /^(?:not ok \d+ - |[✖×]\s+(?!\d+\b)|FAIL(?:ED)?\s+|ERROR\s+)/u;
 const PYTEST_SUMMARY = /^=+\s+.*\b\d+\s+(?:failed|errors?)\b.*\s+=+$/u;
 const WORKFLOW_STATUS = /^CLOUD_WORKFLOW_(?:STEP|LANE) /u;
+const WINDOW_ERROR = /(?:^|[\s|\]])error\s*:/iu;
+
+/** Keep the first error and following lines. A companion stream without a marker keeps its latest output. */
+function failureWindowCollector() {
+  let rows = [], start = 0, bytes = 0, marked = false, clipped = false;
+  return {
+    add(line, discarded = false) {
+      if (!marked && WINDOW_ERROR.test(line)) {
+        rows = [];
+        start = bytes = 0;
+        clipped = false;
+        marked = true;
+      }
+      if (discarded) clipped = true;
+      if (!line || (marked && bytes >= FAILURE_WINDOW_BYTES)) {
+        if (line) clipped = true;
+        return;
+      }
+      const length = Buffer.byteLength(line) + 1;
+      if (marked && bytes + length > FAILURE_WINDOW_BYTES) {
+        bytes = FAILURE_WINDOW_BYTES;
+        clipped = true;
+        return;
+      }
+      rows.push(line);
+      bytes += length;
+      while (!marked && bytes > FAILURE_WINDOW_BYTES) {
+        bytes -= Buffer.byteLength(rows[start++]) + 1;
+        clipped = true;
+      }
+      if (start > 1024) {
+        rows = rows.slice(start);
+        start = 0;
+      }
+    },
+    report() {
+      return { marked, text: clipFailureWindow(rows.slice(start).join("\n"), FAILURE_WINDOW_BYTES, clipped) };
+    },
+  };
+}
 
 /** Prefer recognized failures. Otherwise keep as many of the latest output lines as the channel can hold. */
 function streamDiagnostic(named, summary, tail) {
@@ -102,10 +147,13 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null) {
   let failures = "", summary = "";
   const named = [], tail = [];
   const tests = secrets ? testFailureCollector() : null;
+  const window = secrets ? failureWindowCollector() : null;
   function consume(final) {
     if (secrets) {
       const source = discard ? "[output line exceeded the diagnostic limit]" : Buffer.from(final, "latin1").toString("utf8");
-      const clean = boundedDiagnostic(source, secrets).trim();
+      const sanitized = boundedDiagnostic(source, secrets, FAILURE_WINDOW_BYTES).trimEnd();
+      if (!WORKFLOW_STATUS.test(sanitized)) window.add(sanitized, discard);
+      const clean = boundedDiagnostic(sanitized).trim();
       tests.add(clean, discard || Buffer.byteLength(source) > DIAGNOSTIC_BYTES);
       if (PYTEST_SUMMARY.test(clean)) summary = clean;
       else if (clean && !WORKFLOW_STATUS.test(clean)) {
@@ -168,7 +216,7 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null) {
     stream: { file, bytes, sha256: sum.digest("hex") },
     ...(frozen ? { frozen } : {}),
     ...(failures ? { failures } : {}),
-    ...(secrets ? { diagnostic: streamDiagnostic(named, summary, tail), tests: tests.report() } : {}),
+    ...(secrets ? { diagnostic: streamDiagnostic(named, summary, tail), window: window.report(), tests: tests.report() } : {}),
     ...evidence,
   };
 }
@@ -256,6 +304,7 @@ export function machineOutcomes(spec, directory) {
   requireOutcomeCapacity(spec.names.length, spec.artifact);
   const records = [];
   const diagnostics = {};
+  const failureWindows = {};
   const testFailures = {};
   const playwrightReports = {};
   const secrets = diagnosticSecrets();
@@ -276,8 +325,10 @@ export function machineOutcomes(spec, directory) {
     records.push(rec);
     const evidence = { exitCode: rec.exitCode, diagnosis: rec.diagnosis, privateStreams: {} };
     const capture = index !== spec.probe && rec.exitCode !== 0
-      ? secrets : null;
+      ? [...secrets, ...Object.values(e2eIdentityEnvironment(spec.identity?.[index] ?? []))
+        .flatMap(value => value.split(/[\r\n]+/)).filter(Boolean)].sort((a, b) => b.length - a.length) : null;
     const tails = {};
+    const windows = {};
     const streamTests = {};
     for (const ch of ["stdout", "stderr"]) {
       const read = checkedStream(
@@ -291,6 +342,7 @@ export function machineOutcomes(spec, directory) {
       if (read.failures) failures = probeFailureLine(read.failures, { redact: (value) => boundedDiagnostic(value, secrets) });
       evidence.privateStreams[ch] = read.stream;
       tails[ch] = read.diagnostic ?? "";
+      windows[ch] = read.window;
       streamTests[ch] = read.tests;
       if (read.checks) evidence.checks = read.checks;
       if (read.capabilities) evidence.capabilities = read.capabilities;
@@ -299,6 +351,7 @@ export function machineOutcomes(spec, directory) {
       const retained = retainedContainerOutput(directory, index, rec.exitCode, capture);
       evidence.privateStreams.stdout = retained.stream;
       tails.stdout = retained.diagnostic ?? "";
+      windows.stdout = retained.window;
       streamTests.stdout = retained.tests;
     }
     const laneKey = "lane" + index;
@@ -308,15 +361,20 @@ export function machineOutcomes(spec, directory) {
     if (failedTests) testFailures["lane" + index] = failedTests;
     // This managed-runner diagnostic is more specific than named test failures in the surrounding output.
     if (capture && typeof rec.diagnosis === "string" && rec.diagnosis.startsWith("CLOUD_EXEC_FORMAT: ")) {
-      tails.stderr = boundedDiagnostic(rec.diagnosis, secrets);
+      tails.stderr = boundedDiagnostic(rec.diagnosis, capture);
     }
     if (capture && Number.isInteger(rec.seconds) && (rec.exitCode === null || rec.diagnosis?.startsWith("ETIMEDOUT:") || rec.signal)) {
       const elapsed = "Elapsed: " + (rec.elapsedLowerBound ? "at least " : "") + rec.seconds + " s";
-      tails.stderr = boundedDiagnostic([rec.signal || rec.notRun || rec.diagnosis, elapsed, tails.stderr].filter(Boolean).join("\n"), secrets);
+      tails.stderr = boundedDiagnostic([rec.signal || rec.notRun || rec.diagnosis, elapsed, tails.stderr].filter(Boolean).join("\n"), capture);
     }
     if (capture && !tails.stdout && !tails.stderr) {
       tails.stderr = boundedDiagnostic(rec.stderrTail || rec.stdoutTail || rec.notRun || rec.diagnosis ||
-        `Process exited ${rec.exitCode} without stdout or stderr`, secrets);
+        `Process exited ${rec.exitCode} without stdout or stderr`, capture);
+    }
+    if (Object.values(windows).some((window) => window?.marked)) {
+      failureWindows["window" + index] = [windows.stdout?.text ?? "", windows.stderr?.text ?? ""];
+      if (spec.artifact) tails.stderr = boundedDiagnostic(
+        "[expanded failure window in outcome artifact]\n" + tails.stderr, secrets);
     }
     if (tails.stdout || tails.stderr) diagnostics[laneKey] = [tails.stdout, tails.stderr];
     if (spec.frozen?.includes(index) && rec.exitCode === 0 && evidence.frozen?.verdict !== 1)
@@ -324,7 +382,8 @@ export function machineOutcomes(spec, directory) {
     return evidence;
   });
   return { encoded: encodeOutcomes({ ...spec, directory: "/tmp/" + path.basename(directory), host: hostname(), lanes }),
-    failures: failures || laneFailureLine(records), diagnostics: boundedDiagnostics(diagnostics),
+    failures: failures || laneFailureLine(records),
+    diagnostics: { ...boundedDiagnostics(diagnostics), ...boundedFailureWindows(failureWindows) },
     testFailures: boundedTestFailures(testFailures), playwrightReports: boundedPlaywrightReports(playwrightReports) };
 }
 /**
@@ -360,7 +419,7 @@ export function publishOutcomes(artifact, parent, encoded, diagnostics, failures
   const ref = "refs/heads/" + artifact.branch;
   if (git("ls-remote", "--refs", "origin", ref))
     deny("result reference already exists for " + outcomeArtifactTarget(artifact) + "; authorize a new proof ref");
-  const safe = boundedDiagnostics(diagnostics);
+  const safe = { ...boundedDiagnostics(diagnostics), ...boundedFailureWindows(diagnostics) };
   const tests = boundedTestFailures(failures);
   const reports = boundedPlaywrightReports(playwright);
   const bytes = JSON.stringify({ version: 1, encoded, ...(Object.keys(safe).length ? { diagnostics: safe } : {}),
@@ -424,9 +483,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const inline = !spec.artifact || publication;
       const tests = inline && inlineTestFailureLine(testFailures, encoded);
       const detail = inline && diagnosticLine(diagnostics, budget, { attached: true });
+      const window = inline && inlineFailureWindowLine(diagnostics, encoded);
       // Keep ordinary lane excerpts on the required result line. Probe and preflight failures keep their existing line.
       const record = [line, detail, publication].filter(Boolean).join(" ");
-      process.stdout.write([record, tests, failures].filter(Boolean).join("\n") + "\n");
+      process.stdout.write([record, tests, failures, window].filter(Boolean).join("\n") + "\n");
     }
   } catch (e) {
     process.stderr.write(outcomeErrorMessage(e) + "\n");

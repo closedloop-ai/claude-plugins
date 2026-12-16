@@ -11,7 +11,8 @@ const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/prov
 // needs, its machine slot wrapper and that wrapper's old usage line, and its Desktop spec folder. A repository
 // with none needs no identity and has no slot or Desktop tier.
 export const e2eRecipe = () => providerDataOr(sessionBinding(), "recipes", "e2e", null);
-export const requiredContainerIdentity = () => Object.freeze([...(e2eRecipe()?.containerIdentity ?? [])]);
+export const requiredContainerIdentity = () => Object.freeze((e2eRecipe()?.containerIdentity ?? [])
+  .flatMap(entry => typeof entry === "string" ? [entry] : entry?.required !== false && entry?.name ? [entry.name] : []));
 export const NO_DISPLAYLESS_ELECTRON = "no supported displayless Linux Electron harness";
 const CAPABILITY_KIND = "selected-runner-desktop-capability/v2";
 export const shellQuote = value => `'${value.replaceAll("'", "'\\''")}'`;

@@ -962,7 +962,20 @@ record_attached_slot() {
   local out_tee=$!
   tee "$logs/stderr" <"$logs/err.pipe" >&2 &
   local err_tee=$!
-  "$@" >"$logs/out.pipe" 2>"$logs/err.pipe" || status=$?
+  if [ "$where" = local ]; then
+    "$@" <&0 >"$logs/out.pipe" 2>"$logs/err.pipe" &
+    local lane_pid=$!
+    # The standalone local slot used to exec slot-lock. Forward signals to
+    # that same owned process while the wrapper holds its evidence streams.
+    trap 'kill -TERM "$lane_pid" 2>/dev/null || true' TERM
+    trap 'kill -INT "$lane_pid" 2>/dev/null || true' INT
+    trap 'kill -HUP "$lane_pid" 2>/dev/null || true' HUP
+    wait "$lane_pid" || status=$?
+    if [ "$status" -ge 128 ]; then wait "$lane_pid" 2>/dev/null || true; fi
+    trap - TERM INT HUP
+  else
+    "$@" >"$logs/out.pipe" 2>"$logs/err.pipe" || status=$?
+  fi
   wait "$out_tee" "$err_tee" || true
   if [ "$where" = remote ]; then
     local observed

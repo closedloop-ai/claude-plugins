@@ -339,7 +339,19 @@
         "containerIdentity": [
           "CLERK_SECRET_KEY",
           "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY",
-          "DEVOPS_CLOSEDLOOP_APP_PWD"
+          "DEVOPS_CLOSEDLOOP_APP_PWD",
+          {
+            "name": "SEED_SANDBOX_CLERK_USER_ID",
+            "required": false
+          },
+          {
+            "name": "SEED_SANDBOX_ORG_SLUG",
+            "required": false
+          },
+          {
+            "name": "E2E_SECONDARY_USER_EMAIL",
+            "required": false
+          }
         ],
         "stackCommands": [
           {
