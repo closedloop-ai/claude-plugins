@@ -83,7 +83,7 @@ test('a direct heavy lane can use the second slot in the host configuration', TI
   assert.match(result.stdout, /^direct pid /);
 });
 
-test('ISS-16012: medium and heavy have independent capacity', TIMEOUT, (t) => {
+test('medium and heavy have independent capacity', TIMEOUT, (t) => {
   const root = lockRoot();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   writeFileSync(join(root, 'config.env'), 'HEAVY_SLOTS=1\n');
@@ -101,7 +101,7 @@ test('ISS-16012: medium and heavy have independent capacity', TIMEOUT, (t) => {
   assert.equal(run('heavy', 'true').status, 0);
 });
 
-test('ISS-16012: unqualified status shows both tiers', TIMEOUT, (t) => {
+test('unqualified status shows both tiers', TIMEOUT, (t) => {
   const root = lockRoot();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   holdSlot(root, 'heavy', 1, 'full suite');
@@ -357,7 +357,7 @@ test("capture waits for an existing heavy lane and prevents another starting on 
   assert.equal(runSync(root, ['heavy', 'tests', 'true']).status, 0);
 });
 
-test('ISS-16012: the timing fence drains medium and blocks both tiers', TIMEOUT, async (t) => {
+test('the timing fence drains medium and blocks both tiers', TIMEOUT, async (t) => {
   const root = lockRoot();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const medium = holdSlot(root, 'medium', 2, 'targeted Vitest');

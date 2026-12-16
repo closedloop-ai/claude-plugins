@@ -1084,7 +1084,7 @@ test('a heavy slot refuses a machine whose load per core is over the limit and n
   assert.doesNotMatch(readFileSync(LOAD_CHECK, 'utf8'), /FLEET_LOAD/, 'production admission has no caller-supplied load override');
 });
 
-test('ISS-16012: fleet routes medium through the existing load check', TIMEOUT, (t) => {
+test('fleet routes medium through the existing load check', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'HEAVY_SLOTS=1\nREMOTE_HEAVY_SLOTS=1\n'));
@@ -1104,7 +1104,7 @@ test('ISS-16012: fleet routes medium through the existing load check', TIMEOUT, 
   }
 });
 
-test('ISS-16012: fleet host status shows both tiers locally and remotely', TIMEOUT, (t) => {
+test('fleet host status shows both tiers locally and remotely', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
@@ -1122,7 +1122,7 @@ test('ISS-16012: fleet host status shows both tiers locally and remotely', TIMEO
   }
 });
 
-test('ISS-16012: the fleet skill and both worker briefs teach the tier rule', () => {
+test('the fleet skill and both worker briefs teach the tier rule', () => {
   const skill = readAssembled(join(SCRIPTS, '..', 'SKILL.md'));
   const rules = new Map([
     ['heavy', ['full suites', 'turbo across packages', 'e2e stack builds', 'captures', 'timing runs', 'benchmarks']],
