@@ -99,6 +99,16 @@ function identityChecks() {
   });
 }
 
+function diagnosticChecks() {
+  const files = ["cloud-failure-window", "cloud-outcome-transport", "cloud-validation-report", "cloud-validation-host"]
+    .map(name => `plugins/vibe/lib/vibe/scripts/${name}.test.mjs`);
+  files.push("plugins/vibe/skills/fleet-orchestrator/scripts/generic.test.mjs");
+  const result = run(repo, process.execPath, ["--test", "--test-reporter=spec", ...files]);
+  output.diagnosticChecks = result;
+  console.log(`failure window readers: exit ${result.exit}`);
+  if (result.exit !== 0) process.exitCode = 1;
+}
+
 function rebuild() {
   checkout(build, head);
   for (const tool of ["vibe-workers", "vibe-closedloop-build"]) {
@@ -166,7 +176,7 @@ const actions = {
   identity: [rebuild, identityChecks, baselineRegressions],
   criteria: [baselineRegressions],
   candidate: [candidateTests],
-  diagnostics: [rebuild, baselineRegressions],
+  diagnostics: [rebuild, diagnosticChecks, baselineRegressions],
 }[process.argv[2]] ?? [rebuild, baselineRegressions];
 for (const action of actions) {
   try { action(); }

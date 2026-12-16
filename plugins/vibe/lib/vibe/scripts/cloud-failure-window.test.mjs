@@ -13,7 +13,7 @@ const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url);
 const { NODE_TEST_CONTEXT: parentTest, ...env } = process.env;
 const marker = "[failure window truncated]";
 const firstError = "ERROR: web sign-in entry returned HTTP 400";
-const padding = "web-1 | service startup request detail ".repeat(5) + "\n";
+const padding = "web-1 | service startup request detail ".repeat(5).trimEnd() + "\n";
 
 function fixture(t, identity = {}) {
   const { root, home, cleanup } = makeHome("cloud-failure-window-");
@@ -108,6 +108,8 @@ test("failure window makes UTF-8 clipping explicit in the artifact and in the in
   assert.ok(compact?.stderr.startsWith(firstError));
   assert.ok(compact.stderr.endsWith(marker));
   assert.ok(compact.stdout.endsWith(marker));
+  const clippedLog = parseValidationResult(lines[0].slice(0, 400), request, { managedHost: true }).lanes[0];
+  assert.equal(clippedLog.failureWindow.notice, "[provider clipped the supplemental failure window]");
   const expanded = publish().lane.failureWindow;
   assert.ok(expanded.stderr.startsWith(firstError));
   assert.ok(expanded.stderr.endsWith(marker));
@@ -118,13 +120,26 @@ test("failure window makes UTF-8 clipping explicit in the artifact and in the in
 });
 
 test("passing lane keeps the existing inline record and artifact shape even if it logged an error", (t) => {
-  const { inline, publish, streams } = fixture(t);
+  const { inline, publish, request, streams } = fixture(t);
+  streams(firstError + "\n", "");
+  assert.equal(parseValidationResult(inline(), request, { managedHost: true }).lanes[0].failureWindow.stdout, firstError);
   streams(firstError + "\n" + padding.repeat(1_200), "", 0);
   assert.match(inline(), /^VIBE_OUTCOMES_V1 [A-Za-z0-9+/=]+\n$/);
   const { blob, lane } = publish();
   assert.deepEqual(Object.keys(JSON.parse(blob)), ["version", "encoded"]);
   assert.equal(lane.passed, true);
   assert.equal(lane.failureWindow, undefined);
+});
+
+test("the aggregate artifact budget marks omitted failure windows without exceeding its JSON limit", async () => {
+  const { boundedFailureWindows } = await import("./cloud-outcome-artifact.mjs");
+  const windows = Object.fromEntries(Array.from({ length: 40 }, (_, index) => [
+    "window" + index, [firstError.repeat(10), firstError.repeat(5)],
+  ]));
+  const result = boundedFailureWindows(windows, 350);
+  assert.equal(result.windowLimit, "[failure windows truncated]");
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 350);
+  assert.ok(Object.values(result).some(window => Array.isArray(window) && window.some(channel => channel.includes(marker))));
 });
 
 test("declared browser identity is redacted from inline receipts and published outcomes even when printed bare", (t) => {
