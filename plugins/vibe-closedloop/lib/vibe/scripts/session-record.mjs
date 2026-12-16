@@ -52,6 +52,13 @@ export function readSessionRecord(worktree) {
   return readSessionRecordFile(recordPath(worktree));
 }
 
+/** Optional attribution context for a lookup in a worktree with a recorded operator. */
+export function recordedOperatorName(worktree) {
+  if (!worktree) return null;
+  try { return readSessionRecord(worktree)?.operator?.name ?? null; }
+  catch { return null; }
+}
+
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const SESSION_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 

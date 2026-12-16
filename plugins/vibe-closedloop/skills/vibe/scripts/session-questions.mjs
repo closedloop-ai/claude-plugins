@@ -53,6 +53,7 @@ import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisor
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { boundProgramRulings, boundProgramRulingsFile, currentTrackerBody } from "../../handoff/scripts/ruling-evidence.mjs";
 import { questionRulings, recordAnswer, rulingNamesScope } from "../../handoff/scripts/rulings-check.mjs";
+import { parseRulingRecords, unreadRulings } from "../../../lib/fleet-orchestrator/scripts/ruling-records.mjs";
 import { waitsForPerson } from "./question-wait-policy.mjs";
 import { sessionPlanEvidencePaths } from "./session-plan.mjs";
 import { transcriptLines, transcriptPosition, userReplies } from "../../../hooks/skill-transcript.mjs";
@@ -60,7 +61,7 @@ import { transcriptLines, transcriptPosition, userReplies } from "../../../hooks
 export { waitsForPerson };
 
 const { escalation, isSandboxRefusal } = await vibeCore("lib/vibe/scripts/sandbox-refusal.mjs");
-const { readSessionRecord, sessionLiveTicket, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { readSessionRecord, recordedOperatorName, sessionLiveTicket, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { commandChat } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
 const { harnessActor } = await vibeCore("lib/vibe/scripts/harness-identity.mjs");
 
@@ -210,8 +211,10 @@ function requireText(name, text) {
 /** Read only this chat's program and this checkout's recorded ticket. Both delivery paths use these sources. */
 export function checkQuestionRulings(question, { chat, cwd, home = os.homedir(), newFact, ticketRecord }) {
   const program = boundProgramRulings(chat, home);
-  const records = program ? [program] : [];
+  const { records: programRulings, unread } = parseRulingRecords(program ?? "", { operator: recordedOperatorName(cwd) });
+  const records = [];
   const evidenceGaps = [];
+  if (unread.length) evidenceGaps.push(unreadRulings("rulings.md", unread));
   if (cwd && existsSync(cwd)) {
     const cached = sessionPlanEvidencePaths(cwd, home).liveTicket;
     if (existsSync(cached)) records.push(readFileSync(cached, "utf8"));
@@ -226,7 +229,7 @@ export function checkQuestionRulings(question, { chat, cwd, home = os.homedir(),
     if (body) records.push(body);
     else evidenceGaps.push("--ticket-record is not the full latest tracker response for the current ticket");
   }
-  return { ...questionRulings(question, records, newFact), ...(evidenceGaps.length ? { evidenceGaps } : {}) };
+  return { ...questionRulings(question, records, newFact, programRulings), ...(evidenceGaps.length ? { evidenceGaps } : {}) };
 }
 
 /**
@@ -375,7 +378,7 @@ function run(argv, home = os.homedir()) {
       const { allowed, rulings, evidenceGaps } = checkQuestionRulings(values.question, { cwd: worktree ?? process.cwd(), home, chat: commandChat(), newFact, ticketRecord });
       if (evidenceGaps) {
         deferredPolicyAdvisory({ code: "QUESTION_TICKET_EVIDENCE_MISSING", worktree: worktree ?? process.cwd(),
-          found: `question ${values.key ?? ""} is checked against recorded rulings without the ticket's rulings: ${evidenceGaps.join("; ")}`,
+          found: `question ${values.key ?? ""} has an incomplete rulings lookup: ${evidenceGaps.join("; ")}`,
           suggest: "refresh the session's live ticket evidence or pass the full tracker response with --ticket-record" });
       }
       if (!allowed) return { ask: false, rulings, reason: "Apply the recorded ruling. Ask only if the question names a specific uncovered new fact." };

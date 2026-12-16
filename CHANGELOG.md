@@ -4,6 +4,15 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.170
+
+Across all plugin Markdown, including eval prompts and graders, the word count is unchanged (about 0 words shorter than v1.1.169). The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-15882: Find operator rulings written as Markdown headings or dated entries. Cite the matching source line and show unclassified matches separately.
+- ISS-15882: Report counts and line ranges for the remaining unread entries. Record incomplete lookups and continue launches.
+
 ### vibe v1.1.169
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 96 words shorter than v1.1.168. The count excludes the generated ClosedLoop edition.

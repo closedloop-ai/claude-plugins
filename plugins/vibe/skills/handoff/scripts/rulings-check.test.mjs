@@ -83,6 +83,19 @@ test("the program index requires dated sources and contains every reconciled rul
   assert.match(programRulingProblems(program, [QA_RECORD])[0], /not in the program rulings index/);
 });
 
+test("program index reconciliation recognizes a ruling quoted under an attributed heading", () => {
+  const program = '## 2031-03-04, operator (chat): Lighthouse labels\n\n> Put the date on the glass.';
+  assert.deepEqual(programRulingProblems(program, ["- Ruling (operator, chat): Put the date on the glass."]), []);
+});
+
+test("advisory reconciliation finds dated alternate formats and excludes unclassified text", () => {
+  const record = "- Ruling (operator, chat): Put a blue tag on the parcel.";
+  const alternate = '- Direction (March 4, operator): "Put a blue tag on the parcel."';
+  assert.deepEqual(programRulingProblems(alternate, [record]), []);
+  const unclassified = '- "Put a blue tag on the parcel."';
+  assert.match(programRulingProblems(unclassified, [record]).at(-1), /not in the program rulings index/);
+});
+
 test("a sourced sequencing ruling yields blocker-to-blocked edges and reports unresolved PRs", (t) => {
   const program = '- Ruling 2026-11-02 (ticket: ISS-300): ISS-300 waits until ISS-100 and #42 merge\n';
   assert.deepEqual(sequencingRequirements(program, { 42: "ISS-200" }), {
@@ -200,6 +213,14 @@ test("a sourced sequencing ruling yields blocker-to-blocked edges and reports un
     "--pr-tickets", prTickets, "--links", links], { encoding: "utf8" });
   assert.equal(recorded.status, 0, recorded.stderr);
   assert.match(readFileSync(target, "utf8"), /ISS-300 waits until ISS-100 and #42 merge/);
+
+  const existing = readFileSync(target, "utf8");
+  writeFileSync(rulings, "- Direction (operator, March 4): ISS-300 waits until ISS-100 and #42 merge\n");
+  const unverified = spawnSync(process.execPath, [SCRIPT, "--record-sequencing", rulings, "--program", target,
+    "--pr-tickets", prTickets, "--links", links], { encoding: "utf8" });
+  assert.equal(unverified.status, 1, unverified.stderr);
+  assert.match(unverified.stdout, /candidate contains no sequencing dependency/);
+  assert.equal(readFileSync(target, "utf8"), existing);
 
   const skill = readAssembled(path.resolve(path.dirname(SCRIPT), "..", "..", "fleet-orchestrator", "SKILL.md"));
   assert.match(skill, /create-artifact-link[\s\S]*--record-sequencing/);

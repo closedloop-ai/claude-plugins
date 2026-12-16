@@ -33,3 +33,24 @@ test("explicit dispatch reads both sources and replaces claimed counts with genu
   assert.equal(experimentBriefProblem(prompt, evidence), null);
   assert.match(experimentBriefProblem(prompt, { ...evidence }), /--experiment/);
 });
+
+test("experiment dispatch counts each ruling once and reports unread entries", (t) => {
+  const program = mkdtempSync(join(tmpdir(), "experiment-brief-"));
+  t.after(() => rmSync(program, { recursive: true, force: true }));
+  writeFileSync(join(program, "rulings.md"), [
+    "# Retention notes",
+    "## 2031-03-04, operator (chat): Sample size",
+    "> Compare retention with a fixed dataset.",
+    "",
+    "Retention uses one run.",
+    "## Other notes",
+    "> Compare retention next month.",
+  ].join("\n"));
+  writeFileSync(join(program, "experiments.md"), "# Retention\n");
+  const { prompt, evidence } = prepareExperimentBrief("Experiment: compare samples.", "retention", program);
+  assert.deepEqual(evidence, { query: "retention", rulings: 1, ledger: 1,
+    unclassified: [{ source: "rulings.md", line: 7, text: "> Compare retention next month." }] });
+  assert.match(prompt, /rulings partial: 1 match/);
+  assert.match(prompt, /^UNCLASSIFIED rulings\.md:7 > Compare retention next month\./m);
+  assert.equal(experimentBriefProblem(prompt, evidence), null);
+});

@@ -4,9 +4,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { askQuestion, asksLeaveForInScopeWork, waitsForPerson } from "./session-questions.mjs";
+import { askQuestion, asksLeaveForInScopeWork, checkQuestionRulings, waitsForPerson } from "./session-questions.mjs";
 import { makeCheckout, makeHome, mainSyncRecipeFiles, nativeHomeFixture, runNode } from "./test-fixtures.mjs";
 import { bindChat } from "../../../lib/fleet-orchestrator/scripts/chat-binding.mjs";
+import { writeSessionRecord } from "../../../lib/vibe/scripts/session-record.mjs";
 import { recordHookSkill } from "../../../hooks/hook-session-scope.mjs";
 import { resumedCodexReply } from "../../../hooks/codex-reply-test-fixtures.mjs";
 
@@ -161,6 +162,55 @@ test("a question never holds a pull request (#9118)", () => {
   assert.equal(askQuestion([], { key: "board-sort", question: "Sort by rank or updated? The PR ships with rank; the other order is a follow-up.", ...fallback }).result.ask, true);
 });
 
+
+test("question lookup finds a prior answer quoted under a heading in this chat's program", (t) => {
+  const fixture = makeHome("ruling-question-");
+  t.after(fixture.cleanup);
+  const { home } = fixture;
+  const chat = "sample-ruling-chat";
+  const fleet = path.join(home, "fleet");
+  const program = path.join(fleet, "programs", "delivery");
+  const entry = "## 2031-03-04, operator (chat): Labels\n\n> Use violet ink.";
+  mkdirSync(program, { recursive: true });
+  bindChat(chat, fleet, "delivery", { HOME: home });
+  writeFileSync(path.join(program, "rulings.md"), entry + "\n");
+  assert.deepEqual(checkQuestionRulings("Should we use violet ink?", { chat, home }),
+    { allowed: false, rulings: [entry] });
+
+  const alternate = '- Clarification (operator, March 4, chat): "Use violet ink."';
+  writeFileSync(path.join(program, "rulings.md"), alternate + "\n");
+  assert.deepEqual(checkQuestionRulings("Should we use violet ink?", { chat, home }),
+    { allowed: false, rulings: [alternate] });
+
+  writeFileSync(path.join(program, "rulings.md"), '> "Use violet ink."\n');
+  assert.deepEqual(checkQuestionRulings("Should we use violet ink?", { chat, home }),
+    { allowed: true, rulings: [], evidenceGaps: ["rulings.md: 1 unread ruling candidate at line 1"] });
+});
+
+test("question lookup uses the recorded operator and lets an unattributed or agent note through", (t) => {
+  const { home, checkout } = setup(t);
+  const chat = "attribution-question-chat";
+  const fleet = path.join(home, "fleet");
+  const program = path.join(fleet, "programs", "delivery");
+  mkdirSync(program, { recursive: true });
+  bindChat(chat, fleet, "delivery", { HOME: home });
+  writeSessionRecord(checkout, { operator: { id: "operator", email: "operator@example.com", name: "Archive Owner" } });
+
+  const rulings = path.join(program, "rulings.md");
+  const options = { chat, home, cwd: checkout };
+  const question = "Should we paint the shelf blue?";
+  writeFileSync(rulings, [
+    "- Evidence (2031-03-04): Paint the shelf blue.",
+    '- Correction (questions desk, 2031-03-04): "Paint the shelf blue."',
+  ].join("\n"));
+  assert.deepEqual(checkQuestionRulings(question, options), {
+    allowed: true, rulings: [], evidenceGaps: ["rulings.md: 2 unread ruling candidates at lines 1-2"],
+  });
+
+  const decision = "- Archive Owner (2031-03-04, chat): Paint the shelf blue.";
+  writeFileSync(rulings, decision + "\n");
+  assert.deepEqual(checkQuestionRulings(question, options), { allowed: false, rulings: [decision] });
+});
 
 function checkOperatorRuling(t, { resumed = false, skills = false } = {}) {
   const fixture = makeHome("ruling-question-");

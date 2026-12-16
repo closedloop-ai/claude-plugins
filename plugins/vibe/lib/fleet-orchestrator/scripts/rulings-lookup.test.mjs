@@ -10,6 +10,7 @@ import { fixture as fleetFixture } from "../../../skills/fleet-orchestrator/scri
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const VIBE = path.resolve(HERE, "..", "..", "..");
 const CHECK = path.join(VIBE, "skills", "handoff", "scripts", "rulings-check.mjs");
+const SCOPE = path.join(HERE, "rulings-scope.mjs");
 const PROVIDER_CHECK = path.join(VIBE, "..", "vibe-closedloop", path.relative(VIBE, CHECK));
 const HELPERS = path.join(HERE, "helpers.mjs");
 const BOARD = path.join(VIBE, "skills", "fleet-orchestrator", "scripts", "board.mjs");
@@ -146,6 +147,252 @@ test("AR-03 helpers start records a fresh launcher lookup despite a caller's old
 });
 
 const advisoryCodes = (dir) => readFileSync(path.join(dir, "vibe-policy-advisories.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line).code);
+
+test("ISS-15882 AC-1: a heading or its body can match by query or target and return the entire section", (t) => {
+  const section = [
+    "## 2031-03-04, operator (chat): Amber signal for TASK-11",
+    "",
+    "> Move the marker to the north quay.",
+    "### Details",
+    "The exception covers TASK-12.",
+  ];
+  const { dir } = program(t, { rulings: [...section, "## Schedule", "Pine lantern."], standing: [] });
+  const hit = { source: path.join(dir, "rulings.md"), line: 3, text: section.join("\n") };
+  for (const [target, query] of [["other", "amber signal"], ["other", "north quay"], ["TASK-11", "x"], ["TASK-12", "x"]]) {
+    assert.deepEqual(lookup(dir, "worker", target, query).rulings, [hit]);
+  }
+  assert.deepEqual(lookup(dir, "worker", "other", "pine lantern").rulings, []);
+});
+
+test("ISS-15882 AC-2: grouping headings never become rulings and entries under them each appear once", (t) => {
+  const first = '- Ruling (operator, 2031-03-04, chat): "Copper tags for TASK-22."';
+  const second = '- Ruling (operator, 2031-03-05, chat): "Copper tags for TASK-23."';
+  const { dir } = program(t, { standing: ["## Copper tags", first, "### 2031-03-05, operator (chat)", second],
+    rulings: ["## 2031-03-03, operator (chat): Copper tags", "> Use a round tag."] });
+  const receipt = lookup(dir, "claim", "other", "copper tags");
+  assert.deepEqual(receipt.rulings.map(({ line, text }) => [line, text]), [
+    [3, "## 2031-03-03, operator (chat): Copper tags\n> Use a round tag."], [2, first], [4, second],
+  ]);
+  assert.deepEqual(receipt.warnings, []);
+});
+
+test("ISS-15882 AC-3: orchestrator headings and their quotes stay out of human rulings", (t) => {
+  const { dir } = program(t, { rulings: [
+    "## 2031-03-04, operator (chat): Violet boards",
+    "> Hang the boards by the shed.",
+    "### 2031-03-05, (orchestrator): Violet boards",
+    "> Put the spare boards in the loft.",
+    '- Ruling (orchestrator, 2031-03-05): "Violet boards go on the cart."',
+    '- Ruling (operator, 2031-03-05, chat): "Violet boards need a tag."',
+  ], standing: [] });
+  const receipt = lookup(dir, "claim", "other", "violet boards");
+  assert.deepEqual(receipt.rulings.map(({ line }) => line), [3, 8]);
+  assert.doesNotMatch(receipt.rulings[0].text, /orchestrator|loft|cart/);
+  assert.deepEqual(receipt.warnings, []);
+  assert.deepEqual(lookup(dir, "claim", "other", "spare boards").rulings, []);
+});
+
+test("ISS-15882 AC-4: launch and ticket lookup cite the same heading and list records", (t) => {
+  const { dir, env } = program(t, { rulings: [
+    "## 2031-03-04, operator (chat): Copper tags",
+    "<!-- scope: WORK-17; retire: manual -->",
+    "> Label the boxes for WORK-17.",
+    '- Ruling (operator, 2031-03-05, chat): "Label the shelves for WORK-17."',
+    "<!-- scope: WORK-17; retire: manual -->",
+    "## Notes",
+    "> Check the cupboards.",
+  ], standing: [] });
+  const required = spawnSync(process.execPath, [CHECK, "--require", "--orch-dir", dir, "--action", "worker", "--target", "WORK-17"],
+    { encoding: "utf8", env });
+  assert.equal(required.status, 0, required.stderr);
+  const folder = path.join(dir, "rulings-lookups");
+  const launch = JSON.parse(readFileSync(path.join(folder, "launches.jsonl"), "utf8"));
+  const receipt = JSON.parse(readFileSync(path.join(folder, launch.receipt), "utf8"));
+  const scoped = spawnSync(process.execPath, [SCOPE, "--orch-dir", dir, "--ticket", "WORK-17"], { encoding: "utf8", env });
+  assert.equal(scoped.status, 0, scoped.stderr);
+  const { groups, warnings } = JSON.parse(scoped.stdout);
+  assert.deepEqual(groups.applicable.map(({ line }) => line), [3, 6]);
+  assert.deepEqual(groups.applicable.map(({ source, line, text }) => ({ source, line, text })), receipt.rulings);
+  assert.deepEqual(warnings, receipt.warnings);
+  assert.match(warnings[0], /line 9$/);
+});
+
+test("ISS-15882 AC-5: a partial lookup reports unread entry counts and source lines even when it finds a match", (t) => {
+  const { dir, env } = program(t, { rulings: [
+    "## Ledger notes",
+    "2031-03-03: Paint the boards.",
+    "",
+    "> Label the crates.",
+    "> Mark the lids too.",
+    "",
+    "```md",
+    "2031-03-04: Example entry",
+    "```",
+    '- Ruling (operator, 2031-03-05, chat): "Sort the markers."',
+  ], standing: ["## 2031-03-06: Fold the maps", "> Use the top drawer."] });
+  for (const query of ["unrelated words", "sort the markers"]) {
+    const result = spawnSync(process.execPath, [CHECK, "--lookup", "--orch-dir", dir, "--action", "claim", "--target", "other", "--query", query],
+      { encoding: "utf8", env });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /rulings\.md: 2 unread ruling candidates at lines 4, 6\b/);
+    assert.match(result.stdout, /standing-rulings\.md: 1 unread ruling candidate at line 1\b/);
+    assert.doesNotMatch(result.stdout, /RULINGS none matched/);
+    if (query === "unrelated words") assert.match(result.stdout, /RULINGS incomplete lookup/);
+    else assert.match(result.stdout, /RULING .*rulings\.md:12 /);
+  }
+});
+
+test("ISS-15882 AC-6: an unread entry warns, records, and still starts a helper", (t) => {
+  const { dir, env } = program(t, { rulings: [
+    "2031-03-03: Check the dry storage.",
+    "## 2031-03-04, operator (chat): TASK-24 uses yellow labels",
+    "> Print a second copy.",
+  ], standing: [] });
+  const result = spawnSync(process.execPath, [HELPERS, dir, "start", "labeler", "--ticket", "TASK-24"], { encoding: "utf8", env });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Warning \[RULINGS_UNREAD_ENTRIES\].*line 3/);
+  assert.ok(advisoryCodes(dir).includes("RULINGS_UNREAD_ENTRIES"));
+  assert.ok(JSON.parse(readFileSync(path.join(dir, "helpers.json"), "utf8")).labeler.startedAt);
+  const folder = path.join(dir, "rulings-lookups");
+  const launch = JSON.parse(readFileSync(path.join(folder, "launches.jsonl"), "utf8"));
+  const receipt = JSON.parse(readFileSync(path.join(folder, launch.receipt), "utf8"));
+  assert.deepEqual(receipt.rulings.map(({ line }) => line), [4]);
+  assert.match(receipt.warnings[0], /line 3$/);
+});
+
+test("ISS-15882 AC-7: the two spellings return equivalent decisions alone and both records in a mixed file", (t) => {
+  const heading = ["## 2031-03-04, operator (chat): Keep the short ladder", '> "Leave it in the shed."'];
+  const bullet = '- Ruling (operator, 2031-03-04, chat): "Keep the short ladder."';
+  for (const [entries, expected] of [[heading, [heading.join("\n")]], [[bullet], [bullet]], [[...heading, bullet], [heading.join("\n"), bullet]]]) {
+    const { dir } = program(t, { rulings: entries, standing: [] });
+    assert.deepEqual(lookup(dir, "claim", "other", "short ladder").rulings.map(({ text }) => text), expected);
+  }
+});
+
+test("dated attribution works before or after the date, inside or outside parentheses, and in quoted list items", (t) => {
+  const decision = 'Leave the copper marker on the shelf.';
+  const cases = [
+    ["name, date, time and topic", "- {speaker}, 2031-03-04 8:15 AM CT, on the shed: {decision}"],
+    ["name with a parenthesized date", "- {speaker} (2031-03-04 ~8:15 AM CT, chat): {decision}"],
+    ["direction with a topic after the source", "- Direction ({speaker}, 2031-03-04 8:15 AM CT), on the shed: {decision}"],
+    ["correction with the date before the name", "- Correction (2031-03-04, {speaker}, chat): {decision}"],
+    ["relayed ruling with a month name", "- Relayed ruling ({speaker} via the chat, relayed ~8:15 AM CT March 4): {decision}"],
+    ["time before a month name", "- 8:15 AM CT March 4 Ruling ({speaker}, chat): {decision}"],
+    ["date and time before a bare name", "- 2031-03-04 ~8:15 AM CT, {speaker} (chat): {decision}"],
+    ["clarification with a quoted locator", '- Clarification ({speaker}, chat: "shed: labels", March 4), on storage: {decision}'],
+    ["ruling nested in a quoted list", ">   - Ruling ({speaker}, 2031-03-04), on the shed: {decision}"],
+    ["standing rule", "- Standing rule ({speaker}, Mar 4, 2031 8:15 AM CT): {decision}"],
+    ["arbitrary record label", "- R-COPPER-SHELF ({speaker}, 2031-03-04): {decision}"],
+    ["date followed by a separator and attribution", "- 2031-03-04: Ruling ({speaker}, chat): {decision}"],
+    ["an attributed heading with a trailing date", "## R-COPPER-SHELF ({speaker}, 2031-03-04)\n\n> {decision}"],
+    ["an attributed heading inside a quote", "> ## R-COPPER-SHELF ({speaker}, March 4)\n>\n> {decision}"],
+    ["an attributed item under a date divider", "## March 4\n- {speaker} (chat): {decision}"],
+  ];
+  const operational = ["orchestrator", "coordinator", "Cloud Worker", "Review Agent"];
+  const rulings = [], expected = [];
+  for (const [index, [kind, pattern]] of cases.entries()) {
+    const fill = (speaker) => pattern.replace("{speaker}", speaker).replace("{decision}", decision);
+    rulings.push("# Fixture");
+    const input = fill("Archive Owner").split("\n");
+    const isDivider = kind.includes("divider");
+    expected.push({ kind, line: rulings.length + (isDivider ? 4 : 3), text: (isDivider ? input.slice(1) : input).join("\n") });
+    rulings.push(...input, "# Fixture", ...fill(operational[index % operational.length]).split("\n"));
+  }
+  const { dir } = program(t, { rulings, standing: ['- Ruling (Archive Owner, chat): "Oil the latch."'] });
+  const receipt = lookup(dir, "claim", "other", "copper marker");
+  const hits = receipt.rulings.map(({ line, text }) => ({ line, text }));
+  for (const { kind, ...record } of expected) assert.deepEqual(hits.find(({ line }) => line === record.line), record, kind);
+  assert.equal(hits.length, expected.length, "operational entries stay out");
+  assert.deepEqual(receipt.unclassified, []);
+  assert.deepEqual(receipt.warnings, []);
+});
+
+test("an attributed heading without an inline decision can match by its label", (t) => {
+  const { dir } = program(t, { rulings: ["## R-COPPER-SHELF (operator, March 4)", "", "> Keep the lid closed."], standing: [] });
+  assert.equal(lookup(dir, "worker", "R-COPPER-SHELF", "unrelated").rulings[0].line, 3);
+});
+
+test("dated notes and unestablished speakers never borrow authority from a capitalized label", (t) => {
+  const words = "The shelf is blue.";
+  const pairs = [
+    ["- Evidence (2031-03-04): {words}", "- Workshop (2031-03-04): {words}"],
+    ["- Note 2031-03-04: {words}", "- Workshop 2031-03-04: {words}"],
+    ["- Merged (2031-03-04): {words}", "- Workshop (2031-03-04): {words}"],
+    ["- 2031-03-04 Correction: {words}", "- 2031-03-04 Workshop: {words}"],
+    ["## Status (2031-03-04)\n\n{words}", "## Workshop (2031-03-04)\n\n{words}"],
+    ["- Correction (questions desk, 2031-03-04): {words}", "- Correction (Workshop, 2031-03-04): {words}"],
+    ["- Direction (team-lead, 2031-03-04): {words}", "- Direction (Workshop, 2031-03-04): {words}"],
+    ["- Decision (Codex, 2031-03-04): {words}", "- Decision (Workshop, 2031-03-04): {words}"],
+    ["- Workshop (unlisted desk, 2031-03-04): {words}", "- Decision (Workshop, 2031-03-04): {words}"],
+  ];
+  const rulings = [], classified = [], unclassified = [];
+  for (const [unknown, established] of pairs) {
+    for (const [pattern, expected] of [[unknown, unclassified], [established, classified]]) {
+      const text = pattern.replace("{words}", words);
+      rulings.push("# Fixture");
+      expected.push({ line: rulings.length + 3, text });
+      rulings.push(...text.split("\n"));
+    }
+  }
+  const { dir } = program(t, { rulings, standing: ['- Ruling (Workshop, chat): "Oil the latch."'] });
+  const result = lookup(dir, "claim", "other", "shelf is blue");
+  const cite = ({ line, text }) => ({ line, text });
+  assert.deepEqual(result.rulings.map(cite), classified);
+  assert.deepEqual(result.unclassified.map(cite), unclassified);
+});
+
+test("an attributed heading owns list items without their own established ruling", (t) => {
+  const heading = "## R-SHELF (operator, 2031-03-04)";
+  for (const item of [
+    '- Shelf colour (Archive Owner, operator request): "blue"',
+    '- "blue"',
+    "- 2031-03-05: the shelf is blue",
+  ]) {
+    const { dir } = program(t, { rulings: [heading, "", item], standing: [] });
+    const receipt = lookup(dir, "claim", "other", "blue");
+    assert.deepEqual(receipt.rulings.map(({ line, text }) => ({ line, text })), [{ line: 3, text: [heading, "", item].join("\n") }]);
+    assert.deepEqual(receipt.unclassified, []);
+    assert.deepEqual(receipt.warnings, []);
+  }
+});
+
+test("unclassified query and target matches are cited separately and only the rest are summarized", (t) => {
+  const { dir, env } = program(t, { rulings: [
+    "- 2031-03-04: Store spare washers.",
+    "- 2031-03-05: Air the cupboard.",
+    "- 2031-03-06: Move the old hooks.",
+    "",
+    "> The crates use violet ink.",
+    "> Refill the pots on Friday.",
+    "",
+    '- "WORK-17 uses a square marker."',
+    '- Direction (coordinator, March 4): "WORK-17 uses violet ink."',
+    '- Direction (operator, chat): "WORK-17 needs fresh paper."',
+    '- Cross-reference to `## WORK-17 (operator, March 4)`.',
+  ], standing: [] });
+  const preview = spawnSync(process.execPath, [CHECK, "--lookup", "--orch-dir", dir, "--action", "claim",
+    "--target", "WORK-17", "--query", "refill the pots"], { encoding: "utf8", env });
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stdout, /^UNCLASSIFIED .*rulings\.md:7 > The crates use violet ink\.\n  > Refill the pots on Friday\./m);
+  assert.match(preview.stdout, /^UNCLASSIFIED .*rulings\.md:10 - "WORK-17 uses a square marker\."/m);
+  assert.match(preview.stdout, /^UNCLASSIFIED .*rulings\.md:12 .*WORK-17 needs fresh paper/m);
+  assert.match(preview.stdout, /3 unread ruling candidates at lines 3-5/);
+  assert.doesNotMatch(preview.stdout, /none matched|coordinator|^RULING /m);
+  const snapshot = JSON.parse(readFileSync(/^receipt (.+)$/m.exec(preview.stdout)[1], "utf8"));
+  assert.deepEqual(snapshot.rulings, []);
+  assert.deepEqual(snapshot.unclassified.map(({ line }) => line), [7, 10, 12]);
+
+  const scoped = spawnSync(process.execPath, [SCOPE, "--orch-dir", dir, "--ticket", "WORK-17"], { encoding: "utf8", env });
+  assert.equal(scoped.status, 0, scoped.stderr);
+  const { unclassified, groups } = JSON.parse(scoped.stdout);
+  assert.deepEqual(unclassified.map(({ line }) => line), [10, 12]);
+  assert.deepEqual(groups.applicable, []);
+
+  const launch = spawnSync(process.execPath, [CHECK, "--require", "--orch-dir", dir, "--action", "worker", "--target", "WORK-17"],
+    { encoding: "utf8", env });
+  assert.equal(launch.status, 0, launch.stderr);
+  assert.match(launch.stderr, /^UNCLASSIFIED .*rulings\.md:10 /m);
+});
 
 test("AR-04 reviewer and helper launchers warn, record and continue for a modern fleet program missing rulings.md", (t) => {
   const { dir, env } = program(t);
