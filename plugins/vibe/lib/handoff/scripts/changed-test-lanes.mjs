@@ -4,6 +4,7 @@ import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
 import { providerDataOr, sessionBinding } from "../../vibe/scripts/provider.mjs";
 import { validationDiff, ValidationChange } from "../../vibe/scripts/validation-diff.mjs";
 import { isCollectedTestFile, isE2ePath, TEST_SPEC_PATTERN } from "../../../skills/vibe/scripts/test-files.mjs";
+import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
 
 const SAFE_PATH = /^(?:[\w.][\w.-]*\/)*[\w.][\w.-]*$/;
 const GENERIC_TEST = /^(?:vitest run(?: --config [\w./-]+)?|node --test)$/;
@@ -104,6 +105,12 @@ export function fileReaderTestLanes(worktree, base, head = null) {
       const result = spawnSync("git", ["-C", worktree, "grep", "-lI", "-z", "-F", ...args,
         "-f", "-", ...(head ? [head] : []), "--", ...candidates],
       { input: patterns.join("\n") + "\n", encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: 30_000 });
+      if (result.status !== 0) {
+        if (result.status !== 1) policyAdvisory({ code: "FILE_READER_TEST_DISCOVERY", worktree,
+          found: "Could not search for tests that read the changed files",
+          suggest: "run the repository's test lanes and check its working tree and Git access" });
+        return [];
+      }
       return (result.stdout ?? "").split("\0").filter(Boolean).map(file => head ? file.slice(head.length + 1) : file);
     };
     const files = new Set(grep(head ? [] : ["--untracked"], names));

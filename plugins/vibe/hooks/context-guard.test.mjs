@@ -80,7 +80,7 @@ test("at flushAtPercent of the window the model is told once per compaction cycl
   const flush = contextGuard(event, env);
   assert.equal(flush.systemMessage, undefined);
   assert.match(flush.context, /^CONTEXT GUARD \(flush\): this chat re-reads about 341k tokens per request and compacts at about 400k\./);
-  assert.ok(flush.context.includes(`program state files in ${program} current (rulings.md, attention.md, resume-log.md, board.md)`), flush.context);
+  assert.ok(flush.context.includes(`program state files in ${program} current (rulings.md, attention.md, resume-log.md, board.md, experiments.md, research.md)`), flush.context);
   request(380_000);
   assert.equal(contextGuard(event, env), null, "once per cycle");
   request(120_000);

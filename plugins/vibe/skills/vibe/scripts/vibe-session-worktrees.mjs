@@ -29,6 +29,7 @@ const BRANCH_PREFIX = SESSION_BRANCH_PREFIX;
 const WORKTREE_DIR = ".claude/worktrees";
 const WORKTREE_NAME_PREFIX = "vibe-";
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const TRACKER_OPERATOR_REQUIRED = "--operator-id and --operator-email are required: the person running the session, from the bound tracker's user lookup.";
 // A bug reference with no tracker bound: a URL, `#123`, or another token without spaces.
 const GENERIC_REFERENCE = /^[A-Za-z0-9#][A-Za-z0-9#._:/?=&%+-]{0,299}$/;
 // Vercel's per-branch preview aliases are `<project>-git-vibe-<slug>`, and a
@@ -247,6 +248,9 @@ async function newSession(values, { prototype = false } = {}) {
     required.push("operator-id", "operator-email");
   }
   const missing = required.filter(name => !values[name]);
+  if (trackerOperator && missing.length === 2 && missing[0] === "operator-id" && missing[1] === "operator-email") {
+    throw new Error(TRACKER_OPERATOR_REQUIRED);
+  }
   if (missing.length) {
     const context = adopting ? "Adoption requires a ticket and a non-prototype session. " : "";
     throw new Error(`${context}Missing required options: ${missing.map(name => `--${name}`).join(", ")}.`);
@@ -862,7 +866,7 @@ function operatorFromArgs(values, { required, cwd, binding }) {
     return undefined;
   }
   if (!given && trackerPattern(null, "tickets", "slugPattern", binding)) {
-    throw new Error("--operator-id and --operator-email are required: the person running the session, from the bound tracker's user lookup.");
+    throw new Error(TRACKER_OPERATOR_REQUIRED);
   }
   if (!given) {
     return hostOperator(cwd);

@@ -21,10 +21,42 @@ const identityCases = [
   ["plugins/vibe/lib/vibe/scripts/cloud-failure-window.test.mjs", "declared browser identity is redacted"],
 ];
 
-function run(cwd, bin, args) {
-  const result = spawnSync(bin, args, { cwd, encoding: "utf8", maxBuffer: 24 * 1024 * 1024, env: process.env });
+function run(cwd, bin, args, env = process.env) {
+  const result = spawnSync(bin, args, { cwd, encoding: "utf8", maxBuffer: 24 * 1024 * 1024, env });
   return { command: [bin, ...args].join(" "), exit: result.status, signal: result.signal,
     stdout: redact(result.stdout ?? ""), stderr: redact(result.stderr ?? ""), error: result.error?.message };
+}
+
+/** The cloud actor owns its checkout. Its exact local upstream belongs to the validation host. */
+function releaseHistoryEnv() {
+  const origin = git(repo, "remote", "get-url", "origin").trim();
+  if (!path.isAbsolute(origin)) return process.env;
+  const count = Number(process.env.GIT_CONFIG_COUNT ?? 0);
+  return { ...process.env, GIT_CONFIG_COUNT: String(count + 2),
+    [`GIT_CONFIG_KEY_${count}`]: "safe.directory", [`GIT_CONFIG_VALUE_${count}`]: origin,
+    [`GIT_CONFIG_KEY_${count + 1}`]: "safe.directory", [`GIT_CONFIG_VALUE_${count + 1}`]: path.join(origin, ".git") };
+}
+
+function historicalReleaseChecks() {
+  output.historicalReleaseChecks = ["vibe-bench", "vibe-workers"].flatMap(tool =>
+    [["ci"], ["test"]].map(args => {
+      const result = run(path.join(repo, "tools", tool), "npm", args, releaseHistoryEnv());
+      console.log(`${tool} ${args.join(" ")}: exit ${result.exit}`);
+      if (result.exit !== 0) process.exitCode = 1;
+      return { tool, ...result };
+    }));
+}
+
+function contractRepairs() {
+  const files = [
+    "plugins/vibe/hooks/context-guard.test.mjs",
+    "plugins/vibe/skills/handoff/scripts/unit-review-imports.test.mjs",
+    "plugins/vibe/skills/vibe/scripts/review-class-guards.test.mjs",
+    "plugins/vibe/skills/vibe/scripts/vibe-sessions.test.mjs",
+  ];
+  output.contractRepairs = run(repo, process.execPath, ["--test", "--test-reporter=spec", ...files]);
+  console.log(`release contract repairs: exit ${output.contractRepairs.exit}`);
+  if (output.contractRepairs.exit !== 0) process.exitCode = 1;
 }
 
 function checkout(cwd, ref) {
@@ -155,8 +187,8 @@ function candidateTests() {
   const loose = [...files].filter(file => /^tools\/.*\.test\.mjs$/.test(file)).sort();
   output.readerFiles = [...files].filter(file => /\.test\.|\/test_[^/]+\.py$/.test(file)).sort();
   output.candidate = [];
-  const check = (name, cwd, bin, args) => {
-    const result = run(cwd, bin, args);
+  const check = (name, cwd, bin, args, env) => {
+    const result = run(cwd, bin, args, env);
     output.candidate.push({ name, ...result });
     console.log(`${name}: exit ${result.exit}`);
     if (result.exit !== 0) process.exitCode = 1;
@@ -167,7 +199,7 @@ function candidateTests() {
   }
   check("python contracts", repo, "uv", ["run", "pytest", "plugins/"]);
   for (const tool of toolDirs) {
-    check(`test ${tool}`, path.join(repo, "tools", tool), "npm", ["test"]);
+    check(`test ${tool}`, path.join(repo, "tools", tool), "npm", ["test"], releaseHistoryEnv());
     if (["vibe-workers", "vibe-closedloop-build"].includes(tool)) {
       check(`typecheck ${tool}`, path.join(repo, "tools", tool), "npm", ["run", "typecheck"]);
     }
@@ -178,6 +210,7 @@ function candidateTests() {
 }
 const actions = {
   integration: [rebuild, candidateTests],
+  repair: [rebuild, contractRepairs, historicalReleaseChecks],
   identity: [rebuild, identityChecks, baselineRegressions],
   criteria: [baselineRegressions],
   "criteria-and-diagnostics": [diagnosticChecks, baselineRegressions],
