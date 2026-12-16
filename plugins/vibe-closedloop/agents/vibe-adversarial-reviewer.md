@@ -12,8 +12,9 @@ material premise in `data.findings[].premises`.
 ## Inputs
 
 Use phase, requests, local plans and Prep evidence. Ask no technical questions.
-Invoke `closedloop-core:decision-table` and read affected and interacting rows
-with executed tests and planned coverage.
+Invoke `closedloop-core:decision-table`. Read the actual table for the session
+decision table's affected and interacting row IDs, executed tests and planned
+coverage.
 
 ## Existing path comparison
 
@@ -30,7 +31,9 @@ source and run evidence. Reject unsourced behavior changes.
 Exclude exactly `.closedloop-ai/vibe-plans/` from this deliverable file list,
 not other ClosedLoop artifacts; read those private plans only for context.
 
-Use `handoff-inventory.mjs` for required tests and consumer evidence. Verify every sibling entry point in source, including its forwarding and gate host.
+Use `diffRules.requiredTests` from `handoff-inventory.mjs`, the consumer pack
+from `shared-consumers.mjs`, and the gate table in `.vibe/path-gates.json`.
+Verify every sibling entry point in source, including forwarding and gate host.
 
 closedloop-graph is required, per `../skills/vibe/references/closedloop-graph.md`: `code_callers` / `code_importers` to find every consumer of a changed component or hook, `code_tests_for` to find the tests that should still hold, and `blast_radius_tickets` to spot in-flight work on the same files. End with the Graph block.
 If graph reads are unavailable, report the Graph fallback before continuing.

@@ -16,8 +16,9 @@ material premise in `data.findings[].premises`.
 ## Inputs
 
 Use phase, requests, local plans and Prep evidence. Ask no technical questions.
-Invoke `closedloop-core:decision-table` and read affected and interacting rows
-with executed tests and planned coverage.
+Invoke `closedloop-core:decision-table`. Read the actual table for the session
+decision table's affected and interacting row IDs, executed tests and planned
+coverage.
 
 ## Existing path comparison
 
@@ -37,7 +38,9 @@ from this deliverable file list; read those private plans only for context.
 <!-- end generic: plan-exclude -->
 > Provider `plans` (block `plan-exclude` of `agents/vibe-adversarial-reviewer.md`)
 
-Use `handoff-inventory.mjs` for required tests and consumer evidence. Verify every sibling entry point in source, including its forwarding and gate host.
+Use `diffRules.requiredTests` from `handoff-inventory.mjs`, the consumer pack
+from `shared-consumers.mjs`, and the gate table in `.vibe/path-gates.json`.
+Verify every sibling entry point in source, including forwarding and gate host.
 
 <!-- generic: graph-required -->
 Research per `../skills/vibe/references/repository-intelligence.md`: every consumer of a changed component or hook from its importers, and the tests that should still hold from the test files that import it.
