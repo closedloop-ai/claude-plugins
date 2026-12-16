@@ -78,9 +78,14 @@ export function reviewCandidate({ worktree, base, body }, { check = databasePubl
   return { source, target, database, warnings };
 }
 
+/** Print a review advisory in the same format for each caller. */
+export function warnReview(message) {
+  console.warn(`Warning: ${message}`);
+}
+
 /** Reserve the next pass on a branch. Only the absence of operator approval for an additional pass can deny admission. */
 export function beginReviewPass({ worktree, base, body, program, approval, followUp = false, team = false, legacyPrior = null, candidate },
-  { check, verifyReply = recordedOperatorReply, now = Date.now, warn = console.warn } = {}) {
+  { check, verifyReply = recordedOperatorReply, now = Date.now, warn = warnReview } = {}) {
   let store, recorded, ticket;
   try {
     store = branchStore(worktree);
@@ -142,7 +147,7 @@ function writeReviewMember(pass, role, owner, stage, source, warn) {
 }
 
 /** Record the registered helper against an existing pass, or record the first observed pass. */
-export function recordReviewRegistration({ worktree, file, role, owner, source }, { warn = console.warn, now = Date.now } = {}) {
+export function recordReviewRegistration({ worktree, file, role, owner, source }, { warn = warnReview, now = Date.now } = {}) {
   try {
     const store = branchStore(worktree);
     if (!store) { warn("Review registration could not record a branch"); return null; }

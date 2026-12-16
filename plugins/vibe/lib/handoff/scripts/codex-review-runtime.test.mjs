@@ -3,9 +3,10 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { codexGraphSetupProblem, managedReviewClient, observedCodexTurn, readCodexReviewTurn, readCodexTurnItems, reviewReadClient, runManagedReviewer, runManagedReviewTeam } from "./codex-review-runtime.mjs";
+import { codexGraphSetupProblem, graphReadConfig, managedReviewClient, observedCodexTurn, readCodexReviewTurn, readCodexTurnItems, reviewReadClient, runManagedReviewer, runManagedReviewTeam } from "./codex-review-runtime.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
 import { branchReviewPasses } from "./code-review-pass.mjs";
+import { PROVIDER_BINDING } from "../../../skills/vibe/scripts/test-fixtures.mjs";
 import { reviewFixture } from "./codex-reviewer-test-support.mjs";
 
 test("launch and receipt clients use the bundled Codex executable for both daemon discovery and proxy", async t => {
@@ -69,6 +70,36 @@ test("a managed Codex reviewer names a graph approval refusal and the suggested 
   ] }] }, "thread-1", "turn-1");
   assert.match(codexGraphSetupProblem(runtime, ["mcp__closedloop_graph__code_symbols"]), /Approve graph reads for any follow-up checks/);
   assert.equal(codexGraphSetupProblem(runtime, ["mcp__other__code_symbols"]), null);
+});
+
+test("reviewer approvals are scoped to discovered reads of the bound graph", async () => {
+  const capability = (operation, overrides = {}) => ({
+    name: `mcp__team_graph__${operation}`, service: "graph", access: "read", operation, ...overrides,
+  });
+  const reads = [capability("code_importers"), capability("get_routing_protocol"), capability("code_symbols"),
+    capability("write_file"), capability("code_callers", { access: "write" }),
+    capability("ticket_detail", { service: "tracker" })];
+  const client = { async request(method, params) {
+    assert.equal(method, "mcpServerStatus/list");
+    if (!params.cursor) return { data: [{ name: "other-graph", tools: { code_importers: {} } }], nextCursor: "next" };
+    assert.equal(params.cursor, "next");
+    return { data: [{ name: "team-graph", tools: { code_importers: {}, "get-routing-protocol": {},
+      code_symbols: { annotations: { readOnlyHint: false } }, code_callers: {}, ticket_detail: {}, write_file: {} } }] };
+  } };
+  assert.deepEqual(await graphReadConfig(client, reads, PROVIDER_BINDING), {
+    "mcp_servers.team-graph.tools.code_importers.approval_mode": "approve",
+    "mcp_servers.team-graph.tools.get-routing-protocol.approval_mode": "approve",
+  });
+  assert.equal(await graphReadConfig(null, reads, null), undefined);
+});
+
+test("the managed review prints uncommitted changes as an advisory and reaches the reviewer", async t => {
+  const { input } = reviewFixture(t);
+  writeFileSync(path.join(input.worktree, "dirty.txt"), "pending source\n");
+  const warning = t.mock.method(console, "warn", () => {});
+  const reachedLauncher = new Error("reached the reviewer client");
+  await assert.rejects(runManagedReviewer(input, async () => { throw reachedLauncher; }), reachedLauncher);
+  assert.ok(warning.mock.calls.some(call => call.arguments[0] === "Warning: The review candidate includes uncommitted changes"));
 });
 
 test("native reviewer receipt refuses absent items after a completed summary", async () => {

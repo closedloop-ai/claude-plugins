@@ -1264,6 +1264,25 @@ test("a bound tracker still requires the operator from its user lookup", (t) => 
   assert.match(refused.json.error, /--operator-id and --operator-email are required: the person running the session, from the bound tracker's user lookup/);
 });
 
+test("fleet ticket startup needs a provider probe before it creates the named worktree", t => {
+  const { home, checkout } = setup(t);
+  const script = fileURLToPath(new URL("../../../../vibe-closedloop/skills/vibe/scripts/vibe-sessions.mjs", import.meta.url));
+  const worktree = path.join(checkout, ".claude/worktrees/vibe-iss-15873");
+  const args = ["new", "--repo", checkout, "--worktree", worktree, "--slug", "iss-15873",
+    "--summary", "Fleet request", "--ticket", "ISS-15873", ...OPERATOR_ARGS];
+
+  const withoutProbe = runNode(script, args, home, GENERIC);
+  assert.equal(withoutProbe.status, 1);
+  assert.match(withoutProbe.json.error, /--ticket ISS-15873 needs a bound provider with tickets.*plugin-version\.mjs check/);
+  assert.equal(existsSync(worktree), false);
+  assert.equal(git(checkout, ["branch", "--list", "vibe/iss-15873"], home), "");
+
+  const started = runNode(script, args, home, bindProvider(home));
+  assert.equal(started.status, 0, started.stderr + JSON.stringify(started.json));
+  assert.equal(started.json.session.liveTicket, "ISS-15873");
+  assert.equal(JSON.parse(readFileSync(recordFile(worktree, home), "utf8")).provider.state, "bound");
+});
+
 test("new warns, records and starts unbound while this chat's check left the installed provider unprobed, and starts bound once the check binds", (t) => {
   const { home, checkout } = setup(t);
   rememberRepo(home, checkout);

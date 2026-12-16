@@ -21,6 +21,16 @@ import path from "node:path";
 import { isEntryPoint } from "../shared/plugin-roots.mjs";
 
 
+/** Route the adversarial review through the launcher that grants discovered MCP reads. */
+function adversarialReviewRoute(event) {
+  const role = event.tool_input?.subagent_type;
+  return ["vibe-adversarial-reviewer", "vibe:vibe-adversarial-reviewer", "vibe-generic:vibe-adversarial-reviewer"].includes(role)
+    ? deny("Start the adversarial reviewer through skills/vibe/scripts/dist/claude-worker.mjs with the discovered graph read capabilities.")
+    : null;
+}
+
+const reviewRoute = Object.freeze([{ name: "adversarial-review-route", run: adversarialReviewRoute }]);
+
 /**
  * The guards each tool runs, in order. A guard
  * marked `activated` runs only in a chat that activated vibe (activation.mjs); the others check their own
@@ -35,6 +45,8 @@ export const PRE_TOOL_USE_ROUTES = Object.freeze({
     { name: "app-binary-guard", run: appBinaryGuard, activated: true },
     { name: "scratch-creation-guard", run: scratchCreationGuard },
   ]),
+  Agent: reviewRoute,
+  Task: reviewRoute,
   SendMessage: Object.freeze([{ name: "pause-guard", run: pauseGuard, activated: true }]),
   Skill: Object.freeze([{ name: "skill-start", run: observeSkillStart }]),
 });

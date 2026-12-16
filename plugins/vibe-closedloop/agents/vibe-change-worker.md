@@ -163,20 +163,11 @@ For every new size or path threshold, plan tests at threshold minus one, at the
 threshold, plus one, and a multiple for each governed table or input.
 Exercise production path selection for every case.
 
-The plan gets no review: build in the same turn right after it
-(`quality-loop.md`, "Lean build loop"). Keep technical plans internal.
-You may suggest a separate design review. For that run, follow the
-explicit-approval rule in `../skills/handoff/references/handoff-pr.md`.
-Use the same reference for briefing the database reviewer.
+Build in the same turn. Keep plans internal. For an approved design review or a database reviewer brief, see `../skills/handoff/references/handoff-pr.md`.
 
-For a replacement, new version or parallel capability, copy the requirements
-worker's flag into `Architecture Fit` and write its `Existing path comparison`
-before code. Use the format in `quality-loop.md`, "Local plan", and run
-`session-plan.mjs check-existing-path` before editing source. For database code,
-collect the workload and measurement evidence the final code review team needs. If the requirement
-brief missed a predecessor you found in the code, record the same flag and
-comparison. Compare the existing code and all five dimensions with the proposed
-path, with a specific justification for every deviation.
+For a replacement, new version or parallel capability, record its flag in
+`Architecture Fit` and complete the `Existing path comparison` in
+`quality-loop.md`, "Local plan". Capture database workload and cost evidence.
 
 After the plan names every planned file, run
 `node <plugin-root>/skills/vibe/scripts/dist/scope-intake.mjs --worktree "<wt>" --phase <pull-request for a pull-request turn, otherwise build> --path <each planned file>`
@@ -208,11 +199,8 @@ none drives it.
 
 Always load named core decision-table (`$decision-table` in Codex or
 `/closedloop-core:decision-table` in Claude Code) and create or extend the
-same session decision table before any code, for EVERY request including
-frontend-only, prototypes and trivial edits. Follow quality-loop's real-row,
-frozen-history, provenance and Superseded rules; return its path and stable
-row IDs with your result. Handoff's independent reviewers read the actual
-table alongside the local plan. Do not create a second per-request table.
+same session decision table for every build request. Return its path and row IDs.
+Before source edits, pass `session-plan.mjs check-existing-path --worktree "<wt>" --request-id <request-id>`.
 
 On an existing session, keep the ledger's current worker ID and exact binding.
 Only ROOT can use quality-loop's recorded definition migration for a missing

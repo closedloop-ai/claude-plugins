@@ -122,14 +122,15 @@ __export(code_review_pass_exports, {
   reviewCandidate: () => reviewCandidate,
   reviewFollowUpRecorded: () => reviewFollowUpRecorded,
   reviewMemberRecorded: () => reviewMemberRecorded,
-  reviewPassFor: () => reviewPassFor
+  reviewPassFor: () => reviewPassFor,
+  warnReview: () => warnReview
 });
-var module18, beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor;
+var module18, beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview;
 var init_code_review_pass = __esm({
   async "vibe-core:lib/handoff/scripts/code-review-pass.mjs"() {
     init_vibe_core();
     module18 = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
-    ({ beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor } = module18);
+    ({ beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview } = module18);
   }
 });
 

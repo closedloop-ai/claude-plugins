@@ -92,6 +92,24 @@ test("plans are the top-level markdown files in request ID order; subfolders sta
   assert.deepEqual(rendered.problems, []);
 });
 
+test("a build request needs its own plan and a decision row before implementation", t => {
+  const { checkout, home } = setup(t);
+  const check = () => runNode(SCRIPT, ["check-existing-path", "--worktree", checkout, "--request-id", "current"], home);
+  writePlan(checkout, "previous.md", "# Previous request");
+  const missing = check();
+  assert.equal(missing.status, 1);
+  assert.deepEqual(missing.json.problems.map(problem => problem.kind), [
+    "the current request plan is missing or empty", "the session decision table needs a decision row",
+  ]);
+  writePlan(checkout, "current.md", "# Current request");
+  const table = localPlanPaths(checkout).decisionTable;
+  mkdirSync(path.dirname(table), { recursive: true });
+  writeFileSync(table, "## Decisions\n\n```md\n| DT-1 | an example |\n```\n");
+  assert.match(check().json.problems[0].kind, /needs a decision row/);
+  writeFileSync(table, "## Decisions\n\n| DT-1 | Current behavior |\n");
+  assert.equal(check().status, 0);
+});
+
 test("a requirements flag for a replacement engine requires a complete Existing path comparison", (t) => {
   const { checkout, home } = setup(t);
   const file = "engine-v2.md";

@@ -19,7 +19,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { pathCitationAuthority } from "../../handoff/scripts/path-citations.mjs";
 
 const { assertOwnedSessionLocation, git, readSessionRecord, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
-const { bindForRepository, ProviderState, providerDataOr, sessionBinding, UNPROBED_REFUSAL, isProviderBroken } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { bindForRepository, installedProviders, ProviderState, providerDataOr, providerProbeProblem, sessionBinding, UNPROBED_REFUSAL, isProviderBroken } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { checkoutBitbucket } = await vibeCore("lib/vibe/scripts/code-host.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
 const { registerWorktreeRetirement, sweepOwnedCleanups } = await vibeCore("lib/vibe/scripts/owned-cleanup.mjs");
@@ -244,22 +244,24 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
     policyAdvisory({ code: "SESSION_VERSION_UNCHOSEN", found: `session ${slug} starts while ${versionProblem}`,
       suggest: "ask the person and record the answer with plugin-version.mjs choose; the session does not carry this check's record" });
   }
-  const unprobed = startup?.provider?.state === ProviderState.Unprobed;
-  if (unprobed) {
-    policyAdvisory({ code: "SESSION_PROVIDER_UNPROBED", found: `session ${slug} starts unbound from ${startup.provider.name}: ${UNPROBED_REFUSAL}`,
-      suggest: "run plugin-version.mjs check with the connection states; this session records no provider and reads as generic" });
-  }
-  const startBinding = unprobed ? { state: ProviderState.None, reason: UNPROBED_REFUSAL } : undefined;
-  const givenOperator = operatorFromArgs(values, { required: false });
+  const initialBinding = startup?.provider ?? sessionBinding(null);
+  const unprobed = initialBinding?.state === ProviderState.Unprobed;
   if (!SLUG_PATTERN.test(slug) || slug.length > MAX_SLUG_LENGTH) {
     throw new Error(
       `Slug must be lowercase words joined by hyphens, at most ${MAX_SLUG_LENGTH} characters.`
     );
   }
-  let branch = `${BRANCH_PREFIX}${slug}`;
-  if (adopting && adopting !== branch) throw new Error(`Adoption requires the branch to match the session slug: ${branch}.`);
   const worktreeName = `${WORKTREE_NAME_PREFIX}${slug}`;
   const repo = newSessionRepo(values, worktreeName);
+  requireTicketStartup(values.ticket, repo, initialBinding);
+  if (unprobed) {
+    policyAdvisory({ code: "SESSION_PROVIDER_UNPROBED", found: `session ${slug} starts unbound from ${initialBinding.name}: ${UNPROBED_REFUSAL}`,
+      suggest: "run plugin-version.mjs check with the connection states; this session records no provider and reads as generic" });
+  }
+  const startBinding = unprobed ? { state: ProviderState.None, reason: UNPROBED_REFUSAL } : undefined;
+  const givenOperator = operatorFromArgs(values, { required: false });
+  let branch = `${BRANCH_PREFIX}${slug}`;
+  if (adopting && adopting !== branch) throw new Error(`Adoption requires the branch to match the session slug: ${branch}.`);
   const operator = givenOperator ?? operatorFromArgs(values, { required: true, cwd: repo, binding: startBinding });
   const worktree = path.join(git(repo, ["rev-parse", "--show-toplevel"]), WORKTREE_DIR, worktreeName);
   const base = baseBranch(repo);
@@ -283,7 +285,7 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
     if (adopting && !local && !remote) throw new Error(`Branch ${branch} does not exist locally or on origin.`);
     if (adopting) {
       const repository = checkoutBitbucket(repo)?.repository ?? originRepository(repo);
-      await requireTicketBranch(repo, startBinding ?? startup?.provider ?? sessionBinding(null), values.ticket, branch, repository);
+      await requireTicketBranch(repo, startBinding ?? initialBinding, values.ticket, branch, repository);
     }
     git(repo, ["fetch", "origin", `refs/heads/${base}:refs/remotes/origin/${base}`]);
     if (prototype) assertPrototypeSource(repo, `origin/${base}`, slug);
@@ -298,7 +300,7 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
   let environment;
   let mode;
   try {
-    provider = bindForRepository(startBinding ?? startup?.provider ?? sessionBinding(null), worktree, { exact: true });
+    provider = bindForRepository(startBinding ?? initialBinding, worktree, { exact: true });
     environment = prototype ? null : providerDataOr(provider, "recipes", "environment", null);
     mode = sessionMode(environment, values);
   } catch (error) {
@@ -319,7 +321,7 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
     status: SessionStatus.Active,
     mode,
     operator,
-    liveTicket: trackerPattern(null, "tickets", "issuePattern", startBinding)?.test(values.ticket ?? "") ? values.ticket : null,
+    liveTicket: trackerPattern(worktree, "tickets", "issuePattern", provider)?.test(values.ticket ?? "") ? values.ticket : null,
     liveTicketCreatedBySession: false,
     livePlan: null,
     livePlanStatus: null,
@@ -341,6 +343,16 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
   if (adopted && provider) writeVibeSessionRecord(worktree, { ...readSessionRecord(worktree), provider });
   const questions = adoptStartupQuestions(worktree);
   return { worktree, ...record, ...(questions.length ? { questions } : {}) };
+}
+
+/** Refuse a tracker-backed start before it can persist an unbound worktree. */
+function requireTicketStartup(ticket, repo, binding) {
+  if (!ticket || trackerPattern(repo, "tickets", "slugPattern", binding)) return;
+  const [installed] = installedProviders({ cwd: repo, from: import.meta.url });
+  const pattern = installed?.contract.data?.tickets?.slugPattern;
+  if (binding?.state !== ProviderState.Unprobed && !(pattern && new RegExp(pattern).test(ticket))) return;
+  const problem = providerProbeProblem(binding, { disconnected: true });
+  throw new Error(`--ticket ${ticket} needs a bound provider with tickets. ${problem ?? "Run the provider connection probes and plugin-version.mjs check in this conversation, then retry new."}`);
 }
 
 /** Require the tracker to link the exact branch and repository and show no pull request for it. */
