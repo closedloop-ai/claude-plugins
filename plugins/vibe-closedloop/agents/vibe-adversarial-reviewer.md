@@ -60,8 +60,9 @@ closedloop-graph is required, per `../skills/vibe/references/closedloop-graph.md
    not reusing the comparator another module orders those rows with,
    unnormalized id case/duplicates/whitespace, order-dependent set collapse,
    an identity key that is no `@@unique`. For
-   corrupt stored data, trace the repository's monitored recovery path.
-   Check that unrelated reads still succeed and tests assert the corruption event.
+   malformed persisted data, trace the repository's monitored recovery path.
+   Check that unrelated reads still succeed and tests assert the monitored corruption event.
+   A test expecting no warning or error misses that contract.
 4. Query and cache: query keys that collide with existing keys, missing
    invalidation after a mutation, `enabled` conditions that never become true,
    cached negative results or closures stale after forget/clear, data kept in

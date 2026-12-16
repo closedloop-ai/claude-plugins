@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.169
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 131 words shorter than v1.1.168. The count excludes the generated ClosedLoop edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 103 words shorter than v1.1.168. The count excludes the generated ClosedLoop edition.
 
 #### Fixed
 

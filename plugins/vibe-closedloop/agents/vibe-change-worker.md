@@ -163,7 +163,8 @@ For every new size or path threshold, plan tests at threshold minus one, at the
 threshold, plus one, and a multiple for each governed table or input.
 Exercise production path selection for every case.
 
-Build in the same turn. Keep plans internal. For an approved design review or a database reviewer brief, see `../skills/handoff/references/handoff-pr.md`.
+The plan gets no review: build in the same turn right after it. Keep plans internal.
+You may suggest a separate design review under the explicit-approval rule in `../skills/handoff/references/handoff-pr.md`. Use that reference for database reviewer briefs.
 
 For a replacement, new version or parallel capability, record its flag in
 `Architecture Fit` and complete the `Existing path comparison` in
@@ -199,7 +200,7 @@ none drives it.
 
 Always load named core decision-table (`$decision-table` in Codex or
 `/closedloop-core:decision-table` in Claude Code) and create or extend the
-same session decision table for every build request. Return its path and row IDs.
+same session decision table for every build request. Return its path and stable row IDs.
 Before source edits, pass `session-plan.mjs check-existing-path --worktree "<wt>" --request-id <request-id>`.
 
 On an existing session, keep the ledger's current worker ID and exact binding.
