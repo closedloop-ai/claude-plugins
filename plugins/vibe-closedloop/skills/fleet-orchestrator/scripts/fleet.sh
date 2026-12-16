@@ -350,15 +350,10 @@ session() {
   fi
   # The standing and program rulings are a shared spec, not resume-log status. Mirror
   # both whenever work is sent to another host.
-  if [ -f "$orch/rulings.md" ]; then extra+=("-C" "$orch" "rulings.md"); fi
+  if [ "${#experiment_args[@]}" -eq 0 ] && [ -f "$orch/rulings.md" ]; then extra+=("-C" "$orch" "rulings.md"); fi
   if [ -n "$FLEET_HOME" ] && [ -f "$FLEET_HOME/standing-rulings.md" ]; then extra+=("-C" "$FLEET_HOME" "standing-rulings.md"); fi
   if [ "${#experiment_args[@]}" -gt 0 ]; then
-    # Both searches read the immutable shipment, so retries cannot read another program's ledger.
-    [ ! -f "$orch/experiments.md" ] || extra+=("-C" "$orch" "experiments.md")
     args+=(--fleet-program "$remote_dir")
-    # The lead owns the persistent ledger; the remote dispatcher reads its immutable snapshot.
-    local experiment_flag=${experiment_args[0]} experiment_query=${experiment_args[1]:-}
-    node "$here/fleet-run-record.mjs" experiment "$orch" remote "$prompt" "$experiment_flag" "$experiment_query" "${target_cwd:-$orch}" "$command" >/dev/null || true
   fi
   local remote_root
   remote_root='$('$(printf '%q ' node "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/$session_script" verified-plugin-root)')'
@@ -481,7 +476,13 @@ session() {
     if [ -n "$preflight" ]; then remote_command+="test -n \"\$remote_root\" && $preflight && "; fi
     remote_command+="$(printf '%q ' node "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/$session_script" "$command" "$REMOTE_STATE_DIR" "$name" ${args[@]+"${args[@]}"})$plugin_arg"
   fi
-  if run_remote "$remote_command"; then
+  local launch_status=0
+  if [ "${#experiment_args[@]}" -gt 0 ]; then
+    ship_remote_experiment "$remote_command" "$prompt" "${experiment_args[0]}" "${experiment_args[1]:-}" "${target_cwd:-$orch}" "$command" || launch_status=$?
+  else
+    run_remote "$remote_command" || launch_status=$?
+  fi
+  if [ "$launch_status" -eq 0 ]; then
     if [ "$command" = turn ]; then
       if ! publish_remote_marker "$pending" "$marker"; then
         echo "fleet: remote writer started but local marker publication failed; run remote session recover-marker $name" >&2
@@ -501,7 +502,6 @@ session() {
       fi
     fi
   else
-    local status=$?
     if [ "$command" = turn ]; then
       local remote_evidence=
       if remote_evidence=$(remote_writer_evidence "$name" "$attempt") && { [ "$remote_evidence" = rejected ] || [ "$remote_evidence" = prepared ] || [ "$remote_evidence" = preflight-dead ]; }; then
@@ -512,8 +512,33 @@ session() {
         echo "fleet: remote result is unconfirmed and no prepared marker remains; read the writer with session last $name" >&2
       fi
     fi
-    return "$status"
+    return "$launch_status"
   fi
+}
+
+# Freeze the two files before recording the attempt. The lead and the shipped
+# writer search the same bytes, and later status shipments use their usual files.
+ship_remote_experiment() {
+  local status=0 snapshot inputs=$orch file
+  local extra=("${extra[@]+"${extra[@]}"}")
+  snapshot=$(mktemp -d "${TMPDIR:-/tmp}/vibe-experiment-inputs.XXXXXX") || snapshot=''
+  if [ -n "$snapshot" ]; then
+    inputs=$snapshot
+    for file in rulings.md experiments.md; do
+      if [ -f "$orch/$file" ]; then
+        cp "$orch/$file" "$snapshot/$file" || echo "fleet: could not snapshot experiment input $file" >&2
+      fi
+    done
+  else
+    echo "fleet: could not stage an experiment snapshot; using current program inputs" >&2
+  fi
+  for file in rulings.md experiments.md; do
+    if [ -f "$inputs/$file" ]; then extra+=("-C" "$inputs" "$file"); fi
+  done
+  run_remote "$1" || status=$?
+  node "$here/fleet-run-record.mjs" experiment "$orch" remote "$2" "$3" "$4" "$5" "$6" "$inputs" >/dev/null || true
+  if [ -n "$snapshot" ]; then rm -rf "$snapshot"; fi
+  return "$status"
 }
 
 capture_id=''
@@ -522,6 +547,7 @@ capture_commit=''
 capture_timing=''
 capture_dir=''
 capture_remote_pid=''
+capture_reports='[]'
 # Stops a remote capture: a stop marker keeps a remote line that has not started its slot from starting it, and TERM goes
 # to the pid recorded last (the remote shell, which becomes slot-lock, then the command wrapper once the slot admits it).
 capture_stop_remote() {
@@ -534,7 +560,7 @@ capture_stop_remote() {
 # Records how an admitted capture ended, with the seconds its command ran inside the slot (never the queue wait).
 capture_end() {
   [ -n "$capture_id" ] || return 0
-  local seconds='' timed=() ended baseline
+  local seconds='' timed=() ended baseline report_file=''
   if [ -n "$capture_timing" ]; then
     if [ "$where" = local ]; then
       seconds=$(cat "$capture_timing" 2>/dev/null) || seconds=''
@@ -552,7 +578,16 @@ capture_end() {
     run_remote "printf '%s' $(printf %q "$baseline") | node $(printf %q "$remote_dir/plugins/vibe/skills/vibe/scripts/capture-guard.mjs") mirror-main --repo $(printf %q "$capture_dir") --ticket $(printf %q "$capture_ticket")" >/dev/null ||
       echo "fleet: the completed main capture for $capture_ticket could not be mirrored to its writer clone" >&2
   fi
-  node "$here/fleet-run-record.mjs" capture "$orch" "$where" "$capture_id" "$capture_commit" "$capture_ticket" "$1" "$seconds" "$ended" >/dev/null || true
+  if [ "$capture_reports" != '[]' ]; then
+    report_file=$(mktemp "${TMPDIR:-/tmp}/vibe-capture-reports.XXXXXX") || report_file=''
+    if [ -n "$report_file" ]; then
+      collect_slot_reports "$capture_dir" "$capture_reports" >"$report_file" || true
+    else
+      echo "fleet: could not stage the declared capture reports" >&2
+    fi
+  fi
+  node "$here/fleet-run-record.mjs" capture "$orch" "$where" "$capture_id" "$capture_commit" "$capture_ticket" "$1" "$seconds" "$ended" "$report_file" >/dev/null || true
+  if [ -n "$report_file" ]; then rm -f "$report_file"; fi
   capture_id=''
 }
 
@@ -734,7 +769,10 @@ slot() {
   local command_args=("$@")
   if [ -n "$plugin_entry" ]; then command_args=(node "$skills/$plugin_entry" "$@"); fi
   if [ -n "$installed_entry" ]; then command_args=(node "$skills/../$installed_entry" "$@"); fi
-  if [ -n "$capture" ]; then capture_begin "$capture" "$dir" "$owner" || exit; fi
+  if [ -n "$capture" ]; then
+    capture_reports=$report_json
+    capture_begin "$capture" "$dir" "$owner" || exit
+  fi
   if [ -n "$capture_ticket" ]; then
     if [ -n "$stack_ticket" ] && [ "$stack_ticket" != "$capture_ticket" ]; then
       echo "fleet: originating ticket differs from the admitted capture" >&2
@@ -983,17 +1021,22 @@ record_attached_slot() {
     commit=${observed:-$commit}
   fi
   if [ "$reports" != '[]' ]; then
-    if [ "$where" = remote ]; then
-      local command
-      command=$(printf '%q ' node "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/slot-run.mjs" reports "$directory" "$reports")
-      node "$skills/vibe/scripts/run-bounded.mjs" 15 ssh -o BatchMode=yes -o ConnectTimeout=5 "$REMOTE_HOST" "${REMOTE_SHELL:-zsh -lic} $(printf %q "$command")" >"$logs/reports" || true
-    else
-      node "$here/slot-run.mjs" reports "$directory" "$reports" >"$logs/reports" || true
-    fi
+    collect_slot_reports "$directory" "$reports" >"$logs/reports" || true
   fi
   node "$here/fleet-run-record.mjs" attached "$orch" "$where" "$status" "$commit" "$logs/stdout" "$logs/stderr" "$description" "$logs/reports" >/dev/null || true
   rm -rf "$logs"
   return "$status"
+}
+
+# Use the same bounded reader after either an attached run or a capture.
+collect_slot_reports() {
+  if [ "$where" = remote ]; then
+    local command
+    command=$(printf '%q ' node "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/slot-run.mjs" reports "$1" "$2")
+    node "$skills/vibe/scripts/run-bounded.mjs" 15 ssh -o BatchMode=yes -o ConnectTimeout=5 "$REMOTE_HOST" "${REMOTE_SHELL:-zsh -lic} $(printf %q "$command")"
+  else
+    node "$here/slot-run.mjs" reports "$1" "$2"
+  fi
 }
 
 record_detached_slot() {

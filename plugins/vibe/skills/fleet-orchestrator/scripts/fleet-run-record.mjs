@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { prepareExperimentBrief, recordExperimentDispatch } from "../../../lib/fleet-orchestrator/scripts/experiment-brief.mjs";
 import { recordRun, runCommit, runIdentity, slotResultNumbers } from "../../../lib/fleet-orchestrator/scripts/run-ledger.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
@@ -8,11 +8,7 @@ try {
   if (action === "attached") {
     const [status, commit, stdout, stderr, command, reportFile] = args;
     const logs = { stdout: readFileSync(stdout, "utf8"), stderr: readFileSync(stderr, "utf8") };
-    let reports = [];
-    if (existsSync(reportFile)) {
-      try { reports = JSON.parse(readFileSync(reportFile, "utf8")); }
-      catch { reports = [{ error: "declared reports could not be copied" }]; }
-    }
+    const reports = readReports(reportFile, true);
     reportProblems(reports);
     recordRun(program, { kind: "test", role, commit, command,
       numbers: slotResultNumbers(status, logs.stdout + "\n" + logs.stderr),
@@ -31,14 +27,17 @@ try {
         replaceReport: Boolean(evidence) });
     }
   } else if (action === "capture") {
-    const [id, commit, ticket, status, seconds, ended] = args;
+    const [id, commit, ticket, status, seconds, ended, reportFile] = args;
+    const reports = readReports(reportFile);
+    reportProblems(reports);
+    const capture = ended ? JSON.parse(ended) : { ticket, status, seconds };
     recordRun(program, { id: runIdentity("capture", id), kind: "test", role, commit,
       command: "fleet.sh slot --capture", numbers: `exit=${status}${seconds ? `, seconds=${seconds}` : ""}`,
-      findings: status === "0" ? "capture completed" : "capture failed", report: ended ? JSON.parse(ended) : { ticket, status, seconds } });
+      findings: status === "0" ? "capture completed" : "capture failed", report: reports.length ? { ...capture, reports } : capture });
   } else if (action === "experiment") {
-    const [brief, flag, query, cwd, operation] = args;
+    const [brief, flag, query, cwd, operation, inputs = program] = args;
     const keyword = flag.startsWith("--experiment=") ? flag.slice("--experiment=".length) : query;
-    recordExperimentDispatch(program, prepareExperimentBrief(readFileSync(brief, "utf8"), keyword, program),
+    recordExperimentDispatch(program, prepareExperimentBrief(readFileSync(brief, "utf8"), keyword, inputs),
       { command: `fleet.sh remote session ${operation} --experiment`, role, commit: runCommit(cwd) });
   }
 } catch (error) {
@@ -47,6 +46,14 @@ try {
     suggest: "check the run output and repeat its status command when available" });
 }
 
+function readReports(file, missingIsEmpty = false) {
+  if (!file) return [];
+  try { return JSON.parse(readFileSync(file, "utf8")); }
+  catch (error) {
+    if (missingIsEmpty && error.code === "ENOENT") return [];
+    return [{ error: "declared reports could not be copied" }];
+  }
+}
 
 function reportProblems(reports = []) {
   const errors = reports.filter(report => report.error);

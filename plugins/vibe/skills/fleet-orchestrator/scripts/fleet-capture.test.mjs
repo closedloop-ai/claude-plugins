@@ -124,6 +124,23 @@ test('AC-4 a remote --capture reports a budget warning and runs the remote slot'
   assert.deepEqual(f.entries().map((entry) => entry.status), ['ok', 'ok']);
 });
 
+test("a remote capture copies its declared report into the run ledger evidence", TIMEOUT, t => {
+  const f = captureFixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, "config.env"), remoteConfig(f.root));
+  const launcher = join(f.root, "bin", "node");
+  writeFileSync(launcher, readFileSync(launcher, "utf8")
+    .replace("*capture-command.mjs)", "*capture-command.mjs|*fleet-run-record.mjs|*slot-run.mjs|*run-bounded.mjs)"));
+  const result = f.run(["remote", "slot", "heavy", "capture report", f.wt, "--capture", f.spec({}),
+    "--run-report", "capture.txt", "bash", "-c", "printf 'capture evidence\\n' > capture.txt"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const ledger = readFileSync(join(f.orch, "experiments.md"), "utf8");
+  const relative = /\[evidence\]\(([^)]+)\)/.exec(ledger)?.[1];
+  assert.ok(relative);
+  const saved = JSON.parse(readFileSync(join(f.orch, relative), "utf8"));
+  assert.equal(Buffer.from(saved.reports[0].content, "base64").toString(), "capture evidence\n");
+});
+
 test('AC-4 a fleet capture records its run time and warns when the measured rate projects over 20 minutes', { timeout: 40_000 }, () => {
   const f = captureFixture();
   f.git(f.wt, 'checkout', '-q', '-b', 'feature');

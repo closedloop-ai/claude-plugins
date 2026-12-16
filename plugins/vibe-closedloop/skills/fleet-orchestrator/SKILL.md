@@ -43,7 +43,7 @@ Works on one machine with no remote config. More machines need ssh key auth betw
 
 ## Roles
 
-- Use pr-takeover for a branch with a pull request. Otherwise adopt `vibe/<slug>` with its linked ticket, or add the branch at `.claude/worktrees/vibe-<slug>` and run `vibe-sessions.mjs new --recover`.
+- Use pr-takeover with a PR. Otherwise adopt the linked `vibe/<slug>` branch or add its canonical worktree and run `vibe-sessions.mjs new --recover --worktree .claude/worktrees/vibe-<slug> --slug <slug> --summary "<handoff>"` with required tracker options.
 - Every ticket writer is a vibe session: Codex writers start or resume with a `$vibe` prompt naming the work item (`fleet.sh` refuses a new session without one), and Claude writers invoke `vibe:vibe` and follow its resume path. Vibe's scope, guardrails and ticket records only bind work done inside it. A bounded fleet helper on a separate branch is not a second writer in that ticket session and owns no ticket or plan record.
   The first turn creates the session record. Later turns keep the owned worktree and record its current branch and ticket.
   `codex-session.mjs turn` refuses an existing `--cwd` without a Vibe-created active record matching the `$vibe` brief (and `--ticket` when present); pass a not-yet-existing path for `vibe new`, or use `cloud-worker.mjs` / pr-takeover for imported work.

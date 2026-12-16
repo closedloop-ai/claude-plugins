@@ -201,15 +201,22 @@ test('a mid-build lead carries its last commit and tree to a remote scratch star
   git(proof, 'checkout', '--', 'a.txt');
   const composeFile = path.join(root, 'lane-db.yml');
   writeFileSync(composeFile, 'services:\n  db:\n    image: postgres:16\n    ports: ["127.0.0.1:55461:5432"]\n');
+  const dockerCli = path.join(root, 'fixture-docker');
+  const inspected = path.join(root, 'inspected-docker');
+  writeFileSync(dockerCli, `#!/bin/sh\ncase "$1 $2" in 'container ls'|'volume ls'|'network ls') ;; *) exit 2 ;; esac\nprintf '%s\\n' "$*" >> ${JSON.stringify(inspected)}\n`, { mode: 0o755 });
   const docker = [];
   const run = (bin, args) => {
     if (bin === process.execPath && args.includes('resources')) return '';
-    if (bin === process.execPath) return execFileSync(bin, args, { encoding: 'utf8', env: { ...process.env, LOCAL_STATE_DIR: path.join(root, 'state') } });
+    if (bin === process.execPath) return execFileSync(bin, args, {
+      encoding: 'utf8', env: { ...process.env, LOCAL_STATE_DIR: path.join(root, 'state'), VIBE_E2E_DOCKER: dockerCli },
+    });
     docker.push(args);
     return args.includes('config') ? JSON.stringify({ services: { db: { image: 'postgres:16' } } }) : '';
   };
   const stack = runScratchStack({ orchDir, name: 'lane-db', owner: 'iss-1', ticket: 'ISS-1', worktree: proof, ttlSeconds: 3600,
     composeFile, carriedLease: JSON.stringify(carried) }, { run, docker: 'docker' });
+  assert.deepEqual(readFileSync(inspected, 'utf8').trim().split('\n').map(line => line.split(' ').slice(0, 2).join(' ')),
+    ['container ls', 'volume ls', 'network ls']);
   assert.ok(docker.some((args) => args.includes('up')), 'the registered lane database starts while the lead is still mid-build');
   const registered = JSON.parse(readFileSync(path.join(orchDir, 'helpers.json'), 'utf8'))['lane-db'];
   assert.equal(registered.project, stack.project);

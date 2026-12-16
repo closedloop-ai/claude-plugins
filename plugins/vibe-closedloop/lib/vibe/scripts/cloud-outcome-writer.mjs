@@ -34,6 +34,7 @@ import {
   DIAGNOSTIC_BYTES,
   encodeOutcomes,
   FAILURE_WINDOW_BYTES,
+  FAILURE_WINDOW_TRUNCATED,
   FAILURES_LABEL,
   inlineTestFailureLine,
   inlineFailureWindowLine,
@@ -119,7 +120,11 @@ function failureWindowCollector() {
       }
     },
     report() {
-      return { marked, text: clipFailureWindow(rows.slice(start).join("\n"), FAILURE_WINDOW_BYTES, clipped) };
+      if (!marked && clipped) {
+        const limit = FAILURE_WINDOW_BYTES - Buffer.byteLength(FAILURE_WINDOW_TRUNCATED) - 1;
+        while (bytes > limit && start < rows.length) bytes -= Buffer.byteLength(rows[start++]) + 1;
+      }
+      return { text: clipFailureWindow(rows.slice(start).join("\n"), FAILURE_WINDOW_BYTES, clipped) };
     },
   };
 }
@@ -356,7 +361,7 @@ export function machineOutcomes(spec, directory) {
       streamTests.stdout = retained.tests;
     }
     const laneKey = "lane" + index;
-    const playwright = capture ? [0, 1].map(position => playwrightEvidence(path.join(directory, `${index}.playwright-${position}.json`), secrets)) : [];
+    const playwright = capture ? [0, 1].map(position => playwrightEvidence(path.join(directory, `${index}.playwright-${position}.json`), capture)) : [];
     if (playwright.some(Boolean)) playwrightReports[laneKey] = playwright;
     const failedTests = mergeTestFailures([...Object.values(streamTests), ...playwright], rec.exitCode === null);
     if (failedTests) testFailures["lane" + index] = failedTests;
@@ -372,7 +377,7 @@ export function machineOutcomes(spec, directory) {
       tails.stderr = boundedDiagnostic(rec.stderrTail || rec.stdoutTail || rec.notRun || rec.diagnosis ||
         `Process exited ${rec.exitCode} without stdout or stderr`, capture);
     }
-    if (Object.values(windows).some((window) => window?.marked)) {
+    if (Object.values(windows).some((window) => window?.text)) {
       failureWindows["window" + index] = [windows.stdout?.text ?? "", windows.stderr?.text ?? ""];
       if (spec.artifact) tails.stderr = boundedDiagnostic(
         "[expanded failure window in outcome artifact]\n" + tails.stderr, secrets);
@@ -482,7 +487,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     } else {
       const inline = !spec.artifact || publication;
       const tests = inline && inlineTestFailureLine(testFailures, encoded);
-      const window = inline && inlineFailureWindowLine(diagnostics, encoded);
+      // Preserve the preflight receipt's dedicated diagnostic and lane isolation.
+      // Expanded windows for that run remain available in its artifact.
+      const window = inline && !failures && inlineFailureWindowLine(diagnostics, encoded);
       line = announceFailureWindow(line, window);
       const budget = 1750 - Buffer.byteLength([line, failures, publication].join(" "));
       const detail = inline && diagnosticLine(diagnostics, budget, { attached: true });

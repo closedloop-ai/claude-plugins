@@ -235,16 +235,25 @@ async function newSession(values, { prototype = false } = {}) {
   const adopting = values["adopt-branch"];
   const { slug, summary } = values;
   let branch = `${BRANCH_PREFIX}${slug}`;
-  if (adopting && slug && adopting !== branch) {
-    throw new Error(`Adoption requires the branch to match the session slug: ${branch}. Use pr-takeover for a branch with a pull request. Otherwise add the branch at .claude/worktrees/vibe-${slug} with git worktree add, then run vibe-sessions.mjs new --recover --worktree <path>.`);
-  }
   const startup = readStartupRecord(conversationId());
   const initialBinding = startup?.provider ?? sessionBinding(null);
   const trackerOperator = initialBinding?.state === ProviderState.Bound && initialBinding.capabilities?.includes("tickets");
+  const needsOperator = trackerOperator || ["operator-id", "operator-email", "operator-name"].some(name => values[name] !== undefined);
+  if (adopting && slug && adopting !== branch) {
+    const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    const worktree = path.posix.join(WORKTREE_DIR, `${WORKTREE_NAME_PREFIX}${slug}`);
+    const add = `git worktree add -- ${quote(worktree)} ${quote(adopting)}`;
+    const recover = ["vibe-sessions.mjs new --recover", "--worktree " + quote(worktree), "--slug " + quote(slug),
+      "--summary " + quote(summary || "Describe the handoff")];
+    if (values.ticket) recover.push("--ticket " + quote(values.ticket));
+    if (needsOperator) recover.push("--operator-id " + quote(values["operator-id"] || "<tracker-user-id>"),
+      "--operator-email " + quote(values["operator-email"] || "<tracker-user-email>"));
+    throw new Error(`Adoption requires the branch to match the session slug: ${branch}. Use pr-takeover for a branch with a pull request. For a branch without one, run these commands from the repository root and fill in any placeholders:\n${add}\n${recover.join(" ")}`);
+  }
   const required = ["slug", "summary"];
   if (adopting) required.push("ticket");
   if (values.recover) required.push("worktree");
-  if (trackerOperator || ["operator-id", "operator-email", "operator-name"].some(name => values[name] !== undefined)) {
+  if (needsOperator) {
     required.push("operator-id", "operator-email");
   }
   const missing = required.filter(name => !values[name]);

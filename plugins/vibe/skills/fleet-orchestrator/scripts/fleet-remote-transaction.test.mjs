@@ -308,6 +308,36 @@ test('remote turn execs the claimed preflight process into the launcher', TIMEOU
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
+test("a remote experiment turn searches a snapshot before its own ledger entry exists", TIMEOUT, t => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const worktree = successfulRemoteWriter(f);
+  writeFileSync(join(f.orch, "rulings.md"), "");
+  writeFileSync(join(f.orch, "experiments.md"), "");
+  const check = join(f.root, "check-search.mjs");
+  const experiment = new URL("../../../lib/fleet-orchestrator/scripts/experiment-brief.mjs", import.meta.url);
+  writeFileSync(check, `
+    import { prepareExperimentBrief } from ${JSON.stringify(experiment.href)};
+    const args = process.argv.slice(2);
+    const input = option => args[args.indexOf(option) + 1];
+    const { evidence } = prepareExperimentBrief("Test", input("--experiment"), input("--fleet-program"));
+    console.log("SHIPPED_SEARCH", JSON.stringify(evidence));
+  `);
+  const launcher = join(f.root, "bin", "node");
+  const stub = readFileSync(launcher, "utf8")
+    .replace("*owned-state.mjs|", "*owned-state.mjs|*fleet-run-record.mjs|")
+    .replace("*codex-session.mjs) mkdir", `*codex-session.mjs) ${JSON.stringify(process.execPath)} ${JSON.stringify(check)} "$@" || exit $?; mkdir`);
+  writeFileSync(launcher, stub);
+  const result = f.run(["remote", "session", "turn", "writer", "--prompt-file", f.prompt, "--cwd", worktree,
+    "--ticket", "ISS-1", "--model", "m", "--effort", "high", "--experiment", "test-retention"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const evidence = JSON.parse(/^SHIPPED_SEARCH (.+)$/m.exec(result.stdout)?.[1] ?? "null");
+  assert.deepEqual(evidence, { query: "test-retention", rulings: 0, ledger: 0 });
+  const ledger = readFileSync(join(f.orch, "experiments.md"), "utf8");
+  assert.match(ledger, /test-retention/);
+  assert.match(ledger, /rulings=0, ledger=0/);
+});
+
 test('killing the remote shell after launching transition leaves no phantom writer and permits retry', TIMEOUT, async () => {
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));

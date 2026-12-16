@@ -63,7 +63,8 @@ function fixture(t, identity = {}) {
       { requestKey: key, managedHost: true }).lanes[0];
     return { blob, lane };
   };
-  return { inline, publish, request, streams };
+  const playwright = report => writeFileSync(path.join(directory, "0.playwright-0.json"), JSON.stringify(report));
+  return { inline, publish, request, streams, playwright };
 }
 
 test("failed cloud receipt keeps the first error, compose diagnostics and teardown without credentials", (t) => {
@@ -142,13 +143,31 @@ test("the aggregate artifact budget marks omitted failure windows without exceed
   assert.ok(Object.values(result).some(window => Array.isArray(window) && window.some(channel => channel.includes(marker))));
 });
 
-test("declared browser identity is redacted from inline receipts and published outcomes even when printed bare", (t) => {
+test("a markerless failure carries a bounded tail beyond the short diagnostic", (t) => {
+  const { publish, streams } = fixture(t);
+  streams("", "old startup line\n".repeat(30_000) + "FATAL database failed\n" + padding.repeat(30) + "database teardown finished\n");
+  const { lane } = publish();
+  assert.match(lane.failureWindow.stderr, /FATAL database failed[\s\S]*database teardown finished[\s\S]*failure window truncated/);
+  assert.ok(Buffer.byteLength(lane.failureWindow.stderr) <= 256 * 1024);
+  assert.doesNotMatch(lane.stderrTail, /FATAL database failed/);
+});
+
+test("declared browser identity is redacted from streams, Playwright reports and failure lists", (t) => {
   const value = "browser-identity-marker@example.invalid";
-  const { inline, publish, request, streams } = fixture(t, { FIXTURE_CONTACT: value });
+  const { inline, publish, request, streams, playwright } = fixture(t, { FIXTURE_CONTACT: value });
   streams("the test account is " + value + "\n", "fixture rejection\n");
-  const imported = parseValidationResult(inline(), request, { managedHost: true }).lanes[0];
+  playwright({ suites: [{ title: "sign-in", specs: [{ file: "browser.spec.ts", title: "signs in as " + value,
+    tests: [{ status: "unexpected", results: [{ error: { message: "access denied for " + value } }] }] }] }] });
+  const inlineReport = inline();
+  const imported = parseValidationResult(inlineReport, request, { managedHost: true }).lanes[0];
   assert.equal(imported.stdoutTail, "the test account is <redacted>");
   const { blob, lane } = publish();
   assert.equal(lane.stdoutTail, imported.stdoutTail);
-  assert.ok(!blob.includes(value));
+  for (const report of [JSON.parse(blob).playwrightReports, JSON.parse(blob).testFailures, lane]) {
+    const serialized = JSON.stringify(report);
+    assert.match(serialized, /signs in as <redacted>/);
+    assert.match(serialized, /access denied for <redacted>/);
+    assert.ok(!serialized.includes(value));
+  }
+  assert.ok(!(blob + inlineReport + JSON.stringify(imported)).includes(value));
 });

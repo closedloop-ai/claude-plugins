@@ -2006,6 +2006,16 @@ test('ISS-15038 a run may poll for 100 minutes, under the 117 minutes one cloud 
 });
 
 
+test("start-only warns and preserves a routine listing", t => {
+  const worktree = checkout(t);
+  const result = spawnSync(process.execPath, [new URL("./cloud-worker.mjs", import.meta.url).pathname, "routines", "--start-only"], {
+    cwd: worktree, env: { ...process.env, HOME: homeOf(worktree) }, encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /CLOUD_START_ONLY_IGNORED.*--start-only has no effect outside dispatch/);
+  assert.equal(JSON.parse(result.stdout).pending, 0);
+});
+
 test("start-only records one cloud writer, returns before polling and resumes that task", async t => {
   const worktree = checkout(t);
   const request = { worktree, ticket: "ISS-1", provider: "codex", branch: "cloud/sample", reservedVersion: "1.2.3", model: "fixture-model" };

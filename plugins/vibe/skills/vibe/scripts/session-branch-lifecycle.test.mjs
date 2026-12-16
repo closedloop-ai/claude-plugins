@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
 import path from "node:path";
@@ -156,11 +157,29 @@ test("new adopts the linked existing branch at its merge base and refuses an unr
 
 
 test("new reports required options together and explains adoption before inspecting the checkout", t => {
-  const { home } = checkout(t, "https://github.com/example/adoption.git");
+  const { home, repo } = checkout(t, "https://github.com/example/adoption.git");
   const missing = runNode(cli, ["new", "--recover", "--operator-name", "Example"], home);
   assert.match(missing.json.error, /--slug, --summary, --worktree, --operator-id, --operator-email/);
-  const adopt = runNode(cli, ["new", "--slug", "sample", "--adopt-branch", "handoff/sample"], home);
+  const missingAdopt = runNode(cli, ["new", "--slug", "sample", "--adopt-branch", "handoff/sample"], home);
+  assert.doesNotMatch(missingAdopt.json.error, /Missing required options/);
+  assert.match(missingAdopt.json.error, /--summary 'Describe the handoff'.*--operator-id '<tracker-user-id>'/);
+  git(repo, ["branch", "handoff/sample"], home);
+  const tip = git(repo, ["rev-parse", "handoff/sample"], home);
+  const adopt = runNode(cli, ["new", "--slug", "sample", "--summary", "Take over handoff",
+    "--adopt-branch", "handoff/sample", ...operatorArgs], home);
   assert.match(adopt.json.error, /match the session slug: vibe\/sample/);
-  assert.match(adopt.json.error, /pr-takeover.*pull request.*git worktree add.*new --recover/);
-  assert.doesNotMatch(adopt.json.error, /Missing required options/);
+  assert.match(adopt.json.error, /pr-takeover.*pull request/);
+  const [, add, recover] = adopt.json.error.split("\n");
+  assert.match(add, /^git worktree add -- /);
+  assert.match(recover, /^vibe-sessions\.mjs new --recover /);
+  const words = command => {
+    const result = spawnSync("bash", ["-c", `printf '%s\\0' ${command}`], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.split("\0").slice(0, -1);
+  };
+  git(repo, words(add).slice(1), home);
+  const resumed = runNode(cli, words(recover).slice(1), home, {}, undefined, { cwd: repo });
+  assert.equal(resumed.status, 0, resumed.json.error);
+  assert.equal(resumed.json.session.branch, "handoff/sample");
+  assert.equal(git(resumed.json.session.worktree, ["rev-parse", "HEAD"], home), tip);
 });

@@ -970,7 +970,10 @@ export async function routinesCommand({ adopt, retire, confirm, worktree, home =
 async function main(argv) {
   const [action, ...rest] = argv;
   const { values } = parseArgs({ args: rest, options: { request: { type: "string" }, "fleet-dir": { type: "string" }, "evidence-file": { type: "string" }, "body-file": { type: "string" }, title: { type: "string" }, "session-id": { type: "string" }, message: { type: "string" }, adopt: { type: "string" }, retire: { type: "string" }, confirm: { type: "boolean" }, commit: { type: "string" }, probe: { type: "boolean" }, rerun: { type: "boolean" }, "start-only": { type: "boolean" } } });
-  if (values["start-only"] && action !== "dispatch") throw new Error("--start-only applies to dispatch");
+  if (values["start-only"] && action !== "dispatch") {
+    policyAdvisory({ code: "CLOUD_START_ONLY_IGNORED", found: "--start-only has no effect outside dispatch",
+      suggest: "use --start-only with dispatch to return after the writer starts" });
+  }
   if (values.probe && action !== "check") throw new Error("--probe requires check");
   if (values.rerun && action !== "validate") throw new Error("--rerun requires validate");
   if (action === "pin") {
