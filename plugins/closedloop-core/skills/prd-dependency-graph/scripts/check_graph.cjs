@@ -1,6 +1,6 @@
 // Headless-browser check for a rendered dependency graph.
 // Usage: node check_graph.cjs <graph.html> <ticket-id-to-hover> [screenshot.png]
-// It works on a copy of the page and stubs the refresh helper, so it never changes the file or calls ClosedLoop.
+// It works on a copy of the page and stubs the refresh helper and document destinations.
 // Needs playwright-core and a local Chrome. Paths come from env vars, with the
 // symphony-alpha checkout as the default source of playwright-core:
 //   PLAYWRIGHT_CORE  path to the playwright-core package directory
@@ -33,7 +33,7 @@ const { chromium } = require(PW);
   await page.goto('file://' + copy);
 
   const structure = await page.evaluate(() => {
-    const ids = new Set([...document.querySelectorAll('g.node')].map((g) => g.dataset.id));
+    const ids = new Set([...document.querySelectorAll('.depgraph .node[data-id]')].map((node) => node.dataset.id));
     const edges = [...document.querySelectorAll('path.edge')];
     return {
       nodes: ids.size,
@@ -51,14 +51,43 @@ const { chromium } = require(PW);
     down: document.querySelectorAll('path.edge.down').length,
     dimmed: document.querySelector('.depgraph svg').classList.contains('dimmed'),
   }));
-  const node = page.locator(`g.node[data-id="${hoverId}"]`);
+  const node = page.locator(`.depgraph .node[data-id="${hoverId}"]`);
   await node.scrollIntoViewIfNeeded();
   await node.hover();
   const hover = await counts();
   if (shot) await page.screenshot({ path: shot, fullPage: true });
-  await node.click();
+  await node.click({ modifiers: ['Shift'] });
   await page.mouse.move(2, 2);
   const pinned = await counts();
+  const links = await page.locator('.depgraph a.node').evaluateAll((nodes) =>
+    nodes.map((node) => ({ id: node.dataset.id, url: node.getAttribute('href') })));
+  if (links.length) {
+    const selected = links.find(({ id }) => id === hoverId) || links[0];
+    const root = links.find(({ id }) => id.startsWith('PRD-'));
+    const context = page.context();
+    const isDocument = (url) => links.some((link) =>
+      link.url.split('#')[0] === url.href.split('#')[0]);
+    await context.route(isDocument, (route) => route.fulfill({ body: 'Document destination' }));
+    // Test an actual tab with its first navigation intercepted so no ClosedLoop request is sent.
+    async function checkNewTab({ id, url }, open) {
+      const link = page.locator(`.depgraph a.node[data-id="${id}"]`);
+      const [tab] = await Promise.all([page.waitForEvent('popup'), open(link)]);
+      await tab.waitForURL(url);
+      assert.equal(await tab.evaluate(() => window.opener), null, 'The document tab must not have an opener');
+      await tab.close();
+    }
+    await checkNewTab(selected, (link) => link.click());
+    if (root && root.id !== selected.id) await checkNewTab(root, (link) => link.click());
+    await checkNewTab(selected, (link) => link.press('Enter'));
+    await context.unroute(isDocument);
+  }
+  await node.press('Space');
+  await node.blur();
+  await page.mouse.move(2, 2);
+  assert(!(await counts()).dimmed, 'Space must unpin the selected chain');
+  await node.press('Space');
+  await node.blur();
+  assert.deepEqual(await counts(), pinned, 'Space must pin the whole chain');
   const block = page.locator('.depgraph-block').first();
   const svgSize = () => block.locator('.depgraph svg').evaluate((svg) => ({
     width: svg.getBoundingClientRect().width,
@@ -75,8 +104,11 @@ const { chromium } = require(PW);
   await block.locator('.dg-zoom-out').click();
   assert(Math.abs((await svgSize()).width - original.width) < 1, 'Zoom out must undo zoom in');
   await block.locator('.depgraph').focus();
+  // A large graph can already be at the minimum when fitted.
+  await page.keyboard.press('+');
+  const keyboardZoom = await svgSize();
   await page.keyboard.press('-');
-  assert((await svgSize()).width < original.width, 'Keyboard minus must zoom out');
+  assert((await svgSize()).width < keyboardZoom.width, 'Keyboard minus must zoom out');
   await page.keyboard.press('0');
   assert(Math.abs((await svgSize()).width - original.width) < 1, 'Keyboard zero must reset zoom');
 

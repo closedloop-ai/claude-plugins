@@ -397,7 +397,9 @@ JS_SRC = r"""
     var edgeLayer = svg.querySelector('g.edges');
     var edges = Array.prototype.slice.call(svg.querySelectorAll('path.edge'));
     var nodes = {};
-    Array.prototype.forEach.call(svg.querySelectorAll('g.node'), function (g) { nodes[g.getAttribute('data-id')] = g; });
+    Array.prototype.forEach.call(svg.querySelectorAll('.node[data-id]'), function (node) {
+      nodes[node.getAttribute('data-id')] = node;
+    });
     var into = {}, outOf = {};
     edges.forEach(function (e) {
       var f = e.getAttribute('data-from'), t = e.getAttribute('data-to');
@@ -434,19 +436,24 @@ JS_SRC = r"""
     };
     function togglePin(id) { st.pinned = st.pinned === id ? null : id; st.render(); }
     Object.keys(nodes).forEach(function (id) {
-      var g = nodes[id];
-      g.addEventListener('mouseenter', function (ev) { st.hovered = id; st.shiftDown = ev.shiftKey; st.render(); });
-      g.addEventListener('mouseleave', function () { if (st.hovered === id) st.hovered = null; st.render(); });
-      g.addEventListener('focus', function () { st.hovered = id; st.render(); });
-      g.addEventListener('blur', function () { if (st.hovered === id) st.hovered = null; st.render(); });
-      g.addEventListener('click', function (ev) { ev.stopPropagation(); togglePin(id); });
-      g.addEventListener('dblclick', function (ev) {
+      var node = nodes[id];
+      var linked = node.hasAttribute('href');
+      node.addEventListener('mouseenter', function (ev) { st.hovered = id; st.shiftDown = ev.shiftKey; st.render(); });
+      node.addEventListener('mouseleave', function () { if (st.hovered === id) st.hovered = null; st.render(); });
+      node.addEventListener('focus', function () { st.hovered = id; st.render(); });
+      node.addEventListener('blur', function () { if (st.hovered === id) st.hovered = null; st.render(); });
+      node.addEventListener('click', function (ev) {
         ev.stopPropagation();
-        var url = g.getAttribute('data-url');
-        if (url) window.open(url, '_blank', 'noopener');
+        if (!linked || ev.shiftKey) {
+          ev.preventDefault();
+          togglePin(id);
+        }
       });
-      g.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); togglePin(id); }
+      node.addEventListener('keydown', function (ev) {
+        if (ev.key === ' ' || (!linked && ev.key === 'Enter')) {
+          ev.preventDefault();
+          if (!ev.repeat) togglePin(id);
+        }
       });
     });
     svg.addEventListener('click', function () { if (st.pinned) { st.pinned = null; st.render(); } });
@@ -880,7 +887,7 @@ def build_svg(data):
     open_edges = {(s, d) for s, d in blocks if status_key(by_id[s]) not in STATUS_DONE}
     n_tickets = sum(1 for n in nodes if not n.get("root"))
 
-    out = [f'<svg viewBox="0 0 {width} {height}" style="min-width:{int(width * MIN_SCALE)}px" role="img" '
+    out = [f'<svg viewBox="0 0 {width} {height}" style="min-width:{int(width * MIN_SCALE)}px" role="group" '
            f'aria-label="{esc(data.get("title", "Dependency graph"))}: {n_tickets} tickets, {len(blocks)} BLOCKS links">']
     out.append('<defs>'
                '<marker id="dg-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker>'
@@ -949,23 +956,29 @@ def build_svg(data):
         status = str(node.get("status", "")).upper().replace("_", " ")
         label = f'{nid} {node.get("label", "")}'.strip()
         title = node.get("title") or label
-        url = node.get("url", "")
+        url = node.get("url") or ""
         aria = f"{label}, {owner}, {status}"
         ty = by + bh / 2 - 3
-        out.append(f'<g class="node" data-id="{esc(nid)}" data-url="{esc(url)}" tabindex="0" role="button" aria-label="{esc(aria)}">'
+        # Use a native SVG link for document nodes. URL-less nodes still support pinning.
+        linked = isinstance(url, str) and re.match(r"https?://[^/\s?#]+", url, re.IGNORECASE)
+        tag = "a" if linked else "g"
+        action = (f'href="{esc(url)}" target="_blank" rel="noopener noreferrer"' if linked else 'role="button"')
+        if linked:
+            aria += ", opens in a new tab"
+        out.append(f'<{tag} class="node" data-id="{esc(nid)}" tabindex="0" {action} aria-label="{esc(aria)}">'
                    f'<title>{esc(title)}</title>'
                    f'<rect class="{cls}" x="{bx}" y="{by}" width="{BOX_W}" height="{bh}" rx="8"/>'
                    f'<text x="{bx + 10}" y="{ty}" class="lbl">{esc(trunc(label, 30))}</text>'
                    f'<text x="{bx + 10}" y="{ty + 17}" class="small">{esc(owner_shown)} · {esc(status)}</text>'
-                   '</g>')
+                   f'</{tag}>')
     out.append('</svg>')
     return "\n".join(out), n_tickets, len(blocks)
 
 
 HELP = ('<p class="depgraph-help">Hover a ticket to see incoming links in <span class="k-up">purple</span> '
-        'and outgoing links in <span class="k-down">teal</span>. Click to pin and show the whole chain; '
-        'Esc or clicking empty space clears. Shift while hovering also shows the whole chain. Tab moves between '
-        'tickets and Enter pins. Double-click opens the ticket. Zoom with the + and − buttons, '
+        'and outgoing links in <span class="k-down">teal</span>. Click or press Enter to open a document in a new tab. '
+        'Shift-click or press Space to pin its whole chain. Press Esc or click empty space to clear. '
+        'Hold Shift while hovering to preview the whole chain. Zoom with the + and − buttons, '
         'pinch, or Ctrl/Cmd + scroll. The graph opens zoomed to fit; click the percentage to fit it again. '
         'With the graph focused, use +/− to zoom and 0 to fit.</p>')
 
