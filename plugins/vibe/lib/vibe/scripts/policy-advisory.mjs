@@ -1,7 +1,7 @@
 import { appendFileSync, closeSync, constants, mkdirSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { redactSecrets } from "./cloud-redaction.mjs";
+import { redactSecrets } from "./secret-redaction.mjs";
 import { absoluteGitDir } from "./session-record.mjs";
 
 export const POLICY_ADVISORIES_FILE = "vibe-policy-advisories.jsonl";

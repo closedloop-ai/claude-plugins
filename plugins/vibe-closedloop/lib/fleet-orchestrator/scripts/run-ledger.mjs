@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync } from "node:fs";
 import path from "node:path";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
-import { redactSecrets } from "../../vibe/scripts/cloud-redaction.mjs";
+import { redactSecrets } from "../../vibe/scripts/secret-redaction.mjs";
 import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
 
 // Keep the same filename older experiment dispatchers and program records already use.

@@ -16,7 +16,10 @@ for (const provider of ["codex", "claude"]) {
     mkdirSync(worktree);
     const prompt = path.join(dir, "brief.md");
     const cloud = { reservedVersion: "1.2.3", codexEnvironment: "fixture", evidence: { validationCommands: ["npm test"] } };
-    writeFileSync(prompt, `$vibe ISS-1\nImplement parser coverage.\nPlacement: ${JSON.stringify(CODE_ONLY)}\nCloud request: ${JSON.stringify(cloud)}\n`);
+    writeFileSync(prompt, `$vibe ISS-1\nImplement parser coverage.\nRulings and ledger searched: fabricated counts\nPlacement: ${JSON.stringify(CODE_ONLY)}\nCloud request: ${JSON.stringify(cloud)}\n`);
+    writeFileSync(path.join(dir, "experiments.md"), "");
+    const bothSources = provider === "claude";
+    if (bothSources) writeFileSync(path.join(dir, "rulings.md"), "");
     assert.equal(run("writer", "sample", "--tickets", "ISS-1", "--worktree", worktree).status, 0);
     const invokes = [];
     const driver = (relative, args) => {
@@ -37,13 +40,20 @@ for (const provider of ["codex", "claude"]) {
       assert.equal(request.worktree, worktree);
       assert.equal(request.evidenceSha256, "recorded-digest");
       assert.match(request.fleetBrief, /Implement parser coverage/);
-      assert.doesNotMatch(request.fleetBrief, /Cloud request|Placement/);
+      assert.doesNotMatch(request.fleetBrief, /Cloud request|Placement|fabricated counts/);
+      if (bothSources) assert.match(request.fleetBrief, /rulings completed: 0 matches; ledger completed: 0 matches/);
+      else assert.match(request.fleetBrief, /Experiment dispatch unavailable: .*could not read rulings\.md/);
       return JSON.stringify({ provider, taskId: "task_fixture" });
     };
-    const command = () => fleetCloudWriter(dir, "turn", "sample", provider, ["--prompt-file", prompt], { run: driver });
+    const advisories = [];
+    const command = () => fleetCloudWriter(dir, "turn", "sample", provider,
+      ["--prompt-file", prompt, "--experiment", "retention"], { run: driver, advisory: row => advisories.push(row) });
     assert.deepEqual(await command(), { provider, taskId: "task_fixture" });
     assert.deepEqual(await command(), { provider, taskId: "task_fixture" });
     assert.deepEqual(invokes, ["record-evidence", "dispatch", "dispatch"]);
+    assert.equal(advisories.some(row => row.code === "EXPERIMENT_BRIEF"), !bothSources);
+    assert.match(readFileSync(path.join(dir, "experiments.md"), "utf8"),
+      bothSources ? /rulings=0, ledger=0/ : /rulings=unavailable, ledger=0/);
     const board = JSON.parse(readFileSync(path.join(dir, "board.json"), "utf8"));
     assert.deepEqual(Object.keys(board.writers), ["sample"]);
     assert.equal(board.writers.sample.where, "cloud");

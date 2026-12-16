@@ -31,10 +31,12 @@ function run(cwd, bin, args, env = process.env) {
 function releaseHistoryEnv() {
   const origin = git(repo, "remote", "get-url", "origin").trim();
   if (!path.isAbsolute(origin)) return process.env;
-  const count = Number(process.env.GIT_CONFIG_COUNT ?? 0);
-  return { ...process.env, GIT_CONFIG_COUNT: String(count + 2),
-    [`GIT_CONFIG_KEY_${count}`]: "safe.directory", [`GIT_CONFIG_VALUE_${count}`]: origin,
-    [`GIT_CONFIG_KEY_${count + 1}`]: "safe.directory", [`GIT_CONFIG_VALUE_${count + 1}`]: path.join(origin, ".git") };
+  // Git strips per-process settings for a local upload-pack. Give the test's disposable home the same exact
+  // trust entries as the managed workflow runner, with an empty entry clearing any preexisting wildcard.
+  const gitHome = path.join(root, "release-history-home");
+  mkdirSync(gitHome, { recursive: true });
+  writeFileSync(path.join(gitHome, ".gitconfig"), `[safe]\n\tdirectory =\n\tdirectory = ${JSON.stringify(origin)}\n\tdirectory = ${JSON.stringify(path.join(origin, ".git"))}\n`);
+  return { ...process.env, HOME: gitHome };
 }
 
 function historicalReleaseChecks() {
