@@ -1084,6 +1084,63 @@ test('a heavy slot refuses a machine whose load per core is over the limit and n
   assert.doesNotMatch(readFileSync(LOAD_CHECK, 'utf8'), /FLEET_LOAD/, 'production admission has no caller-supplied load override');
 });
 
+test('ISS-16012: fleet routes medium through the existing load check', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'HEAVY_SLOTS=1\nREMOTE_HEAVY_SLOTS=1\n'));
+  const locks = join(f.root, 'locks');
+  mkdirSync(join(locks, 'heavy-1.lock'), { recursive: true });
+  writeFileSync(join(locks, 'heavy-1.lock', 'pid'), `${process.pid}\n`);
+  for (const where of ['local', 'remote']) {
+    const run = (env) => f.run([where, 'slot', 'medium', 'writer', f.root, 'cat',
+      join(locks, 'medium-1.lock', 'owner')], env);
+    const busy = run({ FLEET_TEST_LOAD: '34', FLEET_TEST_CORES: '18' });
+    assert.equal(busy.status, 4, `${where}: ${busy.stderr}`);
+    assert.match(busy.stderr, /load 34 on 18 cores is over 1\.5 per core/);
+    assert.equal(busy.stdout, '');
+    const admitted = run({ FLEET_TEST_LOAD: '20', FLEET_TEST_CORES: '18' });
+    assert.equal(admitted.status, 0, `${where}: ${admitted.stderr}`);
+    assert.match(admitted.stdout, /^writer pid /);
+  }
+});
+
+test('ISS-16012: fleet host status shows both tiers locally and remotely', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const shipped = f.run(['remote', 'slot', 'shared', 'ship', f.root, 'true']);
+  assert.equal(shipped.status, 0, shipped.stderr);
+  for (const tier of ['heavy', 'medium']) {
+    const dir = join(f.root, 'locks', `${tier}-1.lock`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'owner'), `${tier} fixture\n`);
+  }
+  for (const where of ['local', 'remote']) {
+    const status = f.run([where, 'slot-status']);
+    assert.equal(status.status, 0, `${where}: ${status.stderr}`);
+    assert.equal(status.stdout, 'heavy: heavy fixture\nmedium: medium fixture\n');
+  }
+});
+
+test('ISS-16012: the fleet skill and both worker briefs teach the tier rule', () => {
+  const skill = readAssembled(join(SCRIPTS, '..', 'SKILL.md'));
+  const rules = new Map([
+    ['heavy', ['full suites', 'turbo across packages', 'e2e stack builds', 'captures', 'timing runs', 'benchmarks']],
+    ['medium', ['targeted Vitest file lists', 'a one-package typecheck', 'Biome on changed files',
+      'a scratch-Postgres integration run of a few files']],
+  ]);
+  for (const [tier, payloads] of rules) {
+    const rule = skill.match(new RegExp(`Use \`slot ${tier}\` for ([^.]+)\\.`))?.[1];
+    assert.ok(rule, `missing ${tier} rule`);
+    for (const payload of payloads) assert.ok(rule.includes(payload), `${tier}: ${payload}`);
+  }
+  const templates = readAssembled(join(SCRIPTS, '..', 'references', 'templates.md'));
+  for (const heading of ['Worker preamble', 'Resume prompt']) {
+    const section = templates.split(`\n## ${heading}`)[1]?.split('\n## ')[0];
+    assert.match(section, /heavy slots or medium slots per the skill's tier rule/);
+  }
+});
+
 /** Unpack the shipped archive on the loopback remote, then make its declared generation incomplete. */
 function dropOnRemoteUnpack(f, script) {
   const realTar = spawnSync('sh', ['-c', 'command -v tar'], { encoding: 'utf8' }).stdout.trim();

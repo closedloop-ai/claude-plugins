@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.171
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 26 words shorter than v1.1.170. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 15 words shorter than v1.1.170. The count excludes the generated edition.
 
 #### Fixed
 
@@ -16,6 +16,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 - ISS-16005: Refuse shell commands that disclose the live environment or print secret-looking variables.
 - ISS-16011: Default cloud Docker to a public mirror and report image-pull rate limits separately from daemon failures.
+- ISS-16012: Add medium fleet slots for targeted checks and fence both tiers for timing runs.
 
 ### vibe v1.1.170
 

@@ -2,13 +2,13 @@
 # Usage: fleet.sh <orchDir> <local|remote> session <turn|steer|last|end|interrupt|reload|fresh|recover-marker> <name> [--runtime codex|claude] [--experiment <search phrase>] [codex-session.mjs or claude-session.mjs options]
 #        fleet.sh <orchDir> local helper <turn|result> <name> [codex-disjoint-helper.mjs options]
 #        fleet.sh <orchDir> <local|remote> slot <lockName> <owner> <dir> [--full-corpus] [--expected-head <sha>] [--containerized-e2e-build|--compose-e2e] [--capture <spec.json>] [--shipped-plugin-script <skills-relative path> | --installed-plugin-script <plugin-relative path>] <command...>
-#        fleet.sh <orchDir> <local|remote> slot heavy <owner> <dir> --detach <options and command...> | slot-status <run-id or unique prefix>
+#        fleet.sh <orchDir> <local|remote> slot heavy <owner> <dir> --detach <options and command...> | slot-status [run-id or unique prefix]
 #        fleet.sh <orchDir> <local|remote> slot heavy <owner> <dir> --exclusive <options and command...>
 #        fleet.sh <orchDir> remote review [--plugin-root <expected target-host root>] <codex-reviewer.mjs arguments>
 #        fleet.sh <orchDir> <local|remote> cleanup | launch-check <tmux-pane-id> | slot-waiters | slot-queue | slot-prioritize <pid> <reason> | local stop-owned <pid> | remote stop-owned <pid> <owner>
 #        fleet.sh <orchDir> remote plugin-update
 #        fleet.sh <orchDir> remote scratch-run <name> <owner> <ticket> <session worktree> <proof worktree> <ttl-seconds> <compose file>
-# A heavy slot first runs load-check.sh on that machine and refuses (exit 4) when its load per core is over MAX_LOAD_PER_CORE;
+# Heavy and medium slots run load-check.sh and refuse (exit 4) above MAX_LOAD_PER_CORE;
 # a remote call whose shipment fails to unpack or install on REMOTE_HOST exits 74 before any command runs; both are retryable.
 # LOCAL_HEAVY_BARRED=1 refuses every local heavy slot (exit 78), even with FLEET_FORCE_HERE.
 # New writer turns, retries and remote reviews consult current rulings before launching (exit 76 on refusal).
@@ -16,7 +16,7 @@
 # `--runtime claude` drives a headless Claude Code writer (claude-session.mjs) through the same record, marker and board
 # row as a Codex one; before its turn the target machine's Claude usage reading is checked, and a failed or stale one
 # only warns with a recommended route (usage-state.mjs route).
-# --exclusive (heavy only) drains and fences every heavy slot on the host before a non-capture timing run, as --capture does.
+# --exclusive (heavy only) fences both tiers for a timing run, as --capture does.
 # slot-status records the other heavy-slot holders it sees while the run holds its slot (coTenants in its JSON).
 # A --capture slot warns and records repeat baselines and budget findings in <orchDir>/captures, then continues.
 # An unresolvable ref exits 79. The ledger records the capture's outcome when it ends.
@@ -744,15 +744,18 @@ slot() {
   if [ "$name" = heavy ]; then
     if [ "$where" = local ]; then slots=${HEAVY_SLOTS:-}; else slots=${REMOTE_HEAVY_SLOTS:-}; fi
     check=1
+  elif [ "$name" = medium ]; then
+    slots= # Use the host slot-lock's medium capacity.
+    check=1
   fi
   local admission_note= cloud_route= refusal_code=0
-  if [ -n "$check" ] && [ -z "$stack$capture$exclusive$detached$wait_load" ]; then cloud_route=1; fi
+  if [ "$name" = heavy ] && [ -z "$stack$capture$exclusive$detached$wait_load" ]; then cloud_route=1; fi
   if [ "${FLEET_FORCE_HERE:-}" = 1 ] && [ -n "${FLEET_FORCE_REASON:-}" ]; then
     admission_note="force reason: ${FLEET_FORCE_REASON:-}"
   fi
   if [ "$where" = local ]; then
     # A placement order, not a load reading, so FLEET_FORCE_HERE cannot lift it.
-    if [ -n "$check" ] && [ "${LOCAL_HEAVY_BARRED:-}" = 1 ]; then
+    if [ "$name" = heavy ] && [ "${LOCAL_HEAVY_BARRED:-}" = 1 ]; then
       echo "fleet: LOCAL_HEAVY_BARRED=1 in config.env bars heavy work on this machine; run it with fleet.sh <orchDir> remote slot heavy <owner> <dir> <command...>" >&2
       if [ -n "$cloud_route" ]; then report_cloud_slot_refusal 78 "${command_args[@]}"; fi
       exit 78
@@ -905,6 +908,7 @@ slot() {
 
 # Poll the existing target run; the status connection never owns the slot or its command.
 slot_status() {
+  if [ "$#" -eq 0 ]; then slot_registry; return; fi
   [ "$#" -eq 1 ] && [[ "$1" =~ ^[a-f0-9][a-f0-9-]{3,35}$ ]] || usage
   local holders
   if [ "$where" = local ]; then
@@ -976,6 +980,7 @@ check_terminal_launch() {
 slot_registry() {
   local args count
   case "$action" in
+    slot-status) args=(--status) ;;
     slot-waiters)
       [ "$#" -eq 0 ] || usage
       args=(--waiters heavy "$orch")
