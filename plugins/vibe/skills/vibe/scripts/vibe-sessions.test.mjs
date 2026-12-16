@@ -1264,24 +1264,42 @@ test("a bound tracker still requires the operator from its user lookup", (t) => 
   assert.match(refused.json.error, /--operator-id and --operator-email are required: the person running the session, from the bound tracker's user lookup/);
 });
 
-test("fleet ticket startup needs a provider probe before it creates the named worktree", t => {
-  const { home, checkout } = setup(t);
-  const script = fileURLToPath(new URL("../../../../vibe-closedloop/skills/vibe/scripts/vibe-sessions.mjs", import.meta.url));
-  const worktree = path.join(checkout, ".claude/worktrees/vibe-iss-15873");
-  const args = ["new", "--repo", checkout, "--worktree", worktree, "--slug", "iss-15873",
-    "--summary", "Fleet request", "--ticket", "ISS-15873", ...OPERATOR_ARGS];
+for (const [startupState, code] of [
+  ["absent", "SESSION_TICKET_UNBOUND"],
+  ["unprobed", "SESSION_PROVIDER_UNPROBED"],
+  ["bound-disconnected", "SESSION_TICKET_UNBOUND"],
+]) {
+  test(`tracker startup with a ${startupState} provider warns and keeps the requested ticket`, t => {
+    const { home, checkout } = setup(t);
+    const script = fileURLToPath(new URL("../../../../vibe-closedloop/skills/vibe/scripts/vibe-sessions.mjs", import.meta.url));
+    const worktree = path.join(checkout, ".claude/worktrees/vibe-iss-15873");
+    const args = ["new", "--repo", checkout, "--worktree", worktree, "--slug", "iss-15873",
+      "--summary", "Fleet request", "--ticket", "ISS-15873", "--mode", "seeded", ...OPERATOR_ARGS];
+    const env = startupState === "absent" ? GENERIC : bindProvider(home, { conversation: "tracker-unavailable" });
+    if (startupState !== "absent") {
+      const file = path.join(home, ".codex", "vibe", "plugin-version", "tracker-unavailable.json");
+      const startup = JSON.parse(readFileSync(file, "utf8"));
+      writeJson(file, { ...startup, provider: { ...startup.provider, state: startupState, capabilities: [],
+        connections: { tracker: { check: "Check the tracker connection" } } } });
+    }
 
-  const withoutProbe = runNode(script, args, home, GENERIC);
-  assert.equal(withoutProbe.status, 1);
-  assert.match(withoutProbe.json.error, /--ticket ISS-15873 needs a bound provider with tickets.*plugin-version\.mjs check/);
-  assert.equal(existsSync(worktree), false);
-  assert.equal(git(checkout, ["branch", "--list", "vibe/iss-15873"], home), "");
+    const started = runNode(script, args, home, env);
+    assert.equal(started.status, 0, started.stderr + JSON.stringify(started.json));
+    assert.equal(started.json.session.ticket, "ISS-15873");
+    assert.equal(started.json.session.liveTicket, null);
+    assert.equal(started.json.session.mode, null);
+    assertPolicyAdvisory(started.stderr, code, /ISS-15873 was kept as a local reference/, /plugin-version\.mjs check/);
+    const gitDir = path.dirname(recordFile(worktree, home));
+    const advisory = JSON.parse(readFileSync(path.join(gitDir, "vibe-policy-advisories.jsonl"), "utf8").trim());
+    assert.equal(advisory.code, code);
 
-  const started = runNode(script, args, home, bindProvider(home));
-  assert.equal(started.status, 0, started.stderr + JSON.stringify(started.json));
-  assert.equal(started.json.session.liveTicket, "ISS-15873");
-  assert.equal(JSON.parse(readFileSync(recordFile(worktree, home), "utf8")).provider.state, "bound");
-});
+    const boundWorktree = path.join(checkout, ".claude/worktrees/vibe-bound-ticket");
+    const bound = runNode(script, ["new", "--repo", checkout, "--worktree", boundWorktree, "--slug", "bound-ticket",
+      "--summary", "Fleet request after connecting", "--ticket", "ISS-15873", ...OPERATOR_ARGS], home, bindProvider(home));
+    assert.equal(bound.status, 0, bound.stderr + JSON.stringify(bound.json));
+    assert.equal(bound.json.session.liveTicket, "ISS-15873");
+  });
+}
 
 test("new warns, records and starts unbound while this chat's check left the installed provider unprobed, and starts bound once the check binds", (t) => {
   const { home, checkout } = setup(t);

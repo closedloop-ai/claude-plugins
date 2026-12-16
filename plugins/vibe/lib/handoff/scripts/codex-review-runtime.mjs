@@ -203,11 +203,11 @@ export async function runManagedReviewTeam(input, { run = runManagedReviewer, ac
   const diagnostics = [...new Set(candidate.warnings)];
   if (!candidate.database || diagnostics.length) {
     const detail = diagnostics.join("; ").replace(/\s*[\r\n]+\s*/g, " ") || "the comparison could not be checked";
-    console.warn(`Database publication evidence is missing or unclear: ${detail}`);
+    warnReview(`Database publication evidence is missing or unclear: ${detail}`);
   }
   const pass = beginReviewPass({ ...input, program: location.program ? orchDir : undefined, legacyPrior, candidate, team: true }, {
     warn(message) {
-      if (!diagnostics.includes(message)) console.warn(message);
+      if (!diagnostics.includes(message)) warnReview(message);
     },
   });
   const results = await Promise.allSettled(pass.roles.map(async role => {
@@ -253,7 +253,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     { approval: input.approval, program: resolveWorkDir(input.orchDir).program ? orchDir : undefined,
       legacyPrior: previousManagedReview(orchDir, worktree) });
   if (input.role === DATABASE_REVIEW_ROLE && !pass.databaseEvidence) {
-    console.warn("Database publication evidence is missing or unclear; continuing with the database reviewer.");
+    warnReview("Database publication evidence is missing or unclear; continuing with the database reviewer.");
   }
   const directory = ownedDirectory ?? mkdtempSync(path.join(orchDir, "codex-review-"));
   const stateFile = path.join(directory, "session.json");
@@ -341,7 +341,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     }
     helperAction(orchDir, "final", input.helper, "--deliverable", deliverable, "--session-id", threadId,
       "--turn-id", finished.turnId, "--out", report, ...(critic ? ["--findings", visualQa, "--completion-event", completionEvent] : []));
-    for (const warning of reviewWarnings) console.warn(`Warning: ${input.role}: ${warning}`);
+    for (const warning of reviewWarnings) warnReview(`${input.role}: ${warning}`);
     // The accept step names this report: `helpers.mjs <orchDir> accepted <name> --report <report>`.
     const advisories = graphWarning ? { advisories: [graphWarning] } : {};
     if (critic) return { threadId, visualQa, report, ...advisories };

@@ -379,9 +379,9 @@ In the subsection, add one bullet for each label `Size and scale`,
 `Pre-existing persisted data`. Use `- <label>: Existing: <behavior> | Proposed: <behavior> | Why: <justification>`.
 Name the limits, guarantees and data assumptions that matter. Justify every
 deviation. If a dimension does not apply, use `- <label>: Not applicable because <reason>`.
-Run `node <plugin-root>/skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`
-before coding. Plan publication runs the same structural check. Reviewers verify
-that the comparison matches the code and that the reasons hold.
+Before coding, run `session-plan.mjs check-existing-path --worktree "<wt>" --request-id <request-id>`.
+Reviewers omit the request ID to check all saved plans against the diff.
+Plan publication checks the same comparison structure.
 
 When the plan involves database code, capture the workload and cost evidence for the final handoff team review.
 

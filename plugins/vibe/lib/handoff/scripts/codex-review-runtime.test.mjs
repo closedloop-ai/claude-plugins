@@ -93,6 +93,16 @@ test("reviewer approvals are scoped to discovered reads of the bound graph", asy
   assert.equal(await graphReadConfig(null, reads, null), undefined);
 });
 
+test("managed reviewer thread/start receives the discovered graph approval", async t => {
+  const provider = { ...PROVIDER_BINDING, capabilities: ["graph"] };
+  const { input, client, calls } = reviewFixture(t, { provider });
+  await runManagedReviewer(input, async () => client);
+  const [, params] = calls.find(([method]) => method === "thread/start");
+  assert.equal(params.sandbox, "read-only");
+  assert.equal(params.approvalPolicy, "never");
+  assert.deepEqual(params.config, { "mcp_servers.test-graph.tools.code_symbols.approval_mode": "approve" });
+});
+
 test("the managed review prints uncommitted changes as an advisory and reaches the reviewer", async t => {
   const { input } = reviewFixture(t);
   writeFileSync(path.join(input.worktree, "dirty.txt"), "pending source\n");
@@ -172,7 +182,7 @@ test("a database change includes the specialist in the first team pass when publ
   assert.equal(branchReviewPasses(worktree)[0].databaseEvidence, null);
   const messages = warning.mock.calls.map(call => call.arguments[0]);
   assert.equal(messages.length, 1);
-  assert.match(messages[0], /^Database publication evidence is missing or unclear: /);
+  assert.match(messages[0], /^Warning: Database publication evidence is missing or unclear: /);
   assert.match(messages[0], /workload manifest and cost evidence.*vibe-database-evidence/);
   assert.match(messages[0], /review candidate includes uncommitted changes/i);
   assert.doesNotMatch(messages[0], /[\r\n]/);

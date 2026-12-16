@@ -253,12 +253,12 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
   }
   const worktreeName = `${WORKTREE_NAME_PREFIX}${slug}`;
   const repo = newSessionRepo(values, worktreeName);
-  requireTicketStartup(values.ticket, repo, initialBinding);
-  if (unprobed) {
+  const startBinding = unprobed ? { state: ProviderState.None, reason: UNPROBED_REFUSAL } : initialBinding;
+  const ticketStartup = ticketStartupAdvisory(values.ticket, repo, initialBinding, startBinding);
+  if (unprobed && !ticketStartup) {
     policyAdvisory({ code: "SESSION_PROVIDER_UNPROBED", found: `session ${slug} starts unbound from ${initialBinding.name}: ${UNPROBED_REFUSAL}`,
       suggest: "run plugin-version.mjs check with the connection states; this session records no provider and reads as generic" });
   }
-  const startBinding = unprobed ? { state: ProviderState.None, reason: UNPROBED_REFUSAL } : undefined;
   const givenOperator = operatorFromArgs(values, { required: false });
   let branch = `${BRANCH_PREFIX}${slug}`;
   if (adopting && adopting !== branch) throw new Error(`Adoption requires the branch to match the session slug: ${branch}.`);
@@ -285,7 +285,7 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
     if (adopting && !local && !remote) throw new Error(`Branch ${branch} does not exist locally or on origin.`);
     if (adopting) {
       const repository = checkoutBitbucket(repo)?.repository ?? originRepository(repo);
-      await requireTicketBranch(repo, startBinding ?? initialBinding, values.ticket, branch, repository);
+      await requireTicketBranch(repo, startBinding, values.ticket, branch, repository);
     }
     git(repo, ["fetch", "origin", `refs/heads/${base}:refs/remotes/origin/${base}`]);
     if (prototype) assertPrototypeSource(repo, `origin/${base}`, slug);
@@ -300,9 +300,9 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
   let environment;
   let mode;
   try {
-    provider = bindForRepository(startBinding ?? initialBinding, worktree, { exact: true });
+    provider = bindForRepository(startBinding, worktree, { exact: true });
     environment = prototype ? null : providerDataOr(provider, "recipes", "environment", null);
-    mode = sessionMode(environment, values);
+    mode = ticketStartup && !environment ? null : sessionMode(environment, values);
   } catch (error) {
     if (!values.recover) {
       git(repo, ["worktree", "remove", worktree]);
@@ -339,20 +339,26 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
   };
   if (values.recover) writeAtomic(sessionRecordPath(worktree), record, { exclusive: true });
   else writeVibeSessionRecord(worktree, record);
+  if (ticketStartup) policyAdvisory({ ...ticketStartup, worktree });
   const adopted = versionProblem || unprobed ? null : adoptStartupRecord(worktree);
   if (adopted && provider) writeVibeSessionRecord(worktree, { ...readSessionRecord(worktree), provider });
   const questions = adoptStartupQuestions(worktree);
   return { worktree, ...record, ...(questions.length ? { questions } : {}) };
 }
 
-/** Refuse a tracker-backed start before it can persist an unbound worktree. */
-function requireTicketStartup(ticket, repo, binding) {
-  if (!ticket || trackerPattern(repo, "tickets", "slugPattern", binding)) return;
+/** Explain a tracker-backed start whose ticket can only be kept as a local reference. */
+function ticketStartupAdvisory(ticket, repo, initialBinding, startBinding) {
+  if (!ticket || trackerPattern(repo, "tickets", "slugPattern", startBinding)) return null;
   const [installed] = installedProviders({ cwd: repo, from: import.meta.url });
   const pattern = installed?.contract.data?.tickets?.slugPattern;
-  if (binding?.state !== ProviderState.Unprobed && !(pattern && new RegExp(pattern).test(ticket))) return;
-  const problem = providerProbeProblem(binding, { disconnected: true });
-  throw new Error(`--ticket ${ticket} needs a bound provider with tickets. ${problem ?? "Run the provider connection probes and plugin-version.mjs check in this conversation, then retry new."}`);
+  const awaitingProbe = initialBinding?.state === ProviderState.Unprobed || initialBinding?.state === ProviderState.Disconnected;
+  if (!awaitingProbe && !(pattern && new RegExp(pattern).test(ticket))) return null;
+  return {
+    code: initialBinding?.state === ProviderState.Unprobed ? "SESSION_PROVIDER_UNPROBED" : "SESSION_TICKET_UNBOUND",
+    found: `--ticket ${ticket} was kept as a local reference because no provider has ticket access`,
+    suggest: providerProbeProblem(initialBinding, { disconnected: true })
+      ?? "run the provider connection probes and plugin-version.mjs check before live ticket work",
+  };
 }
 
 /** Require the tracker to link the exact branch and repository and show no pull request for it. */

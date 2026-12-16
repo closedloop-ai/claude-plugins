@@ -178,7 +178,8 @@ You may suggest a separate design review under the explicit-approval rule in `..
 
 For a replacement, new version or parallel capability, record its flag in
 `Architecture Fit` and complete the `Existing path comparison` in
-`quality-loop.md`, "Local plan". Capture database workload and cost evidence.
+`quality-loop.md`, "Local plan". Record a predecessor the brief missed.
+Capture database workload and cost evidence.
 
 After the plan names every planned file, run
 `node <plugin-root>/skills/vibe/scripts/dist/scope-intake.mjs --worktree "<wt>" --phase <pull-request for a pull-request turn, otherwise build> --path <each planned file>`

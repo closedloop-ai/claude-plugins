@@ -168,7 +168,8 @@ You may suggest a separate design review under the explicit-approval rule in `..
 
 For a replacement, new version or parallel capability, record its flag in
 `Architecture Fit` and complete the `Existing path comparison` in
-`quality-loop.md`, "Local plan". Capture database workload and cost evidence.
+`quality-loop.md`, "Local plan". Record a predecessor the brief missed.
+Capture database workload and cost evidence.
 
 After the plan names every planned file, run
 `node <plugin-root>/skills/vibe/scripts/dist/scope-intake.mjs --worktree "<wt>" --phase <pull-request for a pull-request turn, otherwise build> --path <each planned file>`
@@ -450,8 +451,8 @@ Throughout:
 - A generator that changes source returns to your fix/ROOT commit/recheck
   sequence.
 - Use `code_tests_for_changes` on the whole diff, including unedited importers;
-  `code_tests_for` is one-file only. Empty results add related tests; E2E uses
-  lanes/behavior refs. A UI bug records each shell as `Owner test: <AGENTS.md>:
+  Map affected integration tests to their owning CI lanes. Empty results add
+  related tests. E2E uses lanes/behavior refs. A UI bug records each shell as `Owner test: <AGENTS.md>:
   test <path>` or `Owner test: <AGENTS.md>: missing tests <shell and behavior>`.
 - Run each lane as a coordinator background job, never inside a worker
   turn: `pre-pr-lanes.mjs run --background` starts it detached and it records

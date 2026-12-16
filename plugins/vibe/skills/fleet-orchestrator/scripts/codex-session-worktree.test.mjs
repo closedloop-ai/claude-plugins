@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { linkedVibeWorktreeFixture } from './codex-session-test-support.mjs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { launchWriter, loadState, parseCli, requireResumeSession, run, saveState } from './codex-session.mjs';
 import { launchCwd, vibeHookTrustProblem } from './writer-launch.mjs';
 import { VIBE_CORE_INSTALL } from '../../../shared/vibe-core.mjs';
@@ -11,7 +12,7 @@ import { APPROVE_HOOKS, approveHooksStep } from '../../vibe/scripts/vibe-core-ho
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 const { readProcessIdentity } = await vibeCore("shared/process-identity.mjs");
-import { bindProviderInProcess, PROVIDER_BINDING } from "../../vibe/scripts/test-fixtures.mjs";
+import { bindProviderInProcess, makeCheckout, makeHome, PROVIDER_BINDING, runNode } from "../../vibe/scripts/test-fixtures.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
@@ -260,6 +261,52 @@ test('AC-2 AC-4: new writer still accepts a not-yet-existing worktree path', asy
   assert.equal(await run(app, { ...f.options(), cwd: future }), 'writer turn T1 U1');
   assert.equal(existsSync(future), false);
   assert.equal(app.calls[0].method, 'thread/start');
+});
+
+test('the fleet startup turn with a tracker outage creates its requested worktree and reports the advisory', async t => {
+  const f = fixture(t);
+  const home = makeHome("fleet-ticket-start-");
+  t.after(home.cleanup);
+  const checkout = join(home.root, 'checkout');
+  makeCheckout({ root: home.root, home: home.home, checkout });
+  const worktree = join(checkout, '.claude', 'worktrees', 'vibe-iss-1');
+  const threadId = 'fixture-fleet-thread';
+  const startupDir = join(home.home, '.codex', 'vibe', 'plugin-version');
+  mkdirSync(startupDir, { recursive: true });
+  writeFileSync(join(startupDir, threadId + '.json'), JSON.stringify({
+    conversation: threadId, status: 'current',
+    provider: { ...PROVIDER_BINDING, state: 'unprobed', capabilities: [] },
+  }));
+
+  const app = client();
+  const request = app.request;
+  app.request = async (method, params) => {
+    const reply = await request(method, params);
+    if (method === 'thread/start') return { thread: { id: threadId } };
+    if (method !== 'turn/start') return reply;
+    assert.ok(params.input.some(item => item.text?.includes('$vibe ISS-1')));
+    assert.equal(params.threadId, threadId);
+    assert.equal(params.cwd, checkout);
+    assert.equal(existsSync(worktree), false);
+    // Stand in for the writer's first tool call at the App Server boundary.
+    const script = new URL('../../../../vibe-closedloop/skills/vibe/scripts/vibe-sessions.mjs', import.meta.url);
+    const started = runNode(fileURLToPath(script), ['new', '--repo', checkout, '--worktree', worktree,
+      '--slug', 'iss-1', '--summary', 'Fleet startup', '--mode', 'seeded', '--ticket', 'ISS-1',
+      '--operator-id', 'fixture', '--operator-email', 'operator@example.invalid'], home.home,
+      { CODEX_THREAD_ID: params.threadId, CLAUDE_CODE_SESSION_ID: '' }, undefined, { cwd: params.cwd });
+    assert.equal(started.status, 0, started.stderr + JSON.stringify(started.json));
+    assert.match(started.stderr, /VIBE_POLICY_ADVISORY .*"code":"SESSION_PROVIDER_UNPROBED".*"recorded":true/);
+    assert.equal(started.json.session.liveTicket, null);
+    return reply;
+  };
+
+  assert.equal(await run(app, { ...f.options(), cwd: worktree }), `writer turn ${threadId} U1`);
+  const metadata = git(worktree, 'rev-parse', '--absolute-git-dir');
+  const record = JSON.parse(readFileSync(join(metadata, 'vibe-session.json'), 'utf8'));
+  assert.equal(record.ticket, 'ISS-1');
+  assert.equal(record.liveTicket, null);
+  assert.equal(record.provider.state, 'none');
+  assert.equal(loadState(f.stateDir, 'writer').cwd, worktree);
 });
 
 test('AC-3: saved writer with an active linked Vibe record resumes its existing thread', async (t) => {

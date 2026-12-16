@@ -132,16 +132,6 @@ test("each routed refusal retains its original reason and includes instructions 
   assert.deepEqual([prompt.status, prompt.stdout, prompt.stderr], [0, line({ hookEventName: "UserPromptSubmit", additionalContext: AWAY_CHECKLIST }), ""]);
 });
 
-test("native adversarial reviewers use the launcher with graph reads", t => {
-  const { dir, run } = sandbox(t);
-  for (const tool_name of ["Agent", "Task"]) {
-    for (const subagent_type of ["vibe:vibe-adversarial-reviewer", "vibe-generic:vibe-adversarial-reviewer", "vibe-adversarial-reviewer"]) {
-      const result = run(PRE_TOOL_USE, { hook_event_name: "PreToolUse", tool_name, cwd: dir, tool_input: { subagent_type } });
-      assertDenial(result, "Start the adversarial reviewer through skills/vibe/scripts/dist/claude-worker.mjs with the discovered graph read capabilities.");
-    }
-  }
-});
-
 test("tools with no guard, and calls no guard refuses, print nothing", (t) => {
   const { dir, run } = sandbox(t);
   for (const payload of [

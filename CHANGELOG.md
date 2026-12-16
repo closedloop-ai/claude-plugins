@@ -6,13 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.169
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 103 words shorter than v1.1.168. The count excludes the generated ClosedLoop edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 96 words shorter than v1.1.168. The count excludes the generated ClosedLoop edition.
 
 #### Fixed
 
 - ISS-15980: Check for the request plan and a session decision row before implementation, and map affected integration tests to their owning CI lanes.
-- ISS-15980: Show uncommitted review candidates as warnings. Scope managed reviewer approvals to discovered graph reads and route adversarial reviews through the launcher that grants graph access in both plugin editions.
-- ISS-15980: Require a tracker connection before starting a tracker-backed session and use the saved provider binding to identify its live ticket.
+- ISS-15980: Format review advisories consistently and scope managed reviewer approvals to discovered graph reads.
+- ISS-15980: Start sessions during tracker outages, keep the requested ticket as a local reference, and record an advisory for the orchestrator.
+
+### vibe-closedloop-provider v1.0.26
+
+#### Fixed
+
+- ISS-15980: Map affected integration tests to their owning CI lanes, check existing implementation paths, and report unavailable graph reads during reviews.
 
 ### vibe v1.1.168
 

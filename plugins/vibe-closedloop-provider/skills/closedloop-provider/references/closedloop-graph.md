@@ -87,8 +87,8 @@ saying the Graph block is missing.
 
 On Codex the server stays connected, so this is an exceptional setup
 problem, not a routine path. Only a connection failure counts (the server is
-not listed, or a call fails to connect); an empty or unhelpful answer does
-not. When it happens, the worker keeps the one change moving with `rg` and
+not listed, no graph reads are callable, or a call fails to connect); an empty
+answer does not count. Name the missing tools when there is no connection error. When it happens, the worker keeps the one change moving with `rg` and
 `.claude/skills/control/FEATURE_MAP.md`, and its block says so explicitly:
 
 ```

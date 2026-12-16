@@ -169,7 +169,7 @@ export function recordReviewRegistration({ worktree, file, role, owner, source }
 
 /** Claim a launch or join a team pass. Registration records membership without deciding admission. */
 export function claimReviewMember(worktree, file, role, owner, stage = "launch", options = {}, dependencies = {}) {
-  const warn = dependencies.warn ?? console.warn;
+  const warn = dependencies.warn ?? warnReview;
   if (stage === "register") {
     const { source } = reviewCandidate({ worktree });
     return recordReviewRegistration({ worktree, file, role, owner, source }, dependencies);
@@ -206,7 +206,7 @@ export function branchReviewPasses(worktree) {
 export function recordReviewFollowUp(pass, fingerprint) {
   if (!pass?.file || !pass.followUp) return;
   try { writeOnce(path.join(path.dirname(pass.file), "follow-up.json"), fingerprint); }
-  catch (error) { console.warn("Could not record the follow-up output: " + error.message); }
+  catch (error) { warnReview("Could not record the follow-up output: " + error.message); }
 }
 
 /** Match follow-up output to the recorded admission in this branch. */
