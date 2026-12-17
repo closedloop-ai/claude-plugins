@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -195,4 +195,33 @@ test("ruling citations can use the date heading of a recorded human decision", (
   assert.deepEqual(rulings.map(row => row.date), ["2026-12-16"]);
   assert.deepEqual(approvalClaimWarnings('The gate behavior was explicitly approved. Ruling 2026-12-16 "retain the gate"', rulings), []);
   assert.equal(approvalClaimWarnings("The operator explicitly approved the gate change.", rulings).length, 1);
+});
+
+test("a sourced expectation passes an outside-Git merge using the registered remote checkout", t => {
+  const { dir, git, put, commit, base } = fixture(t);
+  git("remote", "add", "origin", "https://github.com/org/example");
+  put(file, after.join("\n") + "\n");
+  const head = commit("Change the reviewed expectations");
+  const outside = mkdtempSync(path.join(tmpdir(), "expectation-remote-"));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  const program = path.join(outside, "programs", "example");
+  mkdirSync(program, { recursive: true });
+  writeFileSync(path.join(program, "board.json"), JSON.stringify({ writers: {
+    fixture: { repo: "org/example", branch: "vibe/fixture", where: "remote", worktree: dir },
+  } }));
+  const merge = body => mergeProblem("gh pr merge --repo org/example 7 --auto", args => {
+    if (args[0] === "api") return "owner";
+    if (args.includes("files,changedFiles,headRefOid,body")) {
+      return JSON.stringify({ files: [{ path: file }], changedFiles: 1, headRefOid: head, body });
+    }
+    return JSON.stringify({ author: { login: "owner" }, number: 7, headRefName: "vibe/fixture", headRefOid: head, baseRefOid: base, body });
+  }, { cwd: outside, environment: { FLEET_HOME: outside }, readRemote: (from, [cmd, ...args]) => {
+    assert.equal(from, program);
+    if (cmd === "jq") return JSON.stringify({ state: "none" });
+    assert.equal(cmd, "git");
+    return git(...args.slice(2));
+  } });
+  assert.match(merge(""), /unsourced test-expectation changes at/);
+  const body = [1, 5, 7].map(line => "Test expectation source: " + file + ":" + line + " — PRD-9").join("\n");
+  assert.equal(merge(body), null);
 });
