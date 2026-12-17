@@ -70,7 +70,6 @@ import { budgetDisabled, createBudget, resolveSettings } from "./heavy-budget.mj
 import { classifyLane, LaneKind, poolSizeFor, runScheduled } from "./lane-pool.mjs";
 import { readRun, RunExit, startBackground, waitForRun, writeRecord } from "./verify-background.mjs";
 import { execCommand, execCommandAsync, parseJson, stdoutOf, tailLines, toolDidNotRun } from "./ws3-exec.mjs";
-import { writeRunLog } from "./run-log.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -521,19 +520,15 @@ async function main(argv) {
   try {
     evidence = strictlySerial() ? controller.verify(options) : await controller.verifyPooled(options);
   } catch (error) {
-    if (!runId) throw error;
-    const code = failScript(error, 2);
-    // Provider diagnostics can use either stream. Wait for the earlier write before marking the run as failed.
-    await Promise.all([writeRunLog("", process.stdout), writeRunLog("", process.stderr)]);
     record({ state: "error", error: error instanceof Error ? error.message : String(error), finishedAt: new Date().toISOString() });
-    return code;
+    throw error;
   }
   const out = values.out ?? path.join(gitDir, "vibe-verify-evidence.json");
   mkdirSync(path.dirname(out), { recursive: true });
   writeFileSync(out, `${JSON.stringify(evidence, null, 2)}\n`);
-  await writeRunLog(`${JSON.stringify({ ...evidence, evidenceFile: out }, null, 2)}\n`);
   record({ state: "finished", ok: evidence.ok, summary: evidence.summary, evidenceHead: evidence.head, ...(evidence.unverified ? { unverified: evidence.unverified } : {}),
     evidenceFile: out, finishedAt: new Date().toISOString() });
+  process.stdout.write(`${JSON.stringify({ ...evidence, evidenceFile: out }, null, 2)}\n`);
   return evidence.ok ? 0 : 1;
 }
 
