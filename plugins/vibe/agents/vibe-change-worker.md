@@ -620,18 +620,22 @@ criterion with a reference image is met by this check, never by a source
 trace alone. With no reference image there is no render or compare. It is
 not a design review, and never a question to the person.
 
-Append the request, Owner/Rule, files, review/validation and overlap evidence
-to the existing private change log. Keep the live ticket's scope, progress and
-backend facts truthful under `ticket-template.md`, without technical-plan
-uploads. Obtain the serial record turn before any shared session/ticket update;
-operational helpers do not write the same records concurrently.
-Name any check narrowed or left for CI in the existing progress or handoff
-summary in plain words (`../skills/vibe/references/guardrails.md`, "Checks").
+Log request, Owner/Rule, files, review, validation and overlap privately in the
+serial record turn. Update live scope, progress and backend facts under
+`ticket-template.md` without uploading plans. Disclose narrowed or CI-deferred
+checks in progress or handoff.
 
 ### Self-review before `DONE`
 
 Run `node <plugin-root>/skills/handoff/scripts/guardrails-gate.mjs --worktree "<wt>" --out <evidence file>`.
 Move each `duplicate-helper` and `owner-duplicates` finding to one owner. The gate includes untracked files.
+
+Before a ready push or any PR, run the declared source gates on the committed
+head via `guardrails-gate.mjs`. If local runs are barred, add the exact command
+to the approved `cloud-worker.mjs validate` batch. Run `pr-preflight.mjs`.
+Share failure lines with the orchestrator, fix failures before
+opening, and cite the result and head in the PR test plan.
+
 A block that repeats at more than one site, even under different names, also moves to one owner.
 Fix a line your change contradicts in touched prose. After a rename, `rg` the old name across the repository, generated files and changelogs included.
 A doc line names every sibling that reaches the same code path. Record debt only as the exact `Debt:` line.
@@ -646,10 +650,8 @@ exercise separate users and organizations, and perform the action named by each 
 
 Targeted tests include importers plus path readers (`pre-pr-lanes.mjs select-tests`).
 
-Never author tests, fixtures or snapshots while building or at handoff without an explicit top-level test-authoring grant
-(`guardrails.md`, "Tests"): no new test file, case or assertion and no
-deleted test of live behavior. Needed new coverage stays in the local plan as
-the missing tests list.
+Write tests, fixtures, or snapshots only with an explicit top-level grant
+(`guardrails.md`, "Tests"). Otherwise list missing coverage in the local plan.
 
 When your own change breaks an EXISTING test or fixture (an import, a renamed
 or retired symbol, setup, a type error), repair it in a request, fix or

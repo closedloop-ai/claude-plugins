@@ -4,6 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.179
+
+Across all plugin Markdown, this release is about 3 words shorter than v1.1.176. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16093: Record repository source-gate outcomes for the exact ready head, including hosted runs. Show failure lines and warn when preflight cannot find a result for that head.
+
 ### vibe v1.1.176
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.175. The count excludes the generated edition.
