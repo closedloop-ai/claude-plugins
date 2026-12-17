@@ -142,3 +142,20 @@ test("the preflight CLI warns, records and still passes a brief with a version o
   const [recorded] = readFileSync(path.join(program, "vibe-policy-advisories.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
   assert.equal(recorded.code, "SKILL_FRESHNESS");
 });
+
+test("ISS-13900: a stale Claude teammate gets pane reload advice and the brief still passes", (t) => {
+  const root = fixture(t);
+  const program = path.join(root, "program");
+  mkdirSync(program);
+  const prompt = path.join(program, "brief.md");
+  writeFileSync(prompt, "Continue the assigned work.\n");
+  const loadedSkill = { ...record(root, "1.0.85").loadedSkill, runtime: "claude" };
+  writeFileSync(path.join(program, "plugin-version.json"), JSON.stringify({ loadedSkill }));
+  const cli = path.join(import.meta.dirname, "skill-freshness.mjs");
+  const args = [cli, program, prompt, "--runtime", "claude", "--plugin-root", root];
+  const run = spawnSync(process.execPath, args, { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).ok, true);
+  assert.match(run.stderr, /^Warning \[SKILL_FRESHNESS\]: .*loaded 1\.0\.85/m);
+  assert.match(run.stderr, /run \/reload-plugins in that teammate's pane or have the orchestrator stop and relaunch it\. The brief is still sent as written/);
+});

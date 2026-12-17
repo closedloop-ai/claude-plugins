@@ -75,6 +75,7 @@ import { readTail } from "../../../lib/vibe/scripts/file-tail.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { TIMED_OUT_EXIT } from "../../vibe/scripts/run-bounded.mjs";
 import { PLAY_EVENT_RECORDER, playVerdicts } from "../../vibe/scripts/story-play-verdict.mjs";
 import { withVerifyStorybook } from "../../vibe/scripts/verify-storybook-process.mjs";
 import { storyId } from "./diff-rules.mjs";
@@ -99,17 +100,22 @@ const { fleetHeavyPolicy } = await vibeCore("lib/codex-fleet-monitor/scripts/wor
 
 const SLOT_LOCK = fileURLToPath(new URL("../../fleet-orchestrator/scripts/slot-lock.sh", import.meta.url));
 const RUN_BOUNDED = fileURLToPath(new URL("../../vibe/scripts/run-bounded.mjs", import.meta.url));
-// Runs `<node> <run-bounded> 600 pnpm <args...>` in each `<cwd> <count> <args...>` group at once; fails when any build fails.
+const BUILD_SECONDS = "600";
+// Preserve a build's timeout status even if the other build also fails.
 const PARALLEL_BUILDS = [
-  'node=$1; bounded=$2; shift 2; pids=()',
+  `node=$1; bounded=$2; seconds=${BUILD_SECONDS}; timed_out=${TIMED_OUT_EXIT}; shift 2; pids=()`,
   'while [ "$#" -gt 0 ]; do',
   '  cwd=$1; count=$2; shift 2',
   '  args=("${@:1:$count}"); shift "$count"',
-  '  (cd "$cwd" && exec "$node" "$bounded" 600 pnpm "${args[@]}") &',
+  '  (cd "$cwd" && exec "$node" "$bounded" "$seconds" pnpm "${args[@]}") &',
   '  pids+=("$!")',
   'done',
   'status=0',
-  'for pid in "${pids[@]}"; do wait "$pid" || status=1; done',
+  'for pid in "${pids[@]}"; do',
+  '  wait "$pid" && continue',
+  '  if [ "$?" -eq "$timed_out" ]; then status=$timed_out',
+  '  elif [ "$status" -eq 0 ]; then status=1; fi',
+  'done',
   'exit "$status"',
 ].join("\n");
 const SLOT_WAIT_SECONDS = "1800";
@@ -254,7 +260,7 @@ export function rebuildStatics(worktrees, { run = spawnSync, env = process.env, 
     for (const channel of ["stdout", "stderr"]) descriptors.push(openSync(path.join(logs, channel), "wx+", 0o600));
     const options = { cwd: jobs[0].storybook, env, stdio: ["ignore", ...descriptors] };
     result = jobs.length === 1
-      ? run("bash", [...admission, process.execPath, RUN_BOUNDED, "600", "pnpm", ...buildArgs(jobs[0])],
+      ? run("bash", [...admission, process.execPath, RUN_BOUNDED, BUILD_SECONDS, "pnpm", ...buildArgs(jobs[0])],
         options)
       : run("bash", [...admission, "bash", "-c", PARALLEL_BUILDS, "frozen-render-builds", process.execPath, RUN_BOUNDED,
         ...jobs.flatMap((job) => [job.storybook, String(buildArgs(job).length), ...buildArgs(job)])], options);
@@ -277,6 +283,10 @@ export function rebuildStatics(worktrees, { run = spawnSync, env = process.env, 
       const tail = diagnostics[name]?.trim();
       return tail ? [`${name}: ${tail}`] : [];
     });
+    if (result.status === TIMED_OUT_EXIT) {
+      const detail = output.length ? ` ${output.join(" | ")}` : "";
+      throw new Error(`Storybook static build timed out after ${BUILD_SECONDS} s. Retry the same frozen-render command.${detail}`);
+    }
     const reason = [result.error?.message, ...output].filter(Boolean).join(" | ") || "missing index";
     throw new Error(`Storybook static build failed for the named checkout: ${reason}`);
   }

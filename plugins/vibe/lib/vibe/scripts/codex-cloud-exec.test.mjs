@@ -70,15 +70,20 @@ if [ "$2" = --help ]; then
 fi
 printf '%s\\n' '{"type":"thread.started","thread_id":"${thread}"}'
 for prompt do :; done
-if [ "$prompt" = hang ]; then
-  printf '%s\\n' 'Waiting without starting a turn' >&2
-  exec sleep 30
-fi
 if IFS= read -r unexpected; then
   printf '%s\\n' 'Expected EOF on stdin' >&2
   exit 1
 fi
-printf '%s\\n' '{"type":"turn.started"}' '{"type":"turn.completed"}'
+if [ "$prompt" != hang-before-turn ]; then
+  printf '%s\\n' '{"type":"turn.started"}'
+fi
+case "$prompt" in
+  hang-*)
+    printf '%s\\n' 'Reading additional input from stdin. Close stdin to start the turn.' >&2
+    exec sleep 30
+    ;;
+esac
+printf '%s\\n' '{"type":"turn.completed"}'
 `, { mode: 0o700 });
   process.env.PATH = cwd + path.delimiter + originalPath;
   const receipts = [];
@@ -89,6 +94,13 @@ printf '%s\\n' '{"type":"turn.started"}' '{"type":"turn.completed"}'
   assert.deepEqual(receipts.map(receipt => receipt.taskId), [thread]);
 
   receipts.length = 0;
-  await assert.rejects(startCodex({ ...request, maxWallMs: 500 }, "hang", dispatch), /did not start a turn: Waiting without starting a turn/);
+  const bounded = { ...request, maxWallMs: 500 };
+  await assert.rejects(startCodex(bounded, "hang-before-turn", dispatch), /did not start a turn: dispatch timed out at its 500 ms deadline before a turn started/);
   assert.deepEqual(receipts, []);
+
+  const timedOut = await startCodex(bounded, "hang-after-turn", dispatch);
+  assert.deepEqual(receipts.map(receipt => receipt.taskId), [thread]);
+  assert.equal(timedOut.status, "failed");
+  assert.equal(timedOut.completionConfirmed, false);
+  assert.match(timedOut.failureDetail, /dispatch timed out at its 500 ms deadline after a turn started/);
 });

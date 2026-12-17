@@ -1080,25 +1080,41 @@ test("a reloaded Skill tool uses Claude hook provenance even when the event cont
   assert.deepEqual(JSON.parse(readFileSync(state, "utf8")).loadedSkill, expected);
 });
 
-test("a primary-first update keeps only the approved release through a current check", async (t) => {
+test("ISS-16043: a primary-first update keeps the original targets through a current check", async (t) => {
   const { home, bin } = sandbox(t);
-  const versions = { vibe: "1.0.53" };
+  const versions = { vibe: "1.0.53", "closedloop-core": "1.5.3" };
   const main = await marketplace(t, { files: mainFiles(versions) });
-  const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.0.52" }], main: versions });
-  const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.0.52" }], main: versions });
+  const installed = [{ name: "vibe", version: "1.0.52" }, { name: "closedloop-core", version: "1.5.2" }];
+  const claude = fakeCli(bin, "claude", { installed, main: versions });
+  const codex = fakeCli(bin, "codex", { installed, main: versions });
   const state = path.join(home, "lead.json");
   const local = ["--state", state, "--claude", claude.file, "--latest-base", main.url];
   await run(home, ["check", ...local]);
-  await run(home, ["choose", "--state", state, "--choice", "update"]);
+  const { result: { choice } } = await run(home, ["choose", "--state", state, "--choice", "update"]);
+  assert.deepEqual(choice.targets, versions);
   assert.equal((await run(home, ["update", ...local])).code, 0);
+  // A harness or plugin can disappear from the primary inventory before the target is updated.
+  fakeCli(bin, "claude", { installed: [{ name: "vibe", version: claude.state().installed[0].version }], main: versions });
+  const resumed = { CLAUDE_CODE_SESSION_ID: "next-conversation" };
   const checked = (await run(home, ["check", ...local])).result;
   assert.equal(checked.status, "current");
-  assert.equal(checked.choice.targets.vibe, "1.0.53");
+  assert.deepEqual(checked.choice, choice);
+  assert.deepEqual((await run(home, ["check", ...local], resumed)).result.choice, choice);
   const remote = ["update-target", "--state", state, ...both(claude, codex, main.url)];
+  const moved = await marketplace(t, { files: mainFiles({ ...versions, vibe: "1.0.54" }) });
+  const refused = await run(home, ["update-target", "--state", state, ...both(claude, codex, moved.url)]);
+  assert.equal(refused.code, 1);
+  assert.match(refused.result.reason, /Approval does not match vibe 1\.0\.54.*On the target, run plugin-version\.mjs check/);
+  assert.equal(codex.state().calls.filter(call => call.startsWith("plugin marketplace upgrade")).length, 0);
   assert.equal((await run(home, remote)).result.status, "updated");
+  assert.deepEqual(Object.fromEntries(codex.state().installed.map(({ name, version }) => [name, version])), versions);
   assert.equal((await run(home, remote)).result.status, "current");
   assert.equal(codex.state().calls.filter(call => call.startsWith("plugin marketplace upgrade")).length, 1);
-  const moved = await marketplace(t, { files: mainFiles({ vibe: "1.0.54" }) });
   assert.match((await run(home, ["update-target", "--state", state, ...both(claude, codex, moved.url)])).result.reason, /Approval does not match/);
-  assert.equal((await run(home, ["check", ...local.slice(0, -1), moved.url])).result.choice, undefined);
+  const refreshed = ["check", ...local.slice(0, -1), moved.url];
+  for (let check = 0; check < 2; check += 1) {
+    const { result } = await run(home, refreshed, resumed);
+    assert.equal(result.choice, undefined);
+    assert.equal(result.updateChoiceCleared, true);
+  }
 });

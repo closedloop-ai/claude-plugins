@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.176
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.175. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16043: Keep the operator's approved plugin versions available for remote updates after rechecking the primary. Explain how to recover when approval is missing.
+- ISS-16041: Report the dispatch deadline and whether a turn started when hosted execution times out.
+- ISS-13900: Give stale teammates a pane reload or relaunch step without blocking their brief. Name the retry when a static Storybook build times out.
+
 ### vibe v1.1.175
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 8 words shorter than v1.1.174. The count excludes the generated edition.
