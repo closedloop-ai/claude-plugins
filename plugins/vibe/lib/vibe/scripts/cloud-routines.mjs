@@ -25,7 +25,8 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { acquire, release } from "./e2e-lock.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { acquire, readHolder, release, tryAcquire } from "./e2e-lock.mjs";
 import { claudeRunState, legacyRoutineName, RECEIPT_NAME, TERMINAL } from "./cloud-receipts.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { CloudSetupError } from "./cloud-environment.mjs";
@@ -161,14 +162,37 @@ export function hasIntent(home, token) {
 /** The routines vibe will retry removing: its queued removals. */
 export function pendingCount(ledger) { return ledger.removal.length; }
 
-/** Run `fn` holding the machine's routine lock; a wait past `waitMs` refuses with CLOUD_ROUTINE_BUSY. */
-async function withRoutineLock(home, waitMs, fn) {
+/** Give a waiting sweep the next lock turn. Its priority ends as soon as it takes the routine lock. */
+async function withRoutineLock(home, waitMs, fn, { sweep = false } = {}) {
   const lockDir = routineLockDir(home);
+  const priorityDir = `${lockDir}-sweep`;
   const owner = { pid: process.pid, token: randomUUID(), purpose: "cloud-routine" };
-  const attempt = await acquire(lockDir, owner, { waitSeconds: Math.max(0, waitMs) / 1000, pollMs: Math.min(LOCK_POLL_MS, Math.max(1, waitMs)) });
-  if (!attempt.acquired) throw Object.assign(new Error(ROUTINE_BUSY), { code: "CLOUD_ROUTINE_BUSY" });
-  try { return await fn(); }
-  finally { release(lockDir, owner); }
+  const deadline = Date.now() + Math.max(0, waitMs);
+  const remaining = () => Math.max(0, deadline - Date.now());
+  const wait = (dir) => acquire(dir, owner, { waitSeconds: remaining() / 1000, pollMs: LOCK_POLL_MS });
+  try {
+    if (sweep) {
+      if ((await wait(priorityDir)).acquired) {
+        let acquired;
+        try {
+          ({ acquired } = await wait(lockDir));
+        } finally { release(priorityDir, owner); }
+        if (acquired) return await fn();
+      }
+    } else {
+      const sweepWaiting = () => !processGone(readHolder(priorityDir)?.pid);
+      for (;;) {
+        if (!sweepWaiting() && tryAcquire(lockDir, owner).acquired) {
+          // A sweep can register while this caller is taking the lock.
+          if (!sweepWaiting()) return await fn();
+          release(lockDir, owner);
+        }
+        if (!remaining()) break;
+        await delay(Math.min(LOCK_POLL_MS, remaining()));
+      }
+    }
+    throw Object.assign(new Error(ROUTINE_BUSY), { code: "CLOUD_ROUTINE_BUSY" });
+  } finally { release(lockDir, owner); }
 }
 
 function userEvent(content) {
@@ -762,7 +786,7 @@ export async function sweepRemovals({ home = os.homedir(), remote, worktree, exe
         .map(({ id, name }) => ({ id, name, url: `https://claude.ai/code/routines/${id}` }));
       writeLedger(home, ledger);
       outcome.pending = pendingCount(ledger);
-    });
+    }, { sweep: true });
     if (queued.length > 0 && executor) {
       try { await executor(queued); } catch (error) { failure = firstErrorLine(error); }
       const handed = new Set(queued.map(({ id }) => id));
@@ -773,7 +797,7 @@ export async function sweepRemovals({ home = os.homedir(), remote, worktree, exe
         if (failure) for (const entry of ledger.removal) if (handed.has(entry.id)) entry.lastError = failure;
         writeLedger(home, ledger);
         outcome.pending = pendingCount(ledger);
-      });
+      }, { sweep: true });
     }
   } catch (error) {
     failure = firstErrorLine(error);
