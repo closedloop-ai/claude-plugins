@@ -1,4 +1,5 @@
 {
+ "a6eeb769d7d7e699d31a": "The missing-hook-plugin update fixture in plugins/vibe/skills/vibe/scripts/plugin-version.test.mjs now expects the execution capability probe before the same marketplace upgrade, required-plugin install, relist, and hook inspection. The provider's marketplace and plugin identities remain asserted in that call sequence.",
  "cb66fe9efb4519684cce": "The cloud dispatch fixture now uses a full environment config ID in plugins/vibe/skills/vibe/scripts/fixtures/vibe-triage-cloud.mjs. The synthetic repository identity and the environment-selection contract remain covered.",
  "96c3011edafcd3f912b0": "The pending graph startup regression now covers both repeated pending connections and a silent retry in tools/vibe-workers/src/claude-worker-preflight.test.ts. Both paths assert the dedicated startup timeout and same-request continuation.",
  "6427f25f8c9d4b95a9c2": "ISS-15827 note 7 removed the keep-apart refusal. plugins/vibe/skills/fleet-orchestrator/scripts/ticket-units.test.mjs now verifies that an unrelated pair remains in separate units and the grouping report records the reason.",
