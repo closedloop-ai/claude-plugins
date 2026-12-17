@@ -53,7 +53,7 @@ test("a read ticket without review criteria names the ticket and gives both ways
 test("a ticket without a tracker read still asks for the full ticket and a review-ticket block", (t) => {
   const { worktree, orchDir } = unitFixture(t);
   assert.throws(() => boundReviewContext("Review the header.", worktree, orchDir), {
-    message: "Read the full ticket from the tracker by slug, then append a review-ticket block using review-context.mjs --ticket SLUG --read FILE [--rulings FILE].",
+    message: "Ticket TASK-42 has no review-ticket block. Read the full ticket from the tracker by slug, then append a review-ticket block using review-context.mjs --ticket SLUG --read FILE [--rulings FILE].",
   });
 });
 
@@ -142,13 +142,13 @@ test("AC-8 R-04 R-06: a block for a ticket outside the unit, a second block for 
   const both = formatReviewContext(["TASK-42", "TASK-43"], [reads["TASK-42"], reads["TASK-43"]], rulings);
   assert.ok(boundReviewContext(both, worktree, orchDir), "the unit's own blocks bind");
   const block = slug => formatReviewContext(slug, reads[slug], rulings).split("\n").slice(1).join("\n");
-  assert.throws(() => boundReviewContext(`${both}\n${block("TASK-99")}`, worktree, orchDir), SUPPLY, "a ticket outside the unit");
+  assert.throws(() => boundReviewContext(`${both}\n${block("TASK-99")}`, worktree, orchDir), /TASK-99.*outside the unit/, "a ticket outside the unit");
   assert.throws(() => boundReviewContext(`${both}\n${block("TASK-43")}`, worktree, orchDir), SUPPLY, "a second block for one ticket");
-  assert.throws(() => boundReviewContext(`${both}\n\`\`\`review-ticket\n{"ticket":\n\`\`\``, worktree, orchDir), SUPPLY, "a damaged block");
+  assert.throws(() => boundReviewContext(`${both}\n\`\`\`review-ticket\n{"ticket":\n\`\`\``, worktree, orchDir), /block 3 does not parse as JSON/, "a damaged block");
   const bare = path.join(orchDir, "bare");
   mkdirSync(bare);
   execFileSync("git", ["init", "-q", bare]);
-  assert.throws(() => boundReviewContext(both, bare, orchDir), SUPPLY, "several blocks with no session ticket to anchor them");
+  assert.throws(() => boundReviewContext(both, bare, orchDir), /no anchor ticket.*touch --worktree PATH --ticket SLUG/, "several blocks with no session ticket to anchor them");
 });
 
 test("AC-8 R-05: a unit review that leaves out a member ticket is refused, naming it", t => {
@@ -243,4 +243,30 @@ test("a QUESTION with no quote or no question warns, is kept unmatched, and the 
   assert.deepEqual(incompleteFinding.findings, [finding("F2")], "a finding with an incomplete QUESTION stays a finding");
   assert.equal(advised.length, 1);
   assert.throws(() => reviewQuestions({ findings: [], questions: "none" }, binding), /must be a list/);
+});
+
+
+test("a fleet launch binds its original ticket and board unit without live or member fields", (t) => {
+  const { orchDir, worktree, reads } = unitFixture(t, { members: null });
+  const record = path.join(worktree, ".git", "vibe-session.json");
+  writeFileSync(record, JSON.stringify({ ticket: "TASK-42", liveTicket: null, flagKeys: { surfaces: [] } }));
+  writeFileSync(path.join(orchDir, "board.json"), JSON.stringify({
+    writers: { lane: { worktree } },
+    units: { unit: { writer: "lane", tickets: ["TASK-42", "TASK-43"] } },
+  }));
+  const args = [reads["TASK-42"], reads["TASK-43"]];
+  const brief = formatReviewContext(["TASK-42", "TASK-43"], args);
+  assert.deepEqual(boundReviewContext(brief, worktree, orchDir).tickets.map(({ ticket }) => ticket), ["TASK-42", "TASK-43"]);
+  const generated = cli("--worktree", worktree, "--fleet-dir", orchDir, "--read", args[0], "--read", args[1]);
+  assert.equal(generated.stdout, brief + "\n", generated.stderr);
+  assert.throws(() => boundReviewContext(formatReviewContext("TASK-42", args[0]), worktree, orchDir), /also delivers TASK-43/);
+  writeFileSync(record, JSON.stringify({ flagKeys: { surfaces: [] } }));
+  assert.equal(boundReviewContext(brief, worktree, orchDir).ticket, "TASK-42", "one exact board unit supplies a missing anchor");
+});
+
+test("review launch identifies which block lost its saved tracker read", (t) => {
+  const { orchDir, worktree, reads } = unitFixture(t);
+  const brief = formatReviewContext(["TASK-42", "TASK-43"], [reads["TASK-42"], reads["TASK-43"]]);
+  rmSync(reads["TASK-43"]);
+  assert.throws(() => boundReviewContext(brief, worktree, orchDir), /Ticket TASK-43 has no matching tracker read on disk/);
 });

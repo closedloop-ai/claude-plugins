@@ -63,8 +63,8 @@ For database reviews, follow "Repository database gates" in
 `../../../agents/vibe-database-reviewer.md`. The coordinator runs discovered
 checks the reviewer sandbox cannot run and includes command, exact revision and
 result in the existing review brief.
-Follow the disposable database rule. Measure handoff costs on a production-scale
-seed and include the workload manifest, cost receipt and publication check report.
+Follow the disposable database rule and the fleet heavy-slot measurement route.
+Include the workload manifest, cost receipt and publication check report.
 
 After step 8, run `node ../vibe/scripts/dist/codex-reviewer.mjs team --orch-dir <dir> --helper <name-prefix> --worktree <wt> --base <target-ref> --body <pr-body> --model <model> --capabilities <parent-discovered-capabilities.json> --brief <file>`.
 The command checks the exact head and warns if database publication evidence is missing or unclear.
@@ -173,11 +173,12 @@ never asking for a restart.
    feedback with the verified fixing commit or rationale. A resolution-only pass uses the
    current pushed head and skips the fix checks, commit, push and body refresh
    when there is no change to validate or publish.
-3. The orchestrator decides which advisory findings to address. Resume the SAME writer by its recorded ID in its `pull-request` turn with
+3. Fix review threads from the first reviewed head. Defer later rounds unless the fix already passes targeted tests, with or without a commit.
+   Resume the SAME writer by its recorded ID in its `pull-request` turn with
    those threads and the person's own words. It verifies the selected claims against
    the code, the session decision table and the ticket, and implements the chosen fixes
    (tests included, under that turn's rules), and returns, per thread, `fixed`
-   with the files it changed, `partial` with what remains, or `reason`; a
+   with changed files, `partial` with what remains, `reason`, or `deferred`; a
    flag-gated fix names the test or missing-tests entry pinning flag-off
    behavior to main. A `source: bot` thread is fixed only when it reproduces
    and stays contained, otherwise `reason` with `evidence`; bots contradict
@@ -215,11 +216,7 @@ never asking for a restart.
    from the session record using the same template and rules as opening it.
    When the operator requests replies, Use the REST review-comment reply endpoint for each missing reply. Give the
    fixing commit SHA for a fix and the concrete reason for a rationale.
-   If thread resolution was requested, `scripts/review-threads.mjs resolve` resolves verified fixes and verified
-   human rationales after its check passes in the same run. If any thread is
-   missing a resolvable result, the command exits 1 before resolving any
-   threads and reports each problem. Re-read the live threads to confirm
-   resolution and report any that still need work.
+   If requested, `scripts/review-threads.mjs resolve` checks fixes and rationales before resolution and records deferrals with `--worktree`, `--repo` and `--pr`. Re-read the threads to confirm resolution.
 8. Run the same root-owned `touch --status handed-off --pr-repo <owner/repo>
    --pr-number <n> --pr-head <full pushed sha>` transition again for the updated
    PR head, stop local Storybook and Desktop with

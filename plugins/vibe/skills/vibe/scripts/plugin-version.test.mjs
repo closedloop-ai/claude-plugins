@@ -1001,7 +1001,7 @@ test("remote target discovery retries transient Codex updates from the shipped u
   const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.0.52" }], main: versions,
     networkFailures: { "plugin marketplace upgrade closedloop-ai": "Connection timed out", "plugin add vibe@closedloop-ai": "HTTP 502" } });
   const state = path.join(home, "lead-choice.json");
-  const authorization = JSON.stringify({ choice: { choice: "update" }, harnesses: [{ harness: "claude" }] });
+  const authorization = JSON.stringify({ choice: { choice: "update", targets: versions }, harnesses: [{ harness: "claude" }] });
   writeFileSync(state, authorization);
   const relative = "skills/vibe/scripts/plugin-version.mjs";
   const shipment = path.join(home, "target-shipment");
@@ -1033,7 +1033,7 @@ test("ISS-15204 remote update reports one failed harness and still verifies the 
   const refused = await run(home, args);
   assert.match(refused.result.error ?? refused.result.reason ?? "", /not chosen to update/);
   assert.deepEqual(codex.state().calls, []);
-  writeFileSync(state, JSON.stringify({ choice: { choice: "update" } }));
+  writeFileSync(state, JSON.stringify({ choice: { choice: "update", targets: versions } }));
   const { code, result } = await run(home, args);
   assert.equal(code, 1, JSON.stringify(result));
   assert.equal(result.status, "failed");
@@ -1077,4 +1077,27 @@ test("a reloaded Skill tool uses Claude hook provenance even when the event cont
   assert.equal(observed.code, 0, observed.result.error);
   assert.deepEqual(observed.result.loadedSkill, expected);
   assert.deepEqual(JSON.parse(readFileSync(state, "utf8")).loadedSkill, expected);
+});
+
+test("a primary-first update keeps only the approved release through a current check", async (t) => {
+  const { home, bin } = sandbox(t);
+  const versions = { vibe: "1.0.53" };
+  const main = await marketplace(t, { files: mainFiles(versions) });
+  const claude = fakeCli(bin, "claude", { installed: [{ name: "vibe", version: "1.0.52" }], main: versions });
+  const codex = fakeCli(bin, "codex", { installed: [{ name: "vibe", version: "1.0.52" }], main: versions });
+  const state = path.join(home, "lead.json");
+  const local = ["--state", state, "--claude", claude.file, "--latest-base", main.url];
+  await run(home, ["check", ...local]);
+  await run(home, ["choose", "--state", state, "--choice", "update"]);
+  assert.equal((await run(home, ["update", ...local])).code, 0);
+  const checked = (await run(home, ["check", ...local])).result;
+  assert.equal(checked.status, "current");
+  assert.equal(checked.choice.targets.vibe, "1.0.53");
+  const remote = ["update-target", "--state", state, ...both(claude, codex, main.url)];
+  assert.equal((await run(home, remote)).result.status, "updated");
+  assert.equal((await run(home, remote)).result.status, "current");
+  assert.equal(codex.state().calls.filter(call => call.startsWith("plugin marketplace upgrade")).length, 1);
+  const moved = await marketplace(t, { files: mainFiles({ vibe: "1.0.54" }) });
+  assert.match((await run(home, ["update-target", "--state", state, ...both(claude, codex, moved.url)])).result.reason, /Approval does not match/);
+  assert.equal((await run(home, ["check", ...local.slice(0, -1), moved.url])).result.choice, undefined);
 });

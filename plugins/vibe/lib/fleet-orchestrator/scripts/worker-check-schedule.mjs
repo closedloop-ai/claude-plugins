@@ -19,7 +19,8 @@ import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { processStartStatus } from "../../../shared/process-identity.mjs";
+import { processStartStatus, readProcessStart } from "../../../shared/process-identity.mjs";
+import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 import { readConfig, resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 
 export const DEFAULT_WORKER_CHECK_SECONDS = 900;
@@ -28,6 +29,7 @@ export const WORKER_CHECK_LOCK = "worker-check.lock";
 export const WORKER_CHECK_LOG = "worker-check.log";
 /** How a missing check is brought back: `resume` in the orchestrator chat schedules it again. */
 export const RECREATE = "re-create the schedule: run fleet-home.mjs resume in the orchestrator chat, which starts it again";
+export const WORKER_CHECK_RELEASE = JSON.parse(readFileSync(new URL("../../../.codex-plugin/plugin.json", import.meta.url), "utf8")).version;
 const WORKER_CHECK_SCRIPT = fileURLToPath(new URL("../../../skills/fleet-orchestrator/scripts/worker-check.mjs", import.meta.url));
 
 /** A positive whole number from config `key`, else `fallback`. */
@@ -68,23 +70,29 @@ function missing(why) {
   return { ok: false, why, line: `WORKER-CHECK-MISSING(${why}): the recurring worker check is not running; ${RECREATE}` };
 }
 
-/** The live loop holding `programDir`'s lock: its pid, or null. A lock whose identity cannot be read counts as live. */
+/** Read the holder without treating a malformed in-flight write as a missing lock. */
+export function workerCheckLock(programDir) {
+  try { return JSON.parse(readFileSync(path.join(programDir, WORKER_CHECK_LOCK), "utf8")) ?? {}; }
+  catch (error) { return error.code === "ENOENT" ? null : {}; }
+}
+
+/** The live loop holding the lock, or null when its PID is absent or was reused. */
 export function workerCheckLoopPid(programDir, { status = processStartStatus } = {}) {
-  let lock;
-  try {
-    lock = JSON.parse(readFileSync(path.join(programDir, WORKER_CHECK_LOCK), "utf8"));
-  } catch {
-    return null;
-  }
-  return status(Number(lock?.pid), lock?.identity) === "dead" ? null : Number(lock?.pid) || null;
+  const lock = workerCheckLock(programDir);
+  return lock && status(Number(lock.pid), lock.identity) !== "dead" ? Number(lock.pid) || null : null;
+}
+
+/** Give the exact holder a request it can honor only at the boundary between passes. */
+export function workerCheckHandoff(programDir, token) {
+  return /^[0-9a-f-]{36}$/.test(token ?? "") ? path.join(programDir, WORKER_CHECK_LOCK + ".handoff-" + token) : null;
 }
 
 /** Starts `worker-check.mjs loop <programDir>` detached, its output appended to worker-check.log; returns its pid. */
-export function spawnWorkerCheckLoop(programDir, env = process.env) {
+export function spawnWorkerCheckLoop(programDir, env = process.env, predecessor) {
   mkdirSync(programDir, { recursive: true });
   const log = openSync(path.join(programDir, WORKER_CHECK_LOG), "a");
   try {
-    const child = spawn(process.execPath, [WORKER_CHECK_SCRIPT, "loop", programDir], { detached: true, stdio: ["ignore", log, log], env });
+    const child = spawn(process.execPath, [WORKER_CHECK_SCRIPT, "loop", programDir, ...(predecessor ? ["--predecessor", predecessor] : [])], { detached: true, stdio: ["ignore", log, log], env });
     child.unref();
     return child.pid;
   } finally {
@@ -93,12 +101,36 @@ export function spawnWorkerCheckLoop(programDir, env = process.env) {
 }
 
 /** Schedules the check for `programDir` unless a live loop holds it; returns the line `start` or `resume` prints. */
-export function scheduleWorkerCheck(programDir, { env = process.env, spawnLoop = spawnWorkerCheckLoop, status = processStartStatus } = {}) {
+export function scheduleWorkerCheck(programDir, { env = process.env, spawnLoop = spawnWorkerCheckLoop, status = processStartStatus, startOf = readProcessStart, release = WORKER_CHECK_RELEASE } = {}) {
   if (!existsSync(programDir)) throw new Error(`no program dir ${programDir} to schedule the worker check for`);
   const seconds = workerCheckSeconds(programDir);
   const every = seconds % 60 === 0 ? `${seconds / 60}m` : `${seconds}s`;
-  const live = workerCheckLoopPid(programDir, { status });
-  if (live) return `WORKER-CHECK-LIVE ${live}: the recurring worker check already runs for this program every ${every}`;
+  const holder = workerCheckLock(programDir);
+  if (holder) {
+    const state = status(Number(holder.pid), holder.identity);
+    const help = "check the worker-check lock with its owning session, then run fleet-home.mjs resume";
+    if (state === "unknown" || (state === "dead" && startOf(holder.pid))) {
+      return `WORKER-CHECK-LIVE ${holder.pid ?? "unknown"}: lock identity could not be verified; ${help}`;
+    }
+    if (state === "live") {
+      if (holder.release === release) return `WORKER-CHECK-LIVE ${holder.pid}: the recurring worker check already runs for this program every ${every}`;
+      const handoff = workerCheckHandoff(programDir, holder.token);
+      if (!handoff || !holder.release) return `WORKER-CHECK-LIVE ${holder.pid}: the loop has no verifiable release handoff; ${help}`;
+      try {
+        writeAtomic(handoff, { release }, { exclusive: true, createParent: false });
+      } catch (error) {
+        return error.code === "EEXIST"
+          ? `WORKER-CHECK-REPLACING ${holder.pid}: replacement waits for the current pass to finish`
+          : `WORKER-CHECK-LIVE ${holder.pid}: could not record its release handoff; ${help}`;
+      }
+      try {
+        const replacement = spawnLoop(programDir, env, holder.token);
+        return `WORKER-CHECK-REPLACING ${holder.pid}: ${replacement} takes over on ${release} at the pass boundary`;
+      } catch {
+        return `WORKER-CHECK-LIVE ${holder.pid}: could not start a replacement; run fleet-home.mjs resume once this pass ends`;
+      }
+    }
+  }
   const pid = spawnLoop(programDir, env);
   return `WORKER-CHECK-SCHEDULED ${pid} every ${every}: it runs until this program is closed; its findings arrive as events/worker-check.md, which the watcher reports`;
 }

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ciSecretRedactor, declaredIdentityRedactor, redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
-import { e2eIdentityEnvironment, e2eIdentityKeys } from "./cloud-e2e-identity.mjs";
+import { e2eIdentityEnvironment, e2eIdentityKeys, missingE2eIdentity } from "./cloud-e2e-identity.mjs";
 import { isManagedWebLane } from "./cloud-validation-container.mjs";
 export { redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
 
@@ -21,7 +21,8 @@ const HEADLESS_SHELL = path.join(BROWSER_STORE, "chromium_headless_shell-1254/ch
 // One lane's process group ends here. The full Desktop e2e suite, run as the provider's CI step runs it (4 workers),
 // took 22.8 min as one lane on a 4-core cloud VM, build included (cse_01H58iag4UozkuYjYfbQj9Pe, 2026-12-02), against
 // 15.3 min on CI's 8 cores. 60 minutes leaves that suite room to grow and stays under the 100-minute run limit.
-const HOST_TIMEOUT = 60 * 60_000;
+export const HOST_TIMEOUT = 60 * 60_000;
+const SHARED_NODE_BIN = "/opt/vibe-node24/bin";
 export const HOST_BATCH_PROTOCOL = 1;
 export const HOST_INTERRUPTED_OUTPUT_PROTOCOL = 1;
 export const HOST_MACHINE_OUTCOME_PROTOCOL = 1;
@@ -29,6 +30,7 @@ export const HOST_MANAGED_WEB_PROTOCOL = 1;
 export const HOST_CI_SELECTION_PROTOCOL = 1;
 export const HOST_CI_RUNTIME_PROTOCOL = 1;
 export const HOST_PLAYWRIGHT_REPORT_PROTOCOL = 1;
+const E2E_IDENTITY_MISSING = "CLOUD_E2E_IDENTITY_MISSING";
 const WEB_REPORT_FILES = ["playwright-results.json", "playwright-results-quarantine.json"];
 const REPORT_MAX_BYTES = 32 * 1024 * 1024;
 
@@ -93,9 +95,11 @@ export function rootSetupGitEnvironment(env, checkout) {
  * Standard Git and process environment for the dedicated non-root cloud subprocess. pnpm's home is inside the actor's
  * home, so the pinned pnpm that root setup fetches there is the one every actor command finds.
  */
-export function cloudHostEnvironment(current, home, registry) {
+export function cloudHostEnvironment(current, home, registry, nodeBin = SHARED_NODE_BIN) {
   const settings = Object.entries(current).filter((entry) => ["PATH", "CI", "TERM"].includes(entry[0]));
-  return { ...Object.fromEntries(settings), HOME: home, PLAYWRIGHT_BROWSERS_PATH: BROWSER_STORE, XDG_CACHE_HOME: path.join(home, ".cache"),
+  const env = Object.fromEntries(settings);
+  if (existsSync(path.join(nodeBin, "node"))) env.PATH = [nodeBin, env.PATH].filter(Boolean).join(path.delimiter);
+  return { ...env, HOME: home, PLAYWRIGHT_BROWSERS_PATH: BROWSER_STORE, XDG_CACHE_HOME: path.join(home, ".cache"),
     PNPM_HOME: path.join(home, ".local", "share", "pnpm"), TZ: "UTC", LC_ALL: "C", CONTROL_REGISTRY_DIR: registry,
     GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "log.date", GIT_CONFIG_VALUE_0: "iso-strict-local" };
 }
@@ -322,7 +326,8 @@ export function runLaneGroup(command, args, options, { timeout = HOST_TIMEOUT, g
   const result = processResult(child);
   const stderr = typeof options.stdio?.[2] === "number" ? readTail(options.stdio[2]) : result.stderrTail;
   if (result.exitCode === 124 && stderr.trimEnd().endsWith(LANE_TIMED_OUT)) {
-    result.diagnosis = `ETIMEDOUT: the lane's process group was ended after ${Math.round(timeout / 1000)} s`;
+    result.timeoutBudgetSeconds = Math.round(timeout / 1000);
+    result.diagnosis = `ETIMEDOUT: the lane's process group was ended after ${result.timeoutBudgetSeconds} s`;
   }
   return result;
 }
@@ -637,8 +642,15 @@ export function prepareHostChromium(cwd, { environment, run = execFile, actor, h
   return launched;
 }
 
+/** One diagnostic format for dispatch and execution. Keep untrusted argv fragments bounded and redacted. */
+function hostArgvError(lane, word, rule) {
+  const label = redactSecrets(String(lane)).replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 100);
+  const rejected = redactSecrets(String(word)).slice(0, 140);
+  return Object.assign(new Error(`lane ${label} rejected word ${JSON.stringify(rejected)}: ${rule}`), { code: "CLOUD_HOST_ARGV" });
+}
+
 /** Decode quotes around literal argv fragments without interpreting shell expansions. */
-export function literalArgv(command) {
+export function literalArgv(command, lane = "(unnamed)") {
   const words = [];
   let current = "", quote = "", started = false;
   for (const ch of command.trim()) {
@@ -651,19 +663,21 @@ export function literalArgv(command) {
       current = ""; started = false;
     } else { current += ch; started = true; }
   }
-  if (quote) throw new Error("cloud runtime needs a literal supported argv lane");
+  if (quote) throw hostArgvError(lane, current, "literal argv requires closing quotes");
   if (started) words.push(current);
   return words;
 }
 
 /** Check the decoded program and arguments against the managed host's allowed entry points. */
-export function routeArgv(command, bootstrap) {
-  const words = literalArgv(command);
-  const nodeTest = words[0] === "node" && words.includes("--test");
+export function routeArgv(command, bootstrap, lane = "(unnamed)") {
+  const words = literalArgv(command, lane);
+  const [program] = words;
+  const nodeTest = program === "node" && words.includes("--test");
   const nodeTestGlob = /^[A-Za-z0-9_./*?{},\[\]-]+$/;
-  if (words.some((word) => !WORKSPACE.test(word) && !(nodeTest && nodeTestGlob.test(word))) ||
-      !["node", "pnpm", "uv", "pytest", "ruff", "pyright", bootstrap].includes(words[0])) {
-    throw new Error("cloud runtime needs a literal supported argv lane");
+  const rejected = words.find((word) => !WORKSPACE.test(word) && !(nodeTest && nodeTestGlob.test(word)));
+  if (rejected !== undefined) throw hostArgvError(lane, rejected, "only literal workspace arguments and Node test globs are allowed");
+  if (!program || !["node", "pnpm", "uv", "pytest", "ruff", "pyright", bootstrap].includes(program)) {
+    throw hostArgvError(lane, program ?? "", "entry point must be on the runner's allowlist or be its declared bootstrap");
   }
   return words;
 }
@@ -1115,7 +1129,15 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
           if (!lstatSync(target).isFile() || realpathSync(target) !== target) throw new Error("the committed container input must be a regular file");
           return readFileSync(target, "utf8");
         }, contract?.data?.recipes?.cloudValidation);
-        // The container path starts the repository's Docker stack itself and requires the cloud runner's identity.
+        const listOnly = argv[1]?.at(-2) === "--" && argv[1].at(-1) === "--list";
+        if (!listOnly && isManagedWebLane(lane)) {
+          const missing = missingE2eIdentity(contract?.data?.recipes?.e2e, environment);
+          if (missing.length) {
+            const diagnosis = `${E2E_IDENTITY_MISSING}: lane ${lane.name} requires ${missing.join(", ")} before stack startup`;
+            return { name: lane.name, exitCode: 78, diagnosis, stderrTail: diagnosis, stdoutTail: "" };
+          }
+        }
+        // Only declared identity reaches the browser runner.
         const identity = e2eIdentityEnvironment(hostE2eIdentityKeys(lane, contract), environment);
         const clean = Object.keys(identity).length ? declaredIdentityRedactor(identity) : null;
         const env = { ...rootSetupEnvironment(cloudHostEnvironment(environment, home, leases), environment, root), ...identity };
@@ -1133,7 +1155,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       if ((uid ?? process.getuid?.()) === 0) provision(registry, actor);
       const env = { ...actorEnv, CONTROL_REGISTRY_DIR: registry };
       const read = file => readFileSync(path.join(root,file),"utf8");
-      const [command, ...args] = cloudTypecheckArgv(routeArgv(lane.command, contract?.data?.recipes?.bootstrap?.command), read);
+      const [command, ...args] = cloudTypecheckArgv(routeArgv(lane.command, contract?.data?.recipes?.bootstrap?.command, lane.name), read);
       const [,program] = canonicalCloudArgv([command,...args]);
       if (cloudTurboTasks([command,...args],read).includes("typecheck")) {
         const separator = args.indexOf("--");
@@ -1318,7 +1340,8 @@ export function writeHostLaneFiles(root, lanes, redactorForLane = () => null) {
       }
       // A skipped command and a failed browser preflight produced no validation process streams.
       // Keep the preflight output in the private metadata, separate from the two empty lane files.
-      if (!lane.streamFiles && (lane.exitCode===null && lane.notRun || lane.exitCode!==0 && lane.diagnosis==="Chromium preflight failed")) {
+      if (!lane.streamFiles && (lane.exitCode === null && lane.notRun || lane.exitCode !== 0 &&
+          (lane.diagnosis === "Chromium preflight failed" || lane.diagnosis?.startsWith(E2E_IDENTITY_MISSING)))) {
         for (const channel of ["stdout","stderr"]) writeFileSync(path.join(directory,index+"."+channel),"",{flag:"wx",mode:0o600});
       }
       for (const [position, report] of WEB_REPORT_FILES.entries()) {
@@ -1401,6 +1424,7 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
   const runtime = { workspace: false, nonRoot: false, ports: false, chromium: false, gitUtc: false };
   const details = {};
   const measure = (name, step, binary, args, options) => details[name] = { ...run(binary, args, options), step };
+  let nodeMajor = null;
   try {
     const marker = path.join(sandbox, "restricted");
     const child = path.join(sandbox, "probe.cjs");
@@ -1409,10 +1433,12 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
     if (process.getuid() === 0) ownTree(sandbox, actor);
     const environment = cloudHostEnvironment(process.env, sandbox, path.join(sandbox, "control"));
     const options = { cwd: sandbox, env: environment, ...actor, timeout: 120_000 };
-    // The actor finds node on its PATH, as every lane does: the runner's own binary can sit in root's closed home
-    // (the cloud setup puts Node 24 in $HOME/.node24), which the actor cannot execute.
+    // Probe the same actor and default PATH as an ordinary lane. The runner itself may use a different Node.
     measure("nonRoot", "node probe.cjs (actor UID and file permissions)", "node", [child, marker], options);
     runtime.nonRoot = details.nonRoot.exitCode === 0;
+    const node = measure("node", "node --version (lane actor)", "node", ["--version"], options);
+    const version = node.exitCode === 0 && /^v(\d+)\.\d+\.\d+/.exec(node.stdoutTail.trim());
+    if (version) nodeMajor = Number(version[1]);
     const [binary, argv] = inControlNamespace("node", ["-e", `const net = require('node:net');
       const server = net.createServer();
       server.on('error', error => { console.error('${CONTROL_BIND_FAILED}:', error.message); process.exitCode = 1; });
@@ -1471,7 +1497,7 @@ export function probeCloudHostRuntime(directory, checkout = process.cwd(), run =
     measure("gitUtc", "git log -1 --format=%ad --date=iso-strict-local", "git", ["log", "-1", "--format=%ad", "--date=iso-strict-local"], { cwd: checkout, env: environment });
     try { runtime.gitUtc = details.gitUtc.exitCode === 0 && Boolean(canonicalGitTimestamp(details.gitUtc.stdoutTail.trim())); }
     catch { details.gitUtc.diagnosis = "git log did not emit a valid UTC timestamp"; }
-    return { checks: runtime, details };
+    return { nodeMajor, checks: runtime, details };
   } finally { rmSync(sandbox, { recursive: true }); }
 }
 

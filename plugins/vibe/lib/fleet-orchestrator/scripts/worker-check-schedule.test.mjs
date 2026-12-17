@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { scheduleWorkerCheck, workerCheckHeartbeat, workerCheckLoopPid, workerCheckSeconds } from './worker-check-schedule.mjs';
+import { scheduleWorkerCheck, workerCheckHeartbeat, workerCheckLoopPid, workerCheckSeconds, workerCheckHandoff, WORKER_CHECK_RELEASE } from './worker-check-schedule.mjs';
 
 const NOW = Date.parse('2026-11-30T12:00:00Z');
 
@@ -64,12 +64,12 @@ test('AC-18 scheduling starts the loop once and leaves a live loop alone', (t) =
   assert.equal(scheduleWorkerCheck(dir, { spawnLoop }),
     'WORKER-CHECK-SCHEDULED 5151 every 15m: it runs until this program is closed; its findings arrive as events/worker-check.md, which the watcher reports');
   assert.deepEqual(started, [dir]);
-  writeFileSync(path.join(dir, 'worker-check.lock'), JSON.stringify({ pid: 5151, identity: 'start and command' }));
+  writeFileSync(path.join(dir, 'worker-check.lock'), JSON.stringify({ pid: 5151, identity: 'start and command', release: WORKER_CHECK_RELEASE }));
   const status = (pid, identity) => (pid === 5151 && identity === 'start and command' ? 'live' : 'dead');
   assert.equal(scheduleWorkerCheck(dir, { spawnLoop, status }), 'WORKER-CHECK-LIVE 5151: the recurring worker check already runs for this program every 15m');
   assert.deepEqual(started, [dir], 'a live loop is not started again');
   // A lock whose identity cannot be read is treated as live, so two loops never run.
-  assert.match(scheduleWorkerCheck(dir, { spawnLoop, status: () => 'unknown' }), /^WORKER-CHECK-LIVE 5151/);
+  assert.match(scheduleWorkerCheck(dir, { spawnLoop, status: () => 'unknown' }), /lock identity could not be verified.*owning session/);
   assert.match(scheduleWorkerCheck(dir, { spawnLoop, status: () => 'dead' }), /^WORKER-CHECK-SCHEDULED 5151/);
   assert.deepEqual(started, [dir, dir], 'a dead loop is replaced');
 });
@@ -105,7 +105,25 @@ test('AC-18 the schedule reads only the loop\'s birth time, never a command line
   }
   lock('Mon Nov 30 11:00:00 2026 node worker-check.mjs loop');
   assert.equal(workerCheckLoopPid(dir), null, 'a reused pid is not the loop');
-  assert.match(scheduleWorkerCheck(dir, { spawnLoop }), /^WORKER-CHECK-SCHEDULED /);
+  assert.match(scheduleWorkerCheck(dir, { spawnLoop }), /lock identity could not be verified/);
+  assert.equal(JSON.parse(readFileSync(path.join(dir, 'worker-check.lock'))).identity, 'Mon Nov 30 11:00:00 2026 node worker-check.mjs loop');
   assert.match(readFileSync(calls, 'utf8'), /lstart=/);
   assert.doesNotMatch(readFileSync(calls, 'utf8'), /command|args/);
+});
+
+
+test('a stale verified loop receives a single handoff tied to its lock identity', (t) => {
+  const dir = program(t);
+  const token = 'af1267ef-1b29-439e-903e-12c064e3c57c';
+  const lock = { pid: 5151, identity: 'start', release: '1.0.0', token };
+  writeFileSync(path.join(dir, 'worker-check.lock'), JSON.stringify(lock));
+  const started = [];
+  const schedule = () => scheduleWorkerCheck(dir, { status: () => 'live', spawnLoop(target, _env, predecessor) {
+    started.push([target, predecessor]);
+    return 6161;
+  } });
+  assert.match(schedule(), /WORKER-CHECK-REPLACING 5151: 6161 takes over/);
+  assert.match(schedule(), /replacement waits for the current pass/);
+  assert.deepEqual(started, [[dir, token]]);
+  assert.deepEqual(JSON.parse(readFileSync(workerCheckHandoff(dir, token))), { release: WORKER_CHECK_RELEASE });
 });

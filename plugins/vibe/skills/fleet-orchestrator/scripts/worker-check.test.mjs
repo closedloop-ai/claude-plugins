@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { workerCheckHeartbeat } from '../../../lib/fleet-orchestrator/scripts/worker-check-schedule.mjs';
+import { workerCheckHeartbeat, workerCheckHandoff, workerCheckLock, WORKER_CHECK_RELEASE } from '../../../lib/fleet-orchestrator/scripts/worker-check-schedule.mjs';
 import { readProcessIdentity, readProcessStart } from '../../../shared/process-identity.mjs';
 import { once } from 'node:events';
 import { bindChat, chatBinding, chatHome, programChats, programFor, refuseHeld, takenOver, unbindChat, unboundLine } from '../../../lib/fleet-orchestrator/scripts/chat-binding.mjs';
@@ -657,4 +657,30 @@ test("waiting on an operator question suppresses only idle warnings until answer
   assert.deepEqual(check().map(line => line.split(" ")[0]), ["WRITER-QUIET", "NOTHING-RUNNING"]);
   assert.equal(change('ack').status, 0);
   assert.equal(current().questions['w1/approval'], undefined);
+});
+
+
+test('the outgoing loop drains its cleanup and the replacement sweeps on its first pass', async (t) => {
+  const { home, dir, env } = program(t);
+  writeBoard(dir, board({}));
+  const calls = [];
+  let replacement;
+  await workerCheckLoop(dir, { env, pollMs: 5, cleanup() {
+    const outgoing = workerCheckLock(dir);
+    assert.equal(outgoing.release, WORKER_CHECK_RELEASE);
+    assert.equal(outgoing.identity, readProcessStart(process.pid));
+    writeFileSync(workerCheckHandoff(dir, outgoing.token), JSON.stringify({ release: '9.9.9' }));
+    replacement = workerCheckLoop(dir, { env, pollMs: 5, predecessor: outgoing.token, passes: 1, cleanup() {
+      assert.notEqual(workerCheckLock(dir).token, outgoing.token);
+      writeFileSync(path.join(home, 'config.env'), 'REMOTE_HOST=fixture\nREMOTE_STATE_DIR=/fixture\n');
+      runCleanupPass(dir, { run(_dir, host) {
+        calls.push(host);
+        return { status: 0, stdout: '{"removed":[],"leftover":[]}' };
+      } });
+    } });
+    calls.push('outgoing-finished');
+  } });
+  await replacement;
+  assert.deepEqual(calls, ['outgoing-finished', 'local', 'remote']);
+  assert.equal(workerCheckLock(dir), null);
 });

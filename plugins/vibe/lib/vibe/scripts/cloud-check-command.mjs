@@ -53,7 +53,7 @@ export function directValidationLanes(request, { readCommitted, currentHead, ali
     const cloudCommand = serviceLaneAlias(lane.command, readCommitted, aliases);
     if (cloudCommand && isCheckCommand(cloudCommand)) return { name: lane.name, command: cloudCommand };
     const runtime = directCiRuntime(lane.command, jobs ??= committedCiJobs(request, readCommitted), request.runtimeTool);
-    const warning = directCiWarning(lane.command);
+    const warning = directCiWarning(lane.command, lane.name);
     return { name: lane.name, command: lane.command, ...(warning ? { warning } : {}), ...runtime };
   });
 }

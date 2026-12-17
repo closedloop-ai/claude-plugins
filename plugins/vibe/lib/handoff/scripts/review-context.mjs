@@ -8,6 +8,7 @@ import { isReviewCriteriaHeading, REVIEW_CRITERIA_START, ticketCriteria } from "
 import { rulingNamesScope } from "../../../skills/handoff/scripts/rulings-check.mjs";
 import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
 import { flagKeysBeforeReviewProblem } from "../../../skills/vibe/scripts/flag-keys.mjs";
+import { readBoard } from "../../../skills/fleet-orchestrator/scripts/ticket-units.mjs";
 import { deferredPolicyAdvisory } from "../../vibe/scripts/policy-advisory-deferred.mjs";
 
 const fence = "```review-ticket";
@@ -27,17 +28,22 @@ function programRulings(text, read) {
 function checkBinding(binding, expectedTicket) {
   const { ticket, read, rulings, trackerRead, rulingRecord } = binding ?? {};
   const version = read?.version;
-  if (typeof ticket !== "string" || !/^[\w.-]+$/.test(ticket) || read?.slug !== ticket || (expectedTicket && ticket !== expectedTicket)
-      || !Number.isSafeInteger(read.latestVersion) || read.latestVersion < 1 || version?.version !== read.latestVersion
-      || version.contentTruncated || typeof version.content !== "string" || !Array.isArray(rulings)
-      || rulings.some(line => typeof line !== "string" || !line.trim() || /\(orchestrator\)/i.test(line))) throw new Error(supply);
+  if (typeof ticket !== "string" || !/^[\w.-]+$/.test(ticket)) throw new Error(`A review-ticket block names no valid ticket. ${supply}`);
+  if (expectedTicket && ticket !== expectedTicket) throw new Error(`Review-ticket block for ${ticket} does not match ${expectedTicket}. ${supply}`);
+  if (read?.slug !== ticket || !Number.isSafeInteger(read.latestVersion) || read.latestVersion < 1 || version?.version !== read.latestVersion
+      || version.contentTruncated || typeof version.content !== "string") {
+    throw new Error(`Ticket ${ticket} has no complete current tracker read in its block. ${supply}`);
+  }
   try {
     if (!path.isAbsolute(trackerRead) || !statSync(trackerRead).isFile()
         || !isDeepStrictEqual(JSON.parse(readFileSync(trackerRead, "utf8")), read)) throw new Error();
+  } catch { throw new Error(`Ticket ${ticket} has no matching tracker read on disk. ${supply}`); }
+  try {
+    if (!Array.isArray(rulings) || rulings.some(line => typeof line !== "string" || !line.trim() || /\(orchestrator\)/i.test(line))) throw new Error();
     if (rulingRecord !== null && (!path.isAbsolute(rulingRecord) || !statSync(rulingRecord).isFile())) throw new Error();
     const recorded = rulingRecord === null ? [] : programRulings(readFileSync(rulingRecord, "utf8"), read);
     if (!isDeepStrictEqual(recorded, rulings)) throw new Error();
-  } catch { throw new Error(supply); }
+  } catch { throw new Error(`Ticket ${ticket} has missing or mismatched ruling evidence. ${supply}`); }
   const visible = [...proseLines(version.content)];
   const start = visible.findIndex(([, line]) => isReviewCriteriaHeading(line) || REVIEW_CRITERIA_START.test(line));
   const end = visible.findIndex(([, line], index) => index > start && /^#{1,6}\s/.test(line));
@@ -61,16 +67,21 @@ function checkBinding(binding, expectedTicket) {
  */
 export function formatReviewContext(ticket, readPath, rulingPath) {
   const tickets = [ticket].flat();
-  const reads = [readPath].flat().map(file => {
-    const trackerRead = realpathSync(file);
-    return { trackerRead, read: JSON.parse(readFileSync(trackerRead, "utf8")) };
+  const reads = [readPath].flat().map((file, index) => {
+    try {
+      const trackerRead = realpathSync(file);
+      return { trackerRead, read: JSON.parse(readFileSync(trackerRead, "utf8")) };
+    } catch { throw new Error(`Tracker read ${index + 1} could not be read or parsed. ${supply}`); }
   });
   const rulingRecord = rulingPath ? realpathSync(rulingPath) : null;
   const program = rulingRecord ? readFileSync(rulingRecord, "utf8") : null;
-  if (new Set(tickets).size !== tickets.length || reads.length !== tickets.length) throw new Error(supply);
+  const duplicate = tickets.find((slug, index) => tickets.indexOf(slug) !== index);
+  if (duplicate) throw new Error(`Ticket ${duplicate} was requested twice. ${supply}`);
+  const extra = reads.find(({ read }) => !tickets.includes(read?.slug));
+  if (extra) throw new Error(`Tracker read for ${extra.read?.slug ?? "an unnamed ticket"} is outside the unit. ${supply}`);
   const blocks = tickets.map(slug => {
     const paired = reads.filter(entry => entry.read?.slug === slug);
-    if (paired.length !== 1) throw new Error(supply);
+    if (paired.length !== 1) throw new Error(`Ticket ${slug} has ${paired.length ? "more than one" : "no"} tracker read. ${supply}`);
     const { trackerRead, read } = paired[0];
     const binding = { ticket: slug, trackerRead, read, rulingRecord, rulings: program === null ? [] : programRulings(program, read) };
     checkBinding(binding, slug);
@@ -79,10 +90,28 @@ export function formatReviewContext(ticket, readPath, rulingPath) {
   return [reviewDoctrine, ...blocks].join("\n");
 }
 
-/** The tickets a session's review binds: its live ticket, then each member ticket it recorded. */
-function unitTickets(record) {
-  return [...new Set([sessionLiveTicket(record), ...(Array.isArray(record.memberTickets) ? record.memberTickets : [])].filter(Boolean))];
+/** Resolve the review anchor and members from the session and its open unit on the fleet board. */
+function reviewUnit(record, worktree, orchDir, ticket) {
+  const present = sessionLiveTicket(record) ?? record.ticket ?? null;
+  const named = present ?? ticket;
+  let units = [];
+  if (orchDir && worktree) {
+    try {
+      const { units: open, writers } = readBoard(orchDir);
+      const root = realpathSync(worktree);
+      units = Object.values(open).filter(unit => {
+        if (!unit.tickets?.length || (named && !unit.tickets.includes(named))) return false;
+        try { return realpathSync(writers[unit.writer]?.worktree) === root; }
+        catch { return false; }
+      });
+    } catch { /* A review can still use the session record when fleet state is unavailable. */ }
+  }
+  const anchor = named ?? (units.length === 1 ? units[0].tickets[0] : null);
+  const members = Array.isArray(record.memberTickets) ? record.memberTickets : [];
+  return { anchor, tickets: [...new Set([anchor, ...members, ...units.flatMap(unit => unit.tickets)].filter(Boolean))] };
 }
+
+const noAnchor = `The session has no anchor ticket. Run vibe-sessions.mjs touch --worktree PATH --ticket SLUG. ${supply}`;
 
 /**
  * Refuse an absent, ambiguous, incomplete or mismatched read before starting the helper. One block per ticket of the
@@ -92,32 +121,38 @@ function unitTickets(record) {
  * and no ticket is named, so a ticketless session can still start one; reviewers and verifiers always need a block.
  */
 export function boundReviewContext(brief, worktree, orchDir, ticket, { ticketless = false } = {}) {
+  const openings = [...brief.matchAll(/^```review-ticket[^\S\n]*$/gm)];
   const blocks = [...brief.matchAll(/^```review-ticket[^\S\n]*\n([^\n]+)\r?\n```[^\S\n]*$/gm)];
-  const bindings = blocks.map(block => {
-    try { return JSON.parse(block[1]); } catch { return null; /* Use the same actionable refusal for damaged JSON. */ }
+  if (openings.length !== blocks.length) throw new Error(`A review-ticket block does not parse: use one JSON line in a closed fence. ${supply}`);
+  const bindings = blocks.map((block, index) => {
+    try { return JSON.parse(block[1]); }
+    catch { throw new Error(`Review-ticket block ${index + 1} does not parse as JSON. ${supply}`); }
   });
   const session = readSessionRecord(worktree);
-  const record = session ?? {};
-  const present = sessionLiveTicket(record);
-  const unbound = ticketless && bindings.length === 0 && worktree && !ticket && !present;
-  if (!unbound && (bindings.length === 0 || bindings.some(binding => !binding))) throw new Error(supply);
+  const { anchor, tickets: unit } = reviewUnit(session ?? {}, worktree, orchDir, ticket);
+  const unbound = ticketless && !bindings.length && worktree && !anchor;
+  if (!unbound && !bindings.length) throw new Error(anchor ? `Ticket ${anchor} has no review-ticket block. ${supply}` : noAnchor);
   const flagKeysProblem = flagKeysBeforeReviewProblem(session);
   if (flagKeysProblem) throw new Error(flagKeysProblem);
   if (unbound) return null;
-  const anchor = ticket ?? present;
-  if (present && anchor !== present) throw new Error(supply);
-  const unit = anchor ? unitTickets({ ...record, liveTicket: anchor }) : [];
-  if (bindings.length > 1 && !anchor) throw new Error(supply);
-  // A unit ticket binds as itself; any other ticket is checked against the anchor, which refuses it.
-  const sources = bindings.map(binding => checkBinding(binding, unit.includes(binding?.ticket) ? binding.ticket : anchor));
+  if (ticket && anchor !== ticket) throw new Error(`Requested ticket ${ticket} differs from the session anchor ${anchor}. ${supply}`);
+  if (bindings.length > 1 && !anchor) throw new Error(noAnchor);
+  const sources = bindings.map(binding => {
+    if (anchor && binding?.ticket && !unit.includes(binding.ticket)) {
+      throw new Error(`Review-ticket block for ${binding.ticket} is outside the unit anchored at ${anchor}. ${supply}`);
+    }
+    return checkBinding(binding, binding?.ticket ?? anchor);
+  });
   const bound = sources.map(source => source.ticket);
-  if (new Set(bound).size !== bound.length) throw new Error(supply);
+  const duplicate = bound.find((slug, index) => bound.indexOf(slug) !== index);
+  if (duplicate) throw new Error(`Ticket ${duplicate} has more than one review-ticket block. ${supply}`);
   const missing = unit.filter(slug => !bound.includes(slug));
   if (missing.length) throw new Error(missingMembers(missing));
   const index = orchDir && path.join(orchDir, "rulings.md");
   const program = index && existsSync(index) ? readFileSync(index, "utf8") : null;
-  if (program !== null && bindings.some(binding => programRulings(program, binding.read)
-      .some(line => !binding.rulings.includes(line) && !binding.read.version.content.includes(line)))) throw new Error(supply);
+  const missingRulings = program === null ? null : bindings.find(binding => programRulings(program, binding.read)
+    .some(line => !binding.rulings.includes(line) && !binding.read.version.content.includes(line)));
+  if (missingRulings) throw new Error(`Ticket ${missingRulings.ticket} is missing current fleet rulings. ${supply}`);
   if (sources.length === 1) return sources[0];
   const first = sources.find(source => source.ticket === anchor);
   return { ticket: anchor, version: first.version, sha256: first.sha256, criteria: sources.flatMap(source => source.criteria),
@@ -174,10 +209,11 @@ export function advisoryCriticQuestions(result, binding) {
 if (isEntryPoint(import.meta.url)) {
   try {
     const { values } = parseArgs({ options: { ticket: { type: "string", multiple: true }, read: { type: "string", multiple: true },
-      rulings: { type: "string" }, worktree: { type: "string" } } });
+      rulings: { type: "string" }, worktree: { type: "string" }, "fleet-dir": { type: "string" } } });
     // Without --ticket, --worktree binds the session's unit: its live ticket and every recorded member ticket.
-    const tickets = values.ticket ?? (values.worktree ? unitTickets(readSessionRecord(path.resolve(values.worktree)) ?? {}) : []);
-    if (!tickets.length || !values.read?.length) throw new Error(supply);
+    const tickets = values.ticket ?? (values.worktree ? reviewUnit(readSessionRecord(path.resolve(values.worktree)) ?? {}, values.worktree, values["fleet-dir"]).tickets : []);
+    if (!tickets.length) throw new Error(noAnchor);
+    if (!values.read?.length) throw new Error(`No tracker reads for ${tickets.join(", ")}. ${supply}`);
     console.log(formatReviewContext(tickets, values.read, values.rulings));
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

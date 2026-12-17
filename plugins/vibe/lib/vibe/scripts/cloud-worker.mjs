@@ -48,7 +48,7 @@ import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
-import { HOST_SETUP_WARNING, pnpmLauncherCause, redactSecrets } from "./cloud-validation-host.mjs";
+import { HOST_SETUP_WARNING, HOST_TIMEOUT, pnpmLauncherCause, redactSecrets } from "./cloud-validation-host.mjs";
 import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
 import { hostReporter, outcomeInstruction, portableHostInstruction, portableToolSources, verifyPortableHost, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
 export { LANE_DISCIPLINE };
@@ -75,13 +75,13 @@ import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, pendingC
 import { claudeRunState, dispatchReceiptName, RECEIPT_NAME, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, CLOUD_CAPABILITIES_LANE, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
-import { boundProbeReceipt, cloudHostInstruction, describeCloudLanes, executeCloudValidation, recordRuntimeFromValidation, syntaxOnlyLane, TOOL_REPO, validationRuntimeAdmission, verifyCloudHostProtocol } from "./cloud-validation-environment.mjs";
+import { boundProbeReceipt, cloudHostArgvAdvisories, cloudHostInstruction, describeCloudLanes, executeCloudValidation, recordRuntimeFromValidation, syntaxOnlyLane, TOOL_REPO, validationRuntimeAdmission, verifyCloudHostProtocol } from "./cloud-validation-environment.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
 import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary, withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
 import { githubRepository } from "./github-remote.mjs";
 import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, provenanceProblem, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
-import { releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
+import { findRun, releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
 import { isManagedWebLane } from "./cloud-validation-container.mjs";
 import { workflowLaneDefinitions, workflowServiceJobs } from "./workflow-lane-definitions.mjs";
@@ -98,7 +98,7 @@ import { cloudMainSyncInstruction, cloudMainSyncLane } from "./cloud-main-sync.m
 import { defaultClaudeAgentModel, resolveWorkerModel } from "../../../skills/vibe/scripts/agent-models.mjs";
 import { ticketOwnerModel } from "../../../skills/cl-sweep/scripts/model-policy.mjs";
 import { defaultBranchName } from "./fetched-default.mjs";
-import { INTERRUPTED_LANE, readHostLaneProgress, UNSTARTED_LANE } from "./cloud-host-lifecycle.mjs";
+import { HOST_BATCH_MS, hostLaneBatches, INTERRUPTED_LANE, readHostLaneProgress, UNSTARTED_LANE } from "./cloud-host-lifecycle.mjs";
 
 // The pinned environment sustained a 117-minute session. Bound runs and queue waits below that observation.
 export const MAX_WALL_MS = 100 * 60 * 1000;
@@ -957,6 +957,53 @@ export async function abandonValidation(request, { confirm = false, home = os.ho
   return result;
 }
 
+/** Read back the exact session after a provider-side stop, without replacing its validation receipt. */
+export async function stopValidation(request, { sessionId, home = os.homedir(), remote = cliRemote(request.worktree), currentAccount = currentClaudeIdentity } = {}) {
+  let attempt, env, ledger;
+  try {
+    validateValidationRequest(request);
+    const members = splitValidationMembers(request);
+    if (members) {
+      const attempts = await Promise.all(members.map(member => stopValidation(member, { sessionId, home, remote, currentAccount })));
+      return { status: "readback", attempts };
+    }
+    const lanes = validationLanes(withRepository(request)).lanes;
+    env = resolveClaudeEnvironment(request);
+    ledger = readLedger(home);
+    attempt = validationAttempt(request, lanes, ledger, env, undefined, sessionId);
+  } catch (error) {
+    return { status: "unverified", detail: `Could not read the original validation (${redactedLine(redactSecrets(error.message)).slice(0, 250)}). Use its request file and cloud environment.` };
+  }
+  const { receipt, selected } = attempt.receipt ? attempt : attempt.previous ?? attempt;
+  const saved = receipt && { runId: receipt.runId ?? receipt.taskId, sessionId: receipt.sessionId };
+  const reply = (status, detail) => ({ status, ...saved, detail });
+  if (!saved?.runId || !receipt.routineId || (sessionId && sessionId !== saved.sessionId)) {
+    return reply("unverified", "No matching saved validation run. Use the original request and session ID.");
+  }
+  try {
+    const identity = currentAccount({ home });
+    if (!receipt.accountUuid || receipt.accountUuid !== identity.accountUuid || receipt.organizationUuid !== identity.organizationUuid ||
+        (receipt.environmentId ?? receipt.environment?.id) !== env.id || checkEnvironmentPin(env, ledger.environmentPin, identity)) {
+      return reply("unverified", "Select the original account and cloud environment, then repeat the stop command.");
+    }
+    const run = findRun(remote, receipt.routineId, saved.runId);
+    if (run?.id !== saved.runId || !run?.session_id || (saved.sessionId && run.session_id !== saved.sessionId)) {
+      return reply("unverified", "The provider did not confirm the saved run and session. Repeat the stop command to read it again.");
+    }
+    saved.sessionId = run.session_id;
+    const state = claudeRunState(run);
+    if (CANCELLED.has(state.status) && !["running", "working", "active", "in_progress"].includes(run.worker_status?.toLowerCase())) {
+      const evidence = reply("cancelled", "The provider confirmed cancellation.");
+      writeAtomic(selected + ".stop.json", evidence);
+      return evidence;
+    }
+    if (TERMINAL.has(state.status) && !CANCELLED.has(state.status)) return reply(state.status, "The provider reports that the run ended. Its validation evidence is preserved.");
+    return reply("stop-unconfirmed", `Open session ${saved.sessionId} in the provider, stop it there, then run this command again to verify its end state.`);
+  } catch (error) {
+    return reply("unverified", `Provider readback failed (${redactedLine(redactSecrets(error.message)).slice(0, 250)}). Repeat the stop command to verify the session.`);
+  }
+}
+
 /** The routine ledger, an adoption of the standing routine, a retirement, or a `get` proof pass over queued removals. */
 export async function routinesCommand({ adopt, retire, confirm, worktree, home = os.homedir(), remote = cliRemote(worktree), stderr, accountIdentity } = {}) {
   if (adopt) await adoptStanding({ home, remote, id: adopt,
@@ -1030,6 +1077,7 @@ async function main(argv) {
     return followupValidation(raw, values["session-id"], values.message);
   }
   if (action === "retire-uncreated") return retireUncreatedDispatch(raw, { confirm: values.confirm === true, remote: cliRemote(raw.worktree) });
+  if (action === "stop" && raw.commit !== undefined) return stopValidation(raw, { sessionId: values["session-id"] });
   if (action === "abandon" && raw.commit !== undefined) return abandonValidation(raw, { confirm: values.confirm === true });
   if (action === "record-evidence") {
     if (!values["evidence-file"]) throw new Error("--evidence-file <json> is required");
@@ -1086,7 +1134,7 @@ async function main(argv) {
     const branchCleanup = cleanImportedResultBranch(request, readReceipt(request.worktree, request.ticket));
     return branchCleanup ? { ...ready, branchCleanup } : ready;
   }
-  throw new Error("action must be brief, dispatch, poll, import, import-from-git, complete-from-commit, followup, ready, validate, publish-workflow-receipt, abandon, retire-uncreated, routines or check");
+  throw new Error("action must be brief, dispatch, poll, import, import-from-git, complete-from-commit, followup, ready, validate, publish-workflow-receipt, stop, abandon, retire-uncreated, routines or check");
 }
 
 /** Resolve caller-safe commands or immutable, repository-owned workflow lane recipes. */
@@ -1236,7 +1284,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
   const finish = legacyArtifact
     ? [
       `The full eval result must exist at \`${artifact.path}\`. It is the only tracked file this validation may change. Refuse if it is missing, malformed JSON, or named auth.json.`,
-      `Run \`git add -- ${artifact.path}\`, commit only that file with message \`chore(vibe): record cloud eval result\`, then push \`HEAD:refs/heads/${artifact.branch}\`. Record the result commit and \`shasum -a 256 ${artifact.path}\`.`,
+      `Run \`git add -- ${artifact.path}\`, commit only that file with subject \`chore(vibe): record cloud eval result\` and trailer \`Vibe-Publication: ${requestKey}\`, then push \`HEAD:refs/heads/${artifact.branch}\`. Record the result commit and \`shasum -a 256 ${artifact.path}\`.`,
       "After that commit, run `git status --porcelain`; it must be empty.",
     ]
     : outcomeArtifact(request) ? [] : ["Change no files. Do not edit, create or delete a tracked file, commit or push. After the lanes, run `git status --porcelain` and keep its lines."];
@@ -1271,7 +1319,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
 }
 
 /** Bind the worker's last result line to the requested commit and lanes; refuse any changed file. */
-export function parseValidationResult(text, request, {managedHost = false, outcomeTransport, requestKey = sha256(JSON.stringify(request)), artifactReader=readValidationArtifact, sessionId, hostSha = null} = {}) {
+export function parseValidationResult(text, request, {managedHost = false, outcomeTransport, requestKey = sha256(JSON.stringify(request)), artifactReader=readValidationArtifact, sessionId, hostSha = null, legacyRecovery} = {}) {
   const resolved = validationLanes(request);
   const expected = request.resultArtifact && !outcomeArtifact(request) ? "eval-artifact" : MACHINE_OUTCOMES;
   if (outcomeTransport !== undefined && outcomeTransport !== expected) throw new Error("saved validation transport differs from the request; result refused");
@@ -1298,7 +1346,26 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   let result = machine;
   if (!result) {
     try { result = validationReportSummary(text); }
-    catch (error) { if (error.code === "MISSING_VALIDATION_REPORT") return withoutReport(missingMachine ?? error); throw error; }
+    catch (error) {
+      if (error.code !== "MISSING_VALIDATION_REPORT") throw error;
+      if (legacyRecovery && expected === "eval-artifact" && request.resultArtifact?.branch === legacyRecovery.branch) {
+        try {
+          const { result: _payload, ...artifact } = artifactReader(request, { ...request.resultArtifact }, { requestKey, legacyRecovery });
+          const report = validationReportLanes(text, { laneCount: resolved.lanes.length }, request.commit, resolved.lanes.length, advise);
+          const lanes = resolved.lanes.map((lane, index) => {
+            const outcome = reportedLane(lane, report.lanes[index], true, index, managedHost, advise);
+            return managedHost ? outcome : { ...outcome, passed: false, verification: "unverified" };
+          });
+          const complete = lanes.every(lane => lane.verification !== "unverified");
+          return { commit: request.commit, branch: request.branch, repository: request.repository, hostSha, artifact,
+            recoveredPublication: true, ...(complete ? {} : { verification: "unverified", partial: true }),
+            passed: complete && lanes.every(lane => lane.passed), lanes };
+        } catch (failure) {
+          if (failure.code !== MISSING_RESULT_BRANCH) throw failure;
+        }
+      }
+      return withoutReport(missingMachine ?? error);
+    }
   }
   if (result?.commit !== request.commit) throw new Error(`cloud validation ran commit ${result?.commit}, not the requested ${request.commit}; result refused`);
   const unproven = provenanceProblem(result.provenance, { repository: requireRepository(request), commit: request.commit });
@@ -1414,7 +1481,14 @@ function reportedLane(lane, reported, structured, index, managedHost, advise) {
   if (streamsMissing) advise(`cloud validation lane ${lane.name} has no private stream receipt`);
   const verification = incomplete || streamsMissing ? { verification: "unverified",
     verificationReason: incomplete ? "incomplete outcome evidence" : "missing private stream receipt" } : {};
-  const evidence = { ...privateStreamEvidence(reported.privateStreams, index), ...tails, ...(tail ? { tail } : {}), ...(diagnosis ? { diagnosis } : {}) };
+  const elapsedSeconds = reported.timeout?.elapsedSeconds ?? reported.seconds;
+  const budgetSeconds = reported.timeout?.budgetSeconds ?? reported.timeoutBudgetSeconds;
+  const measurement = reported.exitCode === 124 && diagnosis?.startsWith("ETIMEDOUT:")
+    ? { code: "CLOUD_HOST_LANE_TIMEOUT", reason: diagnosis,
+      ...(Number.isSafeInteger(elapsedSeconds) && elapsedSeconds >= 0 ? { elapsedSeconds } : {}),
+      ...(Number.isSafeInteger(budgetSeconds) && budgetSeconds > 0 ? { budgetSeconds } : {}) }
+    : null;
+  const evidence = { ...(measurement ? { timeout: measurement, measurements: "incomplete" } : {}), ...privateStreamEvidence(reported.privateStreams, index), ...tails, ...(tail ? { tail } : {}), ...(diagnosis ? { diagnosis } : {}) };
   if (!Number.isInteger(reported.exitCode)) {
     const notRun = clean(reported.notRun, [0, DIAGNOSIS_CHARS]) || "the worker reported no exit code";
     return { name: lane.name, command: lane.command, exitCode: null, passed: false, notRun, ...verification, ...evidence };
@@ -1423,7 +1497,7 @@ function reportedLane(lane, reported, structured, index, managedHost, advise) {
 }
 
 /** Fetch and verify the result-only child commit, then return its complete JSON payload. */
-export function readValidationArtifact(request, artifact, { run = runCommand, gitRead = git, requestKey } = {}) {
+export function readValidationArtifact(request, artifact, { run = runCommand, gitRead = git, requestKey, legacyRecovery } = {}) {
   const ref = `refs/vibe/cloud-validation/${sha256(`${request.commit}:${artifact.branch}`)}`;
   const fetched = run("git", ["-C", request.worktree, "fetch", "--force", "origin", `refs/heads/${artifact.branch}:${ref}`], { cwd: request.worktree, timeout: COMMAND_MS });
   if (fetched.status !== 0) {
@@ -1436,7 +1510,8 @@ export function readValidationArtifact(request, artifact, { run = runCommand, gi
   }
   const commit = gitRead(request.worktree, ["rev-parse", ref]);
   const machine = outcomeArtifact(request);
-  const discover = machine && artifact.commit === undefined && artifact.sha256 === undefined;
+  const recoverLegacy = !machine && legacyRecovery?.branch === artifact.branch && /^[a-f0-9]{64}$/.test(requestKey ?? "");
+  const discover = (machine || recoverLegacy) && artifact.commit === undefined && artifact.sha256 === undefined;
   if ((!discover && commit !== artifact.commit) || gitRead(request.worktree, ["rev-parse", `${commit}^`]) !== request.commit) {
     throw new Error("cloud validation result commit is not the requested commit's direct child");
   }
@@ -1452,6 +1527,16 @@ export function readValidationArtifact(request, artifact, { run = runCommand, gi
     published = diff[1];
     const blob = /^100644 blob [a-f0-9]{40}\t([^\0]+)\0$/.exec(gitRead(request.worktree, ["ls-tree", "-z", commit, "--", published]));
     if (blob?.[1] !== published) throw new Error("result artifact needs one direct parent and a regular JSON file");
+  } else if (recoverLegacy) {
+    const parents = gitRead(request.worktree, ["rev-list", "--parents", "-n", "1", commit]);
+    const diff = gitRead(request.worktree, ["diff-tree", "--no-commit-id", "--no-renames", "--name-status", "-r", "-z", commit]);
+    const blob = gitRead(request.worktree, ["ls-tree", "-z", commit, "--", published]);
+    const message = gitRead(request.worktree, ["show", "-s", "--format=%B", commit]);
+    const expected = `chore(vibe): record cloud eval result\n\nVibe-Publication: ${requestKey}`;
+    const legacy = !legacyRecovery.keyed && message === "chore(vibe): record cloud eval result";
+    if (parents !== `${commit} ${request.commit}` || diff !== `A\0${published}\0` ||
+        !blob.endsWith(`\t${published}\0`) || !/^100644 blob [a-f0-9]{40}\t/.test(blob) ||
+        (!legacy && message !== expected)) throw new Error("cloud eval artifact does not match the recorded publication identity");
   } else {
     const files = gitRead(request.worktree, ["diff-tree", "--no-commit-id", "--name-only", "-r", commit]).split("\n").filter(Boolean);
     if (files.length !== 1 || files[0] !== published) throw new Error("cloud validation result commit changes files outside the requested artifact");
@@ -1608,9 +1693,10 @@ function validationAttempt(request, lanes, state, env, key = sha256(JSON.stringi
     const identity = receipt?.runId ?? receipt?.taskId ?? receipt?.startedAt;
     const attempt = { key, file, selected, receipt };
     if (receipt?.requestDigest !== key || !identity || (sessionId && receipt.sessionId === sessionId)) return { ...attempt, previous };
+    const recoverLegacy = receipt.resultArtifact && !outcomeArtifact(receipt) && !receipt.legacyRecoveryRead && receipt.status === "completed";
     const retry = existsSync(selected + ".abandoned") || receipt.abandonedAt || (TERMINAL.has(receipt.status) && receipt.status !== "completed")
-      || receipt.missingPublication || receipt.validationReport?.retryIncomplete
-      || (receipt.validationReport?.passed === false && receipt.validationReport.verification !== "unverified");
+      || (receipt.missingPublication && !recoverLegacy) || receipt.validationReport?.retryIncomplete
+      || (receipt.validationReport?.passed === false && receipt.validationReport.verification !== "unverified" && !receipt.validationReport.recoveredPublication);
     if (!retry) return { ...attempt, previous };
     previous = attempt;
     const cause = receipt.missingPublication ? "unpublishedRun" : CANCELLED.has(receipt.status) ? "canceledRun" : "retryRun";
@@ -1624,6 +1710,11 @@ async function reopenPartialValidation(file, digest) {
     const receipt = regularJson(file);
     if (receipt.requestDigest !== digest || receipt.status !== "completed" || !receipt.sessionId) return false;
     const { validationReport, ...rest } = receipt;
+    if (validationReport?.recoveredPublication) return false;
+    if (receipt.missingPublication && validationReport && receipt.resultArtifact && !outcomeArtifact(receipt) && !receipt.legacyRecoveryRead) {
+      writeAtomic(file, { ...rest, completionConfirmed: true, previousValidationReport: validationReport });
+      return true;
+    }
     if (receipt.missingPublication || validationReport?.retryIncomplete) return true;
     if (!validationReport) return Boolean(receipt.previousValidationReport);
     if (receipt.previousValidationReport || validationReport.verification !== "unverified") return false;
@@ -1841,11 +1932,12 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, s
 }
 
 /** Bound the update while it holds the shared routine lock and save failures separately from accepted runs. */
-function validationLaunchTransport(remote, { file, requestDigest, commit, environmentId, maxWallMs, retryCommand }) {
+function validationLaunchTransport(remote, { file, requestDigest, commit, environmentId, maxWallMs, retryCommand, payloadNotice }) {
   return (action, payload, options) => {
     if (action !== "update") return remote(action, payload, options);
     const bytes = Buffer.byteLength(JSON.stringify({ action, ...payload }));
     const timeout = Math.min(maxWallMs, Math.max(COMMAND_MS, bytes * VALIDATION_UPDATE_MS_PER_BYTE));
+    payloadNotice?.(bytes, timeout);
     try { return remote(action, payload, { ...options, timeout, retryTimeouts: false }); }
     catch (error) {
       if (error?.code !== CloudCallError.Timeout) throw error;
@@ -1862,6 +1954,18 @@ function validationLaunchTransport(remote, { file, requestDigest, commit, enviro
       throw Object.assign(new Error(`${context} Failure receipt: ${receipt}`, { cause: error }), { code });
     }
   };
+}
+
+/** Direct lane metadata is advisory. The actual host plan supplies its batch budget. */
+export function directLaneRouting(request, budgetMinutes) {
+  if (request.laneSource) return [];
+  return request.lanes.flatMap(({ name, expectedMinutes, intent }) => {
+    const overBudget = Number.isFinite(expectedMinutes) && expectedMinutes > budgetMinutes;
+    if (!overBudget && !(intent === "database-measurement" && !(expectedMinutes > 0 && expectedMinutes <= budgetMinutes))) return [];
+    const workload = overBudget ? `expects ${expectedMinutes} min` : "has an unbounded database measurement";
+    return [{ code: "CLOUD_MEASUREMENT_ROUTE", found: `lane ${name} ${workload}; the cloud budget is ${budgetMinutes} min`,
+      suggest: "use fleet.sh <orchDir> remote slot heavy and retain the workload manifest and cost receipt" }];
+  });
 }
 
 /** Start (or resume) a Claude cloud session on the commit, poll it, and return results bound to that commit. */
@@ -1951,10 +2055,19 @@ async function validateCommitResult(request, options) {
     };
     return portableRevisions;
   };
+  const preflightArgv = (host, portableHost) => {
+    if (!host && !portableHost) return;
+    for (const advisory of cloudHostArgvAdvisories(lanes, { managed: Boolean(host), bootstrap: host?.bootstrap })) {
+      if (advised.has(`${advisory.code}\0${advisory.found}`)) continue;
+      advise(advisory);
+      warnings.push(`${advisory.code}: ${advisory.found}. ${advisory.suggest}.`);
+    }
+  };
   if (!existsSync(selected)) {
     const host = admission();
     const revisions = verifyPortable(host);
     const runner = host ?? revisions.portableHost;
+    preflightArgv(host, revisions.portableHost);
     if (runner?.batch === false && request.lanes.length > 1) {
       report(`${HOST_BATCH_UNAVAILABLE}: runtimeTool ${host?.tool.commit ?? runner.commit} lacks HOST_BATCH_PROTOCOL = 1. Running one requested lane per session.`);
       return runSplitValidation(request, options);
@@ -1968,9 +2081,14 @@ async function validateCommitResult(request, options) {
     : `${command} <same request file>`;
   const refreshed = receipt && (receipt.validationReport?.verification === "unverified" || receipt.previousValidationReport)
     ? await reopenPartialValidation(selected, digest) : false;
+  let fallback, launchPayload;
   const launchRemote = validationLaunchTransport(remote, { file: selected, requestDigest: digest, commit: request.commit,
     environmentId: env.id, maxWallMs: request.maxWallMs ?? DEFAULT_WALL_MS,
-    retryCommand: `${command} <same request file>` });
+    retryCommand: `${command} <same request file>`, payloadNotice: (bytes, timeoutMs) => {
+      if (!fallback) return;
+      launchPayload = { bytes, timeoutMs, fallback };
+      report(`CLOUD_EMBEDDED_TOOLING: update is ${bytes} bytes (timeout ${timeoutMs} ms). ${fallback}.`);
+    } });
   const resume = `${requestFile ? `run ${resumeCommand}` : `run the same ${command} again`}; its receipt ${selected} resumes this poll`;
   const readPoll = (receipt, deadline) => validationPollReader(receipt, routed, { remote, resume, sleep, now, deadline });
   const result = executeCloudValidation({ file, digest, originalRequestDigest: digest !== original ? original : undefined,
@@ -1983,21 +2101,33 @@ async function validateCommitResult(request, options) {
       }
       const managedHost = admission();
       const revisions = verifyPortable(managedHost);
+      preflightArgv(managedHost, revisions.portableHost);
       const hostSha = managedHost?.tool.commit ?? revisions.portableHost?.commit ?? null;
       const hostIdentity = { hostSha, ...(revisions.portableHost && !hostSha ? { hostSourceSha256: revisions.portableHost.sha256 } : {}) };
       const outcomeTransport=routed.resultArtifact && !outcomeArtifact(routed) ? "eval-artifact" : MACHINE_OUTCOMES;
       const proof = request.cloudProof ? prepareCloudcheckProof({ worktree: request.worktree, commit: request.commit, key: digest, gitDir: path.dirname(file), git: proofGit }) : null;
       const subject = proof ? { ...routed, branch: proof.branch } : routed;
       const seconds = recordedLaneSeconds(file, env, ledger().environmentPin?.accountUuid ?? pool?.accountUuid, lanes, laneKeys);
+      const host = managedHost ?? revisions.portableHost;
+      const batches = hostLaneBatches(lanes, seconds);
+      const checkpointed = batches.length > 1 || batches[0]?.length > 1 || (batches.length > 0 && host?.recoverInterrupted);
+      for (const advisory of directLaneRouting(routed, (checkpointed ? HOST_BATCH_MS : HOST_TIMEOUT) / 60_000)) {
+        advise(advisory);
+        warnings.push(`${advisory.code}: ${advisory.found}. ${advisory.suggest}.`);
+      }
+      const embeddedHost = usesPortableHost(routed, lanes, managedHost) && !revisions.portableHost?.commit;
+      const embeddedReporter = !routed.laneSource && outcomeTransport === MACHINE_OUTCOMES &&
+        (!managedHost || managedHost.reporter === false) && !revisions.portableReporterCommit;
+      fallback = [embeddedHost && "no verified commit-pinned host runner", embeddedReporter && "no verified commit-pinned outcome reporter"].filter(Boolean).join(" and ");
       const brief = validationBrief(routed, managedHost, proof?.branch, digest, seconds, revisions);
       const started = await retryValidationLaunch(async () => {
         await sweepRemovals({ home, remote, worktree: request.worktree, executor, account: currentAccount,
           pool, environment: env, ...(stderr ? { stderr } : {}) });
         return startClaude({ ...subject, connectorAllowlist: [] }, brief, { remote: launchRemote, home,
-          account: currentAccount, pool, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport,...hostIdentity}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
+          account: currentAccount, pool, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport,...hostIdentity,...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {})}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
       },
       { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, report });
-      return { ...started, ...hostIdentity, outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(proof ? {proof} : {}) };
+      return { ...started, ...hostIdentity, ...(launchPayload ? { launchPayload } : {}), outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {}), ...(proof ? {proof} : {}) };
     },
     async poll(started, noteSession) {
       for (const checkpoint of started.laneProgress ?? []) progress.set(checkpoint.name, checkpoint);
@@ -2032,17 +2162,20 @@ async function validateCommitResult(request, options) {
         throw new Error("the provider returned an incomplete log during validation refresh");
       }
       const text = logText(log);
+      if (finished.resultArtifact && !outcomeArtifact(finished)) finished.legacyRecoveryRead = true;
       for (const checkpoint of finished.laneProgress ?? []) progress.set(checkpoint.name, checkpoint);
       const checkpoints = observeProgress(text);
       if (checkpoints.length) finished.laneProgress = checkpoints;
       try {
         const parsed = parseValidationResult(text, finished.proof ? { ...routed, branch: finished.proof.branch } : routed,
           { managedHost: finished.managedHost, outcomeTransport: finished.outcomeTransport, requestKey: digest, artifactReader,
-            sessionId: finished.sessionId, hostSha: finished.hostSha });
+            sessionId: finished.sessionId, hostSha: finished.hostSha,
+            legacyRecovery: finished.resultArtifact && { branch: finished.resultArtifact.branch, keyed: finished.keyedPublication } });
         if (parsed.missingPublication) finished.missingPublication = true;
+        if (parsed.recoveredPublication) delete finished.missingPublication;
         if (parsed.verification === "unverified") {
           if (checkpoints.length) parsed.laneProgress = checkpoints;
-          if (finished.previousValidationReport && !parsed.missingPublication) {
+          if (finished.previousValidationReport && !parsed.missingPublication && !parsed.recoveredPublication) {
             if (PERMISSION_DENIAL.test(text)) throw unpublishedResult(new Error("the validation report remains incomplete"), text);
             parsed.retryIncomplete = true;
           }

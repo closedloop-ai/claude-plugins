@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { CLAUDE_ENV_VAR, checkCloudSetup, CloudSetupError, createRefusal, resolveClaudeEnvironment } from './cloud-environment.mjs';
+import { measureE2eIdentity } from './cloud-e2e-identity.mjs';
 import { confirmCloudEnvironment } from './cloud-validation-environment.mjs';
 import { pollTask, remoteTrigger, startClaude } from './cloud-worker.mjs';
 import { readLedger } from './cloud-routines.mjs';
@@ -197,7 +198,7 @@ test('the setup check reports each environment and API result with its fix, and 
   const standing = { id: 'trig_a' };
   const recorded = { get: () => ({ trigger: used.data[0] }) };
   const gone = { get: () => { throw httpError(404); }, list: () => used };
-  const ok = checkCloudSetup({ claudeEnvironment: REQUEST_ENV }, { remote: fakeRemote(recorded).remote, standing, env: { FLEET_HOME: fleetHome(t) } });
+  const ok = checkCloudSetup({ claudeEnvironment: REQUEST_ENV }, { remote: fakeRemote(recorded).remote, standing, env: { FLEET_HOME: fleetHome(t) }, identityRecipe: null });
   assert.equal(ok.ok, false, "an account-free routine read cannot prove the lane tools");
   assert.deepEqual(ok.checks.map(({ check, ok: passed }) => [check, passed]), [['environment', true], ['api', true], ['environment-setup', null], ['environment-use', true], ['github', null], ['lane-tools', false], ['chrome-account', null], ['environment-lifecycle', null]]);
   assert.match(ok.checks.at(-1).detail, /Archive state is unverified/);
@@ -371,4 +372,32 @@ test('G9: a routine ledger that cannot be read is its own failed check, never "n
   assert.ok(result.checks.some((entry) => entry.check === 'ledger' && entry.ok === false && entry.detail === problem));
   assert.equal(result.checks.some((entry) => /no vibe cloud worker routine is recorded/.test(entry.detail)), false);
   assert.deepEqual(calls, []);
+});
+
+test('cloud check reports key presence only from a fresh matching hosted identity measurement', (t) => {
+  const home = fleetHome(t);
+  const account = { uuid: '11111111-1111-4111-8111-111111111111', organizationUuid: '22222222-2222-4222-8222-222222222222' };
+  const environmentPin = { accountUuid: account.uuid, organizationUuid: account.organizationUuid, environmentId: REQUEST_ENV };
+  const recipe = { identityKey: 'FIXTURE_PASSWORD', containerIdentity: ['FIXTURE_CLERK_KEY', { name: 'FIXTURE_OPTIONAL', required: false }] };
+  const tool = { commit: 'a'.repeat(40), ref: 'refs/heads/tooling' };
+  const remote = fakeRemote({ list: () => ({ data: [{ id: 'routine', job_config: { ccr: { environment_id: REQUEST_ENV } } }] }) }).remote;
+  const request = { claudeEnvironment: REQUEST_ENV };
+  const read = (identityRecipe = recipe) => checkCloudSetup(request, {
+    home, env: { FLEET_HOME: home, FIXTURE_CLERK_KEY: 'local-only' }, remote, account, environmentPin, identityRecipe,
+  }).checks.find(row => row.check === 'web-e2e-identity');
+  const record = (at) => {
+    const checks = { workspace: true, nonRoot: true, ports: true, chromium: true, gitUtc: true };
+    const e2eIdentity = measureE2eIdentity(recipe, { FIXTURE_PASSWORD: 'hosted-private', FIXTURE_CLERK_KEY: '' });
+    assert.equal(confirmCloudEnvironment({ home, pin: environmentPin, environmentId: REQUEST_ENV, tool, sessionId: 'session-hosted',
+      completed: true, now: at, outcome: { name: 'cloud-capabilities', exitCode: 0,
+        stdoutTail: 'CLOUD_HOST_RUNTIME ' + JSON.stringify({ commit: tool.commit, checks, e2eIdentity }) } }), true);
+  };
+  assert.deepEqual(read().presence, { FIXTURE_CLERK_KEY: null, FIXTURE_PASSWORD: null });
+  record(Date.now());
+  const known = read();
+  assert.deepEqual(known.presence, { FIXTURE_CLERK_KEY: false, FIXTURE_PASSWORD: true });
+  assert.doesNotMatch(JSON.stringify(known), /local-only|hosted-private|FIXTURE_OPTIONAL/);
+  assert.deepEqual(read({ identityKey: 'FIXTURE_PASSWORD' }).presence, { FIXTURE_PASSWORD: null });
+  record(Date.now() - 9 * 60 * 60_000);
+  assert.deepEqual(read().presence, { FIXTURE_CLERK_KEY: null, FIXTURE_PASSWORD: null });
 });

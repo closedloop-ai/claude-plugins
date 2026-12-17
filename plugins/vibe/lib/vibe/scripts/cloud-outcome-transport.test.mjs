@@ -995,3 +995,64 @@ test("ISS-15038 validate picks a fresh outcomes artifact itself when the resolve
   assert.match(lsRemote[0].join(" "), new RegExp(`^ls-remote --refs origin refs/heads/vibe-validation-results/${commit.slice(0, 12)}-[a-f0-9]{12}$`));
   assert.match(brief, /builds, pushes and verifies the result-only child commit on the authorized fresh branch/);
 });
+
+
+test("a production-scale seed timeout preserves the host budget, elapsed time and partial output", async () => {
+  const { encodeOutcomes, outcomeLine, MACHINE_OUTCOMES, DIAGNOSTIC_LABEL } = await import("./cloud-outcome-artifact.mjs");
+  const { HOST_BATCH_MS } = await import("./cloud-host-lifecycle.mjs");
+  const request = { ...subject, lanes: [{ name: "production-scale-seed", command: "node --test seed.test.mjs", intent: "database-measurement" }] };
+  const key = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+  const stream = { bytes: 0, sha256: "a".repeat(64) };
+  const budget = HOST_BATCH_MS / 1000;
+  assert.equal(budget, 1_500);
+  const encoded = encodeOutcomes({ key, commit: request.commit, host: "worker", repository: request.repository,
+    directory: "/tmp/vibe-lane-results-aaaaaa", lanes: [
+      { exitCode: 124, timeoutSeconds: 1_501, timeoutBudgetSeconds: budget, privateStreams: { stdout: stream, stderr: stream } },
+    ] });
+  const fakeCredential = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+  const diagnostic = JSON.stringify({ lane0: ["Seeding 147,000 sessions and 8,206,762 token events", `CLOUD_HOST_LANE_TIMEOUT ${fakeCredential}`] });
+  const result = parseValidationResult(outcomeLine(encoded) + "\n" + DIAGNOSTIC_LABEL + " " + diagnostic, request, { outcomeTransport: MACHINE_OUTCOMES });
+  assert.equal(result.passed, false);
+  const [lane] = result.lanes;
+  assert.equal(lane.exitCode, 124);
+  assert.deepEqual(lane.timeout, { code: "CLOUD_HOST_LANE_TIMEOUT", elapsedSeconds: 1_501, budgetSeconds: 1_500,
+    reason: "ETIMEDOUT: the host ended the lane process group" });
+  assert.match(lane.stdoutTail, /147,000 sessions and 8,206,762 token events/);
+  assert.equal(lane.measurements, "incomplete");
+  assert.match(lane.stderrTail, /CLOUD_HOST_LANE_TIMEOUT/);
+  assert.ok(!JSON.stringify(result).includes(fakeCredential));
+});
+
+
+test("transports the measured lane actor Node major without using a setup-shell guess", async () => {
+  const { decodeOutcomes, encodeOutcomes } = await import("./cloud-outcome-artifact.mjs");
+  const key = "a".repeat(64);
+  const repository = "example/widgets";
+  const stream = { bytes: 0, sha256: "b".repeat(64) };
+  const encoded = encodeOutcomes({ key, commit, repository, host: "worker", probe: 0,
+    directory: "/tmp/vibe-lane-results-aaaaaa", lanes: [{ exitCode: 78, nodeMajor: 22, checks: { node24: false },
+      privateStreams: { stdout: stream, stderr: stream } }] });
+  const result = decodeOutcomes(encoded, { key, commit, repository, names: ["cloud-capabilities"], probe: 0 });
+  assert.match(result.lanes[0].stdoutTail, /"nodeMajor":22/);
+  assert.match(result.lanes[0].stdoutTail, /"node24":false/);
+});
+
+test("the capability wire record carries identity presence without reserving any additional bytes", async () => {
+  const { decodeOutcomes, encodeOutcomes } = await import("./cloud-outcome-artifact.mjs");
+  const { measureE2eIdentity } = await import("./cloud-e2e-identity.mjs");
+  const recipe = { identityKey: "FIXTURE_REQUIRED", containerIdentity: ["FIXTURE_KEY"] };
+  const e2eIdentity = measureE2eIdentity(recipe, { FIXTURE_REQUIRED: "fixture secret" });
+  const key = "a".repeat(64), repository = "example/widgets";
+  const checks = Object.fromEntries(["workspace", "nonRoot", "ports", "chromium", "gitUtc", "controlNamespace", "chromium1254",
+    "docker", "dockerBootstrap", "display", "zsh", "uv", "python313", "node24", "pnpm"].map(name => [name, true]));
+  const capabilities = Object.fromEntries(["defaultDaemon", "defaultHello", "vfsDaemon", "vfsHello", "compose", "electronVersion", "electronWindow"].map(name => [name, "YES"]));
+  const stream = { bytes: 0, sha256: "b".repeat(64) };
+  const lane = { exitCode: 0, checks, capabilities, nodeMajor: 24, privateStreams: { stdout: stream, stderr: stream } };
+  const spec = { key, commit, repository, host: "worker", probe: 0, directory: "/tmp/vibe-lane-results-aaaaaa" };
+  const record = encodeOutcomes({ ...spec, lanes: [{ ...lane, e2eIdentity }] });
+  assert.equal(record.length, encodeOutcomes({ ...spec, lanes: [lane] }).length);
+  const [decoded] = decodeOutcomes(record, { ...spec, names: ["cloud-capabilities"] }).lanes;
+  assert.match(decoded.stdoutTail, /"nodeMajor":24/);
+  assert.ok(decoded.stdoutTail.includes(JSON.stringify(e2eIdentity)));
+  assert.doesNotMatch(JSON.stringify(decoded), /fixture secret/);
+});

@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
-import { admitCloudEnvironment, cloudHostInstruction, confirmCloudEnvironment, describeCloudLanes, verifyCloudHostProtocol } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-environment.mjs";
+import { admitCloudEnvironment, cloudHostArgvAdvisories, cloudHostInstruction, confirmCloudEnvironment, describeCloudLanes, verifyCloudHostProtocol } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-environment.mjs";
 import { runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { validateCommit, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
 import { ledgerPath, readLedger } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-routines.mjs";
@@ -38,13 +38,14 @@ test("declared host protocols admit current tooling and each missing marker has 
   const host = readFileSync(new URL("./cloud-validation-host.mjs", import.meta.url), "utf8");
   const web = [{ name: "smoke", command: "pnpm e2e:containerized -- --grep @smoke" }];
   const inspect = (lanes, absent) => {
-    const { modules, reporterModules, ...protocol } = verifyCloudHostProtocol(TOOL, lanes, { reporter: { files: ["cloud-outcome-writer.mjs"] },
+    const { modules, reporterModules, bootstrap, ...protocol } = verifyCloudHostProtocol(TOOL, lanes, { reporter: { files: ["cloud-outcome-writer.mjs"] },
       read(file) {
         if (file.endsWith("/cloud-validation-host.mjs")) return host.replace(`export const ${absent} = 1;`, "");
         if (file.endsWith("/provider/provider.json")) return readFileSync(new URL("../../../../vibe-closedloop/provider/provider.json", import.meta.url), "utf8");
         return readFileSync(new URL(path.basename(file), import.meta.url), "utf8");
       } });
     assert.ok(modules.includes("file-tail.mjs"));
+    assert.equal(bootstrap, installedProviders()[0].contract.data.recipes.bootstrap.command);
     assert.equal(Boolean(reporterModules?.includes("cloud-outcome-writer.mjs")), protocol.reporter);
     return protocol;
   };
@@ -546,4 +547,38 @@ test("ISS-15850 exact validation receipt digest and live account identity still 
   await assert.rejects(executeCloudValidation({ ...args, currentAccount: () => PIN, ledger: () => ({
     environmentPin: !reads++ ? PIN : { ...PIN, accountUuid: "b0b01111-1111-4111-a111-111111111111" },
   }) }), /account, organization or environment identity changed/);
+});
+
+test("falling back reports why the committed bootstrap cannot run before contacting the provider", async (t) => {
+  const f = makeHome("cloud-bootstrap-argv-");
+  t.after(f.cleanup);
+  const worktree = path.join(f.root, "checkout");
+  const repository = "closedloop-ai/claude-plugins";
+  const bootstrap = installedProviders()[0].contract.data.recipes.bootstrap.command;
+  makeCheckout({ ...f, checkout: worktree, remoteUrl: `https://github.com/${repository}.git`, files: {
+    "pnpm-workspace.yaml": 'packages: ["packages/*"]\n',
+    ".closedloop-ai/vibe-recipes.json": JSON.stringify({ provider: installedProviders()[0].contract.name }),
+    [bootstrap.replace(/^\.\//, "")]: "#!/bin/sh\nexit 0\n",
+  } });
+  const request = { worktree, commit: git(worktree, ["rev-parse", "HEAD"], f.home), branch: "proof",
+    provider: "claude", model: "fixture-model", repository, claudeEnvironment: ENV,
+    lanes: [{ name: "unit", command: "node --test unit.test.mjs" }] };
+  const messages = [];
+  const lanes = validationLanes(request).lanes;
+  assert.equal(lanes[0].name, "setup:repo-bootstrap");
+  const managed = admitCloudEnvironment(lanes, { home: f.home, tool: TOOL });
+  assert.equal(managed.tool.commit, TOOL.commit);
+  assert.deepEqual(cloudHostArgvAdvisories(lanes, { managed: true, bootstrap }), []);
+  const instructions = cloudHostInstruction(managed, { lanes, commit: request.commit });
+  assert.match(instructions, /provider\.json/);
+  assert.ok(instructions.includes(JSON.stringify(bootstrap)));
+  const warning = cloudHostArgvAdvisories(lanes)[0];
+  assert.match(warning.found, /setup:repo-bootstrap rejected word .* entry point must be on the runner's allowlist/);
+  assert.ok(warning.found.includes(bootstrap));
+  assert.match(warning.suggest, /managed runner/);
+  await assert.rejects(() => validateCommit(request, { home: f.home, stderr: line => messages.push(line), remote(action) {
+    assert.equal(action, "create");
+    assert.ok(messages.some(line => line.includes(warning.found) && line.includes(warning.suggest)));
+    return {};
+  } }), /RemoteTrigger create returned no routine id/);
 });
