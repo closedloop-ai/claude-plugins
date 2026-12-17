@@ -1303,11 +1303,15 @@ export function validationWorkflowWarnings(request) {
   });
 }
 
-/** Check a validation-only request; Codex Cloud returns no task report to bind lane results to. */
+/** Check a validation-only request before either provider is contacted. */
 export function validateValidationRequest(request) {
   if (!request || typeof request !== "object") throw new Error("structured validation request is required");
-  if (request.provider === "codex") throw new Error("cloud validation refused: Codex Cloud returns no task report, so lane results cannot be bound to the commit; use provider claude");
-  if (request.provider !== "claude") throw new Error("provider must be claude or codex");
+  if (!["claude", "codex"].includes(request.provider)) throw new Error("provider must be claude or codex");
+  if (request.provider === "codex") {
+    codexEnvironment(request);
+    if (request.resultArtifact !== undefined || request.cloudProof !== undefined || request.mainSync !== undefined)
+      throw new Error("Codex cloud validation returns inline outcomes and cannot push result or proof branches");
+  }
   if (request.repository !== undefined) resolveRepository(request.repository, null);
   if (typeof request.branch !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(request.branch) || request.branch.includes("..") || request.branch.endsWith("/")) throw new Error("a pushed branch name is required");
   if (!/^[0-9a-f]{40}$/.test(request.commit ?? "")) throw new Error("a full 40-character commit SHA is required");
@@ -1338,13 +1342,18 @@ export function validateValidationRequest(request) {
 
 const ordinaryLane = lane => !lane.capabilityProbe && !lane.cloudFrozen && !lane.cloudE2E && !lane.prerequisite && !lane.mainSync;
 const usesPortableHost = (request, lanes, managedHost) => !request.laneSource && !managedHost &&
-  lanes.some(lane => ordinaryLane(lane) && !syntaxOnlyLane(lane.command));
+  lanes.some(lane => (request.provider === "codex" && lane.capabilityProbe) ||
+    (ordinaryLane(lane) && !syntaxOnlyLane(lane.command)));
 
 /** The validation-only brief: exact checkout, install, lanes, no changes, one bound result line. */
 export function validationBrief(raw, managedHost = null, provedBranch = null, requestKey = sha256(JSON.stringify(raw)), laneSeconds, { portableHost, portableReporterCommit } = {}) {
   validateValidationRequest(raw);
   const request = withRepository(raw);
   const resolved = validationLanes(request);
+  if (request.provider === "codex") {
+    request.tree = git(request.worktree, ["rev-parse", `${request.commit}^{tree}`]);
+    requireOutcomeCapacity(resolved.lanes, null);
+  }
   if (resolved.lanes.some(isManagedWebLane) && (!managedHost || (request.resultArtifact && !outcomeArtifact(request)))) {
     throw new Error("CLOUD_E2E_UNAVAILABLE: containerized web E2E requires the managed lane runner and machine outcome evidence");
   }
@@ -1360,7 +1369,8 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     resolved.lanes.some(lane => lane.cloudE2E && !lane.containerPnpm) &&
     resolved.lanes.every(lane => lane.prerequisite || lane.cloudE2E && !lane.containerPnpm);
   const portable = usesPortableHost(request, resolved.lanes, managedHost);
-  if (portable && resolved.lanes.some(lane => !lane.prerequisite && !ordinaryLane(lane))) {
+  if (portable && resolved.lanes.some(lane => !lane.prerequisite && !ordinaryLane(lane)
+      && !(request.provider === "codex" && lane.capabilityProbe))) {
     throw new Error("Submit portable tests separately from cloud E2E, frozen and capability lanes.");
   }
   const host = portable && (portableHost ?? verifyPortableHost(subject, resolved.lanes,
@@ -1382,7 +1392,9 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     `Validation only. Repository: ${requireRepository(request)}. Branch: ${branch}. Commit: ${request.commit}.`,
     `Check out the exact commit: run \`git fetch origin refs/heads/${branch}\`, then \`git checkout --detach ${request.commit}\`, then confirm \`git rev-parse HEAD\` prints ${request.commit}. If it does not, run no lane and report the commit you have.`,
     ...(request.batch ? [`Fetch the named base commit using \`git fetch --no-tags origin ${request.batch.base.commit}\` before runner setup.`] : []),
-    `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
+    request.provider === "codex"
+      ? `Require git rev-parse HEAD^{tree} to print ${request.tree} before starting any lane. Return the reporter's complete outcome and diagnostic lines verbatim in your final answer, without code fences or a summary. If setup or the environment refuses, return its exact error instead.`
+      : `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
     ...(managedHost || compact || portable ? [] : [installInstruction(request)]),
     desktop ? null : (mainSync ? cloudMainSyncInstruction(mainSync) : null) ?? compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact || !attachedReporter ? null : hostReporter(subject, resolved.lanes, requestKey), key: requestKey, laneSeconds })
       : "Run each lane once, in order, from the repository root, and record its exit code. A failing lane does not stop the others:\n" + resolved.lanes.map((lane) => `- ${lane.name}: ${lane.cloudFrozen ?? lane.cloudE2E ?? lane.command}`).join("\n")),
@@ -1451,7 +1463,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       }) };
   };
   let machine;
-  try { machine=readOutcomeReport(text,request,{key:requestKey,commit:request.commit,repository:requireRepository(request),names:resolved.lanes.map(l=>l.name),combined:outcomeTransport===MACHINE_OUTCOMES && !managedHost?resolved.lanes.flatMap((l,i)=>l.containerPnpm?[i]:[]):[],probe:resolved.lanes.findIndex(l=>l.capabilityProbe),frozen:resolved.lanes.flatMap((l,i)=>l.cloudFrozen?[i]:[])},artifactReader); }
+  try { machine=readOutcomeReport(text,request,{key:requestKey,commit:request.commit,tree:request.provider === "codex" ? request.tree : undefined,repository:requireRepository(request),names:resolved.lanes.map(l=>l.name),combined:outcomeTransport===MACHINE_OUTCOMES && !managedHost?resolved.lanes.flatMap((l,i)=>l.containerPnpm?[i]:[]):[],probe:resolved.lanes.findIndex(l=>l.capabilityProbe),frozen:resolved.lanes.flatMap((l,i)=>l.cloudFrozen?[i]:[])},artifactReader); }
   catch (error) {
     if (error.code !== MISSING_RESULT_BRANCH) throw error;
     if (error.missingPublication) return withoutReport(error);
@@ -1506,9 +1518,14 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       result.stdoutTail=measuredProbeTranscript(raw.stdoutTail,request.commit);
     withCarriedFailures(result,{probe:lane.capabilityProbe===true,index,sources:lane.capabilityProbe?[raw?.stdoutTail,text]:[text],redact:redactSecrets});
     const diagnostic = machine?.diagnostics?.["lane" + index];
-    if (diagnostic && !result.passed) {
-      result.stdoutTail ||= diagnostic[0];
-      result.stderrTail ||= diagnostic[1];
+    if (diagnostic && (!result.passed || request.provider === "codex")) {
+      if (request.provider === "codex" && result.passed) {
+        result.stdoutTail = [result.stdoutTail, diagnostic[0]].filter(Boolean).join("\n");
+        result.stderrTail = diagnostic[1];
+      } else {
+        result.stdoutTail ||= diagnostic[0];
+        result.stderrTail ||= diagnostic[1];
+      }
     }
     const failures = machine?.testFailures?.["lane" + index];
     if (failures && !result.passed) result.testFailures = failures;
@@ -2087,14 +2104,14 @@ export function directLaneRouting(request, budgetMinutes) {
   });
 }
 
-/** Start (or resume) a Claude cloud session on the commit, poll it, and return results bound to that commit. */
+/** Return provider-specific execution results through the shared validation report and ledger. */
 export async function validateCommit(request, options = {}) {
   const { program } = options;
   const command = "cloud-worker.mjs validate";
   const commit = request.commit;
   try {
     let candidate = request;
-    if (options.rerun) {
+    if (options.rerun && request.provider !== "codex") {
       const validated = withRepository(request);
       const { lanes } = validationLanes(validated);
       const attempt = validationAttempt(request, lanes, readLedger(options.home ?? os.homedir()),
@@ -2109,7 +2126,8 @@ export async function validateCommit(request, options = {}) {
         options = { ...options, rerun: false, requestFile: undefined };
       }
     }
-    const result = await validateCommitResult(candidate, options);
+    const result = await (candidate.provider === "codex"
+      ? validateCodexCommit(candidate, options) : validateCommitResult(candidate, options));
     if (program) {
       const lanes = result.lanes ?? [];
       recordRun(program, { id: result.sessionId ? runIdentity("cloud", result.sessionId) : undefined,
@@ -2123,6 +2141,47 @@ export async function validateCommit(request, options = {}) {
       findings: redactedLine(error.message), report: { error: redactedLine(error.message), code: error.code } });
     throw error;
   }
+}
+
+/** The synchronous transport has no polling or routine reservation, but uses the same exact-request receipt. */
+async function validateCodexCommit(request, { launchCodex = startCodex, rerun = false } = {}) {
+  validateValidationRequest(request);
+  if (rerun) throw new Error("Codex cloud validation does not automatically retry a finished request");
+  const repository = verifyRepository(request.worktree, request.repository);
+  const tree = git(request.worktree, ["rev-parse", `${request.commit}^{tree}`]);
+  const subject = { ...request, repository, tree };
+  const digest = sha256(JSON.stringify(subject));
+  const file = validationReceiptPath(request, digest);
+  const { lanes } = validationLanes(subject);
+  const laneKeys = lanes.map(({ command }) => validationCommandKey(command));
+  const identities = { requestDigest: digest, commit: request.commit, tree, laneKeys, environmentId: codexEnvironment(request) };
+  const save = (receipt) => writeAtomic(file, { ...receipt, ...identities });
+  return withValidationReportLock(file, async () => {
+    let receipt = existsSync(file) ? regularJson(file) : null;
+    if (receipt && (receipt.requestDigest !== digest || receipt.provider !== "codex" || receipt.tree !== tree))
+      throw new Error("saved Codex cloud validation receipt differs from the exact request");
+    if (receipt?.validationReport) return receipt.validationReport;
+    if (!receipt) {
+      receipt = await launchCodex({ ...subject, baseCommit: request.commit },
+        validationBrief(subject, null, null, digest), { recordDispatch: save });
+      save(receipt);
+    }
+    if (!receipt.completionConfirmed || receipt.status !== "completed")
+      throw new Error(`Codex cloud validation ${receipt.status}: ${receipt.failureDetail ?? "no completed turn was recorded"}`);
+    let report;
+    try {
+      report = parseValidationResult(receipt.finalMessage, subject, { requestKey: digest, outcomeTransport: MACHINE_OUTCOMES,
+        sessionId: receipt.sessionId });
+      if (!report.provenance || report.verification === "unverified")
+        throw new Error("the final message contained no complete request-bound lane record");
+    } catch (error) {
+      throw new Error(`Codex cloud validation result refused: ${error.message}\n${redactedLine(receipt.finalMessage || "(empty)", true)}`);
+    }
+    const validationReport = { ...report, provider: "codex", environmentId: identities.environmentId, tree,
+      sessionId: receipt.sessionId, wallMs: receipt.wallMs, receipt: file };
+    save({ ...receipt, validationReport });
+    return validationReport;
+  });
 }
 
 async function validateCommitResult(request, options) {

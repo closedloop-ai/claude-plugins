@@ -47,6 +47,7 @@ import {
   outcomeArtifactTarget,
   outcomeDiagnosticValue,
   outcomeLine,
+  inlineOutcomeChecksum,
   requireOutcomeCapacity,
   ARTIFACT_MARKER,
   OUTCOME_LOG_LIMIT,
@@ -293,8 +294,11 @@ function playwrightEvidence(file, secrets) {
 /** Read only fixed private stream files and carry bounded, redacted diagnostics from failed lanes. */
 export function machineOutcomes(spec, directory) {
   let failures = "";
+  const codex = spec.provider === "codex";
+  // The local caller accepts this transport only after its configured cloud task completes.
   if (
-    process.env.CLAUDE_CODE_REMOTE !== "true" ||
+    (codex ? !/^[0-9a-f]{40}$/.test(spec.tree ?? "") || git("rev-parse", "HEAD^{tree}") !== spec.tree
+      : process.env.CLAUDE_CODE_REMOTE !== "true") ||
     git("rev-parse", "HEAD") !== spec.commit ||
     githubRepository(git("remote", "get-url", "origin"))?.toLowerCase() !== spec.repository.toLowerCase()
   )
@@ -335,7 +339,7 @@ export function machineOutcomes(spec, directory) {
     records.push(rec);
     const timedOut = rec.exitCode === 124 && rec.diagnosis?.startsWith("ETIMEDOUT:") && Number.isSafeInteger(rec.seconds) && rec.seconds >= 0;
     const evidence = { exitCode: rec.exitCode, diagnosis: rec.diagnosis, privateStreams: {}, ...(timedOut ? { timeoutSeconds: rec.seconds, timeoutBudgetSeconds: rec.timeoutBudgetSeconds } : {}) };
-    const capture = index !== spec.probe && rec.exitCode !== 0
+    const capture = codex || index !== spec.probe && rec.exitCode !== 0
       ? [...secrets, ...Object.values(e2eIdentityEnvironment(spec.identity?.[index] ?? []))
         .flatMap(value => value.split(/[\r\n]+/)).filter(Boolean)].sort((a, b) => b.length - a.length) : null;
     const tails = {};
@@ -517,7 +521,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const detail = inline && diagnosticLine(diagnostics, budget, { attached: true });
       // Keep ordinary lane excerpts on the required result line. Probe and preflight failures keep their existing line.
       const record = [line, detail, publication].filter(Boolean).join(" ");
-      process.stdout.write([record, tests, failures, window].filter(Boolean).join("\n") + "\n");
+      const checksum = spec.provider === "codex" ? inlineOutcomeChecksum(encoded, spec.tree) : null;
+      process.stdout.write([record, checksum, tests, failures, window].filter(Boolean).join("\n") + "\n");
     }
   } catch (e) {
     process.stderr.write(outcomeErrorMessage(e) + "\n");

@@ -608,7 +608,7 @@ export function encodeOutcomes({ key, commit, host, repository, directory, lanes
   return bytes.toString("base64");
 }
 /** Decode only fixed-width machine output. Per-session paths and lane names derive from the trusted request and a validated locator. */
-export function decodeOutcomes(encoded, { key, commit, repository, names, probe, frozen = [], combined = [] }) {
+export function decodeOutcomes(encoded, { key, commit, tree, repository, names, probe, frozen = [], combined = [] }) {
   if (
     typeof encoded !== "string" ||
     !names.length ||
@@ -707,12 +707,19 @@ export function decodeOutcomes(encoded, { key, commit, repository, names, probe,
   });
   return {
     commit,
-    provenance: { host: "sha256-" + host, remote: "true", origin: "https://github.com/" + repository, commit },
+    provenance: { host: "sha256-" + host, remote: "true", origin: "https://github.com/" + repository, commit,
+      ...(tree ? { gitTree: tree } : {}) },
     status: [],
     lanes,
   };
 }
 export const outcomeLine = (encoded) => MARKER + encoded;
+const CHECKSUM_MARKER = "VIBE_OUTCOMES_SHA256 ";
+
+/** Bind the transport's final message to the inline outcome bytes and their requested tree. */
+export function inlineOutcomeChecksum(encoded, tree) {
+  return CHECKSUM_MARKER + createHash("sha256").update(tree + "\n" + encoded).digest("hex");
+}
 
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -848,6 +855,11 @@ export function readOutcomeReport(log, request, context, artifactReader) {
   } else {
     encoded = inlineOutcome(log, context);
     if (!encoded) return null;
+    if (request.provider === "codex") {
+      const checksums = log.split(/\r?\n/).map(line => line.trim()).filter(line => line.startsWith(CHECKSUM_MARKER));
+      if (!/^[a-f0-9]{40}$/.test(context.tree ?? "") || checksums.length !== 1 ||
+          checksums[0] !== inlineOutcomeChecksum(encoded, context.tree)) fail("inline outcome checksum or tree differs");
+    }
   }
   return { ...decodeOutcomes(encoded, context), diagnostics: readDiagnosticLine(log, encoded),
     testFailures: readInlineTestFailures(log, encoded), failureWindows: readInlineFailureWindows(log, encoded) };

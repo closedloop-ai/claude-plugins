@@ -4,6 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.185
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.184. The count excludes the generated edition.
+
+#### Added
+
+- ISS-16118: Validate lanes with a second hosted provider and return checksummed outcomes, capability measurements and failure excerpts for the requested commit and tree.
+
 ### vibe v1.1.184
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.182. The count excludes the generated edition.
