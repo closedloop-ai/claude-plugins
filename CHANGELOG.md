@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
-- ISS-16093: Record repository source-gate outcomes for the exact ready head, including hosted runs. Show failure lines and warn when preflight cannot find a result for that head.
+- ISS-16093: Record repository source-gate outcomes for the exact ready head, including hosted runs. Show failure lines and warn when preflight cannot match the commit, tree and diff hashes.
 - ISS-16096: Accept measured DDL and deploy-time migration evidence. Show the write-blocking duration for non-concurrent index builds.
 
 ### vibe v1.1.176

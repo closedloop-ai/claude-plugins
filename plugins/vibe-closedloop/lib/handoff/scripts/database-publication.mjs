@@ -71,13 +71,16 @@ export function databasePublicationProblems({ worktree, git = localGit(worktree)
     return { ...comparison, evidence: null, problems: [`read the workload manifest and cost evidence from the worktree's ${DATABASE_EVIDENCE_FILE}: ${error.message}`] };
   }
   const result = checkDatabaseChange({ comparison, git, workload: evidence.workload, cost: evidence.cost, requiredFlag: policy.flag });
-  const problems = result.costProblems.length
-    ? costOverride({ result, evidence, git, binding, program, bodyText, verifyReply, policy, worktree })
+  const advisories = result.advisories ?? [];
+  const costProblems = result.costProblems.filter(problem => !advisories.includes(problem));
+  const problems = costProblems.length ? costOverride({ result: { ...result, costProblems }, evidence, git, binding, program, bodyText, verifyReply, policy, worktree })
     : result.problems;
-  if (problems.length && result.costProblems.length) problems.push(...result.costProblems);
+  if (costProblems.length) problems.push(...(problems.length ? costProblems : []), ...advisories);
   const reviewed = createHash("sha256").update(JSON.stringify([comparison.base, comparison.head, evidence.workload, evidence.cost])).digest("hex");
   return { ...comparison, evidence, reviewFinding: `database-evidence-${reviewed}`,
-    notApplicable: result.notApplicable, ...(result.costApplicability !== undefined ? { costApplicability: result.costApplicability } : {}),
+    notApplicable: result.notApplicable, ...(advisories.length ? { advisories } : {}),
+    ...(result.indexWriteBlocking ? { indexWriteBlocking: result.indexWriteBlocking } : {}),
+    ...(result.costApplicability !== undefined ? { costApplicability: result.costApplicability } : {}),
     ...(program ? { program } : {}), problems };
 }
 
@@ -115,8 +118,11 @@ function fixFor(problem) {
   if (/workload manifest|vibe-database-evidence/i.test(problem)) {
     return "Update workload in vibe-database-evidence.json with the required caller and benchmark coverage. Add the measured cost evidence there for this comparison.";
   }
-  if (/cost receipt|unmeasured|EXPLAIN and timing/i.test(problem)) {
-    return "Run the repository benchmark for the listed statements on the production-scale seed. Record EXPLAIN and timings from both commits and both flag states.";
+  if (/DDL evidence/i.test(problem)) {
+    return "Measure apply time, lock mode, table rewrites and blocked writes on the production-scale seed.";
+  }
+  if (/cost receipt|unmeasured|EXPLAIN and timing|timing and lockMode/i.test(problem)) {
+    return "Run the repository benchmark and record the evidence required for each statement and applicable cell.";
   }
   if (/review/i.test(problem)) {
     return "Supply the database team member’s receipt for the selected commit and evidence.";
@@ -135,12 +141,14 @@ function reviewReport(result, problems, action, values, receipt) {
   ].map(shellQuote).join(" ");
   const findings = problems.map(problem => ({
     id: `database-check-${createHash("sha256").update(problem).digest("hex").slice(0, 12)}`,
-    blocking: true,
+    blocking: !result.advisories?.includes(problem),
     evidence: problem,
     fix: fixFor(problem),
     fixCommand: command,
   }));
-  return { ...result, status: findings.length ? "blocking-review-findings" : result.changes.length ? "clear" : "not-required", findings };
+  const status = findings.some(finding => finding.blocking) ? "blocking-review-findings"
+    : findings.length ? "advisory-review-findings" : result.changes.length ? "clear" : "not-required";
+  return { ...result, status, findings };
 }
 
 function runCli(argv) {
