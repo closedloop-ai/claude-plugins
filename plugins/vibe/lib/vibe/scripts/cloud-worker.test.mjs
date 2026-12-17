@@ -74,6 +74,13 @@ test('AC-6 runs selected integration files with the pinned setup and without the
   const command = run + ' a.test.ts b.test.ts';
   const request = { ...validationRequest(worktree), commit,
     lanes: [{ name: 'selected-integration', command, databaseSetup: { script, run, verdict } }] };
+  const unrestricted = `pg_virtualenv bash -c '${command}; ${verdict}'`;
+  for (const lane of [{ name: 'free-form', command: unrestricted },
+    { ...request.lanes[0], command: unrestricted }]) {
+    assert.throws(() => validateValidationRequest({ ...request, lanes: [lane] }),
+      /each lane needs a name and a documented check entry point without shell control/);
+  }
+  assert.doesNotThrow(() => validateValidationRequest(request));
   writeFileSync(path.join(worktree, script), 'exit 96\n');
   const [lane] = validationLanes(request).lanes;
   assert.equal(lane.databaseWarning, undefined);
