@@ -1068,7 +1068,8 @@ test('heavy and medium slots check the executing host memory before launch', { t
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root,
     'MAX_DOCKER_VM_MEMORY_PERCENT=80\nREMOTE_MAX_DOCKER_VM_MEMORY_PERCENT=70\n'));
   const bin = join(f.root, 'bin');
-  const settingsDir = join(f.bound.HOME, 'Library', 'Group Containers', 'group.com.docker');
+  const home = join(f.root, 'vm-settings-home');
+  const settingsDir = join(home, 'Library', 'Group Containers', 'group.com.docker');
   mkdirSync(settingsDir, { recursive: true });
   const settings = join(settingsDir, 'settings-store.json');
   const vmLimit = '{"memoryMiB":24576}\n';
@@ -1099,7 +1100,7 @@ test('heavy and medium slots check the executing host memory before launch', { t
   })) writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
   const run = (where, slot, pressure, compressed) => f.run(
     [where, 'slot', slot, 'writer', f.root, 'echo', 'ran'],
-    { TEST_PRESSURE: pressure, TEST_COMPRESSED: compressed, TEST_VM: where },
+    { HOME: home, TEST_PRESSURE: pressure, TEST_COMPRESSED: compressed, TEST_VM: where },
   );
   for (const where of ['local', 'remote']) {
     for (const slot of ['heavy', 'medium']) {
