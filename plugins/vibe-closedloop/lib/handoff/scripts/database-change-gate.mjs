@@ -115,6 +115,7 @@ function version(git, commit) {
   };
   return {
     read, signature, reaches,
+    hasFile: file => files().get(file)?.mode.startsWith("100"),
     entryPoint(file, statement) {
       const entry = files().get(file);
       if (!entry?.mode.startsWith("100")) return null;
@@ -176,8 +177,11 @@ const sameRevision = (record, comparison) => record?.base === comparison.base &&
 const duplicates = values => new Set(values).size !== values.length;
 const entryFile = caller => posix.normalize(caller.entryPoint.trim().split(/[:#]/, 1)[0]);
 const traceable = file => SOURCE.test(file) && !TEST.test(file);
+const deployTime = caller => caller.kind === "migration";
+const migrationPath = file => nonempty(file) && /\.sql$/i.test(file) && posix.normalize(file) === file &&
+  !file.split("/").some(part => !part || part === "." || part === "..");
 
-function workloadProblems(workload, comparison, git) {
+function workloadProblems(workload, comparison, git, advisories) {
   if (!sameRevision(workload, comparison)) return ["workload manifest is missing or does not match the selected base and head"];
   if (!nonempty(workload.databaseOwner) || !Array.isArray(workload.statements) || !workload.statements.length) {
     return ["workload manifest needs a named database owner and statement inventory"];
@@ -204,10 +208,21 @@ function workloadProblems(workload, comparison, git) {
       continue;
     }
     for (const caller of callers) {
-      if (!nonempty(caller?.id) || !nonempty(caller.entryPoint) || !["hot", "offline"].includes(caller.kind)
-          || !nonempty(caller.owner) || !nonempty(caller.evidence) || !number(caller.executionsPerMinute)
-          || !number(caller.rowsPerExecution) || !number(caller.concurrency)) {
-        problems.push(`${statement.id}: workload manifest caller needs entry point, hot/offline, evidence, owner and workload figures`);
+      if (!nonempty(caller?.id) || !nonempty(caller.owner) || !nonempty(caller.evidence)) {
+        problems.push(`${statement.id}: workload manifest caller needs an ID, owner and evidence`);
+        continue;
+      }
+      if (deployTime(caller)) {
+        if (!migrationPath(caller.migration) || !revisions[1].hasFile(caller.migration) || !nonempty(caller.runner)) {
+          const problem = `${statement.id}: workload manifest migration caller ${caller.id} needs a committed SQL migration and its deploy runner`;
+          problems.push(problem);
+          advisories.push(problem);
+        }
+        continue;
+      }
+      if (!nonempty(caller.entryPoint) || !["hot", "offline"].includes(caller.kind)
+          || !number(caller.executionsPerMinute) || !number(caller.rowsPerExecution) || !number(caller.concurrency)) {
+        problems.push(`${statement.id}: workload manifest caller needs entry point, hot/offline and workload figures`);
         continue;
       }
       if (caller.kind !== "offline") continue;
@@ -225,38 +240,67 @@ function workloadProblems(workload, comparison, git) {
 }
 
 const UTILITY = /^\s*(?:SET(?:\s+LOCAL)?|RESET|SHOW)\b[^;]*;?\s*$/i;
-const MAINTENANCE = /^\s*(?:ANALYZE|CREATE\s+STATISTICS|CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY)\b[^;]*;?\s*$/i;
+const MAINTENANCE = /^\s*(?:ANALYZE|CREATE\s+STATISTICS)\b[^;]*;?\s*$/i;
+const DDL = /^\s*(?:(?:CREATE|ALTER|DROP)\s+(?:(?:GLOBAL\s+|LOCAL\s+)?TEMP(?:ORARY)?\s+|UNLOGGED\s+|UNIQUE\s+|OR\s+REPLACE\s+)?(?:TABLE|INDEX|TYPE|SCHEMA|SEQUENCE|(?:MATERIALIZED\s+)?VIEW|DOMAIN|EXTENSION)|TRUNCATE)\b[^;]*;?\s*$/i;
+const BLOCKING_INDEX = /^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\b(?!\s+CONCURRENTLY\b)/i;
+const QUOTED_SQL = /'(?:''|[^'])*'|"(?:""|[^"])*"/g;
 
-/** Read a statement's single-line `sql` anchor: present at head, and whether any base file contains it. */
+/** Classify an anchored statement and check whether its SQL already exists on base. */
 function anchor(git, comparison, statement) {
   const text = statement.sql;
   if (!nonempty(text) || /[\r\n]/.test(text)) return {};
-  let head = "";
-  try { head = git("show", `${comparison.head}:${statement.file}`); } catch { /* A missing head file has no anchor. */ }
-  if (!head.includes(text)) return {};
+  const migrations = statement.callers.filter(deployTime).map(caller => caller.migration);
+  const files = migrations.length ? migrations : [statement.file];
+  const anchored = files.every(file => {
+    try {
+      const source = git("show", `${comparison.head}:${file}`);
+      return /\.sql$/i.test(file) ? source.split(/\r?\n/).some(line => line.trim() === text.trim()) : source.includes(text);
+    } catch { return false; }
+  });
+  if (!anchored) return {};
+  const sql = text.replace(QUOTED_SQL, "quoted").replace(/--.*$/, "");
+  const kind = DDL.test(sql) ? "ddl" : MAINTENANCE.test(sql) ? "maintenance" : UTILITY.test(sql) ? "utility" : "query";
+  let onBase = true;
   try { git("grep", "-F", "-q", "-e", text, comparison.base, "--"); }
   catch (error) {
     if (error.status !== 1) throw new Error("database gate could not search the base revision");
-    return { utility: UTILITY.test(text), maintenance: MAINTENANCE.test(text), onBase: false };
+    onBase = false;
   }
-  return { utility: UTILITY.test(text), maintenance: MAINTENANCE.test(text), onBase: true };
+  return { kind, blockingIndex: kind === "ddl" && BLOCKING_INDEX.test(sql), onBase };
+}
+
+/** A measured DDL cell names lock, rewrite and write contention independently of apply time. */
+function missingDdlFields(cell) {
+  return [
+    ...(!nonempty(cell?.lockMode) ? ["lockMode"] : []),
+    ...(typeof cell?.tableRewritten !== "boolean" ? ["tableRewritten"] : []),
+    ...(!number(cell?.writeBlockedMs) ? ["writeBlockedMs"] : []),
+  ];
 }
 
 /** Evaluate recorded measurements and explain cells that cannot run at a revision or flag state. */
-function costEvidence(cost, workload, comparison, requiredFlag, git) {
+function costEvidence(cost, workload, comparison, requiredFlag, git, advisories) {
   const measurements = Array.isArray(cost?.measurements) ? cost.measurements : [];
   const valid = sameRevision(cost, comparison) && nonempty(cost.seed) && cost.seedScale === "production"
     && nonempty(cost.seedEvidence) && nonempty(cost.run) && nonempty(cost.runEvidence) && nonempty(cost.flag)
     && (!requiredFlag || cost.flag === requiredFlag) && Array.isArray(cost.measurements);
   const problems = [];
   const notApplicable = [];
+  const indexWriteBlocking = [];
   const scheduledFiles = new Set(comparison.changes.filter(change => change.reason === "schedule changed").map(change => change.file));
   let baseRevision;
   for (const statement of workload.statements) {
     const { id, benchmark, file, callers } = statement;
     const offline = !LIVE_DB_PATH.test(file) && !scheduledFiles.has(file) && callers.every(caller => caller.kind === "offline");
-    const { utility = false, maintenance = false, onBase = true } = anchor(git, comparison, statement);
+    const { kind, blockingIndex, onBase = true } = anchor(git, comparison, statement);
+    if (!kind && callers.some(deployTime)) {
+      const problem = `${id}: identify the statement with a verbatim SQL line from the committed migration`;
+      problems.push(problem);
+      advisories.push(problem);
+      continue;
+    }
     const unreachedOnBase = statement.baseReachable === false && callers.every(caller => {
+      if (deployTime(caller)) return false;
       const entryPoint = entryFile(caller);
       baseRevision ??= version(git, comparison.base);
       return traceable(entryPoint) && !baseRevision.reaches(entryPoint, file);
@@ -274,17 +318,28 @@ function costEvidence(cost, workload, comparison, requiredFlag, git) {
           continue;
         }
         const cell = cells[0];
-        if (!valid || cells.length !== 1 || !sameRevision(cell, comparison) || cell.seed !== cost.seed || cell.run !== cost.run || cell.flag !== cost.flag
-            || cell.benchmark !== benchmark || !number(cell.elapsedMs) || cell.elapsedMs === 0
-            || (!utility && !(maintenance && nonempty(cell.lockMode))
-              && (!Array.isArray(cell.explain) || !nonempty(cell.explain[0]?.Plan?.["Node Type"])))) {
+        const measured = valid && cells.length === 1 && sameRevision(cell, comparison) &&
+          cell.seed === cost.seed && cell.run === cost.run && cell.flag === cost.flag &&
+          cell.benchmark === benchmark && number(cell.elapsedMs) && cell.elapsedMs > 0;
+        const ddlFields = kind === "ddl" ? missingDdlFields(cell) : [];
+        const complete = kind === "ddl" ? !ddlFields.length
+          : kind === "maintenance" ? nonempty(cell?.lockMode)
+          : kind === "utility" || nonempty(cell?.explain?.[0]?.Plan?.["Node Type"]) && Array.isArray(cell.explain);
+        if (!measured || !complete) {
           const reason = exempt && !cells.length ? `, or a non-empty ${exempt} reason` : "";
-          problems.push(`${id}: missing or stale ${version} flag ${flagState} ${maintenance ? "timing and lockMode" : "EXPLAIN and timing"}${reason}`);
+          const evidence = kind === "ddl" ? "DDL evidence (elapsedMs, lockMode, tableRewritten, writeBlockedMs)"
+            : kind === "maintenance" ? "timing and lockMode" : "EXPLAIN and timing";
+          const missing = ddlFields.length && cells.length === 1 ? `; missing or invalid ${ddlFields.join(", ")}` : "";
+          const problem = `${id}: missing or stale ${version} flag ${flagState} ${evidence}${reason}${missing}`;
+          problems.push(problem);
+          if (kind === "ddl") advisories.push(problem);
+        } else if (blockingIndex) {
+          indexWriteBlocking.push({ statement: id, version, flagState, writeBlockedMs: cell.writeBlockedMs });
         }
       }
     }
   }
-  return { problems, notApplicable };
+  return { problems, notApplicable, indexWriteBlocking };
 }
 
 /** Check the selected workload and report applicable measurement cells and documented omissions. */
@@ -292,10 +347,13 @@ export function checkDatabaseChange({ workload, cost, requiredFlag, comparison =
   comparison ??= classifyDatabaseChange(input);
   if (!comparison.changes.length) return { ...comparison, problems: [], costProblems: [] };
   const git = input.git ?? localGit(input.worktree);
-  const problems = workloadProblems(workload, comparison, git);
-  const measurements = problems.length ? { problems: [], notApplicable: [] } : costEvidence(cost, workload, comparison, requiredFlag, git);
+  const advisories = [];
+  const problems = workloadProblems(workload, comparison, git, advisories);
+  const measurements = problems.length ? { problems: [], notApplicable: [] } : costEvidence(cost, workload, comparison, requiredFlag, git, advisories);
   return { ...comparison, problems: [...problems, ...measurements.problems], costProblems: measurements.problems,
-    notApplicable: measurements.notApplicable, ...(cost?.applicability !== undefined ? { costApplicability: cost.applicability } : {}) };
+    ...(advisories.length ? { advisories } : {}),
+    notApplicable: measurements.notApplicable, ...(measurements.indexWriteBlocking?.length ? { indexWriteBlocking: measurements.indexWriteBlocking } : {}),
+    ...(cost?.applicability !== undefined ? { costApplicability: cost.applicability } : {}) };
 }
 
 /** Read one private database evidence file using the shared bounded, fingerprinting reader. */
