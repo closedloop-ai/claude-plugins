@@ -48,7 +48,7 @@ function fixture(t) {
   const bin = path.join(root, "bin");
   mkdirSync(bin);
   writeFileSync(path.join(bin, "pnpm"),
-    '#!/bin/sh\n[ "$1" = check:source-gates ] || exit 99\nexec node source-check.mjs\n', { mode: 0o755 });
+    '#!/bin/sh\nif [ "$1 $2 $3" = "exec biome check" ]; then exit 0; fi\n[ "$1" = check:source-gates ] || exit 99\nexec node source-check.mjs\n', { mode: 0o755 });
   const env = { ...isolatedVibeEnvironment(home), ...bindProvider(home),
     PATH: [bin, path.dirname(process.execPath), process.env.PATH].join(path.delimiter), LOCAL_HEAVY_BARRED: "0" };
   const run = (script, args, extraEnv = {}) => spawnSync(process.execPath,
@@ -88,7 +88,8 @@ test("preflight advises about missing or stale evidence and a dirty run cannot a
     assert.match(result.stderr, /No source-gate result for head/);
   };
   assertMissing();
-  const before = f.g("rev-parse", "HEAD");
+  writeFileSync(path.join(f.worktree, consumer), "export const fixtureReady = true;\n");
+  const before = f.commit("change fixture without a workspace import");
   const run = f.run(gate, []);
   assert.equal(run.status, 0, run.stderr);
   assert.equal(f.check().sourceGates.source.head, before);

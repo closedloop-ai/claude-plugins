@@ -622,8 +622,9 @@ not a design review, and never a question to the person.
 
 Log request, Owner/Rule, files, review, validation and overlap privately in the
 serial record turn. Update live scope, progress and backend facts under
-`ticket-template.md` without uploading plans. Disclose narrowed or CI-deferred
-checks in progress or handoff.
+`ticket-template.md` without uploading plans.
+Name any check narrowed or left for CI in the existing progress or handoff
+summary in plain words (`../skills/vibe/references/guardrails.md`, "Checks").
 
 ### Self-review before `DONE`
 
