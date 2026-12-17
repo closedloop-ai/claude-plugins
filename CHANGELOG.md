@@ -12,6 +12,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 - ISS-16052: Include directory-scanning guards in the targeted test list and explain their scope. Keep conventional generic guards with changes to tests in their project.
 - ISS-16051: Run edition generation, capped targeted checks, criterion reverts and instruction-word measurement from one cloud validation request. Edition preparation returns a checksummed patch. Large requests split into parallel hosted runs and retain a failure excerpt for each file. Queue busy shards within the request deadline and keep test discovery from overwriting the selected file.
+- ISS-16051: Let hosted batch tests fetch pinned release fixtures when the host checkout is shallow.
 
 ### vibe v1.1.176
 
