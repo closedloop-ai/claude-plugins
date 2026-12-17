@@ -105,15 +105,16 @@ export function parseCli(argv) {
   if (!COMMANDS.has(command)) throw new Error(`command must be one of: ${[...COMMANDS].join(', ')}`);
   if (!stateDir || !name || extra.length) throw new Error('expected <stateDir> <name>');
   if (!NAME_PATTERN.test(name)) throw new Error('name must be letters, digits, dot, dash or underscore');
-  if (['turn', 'steer', 'fresh'].includes(command)) {
+  const sendsBrief = ['turn', 'steer', 'fresh'].includes(command);
+  if (sendsBrief) {
     if (!values['prompt-file']) throw new Error(`${command} needs --prompt-file`);
   } else if (values['prompt-file'] !== undefined) throw new Error(`--prompt-file applies to turn, steer and fresh only`);
-  if (values.experiment !== undefined && !['turn', 'steer', 'fresh'].includes(command)) throw new Error('--experiment needs a writer brief');
+  if (values.experiment !== undefined && !sendsBrief) throw new Error('--experiment needs a writer brief');
   if (!['end', 'interrupt'].includes(command) && values['fleet-program'] !== undefined && values.experiment === undefined) {
     throw new Error('--fleet-program applies to end, interrupt or experiment dispatch only');
   }
   if ((command === 'interrupt') !== Boolean(values.incident)) throw new Error('interrupt requires --incident <id>');
-  if (!['turn', 'fresh'].includes(command) && values['fleet-context'] !== undefined) throw new Error('--fleet-context applies to turn and fresh only');
+  if (!sendsBrief && values['fleet-context'] !== undefined) throw new Error('--fleet-context applies to turn, steer and fresh only');
   if (command === 'end' && !END_REASONS.includes(values.reason)) throw new Error(`end needs --reason ${END_REASONS.join('|')}`);
   if (command === 'interrupt' && (!values.reason?.trim() || values.reason.length > 1000)) throw new Error('interrupt needs a nonempty --reason (at most 1000 characters)');
   if (!['end', 'interrupt'].includes(command) && values.reason !== undefined) throw new Error('--reason applies to end only or interrupt');
