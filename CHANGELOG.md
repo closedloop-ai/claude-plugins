@@ -13,7 +13,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - ISS-16052: Include directory-scanning guards in the targeted test list and explain their scope. Keep conventional generic guards with changes to tests in their project.
 - ISS-16051: Run edition generation, capped targeted checks, criterion reverts and instruction-word measurement from one cloud validation request. Edition preparation returns a checksummed patch. Large requests split into parallel hosted runs and retain a failure excerpt for each file. Queue busy shards within the request deadline and keep test discovery from overwriting the selected file.
 - ISS-16072: Look up cleanup verdicts for the branches on the owning host, retire clean worktrees of merged or closed pull requests, and report why each worktree was removed or kept.
-- ISS-16092: Reconcile the fleet knowledge ledgers before remote writer turns, preserve additions from both hosts, and report conflicting edits before launch.
+- ISS-16092: Reconcile the fleet knowledge ledgers before remote writer turns, preserve additions from both hosts, and report conflicting edits before launch. Regenerate the ClosedLoop edition with the combined fleet changes.
 
 ### vibe v1.1.177
 
