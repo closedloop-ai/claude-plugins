@@ -118,7 +118,7 @@ export function repositoryLaneReportProblems(report, worktree, commit) {
     if (report.matches.length !== lanes.length || report.matches.some((lane, index) => lane.name !== lanes[index].name || lane.command !== lanes[index].command
       || lane.mentionOnly !== undefined || lane.notRunReason !== undefined)) return ["workflow lane report must contain every exact workflow job/matrix recipe in declaration order"];
     return [];
-  } catch (error) { return [`workflow lane source could not be verified: ${error.message}`]; }
+  } catch (error) { return [`${source.path}: workflow lane source could not be verified: ${error.message}`]; }
 }
 
 /** One-time metadata migration only when base, freshly fetched target and candidate have the same sole regular workflow. */

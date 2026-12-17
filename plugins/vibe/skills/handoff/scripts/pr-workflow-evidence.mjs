@@ -37,15 +37,19 @@ export function workflowsAt(worktree, commit) {
  * that command on the tested commit, so no preparing step can stand in for the check; only an exact install is exempt.
  * A step that cannot run locally as written (it reads `${{ }}` expressions or the runner's files), or a job with no run
  * step, may instead carry a `not-run` row on the tested commit naming the command (or `<workflow> job <job>`) with its
- * reason, so the gap stays visible. The declared workflow lane source is checked lane by lane elsewhere.
+ * reason, so the gap stays visible. Report unreadable workflows separately from the checks other workflows require.
+ * The declared workflow lane source is checked lane by lane elsewhere.
  */
 export function pathWorkflowProblems(runsFile, changed, workflows, commit, options) {
   const declared = runsFile?.targetedInventory?.laneReport?.source?.path;
   const onCommit = [...(runsFile?.runs ?? []), ...(runsFile?.testRuns ?? [])].filter((run) => Boolean(commit) && run?.commit === commit);
   const ran = new Set(onCommit.filter(passedOrMainPreexisting).map((run) => run.command).filter(hasEvidenceText).map((command) => command.trim()));
   const leftNotRun = new Set(onCommit.filter((run) => run.status === "not-run" && hasEvidenceText(run.reason)).map((run) => run.command).filter(hasEvidenceText).map((command) => command.trim()));
-  return pathFilteredPullRequestWorkflows(workflows.filter((workflow) => workflow.path !== declared), changed, options)
-    .flatMap((workflow) => workflow.jobChecks.flatMap(({ job, command }) => {
+  return workflows.filter((file) => file.path !== declared).flatMap((file) => {
+    let matched;
+    try { matched = pathFilteredPullRequestWorkflows([file], changed, options); }
+    catch (error) { return [error.message]; }
+    return matched.flatMap((workflow) => workflow.jobChecks.flatMap(({ job, command }) => {
       const name = command ?? `${workflow.path} job ${job}`;
       if (command !== null && SETUP_COMMAND.test(command)) return [];
       if (ran.has(name) || ((command === null || RUNNER_BOUND.test(command)) && leftNotRun.has(name))) return [];
@@ -53,6 +57,7 @@ export function pathWorkflowProblems(runsFile, changed, workflows, commit, optio
       const relevance = options?.includeUnfiltered ? "can run on" : "runs on";
       return [`${workflow.path} job ${job} ${relevance} this pull request (changed paths: ${workflow.matchedFiles.slice(0, 3).join(", ")}); record ${how} on the tested commit for \`${name}\``];
     }));
+  });
 }
 
 /** Whether the evidence supplies a nonblank text field. */

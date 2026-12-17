@@ -14540,8 +14540,9 @@ var laneWorkflow = external_exports.object({
 }).strict();
 function workflowLaneDefinitions(source) {
   const document = (0, import_yaml2.parseDocument)(source, { uniqueKeys: true });
-  if (document.errors.length || document.warnings.length) throw new Error("invalid/unsupported workflow YAML");
-  const workflow2 = laneWorkflow.parse(document.toJS({ maxAliasCount: 0 }));
+  const diagnostic = document.errors[0] ?? document.warnings[0];
+  if (diagnostic) throw diagnostic;
+  const workflow2 = laneWorkflow.parse(document.toJS({ maxAliasCount: 100 }));
   const { jobs, ...globals } = workflow2;
   const canonical = (value) => {
     if (Array.isArray(value)) return value.map(canonical);
@@ -18640,22 +18641,21 @@ var workflow = external_exports.object({ on: external_exports.unknown(), jobs: e
 function pathFilteredPullRequestWorkflows(workflows, changedFiles, { includeUnfiltered = false } = {}) {
   const matched = [];
   for (const file of workflows) {
-    let parsed;
     try {
-      parsed = workflow.parse((0, import_yaml5.parse)(file.text, { maxAliasCount: 0 }));
+      const parsed = workflow.parse((0, import_yaml5.parse)(file.text, { maxAliasCount: 100 }));
+      for (const filter of pullRequestFilters(parsed.on)) {
+        const files = filteredFiles(filter, changedFiles) ?? (includeUnfiltered ? changedFiles : []);
+        if (files.length === 0) continue;
+        matched.push({
+          path: file.path,
+          matchedFiles: files,
+          commands: runCommands(parsed.jobs ?? {}),
+          jobChecks: jobChecks(parsed.jobs ?? {}, parsed.defaults?.run?.["working-directory"])
+        });
+        break;
+      }
     } catch (error) {
       throw new Error(`${file.path}: not a readable workflow (${error instanceof Error ? error.message : String(error)})`);
-    }
-    for (const filter of pullRequestFilters(parsed.on)) {
-      const files = filteredFiles(filter, changedFiles) ?? (includeUnfiltered ? changedFiles : []);
-      if (files.length === 0) continue;
-      matched.push({
-        path: file.path,
-        matchedFiles: files,
-        commands: runCommands(parsed.jobs ?? {}),
-        jobChecks: jobChecks(parsed.jobs ?? {}, parsed.defaults?.run?.["working-directory"])
-      });
-      break;
     }
   }
   return matched;

@@ -29,15 +29,17 @@ export function pathFilteredPullRequestWorkflows(workflows: { path: string; text
   { includeUnfiltered = false } = {}): PathFilteredWorkflow[] {
   const matched: PathFilteredWorkflow[] = [];
   for (const file of workflows) {
-    let parsed;
-    try { parsed = workflow.parse(parse(file.text, { maxAliasCount: 0 })); }
-    catch (error) { throw new Error(`${file.path}: not a readable workflow (${error instanceof Error ? error.message : String(error)})`); }
-    for (const filter of pullRequestFilters(parsed.on)) {
-      const files = filteredFiles(filter, changedFiles) ?? (includeUnfiltered ? changedFiles : []);
-      if (files.length === 0) continue;
-      matched.push({ path: file.path, matchedFiles: files, commands: runCommands(parsed.jobs ?? {}),
-        jobChecks: jobChecks(parsed.jobs ?? {}, parsed.defaults?.run?.["working-directory"]) });
-      break;
+    try {
+      const parsed = workflow.parse(parse(file.text, { maxAliasCount: 100 }));
+      for (const filter of pullRequestFilters(parsed.on)) {
+        const files = filteredFiles(filter, changedFiles) ?? (includeUnfiltered ? changedFiles : []);
+        if (files.length === 0) continue;
+        matched.push({ path: file.path, matchedFiles: files, commands: runCommands(parsed.jobs ?? {}),
+          jobChecks: jobChecks(parsed.jobs ?? {}, parsed.defaults?.run?.["working-directory"]) });
+        break;
+      }
+    } catch (error) {
+      throw new Error(`${file.path}: not a readable workflow (${error instanceof Error ? error.message : String(error)})`);
     }
   }
   return matched;
