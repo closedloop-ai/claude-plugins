@@ -4,10 +4,24 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { captureSessionProcessIdentities, ownership, processInfo, stopSessionProcesses } from "./session-processes.mjs";
+import { captureSessionProcessIdentities, desktopQaLaunchWarning, ownership, processInfo, stopSessionProcesses } from "./session-processes.mjs";
 import { git, makeCheckout, makeHome, runNode } from "./test-fixtures.mjs";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "vibe-sessions.mjs");
+
+test("desktop QA warns about an existing dev launch and recognizes the supported wrappers", (t) => {
+  const { root, cleanup } = makeHome("vibe-desktop-launch-warning-");
+  t.after(cleanup);
+  const rows = new Map([[2, { ppid: 1, command: "node scripts/dev-launch.mjs" }]]);
+  const deps = { list: () => rows, read: () => ({ cwd: root }) };
+  assert.match(desktopQaLaunchWarning(root, deps), /Desktop is running from a development launch/);
+  for (const command of ["pnpm --filter desktop vibe:profile launch --profile app", "pnpm control up desktop --mode e2e"]) {
+    rows.set(1, { ppid: 0, command });
+    assert.equal(desktopQaLaunchWarning(root, deps), null);
+  }
+  rows.delete(1);
+  assert.equal(desktopQaLaunchWarning(root, { ...deps, read: () => ({ cwd: path.dirname(root) }) }), null);
+});
 
 /**
  * A long-running node process whose command line names `marker`, started in `cwd` through a shell that exits at

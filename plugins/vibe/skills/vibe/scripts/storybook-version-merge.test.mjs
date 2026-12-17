@@ -26,6 +26,26 @@ test("bumps main's version by the session's own level", () => {
     "a session that also removed an entry is the writer's to resolve");
 });
 
+test("a Storybook release conflict preserves main's split history and inserts only the session entry", (t) => {
+  const older = "apps/storybook/stories/start-here-version-history-older.ts";
+  const baseEntry = entry("20.0.0", "base");
+  const mainEntry = entry("21.0.0", "main");
+  const sessionEntry = entry("20.1.0", "session");
+  const importLine = 'import { OLDER } from "./start-here-version-history-older";\n';
+  const currentHistory = (entries) => history(...entries).replace("\n];", "\n  ...OLDER,\n];");
+  const archived = history(baseEntry).replace("const RELEASES", "export const OLDER");
+  const merge = stagedMerge(t, "vibe-storybook-split-history-", {
+    base: { [VERSION_FILE]: pkg("20.0.0"), [HISTORY]: history(baseEntry) },
+    session: { [VERSION_FILE]: pkg("20.1.0"), [HISTORY]: history(sessionEntry, baseEntry) },
+    main: { [VERSION_FILE]: pkg("21.0.0"), [HISTORY]: importLine + currentHistory([mainEntry]), [older]: archived },
+  });
+  assert.equal(merge.result().status, 0);
+  assert.equal(readFileSync(path.join(merge.checkout, HISTORY), "utf8"),
+    importLine + currentHistory([entry("21.1.0", "session"), mainEntry]));
+  assert.equal(readFileSync(path.join(merge.checkout, older), "utf8"), archived);
+  assert.equal(merge.run(["diff", "--name-only", "--diff-filter=U"]), "");
+});
+
 test("a main sync that conflicts only on the Storybook release files settles itself (ISS-13321)", (t) => {
   const home = makeHome("vibe-storybook-version-merge-");
   t.after(home.cleanup);

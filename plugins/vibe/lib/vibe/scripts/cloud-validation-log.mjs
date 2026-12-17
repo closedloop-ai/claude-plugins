@@ -1,6 +1,37 @@
 import { redactSecrets } from "./cloud-redaction.mjs";
 
 export const HOST_BATCH_UNAVAILABLE = "CLOUD_HOST_BATCH_UNAVAILABLE";
+export const CLOUD_PERMISSION_DENIED = "CLOUD_PERMISSION_DENIED";
+
+const TOOL_EVENT = /^(?:\[[^\]\n]+\]\s+)?(tool_use|tool_result|assistant|user|result|env\[error\]):\s*/;
+const CLASSIFIER = /^(?:Permission for this action (?:has been denied|was denied by the Claude Code auto mode classifier)\. Reason:\s*|permission_denied\s+\S+\s+\[classifier\]:\s*|(?=\[Destructive or Unwanted Actions\]))/i;
+const TRUNCATED = /[…]|\[\+\d+ chars\]|\[truncated\]/i;
+
+/** Preserve whole redacted fields. Provider clipping or a field above the bound is reported explicitly. */
+function completeField(value) {
+  if (!value || TRUNCATED.test(value)) return null;
+  const safe = redactSecrets(value).trim();
+  return Buffer.byteLength(safe) <= 16 * 1024 ? safe : null;
+}
+
+/** Pair an explicit permission result with its immediately preceding tool call in the provider transcript. */
+export function permissionDenial(text) {
+  const entries = [];
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    const event = TOOL_EVENT.exec(line);
+    if (event) entries.push({ kind: event[1], text: line.slice(event[0].length) });
+    else if (entries.length) entries.at(-1).text += "\n" + line;
+    else if (line.trim()) entries.push({ kind: "tool_result", text: line });
+  }
+  for (const [index, entry] of entries.entries()) {
+    if (entry.kind !== "tool_result" || !CLASSIFIER.test(entry.text)) continue;
+    const input = entries[index - 1];
+    const command = input?.kind === "tool_use" ? /^(?:Bash\s+)([\s\S]+)$/i.exec(input.text)?.[1] : null;
+    return { command: completeField(command?.replace(/\s+\(timeout=\d+\)\s*$/, "").trim()),
+      classifierMessage: completeField(entry.text.trim()) };
+  }
+  return null;
+}
 
 /** Every string in a run log, whatever its shape, so the worker's final message can be found. */
 export function logText(value) {

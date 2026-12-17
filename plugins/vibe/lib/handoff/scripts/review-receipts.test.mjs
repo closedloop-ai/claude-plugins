@@ -371,7 +371,7 @@ test("AC-001 DT-12 R4 R5: stacked gate checks and stores one main identity", (t)
   assert.equal(JSON.parse(readFileSync(gatePath(worktree), "utf8")).main.oid, base);
   assert.equal(handoffGateProblem(worktree, { base: "parent", bodyFile: body }), null);
   git("update-ref", "refs/remotes/origin/main", mainSha);
-  assert.match(handoffGateProblem(worktree, { base: "parent", bodyFile: body }) ?? "", /stale for current main/);
+  assert.match(handoffGateProblem(worktree, { base: "parent", bodyFile: body }) ?? "", /does not merge cleanly with main/);
   git("switch", "-q", "-c", "clean-main", base);
   writeFileSync(path.join(worktree, "note-b.txt"), "main B\n");
   git("add", ".");
@@ -405,11 +405,11 @@ exit "$status"
   const oldPath = process.env.PATH;
   try {
     process.env.PATH = `${bin}:${oldPath}`;
-    assert.throws(() => recordHandoffGate({ worktree, base: "parent", body, runs, receipts }, { runScript: acceptedInventory }), /main.*moved/);
+    recordHandoffGate({ worktree, base: "parent", body, runs, receipts }, { runScript: acceptedInventory });
   } finally {
     process.env.PATH = oldPath;
   }
-  assert.equal(existsSync(gatePath(worktree)), false, "a moved main ref cannot leave a witness for an unchecked OID");
+  assert.equal(handoffGateProblem(worktree, { base: "parent", bodyFile: body }), null, "a compatible main move preserves the witness");
   git("update-ref", "-d", "refs/remotes/origin/main");
   assert.match(mergeabilityProblem(worktree, "parent") ?? "", /main/);
 });

@@ -8,6 +8,7 @@ import { sessionPlanEvidencePaths } from "../../vibe/scripts/session-plan.mjs";
 import { CARD_FILE, cardProblems } from "../../vibe/scripts/spec-card.mjs";
 import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { absoluteGitDir, sessionLiveTicket } from "../../../lib/vibe/scripts/session-record.mjs";
+import { parseRulingRecords } from "../../../lib/fleet-orchestrator/scripts/ruling-records.mjs";
 
 /**
  * Whether `text` names `file`, a literal repository-relative path, as a complete token. A disclosure is possible only
@@ -136,4 +137,22 @@ export function pathCitationAuthority(worktree, record, { requested, primaryBody
     // Missing, unreadable or partial private evidence grants no paths.
     return empty;
   }
+}
+
+/** Independently recorded human rulings can authorize an exact file action without a numbered criterion. */
+export function recordedFileRulings(worktree, record, files) {
+  const ticket = sessionLiveTicket(record ?? {});
+  const evidence = [];
+  if (!ticket || record.status !== "active") return { citations: [], evidence };
+  try {
+    const program = boundProgramRulingsFile(undefined, undefined, worktree);
+    if (!program) return { citations: [], evidence };
+    const rulings = parseRulingRecords(fingerprintedReader(evidence)(program), { includeDate: true }).records;
+    const citations = files.flatMap(file => rulings.filter(ruling =>
+      /^\d{4}-\d{2}-\d{2}$/.test(ruling.date ?? "") && namesFile(ruling.decision, file)).map(ruling => ({
+      path: file, ticket, text: ruling.decision, source: "ruling", criterion: `Ruling ${ruling.date}`,
+      disclosure: `Path authorization: \`${file}\` (Ruling ${ruling.date}).`,
+    })));
+    return { citations, evidence: citations.length ? evidence : [] };
+  } catch { return { citations: [], evidence: [] }; }
 }

@@ -1341,6 +1341,19 @@ test('fleet routes medium through the existing load check', TIMEOUT, (t) => {
   }
 });
 
+test('a medium slot with no optional arguments remains safe under Bash 3.2 nounset', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  if (HAS_MAC_BASH32) pinMacBash(f);
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const result = f.run(['local', 'slot', 'medium', 'writer', f.root, 'echo', 'ran'],
+    { FLEET_TEST_LOAD: '0', FLEET_TEST_CORES: '18' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'ran\n');
+  // Modern Bash tolerates empty arrays under nounset, so also pin the compatible expansion on Linux.
+  assert.doesNotMatch(readFileSync(FLEET, 'utf8'), /(?<!\+)"\$\{slot_args\[@\]\}"/);
+});
+
 test('fleet host status shows both tiers locally and remotely', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));

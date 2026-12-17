@@ -68,6 +68,34 @@ function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error?.code === "EPERM"; }
 }
 
+/** Check same-worktree Desktop launches without signalling or adopting any process. */
+export function desktopQaLaunchWarning(worktree, { list = desktopProcessRows, read = processInfo } = {}) {
+  const processes = list();
+  for (const [pid, process] of processes) {
+    if (!/\bdev-launch\.mjs\b|\bpnpm\b.*\bapps\/desktop\b.*\bdev\b/.test(process.command)) continue;
+    if (!ownershipWorktree(read(pid), worktree)) continue;
+    const visited = new Set();
+    let parent = process;
+    while (parent && !/\bvibe:profile\s+launch\b|\bvibe-profile\.[cm]?[jt]s\s+launch\b|\bcontrol\s+up\s+desktop\b.*--mode\s+e2e\b/.test(parent.command)) {
+      const next = parent.ppid;
+      parent = visited.has(next) ? null : processes.get(next);
+      visited.add(next);
+    }
+    if (!parent) return "Desktop is running from a development launch in this worktree. Use the documented displayless QA launcher before inspecting it; the dev launch can update the branch.";
+  }
+  return null;
+}
+
+function desktopProcessRows() {
+  try {
+    const listed = execFileSync("ps", ["-A", "-o", "pid=,ppid=,command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return new Map(listed.split("\n").flatMap(line => {
+      const row = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
+      return row ? [[Number(row[1]), { ppid: Number(row[2]), command: row[3] }]] : [];
+    }));
+  } catch { return new Map(); }
+}
+
 /** Whether `info` (a running process) is the session's own process of `kind`, with why not. */
 export function ownership(kind, info, worktree) {
   if (!info) return { owned: false, reason: "not running" };

@@ -293,7 +293,9 @@ the seeded vibe stack. Report this first; write evidence uses displayless E2E.
    unmapped, never guessed.
 2. Start the sessions it needs, each under its own `--session <name>`:
    `pnpm control up web --isolated` for web, and for Desktop
-   run `pnpm -C apps/desktop build` first. Only after it succeeds, verify
+   read `vibe-sessions.mjs desktop-tab` and report any existing dev-launch
+   warning. Use only `control up desktop --mode e2e` for QA; it prevents
+   the dev updater. Run `pnpm -C apps/desktop build` first, then verify
    `apps/desktop/dist` exists, contains the documented Electron entry and its
    main bundle's workspace imports resolve. If
    the build fails or that output is absent, return the exact limitation and

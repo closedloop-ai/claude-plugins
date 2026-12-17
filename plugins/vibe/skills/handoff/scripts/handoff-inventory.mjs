@@ -108,7 +108,8 @@ import { committedLocalPlans, isLocalPlanPath, sessionChangeLog, sessionLocalPla
 import { isOwnedPrototypeSession, requirePrototypePublication } from "../../vibe/scripts/prototype-session.mjs";
 import { readRetiredTests, wholeRetiredTestPaths } from "../../vibe/scripts/retired-tests.mjs";
 import { sessionPlanEvidencePaths } from "../../vibe/scripts/session-plan.mjs";
-import { pathCitationAuthority } from "./path-citations.mjs";
+import { pathCitationAuthority, recordedFileRulings } from "./path-citations.mjs";
+import { wholeFileRetirementCitation } from "./retirement-evidence.mjs";
 import { isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { readMainSyncProvenance, runLeftovers } from "../../vibe/scripts/dist/main-sync.mjs";
 import { isShrinkOnlyAllowlistEdit, SHRINK_ONLY_ALLOWLISTS } from "./allowlist-shrink.mjs";
@@ -260,12 +261,19 @@ const result = withStableSource(worktree, (source) => {
   const retiredRecord = readRetiredTests(worktree);
   const retiredFiles = wholeRetiredTestPaths(retiredRecord);
   const changedStatus = new Map(changedFiles.map((file) => [file.path, file.status]));
-  const retiredTests = retiredRecord.map((entry) => ({ ...entry, status: changedStatus.get(entry.path) ?? null }));
+  const fileRulings = recordedFileRulings(worktree, record, [...new Set(changedFiles.flatMap(({ path, oldPath }) => oldPath ? [path, oldPath] : [path]))]);
+  const actionCitations = [...authority.citations, ...fileRulings.citations];
+  const retiredTests = retiredRecord.map((entry) => {
+    const status = changedStatus.get(entry.path) ?? null;
+    const citation = status === "D" && entry.case === undefined && wholeFileRetirementCitation(entry, actionCitations);
+    return { ...entry, status, ...(citation ? { citation } : {}) };
+  });
   reportStep("classify changed paths");
   const shrinkOnlyAllowlists = changedFiles.filter((file) => isShrinkOnlyEdit(file));
   const shrinkOnlyPaths = new Set(shrinkOnlyAllowlists.map((file) => file.path));
   const classifications = new Map(changedFiles.map((file) => [file.path, classifyPath(file)]));
   const pathCitations = [...classifications.values()].flatMap(result => result.citation ? [result.citation] : []);
+  for (const { citation } of retiredTests) if (citation && !pathCitations.includes(citation)) pathCitations.push(citation);
   const testRepairs = changedFiles.filter((file) => classifications.get(file.path)?.reason === "test-repair");
   const lockfile = changedFiles.find((file) => file.path === "pnpm-lock.yaml");
   const unexplainedLockfile = lockfile
@@ -320,11 +328,13 @@ const result = withStableSource(worktree, (source) => {
     changedFiles.some((file) => STORY_PATTERN.test(file.path));
   const { v1Stories, compileOnlyV1Repairs } = findV1Stories(changedFiles);
   const retitledStories = findRetitledStories(changedFiles);
+  for (const { citation } of retitledStories) if (citation && !pathCitations.includes(citation)) pathCitations.push(citation);
   const localFindings = cached ? null : fileRuleCache(gitDir, cacheKey);
   const computed = cached ?? {
     diffRules: runDiffRules({ worktree, base: baseCommit, exclude: new Set(localFixTickets.keys()), isFrozenStory: isV1Story,
       storyReplacements: new Set((Array.isArray(record?.storyReplacements) ? record.storyReplacements : []).map((entry) => entry?.path)),
       frozenStoryMoves: movedFrozen, phase: values.phase, fileRuleCache: localFindings, reportStep,
+      retirementCitations: actionCitations,
     }),
     ...(values.phase === "build" ? {} : { bundle: buildBundle() }),
   };
@@ -352,7 +362,7 @@ const result = withStableSource(worktree, (source) => {
     forbiddenPaths: !pathPolicyProblem && forbidden.length === 0 && outsideAllowed.length === 0 && unexplainedLockfile.length === 0,
     hasChanges: changedFiles.length > 0,
     storiesInV2Taxonomy: v1Stories.length === 0,
-    existingStoryTitlesKept: retitledStories.every((story) => story.replacement !== null),
+    existingStoryTitlesKept: retitledStories.every((story) => story.replacement !== null || story.citation),
     diffRulesClear: diffRulesBlocking.length === 0,
     ...(values.phase === "build" ? {} : { decisionTablesCurrent: decisionTables.length === 0 }),
     ...(storybookSchemeUnreadable ? { storybookSchemeRecognized: false } : {}),
@@ -392,7 +402,7 @@ const result = withStableSource(worktree, (source) => {
     forbidden,
     outsideAllowed,
     pathCitations,
-    ...(pathCitations.length ? { pathCitationEvidence: authority.evidence } : {}),
+    ...(pathCitations.length ? { pathCitationEvidence: [...authority.evidence, ...fileRulings.evidence] } : {}),
     unexplainedLockfileEntries: unexplainedLockfile,
     shrinkOnlyAllowlists,
     testRepairs,
@@ -505,7 +515,7 @@ const result = withStableSource(worktree, (source) => {
     const { probedAt: _probedAt, ...binding } = sessionBinding(worktree) ?? {};
     const recordInputs = [record?.localFixes, record?.storyReplacements, record?.flagKeys, record?.vercel?.storybookUrl,
       record?.stack?.storybookUrl].map((value) => value ?? null);
-    const context = [baseCommit, recordInputs, pathCitations, frozenMoves.moves, changeLog, sessionInternalIds(worktree, changeLog), binding,
+    const context = [baseCommit, recordInputs, actionCitations, retiredRecord, frozenMoves.moves, changeLog, sessionInternalIds(worktree, changeLog), binding,
       typeof binding.root === "string" ? read(path.join(binding.root, "provider.json")) : null];
     return {
       head: source.head,
@@ -843,12 +853,15 @@ const result = withStableSource(worktree, (source) => {
       if (baseTitle === title) {
         return [];
       }
+      const citation = actionCitations.find((row) =>
+        (row.path === filePath || row.path === from) && /\b(?:rename|retitle)\b/i.test(row.text) && title && row.text.includes(title));
       return [{
         path: filePath,
         ...(from === filePath ? {} : { from }),
         baseTitle,
         title,
         replacement: replacements.get(filePath) ?? replacements.get(from) ?? null,
+        ...(citation ? { citation } : {}),
       }];
     });
   }

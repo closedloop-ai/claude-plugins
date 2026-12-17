@@ -73,6 +73,22 @@ test('AC-88 R34 abandonment is terminal: an abandoned helper never finalizes or 
   assert.equal(ledger(kept.dir)[kept.name].acceptedAt, acceptedAt, 'the retry keeps the original acceptance time');
 });
 
+test('a Claude visual critic can finalize and accept its exact findings from a completed runtime result', (t) => {
+  const h = registered(t, { kind: 'critic', role: 'visual-qa-critic', runtime: 'claude', workerId: 'critic-session' });
+  const findings = h.file('findings.json', JSON.stringify({ head: h.helper.source.head, findings: [] }));
+  const completion = { type: 'result', subtype: 'success', is_error: false, permission_denials: [],
+    result: findings, session_id: 'critic-session', uuid: 'completed-turn' };
+  const args = { sessionId: completion.session_id, turnId: completion.uuid };
+  const foreign = h.file('foreign.json', JSON.stringify({ ...completion, session_id: 'another-session' }));
+  assert.notEqual(h.final(findings + '\n', { ...args, event: foreign }).result.status, 0);
+  const event = h.file('completed.json', JSON.stringify(completion));
+  const finalized = h.final(findings + '\n', { ...args, event });
+  assert.equal(finalized.result.status, 0, finalized.result.stderr);
+  const accepted = run([h.dir, 'accepted', h.name, '--report', finalized.out]);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(ledger(h.dir)[h.name].report.path, /\/final\.json$/);
+});
+
 test('AC-88 R27 a Codex helper finalizes only with a completed turn from its own registered thread', (t) => {
   const foreign = registered(t, { name: 'codex-reviewer', runtime: 'codex', workerId: 'codex-thread-1' });
   const other = { sessionId: 'codex-thread-2', turnId: 'turn-1' };

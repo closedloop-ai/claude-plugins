@@ -144,13 +144,13 @@ function portableReporter(spec) {
   return {install,reporter:"node "+dir+"/cloud-outcome-writer.mjs "+packed+' "$d"'};
 }
 
-function packedTools(files, prefix) {
+function packedTools(files, prefix, root = ".git") {
   const sources = Object.fromEntries(
     files.map((name) => [name, readFileSync(new URL(name, import.meta.url), "utf8")]),
   );
   const encoded = brotliCompressSync(Buffer.from(JSON.stringify(sources))).toString("base64url");
   const sha = createHash("sha256").update(encoded).digest("hex"),
-    dir = ".git/" + prefix + "-" + sha.slice(0, 16);
+    dir = root + "/" + prefix + "-" + sha.slice(0, 16);
   const install =
     'const fs=require("node:fs"),h=require("node:crypto");const [dir,sha,data]=process.argv.slice(1);if(h.createHash("sha256").update(data).digest("hex")!==sha)process.exit(1);fs.mkdirSync(dir,{recursive:true,mode:448});for(const [name,body] of Object.entries(JSON.parse(require("node:zlib").brotliDecompressSync(Buffer.from(data,"base64url"))))){fs.writeFileSync(dir+"/"+name,body,{mode:384})}';
   return {install:"node -e '"+install+"' "+dir+" "+sha+" "+encoded,dir};
@@ -165,20 +165,19 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
   const files = host?.files ?? [...installedHost().keys()];
   const commit = host?.commit;
   const root = toolingRoot + "/lib/vibe/scripts";
-  const target = commit ? ".git/vibe-validation-host-" + commit + ".mjs" : null;
+  const dir = "/tmp/vibe-validation-host-" + (key ?? request.commit).slice(0, 16);
+  const target = commit ? dir + "/" + files[0] : null;
   const modules = files.slice(1);
-  const reads = modules.map(name => `git show ${commit}:${root}/${name} > .git/${name} && `).join("");
+  const reads = modules.map(name => `git show ${commit}:${root}/${name} > ${dir}/${name} && `).join("");
   const prepare = commit
-    ? `(umask 077 && git fetch --no-tags ${TOOL_REPO} ${host.ref} && git merge-base --is-ancestor ${commit} FETCH_HEAD && git show ${commit}:${root}/${files[0]} > ${target} && ${reads}test "$(cat ${target} ${modules.map(name => ".git/" + name).join(" ")} | sha256sum | cut -c1-64)" = ${host.sha256})`
+    ? `(umask 077 && mkdir -m 700 ${dir} && git fetch --no-tags ${TOOL_REPO} ${host.ref} && git merge-base --is-ancestor ${commit} FETCH_HEAD && git show ${commit}:${root}/${files[0]} > ${target} && ${reads}test "$(cat ${[target, ...modules.map(name => dir + "/" + name)].join(" ")} | sha256sum | cut -c1-64)" = ${host.sha256})`
     : null;
   const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup }) =>
     ({ name, command, prerequisite, databaseSetup })), install, legacyPath,
     ...(batched ? { batches, batchKey: key } : {}) };
-  const inventory = "The runner executes these commands. Do not run them separately:\n" +
-    lanes.map(({ name, command }) => `- ${name}: ${command}`).join("\n");
   if (prepare) return cloudHostCommands(target, plan, [prepare], { hostSha: commit });
-  const packed = packedTools(files, "vibe-validation-host");
-  return inventory + "\n\n" + cloudHostCommands(packed.dir + "/" + files[0], plan, [packed.install]);
+  const packed = packedTools(files, "vibe-validation-host", "/tmp");
+  return cloudHostCommands(packed.dir + "/" + files[0], plan, [packed.install]);
 }
 
 /** Capability probe and Chromium preflight failures reach the run log as the last line. */
@@ -190,7 +189,7 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
   requireOutcomeCapacity(lanes, artifact);
   const failures = [
     `Copy the reporter's complete result line, including any ${DIAGNOSTIC_LABEL} or ${PUBLICATION_MARKER} suffix. This line is required in your final message and counts toward the 1,800 characters.`,
-    "Keep any supplemental VIBE_TEST_FAILURES line in the run log. It carries bounded lane failure lists and counts for inline outcomes.",
+    "Copy any complete VIBE_TEST_FAILURES line after the result in your final message. It carries the failed test names, assertions and counts.",
   ];
   // The managed host's failed Chromium preflight reaches the lane result the same way (session cse_0197q288AogeAdHPSVDTnXAd had empty tails).
   if (lanes.some((lane) => lane.capabilityProbe)) failures.push(copyFinalFailures(FAILURES_LABEL));

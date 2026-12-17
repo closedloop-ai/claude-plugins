@@ -1217,7 +1217,7 @@ describe("production Claude CLI adapter", () => {
       exclusiveRecordTurn: true, input: "push", capabilities: [] });
     expect(refused.status).toBe(1);
     expect(JSON.parse(refused.stdout)).toMatchObject({ code: "GRAPH_CAPABILITIES_REQUIRED",
-      summary: "Parent-discovered read-only graph capabilities are required." });
+      summary: expect.stringMatching(/capabilities array.*service graph.*access read.*name and operation/) });
     expect(existsSync(join(value.metadata, "fake-proof.jsonl"))).toBe(false);
   });
   it("bounds a single tool call by the cap through the production launcher (item 30(g))", () => {

@@ -1594,6 +1594,8 @@ export function runsAsScript(moduleUrl, entry = process.argv[1]) {
   try { return Boolean(entry) && realpathSync(entry) === fileURLToPath(moduleUrl); } catch { return false; }
 }
 
+const HOST_PLAN_FILE = "--plan";
+
 if (runsAsScript(import.meta.url)) {
   const runner = fileURLToPath(import.meta.url);
   const argument = process.argv[2];
@@ -1611,11 +1613,14 @@ if (runsAsScript(import.meta.url)) {
     stream.write(line + "\n");
   };
   try {
-    if (process.platform !== "linux" || process.env.CLAUDE_CODE_REMOTE !== "true" || process.argv.length !== 3) {
+    const planFile = argument === HOST_PLAN_FILE && process.argv.length === 4 ? process.argv[3] : null;
+    if (process.platform !== "linux" || process.env.CLAUDE_CODE_REMOTE !== "true" ||
+        (!planFile && (process.argv.length !== 3 || argument === HOST_PLAN_FILE))) {
       throw new Error("run the exact checked Cloud validation host plan on Claude cloud Linux");
     }
     if (phase !== "setup" && !existsSync(runner + ".plan.json")) throw new Error("run the setup call with the plan before the lanes call");
-    const plan = JSON.parse(phase === "setup" ? argument : readFileSync(runner + ".plan.json", "utf8"));
+    const planText = phase === "setup" && !planFile ? argument : readFileSync(planFile ?? runner + ".plan.json", "utf8");
+    const plan = JSON.parse(planText);
     const managedWeb = plan.lanes.some((lane) => lane.container === true);
     if (managedWeb || plan.batches || batchCall || phase === "report" || phase === "report-interrupted" || existsSync(runner + ".setup.started")) writesExit = false;
     const phases = plan.batches ? batchPhases(plan) : null;
@@ -1625,7 +1630,7 @@ if (runsAsScript(import.meta.url)) {
     if (phase === "setup") {
       if (lifecycle) lifecycle.claimManagedPhase(runner, phase);
       writesExit = true;
-      writeFileSync(runner + ".plan.json", argument, { mode: 0o600 });
+      writeFileSync(runner + ".plan.json", planText, { mode: 0o600 });
     }
     const checkout = realpathSync(process.cwd());
     const head = execFile("git", ["rev-parse", "HEAD"], { cwd: checkout });

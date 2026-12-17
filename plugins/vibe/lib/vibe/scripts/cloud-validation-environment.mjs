@@ -18,7 +18,7 @@ import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { isManagedWebLane } from "./cloud-validation-container.mjs";
 import { HOST_LANE_PROGRESS, hostLaneBatches } from "./cloud-host-lifecycle.mjs";
 import { policyAdvisory } from "./policy-advisory.mjs";
-import { HOST_BATCH_UNAVAILABLE } from "./cloud-validation-log.mjs";
+import { CLOUD_PERMISSION_DENIED, HOST_BATCH_UNAVAILABLE } from "./cloud-validation-log.mjs";
 import { cloudToolModules } from "./cloud-tool-modules.mjs";
 
 export const CLOUD_PORT_RANGE_UNAVAILABLE = "CLOUD_PORT_RANGE_UNAVAILABLE";
@@ -50,7 +50,6 @@ const AFFECTED = new Map([
   ["gitUtc", /(?:test:gardener|\bgardener\b)/i],
 ]);
 
-const quoted = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
 /** Name the requested tooling source and the inputs for a replacement capability run. */
@@ -436,9 +435,10 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRun
     ...(batches.length > 1 || batches[0]?.length > 1 || (recoverInterrupted && batches.length) ? { batches, batchKey: key } : {}),
     ...(reporter ? { reporter: { tool: tool.commit, root: toolingRoot, ...reporter, files: reporterModules ?? reporter.files } } : {}),
   };
-  const target = `.git/vibe-validation-host-${tool.commit}.mjs`;
-  const fetch = `git fetch --no-tags ${TOOL_REPO} ${tool.ref} && git merge-base --is-ancestor ${tool.commit} FETCH_HEAD`;
-  const stage = modules.length ? ` && for f in ${modules.join(" ")}; do git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f > .git/$f || exit 1; done` : "";
+  const dir = `/tmp/vibe-validation-host-${key.slice(0, 16)}`;
+  const target = `${dir}/${HOST_MODULE}`;
+  const fetch = `umask 077; mkdir -m 700 ${dir} && git fetch --no-tags ${TOOL_REPO} ${tool.ref} && git merge-base --is-ancestor ${tool.commit} FETCH_HEAD`;
+  const stage = modules.length ? ` && for f in ${modules.join(" ")}; do git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f > ${dir}/$f || exit 1; done` : "";
   const prepare = [
     `${fetch}${stage} && git show ${tool.commit}:${RUNNER} > ${target}`,
     ...(recipeProvider ? [`git show ${tool.commit}:${toolingRoot}/provider/provider.json > ${target}.provider.json`] : []),
@@ -450,14 +450,18 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRun
 export function cloudHostCommands(target, plan, prepare, { managedWeb = false, hostSha = null } = {}) {
   const batches = plan.batches?.map((_, index) => `lanes-${index}`);
   const phases = batches ? [...batches, "report"] : ["lanes"];
+  const input = target + ".input.json";
   return [
     managedWeb ? "This request uses the verified managed lane runner for containerized web E2E. Run only the supplied runner commands. Never write a lane script or run a lane by hand. If setup cannot complete, report the exact failure and mark the lanes unrun."
       : "This request uses the verified non-root lane runner. Execute the following commands once, in order. If setup cannot complete, report the exact failure and mark the lanes unrun.",
+    `Host script: ${target}, from ${hostSha ? `verified tooling commit ${hostSha}` : "the verified bundled tooling"}. It runs these commands:`,
+    ...plan.lanes.map(({ name, command }) => `- ${name}: ${command}`),
     ...prepare,
     ...(batches ? [`grep -q '${BATCH_PROTOCOL}' ${target} || { printf '%s\\n' '${HOST_BATCH_UNAVAILABLE}: hostSha=${hostSha ?? "unknown"} exit=78; the tool lacks HOST_BATCH_PROTOCOL = 1. Refresh the capability proof with tooling that supports batches.' >&2; exit 78; }`] : []),
     // Run as its own call with its output visible. It writes its own output and exit files, since it usually outlasts the
     // Bash tool's 10-minute wait, and a shell redirect that hid a fetched runner's output was refused as undermining oversight.
-    `node ${target} ${quoted(JSON.stringify(plan))}`,
+    `(umask 077; cat > ${input} <<'VIBE_HOST_PLAN'\n${JSON.stringify(plan, null, 2)}\nVIBE_HOST_PLAN\n)`,
+    `if grep -q '^const HOST_PLAN_FILE = ' ${target}; then node ${target} --plan ${input}; else node ${target} "$(cat ${input})"; fi`,
     ...phases.map(phase => `node ${target} ${phase}`),
     `Keep setup warnings in the run log. If the runner output mentions ${HOST_SETUP_WARNING}, read the matching lines alone from its .out files.`,
     ...(batches ? [
@@ -470,7 +474,7 @@ export function cloudHostCommands(target, plan, prepare, { managedWeb = false, h
     // condensed run log cut the record off there (cse_01H58iaeEVzoR7WVfUQooHjt); one call that prints only the record
     // keeps it whole whatever the agent writes afterwards.
     ...(plan.reporter ? [`After ${target}.exit exists, run \`grep -m1 -E '^(${OUTCOMES_MARKER}|${ARTIFACT_MARKER}|${PUBLICATION_MARKER}) ' ${target}.out\` as its own Bash call, exactly as written, so the runner's result record reaches the run log whole. Keep that entire line in your final message.`,
-      `If the runner printed a ${TEST_FAILURES_LABEL} line for an inline outcome, read it with \`grep -m1 '^${TEST_FAILURES_LABEL} ' ${target}.out\` in its own Bash call to retain the lane failure list in the run log.`,
+      `If the runner printed a ${TEST_FAILURES_LABEL} line, read it with \`grep -m1 '^${TEST_FAILURES_LABEL} ' ${target}.out\` in its own Bash call and copy the complete line after the result in the final message.`,
       `If the pinned reporter wrote a separate preflight or legacy diagnostic line, read it with \`grep -m1 -E '^(${LANE_FAILURES_LABEL}|${DIAGNOSTIC_LABEL}) ' ${target}.out\` in its own Bash call and copy it after the result line.`,
       "Claim validation success only when the reporter produces a verified final result record and every requested lane passed. If publication fails or the record is missing, give the exact failure and keep the checkpoints in the run log."] : []),
     `If a tooling or runner call fails before publication, keep the exact command, exit code and stderr in the run log. After a failed host call, read any CLOUD_HOST_LANE_FAILED lines from ${target}.progress in a separate tool call. If it failed before writing progress, report the Bash tool's failure output.`,
@@ -608,6 +612,14 @@ export async function executeCloudValidation({ file, digest, originalRequestDige
       try { result = await parse(finished); }
       catch (error) {
         if (finished.laneProgress?.length) finished.partialValidation = partialValidation(finished);
+        if (error?.code === CLOUD_PERMISSION_DENIED) {
+          const denied = { ...finished, laneKeys, status: "denied", denial: error.denial,
+            failureDetail: error.denial.classifierMessage };
+          delete denied.missingPublication;
+          writeAtomic(file, denied);
+          await mark(denied);
+          throw error;
+        }
         // An unreadable log can be fetched again for the completed run. A refused probe report requires a new measurement.
         const probeRefusal = canonicalProbe(lanes) && !error?.pollReadFailed;
         if (probeRefusal || error?.missingPublication || finished.laneProgress?.length) writeAtomic(file, {
@@ -653,6 +665,10 @@ function partialValidation(receipt) {
 
 /** Surface archived setup failures under the same named error as the setup check. */
 function validationEnded(receipt, detail, saved = false) {
+  if (receipt.status === "denied") {
+    return Object.assign(new Error(`cloud validation session was denied permission to run a command: ${receipt.failureDetail ?? "classifier message unavailable"}. Review the denied call in the provider session before submitting a new request.`),
+      { code: CLOUD_PERMISSION_DENIED, denial: receipt.denial });
+  }
   const message = `cloud validation ${saved ? "already ended: " : "ended "}${detail(receipt)}` +
     (receipt.partialValidation ? `; ${receipt.partialValidation.lanes.length} partial lane checkpoint(s) saved in its receipt` : "");
   return receipt.status === "archived" && /^Setup script failed/i.test(receipt.initError ?? "")

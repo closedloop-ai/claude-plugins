@@ -18,6 +18,20 @@ const subject = {
   model: "fixture-model",
   lanes: specs,
 };
+test("an inline receipt preserves all five failed test names and their assertions", async () => {
+  const { encodeOutcomes, inlineTestFailureLine, outcomeLine } = await import("./cloud-outcome-artifact.mjs");
+  const request = { ...subject, lanes: specs.slice(0, 1) };
+  const key = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+  const encoded = encodeOutcomes({ key, commit, repository: request.repository, host: "worker",
+    directory: "/tmp/vibe-lane-results-abc123", lanes: [{ exitCode: 1 }] });
+  const failures = Array.from({ length: 5 }, (_, index) => ({
+    test: `workspace/checks/publish-evidence.test.mjs > publishing exact source evidence for fixture ${index}`,
+    error: `AssertionError [ERR_ASSERTION]: expected the bound report to name fixture ${index} and retain the complete measured failure output`,
+  }));
+  const report = { failed: 5, total: 187, partial: false, truncated: false, failures };
+  const transcript = outcomeLine(encoded) + "\n" + inlineTestFailureLine({ lane0: report }, encoded);
+  assert.deepEqual(parseValidationResult(transcript, request).lanes[0].testFailures, report);
+});
 test("oversized unapproved validation refuses before dispatch with the exact split capacity", () => {
   assert.throws(() => validationBrief(subject), /resolves to 11 lanes, and the log holds at most 2; send at most 2 caller lanes per request or authorize a validation-outcomes resultArtifact/);
 });
@@ -745,6 +759,16 @@ test("a session denied permission to run its lanes is reported by its denial, an
     });
     await assert.rejects(validate("inline-"+index,"tool_result: "+text,undefined,false),/^Error: cloud validation session was denied permission.*requires machine outcome evidence/);
   }
+  const command = "node /tmp/vibe-validation-host/host.mjs --plan /tmp/vibe-validation-host/plan.json";
+  const reason = "permission_denied Bash [classifier]: " + "The exact review explanation should remain complete. ".repeat(14).trimEnd();
+  const denied = () => validate("bound-denial", `tool_use: Bash ${command} (timeout=600000)\ntool_result: ${reason}`);
+  for (let i = 0; i < 2; i++) await assert.rejects(denied(), { code: "CLOUD_PERMISSION_DENIED" });
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const receipts = readdirSync(join(worktree, ".git")).filter(file => /^cloud-validate-/.test(file) && file.endsWith(".json"));
+  const saved = receipts.map(file => JSON.parse(readFileSync(join(worktree, ".git", file), "utf8")))
+    .find(receipt => receipt.sessionId === "session-bound-denial");
+  assert.equal(saved.status, "denied");
+  assert.deepEqual(saved.denial, { command, classifierMessage: reason });
   await assert.rejects(validate("other","Permission for this action has been denied. Reason: x",()=>({result:{}})),/^Error: cloud validation outcome artifact is not an allowlisted/,
     "a result that was pushed and is wrong keeps its own refusal");
 });
@@ -929,12 +953,14 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
     const installHost = paragraphs.flatMap(paragraph => paragraph.split("\n"))
       .find(line => line.startsWith("(umask") && line.includes("cloud-validation-host.mjs"));
     assert.match(installHost, /git merge-base --is-ancestor/);
+    const hostDirectory = "/tmp/vibe-validation-host-" + key.slice(0, 16);
     bash(installHost);
-    assert.deepEqual(readFileSync(path.join(worktree, ".git", `vibe-validation-host-${toolCommit}.mjs`)),
+    t.after(() => rmSync(hostDirectory, { recursive: true, force: true }));
+    assert.deepEqual(readFileSync(path.join(hostDirectory, "cloud-validation-host.mjs")),
       readFileSync(new URL("./cloud-validation-host.mjs", import.meta.url)));
-    assert.deepEqual(readFileSync(path.join(worktree, ".git", "cloud-host-lifecycle.mjs")),
+    assert.deepEqual(readFileSync(path.join(hostDirectory, "cloud-host-lifecycle.mjs")),
       readFileSync(new URL("./cloud-host-lifecycle.mjs", import.meta.url)));
-    assert.deepEqual(readFileSync(path.join(worktree, ".git", "file-tail.mjs")),
+    assert.deepEqual(readFileSync(path.join(hostDirectory, "file-tail.mjs")),
       readFileSync(new URL("./file-tail.mjs", import.meta.url)));
   }
   bash(install);

@@ -98,20 +98,20 @@ test("class B: the report command writes the lane report pre-pr-lanes.mjs verifi
   assert.deepEqual(repositoryLaneReportProblems(report, r.worktree, r.head), []);
 });
 
-test("whole workflow jobs on a pre-main commit cannot be carried across a same-tree merge", (t) => {
+test("advancing main and a same-tree merge preserve witnessed lanes for the original inputs", (t) => {
   const r = ciRepository(t);
   const commands = r.lanes.map(({ command }) => command);
   r.record(commands);
   const base = r.git("rev-parse", "main");
   const upstream = r.git("commit-tree", r.git("rev-parse", "main^{tree}"), "-p", base, "-m", "later main");
   r.git("update-ref", "refs/remotes/origin/main", upstream);
-  assert.match(fullCiProblem(r.worktree, r.head) ?? "", /does not contain fetched origin\/main/);
+  assert.equal(fullCiProblem(r.worktree, r.head), null);
   r.git("merge", "--no-edit", upstream);
   const merged = r.git("rev-parse", "HEAD");
   assert.equal(r.git("rev-parse", "HEAD^{tree}"), r.git("rev-parse", `${r.head}^{tree}`));
-  assert.match(fullCiProblem(r.worktree, merged) ?? "", /2 have no witnessed passing run/);
-  recordLanes(r.worktree, merged, commands);
   assert.equal(fullCiProblem(r.worktree, merged), null);
+  r.git("commit", "--allow-empty", "-qm", "new session commit");
+  assert.match(fullCiProblem(r.worktree, r.git("rev-parse", "HEAD")) ?? "", /2 have no witnessed passing run/);
 });
 
 test("non-Bitbucket origins keep the same workflow receipts and report", (t) => {
@@ -133,7 +133,7 @@ test("non-Bitbucket origins keep the same workflow receipts and report", (t) => 
   }
 });
 
-test("a Bitbucket pipeline declaration requires fetched main ancestry before CI results", (t) => {
+test("a Bitbucket pipeline checks the unchanged PR head after main advances", (t) => {
   const r = ciRepository(t, { declared: false });
   const main = r.git("rev-parse", "main");
   r.git("remote", "add", "origin", "git@ssh.bitbucket.org:example-workspace/service-a.git");
@@ -146,12 +146,12 @@ test("a Bitbucket pipeline declaration requires fetched main ancestry before CI 
   const gitPath = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
   const bin = path.dirname(path.join(r.worktree, "bin", "bkt"));
   mkdirSync(bin);
-  writeFileSync(path.join(bin, "bkt"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
+  writeFileSync(path.join(bin, "bkt"), "#!/bin/sh\nprintf '%s\\n' '{\"values\":[]}'\n", { mode: 0o755 });
   const run = spawnSync(process.execPath, [fileURLToPath(new URL("./full-ci-check.mjs", import.meta.url)), "report", "--worktree", r.worktree],
     { encoding: "utf8", env: { ...process.env, PATH: [bin, path.dirname(gitPath)].join(path.delimiter) } });
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /does not contain fetched origin\/main/);
-  assert.match(run.stderr, /^Warning \[CI_LANES_UNPROVEN\]: .*does not contain fetched origin\/main/m);
+  assert.match(run.stdout, new RegExp(`UNRUN Bitbucket Pipelines needs passing runs at ${head.slice(0, 12)}`));
+  assert.match(run.stderr, /^Warning \[CI_LANES_UNPROVEN\]: .*Bitbucket Pipelines needs passing runs/m);
 });
 
 test("the committed workspace maps the diff to every touched package and its declared tiers", (t) => {

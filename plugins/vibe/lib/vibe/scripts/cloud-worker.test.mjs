@@ -60,7 +60,7 @@ test("ISS-14023 ordinary Node and Python validation use the non-root host runner
   const worktree = checkout(t);
   const brief = validationBrief(validationRequest(worktree));
   assert.match(brief, /verified non-root lane runner/);
-  assert.match(brief, /\.git\/vibe-validation-host-[^\s]+\.mjs lanes/);
+  assert.match(brief, /\/tmp\/vibe-validation-host-[^\s]+\/cloud-validation-host\.mjs lanes/);
   assert.doesNotMatch(brief, /Run each lane once, in order, from the repository root/);
 });
 

@@ -132,6 +132,7 @@ import { parseArgs } from "node:util";
 import { credentialLimitation } from "./engineering-limitation.mjs";
 import { fileURLToPath } from "node:url";
 import { committedLaneDelta, qaImpactRequest, turboInputsOnly } from "../../handoff/scripts/qa-impact.mjs";
+import { documentationOnlyMainMerge } from "../../../lib/vibe/scripts/main-merge-evidence.mjs";
 import { repositoryLaneReportProblems } from "../../handoff/scripts/ci-job-shape.mjs";
 import { pathWorkflowProblems, workflowsAt } from "../../handoff/scripts/pr-workflow-evidence.mjs";
 import { containerizedE2eIdentityProblem } from "../../handoff/scripts/e2e-tier.mjs";
@@ -403,7 +404,9 @@ async function reuseUnaffectedLanes(values, lanes, records, selected, already) {
     if (selected.source.diffSha256 !== NO_DIFF) throw new Error("lane carry needs committed inputs");
     const head = selected.source.head;
     const supplied = [request.committedSelection].flat().some(row => row?.base === boundary && row.head === head);
-    if (!supplied) {
+    const identicalMerge = committedChangedFiles(values.worktree, boundary, head).length === 0 &&
+      documentationOnlyMainMerge(values.worktree, boundary, head);
+    if (!supplied && !identicalMerge) {
       const prior = records.find(row => row.head === head && row.unaffectedSince === boundary && row.reusedFrom?.head === boundary
         && row.carryProof?.base === boundary && row.carryProof.head === head && row.carryProof.selection?.graph?.graphEvidence)?.carryProof;
       const explicitGraph = values["graph-session"] || values["graph-turn"] || values["graph-launcher-result"];

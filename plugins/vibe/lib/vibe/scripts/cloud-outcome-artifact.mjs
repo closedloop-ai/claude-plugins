@@ -1,6 +1,7 @@
 import { e2eIdentityMeasurement } from "./cloud-e2e-identity.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { createHash } from "node:crypto";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { capturedJson, jsonValueAt } from "./captured-json.mjs";
 
 const MARKER = "VIBE_OUTCOMES_V1 ";
@@ -347,17 +348,27 @@ export function boundedPlaywrightReports(value) {
 /** Bind a bounded supplementary log line to the exact inline machine record. */
 export function inlineTestFailureLine(reports, encoded, budget = 900) {
   const prefix = `${TEST_FAILURES_LABEL} ${createHash("sha256").update(encoded).digest("hex")} `;
+  const full = boundedTestFailures(reports);
+  if (!Object.keys(full).length) return "";
+  // Compress the redacted report before dropping fields. Test paths and assertion prefixes often repeat.
+  const compressed = "z." + deflateRawSync(JSON.stringify(full)).toString("base64url");
+  if (Buffer.byteLength(prefix + compressed) <= budget) return prefix + compressed;
   const compact = boundedTestFailures(reports, Math.floor((budget - prefix.length) * 3 / 4));
   return Object.keys(compact).length ? prefix + Buffer.from(JSON.stringify(compact)).toString("base64url") : "";
 }
 
 function readInlineTestFailures(log, encoded) {
   const id = createHash("sha256").update(encoded).digest("hex");
-  const attachment = new RegExp(`(?<![A-Za-z0-9_])${TEST_FAILURES_LABEL} ${id} ([A-Za-z0-9_-]+)`, "g");
+  const attachment = new RegExp(`(?<![A-Za-z0-9_])${TEST_FAILURES_LABEL} ${id} ((?:z\\.)?[A-Za-z0-9_-]+)`, "g");
   for (const [, packed] of String(log ?? "").matchAll(attachment)) {
     if (packed.length > 1800) continue;
-    const reports = boundedTestFailures(jsonValueAt(Buffer.from(packed, "base64url").toString("utf8"), 0));
-    if (Object.keys(reports).length) return reports;
+    try {
+      const compressed = packed.startsWith("z.");
+      const bytes = Buffer.from(compressed ? packed.slice(2) : packed, "base64url");
+      const data = compressed ? inflateRawSync(bytes, { maxOutputLength: FAILURE_REPORT_BYTES }) : bytes;
+      const reports = boundedTestFailures(jsonValueAt(data.toString("utf8"), 0));
+      if (Object.keys(reports).length) return reports;
+    } catch { /* A truncated attachment can precede a complete copy in the same transcript. */ }
   }
   return {};
 }

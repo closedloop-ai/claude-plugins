@@ -49,7 +49,7 @@
  * `check` reports the environment, the API and its fixes; exit 1 on a failure.
  */
 import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
-import { batchToolingFailure, cloudFailureDetail, HOST_BATCH_UNAVAILABLE, logText } from "./cloud-validation-log.mjs";
+import { batchToolingFailure, cloudFailureDetail, CLOUD_PERMISSION_DENIED, HOST_BATCH_UNAVAILABLE, logText, permissionDenial } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
@@ -1726,8 +1726,12 @@ function validationCompletion(log, status, laneCount) {
 
 /** Preserve result identity checks and put the cause of an absent publication ahead of the transport symptom. */
 function unpublishedResult(error, log) {
-  const denial = PERMISSION_DENIAL.exec(log)?.[0];
-  if (denial) return new Error(`cloud validation session was denied permission to run a command: ${redactedLine(denial).slice(0, DIAGNOSIS_CHARS)} (${error.message})`, { cause: error });
+  const denial = permissionDenial(log);
+  if (denial) {
+    const reason = denial.classifierMessage ?? "the provider did not return a complete classifier message";
+    return Object.assign(new Error(`cloud validation session was denied permission to run a command: ${reason} (${error.message}). Review the denied call in the provider session before submitting a new request.`, { cause: error }),
+      { code: CLOUD_PERMISSION_DENIED, denial });
+  }
   const detail = cloudFailureDetail(log);
   if (detail) error.message += ` Cloud session failure: ${detail}`;
   else withLastOutput(error, log);

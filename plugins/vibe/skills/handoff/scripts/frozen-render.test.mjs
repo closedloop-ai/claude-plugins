@@ -5,6 +5,7 @@ import path from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runDiffRules } from "./diff-rules.mjs";
+import { renderStory } from "./frozen-render.mjs";
 import { CONFIRM_RENDERS, DEFAULT_NOW, FrozenOutcome, PINNED_CONTEXT, StoryFileChange, classifyStory, frozenGlobalInputAffectsRender, frozenInputs, frozenRenders, frozenStoryFiles, frozenStoryIds, isFrozenGlobalInput, prepareBase, rebuildStatic, runOwnedFrozenComparison, storybookPreviewImportClosure, storyFileChanges } from "./frozen-render.mjs";
 import { CROP_MAX_WIDTH, decodePng } from "./png-diff.mjs";
 import { git, makeHome, mutateSourceRead, PROVIDER_BINDING } from "../../vibe/scripts/test-fixtures.mjs";
@@ -15,6 +16,24 @@ import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 bindProviderInProcess(after);
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "frozen-render.mjs");
+
+test("the screenshot route reports and retries a timed-out page load once", async (t) => {
+  const timeout = Object.assign(new Error("page.goto: Timeout exceeded"), { name: "TimeoutError" });
+  const report = t.mock.method(process.stderr, "write", () => true);
+  const url = "http://storybook";
+  const passing = fakeBrowser({ [url]: { story: [timeout, passes(shot(BLUE))] } });
+  await renderStory(passing, url, "story");
+  assert.equal(passing.visits.length, 2);
+  assert.match(report.mock.calls[0].arguments[0], /story page load timed out.*retrying once/);
+  const failing = fakeBrowser({ [url]: { story: timeout } });
+  await assert.rejects(renderStory(failing, url, "story"), timeout);
+  assert.equal(failing.visits.length, 2);
+  const otherError = new Error("invalid URL");
+  const broken = fakeBrowser({ [url]: { story: otherError } });
+  await assert.rejects(renderStory(broken, url, "story"), otherError);
+  assert.equal(broken.visits.length, 1);
+  assert.equal(report.mock.callCount(), 2);
+});
 
 test("the central comparison owns both servers and closes them after success or render failure", async () => {
   const events = [];

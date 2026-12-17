@@ -56,9 +56,18 @@ export function mergeHistory(base, ours, theirs, sessionVersion, version) {
   const insert = sessionInsert(base, ours);
   if (insert === null) return null;
   const t = lines(theirs);
-  if (insert.before.some((line, index) => t[index] !== line)) return null;
+  let at = insert.before.length;
+  if (insert.before.some((line, index) => t[index] !== line)) {
+    // Main may split older releases into a separate list or change imports above the current list.
+    // Keep its layout and use the same, uniquely identified list opening as the session.
+    const list = insert.before.at(-1);
+    if (!list || !/\[\s*$/.test(list)) return null;
+    const first = t.indexOf(list);
+    if (first < 0 || first !== t.lastIndexOf(list)) return null;
+    at = first + 1;
+  }
   const added = renumber(insert.added, sessionVersion, version);
-  return [...t.slice(0, insert.before.length), added, ...t.slice(insert.before.length)].join("");
+  return [...t.slice(0, at), added, ...t.slice(at)].join("");
 }
 
 /**
