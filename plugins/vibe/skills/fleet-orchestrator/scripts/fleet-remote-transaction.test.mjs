@@ -308,6 +308,36 @@ test('remote turn execs the claimed preflight process into the launcher', TIMEOU
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
+test("a remote experiment turn searches a snapshot before its own ledger entry exists", TIMEOUT, t => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const worktree = successfulRemoteWriter(f);
+  writeFileSync(join(f.orch, "rulings.md"), "");
+  writeFileSync(join(f.orch, "experiments.md"), "");
+  const check = join(f.root, "check-search.mjs");
+  const experiment = new URL("../../../lib/fleet-orchestrator/scripts/experiment-brief.mjs", import.meta.url);
+  writeFileSync(check, `
+    import { prepareExperimentBrief } from ${JSON.stringify(experiment.href)};
+    const args = process.argv.slice(2);
+    const input = option => args[args.indexOf(option) + 1];
+    const { evidence } = prepareExperimentBrief("Test", input("--experiment"), input("--fleet-program"));
+    console.log("SHIPPED_SEARCH", JSON.stringify(evidence));
+  `);
+  const launcher = join(f.root, "bin", "node");
+  const stub = readFileSync(launcher, "utf8")
+    .replace("*owned-state.mjs|", "*owned-state.mjs|*fleet-run-record.mjs|")
+    .replace("*codex-session.mjs) mkdir", `*codex-session.mjs) ${JSON.stringify(process.execPath)} ${JSON.stringify(check)} "$@" || exit $?; mkdir`);
+  writeFileSync(launcher, stub);
+  const result = f.run(["remote", "session", "turn", "writer", "--prompt-file", f.prompt, "--cwd", worktree,
+    "--ticket", "ISS-1", "--model", "m", "--effort", "high", "--experiment", "test-retention"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const evidence = JSON.parse(/^SHIPPED_SEARCH (.+)$/m.exec(result.stdout)?.[1] ?? "null");
+  assert.deepEqual(evidence, { query: "test-retention", rulings: 0, ledger: 0 });
+  const ledger = readFileSync(join(f.orch, "experiments.md"), "utf8");
+  assert.match(ledger, /test-retention/);
+  assert.match(ledger, /rulings=0, ledger=0/);
+});
+
 test('killing the remote shell after launching transition leaves no phantom writer and permits retry', TIMEOUT, async () => {
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
@@ -421,5 +451,28 @@ test('a failed remote turn names recover-marker only while its prepared marker e
       assert.match(result.stderr, /no prepared marker remains; read the writer with session last writer/);
       assert.doesNotMatch(result.stderr, /recover-marker/);
     }
+  }
+});
+
+test('a remote writer option rejected before thread creation clears only its own pending marker', TIMEOUT, t => {
+  const f = fixture(remoteConfig('unused'));
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash
+case "$1" in
+  */vibe/scripts/provider.mjs) printf '%s\\n' '{"state":"unprobed"}';;
+  *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*codex-session.mjs) exec ${JSON.stringify(process.execPath)} "$@";;
+  *) printf 'arg:%s\\n' "$@";;
+esac
+`);
+  const args = ['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt, '--cwd', join(f.root, 'future-worktree'),
+    '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high'];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = f.run(args);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /plugin-version\.mjs check with the connection states/);
+    assert.equal(existsSync(join(f.orch, 'sessions', 'writer.remote.pending.json')), false);
+    assert.equal(existsSync(join(f.root, 'remote', 'sessions', 'writer.json')), false);
+    assert.doesNotMatch(result.stderr, /recover-marker/);
   }
 });

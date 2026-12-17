@@ -233,15 +233,17 @@ test("a writer started on another host takes the lead's binding from --lead-prov
     useLeadBinding(null);
   }
   assert.throws(() => turn('--lead-provider', '{"state":"bound","name":"Bad Name","capabilities":[]}'), /neither a bound provider nor none/);
+  assert.throws(() => turn('--lead-provider', '{"state":"unprobed"}'), /plugin-version\.mjs check with the connection states/);
   assert.throws(() => turn('--lead-provider', 'not json'), /JSON provider\.mjs show prints/);
   assert.throws(() => parseCli(['last', dir, 'w1', '--lead-provider', '{"state":"none"}']), /applies to turn only/);
 });
 
-test('an incomplete experiment search is warned, recorded and still dispatched', async (t) => {
+test('ordinary dispatch treats experiment prose as a brief and removes fabricated results', async (t) => {
   const { dir: stateDir, promptFile } = workDir();
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   const client = stubClient({});
   const briefs = [
+    'Update `experiment-brief.mjs` and run the experiment parser checks.',
     "Experiment: rerun the sample",
     "**Experiment:** rerun the sample",
     "## Experiment\nCompare retention",
@@ -362,22 +364,21 @@ test('an incomplete experiment search is warned, recorded and still dispatched',
     const previous = client.calls.length;
     await assert.rejects(run(client, parseCli(['turn', stateDir, `experiment-${index}`, '--prompt-file', promptFile, '--cwd', '/wt',
       '--model', 'fixture-model', '--effort', 'medium']), { advisory: (advisory) => advised.push(advisory) }), /unexpected /, brief);
-    assert.deepEqual(advised.map(({ code }) => code), ['EXPERIMENT_BRIEF'], brief);
-    assert.match(advised[0].found, /--experiment/, brief);
+    assert.deepEqual(advised.map(({ code }) => code), [], brief);
     assert.ok(client.calls.length > previous, `the dispatch reached the App Server: ${brief}`);
   }
 });
 
-test('an explicit noncompletion is warned and recorded even with both completed search labels', async (t) => {
+test('an explicit missing search is warned even when the prompt claims both completed', async (t) => {
   const { dir: stateDir, promptFile } = workDir();
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   writeFileSync(promptFile, "$vibe resume.\nExperiment: rerun the sample\nRulings and ledger searched: rulings completed: no search was performed; ledger completed: no search was performed\n");
   const client = stubClient({});
   const advised = [];
   await assert.rejects(run(client, parseCli(['turn', stateDir, 'experiment', '--prompt-file', promptFile, '--cwd', '/wt',
-    '--model', 'fixture-model', '--effort', 'medium']), { advisory: (advisory) => advised.push(advisory) }), /unexpected /);
+    '--model', 'fixture-model', '--effort', 'medium', '--experiment', 'retention', '--fleet-program', stateDir]), { advisory: (advisory) => advised.push(advisory) }), /unexpected /);
   assert.deepEqual(advised.map(({ code }) => code), ['EXPERIMENT_BRIEF']);
-  assert.match(advised[0].found, /--experiment/);
+  assert.match(advised[0].found, /could not read rulings\.md.*could not read experiments\.md/);
   assert.notDeepEqual(client.calls, [], 'the dispatch reached the App Server');
 });
 
@@ -406,8 +407,10 @@ test("an explicit experiment reaches the runner with real search results, includ
     const args = ['turn', dir, name, '--prompt-file', promptFile, '--ticket', '#1'];
     const advised = [];
     await run(client, parseCli(args), { ...opts, advisory: (advisory) => advised.push(advisory) });
-    assert.deepEqual(advised.map(({ code }) => code), ['EXPERIMENT_BRIEF'], brief);
-    assert.match(advised[0].found, /--experiment/, brief);
+    assert.deepEqual(advised.map(({ code }) => code), [], brief);
+    const ordinary = client.calls.findLast(({ method }) => method === 'turn/start');
+    assert.doesNotMatch(ordinary.params.input[0].text, /Rulings and ledger searched:/, brief);
+    writeFileSync(join(dir, 'experiments.md'), '');
     saveState(dir, name, { threadId: 'T1', cwd: '/wt', turns: [] });
     const previous = client.calls.length;
     await run(client, parseCli([...args, '--experiment', 'retention', '--fleet-program', dir]), opts);
@@ -513,6 +516,24 @@ test('an empty prompt file is refused before any request', async () => {
   const client = stubClient({});
   await assert.rejects(run(client, parseCli(['turn', dir, 'w1', '--prompt-file', empty, '--cwd', '/wt'])), /is empty/);
   assert.deepEqual(client.calls, []);
+});
+
+test("steering an explicit experiment sends genuine zero counts to the active turn", async t => {
+  const { dir, promptFile } = workDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  saveState(dir, "sample", { threadId: "T1", cwd: "/wt", turns: [] });
+  writeFileSync(join(dir, "rulings.md"), "");
+  writeFileSync(join(dir, "experiments.md"), "");
+  writeFileSync(promptFile, "Compare samples.\nRulings and ledger searched: fabricated counts\n");
+  const active = stubClient({
+    "thread/read": { thread: { turns: [{ id: "U2", status: "inProgress" }] } },
+    "turn/steer": { turnId: "U2" },
+  });
+  await run(active, parseCli(["steer", dir, "sample", "--prompt-file", promptFile, "--experiment", "retention", "--fleet-program", dir]));
+  const delivered = active.calls.find(({ method }) => method === "turn/steer").params.input[0].text;
+  assert.match(delivered, /rulings completed: 0 matches; ledger completed: 0 matches/);
+  assert.doesNotMatch(delivered, /fabricated counts/);
+  assert.match(readFileSync(join(dir, "experiments.md"), "utf8"), /codex-session\.mjs steer --experiment \| rulings=0, ledger=0/);
 });
 
 test('steer targets the active turn and refuses when no turn is running', async () => {

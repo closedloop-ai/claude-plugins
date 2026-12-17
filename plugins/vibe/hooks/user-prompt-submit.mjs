@@ -41,10 +41,13 @@ export const USER_PROMPT_SUBMIT_GUARDS = Object.freeze([
 ]);
 
 /** The UserPromptSubmit output for `event`, or null; `report(line)` receives each failing guard's error. */
-export function userPromptSubmit(event, report, afterOutput) {
+export function userPromptSubmit(event, report, afterOutput, options) {
   // Older loaders cannot acknowledge a write. Leave their notices queued for a capable prompt.
   const guards = afterOutput ? USER_PROMPT_SUBMIT_GUARDS : USER_PROMPT_SUBMIT_GUARDS.filter(guard => guard.run !== watcherSleep);
-  const results = runGuards(guards, event, report);
+  const routed = options?.runtime ? guards.map(guard => guard.run === observeSkillPrompt ? {
+    ...guard, run: input => observeSkillPrompt(input, undefined, options.runtime),
+  } : guard) : guards;
+  const results = runGuards(routed, event, report);
   const receipt = results.find(result => result.settle);
   if (receipt) afterOutput(receipt.settle);
   return mergeResults("UserPromptSubmit", results);

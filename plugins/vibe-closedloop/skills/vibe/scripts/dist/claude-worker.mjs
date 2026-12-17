@@ -125,12 +125,12 @@ __export(code_review_pass_exports, {
   reviewPassFor: () => reviewPassFor,
   warnReview: () => warnReview
 });
-var module18, beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview;
+var module19, beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview;
 var init_code_review_pass = __esm({
   async "vibe-core:lib/handoff/scripts/code-review-pass.mjs"() {
     init_vibe_core();
-    module18 = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
-    ({ beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview } = module18);
+    module19 = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
+    ({ beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview } = module19);
   }
 });
 
@@ -6014,10 +6014,15 @@ init_vibe_core();
 var module15 = await vibeCore("lib/vibe/scripts/policy-advisory-deferred.mjs");
 var { deferredPolicyAdvisory } = module15;
 
+// vibe-core:lib/fleet-orchestrator/scripts/run-ledger.mjs
+init_vibe_core();
+var module16 = await vibeCore("lib/fleet-orchestrator/scripts/run-ledger.mjs");
+var { RESEARCH_INDEX, RUN_LEDGER, copyRunReports, missingRunFiles, programRunMatches, recordRun, runCommit, runIdentity, slotResultNumbers } = module16;
+
 // vibe-core:lib/fleet-orchestrator/scripts/experiment-brief.mjs
 init_vibe_core();
-var module16 = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
-var { experimentBriefProblem, prepareExperimentBrief, renderExperimentBrief } = module16;
+var module17 = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
+var { experimentBriefProblem, prepareExperimentBrief, recordExperimentDispatch, renderExperimentBrief } = module17;
 
 // src/worker-result-cap.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -6152,8 +6157,8 @@ function signalFailure(pid, error) {
 
 // vibe-core:lib/handoff/scripts/review-context.mjs
 init_vibe_core();
-var module17 = await vibeCore("lib/handoff/scripts/review-context.mjs");
-var { advisoryCriticQuestions, boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module17;
+var module18 = await vibeCore("lib/handoff/scripts/review-context.mjs");
+var { advisoryCriticQuestions, boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module18;
 
 // src/claude-worker.ts
 var MAX_WORKER_TIMEOUT_MS = 30 * 60 * 1e3;
@@ -6536,22 +6541,32 @@ function checkFleetLaunchRulings(input) {
     });
   }
 }
+function applyWorkerExperiment(input, experimentProgram) {
+  const work = input.input ?? input.continuation;
+  if (work || input.experiment !== void 0) {
+    const { prompt, evidence } = prepareExperimentBrief(work ?? "", input.experiment, experimentProgram ?? void 0);
+    const problem = work ? experimentBriefProblem(prompt, evidence) : "Experiment dispatch needs fresh input or a continuation";
+    if (problem) deferredPolicyAdvisory({
+      code: "EXPERIMENT_BRIEF",
+      directory: experimentProgram ?? void 0,
+      found: problem,
+      suggest: "restore the search sources or supply a brief, then retry the experiment"
+    });
+    if (work) {
+      if (input.input) input.input = prompt;
+      else input.continuation = prompt;
+    }
+    if (evidence) recordExperimentDispatch(
+      experimentProgram,
+      { prompt, evidence },
+      { command: "claude-worker.mjs --experiment", role: "writer", commit: runCommit(input.worktree) }
+    );
+  }
+}
 async function runWorker(rawInput) {
   const input = launchSchema.parse(rawInput);
   const experimentProgram = input.experiment !== void 0 || input.agentName === "vibe-change-worker" ? boundProgramDir() : null;
-  const work = input.input ?? input.continuation;
-  if (input.experiment !== void 0 || experimentProgram && work) {
-    try {
-      if (!work) throw new Error("Experiment dispatch needs fresh input or a continuation");
-      const { prompt, evidence } = prepareExperimentBrief(work, input.experiment, experimentProgram ?? void 0);
-      const problem = experimentBriefProblem(prompt, evidence);
-      if (problem) throw new Error(problem);
-      if (input.input) input.input = prompt;
-      else input.continuation = prompt;
-    } catch (error) {
-      throw new WorkerRefusal("EXPERIMENT_DISPATCH_INVALID", error instanceof Error ? error.message : String(error));
-    }
-  }
+  applyWorkerExperiment(input, experimentProgram);
   checkFleetLaunchRulings(input);
   const probe = providerProbeProblem(sessionBinding(input.worktree));
   if (probe) throw new WorkerRefusal("PROVIDER_PROBE_REQUIRED", probe);
@@ -7384,6 +7399,7 @@ function checkoutHead(root) {
 export {
   DEFAULT_WORKER_TIMEOUT_MS,
   MAX_WORKER_TIMEOUT_MS,
+  applyWorkerExperiment,
   armMcpInitWatchdog,
   boundDefinition,
   canStartWorkerAttempt,

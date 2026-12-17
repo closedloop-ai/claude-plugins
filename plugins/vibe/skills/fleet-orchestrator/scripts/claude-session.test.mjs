@@ -207,3 +207,25 @@ test('the Claude launcher takes codex-session options and refuses only App Serve
   assert.equal(result.status, 2);
   assert.match(result.stderr, /interrupt drives the Codex App Server; a Claude writer takes end/);
 });
+
+test("Claude fleet dispatch gets real experiment counts and leaves incomplete searches advisory", LONG, async t => {
+  const f = claudeFixture(t);
+  writeFileSync(join(f.orch, "rulings.md"), "");
+  writeFileSync(join(f.orch, "experiments.md"), "");
+  const prompt = f.brief("experiment.md", "$vibe #1\nCompare samples.\nRulings and ledger searched: fabricated results\n");
+  const turn = name => f.run(["local", "session", "turn", name, "--runtime", "claude", "--prompt-file", prompt,
+    "--cwd", f.worktree, "--experiment", "retention"]);
+  const valid = turn("complete");
+  assert.equal(valid.status, 0, valid.stderr);
+  await waitFor(() => f.claudeCalls().length === 1);
+  assert.match(f.claudeCalls()[0].input, /rulings completed: 0 matches; ledger completed: 0 matches/);
+  assert.doesNotMatch(f.claudeCalls()[0].input, /fabricated results/);
+  rmSync(join(f.orch, "rulings.md"));
+  const missing = turn("missing");
+  assert.equal(missing.status, 0, missing.stderr);
+  assert.match(missing.stderr, /could not read rulings\.md/);
+  await waitFor(() => f.claudeCalls().length === 2);
+  assert.match(f.claudeCalls()[1].input, /Experiment dispatch unavailable/);
+  writeFileSync(f.gate, "");
+  await waitFor(() => ["complete", "missing"].every(name => exitRecords(join(f.orch, "sessions"), name) === 1));
+});

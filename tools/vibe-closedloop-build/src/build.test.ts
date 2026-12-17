@@ -25,6 +25,17 @@ function write(file: string, text: string): void {
 const RECIPES_NOTE = "Recipe text applies where the repository opts in.";
 const POINTER = "Read `{path}` at this step.";
 
+it("declares every authenticated browser input in the provider's existing E2E recipe", () => {
+  const { data: { recipes: { e2e } } } = JSON.parse(readFileSync(join(DEFAULT_PATHS.provider, "provider.json"), "utf8"));
+  const declared = new Set<string>([e2e.identityKey, e2e.sandboxOrgIdentityKey, ...e2e.containerIdentity
+    .map((entry: string | { name: string }) => typeof entry === "string" ? entry : entry.name)]);
+  expect([...declared].sort()).toEqual([
+    "CLERK_SECRET_KEY", "DEVOPS_CLOSEDLOOP_APP_PWD", "E2E_SECONDARY_USER_EMAIL",
+    "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY", "SEED_SANDBOX_CLERK_ORG_ID", "SEED_SANDBOX_CLERK_USER_ID",
+    "SEED_SANDBOX_ORG_SLUG",
+  ]);
+});
+
 /** A source plugin and a provider, both synthetic; `files` are the source plugin's, `blocks` the provider's reference files. */
 function fixture(files: Record<string, string>, blocks: Record<string, string>, data: Record<string, unknown> = {}): BuildPaths {
   const root = temp();

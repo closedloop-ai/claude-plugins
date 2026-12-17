@@ -26,7 +26,7 @@ import path, { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { claudeDir, claudeMessages, claudeThreadState, CLAUDE_RUNTIME, isClaudeState, readEvents, runnerState, turnLogs } from '../../../lib/codex-fleet-monitor/scripts/claude-turns.mjs';
-import { DONE_CLAIMS, fleetBrief, loadState, ORCHESTRATOR_PROVENANCE, parseCli, REVERIFY, saveState, settleFleetClaim, verifiedFleetClaim } from './codex-session.mjs';
+import { DONE_CLAIMS, fleetBrief, loadState, ORCHESTRATOR_PROVENANCE, parseCli, readAppendedFleetClaim, REVERIFY, saveState, settleFleetClaim, verifiedFleetClaim } from './codex-session.mjs';
 import { endRecord, workerThreadName } from '../../codex-fleet-monitor/scripts/thread-sidebar.mjs';
 import { briefProviderProblem, briefWithProviderLine, threadCwd } from './writer-launch.mjs';
 import { findCli, listPlugins, MARKETPLACE, OWN_PLUGIN } from '../../vibe/scripts/plugin-cli.mjs';
@@ -47,6 +47,9 @@ const INBOX_ENTRY = /^\d{13}-[A-Za-z0-9-]+\.json$/;
 const RUNNER_WAIT_MS = 10_000;
 const UNOWNED_LOCK_GRACE_MS = 60_000;
 const WARNINGS_KEPT = 20;
+
+import { runCommit } from "../../../lib/fleet-orchestrator/scripts/run-ledger.mjs";
+import { prepareExperimentBrief, experimentBriefProblem, recordExperimentDispatch } from "../../../lib/fleet-orchestrator/scripts/experiment-brief.mjs";
 
 /** codex-session.mjs's options plus the Claude permission options; interrupt and reload are App Server commands. */
 export function parseClaudeCli(argv) {
@@ -299,7 +302,12 @@ function prepareBrief(options, saved, warn) {
   const { command, stateDir, name } = options;
   const original = readFileSync(options.promptFile, 'utf8');
   if (!original.trim()) throw new Error(`${options.promptFile} is empty`);
-  let prompt = original;
+  const { prompt: prepared, evidence } = prepareExperimentBrief(original, options.experiment, options.fleetProgram);
+  let prompt = prepared;
+  const problem = experimentBriefProblem(prompt, evidence);
+  if (problem) warn(problem);
+  if (evidence) recordExperimentDispatch(options.fleetProgram, { prompt, evidence },
+    { command: `claude-session.mjs ${command} --experiment`, commit: runCommit(saved?.cwd ?? options.cwd ?? process.cwd()), role: 'writer' });
   let state;
   let note;
   const live = ['live', 'unknown'].includes(runnerState(stateDir, name).status);
@@ -429,8 +437,13 @@ async function main(argv) {
   let options;
   let claim;
   try {
+    const appended = readAppendedFleetClaim(argv);
+    if (appended) {
+      options = appended;
+      claim = verifiedFleetClaim(options);
+    }
     options = parseClaudeCli(argv);
-    claim = verifiedFleetClaim(options);
+    claim ??= verifiedFleetClaim(options);
   } catch (error) {
     console.error(`claude-session: ${error.message}`);
     try { settleFleetClaim(options, claim, 2); } catch (receiptError) {

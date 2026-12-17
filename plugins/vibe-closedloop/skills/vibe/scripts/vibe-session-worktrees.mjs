@@ -29,6 +29,7 @@ const BRANCH_PREFIX = SESSION_BRANCH_PREFIX;
 const WORKTREE_DIR = ".claude/worktrees";
 const WORKTREE_NAME_PREFIX = "vibe-";
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const TRACKER_OPERATOR_REQUIRED = "--operator-id and --operator-email are required: the person running the session, from the bound tracker's user lookup.";
 // A bug reference with no tracker bound: a URL, `#123`, or another token without spaces.
 const GENERIC_REFERENCE = /^[A-Za-z0-9#][A-Za-z0-9#._:/?=&%+-]{0,299}$/;
 // Vercel's per-branch preview aliases are `<project>-git-vibe-<slug>`, and a
@@ -86,7 +87,7 @@ export function createSessionWorktreeCommands(values, requireOption) {
   return {
     resolveRepo: () => resolveRepo(values),
     listSessions,
-    newSession: (options) => newSession(values, requireOption, options),
+    newSession: (options) => newSession(values, options),
     touchSession: () => touchSession(values, requireOption),
     repairMode: () => repairMode(requireOption("worktree"), requireMode(requireOption("mode"))),
     stopSession: () => stopSession(requireOption),
@@ -230,21 +231,48 @@ function compareLastActive(a, b) {
   return a.slug.localeCompare(b.slug);
 }
 
-async function newSession(values, requireOption, { prototype = false } = {}) {
+async function newSession(values, { prototype = false } = {}) {
   const adopting = values["adopt-branch"];
-  if (adopting && (prototype || values.recover || !values.ticket)) throw new Error("Adoption requires a ticket and a non-prototype session.");
-  const slug = requireOption("slug");
-  const summary = requireOption("summary");
+  const { slug, summary } = values;
+  let branch = `${BRANCH_PREFIX}${slug}`;
+  const startup = readStartupRecord(conversationId());
+  const initialBinding = startup?.provider ?? sessionBinding(null);
+  const trackerOperator = initialBinding?.state === ProviderState.Bound && initialBinding.capabilities?.includes("tickets");
+  const needsOperator = trackerOperator || ["operator-id", "operator-email", "operator-name"].some(name => values[name] !== undefined);
+  if (adopting && slug && adopting !== branch) {
+    const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    const worktree = path.posix.join(WORKTREE_DIR, `${WORKTREE_NAME_PREFIX}${slug}`);
+    const add = `git worktree add -- ${quote(worktree)} ${quote(adopting)}`;
+    const recover = ["vibe-sessions.mjs new --recover", "--worktree " + quote(worktree), "--slug " + quote(slug),
+      "--summary " + quote(summary || "Describe the handoff")];
+    if (values.ticket) recover.push("--ticket " + quote(values.ticket));
+    if (needsOperator) recover.push("--operator-id " + quote(values["operator-id"] || "<tracker-user-id>"),
+      "--operator-email " + quote(values["operator-email"] || "<tracker-user-email>"));
+    throw new Error(`Adoption requires the branch to match the session slug: ${branch}. Use pr-takeover for a branch with a pull request. For a branch without one, run these commands from the repository root and fill in any placeholders:\n${add}\n${recover.join(" ")}`);
+  }
+  const required = ["slug", "summary"];
+  if (adopting) required.push("ticket");
+  if (values.recover) required.push("worktree");
+  if (needsOperator) {
+    required.push("operator-id", "operator-email");
+  }
+  const missing = required.filter(name => !values[name]);
+  if (trackerOperator && missing.length === 2 && missing[0] === "operator-id" && missing[1] === "operator-email") {
+    throw new Error(TRACKER_OPERATOR_REQUIRED);
+  }
+  if (missing.length) {
+    const context = adopting ? "Adoption requires a ticket and a non-prototype session. " : "";
+    throw new Error(`${context}Missing required options: ${missing.map(name => `--${name}`).join(", ")}.`);
+  }
+  if (adopting && (prototype || values.recover)) throw new Error("Adoption requires a ticket and a non-prototype session.");
   if (prototype && (values.mode || !/^[a-z]/.test(slug))) {
     throw new Error("A prototype slug must start with a letter and has no seeded or blank mode.");
   }
-  const startup = readStartupRecord(conversationId());
   const versionProblem = blockingProblem(startup);
   if (versionProblem) {
     policyAdvisory({ code: "SESSION_VERSION_UNCHOSEN", found: `session ${slug} starts while ${versionProblem}`,
       suggest: "ask the person and record the answer with plugin-version.mjs choose; the session does not carry this check's record" });
   }
-  const initialBinding = startup?.provider ?? sessionBinding(null);
   const unprobed = initialBinding?.state === ProviderState.Unprobed;
   if (!SLUG_PATTERN.test(slug) || slug.length > MAX_SLUG_LENGTH) {
     throw new Error(
@@ -260,8 +288,6 @@ async function newSession(values, requireOption, { prototype = false } = {}) {
       suggest: "run plugin-version.mjs check with the connection states; this session records no provider and reads as generic" });
   }
   const givenOperator = operatorFromArgs(values, { required: false });
-  let branch = `${BRANCH_PREFIX}${slug}`;
-  if (adopting && adopting !== branch) throw new Error(`Adoption requires the branch to match the session slug: ${branch}.`);
   const operator = givenOperator ?? operatorFromArgs(values, { required: true, cwd: repo, binding: startBinding });
   const worktree = path.join(git(repo, ["rev-parse", "--show-toplevel"]), WORKTREE_DIR, worktreeName);
   const base = baseBranch(repo);
@@ -849,7 +875,7 @@ function operatorFromArgs(values, { required, cwd, binding }) {
     return undefined;
   }
   if (!given && trackerPattern(null, "tickets", "slugPattern", binding)) {
-    throw new Error("--operator-id and --operator-email are required: the person running the session, from the bound tracker's user lookup.");
+    throw new Error(TRACKER_OPERATOR_REQUIRED);
   }
   if (!given) {
     return hostOperator(cwd);

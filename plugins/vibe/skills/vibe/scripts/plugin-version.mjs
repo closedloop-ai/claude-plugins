@@ -600,8 +600,9 @@ function hookRecordExists(conversation, home) {
   return hookRecord(conversation, home) !== null;
 }
 
-function observedLoadedSkill(conversation, home) {
-  return hookRecord(conversation, home)?.loadedSkill ?? null;
+function observedLoadedSkill(conversation, home, runtime) {
+  const evidence = hookRecord(conversation, home)?.loadedSkill;
+  return evidence?.actorId === conversation && evidence?.runtime === runtime ? evidence : null;
 }
 
 /** Drops startup records older than 30 days so the folder never grows without bound. */
@@ -718,8 +719,8 @@ async function main(argv, env, home) {
       store.write(record);
       return { code: 0, output: { ok: true, loadedSkill: null, enforced: false, reason: "no hook has recorded this conversation, so loaded-skill evidence is not enforced", state: store.where } };
     }
-    const loadedSkill = observedLoadedSkill(conversation, home);
-    if (!loadedSkill || loadedSkill.actorId !== conversation || loadedSkill.runtime !== runtime) {
+    const loadedSkill = observedLoadedSkill(conversation, home, runtime);
+    if (!loadedSkill) {
       throw new Error("the current Skill/UserPrompt hook has not observed this actor loading vibe or fleet");
     }
     const record = { ...previous, conversation, runtime, harnesses, loadedSkill, loadedSkillRequired: true };
@@ -751,7 +752,7 @@ async function main(argv, env, home) {
     // (Codex hooks not trusted yet) the check behaves as it did before loaded-skill evidence.
     if (runtime && hookRecordExists(conversation, home)) {
       record.loadedSkillRequired = true;
-      record.loadedSkill = observedLoadedSkill(conversation, home) ?? loadedSkillForCheck(previous, record, conversation, runtime, now);
+      record.loadedSkill = observedLoadedSkill(conversation, home, runtime) ?? loadedSkillForCheck(previous, record, conversation, runtime, now);
       const problem = loadedSkillProblem(record);
       if (problem) record.reloadRequired = { loaded: record.loadedSkill.version, installed: installedVibeVersion(record, runtime), problem };
     }

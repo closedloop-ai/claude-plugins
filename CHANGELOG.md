@@ -4,6 +4,30 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.172
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 162 words shorter than v1.1.171. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16016: Report missing writer options together, print runnable branch recovery commands, and clear remote ownership markers after a confirmed pre-start rejection.
+- ISS-15994: Keep completed runs, research and copied evidence in one searchable ledger, collect declared capture reports, and warn about missing handover files.
+- ISS-15236: Search a frozen snapshot for remote experiments and restore approved skill IDs after compaction.
+- ISS-16017: Select contract tests by source path, including helper-built paths and whole-tree guards, and include generic guards when tests change.
+- ISS-13900: Attribute a reloaded skill to the harness that observed its load.
+- ISS-16020: Preserve the first cloud validation error and the following redacted logs, or a bounded log tail when no error marker appears.
+- ISS-16021: Pass the provider's declared sign-in variables to cloud E2E and redact their values from validation evidence, including Playwright reports and failure lists.
+
+#### Added
+
+- ISS-16018: Record placement on writer launch, start eligible cloud writers from the same fleet brief, and report laptop writers whose placement calls for the cloud. Warn when a start-only flag has no effect.
+
+### vibe-closedloop-provider v1.0.27
+
+#### Fixed
+
+- ISS-16021: Declare the full sign-in identity used by authenticated cloud web E2E.
+
 ### vibe v1.1.171
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 5 words shorter than v1.1.170. The count excludes the generated edition.

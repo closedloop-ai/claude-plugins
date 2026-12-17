@@ -120,9 +120,9 @@ import { unitFoldProblem } from "./worker-check.mjs";
 import { visibleMarkdownLines } from "../../handoff/scripts/criteria-list.mjs";
 import { foldRuling, readOperatorRuling, rulingNamesScope, separationRuling } from "../../handoff/scripts/rulings-check.mjs";
 import { ticketStatusLookup } from "../../handoff/scripts/unit-review.mjs";
-import { briefTicket, launchCwd } from "./writer-launch.mjs";
+import { briefTicket, briefTickets, launchCwd } from "./writer-launch.mjs";
 import { recordFleetJobs } from "./fleet-jobs.mjs";
-import { foldedTickets, placementLines, readPlacementEvidence, recordPlacement, writerPlacementProblem, writerTickets } from "./writer-placement.mjs";
+import { cloudPlacementCandidates, cloudPlacementLines, foldedTickets, placementLines, readPlacementEvidence, recordLaunchPlacements, recordPlacement, writerPlacementProblem, writerTickets } from "./writer-placement.mjs";
 import { adviseScopeDelivery, writerScopeLock } from "./writer-scope-lock.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { trackerBound, workItem } from "../../vibe/scripts/tracker-key.mjs";
@@ -132,7 +132,7 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { LOG_LINES, lateQuestions, missingDuties, pendingFor, render, scopeProblems, slowRows, staleRows, unownedDuties, untold, worktreeState, writerShapeProblem } from "./board-view.mjs";
 
 const { promptProblems } = await vibeCore("lib/fleet-orchestrator/scripts/skill-freshness.mjs");
-const { prepareExperimentBrief, renderExperimentBrief } = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
+const { experimentBriefProblem, prepareExperimentBrief, recordExperimentDispatch, renderExperimentBrief } = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
 const { cloudCapacityLines } = await vibeCore("lib/fleet-orchestrator/scripts/cloud-slot-routing.mjs");
 const { acquireLedgerLock } = await vibeCore("lib/fleet-orchestrator/scripts/helpers.mjs");
 const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
@@ -746,7 +746,7 @@ async function main(argv) {
       "scope-locked": { type: "string" },
       "import-request": { type: "string" }, "lane-receipt": { type: "string" },
       candidates: { type: "string" }, branch: { type: "string" }, "separate-reason": { type: "string" }, "fold-reason": { type: "string" },
-      "launch-brief": { type: "string" }, experiment: { type: "string" }, "writer-kind": { type: "string" },
+      "launch-brief": { type: "string" }, "cloud-command": { type: "string" }, experiment: { type: "string" }, "writer-kind": { type: "string" },
       reason: { type: "string" }, "visual-qa": { type: "string" }, retired: { type: "boolean" }, body: { type: "string" },
     },
   });
@@ -796,7 +796,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
   if (action === "watch-lines") {
     for (const line of incidentAlerts(orchDir)) process.stdout.write(`board ${line}\n`);
     for (const line of missingHandoffs(board, orchDir, now)) process.stdout.write(`board ${line}\n`);
-    for (const line of capacity().signals) process.stdout.write(`board ${line}\n`);
+    for (const line of [...capacity().signals, ...cloudPlacementLines(orchDir, board, programRulings(orchDir))]) process.stdout.write(`board ${line}\n`);
     for (const line of unreadyCommits(board, pushedHeads(board, values.pushed ?? []))) process.stdout.write(`board ${line}\n`);
     for (const line of heldPullProblems(board.writers)) process.stdout.write(`board ${line}\n`);
     for (const line of noHeadRows(board)) process.stdout.write(`board ${line}\n`);
@@ -853,7 +853,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       process.stdout.write(`SCOPE-NOT-STARTED ${entry.item} ${entry.writer} ${entry.minutes}m: its worktree is clean at ${entry.head.slice(0, 10)}, the head it had when the change was sent; ask what it is doing this minute, or stop and relaunch it\n`);
     }
     for (const line of usage) process.stdout.write(`${line}\n`);
-    for (const line of placementLines(board)) process.stdout.write(`${line}\n`);
+    for (const line of [...placementLines(board), ...cloudPlacementLines(orchDir, board, programRulings(orchDir))]) process.stdout.write(`${line}\n`);
     const visual = Object.entries(board.writers).flatMap(([writer, row]) => {
       const problem = readyVisualQaProblem(row);
       return problem ? [`VISUAL-QA-MISSING ${writer} ${row.ready}: ${problem}; it is not ready`] : [];
@@ -984,26 +984,37 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     if (values.runtime !== undefined && !RUNTIMES.has(values.runtime)) {
       throw new Error("--runtime must be codex or claude.");
     }
-    if (values.where !== undefined && !['local', 'remote'].includes(values.where)) {
-      throw new Error('--where must be local or remote.');
+    if (values.where !== undefined && !['local', 'remote', 'cloud'].includes(values.where)) {
+      throw new Error('--where must be local, remote or cloud.');
     }
     const shapeProblem = board.writers[name] ? null : writerShapeProblem(programShape(orchDir), Object.keys(board.writers));
     if (shapeProblem) throw new Error(shapeProblem);
     const isNew = !board.writers[name];
     let row = board.writers[name] ?? {};
     if (row.retiredAt) throw new Error(`writer ${name} retired at ${row.retiredAt}; use a fresh writer name to take new work`);
-    const ticket = values["launch-brief"] && briefTicket(readFileSync(values["launch-brief"], "utf8"));
-    // A brief takes precedence over the launch's fallback ticket. Existing writers record it as bookkeeping.
-    const named = ticket ? (board.writers[name] ? [] : [ticket]) : list(values.tickets);
+    const brief = values["launch-brief"] ? readFileSync(values["launch-brief"], "utf8") : null;
+    const ticket = brief && briefTicket(brief);
+    // The brief's ticket header takes precedence over the launch's fallback ticket.
+    const named = ticket ? (board.writers[name] ? [] : briefTickets(brief)) : list(values.tickets);
     const known = board.writers[name] ? writerTickets(board, name) : [];
     const taking = board.writers[name] ? named.filter(ticket => !known.includes(ticket)) : writerTickets(board, name, { tickets: named });
     const fold = recordFold(orchDir, board, { writer: name, tickets: taking }, values, at);
     const assignedFolds = foldedTickets(board, name);
     const needsPlacement = taking.filter(ticket => !assignedFolds.has(ticket));
-    const placementProblem = !fold && (needsPlacement.length > 0 || !board.writers[name]) ? writerPlacementProblem(board.placements, name, needsPlacement, {
-      rulings: programRulings(orchDir), worktree: values.worktree ?? row.worktree,
-    }) : null;
-    if (placementProblem) placementAdvisory(orchDir, placementProblem);
+    const placementContext = { rulings: programRulings(orchDir), worktree: values.worktree ?? row.worktree };
+    if (brief !== null) {
+      const launchTickets = writerTickets(board, name, { tickets: [...known, ...named, ...briefTickets(brief)] }).filter(item => !assignedFolds.has(item));
+      recordLaunchPlacements(board.placements, launchTickets, brief, at);
+      if (values.where !== "cloud" && values["cloud-command"]) {
+        const cloud = cloudPlacementCandidates(board.placements, launchTickets, placementContext);
+        if (cloud.length) policyAdvisory({ code: "WRITER_CLOUD_PLACEMENT", directory: orchDir,
+          found: `${name}: ${cloud.map(({ ticket, reason }) => `${ticket} (${reason})`).join(", ")}`,
+          suggest: `Start from the same brief with ${values["cloud-command"]}; this requested laptop launch continues` });
+      }
+    } else if (values.where !== "cloud" && !fold && (needsPlacement.length > 0 || !board.writers[name])) {
+      const problem = writerPlacementProblem(board.placements, name, needsPlacement, placementContext);
+      if (problem) placementAdvisory(orchDir, problem);
+    }
     const worktree = values.worktree === undefined ? undefined : path.resolve(values.worktree);
     let branch = values.branch;
     const localTree = worktree ?? row.worktree;
@@ -1129,6 +1140,8 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     }
     const { prompt, evidence, summary } = prepareExperimentBrief(brief, values.experiment, orchDir);
     const promptIssues = promptProblems(versionRecord, prompt, { experiment: evidence });
+    if (evidence) recordExperimentDispatch(orchDir, { prompt, evidence },
+      { command: "board.mjs deliver --experiment", commit: values.head, role: "orchestrator" });
     if (promptIssues.length) {
       policyAdvisory({ code: "DELIVERY_BRIEF_PROBLEMS", directory: orchDir, found: `delivery ${name}: ${promptIssues.join("; ")}`,
         suggest: "fix the brief before the next delivery; this one is saved as written" });
@@ -1139,7 +1152,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       to: recipients,
       told: previous?.told ?? {},
       ...(values.reference ? { reference: values.reference } : {}),
-      ...(summary ? { text: renderExperimentBrief(values.text ?? "", summary).trimEnd(), experiment: evidence }
+      ...(summary ? { text: renderExperimentBrief(values.text ?? "", summary).trimEnd(), ...(experimentBriefProblem(prompt, evidence) ? {} : { experiment: evidence }) }
         : values.text?.trim() ? { text: values.text.trim() } : {}),
       ...(values.head ? { head: values.head } : {}),
       ...scope,

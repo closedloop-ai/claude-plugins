@@ -35,7 +35,8 @@ import { boundProgramDir, requireLaunchRulings } from "../../../plugins/vibe/lib
 import { FABLE_REVIEW_MODELS } from "../../../plugins/vibe/lib/vibe/scripts/review-models.mjs";
 import { policyAdvisory } from "../../../plugins/vibe/lib/vibe/scripts/policy-advisory.mjs";
 import { deferredPolicyAdvisory } from "../../../plugins/vibe/lib/vibe/scripts/policy-advisory-deferred.mjs";
-import { experimentBriefProblem, prepareExperimentBrief } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/experiment-brief.mjs";
+import { runCommit } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/run-ledger.mjs";
+import { experimentBriefProblem, prepareExperimentBrief, recordExperimentDispatch } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/experiment-brief.mjs";
 import { capCheckpoint, capWorkerResult, type CapCheckpoint } from "./worker-result-cap.js";
 import { checkSharedHostGuards } from "./shared-host-guards.js";
 import { escalateOwnedStop, finishOwnedGroup, OwnedCleanupError, OwnedSignalRefusal, signalOwnedChild } from "./owned-process.js";
@@ -408,23 +409,28 @@ function checkFleetLaunchRulings(input: LaunchInput) {
   }
 }
 
+/** Prepare the exact input that the worker dispatch consumes and record its explicit experiment attempt. */
+export function applyWorkerExperiment(input: Pick<LaunchInput, "input" | "continuation" | "experiment" | "worktree">, experimentProgram: string | null) {
+  const work = input.input ?? input.continuation;
+  if (work || input.experiment !== undefined) {
+    const { prompt, evidence } = prepareExperimentBrief(work ?? "", input.experiment, experimentProgram ?? undefined);
+    const problem = work ? experimentBriefProblem(prompt, evidence) : "Experiment dispatch needs fresh input or a continuation";
+    if (problem) deferredPolicyAdvisory({ code: "EXPERIMENT_BRIEF", directory: experimentProgram ?? undefined,
+      found: problem, suggest: "restore the search sources or supply a brief, then retry the experiment" });
+    if (work) {
+      if (input.input) input.input = prompt;
+      else input.continuation = prompt;
+    }
+    if (evidence) recordExperimentDispatch(experimentProgram, { prompt, evidence },
+      { command: "claude-worker.mjs --experiment", role: "writer", commit: runCommit(input.worktree) });
+  }
+}
+
 /** Launches the canonical scoped agent directly; the registered writer resumes its original context. */
 export async function runWorker(rawInput: unknown) {
   const input = launchSchema.parse(rawInput);
   const experimentProgram = input.experiment !== undefined || input.agentName === "vibe-change-worker" ? boundProgramDir() : null;
-  const work = input.input ?? input.continuation;
-  if (input.experiment !== undefined || (experimentProgram && work)) {
-    try {
-      if (!work) throw new Error("Experiment dispatch needs fresh input or a continuation");
-      const { prompt, evidence } = prepareExperimentBrief(work, input.experiment, experimentProgram ?? undefined);
-      const problem = experimentBriefProblem(prompt, evidence);
-      if (problem) throw new Error(problem);
-      if (input.input) input.input = prompt;
-      else input.continuation = prompt;
-    } catch (error) {
-      throw new WorkerRefusal("EXPERIMENT_DISPATCH_INVALID", error instanceof Error ? error.message : String(error));
-    }
-  }
+  applyWorkerExperiment(input, experimentProgram);
   checkFleetLaunchRulings(input);
   const probe = providerProbeProblem(sessionBinding(input.worktree));
   if (probe) throw new WorkerRefusal("PROVIDER_PROBE_REQUIRED", probe);

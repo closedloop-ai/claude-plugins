@@ -387,6 +387,86 @@ function truncateDiagnostic(clean, limit) {
   return bytes.subarray(0, end).toString("utf8");
 }
 
+// A pre-browser failure emitted about 218 KB of Compose logs. Keep that stream and leave room for the other channel.
+export const FAILURE_WINDOW_BYTES = 256 * 1024;
+export const FAILURE_WINDOW_TRUNCATED = "[failure window truncated]";
+const FAILURE_WINDOWS_BYTES = 2 * 1024 * 1024;
+const FAILURE_WINDOW_LABEL = "VIBE_FAILURE_WINDOW";
+const INLINE_FAILURE_WINDOW_BYTES = 1500;
+const WINDOW_ANNOUNCEMENT = " W";
+const WINDOW_LIMIT_NOTICE = "[failure windows truncated]";
+
+/** Leave a witness on the existing identity line in case the provider drops a supplemental line. */
+export function announceFailureWindow(line, supplemental) {
+  return supplemental ? line + WINDOW_ANNOUNCEMENT : line;
+}
+
+/** Shorten sanitized text only at a UTF-8 character boundary and disclose the loss. */
+export function clipFailureWindow(value, limit, clipped = false) {
+  if (!clipped && Buffer.byteLength(value) <= limit) return value;
+  const marker = "\n" + FAILURE_WINDOW_TRUNCATED;
+  return truncateDiagnostic(value, limit - Buffer.byteLength(marker)) + marker;
+}
+
+/**
+ * Bound the actual JSON size across failed lanes. Window keys live next to short lane excerpts so a V1 reader
+ * can still verify the same result artifact. Every shortened channel carries its own truncation marker.
+ */
+export function boundedFailureWindows(records, maxBytes = FAILURE_WINDOWS_BYTES) {
+  const entries = Object.entries(records ?? {}).filter(([key, channels]) =>
+    /^window\d{1,5}$/.test(key) && Array.isArray(channels) && channels.length === 2 &&
+    channels.every((value) => typeof value === "string") && channels.some(Boolean));
+  const windows = {};
+  const omitKey = "windowLimit";
+  let remaining = maxBytes - Buffer.byteLength(JSON.stringify({ [omitKey]: WINDOW_LIMIT_NOTICE })) - 1;
+  let omitted = records?.[omitKey] === WINDOW_LIMIT_NOTICE;
+  for (const [position, [key, channels]] of entries.entries()) {
+    const budget = Math.floor(remaining / (entries.length - position));
+    const clean = channels.map((value) => cleanDiagnostic(value, []).replaceAll("\r", ""));
+    const size = (values) => Buffer.byteLength(JSON.stringify({ [key]: values })) - 1;
+    let kept = clean.map((value) => clipFailureWindow(value, FAILURE_WINDOW_BYTES));
+    if (size(kept) > budget) {
+      let low = FAILURE_WINDOW_TRUNCATED.length + 1, high = Math.min(FAILURE_WINDOW_BYTES, budget);
+      kept = clean.map((value) => value && FAILURE_WINDOW_TRUNCATED);
+      while (low <= high) {
+        const limit = Math.floor((low + high) / 2);
+        const candidate = clean.map((value) => value && clipFailureWindow(value, limit));
+        if (size(candidate) <= budget) {
+          kept = candidate;
+          low = limit + 1;
+        } else high = limit - 1;
+      }
+      if (size(kept) > budget) {
+        omitted = true;
+        continue;
+      }
+    }
+    remaining -= size(kept);
+    windows[key] = kept;
+  }
+  if (omitted) windows[omitKey] = WINDOW_LIMIT_NOTICE;
+  return windows;
+}
+
+export function inlineFailureWindowLine(windows, encoded) {
+  const prefix = `${FAILURE_WINDOW_LABEL} ${createHash("sha256").update(encoded).digest("hex")} `;
+  const compact = boundedFailureWindows(windows, Math.floor((INLINE_FAILURE_WINDOW_BYTES - prefix.length) * 3 / 4));
+  return Object.keys(compact).length ? prefix + Buffer.from(JSON.stringify(compact)).toString("base64url") : "";
+}
+
+function readInlineFailureWindows(log, encoded) {
+  const id = createHash("sha256").update(encoded).digest("hex");
+  const attachment = new RegExp(`(?<![A-Za-z0-9_])${FAILURE_WINDOW_LABEL} ${id} ([A-Za-z0-9_-]+)`, "g");
+  const text = String(log ?? "");
+  for (const [, packed] of text.matchAll(attachment)) {
+    if (packed.length > INLINE_FAILURE_WINDOW_BYTES) continue;
+    const windows = boundedFailureWindows(jsonValueAt(Buffer.from(packed, "base64url").toString("utf8"), 0));
+    if (Object.keys(windows).length) return windows;
+  }
+  const announced = new RegExp(`(?<![A-Za-z0-9_])${MARKER}${escaped(encoded)}${WINDOW_ANNOUNCEMENT}(?=\\s|$)`);
+  return announced.test(text) ? { windowLimit: "[provider clipped the supplemental failure window]" } : {};
+}
+
 /** Keep only bounded channels for numeric lane positions. The size applies to the actual JSON bytes. */
 export function boundedDiagnostics(records, maxBytes = ARTIFACT_DIAGNOSTIC_BYTES) {
   if (!records || typeof records !== "object" || Array.isArray(records)) return {};
@@ -434,7 +514,7 @@ export function diagnosticLine(records, bytes = 1200, { attached = false } = {})
 /** Use an attachment only on the selected machine record, skipping cut copies in the run log. */
 function readDiagnosticLine(log, encoded) {
   const text = String(log ?? "");
-  const attachment = new RegExp("(?<![A-Za-z0-9_])" + MARKER + escaped(encoded) + " " + DIAGNOSTIC_LABEL + " ([A-Za-z0-9_-]+)", "g");
+  const attachment = new RegExp("(?<![A-Za-z0-9_])" + MARKER + escaped(encoded) + "(?:" + WINDOW_ANNOUNCEMENT + ")? " + DIAGNOSTIC_LABEL + " ([A-Za-z0-9_-]+)", "g");
   for (const [, packed] of text.matchAll(attachment)) {
     if (packed.length > FAILURES_LINE_BYTES) continue;
     const json = Buffer.from(packed, "base64url").toString("utf8");
@@ -713,7 +793,8 @@ export function readOutcomeReport(log, request, context, artifactReader) {
     } catch (error) {
       if (error.code !== MISSING_RESULT_BRANCH) throw error;
       encoded = outcomeTransportBytes(context.names.length) <= LIMIT ? inlineOutcome(log, context) : null;
-      if (encoded) return { ...decodeOutcomes(encoded, context), diagnostics: readDiagnosticLine(log, encoded), testFailures: readInlineTestFailures(log, encoded) };
+      if (encoded) return { ...decodeOutcomes(encoded, context), diagnostics: readDiagnosticLine(log, encoded),
+        testFailures: readInlineTestFailures(log, encoded), failureWindows: readInlineFailureWindows(log, encoded) };
       const publication = publicationFailure(log);
       const reason = {
         "push-denied": "the cloud session's Git push was denied",
@@ -735,11 +816,12 @@ export function readOutcomeReport(log, request, context, artifactReader) {
     if (!stored || Object.keys(stored).some((key) => !["diagnostics", "encoded", "playwrightReports", "testFailures", "version"].includes(key)) || stored.version !== 1)
       fail("artifact is not an allowlisted versioned report for " + outcomeArtifactTarget(artifact));
     encoded = stored.encoded;
-    return { ...decodeOutcomes(encoded, context), diagnostics: boundedDiagnostics(stored.diagnostics),
+    return { ...decodeOutcomes(encoded, context), diagnostics: boundedDiagnostics(stored.diagnostics), failureWindows: boundedFailureWindows(stored.diagnostics),
       testFailures: boundedTestFailures(stored.testFailures), playwrightReports: boundedPlaywrightReports(stored.playwrightReports), artifact };
   } else {
     encoded = inlineOutcome(log, context);
     if (!encoded) return null;
   }
-  return { ...decodeOutcomes(encoded, context), diagnostics: readDiagnosticLine(log, encoded), testFailures: readInlineTestFailures(log, encoded) };
+  return { ...decodeOutcomes(encoded, context), diagnostics: readDiagnosticLine(log, encoded),
+    testFailures: readInlineTestFailures(log, encoded), failureWindows: readInlineFailureWindows(log, encoded) };
 }

@@ -45,7 +45,8 @@ const { connectViaProxy, daemonSocket, exitAfterTotalTimeout, newestTurnItems, n
   await vibeCore("lib/codex-fleet-monitor/scripts/liveness.mjs");
 const { assertVibeCreatedWorktree, git, readSessionRecord, sessionLiveTicket } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { compareSkillVersions, isSkillReload, LoadBasis, loadedSkillEvidence, loadedSkillEvidenceProblem, reloadableSkill, skillReloadPage, SKILL_RELOAD } = await vibeCore("lib/vibe/scripts/loaded-skill.mjs");
-const { experimentBriefProblem, prepareExperimentBrief } = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
+import { runCommit } from "../../../lib/fleet-orchestrator/scripts/run-ledger.mjs";
+const { experimentBriefProblem, prepareExperimentBrief, recordExperimentDispatch } = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
 const { promptProblems } = await vibeCore("lib/fleet-orchestrator/scripts/skill-freshness.mjs");
 const { recordWorkerScope } = await vibeCore("lib/vibe/scripts/worker-scope.mjs");
 const { parseLeadBinding, providerProbeProblem, sessionBinding, useLeadBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -227,7 +228,7 @@ function requireNewSessionWorktree(saved, worktree) {
   try {
     return assertVibeCreatedWorktree(worktree, assertVibeSession(worktree));
   } catch (error) {
-    throw new Error(`existing --cwd ${worktree} needs an owned Vibe-created session: ${error.message}`);
+    throw new Error(`existing --cwd ${worktree} needs an owned Vibe-created session: ${error.message}. Use pr-takeover for a branch with a pull request. Otherwise use vibe-sessions.mjs new --adopt-branch for a matching handoff branch, or add the branch at the session worktree path and run new --recover.`);
   }
 }
 
@@ -984,7 +985,10 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   let beginIdleReload = false;
   let reloadSkipped = false;
   const experiment = experimentBriefProblem(prompt, evidence);
-  if (experiment) adviseBrief(options, dependencies, 'EXPERIMENT_BRIEF', experiment);
+  if (experiment) adviseBrief(options, dependencies, 'EXPERIMENT_BRIEF', experiment,
+    'restore both search sources and retry the experiment; ordinary work can continue');
+  if (evidence) recordExperimentDispatch(options.fleetProgram, { prompt, evidence },
+    { command: `codex-session.mjs ${options.command} --experiment`, commit: runCommit(saved?.cwd ?? options.cwd ?? process.cwd()), role: 'writer' });
   if (options.command === 'turn' && !saved && !VIBE_PROMPT.test(prompt)) {
     adviseBrief(options, dependencies, 'PROMPT_NOT_VIBE', `a new session's prompt does not start with $vibe (${options.promptFile})`,
       'start the next brief with $vibe so the writer loads the vibe skill');
@@ -1162,6 +1166,12 @@ export function verifiedFleetClaim(options) {
   return claim;
 }
 
+/** Read the canonical claim appended by fleet exec before parsing writer options. */
+export function readAppendedFleetClaim(argv) {
+  if (argv[0] !== "turn" || !argv[1] || !NAME_PATTERN.test(argv[2] ?? "") || argv.at(-2) !== "--fleet-claim") return null;
+  return { stateDir: argv[1], name: argv[2], fleetClaim: resolve(argv.at(-1)) };
+}
+
 /** Publish a completed pre-start refusal or release a successful handoff. */
 export function settleFleetClaim(options, claim, code) {
   if (!claim) return;
@@ -1178,8 +1188,16 @@ async function main() {
       console.log(verifiedPluginRoot(process.argv[3]));
       process.exit(0);
     }
-    options = parseCli(process.argv.slice(2));
-    fleetClaim = verifiedFleetClaim(options);
+    const argv = process.argv.slice(2);
+    // Fleet exec appends its claim last. Verify that receipt independently of
+    // the writer options so even a parse failure can prove it started no thread.
+    const appended = readAppendedFleetClaim(argv);
+    if (appended) {
+      options = appended;
+      fleetClaim = verifiedFleetClaim(options);
+    }
+    options = parseCli(argv);
+    fleetClaim ??= verifiedFleetClaim(options);
     if (options.command === 'turn') {
       const saved = loadState(options.stateDir, options.name);
       const prompt = readFileSync(options.promptFile, 'utf8');

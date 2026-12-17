@@ -19,12 +19,16 @@ One fleet home per machine holds everything (default `~/fleet-orchestrator`; `FL
     sessions/<name>.json        written by fleet.sh; a remote session leaves <name>.remote.json
     prompts/<name>-<nn>-<slug>.md   every prompt sent to any worker, written before sending
     requests/  findings/  evidence/
+    experiments.md             measurement log for tests, experiments and research
+    research.md                research index
     resume-log.md  rulings.md  attention.md  review.md  handover.md (this chat's handoff)
     program.json   the program's shape (no-writer, one-writer or fleet)
     plugin-version.json   the plugin version check, the operator's answer and any update
 ```
 
-`fleet-home.mjs start <slug> --shape <shape>` creates a program and binds this chat to it; it reads nothing of an earlier one, and it is refused while this chat's own program is open (`close` it first). It becomes `current` only when the home has none, so another chat's program stays put. `close` unbinds the chat. A remote machine keeps its sessions under `REMOTE_FLEET_HOME` the same way, and `fleet.sh` copies each prompt there when it sends it. `fleet-home.mjs migrate` moves a flat work dir in; it refuses, in the dry run and the real run, any path collision (two sources for one target, a target that already exists), merges `lessons.md` and `standing-rulings.md` into an existing home, and undoes every step if it fails partway.
+`fleet-home.mjs start <slug> --shape <shape>` binds a new program, and close unbinds it. `fleet-home.mjs migrate` moves flat state into a home and merges `standing-rulings.md`. Resume reads the run ledger and research index and warns about missing handover files and evidence links.
+
+The run ledger records date, commit, machine role, command, counts, findings and evidence. Slots collect logs and declared `--run-report` files. Use `helpers.mjs start --research` for indexed research. Search all program records and repo memory with `rulings-check.mjs --lookup`.
 
 ## A new chat
 
@@ -38,7 +42,6 @@ One fleet home per machine holds everything (default `~/fleet-orchestrator`; `FL
 6. Keep the writers the board lists (`board.md`) and the open work they own.
 <!-- end generic: units-resume -->
 > Provider `tickets` (block `units-resume` of `fleet/state.md`)
-7. Before any writer start, record each ticket's placement with `board.mjs placement` (SKILL.md, Cloud workers); the check is vibe's `lib/fleet-orchestrator/scripts/cloud-placement.mjs`.
 
 ## Ending a chat
 
@@ -75,7 +78,7 @@ Set the desk with `fleet-home.mjs start … --questions-desk <address>` or `flee
 
 Use `board.mjs <program> unit <name> --closed <owner/repo#number>` or `retire <writer> --pr <owner/repo#number>` to reconcile live DONE tickets named by a merged PR when old board records are missing.
 
-For a ruling that directs skill use, put `<!-- vibe-skill-ids: ["plugin:skill"] -->` on the next line with only approved IDs. Compaction uses those IDs. `node lib/fleet-orchestrator/scripts/ruling-skill-ids.mjs <rulings.md>` prints a migrated copy of a legacy rulings file with its wording preserved.
+Record approved skill IDs with `record-ruling --skill-id plugin:skill` or `<!-- vibe-skill-ids: ["plugin:skill"] -->` after a manually recorded ruling. Compaction reads these IDs and migrates legacy rulings once.
 
 ## Lessons ledger
 

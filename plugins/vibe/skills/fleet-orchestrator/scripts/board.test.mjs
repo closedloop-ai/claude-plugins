@@ -1582,3 +1582,23 @@ function assertAdvised(dir, result, code, count) {
   const records = readFileSync(path.join(dir, 'vibe-policy-advisories.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.equal(records.filter((entry) => entry.code === code).length, count);
 }
+
+test("board delivery computes explicit experiment searches and saves the local evidence", t => {
+  const dir = tempDir(t);
+  writeFileSync(path.join(dir, "rulings.md"), "");
+  writeFileSync(path.join(dir, "experiments.md"), "");
+  const deliver = (...args) => run([dir, "deliver", "sample", "--to", "w1", "--text", "Compare samples", ...args]);
+  assert.equal(deliver("--experiment", "retention").status, 0);
+  const board = JSON.parse(readFileSync(path.join(dir, "board.json"), "utf8"));
+  assert.match(board.deliveries.sample.text, /rulings completed: 0 matches; ledger completed: 0 matches/);
+  assert.deepEqual(board.deliveries.sample.experiment, { query: "retention", rulings: 0, ledger: 0 });
+  const ledger = readFileSync(path.join(dir, "experiments.md"), "utf8");
+  assert.match(ledger, /board\.mjs deliver --experiment.*rulings=0, ledger=0/);
+  const [, evidence] = /\[evidence\]\(([^)]+)\)/.exec(ledger);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, evidence), "utf8")), { query: "retention", rulings: 0, ledger: 0, problem: null });
+  rmSync(path.join(dir, "rulings.md"));
+  const missing = deliver("--experiment", "retention");
+  assert.equal(missing.status, 0, missing.stderr);
+  assert.match(missing.stderr, /Experiment search could not read rulings\.md/);
+  assert.equal(JSON.parse(readFileSync(path.join(dir, "board.json"), "utf8")).deliveries.sample.experiment, undefined);
+});

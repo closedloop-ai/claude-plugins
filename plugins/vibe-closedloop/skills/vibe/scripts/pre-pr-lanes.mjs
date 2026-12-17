@@ -147,7 +147,7 @@ import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, missingE2eSpecs,
 import { commandOnPath, electronLaunchRisk, hasDisplaylessElectronHarness, hostPayloadLaunch, NOT_RUN_NO_DESKTOP_HARNESS } from "./displayless-electron.mjs";
 import { declaredEnvironment, remoteRun, remoteRunLog, streamFleetLane, witnessedLaneRun, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
 import { fullPackageLaneCommand, packageLaneNotice } from "../../../lib/handoff/scripts/full-ci-check.mjs";
-import { changedTestLanes, quoteLaneArgument } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
+import { changedTestLanes, fileReaderTestLanes, quoteLaneArgument } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
 import { nativeFleetRun, nativeLocalRun } from "./native-fleet-witness.mjs";
 import { importNativeReceipt, nativeCiRecipe } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 export { witnessProblem };
@@ -457,17 +457,19 @@ function selectedScope(values, command) {
   if (Boolean(values.report) === Boolean(values.impact)) throw new Error("exactly one of --report or --impact is required");
   let base;
   try { base = targetBase(values); } catch { /* Use the existing report or QA boundary when there is no comparison tree. */ }
+  const readerLanes = fileReaderTestLanes(values.worktree, base);
+  const withReaders = commands => [...new Set([...commands, ...readerLanes.map(lane => lane.command)])];
   const changedTests = changedTestLanes(values.worktree, base);
   if (changedTests) {
-    const lanes = [...new Set(changedTests.map(lane => lane.command))];
+    const lanes = withReaders(changedTests.map(lane => lane.command));
     if (!command || lanes.includes(command)) {
-      const laneKey = createHash("sha256").update(JSON.stringify([base, changedTests])).digest("hex").slice(0, 16);
+      const laneKey = createHash("sha256").update(JSON.stringify([base, changedTests, readerLanes])).digest("hex").slice(0, 16);
       return { lanes, laneKey, impact: null, changedTests };
     }
   }
   if (values.impact) {
     const impact = qaImpactRequest(values.worktree, JSON.parse(readFileSync(values.impact, "utf8")));
-    const lanes = Array.isArray(impact.lanes) ? withStoryTypecheck(values, impact.lanes) : null;
+    const lanes = Array.isArray(impact.lanes) ? withReaders(withStoryTypecheck(values, impact.lanes)) : null;
     if (!lanes || (command && !lanes.includes(command)) || (impact.lanes.length && !/^[a-f0-9]{16}$/.test(impact.laneKey ?? ""))) {
       throw new Error("--impact must select this lane and carry qa-impact.mjs laneKey");
     }
@@ -487,9 +489,9 @@ function selectedScope(values, command) {
     if (new Set(workflowCommands).size !== workflowCommands.length) throw new Error("workflow recipes must identify each lane unambiguously");
   }
   const named = workflowCommands.length ? workflowCommands : reportLanes(report);
-  const lanes = named === null ? null : withStoryTypecheck(values, named);
+  const lanes = named === null ? null : withReaders(withStoryTypecheck(values, named));
   if (lanes === null || (command && !lanes.includes(command))) throw new Error("--report must name this lane or explicitly say nothing changed");
-  const laneKey = createHash("sha256").update(JSON.stringify(named)).update("\n").update(report).digest("hex").slice(0, 16);
+  const laneKey = createHash("sha256").update(JSON.stringify([...named, ...readerLanes])).update("\n").update(report).digest("hex").slice(0, 16);
   return { lanes, laneKey, impact: null, workflowCommands, workflowSource };
 }
 

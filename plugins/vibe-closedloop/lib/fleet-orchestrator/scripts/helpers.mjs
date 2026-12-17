@@ -54,6 +54,7 @@
 // lines, then `helpers: <active> active, <stop> to stop, <orphans> orphaned`,
 // and exits 1 when any helper should be stopped or left processes running.
 
+import { recordRun, runIdentity } from "./run-ledger.mjs";
 import { capturedJson, capturedJsonDocuments } from "../../vibe/scripts/captured-json.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -679,7 +680,7 @@ async function main(argv) {
       "compose-file": { type: "string" },
       "e2e-lock-dir": { type: "string" },
       worktree: { type: "string" }, report: { type: "string" },
-      kind: { type: "string" },
+      kind: { type: "string" }, research: { type: "boolean" },
       "worker-id": { type: "string" }, capabilities: { type: "string" },
       role: { type: "string" }, "agent-definition": { type: "string" }, "review-pass": { type: "string" },
       deliverable: { type: "string" }, out: { type: "string" }, "session-id": { type: "string" }, "turn-id": { type: "string" },
@@ -806,7 +807,7 @@ async function main(argv) {
     const reviewPass = (kind === "reviewer" || kind === "verifier") && isCodeReviewRole(prepared.role)
       ? recordReviewRegistration({ worktree: prepared.worktree, source: prepared.source,
         file: values["review-pass"], role: prepared.role, owner: name })?.file : undefined;
-    ledger[name] = { name, kind, requiresFinal: FINAL_KINDS.has(kind), finalToken: randomUUID(), startedAt: lookup?.createdAt ?? at,
+    ledger[name] = { name, kind, ...(values.research ? { research: true } : {}), requiresFinal: FINAL_KINDS.has(kind), finalToken: randomUUID(), startedAt: lookup?.createdAt ?? at,
       ...(kind === "scratch" ? { ownerToken: randomUUID(), expiresAt: new Date(now + ttlSeconds * 1000).toISOString() } : {}),
       ...prepared,
       ...(reviewPass ? { reviewPass } : {}),
@@ -873,6 +874,7 @@ async function main(argv) {
     entry.finalReport = { path: entry.finalReportPath, sha256: createHash("sha256").update(reportText).digest("hex") };
     entry.finalizedAt = at;
     write(orchDir, ledger);
+    recordHelperRun(orchDir, entry, report, "final");
     for (const warning of report.reviewWarnings ?? []) process.stderr.write(`Warning: ${warning}\n`);
     return 0;
   } else if (action === "accepted") {
@@ -880,6 +882,9 @@ async function main(argv) {
     const { fingerprint, report } = checkedInput();
     if (report.findings) recordAcceptedCritic(entry.worktree, report.source.head, fingerprint);
     ledger[name] = { ...entry, acceptedAt: entry.acceptedAt ?? at, report: fingerprint };
+    write(orchDir, ledger);
+    recordHelperRun(orchDir, entry, report, "accepted");
+    return 0;
   } else if (action === "abandoned") {
     const entry = ledger[name];
     if (!entry?.startedAt || entry.stoppedAt || !entry.requiresFinal || entry.acceptedAt) {
@@ -947,6 +952,22 @@ async function main(argv) {
   write(orchDir, ledger);
   return 0;
   } finally { releaseLedger(); }
+}
+
+/** Copy the verified deliverable alongside its completion receipt and index research helpers. */
+function recordHelperRun(dir, entry, report, operation) {
+  let deliverable;
+  try {
+    const text = readFileSync(report.deliverable.path, "utf8");
+    if (createHash("sha256").update(text).digest("hex") === report.deliverable.sha256) deliverable = text;
+  } catch { /* The verified receipt remains the evidence if the separate file moved. */ }
+  recordRun(dir, { id: runIdentity("helper", `${entry.finalToken}:${operation}`),
+    kind: entry.research ? "research" : "helper",
+    date: operation === "accepted" ? entry.acceptedAt ?? new Date().toISOString() : entry.finalizedAt,
+    commit: report.source?.head, role: "helper", command: `helpers.mjs ${operation} ${entry.name}`,
+    numbers: `warnings=${report.reviewWarnings?.length ?? 0}`,
+    findings: `${operation}: ${deliverable?.split(/\r?\n/).find(line => line.trim()) ?? entry.kind}`,
+    report: { receipt: report, deliverable } });
 }
 
 if (isEntryPoint(import.meta.url)) {

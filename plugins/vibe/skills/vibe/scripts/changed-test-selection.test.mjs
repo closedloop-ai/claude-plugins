@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { changedTestLanes } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
+import { changedTestLanes, fileReaderTestLanes } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
 import { sourceIdentity } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { witnessedLaneRun } from "./lane-run-witness.mjs";
 import { PROVIDER_BINDING, bindProvider, git, gitEnv, makeCheckout, makeHome, passingPnpmPath } from "./test-fixtures.mjs";
@@ -44,9 +44,10 @@ function setup(t) {
   };
   const runScript = (script, args) => spawnSync(process.execPath, [script, ...args],
     { encoding: "utf8", env: { ...gitEnv(home), ...bindProvider(home), PATH: passingPnpmPath(root) } });
-  const run = (mode, ...args) => runScript(DRIVER, [mode, "--worktree", worktree, "--base", base, "--report", report, ...args]);
+  const runAtBase = (boundary, mode, ...args) => runScript(DRIVER, [mode, "--worktree", worktree, "--base", boundary, "--report", report, ...args]);
+  const run = (mode, ...args) => runAtBase(base, mode, ...args);
   const fullCiReport = () => runScript(FULL_CI, ["report", "--worktree", worktree]);
-  return { worktree, base, run, write, commit, fullCiReport };
+  return { worktree, base, run, runAtBase, write, commit, fullCiReport };
 }
 
 test("ISS-15838 pre-PR selects and witnesses only the changed test with its CI config", t => {
@@ -145,4 +146,82 @@ console.log(JSON.stringify(argv));
   }));
   assert.deepEqual(records[DESKTOP].warnings, ["DESKTOP_TEST_NOT_COLLECTED: Desktop Node CI does not collect test/row.test.ts"]);
   assert.match(readFileSync(records[selected].log.path, "utf8"), /"vitest","run","--config","vitest.node.config.ts","test\/selected.test.ts"/);
+});
+
+test("pre-PR adds instruction readers from the test sources, plus guards for changed tests", t => {
+  const fixture = setup(t);
+  const doc = "plugins/sample/skills/start/instructions.md";
+  const other = "plugins/sample/skills/start/unrelated.md";
+  const python = "plugins/sample/tools/test_contract.py";
+  const node = "plugins/sample/scripts/contract.test.mjs";
+  const generic = "plugins/sample/scripts/generic.test.mjs";
+  const scan = "plugins/sample/tools/test_vibe_generic_scan.py";
+  const files = {
+    [doc]: "old instruction\n", [other]: "unrelated instruction\n",
+    [python]: 'source = "instructions.md"\n',
+    [node]: 'const source = "instructions.md";\n',
+    [generic]: "export {};\n", [scan]: "def test_scan(): pass\n",
+  };
+  for (const [file, body] of Object.entries(files)) {
+    mkdirSync(path.join(fixture.worktree, path.dirname(file)), { recursive: true });
+    fixture.write(file, body);
+  }
+  const base = fixture.commit();
+  const check = () => fixture.runAtBase(base, "check").stdout;
+  fixture.write(other, "changed unrelated\n");
+  assert.doesNotMatch(check(), /MISSING-LANE (?:uv run pytest|node --test)/);
+  fixture.write(doc, "changed instruction\n");
+  let output = check();
+  assert.match(output, /MISSING-LANE uv run pytest .\/plugins\/sample\/tools\/test_contract\.py:/);
+  assert.match(output, /MISSING-LANE node --test .\/plugins\/sample\/scripts\/contract\.test\.mjs:/);
+  assert.match(output, /^MISSING-LANE pnpm test:ci:/m);
+  assert.doesNotMatch(output, /MISSING-LANE .*generic\.test\.mjs|MISSING-LANE .*test_vibe_generic_scan\.py/);
+  fixture.write(node, "export {};\n");
+  output = check();
+  assert.match(output, /MISSING-LANE node --test .\/plugins\/sample\/scripts\/generic\.test\.mjs:/);
+  assert.match(output, /MISSING-LANE uv run pytest .\/plugins\/sample\/tools\/test_vibe_generic_scan\.py:/);
+});
+
+test("the repository guard is selected when a script in its declared source tree changes", t => {
+  const fixture = setup(t);
+  const guard = "plugins/vibe/skills/vibe/scripts/git-inventory-guard.test.mjs";
+  const implementation = "plugins/vibe/lib/handoff/scripts/changed-test-lanes.mjs";
+  for (const [file, text] of [[guard, readFileSync(new URL("./git-inventory-guard.test.mjs", import.meta.url), "utf8")],
+    [implementation, "export const changed = false;\n"]]) {
+    mkdirSync(path.join(fixture.worktree, path.dirname(file)), { recursive: true });
+    fixture.write(file, text);
+  }
+  const base = fixture.commit();
+  fixture.write(implementation, "export const changed = true;\n");
+  assert.ok(fileReaderTestLanes(fixture.worktree, base).some(lane => lane.name === guard));
+  const head = fixture.commit();
+  assert.ok(fileReaderTestLanes(fixture.worktree, base, head).some(lane => lane.name === guard));
+});
+
+test("reader discovery resolves agent helper calls and distinguishes skill files with the same name", t => {
+  const fixture = setup(t);
+  const fleet = "plugins/vibe/skills/fleet-orchestrator/SKILL.md";
+  const handoff = "plugins/vibe/skills/handoff/SKILL.md";
+  const agent = "plugins/vibe/agents/vibe-verify-worker.md";
+  const ws8 = "plugins/vibe/tools/python/test_vibe_ws8_load_contract.py";
+  const fleetReader = "plugins/vibe/tools/python/test_fleet_contract.py";
+  const sources = {
+    [fleet]: "fleet\n", [handoff]: "handoff\n", [agent]: "agent\n",
+    [ws8]: readFileSync(new URL("../../../tools/python/test_vibe_ws8_load_contract.py", import.meta.url), "utf8"),
+    [fleetReader]: 'SKILL = PLUGIN_ROOT / "skills" / "fleet-orchestrator" / "SKILL.md"\n',
+  };
+  for (const [file, text] of Object.entries(sources)) {
+    mkdirSync(path.join(fixture.worktree, path.dirname(file)), { recursive: true });
+    fixture.write(file, text);
+  }
+  const base = fixture.commit();
+  const reads = () => fileReaderTestLanes(fixture.worktree, base).map(lane => lane.name);
+  fixture.write(fleet, "changed fleet\n");
+  assert.deepEqual(reads(), [fleetReader]);
+  fixture.write(fleet, sources[fleet]);
+  fixture.write(handoff, "changed handoff\n");
+  assert.deepEqual(reads(), [ws8]);
+  fixture.write(handoff, sources[handoff]);
+  fixture.write(agent, "changed agent\n");
+  assert.deepEqual(reads(), [ws8]);
 });

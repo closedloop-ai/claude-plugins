@@ -16,7 +16,7 @@ const run = (args) => spawnSync(process.execPath, [path.join(HERE, 'helpers.mjs'
 const ledger = (dir) => JSON.parse(readFileSync(path.join(dir, 'helpers.json'), 'utf8'));
 
 /** A registered review helper in a fresh program, with its brief, worktree, definition and capabilities. */
-function registered(t, { name = 'reviewer', kind = 'reviewer', role = kind, runtime = 'claude', workerId = 'native-reviewer-1' } = {}) {
+function registered(t, { name = 'reviewer', kind = 'reviewer', role = kind, runtime = 'claude', workerId = 'native-reviewer-1', research = false } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'fleet-receipts-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const load = loadedSkillEvidence('test', 'claude', vibeRoot(), 'fleet-orchestrator', LoadBasis.HookObserved);
@@ -29,7 +29,7 @@ function registered(t, { name = 'reviewer', kind = 'reviewer', role = kind, runt
   execFileSync('git', ['-C', worktree, '-c', 'user.email=fixture.invalid', '-c', 'user.name=Test', 'commit', '-qm', 'base']);
   const file = (base, text) => { const target = path.join(dir, base); writeFileSync(target, text); return target; };
   const started = run([dir, 'start', name, '--kind', kind, '--runtime', runtime, '--brief', file('brief.md', reviewBrief(dir, 'Review the current diff.')), '--worktree', worktree,
-    '--worker-id', workerId, '--role', role, '--agent-definition', file('definition.md', `---\nname: ${role}\n---\n`), '--capabilities', file('capabilities.json', '[]\n')]);
+    ...(research ? ['--research'] : []), '--worker-id', workerId, '--role', role, '--agent-definition', file('definition.md', `---\nname: ${role}\n---\n`), '--capabilities', file('capabilities.json', '[]\n')]);
   assert.equal(started.status, 0, started.stderr);
   const helper = ledger(dir)[name];
   const completionEvent = (sessionId, turnId = 'turn-1') => file(`thread-${sessionId}.json`,
@@ -131,4 +131,21 @@ test('an accepted helper can be marked stopped after its source moved on, its ch
   gone.source(edited);
   edited.file('deliverable.md', 'changed after acceptance\n');
   assert.notEqual(run([edited.dir, 'stopped', edited.name]).status, 0, 'a changed report still cannot justify a stop');
+});
+
+
+test('research helper final and acceptance add separate ledger events and index the local deliverable', t => {
+  const helper = registered(t, { research: true });
+  const finalized = helper.final(`Retention findings for the operator.\n${helper.marker()}\n`);
+  assert.equal(finalized.result.status, 0, finalized.result.stderr);
+  const accept = () => run([helper.dir, 'accepted', helper.name, '--report', finalized.out]);
+  assert.equal(accept().status, 0);
+  assert.equal(accept().status, 0);
+  const log = readFileSync(path.join(helper.dir, 'experiments.md'), 'utf8');
+  const research = readFileSync(path.join(helper.dir, 'research.md'), 'utf8');
+  assert.equal(log.match(/helpers\.mjs (final|accepted)/g)?.length, 2);
+  assert.equal(research.match(/Retention findings/g)?.length, 2);
+  for (const [, evidence] of log.matchAll(/\[evidence\]\(([^)]+)\)/g)) {
+    assert.match(JSON.parse(readFileSync(path.join(helper.dir, evidence), 'utf8')).deliverable, /Retention findings/);
+  }
 });

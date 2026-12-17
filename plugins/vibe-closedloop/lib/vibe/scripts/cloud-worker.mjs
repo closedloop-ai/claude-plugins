@@ -62,6 +62,8 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { recordCloudCheck } from "../../fleet-orchestrator/scripts/cloud-slot-routing.mjs";
+import { boundProgramDir } from "../../fleet-orchestrator/scripts/rulings-lookup.mjs";
+import { recordRun, runIdentity } from "../../fleet-orchestrator/scripts/run-ledger.mjs";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { decideCloudPlacement } from "../../fleet-orchestrator/scripts/cloud-placement.mjs";
 import { assertVibeCreatedWorktree, sessionLiveTicket } from "./session-record.mjs";
@@ -815,7 +817,7 @@ export function dispatchResultBranch(branch, digest, replacesRun, nonce) {
 
 /** Share the exact-receipt recovery path for dispatch, poll, and followup. */
 export async function runCloudDispatch(action, request, { sessionId, message, start, poll, followup = followupClaude,
-  hasResult = dispatchHasResult, archivedProblem, mark = async () => {}, resultRepository = request.repository, remote }) {
+  hasResult = dispatchHasResult, archivedProblem, mark = async () => {}, resultRepository = request.repository, remote, startOnly = false }) {
   const { worktree, ticket } = request;
   const file = receiptPath(worktree, ticket);
   return withValidationReportLock(file, async () => {
@@ -872,6 +874,7 @@ export async function runCloudDispatch(action, request, { sessionId, message, st
       const latest = readReceipt(worktree, ticket);
       if (latest.abandonedAt) return latest;
     }
+    if (startOnly) return saved;
     const finished = await poll(saved);
     if (finished.status === "archived" && finished.sessionId) finished.initError = archivedProblem?.(finished.sessionId);
     if (finished.status === "completed" && !hasResult(request, finished)) {
@@ -966,7 +969,11 @@ export async function routinesCommand({ adopt, retire, confirm, worktree, home =
 
 async function main(argv) {
   const [action, ...rest] = argv;
-  const { values } = parseArgs({ args: rest, options: { request: { type: "string" }, "fleet-dir": { type: "string" }, "evidence-file": { type: "string" }, "body-file": { type: "string" }, title: { type: "string" }, "session-id": { type: "string" }, message: { type: "string" }, adopt: { type: "string" }, retire: { type: "string" }, confirm: { type: "boolean" }, commit: { type: "string" }, probe: { type: "boolean" }, rerun: { type: "boolean" } } });
+  const { values } = parseArgs({ args: rest, options: { request: { type: "string" }, "fleet-dir": { type: "string" }, "evidence-file": { type: "string" }, "body-file": { type: "string" }, title: { type: "string" }, "session-id": { type: "string" }, message: { type: "string" }, adopt: { type: "string" }, retire: { type: "string" }, confirm: { type: "boolean" }, commit: { type: "string" }, probe: { type: "boolean" }, rerun: { type: "boolean" }, "start-only": { type: "boolean" } } });
+  if (values["start-only"] && action !== "dispatch") {
+    policyAdvisory({ code: "CLOUD_START_ONLY_IGNORED", found: "--start-only has no effect outside dispatch",
+      suggest: "use --start-only with dispatch to return after the writer starts" });
+  }
   if (values.probe && action !== "check") throw new Error("--probe requires check");
   if (values.rerun && action !== "validate") throw new Error("--rerun requires validate");
   if (action === "pin") {
@@ -1007,7 +1014,17 @@ async function main(argv) {
   if (action === "publish-workflow-receipt") return publishCompletedWorkflow(raw);
   if (action === "validate") {
     if (raw.provider === "claude") requireOrganizationPin(raw);
-    return validateCommit(raw, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity, requestFile: values.request });
+    let program = boundProgramDir();
+    const selectedProgram = values["fleet-dir"] ?? (!program ? process.env.FLEET_HOME : null);
+    if (selectedProgram) {
+      try { program = resolveWorkDir(selectedProgram).dir; }
+      catch (error) {
+        policyAdvisory({ code: "CLOUD_RUN_LEDGER_UNAVAILABLE", found: redactedLine(error.message),
+          suggest: "identify the fleet program for the next validation; this run continues" });
+      }
+    }
+    return validateCommit(raw, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity,
+      requestFile: values.request, program });
   }
   if (action === "followup" && raw.commit !== undefined) {
     return followupValidation(raw, values["session-id"], values.message);
@@ -1026,11 +1043,12 @@ async function main(argv) {
   if (["dispatch", "poll", "followup"].includes(action)) {
     const remote = cliRemote(request.worktree);
     return runCloudDispatch(action, request, {
-      sessionId: values["session-id"], message: values.message, resultRepository: routed.repository, remote,
+      sessionId: values["session-id"], message: values.message, resultRepository: routed.repository, remote, startOnly: values["start-only"],
       async start(attempt, followupMessage, recordDispatch) {
         hydrateCloudRequest(raw, { requireCurrentSource: true });
         const subject = { ...routed, branch: attempt.branch };
         let brief = generateBrief(subject, record);
+        if (typeof request.fleetBrief === "string") brief += "\nFleet writer brief:\n" + request.fleetBrief + "\n";
         if (followupMessage) brief += "\nFollow-up instructions for this fresh session:\n" + followupMessage + "\n";
         if (request.provider === "codex") return startCodex(subject, brief, { cwd: request.worktree });
         requireOrganizationPin(request);
@@ -1319,7 +1337,12 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     if (first) result.firstFailure = first;
     if (!result.passed) {
       const output = [result.stderrTail, result.stdoutTail, result.tail].filter(Boolean).join("\n");
-      const reason = first?.error || cloudFailureDetail(output) || result.notRun || firstLine(output) || result.diagnosis;
+      const window = machine?.failureWindows?.["window" + index];
+      const notice = machine?.failureWindows?.windowLimit;
+      if (window || notice) result.failureWindow = { stdout: window?.[0] ?? "", stderr: window?.[1] ?? "", ...(notice ? { notice } : {}) };
+      const windowError = window?.flatMap(channel => channel.split("\n").slice(0, 1))
+        .find(line => /(?:^|[\s|\]])error\s*:/iu.test(line));
+      const reason = first?.error || windowError || cloudFailureDetail(output) || result.notRun || firstLine(output) || result.diagnosis;
       if (reason) result.firstError = reason;
       const likelyCause = setupWarnings.map(warning => {
         const file = /^pnpm \S+ launcher (.+?) \(/.exec(warning)?.[1];
@@ -1843,6 +1866,27 @@ function validationLaunchTransport(remote, { file, requestDigest, commit, enviro
 
 /** Start (or resume) a Claude cloud session on the commit, poll it, and return results bound to that commit. */
 export async function validateCommit(request, options = {}) {
+  const { program } = options;
+  const command = "cloud-worker.mjs validate";
+  const commit = request.commit;
+  try {
+    const result = await validateCommitResult(request, options);
+    if (program) {
+      const lanes = result.lanes ?? [];
+      recordRun(program, { id: result.sessionId ? runIdentity("cloud", result.sessionId) : undefined,
+        kind: "test", role: "cloud", command, commit,
+        numbers: `passed=${lanes.filter(lane => lane.passed).length}, total=${lanes.length}`,
+        findings: result.passed ? "validation passed" : "validation failed or incomplete", report: result });
+    }
+    return result;
+  } catch (error) {
+    if (program) recordRun(program, { kind: "test", role: "cloud", command, commit, numbers: "failed=1",
+      findings: redactedLine(error.message), report: { error: redactedLine(error.message), code: error.code } });
+    throw error;
+  }
+}
+
+async function validateCommitResult(request, options) {
   const { remote = cliRemote(request.worktree), sleep, now = Date.now, home = os.homedir(), executor = chromeRemoval(), stderr,
     artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeIdentity,
     freshProbe = false, rerun = false, accountIdentity, requestFile, toolInspector = inspectPinnedTool } = options;

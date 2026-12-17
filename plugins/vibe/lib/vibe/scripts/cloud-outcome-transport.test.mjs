@@ -500,10 +500,13 @@ test("standalone reporter hashes both real streams and emits only the canonical 
   const gitAt = (...args) => git(worktree, args, fixture.home);
   gitAt("init", "--bare", origin);
   gitAt("remote", "set-url", "origin", origin);
+  const reportFile = join(fixture.root, "report.json");
+  writeFileSync(reportFile, report);
   invoke(`import { publishOutcomes } from ${JSON.stringify(writer)};
-    const { encoded, diagnostics, testFailures, playwrightReports } = JSON.parse(process.argv[3]);
+    import { readFileSync } from "node:fs";
+    const { encoded, diagnostics, testFailures, playwrightReports } = JSON.parse(readFileSync(process.argv[3], "utf8"));
     publishOutcomes(JSON.parse(process.argv[1]), process.argv[2], encoded, diagnostics, testFailures, playwrightReports)`,
-    [JSON.stringify(artifact), commit, report]);
+    [JSON.stringify(artifact), commit, reportFile]);
   const artifactContents = gitAt("--git-dir", origin, "show", `${artifact.branch}:${artifact.path}`);
   assert.doesNotMatch(artifactContents, new RegExp(secret));
   assert.doesNotMatch(artifactContents, /screenshot\.png|authorization/);
@@ -524,8 +527,8 @@ test("standalone reporter hashes both real streams and emits only the canonical 
   assert.equal(imported.diagnosticUnavailable, undefined);
   const clipped = { ...artifact, branch: "vibe-validation-results/clipped-playwright" };
   invoke(`import { publishOutcomes } from ${JSON.stringify(writer)};
-    publishOutcomes(JSON.parse(process.argv[1]), process.argv[2], JSON.parse(process.argv[3]).encoded, {}, {}, {})`,
-    [JSON.stringify(clipped), commit, report]);
+    publishOutcomes(JSON.parse(process.argv[1]), process.argv[2], process.argv[3], {}, {}, {})`,
+    [JSON.stringify(clipped), commit, JSON.parse(report).encoded]);
   const unavailable = parseValidationResult("", { ...webRequest, resultArtifact: clipped },
     { requestKey: key, managedHost: true, sessionId }).lanes[0];
   assert.equal(unavailable.exitCode, 1);
@@ -648,7 +651,7 @@ test("ISS-15055 inline workflow outcomes preserve pytest failures and a bounded 
   assert.ok(Buffer.byteLength(required) < 1800);
   assert.ok(Buffer.byteLength(supplemental) <= 900);
   assert.doesNotMatch(log, new RegExp(secret));
-  const [marker, encoded, label, packed] = required.split(" ");
+  const [marker, encoded, label, packed] = required.replace(/^(\S+ \S+) W /, "$1 ").split(" ");
   const legacy = `${marker} ${encoded}\n${label} ${Buffer.from(packed, "base64url").toString("utf8")}`;
   assert.equal(parseValidationResult(legacy, request).lanes[0].stdoutTail, pytest.stdoutTail, "saved supplemental results still import");
   const sessionId = "cse_workflow_fixture";

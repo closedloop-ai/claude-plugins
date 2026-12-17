@@ -29,6 +29,22 @@ export function briefTicket(prompt) {
   return ticket ?? /^\s*\$vibe[^\S\r\n]+(#\d+|[A-Z][A-Z0-9_]*-\d+)\b/.exec(prompt)?.[1];
 }
 
+/** The primary ticket followed by any comma-separated tickets in the launch header. */
+export function briefTickets(prompt) {
+  const first = briefTicket(prompt);
+  if (!first) return [];
+  const header = prompt.trimStart().split(/\r?\n/, 1)[0];
+  const after = header.slice(header.indexOf(first) + first.length);
+  const tickets = [first];
+  let rest = after;
+  while (true) {
+    const next = /^(?:\s*,\s*(?:and\s+)?|\s+and\s+)(#\d+|[A-Z][A-Z0-9_]*-\d+)\b/.exec(rest);
+    if (!next) return [...new Set(tickets)];
+    tickets.push(next[1]);
+    rest = rest.slice(next[0].length);
+  }
+}
+
 const WORKTREES = path.join('.claude', 'worktrees');
 
 function checkoutTop(dir) {

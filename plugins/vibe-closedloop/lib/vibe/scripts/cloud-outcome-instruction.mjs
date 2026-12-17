@@ -7,7 +7,8 @@ import path from "node:path";
 import { pluginInstall, pluginMarketplace } from "../../../shared/plugin-roots.mjs";
 import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
 import { cloudHostCommands, HOST_MODULE, hostToolUnavailable, supportsHostBatches, supportsInterruptedOutput, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
-import { cloudRecipe, toolingRoot } from "./cloud-validation-recipes.mjs";
+import { cloudRecipe, e2eRecipe, toolingRoot } from "./cloud-validation-recipes.mjs";
+import { e2eIdentityKeys } from "./cloud-e2e-identity.mjs";
 import { hostLaneBatches } from "./cloud-host-lifecycle.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { cloudToolModules } from "./cloud-tool-modules.mjs";
@@ -25,6 +26,8 @@ export function reporterFiles() {
 
 /** The same typed outcome identity is used by the portable and checked-in reporter routes. */
 export function outcomeSpec(request,lanes,key,managedHost) {
+  const keys = managedHost ? [] : e2eIdentityKeys(e2eRecipe);
+  const entries = lanes.flatMap((lane, index) => lane.cloudE2E && !lane.containerPnpm && keys.length ? [[index, keys]] : []);
   return {
     key,
     commit: request.commit,
@@ -34,6 +37,7 @@ export function outcomeSpec(request,lanes,key,managedHost) {
     probe: lanes.findIndex((l) => l.capabilityProbe),
     frozen: lanes.flatMap((l, i) => (l.cloudFrozen ? [i] : [])),
     artifact:outcomeArtifact(request) ? request.resultArtifact : null,
+    ...(entries.length ? { identity: Object.fromEntries(entries) } : {}),
   };
 }
 

@@ -5,7 +5,9 @@ import { appendFileSync, chmodSync, closeSync, constants, copyFileSync, existsSy
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ciSecretRedactor, redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
+import { ciSecretRedactor, declaredIdentityRedactor, redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
+import { e2eIdentityEnvironment, e2eIdentityKeys } from "./cloud-e2e-identity.mjs";
+import { isManagedWebLane } from "./cloud-validation-container.mjs";
 export { redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
 
 const NO_INPUT = "ignore";
@@ -984,6 +986,12 @@ function runtimeRedactor(runtime) {
   return ciSecretRedactor(runtime.env, ...runtime.before.map(step => step.env), ...runtime.services.map(service => service.env));
 }
 
+/** Match the existing managed web runner; a container daemon check and root prerequisites never use E2E identity. */
+function hostE2eIdentityKeys(lane, contract) {
+  if (lane.prerequisite || !lane.container || !isManagedWebLane(lane)) return [];
+  return e2eIdentityKeys(contract?.data?.recipes?.e2e);
+}
+
 function scrubCiOutcome(result, clean) {
   return { ...result, stdoutTail: clean(result.stdoutTail), stderrTail: clean(result.stderrTail),
     ...(result.diagnosis ? { diagnosis: clean(result.diagnosis) } : {}), ...(result.notRun ? { notRun: clean(result.notRun) } : {}) };
@@ -1108,12 +1116,14 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
           return readFileSync(target, "utf8");
         }, contract?.data?.recipes?.cloudValidation);
         // The container path starts the repository's Docker stack itself and requires the cloud runner's identity.
-        const env = rootSetupEnvironment(cloudHostEnvironment(environment, home, leases), environment, root);
+        const identity = e2eIdentityEnvironment(hostE2eIdentityKeys(lane, contract), environment);
+        const clean = Object.keys(identity).length ? declaredIdentityRedactor(identity) : null;
+        const env = { ...rootSetupEnvironment(cloudHostEnvironment(environment, home, leases), environment, root), ...identity };
         if (environment.CLAUDE_CODE_REMOTE === "true") env.CLAUDE_CODE_REMOTE = "true";
         const options = { cwd: root, env };
         const before = streamFiles ? webReportSnapshot(root) : {};
-        const result = streamFiles ? runLane(...argv, options, streamFiles, limits(), argv[0], findTracer) : boundedRun(...argv, options);
-        const outcome = containerResult(result);
+        const result = streamFiles ? runLane(...argv, options, streamFiles, limits(), argv[0], findTracer, false, clean) : boundedRun(...argv, options);
+        const outcome = containerResult(clean ? scrubCiOutcome(result, clean) : result);
         const reports = streamFiles && outcome.exitCode !== 0 ? webReportSnapshot(root, before, streamFiles) : null;
         return { name: lane.name, ...outcome, ...(reports && Object.keys(reports).length ? { reports } : {}) };
       }
@@ -1331,22 +1341,27 @@ const TOOL_ROOT = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/;
  * the lanes do not give: a long opaque copy of them was mis-transcribed by the cloud agent (cse_01H58iad1kG6cfaiG3mSZnoM
  * cut the plan's last brace). Its shape is outcomeSpec's in cloud-outcome-instruction.mjs, which the host runner does not import; a test holds the two equal.
  */
-export function hostOutcomeSpec(plan) {
+export function hostOutcomeSpec(plan, contract) {
   const { key, repository, probe, frozen, artifact } = plan.reporter;
-  return { key, commit: plan.commit, repository, names: plan.lanes.map((lane) => lane.name), combined: [], probe, frozen, artifact };
+  const identity = Object.fromEntries(plan.lanes.flatMap((lane, index) => {
+    const keys = hostE2eIdentityKeys(lane, contract);
+    return keys.length ? [[index, keys]] : [];
+  }));
+  return { key, commit: plan.commit, repository, names: plan.lanes.map((lane) => lane.name), combined: [], probe, frozen, artifact,
+    ...(Object.keys(identity).length ? { identity } : {}) };
 }
 
 /**
  * Run the shipped outcome reporter from the exact tool commit on this run's lane directory, so the machine record or
  * the result-branch push never depends on a later agent step.
  */
-export function runHostReporter(checkout, plan, laneDirectory, run = spawnSync) {
+export function runHostReporter(checkout, plan, laneDirectory, run = spawnSync, contract) {
   const reporter = plan?.reporter;
   if (!/^[a-f0-9]{40}$/.test(reporter?.tool ?? "") || !TOOL_ROOT.test(reporter.root ?? "") || !/^[a-f0-9]{64}$/.test(reporter.key ?? "")
     || !Array.isArray(reporter.files) || !reporter.files.includes("cloud-outcome-writer.mjs") || !reporter.files.every((name) => REPORTER_FILE.test(name))) {
     throw new Error("the host plan names no valid shipped reporter");
   }
-  const spec = Buffer.from(JSON.stringify(hostOutcomeSpec(plan))).toString("base64url");
+  const spec = Buffer.from(JSON.stringify(hostOutcomeSpec(plan, contract))).toString("base64url");
   const directory = mkdtempSync(path.join(checkout, ".git", "vibe-outcomes-host-"));
   try {
     for (const name of reporter.files) {
@@ -1636,14 +1651,18 @@ if (runsAsScript(import.meta.url)) {
           if (artifact.exitCode !== 0) throw new Error("the non-root runner could not read a valid legacy JSON result artifact");
           writeFileSync(output, artifact.stdoutTail, { flag: "wx", mode: 0o600 });
         }
-        const ciLanes = new Map(plan.lanes.filter(lane => lane.ciRuntime).map(lane => [lane.name, lane]));
+        const planned = new Map(plan.lanes.map(lane => [lane.name, lane]));
         const laneDirectory = writeHostLaneFiles(os.tmpdir(), lanes, name => {
-          const lane = ciLanes.get(name);
-          if (!lane) return null;
+          const lane = planned.get(name);
+          if (lane?.container) {
+            const identity = e2eIdentityEnvironment(hostE2eIdentityKeys(lane, contract));
+            return Object.keys(identity).length ? declaredIdentityRedactor(identity) : null;
+          }
+          if (!lane?.ciRuntime) return null;
           try { return runtimeRedactor(readCiRuntime(target, lane, workflowSuiteSteps)); }
           catch { return () => "[CI output redacted because its committed environment is unavailable]"; }
         });
-        const report = plan.reporter ? runHostReporter(checkout, plan, laneDirectory) : null;
+        const report = plan.reporter ? runHostReporter(checkout, plan, laneDirectory, spawnSync, contract) : null;
         for (const { line, error } of hostResultLines(laneDirectory, lanes.length, report)) emit(line, error ? process.stderr : process.stdout);
         if (report && (report.exitCode !== 0 || !/^VIBE_(?:OUTCOMES_V1|OUTCOME_ARTIFACT) \S+/m.test(report.stdoutTail))) {
           process.exitCode = 1;

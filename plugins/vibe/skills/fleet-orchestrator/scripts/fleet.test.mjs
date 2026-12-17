@@ -282,6 +282,7 @@ test('a remote new writer refuses an existing worktree without a Vibe record on 
     '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
   assert.equal(result.status, 2, result.stdout + result.stderr);
   assert.match(result.stderr, /existing --cwd .* needs an owned Vibe-created session: no vibe session record.*first \$vibe turn must create it before any resume/);
+  assert.match(result.stderr, /pr-takeover.*--adopt-branch.*new --recover/);
   assert.equal(existsSync(join(f.root, 'remote', 'sessions', 'writer.json')), false);
   assert.equal(existsSync(join(f.orch, 'sessions', 'writer.remote.json')), false);
   assert.equal(existsSync(join(f.orch, 'sessions', 'writer.remote.pending.json')), false);
@@ -1225,3 +1226,38 @@ function committedHead(root) {
   git('commit', '-q', '--allow-empty', '-m', 'fixture');
   return git('rev-parse', 'HEAD').stdout.trim();
 }
+
+test("heavy-slot completion logs both outcomes and copies remote detached reports once", { timeout: 30_000 }, async t => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, "config.env"), remoteConfig(f.root));
+  const node = join(f.root, "bin", "node");
+  const original = readFileSync(node, "utf8");
+  writeFileSync(node, original.replace('case "$1" in ', 'case "$1" in *slot-run.mjs|*fleet-run-record.mjs) exec ' +
+    JSON.stringify(process.execPath) + ' "$@";; '));
+  const cwd = join(f.root, "checkout");
+  mkdirSync(cwd);
+  const git = args => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", env: { ...process.env, ...f.bound } });
+  assert.equal(git(["init", "-q"]).status, 0);
+  assert.equal(git(["-c", "user.name=Fixture", "-c", "user.email=fixture" + "@" + "example.invalid", "commit", "--allow-empty", "-qm", "base"]).status, 0);
+  const commit = git(["rev-parse", "HEAD"]).stdout.trim();
+  const attached = f.run(["local", "slot", "heavy", "attached", cwd, "bash", "-c", "echo '2 passed'; exit 0"]);
+  assert.equal(attached.status, 0, attached.stdout + attached.stderr);
+  const detached = f.run(["remote", "slot", "heavy", "detached", cwd, "--detach", "--run-report", "results.txt",
+    "bash", "-c", "echo '1 failed'; echo 'full report' > results.txt; exit 1"]);
+  assert.equal(detached.status, 0, detached.stdout + detached.stderr);
+  const id = detached.stdout.trim().split("\n").at(-1);
+  assert.match(id, /^[0-9a-f-]{36}$/);
+  const poll = () => f.run(["remote", "slot-status", id]);
+  await waitFor(() => poll().stdout.includes('"status":"finished"'));
+  assert.equal(poll().status, 0);
+  const ledger = readFileSync(join(f.orch, "experiments.md"), "utf8");
+  assert.match(ledger, new RegExp(`${commit}.*local.*exit=0, passed=2`));
+  assert.match(ledger, new RegExp(`${commit}.*remote.*exit=1, failed=1`));
+  assert.equal(ledger.match(/<!-- run:slot-/g)?.length, 1);
+  const remoteLine = ledger.split("\n").find(line => line.includes(" | remote | "));
+  const [, evidence] = /\[evidence\]\(([^)]+)\)/.exec(remoteLine);
+  const report = JSON.parse(readFileSync(join(f.orch, evidence), "utf8"));
+  assert.match(report.log, /1 failed/);
+  assert.equal(Buffer.from(report.reports[0].content, "base64").toString("utf8"), "full report\n");
+});
