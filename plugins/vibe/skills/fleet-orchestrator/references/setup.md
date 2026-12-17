@@ -29,7 +29,8 @@ CODEX_EFFORT=<the high effort level, not the maximum>
 
 HEAVY_SLOTS=<concurrent heavy checks this machine can take>
 LOCAL_HEAVY_BARRED=1                        # set only when the operator bars heavy work here; absent or any other value means not barred
-MAX_LOAD_PER_CORE=1.5                       # a heavy slot refuses this machine above this load per core
+MAX_LOAD_PER_CORE=1.5                       # heavy and medium slot load ceiling
+MAX_DOCKER_VM_MEMORY_PERCENT=75              # percent of host RAM
 MOVE_AT_PERCENT=<codex-usage band at which to move writers off a machine>
 USAGE_STALE_SECONDS=1800                   # reader freshness limit; absent defaults to 30 minutes
 
@@ -45,12 +46,13 @@ REMOTE_FLEET_HOME=<the fleet home on that machine>
 REMOTE_SHELL="zsh -lic"                     # a login shell there that puts node, codex and gh on PATH
 REMOTE_HEAVY_SLOTS=<concurrent heavy checks that machine can take>
 REMOTE_MAX_LOAD_PER_CORE=1.5
+REMOTE_MAX_DOCKER_VM_MEMORY_PERCENT=75       # defaults to the local threshold
 ```
 
-`FLEET_FORCE_HERE=1` and `FLEET_FORCE_REASON=<operator reason>` are per-command
-inputs read by `fleet.sh` and `load-check.sh`; only the operator sets them, and
-they are never stored in `config.env`. With either absent, heavy work uses the
-normal load routing and a busy machine is refused.
+Heavy and medium slots queue on macOS memory pressure at warning or higher,
+or when Docker VM resident plus compressed memory exceeds the operator's
+threshold. Missing readings are advisory. Only the operator sets
+`FLEET_FORCE_HERE=1` and `FLEET_FORCE_REASON` per command, and only for CPU.
 
 Fleet setup derives state directories per program. `fleet.sh` reads these settings when launching. Configure both worker IDs for programs with delegating leads. Unset IDs produce a brief advisory. Compare `MOVE_AT_PERCENT` with `codex-usage`.
 
@@ -67,19 +69,11 @@ the queue entry, on the acquired slot and in the admission output.
 
 ## First-run interview
 
-Ask once, in one question set, only for keys `config.env` lacks; offer the default first.
-
-Ask nothing when the operator runs vibe (the work is their vibe session or
-ticket, not a fleet they run) or the program is `one-writer` or `no-writer`:
-the defaults already fit one writer, so the answers would change nothing.
-Write every default below and report
-them in one plain line, such as "I set this up with the defaults: this
-machine, Claude writers, no outside product for UX precedent." Always
-offer the launcher in that line ("Want me to install fleet-claude, which
-starts orchestrator chats with their compaction window?") and install it
-only on a yes; never install it silently. Ask about
-machines only when the operator already named another machine, never about
-writers, models, effort, budget or the move threshold.
+Ask once about missing settings, defaults first. In vibe, `one-writer` and
+`no-writer`, write the defaults below and report them without questions
+about settings. Offer `fleet-claude` and install it only with approval.
+Ask about machines only if the operator names another. Use defaults for
+writers, models, effort, budget and move threshold.
 
 | Question | Default | Writes |
 |---|---|---|
