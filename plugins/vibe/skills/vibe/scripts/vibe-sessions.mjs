@@ -284,9 +284,14 @@ async function run(command) {
       if (values.report !== undefined) throw new MainSyncError("A standalone report cannot establish fleet transport provenance", "NEEDS_CHANGE");
       return { mainSync: runFleetMainSync(await readMainSyncInput(requireOption("worktree")), { fleetDir: requireOption("fleet-dir"),
         owner: requireOption("fleet-owner"), proofWorktree: requireOption("proof-worktree") }) };
-    case "main-sync-push":
-      adviseLateMigrations(requireOption("worktree"));
-      return { mainSync: pushMainSync(await readMainSyncInput(requireOption("worktree"))) };
+    case "main-sync-push": {
+      const worktree = requireOption("worktree");
+      adviseLateMigrations(worktree);
+      const { advisePushExpectations } = await import("../../../lib/handoff/scripts/test-expectation-evidence.mjs");
+      const testExpectationAdvisories = advisePushExpectations(worktree);
+      const mainSync = pushMainSync(await readMainSyncInput(worktree));
+      return { mainSync, ...(testExpectationAdvisories.length ? { testExpectationAdvisories } : {}) };
+    }
     case "main-sync-share":
       return { mainSync: admitMainSyncShare(await readMainSyncInput(requireOption("worktree"))) };
     case "codex-sessions":

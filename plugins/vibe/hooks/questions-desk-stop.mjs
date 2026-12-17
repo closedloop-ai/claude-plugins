@@ -2,6 +2,10 @@ import path from "node:path";
 import { chatBinding, validChat } from "../lib/fleet-orchestrator/scripts/chat-binding.mjs";
 import { questionsDesk } from "../lib/fleet-orchestrator/scripts/fleet-home.mjs";
 import { codexUserMessage, readTranscript } from "./skill-transcript.mjs";
+import { eventCwd } from "./hook-dispatch.mjs";
+import { activated } from "./activation.mjs";
+import { approvalClaimWarnings, expectationRulings } from "../lib/handoff/scripts/test-expectation-evidence.mjs";
+import { policyAdvisory } from "../lib/vibe/scripts/policy-advisory.mjs";
 
 const SEND_TOOL = /^(?:SendMessage|(?:mcp__.+__)?(?:send_message|send_input))$/;
 const QUESTION_START = /^(?:please\s+)?(?:what|which|who|where|when|why|how|should|would|could|can|do|does|did|is|are|will|may|shall|have|has|want|prefer|approve|proceed|go ahead)\b/i;
@@ -78,9 +82,22 @@ function turnSends(event, desk, runtime) {
   return currentTurn ? sent.map(normalized) : [];
 }
 
+/** Record provenance findings without changing the stop decision. */
+export function recordWriterApprovalClaims(event, { active = activated, advisory = policyAdvisory } = {}) {
+  const worktree = eventCwd(event);
+  try {
+    if (!approvalClaimWarnings(event.last_assistant_message).length || !active(event)) return;
+    for (const claim of approvalClaimWarnings(event.last_assistant_message, expectationRulings(worktree))) {
+      advisory({ code: "UNSOURCED_BEHAVIOR_CLAIM", worktree, found: "Writer report line " + claim.line + ": " + claim.text,
+        suggest: "Cite the ticket criterion, PRD, or recorded human ruling" });
+    }
+  } catch { /* Advisory delivery cannot alter stop behavior. */ }
+}
+
 /** Continue a bound orchestrator turn once when an operator question has yet to reach its desk. */
 export function questionsDeskStop(event, report, afterOutput, { runtime = event.turn_id ? "codex" : "claude" } = {}) {
   if (event.stop_hook_active || typeof event.last_assistant_message !== "string") return null;
+  recordWriterApprovalClaims(event);
   const binding = chatBinding(validChat(event.session_id));
   if (!binding || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(binding.program)) return null;
   const desk = questionsDesk(path.join(binding.home, "programs", binding.program));

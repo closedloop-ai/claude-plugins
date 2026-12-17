@@ -1,0 +1,143 @@
+import { execFileSync } from "node:child_process";
+import { expectationChanges, parseDiff } from "../../../skills/handoff/scripts/test-repair-moves.mjs";
+import { isCollectedTestFile, isTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
+import { comparisonRef } from "../../vibe/scripts/fetched-default.mjs";
+import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
+import { git } from "../../vibe/scripts/session-record.mjs";
+import { proseLines } from "../../../shared/markdown-lines.mjs";
+import { parseRulingRecords } from "../../fleet-orchestrator/scripts/ruling-records.mjs";
+import { settlementSources } from "../../../skills/handoff/scripts/ruling-evidence.mjs";
+
+const SOURCE = /\b(?:[A-Z][A-Z0-9]+-\d+\s+AC[- ]?\d+|PRD-\d+)\b/i;
+const RULING = /\bRuling\s+(\d{4}-\d{2}-\d{2})\b/i;
+const CHANGE_SOURCE = /^\s*(?:-\s*)?Test expectation source:\s*(?:`([^`]+)`|(\S+))\s*(?:—|--|:)\s*(.+)$/i;
+const BEHAVIOR = "(?:behavior|contract|requirement|semantics|policy|decision)";
+const HUMAN = "(?:operator|human|user|person|requester)";
+const DECISION = "(?:approved|ruled|decided)";
+const HUMAN_CLAIM = new RegExp([
+  `\\b${DECISION} (?:[\\w-]+ ){0,4}${BEHAVIOR}\\b`,
+  `\\b${HUMAN} (?:has |had )?${DECISION}\\b`,
+  `\\b${DECISION} by (?:the )?${HUMAN}\\b`,
+  `\\b${BEHAVIOR} (?:is |was |has been )?${DECISION}\\b`,
+].join("|"), "i");
+
+/** Load dated decisions from the existing session and program ruling records. */
+export function expectationRulings(worktree) {
+  try {
+    return settlementSources(worktree).filter(Boolean).flatMap(text => parseRulingRecords(text).records)
+      .map(row => ({ ...row, date: /\b\d{4}-\d{2}-\d{2}\b/.exec(row.text.split("\n", 1)[0])?.[0] }));
+  }
+  catch { return []; }
+}
+
+function gitBlob(worktree, ref, file) {
+  return execFileSync("git", ["show", ref + ":" + file], { cwd: worktree, encoding: "utf8", timeout: 8_000, maxBuffer: 8 * 1024 * 1024 });
+}
+
+function citedSource(text, rulings) {
+  const citation = SOURCE.exec(text)?.[0];
+  if (citation) return citation;
+  const date = RULING.exec(text)?.[1];
+  if (!date) return null;
+  const quoted = /["“]([^"”]+)["”]/.exec(text)?.[1];
+  return quoted && rulings.some(row => row.date === date && row.decision.includes(quoted)) ? `Ruling ${date}` : null;
+}
+
+/** Claims in prose require their own source. Examples in fenced blocks and mere workflow status are outside this check. */
+export function approvalClaimWarnings(text, rulings = []) {
+  return [...proseLines(text ?? "")].flatMap(([index, raw]) => {
+    const prose = raw.replace(/`[^`]*`/g, "");
+    return HUMAN_CLAIM.test(prose) && !citedSource(raw, rulings) ? [{ line: index + 1, text: prose.trim() }] : [];
+  });
+}
+
+/** The source applies to a particular changed expectation, not every assertion in the PR. */
+export function testExpectationEvidence(diff, text = "", { readers, rulings = [] } = {}) {
+  const sources = new Map();
+  for (const [, line] of proseLines(text)) {
+    const reference = CHANGE_SOURCE.exec(line);
+    if (!reference) continue;
+    const source = citedSource(reference[3], rulings);
+    if (source) sources.set(reference[1] ?? reference[2], source);
+  }
+  return expectationChanges(parseDiff(diff), readers).map(row => ({
+    ...row, source: sources.get(`${row.path}:${row.line}`) ?? "unsourced",
+  }));
+}
+
+/** Dense combined Git hunks are where neither parent's version supplied the merge result. */
+export function mergeResolutionHunks(diff) {
+  const hunks = [];
+  let file;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --cc ")) file = line.slice(10);
+    else if (line.startsWith("+++ b/")) file = line.slice(6).replace(/\t$/, "");
+    else if (file && line.startsWith("@@@")) {
+      const range = /\+(\d+)(?:,(\d+))?\s+@@@/.exec(line);
+      if (range) hunks.push({ path: file, line: Math.max(1, Number(range[1])), count: Number(range[2] ?? 1),
+        review: isTestFile(file) || isCollectedTestFile(file) || !/\.(?:md|mdx|rst|adoc|txt)$/i.test(file) });
+    }
+  }
+  return hunks;
+}
+
+function expectationDiffArgs(base, head) {
+  return ["-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames", base, head];
+}
+
+/** Compare committed trees and report merge-only hunks even if later commits removed them. */
+export function pushExpectationEvidence(worktree, { base, head = "HEAD", report = "", rulings = [] } = {}) {
+  const run = (...args) => git(worktree, args, { timeout: 12_000 });
+  const tip = run("rev-parse", "--verify", "--end-of-options", `${head}^{commit}`);
+  const parent = run("merge-base", "--", base ?? comparisonRef(run), tip);
+  const readers = { readBase: file => gitBlob(worktree, parent, file), readHead: file => gitBlob(worktree, tip, file) };
+  const diff = run(...expectationDiffArgs(parent, tip));
+  const cited = report || run("show", "-s", "--format=%B", tip);
+  const merges = run("rev-list", "--first-parent", "--merges", `${parent}..${tip}`).split("\n").filter(Boolean);
+  return {
+    changes: testExpectationEvidence(diff, cited, { readers, rulings }),
+    mergeHunks: merges.flatMap(commit => mergeResolutionHunks(run("-c", "core.quotePath=false", "show", "--cc", "--format=", "--no-color", "--no-ext-diff", "-U0", commit))
+      .map(row => ({ ...row, commit }))),
+    approvalClaims: approvalClaimWarnings(report, rulings),
+  };
+}
+
+/** Push preparation stays advisory, while preserving actionable findings for the writer and independent reviewer. */
+export function advisePushExpectations(worktree, options, { inspect = pushExpectationEvidence, advisory = policyAdvisory } = {}) {
+  const notes = [];
+  const warn = (code, found, suggest) => {
+    notes.push(`${found}. ${suggest}.`);
+    try { advisory({ code, worktree, found, suggest }); }
+    catch { /* Advisory delivery cannot prevent a push. */ }
+  };
+  let evidence;
+  try { evidence = inspect(worktree, { rulings: expectationRulings(worktree), ...options }); }
+  catch (error) {
+    warn("TEST_EXPECTATION_EVIDENCE_UNAVAILABLE", String(error.message).split("\n")[0], "Check the PR base and pushed commit, then rerun the evidence check");
+    return notes;
+  }
+  for (const row of evidence.changes) warn("TEST_EXPECTATION_CHANGE", `${row.path}:${row.line} ${row.kind} — ${row.source}`,
+    "Include this finding in the writer report and cite the human source for any intended change");
+  for (const row of evidence.mergeHunks) warn(row.review ? "MERGE_RESOLUTION_REVIEW" : "MERGE_RESOLUTION_HUNK", `${row.commit} ${row.path}:${row.line} (${row.count} lines)`, row.review
+    ? "Send this hunk to the independent read-only reviewer before pushing" : "Include this hunk in the writer report");
+  for (const row of evidence.approvalClaims) warn("UNSOURCED_BEHAVIOR_CLAIM", `line ${row.line}: ${row.text}`, "Cite the ticket criterion, PRD, or recorded human ruling");
+  return notes;
+}
+
+/** Only the existing merge guard uses this refusal. An inaccessible committed comparison is distinct from a clean one. */
+export function mergeExpectationProblem(worktree, view, rulings = expectationRulings(worktree)) {
+  const sha = /^[a-f0-9]{40}$/;
+  if (!sha.test(view?.baseRefOid ?? "") || !sha.test(view?.headRefOid ?? "")) {
+    return view?.number ? "the exact pull request base or head is unavailable for the test-expectation comparison" : null;
+  }
+  try {
+    const base = git(worktree, ["merge-base", view.baseRefOid, view.headRefOid], { timeout: 8_000 });
+    const diff = git(worktree, expectationDiffArgs(base, view.headRefOid), { timeout: 8_000 });
+    const readers = { readBase: file => gitBlob(worktree, base, file), readHead: file => gitBlob(worktree, view.headRefOid, file) };
+    const missing = testExpectationEvidence(diff, view.body ?? "", { readers, rulings }).filter(row => row.source === "unsourced");
+    return missing.length ? "unsourced test-expectation changes at " +
+      missing.map(row => row.path + ":" + row.line).join(", ") + ". Cite a ticket criterion, PRD, or recorded human ruling." : null;
+  } catch {
+    return `the pull request's test expectations could not be checked. Fetch base ${view.baseRefOid} and head ${view.headRefOid} in this checkout and retry`;
+  }
+}
