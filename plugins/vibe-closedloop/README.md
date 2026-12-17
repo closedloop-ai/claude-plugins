@@ -314,8 +314,9 @@ Run the matching Codex suite from the repository root with
 
 ### Runtime files
 
-Version `1.1.174` contains 17 skills and 17 agents, and no hook manifest: the
-`vibe-core` plugin, which vibe declares as a dependency, registers the hooks and
-runs `hooks/runtime.mjs` from the vibe a session uses. Skill commands forward to guards in `hooks/` and runtime modules in `lib/`. The package has no standalone commands, root shell scripts or production Python tools. Tests sit beside their owners; Python contract helpers and the generic scan live in `tools/python/`.
+Version `1.1.174` uses its `vibe-core` dependency to register hooks and run
+`hooks/runtime.mjs` from the session's edition. Skill commands forward to guards
+in `hooks/` and runtime modules in `lib/`. Tests sit beside their owners.
+Python contract helpers and the generic scan live in `tools/python/`.
 
 The [vibe skill](skills/vibe/SKILL.md) documents session records, triage (recommendations off by default), optional WS3 controls and WS8 load admission. [Handoff](skills/handoff/SKILL.md) documents publication checks. [Fleet orchestration](skills/fleet-orchestrator/SKILL.md) covers dispatch and cloud validation. Shared PR notifications and manual-QA browser helpers live in `closedloop-core`.

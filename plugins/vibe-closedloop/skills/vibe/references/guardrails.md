@@ -125,8 +125,8 @@ set; it never edits the ticket branch or a file another helper or the ticket
 writer concurrently owns. It never repairs defects in ticket-writer code or
 integrates. The ticket writer reviews and integrates returned commits or proof,
 and independent reviewers remain read-only. The test-author uses this isolation.
-Other helpers need existing test-authoring authority or an explicit user test
-request. Ticket-branch test rules still apply.
+Other helpers author proof only under existing test-authoring authority or an
+explicit user test request. Ticket-branch rules still apply.
 
 | Frontend (the sole persistent `vibe-change-worker`) | Never |
 |---|---|

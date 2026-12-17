@@ -778,7 +778,8 @@ No test authoring in the build loop or at handoff on the ticket branch
 without the explicit grant in "One persistent writer and a serial queue".
 The SAME writer repairs an existing test or fixture its own change broke,
 without changing what any test asserts. Follow `guardrails.md`, "Tests",
-for repairs and retired-only deletion records. Stories remain component work.
+for repairs. Use `retired-tests.mjs` to record retired-only deletions.
+Stories remain component work.
 Never ask the person about tests or any other engineering choice.
 
 At handoff the writer runs the existing affected tests and fixes the
