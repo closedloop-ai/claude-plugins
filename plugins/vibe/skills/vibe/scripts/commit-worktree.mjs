@@ -64,6 +64,7 @@ try {
     : commitWorktree();
   if (result.committed || result.mainSync?.headSha) {
     Object.assign(result, pushReviewEvidence(values.worktree, {
+      optionalBase: true,
       ...(result.mainSync?.mainSha ? { base: result.mainSync.mainSha } : {}), report: values.body ?? "",
     }));
   }

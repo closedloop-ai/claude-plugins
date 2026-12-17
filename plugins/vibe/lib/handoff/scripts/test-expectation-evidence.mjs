@@ -12,7 +12,7 @@ import { settlementSources } from "../../../skills/handoff/scripts/ruling-eviden
 
 /** Match the bound tracker's keys or a labeled requirements document in a portable report. */
 function sourcePattern(worktree) {
-  return new RegExp(String.raw`(?<![\w#])(?:(?:${workItemKey(worktree)})\s+AC[- ]?\d+|(?:${requirementsKey(worktree)})|product requirements(?: document)?\s+${workItemKey(worktree)})\b`, "i");
+  return new RegExp(String.raw`(?<![\w#])(?:(?:${workItemKey(worktree)})\s+AC[- ]?\d+|(?:${requirementsKey(worktree)})|product requirements(?: document)?\s+(?<portableRequirements>${workItemKey(worktree)}))\b`, "i");
 }
 const RULING = /\bRuling\s+(\d{4}-\d{2}-\d{2})\b/i;
 const CHANGE_SOURCE = /^\s*(?:-\s*)?Test expectation source:\s*(?:`([^`]+)`|(\S+))\s*(?:—|--|:)\s*(.+)$/i;
@@ -38,8 +38,8 @@ function gitBlob(worktree, ref, file) {
 }
 
 function citedSource(text, rulings, pattern) {
-  const citation = pattern.exec(text)?.[0];
-  if (citation) return citation;
+  const citation = pattern.exec(text);
+  if (citation) return citation.groups?.portableRequirements ?? citation[0];
   const date = RULING.exec(text)?.[1];
   if (!date) return null;
   const quoted = /["“]([^"”]+)["”]/.exec(text)?.[1];
@@ -93,8 +93,12 @@ function expectationDiffArgs(base, head) {
 /** Compare committed trees and report merge-only hunks even if later commits removed them. */
 export function pushExpectationEvidence(worktree, { base, head = "HEAD", report = "", rulings = [] } = {}) {
   const run = (...args) => git(worktree, args, { timeout: 12_000 });
-  const tip = run("rev-parse", "--verify", "--end-of-options", `${head}^{commit}`);
-  const parent = run("merge-base", "--", base ?? comparisonRef(run), tip);
+  let tip;
+  let parent;
+  try { tip = run("rev-parse", "--verify", "--end-of-options", `${head}^{commit}`); }
+  catch (error) { throw Object.assign(error, { pushRef: "head" }); }
+  try { parent = run("merge-base", "--", base ?? comparisonRef(run), tip); }
+  catch (error) { throw Object.assign(error, { pushRef: "base" }); }
   const readers = { readBase: file => gitBlob(worktree, parent, file), readHead: file => gitBlob(worktree, tip, file) };
   const diff = run(...expectationDiffArgs(parent, tip));
   const cited = report || run("show", "-s", "--format=%B", tip);
@@ -109,14 +113,19 @@ export function pushExpectationEvidence(worktree, { base, head = "HEAD", report 
 
 /** Find the open PR for the branch that will receive the push, before its head changes. */
 export function pushPullRequest(worktree, { head = "HEAD", branch } = {}, hostFactory = codeHost) {
-  const branchName = branch ?? (head === "HEAD" ? git(worktree, ["branch", "--show-current"]) : head.replace(/^refs\/heads\//, ""));
+  let branchName;
+  try { branchName = branch ?? (head === "HEAD" ? git(worktree, ["branch", "--show-current"]) : head.replace(/^refs\/heads\//, "")); }
+  catch { return null; }
   if (!branchName || /^[a-f0-9]{40}$/.test(branchName) || branchName.startsWith("-")) return null;
   let remoteHead;
   try { remoteHead = git(worktree, ["rev-parse", "--verify", "refs/remotes/origin/" + branchName], { timeout: 2_000 }); }
   catch { return null; }
-  const host = hostFactory({ worktree, deadline: Date.now() + 3_000, runGh: (args, { cwd }) => execFileSync("gh", args, {
-    cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 3_000,
-  }) });
+  let host;
+  try {
+    host = hostFactory({ worktree, deadline: Date.now() + 3_000, runGh: (args, { cwd }) => execFileSync("gh", args, {
+      cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 3_000,
+    }) });
+  } catch { return null; } // A local Git origin has no pull request metadata.
   if (host.kind === "bitbucket") return host.findOpenPullRequest(branchName, remoteHead);
   try {
     const pr = host.pullRequest(branchName, "state,headRefName,baseRefOid,body");
@@ -151,7 +160,8 @@ export function advisePushExpectations(worktree, options = {}, {
   };
   let evidence;
   let pr;
-  if (!options.base) {
+  // Ordinary commits may precede publication. The push entry point resolves the open PR.
+  if (!options.base && !options.optionalBase) {
     try { pr = findPullRequest(worktree, options); }
     catch {
       warn("TEST_EXPECTATION_PR_BASE_UNAVAILABLE", "Could not look up the open pull request base",
@@ -164,6 +174,8 @@ export function advisePushExpectations(worktree, options = {}, {
     onEvidence?.(evidence);
   }
   catch (error) {
+    // An unresolved ref cannot be pushed. A commit may precede selection of a comparison base.
+    if (error.pushRef === "head" || (error.pushRef === "base" && options.optionalBase && !options.base && !pr?.baseRefOid)) return notes;
     warn("TEST_EXPECTATION_EVIDENCE_UNAVAILABLE", String(error.message).split("\n")[0], "Check the PR base and pushed commit, then rerun the evidence check");
     return notes;
   }

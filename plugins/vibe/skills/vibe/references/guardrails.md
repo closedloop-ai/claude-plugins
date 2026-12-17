@@ -395,8 +395,7 @@ When the only way to make a test compile would change what it asserts, that
 is not a repair. If the test covers only code the request retires, delete it
 as below; otherwise the test stays unedited, goes on Missing tests, and the
 blocked commit goes to engineering.
-Before pushing, report each advisory as `Test expectation source: path:line: ISSUE AC-1` or `unsourced`. Run `vibe-sessions.mjs push-expectations --worktree <wt>` before build, review-fix and main-sync pushes. Send `mergeResolutionReview` to an independent read-only reviewer before publication.
-
+Before pushing, report each advisory as `Test expectation source: path:line: ISSUE AC-1` or `unsourced`. Run `vibe-sessions.mjs push-expectations --worktree <wt>` before build, review-fix and main-sync pushes. Send `mergeResolutionReview` to an independent read-only reviewer before publication. Without a tracker binding, cite a requirements document as `product requirements KEY`.
 
 ### Retired-only tests may be deleted
 
