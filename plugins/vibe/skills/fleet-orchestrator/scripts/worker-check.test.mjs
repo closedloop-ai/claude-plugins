@@ -607,6 +607,7 @@ test('the loop runs the cleanup sweep on every configured host and reports remov
     hosts.push(host);
     if (host === 'remote') return { status: 1, stdout: '', stderr: 'fleet: remote cleanup skipped: box has vibe 1.0.0, this host has 1.1.120\n' };
     return { status: 0, stderr: '', stdout: `e2e-lock: noise\n${JSON.stringify({ removed: pass === 1 ? ['/w/done'] : [],
+      removedReasons: { '/w/done': 'PR o/r#1 is merged and the worktree is clean and idle' },
       leftover: ['KEPT /w/dirty: Git worktree has changes'], registered: [] })}\n` };
   };
   const cleanup = (orchDir) => { pass += 1; return runCleanupPass(orchDir, { run }); };
@@ -614,7 +615,7 @@ test('the loop runs the cleanup sweep on every configured host and reports remov
   assert.deepEqual(hosts, ['local', 'remote']);
   const event = path.join(dir, CLEANUP_EVENT);
   const first = readFileSync(event, 'utf8');
-  assert.match(first, /^- local: REMOVED \/w\/done$/m);
+  assert.match(first, /^- local: REMOVED \/w\/done: PR o\/r#1 is merged and the worktree is clean and idle$/m);
   assert.match(first, /^- local: KEPT \/w\/dirty: Git worktree has changes$/m);
   assert.match(first, /^- remote: CLEANUP-FAILED fleet: remote cleanup skipped: box has vibe 1\.0\.0, this host has 1\.1\.120$/m);
   const old = new Date(NOW - 3_600_000);

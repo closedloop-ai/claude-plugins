@@ -566,8 +566,9 @@ for (const stage of ['marker', 'owner']) {
   });
 }
 
-test('remote cleanup ships the exact board and runs on the owning host with its session state', TIMEOUT, () => {
+test('ISS-16072 remote cleanup requests the owning host inventory and returns verdicts with the exact board', TIMEOUT, (t) => {
   const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
   writeFileSync(join(f.orch, 'board.json'), JSON.stringify({ writers: { w1: { where: 'remote', pr: '42' } } }));
   const remoteRoot = join(f.root, 'remote-vibe-cleanup');
@@ -581,8 +582,8 @@ test('remote cleanup ships the exact board and runs on the owning host with its 
   assert.deepEqual(f.argv(result), [join(remoteRoot, 'skills', 'vibe', 'scripts', 'e2e-lock.mjs'),
     'cleanup-sweep', 'sweep', '--orch-dir', shipped, '--where', 'remote', '--state-dir', join(f.root, 'remote', 'sessions'),
     '--verdicts', join(shipped, 'cleanup-verdicts.json')]);
-  assert.match(readFileSync(join(shipped, 'cleanup-verdicts.json'), 'utf8'), /^arg:.*e2e-lock\.mjs\narg:cleanup-sweep\narg:verdicts\narg:--orch-dir/,
-    'this host makes the PR verdicts and ships them beside the board');
+  assert.match(readFileSync(join(shipped, 'cleanup-verdicts.json'), 'utf8'), /^arg:.*e2e-lock\.mjs\narg:cleanup-sweep\narg:verdicts\narg:--requests\narg:.*requests\.json/,
+    'this host makes PR verdicts from the owning host requests and ships them beside the board');
 });
 
 test('remote cleanup on a host with another vibe version says so in one line', TIMEOUT, () => {
