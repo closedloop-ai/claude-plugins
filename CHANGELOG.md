@@ -16,6 +16,8 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 - ISS-16121: Flush background lane and verifier logs before publishing the result readers use to find them.
 
+The published 1.1.187 edition includes both fixes.
+
 ### vibe v1.1.186
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 183 words shorter than v1.1.184. The count excludes the generated edition.

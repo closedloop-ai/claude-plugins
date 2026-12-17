@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pluginInstall, pluginMarketplace } from "../../../shared/plugin-roots.mjs";
-import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
+import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, inlineOutcomeLimit, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
 import { cloudHostCommands, HOST_MODULE, hostToolUnavailable, supportsHostBatches, supportsInterruptedOutput, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
 import { cloudRecipe, e2eRecipe, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { e2eIdentityKeys } from "./cloud-e2e-identity.mjs";
@@ -37,6 +37,7 @@ export function outcomeSpec(request,lanes,key,managedHost) {
     probe: lanes.findIndex((l) => l.capabilityProbe),
     frozen: lanes.flatMap((l, i) => (l.cloudFrozen ? [i] : [])),
     artifact:outcomeArtifact(request) ? request.resultArtifact : null,
+    ...(request.provider === "codex" ? { provider: request.provider, tree: request.tree } : {}),
     ...(request.streamMarkers?.length ? { streamMarkers: request.streamMarkers } : {}),
     ...(entries.length ? { identity: Object.fromEntries(entries) } : {}),
   };
@@ -171,8 +172,11 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
   const prepare = commit
     ? `(umask 077 && git fetch --no-tags ${TOOL_REPO} ${host.ref} && git merge-base --is-ancestor ${commit} FETCH_HEAD && git show ${commit}:${root}/${files[0]} > ${target} && ${reads}test "$(cat ${target} ${modules.map(name => ".git/" + name).join(" ")} | sha256sum | cut -c1-64)" = ${host.sha256})`
     : null;
-  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup }) =>
-    ({ name, command, prerequisite, databaseSetup })), install, legacyPath,
+  const codex = request.provider === "codex";
+  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup, ciRuntime, capabilityProbe }) =>
+    ({ name, command, prerequisite, databaseSetup, ...(codex ? { ciRuntime, capabilityProbe } : {}) })),
+    install: codex && lanes.every(lane => lane.capabilityProbe) ? null : install, legacyPath,
+    ...(codex ? { provider: request.provider, tree: request.tree } : {}),
     ...(batched ? { batches, batchKey: key } : {}) };
   const inventory = "The runner executes these commands. Do not run them separately:\n" +
     lanes.map(({ name, command }) => `- ${name}: ${command}`).join("\n");
@@ -187,14 +191,18 @@ const copyFinalFailures = (label) => `When the reporter's output has a ${label} 
 /** Install the shipped reporter into Git's private state, including application checkouts without Vibe source. */
 export function outcomeInstruction(request, lanes, key, managedHost, compact = null, portable = false, verifiedCommit, desktop = false) {
   const artifact = outcomeArtifact(request) ? request.resultArtifact : null;
-  requireOutcomeCapacity(lanes, artifact);
-  const failures = [
+  requireOutcomeCapacity(lanes, artifact, [], inlineOutcomeLimit(request));
+  const failures = request.provider === "codex" ? [
+    "Copy every reporter output line, including VIBE_OUTCOMES_SHA256 and any diagnostic lines, verbatim into your final answer. If the reporter cannot return a record, give the exact failure instead.",
+  ] : [
     `Copy the reporter's complete result line, including any ${DIAGNOSTIC_LABEL} or ${PUBLICATION_MARKER} suffix. This line is required in your final message and counts toward the 1,800 characters.`,
     "Keep any supplemental VIBE_TEST_FAILURES line in the run log. It carries bounded lane failure lists and counts for inline outcomes.",
   ];
   // The managed host's failed Chromium preflight reaches the lane result the same way (session cse_0197q288AogeAdHPSVDTnXAd had empty tails).
-  if (lanes.some((lane) => lane.capabilityProbe)) failures.push(copyFinalFailures(FAILURES_LABEL));
-  else if ((managedHost || portable) && !compact) failures.push(copyFinalFailures(LANE_FAILURES_LABEL));
+  if (request.provider !== "codex") {
+    if (lanes.some((lane) => lane.capabilityProbe)) failures.push(copyFinalFailures(FAILURES_LABEL));
+    else if ((managedHost || portable) && !compact) failures.push(copyFinalFailures(LANE_FAILURES_LABEL));
+  }
   if (managedHost && !compact) return [
     'The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Keep the private lane JSON fields "tail" and "diagnosis" with bounded redacted output for failures. The reporter alone selects and redacts diagnostic excerpts for the outcome.',
     artifact
