@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
-- ISS-16026: Refresh scheduled fleet cleanup at a pass boundary and keep the approved release through a primary-first update.
+- ISS-16026: Replace verified fleet cleanup loops at a pass boundary, including the first upgrade from an older lock, and keep the approved release through a primary-first update.
 - ISS-16027: Share the default Node distribution with ordinary validation lanes, measure the runtime they use, check entry points before dispatch, and surface missing web sign-in keys before stack startup.
 - ISS-16028: Recover exact cloud result artifacts, trim pinned validation requests and verify a stopped run with the provider.
 - ISS-16029: Route long database measurements before dispatch and preserve timeout evidence.
