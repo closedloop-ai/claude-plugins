@@ -272,6 +272,8 @@ function checkPollingBounds(request) {
   if (!Number.isInteger(request.pollMs ?? DEFAULT_POLL_MS) || (request.pollMs ?? DEFAULT_POLL_MS) < 1000 || (request.pollMs ?? DEFAULT_POLL_MS) > 60_000) throw new Error("pollMs must be between 1 and 60 seconds");
 }
 
+const CODEX_PROXY_INSTRUCTION = "Before running Node commands, run `export NODE_USE_ENV_PROXY=1` in each new shell so Node uses the configured proxy.";
+
 /** Render the same sourced input for either remote harness. */
 export function generateBrief(request, record, rules = requestRules(request)) {
   request = validateRequest(request, rules);
@@ -280,6 +282,7 @@ export function generateBrief(request, record, rules = requestRules(request)) {
     .filter(([field]) => request.graph?.[field]).map(([field, heading]) => `${heading}:\n${request.graph[field]}`);
   return [
     `Work item: ${request.ticket}. Repository: ${requireRepository(request)}.`,
+    ...(request.provider === "codex" ? [CODEX_PROXY_INSTRUCTION] : []),
     `Local Vibe session: ${record.summary ?? request.ticket}; branch ${record.branch}. This local session owns the eventual handoff and PR gate.`,
     `Base: ${request.baseBranch ?? defaultBranchName((...args) => git(request.worktree, args))}. Reserved plugin version: ${request.reservedVersion}.`,
     ...(request.provider === "codex" && request.baseCommit ? [
@@ -1387,10 +1390,13 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
       `Run \`git add -- ${artifact.path}\`, commit only that file with subject \`chore(vibe): record cloud eval result\` and trailer \`Vibe-Publication: ${requestKey}\`, then push \`HEAD:refs/heads/${artifact.branch}\`. Record the result commit and \`shasum -a 256 ${artifact.path}\`.`,
       "After that commit, run `git status --porcelain`; it must be empty.",
     ]
-    : outcomeArtifact(request) ? [] : ["Change no files. Do not edit, create or delete a tracked file, commit or push. After the lanes, run `git status --porcelain` and keep its lines."];
+    : outcomeArtifact(request) ? [] : [request.provider === "codex"
+      ? "Use the checkout and temporary storage for dependency installation, Git metadata, and private lane output. Preserve tracked files. Do not commit or push. After the lanes, run `git status --porcelain` and keep its lines."
+      : "Change no files. Do not edit, create or delete a tracked file, commit or push. After the lanes, run `git status --porcelain` and keep its lines."];
   return [
     `Validation only. Repository: ${requireRepository(request)}. Branch: ${branch}. Commit: ${request.commit}.`,
     ...(request.provider === "codex" ? [
+      CODEX_PROXY_INSTRUCTION,
       "Leave the assigned checkout intact. Run the validation in a private scratch clone. Start from the assigned repository root and run the following command once:",
       `scratch=$(mktemp -d) && git clone --quiet --no-hardlinks --no-checkout . "$scratch/checkout" && cd "$scratch/checkout" && git remote set-url origin https://github.com/${requireRepository(request)}.git && pwd`,
       "Use the printed absolute directory as the working directory for all the commands below. If checkout setup is refused, return its actual error and leave the lanes unrun.",

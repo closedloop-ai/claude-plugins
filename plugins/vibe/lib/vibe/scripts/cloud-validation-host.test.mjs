@@ -868,7 +868,7 @@ test("AC-101 a root pnpm fetch that does not report the pinned version stops set
 });
 
 const HOST_NETWORK_FIXTURE = { NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt", SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
-  NODE_USE_SYSTEM_CA: "1", HTTPS_PROXY: "http://user:token@proxy.internal:3128", NO_PROXY: "localhost,127.0.0.1" };
+  NODE_USE_SYSTEM_CA: "1", NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: "http://user:token@proxy.internal:3128", NO_PROXY: "localhost,127.0.0.1" };
 
 test("AC-101 ISS-14874 AC-10 root setup keeps the host's own CA and proxy settings for its registry fetches, and the actor gets them with proxy URLs stripped of credentials (r18)", (t) => {
   const f = fixture(t);

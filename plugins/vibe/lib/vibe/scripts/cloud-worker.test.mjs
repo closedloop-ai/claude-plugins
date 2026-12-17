@@ -996,7 +996,9 @@ test('ISS-16118 Codex validation keeps verified lane results on the requested ch
     launches++;
     assert.equal(launch.codexEnvironment, codexEnvironment);
     assert.equal(launch.baseCommit, commit);
+    assert.match(brief, /export NODE_USE_ENV_PROXY=1/);
     assert.match(brief, /git clone --quiet --no-hardlinks --no-checkout/);
+    assert.match(brief, /temporary storage for dependency installation/);
     assert.ok(brief.includes(`git rev-parse HEAD^{tree} to print ${tree}`));
     assert.match(brief, /VIBE_OUTCOMES_SHA256/);
     recordDispatch({ provider: 'codex', status: 'running', sessionId: 'codex-turn' });
@@ -1121,7 +1123,10 @@ test('implementation dispatch shares the resolved default branch between the bri
     repository: 'closedloop-ai/claude-plugins', codexEnvironment: '01234567-89ab-cdef-0123-456789abcdef~asenvcfg_fixture',
   };
   const record = { summary: 'x', branch: 'vibe/x', operator: { name: 'Test Operator', email: 'operator@example.test' } };
-  assert.match(generateBrief(request, record), /Base: master\./);
+  const claudeBrief = generateBrief(request, record);
+  assert.match(claudeBrief, /Base: master\./);
+  assert.doesNotMatch(claudeBrief, /NODE_USE_ENV_PROXY/);
+  assert.match(generateBrief({ ...request, provider: 'codex', model: 'gpt-6-sol' }, record), /export NODE_USE_ENV_PROXY=1/);
   const calls = [];
   let recorded;
   const home = mkdtempSync(path.join(tmpdir(), 'cloud-dispatch-home-'));
