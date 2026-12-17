@@ -1989,6 +1989,7 @@ test('a slow routine update records its failed submit while two peer validations
     await Promise.all(live.map(({ promise }) => promise));
     await assert.rejects(submit(third), (error) => {
       assert.equal(error.code, CloudCallError.UpdateTimeout);
+      assert.match(error.message, /Upload stalled \(\d+ bytes, \d+ ms\)/);
       assert.match(error.message, /RemoteTrigger update timed out on this machine after 90 s .*ETIMEDOUT/);
       assert.match(error.message, /No cloud session was launched.*Retry.*validate --request/);
       assert.ok(error.message.includes(failureReceipt));
@@ -2000,6 +2001,8 @@ test('a slow routine update records its failed submit while two peer validations
     assert.equal(failure.requestDigest, key);
     assert.equal(failure.status, 'failed-before-run');
     assert.equal(failure.phase, 'update');
+    assert.ok(failure.bytes > 0);
+    assert.ok(failure.timeoutMs > 0);
     assert.match(failure.detail, /ETIMEDOUT/);
     const active = readLedger(home).runs;
     assert.deepEqual(active.map(({ status }) => status), ['started', 'started']);

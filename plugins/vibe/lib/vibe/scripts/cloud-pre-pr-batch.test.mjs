@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { actorNetworkEnvironment, stageLaneGitTrust, validationHostActor } from "./cloud-validation-host.mjs";
+import { batchInstalls, batchTestInvocation, batchTestResult, criterionRevert, prePrRequest, runPrePrBatch } from "./cloud-pre-pr-batch.mjs";
+
+const commit = "a".repeat(40);
+const tree = "b".repeat(40);
+const base = { release: "1.0.0", commit: "c".repeat(40) };
+const file = "plugins/example/check.test.mjs";
+const inputs = { tree, baseExists: true, tracked: new Set([file]) };
+const request = { commit, batch: { tree, base, tests: [file] } };
+const workflow = new URL("../../../../../.github/workflows/ci.yml", import.meta.url);
+
+test("only the committed tree and tracked test file identities enter a cloud plan", () => {
+  assert.deepEqual(prePrRequest(request, inputs).plan?.tests, [file]);
+  assert.match(prePrRequest(request, { ...inputs, tree: commit }).problem, /exact Git tree/);
+  assert.match(prePrRequest(request, { ...inputs, tracked: new Set() }).problem, /committed test files/);
+});
+
+test("failure records cannot be parsed as selected files", () => {
+  for (const row of [`FAIL: ${file}`, { file, outcome: "fail" }, "plugins/example/*.test.mjs"]) {
+    assert.match(prePrRequest({ ...request, batch: { ...request.batch, tests: [row] } }, inputs).problem, /test files/);
+  }
+});
+
+test("requests cannot override the environment's lane account", () => {
+  assert.match(prePrRequest({ ...request, account: "missing-account" }, inputs).problem, /probed validation account/);
+  assert.deepEqual(validationHostActor({ uid: 1234, gid: 1235 }), { uid: 1234, gid: 1235 });
+  assert.notEqual(validationHostActor({ uid: 0, gid: 0 }).uid, 0);
+});
+
+test("batch processes inherit registry CA settings from the host runner", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "batch-ca-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const source = path.join(directory, "private-ca");
+  writeFileSync(source, "fixture certificate", { mode: 0o600 });
+  const network = actorNetworkEnvironment({ NODE_EXTRA_CA_CERTS: source, UV_NATIVE_TLS: "true" }, path.join(directory, "actor"), { uid: 1234, gid: 1235 }, true);
+  assert.notEqual(network.NODE_EXTRA_CA_CERTS, source);
+  assert.equal(readFileSync(network.NODE_EXTRA_CA_CERTS, "utf8"), "fixture certificate");
+  assert.equal(network.UV_NATIVE_TLS, "true");
+});
+
+test("Git upload-pack trust names the host checkout and isolated clone without a wildcard", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "batch-trust-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const home = path.join(directory, "home");
+  const source = path.join(directory, "source");
+  const clone = path.join(directory, "clone");
+  for (const folder of [home, source, clone]) mkdirSync(folder);
+  const trusted = stageLaneGitTrust(home, source, clone);
+  const config = readFileSync(path.join(home, ".gitconfig"), "utf8");
+  assert.ok(config.startsWith("[safe]\n\tdirectory =\n"));
+  for (const directory of [source, path.join(source, ".git"), clone, path.join(clone, ".git")]) {
+    assert.ok(trusted.includes(directory));
+    assert.ok(config.includes(JSON.stringify(directory)));
+  }
+  assert.ok(!config.includes("*"));
+});
+
+test("the Python CI job provides both installs and the Python version", () => {
+  const ci = readFileSync(workflow, "utf8");
+  assert.deepEqual(batchInstalls(ci, { job: "test" }), [
+    { argv: ["uv", "sync", "--frozen", "--group", "dev"], directory: ".", env: { UV_PYTHON: "3.13" } },
+    { argv: ["npm", "ci"], directory: "tools/vibe-closedloop-build", env: {} },
+  ]);
+});
+
+test("timeouts leave unfinished tests without a failed test count", () => {
+  assert.deepEqual(batchTestResult("node", { exitCode: 124, timeoutBudgetSeconds: 1, diagnosis: "ETIMEDOUT", stdoutTail: "not ok 1 - unfinished" }),
+    { outcome: "timeout", counts: {}, firstError: "ETIMEDOUT" });
+});
+
+test("a Vitest filter that collects another file never runs the package suite", () => {
+  const calls = [];
+  const result = batchTestInvocation({ key: "vitest", directory: "tools/example" }, "tools/example/src/unit.test.ts",
+    () => '{"scripts":{"test":"vitest run"}}', argv => {
+      calls.push(argv);
+      return { exitCode: 0, stdoutTail: JSON.stringify([{ file: "src/unit.test.ts" }, { file: "src/other.test.ts" }]) };
+    });
+  assert.equal(result.exitCode, 78);
+  assert.deepEqual(calls.map(argv => argv[1]), ["list"]);
+});
+
+test("a benchmark package's broad npm test script is never invoked", () => {
+  const route = { key: "benchmark", directory: "tools/vibe-bench" };
+  const selected = "tools/vibe-bench/src/example.test.ts";
+  const args = batchTestInvocation(route, selected, () => assert.fail("package script must not be read"), argv => argv);
+  assert.deepEqual(args, ["node", "--experimental-strip-types", "--test", "--test-reporter=tap", "./src/example.test.ts"]);
+});
+
+test("a criterion restores just its path after a real failure or a runner error", () => {
+  const calls = [];
+  const git = args => calls.push(args);
+  const pair = { file: "src/fix.mjs", test: file };
+  assert.deepEqual(criterionRevert(pair, base.commit, commit, git, () => ({ outcome: "fail", firstError: "assertion failed" })),
+    { outcome: "expected-failure", firstError: "assertion failed" });
+  assert.throws(() => criterionRevert(pair, base.commit, commit, git, () => { throw new Error("runner failed"); }), /runner failed/);
+  const restore = sha => ["restore", "--source=" + sha, "--worktree", "--", pair.file];
+  assert.deepEqual(calls, [restore(base.commit), restore(commit), restore(base.commit), restore(commit)]);
+});
+
+test("the batch uses normal fixture permissions, scopes Git trust and returns counts", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "pre-pr-batch-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...argv) => execFileSync("git", argv, { cwd: directory, encoding: "utf8" }).trim();
+  git("init", "--quiet");
+  git("config", "user.email", "fixture@example.test");
+  git("config", "user.name", "Fixture");
+  mkdirSync(path.join(directory, ".github/workflows"), { recursive: true });
+  writeFileSync(path.join(directory, ".github/workflows/ci.yml"), readFileSync(workflow));
+  const words = "plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs";
+  mkdirSync(path.dirname(path.join(directory, words)), { recursive: true });
+  writeFileSync(path.join(directory, words), 'console.log("added 0 removed 1 net -1");\n');
+  mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
+  writeFileSync(path.join(directory, file), `
+    import test from "node:test";
+    import assert from "node:assert/strict";
+    import { execFileSync } from "node:child_process";
+    import { statSync, writeFileSync, unlinkSync } from "node:fs";
+    test("receives the batch actor's permissions and Git trust", () => {
+      const fixture = "mode-fixture";
+      writeFileSync(fixture, "content");
+      try { assert.equal(statSync(fixture).mode & 0o777, 0o644); } finally { unlinkSync(fixture); }
+      const trusted = execFileSync("git", ["config", "--get-all", "safe.directory"], { encoding: "utf8" });
+      assert.equal(trusted.trim().split("\\n").at(-1), process.cwd());
+    });
+  `);
+  git("add", ".");
+  git("commit", "--quiet", "-m", "initial fixture");
+  const parent = git("rev-parse", "HEAD");
+  git("commit", "--quiet", "--allow-empty", "-m", "candidate fixture");
+  const previous = process.umask(0o077);
+  try {
+    const report = runPrePrBatch({
+      commit: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}"),
+      base: { release: "1.0.0", commit: parent }, tests: [file], reverts: [],
+    }, git("rev-parse", "--show-toplevel"));
+    assert.deepEqual(report.steps.map(step => [step.kind, step.outcome]), [
+      ["checkout", "pass"], ["test", "pass"], ["instruction-words", "pass"], ["restoration", "pass"],
+    ]);
+    assert.deepEqual(report.steps[1].counts, { passed: 1, failed: 0, skipped: 0 });
+    assert.equal(process.umask(), 0o077);
+  } finally { process.umask(previous); }
+});
