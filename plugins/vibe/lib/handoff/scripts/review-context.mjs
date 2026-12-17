@@ -9,6 +9,7 @@ import { rulingNamesScope } from "../../../skills/handoff/scripts/rulings-check.
 import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
 import { flagKeysBeforeReviewProblem } from "../../../skills/vibe/scripts/flag-keys.mjs";
 import { readBoard } from "../../../skills/fleet-orchestrator/scripts/ticket-units.mjs";
+import { boundProgramDir } from "../../fleet-orchestrator/scripts/rulings-lookup.mjs";
 import { deferredPolicyAdvisory } from "../../vibe/scripts/policy-advisory-deferred.mjs";
 
 const fence = "```review-ticket";
@@ -120,7 +121,7 @@ const noAnchor = `The session has no anchor ticket. Run vibe-sessions.mjs touch 
  * For a visual critic (`ticketless`), a brief with no block binds nothing (null) when the session has no live ticket
  * and no ticket is named, so a ticketless session can still start one; reviewers and verifiers always need a block.
  */
-export function boundReviewContext(brief, worktree, orchDir, ticket, { ticketless = false } = {}) {
+export function boundReviewContext(brief, worktree, orchDir = boundProgramDir(), ticket, { ticketless = false } = {}) {
   const openings = [...brief.matchAll(/^```review-ticket[^\S\n]*$/gm)];
   const blocks = [...brief.matchAll(/^```review-ticket[^\S\n]*\n([^\n]+)\r?\n```[^\S\n]*$/gm)];
   if (openings.length !== blocks.length) throw new Error(`A review-ticket block does not parse: use one JSON line in a closed fence. ${supply}`);

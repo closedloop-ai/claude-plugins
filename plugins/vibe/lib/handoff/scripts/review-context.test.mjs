@@ -5,8 +5,9 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { boundReviewContext, formatReviewContext, reviewQuestions } from "./review-context.mjs";
+import { bindChat } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
 
 const CLI = fileURLToPath(new URL("./review-context.mjs", import.meta.url));
 const SUPPLY = /tracker by slug.*review-ticket/;
@@ -269,4 +270,26 @@ test("review launch identifies which block lost its saved tracker read", (t) => 
   const brief = formatReviewContext(["TASK-42", "TASK-43"], [reads["TASK-42"], reads["TASK-43"]]);
   rmSync(reads["TASK-43"]);
   assert.throws(() => boundReviewContext(brief, worktree, orchDir), /Ticket TASK-43 has no matching tracker read on disk/);
+});
+
+test("a Claude review launch without an explicit program binds the conversation's board-only unit", (t) => {
+  const { orchDir, worktree, reads } = unitFixture(t, { members: null });
+  const program = path.join(orchDir, "programs", "review-fixture");
+  mkdirSync(program, { recursive: true });
+  const chat = "a47f614d-42e9-4b28-bbcc-a4a17d666ec0";
+  const { CODEX_THREAD_ID: _codex, ...inherited } = process.env;
+  const env = { ...inherited, HOME: orchDir, CLAUDE_CODE_SESSION_ID: chat };
+  bindChat(chat, orchDir, "review-fixture", env);
+  writeFileSync(path.join(worktree, ".git", "vibe-session.json"), JSON.stringify({ flagKeys: { surfaces: [] } }));
+  writeFileSync(path.join(program, "board.json"), JSON.stringify({
+    writers: { lane: { worktree } }, units: { unit: { writer: "lane", tickets: ["TASK-42", "TASK-43"] } },
+  }));
+  const brief = formatReviewContext(["TASK-42", "TASK-43"], [reads["TASK-42"], reads["TASK-43"]]);
+  const child = spawnSync(process.execPath, ["--input-type=module", "--eval", `
+    import { boundReviewContext } from ${JSON.stringify(pathToFileURL(CLI).href)};
+    const [brief, worktree] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify(boundReviewContext(brief, worktree).tickets.map(row => row.ticket)));
+  `, brief, worktree], { env, encoding: "utf8" });
+  assert.equal(child.status, 0, child.stderr);
+  assert.deepEqual(JSON.parse(child.stdout), ["TASK-42", "TASK-43"]);
 });
