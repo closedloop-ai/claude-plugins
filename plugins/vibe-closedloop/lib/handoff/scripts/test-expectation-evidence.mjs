@@ -1,0 +1,210 @@
+import { execFileSync } from "node:child_process";
+import { expectationChanges, parseDiff } from "../../../skills/handoff/scripts/test-repair-moves.mjs";
+import { isCollectedTestFile, isTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
+import { requirementsKey, workItemKey } from "../../../skills/vibe/scripts/tracker-key.mjs";
+import { comparisonRef } from "../../vibe/scripts/fetched-default.mjs";
+import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
+import { git } from "../../vibe/scripts/session-record.mjs";
+import { codeHost } from "../../vibe/scripts/code-host.mjs";
+import { proseLines } from "../../../shared/markdown-lines.mjs";
+import { parseRulingRecords } from "../../fleet-orchestrator/scripts/ruling-records.mjs";
+import { settlementSources } from "../../../skills/handoff/scripts/ruling-evidence.mjs";
+
+/** Match the bound tracker's keys or a labeled requirements document in a portable report. */
+function sourcePattern(worktree) {
+  return new RegExp(String.raw`(?<![\w#])(?:(?:${workItemKey(worktree)})\s+AC[- ]?\d+|(?:${requirementsKey(worktree)})|product requirements(?: document)?\s+(?<portableRequirements>${workItemKey(worktree)}))\b`, "i");
+}
+const RULING = /\bRuling\s+(\d{4}-\d{2}-\d{2})\b/i;
+const CHANGE_SOURCE = /^\s*(?:-\s*)?Test expectation source:\s*(?:`([^`]+)`|(\S+))\s*(?:—|--|:)\s*(.+)$/i;
+const BEHAVIOR = "(?:behavior|contract|requirement|semantics|policy|decision)";
+const HUMAN = "(?:operator|human|user|person|requester)";
+const DECISION = "(?:approved|ruled|decided)";
+const MODIFIER = "(?:[a-z]+ly ){0,2}";
+const HUMAN_CLAIM = new RegExp([
+  `\\b${DECISION} (?:[\\w-]+ ){0,4}${BEHAVIOR}\\b`,
+  `\\b${HUMAN} (?:has |had )?${MODIFIER}${DECISION}\\b`,
+  `\\b${DECISION} by (?:the )?${HUMAN}\\b`,
+  `\\b${BEHAVIOR} (?:is |was |has been )?${MODIFIER}${DECISION}\\b`,
+].join("|"), "i");
+
+/** Load dated decisions from the existing session and program ruling records. */
+export function expectationRulings(worktree, read = settlementSources) {
+  try { return read(worktree).filter(Boolean).flatMap(text => parseRulingRecords(text, { includeDate: true }).records); }
+  catch { return []; }
+}
+
+function gitBlob(worktree, ref, file) {
+  return execFileSync("git", ["show", ref + ":" + file], { cwd: worktree, encoding: "utf8", timeout: 8_000, maxBuffer: 8 * 1024 * 1024 });
+}
+
+function citedSource(text, rulings, pattern) {
+  const citation = pattern.exec(text);
+  if (citation) return citation.groups?.portableRequirements ?? citation[0];
+  const date = RULING.exec(text)?.[1];
+  if (!date) return null;
+  const quoted = /["“]([^"”]+)["”]/.exec(text)?.[1];
+  return quoted && rulings.some(row => row.date === date && row.decision.includes(quoted)) ? `Ruling ${date}` : null;
+}
+
+/** Claims in prose require their own source. Examples in fenced blocks and mere workflow status are outside this check. */
+export function approvalClaimWarnings(text, rulings = [], worktree = null) {
+  let pattern;
+  return [...proseLines(text ?? "")].flatMap(([index, raw]) => {
+    const prose = raw.replace(/`[^`]*`/g, "");
+    return HUMAN_CLAIM.test(prose) && !citedSource(raw, rulings, pattern ??= sourcePattern(worktree)) ? [{ line: index + 1, text: prose.trim() }] : [];
+  });
+}
+
+/** The source applies to a particular changed expectation, not every assertion in the PR. */
+export function testExpectationEvidence(diff, text = "", { readers, rulings = [], worktree = null } = {}) {
+  const sources = new Map();
+  let pattern;
+  for (const [, line] of proseLines(text)) {
+    const reference = CHANGE_SOURCE.exec(line);
+    if (!reference) continue;
+    const source = citedSource(reference[3], rulings, pattern ??= sourcePattern(worktree));
+    if (source) sources.set(reference[1] ?? reference[2], source);
+  }
+  return expectationChanges(parseDiff(diff), readers).map(row => ({
+    ...row, source: sources.get(`${row.path}:${row.line}`) ?? "unsourced",
+  }));
+}
+
+/** Dense combined Git hunks are where neither parent's version supplied the merge result. */
+export function mergeResolutionHunks(diff) {
+  const hunks = [];
+  let file;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --cc ")) file = line.slice(10);
+    else if (line.startsWith("+++ b/")) file = line.slice(6).replace(/\t$/, "");
+    else if (file && line.startsWith("@@@")) {
+      const range = /\+(\d+)(?:,(\d+))?\s+@@@/.exec(line);
+      if (range) hunks.push({ path: file, line: Math.max(1, Number(range[1])), count: Number(range[2] ?? 1),
+        review: isTestFile(file) || isCollectedTestFile(file) || !/\.(?:md|mdx|rst|adoc|txt)$/i.test(file) });
+    }
+  }
+  return hunks;
+}
+
+function expectationDiffArgs(base, head) {
+  return ["-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames", base, head];
+}
+
+/** Compare committed trees and report merge-only hunks even if later commits removed them. */
+export function pushExpectationEvidence(worktree, { base, head = "HEAD", report = "", rulings = [] } = {}) {
+  const run = (...args) => git(worktree, args, { timeout: 12_000 });
+  let tip;
+  let parent;
+  try { tip = run("rev-parse", "--verify", "--end-of-options", `${head}^{commit}`); }
+  catch (error) { throw Object.assign(error, { pushRef: "head" }); }
+  try { parent = run("merge-base", "--", base ?? comparisonRef(run), tip); }
+  catch (error) { throw Object.assign(error, { pushRef: "base" }); }
+  const readers = { readBase: file => gitBlob(worktree, parent, file), readHead: file => gitBlob(worktree, tip, file) };
+  const diff = run(...expectationDiffArgs(parent, tip));
+  const cited = report || run("show", "-s", "--format=%B", tip);
+  const merges = run("rev-list", "--first-parent", "--merges", `${parent}..${tip}`).split("\n").filter(Boolean);
+  return {
+    changes: testExpectationEvidence(diff, cited, { readers, rulings, worktree }),
+    mergeHunks: merges.flatMap(commit => mergeResolutionHunks(run("-c", "core.quotePath=false", "show", "--cc", "--format=", "--no-color", "--no-ext-diff", "-U0", commit))
+      .map(row => ({ ...row, commit }))),
+    approvalClaims: approvalClaimWarnings(report, rulings, worktree),
+  };
+}
+
+/** Find the open PR for the branch that will receive the push, before its head changes. */
+export function pushPullRequest(worktree, { head = "HEAD", branch } = {}, hostFactory = codeHost) {
+  let branchName;
+  try { branchName = branch ?? (head === "HEAD" ? git(worktree, ["branch", "--show-current"]) : head.replace(/^refs\/heads\//, "")); }
+  catch { return null; }
+  if (!branchName || /^[a-f0-9]{40}$/.test(branchName) || branchName.startsWith("-")) return null;
+  let remoteHead;
+  try { remoteHead = git(worktree, ["rev-parse", "--verify", "refs/remotes/origin/" + branchName], { timeout: 2_000 }); }
+  catch { return null; }
+  let host;
+  try {
+    host = hostFactory({ worktree, deadline: Date.now() + 3_000, runGh: (args, { cwd }) => execFileSync("gh", args, {
+      cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 3_000,
+    }) });
+  } catch { return null; } // A local Git origin has no pull request metadata.
+  if (host.kind === "bitbucket") return host.findOpenPullRequest(branchName, remoteHead);
+  try {
+    const pr = host.pullRequest(branchName, "state,headRefName,baseRefOid,body");
+    return pr.state === "OPEN" && pr.headRefName === branchName ? pr : null;
+  } catch (error) {
+    if (/no pull requests found/i.test(error.stderr ?? "")) return null;
+    throw error;
+  }
+}
+
+/** Return review inputs to the owning publisher before it calls push. */
+export function pushReviewEvidence(worktree, options, dependencies = {}) {
+  let mergeResolutionReview;
+  const testExpectationAdvisories = advisePushExpectations(worktree, options, {
+    ...dependencies, onEvidence: ({ mergeHunks }) => { mergeResolutionReview = mergeHunks.filter(row => row.review); },
+  });
+  return {
+    ...(testExpectationAdvisories.length ? { testExpectationAdvisories } : {}),
+    ...(mergeResolutionReview?.length ? { mergeResolutionReview } : {}),
+  };
+}
+
+/** Push preparation stays advisory, while preserving actionable findings for the writer and independent reviewer. */
+export function advisePushExpectations(worktree, options = {}, {
+  inspect = pushExpectationEvidence, advisory = policyAdvisory, findPullRequest = pushPullRequest, onEvidence,
+} = {}) {
+  const notes = [];
+  const warn = (code, found, suggest) => {
+    notes.push(`${found}. ${suggest}.`);
+    try { advisory({ code, worktree, found, suggest }); }
+    catch { /* Advisory delivery cannot prevent a push. */ }
+  };
+  let evidence;
+  let pr;
+  // Ordinary commits may precede publication. The push entry point resolves the open PR.
+  if (!options.base && !options.optionalBase) {
+    try { pr = findPullRequest(worktree, options); }
+    catch {
+      warn("TEST_EXPECTATION_PR_BASE_UNAVAILABLE", "Could not look up the open pull request base",
+        "Verify the comparison base before relying on this report");
+    }
+  }
+  try {
+    evidence = inspect(worktree, { rulings: expectationRulings(worktree), ...options,
+      base: options.base ?? pr?.baseRefOid, report: [options.report, pr?.body].filter(Boolean).join("\n") });
+    onEvidence?.(evidence);
+  }
+  catch (error) {
+    // An unresolved ref cannot be pushed. A commit may precede selection of a comparison base.
+    if (error.pushRef === "head" || (error.pushRef === "base" && options.optionalBase && !options.base && !pr?.baseRefOid)) return notes;
+    warn("TEST_EXPECTATION_EVIDENCE_UNAVAILABLE", String(error.message).split("\n")[0], "Check the PR base and pushed commit, then rerun the evidence check");
+    return notes;
+  }
+  for (const row of evidence.changes) warn("TEST_EXPECTATION_CHANGE", `${row.path}:${row.line} ${row.kind} — ${row.source}`,
+    "Include this finding in the writer report and cite the human source for any intended change");
+  for (const row of evidence.mergeHunks) warn(row.review ? "MERGE_RESOLUTION_REVIEW" : "MERGE_RESOLUTION_HUNK", `${row.commit} ${row.path}:${row.line} (${row.count} lines)`, row.review
+    ? "Send this hunk to the independent read-only reviewer before pushing" : "Include this hunk in the writer report");
+  for (const row of evidence.approvalClaims) warn("UNSOURCED_BEHAVIOR_CLAIM", `line ${row.line}: ${row.text}`, "Cite the ticket criterion, requirements document, or recorded human ruling");
+  return notes;
+}
+
+/** Only the existing merge guard uses this refusal. An inaccessible committed comparison is distinct from a clean one. */
+export function mergeExpectationProblem(worktree, view, {
+  rulings = expectationRulings(worktree), remoteGit,
+} = {}) {
+  const sha = /^[a-f0-9]{40}$/;
+  if (!sha.test(view?.baseRefOid ?? "") || !sha.test(view?.headRefOid ?? "")) {
+    return view?.number ? "the exact pull request base or head is unavailable for the test-expectation comparison" : null;
+  }
+  try {
+    const run = remoteGit ?? ((...args) => git(worktree, args, { timeout: 8_000 }));
+    const read = remoteGit ? (ref, file) => remoteGit("show", ref + ":" + file) : (ref, file) => gitBlob(worktree, ref, file);
+    const base = run("merge-base", view.baseRefOid, view.headRefOid);
+    const diff = run(...expectationDiffArgs(base, view.headRefOid));
+    const readers = { readBase: file => read(base, file), readHead: file => read(view.headRefOid, file) };
+    const missing = testExpectationEvidence(diff, view.body ?? "", { readers, rulings, worktree }).filter(row => row.source === "unsourced");
+    return missing.length ? "unsourced test-expectation changes at " +
+      missing.map(row => row.path + ":" + row.line).join(", ") + ". Cite a ticket criterion, requirements document, or recorded human ruling." : null;
+  } catch {
+    return `the pull request's test expectations could not be checked. Fetch base ${view.baseRefOid} and head ${view.headRefOid} in this checkout and retry`;
+  }
+}

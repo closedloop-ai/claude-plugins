@@ -35,6 +35,7 @@ import { mainSyncFailure, prepareMainSync, readMainSyncInput } from "./dist/main
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { verifySeedWalkWorktree } from "../../vibe-seed-refresh/scripts/seed-walk-guard.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
+import { pushReviewEvidence } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
 
 const { git, readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 
@@ -61,6 +62,12 @@ try {
   const result = values["prepare-main-sync"]
     ? { mainSync: prepareMainSync(await readMainSyncInput(values.worktree ?? "")) }
     : commitWorktree();
+  if (result.committed || result.mainSync?.headSha) {
+    Object.assign(result, pushReviewEvidence(values.worktree, {
+      optionalBase: true,
+      ...(result.mainSync?.mainSha ? { base: result.mainSync.mainSha } : {}), report: values.body ?? "",
+    }));
+  }
   process.stdout.write(`${JSON.stringify({ ok: true, ...result }, null, 2)}\n`);
 } catch (error) {
   process.stdout.write(

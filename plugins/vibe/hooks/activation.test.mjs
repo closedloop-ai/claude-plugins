@@ -28,6 +28,7 @@ const sh = (...words) => words.join(" ");
 const GATED_CALLS = [
   { guard: "kill-guard", script: PRE, event: { tool_name: "Bash", tool_input: { command: sh("p" + "kill", "-f", "vitest") } } },
   { guard: "merge-guard", script: PRE, event: { tool_name: "Bash", tool_input: { command: "gh pr merge 9169 --auto" } } },
+  { guard: "test-expectation-advice", script: PRE, event: { tool_name: "Bash", tool_input: { command: "git push origin HEAD" } } },
   { guard: "app-binary-guard", script: PRE, event: { tool_name: "Bash", tool_input: { command: "/Applications/Example.app/Contents/MacOS/Example --version" } } },
   { guard: "shell-safety-guard", script: PRE, event: { tool_name: "Bash", tool_input: { command: sh("git push", "-f", "origin fix/x") } } },
   { guard: "pause-guard", script: PRE, event: { tool_name: "SendMessage", tool_input: { to: "w", message: "HOLD everything" } } },
@@ -78,6 +79,21 @@ test("a chat that never activated vibe gets no output, no write and no gh call f
   assert.deepEqual([skill.stdout, files(c.home)], ["", before], "an unrelated skill records nothing");
 });
 
+// Give the push advisory a real outbound head and a changed expectation.
+function seedChangedExpectation(cwd) {
+  const testFile = "readiness.test.mjs";
+  const git = (...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+  const commit = (subject) => {
+    git("add", "--", testFile);
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", subject);
+  };
+  writeFileSync(path.join(cwd, testFile), "assert.equal(ready, false);\n");
+  commit("Base expectation");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  writeFileSync(path.join(cwd, testFile), "assert.equal(ready, true);\n");
+  commit("Outgoing expectation");
+}
+
 test("each way of activating a chat brings every gated guard back", (t) => {
   const activations = {
     "hook-record": (c) => { recordHookSkill("active-chat", "vibe:handoff", c.home); },
@@ -92,11 +108,13 @@ test("each way of activating a chat brings every gated guard back", (t) => {
   };
   for (const [basis, activate] of Object.entries(activations)) {
     const c = chat(t);
+    seedChangedExpectation(c.cwd);
     activate(c);
     assert.equal(activationBasis({ session_id: "active-chat", transcript_path: c.transcript, cwd: c.cwd }, c.home), basis);
     for (const { guard, script, event } of GATED_CALLS) {
       const result = c.run(script, event, "active-chat");
       assert.notEqual(result.stdout, "", `${guard} acts in a chat activated by ${basis}`);
+      if (guard === "test-expectation-advice") assert.match(result.stdout, /readiness\.test\.mjs/);
     }
     assert.equal(existsSync(c.ghCalls), true, `merge-guard asks gh once activated by ${basis}`);
   }

@@ -34,6 +34,7 @@ import { declaresUiPaths, neverRendered, visualQaFindingsProblems, visualQaRequi
 import { comparisonStoryReader, STORY_MODULE } from "../lib/vibe/scripts/validation-diff.mjs";
 import { bitbucketCiDefinition, pipelineEvidenceProblem } from "../lib/vibe/scripts/bitbucket-ci.mjs";
 import { gatePath } from "../lib/handoff/scripts/handoff-gate-check.mjs";
+import { expectationRulings, mergeExpectationProblem } from "../lib/handoff/scripts/test-expectation-evidence.mjs";
 import { fleetWriterRegistrations } from "../lib/vibe/scripts/capture-ledger.mjs";
 import { checkoutCodeHost } from "../lib/vibe/scripts/code-host.mjs";
 import { githubRepository } from "../lib/vibe/scripts/github-remote.mjs";
@@ -107,13 +108,30 @@ export function mergeProblem(command, gh, { cwd, environment = process.env, bind
   }
   const me = gh(["api", "user", "--jq", ".login"], { cwd }).trim();
   for (const call of calls) {
-    const args = ["pr", "view", ...(call.target ? [call.target] : []), ...(call.repo ? ["-R", call.repo] : []), "--json", "author,headRefName"];
-    const { author, headRefName } = capturedJson(gh(args, { cwd: call.cwd }));
+    const target = [...(call.target ? [call.target] : []), ...(call.repo ? ["-R", call.repo] : [])];
+    const args = ["pr", "view", ...target, "--json", "author,headRefName,baseRefOid,headRefOid,body,number"];
+    const view = capturedJson(gh(args, { cwd: call.cwd }));
+    const { author, headRefName } = view;
     if (author?.login && author.login !== me && call.allowed !== author.login) {
       return `pull request ${call.target ?? "for this branch"} is ${author.login}'s (branch ${headRefName}), not ${me}'s: never merge, enqueue or arm auto-merge on another author's pull request without asking the operator; once they approve, rerun as MERGE_AUTHOR_OK=${author.login} gh pr merge ...`;
     }
     // `--disable-auto` only turns auto-merge off, so it never needs visual QA findings; the author check still applies.
-    const visual = call.disableAuto ? null : mergeVisualQaProblem(call, gh, binding, headRefName, environment, readRemote);
+    if (call.disableAuto) continue;
+    const location = view.number ? headBranchCheckout(call, headRefName, environment) : {};
+    let testProblem;
+    if (location.remote) {
+      try {
+        const remoteGit = remoteMergeGit(location.remote, headRefName, view.headRefOid, readRemote);
+        const rulings = expectationRulings(null, () => [
+          readFileSync(path.join(location.remote.program, "rulings.md"), "utf8"),
+        ]);
+        testProblem = mergeExpectationProblem(null, view, { remoteGit, rulings });
+      } catch {
+        testProblem = "the registered remote checkout could not verify the pull request head for the test-expectation comparison";
+      }
+    } else testProblem = mergeExpectationProblem(location.checkout ?? call.cwd, view);
+    if (testProblem) return "gh pr merge refused: " + testProblem;
+    const visual = mergeVisualQaProblem(call, gh, binding, headRefName, environment, readRemote);
     if (visual) return visual;
   }
   return null;
@@ -230,14 +248,21 @@ function matchesRemote(config, repo) {
     githubRepository(line.slice(line.indexOf(" ") + 1))?.toLowerCase() === repo.toLowerCase());
 }
 
-/** Resolve the same remote acceptance and writer checkout that an on-host merge would use. */
-function remoteMergeEvidence({ program, writer }, branch, head, readRemote) {
-  const read = (args) => readRemote(program, args);
-  const git = (...args) => read(["git", "-C", writer.worktree, ...args]);
+/** Read only from a registered checkout whose branch, head and repository match the PR. */
+function remoteMergeGit({ program, writer }, branch, head, readRemote) {
+  const git = (...args) => readRemote(program, ["git", "-C", writer.worktree, ...args]);
   if (git("branch", "--show-current") !== branch || git("rev-parse", "--verify", "HEAD") !== head
     || !matchesRemote(git("config", "--get-regexp", "^remote\\..*\\.url$"), writer.repo)) {
     throw new Error("registered checkout changed repository, branch or head");
   }
+  return git;
+}
+
+/** Resolve the same remote acceptance and writer checkout that an on-host merge would use. */
+function remoteMergeEvidence(remote, branch, head, readRemote) {
+  const { program, writer } = remote;
+  const read = args => readRemote(program, args);
+  const git = remoteMergeGit(remote, branch, head, readRemote);
   const gitDir = git("rev-parse", "--absolute-git-dir");
   return {
     git,
@@ -308,7 +333,8 @@ export function bitbucketMergeProblem(host, { worktree, number, expectedHead, fi
   }
   const call = { cwd: worktree, kind: "bitbucket", repo: host.repository, target: number, findings };
   const binding = recordedBinding({ worktree, conversation: harnessActor(environment)?.id ?? null });
-  return mergeVisualQaProblem(call, null, binding, pr.headRefName, environment, null, { host, pullRequest: pr })
+  return mergeExpectationProblem(worktree, pr)
+    ?? mergeVisualQaProblem(call, null, binding, pr.headRefName, environment, null, { host, pullRequest: pr })
     ?? pipelineEvidenceProblem(host, bitbucketCiDefinition(worktree, expectedHead), expectedHead, pr.headRefName, number);
 }
 

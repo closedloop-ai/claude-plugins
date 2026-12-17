@@ -158,6 +158,7 @@ function gitCall(words) {
   const start = invocationIndex(words);
   if (path.basename(words[start] ?? "") !== "git") return null;
   const settings = [];
+  const directories = [];
   let index = start + 1;
   while (words[index]?.startsWith("-")) {
     const word = words[index++];
@@ -166,8 +167,25 @@ function gitCall(words) {
     if (!GIT_VALUED_GLOBALS.has(name)) continue;
     const value = equals < 0 ? words[index++] ?? "" : word.slice(equals + 1);
     if (name === "-c" || name === "--config-env") settings.push(value);
+    if (name === "-C" && value) directories.push(value);
   }
-  return { command: words[index] ?? null, args: words.slice(index + 1), settings };
+  return { command: words[index] ?? null, args: words.slice(index + 1), settings, directories };
+}
+
+/** Target commits named by a Git push, with no commits for a deletion or dry run. */
+export function gitPushTargets(words) {
+  const call = gitCall(words);
+  if (call?.command !== "push") return null;
+  const options = [...gitOptions(call.args, GIT_OPTIONS.push)];
+  if (options.some(({ long, short }) => long === "--delete" || long === "--dry-run" || short === "n")) return null;
+  const refspecs = options.flatMap(({ operand }) => operand === undefined ? [] : [operand]);
+  if (!call.args.some(arg => /^--repo(?:=|$)/.test(arg))) refspecs.shift();
+  const refs = (refspecs.length ? refspecs : ["HEAD"]).flatMap(refspec => {
+    const [head, target] = refspec.replace(/^\+/, "").split(":", 2);
+    const branch = target && !/^refs\/(?!heads\/)/.test(target) ? target.replace(/^refs\/heads\//, "") : undefined;
+    return head ? [{ head, ...(branch ? { branch } : {}) }] : [];
+  });
+  return { directories: call.directories, refs };
 }
 
 /** Each of `args` under `grammar`: `{ short }` per short flag of a cluster, `{ long }` per long option, `{ operand }` otherwise; option values are skipped. */

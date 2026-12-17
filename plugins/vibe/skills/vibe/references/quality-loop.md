@@ -134,23 +134,15 @@ Never use `register` to replace a writer or copy old agent definitions.
 
 > Read `references/quality-loop-recovery.md` (block `migration-steps`) when the recorded writer definition is missing or its digest differs, a turn was stranded by a plugin upgrade, or a Codex writer stopped on its usage limit.
 
-The persistent system binding is phase-neutral because Claude retains it on
-resume. Each root-controlled turn envelope supplies `mode` and derived
-`authority.testAuthoringAuthorized` and `authority.testRepairAuthorized`,
-separately from raw person/request text. A `pull-request` turn, which the
-orchestrator sends after the person explicitly asks for a pull request
-(plain-language intent counts, `guardrails.md`, "Tests"), or an explicit
-top-level `testsRequired` grant on a request, fix or handoff turn permits this
-same writer to author tests. Raw text alone cannot elevate a turn. Test-repair authority is true
-only for this writer's `request`, `fix`, `handoff` and `pull-request` turns:
-it permits repairing existing tests and fixtures the session's change broke,
-never authoring one (`guardrails.md`, "Repair, don't author"). Plan, record
-and every other role's turns carry neither.
-The typed grant changes the worker's review envelope only. Handoff inventory
-continues to admit authored tests only in the pull-request phase; a grant in a
-request, fix or handoff turn does not widen that path gate. Raw brief text
-cannot grant authority in either place.
-Do not disable prompt snapshots, fork or replace the session to change phases.
+The persistent system binding is phase-neutral across resumes. Root supplies
+`mode`, `authority.testAuthoringAuthorized` and `authority.testRepairAuthorized`
+outside the brief. A `pull-request` turn (plain-language intent counts) or a
+top-level `testsRequired` grant on a request, fix or handoff turn permits writer
+test authoring. Repair is authorized for those four modes only. Plan, record
+and every other role's turns carry neither. Authored tests enter the session
+through pull-request inventory only. The test-author's proof stays on its
+separate branch until the writer integrates it there. Preserve prompt
+snapshots and the existing writer binding.
 
 Exactly four helper paths can run without a private session. Before session
 creation, requirements (read-only) and setup (operational only) use the exact
@@ -308,14 +300,9 @@ agent runtime, or the API and CLI views of the same data. Name the executed
 case and result for each in the Checks log. For an absence assertion, link the
 matching `testIntegrityProofs` entry by file, case, and assertion location so a
 reviewer can verify its failing mutation and restored pass.
-Vibe and handoff never author tests,
-fixtures or snapshots without a top-level pull-request or `testsRequired` grant; the writer
-only repairs existing ones its change broke (`guardrails.md`, "Tests"), and
-existing tests run at handoff. A
-required test that does not exist yet stays planned and becomes a Missing
-tests entry for engineering at handoff. Per-request `DONE` reports built
-implementation/quick-check completion, not final session coverage or core
-alignment; retain the pending rows and test plans for the same writer.
+Follow "Tests: repair, don't author" below for ticket-branch test edits.
+Per-request `DONE` covers implementation and quick checks. Retain pending
+rows and missing coverage for handoff.
 
 At handoff use the whole table, all requests and cross-request interactions
 for final verification. A `Covered` disposition needs a named executed
@@ -793,38 +780,26 @@ and the ready message names it as not done yet.
 
 ## Tests: repair, don't author
 
-No test authoring in the build loop or at handoff without an explicit top-level grant, including new
-fixtures/snapshots (`guardrails.md`, "Tests"). The SAME writer repairs an existing test or fixture its own change
-broke, in the loop or at handoff, without changing what any test asserts, and
-records it in the change log as a repair. It may delete a test file or case
-that covers only code the request retires, recorded with `retired-tests.mjs`
-and the ticket or PRD that retires it (`guardrails.md`, "Retired-only tests
-may be deleted"); a test of live behavior is only repaired. Stories remain part of component
-work. Needed new-test coverage is recorded locally as it is found, not an
-early-authoring gate. Failures of existing live contracts remain implementation
-findings. Never ask the person about tests or any other engineering choice;
-these rules decide it, or it goes to engineering.
+No test authoring in the build loop or at handoff on the ticket branch
+without the explicit grant in "One persistent writer and a serial queue".
+The SAME writer repairs an existing test or fixture its own change broke,
+without changing what any test asserts. Follow `guardrails.md`, "Tests",
+for repairs. Use `retired-tests.mjs` to record retired-only deletions.
+Stories remain component work.
+Never ask the person about tests or any other engineering choice.
 
-At handoff the SAME writer runs the existing affected tests and fixes the
-session's own code when one fails, never what a test asserts. A failure
-`main-sync-validate` classifies `main-preexisting` is not the session's to fix:
-it is recorded for engineering ("Failures already on main" below). It lists every
-missing test as engineering's scope of work: the behavior and row ID that
-needs it, the files to cover, and any existing test a human behavior ruling
-made obsolete, with that exact ruling, for engineering to update. Verify
-helpers and reviewers remain read-only. Preserve valid evidence when resuming
-an interrupted handoff.
+At handoff the writer runs the existing affected tests and fixes the
+session's own code, never what a test asserts. A failure `main-sync-validate`
+classifies `main-preexisting` is not the session's to fix. It lists every
+missing test as engineering's scope of work with the behavior, row, files
+and any exact human ruling that made an expectation obsolete. Preserve valid
+evidence on resume. Verify helpers and reviewers remain read-only.
 
-The exception is the person explicitly asking for a pull request to be
-raised, in any plain words that say they will take it through review and
-merge themselves (`guardrails.md`, "Tests"), or an explicit top-level
-`testsRequired` grant from the orchestrator. Then the SAME writer writes full
-tests for every change in the session, records their paths, criteria and
-rulings in the change log, runs them and fixes implementation defects, and
-independent reviewers examine that coverage before the pull request opens.
-Its own test expecting behavior no ticket, PRD or request names is a wrong
-test, never a reason to build that behavior (for example, wiring an ungated
-status write so the session's own e2e test passes).
+When the person asks in any plain words for a pull request, or the orchestrator
+grants `testsRequired`, the writer completes coverage and logs paths, criteria
+and rulings for independent review. A test expecting behavior absent from the
+ticket, PRD or request is never a reason to build that behavior. See
+`guardrails.md`, "Tests", for allowed edits and publication.
 
 ## Failures already on main
 

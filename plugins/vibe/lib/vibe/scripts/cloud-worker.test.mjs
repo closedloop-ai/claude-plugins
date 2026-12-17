@@ -12,6 +12,8 @@ import { release, tryAcquire } from './e2e-lock.mjs';
 import { machineTestReport, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
 import { MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
+import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
+import { runCloudHostPlan } from './cloud-validation-host.mjs';
 import { cleanImportedResultBranch, cleanUnimportedResultBranch } from './cloud-import.mjs';
 import { sessionBinding } from './provider.mjs';
 import { sourceIdentity } from './tested-head.mjs';
@@ -48,6 +50,78 @@ function checkout(t) {
   git(worktree, ['remote', 'add', 'origin', 'https://github.com/closedloop-ai/claude-plugins.git'], fixture.home);
   return worktree;
 }
+
+test('AC-6 runs selected integration files with the pinned setup and without the full-tier verdict', (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  const script = 'integration-cloud.sh';
+  const run = 'node integration-runner.cjs';
+  const verdict = 'exit 94';
+  const source = [
+    '#!/usr/bin/env bash',
+    'set -e',
+    'export FIXTURE_DATABASE_READY=1',
+    run,
+    verdict,
+    '',
+  ].join('\n');
+  writeFileSync(path.join(worktree, script), source);
+  writeFileSync(path.join(worktree, 'integration-runner.cjs'),
+    'if (!process.env.FIXTURE_DATABASE_READY) process.exit(95); console.log(JSON.stringify(process.argv.slice(2)));');
+  git(worktree, ['add', '.'], home);
+  git(worktree, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'fixture'], home);
+  const commit = git(worktree, ['rev-parse', 'HEAD'], home);
+  const command = run + ' a.test.ts b.test.ts';
+  const request = { ...validationRequest(worktree), commit,
+    lanes: [{ name: 'selected-integration', command, databaseSetup: { script, run, verdict } }] };
+  const unrestricted = `pg_virtualenv bash -c '${command}; ${verdict}'`;
+  for (const lane of [{ name: 'free-form', command: unrestricted },
+    { ...request.lanes[0], command: unrestricted }]) {
+    assert.throws(() => validateValidationRequest({ ...request, lanes: [lane] }),
+      /each lane needs a name and a documented check entry point without shell control/);
+  }
+  assert.doesNotThrow(() => validateValidationRequest(request));
+  writeFileSync(path.join(worktree, script), 'exit 96\n');
+  const [lane] = validationLanes(request).lanes;
+  assert.equal(lane.databaseWarning, undefined);
+  assert.equal(lane.databaseSetup.sha256, sha256(source));
+  assert.equal(databaseIntegrationArgv(lane.databaseSetup, command.split(' '), () => 'exit 96\n'), null);
+  writeFileSync(path.join(worktree, script), source);
+  const [result] = runCloudHostPlan({ checkout: worktree, directory: path.dirname(worktree), lanes: [lane],
+    uid: 1000, gid: 1000, run(binary, args, options) {
+      const child = spawnSync(binary, args, { cwd: options.cwd, env: options.env, encoding: 'utf8' });
+      return { exitCode: child.status, stdoutTail: child.stdout, stderrTail: child.stderr };
+    },
+  });
+  assert.equal(result.exitCode, 0, result.stderrTail);
+  assert.deepEqual(JSON.parse(result.stdoutTail), ['a.test.ts', 'b.test.ts']);
+});
+
+test('AC-6 warns about missing database setup before dispatch and keeps the lane eligible', async (t) => {
+  const worktree = checkout(t);
+  const command = 'pnpm --filter=app test:integration a.test.ts';
+  const request = { ...validationRequest(worktree), lanes: [{ name: 'integration', command }] };
+  assert.doesNotThrow(() => validateValidationRequest(request));
+  const [lane] = validationLanes(request).lanes;
+  assert.equal(lane.command, command);
+  assert.equal(lane.databaseWarning.code, 'CLOUD_DATABASE_SETUP_MISSING');
+  assert.match(lane.databaseWarning.suggest, /committed cloud integration setup/);
+  const wrong = { ...request, lanes: [{ name: 'integration', command,
+    databaseSetup: { script: 'missing.sh', run: 'pnpm --filter=app test:integration' } }] };
+  assert.doesNotThrow(() => validateValidationRequest(wrong));
+  assert.equal(validationLanes(wrong).lanes[0].databaseWarning.code, 'CLOUD_DATABASE_SETUP_MISSING');
+  const messages = [];
+  const { remote } = fakeRemote(machineTestReport(request, [0]));
+  const result = await validateCommit(request, {
+    home: homeOf(worktree), sleep: async () => {}, stderr: line => messages.push(line),
+    remote(action, payload) {
+      if (action === 'run') assertPolicyAdvisory(messages.join('\n'), 'CLOUD_DATABASE_SETUP_MISSING',
+        /integration has no verified database setup/, /committed cloud integration setup/);
+      return remote(action, payload);
+    },
+  });
+  assert.equal(result.passed, true);
+});
 
 test('ISS-14438 a recorded plan and selected phase reach both cloud briefs', (t) => {
   const repo = checkout(t);
@@ -462,8 +536,10 @@ for (const batch of [true, false]) {
       const install = brief.split('\n').find(line => line.startsWith('(umask') && line.includes('cloud-validation-host.mjs'));
       assert.ok(install.includes(`git fetch --no-tags https://github.com/closedloop-ai/claude-plugins.git ${tool.ref}`));
       assert.ok(install.includes(`git show ${tool.commit}:`));
+      // The host now ships the database setup helper as part of its pinned bytes.
       const modules = ['file-tail.mjs', 'cloud-redaction.mjs', 'secret-redaction.mjs', 'cloud-e2e-identity.mjs',
-        'cloud-validation-container.mjs', 'cloud-docker-daemon.mjs', 'cloud-host-lifecycle.mjs', 'workflow-lane-definitions.mjs'];
+        'cloud-validation-container.mjs', 'cloud-docker-daemon.mjs', 'cloud-database-integration.mjs',
+        'cloud-host-lifecycle.mjs', 'workflow-lane-definitions.mjs'];
       const hash = sha256(suppliedHost + modules.map(name => readFileSync(new URL(name, import.meta.url), 'utf8')).join(''));
       assert.ok(install.includes(hash), 'remote verifies the pinned bytes');
       for (const lane of request.lanes) {

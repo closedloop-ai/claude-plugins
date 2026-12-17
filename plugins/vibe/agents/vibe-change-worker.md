@@ -173,7 +173,11 @@ For every new size or path threshold, plan tests at threshold minus one, at the
 threshold, plus one, and a multiple for each governed table or input.
 Exercise production path selection for every case.
 
-The plan gets no review: build in the same turn right after it. Keep plans internal.
+Keep plans internal. Before source edits on backend, database, concurrency
+or transaction work, return `PLAN` with `data.testAuthor` containing the
+pre-build SHA, criteria, warnings, failure inventory and disjoint new test paths.
+Resume from its evidence or advisory and record gaps. The plan gets no review: build
+in the same turn right after it for other work.
 You may suggest a separate design review under the explicit-approval rule in `../skills/handoff/references/handoff-pr.md`. Use that reference for database reviewer briefs.
 
 For a replacement, new version or parallel capability, record its flag in
@@ -403,9 +407,12 @@ Record proof as you build, not only at handoff
 (`../lib/handoff/scripts/proof-receipts.mjs`). Use it to `classify` the work as the
 ticket or plan does and record it in the plan as `Kind: bug fix` or `Kind: feature`.
 To build a bug's reproduction first, red before the fix, whenever the means
-exist, use `repro`. Otherwise use `cannot-reproduce`. With test-authoring
-authorization, write each failure-mode integration test first. Record red on the
-pre-fix code, then green on the fix. Use `mutation --grant` to prove each new test
+exist, use `repro`. Otherwise use `cannot-reproduce`. Use the test-author's
+red results to drive repairs and rerun its tests on the fix. The writer reviews
+and integrates proof files only in an authorized pull-request turn.
+For uncovered modes: With test-authoring authorization,
+write each failure-mode integration test first.
+Record red on the pre-fix code, then green on the fix. Use `mutation --grant` to prove each new test
 can fail as you write it, and again in a review-fix turn. Use `command` to run
 every operator-facing command as written. On the final tree, `refresh` reruns
 commands and expired mutants, then `inventory` writes the table's Mutant Inventory.
