@@ -397,7 +397,7 @@ function matchPr(saved, live) {
 }
 
 /**
- * The origin still names the PR's head on the worktree's branch (or the branch is gone after a merge). Only a
+ * The origin still names the PR's head on the worktree's branch (or the branch is gone after the PR ended). Only a
  * merged-PR proof's worktree may be behind that head. A detached head has no branch to read: only a merged PR covers it.
  */
 function verifyOrigin(record, state, options) {
@@ -408,7 +408,7 @@ function verifyOrigin(record, state, options) {
   }
   const head = record.pr?.head ?? record.head;
   const remote = git(record.repo, ['ls-remote', '--heads', 'origin', record.branch], options);
-  if (!remote && state !== 'MERGED') throw new Error('remote branch is not published');
+  if (!remote && !['MERGED', 'CLOSED'].includes(state)) throw new Error('remote branch is not published');
   if (remote && !remote.startsWith(`${head}\t`)) throw new Error('remote branch changed head');
 }
 
@@ -441,7 +441,9 @@ function verifyWorktree(record, processAlive, lockHeld, home, { processCwds = de
     || git(root, ['branch', '--show-current'], commandOptions()) !== record.branch
     || git(root, ['rev-parse', 'HEAD'], commandOptions()) !== record.head) throw new Error('Git worktree branch, head or common dir changed');
   const listed = git(record.repo, ['worktree', 'list', '--porcelain'], commandOptions());
-  if (!listed.split('\n').includes(`worktree ${root}`)) throw new Error('worktree is not registered with retained clone');
+  const entry = listed.split('\n\n').find((item) => item.startsWith(`worktree ${root}\n`));
+  if (!entry) throw new Error('worktree is not registered with retained clone');
+  if (entry.split('\n').some((line) => /^locked(?: |$)/.test(line))) throw new Error('worktree is locked');
   if (!savedSessionSafe(record, processAlive) || lockHeld(root)
     || processCwds(root, { deadline, clock }).length || slotHeld(root, home)) {
     throw new Error('session, process or lock remains active');
@@ -464,6 +466,19 @@ function verifyWorktree(record, processAlive, lockHeld, home, { processCwds = de
     }
   }
   return ignored;
+}
+
+/** The GitHub PR numbers required by already registered worktree retirements. */
+export function pendingWorktreePulls({ home = os.homedir() } = {}) {
+  const dir = recordsDir(home);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((name) => name.endsWith('.json')).flatMap((name) => {
+    try {
+      const record = regularJson(path.join(dir, name));
+      return record.version === VERSION && record.kind === 'worktree' && record.state !== 'complete'
+        && record.pr && !record.pr.host ? [record.pr] : [];
+    } catch { return []; }
+  });
 }
 
 /** List pending, malformed and legacy records, and run-state directories no record owns, without promoting any to ownership. */
@@ -489,7 +504,7 @@ export function pendingOwnedCleanups({ home = os.homedir() } = {}) {
  * Reconcile up to one bounded batch; every target is rechecked before non-forced removal. `record`, a name
  * pendingOwnedCleanups lists, visits that one record now, whatever its backoff; its proofs are the same.
  */
-export async function sweepOwnedCleanups({ home = os.homedir(), readPr = currentPr,
+export async function sweepOwnedCleanups({ home = os.homedir(), readPr = currentPr, findPr, worktreeReports,
   processAlive = activePid, lockHeld = defaultLockHeld, beforeRemove = () => {},
   processCwds = defaultProcessCwds, slotHeld = defaultSlotHeld,
   docker = dockerRun, now = Date.now(), maxRecords = MAX_RECORDS, forceDiscovery = false,
@@ -523,9 +538,13 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
     if (record.version !== VERSION || record.kind !== 'worktree') {
       result.leftover.push(`LEFTOVER ${name}: unsupported ownership record`); continue;
     }
+    const keep = (reason) => {
+      worktreeReports?.set(record.worktree, null);
+      result.leftover.push(worktreeReports ? `KEPT ${record.worktree}: ${reason}` : `LEFTOVER ${name}: ${reason}`);
+    };
     if (!only && record.nextCheckAt && now < Date.parse(record.nextCheckAt)) {
       // The reason stands until the next check, so a recurring report keeps the same line between checks.
-      if (record.lastError) result.leftover.push(`LEFTOVER ${name}: ${record.lastError}`);
+      if (record.lastError) keep(record.lastError);
       continue;
     }
     try {
@@ -542,13 +561,19 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
         record.nextCheckAt = new Date(now + OPEN_PR_BACKOFF_MS).toISOString();
         record.lastError = 'PR remains open';
         writeAtomic(file, record);
-        result.leftover.push(`LEFTOVER ${name}: PR remains open`);
+        keep(record.lastError);
         continue;
       }
       verifyOrigin(record, live.state, { timeoutMs: remainingTimeout(deadline, clock) });
       verifyWorktree(record, processAlive, lockHeld, home, { processCwds, slotHeld, deadline, clock });
       await beforeRemove(record);
       verifyWorktree(record, processAlive, lockHeld, home, { processCwds, slotHeld, deadline, clock });
+      if (findPr && record.branch && !record.pr.host) {
+        const matches = await findPr(record.pr.repo, record.branch, { timeoutMs: remainingTimeout(deadline, clock) });
+        if (matches.length !== 1 || matches[0].crossRepository || !matchPr(record.pr, matches[0])) {
+          throw new Error(matches.length > 1 ? `multiple PRs for branch ${record.branch}` : `branch ${record.branch} does not identify the recorded PR`);
+        }
+      }
       if (clock() >= deadline) throw cleanupDeadline('cleanup deadline reached before final PR read');
       const latest = await currentRetirementPr(record, readPr, deadline - clock());
       if (!matchPr(record.pr, latest) || !['MERGED', 'CLOSED'].includes(latest.state)) throw new Error('PR changed before removal');
@@ -558,13 +583,14 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
       git(record.repo, ['worktree', 'remove', record.worktree], { timeoutMs: remainingTimeout(deadline, clock) });
       rmSync(file);
       result.removed.push(record.worktree);
+      worktreeReports?.set(record.worktree, `PR ${latest.repo}#${latest.number} is ${latest.state.toLowerCase()} and the worktree is clean and idle`);
     } catch (error) {
       record.state = 'leftover';
       record.lastError = String(error instanceof Error ? error.message : error).slice(0, 200);
       const deadlineHit = error?.code === 'CLEANUP_DEADLINE' || error?.code === 'ETIMEDOUT' || clock() >= deadline;
       record.nextCheckAt = deadlineHit ? null : new Date(now + OPEN_PR_BACKOFF_MS).toISOString();
       writeAtomic(file, record);
-      result.leftover.push(`LEFTOVER ${name}: ${record.lastError}`);
+      keep(record.lastError);
       if (deadlineHit) break;
     }
   }
