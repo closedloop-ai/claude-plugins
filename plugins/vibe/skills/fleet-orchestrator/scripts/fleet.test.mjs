@@ -1145,6 +1145,71 @@ test('ordinary heavy checks have no Docker admission preflight', TIMEOUT, () => 
   assert.equal(f.argv(remote).some((arg) => arg.endsWith('e2e-lock.mjs')), false);
 });
 
+test('heavy and medium slots check the executing host memory before launch', { timeout: 60_000 }, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root,
+    'MAX_DOCKER_VM_MEMORY_PERCENT=80\nREMOTE_MAX_DOCKER_VM_MEMORY_PERCENT=70\n'));
+  const bin = join(f.root, 'bin');
+  const home = join(f.root, 'vm-settings-home');
+  const settingsDir = join(home, 'Library', 'Group Containers', 'group.com.docker');
+  mkdirSync(settingsDir, { recursive: true });
+  const settings = join(settingsDir, 'settings-store.json');
+  const vmLimit = '{"memoryMiB":24576}\n';
+  writeFileSync(settings, vmLimit);
+  for (const [name, script] of Object.entries({
+    uname: 'if [ "$1" = -s ]; then echo Darwin; else exec /usr/bin/uname "$@"; fi',
+    sysctl: `case "$*" in
+      '-n vm.loadavg') echo '{ 0 0 0 }';;
+      '-n kern.memorystatus_vm_pressure_level') case "$TEST_PRESSURE" in unreadable) exit 1;; *) echo "$TEST_PRESSURE";; esac;;
+      '-n hw.memsize') echo 17179869184;;
+      *) echo "unexpected sysctl: $*" >&2; exit 1;;
+    esac`,
+    ps: `if [ "$*" = '-ww -ax -o pid= -o comm=' ]; then
+      if [ "$TEST_VM" = remote ]; then
+        echo '123 /VM.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine'
+        echo '456 /VM.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine'
+      else
+        echo '123 /Applications/Docker.app/Contents/MacOS/com.docker.virtualization'
+      fi
+    else exec /bin/ps "$@"; fi`,
+    lsof: `case "$*" in
+      '-b -w -p 123 -Fn') echo 'n/disks/Docker.raw';;
+      '-b -w -p 456 -Fn') echo 'n/disks/other.raw';;
+      *) exit 1;;
+    esac`,
+    top: `[ "$*" = '-l 1 -F -R -pid 123 -stats pid,rsize,cmprs' ] || exit 1
+    printf 'PID RSIZE CMPRS\n123 8G %s\n' "$TEST_COMPRESSED"`,
+  })) writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  const run = (where, slot, pressure, compressed) => f.run(
+    [where, 'slot', slot, 'writer', f.root, 'echo', 'ran'],
+    { HOME: home, TEST_PRESSURE: pressure, TEST_COMPRESSED: compressed, TEST_VM: where },
+  );
+  for (const where of ['local', 'remote']) {
+    for (const slot of ['heavy', 'medium']) {
+      const warning = run(where, slot, '2', '1G');
+      assert.equal(warning.status, 4, warning.stderr);
+      assert.match(warning.stderr, /host memory pressure is warning.*queueing/);
+      assert.doesNotMatch(warning.stdout, /^ran$/m);
+      const over = run(where, slot, '1', '6G');
+      assert.equal(over.status, 4, over.stderr);
+      assert.match(over.stderr, /resident plus compressed memory is 87\.5%.*queueing/);
+      assert.doesNotMatch(over.stdout, /^ran$/m);
+      const normal = run(where, slot, '1', '2G');
+      assert.equal(normal.status, 0, normal.stderr);
+      assert.equal(normal.stdout, 'ran\n');
+      const unreadable = run(where, slot, 'unreadable', 'N/A');
+      assert.equal(unreadable.status, 0, unreadable.stderr);
+      assert.match(unreadable.stderr, /host memory pressure reading unavailable/);
+      assert.match(unreadable.stderr, /Docker VM memory reading unavailable/);
+      assert.equal(unreadable.stdout, 'ran\n');
+    }
+  }
+  assert.equal(run('local', 'medium', '1', '4G').status, 0);
+  assert.equal(run('remote', 'medium', '1', '4G').status, 4);
+  assert.equal(readFileSync(settings, 'utf8'), vmLimit);
+});
+
 test('heavy slots accept shell command strings and preserve explicit argv', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -241,4 +242,104 @@ test("an incomplete provider list holds the lost create slot until cleanup can r
   await sweep();
   assert.equal((await f.start("next")).routineId, lost.id);
   assert.equal(f.remoteRoutines.size, 1);
+});
+
+test("a validate sweep proves and hands an abandoned slot to the Chrome executor while the standing run is active", async (t) => {
+  const f = await fixture(t, 1);
+  const standing = await f.start("standing", { pool: null });
+  const abandoned = await f.start("abandoned");
+  await routines.markRun(f.home, abandoned.runId, "abandoned", 1000, abandoned.routineId);
+  const checked = [];
+  const handed = [];
+  const swept = await routines.sweepRemovals({ home: f.home, pool: f.pool, environment,
+    account: () => identity.accountUuid, stderr: () => {},
+    remote(action, input) {
+      if (action === "get") checked.push(input.trigger_id);
+      return f.remote(action, input);
+    },
+    executor: entries => {
+      handed.push(...entries);
+      if (checked.includes(abandoned.routineId)) f.remoteRoutines.delete(abandoned.routineId);
+    },
+  });
+  assert.deepEqual(handed.map(({ id }) => id), [abandoned.routineId]);
+  assert.deepEqual(swept, { pending: 0, proved: [abandoned.routineId] });
+  assert.equal(routines.readLedger(f.home).standing.id, standing.routineId);
+});
+
+test("a failed validate sweep reports the first error line beside its pending count", async (t) => {
+  const f = await fixture(t, 1);
+  const run = await f.start("abandoned");
+  await routines.markRun(f.home, run.runId, "abandoned", 1000, run.routineId);
+  const lines = [];
+  const outcome = await routines.sweepRemovals({ home: f.home, pool: f.pool, environment,
+    remote: f.remote, executor: routines.NO_EXECUTOR, stderr: line => lines.push(line),
+    account() { throw new Error("account verification unavailable\nprivate details"); },
+  });
+  assert.deepEqual(outcome, { pending: 1, proved: [] });
+  assert.deepEqual(lines, [routines.pendingLine(1) + "; account verification unavailable"]);
+});
+
+for (const status of ["completed", "failed", "imported", "abandoned"]) {
+  test(`a ${status} receipt releases the removal held by a stale started ledger run`, async (t) => {
+    const f = await fixture(t, 1);
+    const run = await f.start("expired-poller");
+    await routines.markRun(f.home, run.runId, "abandoned", 1000, run.routineId);
+    const ledger = routines.readLedger(f.home);
+    Object.assign(ledger.runs[0], { status: "started", maxWallMs: 600_000 });
+    writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+    execFileSync("git", ["init", "-q", f.home]);
+    const file = path.join(f.home, ".git", "cloud-validate-0123456789ab-0123456789ab.json");
+    const receipt = { ...run, provider: "claude", status };
+    const handed = [];
+    const sweep = () => routines.sweepRemovals({ home: f.home, worktree: f.home, pool: f.pool, environment,
+      remote: f.remote, account: () => identity.accountUuid, stderr: () => {},
+      executor: entries => { handed.push(...entries.map(({ id }) => id)); },
+    });
+    writeFileSync(file, JSON.stringify({ ...receipt, sessionId: "different-session" }));
+    await sweep();
+    assert.deepEqual(handed, []);
+    assert.equal(routines.readLedger(f.home).runs[0].status, "started");
+    writeFileSync(file, JSON.stringify(receipt));
+    await sweep();
+    assert.deepEqual(handed, [run.routineId]);
+    assert.equal(routines.readLedger(f.home).runs[0].status, status);
+  });
+}
+
+test("validate reports the reserved slot's active run or removal attempts while waiting", async (t) => {
+  const f = await fixture(t, 1);
+  const run = await f.start("held");
+  await routines.markRun(f.home, run.runId, "abandoned", 1000, run.routineId);
+  const ledger = routines.readLedger(f.home);
+  const held = ledger.runs[0];
+  Object.assign(held, { status: "started", maxWallMs: 600_000 });
+  Object.assign(ledger.removal[0], { attempts: 2, lastError: "browser unavailable" });
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const reports = [];
+  await assert.rejects(retryValidationLaunch(() => f.start("waiting"), {
+    timeoutMs: 1000, report: line => reports.push(line), sleep: async () => {
+      if (reports.length > 1) throw new Error("observed both notices");
+      await routines.markRun(f.home, run.runId, "completed", 1000, run.routineId);
+    },
+  }), /observed both notices/);
+  const deadline = new Date(Date.parse(held.startedAt) + held.maxWallMs).toISOString();
+  assert.ok(reports[0].includes(`slot 1 removal waiting for a run in flight until ${deadline}`));
+  assert.match(reports[1], /slot 1 removal pending after 2 attempt\(s\): browser unavailable/);
+});
+
+test("a size-three caller cannot retire a size-four caller's idle fourth slot", async (t) => {
+  const f = await fixture(t, 4);
+  for (const key of ["first", "second", "third"]) await f.start(key);
+  const fourth = await f.start("fourth");
+  f.providerRun(fourth).worker_status = "idle";
+  await routines.markRun(f.home, fourth.runId, "completed", 1000, fourth.routineId);
+  const smallPool = { ...f.pool, size: 3 };
+  const swept = await routines.sweepRemovals({ home: f.home, pool: smallPool, environment,
+    remote: f.remote, account: () => identity.accountUuid, executor: routines.NO_EXECUTOR, stderr: () => {},
+  });
+  assert.deepEqual(swept, { pending: 0, proved: [] });
+  assert.ok(routines.readLedger(f.home).pool.some(({ id, slot }) => id === fourth.routineId && slot === 4));
+  await assert.rejects(f.start("small", { pool: smallPool }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  assert.equal((await f.start("large")).routineId, fourth.routineId);
 });

@@ -50,8 +50,34 @@ test('scratch wrapper registers before Docker up and captures exact resources af
     }
     if (args.includes('config')) {
       const project = args[args.indexOf('--project-name') + 1];
-      return JSON.stringify({ services: { postgres: { image: 'postgres:16' } },
+      return JSON.stringify({ services: {
+        postgres: { image: 'postgres:16' },
+        seed: {
+          image: 'pgvector/pgvector:pg16',
+          deploy: { resources: { limits: { memory: '2g' } } },
+          command: ['postgres', '-c', 'log_checkpoints=on'],
+        },
+        client: { image: 'example:1', command: ['seed'] },
+      },
         volumes: { data: { name: project + '_data' } }, networks: { default: { name: project + '_default' } } });
+    }
+    if (args.includes('up')) {
+      const files = args.flatMap((arg, i) => arg === '-f' ? [args[i + 1]] : []);
+      const [snapshot, overlay] = files.map((file) => JSON.parse(readFileSync(file, 'utf8')));
+      assert.deepEqual(snapshot.services.postgres, {
+        image: 'postgres:16', mem_limit: 4294967296,
+        command: ['postgres', '-c', 'shared_buffers=1048576kB', '-c', 'effective_cache_size=3145728kB'],
+      });
+      assert.equal(snapshot.services.seed.mem_limit, 2147483648);
+      assert.equal(snapshot.services.seed.deploy.resources.limits.memory, 2147483648);
+      assert.deepEqual(snapshot.services.seed.command, [
+        'postgres', '-c', 'log_checkpoints=on', '-c', 'shared_buffers=524288kB', '-c', 'effective_cache_size=1572864kB',
+      ]);
+      assert.deepEqual(snapshot.services.client, { image: 'example:1', command: ['seed'] });
+      assert.equal(overlay.services.postgres.labels['vibe.owner-token'], 'owner-token');
+      assert.equal(overlay.volumes.data.labels['vibe.owner-token'], 'owner-token');
+      assert.deepEqual(args.slice(-2), ['up', '-d'], 'Compose keeps the labeled containers');
+      assert.ok(!args.includes('--rm'));
     }
     return '';
   };
@@ -87,7 +113,10 @@ test('scratch wrapper launches the private checked Compose snapshot after origin
     if (args.includes('up')) {
       const snapshot = args[args.indexOf('-f') + 1];
       assert.notEqual(snapshot, composeFile);
-      assert.deepEqual(JSON.parse(readFileSync(snapshot, 'utf8')), { services: { postgres: { image: 'postgres:16' } } });
+      assert.deepEqual(JSON.parse(readFileSync(snapshot, 'utf8')), { services: { postgres: {
+        image: 'postgres:16', mem_limit: 4294967296,
+        command: ['postgres', '-c', 'shared_buffers=1048576kB', '-c', 'effective_cache_size=3145728kB'],
+      } } });
     }
     return '';
   };

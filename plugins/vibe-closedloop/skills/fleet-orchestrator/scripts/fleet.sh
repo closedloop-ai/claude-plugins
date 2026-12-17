@@ -860,7 +860,8 @@ slot() {
     fi
     cd "$dir"
     if [ -n "$check" ]; then
-      MAX_LOAD_PER_CORE=${MAX_LOAD_PER_CORE:-1.5} bash "$here/load-check.sh" ${wait_args[@]+"${wait_args[@]}"} || refusal_code=$?
+      MAX_LOAD_PER_CORE=${MAX_LOAD_PER_CORE:-1.5} MAX_DOCKER_VM_MEMORY_PERCENT=${MAX_DOCKER_VM_MEMORY_PERCENT:-75} \
+        bash "$here/load-check.sh" ${wait_args[@]+"${wait_args[@]}"} || refusal_code=$?
       if [ "$refusal_code" -ne 0 ]; then
         if [ -n "$cloud_route" ] && [ "$refusal_code" -eq 4 ]; then report_cloud_slot_refusal 4 "${command_args[@]}"; fi
         return "$refusal_code"
@@ -919,7 +920,7 @@ slot() {
   fi
   if [ -n "$check" ]; then
     required+=(load-check.sh)
-    gate="MAX_LOAD_PER_CORE=$(printf %q "${REMOTE_MAX_LOAD_PER_CORE:-${MAX_LOAD_PER_CORE:-1.5}}") FLEET_FORCE_HERE=$(printf %q "${FLEET_FORCE_HERE:-}") FLEET_FORCE_REASON=$(printf %q "${FLEET_FORCE_REASON:-}") $(printf '%q ' bash "$remote_scripts/load-check.sh" ${wait_args[@]+"${wait_args[@]}"})&& "
+    gate="MAX_LOAD_PER_CORE=$(printf %q "${REMOTE_MAX_LOAD_PER_CORE:-${MAX_LOAD_PER_CORE:-1.5}}") MAX_DOCKER_VM_MEMORY_PERCENT=$(printf %q "${REMOTE_MAX_DOCKER_VM_MEMORY_PERCENT:-${MAX_DOCKER_VM_MEMORY_PERCENT:-75}}") FLEET_FORCE_HERE=$(printf %q "${FLEET_FORCE_HERE:-}") FLEET_FORCE_REASON=$(printf %q "${FLEET_FORCE_REASON:-}") $(printf '%q ' bash "$remote_scripts/load-check.sh" ${wait_args[@]+"${wait_args[@]}"})&& "
     if [ -n "$cloud_route" ]; then gate="${gate% && } || cloud_refuse \$?; "; fi
   fi
   # A stale or partial shipment must refuse with its own code; bash's 127 reads like the command itself was missing.
