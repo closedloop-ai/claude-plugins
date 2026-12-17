@@ -8,7 +8,7 @@
 
 import { appBinaryGuard } from "./app-binary-guard.mjs";
 import { foregroundGuard } from "./foreground-guard.mjs";
-import { deny, mergeResults, runGuards, runHookScript } from "./hook-dispatch.mjs";
+import { eventCwd, deny, mergeResults, runGuards, runHookScript } from "./hook-dispatch.mjs";
 import { applyHookOverride } from "./hook-override.mjs";
 import { killGuard } from "./kill-guard.mjs";
 import { mergeGuard } from "./merge-guard.mjs";
