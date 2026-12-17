@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { ciSecretRedactor, declaredIdentityRedactor, redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
 import { e2eIdentityEnvironment, e2eIdentityKeys, missingE2eIdentity } from "./cloud-e2e-identity.mjs";
 import { isManagedWebLane } from "./cloud-validation-container.mjs";
+import { databaseIntegrationArgv } from "./cloud-database-integration.mjs";
 export { redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
 
 const NO_INPUT = "ignore";
@@ -1192,6 +1193,11 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       const preflight = lane.browser ? browser(root, { environment: env, run: boundedRun, actor, home }) : null;
       let validCommand = runtime && !["bash", "sh"].includes(runtime.shell)
         ? ciShellCommand(root, runtime.shell, "exec " + ciQuotedArgv(command, args)) : [command, args];
+      if (lane.databaseSetup) {
+        const withDatabase = databaseIntegrationArgv(lane.databaseSetup, [command, ...args], read);
+        if (withDatabase) validCommand = withDatabase;
+        else onWarning(`Warning [CLOUD_DATABASE_SETUP_MISSING]: lane ${lane.name} needs the pinned repository database setup.`);
+      }
       // Nested control tests select from their own fixed port range. Give them a fresh loopback namespace.
       if (lane.isolateControlPorts) validCommand = inControlNamespace(...validCommand);
       const failedPreflight = preflight && preflight.exitCode !== 0;

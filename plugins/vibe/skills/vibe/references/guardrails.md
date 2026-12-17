@@ -125,9 +125,9 @@ file allowlist contains only disjoint proof tests or a whole new module or file
 set; it never edits the ticket branch or a file another helper or the ticket
 writer concurrently owns. It never repairs defects in ticket-writer code or
 integrates. The ticket writer reviews and integrates returned commits or proof,
-and independent reviewers remain read-only. A helper authors proof tests only
-under existing test-authoring authority or an explicit user test request; the
-normal build and handoff test prohibition below remains in force.
+and independent reviewers remain read-only. The test-author uses this isolation.
+Other helpers need existing test-authoring authority or an explicit user test
+request. Ticket-branch test rules still apply.
 <!-- generic: path-table -->
 The writer edits only the paths the change needs, in the places the
 repository's own layout and `AGENTS.md` files put them: frontend, backend and

@@ -505,6 +505,24 @@ describe("production Claude CLI adapter", () => {
     expect(readProof(value.metadata).map((item) => item.payload.input)).toEqual(["PLAN_FIRST", "Finish current request", "SECRET_SECOND"]);
     expect(readProof(value.metadata).slice(1).every((item) => item.args.includes("--resume"))).toBe(true);
   });
+  it("starts an independent proof author at PLAN without a grant and resumes the same writer", () => {
+    const value = setup();
+    writeAgent(value.agentRoot, "vibe-test-author", "Read, Write, Edit, Grep, Glob, Bash");
+    const [plan, author, built] = runClaudeWorkerTurns(value, [
+      { input: "PLAN_FIRST" },
+      { agentName: "vibe-test-author", requestId: "proof", input: "Author isolated acceptance tests" },
+      { continuation: "Continue with the proof results" },
+    ]);
+    expect(plan?.sessionId).toBe(built?.sessionId);
+    expect(author?.sessionId).not.toBe(plan?.sessionId);
+    const proof = readProof(value.metadata);
+    expect(proof.map(({ payload }) => payload.input)).toEqual([
+      "PLAN_FIRST", "Author isolated acceptance tests", "Continue with the proof results",
+    ]);
+    expect(proof[1]?.launchedAgent).toBe("vibe-test-author");
+    expect(proof[1]?.payload.authority.testAuthoringAuthorized).toBe(false);
+    expect(proof[2]?.args).toContain("--resume");
+  });
   it("keeps a request active after STORIES_READY so the same writer builds the feature next", () => {
     const value = setup();
     const stories = run(value, { input: "STORIES_FIRST" });

@@ -29,7 +29,7 @@ function frontmatter(file) {
 }
 
 const agentFiles = readdirSync(AGENTS).filter((file) => file.endsWith(".md"));
-const OPERATIONAL = ["vibe-environment-worker", "vibe-prototype-worker", "vibe-seed-pr-worker", "vibe-setup-worker", "vibe-ticket-worker"];
+const OPERATIONAL = ["vibe-environment-worker", "vibe-prototype-worker", "vibe-seed-pr-worker", "vibe-setup-worker", "vibe-test-author", "vibe-ticket-worker"];
 
 // The default tests below must not read the models this machine's person chose.
 const scratch = mkdtempSync(path.join(os.tmpdir(), "vibe-worker-model-"));
@@ -104,7 +104,7 @@ test("ISS-14112 AC-1: the evals policy file is the one source the agents' bindin
   // Probe models with no fallback, so the command reads no Codex model list.
   writeFileSync(copiedPolicy, JSON.stringify({ codexModel: "gpt-9-probe", codexHighComplexityReviewModel: "gpt-9-probe-high" }));
   for (const [agent, role] of [["vibe-change-worker", "writer"], ["vibe-adversarial-reviewer", "reviewer"], ["vibe-verify-worker", "verifier"],
-    ["vibe-ticket-worker", "operational"]]) {
+    ["vibe-ticket-worker", "operational"], ["vibe-test-author", "operational"]]) {
     const binding = spawnSync(process.execPath, [path.join(copy, "skills/vibe/scripts/worker-model.mjs"), "codex", agent], { encoding: "utf8" });
     assert.equal(binding.status, 0, binding.stderr);
     assert.deepEqual(JSON.parse(binding.stdout), { agent, role, model: "gpt-9-probe", reasoning_effort: "high" });

@@ -170,7 +170,8 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
   const prepare = commit
     ? `(umask 077 && git fetch --no-tags ${TOOL_REPO} ${host.ref} && git merge-base --is-ancestor ${commit} FETCH_HEAD && git show ${commit}:${root}/${files[0]} > ${target} && ${reads}test "$(cat ${target} ${modules.map(name => ".git/" + name).join(" ")} | sha256sum | cut -c1-64)" = ${host.sha256})`
     : null;
-  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite }) => ({ name, command, prerequisite })), install, legacyPath,
+  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup }) =>
+    ({ name, command, prerequisite, databaseSetup })), install, legacyPath,
     ...(batched ? { batches, batchKey: key } : {}) };
   const inventory = "The runner executes these commands. Do not run them separately:\n" +
     lanes.map(({ name, command }) => `- ${name}: ${command}`).join("\n");

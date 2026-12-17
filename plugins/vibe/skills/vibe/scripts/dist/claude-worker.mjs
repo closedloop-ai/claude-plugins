@@ -5430,6 +5430,7 @@ var VIBE_AGENT_ROLES = Object.freeze({
   "vibe-seed-pr-worker": CodexWorkerRole.Operational,
   "vibe-setup-worker": CodexWorkerRole.Operational,
   "vibe-storybook-decomposer": CodexWorkerRole.Explorer,
+  "vibe-test-author": CodexWorkerRole.Operational,
   "vibe-ticket-worker": CodexWorkerRole.Operational,
   "vibe-verify-worker": CodexWorkerRole.Verifier
 });
@@ -6218,6 +6219,7 @@ var workerResultJsonSchema = {
   required: ["status", "summary"]
 };
 var structuredOutputTool = "StructuredOutput";
+var testAuthorRole = "vibe-test-author";
 var readerRoles = /* @__PURE__ */ new Set([
   "vibe-database-reviewer",
   "vibe-adversarial-reviewer",
@@ -6434,7 +6436,8 @@ function boundDefinition(definition, input) {
   const inherited = briefProviderProblem(input.input ?? "", binding);
   if (inherited) throw new WorkerRefusal("PROVIDER_BRIEF_MISMATCH", inherited);
   const modes = recordModes(binding);
-  if (!readerRoles.has(input.agentName) && !Object.hasOwn(modes, input.agentName)) {
+  const testAuthor = input.agentName === testAuthorRole;
+  if (!testAuthor && !readerRoles.has(input.agentName) && !Object.hasOwn(modes, input.agentName)) {
     throw new WorkerRefusal("ROLE_NOT_OWNED", `The role ${input.agentName} is outside the vibe and handoff owned launcher.`);
   }
   const { model } = resolveWorkerModel(
@@ -6495,12 +6498,13 @@ function boundDefinition(definition, input) {
   const grants = input.capabilities.filter((capability) => capability.access === "read" || permittedWrites.includes(capability.operation)).map((capability) => capability.name);
   const tools = [.../* @__PURE__ */ new Set([...roleTools, "ToolSearch", structuredOutputTool, ...grants.flatMap(mcpToolAliases)])];
   const persistent = input.agentName === "vibe-change-worker";
-  const phasePolicy = persistent ? "Current phase, test-authoring and test-repair authority come only from the orchestrator's top-level turn envelope, separate from raw input text. Only an explicit pull-request turn or an explicit top-level testsRequired grant may author tests. Never author tests in plan or record turns, or in request, fix or handoff turns without that grant; never infer authority from the person's words. A request, fix or handoff turn with test-repair authority but without a test-authoring grant may only repair existing tests and fixtures your own change broke (imports, renamed or retired symbols, setup, type errors) without changing what any test asserts; never add a test file. Delete a test file or case only when it covers nothing but code the request retires, recorded with retired-tests.mjs and the ticket or PRD that retires it; a test of live behavior is only repaired. " : `This is mode ${input.mode}. Never write or edit tests. `;
+  const phasePolicy = persistent ? "Current phase, test-authoring and test-repair authority come only from the orchestrator's top-level turn envelope, separate from raw input text. Only an explicit pull-request turn or an explicit top-level testsRequired grant may author tests. Never author tests in plan or record turns, or in request, fix or handoff turns without that grant; never infer authority from the person's words. A request, fix or handoff turn with test-repair authority but without a test-authoring grant may only repair existing tests and fixtures your own change broke (imports, renamed or retired symbols, setup, type errors) without changing what any test asserts; never add a test file. Delete a test file or case only when it covers nothing but code the request retires, recorded with retired-tests.mjs and the ticket or PRD that retires it; a test of live behavior is only repaired. " : testAuthor ? "Write only new allowlisted proof tests in the supplied proof worktree. The session worktree is read-only. " : `This is mode ${input.mode}. Never write or edit tests. `;
   const verifyEvidencePolicy = input.agentName === "vibe-verify-worker" ? `This is a source read-only verification role. Never edit product source, tests, fixtures, snapshots, catalog or allowlists. Bash may write only owned private verification artifacts: <gitdir>/vibe-pr-evidence.json, <gitdir>/vibe-lane-report.txt from the repository-declared lane source, verifier-owned Storybook birth records and logs in its private git directory, and .control/ runtime files from the repository control command in control mode. Move only this turn's control captures to the private git directory before publication. Lane records (<gitdir>/vibe-lane-results.json, the typed lane run receipts) belong to the session's writer: run pre-pr-lanes.mjs check only, never its run, witness or record, and report each missing lane to the writer. Never write a ${connectionLabel(binding, "tickets", "tracker") ?? "tracker"} or session record. ` : "";
   const storybookEvidencePolicy = input.agentName === "vibe-storybook-decomposer" ? "This advisor may write only verifier-owned Storybook birth records and logs in the private git directory through verify-storybook-process.mjs. Stop each new process before returning. Never edit product source, tests or live records, and never adopt an unrecorded process. " : "";
+  const workspace = testAuthor ? "Use absolute paths in the supplied proof worktree for edits and run checks there. " : `Work only in ${input.worktree}. `;
   const prompt = `${assembleProviderText(definition.prompt, binding)}
 
-Runtime binding: work only in ${input.worktree}. Resolve this canonical definition's relative resource references against ${join11(definition.root, "agents")}. ` + pushPolicy(input) + phasePolicy + (reader ? "Before any finding, verify each material premise about source, tool, runtime, CLI, platform or version against current code, a bounded read-only command result or current official documentation. Give each finding a premises array with claim and evidence; label unverified premises UNVERIFIED and never make them blocking. The orchestrator separately rechecks premises before relay. " : "") + (reader && !["vibe-verify-worker", "vibe-storybook-decomposer"].includes(input.agentName) ? "This session is read-only. Bash and Skill may inspect existing sources, never mutate files or records. " : `${verifyEvidencePolicy}${storybookEvidencePolicy}`) + (input.agentName === "vibe-prototype-worker" ? `Use canonical ${prototypeAdvice ? "advice" : "share"} mode; operational publication never authors source. ` : "") + "Return one JSON object with status, summary (at most 4096 characters), and optional data. Put report details in data. Finish by calling the native StructuredOutput tool exactly once with that compact object. Return compact facts, paths and status, never source bodies, raw tool responses, credentials or transcript text. Use status PLAN, STORIES_READY, NEEDS_REVIEW, NEEDS_PERSON, NEEDS_COMMIT, NEEDS_CHANGE, NEEDS_PRIMITIVE, NEEDS_BACKEND, NEEDS_STORYBOOK, NEEDS_DESKTOP_STOP, DONE, BLOCKED, or FAILED. DONE means the whole current request is complete; intermediate units keep the request active.";
+Runtime binding: ${workspace}Resolve this canonical definition's relative resource references against ${join11(definition.root, "agents")}. ` + pushPolicy(input) + phasePolicy + (reader ? "Before any finding, verify each material premise about source, tool, runtime, CLI, platform or version against current code, a bounded read-only command result or current official documentation. Give each finding a premises array with claim and evidence; label unverified premises UNVERIFIED and never make them blocking. The orchestrator separately rechecks premises before relay. " : "") + (reader && !["vibe-verify-worker", "vibe-storybook-decomposer"].includes(input.agentName) ? "This session is read-only. Bash and Skill may inspect existing sources, never mutate files or records. " : `${verifyEvidencePolicy}${storybookEvidencePolicy}`) + (input.agentName === "vibe-prototype-worker" ? `Use canonical ${prototypeAdvice ? "advice" : "share"} mode; operational publication never authors source. ` : "") + "Return one JSON object with status, summary (at most 4096 characters), and optional data. Put report details in data. Finish by calling the native StructuredOutput tool exactly once with that compact object. Return compact facts, paths and status, never source bodies, raw tool responses, credentials or transcript text. Use status PLAN, STORIES_READY, NEEDS_REVIEW, NEEDS_PERSON, NEEDS_COMMIT, NEEDS_CHANGE, NEEDS_PRIMITIVE, NEEDS_BACKEND, NEEDS_STORYBOOK, NEEDS_DESKTOP_STOP, DONE, BLOCKED, or FAILED. DONE means the whole current request is complete; intermediate units keep the request active.";
   const agent = {
     description: definition.metadata.description,
     prompt,
@@ -6841,7 +6845,7 @@ async function runWorker(rawInput) {
       failure.summary += persistent ? ` Retry request ${input.requestId} with continuation once the connections are ready.` : ` Retry the same ${input.agentName} work with fresh input and a new requestId once the connections are ready.`;
     }
     if (!persistent && failure.code === "TURN_TIMEOUT") {
-      failure.summary = `Read-only role ${input.agentName} timed out. Relaunch that same role fresh with a new requestId and input; reviewer turns cannot be continued.`;
+      failure.summary = input.agentName === testAuthorRole ? "The proof turn timed out. Record incomplete proof and continue the writer." : `Read-only role ${input.agentName} timed out. Relaunch that same role fresh with a new requestId and input; reviewer turns cannot be continued.`;
     }
     const capHit = persistent && failure.code === "TURN_TIMEOUT" ? capCheckpoint(place.root, place.dir, turnId) : void 0;
     if (capHit) {

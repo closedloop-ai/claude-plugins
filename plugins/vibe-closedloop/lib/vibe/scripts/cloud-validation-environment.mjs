@@ -181,7 +181,7 @@ export function describeCloudLanes(lanes, { read, commit } = {}) {
     // storage driver then vfs), so the measured bootstrap admits it; a daemon already running at lane start is not required.
     if (lane.containerPnpm || (lane.cloudE2E && isManagedWebLane(lane))) capabilities.push("dockerBootstrap");
     else if (lane.cloudE2E) capabilities.push("display");
-    const needsEnv = ordinary && commands.some((command) => API_TEST?.test(command));
+    const needsEnv = ordinary && !lane.databaseSetup && commands.some((command) => API_TEST?.test(command));
     if (needsEnv || lane.ciRuntime) capabilities.push("nonRoot");
     if (lane.ciRuntime?.services) capabilities.push("dockerBootstrap");
     return { ...lane, prerequisites: { packages: ordinary ? packages : [], capabilities: [...new Set(capabilities)],
@@ -429,6 +429,7 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRun
   const plan = {
     commit,
     lanes: lanes.map((lane) => ({ name: lane.name, command: lane.command, prerequisite: lane.prerequisite === true,
+      ...(lane.databaseSetup ? { databaseSetup: lane.databaseSetup } : {}),
       ...(lane.ciRuntime && ciRuntime ? { ciRuntime: lane.ciRuntime } : {}),
       ...(managedWeb && (lane.containerPnpm || isManagedWebLane(lane)) ? { container: true } : {}),
       browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), apiTest: !(lane.ciRuntime && ciRuntime) && affected.some(({ name, env }) => name === lane.name && env?.kind === "api-test") })),

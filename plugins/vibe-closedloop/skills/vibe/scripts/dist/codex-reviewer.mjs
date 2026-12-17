@@ -118,6 +118,7 @@ var VIBE_AGENT_ROLES = Object.freeze({
   "vibe-seed-pr-worker": CodexWorkerRole.Operational,
   "vibe-setup-worker": CodexWorkerRole.Operational,
   "vibe-storybook-decomposer": CodexWorkerRole.Explorer,
+  "vibe-test-author": CodexWorkerRole.Operational,
   "vibe-ticket-worker": CodexWorkerRole.Operational,
   "vibe-verify-worker": CodexWorkerRole.Verifier
 });

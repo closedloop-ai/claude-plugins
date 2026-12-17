@@ -80,6 +80,7 @@ const workerResultJsonSchema = { type: "object", additionalProperties: false,
   properties: { status: { type: "string", enum: statusSchema.options }, summary: { type: "string" },
     data: { type: "object", additionalProperties: true } }, required: ["status", "summary"] };
 const structuredOutputTool = "StructuredOutput";
+const testAuthorRole = "vibe-test-author";
 const readerRoles = new Set([
   "vibe-database-reviewer", "vibe-adversarial-reviewer", "vibe-guardrails-reviewer", "vibe-consolidated-reviewer", "vibe-handoff-summarizer",
   "vibe-requirements-worker", "vibe-backend-worker", "vibe-primitive-worker", "vibe-storybook-decomposer",
@@ -288,7 +289,8 @@ export function boundDefinition(definition: Definition, input: LaunchInput) {
   const inherited = briefProviderProblem(input.input ?? "", binding);
   if (inherited) throw new WorkerRefusal("PROVIDER_BRIEF_MISMATCH", inherited);
   const modes = recordModes(binding);
-  if (!readerRoles.has(input.agentName) && !Object.hasOwn(modes, input.agentName)) {
+  const testAuthor = input.agentName === testAuthorRole;
+  if (!testAuthor && !readerRoles.has(input.agentName) && !Object.hasOwn(modes, input.agentName)) {
     throw new WorkerRefusal("ROLE_NOT_OWNED", `The role ${input.agentName} is outside the vibe and handoff owned launcher.`);
   }
   const { model } = resolveWorkerModel(ModelRuntime.Claude, input.agentName, defaultClaudeAgentModel(input.agentName),
@@ -343,7 +345,8 @@ export function boundDefinition(definition: Definition, input: LaunchInput) {
       + "(imports, renamed or retired symbols, setup, type errors) without changing what any test asserts; never add a test file. "
       + "Delete a test file or case only when it covers nothing but code the request retires, recorded with retired-tests.mjs "
       + "and the ticket or PRD that retires it; a test of live behavior is only repaired. "
-    : `This is mode ${input.mode}. Never write or edit tests. `;
+    : testAuthor ? "Write only new allowlisted proof tests in the supplied proof worktree. The session worktree is read-only. "
+      : `This is mode ${input.mode}. Never write or edit tests. `;
   const verifyEvidencePolicy = input.agentName === "vibe-verify-worker"
     ? "This is a source read-only verification role. Never edit product source, tests, fixtures, snapshots, catalog or allowlists. "
       + "Bash may write only owned private verification artifacts: <gitdir>/vibe-pr-evidence.json, "
@@ -363,7 +366,9 @@ export function boundDefinition(definition: Definition, input: LaunchInput) {
   // Any provider stubs left in the role's definition are resolved here against the session's binding (a release built
   // with its provider has none); with no provider bound each stub's generic text stays. A bound provider whose text
   // cannot be read throws ProviderBroken, so the launch fails with its reason and fix instead of running generic text.
-  const prompt = `${assembleProviderText(definition.prompt, binding)}\n\nRuntime binding: work only in ${input.worktree}. `
+  const workspace = testAuthor ? "Use absolute paths in the supplied proof worktree for edits and run checks there. "
+    : `Work only in ${input.worktree}. `;
+  const prompt = `${assembleProviderText(definition.prompt, binding)}\n\nRuntime binding: ${workspace}`
     + `Resolve this canonical definition's relative resource references against ${join(definition.root, "agents")}. `
     + pushPolicy(input) + phasePolicy
     + (reader ? "Before any finding, verify each material premise about source, tool, runtime, CLI, platform or version against current code, a bounded read-only command result or current official documentation. Give each finding a premises array with claim and evidence; label unverified premises UNVERIFIED and never make them blocking. The orchestrator separately rechecks premises before relay. " : "")
@@ -637,7 +642,9 @@ export async function runWorker(rawInput: unknown) {
         : ` Retry the same ${input.agentName} work with fresh input and a new requestId once the connections are ready.`;
     }
     if (!persistent && failure.code === "TURN_TIMEOUT") {
-      failure.summary = `Read-only role ${input.agentName} timed out. Relaunch that same role fresh with a new requestId and input; reviewer turns cannot be continued.`;
+      failure.summary = input.agentName === testAuthorRole
+        ? "The proof turn timed out. Record incomplete proof and continue the writer."
+        : `Read-only role ${input.agentName} timed out. Relaunch that same role fresh with a new requestId and input; reviewer turns cannot be continued.`;
     }
     const capHit = persistent && failure.code === "TURN_TIMEOUT" ? capCheckpoint(place.root, place.dir, turnId) : undefined;
     if (capHit) {

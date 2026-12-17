@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { assembleProviderText, sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
 import { capabilitiesSchema, unsupportedCapabilities, type Capability } from "./contracts.js";
 import { missingMcpTools } from "./claude-preflight.js";
+import { boundDefinition, testAuthoringGranted } from "./claude-worker.js";
 import { readDefinition } from "./definition.js";
 import { recordModes } from "./record-context.js";
 import { bundleDirectory, fixture } from "./test-fixtures.js";
@@ -18,7 +19,7 @@ const requiredReads: Readonly<Record<string, readonly string[]>> = {
 const workers = [
   "vibe-adversarial-reviewer", "vibe-backend-worker", "vibe-change-worker", "vibe-consolidated-reviewer",
   "vibe-database-reviewer", "vibe-environment-worker", "vibe-guardrails-reviewer", "vibe-handoff-summarizer", "vibe-primitive-worker", "vibe-prototype-worker",
-  "vibe-requirements-worker", "vibe-setup-worker", "vibe-storybook-decomposer", "vibe-ticket-worker",
+  "vibe-requirements-worker", "vibe-setup-worker", "vibe-storybook-decomposer", "vibe-test-author", "vibe-ticket-worker",
   "vibe-verify-worker",
 ] as const;
 const runtimes = {
@@ -119,6 +120,24 @@ describe("vibe worker cross-runtime tool contract", () => {
       { name: "mcp__closedloop__create-artifact-link", service: "tracker", operation: "create_artifact_link", access: "write" },
     ]));
     expect(missingMcpTools(capabilities.map(({ name }) => name), ["mcp__closedloop__create_document"])).toEqual([]);
+  });
+
+  it("launches the test-author with proof-only edits and no ticket-branch test grant", () => {
+    const value = fixture();
+    try {
+      const agentName = "vibe-test-author";
+      const capabilities = capabilitiesFor(agentName, "claude");
+      const definition = readDefinition(pluginRoot, agentName, capabilities);
+      const input = { agentName, mode: "request" as const, requestId: "proof",
+        worktree: value.worktree, capabilities };
+      const bound = boundDefinition(definition, input);
+      expect(bound.tools).toContain("Write");
+      expect(bound.reader).toBe(false);
+      expect(bound.agent.prompt).toContain("Write only new allowlisted proof tests in the supplied proof worktree");
+      expect(bound.agent.prompt).toContain("The session worktree is read-only");
+      expect(bound.agent.prompt).not.toContain("Never write or edit tests");
+      expect(testAuthoringGranted(input)).toBe(false);
+    } finally { value.cleanup(); }
   });
 
   it("loads a canonical definition from either runtime manifest", () => {

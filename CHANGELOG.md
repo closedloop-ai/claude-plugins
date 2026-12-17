@@ -6,7 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.174
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 8 words shorter than v1.1.173. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 66 words shorter than v1.1.173. The count excludes the generated edition.
+
+#### Added
+
+- ISS-16039: Start independent failure-mode test authoring before backend implementation. Exercise production entry points with a real database and record which fixes the tests protect.
+- Run selected database integration tests with setup from the tested commit. Warn before dispatch when setup is missing and let the lane proceed.
 
 #### Fixed
 

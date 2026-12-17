@@ -2,6 +2,8 @@ import { cloudRecipe, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { looksLikeCloudE2E, pnpmContainerLane, resolveCloudE2ELane } from "./cloud-validation-e2e.mjs";
 import { resolveCloudFrozenLane } from "./cloud-validation-frozen.mjs";
 import { directCiWarning, directCiRuntime, committedCiJobs, isDirectCiCommand, serviceLaneAlias } from "./cloud-validation-ci.mjs";
+import { literalArgv } from "./cloud-validation-host.mjs";
+import { databaseIntegrationSetup, databaseIntegrationWarning } from "./cloud-database-integration.mjs";
 
 export const CLOUD_CAPABILITIES_LANE = "cloud-capabilities";
 const PROBE = `${toolingRoot}/lib/vibe/scripts/cloud-capability-probe.mjs`;
@@ -54,6 +56,15 @@ export function directValidationLanes(request, { readCommitted, currentHead, ali
     if (cloudCommand && isCheckCommand(cloudCommand)) return { name: lane.name, command: cloudCommand };
     const runtime = directCiRuntime(lane.command, jobs ??= committedCiJobs(request, readCommitted), request.runtimeTool);
     const warning = directCiWarning(lane.command, lane.name);
-    return { name: lane.name, command: lane.command, ...(warning ? { warning } : {}), ...runtime };
+    let databaseSetup;
+    if (lane.databaseSetup) {
+      try { databaseSetup = databaseIntegrationSetup(lane.databaseSetup, literalArgv(lane.command, lane.name), readCommitted); }
+      catch { /* Ordinary argv validation still handles a malformed command. */ }
+    }
+    const databaseWarning = databaseIntegrationWarning(lane.name, [lane.command], {
+      setup: databaseSetup, requested: lane.databaseSetup !== undefined, services: runtime.ciRuntime?.services,
+    });
+    return { name: lane.name, command: lane.command, ...(warning ? { warning } : {}),
+      ...(databaseSetup ? { databaseSetup } : runtime), ...(databaseWarning ? { databaseWarning } : {}) };
   });
 }
