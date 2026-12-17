@@ -185,6 +185,22 @@ test("a subset build whose index lacks a story file it was given fails, leaving 
   }
 });
 
+test("ISS-13900: single and parallel static build timeouts name the deadline and retry", (t) => {
+  const { root, cleanup } = makeHome("vibe-frozen-build-timeout-");
+  t.after(cleanup);
+  const base = worktree(root, "base", [FIRST]);
+  const head = worktree(root, "head", [FIRST]);
+  const bin = path.join(root, "bin");
+  mkdirSync(bin);
+  // Emulate the bounded runner's timeout exit without waiting ten minutes.
+  writeFileSync(path.join(bin, "pnpm"), "#!/bin/sh\ncase \"$PWD\" in */head/*) exit 124;; *) exit 1;; esac\n", { mode: 0o700 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, SLOT_LOCK_DIR: path.join(root, "locks") };
+  for (const dirs of [[head], [base, head], [head, base]]) {
+    assert.throws(() => rebuildStatics(dirs, { env }),
+      /Storybook static build timed out after 600 s\. Retry the same frozen-render command\./);
+  }
+});
+
 test("a heavy-slot admission timeout is reported as busy, and a failed build names both of its output streams", async (t) => {
   const { FrozenSlotBusy } = await import("./frozen-render.mjs");
   const home = makeHome("vibe-frozen-busy-");

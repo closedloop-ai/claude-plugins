@@ -1182,9 +1182,16 @@ scratch_run_remote() {
 # Ship only the recorded choice. The target discovers both of its installed runtimes.
 remote_plugin_update() {
   [ "$where" = remote ] && [ "$#" -eq 0 ] || usage
-  local approval script body
-  approval=$(jq -ec --arg plugin "$own_plugin" 'select(.choice.choice == "update" and (.choice.targets[$plugin] | type == "string")) | {choice: {choice: .choice.choice, targets: .choice.targets}}' "$orch/plugin-version.json") || {
-    echo 'fleet: record the operator choice to update before updating the target plugins' >&2
+  local approval script body reason
+  approval=$(jq -ec --arg plugin "$own_plugin" 'select(.choice.choice == "update" and (.choice.targets[$plugin] | type == "string")) | {choice: {choice: .choice.choice, targets: .choice.targets}}' "$orch/plugin-version.json" 2>/dev/null) || {
+    reason=$(jq -er '
+      if .updateChoiceCleared then "A later check found a different release and cleared the update choice."
+      elif .choice.choice == "proceed" then "The recorded choice was to proceed without updating."
+      elif .choice.choice == "update" then "The recorded update choice has no usable release targets."
+      elif .status == "current" then "The primary check is current and its record has no update choice."
+      else "The fleet record has no update choice." end
+    ' "$orch/plugin-version.json" 2>/dev/null) || reason="The fleet version record is missing or unreadable."
+    echo "fleet: $reason On the target, run plugin-version.mjs check. If it reports outdated, record the operator choice with choose --choice update, then run update." >&2
     return 2
   }
   ship+=(skills/vibe/scripts/plugin-version.mjs)

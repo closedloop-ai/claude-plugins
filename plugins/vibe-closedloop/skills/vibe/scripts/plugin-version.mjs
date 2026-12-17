@@ -306,6 +306,20 @@ function rolloutTargets(record) {
   return Object.fromEntries([...targets].sort(([a], [b]) => a.localeCompare(b)));
 }
 
+/** A re-check can invalidate a release it observes changing, but its local inventory can differ from the rollout. */
+function changedApprovedRelease(record, targets) {
+  return record.harnesses.some(({ plugins = [] }) => plugins.some(({ name, latest }) =>
+    Object.hasOwn(targets, name) && VERSION.test(latest ?? "") && targets[name] !== latest));
+}
+
+/** Describe the first update that would cross the recorded release boundary. */
+function unapprovedUpdate(record, targets, targetHost = false) {
+  const mismatch = (record.harnesses ?? []).flatMap(({ plugins = [] }) => plugins).find(plugin =>
+    (plugin.status === VersionStatus.Outdated || (targetHost && plugin.name === OWN_PLUGIN)) &&
+    targets[plugin.name] !== plugin.latest);
+  if (mismatch) return `Approval does not match ${mismatch.name} ${mismatch.latest ?? "(unverified)"}.`;
+}
+
 /**
  * Apply the fleet lead's recorded choice using versions and executable paths found on this host.
  * Each harness is verified or reported separately, including one whose plugin cannot be listed.
@@ -314,9 +328,8 @@ async function updateTarget({ clis, latestBase, timeoutMs, env, home, targets })
   const fetchText = cachedFetch(fetch, timeoutMs);
   const record = { harnesses: await Promise.all([Harness.Claude, Harness.Codex].map((harness) =>
     checkHarness(harness, clis[harness] ?? findCli(harness, env, home), latestBase, fetchText))) };
-  const mismatch = record.harnesses.flatMap(({ plugins = [] }) => plugins).find(plugin =>
-    (plugin.name === OWN_PLUGIN || plugin.status === VersionStatus.Outdated) && targets[plugin.name] !== plugin.latest);
-  if (mismatch) return { status: "failed", reason: `Approval does not match ${mismatch.name} ${mismatch.latest ?? "(unverified)"}. Recheck the release and record the operator choice.` };
+  const mismatch = unapprovedUpdate(record, targets, true);
+  if (mismatch) return { status: "failed", reason: `${mismatch} On the target, run plugin-version.mjs check. If it reports outdated, record the operator's answer with choose --choice update, then run update.` };
   const result = updatePlugins(record, { clis, env, home });
   const harnesses = record.harnesses.map((entry) => {
     const vibe = entry.plugins?.find((plugin) => plugin.name === OWN_PLUGIN);
@@ -779,18 +792,16 @@ async function main(argv, env, home) {
       const problem = loadedSkillProblem(record);
       if (problem) record.reloadRequired = { loaded: record.loadedSkill.version, installed: installedVibeVersion(record, runtime), problem };
     }
-    // Checking again in the same conversation (after a compaction, say) keeps the
-    // answer the person already gave for the same versions, so it is never asked twice.
-    if (record.status === VersionStatus.Outdated && previous?.choice && previous.conversation === conversation && previous.versions === record.versions) {
-      record.choice = previous.choice;
+    const previousChoice = previous?.choice;
+    const targets = previousChoice?.targets;
+    if (previousChoice?.choice === Choice.Update && VERSION.test(targets?.[OWN_PLUGIN] ?? "")) {
+      if (changedApprovedRelease(record, targets)) record.updateChoiceCleared = true;
+      else record.choice = previousChoice;
+    } else if (record.status === VersionStatus.Outdated && previousChoice?.choice === Choice.Proceed
+        && previous.conversation === conversation && previous.versions === record.versions) {
+      record.choice = previousChoice;
     }
-    if (previous?.choice?.choice === Choice.Update && previous.conversation === conversation
-        && previous.choice.targets?.[OWN_PLUGIN]
-        && JSON.stringify(previous.choice.targets) === JSON.stringify(rolloutTargets(record))) {
-      record.choice = previous.choice;
-    } else if (record.choice?.choice === Choice.Update) {
-      delete record.choice;
-    }
+    if (!record.choice && previous?.updateChoiceCleared) record.updateChoiceCleared = true;
     if (previous?.statusShown?.conversation === conversation) {
       record.statusShown = previous.statusShown;
     }
@@ -858,6 +869,7 @@ async function main(argv, env, home) {
       throw new Error(`there is nothing to choose: the recorded check is ${record?.status ?? "missing"}; run plugin-version.mjs check first`);
     }
     const choice = { choice: values.choice, by, at: now.toISOString(), ...(values.choice === Choice.Proceed ? { acceptedWorseResults: true } : { targets: rolloutTargets(record) }) };
+    delete record.updateChoiceCleared;
     store.write({ ...record, choice });
     return { code: 0, output: { ok: true, choice, state: store.where } };
   }
@@ -866,6 +878,8 @@ async function main(argv, env, home) {
     if (record?.choice?.choice !== Choice.Update) {
       throw new Error("the person has not chosen to update; record their answer with plugin-version.mjs choose --choice update first");
     }
+    const mismatch = record.choice.targets && unapprovedUpdate(record, record.choice.targets);
+    if (mismatch) throw new Error(`${mismatch} Record a new update choice for the checked releases.`);
     const vibe = (record.harnesses ?? []).flatMap((entry) => entry.plugins ?? [])
       .find((plugin) => isVibePlugin(plugin.name) && plugin.status === VersionStatus.Outdated);
     // Named before the update, which removes the release their writers are bound to.

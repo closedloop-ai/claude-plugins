@@ -9,6 +9,7 @@ import { readAssembled } from '../../vibe/scripts/skill-split.mjs';
 import { bindProvider, makeHome, PROVIDER_BINDING } from '../../vibe/scripts/test-fixtures.mjs';
 import { OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
 import { importSpecifiers } from "../../handoff/scripts/source-imports.mjs";
+import { both, fakeCli, mainFiles, marketplace, run as runVersion, sandbox, SCRIPT as VERSION_SCRIPT } from "../../vibe/scripts/plugin-version-test-support.mjs";
 
 const SCRIPTS = fileURLToPath(new URL('.', import.meta.url));
 const FLEET = join(SCRIPTS, 'fleet.sh');
@@ -1212,6 +1213,7 @@ test("fleet forwards only the recorded update choice to the target updater", TIM
   const denied = f.run(["remote", "plugin-update"]);
   assert.equal(denied.status, 2, denied.stderr);
   assert.match(denied.stderr, /record the operator choice/);
+  assert.match(denied.stderr, /primary check is current.*On the target, run plugin-version\.mjs check\. If it reports outdated, record the operator choice with choose --choice update, then run update/);
   assert.equal(existsSync(join(f.root, "ssh-args")), false);
   const node = join(f.root, "bin", "node");
   writeFileSync(node, readFileSync(node, "utf8").replace("#!/usr/bin/env bash\n",
@@ -1221,6 +1223,52 @@ test("fleet forwards only the recorded update choice to the target updater", TIM
   const updated = f.run(["remote", "plugin-update"]);
   assert.equal(updated.status, 0, updated.stderr);
   assert.deepEqual(JSON.parse(updated.stdout), { choice: { choice: "update", targets: { [OWN_PLUGIN]: "1.0.53" } } });
+});
+
+test("a cleared fleet update choice explains how to recover on the target", TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, "config.env"), remoteConfig(f.root));
+  writeFileSync(join(f.orch, "plugin-version.json"), JSON.stringify({ status: "current", updateChoiceCleared: true }));
+  const denied = f.run(["remote", "plugin-update"]);
+  assert.equal(denied.status, 2, denied.stderr);
+  assert.match(denied.stderr, /A later check found a different release and cleared the update choice\./);
+  assert.match(denied.stderr, /On the target, run plugin-version\.mjs check\. If it reports outdated, record the operator choice with choose --choice update, then run update/);
+  assert.equal(existsSync(join(f.root, "ssh-args")), false);
+});
+
+test("fleet updates the target after the primary returns current", TIMEOUT, async (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, "config.env"), remoteConfig(f.root));
+  const primary = sandbox(t);
+  const target = sandbox(t);
+  const versions = { [OWN_PLUGIN]: "1.0.53" };
+  const main = await marketplace(t, { files: mainFiles(versions) });
+  const installed = [{ name: OWN_PLUGIN, version: "1.0.52" }];
+  const local = fakeCli(primary.bin, "claude", { installed, main: versions });
+  const claude = fakeCli(target.bin, "claude", { installed, main: versions });
+  const codex = fakeCli(target.bin, "codex", { installed, main: versions });
+  const state = ["--state", join(f.orch, "plugin-version.json")];
+  const checkArgs = [...state, "--claude", local.file, "--latest-base", main.url];
+  const run = (command, args, env) => runVersion(primary.home, [command, ...args], env, VERSION_SCRIPT);
+  assert.equal((await run("check", checkArgs)).result.status, "outdated");
+  const { result: { choice } } = await run("choose", [...state, "--choice", "update"]);
+  assert.equal((await run("update", checkArgs)).code, 0);
+  const checked = (await run("check", checkArgs, { CLAUDE_CODE_SESSION_ID: "next-conversation" })).result;
+  assert.equal(checked.status, "current");
+  assert.deepEqual(checked.choice, choice);
+
+  const node = join(f.root, "bin", "node");
+  const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+  const flags = both(claude, codex, main.url).map(quote).join(" ");
+  const dispatch = 'if [[ "$1" == *plugin-version.mjs && "$2" == update-target ]]; then exec ' +
+    quote(process.execPath) + ' "$@" ' + flags + '; fi\n';
+  writeFileSync(node, readFileSync(node, "utf8").replace("#!/usr/bin/env bash\n", "#!/usr/bin/env bash\n" + dispatch));
+  const updated = await startFleet(f, ["remote", "plugin-update"], { HOME: target.home }).exited;
+  assert.equal(updated.code, 0, updated.stderr || updated.stdout);
+  assert.deepEqual(JSON.parse(updated.stdout).harnesses.map(({ status, version }) => [status, version]),
+    [["updated", versions[OWN_PLUGIN]], ["updated", versions[OWN_PLUGIN]]]);
 });
 
 test("closes Codex prompt stdin after fleet exact-head wrapping", TIMEOUT, (t) => {

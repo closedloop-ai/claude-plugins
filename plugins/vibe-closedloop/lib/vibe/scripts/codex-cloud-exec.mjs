@@ -47,10 +47,16 @@ export async function runCodexCloud(args, { cwd, timeout, onLine }) {
   const input = openSync(devNull, "r");
   let child;
   try {
-    child = spawn("codex", args, { cwd, timeout, stdio: [input, "pipe", "pipe"] });
+    child = spawn("codex", args, { cwd, stdio: [input, "pipe", "pipe"] });
   } finally {
     closeSync(input);
   }
+  // Track our own deadline so an earlier stderr notice cannot hide a timeout.
+  let timedOut = false;
+  const deadline = timeout > 0 ? setTimeout(() => {
+    timedOut = child.kill("SIGKILL");
+  }, timeout).unref() : null;
+  child.once("exit", () => clearTimeout(deadline));
   let stderr = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", data => { stderr = (stderr + data).slice(-4096); });
@@ -61,10 +67,13 @@ export async function runCodexCloud(args, { cwd, timeout, onLine }) {
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   try {
     for await (const line of lines) onLine(line);
-    return { ...await exited, stderr };
+    return { ...await exited, stderr, timedOut };
   } catch (error) {
     child.kill();
     await exited;
     throw error;
-  } finally { lines.close(); }
+  } finally {
+    clearTimeout(deadline);
+    lines.close();
+  }
 }

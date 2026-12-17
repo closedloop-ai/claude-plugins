@@ -78,6 +78,11 @@ async function main(argv) {
   if (legacyThread) process.stderr.write(`skill-freshness: ${path.resolve(values["actor-state"])} predates loaded-skill evidence (vibe before 1.1.23); its loaded skill is not checked\n`);
   const targetVersion = installedPluginVersion(values["plugin-root"] ?? vibeRoot(values.worktree ?? process.cwd()));
   const expectedOrder = values["expected-version"] ? compareSkillVersions(targetVersion, values["expected-version"]) : 0;
+  // Direct Claude prompt preflight covers pane teammates. Fleet session commands start fresh headless processes.
+  const claudeTeammate = values.runtime === "claude" && !values.command;
+  const teammateProblem = claudeTeammate && record?.loadedSkill?.runtime === "claude"
+    ? skillFreshnessProblem(record, { pluginRoot: values["plugin-root"], actorId: values.actor, worktree: values.worktree })
+    : null;
   // A running thread can receive a steer during staggered host updates. Its brief is still checked against the target install.
   const oldTargetAllowed = values.command === "steer" && Boolean(actorState?.threadId);
   const actorId = values.actor ?? actorState?.threadId;
@@ -89,6 +94,7 @@ async function main(argv) {
   const smoke = smokeProbeProblem(prompt);
   const problems = [
     ...(experiment ? [experiment] : []),
+    ...(teammateProblem ? [teammateProblem] : []),
     ...(smoke && (bootstrap || legacyThread || migration) ? [smoke] : []),
     ...(values["expected-version"] && (expectedOrder === null || (expectedOrder < 0 && !oldTargetAllowed))
       ? [`target host has vibe ${targetVersion ?? "unknown"}, expected at least ${values["expected-version"]}. Update the target installation, then reload the current skill`] : []),
@@ -101,7 +107,9 @@ async function main(argv) {
   const advisories = [...new Set(problems)];
   if (advisories.length) {
     deferredPolicyAdvisory({ code: "SKILL_FRESHNESS", directory: program ?? path.resolve(workDir), found: advisories.join("; "),
-      suggest: "fix the brief or reload the current skill on the target; the brief is sent as written" });
+      suggest: claudeTeammate
+        ? "fix the brief, or for a stale Claude teammate, run /reload-plugins in that teammate's pane or have the orchestrator stop and relaunch it. The brief is still sent as written"
+        : "fix the brief or reload the current skill on the target; the brief is sent as written" });
   }
   return { ok: true, loaded: record?.loadedSkill?.version ?? null, installed: targetVersion, loadedSkillChecked: !bootstrap && !legacyThread,
     prompt: path.resolve(promptFile), ...(advisories.length ? { advisories } : {}) };
