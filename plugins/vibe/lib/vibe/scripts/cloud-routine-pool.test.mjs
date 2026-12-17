@@ -8,6 +8,7 @@ import * as routines from "./cloud-routines.mjs";
 import * as environmentConfig from "./cloud-environment.mjs";
 import { findRun, recoverValidationReservation, releaseValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
 import { retryValidationLaunch } from "./cloud-worker.mjs";
+import { release, tryAcquire } from "./e2e-lock.mjs";
 
 const identity = { accountUuid: "8df1cce1-cdf0-4055-a4a3-6bf28f9ba361", email: "operator@example.invalid" };
 const environment = { id: "env_Test" };
@@ -265,6 +266,69 @@ test("a validate sweep proves and hands an abandoned slot to the Chrome executor
   assert.deepEqual(handed.map(({ id }) => id), [abandoned.routineId]);
   assert.deepEqual(swept, { pending: 0, proved: [abandoned.routineId] });
   assert.equal(routines.readLedger(f.home).standing.id, standing.routineId);
+});
+
+test("ISS-16103 AC2 a waiting sweep takes the lock before validation retries", async (t) => {
+  const f = await fixture(t);
+  const abandoned = [await f.start("abandoned-a"), await f.start("abandoned-b")];
+  for (const run of abandoned) await routines.markRun(f.home, run.runId, "abandoned", 1000, run.routineId);
+  const ids = abandoned.map(({ routineId }) => routineId);
+  const events = [];
+  const waiters = [];
+  const resume = [];
+  let sweep;
+  for (const key of ["validation-a", "validation-b"]) {
+    const waiting = Promise.withResolvers();
+    const retry = Promise.withResolvers();
+    let resuming = false;
+    let waitedForSweep = false;
+    const done = retryValidationLaunch(() => f.start(key, {
+      waitMs: 5000,
+      account() {
+        if (resuming) events.push(key);
+        return identity.accountUuid;
+      },
+    }), {
+      timeoutMs: 15_000,
+      report(line) { assert.match(line, /CLOUD_ROUTINE_POOL_BUSY/); },
+      sleep() {
+        if (resuming) {
+          assert.equal(waitedForSweep, false, "the sweep should free both slots");
+          waitedForSweep = true;
+          return sweep;
+        }
+        waiting.resolve();
+        return retry.promise;
+      },
+    });
+    waiters.push(done);
+    resume.push(() => { resuming = true; retry.resolve(); });
+    await Promise.race([waiting.promise, done]);
+  }
+
+  const lockDir = routines.routineLockDir(f.home);
+  const holder = { pid: process.pid, token: "launch-in-progress" };
+  assert.equal(tryAcquire(lockDir, holder).acquired, true);
+  const proved = new Set();
+  sweep = routines.sweepRemovals({ home: f.home, pool: f.pool, environment,
+    account: () => identity.accountUuid, stderr: () => {}, waitMs: 5000,
+    remote(action, input) {
+      if (action === "get") proved.add(input.trigger_id);
+      return f.remote(action, input);
+    },
+    executor(entries) {
+      events.push("executor");
+      for (const { id } of entries) if (proved.has(id)) f.remoteRoutines.delete(id);
+    },
+  });
+  await new Promise(setImmediate);
+  release(lockDir, holder);
+  for (const retry of resume) retry();
+  const outcome = await sweep;
+  const resumed = await Promise.all(waiters);
+  assert.equal(events[0], "executor", "the queued sweep must get the next routine lock turn");
+  assert.deepEqual(outcome, { pending: 0, proved: ids });
+  assert.deepEqual(resumed.map(({ routineId }) => routineId).sort(), ["routine-3", "routine-4"]);
 });
 
 test("a failed validate sweep reports the first error line beside its pending count", async (t) => {
