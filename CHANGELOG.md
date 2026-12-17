@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 #### Added
 
 - ISS-16039: Start independent failure-mode test authoring before backend implementation. Cover production entry points with a real database and record which fixes the tests protect.
-- Run database integration tests selected by runner-relative paths with the setup from the tested commit. Warn before dispatch when a database integration lane has no setup.
+- Run database integration tests selected by runner-relative paths with the setup from the tested commit. Warn before dispatch if a database integration lane has no setup and let the lane proceed.
 
 ### vibe v1.1.173
 

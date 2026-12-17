@@ -242,13 +242,14 @@ Use the project the person names when creating or moving an issue. To use the sa
 | `vibe-ticket-worker` | create the session's live ticket and link the document it started from, publish the session's plan as its PLN after each request, and fill its record sections when you ask |
 | `vibe-environment-worker` | stand up the session's Vercel environment, redeploy it, or refresh its flag snapshot |
 | `vibe-change-worker` | the SAME persistent writer for all planning, source implementation, backend/primitive/prototype/Storybook work, fixes, repairs of existing tests its change broke and the handoff missing tests list (test authoring only with a top-level pull-request or `testsRequired` grant) |
+| `vibe-test-author` | pre-build database and backend proof on an isolated test branch |
 | `vibe-backend-worker` | read-only backend/contract advice for that writer |
 | `vibe-primitive-worker` | read-only component/spec advice for that writer |
 | `vibe-storybook-decomposer` | read-only Storybook placement owner: before the writer creates, retitles or moves a story or adds a shared component, the precedent search and Placement block it records in its local plan |
 | `vibe-prototype-worker` | read-only canonical guidance or operational sharing of the writer's checked committed result, never another source author |
 | `vibe-adversarial-reviewer` | challenge the implemented session at handoff, never during the build loop |
 | `vibe-guardrails-reviewer` | review ownership, reuse, repo constraints and test repairs at handoff, never during the build loop |
-| `vibe-verify-worker` | read-only checks/coverage advice at handoff; nobody authors tests in vibe or handoff |
+| `vibe-verify-worker` | read-only checks and coverage advice at handoff |
 
 Every worker result starts with a status: `DONE`, `NEEDS_PERSON` (a question
 or action only the person can answer or take, already phrased for them),
@@ -265,20 +266,10 @@ them as section 6 step 3 says, then dispatch the worker again),
 `NEEDS_REVIEW` from a prototype means its code is built but its quick checks
 must pass before commit or share; independent review waits for handoff.
 
-No worker authors a test in vibe or handoff (`references/guardrails.md`,
-"Tests"). The SAME writer only repairs an existing test or fixture its own
-change broke, without changing what any test asserts, or deletes a recorded
-test that covered only code the request retires; handoff lists the
-missing tests for engineering, and tests are written only when the person
-explicitly asks for a pull request. They ask in plain words: "raise a PR",
-"open a pull request", "I'll get the PR merged", "I'll get it merged", "I'll
-ship it myself" or "I want to take it through review" is that request
-(`references/guardrails.md`, "Tests"), and it
-takes the handoff skill's requested pull request path ("A requested pull
-request"), which opens the pull request for them at the end. This skill opens
-no PR itself, and never offers to send the person the branch to merge. Never ask the
-person about tests or any other engineering choice: those rules decide it, or
-it goes to engineering. Before relaying `NEEDS_PERSON`, enforce the product
+Follow `references/guardrails.md`, "Tests", for ticket-branch edits and gaps.
+"raise a PR", "I'll get the PR merged", "I'll ship it myself" or "I want to
+take it through review" takes the handoff skill's requested pull request path. Vibe never opens a PR itself.
+Never ask the person about tests or engineering choices. Before relaying `NEEDS_PERSON`, enforce the product
 research and necessity gate in `references/quality-loop.md`; technical choices
 stay with the workers. A `NEEDS_PERSON` or `BLOCKED` result, a check's
 suggested fix and a stop's reason never reach the person as something to do
@@ -726,12 +717,16 @@ it has not already researched.
    When the request names an outside product as its reference, or gives a
    screenshot of one, the reference-product notice below runs first and its
    list goes to the writer with the request.
-2. There is no plan review. The writer builds right after its plan and table
-   rows, in the same request.
-3. The writer implements in dependency order. It can load canonical
-   backend, primitive, prototype and Storybook guidance from its own plugin,
-   but no new source writer/worktree/branch. Read-only specialists advise;
-   their findings return to this writer. Preserve real visual/product approvals.
+2. There is no plan review. For backend, database, concurrency or transaction
+   work, the writer returns `PLAN` with `data.testAuthor` before source edits.
+   Start `../../agents/vibe-test-author.md` by default, without a
+   pull-request or `testsRequired` grant. Use the same harness as other workers,
+   Claude launcher mode `request` with the session as `worktree`, or a native
+   Codex helper. Give it a separate proof branch and worktree at the pre-build
+   head and an exclusive allowlist of new test files. Resume the same writer with the proof or record what could
+   not run and continue. This step is advisory.
+3. The writer implements in dependency order and owns integration. Preserve
+   real visual and product approvals. Read-only specialists may advise.
    Before it creates, retitles or moves a story or adds a shared component,
    it returns `NEEDS_STORYBOOK` with the capability and planned files;
    dispatch read-only `vibe-storybook-decomposer` in placement mode and resume
