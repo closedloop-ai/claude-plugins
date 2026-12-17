@@ -45,10 +45,7 @@ export function runCleanupPass(orchDir, { run = fleetCleanup } = {}) {
       kept.push(`${host}: CLEANUP-FAILED ${oneLine(outcome.stderr) || `exit ${outcome.status}`}`);
       continue;
     }
-    for (const worktree of report.removed ?? []) {
-      const reason = report.removedReasons?.[worktree];
-      removed.push(`${host}: REMOVED ${worktree}${reason ? `: ${reason}` : ""}`);
-    }
+    for (const worktree of report.removed ?? []) removed.push(`${host}: REMOVED ${worktree}`);
     for (const line of report.leftover ?? []) kept.push(`${host}: ${line}`);
   }
   writeReport(orchDir, removed, kept);

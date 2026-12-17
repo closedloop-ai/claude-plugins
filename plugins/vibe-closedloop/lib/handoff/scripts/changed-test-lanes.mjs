@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
@@ -7,6 +7,7 @@ import { providerDataOr, sessionBinding } from "../../vibe/scripts/provider.mjs"
 import { validationDiff, ValidationChange } from "../../vibe/scripts/validation-diff.mjs";
 import { isCollectedTestFile, isE2ePath, TEST_SPEC_PATTERN } from "../../../skills/vibe/scripts/test-files.mjs";
 import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
+import { gitBaseReader } from "../../../skills/handoff/scripts/frozen-render-base.mjs";
 
 const SAFE_PATH = /^(?:[\w.][\w.-]*\/)*[\w.][\w.-]*$/;
 const GENERIC_TEST = /^(?:vitest run(?: --config [\w./-]+)?|node --test)$/;
@@ -226,57 +227,108 @@ export function pathReaderFiles(source, testFile, knownPaths, changed, scripts =
   return [...paths].sort();
 }
 
+const FILE_READ = /\b(?:readFileSync|readFile)\s*\(/;
+const DIRECTORY_SCAN = /\b(?:readdirSync|readdir|opendirSync|opendir)\s*\(/;
+const GLOB_READ = /\b(globSync|glob|rglob)\(\s*(['"])([\w./*?{}[\],-]+)\2/g;
+const GIT_PATHSPEC = /(['"])(?::\(glob\))?([\w./*?{}[\],-]+)\1/g;
+const DIRECTORY_INPUT = /\b(?:readdirSync|readdir|opendirSync|opendir)\(\s*(?:path\.)?(?:join|resolve)\(\s*(import\.meta\.dirname|process\.cwd\(\))\s*,\s*(['"])([\w./-]+)\2/g;
+const GIT_FILE_LIST = /\[\s*['"]ls-files['"]([\s\S]*?)\]/g;
+const MODULE_URL = /\bnew URL\(\s*['"]([^'"\n]+)['"]\s*,\s*import\.meta\.url\s*\)/g;
+const READ_LITERAL = /\b(?:readFileSync|readFile|readdirSync|readdir|opendirSync|opendir)\s*\(\s*['"]([^'"\n]+)['"]/g;
+
+/** A file reader can declare a dynamic dependency with a repo-relative
+ * `@vibe-test-reads path/` comment. Use a trailing slash for a directory. */
+export function fileReadDependencies(test, text) {
+  const scans = DIRECTORY_SCAN.test(text);
+  const dependencies = [...text.matchAll(/(?:\/\/|#)\s*@vibe-test-reads\s+([^\r\n]+?)[ \t]*$/gm)]
+    .map(([, target]) => ({ target, directory: target.endsWith("/") }));
+  if (scans || FILE_READ.test(text)) {
+    for (const [, target] of text.matchAll(MODULE_URL)) {
+      if (target.startsWith(".")) dependencies.push({
+        target: path.posix.join(path.posix.dirname(test), target),
+        directory: scans,
+      });
+    }
+    for (const [call, target] of text.matchAll(READ_LITERAL)) {
+      dependencies.push({ target, directory: DIRECTORY_SCAN.test(call) });
+    }
+  }
+  for (const [, base, , folder] of text.matchAll(DIRECTORY_INPUT)) {
+    dependencies.push({ target: base === "import.meta.dirname" ? path.posix.join(path.posix.dirname(test), folder) : folder, directory: true });
+  }
+  if (scans) {
+    const folders = /\bconst sourceFolders\s*=\s*\[([^\]]*)\]/.exec(text)?.[1];
+    if (folders) for (const target of sourcePathReferences(folders)) dependencies.push({ target, directory: true });
+  }
+  for (const [, method, , pattern] of text.matchAll(GLOB_READ)) {
+    dependencies.push({ target: method === "rglob" ? "**/" + pattern : pattern, directory: true });
+  }
+  const arrays = new Map([...text.matchAll(/\bconst\s+(\w+)\s*=\s*\[([^\]]*)\]/g)].map(([, name, value]) => [name, value]));
+  for (const [, args] of text.matchAll(GIT_FILE_LIST)) {
+    const separator = /['"]--['"]/.exec(args);
+    if (!separator) continue;
+    const scope = args.slice(separator.index + separator[0].length);
+    const spread = [...scope.matchAll(/\.\.\.(\w+)/g)].map(([, name]) => arrays.get(name) ?? "").join(",");
+    const roots = [...(scope + "," + spread).matchAll(GIT_PATHSPEC)].map(([, , target]) => target);
+    for (const target of roots) dependencies.push({ target, directory: true });
+    if (!roots.length && /^\s*$/.test(scope)) dependencies.push({ target: ".", directory: true });
+  }
+  return dependencies.flatMap(({ target, directory }) => {
+    const resolved = path.posix.normalize(target).replace(/\/$/, "");
+    return path.posix.isAbsolute(resolved) || resolved === ".." || resolved.startsWith("../") || resolved.includes("\\")
+      ? [] : [{ target: resolved, directory }];
+  });
+}
+
+/** Match directory scans once per scope, and honor a scan's glob when it declares one. */
+export function directoryReadReasons(dependencies, changed) {
+  const reasons = new Set();
+  for (const { target, directory } of dependencies) {
+    if (!directory) continue;
+    const wildcard = target.search(/[*?{\[]/);
+    const prefix = wildcard < 0 ? target : path.posix.dirname(target.slice(0, wildcard) + "_");
+    if (changed.some(file => wildcard < 0 ? target === "." || file.startsWith(target + "/")
+      : path.posix.matchesGlob(file, target))) reasons.add(`scans directory ${prefix}`);
+  }
+  return [...reasons].sort();
+}
+
+/** Keep conventional guards with changes to tests in their project when they declare no directory scan. */
+export function genericGuardReasons(file, dependencies, changedTests) {
+  if (!GENERIC_GUARD.test(file) || dependencies.some(({ directory }) => directory)) return [];
+  const root = projectRoot(file) ?? path.posix.dirname(file);
+  return changedTests.some(changed => root === "." || changed.startsWith(root + "/"))
+    ? [`test guard for changed tests in ${root}`] : [];
+}
+
 /** Discover named and whole-tree readers from test source at the same comparison head. */
 export function fileReaderTestLanes(worktree, base, head = null) {
   if (!base) return [];
   try {
     const { byPath } = validationDiff(worktree, base, head);
     const changed = new Set(byPath.keys());
-    const names = new Set([...changed].map(file => path.posix.basename(file)).filter(name => !/[\r\n]/.test(name)));
-    if (!names.size) return [];
-    const patterns = new Set(names);
-    for (const file of changed) {
-      const agent = /(?:^|\/)agents\/([\w-]+)\.md$/.exec(file);
-      if (agent) patterns.add(agent[1]);
-    }
+    if (!changed.size) return [];
+    const atHead = head ? gitBaseReader(worktree, head) : null;
+    const inventory = atHead?.baseFiles ?? new Set(readGitInventory(worktree,
+      ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean));
+    const knownPaths = testPathIndex(inventory, changed);
     const scripts = [...byPath].filter(([file, kind]) => kind !== ValidationChange.Test && IMPLEMENTATION_SCRIPT.test(file))
       .map(([file]) => file);
-    if (scripts.length) patterns.add("sourceFolders");
-    const candidates = [":(glob)**/*.test.*", ":(glob)**/*.spec.*", ":(glob)**/test_*.py", ":(glob)**/*_test.py"];
-    const grep = (args, patterns) => {
-      const result = spawnSync("git", ["-C", worktree, "grep", "-lI", "-z", "-F", ...args,
-        "-f", "-", ...(head ? [head] : []), "--", ...candidates],
-      { input: patterns.join("\n") + "\n", encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: 30_000 });
-      if (result.status !== 0) {
-        if (result.status !== 1) policyAdvisory({ code: "FILE_READER_TEST_DISCOVERY", worktree,
-          found: "Could not search for tests that read the changed files",
-          suggest: "run the repository's test lanes and check its working tree and Git access" });
-        return [];
-      }
-      return (result.stdout ?? "").split("\0").filter(Boolean).map(file => head ? file.slice(head.length + 1) : file);
-    };
-    const inventory = head
-      ? readGitInventory(worktree, ["ls-tree", "-r", "--name-only", "-z", head])
-      : readGitInventory(worktree, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
-    const namesInTree = inventory.split("\0").filter(Boolean);
-    const knownPaths = testPathIndex(namesInTree, changed);
-    const files = new Map(grep(head ? [] : ["--untracked"], [...patterns]).flatMap(file => {
-      if (!SAFE_PATH.test(file)) return [];
-      const local = path.join(worktree, file);
+    const changedTests = [...byPath].filter(([, kind]) => kind === ValidationChange.Test).map(([file]) => file);
+    const candidates = [...inventory].filter(file => SAFE_PATH.test(file) && isCollectedTestFile(file));
+    const committed = atHead?.baseBlobs(candidates);
+    const files = new Map(candidates.flatMap(file => {
       try {
-        const source = head
-          ? execFileSync("git", ["-C", worktree, "show", `${head}:${file}`],
-            { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 4 * 1024 * 1024, timeout: 30_000 })
-          : lstatSync(local).isFile() ? readFileSync(local, "utf8") : "";
+        const local = path.join(worktree, file);
+        const source = committed ? committed.get(file) : lstatSync(local).isFile() ? readFileSync(local, "utf8") : "";
+        if (source == null) return [];
         const reads = pathReaderFiles(source, file, knownPaths, changed, scripts);
-        return reads.length ? [[file, reads.map(read => `reads path ${read}`)]] : [];
+        const dependencies = fileReadDependencies(file, source);
+        const reasons = [...reads.map(read => `reads path ${read}`),
+          ...directoryReadReasons(dependencies, [...changed]), ...genericGuardReasons(file, dependencies, changedTests)];
+        return reasons.length ? [[file, reasons]] : [];
       } catch { return []; }
     }));
-    if ([...byPath.values()].includes(ValidationChange.Test)) {
-      for (const file of namesInTree.filter(file => GENERIC_GUARD.test(file))) {
-        if (!files.has(file)) files.set(file, ["test guard for changed tests"]);
-      }
-    }
     let resolve;
     return [...files.keys()].sort().flatMap(file => {
       const reasons = files.get(file);
@@ -292,7 +344,9 @@ export function fileReaderTestLanes(worktree, base, head = null) {
       return /\.test\.[cm]js$/.test(file) ? [{ name: file, command: `node --test ./${file}`, reasons }] : [];
     });
   } catch {
-    // The repository's ordinary validation lanes still run if discovery is unavailable.
+    policyAdvisory({ code: "FILE_READER_TEST_DISCOVERY", worktree,
+      found: "Could not search for tests that read the changed files",
+      suggest: "run the repository's test lanes and check its working tree and Git access" });
     return [];
   }
 }

@@ -4,15 +4,24 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.179
+### vibe v1.1.178
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 38 words shorter than v1.1.177. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16052: Include directory-scanning guards in the targeted test list and explain their scope. Keep conventional generic guards with changes to tests in their project.
+- ISS-16051: Run edition generation, capped targeted checks, criterion reverts and instruction-word measurement from one cloud validation request. Edition preparation returns a checksummed patch. Large requests split into parallel hosted runs and retain a failure excerpt for each file. Queue busy shards within the request deadline and keep test discovery from overwriting the selected file.
+- ISS-16072: Look up cleanup verdicts for the branches on the owning host, retire clean worktrees of merged or closed pull requests, and report why each worktree was removed or kept.
+- ISS-16092: Reconcile the fleet knowledge ledgers before remote writer turns, preserve additions from both hosts, and report conflicting edits before launch.
+
+### vibe v1.1.177
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.176. The count excludes the generated edition.
 
 #### Fixed
 
-- ISS-16072: Look up cleanup verdicts for the branches on the owning host, retire clean worktrees of merged or closed pull requests, and report why each worktree was removed or kept.
-- ISS-16092: Reconcile the fleet knowledge ledgers before remote writer turns, preserve additions from both hosts, and report conflicting edits before launch.
-- Regenerate the ClosedLoop edition at 1.1.179 with both fleet fixes.
+- ISS-16071: Restore fleet steering on local and remote routes and check the session options each route forwards. Regenerate the published edition with the fix.
 
 ### vibe v1.1.176
 

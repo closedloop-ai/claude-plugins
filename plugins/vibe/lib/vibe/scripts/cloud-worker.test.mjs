@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
+import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, retryValidationLaunch, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
 import { machineTestReport, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
@@ -23,6 +23,29 @@ import "./test-slot-isolation.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
+
+test("a busy routine keeps its shard queued and retries within the shared launch deadline", async () => {
+  const busy = Object.assign(new Error("all routines are occupied"), {
+    code: "CLOUD_ROUTINE_POOL_BUSY", validationLaunchRefusal: "all routines are occupied",
+  });
+  let now = 0;
+  const waits = [];
+  const options = { timeoutMs: 180_000, launchDeadline: 75_000, now: () => now, report: () => {},
+    sleep: async time => { waits.push(time); now += time; } };
+  let attempts = 0;
+  const admitted = await retryValidationLaunch(async () => {
+    if (++attempts === 1) throw busy;
+    return { runId: "one-run" };
+  }, options);
+  assert.equal(admitted.runId, "one-run");
+  assert.equal(admitted.launchRefusals.length, 1);
+  assert.deepEqual(waits, [30_000]);
+  await assert.rejects(retryValidationLaunch(async () => { throw busy; }, options), error => error === busy);
+  assert.deepEqual(waits, [30_000, 30_000, 15_000]);
+  assert.equal(now, 75_000);
+  await assert.rejects(retryValidationLaunch(async () => assert.fail("expired shard must not launch"), options),
+    /CLOUD_VALIDATION_LAUNCH_DEADLINE/);
+});
 
 const markRunStatus = (home, runId, status) => markRun(home, runId, status, 60_000);
 
@@ -1989,6 +2012,7 @@ test('a slow routine update records its failed submit while two peer validations
     await Promise.all(live.map(({ promise }) => promise));
     await assert.rejects(submit(third), (error) => {
       assert.equal(error.code, CloudCallError.UpdateTimeout);
+      assert.match(error.message, /Upload stalled \(\d+ bytes, \d+ ms\)/);
       assert.match(error.message, /RemoteTrigger update timed out on this machine after 90 s .*ETIMEDOUT/);
       assert.match(error.message, /No cloud session was launched.*Retry.*validate --request/);
       assert.ok(error.message.includes(failureReceipt));
@@ -2000,6 +2024,8 @@ test('a slow routine update records its failed submit while two peer validations
     assert.equal(failure.requestDigest, key);
     assert.equal(failure.status, 'failed-before-run');
     assert.equal(failure.phase, 'update');
+    assert.ok(failure.bytes > 0);
+    assert.ok(failure.timeoutMs > 0);
     assert.match(failure.detail, /ETIMEDOUT/);
     const active = readLedger(home).runs;
     assert.deepEqual(active.map(({ status }) => status), ['started', 'started']);
