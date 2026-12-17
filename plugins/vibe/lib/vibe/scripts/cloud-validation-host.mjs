@@ -99,8 +99,8 @@ export function stepGitEnvironment(env, trusted) {
 
 /** Persist exact trust in the private actor home because Git clears command env for local upload-pack. */
 export function stageLaneGitTrust(home, ...repositories) {
-  const trusted = [...new Set(repositories.flatMap(directory => [directory, realpathSync(directory)])
-    .flatMap(directory => [directory, path.join(directory, ".git")]))];
+  const trusted = repositories.flatMap(directory => [directory, realpathSync(directory)])
+    .flatMap(directory => [directory, path.join(directory, ".git")]);
   // The blank entry resets any wildcard from the runner's system config.
   writeFileSync(path.join(home, ".gitconfig"),
     `[safe]\n\tdirectory =\n${trusted.map(directory => `\tdirectory = ${JSON.stringify(directory)}\n`).join("")}`);

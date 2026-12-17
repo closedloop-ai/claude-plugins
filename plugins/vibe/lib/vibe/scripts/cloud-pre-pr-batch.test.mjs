@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { actorNetworkEnvironment, stageLaneGitTrust, validationHostActor } from "./cloud-validation-host.mjs";
-import { batchInstalls, batchTestInvocation, batchTestResult, criterionRevert, prePrRequest, runPrePrBatch } from "./cloud-pre-pr-batch.mjs";
+import { batchEdition, batchInstalls, batchTestInvocation, batchTestResult, criterionRevert, partitionPrePrPlan, prePrRequest, runPrePrBatch, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
 
 const commit = "a".repeat(40);
 const tree = "b".repeat(40);
@@ -67,6 +67,45 @@ test("the Python CI job provides both installs and the Python version", () => {
     { argv: ["uv", "sync", "--frozen", "--group", "dev"], directory: ".", env: { UV_PYTHON: "3.13" } },
     { argv: ["npm", "ci"], directory: "tools/vibe-closedloop-build", env: {} },
   ]);
+});
+
+test("edition preparation reads the published plugin and builder from the CI matrix", () => {
+  assert.deepEqual(batchEdition(readFileSync(workflow, "utf8")), {
+    job: "tools-ts", tool: "vibe-closedloop-build", dist: "plugins/vibe-closedloop", directory: "tools/vibe-closedloop-build",
+  });
+});
+
+test("a selection over one shard budget fans out, keeps reverts with their tests, and verifies the edition once", async () => {
+  const tests = Array.from({ length: 26 }, (_, index) => `plugins/sample/${index}.test.mjs`);
+  const reverted = { file: "plugins/sample/runner.mjs", test: tests[10] };
+  const plan = { commit, tree, base, tests, reverts: [reverted], edition: "verify" };
+  const shards = partitionPrePrPlan(plan);
+  assert.equal(shards.length, 4);
+  assert.deepEqual(shards.flatMap(shard => shard.tests), tests);
+  assert.deepEqual(shards.flatMap(shard => shard.reverts), [reverted]);
+  assert.ok(shards.find(shard => shard.reverts.length).tests.includes(reverted.test));
+  assert.deepEqual(shards.map(shard => shard.edition), ["verify", undefined, undefined, undefined]);
+  assert.deepEqual(shards[0].tests, []);
+  assert.ok(shards.every(shard => (shard.tests.length + shard.reverts.length) * 90 <= 18 * 60));
+  let active = 0;
+  let peak = 0;
+  const result = await runPrePrShards(plan, 2, async shard => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return { passed: true, batch: { steps: shard.tests.map(file => ({ kind: "test", file, outcome: "pass" })) } };
+  });
+  assert.equal(peak, 2);
+  assert.equal(result.passed, true);
+  assert.deepEqual(result.batch.steps.map(step => step.file), tests);
+});
+
+test("a test failure preserves its assertion window within the batch receipt", () => {
+  const result = batchTestResult("node", { exitCode: 1,
+    stdoutTail: "not ok 1 - expected status\n  ---\n  error: Expected 200, received 500\n  ...\n# pass 0\n# fail 1",
+  });
+  assert.equal(result.outcome, "fail");
+  assert.match(result.failureWindow, /Expected 200, received 500/);
 });
 
 test("timeouts leave unfinished tests without a failed test count", () => {
@@ -141,7 +180,7 @@ test("the batch uses normal fixture permissions, scopes Git trust and returns co
     }, git("rev-parse", "--show-toplevel"));
     assert.deepEqual(report.steps.map(step => [step.kind, step.outcome]), [
       ["checkout", "pass"], ["test", "pass"], ["instruction-words", "pass"], ["restoration", "pass"],
-    ]);
+    ], JSON.stringify(report.steps));
     assert.deepEqual(report.steps[1].counts, { passed: 1, failed: 0, skipped: 0 });
     assert.equal(process.umask(), 0o077);
   } finally { process.umask(previous); }

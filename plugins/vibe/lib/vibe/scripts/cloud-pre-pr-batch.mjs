@@ -2,6 +2,7 @@ import { runLaneGroup, rootSetupGitEnvironment } from "./cloud-validation-host.m
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
 import { isCollectedTestFile, isE2ePath } from "../../../skills/vibe/scripts/test-files.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
+import { readGitInventory } from "./git-inventory.mjs";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -11,16 +12,15 @@ import { userInfo } from "node:os";
 import { pathToFileURL } from "node:url";
 
 const CI = ".github/workflows/ci.yml";
-const BUILDER = "tools/vibe-closedloop-build";
 const WORDS = "plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs";
 export const BATCH_SCRIPT = "plugins/vibe/lib/vibe/scripts/cloud-pre-pr-batch.mjs";
 export const BATCH_LANE = "pre-pr-batch";
 export const BATCH_MARKER = { name: "pre-pr-batch", start: "VIBE_PRE_PR_BEGIN", end: "VIBE_PRE_PR_END" };
 export const BATCH_PATCH_MARKER = { name: "edition-patch", start: "VIBE_EDITION_PATCH_BEGIN", end: "VIBE_EDITION_PATCH_END" };
-const EDITION = "plugins/vibe-closedloop";
 const SHA = /^[a-f0-9]{40}$/;
 const MAX_FILES = 250;
-const LANE_SIZE = 12;
+const FILES_PER_SHARD = 12;
+const SHARD_RUN_BUDGET_SECONDS = 18 * 60;
 const LANE_MS = 360_000;
 const BATCH_MS = 23 * 60_000;
 const SAFE = /^(?:[\w.-]+\/)*[\w.-]+$/;
@@ -36,21 +36,79 @@ export function prePrRequest(request, { tree, tracked, baseExists }) {
   if (!batch || typeof batch !== "object" || Array.isArray(batch) || !SHA.test(request.commit ?? "") ||
       !SHA.test(batch.tree ?? "") || tree !== batch.tree) return unsupported("Name the candidate commit and its exact Git tree.");
   if (["account", "user", "laneUser", "uid", "gid", "install", "env", "envValues", "lanes", "laneSource", "cloudProof"]
-      .some(key => Object.hasOwn(request, key)) || Object.keys(batch).some(key => !["tree", "base", "tests", "reverts", "edition"].includes(key))) {
+      .some(key => Object.hasOwn(request, key)) || Object.keys(batch).some(key => !["tree", "base", "tests", "reverts", "edition", "shard"].includes(key))) {
     return unsupported("Use the environment's probed validation account and the committed CI installs. Supply only batch fields.");
   }
   if (!batch.base || !/^[\w.-]{1,40}$/.test(batch.base.release ?? "") || !SHA.test(batch.base.commit ?? "") ||
       !baseExists || batch.base.commit === request.commit) return unsupported("Name a base release and its locally available commit.");
   if (![undefined, "verify", "prepare"].includes(batch.edition)) return unsupported("Edition must be verify or prepare.");
-  const { tests, reverts = [] } = batch;
-  if (!Array.isArray(tests) || tests.length > MAX_FILES || (!tests.length && batch.edition !== "prepare") ||
+  const { tests, reverts = [], shard } = batch;
+  if (shard && (!Number.isInteger(shard.index) || !Number.isInteger(shard.total) ||
+      shard.index < 0 || shard.index >= shard.total || shard.total < 2)) return unsupported("Invalid hosted shard identity.");
+  if (!Array.isArray(tests) || tests.length > MAX_FILES || (!tests.length && batch.edition !== "prepare" && shard?.index !== 0) ||
       tests.some(file => !testFile(file) || !tracked.has(file) || !batchTestRoute(file))) {
     return unsupported("Supply supported, committed test files only, within the batch file limit.");
   }
   if (!Array.isArray(reverts) || reverts.length > 40 || reverts.some(pair => !pair || !tracked.has(pair.file) ||
       !SAFE.test(pair.file) || pair.file === pair.test || !tests.includes(pair.test) ||
       Object.keys(pair).some(key => !["file", "test"].includes(key)))) return unsupported("Each revert needs a tracked path and one selected test.");
-  return { plan: { commit: request.commit, tree, base: batch.base, tests: [...new Set(tests)].sort(), reverts, edition: batch.edition } };
+  return { plan: { commit: request.commit, tree, base: batch.base, tests: [...new Set(tests)].sort(), reverts, edition: batch.edition, ...(shard ? { shard } : {}) } };
+}
+
+/**
+ * Keep CI installs with their owning files. Budget the recorded regression tests
+ * and their reverts together so a shard always sees its own passing baseline.
+ */
+export function partitionPrePrPlan(plan) {
+  const parts = [];
+  const routes = Map.groupBy(plan.tests, file => JSON.stringify(batchTestRoute(file)));
+  for (const [key, files] of routes) {
+    const route = JSON.parse(key);
+    const seconds = { node: 90, python: 30, benchmark: 120, vitest: 120 }[route.key];
+    let part = { tests: [], reverts: [] };
+    let weight = 0;
+    for (const file of files) {
+      const reverts = plan.reverts.filter(pair => pair.test === file);
+      const cost = seconds * (1 + reverts.length);
+      if (part.tests.length && (part.tests.length >= FILES_PER_SHARD || weight + cost > SHARD_RUN_BUDGET_SECONDS)) {
+        parts.push(part);
+        part = { tests: [], reverts: [] };
+        weight = 0;
+      }
+      part.tests.push(file);
+      part.reverts.push(...reverts);
+      weight += cost;
+    }
+    if (part.tests.length) parts.push(part);
+  }
+  if (parts.length < 2) return [plan];
+  // Edition and size evidence do not compete with the test runs for their wall budget.
+  parts.unshift({ tests: [], reverts: [] });
+  return parts.map((part, index) => ({
+    ...plan, ...part, edition: index === 0 ? plan.edition : undefined,
+    shard: { index, total: parts.length },
+  }));
+}
+
+/** Use the provisioned pool concurrently and retain every member's receipt in plan order. */
+export async function runPrePrShards(plan, concurrency, execute) {
+  const shards = partitionPrePrPlan(plan);
+  const ordered = new Array(shards.length);
+  const pending = shards.entries();
+  const workers = Array.from({ length: Math.min(shards.length, concurrency) }, async () => {
+    for (const [index, shard] of pending) {
+      try { ordered[index] = await execute(shard); }
+      catch (error) { ordered[index] = { passed: false, firstError: redactSecrets(error.message).slice(0, 1500) }; }
+    }
+  });
+  await Promise.all(workers);
+  return {
+    passed: ordered.every(result => result.passed && result.batch),
+    commit: plan.commit, shards: ordered,
+    batch: { commit: plan.commit, tree: plan.tree, base: plan.base,
+      steps: ordered.flatMap((result, index) => result.batch?.steps.map(step => ({ shard: index + 1, ...step })) ??
+        [{ shard: index + 1, kind: "shard", outcome: "unrun", firstError: result.firstError ?? result.advisory ?? "Hosted shard receipt unavailable." }]) },
+  };
 }
 
 /** Keep the launch payload bounded by sending only compressed, immutable plan data. */
@@ -67,7 +125,8 @@ export function readPrePrReceipt(stream, plan) {
     if (begin < 0 || rows[begin + 2] !== BATCH_MARKER.end) return null;
     const receipt = JSON.parse(rows[begin + 1]);
     return receipt.commit === plan.commit && receipt.tree === plan.tree &&
-      receipt.base.commit === plan.base.commit && receipt.base.release === plan.base.release ? receipt : null;
+      receipt.base.commit === plan.base.commit && receipt.base.release === plan.base.release &&
+      receipt.shard?.index === plan.shard?.index && receipt.shard?.total === plan.shard?.total ? receipt : null;
   } catch { return null; }
 }
 
@@ -99,6 +158,15 @@ export function batchInstalls(ci, { job, tool }) {
   });
 }
 
+/** Resolve the published plugin root and its builder from the committed CI matrix. */
+export function batchEdition(ci) {
+  const entries = workflowLaneDefinitions(ci).filter(({ job, matrix }) =>
+    job === "tools-ts" && /^plugins\/[\w.-]+$/.test(matrix.dist ?? "") && /^[\w.-]+-build$/.test(matrix.tool ?? ""));
+  if (entries.length !== 1) return null;
+  const { matrix: { tool, dist } } = entries[0];
+  return { job: entries[0].job, tool, dist, directory: "tools/" + tool };
+}
+
 /** Keep timeout and setup states separate from completed test results. */
 export function batchTestResult(key, result) {
   const text = result.stdoutTail ?? "";
@@ -118,12 +186,14 @@ export function batchTestResult(key, result) {
       Object.assign(counts, { passed: json.numPassedTests ?? 0, failed: json.numFailedTests ?? 0, skipped: json.numPendingTests ?? 0 });
     } catch { /* The setup error remains in stderr. */ }
   }
-  const first = (stderr + "\n" + text).split(/\r?\n/).find(line =>
-    /\b(?:Error|Exception|ERROR|FAILED)\b|^not ok\b/.test(line));
+  const lines = (stderr + "\n" + text).split(/\r?\n/);
+  const failure = lines.findIndex(line => /^(?:E\s+|not ok\b)|\b(?:[A-Za-z]*Error|Exception|ERROR|FAILED)\b/.test(line));
+  const first = lines[failure];
   const outcome = result.exitCode === 0 && counts.passed > 0 ? "pass"
     : counts.failed > 0 ? "fail" : "setup-error";
   return { outcome, counts, ...(outcome !== "pass" ? { firstError: redactSecrets(first ?? result.diagnosis ??
-    "test process produced no result").slice(0, 500) || "test process produced no result" } : {}) };
+    "test process produced no result").slice(0, 500) || "test process produced no result",
+    ...(failure < 0 ? {} : { failureWindow: redactSecrets(lines.slice(Math.max(0, failure - 2), failure + 18).join("\n")).slice(0, 2000) }) } : {}) };
 }
 
 /** Reverts operate on one path in the disposable checkout and always restore that path. */
@@ -168,12 +238,18 @@ export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
   const started = now();
   const deadline = started + BATCH_MS;
   const initialMask = process.umask(0o022);
-  const env = rootSetupGitEnvironment(process.env, root);
+  // A nested Node suite must report as its own test run, including when the batch is itself under test.
+  const { NODE_TEST_CONTEXT: _parentTest, ...standalone } = process.env;
+  const env = rootSetupGitEnvironment(standalone, root);
   const gitBytes = args => execFileSync("git", ["--literal-pathspecs", ...args],
     { cwd: root, env, encoding: "utf8", timeout: 30_000, maxBuffer: 8 * 1024 * 1024 });
   const git = args => gitBytes(args).trimEnd();
   const read = file => gitBytes(["show", `${plan.commit}:${file}`]);
-  const receipt = { commit: plan.commit, tree: plan.tree, base: plan.base, account: userInfo().username, steps: [] };
+  const untracked = directory => readGitInventory(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", directory], {
+    run: (binary, argv, { encoding, timeoutMs, maxBuffer }) =>
+      execFileSync(binary, argv, { env, encoding, timeout: timeoutMs, maxBuffer }),
+  }).split("\0").filter(Boolean);
+  const receipt = { commit: plan.commit, tree: plan.tree, base: plan.base, account: userInfo().username, ...(plan.shard ? { shard: plan.shard } : {}), steps: [] };
   const section = (marker, data) => process.stdout.write(`${marker.start}\n${data}\n${marker.end}\n`);
   let patch;
   const record = (step, action) => {
@@ -216,31 +292,33 @@ export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
       return ok;
     };
     if (plan.edition) record({ kind: "edition", mode: plan.edition }, () => {
-      if (!install({ job: "tools-ts", tool: "vibe-closedloop-build" })) return { outcome: "unrun", firstError: "edition install did not finish" };
-      const before = git(["ls-files", "--others", "--exclude-standard", "--", EDITION]);
-      if (before) return setupError("generated edition has untracked paths before regeneration");
+      const edition = batchEdition(ci);
+      if (!edition) return setupError("the CI matrix does not identify one edition builder");
+      if (!install(edition)) return { outcome: "unrun", firstError: "edition install did not finish" };
+      const before = untracked(edition.dist);
+      if (before.length) return setupError("generated edition has untracked paths before regeneration");
       try {
-        const build = command(["npm", "run", "build"], BUILDER);
+        const build = command(["npm", "run", "build"], edition.directory);
         if (build.outcome !== "pass") return build;
-        const newFiles = git(["ls-files", "--others", "--exclude-standard", "--", EDITION]);
-        const diff = gitBytes(["diff", "--binary", "HEAD", "--", EDITION]);
+        const newFiles = untracked(edition.dist);
+        const diff = gitBytes(["diff", "--binary", "HEAD", "--", edition.dist]);
         if (plan.edition === "prepare") {
-          if (newFiles) {
+          if (newFiles.length) {
             // Include additions in the patch without retaining modifications to the index.
-            const added = newFiles.split("\n");
+            const added = newFiles;
             git(["add", "-N", "--", ...added]);
-            try { patch = gitBytes(["diff", "--binary", "HEAD", "--", EDITION]); }
+            try { patch = gitBytes(["diff", "--binary", "HEAD", "--", edition.dist]); }
             finally { git(["reset", "--quiet", "HEAD", "--", ...added]); }
           } else patch = diff;
         }
-        const changed = Boolean(newFiles || diff);
+        const changed = Boolean(newFiles.length || diff);
         return changed && plan.edition === "verify"
           ? { outcome: "drift", changed, firstError: "generated edition differs from the bound tree" }
           : { outcome: "pass", changed };
       } finally {
-        git(["restore", "--source=HEAD", "--worktree", "--", EDITION]);
-        const generated = git(["ls-files", "--others", "--exclude-standard", "--", EDITION]);
-        if (generated) git(["clean", "-f", "--", ...generated.split("\n")]);
+        git(["restore", "--source=HEAD", "--worktree", "--", edition.dist]);
+        const generated = untracked(edition.dist);
+        if (generated.length) git(["clean", "-f", "--", ...generated]);
       }
     });
     const groups = Map.groupBy(plan.tests, file => JSON.stringify(batchTestRoute(file)));
@@ -252,22 +330,17 @@ export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
     for (const [route, files] of groups) {
       const owner = JSON.parse(route);
       const installed = install(owner);
-      for (let index = 0; index < files.length; index += LANE_SIZE) {
-        const selected = files.slice(index, index + LANE_SIZE);
-        const lane = owner.directory + ":" + owner.key + ":" + (1 + index / LANE_SIZE);
-        const until = Math.min(deadline, now() + LANE_MS);
-        for (const file of selected) {
-          const row = record({ kind: "test", lane, file }, () => !installed
-            ? { outcome: "unrun", firstError: "required CI installs did not finish" } : now() >= until
-              ? { outcome: "timeout", counts: {}, firstError: "lane budget exhausted before execution" } : execute(file, until));
-          results.set(file, row.outcome);
-        }
+      const lane = owner.directory + ":" + owner.key;
+      for (const file of files) {
+        const row = record({ kind: "test", lane, file }, () => !installed
+          ? { outcome: "unrun", firstError: "required CI installs did not finish" } : execute(file, deadline));
+        results.set(file, row.outcome);
       }
     }
     for (const pair of plan.reverts) record({ kind: "revert", ...pair }, () => results.get(pair.test) !== "pass"
       ? { outcome: "unrun", firstError: "test must pass on the candidate before reverting its file" }
       : criterionRevert(pair, plan.base.commit, plan.commit, git, file => execute(file, deadline)));
-    if (plan.edition !== "prepare" || plan.tests.length) record({ kind: "instruction-words" }, () => {
+    if ((!plan.shard || plan.shard.index === 0) && (plan.edition !== "prepare" || plan.tests.length)) record({ kind: "instruction-words" }, () => {
       const report = run(["node", WORDS, "--base", plan.base.commit, "--head", plan.commit], ".");
       const match = /^added (\d+) removed (\d+) net (-?\d+)$/m.exec(report.stdoutTail ?? "");
       if (!match || report.exitCode) return { outcome: "setup-error", firstError: redactSecrets(report.stderrTail || "instruction words unavailable").split("\n")[0] };
