@@ -174,11 +174,12 @@ function sections(text, lines, visible) {
 }
 
 /** Read discoverable rulings and separate unclassified candidates, with 1-based opening lines and original text. */
-export function parseRulingRecords(text, { operator, speakers = rulingSpeakers([text], operator) } = {}) {
+export function parseRulingRecords(text, { operator, speakers = rulingSpeakers([text], operator), includeDate = false } = {}) {
   const lines = text.split(/\r\n|\n|\r/);
   const visible = new Set(Array.from(visibleRulingLines(text), ([index]) => index));
   const headings = sections(text, lines, visible);
-  const entries = new Map(), dates = [];
+  const entries = new Map(), dates = [], datesByLine = new Map();
+  const recordDate = index => includeDate && datesByLine.has(index) ? { date: datesByLine.get(index) } : {};
   let headingEnd = 0;
   for (const [index, line] of lines.entries()) {
     while (dates.length && dates.at(-1).end <= index) dates.pop();
@@ -188,6 +189,11 @@ export function parseRulingRecords(text, { operator, speakers = rulingSpeakers([
       heading.dateDivider = dateOnly(heading.title);
       heading.parsed = entryHeader(heading.title, { heading: true, inheritedDate: dates.length > 0, speakers });
       if (heading.dateDivider) dates.push(heading);
+    }
+    if (includeDate && visible.has(index)) {
+      const date = /\b\d{4}-\d{2}-\d{2}\b/.exec(splitHeader(line.replace(ITEM, "")).header)?.[0]
+        ?? /\b\d{4}-\d{2}-\d{2}\b/.exec(dates.at(-1)?.title ?? "")?.[0];
+      if (date) datesByLine.set(index, date);
     }
     if (!visible.has(index) || index < headingEnd) continue;
     const quoted = quoteLine(line);
@@ -228,7 +234,7 @@ export function parseRulingRecords(text, { operator, speakers = rulingSpeakers([
       if (kind === "operational") {
         open.push(section);
       } else if (!divider && (kind === "ruling" || candidate)) {
-        const record = { line: index + 1, text: "", decision: "", metadataLine: lines[section.body] };
+        const record = { line: index + 1, text: "", decision: "", metadataLine: lines[section.body], ...recordDate(index) };
         const owner = { ...section, kind, record, content: [], search: [], start: index };
         sectionsToFinish.push(owner);
         open.push(owner);
@@ -240,7 +246,7 @@ export function parseRulingRecords(text, { operator, speakers = rulingSpeakers([
     if (entry && (entry.kind !== "unread" || parent?.kind !== "ruling")) {
       quoteCandidate = undefined;
       const record = { line: index + 1, text: line.trim() };
-      if (entry.kind === "ruling") records.push({ ...record, decision: entry.decision, metadataLine: lines[index + 1] });
+      if (entry.kind === "ruling") records.push({ ...record, decision: entry.decision, metadataLine: lines[index + 1], ...recordDate(index) });
       else if (entry.kind === "unread") {
         unread.push(record);
         if (quoted.depth) quoteCandidate = record;

@@ -2,14 +2,16 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import test from "node:test";
 import { mergeProblem } from "../../../hooks/merge-guard.mjs";
 import { recordWriterApprovalClaims } from "../../../hooks/questions-desk-stop.mjs";
 import { pushExpectationAdvice } from "../../../hooks/pre-tool-use.mjs";
-import { advisePushExpectations, approvalClaimWarnings, pushExpectationEvidence, testExpectationEvidence } from "./test-expectation-evidence.mjs";
+import { advisePushExpectations, approvalClaimWarnings, expectationRulings, pushExpectationEvidence, pushPullRequest, pushReviewEvidence, testExpectationEvidence } from "./test-expectation-evidence.mjs";
 
 const file = "restore.integration.test.ts";
+const sessions = new URL("../../../skills/vibe/scripts/vibe-sessions.mjs", import.meta.url);
 // The three expectation changes from PR #10722, 72ade9249b vs parent 5f65b834.
 const before = [
   'expect(() => restored.requireReady()).toThrow("replay has not completed");',
@@ -70,6 +72,13 @@ test("ISS-16038 reports expectation inversions inside a main merge and every mer
     ["implementation.mjs", 1, true], [file, 1, true], [file, 5, true], [file, 7, true],
   ]);
   assert.deepEqual(evidence.approvalClaims.map(row => row.line), [1]);
+  git("update-ref", "refs/remotes/origin/main", base);
+  const review = pushReviewEvidence(dir, { base, head }, { advisory: () => {} });
+  assert.deepEqual(review.mergeResolutionReview, evidence.mergeHunks);
+  const command = execFileSync(process.execPath, [fileURLToPath(sessions), "push-expectations", "--worktree", dir], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  });
+  assert.deepEqual(JSON.parse(command).mergeResolutionReview, evidence.mergeHunks);
   const routed = [];
   const notes = advisePushExpectations(dir, { base, head }, { inspect: () => evidence, advisory: row => routed.push(row) });
   assert.deepEqual(routed.filter(row => row.code === "MERGE_RESOLUTION_REVIEW").map(row => row.found),
@@ -136,6 +145,9 @@ test("only cited human behavior claims and the existing nonbinding push report p
       return ["route the merge hunk to an independent read-only reviewer"];
     });
   assert.deepEqual(advisory, { context: "route the merge hunk to an independent read-only reviewer" });
+  const redirected = pushExpectationAdvice({ cwd: "/repo", tool_input: { command: "git push origin HEAD:refs/heads/writer" } },
+    (_worktree, ref) => [JSON.stringify(ref)]);
+  assert.deepEqual(redirected, { context: '{"head":"HEAD","branch":"writer"}' });
 });
 
 test("the stop-hook provenance check records an advisory even when no question is pending", () => {
@@ -144,4 +156,43 @@ test("the stop-hook provenance check records an advisory even when no question i
   assert.equal(recordWriterApprovalClaims(event, { active: () => true, advisory: note => notes.push(note) }), undefined);
   assert.deepEqual(notes.map(note => note.code), ["UNSOURCED_BEHAVIOR_CLAIM"]);
   assert.doesNotThrow(() => recordWriterApprovalClaims(event, { active: () => true, advisory: () => { throw new Error("cannot record"); } }));
+});
+
+test("push advice uses the open pull request base even when main already has the changed expectation", t => {
+  const { dir, git, put, commit, initial } = fixture(t);
+  put(file, after.join("\n") + "\n");
+  const head = commit("Change expectations on the pushed branch");
+  git("update-ref", "refs/remotes/origin/main", head);
+  git("update-ref", "refs/remotes/origin/vibe/fixture", initial);
+  const body = "Test expectation source: " + file + ":1 — ISS-55 AC-2";
+  const findPullRequest = (worktree, options) => pushPullRequest(worktree, options, () => ({
+    kind: "github",
+    pullRequest(branch) {
+      assert.equal(branch, "vibe/fixture");
+      return { state: "OPEN", headRefName: branch, baseRefOid: initial, body };
+    },
+  }));
+  const notes = advisePushExpectations(dir, { head: "vibe/fixture" }, { findPullRequest, advisory: () => {} });
+  assert.ok(notes.some(note => note.includes(file + ":1 changed-expectation — ISS-55 AC-2")));
+  assert.ok(notes.some(note => note.includes(file + ":5 changed-expectation — unsourced")));
+});
+
+test("a matcher chain and a Python assertion can change on a continuation line", t => {
+  const { dir, put, commit } = fixture(t);
+  put("chain.test.mjs", "expect(value)\n  .toBe(1);\n");
+  put("test_chain.py", "def test_value():\n    assert value == (\n        1\n    )\n");
+  const base = commit("Write chained expectations");
+  put("chain.test.mjs", "expect(value)\n  .toBe(2);\n");
+  put("test_chain.py", "def test_value():\n    assert value == (\n        2\n    )\n");
+  const head = commit("Change continuation lines");
+  assert.deepEqual(pushExpectationEvidence(dir, { base, head }).changes.map(({ path, line }) => [path, line]), [
+    ["chain.test.mjs", 2], ["test_chain.py", 3],
+  ]);
+});
+
+test("ruling citations can use the date heading of a recorded human decision", () => {
+  const rulings = expectationRulings(null, () => ["## 2026-12-16\n\n- Ruling (operator): retain the gate until verified"]);
+  assert.deepEqual(rulings.map(row => row.date), ["2026-12-16"]);
+  assert.deepEqual(approvalClaimWarnings('The gate behavior was explicitly approved. Ruling 2026-12-16 "retain the gate"', rulings), []);
+  assert.equal(approvalClaimWarnings("The operator explicitly approved the gate change.", rulings).length, 1);
 });

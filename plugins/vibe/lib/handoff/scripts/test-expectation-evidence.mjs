@@ -4,6 +4,7 @@ import { isCollectedTestFile, isTestFile } from "../../../skills/vibe/scripts/te
 import { comparisonRef } from "../../vibe/scripts/fetched-default.mjs";
 import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
 import { git } from "../../vibe/scripts/session-record.mjs";
+import { codeHost } from "../../vibe/scripts/code-host.mjs";
 import { proseLines } from "../../../shared/markdown-lines.mjs";
 import { parseRulingRecords } from "../../fleet-orchestrator/scripts/ruling-records.mjs";
 import { settlementSources } from "../../../skills/handoff/scripts/ruling-evidence.mjs";
@@ -14,19 +15,17 @@ const CHANGE_SOURCE = /^\s*(?:-\s*)?Test expectation source:\s*(?:`([^`]+)`|(\S+
 const BEHAVIOR = "(?:behavior|contract|requirement|semantics|policy|decision)";
 const HUMAN = "(?:operator|human|user|person|requester)";
 const DECISION = "(?:approved|ruled|decided)";
+const MODIFIER = "(?:[a-z]+ly ){0,2}";
 const HUMAN_CLAIM = new RegExp([
   `\\b${DECISION} (?:[\\w-]+ ){0,4}${BEHAVIOR}\\b`,
-  `\\b${HUMAN} (?:has |had )?${DECISION}\\b`,
+  `\\b${HUMAN} (?:has |had )?${MODIFIER}${DECISION}\\b`,
   `\\b${DECISION} by (?:the )?${HUMAN}\\b`,
-  `\\b${BEHAVIOR} (?:is |was |has been )?${DECISION}\\b`,
+  `\\b${BEHAVIOR} (?:is |was |has been )?${MODIFIER}${DECISION}\\b`,
 ].join("|"), "i");
 
 /** Load dated decisions from the existing session and program ruling records. */
-export function expectationRulings(worktree) {
-  try {
-    return settlementSources(worktree).filter(Boolean).flatMap(text => parseRulingRecords(text).records)
-      .map(row => ({ ...row, date: /\b\d{4}-\d{2}-\d{2}\b/.exec(row.text.split("\n", 1)[0])?.[0] }));
-  }
+export function expectationRulings(worktree, read = settlementSources) {
+  try { return read(worktree).filter(Boolean).flatMap(text => parseRulingRecords(text, { includeDate: true }).records); }
   catch { return []; }
 }
 
@@ -102,8 +101,42 @@ export function pushExpectationEvidence(worktree, { base, head = "HEAD", report 
   };
 }
 
+/** Find the open PR for the branch that will receive the push, before its head changes. */
+export function pushPullRequest(worktree, { head = "HEAD", branch } = {}, hostFactory = codeHost) {
+  const branchName = branch ?? (head === "HEAD" ? git(worktree, ["branch", "--show-current"]) : head.replace(/^refs\/heads\//, ""));
+  if (!branchName || /^[a-f0-9]{40}$/.test(branchName) || branchName.startsWith("-")) return null;
+  let remoteHead;
+  try { remoteHead = git(worktree, ["rev-parse", "--verify", "refs/remotes/origin/" + branchName], { timeout: 2_000 }); }
+  catch { return null; }
+  const host = hostFactory({ worktree, deadline: Date.now() + 3_000, runGh: (args, { cwd }) => execFileSync("gh", args, {
+    cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 3_000,
+  }) });
+  if (host.kind === "bitbucket") return host.findOpenPullRequest(branchName, remoteHead);
+  try {
+    const pr = host.pullRequest(branchName, "state,headRefName,baseRefOid,body");
+    return pr.state === "OPEN" && pr.headRefName === branchName ? pr : null;
+  } catch (error) {
+    if (/no pull requests found/i.test(error.stderr ?? "")) return null;
+    throw error;
+  }
+}
+
+/** Return review inputs to the owning publisher before it calls push. */
+export function pushReviewEvidence(worktree, options, dependencies = {}) {
+  let mergeResolutionReview;
+  const testExpectationAdvisories = advisePushExpectations(worktree, options, {
+    ...dependencies, onEvidence: ({ mergeHunks }) => { mergeResolutionReview = mergeHunks.filter(row => row.review); },
+  });
+  return {
+    ...(testExpectationAdvisories.length ? { testExpectationAdvisories } : {}),
+    ...(mergeResolutionReview?.length ? { mergeResolutionReview } : {}),
+  };
+}
+
 /** Push preparation stays advisory, while preserving actionable findings for the writer and independent reviewer. */
-export function advisePushExpectations(worktree, options, { inspect = pushExpectationEvidence, advisory = policyAdvisory } = {}) {
+export function advisePushExpectations(worktree, options = {}, {
+  inspect = pushExpectationEvidence, advisory = policyAdvisory, findPullRequest = pushPullRequest, onEvidence,
+} = {}) {
   const notes = [];
   const warn = (code, found, suggest) => {
     notes.push(`${found}. ${suggest}.`);
@@ -111,7 +144,19 @@ export function advisePushExpectations(worktree, options, { inspect = pushExpect
     catch { /* Advisory delivery cannot prevent a push. */ }
   };
   let evidence;
-  try { evidence = inspect(worktree, { rulings: expectationRulings(worktree), ...options }); }
+  let pr;
+  if (!options.base) {
+    try { pr = findPullRequest(worktree, options); }
+    catch {
+      warn("TEST_EXPECTATION_PR_BASE_UNAVAILABLE", "Could not look up the open pull request base",
+        "Verify the comparison base before relying on this report");
+    }
+  }
+  try {
+    evidence = inspect(worktree, { rulings: expectationRulings(worktree), ...options,
+      base: options.base ?? pr?.baseRefOid, report: [options.report, pr?.body].filter(Boolean).join("\n") });
+    onEvidence?.(evidence);
+  }
   catch (error) {
     warn("TEST_EXPECTATION_EVIDENCE_UNAVAILABLE", String(error.message).split("\n")[0], "Check the PR base and pushed commit, then rerun the evidence check");
     return notes;

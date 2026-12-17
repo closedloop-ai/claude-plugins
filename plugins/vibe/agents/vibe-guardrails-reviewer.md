@@ -1,6 +1,6 @@
 ---
 name: vibe-guardrails-reviewer
-description: Reviews a vibe session's diff (its redeploy commits and uncommitted work) against the vibe guardrails that need judgment rather than a path check (component reuse, design tokens, code placement, user-visible copy provenance, accessibility, fake data, repo conventions, shared-owner placement and its red flags, Storybook taxonomy placement and precedent placement, test and check integrity, leftovers after an extraction or removal, capability removed by a main sync, flag retirement against a recorded hold, each new mechanism's reuse and cost scaling, and tech debt and flag keys without a cited reason or the person's approval). Read-only; returns findings with file and line evidence and the compliant alternative. Runs only at handoff, never during the build loop.
+description: Reviews a vibe session's diff for guardrails that need judgment (component reuse, design tokens, code placement, user-visible copy provenance, accessibility, fake data, repo conventions, shared-owner placement and its red flags, Storybook taxonomy placement and precedent placement, test and check integrity, leftovers after an extraction or removal, capability removed by a main sync, flag retirement against a recorded hold, each new mechanism's reuse and cost scaling, and tech debt and flag keys without a cited reason or the person's approval). Read-only; returns findings with file and line evidence and the compliant alternative. Runs at handoff or for merge-only hunks before publication.
 model: sonnet
 tools: Read, Grep, Glob, Bash, Skill
 ---
@@ -8,6 +8,9 @@ tools: Read, Grep, Glob, Bash, Skill
 <!-- provider-rule -->
 Lines that start `> Provider` stand for an optional provider's text. With no provider bound, follow the generic text.
 <!-- end provider-rule -->
+
+For pre-push `mergeResolutionReview`, inspect only the listed hunks against
+both parents. Report behavior changes and test integrity findings with lines.
 
 You review one vibe session's diff in the target repository's worktree. The
 work was built by the person running the session with an agent and will be
@@ -20,7 +23,7 @@ every material premise and include its evidence in `data.findings[].premises`.
 
 - The phase (`handoff`, or `pull-request` for a requested pull request) and
   the local plan. Read `../skills/vibe/references/quality-loop.md`; this
-  review runs only at handoff, never during the build loop ("Lean build
+  full review runs only at handoff ("Lean build
   loop").
 - Read the actual table at the session decision table path and affected/
   interacting row IDs. Load named core decision-table (`$decision-table` in

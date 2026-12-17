@@ -284,6 +284,10 @@ async function run(command) {
       if (values.report !== undefined) throw new MainSyncError("A standalone report cannot establish fleet transport provenance", "NEEDS_CHANGE");
       return { mainSync: runFleetMainSync(await readMainSyncInput(requireOption("worktree")), { fleetDir: requireOption("fleet-dir"),
         owner: requireOption("fleet-owner"), proofWorktree: requireOption("proof-worktree") }) };
+    case "push-expectations": {
+      const { pushReviewEvidence } = await import("../../../lib/handoff/scripts/test-expectation-evidence.mjs");
+      return pushReviewEvidence(requireOption("worktree"));
+    }
     case "main-sync-push": {
       const worktree = requireOption("worktree");
       adviseLateMigrations(worktree);
@@ -314,7 +318,7 @@ async function run(command) {
       return worktreeCommands.discardSession();
     default:
       throw new Error(
-        "Unknown command. Use one of: repo, list, show, new, new-prototype, prototype-result, touch, repair-mode, flag-snapshot, desktop-auth, desktop-launched, desktop-tab, stop, link, dispatch-inputs, main-sync-inputs, main-sync-validate, main-sync-record-remote, main-sync-push, main-sync-share, codex-sessions, claude-sessions, ticket-sections, environment-result, local-fix, story-replacement, frozen-story-move, discard."
+        "Unknown command. Use one of: repo, list, show, new, new-prototype, prototype-result, touch, repair-mode, flag-snapshot, desktop-auth, desktop-launched, desktop-tab, stop, link, dispatch-inputs, main-sync-inputs, main-sync-validate, main-sync-record-remote, push-expectations, main-sync-push, main-sync-share, codex-sessions, claude-sessions, ticket-sections, environment-result, local-fix, story-replacement, frozen-story-move, discard."
       );
   }
 }

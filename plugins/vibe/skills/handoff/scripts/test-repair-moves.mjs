@@ -42,7 +42,7 @@ export function parseDiff(text) {
 const squash = (text) => text.replace(/\s+/g, " ").replace(/,\s*([)\]}])/g, "$1").replace(/\s*([()[\]{},;])\s*/g, "$1").replace(/;$/, "").trim();
 /** What may stand before a `/` that opens a regex literal; after anything else it divides or closes a JSX tag. */
 const REGEX_PREFIX = /(?:^|[([{:;,=!?&|+\-*%^~]|=>|\b(?:return|typeof|void|await|yield))\s*$/;
-const ASSERTION_START = /\b(?:expect|assert[\w.]*)\s*[.(]/g;
+const ASSERTION_START = /\b(?:expect|assert[\w.]*)\s*[.(]|^[ \t]*assert[ \t]+(?=\S)/gm;
 
 /** Where the statement opening at `start` ends; `literals` skips what its comments and regex literals hold. */
 function statementEnd(source, start, literals) {
@@ -61,7 +61,11 @@ function statementEnd(source, start, literals) {
     } else if (char === '"' || char === "'" || char === "`") quote = char;
     else if ("([{".includes(char)) depth += 1;
     else if (")]}".includes(char)) depth -= 1;
-    else if (depth === 0 && (char === ";" || (char === "\n" && /[)\]}]\s*$/.test(source.slice(start, at))))) return at;
+    else if (depth === 0) {
+      if (char === ";") return at;
+      if (char === "\n" && !/^[ \t]*\./.test(source.slice(at + 1))
+          && (/[)\]}]\s*$/.test(source.slice(start, at)) || /^\s*assert[ \t]+\S/.test(source.slice(start, at)))) return at;
+    }
     if (depth < 0) return at;
   }
   return source.length;

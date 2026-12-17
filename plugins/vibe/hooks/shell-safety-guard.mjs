@@ -180,8 +180,12 @@ export function gitPushTargets(words) {
   if (options.some(({ long, short }) => long === "--delete" || long === "--dry-run" || short === "n")) return null;
   const refspecs = options.flatMap(({ operand }) => operand === undefined ? [] : [operand]);
   if (!call.args.some(arg => /^--repo(?:=|$)/.test(arg))) refspecs.shift();
-  const heads = (refspecs.length ? refspecs : ["HEAD"]).map(refspec => refspec.replace(/^\+/, "").split(":", 1)[0]).filter(Boolean);
-  return { directories: call.directories, heads };
+  const refs = (refspecs.length ? refspecs : ["HEAD"]).flatMap(refspec => {
+    const [head, target] = refspec.replace(/^\+/, "").split(":", 2);
+    const branch = target && !/^refs\/(?!heads\/)/.test(target) ? target.replace(/^refs\/heads\//, "") : undefined;
+    return head ? [{ head, ...(branch ? { branch } : {}) }] : [];
+  });
+  return { directories: call.directories, refs };
 }
 
 /** Each of `args` under `grammar`: `{ short }` per short flag of a cluster, `{ long }` per long option, `{ operand }` otherwise; option values are skipped. */

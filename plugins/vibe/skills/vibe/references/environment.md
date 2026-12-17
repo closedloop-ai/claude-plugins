@@ -169,8 +169,8 @@ not silently included or discarded. A clean result needs no extra local commit.
 3. Only the root commits the staged merge/fixes through the existing commit
    script and normal hooks. This ordinary main-sync merge is the one extra
    commit allowed after the reviewed feature commit; it brings in main and is
-   not iteration. Send its reported merge-only test and behavior hunks to
-   independent read-only review before publication. Resume the SAME writer for its exact
+   not iteration. Dispatch the independent read-only reviewer on the commit
+   result's `mergeResolutionReview` entries before publication. Resume the SAME writer for its exact
    source-owned record continuation (`progress`) with the captured
    `mainSyncTransactionId` and root-controlled `publicationPurpose`.
    Run `node <plugin-root>/skills/vibe/scripts/vibe-sessions.mjs main-sync-inputs --worktree "<wt>"`
