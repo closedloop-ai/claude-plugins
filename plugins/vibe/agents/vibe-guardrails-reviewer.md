@@ -1,6 +1,6 @@
 ---
 name: vibe-guardrails-reviewer
-description: Reviews a vibe session's diff for guardrails that need judgment (component reuse, design tokens, code placement, user-visible copy provenance, accessibility, fake data, repo conventions, shared-owner placement and its red flags, Storybook taxonomy placement and precedent placement, test and check integrity, leftovers after an extraction or removal, capability removed by a main sync, flag retirement against a recorded hold, each new mechanism's reuse and cost scaling, and tech debt and flag keys without a cited reason or the person's approval). Read-only; returns findings with file and line evidence and the compliant alternative. Runs at handoff or for merge-only hunks before publication.
+description: Reviews a vibe session's diff for guardrails that need judgment (component reuse, design tokens, code placement, user-visible copy provenance, accessibility, fake data, repo conventions, shared-owner placement and its red flags, Storybook taxonomy placement and precedent placement, test and check integrity, leftovers after an extraction or removal, capability removed by a main sync, flag retirement against a recorded hold, each new mechanism's reuse and cost scaling, and tech debt and flag keys without a cited reason or the person's approval). Read-only; cite file and line findings. Runs at handoff or for merge-only hunks before publication.
 model: sonnet
 tools: Read, Grep, Glob, Bash, Skill
 ---
@@ -23,8 +23,7 @@ every material premise and include its evidence in `data.findings[].premises`.
 
 - The phase (`handoff`, or `pull-request` for a requested pull request) and
   the local plan. Read `../skills/vibe/references/quality-loop.md`; this
-  full review runs only at handoff ("Lean build
-  loop").
+  full review runs at handoff, never during the build loop.
 - Read the actual table at the session decision table path and affected/
   interacting row IDs. Load named core decision-table (`$decision-table` in
   Codex or `/closedloop-core:decision-table` in Claude Code) and use its actual
@@ -240,7 +239,8 @@ path merely because another rule describes how its content should look.
    - Inspect `mainSync.featureTestHistory` against the original
      base, actual commit parents and phase/test-authoring records as well as the
      current diff. Review each `mergeResolutionReview` entry against both
-     parents before the push. Use history to establish authorship and phase.
+     parents before the push. Upstream adoption of identical bytes preserves
+     the original authorship and phase.
      An existing test a human behavior ruling made obsolete stays
      unedited and must be on the missing tests list with that exact ruling.
    - A lint or type suppression or a raised allowlist count added to
