@@ -34,7 +34,11 @@
  * either caller-safe [{name, command}] entries or named [{name}] recipes with
  * laneSource {kind:"github-workflow",path,commit,sha256,base?}; the latter are resolved
  * from the immutable workflow at the requested commit, never from caller shell. The
- * request may also name repository and install
+ * direct database lane accepts databaseSetup {script,run,verdict?} beside command.
+ * The file is a committed shell script. Its exact run line receives the selected
+ * paths; its optional exact full-tier verdict line is left out of the inline run.
+ * Missing setup emits an advisory before submission.
+ * The request may also name repository and install
  * (cloud-repository.mjs resolves them; no repository is named in the plugin). An optional
  * resultArtifact {path,branch} permits one JSON-only child commit so a complete eval result returns without
  * relying on condensed logs. It runs the lanes on the exact commit and refuses any other change or identity.
@@ -87,6 +91,7 @@ import { isManagedWebLane } from "./cloud-validation-container.mjs";
 import { workflowLaneDefinitions, workflowServiceJobs } from "./workflow-lane-definitions.mjs";
 import { serviceWarning } from "./cloud-validation-ci.mjs";
 import { CLOUD_LANE_ROUTED, workflowLaneLimit } from "./cloud-workflow-runner.mjs";
+import { databaseIntegrationWarning } from "./cloud-database-integration.mjs";
 import { connectionLabel, failScript, providerDataOr, sessionBinding } from "./provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { isTransientNetworkError } from "../../../shared/transient-network.mjs";
@@ -1185,8 +1190,12 @@ export function validationLanes(request) {
         suggest: `run it in the remote heavy slot (fleet.sh <orchDir> remote slot heavy); the cloud run stops it at ${limit.minutes} min` });
     }
     const { command, job } = matches[0];
-    const warning = serviceJobs.some(entry => entry.name === job) ? { warning: serviceWarning(source.path, job) } : {};
-    return { name, command, workflow: { path: source.path, commit: source.commit, sha256: source.sha256 }, ...warning };
+    const services = serviceJobs.some(entry => entry.name === job);
+    const warning = services ? { warning: serviceWarning(source.path, job) } : {};
+    const steps = JSON.parse(command).job.steps.flatMap(step => typeof step.run === "string" ? [step.run] : []);
+    const databaseWarning = databaseIntegrationWarning(name, steps, { services });
+    return { name, command, workflow: { path: source.path, commit: source.commit, sha256: source.sha256 },
+      ...warning, ...(databaseWarning ? { databaseWarning } : {}) };
   });
   return { lanes: describeCloudLanes(lanes, { read, commit: request.commit }), laneSource: source };
 }
@@ -2028,6 +2037,11 @@ async function validateCommitResult(request, options) {
     advised.add(key);
     policyAdvisory({ ...advisory, worktree: request.worktree }, { emit: report });
   };
+  for (const { databaseWarning } of lanes) {
+    if (!databaseWarning) continue;
+    advise(databaseWarning);
+    warnings.push(`${databaseWarning.code}: ${databaseWarning.found}. ${databaseWarning.suggest}.`);
+  }
   const admission = () => {
     const host = validationRuntimeAdmission(lanes, { home, env, ledger, currentAccount, tool: request.runtimeTool, advise });
     if (host && !checkedProtocols) {

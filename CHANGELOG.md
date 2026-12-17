@@ -4,6 +4,12 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.175
+
+#### Added
+
+- ISS-16039: Start independent failure-mode test authoring before backend implementation. Cover production entry points with a real database and record which fixes the tests protect.
+
 ### vibe v1.1.173
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 30 words shorter than v1.1.172. The count excludes the generated edition.

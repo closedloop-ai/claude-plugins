@@ -128,6 +128,8 @@ integrates. The ticket writer reviews and integrates returned commits or proof,
 and independent reviewers remain read-only. A helper authors proof tests only
 under existing test-authoring authority or an explicit user test request; the
 normal build and handoff test prohibition below remains in force.
+Vibe dispatches the test-author under its own proof-only role on a separate
+branch with the same isolation and writer integration rules.
 <!-- generic: path-table -->
 The writer edits only the paths the change needs, in the places the
 repository's own layout and `AGENTS.md` files put them: frontend, backend and
