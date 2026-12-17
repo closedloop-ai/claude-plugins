@@ -92,6 +92,41 @@ export function rootSetupGitEnvironment(env, checkout) {
   return { ...env, GIT_CONFIG_COUNT: String(count + 1), [`GIT_CONFIG_KEY_${count}`]: "safe.directory", [`GIT_CONFIG_VALUE_${count}`]: checkout };
 }
 
+/** Apply the same checkout-only Git trust to child commands. */
+export function stepGitEnvironment(env, trusted) {
+  return trusted.reduce((settings, directory) => rootSetupGitEnvironment(settings, directory), env);
+}
+
+/** Persist exact trust in the private actor home because Git clears command env for local upload-pack. */
+export function stageLaneGitTrust(home, ...repositories) {
+  const trusted = repositories.flatMap(directory => [directory, realpathSync(directory)])
+    .flatMap(directory => [directory, path.join(directory, ".git")]);
+  // The blank entry resets any wildcard from the runner's system config.
+  writeFileSync(path.join(home, ".gitconfig"),
+    `[safe]\n\tdirectory =\n${trusted.map(directory => `\tdirectory = ${JSON.stringify(directory)}\n`).join("")}`);
+  return trusted;
+}
+
+const PLAIN_REMOTE = /^(?:(?:https?|git):\/\/|(?:git\+)?ssh:\/\/(?:\w+@)?)(?:[\w.-]+|\[[\da-f:.]+\])(?::\d+)?\/[^@?#\s]*$/i;
+const SCP_REMOTE = /^[\w.+-]+@[\w.-]+:[^@?#]+$/;
+const LOCAL_REMOTE = /^(?:\/(?!\/)|file:\/\/\/(?!\/)|file:\/\/[\w.-]+\/[^@?#]*$)/i;
+
+/** Resolve the lane origin without copying credentials from the host checkout. */
+export function laneOrigin(checkout) {
+  const named = spawnSync("git", ["config", "--get", "remote.origin.url"], { cwd: checkout, encoding: "utf8" });
+  const url = named.status === 0 ? named.stdout.trim() : "", plain = /^(?:git\+)?ssh:\/\/\w+@/i.test(url) ? url : withoutUserinfo(url);
+  if (PLAIN_REMOTE.test(plain) && !/%(?:25)*(?:40|3f|23)/i.test(plain)) return plain;
+  if (SCP_REMOTE.test(url) || LOCAL_REMOTE.test(url)) return url;
+  return !url || /^(?:\/\/|[^/]+:)/.test(url) ? checkout : path.resolve(checkout, url);
+}
+
+/** Let a batch fetch fixture commits beyond the host's shallow checkout. */
+export function stageBatchGit(home, checkout, target) {
+  const configured = execFile("git", ["remote", "set-url", "origin", laneOrigin(checkout)], { cwd: target });
+  if (configured.exitCode !== 0) throw new Error("could not set the pre-PR batch clone's origin");
+  stageLaneGitTrust(home, checkout, target);
+}
+
 /**
  * Standard Git and process environment for the dedicated non-root cloud subprocess. pnpm's home is inside the actor's
  * home, so the pinned pnpm that root setup fetches there is the one every actor command finds.
@@ -1035,7 +1070,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
   // its own copies, because the setup and lane phases share the work directory.
   const actorNetwork = actorNetworkEnvironment(environment, path.join(work, `ca-${randomUUID()}`), actor, asRoot);
   const tools = path.join(work, "portable-uv");
-  if (asRoot && !existsSync(tools) && (/\buv\s/.test(install ?? "") || lanes.some(lane => /^uv\s/.test(lane.command)))) {
+  if (asRoot && !existsSync(tools) && (/\buv\s/.test(install ?? "") || lanes.some(lane => /^uv\s/.test(lane.command) || lane.name === "pre-pr-batch"))) {
     stageUvTools(tools, environment.PATH);
   }
   const laneEnvironment = existsSync(tools) ? { ...environment, PATH: tools + path.delimiter + environment.PATH } : environment;
@@ -1621,6 +1656,11 @@ if (runsAsScript(import.meta.url)) {
         const checkoutHead = clone.exitCode === 0 && execFile("git", ["checkout", "--quiet", "--detach", plan.commit], { cwd: target });
         if (!checkoutHead || checkoutHead.exitCode !== 0) throw new Error("could not materialize the exact commit for a non-root lane");
         chmodSync(directory, 0o711);
+        if (plan.lanes.some(lane => lane.name === "pre-pr-batch")) {
+          const home = path.join(directory, "home");
+          mkdirSync(home, { mode: 0o700 });
+          stageBatchGit(home, checkout, target);
+        }
         const results = runCloudHostPlan({ checkout: target, directory, lanes: hostPhaseLanes(plan, "setup"), leaseDirectory: ports, contract, onLane, onWarning, install: plan.install, deadline });
         writeFileSync(setupResults, JSON.stringify(results), { mode: 0o600 });
         emit("CLOUD_HOST_SETUP_DONE " + JSON.stringify({ lanes: results.length, failed: results.filter((lane) => lane.exitCode !== 0).map((lane) => lane.name) }));

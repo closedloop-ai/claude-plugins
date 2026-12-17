@@ -34,6 +34,7 @@ function extraTree(f, name, branch, { publish = true, detach = false } = {}) {
 }
 
 const merged = (f, worktree, branch, head, extra = {}) => ({ repo: SLUG, number: 77, head, branch, state: 'MERGED', ...extra });
+const githubPull = (number, headRefName, headRefOid, state) => ({ number, headRefName, headRefOid, state, isCrossRepository: false });
 const discover = (f, options) => discoverWorktreeRetirements({ home: f.home, repos: [f.repo], slugOf: () => SLUG, ...options });
 
 test('ISS-15026 AC-2 a stale not-handed-off board row with a merged PR and a clean, idle tree is removed, branch kept', async (t) => {
@@ -60,6 +61,7 @@ test('ISS-15026 AC-2 AC-6 a stale-state tree that is dirty, has a live process c
   await registerFleetWriterRetirements(staleBoard(busy), { home: busy.home, now: 0, readPr: async () => ({ ...busy.pr, state: 'MERGED' }) });
   const keptBusy = await busy.sweep({}, { ...idle, processCwds: () => [4242] });
   assert.deepEqual(keptBusy.removed, []);
+  assert.match(keptBusy.leftover.join('\n'), /session, process or lock remains active/);
   assert.equal(existsSync(busy.worktree), true, 'a live process cwd keeps the tree');
 
   const open = fixture(t);
@@ -172,13 +174,15 @@ test('ISS-15026 AC-5 the far host decides from the primary host\'s verdicts: mer
   const f = fixture(t);
   const done = extraTree(f, 'remote-done', 'r/done');
   const live = extraTree(f, 'remote-live', 'r/live');
-  const board = { writers: { w1: { where: 'remote', repo: SLUG, pr: '77' }, w2: { where: 'local', repo: 'other/repo', pr: '1' } } };
-  const listed = [];
-  const verdicts = await primaryVerdicts(board, { now: 1_000_000, listPrs: async (repo) => {
-    listed.push(repo);
-    return [merged(f, null, 'r/done', done.head), merged(f, null, 'r/live', live.head, { number: 78, state: 'OPEN' })];
-  }, readPr: async () => assert.fail('a listed PR is not read again') });
-  assert.deepEqual(listed, [SLUG], 'only the far host\'s rows are looked up');
+  const requests = { branches: ['r/done', 'r/live'].map((branch) => ({ repo: SLUG, branch })),
+    pulls: [{ repo: SLUG, number: 77 }] };
+  const reply = (doneHead, liveHead) => async (batch) => {
+    assert.deepEqual(batch, requests.branches);
+    return { r0: { pullRequests: { nodes: [githubPull(77, 'r/done', doneHead, 'MERGED')] } },
+      r1: { pullRequests: { nodes: [githubPull(78, 'r/live', liveHead, 'OPEN')] } } };
+  };
+  const verdicts = await primaryVerdicts(requests, { now: 1_000_000, query: reply(done.head, live.head),
+    readPr: async () => assert.fail('a listed PR is not read again') });
   const shipped = JSON.parse(JSON.stringify(verdicts));
   const stale = await discover(f, { maxLookups: 20, ...verdictReaders(shipped, { now: 1_000_000 + VERDICT_MAX_AGE_MS + 1 }) });
   assert.deepEqual(stale.registered, []);
@@ -187,8 +191,7 @@ test('ISS-15026 AC-5 the far host decides from the primary host\'s verdicts: mer
   const g = fixture(t);
   const gDone = extraTree(g, 'remote-done', 'r/done');
   const gLive = extraTree(g, 'remote-live', 'r/live');
-  const fresh = await primaryVerdicts(board, { now: 2_000_000, listPrs: async () => [merged(g, null, 'r/done', gDone.head),
-    merged(g, null, 'r/live', gLive.head, { number: 78, state: 'OPEN' })] });
+  const fresh = await primaryVerdicts(requests, { now: 2_000_000, query: reply(gDone.head, gLive.head) });
   const readers = verdictReaders(JSON.parse(JSON.stringify(fresh)), { now: 2_000_000 + 60_000 });
   const found = await discover(g, { maxLookups: 20, ...readers });
   assert.deepEqual(found.registered, [gDone.worktree]);
@@ -200,14 +203,131 @@ test('ISS-15026 AC-5 the far host decides from the primary host\'s verdicts: mer
 
   const none = verdictReaders(null);
   await assert.rejects(none.readPr(SLUG, 77), /missing or stale/);
-  const failed = verdictReaders({ checkedAt: new Date().toISOString(), repos: { [SLUG]: { error: 'HTTP 403' } }, prs: {}, branches: {} });
-  await assert.rejects(failed.findPr(SLUG, 'r/done'), /could not read closedloop-ai\/symphony-alpha: HTTP 403/);
+  const failed = verdictReaders({ checkedAt: new Date().toISOString(), prs: {}, branches: { [`${SLUG} r/done`]: { error: 'HTTP 403' } } });
+  await assert.rejects(failed.findPr(SLUG, 'r/done'), /could not read branch r\/done of closedloop-ai\/symphony-alpha: HTTP 403/);
+});
+
+/** Exercise the real cleanup CLI against real worktrees and a head-filtered GitHub fixture. */
+function cleanupCli(f, pulls, writers = {}) {
+  const bin = path.join(f.home, 'bin');
+  const orch = path.join(f.home, 'orch');
+  const config = path.join(f.home, '.codex', 'vibe');
+  const requestsFile = path.join(f.home, 'requests.json');
+  const verdictsFile = path.join(f.home, 'verdicts.json');
+  const ghCalls = path.join(f.home, 'gh-calls');
+  for (const directory of [bin, orch, config]) mkdirSync(directory, { recursive: true });
+  writeFileSync(path.join(config, 'config.json'), JSON.stringify({ repo: f.repo }));
+  writeFileSync(path.join(orch, 'board.json'), JSON.stringify({ writers }));
+  // The actual origin is the fixture's bare repo. Only its identity is replaced.
+  writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nif [ "$3 $4 $5" = "remote get-url origin" ]; then\n'
+    + `  printf '%s\\n' 'https://github.com/${SLUG}.git'\nelse\n  PATH=\${PATH#*:} exec git "$@"\nfi\n`, { mode: 0o755 });
+  writeFileSync(path.join(bin, 'gh'), `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const pulls = ${JSON.stringify(pulls)};
+fs.appendFileSync(${JSON.stringify(ghCalls)}, JSON.stringify(args) + '\\n');
+const list = (branch, limit) => pulls.filter((pr) => !branch || pr.headRefName === branch).slice(0, limit);
+if (args[0] === 'api' && args[1] === 'graphql') {
+  const data = {};
+  const query = args.find((arg) => arg.startsWith('query='));
+  for (const match of query.matchAll(/(r\\d+): repository[^{}]*\\{\\s*pullRequests\\(first: (\\d+), headRefName: ("[^"]+")\\)/g)) {
+    data[match[1]] = { pullRequests: { nodes: list(JSON.parse(match[3]), Number(match[2])) } };
+  }
+  console.log(JSON.stringify({ data }));
+} else if (args[0] === 'pr' && args[1] === 'list') {
+  console.log(JSON.stringify(list(args.includes('--head') ? args[args.indexOf('--head') + 1] : null,
+    Number(args[args.indexOf('--limit') + 1]))));
+} else if (args[0] === 'api') {
+  const pull = pulls.find((pr) => args[1] === 'repos/${SLUG}/pulls/' + pr.number);
+  if (!pull) process.exit(3);
+  console.log(JSON.stringify({ number: pull.number, base: { repo: { full_name: '${SLUG}' } },
+    head: { sha: pull.headRefOid, ref: pull.headRefName }, state: pull.state === 'OPEN' ? 'open' : 'closed',
+    merged_at: pull.state === 'MERGED' ? '2026-01-01' : null }));
+} else process.exit(2);
+`, { mode: 0o755 });
+  const call = (...args) => {
+    const run = spawnSync(process.execPath, [E2E_LOCK, 'cleanup-sweep', ...args],
+      { cwd: f.repo, encoding: 'utf8', env: { ...process.env, HOME: f.home, PATH: bin + path.delimiter + process.env.PATH } });
+    assert.equal(run.status, 0, run.stderr || String(run.error));
+    return JSON.parse(run.stdout);
+  };
+  const route = (where) => ['--orch-dir', orch, '--where', where];
+  return {
+    sweepLocal: () => call('sweep', ...route('local')),
+    sweepRemote: () => {
+      const requests = call('requests', ...route('remote'));
+      assert.equal(existsSync(ghCalls), false, 'the far host inventories Git without GitHub');
+      writeFileSync(requestsFile, JSON.stringify(requests));
+      const verdicts = call('verdicts', '--requests', requestsFile);
+      writeFileSync(verdictsFile, JSON.stringify(verdicts));
+      const before = readFileSync(ghCalls, 'utf8');
+      const result = call('sweep', ...route('remote'), '--verdicts', verdictsFile);
+      assert.equal(readFileSync(ghCalls, 'utf8'), before, 'only the primary host performs GitHub lookups');
+      return { requests, verdicts, result };
+    },
+  };
+}
+
+test('ISS-16072 AC-1 AC-3 the far sweep retires an old merged PR from a repo with no board row', (t) => {
+  const f = fixture(t);
+  const old = extraTree(f, 'old-merged', 'archive/old', { publish: false });
+  const newer = Array.from({ length: 310 }, (_, index) => githubPull(1000 - index, `new/${index}`, old.head, 'MERGED'));
+  const { requests, verdicts, result } = cleanupCli(f, [...newer, githubPull(13, 'archive/old', old.head, 'MERGED')]).sweepRemote();
+  assert.deepEqual(requests.branches.sort((a, b) => a.branch.localeCompare(b.branch)),
+    [{ repo: SLUG, branch: 'archive/old' }, { repo: SLUG, branch: 'vibe/test' }]);
+  assert.deepEqual(verdicts.branches[`${SLUG} vibe/test`], [], 'a checked branch with zero PRs has a verdict');
+  assert.deepEqual(result.removed, [old.worktree]);
+  assert.equal(existsSync(old.worktree), false);
+});
+
+test('ISS-16072 AC-2 AC-3 the far sweep keeps an open PR and a dirty merged worktree with reasons', (t) => {
+  const f = fixture(t);
+  const open = extraTree(f, 'open', 'keep/open');
+  const dirty = extraTree(f, 'dirty', 'keep/dirty');
+  writeFileSync(path.join(dirty.worktree, 'README.md'), 'edited\n');
+  const { result } = cleanupCli(f, [githubPull(12, 'keep/open', open.head, 'OPEN'),
+    githubPull(13, 'keep/dirty', dirty.head, 'MERGED')]).sweepRemote();
+  assert.deepEqual(result.removed, []);
+  assert.match(result.leftover.join('\n'), /open: PR .*#12 is open/);
+  assert.match(result.leftover.join('\n'), /dirty: worktree has dirty or untracked files/);
+  assert.equal(existsSync(open.worktree), true);
+  assert.equal(existsSync(dirty.worktree), true);
+});
+
+test('ISS-16072 AC-2 AC-4 a full board leaves local removal time and the sweep reports each tree', (t) => {
+  const f = fixture(t);
+  const closed = Array.from({ length: 6 }, (_, index) => ({
+    ...extraTree(f, `closed-${index}`, `done/closed-${index}`, { publish: false }), number: 61 + index,
+  }));
+  const locked = extraTree(f, 'locked', 'keep/locked');
+  const ambiguous = extraTree(f, 'ambiguous', 'keep/ambiguous');
+  git(f.repo, 'worktree', 'lock', locked.worktree);
+  const writers = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`w${index}`, { where: 'remote' }]));
+  const result = cleanupCli(f, [
+    ...closed.map(({ number, head }, index) => githubPull(number, `done/closed-${index}`, head, 'CLOSED')),
+    githubPull(72, 'keep/ambiguous', ambiguous.head, 'MERGED'),
+    githubPull(73, 'keep/ambiguous', ambiguous.head, 'OPEN'),
+  ], writers).sweepLocal();
+  assert.equal(result.removed.length, 4);
+  for (const { worktree, number } of closed) {
+    if (result.removed.includes(worktree)) {
+      assert.equal(existsSync(worktree), false);
+      assert.equal(result.removedReasons[worktree], `PR ${SLUG}#${number} is closed and the worktree is clean and idle`);
+    } else {
+      assert.equal(existsSync(worktree), true);
+      assert.ok(result.leftover.includes(`KEPT ${worktree}: retirement queued for a later pass`));
+    }
+  }
+  assert.match(result.leftover.join('\n'), /locked: locked/);
+  assert.match(result.leftover.join('\n'), /ambiguous: 2 PRs for branch/);
+  assert.match(result.leftover.join('\n'), /vibe-test: no PR for branch/);
+  for (const tree of [locked.worktree, ambiguous.worktree, f.worktree]) assert.equal(existsSync(tree), true);
 });
 
 test('ISS-15026 AC-5 a verdict whose head the tree cannot reach keeps the tree', async (t) => {
   const f = fixture(t);
   const tree = extraTree(f, 'remote-moved', 'r/moved');
-  const readers = verdictReaders({ checkedAt: new Date().toISOString(), repos: { [SLUG]: 'listed' }, prs: {},
+  const readers = verdictReaders({ checkedAt: new Date().toISOString(), prs: {},
     branches: { [`${SLUG} r/moved`]: [merged(f, null, 'r/moved', 'f'.repeat(40))] } });
   const found = await discover(f, { maxLookups: 20, ...readers });
   assert.deepEqual(found.registered, []);

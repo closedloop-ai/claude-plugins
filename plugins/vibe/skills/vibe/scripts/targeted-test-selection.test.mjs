@@ -50,3 +50,43 @@ test("selects actual loads and ignores paths used only as expected values or fix
     files: [doc, reader, mention], changed: [doc], read: file => sources[file],
   }), [{ test: reader, reasons: [`reads path ${doc}`] }]);
 });
+
+test("a ticket identifier added to a fleet test selects the guard that would reject it", () => {
+  const directory = "plugins/vibe/skills/fleet-orchestrator";
+  const changed = directory + "/scripts/fleet.test.mjs";
+  const guard = directory + "/scripts/generic.test.mjs";
+  const source = readFileSync(new URL("../../fleet-orchestrator/scripts/generic.test.mjs", import.meta.url), "utf8");
+  const inputs = {
+    files: [changed, guard],
+    read: file => file === guard ? source : "test('XYZ-123 changes behavior', () => {});",
+  };
+  assert.deepEqual(selectTargetedTests({ ...inputs, changed: [changed] }), [
+    { test: changed, reasons: ["changed test"] },
+    { test: guard, reasons: [`scans directory ${directory}`] },
+  ]);
+  assert.deepEqual(selectTargetedTests({ ...inputs, changed: ["docs/unrelated.md"] }), []);
+});
+
+test("glob and Git directory guards report each matching scope only once", () => {
+  const guard = "tools/guard.test.mjs";
+  const changed = ["plugins/sample/src/a.mjs", "plugins/sample/src/b.mjs", "plugins/sample/src/a.txt", "docs/a.mjs"];
+  const source = [
+    "const owners = ['plugins/sample/src'];",
+    "execFileSync('git', ['ls-files', '-z', '--', ...owners]);",
+    "globSync('plugins/sample/**/*.mjs');",
+  ].join("\n");
+  assert.deepEqual(selectTargetedTests({ files: [guard, ...changed], changed, read: () => source }), [
+    { test: guard, reasons: ["scans directory plugins/sample", "scans directory plugins/sample/src"] },
+  ]);
+  assert.deepEqual(selectTargetedTests({ files: [guard, ...changed], changed: ["docs/a.mjs"], read: () => source }), []);
+});
+
+test("a conventional generic guard follows changed tests in its own project", () => {
+  const changed = "plugins/sample/scripts/example.test.mjs";
+  const guard = "plugins/sample/scripts/generic.test.mjs";
+  const unrelated = "plugins/other/scripts/generic.test.mjs";
+  assert.deepEqual(selectTargetedTests({ files: [changed, guard, unrelated], changed: [changed], read: () => "export {};" }), [
+    { test: changed, reasons: ["changed test"] },
+    { test: guard, reasons: ["test guard for changed tests in plugins/sample"] },
+  ]);
+});

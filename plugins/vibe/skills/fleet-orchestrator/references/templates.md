@@ -70,7 +70,7 @@ Inherited scope: trace every exclusion, deferral, "obsolete" or narrowed criteri
 <!-- end generic: inherited-scope-a -->
 > Provider `tickets` (block `inherited-scope-a` of `fleet/templates.md`)
 Before editing, read the repo docs that own the paths you touch (AGENTS.md files or contributor guide) or the team knowledge base.
-Tests: follow `qa-impact.mjs`. For targeted tests, use `pre-pr-lanes.mjs select-tests` for importers plus path readers. `None` relies on per-push CI.
+Tests: follow `qa-impact.mjs`. For targeted tests, use `pre-pr-lanes.mjs select-tests` for imports, paths and scans. `None` relies on per-push CI.
 Start independent repository selected validation lanes concurrently through assigned heavy slots or medium slots per the skill's tier rule, including non-e2e lanes while e2e runs elsewhere. For queued heavy checks, add `--detach` after the worktree, keep the ID and poll `fleet.sh <orchDir> local|remote slot-status <id>` in a later turn. Ask the orchestrator to move a lane waiting only on load or a full slot to another allowed machine; report the move and obey limits. Run the frozen-render gate directly; it takes its own slot. Never run windowed e2e on the operator's daily machine.
 Record every long-lived QA helper's owner, ticket, PR and ending condition. Reserve its empty Compose project before startup and record exact process and Docker identities when started; the fleet status check reconciles only those recorded resources after the PR merges or closes.
 For a PR-owned stack, set `--ending pr-terminal` at `helpers.mjs start` and run `helpers.mjs resources` with its recorded `--project` after startup to capture every exact resource and creation witness before it can stop.
@@ -110,7 +110,7 @@ Rulings in force: read <orchDir>/rulings.md; the ticket carries the applicable p
 Research the code before changing it, as vibe's repository-intelligence reference says: open pull requests touching the same files, and callers and importers before a shared change.
 <!-- end generic: graph-first -->
 > Provider `graph` (block `graph-first` of `fleet/templates.md`)
-Tests: follow `qa-impact.mjs`. For targeted tests, use `pre-pr-lanes.mjs select-tests` for importers plus path readers. `None` relies on per-push CI.
+Tests: follow `qa-impact.mjs`. For targeted tests, use `pre-pr-lanes.mjs select-tests` for imports, paths and scans. `None` relies on per-push CI.
 Start independent repository selected validation lanes concurrently through assigned heavy slots or medium slots per the skill's tier rule, including non-e2e lanes while e2e runs elsewhere. Ask the orchestrator to move a lane waiting only on load or a full slot to another allowed machine; report the move and obey limits.
 Budget: effort <CODEX_EFFORT>; no computer use (no browser, in-app browser, desktop app UI or screenshots).
 Turn end: only when `node <turn-end-check.mjs on this machine> <orchDir> <you> --worktree <path>` prints `turn-end ok`; a wait on a background step checks its launcher is alive, not only its result file.

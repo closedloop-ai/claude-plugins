@@ -16,15 +16,17 @@ import { existsSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { capturedJson } from './captured-json.mjs';
-import { currentPr, hasRetirementRecord, registerWorktreeRetirement } from './owned-cleanup.mjs';
+import { currentPr, hasRetirementRecord, pendingWorktreePulls, registerWorktreeRetirement } from './owned-cleanup.mjs';
 import { cleanupDir, regularJson, writeAtomic } from './owned-state.mjs';
+import { githubRepository } from './github-remote.mjs';
+import { readVibeUserConfig } from './vibe-user-config.mjs';
 
 export const CreationKind = Object.freeze({ Proof: 'proof', QaMain: 'qa-main', LaneRun: 'lane-run', Takeover: 'takeover', Scratch: 'scratch', Writer: 'writer' });
 export const VERDICT_MAX_AGE_MS = 30 * 60_000;
 const KEPT_BACKOFF_MS = 30 * 60_000;
 const MAX_LOOKUPS = 8;
 const PR_REF = /^([\w.-]+\/[\w.-]+)#(\d+)$/;
-const GITHUB_REMOTE = /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/;
+const BRANCH_BATCH = 25;
 
 const createdDir = (home) => path.join(cleanupDir(home), 'created');
 const discoveryFile = (home) => path.join(cleanupDir(home), 'discovery.json');
@@ -92,9 +94,9 @@ export function listWorktrees(repo, options) {
 
 /** The GitHub `owner/repo` of `repo`'s origin; throws when it is not a GitHub remote. */
 export function originSlug(repo, options) {
-  const match = GITHUB_REMOTE.exec(git(repo, ['remote', 'get-url', 'origin'], options));
-  if (!match) throw new Error('origin is not a GitHub repository');
-  return match[1];
+  const slug = githubRepository(git(repo, ['remote', 'get-url', 'origin'], options));
+  if (!slug) throw new Error('origin is not a GitHub repository');
+  return slug;
 }
 
 /** Every PR GitHub lists for `branch` in `repo`, any state. Throws when gh cannot answer: a failed lookup is never "no PR". */
@@ -104,13 +106,12 @@ export function branchPrs(repo, branch, { timeoutMs = 30_000 } = {}) {
   { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: Math.min(30_000, Math.max(1, timeoutMs)) });
   const rows = capturedJson(raw);
   if (!Array.isArray(rows)) throw new Error('gh returned no PR list');
-  return rows.map((row) => ({ repo, number: row.number, head: row.headRefOid, branch: row.headRefName,
-    state: String(row.state ?? '').toUpperCase(), crossRepository: row.isCrossRepository === true }));
+  return rows.map((row) => branchPull(repo, row));
 }
 
 /** The one PR `entry` ties to, or `{ kept }` with the reason it ties to none. */
 async function tie(entry, slug, created, { readPr, findPr, timeoutMs }) {
-  if (created?.pr) {
+  if (!entry.branch && created?.pr) {
     const live = await readPr(created.pr.repo, created.pr.number, { timeoutMs });
     return { pr: live };
   }
@@ -122,40 +123,48 @@ async function tie(entry, slug, created, { readPr, findPr, timeoutMs }) {
   return { pr: prs[0] };
 }
 
-/**
- * Register every finished worktree of `repos` that `git worktree list` shows and no retirement record holds yet, tying
- * each to its PR by creation record or branch. Returns `{ registered, kept, visited }`; each kept line names its reason.
- * At most `maxLookups` trees are looked up a pass, starting after the last one looked up, so every tree is reached in
- * turn. A kept tree repeats its last reason until it is looked up again (after KEPT_BACKOFF_MS, when its turn comes).
- */
-export async function discoverWorktreeRetirements({ home = os.homedir(), repos = [], readPr = currentPr, findPr = branchPrs, slugOf = originSlug,
-  now = Date.now(), deadline = Date.now() + 30_000, clock = Date.now, maxLookups = MAX_LOOKUPS } = {}) {
-  const created = createdWorktrees({ home });
-  const registered = [];
-  const kept = [];
-  let cache = {};
-  try { cache = regularJson(discoveryFile(home)); } catch { /* First pass or malformed cache: check everything. */ }
-  const next = {};
+/** The same host-local checkout inventory feeds lookup requests and retirement discovery. */
+function worktreeInventory(repos, created, slugOf) {
   const retained = new Set([...repos, ...[...created.values()].map((record) => record.repo)].flatMap((repo) => {
     try { return [realpathSync(repo)]; } catch { return []; }
   }));
-  const candidates = [];
+  const entries = [];
+  const kept = [];
   for (const repo of [...retained].sort()) {
     try {
-      const slug = slugOf(repo);
-      for (const entry of listWorktrees(repo).slice(1)) {
-        if (!entry.bare && entry.worktree !== repo && !hasRetirementRecord(entry.worktree, { home })) candidates.push({ repo, slug, entry });
-      }
+      const worktrees = listWorktrees(repo).slice(1).filter((entry) => !entry.bare);
+      if (!worktrees.length) continue;
+      let slug, lookupError;
+      try { slug = slugOf(repo); } catch (error) { lookupError = oneLine(error); }
+      for (const entry of worktrees) entries.push({ repo, slug, lookupError, entry });
     } catch (error) {
       kept.push(`KEPT ${repo}: its worktrees could not be listed (${oneLine(error)})`);
     }
   }
+  return { entries, kept };
+}
+
+/** Register eligible trees in bounded rotation and collect a reason for each deferred or ineligible tree. */
+export async function discoverWorktreeRetirements({ home = os.homedir(), repos = [], readPr = currentPr, findPr = branchPrs, slugOf = originSlug,
+  now = Date.now(), deadline = Date.now() + 30_000, clock = Date.now, maxLookups = MAX_LOOKUPS } = {}) {
+  const created = createdWorktrees({ home });
+  const { entries, kept } = worktreeInventory(repos, created, slugOf);
+  const registered = [];
+  const pending = [];
+  let cache = {};
+  try { cache = regularJson(discoveryFile(home)); } catch { /* First pass or malformed cache: check everything. */ }
+  const next = {};
+  const candidates = entries.filter(({ entry }) => {
+    if (!hasRetirementRecord(entry.worktree, { home })) return true;
+    pending.push(entry.worktree);
+    return false;
+  });
   const offset = candidates.length ? (Number(cache.__cursor) || 0) % candidates.length : 0;
   let visited = 0;
   let lastLooked = -1;
   for (let index = 0; index < candidates.length; index += 1) {
     const position = (offset + index) % candidates.length;
-    const { repo, slug, entry } = candidates[position];
+    const { repo, slug, lookupError, entry } = candidates[position];
     const worktree = entry.worktree;
     const cached = cache[worktree];
     const keep = (reason, retry = true) => {
@@ -165,6 +174,7 @@ export async function discoverWorktreeRetirements({ home = os.homedir(), repos =
     };
     if (entry.locked) { keep('locked'); continue; }
     if (entry.prunable || !existsSync(worktree)) { keep('listed by git but missing on disk'); continue; }
+    if (lookupError) { keep(lookupError); continue; }
     if (cached && now < Date.parse(cached.until)) {
       kept.push(cached.line);
       next[worktree] = cached;
@@ -196,58 +206,122 @@ export async function discoverWorktreeRetirements({ home = os.homedir(), repos =
   }
   next.__cursor = lastLooked >= 0 ? lastLooked + 1 : offset;
   writeAtomic(discoveryFile(home), next);
-  return { registered, kept, visited };
+  return { registered, kept, pending, visited };
 }
 
-/** The retained checkouts behind the board's `where` rows: each row's worktree's repository, when it still exists. */
-export function boardRepos(board, where = 'local') {
+/** The host's configured checkout and retained clones identifiable from the board. */
+export function boardRepos(board, where = 'local', { home = os.homedir() } = {}) {
   const repos = new Set();
+  try {
+    const { repo } = readVibeUserConfig(home);
+    if (typeof repo === 'string' && path.isAbsolute(repo) && existsSync(path.join(repo, '.git'))) repos.add(repo);
+  } catch { /* Board and creation records still identify retained clones. */ }
   for (const row of Object.values(board?.writers ?? {})) {
-    if (row?.where !== where || typeof row.worktree !== 'string' || !existsSync(row.worktree)) continue;
+    if (row?.where !== where || typeof row.worktree !== 'string' || !path.isAbsolute(row.worktree)) continue;
     try {
       const common = git(row.worktree, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
       if (path.basename(common) === '.git') repos.add(path.dirname(common));
-    } catch { /* A tree git cannot read names no repository. */ }
+    } catch {
+      // Archived rows can outlive the standard linked checkout they identify.
+      const match = /^(.*)\/\.claude\/worktrees\/[^/]+$/.exec(row.worktree);
+      if (match && existsSync(path.join(match[1], '.git'))) repos.add(match[1]);
+    }
   }
   return [...repos];
 }
 
-/** Every PR GitHub lists for `repo` (newest first, any state), for the primary host's verdicts. */
-export function repoPrs(repo, { timeoutMs = 30_000, limit = 300 } = {}) {
-  const raw = execFileSync('gh', ['pr', 'list', '--repo', repo, '--state', 'all', '--limit', String(limit),
-    '--json', 'number,state,headRefOid,headRefName,isCrossRepository'],
-  { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs });
-  const rows = capturedJson(raw);
-  if (!Array.isArray(rows)) throw new Error('gh returned no PR list');
-  return rows.map((row) => ({ repo, number: row.number, head: row.headRefOid, branch: row.headRefName,
-    state: String(row.state ?? '').toUpperCase(), crossRepository: row.isCrossRepository === true }));
+/** Send GitHub identities only. Local paths and working-copy state stay on the sweep host. */
+export function cleanupRequests(board, { where = 'remote', home = os.homedir(), slugOf = originSlug } = {}) {
+  const created = createdWorktrees({ home });
+  const { entries } = worktreeInventory(boardRepos(board, where, { home }), created, slugOf);
+  const branches = new Map();
+  const pulls = new Map();
+  const addPull = (repo, number) => {
+    const n = Number(number);
+    if (/^[\w.-]+\/[\w.-]+$/.test(repo) && Number.isSafeInteger(n) && n > 0) pulls.set(`${repo}#${n}`, { repo, number: n });
+  };
+  for (const { slug, entry } of entries) {
+    if (!slug) continue;
+    if (entry.branch) branches.set(`${slug} ${entry.branch}`, { repo: slug, branch: entry.branch });
+    else {
+      const pr = created.get(entry.worktree)?.pr;
+      if (pr?.repo === slug) addPull(slug, pr.number);
+    }
+  }
+  for (const { repo, number } of pendingWorktreePulls({ home })) addPull(repo, number);
+  for (const row of Object.values(board?.writers ?? {})) {
+    if (row?.where === where) addPull(row.repo, row.pr);
+  }
+  return { branches: [...branches.values()], pulls: [...pulls.values()] };
 }
 
-/**
- * The primary host's PR verdicts for a host whose `gh` cannot read PRs: each `where` board row's PR, and every PR of
- * those rows' repositories by branch. A repository that cannot be listed records its error, so the far host keeps
- * every tree that needs it; a branch missing from the listing has no verdict and is kept too.
- */
-export async function primaryVerdicts(board, { where = 'remote', readPr = currentPr, listPrs = repoPrs, now = Date.now() } = {}) {
-  const rows = Object.values(board?.writers ?? {}).filter((row) => row?.where === where && row.repo && row.pr);
+/** Query exact head refs in batches. Two matches suffice to establish ambiguity. */
+function queryBranches(requests, { timeoutMs }) {
+  const fields = requests.map(({ repo, branch }, index) => {
+    const [owner, name] = repo.split('/');
+    return `r${index}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {
+      pullRequests(first: 2, headRefName: ${JSON.stringify(branch)}) {
+        nodes { number state headRefOid headRefName isCrossRepository }
+      }
+    }`;
+  });
+  try {
+    const raw = execFileSync('gh', ['api', 'graphql', '-f', `query={ ${fields.join(' ')} }`],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs });
+    return capturedJson(raw).data;
+  } catch (error) {
+    // GraphQL can return successful aliases alongside a repository-specific error.
+    const partial = error.stdout && capturedJsonPartial(error.stdout);
+    if (partial) return partial;
+    throw error;
+  }
+}
+
+function capturedJsonPartial(raw) {
+  try { return capturedJson(raw).data; } catch { return null; }
+}
+
+/** Resolve the far host's requested head refs and explicit PRs within a shared time budget. */
+export async function primaryVerdicts(requests, { query = queryBranches, readPr = currentPr, now = Date.now(),
+  deadline = Date.now() + 45_000, clock = Date.now } = {}) {
   const prs = {};
   const branches = {};
-  const repos = {};
-  for (const repo of new Set(rows.map((row) => row.repo))) {
-    try {
-      for (const pr of await listPrs(repo)) {
-        prs[`${repo}#${pr.number}`] = pr;
-        (branches[`${repo} ${pr.branch}`] ??= []).push(pr);
+  const pending = (Array.isArray(requests?.branches) ? requests.branches : []).filter(({ repo, branch } = {}) =>
+    /^[\w.-]+\/[\w.-]+$/.test(repo) && typeof branch === 'string' && branch.length > 0);
+  const timeout = () => {
+    const left = deadline - clock();
+    if (left <= 0) throw new Error('PR lookup budget used this pass');
+    return Math.min(left, 30_000);
+  };
+  for (let offset = 0; offset < pending.length; offset += BRANCH_BATCH) {
+    const batch = pending.slice(offset, offset + BRANCH_BATCH);
+    let response, failure;
+    try { response = await query(batch, { timeoutMs: timeout() }); }
+    catch (error) { failure = oneLine(error); }
+    for (const [index, { repo, branch }] of batch.entries()) {
+      const key = `${repo} ${branch}`;
+      const rows = response?.[`r${index}`]?.pullRequests?.nodes;
+      if (!Array.isArray(rows) || rows.some((row) => row?.headRefName !== branch)) {
+        branches[key] = { error: failure ?? 'GitHub did not return the requested head ref' };
+        continue;
       }
-      repos[repo] = 'listed';
-    } catch (error) { repos[repo] = { error: oneLine(error) }; }
+      branches[key] = rows.map((row) => branchPull(repo, row));
+      for (const pr of branches[key]) prs[`${repo}#${pr.number}`] = pr;
+    }
   }
-  for (const row of rows) {
-    const key = `${row.repo}#${row.pr}`;
-    if (prs[key]) continue;
-    try { prs[key] = await readPr(row.repo, Number(row.pr)); } catch (error) { prs[key] = { error: oneLine(error) }; }
+  for (const { repo, number } of Array.isArray(requests?.pulls) ? requests.pulls : []) {
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isSafeInteger(number) || number <= 0) continue;
+    const key = `${repo}#${number}`;
+    if (Object.hasOwn(prs, key)) continue;
+    try { prs[key] = await readPr(repo, number, { timeoutMs: timeout() }); }
+    catch (error) { prs[key] = { error: oneLine(error) }; }
   }
-  return { checkedAt: new Date(now).toISOString(), repos, prs, branches };
+  return { checkedAt: new Date(now).toISOString(), prs, branches };
+}
+
+function branchPull(repo, row) {
+  return { repo, number: row.number, head: row.headRefOid, branch: row.headRefName,
+    state: String(row.state ?? '').toUpperCase(), crossRepository: row.isCrossRepository === true };
 }
 
 /** `readPr` and `findPr` that answer from the primary host's verdicts; a missing, failed or stale verdict throws. */
@@ -256,9 +330,9 @@ export function verdictReaders(verdicts, { now = Date.now(), maxAgeMs = VERDICT_
   const fresh = () => {
     if (!Number.isFinite(checked) || now - checked > maxAgeMs || checked > now + 60_000) throw new Error('the primary host\'s PR verdicts are missing or stale');
   };
-  const answer = (table, key) => {
+  const answer = (table, key, entry = key) => {
     fresh();
-    const value = verdicts[table]?.[key];
+    const value = verdicts[table]?.[entry];
     if (value === undefined || value === null) throw new Error(`the primary host sent no verdict for ${key}`);
     if (value.error) throw new Error(`the primary host could not read ${key}: ${value.error}`);
     return value;
@@ -266,10 +340,7 @@ export function verdictReaders(verdicts, { now = Date.now(), maxAgeMs = VERDICT_
   return {
     readPr: async (repo, number) => answer('prs', `${repo}#${number}`),
     findPr: async (repo, branch) => {
-      fresh();
-      if (verdicts.repos?.[repo] !== 'listed') answer('repos', repo);
-      const rows = verdicts.branches?.[`${repo} ${branch}`];
-      if (rows === undefined) throw new Error(`the primary host sent no verdict for branch ${branch} of ${repo}`);
+      const rows = answer('branches', `branch ${branch} of ${repo}`, `${repo} ${branch}`);
       if (!Array.isArray(rows)) throw new Error(`the primary host's verdict for ${repo} ${branch} is not a PR list`);
       return rows;
     },

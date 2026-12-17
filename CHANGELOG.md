@@ -4,6 +4,17 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.181
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 38 words shorter than v1.1.180. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16052: Include directory-scanning guards in the targeted test list and explain their scope. Keep conventional generic guards with changes to tests in their project.
+- ISS-16051: Run edition generation, capped targeted checks, criterion reverts and instruction-word measurement from one cloud validation request. Edition preparation returns a checksummed patch. Large requests split into parallel hosted runs and retain a failure excerpt for each file. Queue busy shards within the request deadline and keep test discovery from overwriting the selected file. Fetch pinned test releases from the batch origin when the hosted checkout is shallow.
+- ISS-16072: Look up cleanup verdicts for the branches on the owning host, retire clean worktrees of merged or closed pull requests, and report why each worktree was removed or kept. Keep the fleet regression fixtures generic.
+- ISS-16092: Reconcile the fleet knowledge ledgers before remote writer turns, preserve additions from both hosts, and report conflicting edits before launch. Regenerate the ClosedLoop edition at 1.1.181 with the combined fleet changes.
+
 ### vibe v1.1.180
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 39 words shorter than v1.1.177. The count excludes the generated edition.

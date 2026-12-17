@@ -190,6 +190,29 @@ mark_claude_row() {
     echo "fleet: WARN could not record $1 as a Claude writer on the board; run board.mjs $orch writer $1 --runtime claude" >&2
 }
 
+# Pass only the four knowledge documents and their sync snapshot over the configured fleet transport.
+remote_knowledge() {
+  local action=$1 packet=${2:-} helper=$3 program=$4 home=$5 command
+  command=$(printf '%q ' node --input-type=module - "$action" "$program" "$home")
+  {
+    cat "$helper"
+    printf '\nrunKnowledgeCli(process.argv.slice(2), '
+    if [ -n "$packet" ]; then cat "$packet"; else printf 'null'; fi
+    printf ');\n'
+  } | ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 "$REMOTE_HOST" "${REMOTE_SHELL:-zsh -lic} $(printf %q "$command")"
+}
+
+# Import remote edits first, then install the merged copy on the owning host.
+sync_remote_knowledge() (
+  local stage helper="$skills/../lib/fleet-orchestrator/scripts/program-knowledge.mjs" program
+  stage=$(mktemp -d "${TMPDIR:-/tmp}/fleet-knowledge.XXXXXX") || exit 77
+  trap 'rm -f "$stage/snapshot.json" "$stage/merged.json"; rmdir "$stage"' EXIT
+  program=$(dirname "$REMOTE_STATE_DIR")
+  remote_knowledge snapshot "" "$helper" "$program" "${REMOTE_FLEET_HOME:-$program}" > "$stage/snapshot.json" &&
+    node "$helper" prepare "$orch" "${FLEET_HOME:-$orch}" "$stage/snapshot.json" > "$stage/merged.json" &&
+    remote_knowledge apply "$stage/merged.json" "$helper" "$program" "${REMOTE_FLEET_HOME:-$program}"
+)
+
 session() {
   [ $# -ge 2 ] || usage
   local command=$1 name=$2 i prompt= target_cwd= ticket= plugin_root expected_version locked= experiment_args=() runtime=codex session_script=codex-session.mjs
@@ -269,6 +292,11 @@ session() {
       --experiment=*) experiment_args=("${args[$i]}") ;;
     esac
   done
+  if [ "$where" = remote ]; then
+    case "$command" in
+      turn|steer|fresh) sync_remote_knowledge || return $? ;;
+    esac
+  fi
   # Look up current rulings for new writers and retried turns.
   local rulings_action=
   if [ "$command" = turn ]; then
@@ -1091,19 +1119,22 @@ cleanup() {
   if [ "$where" = local ]; then
     exec node "$skills/vibe/scripts/e2e-lock.mjs" cleanup-sweep sweep --orch-dir "$orch" --where local --state-dir "${LOCAL_STATE_DIR:-$orch/sessions}"
   fi
-  # The far host's gh cannot read PRs, so this host reads them and ships its verdicts with the board;
-  # verdicts that cannot be made ship as none, and the far sweep then keeps every tree that needs one.
-  local verdict_dir status=0
+  # Inventory comes from Git on the owning host. Only this host queries GitHub.
+  local verdict_dir status=0 expected_version remote_root remote_sweep
   verdict_dir=$(mktemp -d "${TMPDIR:-/tmp}/fleet-cleanup.XXXXXX")
-  node "$skills/vibe/scripts/e2e-lock.mjs" cleanup-sweep verdicts --orch-dir "$orch" --where remote > "$verdict_dir/cleanup-verdicts.json" || printf '{}\n' > "$verdict_dir/cleanup-verdicts.json"
-  extra+=("-C" "$orch" "board.json" "-C" "$verdict_dir" "cleanup-verdicts.json")
-  local expected_version remote_root
+  extra+=("-C" "$orch" "board.json")
   expected_version=$(jq -er '.version' "$skills/../.codex-plugin/plugin.json")
   remote_root=$remote_vibe_root
   # Only the enabled Codex installation runs the sweep. Claude is reported for diagnosis.
   local claude_query='[.[] | select((.id // "" | startswith($plugin + "@")) and .enabled != false) | .version | strings | select(test("^[0-9]+[.][0-9]+[.][0-9]+([+.-][a-zA-Z0-9.+-]+)?$"))] | unique | select(length == 1) | .[0]'
-  run_remote "command -v codex >/dev/null 2>&1 && remote_root=$remote_root; if test -z \"\$remote_root\"; then echo \"fleet: remote cleanup skipped: no enabled Codex $own_plugin installation\" >&2; exit 1; fi; remote_version=\$(jq -er .version \"\$remote_root/.codex-plugin/plugin.json\" 2>/dev/null); if test \"\$remote_version\" != $(printf %q "$expected_version"); then claude_version=\$(claude plugin list --json 2>/dev/null | jq -er --arg plugin $(printf %q "$own_plugin") $(printf %q "$claude_query") 2>/dev/null); echo \"fleet: remote cleanup skipped: remote Codex \${remote_version:-unknown}, remote Claude \${claude_version:-unknown}, local sweep $(printf %q "$expected_version")\" >&2; exit 1; fi; node \"\$remote_root/skills/vibe/scripts/e2e-lock.mjs\" cleanup-sweep sweep --orch-dir $(printf %q "$remote_dir") --where remote --state-dir $(printf %q "$REMOTE_STATE_DIR") --verdicts $(printf %q "$remote_dir/cleanup-verdicts.json")" || status=$?
-  rm -f "$verdict_dir/cleanup-verdicts.json"
+  remote_sweep="command -v codex >/dev/null 2>&1 && remote_root=$remote_root; if test -z \"\$remote_root\"; then echo \"fleet: remote cleanup skipped: no enabled Codex $own_plugin installation\" >&2; exit 1; fi; remote_version=\$(jq -er .version \"\$remote_root/.codex-plugin/plugin.json\" 2>/dev/null); if test \"\$remote_version\" != $(printf %q "$expected_version"); then claude_version=\$(claude plugin list --json 2>/dev/null | jq -er --arg plugin $(printf %q "$own_plugin") $(printf %q "$claude_query") 2>/dev/null); echo \"fleet: remote cleanup skipped: remote Codex \${remote_version:-unknown}, remote Claude \${claude_version:-unknown}, local sweep $(printf %q "$expected_version")\" >&2; exit 1; fi; node \"\$remote_root/skills/vibe/scripts/e2e-lock.mjs\" cleanup-sweep"
+  run_remote "$remote_sweep requests --orch-dir $(printf %q "$remote_dir") --where remote" > "$verdict_dir/requests.json" || status=$?
+  if [ "$status" -eq 0 ]; then
+    node "$skills/vibe/scripts/e2e-lock.mjs" cleanup-sweep verdicts --requests "$verdict_dir/requests.json" > "$verdict_dir/cleanup-verdicts.json" || printf '{}\n' > "$verdict_dir/cleanup-verdicts.json"
+    extra+=("-C" "$verdict_dir" "cleanup-verdicts.json")
+    run_remote "$remote_sweep sweep --orch-dir $(printf %q "$remote_dir") --where remote --state-dir $(printf %q "$REMOTE_STATE_DIR") --verdicts $(printf %q "$remote_dir/cleanup-verdicts.json")" || status=$?
+  fi
+  rm -f "$verdict_dir/requests.json" "$verdict_dir/cleanup-verdicts.json"
   rmdir "$verdict_dir"
   return "$status"
 }

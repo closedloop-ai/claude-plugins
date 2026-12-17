@@ -1,13 +1,14 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { importSpecifiers, resolveImport } from "../../handoff/scripts/source-imports.mjs";
-import { pathReaderFiles, testPathIndex } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
+import { directoryReadReasons, fileReadDependencies, genericGuardReasons, pathReaderFiles, testPathIndex } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
 import { isCollectedTestFile } from "./test-files.mjs";
 
-/** Pick every importer and path reader of the changed files, retaining the reason for each edge. */
+/** Pick every importer, path reader, and directory scanner of the changed files, retaining the reason for each edge. */
 export function selectTargetedTests({ files, changed, read, importers = {} }) {
   const inventory = new Set([...files, ...changed]);
   const changedSet = new Set(changed);
+  const changedTests = changed.filter(isCollectedTestFile);
   const paths = testPathIndex(inventory, changedSet);
   const tests = new Map();
   const add = (test, reason) => {
@@ -28,6 +29,9 @@ export function selectTargetedTests({ files, changed, read, importers = {} }) {
       if (changedSet.has(file)) add(test, `imports ${file}`);
     }
     for (const file of pathReaderFiles(source, test, paths, changedSet, [], imports)) add(test, `reads path ${file}`);
+    const dependencies = fileReadDependencies(test, source);
+    for (const reason of directoryReadReasons(dependencies, changed)) add(test, reason);
+    for (const reason of genericGuardReasons(test, dependencies, changedTests)) add(test, reason);
   }
   return [...tests].sort(([a], [b]) => a.localeCompare(b)).map(([test, reasons]) => ({ test, reasons: [...reasons].sort() }));
 }

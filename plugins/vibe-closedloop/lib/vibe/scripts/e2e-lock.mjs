@@ -65,7 +65,7 @@ import { testedSource, sameSource, withStableSource } from "./tested-head.mjs";
 
 import { buildsComposeImages, certifiesComposeImages, explicitComposeProject, isContainerizedBuild, isContainerizedStack, measureDockerDisk, requireDockerDisk } from './docker-disk-admission.mjs';
 import { installOwnedBuildShim, ownedBuildEnvironment, prepareRunOwnedBuild, recordBuiltTags } from './owned-builder.mjs';
-import { boardRepos, discoverWorktreeRetirements, primaryVerdicts, recordCreatedWorktree, verdictReaders } from './worktree-sweep.mjs';
+import { boardRepos, branchPrs, cleanupRequests, discoverWorktreeRetirements, primaryVerdicts, recordCreatedWorktree, verdictReaders } from './worktree-sweep.mjs';
 import { hasPendingOwnedCleanups, pendingOwnedCleanups, registerFleetWriterRetirements,
   registerWorktreeRetirement, remainingCleanupBudget, sweepOwnedCleanups } from './owned-cleanup.mjs';
 import { captureOwnedDockerResources, plannedLocalTags, reconcileGeneratedE2E, recordE2EChild,
@@ -610,13 +610,12 @@ async function runChildGate([gate, command, ...args]) {
 /**
  * Bounded cleanup CLI entry shared by root handoff and fleet terminal events. With --orch-dir it also finds, through
  * `git worktree list`, finished worktrees no board row names (worktree-sweep.mjs). `record` saves a worktree an
- * orchestrator or worker created; `verdicts` prints the primary host's PR verdicts that `sweep --verdicts` reads on a
- * host whose `gh` cannot.
+ * orchestrator or worker created. The far host's `requests` feed the primary's `verdicts` for the far sweep.
  */
 async function runCleanupSweep(argv) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true,
     options: { 'orch-dir': { type: 'string' }, where: { type: 'string' }, 'state-dir': { type: 'string' }, record: { type: 'string' },
-      verdicts: { type: 'string' }, worktree: { type: 'string' }, repo: { type: 'string' }, kind: { type: 'string' },
+      requests: { type: 'string' }, verdicts: { type: 'string' }, worktree: { type: 'string' }, repo: { type: 'string' }, kind: { type: 'string' },
       ticket: { type: 'string' }, pr: { type: 'string' } } });
   const [action] = positionals;
   if (action === 'status') return { pending: pendingOwnedCleanups() };
@@ -625,25 +624,29 @@ async function runCleanupSweep(argv) {
     return recordCreatedWorktree({ worktree: values.worktree, repo: values.repo, kind: values.kind, ticket: values.ticket ?? null, pr: values.pr ?? null });
   }
   if (values.where && !['local', 'remote'].includes(values.where)) throw new Error('--where must be local or remote');
-  if (action === 'verdicts') {
-    if (!values['orch-dir']) throw new Error('cleanup-sweep verdicts needs --orch-dir');
-    return primaryVerdicts(readJsonIfPresent(path.join(values['orch-dir'], 'board.json')) ?? {}, { where: values.where ?? 'remote' });
-  }
-  if (action !== 'sweep') throw new Error('Usage: e2e-lock.mjs cleanup-sweep status|sweep|record|verdicts [--orch-dir <fleet directory>] [--record <name status lists>] [--verdicts <file>]');
-  const deadline = Date.now() + 30_000;
   const where = values.where ?? 'local';
+  const board = values['orch-dir'] && readJsonIfPresent(path.join(values['orch-dir'], 'board.json'));
+  if (action === 'requests') return cleanupRequests(board, { where });
+  if (action === 'verdicts') return primaryVerdicts(values.requests && readJsonIfPresent(values.requests, { quiet: true }));
+  if (action !== 'sweep') throw new Error('Usage: e2e-lock.mjs cleanup-sweep status|sweep|record|requests|verdicts');
+  const deadline = Date.now() + 30_000;
   // A missing or unreadable verdicts file is no verdict: every lookup through it fails, so every tree is kept.
   const readers = values.verdicts ? verdictReaders(readJsonIfPresent(values.verdicts, { quiet: true })) : {};
+  // Leave part of the visit budget for sweeping registered worktrees even on a full board.
   const fleet = values['orch-dir'] ? await registerFleetWriterRetirements(values['orch-dir'],
-    { deadline, where, ...(values['state-dir'] ? { stateDir: values['state-dir'] } : {}), ...(readers.readPr ? { readPr: readers.readPr } : {}) })
+    { deadline, where, maxRecords: 8, ...(values['state-dir'] ? { stateDir: values['state-dir'] } : {}), ...(readers.readPr ? { readPr: readers.readPr } : {}) })
     : { registered: [], leftover: [], visited: 0 };
-  const found = values['orch-dir'] ? await discoverWorktreeRetirements({ deadline, ...readers,
-    repos: boardRepos(readJsonIfPresent(path.join(values['orch-dir'], 'board.json')) ?? {}, where) })
-    : { registered: [], kept: [], visited: 0 };
+  const found = values['orch-dir'] ? await discoverWorktreeRetirements({ deadline, ...readers, repos: boardRepos(board, where) })
+    : { registered: [], kept: [], pending: [], visited: 0 };
+  const worktreeReports = new Map();
   const result = await sweepOwnedCleanups({ forceDiscovery: true, deadline,
     maxRecords: Math.max(0, remainingCleanupBudget(fleet.visited) - found.visited),
-    record: values.record ?? null, ...(readers.readPr ? { readPr: readers.readPr } : {}) });
-  return { ...result, registered: [...fleet.registered, ...found.registered], leftover: [...fleet.leftover, ...found.kept, ...result.leftover] };
+    record: values.record ?? null, ...readers, ...(values['orch-dir'] ? { worktreeReports, findPr: readers.findPr ?? branchPrs } : {}) });
+  const deferred = found.pending.concat(found.registered).filter((tree) => !worktreeReports.has(tree))
+    .map((tree) => `KEPT ${tree}: ${existsSync(tree) ? 'retirement queued for a later pass' : 'missing on disk'}`);
+  const removedReasons = Object.fromEntries([...worktreeReports].filter(([, reason]) => reason));
+  return { ...result, removedReasons, registered: [...fleet.registered, ...found.registered],
+    leftover: [...fleet.leftover, ...found.kept, ...result.leftover, ...deferred] };
 }
 
 /** A JSON file's value, or null when it does not exist (or, with `quiet`, cannot be read). */
