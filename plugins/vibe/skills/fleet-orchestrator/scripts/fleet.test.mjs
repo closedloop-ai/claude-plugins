@@ -270,7 +270,7 @@ test('prompt preflight delegates stale turns to checked idle migration, admits o
   assert.equal(result.status, 0, result.stderr);
 });
 
-test('ISS-16092 a remote turn refreshes the four program documents before starting the writer', TIMEOUT, (t) => {
+test('a remote turn refreshes the four program documents before starting the writer', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   const worktree = successfulRemoteWriter(f);
@@ -302,7 +302,7 @@ test('ISS-16092 a remote turn refreshes the four program documents before starti
   assert.equal(readFileSync(join(remoteHome, 'lessons.md'), 'utf8'), files['lessons.md'][1]);
 });
 
-test('ISS-16092 a remote-only ruling comes back to the primary before a remote turn', TIMEOUT, (t) => {
+test('a remote-only ruling comes back to the primary before a remote turn', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   const worktree = successfulRemoteWriter(f);
@@ -318,7 +318,7 @@ test('ISS-16092 a remote-only ruling comes back to the primary before a remote t
   assert.equal(readFileSync(remoteFile, 'utf8'), readFileSync(primaryFile, 'utf8'));
 });
 
-test('ISS-16092 steer and fresh merge independent additions and refuse conflicting edits before launch', TIMEOUT, (t) => {
+test('steer and fresh merge independent additions and refuse conflicting edits before launch', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   const worktree = successfulRemoteWriter(f);
@@ -714,7 +714,7 @@ for (const stage of ['marker', 'owner']) {
   });
 }
 
-test('ISS-16072 remote cleanup requests the owning host inventory and returns verdicts with the exact board', TIMEOUT, (t) => {
+test('remote cleanup requests the owning host inventory and returns verdicts with the exact board', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
