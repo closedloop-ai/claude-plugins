@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { isRunId, newRunId, readRun, recordFile, RunExit, RunState, startBackground, waitForRun, writeRecord } from "./verify-background.mjs";
+import { holdRunLog, waitForRunState } from "./run-log-test-fixture.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, "verify-run.mjs");
@@ -162,6 +163,27 @@ test("a real background run returns before it finishes, can be joined with --wai
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("ISS-16121 background verifier logs the evidence before publishing its finished record", { timeout: 45_000 }, async t => {
+  const { dir, head, git } = repo();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const gitDir = git("rev-parse", "--absolute-git-dir").stdout.trim();
+  const hold = holdRunLog(gitDir, SCRIPT, '{\n  "schema":');
+  const started = spawnSync(process.execPath, [SCRIPT, "--background", "--worktree", dir, "--head", head, "--no-lanes", "--no-cache"],
+    { encoding: "utf8", timeout: 10_000, env: { ...process.env, NODE_OPTIONS: hold.options } });
+  assert.equal(started.status, 0, started.stderr);
+  const { statusFile, logFile } = JSON.parse(started.stdout);
+  const state = () => JSON.parse(readFileSync(statusFile, "utf8")).state;
+  let before;
+  try {
+    await waitForRunState(hold.entered, "the detached verifier attempted to write its evidence");
+    before = state();
+    assert.ok(!readFileSync(logFile, "utf8").includes('"evidenceFile"'), "the evidence log is held");
+  } finally { hold.release(); }
+  await waitForRunState(() => state() === "finished", "the verifier published its result");
+  assert.equal(before, "running", "the verifier result became visible before the evidence log");
+  assert.match(readFileSync(logFile, "utf8"), /"evidenceFile":/);
 });
 
 test("a killed background run is orphaned through the CLI and exits non-zero", () => {
