@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
-- ISS-16071: Restore fleet steering on local and remote routes and check the session options each route forwards.
+- ISS-16071: Restore fleet steering on local and remote routes and check the session options each route forwards. Regenerate the published edition with the fix.
 
 ### vibe v1.1.176
 
