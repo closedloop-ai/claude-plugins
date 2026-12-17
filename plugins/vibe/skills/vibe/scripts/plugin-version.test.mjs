@@ -225,6 +225,7 @@ test("a chosen update updates each outdated plugin in each installed harness, ve
     "plugin list --json",
   ]);
   assert.deepEqual(codex.state().calls.slice(1), [
+    "exec --help",
     "plugin marketplace upgrade closedloop-ai",
     "plugin add vibe@closedloop-ai",
     "plugin add closedloop-core@closedloop-ai",
@@ -251,7 +252,7 @@ test("a harness with vibe but no vibe-core is outdated, and the chosen update in
   assert.equal(result.status, "updated");
   assert.deepEqual(result.plugins.map((plugin) => `${plugin.harness} ${plugin.plugin} ${plugin.before}->${plugin.after} ${plugin.status}`),
     ["codex vibe-core null->1.0.0 updated"]);
-  assert.deepEqual(codex.state().calls.slice(1), ["plugin marketplace upgrade closedloop-ai", "plugin add vibe-core@closedloop-ai", "plugin list --json", "app-server --stdio"]);
+  assert.deepEqual(codex.state().calls.slice(1), ["exec --help", "plugin marketplace upgrade closedloop-ai", "plugin add vibe-core@closedloop-ai", "plugin list --json", "app-server --stdio"]);
   assert.equal(result.hookApproval, undefined, "every vibe-core hook is trusted, so nothing is said about approval");
   assert.deepEqual(claude.state().calls.slice(1), []);
 });
@@ -393,7 +394,7 @@ test("a Codex local folder marketplace is pulled instead of upgraded", async (t)
   assert.equal(code, 0, JSON.stringify(result));
   assert.equal(result.commands[0], `git -C '${checkout}' pull --ff-only`);
   assert.equal(JSON.parse(readFileSync(manifest(checkout), "utf8")).version, "1.0.53");
-  assert.deepEqual(codex.state().calls.slice(1), ["plugin add vibe@closedloop-ai", "plugin list --json"]);
+  assert.deepEqual(codex.state().calls.slice(1), ["exec --help", "plugin add vibe@closedloop-ai", "plugin list --json"]);
 });
 
 test("an explicit marketplace base works without a remote HEAD", (t) => {
@@ -434,7 +435,7 @@ test("a Codex local marketplace on another branch, or with uncommitted changes, 
   assert.match(onBranch.result.plugins[0].reason, new RegExp(`${checkout.replaceAll("/", "\\/")} is on feat/my-work, not main; it was left alone`));
   assert.equal(git(checkout, "rev-parse", "--abbrev-ref", "HEAD"), "feat/my-work");
   assert.equal(JSON.parse(readFileSync(manifest(checkout), "utf8")).version, "1.0.52", "the feature branch was not moved");
-  assert.deepEqual(onBranch.codex.state().calls.slice(1), ["plugin list --json"], "nothing was installed");
+  assert.deepEqual(onBranch.codex.state().calls.slice(1), ["exec --help", "plugin list --json"], "nothing was installed");
   git(checkout, "checkout", "--quiet", "main");
   writeFileSync(path.join(checkout, "notes.txt"), "mine\n");
   const dirty = await update();

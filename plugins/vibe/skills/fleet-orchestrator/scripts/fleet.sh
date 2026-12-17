@@ -291,9 +291,13 @@ session() {
   if has_option --fleet-context; then
     echo "fleet: --fleet-context comes from this program's configuration" >&2; exit 2
   fi
-  if [ -n "$FLEET_PROGRAM" ] && { [ "$command" = turn ] || [ "$command" = fresh ]; }; then
+  if [ -n "$FLEET_PROGRAM" ] && { [ "$command" = turn ] || [ "$command" = fresh ] || [ "$command" = steer ]; }; then
     local brief_host=${REMOTE_HOST:-} brief_context
-    brief_context=$(jq -nc --arg program "$FLEET_PROGRAM" --arg host "${brief_host##*@}" '{program:$program,remoteHost:$host}')
+    brief_context=$(jq -nc --arg program "$FLEET_PROGRAM" --arg host "${brief_host##*@}" \
+      --arg codeModel "${CODEX_WORKER_MODEL:-}" --arg explorerModel "${CODEX_EXPLORER_MODEL:-}" \
+      '{program:$program,remoteHost:$host} +
+       (if $codeModel == "" then {} else {codeModel:$codeModel} end) +
+       (if $explorerModel == "" then {} else {explorerModel:$explorerModel} end)')
     args+=(--fleet-context "$brief_context")
   fi
   if [ "$command" = end ] || [ "$command" = interrupt ]; then

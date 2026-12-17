@@ -37,7 +37,7 @@
 // events/worker-check.md (removed when there are none), which codex-fleet-monitor's watch.sh reports.
 // A pass that fails keeps that file and writes events/worker-check-error.md with the error and what the pass found;
 // the heartbeat carries the error, so `resume` and the watcher print WORKER-CHECK-FAILING until a pass works.
-// Exits 1 when any finding other than WAITING.
+// Exits 1 for actionable findings. WAITING and LEAD-WORKER-ADVISORY only report.
 // `loop` also runs the worktree and Docker cleanup sweep after each pass on every configured host (cleanup-pass.mjs,
 // events/worktree-cleanup.md).
 // `loop` holds worker-check.lock (pid and process birth time) and runs a pass every interval until its program
@@ -58,6 +58,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { slotHolders, within } from "./turn-end-check.mjs";
 import { worktreeState } from "./board-view.mjs";
 import { readBoard } from "./board.mjs";
+import { leadWorkerFindings, liveLeadThreads } from "./lead-worker-advisory.mjs";
 import { remoteWriterRead } from "./writer-retirement.mjs";
 import { runCleanupPass } from "./cleanup-pass.mjs";
 import { LANE_RECORDS_FILE, LANE_RUNS_DIR, laneWaste } from "../../vibe/scripts/lane-outcomes.mjs";
@@ -224,6 +225,23 @@ function remoteObservation(host, source, ...args) {
   return JSON.parse(output.split("\n").find((line) => line.startsWith(REMOTE_REPLY))?.slice(REMOTE_REPLY.length) ?? "null");
 }
 
+/** Run the same narrow rollout query in the remote fleet tool shipment. */
+function remoteLeadFindings(host, stateDir, explorerModel, names) {
+  const source = `
+const { pathToFileURL } = require("node:url");
+const path = require("node:path");
+const [stateDir, explorerModel, ...names] = process.argv.slice(1);
+const file = path.join(stateDir, ".fleet-orchestrator.current", "plugins/vibe/skills/fleet-orchestrator/scripts/lead-worker-advisory.mjs");
+import(pathToFileURL(file)).then(async ({ leadWorkerFindings, liveLeadThreads }) => {
+  console.log("\\n${REMOTE_REPLY}" + JSON.stringify(await leadWorkerFindings(liveLeadThreads(stateDir, names), { explorerModel })));
+});`;
+  try {
+    const lines = remoteObservation(host, source, stateDir, explorerModel ?? "", ...names);
+    if (Array.isArray(lines) && lines.every(line => typeof line === "string" && line.startsWith("LEAD-WORKER-ADVISORY "))) return lines;
+  } catch { /* An old shipment or unavailable host cannot provide this observation. */ }
+  return ["LEAD-WORKER-ADVISORY remote lead rollouts could not be read"];
+}
+
 /** A remote reply as the findings read it: lane waste comes from its records and logs, laid out as a git dir for laneWaste. */
 function remoteState(read) {
   if (!Number.isFinite(read?.activity) || typeof read.clean !== "boolean" || ![read.records, read.logs, read.holders].every(Array.isArray)) throw new Error("unreadable reply");
@@ -371,7 +389,9 @@ export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waite
   try {
     intervalSeconds = workerCheckSeconds(orchDir);
     const { cap, days } = workerCheckLimits(orchDir);
-    const host = readConfig(resolveWorkDir(orchDir)).REMOTE_HOST;
+    const resolved = resolveWorkDir(orchDir);
+    const config = readConfig(resolved);
+    const host = config.REMOTE_HOST;
     const queues = waiters === undefined ? slotQueues(orchDir) : { waiters, errors: [] };
     const board = boardOf(orchDir);
     let remoteHolders = [];
@@ -382,6 +402,15 @@ export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waite
     error = [problem, ...queues.errors].filter(Boolean).join(", ") || null;
     sampledState = readWorkerCheckState(orchDir);
     findings = workerCheckFindings({ board, state: sampledState, now, intervalSeconds, cap, days, holders: holders ?? slotHolders(), remoteHolders, waiters: queues.waiters, remote: (row) => remoteWorktree(host, row) });
+    const live = Object.entries(board.writers).filter(([, row]) => isLive(row));
+    const local = live.filter(([, row]) => row.where !== "remote").map(([name]) => name);
+    const localLeads = [...(resolved.home ? programChats(resolved.home, resolved.program) : []),
+      ...liveLeadThreads(config.LOCAL_STATE_DIR ?? path.join(orchDir, "sessions"), local)];
+    findings.push(...await leadWorkerFindings(localLeads, { explorerModel: config.CODEX_EXPLORER_MODEL }));
+    const remote = live.filter(([, row]) => row.where === "remote" && row.runtime !== "claude").map(([name]) => name);
+    if (host && config.REMOTE_STATE_DIR && remote.length) {
+      findings.push(...remoteLeadFindings(host, config.REMOTE_STATE_DIR, config.CODEX_EXPLORER_MODEL, remote));
+    }
     findings.push(...uncheckedLaunches(orchDir, { board, helpers: readHelpers(orchDir), now }));
   } catch (failure) {
     error = oneLine(failure);
@@ -599,7 +628,7 @@ async function main(argv) {
     const { findings, error } = await runWorkerCheck(dir, { now: values.now ? Date.parse(values.now) : Date.now() });
     if (error) throw new Error(error);
     process.stdout.write([...findings, `worker-check: ${findings.length} finding(s)`].map((line) => `${line}\n`).join(""));
-    return findings.some((line) => !line.startsWith("WAITING ")) ? 1 : 0;
+    return findings.some((line) => !/^(?:WAITING|LEAD-WORKER-ADVISORY) /.test(line)) ? 1 : 0;
   }
   if (!name) throw new Error(`Usage: worker-check.mjs ${command} <orchDir> <${command === "writer" ? "name" : "slug"}> ...`);
   if (command === "ticket") {

@@ -37,6 +37,7 @@ export function outcomeSpec(request,lanes,key,managedHost) {
     probe: lanes.findIndex((l) => l.capabilityProbe),
     frozen: lanes.flatMap((l, i) => (l.cloudFrozen ? [i] : [])),
     artifact:outcomeArtifact(request) ? request.resultArtifact : null,
+    ...(request.streamMarkers?.length ? { streamMarkers: request.streamMarkers } : {}),
     ...(entries.length ? { identity: Object.fromEntries(entries) } : {}),
   };
 }
@@ -46,8 +47,8 @@ export function outcomeSpec(request,lanes,key,managedHost) {
  * plan's commit and lanes do not already carry, since the cloud agent copies the plan by hand.
  */
 export function hostReporter(request, lanes, key) {
-  const { key: outcomeKey, repository, probe, frozen, artifact } = outcomeSpec(request, lanes, key, true);
-  return { files: reporterFiles(), key: outcomeKey, repository, probe, frozen, artifact };
+  const { key: outcomeKey, repository, probe, frozen, artifact, streamMarkers } = outcomeSpec(request, lanes, key, true);
+  return { files: reporterFiles(), key: outcomeKey, repository, probe, frozen, artifact, ...(streamMarkers ? { streamMarkers } : {}) };
 }
 
 /**
@@ -184,7 +185,7 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
 const copyFinalFailures = (label) => `When the reporter's output has a ${label} line after its first line, copy that line exactly as the last line of your final message, directly after the complete result line. It counts toward the 1,800 characters.`;
 
 /** Install the shipped reporter into Git's private state, including application checkouts without Vibe source. */
-export function outcomeInstruction(request, lanes, key, managedHost, compact = null, portable = false, verifiedCommit) {
+export function outcomeInstruction(request, lanes, key, managedHost, compact = null, portable = false, verifiedCommit, desktop = false) {
   const artifact = outcomeArtifact(request) ? request.resultArtifact : null;
   requireOutcomeCapacity(lanes, artifact);
   const failures = [
@@ -204,6 +205,17 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
   const spec = () => outcomeSpec(request,lanes,key,managedHost);
   const commit = compact ? null : verifiedCommit === undefined ? reporterCommit(request) : verifiedCommit;
   const reporter=compact ?? (commit ? fetchedReporter(spec(), commit) : portableReporter(spec()));
+  if (desktop) {
+    const plan = Buffer.from(JSON.stringify(lanes.map(({ name, command, cloudE2E, prerequisite }) =>
+      ({ name, command: cloudE2E ?? command, prerequisite,
+        ...(cloudE2E && cloudRecipe.desktopPlaywrightReport ? { playwrightReport: cloudRecipe.desktopPlaywrightReport } : {}) })))).toString("base64url");
+    return [
+      "Install the verified reporter, then run the second command once. It runs the committed displayless workflow, records exits and publishes before ending. Keep waiting if the tool backgrounds it.",
+      reporter.install,
+      reporter.reporter.replace(/ "\$d"$/, ` --desktop ${plan}`),
+      ...failures,
+    ].join("\n\n");
+  }
   // A workflow brief's runner writes every lane record itself (cloud-workflow-brief.mjs), so the agent is told to write none.
   const records = compact ? [
     "The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Only the shipped reporter may put redacted diagnostic excerpts in an outcome artifact.",

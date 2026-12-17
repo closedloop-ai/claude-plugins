@@ -103,6 +103,9 @@ import { cloudMainSyncInstruction, cloudMainSyncLane } from "./cloud-main-sync.m
 import { defaultClaudeAgentModel, resolveWorkerModel } from "../../../skills/vibe/scripts/agent-models.mjs";
 import { ticketOwnerModel } from "../../../skills/cl-sweep/scripts/model-policy.mjs";
 import { defaultBranchName } from "./fetched-default.mjs";
+import { codexCloudEvents, codexCloudSurface, runCodexCloud } from "./codex-cloud-exec.mjs";
+import { materializePrivateStreams, streamMarkers } from "./cloud-private-streams.mjs";
+import { desktopStop } from "./cloud-desktop-outcomes.mjs";
 import { HOST_BATCH_MS, hostLaneBatches, INTERRUPTED_LANE, readHostLaneProgress, UNSTARTED_LANE } from "./cloud-host-lifecycle.mjs";
 
 // The pinned environment sustained a 117-minute session. Bound runs and queue waits below that observation.
@@ -171,25 +174,29 @@ function inspectPinnedTool(worktree, tool, inspect) {
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
-/** Run Codex in its repository and remove only the regular error.log it created in this call. */
-export function runCodex(args, { run = runCommand, cwd, timeout = COMMAND_MS } = {}) {
+function codexLogCleanup(cwd) {
   if (!cwd) throw new Error("Codex cloud command requires the candidate worktree");
   const log = path.join(cwd, "error.log");
   try { lstatSync(log); throw new Error("pre-existing error.log is preserved; move it before cloud dispatch"); }
   catch (error) { if (error.code !== "ENOENT") throw error; }
   const started = Date.now();
-  let result;
-  try { result = run("codex", args, { cwd, timeout }); }
-  finally {
+  return () => {
     let stat;
     try { stat = lstatSync(log); }
     catch (error) { if (error.code !== "ENOENT") throw error; }
-    if (stat) {
-      if (!stat.isFile() || Math.max(stat.birthtimeMs || 0, stat.ctimeMs || 0) + 2000 < started) throw new Error("Codex left an error.log whose ownership cannot be proved; preserving it");
-      unlinkSync(log);
+    if (!stat) return;
+    if (!stat.isFile() || Math.max(stat.birthtimeMs || 0, stat.ctimeMs || 0) + 2000 < started) {
+      throw new Error("Codex left an error.log whose ownership cannot be proved; preserving it");
     }
-  }
-  return result;
+    unlinkSync(log);
+  };
+}
+
+/** Run local Codex capability commands without leaving diagnostics in the candidate. */
+export function runCodex(args, { run = runCommand, cwd, timeout = COMMAND_MS } = {}) {
+  const cleanup = codexLogCleanup(cwd);
+  try { return run("codex", args, { cwd, timeout }); }
+  finally { cleanup(); }
 }
 
 /** Refuse an arbitrary checkout or a fabricated Vibe record before reading its operator. */
@@ -273,9 +280,10 @@ export function generateBrief(request, record, rules = requestRules(request)) {
     `Work item: ${request.ticket}. Repository: ${requireRepository(request)}.`,
     `Local Vibe session: ${record.summary ?? request.ticket}; branch ${record.branch}. This local session owns the eventual handoff and PR gate.`,
     `Base: ${request.baseBranch ?? defaultBranchName((...args) => git(request.worktree, args))}. Reserved plugin version: ${request.reservedVersion}.`,
-    request.provider === "claude"
-      ? `Cloud result branch: ${request.branch}. Push the commit to that branch. Never force-push.`
-      : `Local result branch: ${request.branch}. Return the changes in the Codex task diff. Do not push a Git branch.`,
+    ...(request.provider === "codex" && request.baseCommit ? [
+      `Check that origin is ${requireRepository(request)}. Fetch refs/heads/${request.baseBranch} from origin and confirm ${request.baseCommit} is an ancestor of FETCH_HEAD. Check out ${request.baseCommit} before making changes. Report the initial branch and checkout commit, then the result branch and commit.`,
+    ] : []),
+    `Cloud result branch: ${request.branch}. Push the commit to that branch. Never force-push.`,
     `Operator commit author: ${record.operator.name} <${record.operator.email}>. Make exactly one commit for this turn on the named branch; a later follow-up may add one commit without rewriting history.`,
     "Do not open a pull request or trigger a review.",
     rules.graphLabel
@@ -287,7 +295,7 @@ export function generateBrief(request, record, rules = requestRules(request)) {
       request.plan.text] : []),
     ...research,
     "Run these exact validations and report each result:\n" + request.validationCommands.map((item) => `- ${item}`).join("\n"),
-    "Return a report with root cause and file:line evidence, changed files, tests and validation commands with pass/fail, elapsed wall time, the single commit SHA or task diff, and unresolved limits. Do not claim a local handoff gate or PR review passed in cloud.",
+    "Return a report with root cause and file:line evidence, changed files, tests and validation commands with pass/fail, elapsed wall time, the single commit SHA, and unresolved limits. Do not claim a local handoff gate or PR review passed in cloud.",
   ].join("\n\n") + "\n";
 }
 
@@ -475,27 +483,43 @@ export async function startClaude(request, brief, { remote = remoteTrigger, env 
   return receipt(started);
 }
 
-/** Submit to the legacy Codex Cloud environment; the selected output branch lives in the brief. */
-export function startCodex(request, brief, { run = runCommand, cwd } = {}) {
-  const base = request.baseBranch ?? defaultBranchName((...args) => git(request.worktree ?? cwd, args));
-  const result = runCodex(["cloud", "exec", "--env", codexEnvironment(request), "--branch", base, "-c", `model=${request.model}`, brief], { run, cwd });
-  if (result.status !== 0) throw new Error(`Codex cloud exec failed: ${firstLine(result.stderr || result.error?.message || result.stdout)}`);
-  const taskId = result.stdout.match(/\b(?:task[_ -]?id[: ]+)?(task_[A-Za-z0-9_-]+)\b/i)?.[1];
-  if (!taskId) throw new Error("Codex cloud exec returned no task id");
-  return { provider: "codex", taskId, startedAt: new Date().toISOString() };
+/** Launch the streaming Cloud CLI and preserve the thread once its turn starts. */
+export async function startCodex(request, brief, { run = runCommand, stream = run === runCommand ? runCodexCloud : null,
+  cwd = request.worktree, recordDispatch = () => {} } = {}) {
+  const environment = codexEnvironment(request);
+  const surface = codexCloudSurface((_, args, options) => runCodex(args, { run, ...options }), cwd);
+  if (!surface.ok) throw new Error(surface.detail);
+  const cleanup = stream ? codexLogCleanup(cwd) : () => {};
+  const startedAt = new Date().toISOString();
+  const baseCommit = request.baseCommit;
+  const directory = mkdtempSync(path.join(os.tmpdir(), "vibe-codex-cloud-"));
+  const output = path.join(directory, "final-message");
+  const receipt = (taskId) => ({ provider: "codex", taskId, sessionId: taskId, startedAt, baseCommit, status: "running" });
+  const events = codexCloudEvents(taskId => recordDispatch(receipt(taskId)));
+  try {
+    const args = ["exec", "--cloud", "--env", environment, "--json", "-o", output, "-m", request.model, brief];
+    const timeout = request.maxWallMs ?? DEFAULT_WALL_MS;
+    const result = stream ? await stream(args, { cwd, timeout, onLine: events.read }) : runCodex(args, { run, cwd, timeout });
+    if (!stream) for (const line of result.stdout.split("\n")) events.read(line);
+    const outcome = events.result(result.status);
+    if (!outcome.taskId) throw new Error(`Codex cloud did not start a turn: ${redactedLine(firstLine(outcome.failure || result.stderr || result.error?.message || "no turn.started or turn.completed event"))}`);
+    const finalMessage = existsSync(output) && lstatSync(output).size <= 256 * 1024 ? readFileSync(output, "utf8") : outcome.finalMessage;
+    return { ...receipt(outcome.taskId), status: outcome.completed ? "completed" : "failed", completionConfirmed: outcome.completed,
+      finishedAt: new Date().toISOString(), wallMs: Date.now() - Date.parse(startedAt),
+      ...(finalMessage ? { finalMessage: redactSecrets(finalMessage).slice(0, 256 * 1024) } : {}),
+      ...(!outcome.completed ? { failureDetail: redactedLine(firstLine(outcome.failure || result.stderr || result.error?.message ||
+        "CLI exited before turn.completed")) } : {}) };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    cleanup();
+  }
 }
 
-/** Codex exits 1 while pending; an unrelated exit 1 is a hard error. */
-export function codexStatus(taskId, { run = runCommand, cwd } = {}) {
-  const result = runCodex(["cloud", "status", taskId], { run, cwd });
-  const output = `${result.stdout}\n${result.stderr}`.trim();
-  const bracketed = /^\[(pending|queued|running|in_progress|in progress|working|ready|completed|succeeded|success|failed|error|canceled|cancelled)\]/i.exec(output)?.[1]?.toLowerCase();
-  const state = bracketed ?? output.split("\n").map((line) => /^\s*(?:status\s*[:=]\s*)?(pending|queued|running|in progress|ready|completed|succeeded|success|failed|error|canceled|cancelled)\s*$/i.exec(line)?.[1]?.toLowerCase()).find(Boolean);
-  if (result.status === 1 && ["pending", "queued", "running", "in_progress", "in progress", "working"].includes(state)) return { status: "pending" };
-  if (["failed", "error", "canceled", "cancelled"].includes(state)) return { status: "failed", detail: cloudFailureDetail(output) ?? firstLine(output) };
-  if (result.status !== 0) throw new Error(`Codex cloud status failed: ${firstLine(output || result.error?.message)}`);
-  if (["completed", "ready", "succeeded", "success"].includes(state)) return { status: "completed" };
-  throw new Error(`Codex cloud status was unrecognized: ${firstLine(output)}`);
+/** A saved Codex turn already contains its terminal state; the CLI has no status command. */
+export function codexStatus(receipt) {
+  if (receipt.completionConfirmed && receipt.status === "completed") return { status: "completed" };
+  if (receipt.status === "failed") return { status: "failed", detail: receipt.failureDetail };
+  return { status: "running" };
 }
 
 /** A local RemoteTrigger timeout during a poll, named as the poll's: the cloud task may still run, and `resume` says how to pick it up. */
@@ -556,7 +580,7 @@ async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitF
   let idleEvent = receipt.idleEventAt, sessionId = receipt.sessionId;
   for (;;) {
     let state;
-    if (receipt.provider === "codex") state = codex(receipt.taskId);
+    if (receipt.provider === "codex") state = codex(receipt);
     else {
       const {run,unknownAt} = await read(transport => visibleRun(transport,receipt,{waitForVisibility,deadline,now,sleep,pollMs:request.pollMs ?? DEFAULT_POLL_MS}));
       if (unknownAt !== undefined) return {...receipt,status:"overdue",remoteStatus:"unknown",...(sessionId ? {sessionId} : {}),
@@ -796,22 +820,15 @@ function cliRemote(cwd) { return (name, input, extra = {}) => remoteTrigger(name
 
 /** Verify whether a completed dispatch produced the result its import path consumes. */
 function dispatchHasResult(request, receipt) {
-  if (receipt.provider === "claude") {
-    const runGit = (...args) => git(request.worktree, args);
-    const result = `refs/heads/${receipt.resultBranch ?? request.branch}`;
-    const base = `refs/heads/${defaultBranchName(runGit)}`;
-    const refs = new Map(runGit("ls-remote", "--refs", "origin", result, base).split("\n").filter(Boolean)
-      .map(line => {
-        const [commit, ref] = line.split("\t");
-        return [ref, commit];
-      }));
-    // Some workers create the result ref at the base and leave without a commit.
-    return refs.has(result) && refs.get(result) !== refs.get(base);
-  }
-  const diff = runCodex(["cloud", "diff", receipt.taskId], { cwd: request.worktree });
-  if (diff.status !== 0) throw new Error(`Codex cloud diff failed: ${redactedLine(firstLine(diff.stderr || diff.error?.message || diff.stdout))}`);
-  const output = diff.stdout.trim();
-  return Boolean(output) && !/^(?:no (?:diff|changes)(?: (?:available|to apply))?)[.!]?$/i.test(output);
+  const runGit = (...args) => git(request.worktree, args);
+  const result = `refs/heads/${receipt.resultBranch ?? request.branch}`;
+  const base = `refs/heads/${defaultBranchName(runGit)}`;
+  const refs = new Map(runGit("ls-remote", "--refs", "origin", result, base).split("\n").filter(Boolean)
+    .map(line => {
+      const [commit, ref] = line.split("\t");
+      return [ref, commit];
+    }));
+  return refs.has(result) && refs.get(result) !== (receipt.baseCommit ?? refs.get(base));
 }
 
 /** Derive the replacement ref from the original request and the attempt it replaces. */
@@ -844,7 +861,7 @@ export async function runCloudDispatch(action, request, { sessionId, message, st
       if (saved?.provider !== "claude" || (!repeatedFollowup && saved.sessionId !== sessionId)) throw new Error("follow-up requires the matching Claude cloud session");
       if (imported) throw new Error("cloud result was already imported; use a new dispatch/session for further changes");
     }
-    const retry = saved && !imported && (saved.abandonedAt || saved.followupFailed || saved.missingResult ||
+    const retry = (request.provider !== "codex" || action !== "poll") && saved && !imported && (saved.abandonedAt || saved.followupFailed || saved.missingResult ||
       (TERMINAL.has(saved.status) && (saved.status !== "completed" || !hasResult(request, saved))));
     if (following && !retry && !repeatedFollowup) {
       if (saved.status !== "completed") throw new Error("follow-up requires the completed matching Claude cloud session");
@@ -861,10 +878,10 @@ export async function runCloudDispatch(action, request, { sessionId, message, st
     if (!saved || retry) {
       const replacesRun = retry ? saved.runId ?? saved.taskId : null;
       // An unpredictable per-attempt ref gives the dispatch exclusive ownership of its publication name.
-      const nonce = request.provider === "claude" ? randomBytes(16).toString("hex") : null;
+      const nonce = randomBytes(16).toString("hex");
       const branch = dispatchResultBranch(request.branch, digest, replacesRun, nonce);
       if (saved) archiveReceipt(worktree, ticket, saved);
-      if (remote) sweepDispatchBranches(request, remote);
+      if (remote && request.provider === "claude") sweepDispatchBranches(request, remote);
       let recorded = false;
       const recordDispatch = (started) => {
         saved = { ...started, model: request.model, requestDigest: digest, resultBranch: branch, resultRepository, reservedVersion: request.reservedVersion, followups: 0,
@@ -875,16 +892,16 @@ export async function runCloudDispatch(action, request, { sessionId, message, st
         recorded = true;
       };
       const started = await start({ ...request, branch }, following ? message : null, recordDispatch);
-      if (!recorded) recordDispatch(started);
+      if (!recorded || started.provider === "codex") recordDispatch(started);
       const latest = readReceipt(worktree, ticket);
       if (latest.abandonedAt) return latest;
     }
-    if (startOnly) return saved;
-    const finished = await poll(saved);
+    if (startOnly && (saved.provider !== "codex" || !TERMINAL.has(saved.status))) return saved;
+    const finished = saved.provider === "codex" && TERMINAL.has(saved.status) ? { ...saved } : await poll(saved);
     if (finished.status === "archived" && finished.sessionId) finished.initError = archivedProblem?.(finished.sessionId);
     if (finished.status === "completed" && !hasResult(request, finished)) {
       finished.missingResult = true;
-      finished.failureDetail ??= finished.provider === "claude" ? "the cloud session published no result commit" : "the cloud task returned no diff";
+      finished.failureDetail ??= "the cloud session published no result commit";
     }
     const latest = readReceipt(worktree, ticket);
     if (latest.abandonedAt) return latest;
@@ -1037,6 +1054,11 @@ async function main(argv) {
   if (action === "check") {
     if (values.probe && !values.request) throw new Error("check --probe requires --request with the canonical cloud-capabilities lane");
     const request = values.request ? JSON.parse(readFileSync(values.request, "utf8")) : {};
+    if (request.provider === "codex") {
+      const surface = codexCloudSurface(runCommand, request.worktree);
+      if (!surface.ok) policyAdvisory({ code: "CODEX_CLOUD_SURFACE", found: surface.detail, suggest: "use a CLI with codex exec --cloud" });
+      return surface;
+    }
     const probe = values.probe ? await probeEnvironmentSetup(request, { validate(raw) {
       requireOrganizationPin(raw);
       throw cloudSetupError(CloudSetupError.ProbeTransportUnavailable,
@@ -1076,7 +1098,7 @@ async function main(argv) {
       }
     }
     return validateCommit(raw, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity,
-      requestFile: values.request, program });
+      requestFile: values.request, program, retainStreams: true });
   }
   if (action === "followup" && raw.commit !== undefined) {
     return followupValidation(raw, values["session-id"], values.message);
@@ -1099,11 +1121,13 @@ async function main(argv) {
       sessionId: values["session-id"], message: values.message, resultRepository: routed.repository, remote, startOnly: values["start-only"],
       async start(attempt, followupMessage, recordDispatch) {
         hydrateCloudRequest(raw, { requireCurrentSource: true });
-        const subject = { ...routed, branch: attempt.branch };
+        const baseCommit = request.provider === "codex"
+          ? JSON.parse(readFileSync(evidencePath(request.worktree, request.evidenceSha256), "utf8")).source.head : null;
+        const subject = { ...routed, branch: attempt.branch, ...(baseCommit ? { baseCommit } : {}) };
         let brief = generateBrief(subject, record);
         if (typeof request.fleetBrief === "string") brief += "\nFleet writer brief:\n" + request.fleetBrief + "\n";
         if (followupMessage) brief += "\nFollow-up instructions for this fresh session:\n" + followupMessage + "\n";
-        if (request.provider === "codex") return startCodex(subject, brief, { cwd: request.worktree });
+        if (request.provider === "codex") return startCodex(subject, brief, { cwd: request.worktree, recordDispatch });
         requireOrganizationPin(request);
         const pool = { ...currentClaudeAccountIdentity(), size: resolveClaudeRoutinePoolSize() };
         const environment = resolveClaudeEnvironment(subject);
@@ -1112,7 +1136,7 @@ async function main(argv) {
           return startClaude(subject, brief, { remote, pool, requestKey: requestDigest(request), recordDispatch });
         }, { timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS });
       },
-      poll: (saved) => pollTask(saved, routed, { remote, codex: (id) => codexStatus(id, { cwd: request.worktree }),
+      poll: (saved) => saved.provider === "codex" ? saved : pollTask(saved, routed, { remote,
         resume: "run cloud-worker.mjs poll with the same --request; its saved receipt resumes this poll" }),
       archivedProblem: (sessionId) => archivedInitError(remote, sessionId),
       mark: (finished) => finished.provider === "claude" && markRun(os.homedir(), finished.runId ?? finished.taskId, finished.status, DEFAULT_WALL_MS, finished.routineId),
@@ -1254,6 +1278,7 @@ export function validateValidationRequest(request) {
     }
   }
   checkOutcomeArtifact(request);
+  streamMarkers(request.streamMarkers);
   checkPollingBounds(request);
   return request;
 }
@@ -1278,6 +1303,9 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
   const subject = {...request,repository:requireRepository(request)};
   const compact = resolved.laneSource && !managedHost ? compactWorkflowBrief(subject,resolved.lanes,requestKey,file=>committedFile(request.worktree,request.commit,file),legacyArtifact) : null;
   const mainSync = resolved.lanes.find(lane => lane.mainSync);
+  const desktop = !legacyArtifact && !managedHost && !compact &&
+    resolved.lanes.some(lane => lane.cloudE2E && !lane.containerPnpm) &&
+    resolved.lanes.every(lane => lane.prerequisite || lane.cloudE2E && !lane.containerPnpm);
   const portable = usesPortableHost(request, resolved.lanes, managedHost);
   if (portable && resolved.lanes.some(lane => !lane.prerequisite && !ordinaryLane(lane))) {
     throw new Error("Submit portable tests separately from cloud E2E, frozen and capability lanes.");
@@ -1302,7 +1330,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     `Check out the exact commit: run \`git fetch origin refs/heads/${branch}\`, then \`git checkout --detach ${request.commit}\`, then confirm \`git rev-parse HEAD\` prints ${request.commit}. If it does not, run no lane and report the commit you have.`,
     `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
     ...(managedHost || compact || portable ? [] : [installInstruction(request)]),
-    (mainSync ? cloudMainSyncInstruction(mainSync) : null) ?? compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact || !attachedReporter ? null : hostReporter(subject, resolved.lanes, requestKey), key: requestKey, laneSeconds })
+    desktop ? null : (mainSync ? cloudMainSyncInstruction(mainSync) : null) ?? compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact || !attachedReporter ? null : hostReporter(subject, resolved.lanes, requestKey), key: requestKey, laneSeconds })
       : "Run each lane once, in order, from the repository root, and record its exit code. A failing lane does not stop the others:\n" + resolved.lanes.map((lane) => `- ${lane.name}: ${lane.cloudFrozen ?? lane.cloudE2E ?? lane.command}`).join("\n")),
     ...(resolved.lanes.some((lane) => lane.capabilityProbe || lane.cloudFrozen) ? [
       "For the capability probe, redirect full stdout and stderr to private session files and preserve the exit code. Read the CLOUD_CAPABILITY_STATUS, CLOUD_CAPABILITY_FAILURES and CLOUD_HOST_RUNTIME lines from that file into stdoutTail as separate lines, including on success. Preserve exact redacted errors on failure. For frozen-render lanes include complete output in stdoutTail and stderrTail. Keep the named evidence in the private session files.",
@@ -1319,16 +1347,27 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     ...(resolved.lanes.some((lane) => lane.prerequisite) ? [
       "The setup: lanes are committed prerequisites. Run them once in the shown order before any requested lane. If a prerequisite fails, report its exit code, then report every remaining step as not run with the named prerequisite reason.",
     ] : []),
-    LANE_DISCIPLINE,
+    desktop ? null : LANE_DISCIPLINE,
     ...finish,
     "Do not open a pull request or trigger a review.",
     legacyArtifact ? validationReportInstruction(artifact) : outcomeInstruction(subject, resolved.lanes, requestKey, attachedReporter,
-      compact, portable || Boolean(managedHost && !attachedReporter), reporterCommit),
-  ].join("\n\n") + "\n";
+      compact, portable || Boolean(managedHost && !attachedReporter), reporterCommit, desktop),
+  ].filter(Boolean).join("\n\n") + "\n";
+}
+
+/** Merge only request-bound observations, and offer the requested lanes with no recorded process exit. */
+export function unfinishedValidation(request, lanes, observed, stop = null) {
+  const exits = new Map(observed.filter(lane => Number.isInteger(lane.exitCode)).map(lane => [lane.name, lane]));
+  const named = new Set(request.lanes.map(({ name }) => name));
+  return {
+    ...(stop ? { stop } : {}),
+    knownLanes: lanes.filter(lane => exits.has(lane.name)).map(({ name }) => ({ name, exitCode: exits.get(name).exitCode })),
+    retryLanes: lanes.filter(lane => named.has(lane.name) && !exits.has(lane.name)).map(({ name }) => name),
+  };
 }
 
 /** Bind the worker's last result line to the requested commit and lanes; refuse any changed file. */
-export function parseValidationResult(text, request, {managedHost = false, outcomeTransport, requestKey = sha256(JSON.stringify(request)), artifactReader=readValidationArtifact, sessionId, hostSha = null, legacyRecovery} = {}) {
+export function parseValidationResult(text, request, {managedHost = false, outcomeTransport, requestKey = sha256(JSON.stringify(request)), artifactReader=readValidationArtifact, sessionId, hostSha = null, legacyRecovery, streamDirectory} = {}) {
   const resolved = validationLanes(request);
   const expected = request.resultArtifact && !outcomeArtifact(request) ? "eval-artifact" : MACHINE_OUTCOMES;
   if (outcomeTransport !== undefined && outcomeTransport !== expected) throw new Error("saved validation transport differs from the request; result refused");
@@ -1336,12 +1375,26 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     suggest: "recover the outcome from the same cloud session or rerun the missing validation at the requested commit" });
   const withoutReport = (error) => {
     const problem = unpublishedResult(error, text);
-    if (PERMISSION_DENIAL.test(text) || batchToolingFailure(text) ||
-        (!finalHostLanes(text, resolved.lanes.length) && cloudFailureDetail(text))) throw problem;
+    if (PERMISSION_DENIAL.test(text) || batchToolingFailure(text)) throw problem;
+    const observed = readHostLaneProgress(text, requestKey, resolved.lanes);
+    const lastStep = [...String(text).matchAll(/\bCLOUD_E2E_STEP ([^\r\n]{1,150})/g)].at(-1)?.[1];
+    const stop = desktopStop(text, requestKey) ??
+      (lastStep ? { step: lastStep, reason: cloudFailureDetail(text) || "provider ended before publishing" } : null);
+    if (!observed.length && !finalHostLanes(text, resolved.lanes.length) && !stop) {
+      // Retain the existing recovery path for receipts that never reached a command.
+      if (cloudFailureDetail(text)) throw problem;
+    }
     advise(problem.message);
+    const status = observed.length || stop ? unfinishedValidation(request, resolved.lanes, observed, stop) : null;
+    const exits = new Map(observed.filter(row => Number.isInteger(row.exitCode)).map(row => [row.name, row]));
     return { commit: request.commit, branch: request.branch, repository: request.repository, hostSha,
-      verification: "unverified", missingPublication: true, partial: true, passed: false,
-      lanes: resolved.lanes.map(({ name, command }) => ({ name, command, exitCode: null, passed: false, notRun: error.message })) };
+      verification: "unverified", missingPublication: true, partial: true, passed: false, ...status,
+      lanes: resolved.lanes.map(({ name, command }) => {
+        const exit = exits.get(name);
+        return exit
+          ? { name, command, exitCode: exit.exitCode, seconds: exit.seconds, passed: false, verification: "unverified" }
+          : { name, command, exitCode: null, passed: false, notRun: stop?.lane === name ? stop.reason : error.message };
+      }) };
   };
   let machine;
   try { machine=readOutcomeReport(text,request,{key:requestKey,commit:request.commit,repository:requireRepository(request),names:resolved.lanes.map(l=>l.name),combined:outcomeTransport===MACHINE_OUTCOMES && !managedHost?resolved.lanes.flatMap((l,i)=>l.containerPnpm?[i]:[]):[],probe:resolved.lanes.findIndex(l=>l.capabilityProbe),frozen:resolved.lanes.flatMap((l,i)=>l.cloudFrozen?[i]:[])},artifactReader); }
@@ -1454,13 +1507,16 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   const validatedTree = resolved.laneSource || gitTree !== undefined
     ? git(request.worktree, ["rev-parse", "--verify", `${request.commit}^{tree}`]) : null;
   if (validatedTree && gitTree !== undefined && gitTree !== validatedTree) throw new Error("cloud validation reported a different Git tree; result refused");
+  const stop = machine?.stop ?? desktopStop(text, requestKey);
+  const interrupted = stop || (machine && lanes.some(lane => [INTERRUPTED_LANE, UNSTARTED_LANE].includes(lane.notRun)));
   return { commit: request.commit, branch: request.branch, repository: request.repository,
     ...(setupWarnings.length ? { warnings: setupWarnings } : {}),
     ...(provenance ? { provenance: { host, remote, origin, commit: provenance.commit, ...(!unproven && validatedTree ? { gitTree: validatedTree } : {}) } } : {}),
     ...(reportGaps.length || report.incomplete || lanes.some(lane => lane.verification === "unverified") ? { verification: "unverified" } : {}),
     ...(reportGaps.length ? { verificationReasons: reportGaps } : {}),
-    lanes: machine ? lanes.map(lane => withFailureDiagnosticStatus(lane, sessionId)) : lanes,
-    ...(lanes.some(lane => lane.verification === "unverified" || [INTERRUPTED_LANE, UNSTARTED_LANE].includes(lane.notRun)) ? { partial: true } : {}),
+    lanes: machine ? (streamDirectory ? materializePrivateStreams(streamDirectory, lanes, machine.streams) : lanes)
+      .map(lane => withFailureDiagnosticStatus(lane, sessionId)) : lanes,
+    ...(interrupted ? { partial: true, ...unfinishedValidation(request, resolved.lanes, lanes, stop) } : {}),
     ...(resolved.laneSource ? { laneSource: resolved.laneSource } : {}), hostSha,
     passed: reportGaps.length === 0 && !report.incomplete && lanes.every((lane) => lane.passed),
     ...(artifact ? { artifact } : {}) };
@@ -1706,7 +1762,7 @@ function validationAttempt(request, lanes, state, env, key = sha256(JSON.stringi
     const retry = existsSync(selected + ".abandoned") || receipt.abandonedAt || (TERMINAL.has(receipt.status) && receipt.status !== "completed")
       || (receipt.missingPublication && !recoverLegacy) || receipt.validationReport?.retryIncomplete
       || (receipt.validationReport?.passed === false && receipt.validationReport.verification !== "unverified" && !receipt.validationReport.recoveredPublication);
-    if (!retry) return { ...attempt, previous };
+    if (!retry || receipt.validationReport?.retryLanes?.length) return { ...attempt, previous };
     previous = attempt;
     const cause = receipt.missingPublication ? "unpublishedRun" : CANCELLED.has(receipt.status) ? "canceledRun" : "retryRun";
     key = sha256(JSON.stringify({ original: key, [cause]: identity }));
@@ -1983,7 +2039,23 @@ export async function validateCommit(request, options = {}) {
   const command = "cloud-worker.mjs validate";
   const commit = request.commit;
   try {
-    const result = await validateCommitResult(request, options);
+    let candidate = request;
+    if (options.rerun) {
+      const validated = withRepository(request);
+      const { lanes } = validationLanes(validated);
+      const attempt = validationAttempt(request, lanes, readLedger(options.home ?? os.homedir()),
+        resolveClaudeEnvironment(validated));
+      const saved = attempt.receipt ?? attempt.previous?.receipt;
+      const unfinished = saved?.status === "completed" && saved.validationReport?.retryLanes;
+      if (Array.isArray(unfinished)) {
+        if (!unfinished.length) return { ...saved.validationReport, provider: saved.provider, sessionId: saved.sessionId };
+        const selected = new Set(unfinished);
+        const { resultArtifact: _artifact, ...rest } = request;
+        candidate = { ...rest, lanes: request.lanes.filter(({ name }) => selected.has(name)) };
+        options = { ...options, rerun: false, requestFile: undefined };
+      }
+    }
+    const result = await validateCommitResult(candidate, options);
     if (program) {
       const lanes = result.lanes ?? [];
       recordRun(program, { id: result.sessionId ? runIdentity("cloud", result.sessionId) : undefined,
@@ -2002,7 +2074,7 @@ export async function validateCommit(request, options = {}) {
 async function validateCommitResult(request, options) {
   const { remote = cliRemote(request.worktree), sleep, now = Date.now, home = os.homedir(), executor = chromeRemoval(), stderr,
     artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeIdentity,
-    freshProbe = false, rerun = false, accountIdentity, requestFile, toolInspector = inspectPinnedTool,
+    freshProbe = false, rerun = false, accountIdentity, requestFile, retainStreams = false, toolInspector = inspectPinnedTool,
     launchNotice = (line) => process.stderr.write(line + "\n") } = options;
   validateValidationRequest(request);
   if (splitValidationMembers(request)) return runSplitValidation(request, options);
@@ -2013,9 +2085,13 @@ async function validateCommitResult(request, options) {
   const original = sha256(JSON.stringify(request));
   const first = rerun ? await validationRerunKey(request, { home, remote, currentAccount }) : original;
   const { key: digest, file, selected, receipt } = validationAttempt(request, lanes, ledger(), env, first);
-  const playwright = !receipt && lanes.some(lane => isManagedWebLane(lane) || (lane.cloudE2E && !lane.containerPnpm));
+  // The CLI returns local attachments. Preserve inline transport for callers
+  // that only request lane outcomes, except where an artifact is already needed.
+  const playwright = lanes.some(lane => isManagedWebLane(lane) || (lane.cloudE2E && !lane.containerPnpm));
+  const streamArtifact = (retainStreams || request.streamMarkers?.length) &&
+    lanes.some(lane => !lane.capabilityProbe && !lane.mainSync && !lane.cloudFrozen);
   const routed = receipt?.resultArtifact ? { ...verified, resultArtifact: receipt.resultArtifact }
-    : validationArtifactAttempt(verified, lanes.length, digest, digest !== original, playwright);
+    : validationArtifactAttempt(verified, lanes.length, digest, digest !== original, !receipt && (playwright || streamArtifact));
   const warnings = validationWorkflowWarnings(routed);
   const report = stderr ?? ((line) => process.stderr.write(line + "\n"));
   for (const warning of warnings) report(warning);
@@ -2177,7 +2253,13 @@ async function validateCommitResult(request, options) {
     archiveProblem: (sessionId) => archivedInitError(remote, sessionId),
     mark: (finished) => markRun(home, finished.runId ?? finished.taskId, finished.status, DEFAULT_WALL_MS, finished.routineId),
     async parse(finished) {
-      const log = await readPoll(finished)(transport => transport("get_run_log", { session_id: finished.sessionId }));
+      let log;
+      try { log = await readPoll(finished)(transport => transport("get_run_log", { session_id: finished.sessionId })); }
+      catch (error) {
+        if (!outcomeArtifact(routed) || !finished.completionConfirmed) throw error;
+        // The owned, request-bound artifact remains readable after the provider retires the transcript.
+        log = "";
+      }
       if (log?.session_id !== undefined && log.session_id !== finished.sessionId) {
         throw new Error("the provider returned a log for a different validation session");
       }
@@ -2192,12 +2274,14 @@ async function validateCommitResult(request, options) {
       try {
         const parsed = parseValidationResult(text, finished.proof ? { ...routed, branch: finished.proof.branch } : routed,
           { managedHost: finished.managedHost, outcomeTransport: finished.outcomeTransport, requestKey: digest, artifactReader,
-            sessionId: finished.sessionId, hostSha: finished.hostSha,
+            sessionId: finished.sessionId, hostSha: finished.hostSha, streamDirectory: selected + ".streams",
             legacyRecovery: finished.resultArtifact && { branch: finished.resultArtifact.branch, keyed: finished.keyedPublication } });
         if (parsed.missingPublication) finished.missingPublication = true;
         if (parsed.recoveredPublication) delete finished.missingPublication;
         if (parsed.verification === "unverified") {
           if (checkpoints.length) parsed.laneProgress = checkpoints;
+          if (parsed.missingPublication && (checkpoints.length || parsed.stop)) Object.assign(parsed, unfinishedValidation(routed, lanes, checkpoints,
+            parsed.stop ?? desktopStop(text, digest)));
           if (finished.previousValidationReport && !parsed.missingPublication && !parsed.recoveredPublication) {
             if (PERMISSION_DENIAL.test(text)) throw unpublishedResult(new Error("the validation report remains incomplete"), text);
             parsed.retryIncomplete = true;
@@ -2236,7 +2320,7 @@ async function validateCommitResult(request, options) {
     endedDetail: (receipt) => receipt.status === "overdue" ? `${endedDetail(receipt)} at the poll wall budget. To resume, ${resume}.` : endedDetail(receipt),
     artifactReader,
   });
-  return result.then(parsed => refreshed && (parsed.missingPublication || parsed.retryIncomplete)
+  return result.then(parsed => refreshed && parsed.retryLanes === undefined && (parsed.missingPublication || parsed.retryIncomplete)
     ? validateCommit(request, { ...options, rerun: false }) : parsed, error => {
     // Older receipts could record completion but drop the missing-publication flag. Read that log once to
     // establish absence, then continue to the replacement through the same admission path.

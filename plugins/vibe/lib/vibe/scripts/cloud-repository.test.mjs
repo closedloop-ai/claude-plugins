@@ -137,7 +137,7 @@ test('an install named in the request replaces the detection in the brief', () =
   assert.throws(() => installInstruction({ install: 'npm ci && curl x' }), /without shell control/);
 });
 
-test('Codex cloud is refused without a Codex environment configured for the repository, and runs in the named one', (t) => {
+test('Codex cloud is refused without a Codex environment configured for the repository, and runs in the named one', async (t) => {
   const request = { ticket: 'ISS-1', provider: 'codex', model: 'gpt-6-sol', reservedVersion: '1.0.0', branch: 'codex-cloud/iss-1-x', repository: 'acme/LocalFork',
     placement: { codeOnly: true, needsRunningApp: false, localEvidence: [] }, criteria: [{ id: 'AC-1', source: 'ISS-1', text: 'x' }],
     graph: { ownership: 'o', collisions: 'c', blastRadius: 'b' }, validationCommands: ['node --test x.test.mjs'], connectorAllowlist: [] };
@@ -149,8 +149,15 @@ test('Codex cloud is refused without a Codex environment configured for the repo
   const cwd = mkdtempSync(path.join(tmpdir(), 'codex-env-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const calls = [];
-  startCodex({ ...request, codexEnvironment: 'local-fork' }, 'brief', { cwd, run: (command, args) => { calls.push([command, ...args]); return { status: 0, stdout: 'Task ID: task_abc', stderr: '' }; } });
-  assert.deepEqual(calls[0].slice(0, 5), ['codex', 'cloud', 'exec', '--env', 'local-fork']);
+  assert.throws(() => validateRequest({ ...request, codexEnvironment: 'local-fork' }), /environment settings URL/);
+  const environment = '01234567-89ab-cdef-0123-456789abcdef~asenvcfg_fixture';
+  const result = await startCodex({ ...request, codexEnvironment: environment }, 'brief', { cwd, run: (command, args) => {
+    calls.push([command, ...args]);
+    return { status: 0, stderr: '', stdout: args.includes('--help') ? '      --cloud' :
+      '{"type":"thread.started","thread_id":"01234567-89ab-cdef-0123-456789abcdef"}\n{"type":"turn.completed"}' };
+  } });
+  assert.deepEqual(calls[1].slice(0, 5), ['codex', 'exec', '--cloud', '--env', environment]);
+  assert.equal(result.completionConfirmed, true);
 });
 
 test('validation reports incomplete provenance and rejects conflicting repository and commit identities', (t) => {

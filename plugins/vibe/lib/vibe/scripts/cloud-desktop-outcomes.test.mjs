@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { desktopStop, runDesktopOutcomes } from "./cloud-desktop-outcomes.mjs";
+import { INTERRUPTED_LANE, readHostLaneProgress } from "./cloud-host-lifecycle.mjs";
+import { materializePrivateStreams, retainPrivateStream } from "./cloud-private-streams.mjs";
+import { unfinishedValidation } from "./cloud-worker.mjs";
+
+test("the Desktop supervisor retains completed and interrupted lanes when the Electron step stops", t => {
+  const directory = mkdtempSync(path.join(tmpdir(), "desktop-outcomes-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const key = "a".repeat(64);
+  const names = ["passing", "failing", "interrupted", "unstarted"];
+  const lanes = names.map(name => ({ name, command: name }));
+  const lines = [];
+  let calls = 0;
+  runDesktopOutcomes({ key, names }, lanes, directory, {
+    run: (binary, args, options) => {
+      assert.equal(binary, "timeout");
+      assert.equal(args.at(-1), names[calls]);
+      if (++calls === 3) writeSync(options.stdio[2], "CLOUD_E2E_STEP Run Electron e2e\n");
+      return { status: [0, 2, 124][calls - 1] };
+    },
+    now: () => 1000, emit: line => lines.push(line),
+  });
+  assert.equal(calls, 3);
+  const records = names.map((_, index) => JSON.parse(readFileSync(path.join(directory, `${index}.json`), "utf8")));
+  assert.deepEqual(records.map(({ exitCode }) => exitCode), [0, 2, null, null]);
+  assert.equal(records[2].diagnosis, INTERRUPTED_LANE);
+  const text = lines.join("\n");
+  const stop = desktopStop(text, key);
+  assert.deepEqual(stop, { lane: "interrupted", step: "Run Electron e2e", reason: "execution deadline" });
+  assert.deepEqual(unfinishedValidation({ lanes }, lanes, readHostLaneProgress(text, key, lanes), stop), {
+    stop, knownLanes: [{ name: "passing", exitCode: 0 }, { name: "failing", exitCode: 2 }],
+    retryLanes: ["interrupted", "unstarted"],
+  });
+});
+
+test("a provider stop before publication retains completed, timed-out and unfinished Desktop lanes", t => {
+  const directory = mkdtempSync(path.join(tmpdir(), "desktop-outcomes-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const key = "a".repeat(64);
+  const lanes = [
+    { name: "done", command: "process.exit(0)" },
+    { name: "timeout", command: "console.error('CLOUD_E2E_STEP Electron'); setInterval(() => {}, 500)" },
+    { name: "unstarted", command: "process.exit(4)" },
+  ];
+  const module = new URL("./cloud-desktop-outcomes.mjs", import.meta.url);
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { spawnSync } from "node:child_process";
+    import { runDesktopOutcomes } from ${JSON.stringify(module.href)};
+    const lanes = ${JSON.stringify(lanes)};
+    runDesktopOutcomes({ key: "${key}", names: lanes.map(lane => lane.name) }, lanes,
+      ${JSON.stringify(directory)}, {
+        budgetMs: 1500,
+        run: (_, args, { stdio }) => {
+          const result = spawnSync(process.execPath, ["-e", args.at(-1)], { stdio, timeout: 1000 });
+          return result.error?.code === "ETIMEDOUT" ? { status: 124 } : result;
+        },
+      });
+    // Simulate the provider ending the driver while it is still waiting to publish.
+    setInterval(() => {}, 500);
+  `], { encoding: "utf8", timeout: 3500 });
+  assert.equal(child.error?.code, "ETIMEDOUT");
+  const stop = desktopStop(child.stderr, key);
+  assert.deepEqual(stop, { lane: "timeout", step: "Electron", reason: "execution deadline" });
+  assert.deepEqual(unfinishedValidation({ lanes }, lanes, readHostLaneProgress(child.stderr, key, lanes), stop), {
+    stop, knownLanes: [{ name: "done", exitCode: 0 }], retryLanes: ["timeout", "unstarted"],
+  });
+  assert.equal(JSON.parse(readFileSync(path.join(directory, "1.json"), "utf8")).diagnosis, INTERRUPTED_LANE);
+});
+
+test("caller receives teardown beyond the failure window and early named sections with verified bytes", t => {
+  const directory = mkdtempSync(path.join(tmpdir(), "private-streams-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const output = "Error: failed\nBEGIN EVIDENCE\nfirst reported sample\nEND EVIDENCE\n" +
+    "verbose preparation rows for the long suite\n".repeat(70_000) + "global teardown summary\n";
+  const file = path.join(directory, "cloud.stdout");
+  const sha256 = createHash("sha256").update(output).digest("hex");
+  const source = { file, sha256, bytes: Buffer.byteLength(output) };
+  writeFileSync(file, output);
+  const full = retainPrivateStream(source);
+  const lanes = [{ name: "suite", privateStreams: { stdout: source } }];
+  const fileFrom = entry => materializePrivateStreams(path.join(directory, "returned"), lanes, { lane0: { stdout: entry } })[0].streamAttachments.stdout;
+  const retained = retainPrivateStream(source, { count: 5, markers: [{ name: "evidence", start: "BEGIN EVIDENCE", end: "END EVIDENCE" }] });
+  assert.match(fileFrom(retained).notice, /Stream truncated.*tail bytes and 1 marked sections/);
+  assert.match(readFileSync(fileFrom(retained).file, "utf8"), /global teardown summary\n$/);
+  assert.equal(readFileSync(fileFrom(retained).sections[0].file, "utf8"), "BEGIN EVIDENCE\nfirst reported sample\nEND EVIDENCE\n");
+  assert.throws(() => fileFrom({ ...retained, data: "Ym9ndXM=" }), /does not match/);
+  const smaller = output.slice(-64_000);
+  writeFileSync(file, smaller);
+  const small = { ...source, sha256: createHash("sha256").update(smaller).digest("hex"), bytes: Buffer.byteLength(smaller) };
+  const exact = retainPrivateStream(small);
+  assert.equal(exact.sha256, small.sha256);
+  assert.equal(Buffer.from(exact.data, "base64").toString("utf8"), smaller);
+  assert.equal(full.truncated, true);
+});

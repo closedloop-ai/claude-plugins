@@ -84,7 +84,8 @@
 
 import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { firstLine } from "../../../lib/vibe/scripts/captured-json.mjs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { codexCloudSurface } from "../../../lib/vibe/scripts/codex-cloud-exec.mjs";
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -455,6 +456,7 @@ export function statusBlock(record, connections, labels = {}) {
     lines.push(`- ${label}: ${parts.join(", ")}`);
     const approval = hookApprovalLine(entry.hookApproval);
     if (approval) lines.push(`- ${label}: ${approval}`);
+    if (entry.cloudSurface?.ok === false) lines.push(`- Cloud: ${entry.cloudSurface.detail}.`);
   }
   lines.push(...contextLines(record?.context));
   const word = (value) => (value === Connection.Connected ? "connected" : "not connected");
@@ -550,13 +552,16 @@ async function checkHarness(harness, cli, latestBase, fetchText) {
   if (listed.plugins.length === 0) {
     return { harness, cli, installed: false };
   }
+  const cloudSurface = harness === Harness.Codex ? codexCloudSurface((_, args) =>
+    spawnSync(cli, args, { encoding: "utf8", timeout: CLI_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] })) : null;
+  const capabilities = cloudSurface ? { cloudSurface } : {};
   const required = missingRequired(listed.plugins);
   const conflict = listed.plugins.filter((plugin) => isVibePlugin(plugin.name)).length > 1 ? { conflict: CheckConflict.BothInstalled } : {};
   const latest = await latestVersions(harness, [...listed.plugins, ...required].map((plugin) => plugin.name), latestBase, fetchText);
   if (latest.reason) {
-    return { harness, cli, installed: true, ...conflict, reason: latest.reason, plugins: listed.plugins.map((plugin) => ({ ...plugin, latest: null, status: VersionStatus.Unknown, reason: latest.reason })) };
+    return { harness, cli, installed: true, ...capabilities, ...conflict, reason: latest.reason, plugins: listed.plugins.map((plugin) => ({ ...plugin, latest: null, status: VersionStatus.Unknown, reason: latest.reason })) };
   }
-  return { harness, cli, installed: true, ...conflict, plugins: [...comparePlugins(listed.plugins, latest.versions), ...compareMissing(required, latest.versions)] };
+  return { harness, cli, installed: true, ...capabilities, ...conflict, plugins: [...comparePlugins(listed.plugins, latest.versions), ...compareMissing(required, latest.versions)] };
 }
 
 async function latestVersions(harness, names, latestBase, fetchText) {

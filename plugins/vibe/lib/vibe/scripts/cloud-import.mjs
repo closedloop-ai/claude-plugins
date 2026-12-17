@@ -24,7 +24,7 @@ import { worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.
 import { exactOperatorRuling } from "../../../skills/handoff/scripts/rulings-check.mjs";
 import { committedSourceIdentity, sameSource, sourceIdentity, validSourceIdentity } from "./tested-head.mjs";
 import { COMMAND_MS, MAX_WALL_MS, dispatchResultBranch, evidencePath, git, gitDir, hydrateCloudRequest, importWitnessPath, readReceipt, receiptPath, requestDigest, requireVibeSession,
-  runCodex, runCommand, saveReceipt, sha256, verifyAuthor, verifyRepository } from "./cloud-worker.mjs";
+  runCommand, saveReceipt, sha256, verifyAuthor, verifyRepository } from "./cloud-worker.mjs";
 
 function requireClean(worktree) {
   if (git(worktree, ["status", "--porcelain"])) throw new Error("Vibe worktree must be clean before cloud import");
@@ -40,19 +40,12 @@ export function importResult(request, receipt, { run = runCommand, gitRead = git
   if (!isDeepStrictEqual(saved, receipt) || receipt.requestDigest !== requestDigest(request) || !/^[a-f0-9]{64}$/.test(receipt.requestDigest ?? "")) throw new Error("cloud import requires the exact completed dispatch receipt");
   if (existsSync(importWitnessPath(request.worktree))) throw new Error("cloud result was already imported into this Vibe session");
   requireClean(request.worktree);
-  let result;
-  if (request.provider === "claude") {
-    const branch = verifiedCloudBranch(request, receipt, record, { run, gitRead });
-    result = { commit: branch.tip, diffSha256: sha256(branch.patch) };
-    const applied = spawnSync("git", ["-C", request.worktree, "apply", "--index", "-"], { cwd: request.worktree, input: branch.patch, encoding: "utf8", timeout: COMMAND_MS, maxBuffer: 8 * 1024 * 1024 });
-    if (applied.status !== 0) throw new Error(`Claude cloud diff did not apply: ${firstLine(applied.stderr || applied.error?.message)}`);
-  } else {
-    const diff = runCodex(["cloud", "diff", receipt.taskId], { run, cwd: request.worktree });
-    if (diff.status !== 0 || !diff.stdout.trim()) throw new Error("Codex cloud returned no diff");
-    result = { diffSha256: sha256(diff.stdout) };
-    const applied = runCodex(["cloud", "apply", receipt.taskId], { run, cwd: request.worktree });
-    if (applied.status !== 0) throw new Error(`Codex cloud apply failed: ${firstLine(applied.stderr || applied.error?.message)}`);
-  }
+  const base = request.provider === "codex" ? dispatchHead(request) : null;
+  if (base && receipt.baseCommit !== base) throw new Error("cloud result base differs from the requested commit");
+  const branch = verifiedCloudBranch(request, receipt, record, { run, gitRead, base });
+  const result = { commit: branch.tip, diffSha256: sha256(branch.patch) };
+  const applied = spawnSync("git", ["-C", request.worktree, "apply", "--index", "-"], { cwd: request.worktree, input: branch.patch, encoding: "utf8", timeout: COMMAND_MS, maxBuffer: 8 * 1024 * 1024 });
+  if (applied.status !== 0) throw new Error(`cloud result diff did not apply: ${firstLine(applied.stderr || applied.error?.message)}`);
   writeImportWitness(request, receipt, result);
   return importedResult(request, gitRead);
 }
@@ -88,6 +81,9 @@ function verifiedCloudBranch(request, receipt, record, { run, gitRead, base = nu
   const fetched = run("git", ["-C", request.worktree, "fetch", "origin", `refs/heads/${branch}:${ref}`], { cwd: request.worktree, timeout: COMMAND_MS });
   if (fetched.status !== 0) throw new Error(`cloud branch fetch failed: ${firstLine(fetched.stderr || fetched.error?.message)}`);
   const from = base ?? gitRead(request.worktree, ["merge-base", baseFrom, ref]);
+  if (base && gitRead(request.worktree, ["merge-base", base, ref]) !== base) {
+    throw new Error("cloud branch did not start at the requested commit");
+  }
   const commits = gitRead(request.worktree, ["rev-list", "--reverse", `${from}..${ref}`]).split("\n").filter(Boolean);
   if (commits.length < 1 || commits.length > 1 + (receipt.followups ?? 0)) throw new Error(`Claude cloud branch has ${commits.length} commits, outside the one-commit-per-turn bound`);
   for (const commit of commits) verifyAuthor(request.worktree, commit, record.operator, { gitRead });
@@ -254,7 +250,7 @@ function importMatchesReceipt(witness, receipt, ticket, receiptBytes) {
  * witness retain the retry target, and the lease protects later ref updates.
  */
 export function cleanImportedResultBranch(request, receipt, { run = runCommand, repository = verifyRepository } = {}) {
-  if (receipt?.provider !== "claude" || !existsSync(importWitnessPath(request.worktree))) return null;
+  if (!["claude", "codex"].includes(receipt?.provider) || !existsSync(importWitnessPath(request.worktree))) return null;
   const branch = receipt.resultBranch;
   if (branch !== dispatchResultBranch(request.branch, receipt.requestDigest, receipt.replacesRun, receipt.resultNonce) ||
       !/^(?:cloud|codex-cloud)\/[a-z0-9][a-z0-9-]*$/.test(branch)) return null;

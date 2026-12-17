@@ -28,7 +28,8 @@ Before any Claude prompt or reviewer/verifier/critic brief is sent, run
 It checks that referenced plugin scripts exist in the installed release. Never search the home directory for a missing plugin path;
 reload the current skill or correct the brief.
 
-Privilege and write-mode flags require the operator's own words explicitly authorizing the flag and scope. Label only quoted operator words as operator rulings, with a source for each quote. Attribute orchestrator directions to the orchestrator.
+Mark a delegating Codex lead brief `Delegates: yes` and name its configured code and exploration model IDs.
+Privilege and write-mode flags require the operator's own words. Label only quoted operator words as operator rulings, and cite their source. Attribute other directions to the orchestrator.
 
 For every separate reviewer, verifier or critic brief, prepend the shared
 [premise verification contract](../../vibe/references/review-premises.md): each
@@ -62,7 +63,7 @@ Plugin version: the operator answered this program's version check; when vibe's 
 Takeover: a Codex vibe session wrote this branch and stopped (<usage-limit|runtime-unavailable>). Resume that same vibe session and, before any other step, move its writer to you with vibe's harness switch (`writer-state.mjs migrate` with `harnessSwitch`, vibe's quality loop, "A writer whose runtime cannot run"). Never start a second session on this branch. Continue from its last pushed head <sha>; iterate uncommitted until push-ready. Re-verify every "done" claim in its report, change log and thread replies with a test or a measurement before building on it.
 Inherited scope: trace every exclusion, deferral, "obsolete" or narrowed criterion you inherit from the previous writer (its plan, PLN, change log or report) to a human source: a ticket AC, a PRD line, an operator ruling, or a plan with a named human approver. Anything without one is built or escalated, never dropped; `rulings-check.mjs --plan` lists a linked PLN's uncited exclusions.
 Before editing, read the repo docs that own the paths you touch (AGENTS.md files or contributor guide) or the team knowledge base.
-Tests: run the repository-selected lanes for the feature-complete change. After QA, run handoff's `qa-impact.mjs` and execute only the lanes or screens it names; a `None` result relies on ordinary per-push CI.
+Tests: follow `qa-impact.mjs`. For targeted tests, use `pre-pr-lanes.mjs select-tests` for importers plus path readers. `None` relies on per-push CI.
 Start independent repository selected validation lanes concurrently through assigned heavy slots or medium slots per the skill's tier rule, including non-e2e lanes while e2e runs elsewhere. For queued heavy checks, add `--detach` after the worktree, keep the ID and poll `fleet.sh <orchDir> local|remote slot-status <id>` in a later turn. Ask the orchestrator to move a lane waiting only on load or a full slot to another allowed machine; report the move and obey limits. Run the frozen-render gate directly; it takes its own slot. Never run windowed e2e on the operator's daily machine.
 Record every long-lived QA helper's owner, ticket, PR and ending condition. Reserve its empty Compose project before startup and record exact process and Docker identities when started; the fleet status check reconciles only those recorded resources after the PR merges or closes.
 For a PR-owned stack, set `--ending pr-terminal` at `helpers.mjs start` and run `helpers.mjs resources` with its recorded `--project` after startup to capture every exact resource and creation witness before it can stop.
@@ -96,7 +97,7 @@ Left: <what remains, in order>
 Inherited scope: trace every exclusion, deferral, "obsolete" or narrowed criterion the previous writer left (its plan, PLN, change log or report) to a human source: a ticket AC, a PRD line, an operator ruling, or a plan with a named human approver. Anything without one is built or escalated, never dropped; `rulings-check.mjs --plan` lists a linked PLN's uncited exclusions.
 Rulings in force: read <orchDir>/rulings.md; the ticket carries the applicable per-ticket rulings through handoff's rulings check.
 Graph first: ticket/PRD, collisions, blast radius, then shared callers/importers. Tests use `code_tests_for_changes` over the diff (`code_tests_for` for one file); E2E uses lanes/behavior refs. Managed reviewers report missing graph coverage.
-Tests: run the repository-selected lanes for the feature-complete change. After QA, run handoff's `qa-impact.mjs` and execute only the lanes or screens it names; a `None` result relies on ordinary per-push CI.
+Tests: follow `qa-impact.mjs`. For targeted tests, use `pre-pr-lanes.mjs select-tests` for importers plus path readers. `None` relies on per-push CI.
 Start independent repository selected validation lanes concurrently through assigned heavy slots or medium slots per the skill's tier rule, including non-e2e lanes while e2e runs elsewhere. Ask the orchestrator to move a lane waiting only on load or a full slot to another allowed machine; report the move and obey limits.
 Budget: effort <CODEX_EFFORT>; no computer use (no browser, in-app browser, desktop app UI or screenshots).
 Turn end: only when `node <turn-end-check.mjs on this machine> <orchDir> <you> --worktree <path>` prints `turn-end ok`; a wait on a background step checks its launcher is alive, not only its result file.
@@ -185,7 +186,7 @@ Recommendation: <one option>
 
 ## Cloud writer brief
 
-Add one `Cloud request:` JSON line to the same brief. Use `reservedVersion`, `codexEnvironment` for that runtime, and either `evidenceSha256` or `evidence` with graph excerpts, validation commands and sources. A new worktree can carry its operator and locked `specCard` in the same line.
+Add a `Cloud request:` JSON line with `reservedVersion`, the full `codexEnvironment` ID from settings for Codex, and `evidenceSha256` or `evidence` with graph and validation sources. For a new worktree, include its operator and locked `specCard`.
 
 
 ## Experiment briefs

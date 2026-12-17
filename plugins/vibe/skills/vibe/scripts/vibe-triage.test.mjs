@@ -342,24 +342,27 @@ test('AC-1: RemoteTrigger requires a real matching tool result, not a model-only
   assert.throws(() => remoteTrigger('run', { trigger_id: 'routine_1' }, { run: () => ({ status: 0, stdout: '{"result":"run complete"}', stderr: '' }) }), /no verified tool result/);
 });
 
-test('AC-1 and AC-3: Codex uses legacy environment and treats exit 1 as pending only with pending status', () => {
+test('AC-1 and AC-3: Codex reads the exec stream and cleans only its own diagnostic log', async (t) => {
   const calls = [];
   const cwd = mkdtempSync(path.join(tmpdir(), 'codex-status-'));
-  const run = (command, args) => { calls.push([command, ...args]); writeFileSync(path.join(cwd, 'error.log'), 'CLI diagnostic'); return { status: 0, stdout: 'Task ID: task_abc', stderr: '' }; };
-  assert.equal(startCodex(cloudRequest(), 'brief', { run, cwd }).taskId, 'task_abc');
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const taskId = '01234567-89ab-cdef-0123-456789abcdef';
+  const request = cloudRequest();
+  const run = (command, args) => {
+    calls.push([command, ...args]);
+    if (args.includes('--help')) return { status: 0, stdout: '      --cloud        Run in Cloud', stderr: '' };
+    writeFileSync(path.join(cwd, 'error.log'), 'CLI diagnostic');
+    return { status: 0, stdout: JSON.stringify({ type: 'thread.started', thread_id: taskId }) + '\n{"type":"turn.completed"}', stderr: '' };
+  };
+  const finished = await startCodex(request, 'brief', { run, cwd });
+  assert.equal(finished.taskId, taskId);
   assert.equal(existsSync(path.join(cwd, 'error.log')), false);
-  assert.deepEqual(calls[0].slice(0, 7), ['codex', 'cloud', 'exec', '--env', 'widgets-env', '--branch', 'main']);
-  assert.ok(calls[0].includes('model=gpt-6-sol'));
-  assert.deepEqual(codexStatus('task_abc', { cwd, run: () => ({ status: 1, stdout: 'Pending', stderr: '' }) }), { status: 'pending' });
-  assert.deepEqual(codexStatus('task_abc', { cwd, run: () => ({ status: 1, stdout: '[PENDING] Task name\nrepo • now', stderr: '' }) }), { status: 'pending' });
-  assert.deepEqual(codexStatus('task_abc', { cwd, run: () => ({ status: 0, stdout: '[READY] Task name\nrepo • 7h ago', stderr: '' }) }), { status: 'completed' });
-  assert.throws(() => codexStatus('task_abc', { cwd, run: () => ({ status: 1, stdout: '', stderr: 'unauthorized' }) }), /unauthorized/);
-  assert.throws(() => codexStatus('task_abc', { cwd, run: () => ({ status: 0, stdout: 'Not ready', stderr: '' }) }), /unrecognized/);
-  const pending = codexStatus('task_abc', { cwd, run: () => { writeFileSync(path.join(cwd, 'error.log'), 'CLI diagnostic'); return { status: 1, stdout: '[PENDING] Task name', stderr: '' }; } });
-  assert.equal(pending.status, 'pending');
-  assert.equal(existsSync(path.join(cwd, 'error.log')), false);
+  assert.deepEqual(calls[1].slice(0, 6), ['codex', 'exec', '--cloud', '--env', request.codexEnvironment, '--json']);
+  assert.ok(calls[1].includes('gpt-6-sol'));
+  assert.deepEqual(codexStatus({ ...finished, status: 'running' }), { status: 'running' });
+  assert.deepEqual(codexStatus(finished), { status: 'completed' });
   writeFileSync(path.join(cwd, 'error.log'), 'user log');
-  assert.throws(() => codexStatus('task_abc', { cwd, run: () => { throw new Error('must not run'); } }), /pre-existing error.log is preserved/);
+  await assert.rejects(startCodex(request, 'brief', { cwd, run }), /pre-existing error.log is preserved/);
   assert.equal(readFileSync(path.join(cwd, 'error.log'), 'utf8'), 'user log');
 });
 
@@ -774,33 +777,30 @@ test('ISS-14154: a Claude import recognizes independent Opus or explicitly opted
   assert.match(coverage(), /Evidence changed/, 'a modified receipt cannot prove the review model');
 });
 
-test('AC-4: Codex polling and import leave the Vibe candidate free of CLI error.log', async (t) => {
+function publishCodexFixture(worktree, request) {
+  const temp = mkdtempSync(path.join(tmpdir(), 'codex-result-'));
+  try {
+    gitAt(worktree, 'worktree', 'add', '--detach', temp, 'HEAD');
+    writeFileSync(path.join(temp, 'existing.txt'), 'codex edit\n');
+    gitAt(temp, 'add', 'existing.txt');
+    gitAt(temp, 'commit', '-m', 'cloud result');
+    gitAt(temp, 'push', 'origin', `HEAD:refs/heads/${request.branch}`);
+  } finally {
+    gitAt(worktree, 'worktree', 'remove', temp);
+  }
+}
+
+test('AC-4: Codex polling and import leave the Vibe candidate free of CLI error.log', async () => {
   const { worktree, gitDir } = vibeFixture();
   seedAlignedDecisionTable(worktree);
   const request = sourcedCloudRequest(worktree);
+  publishCodexFixture(worktree, request);
   const receipt = completedReceipt(request, gitDir, 'task_abc');
-  let current = 1000;
-  let reads = 0;
-  const finished = await pollTask({ ...receipt, startedAt: new Date(current).toISOString() }, { maxWallMs: 5000, pollMs: 1000 }, {
-    codex: () => codexStatus('task_abc', { cwd: worktree, run: () => {
-      writeFileSync(path.join(worktree, 'error.log'), 'status diagnostic');
-      return ++reads === 1 ? { status: 1, stdout: '[PENDING] Task name', stderr: '' } : { status: 0, stdout: '[READY] Task name', stderr: '' };
-    } }),
-    sleep: async (ms) => { current += ms; }, now: () => current,
-  });
+  const finished = await pollTask({ ...receipt, startedAt: new Date().toISOString() }, {});
   assert.equal(finished.status, 'completed');
   assert.equal(existsSync(path.join(worktree, 'error.log')), false);
   writeFileSync(path.join(gitDir, 'cloud-worker-iss-13804.json'), `${JSON.stringify(finished)}\n`);
-  const calls = [];
-  const imported = importResult(request, finished, { run: (_command, args) => {
-    calls.push(args.slice(0, 2).join(' '));
-    writeFileSync(path.join(worktree, 'error.log'), 'CLI diagnostic');
-    if (args[1] === 'diff') return { status: 0, stdout: 'diff --git a/existing.txt b/existing.txt\n', stderr: '' };
-    writeFileSync(path.join(worktree, 'existing.txt'), 'codex edit\n');
-    writeFileSync(path.join(worktree, 'error.log'), 'diagnostic');
-    return { status: 0, stdout: '', stderr: '' };
-  } });
-  assert.deepEqual(calls, ['cloud diff', 'cloud apply']);
+  const imported = importResult(request, finished);
   assert.match(imported.changed, /existing.txt/);
   assert.equal(existsSync(path.join(worktree, 'error.log')), false);
   gitAt(worktree, 'add', 'existing.txt');
@@ -818,11 +818,8 @@ test('ISS-14077 AC-2: a cloud import whose gate passes under a recorded targeted
   seedAlignedDecisionTable(worktree);
   const request = sourcedCloudRequest(worktree);
   const receipt = completedReceipt(request, gitDir, 'task_ruled');
-  importResult(request, receipt, { run: (_command, args) => {
-    if (args[1] === 'diff') return { status: 0, stdout: 'diff --git a/existing.txt b/existing.txt\n', stderr: '' };
-    writeFileSync(path.join(worktree, 'existing.txt'), 'codex edit\n');
-    return { status: 0, stdout: '', stderr: '' };
-  } });
+  publishCodexFixture(worktree, request);
+  importResult(request, receipt);
   gitAt(worktree, 'add', 'existing.txt');
   gitAt(worktree, 'commit', '-m', 'local reviewed import');
   const bodyFile = path.join(gitDir, 'body.md');
@@ -866,11 +863,8 @@ test('ISS-14077 AC-4: a cloud import whose session delivers member tickets refre
   writeSessionRecord(worktree, { ...readSessionRecord(worktree), memberTickets: ['ISS-13805', 'ISS-13806'] });
   const request = sourcedCloudRequest(worktree);
   const receipt = completedReceipt(request, gitDir, 'task_members');
-  importResult(request, receipt, { run: (_command, args) => {
-    if (args[1] === 'diff') return { status: 0, stdout: 'diff --git a/existing.txt b/existing.txt\n', stderr: '' };
-    writeFileSync(path.join(worktree, 'existing.txt'), 'codex edit\n');
-    return { status: 0, stdout: '', stderr: '' };
-  } });
+  publishCodexFixture(worktree, request);
+  importResult(request, receipt);
   gitAt(worktree, 'add', 'existing.txt');
   gitAt(worktree, 'commit', '-m', 'local reviewed import');
   const bodyFile = path.join(gitDir, 'body.md');

@@ -5,6 +5,7 @@
 // main broke four times in one day in suites PR CI does not run.
 //
 // Usage:
+//   pre-pr-lanes.mjs select-tests --worktree <path> [--base <ref>] [--test-importers <JSON map from changed paths to tests>]
 //   pre-pr-lanes.mjs run    [--background] --worktree <path> --head <sha> --command "<lane command>" (--report <initial lane report> | --impact <qa-impact JSON>) [--main-worktree <checkout of captured main> --main-sha <sha>]
 //   pre-pr-lanes.mjs queue  --worktree <path> --head <sha> --report <initial lane report> --fleet-where remote --fleet-orch <program> --fleet-owner <owner>
 //   pre-pr-lanes.mjs witness --worktree <path> --head <sha> --command "<lane command>" [--targeted-specs '<JSON list>'] [--env KEY]... [--outcomes <file the run writes>]
@@ -118,6 +119,7 @@
 import { originatingStackTicket } from "../../../lib/vibe/scripts/e2e-lock.mjs";
 import { comparisonRef, fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
+import { worktreeTargetedTests } from "./targeted-test-selection.mjs";
 import { parseTargetedSpecs } from "./lane-targeted-command.mjs";
 import { ownedCloudLaneReceipt } from "./lane-cloud-receipt.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
@@ -458,13 +460,14 @@ function selectedScope(values, command) {
   let base;
   try { base = targetBase(values); } catch { /* Use the existing report or QA boundary when there is no comparison tree. */ }
   const readerLanes = fileReaderTestLanes(values.worktree, base);
+  const readerCommands = readerLanes.map(({ name, command }) => ({ name, command }));
   const withReaders = commands => [...new Set([...commands, ...readerLanes.map(lane => lane.command)])];
   const changedTests = changedTestLanes(values.worktree, base);
   if (changedTests) {
     const lanes = withReaders(changedTests.map(lane => lane.command));
     if (!command || lanes.includes(command)) {
-      const laneKey = createHash("sha256").update(JSON.stringify([base, changedTests, readerLanes])).digest("hex").slice(0, 16);
-      return { lanes, laneKey, impact: null, changedTests };
+      const laneKey = createHash("sha256").update(JSON.stringify([base, changedTests, readerCommands])).digest("hex").slice(0, 16);
+      return { lanes, laneKey, impact: null, changedTests, readerLanes };
     }
   }
   if (values.impact) {
@@ -473,7 +476,7 @@ function selectedScope(values, command) {
     if (!lanes || (command && !lanes.includes(command)) || (impact.lanes.length && !/^[a-f0-9]{16}$/.test(impact.laneKey ?? ""))) {
       throw new Error("--impact must select this lane and carry qa-impact.mjs laneKey");
     }
-    return { lanes, laneKey: impact.laneKey ?? null, impact };
+    return { lanes, laneKey: impact.laneKey ?? null, impact, readerLanes };
   }
   const report = readFileSync(values.report, "utf8");
   let workflowCommands = [];
@@ -491,8 +494,8 @@ function selectedScope(values, command) {
   const named = workflowCommands.length ? workflowCommands : reportLanes(report);
   const lanes = named === null ? null : withReaders(withStoryTypecheck(values, named));
   if (lanes === null || (command && !lanes.includes(command))) throw new Error("--report must name this lane or explicitly say nothing changed");
-  const laneKey = createHash("sha256").update(JSON.stringify([...named, ...readerLanes])).update("\n").update(report).digest("hex").slice(0, 16);
-  return { lanes, laneKey, impact: null, workflowCommands, workflowSource };
+  const laneKey = createHash("sha256").update(JSON.stringify([...named, ...readerCommands])).update("\n").update(report).digest("hex").slice(0, 16);
+  return { lanes, laneKey, impact: null, workflowCommands, workflowSource, readerLanes };
 }
 
 function targetBase(values) {
@@ -719,9 +722,17 @@ async function main(argv) {
     "targeted-specs": { type: "string" }, "graph-query": { type: "string" }, "graph-session": { type: "string" }, "graph-turn": { type: "string" }, "graph-launcher-result": { type: "string" },
     ticket: { type: "string" }, rulings: { type: "string" }, witness: { type: "string" }, env: { type: "string", multiple: true },
     background: { type: "boolean" }, "timed-out": { type: "string" }, outcomes: { type: "string" },
-    receipt: { type: "string" },
+    receipt: { type: "string" }, "test-importers": { type: "string" },
   } });
   if (!values.worktree) throw new Error("--worktree is required");
+  if (command === "select-tests") {
+    const { changedFiles } = targetedScope(values);
+    const files = [...new Set(readGitInventory(values.worktree, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean))];
+    const importers = values["test-importers"] ? JSON.parse(readFileSync(values["test-importers"], "utf8")) : {};
+    const tests = worktreeTargetedTests(values.worktree, files, changedFiles, importers);
+    process.stdout.write(`${JSON.stringify({ changedFiles, tests }, null, 2)}\n`);
+    return 0;
+  }
   if (["run", "queue", "record", "witness", "native-import"].includes(command)) {
     const refusal = laneWriteRefusal(values.worktree);
     if (refusal) throw new Error(refusal);
@@ -1012,6 +1023,9 @@ async function main(argv) {
       const selected = { ...selectedScope(values), source };
       const named = selected.lanes;
       const impact = selected.impact;
+      for (const reader of selected.readerLanes ?? []) {
+        process.stdout.write(`SELECTED-TEST ${reader.name} (${reader.reasons.join(", ")})\n`);
+      }
       if (selected.changedTests) {
         process.stdout.write(`CHANGED-TESTS Only the changed tests and story plays are selected: ${selected.changedTests.map(lane => lane.name).join(", ")}. Full suites run after merge.\n`);
       }
