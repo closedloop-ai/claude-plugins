@@ -1225,7 +1225,7 @@ test("fleet forwards only the recorded update choice to the target updater", TIM
   assert.deepEqual(JSON.parse(updated.stdout), { choice: { choice: "update", targets: { [OWN_PLUGIN]: "1.0.53" } } });
 });
 
-test("ISS-16043: a cleared fleet update choice names its cause and the target-local recovery", TIMEOUT, (t) => {
+test("a cleared fleet update choice explains how to recover on the target", TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   writeFileSync(join(f.orch, "config.env"), remoteConfig(f.root));
@@ -1237,7 +1237,7 @@ test("ISS-16043: a cleared fleet update choice names its cause and the target-lo
   assert.equal(existsSync(join(f.root, "ssh-args")), false);
 });
 
-test("ISS-16043: fleet updates the target after the primary returns current", TIMEOUT, async (t) => {
+test("fleet updates the target after the primary returns current", TIMEOUT, async (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   writeFileSync(join(f.orch, "config.env"), remoteConfig(f.root));

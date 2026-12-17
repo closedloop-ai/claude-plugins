@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
-- ISS-16043: Reuse a recorded update answer in a later conversation for the same plugin versions, including after a current re-check. Explain how to recover when approval is missing.
+- ISS-16043: Reuse a recorded update answer in a later conversation for the same plugin versions, including after a current re-check. Explain how to recover when approval is missing. Name fleet regression tests by behavior.
 - ISS-16041: Report the dispatch deadline and whether a turn started when hosted execution times out.
 - ISS-13900: Give stale teammates a pane reload or relaunch step without blocking their brief. Name the retry when a static Storybook build times out.
 
