@@ -70,7 +70,7 @@ test('AC-18 scheduling starts the loop once and leaves a live loop alone', (t) =
   assert.deepEqual(started, [dir], 'a live loop is not started again');
   // A lock whose identity cannot be read is treated as live, so two loops never run.
   assert.match(scheduleWorkerCheck(dir, { spawnLoop, status: () => 'unknown' }), /lock identity could not be verified.*owning session/);
-  assert.match(scheduleWorkerCheck(dir, { spawnLoop, status: () => 'dead' }), /^WORKER-CHECK-SCHEDULED 5151/);
+  assert.match(scheduleWorkerCheck(dir, { spawnLoop, status: () => 'dead', startOf: () => null }), /^WORKER-CHECK-SCHEDULED 5151/);
   assert.deepEqual(started, [dir, dir], 'a dead loop is replaced');
 });
 

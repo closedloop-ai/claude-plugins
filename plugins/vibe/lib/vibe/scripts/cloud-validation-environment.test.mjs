@@ -7,7 +7,7 @@ import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/script
 import { admitCloudEnvironment, cloudHostArgvAdvisories, cloudHostInstruction, confirmCloudEnvironment, describeCloudLanes, verifyCloudHostProtocol } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-environment.mjs";
 import { runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { validateCommit, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
-import { ledgerPath, readLedger } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-routines.mjs";
+import { ledgerPath, NO_EXECUTOR, readLedger } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-routines.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
 import { encodeOutcomes, outcomeLine } from "./cloud-outcome-artifact.mjs";
 
@@ -557,7 +557,7 @@ test("falling back reports why the committed bootstrap cannot run before contact
   const bootstrap = installedProviders()[0].contract.data.recipes.bootstrap.command;
   makeCheckout({ ...f, checkout: worktree, remoteUrl: `https://github.com/${repository}.git`, files: {
     "pnpm-workspace.yaml": 'packages: ["packages/*"]\n',
-    ".closedloop-ai/vibe-recipes.json": JSON.stringify({ provider: installedProviders()[0].contract.name }),
+    ".closedloop-ai/vibe-recipes.json": JSON.stringify({ schema: 1, provider: installedProviders()[0].contract.name }),
     [bootstrap.replace(/^\.\//, "")]: "#!/bin/sh\nexit 0\n",
   } });
   const request = { worktree, commit: git(worktree, ["rev-parse", "HEAD"], f.home), branch: "proof",
@@ -576,7 +576,7 @@ test("falling back reports why the committed bootstrap cannot run before contact
   assert.match(warning.found, /setup:repo-bootstrap rejected word .* entry point must be on the runner's allowlist/);
   assert.ok(warning.found.includes(bootstrap));
   assert.match(warning.suggest, /managed runner/);
-  await assert.rejects(() => validateCommit(request, { home: f.home, stderr: line => messages.push(line), remote(action) {
+  await assert.rejects(() => validateCommit(request, { home: f.home, executor: NO_EXECUTOR, stderr: line => messages.push(line), remote(action) {
     assert.equal(action, "create");
     assert.ok(messages.some(line => line.includes(warning.found) && line.includes(warning.suggest)));
     return {};

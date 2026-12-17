@@ -34,7 +34,7 @@ function workspace(t) {
     return { status: out.status, json: JSON.parse(out.stdout) };
   };
   const calls = () => (existsSync(path.join(dir, "calls.txt")) ? readFileSync(path.join(dir, "calls.txt"), "utf8") : "");
-  return { run, calls };
+  return { dir, run, calls };
 }
 
 test("the CLI resolves a verified fix and human rationale in the same run", (t) => {
@@ -203,7 +203,7 @@ test("a confirmed prior deferral is safe to retry", (t) => {
   assert.equal(takeDeferredReview(dir, "TASK-5").length, 1);
 });
 
-test("a passing later-round fix already in the worktree can be committed and resolved as fixed", (t) => {
+test("a passing later-round fix already in the worktree can ship and be resolved as fixed", (t) => {
   const { dir } = workspace(t);
   git(dir, ["init", "-q"]);
   const commit = (...args) => git(dir, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", ...args]);
@@ -220,8 +220,12 @@ test("a passing later-round fix already in the worktree can be committed and res
   assert.equal(suggestedReviewResult(row, evidence), "fixed");
   git(dir, ["add", "result.mjs"]);
   commit("-m", "tested fix");
+  const repo = path.join(dir, "remote.git");
+  git(dir, ["init", "--bare", "-q", repo]);
+  git(dir, ["push", repo, "HEAD:refs/heads/review-fixes"]);
   const resolved = [];
   const thread = fixed(row.threadId, { commentId: row.commentId, fixingCommit: git(dir, ["rev-parse", "HEAD"]) });
+  assert.equal(git(repo, ["rev-parse", "refs/heads/review-fixes"]), thread.fixingCommit);
   const result = resolveThreads({ writer: WRITER, threads: [thread] }, [row], undefined, id => resolved.push(id));
   assert.deepEqual(result.resolved, [row.threadId]);
   assert.deepEqual(resolved, [row.threadId]);
