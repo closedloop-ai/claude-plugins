@@ -34,7 +34,7 @@ import { declaresUiPaths, neverRendered, visualQaFindingsProblems, visualQaRequi
 import { comparisonStoryReader, STORY_MODULE } from "../lib/vibe/scripts/validation-diff.mjs";
 import { bitbucketCiDefinition, pipelineEvidenceProblem } from "../lib/vibe/scripts/bitbucket-ci.mjs";
 import { gatePath } from "../lib/handoff/scripts/handoff-gate-check.mjs";
-import { mergeExpectationProblem } from "../lib/handoff/scripts/test-expectation-evidence.mjs";
+import { expectationRulings, mergeExpectationProblem } from "../lib/handoff/scripts/test-expectation-evidence.mjs";
 import { fleetWriterRegistrations } from "../lib/vibe/scripts/capture-ledger.mjs";
 import { checkoutCodeHost } from "../lib/vibe/scripts/code-host.mjs";
 import { githubRepository } from "../lib/vibe/scripts/github-remote.mjs";
@@ -122,7 +122,10 @@ export function mergeProblem(command, gh, { cwd, environment = process.env, bind
     if (location.remote) {
       try {
         const remoteGit = remoteMergeGit(location.remote, headRefName, view.headRefOid, readRemote);
-        testProblem = mergeExpectationProblem(null, view, { remoteGit });
+        const rulings = expectationRulings(null, () => [
+          readFileSync(path.join(location.remote.program, "rulings.md"), "utf8"),
+        ]);
+        testProblem = mergeExpectationProblem(null, view, { remoteGit, rulings });
       } catch {
         testProblem = "the registered remote checkout could not verify the pull request head for the test-expectation comparison";
       }

@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
-- ISS-16038: Report test-expectation edits and merge-only changes before push, flag uncited approval claims, and prevent merging unsourced test changes.
+- ISS-16038: Report test-expectation edits against the pull request base and send merge-only hunks for review before push. Flag uncited approval claims and refuse merges or auto-merge requests with unsourced expectation changes.
 
 ### vibe v1.1.173
 

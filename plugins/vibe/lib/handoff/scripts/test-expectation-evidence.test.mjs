@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -206,6 +206,7 @@ test("a sourced expectation passes an outside-Git merge using the registered rem
   t.after(() => rmSync(outside, { recursive: true, force: true }));
   const program = path.join(outside, "programs", "example");
   mkdirSync(program, { recursive: true });
+  writeFileSync(path.join(program, "rulings.md"), "## 2026-12-16\n\n- Ruling (operator): retain the gate until verified\n");
   writeFileSync(path.join(program, "board.json"), JSON.stringify({ writers: {
     fixture: { repo: "org/example", branch: "vibe/fixture", where: "remote", worktree: dir },
   } }));
@@ -216,7 +217,7 @@ test("a sourced expectation passes an outside-Git merge using the registered rem
     }
     return JSON.stringify({ author: { login: "owner" }, number: 7, headRefName: "vibe/fixture", headRefOid: head, baseRefOid: base, body });
   }, { cwd: outside, environment: { FLEET_HOME: outside }, readRemote: (from, [cmd, ...args]) => {
-    assert.equal(from, program);
+    assert.equal(from, realpathSync(program));
     if (cmd === "jq") return JSON.stringify({ state: "none" });
     assert.equal(cmd, "git");
     return git(...args.slice(2));
@@ -224,4 +225,7 @@ test("a sourced expectation passes an outside-Git merge using the registered rem
   assert.match(merge(""), /unsourced test-expectation changes at/);
   const body = [1, 5, 7].map(line => "Test expectation source: " + file + ":" + line + " — PRD-9").join("\n");
   assert.equal(merge(body), null);
+  const ruling = [1, 5, 7].map(line =>
+    `Test expectation source: ${file}:${line} — Ruling 2026-12-16 "retain the gate"`).join("\n");
+  assert.equal(merge(ruling), null);
 });
