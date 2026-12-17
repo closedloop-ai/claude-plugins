@@ -11,7 +11,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 #### Added
 
 - ISS-16039: Start independent failure-mode test authoring before backend implementation. Exercise production entry points with a real database and record which fixes the tests protect.
-- Run selected database integration tests with setup from the tested commit. Warn before dispatch when setup is missing and let the lane proceed.
+- Run selected database integration tests with setup from the tested commit. Verify the database setup helper with the pinned cloud runner. Warn before dispatch when setup is missing and let the lane proceed.
 
 #### Fixed
 

@@ -536,8 +536,10 @@ for (const batch of [true, false]) {
       const install = brief.split('\n').find(line => line.startsWith('(umask') && line.includes('cloud-validation-host.mjs'));
       assert.ok(install.includes(`git fetch --no-tags https://github.com/closedloop-ai/claude-plugins.git ${tool.ref}`));
       assert.ok(install.includes(`git show ${tool.commit}:`));
+      // The host now ships the database setup helper as part of its pinned bytes.
       const modules = ['file-tail.mjs', 'cloud-redaction.mjs', 'secret-redaction.mjs', 'cloud-e2e-identity.mjs',
-        'cloud-validation-container.mjs', 'cloud-docker-daemon.mjs', 'cloud-host-lifecycle.mjs', 'workflow-lane-definitions.mjs'];
+        'cloud-validation-container.mjs', 'cloud-docker-daemon.mjs', 'cloud-database-integration.mjs',
+        'cloud-host-lifecycle.mjs', 'workflow-lane-definitions.mjs'];
       const hash = sha256(suppliedHost + modules.map(name => readFileSync(new URL(name, import.meta.url), 'utf8')).join(''));
       assert.ok(install.includes(hash), 'remote verifies the pinned bytes');
       for (const lane of request.lanes) {
