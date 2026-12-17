@@ -170,15 +170,19 @@ export function advisePushExpectations(worktree, options = {}, {
 }
 
 /** Only the existing merge guard uses this refusal. An inaccessible committed comparison is distinct from a clean one. */
-export function mergeExpectationProblem(worktree, view, rulings = expectationRulings(worktree)) {
+export function mergeExpectationProblem(worktree, view, {
+  rulings = expectationRulings(worktree), remoteGit,
+} = {}) {
   const sha = /^[a-f0-9]{40}$/;
   if (!sha.test(view?.baseRefOid ?? "") || !sha.test(view?.headRefOid ?? "")) {
     return view?.number ? "the exact pull request base or head is unavailable for the test-expectation comparison" : null;
   }
   try {
-    const base = git(worktree, ["merge-base", view.baseRefOid, view.headRefOid], { timeout: 8_000 });
-    const diff = git(worktree, expectationDiffArgs(base, view.headRefOid), { timeout: 8_000 });
-    const readers = { readBase: file => gitBlob(worktree, base, file), readHead: file => gitBlob(worktree, view.headRefOid, file) };
+    const run = remoteGit ?? ((...args) => git(worktree, args, { timeout: 8_000 }));
+    const read = remoteGit ? (ref, file) => remoteGit("show", ref + ":" + file) : (ref, file) => gitBlob(worktree, ref, file);
+    const base = run("merge-base", view.baseRefOid, view.headRefOid);
+    const diff = run(...expectationDiffArgs(base, view.headRefOid));
+    const readers = { readBase: file => read(base, file), readHead: file => read(view.headRefOid, file) };
     const missing = testExpectationEvidence(diff, view.body ?? "", { readers, rulings }).filter(row => row.source === "unsourced");
     return missing.length ? "unsourced test-expectation changes at " +
       missing.map(row => row.path + ":" + row.line).join(", ") + ". Cite a ticket criterion, PRD, or recorded human ruling." : null;
