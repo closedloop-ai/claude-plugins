@@ -188,7 +188,7 @@ test("AC-3 AC-4 a fleet slot refusal before the lane starts records no result an
 
   const load = repo.run(touch(ran), fleet, { ...env, FLEET_TEST_LOAD: "34", FLEET_TEST_CORES: "18" });
   assert.equal(load.status, 4, load.stderr);
-  assert.match(load.stdout, /^REFUSED-LANE node -e .* \(fleet slot exit 4: the machine's load per core is over MAX_LOAD_PER_CORE \(load-check\.sh\); the lane never started, nothing recorded\)$/m);
+  assert.match(load.stdout, /^REFUSED-LANE node -e .* \(fleet slot exit 4: the machine's load or memory is over an admission threshold \(load-check\.sh\); the lane never started, nothing recorded\)$/m);
   assert.equal(existsSync(ran), false);
   assert.deepEqual(repo.records(), [], "a load refusal leaves no fail record");
 

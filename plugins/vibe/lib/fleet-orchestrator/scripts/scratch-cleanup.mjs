@@ -249,6 +249,27 @@ export function scratchOverlay(config, ownerToken, project) {
   };
 }
 
+/** Pair a scratch Postgres cgroup limit with the server's buffer and cache estimates. */
+function boundScratchPostgres(service) {
+  const isPostgres = /(?:^|\/)(?:postgres(?:ql)?|postgis|pgvector|timescaledb)(?=[:@]|$)/i.test(service.image ?? '')
+    || Object.keys(service.environment ?? {}).some((name) => /^POSTGRES_(USER|PASSWORD|DB|HOST_AUTH_METHOD)$/.test(name));
+  if (!isPostgres) return;
+
+  const limits = service.deploy?.resources?.limits;
+  const mib = 1024 ** 2;
+  // Compose's normalized config uses byte counts, but also accept its size literal forms.
+  const size = /^(\d+(?:\.\d+)?)([kmgtp]?)i?b?$/i.exec(String(service.mem_limit ?? limits?.memory ?? ''));
+  const bytes = size ? Number(size[1]) * 1024 ** ' kmgtp'.indexOf(size[2].toLowerCase() || ' ') : 0;
+  const limit = Number.isSafeInteger(bytes) && bytes >= mib ? bytes : 4096 * mib;
+  service.mem_limit = limit;
+  if (limits?.memory !== undefined) limits.memory = limit;
+  service.command = [
+    ...(service.command?.length ? service.command : ['postgres']),
+    '-c', `shared_buffers=${Math.max(128, Math.floor(limit / 4096))}kB`,
+    '-c', `effective_cache_size=${Math.floor(limit * 0.75 / 1024)}kB`,
+  ];
+}
+
 /** Reserve, label, launch and capture one PostgreSQL/perf/seed scratch Compose project. */
 export function runScratchStack({ orchDir, name, owner, ticket, worktree, ttlSeconds, composeFile, carriedLease },
   { run = command, docker = process.env.VIBE_E2E_DOCKER || 'docker' } = {}) {
@@ -266,6 +287,7 @@ export function runScratchStack({ orchDir, name, owner, ticket, worktree, ttlSec
   if (!ownerToken || ledger[name]?.project !== project) throw new Error('Scratch owner was not recorded before Docker launch.');
   const config = capturedJson(run(docker, ['compose', '--project-name', project, '-f', composeFile, 'config', '--format', 'json']));
   const overlay = scratchOverlay(config, ownerToken, project);
+  for (const service of Object.values(config.services)) boundScratchPostgres(service);
   const overlayDir = path.join(orchDir, 'scratch-overlays');
   mkdirSync(overlayDir, { recursive: true, mode: 0o700 });
   const overlayFile = path.join(overlayDir, `${token}.json`);

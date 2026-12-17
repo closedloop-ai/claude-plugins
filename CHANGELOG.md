@@ -4,6 +4,15 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.180
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 39 words shorter than v1.1.177. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16102: Cap scratch Postgres memory and match its buffer and cache settings to the cap. Keep the labeled containers for cleanup. Queue heavy and medium slots during host memory pressure or when the Docker VM exceeds its share of host RAM.
+- ISS-16103: Reconcile terminal cloud receipts before routine cleanup, report sweep failures and reserved slots, and preserve slots shared by callers with different pool sizes.
+
 ### vibe v1.1.177
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.176. The count excludes the generated edition.

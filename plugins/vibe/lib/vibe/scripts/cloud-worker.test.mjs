@@ -1246,7 +1246,7 @@ test('AC-5 (ISS-13998): import and abandon remove recorded routines, and only ge
   assert.deepEqual(readLedger(home).removal, [], 'abandon sweeps the recorded routines');
 });
 
-test('AC-6 (ISS-13998): a removal that fails stays on vibe\'s record and is retried at the next run, printing only the pending line', async (t) => {
+test('AC-6 (ISS-13998): a failed removal stays recorded and reports its first error line', async (t) => {
   const home = fixtureHome(t);
   const service = routineService();
   await sweepRemovals({ home, remote: service.remote, stderr: () => {} });
@@ -1254,7 +1254,7 @@ test('AC-6 (ISS-13998): a removal that fails stays on vibe\'s record and is retr
   seed.removal.push({ id: 'trig_stuck', name: 'validate 397210d7b800', reason: 'legacy-receipt', source: 'test', attempts: 0 });
   writeFileSync(ledgerPath(home), JSON.stringify(seed));
   let tries = 0;
-  const failing = async () => { tries += 1; throw new Error('the browser was not available'); };
+  const failing = async () => { tries += 1; throw new Error('the browser was not available\nadditional details'); };
   const lines = [];
   // The second run comes after the 30-minute backoff window a first failure opens.
   const times = [Date.parse('2026-11-13T22:00:00Z'), Date.parse('2026-11-13T22:31:00Z')];
@@ -1266,8 +1266,8 @@ test('AC-6 (ISS-13998): a removal that fails stays on vibe\'s record and is retr
     assert.equal(entry.lastError, 'the browser was not available');
   }
   assert.equal(tries, 2, 'each run retries');
-  assert.deepEqual(lines, [PENDING_1, PENDING_1]);
-  assert.equal(lines[0], 'CLOUD_ROUTINE_REMOVAL_PENDING: 1 routine(s) vibe created are still recorded for removal; vibe retries on the next cloud run');
+  const diagnostic = PENDING_1 + '; the browser was not available';
+  assert.deepEqual(lines, [diagnostic, diagnostic]);
   for (const line of lines) assert.doesNotMatch(line, /delete|routines page|claude\.ai|operator|you /i);
 });
 
@@ -1384,7 +1384,8 @@ test('C7: a removal sweep that cannot read its ledger never stops the run', asyn
   const lines = [];
   const outcome = await sweepRemovals({ home, remote: routineService().remote, worktree, executor: NO_EXECUTOR, stderr: (line) => lines.push(line) });
   assert.deepEqual(outcome, { proved: [], pending: 0 });
-  assert.deepEqual(lines, []);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^CLOUD_ROUTINE_REMOVAL_PENDING: 0 .* is not a vibe\.cloud-routines\/1 ledger$/);
   assert.equal(JSON.parse(readFileSync(ledgerPath(home), 'utf8')).schema, 'something-else/9', 'an unknown ledger is never overwritten');
 });
 
@@ -1552,7 +1553,7 @@ test('G8: after a failed Chrome removal the next sweeps skip the Chrome run insi
   await sweepRemovals({ home, remote: service.remote, executor: failing, now: at('2026-11-13T23:20:00Z'), stderr: (line) => lines.push(line) });
   assert.equal(tries, 2, 'the window doubles after the second failure');
   assert.deepEqual(readLedger(home).removal.map(({ id, attempts }) => [id, attempts]), [['trig_stuck', 2]]);
-  assert.deepEqual(lines, [PENDING_1, PENDING_1, PENDING_1, PENDING_1]);
+  assert.deepEqual(lines, [PENDING_1 + '; no Chrome connection', PENDING_1, PENDING_1 + '; no Chrome connection', PENDING_1]);
 });
 
 test('G9: a ledger that cannot be read is refused with its approved line, never read as empty', async (t) => {
@@ -1654,7 +1655,11 @@ test('ISS-13998 q5: a Chrome removal that cannot run or fails keeps the entry an
     assert.ok(entry.lastError);
   }
   assert.match(readLedger(home).removal[0].lastError, /ENOENT/);
-  assert.deepEqual(lines, [PENDING_1, PENDING_1, PENDING_1]);
+  assert.deepEqual(lines, [
+    PENDING_1 + '; spawnSync claude ETIMEDOUT',
+    PENDING_1 + '; claude --chrome exited 1: Claude in Chrome is not connected',
+    PENDING_1 + '; spawnSync claude ENOENT',
+  ]);
 });
 
 /** Lines in plugin text that tell someone to delete routines or hand a routine id over for deletion. */
