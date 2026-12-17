@@ -93,7 +93,7 @@ export function changedTestLanes(worktree, base, head = null, binding = sessionB
 }
 
 const NODE_PLUGIN_TEST = /^plugins\/.*\.test\.[cm]?js$/;
-const GENERIC_GUARD = /(?:^|\/)(?:generic\.test\.mjs|test_vibe_generic_scan\.py)$/;
+const GENERIC_GUARD = /(?:^|\/)test_vibe_generic_scan\.py$/;
 const IMPLEMENTATION_SCRIPT = /\.(?:[cm]?[jt]sx?|sh|py)$/;
 const SOURCE_PATH_LITERAL = /(['"`])([\w./-]+)\1/g;
 
@@ -226,6 +226,72 @@ export function pathReaderFiles(source, testFile, knownPaths, changed, scripts =
   return [...paths].sort();
 }
 
+const FILE_READ = /\b(?:readFileSync|readFile)\s*\(/;
+const DIRECTORY_SCAN = /\b(?:readdirSync|readdir|opendirSync|opendir)\s*\(/;
+const GLOB_READ = /\b(globSync|glob|rglob)\(\s*(['"])([\w./*?{}[\],-]+)\2/g;
+const GIT_PATHSPEC = /(['"])(?::\(glob\))?([\w./*?{}[\],-]+)\1/g;
+const DIRECTORY_INPUT = /\b(?:readdirSync|readdir|opendirSync|opendir)\(\s*(?:path\.)?(?:join|resolve)\(\s*(import\.meta\.dirname|process\.cwd\(\))\s*,\s*(['"])([\w./-]+)\2/g;
+const GIT_FILE_LIST = /\[\s*['"]ls-files['"]([\s\S]*?)\]/g;
+const MODULE_URL = /\bnew URL\(\s*['"]([^'"\n]+)['"]\s*,\s*import\.meta\.url\s*\)/g;
+const READ_LITERAL = /\b(?:readFileSync|readFile|readdirSync|readdir|opendirSync|opendir)\s*\(\s*['"]([^'"\n]+)['"]/g;
+
+/** A file reader can declare a dynamic dependency with a repo-relative
+ * `@vibe-test-reads path/` comment. Use a trailing slash for a directory. */
+export function fileReadDependencies(test, text) {
+  const scans = DIRECTORY_SCAN.test(text);
+  const dependencies = [...text.matchAll(/(?:\/\/|#)\s*@vibe-test-reads\s+([^\r\n]+?)[ \t]*$/gm)]
+    .map(([, target]) => ({ target, directory: target.endsWith("/") }));
+  if (scans || FILE_READ.test(text)) {
+    for (const [, target] of text.matchAll(MODULE_URL)) {
+      if (target.startsWith(".")) dependencies.push({
+        target: path.posix.join(path.posix.dirname(test), target),
+        directory: scans,
+      });
+    }
+    for (const [call, target] of text.matchAll(READ_LITERAL)) {
+      dependencies.push({ target, directory: DIRECTORY_SCAN.test(call) });
+    }
+  }
+  for (const [, base, , folder] of text.matchAll(DIRECTORY_INPUT)) {
+    dependencies.push({ target: base === "import.meta.dirname" ? path.posix.join(path.posix.dirname(test), folder) : folder, directory: true });
+  }
+  if (scans) {
+    const folders = /\bconst sourceFolders\s*=\s*\[([^\]]*)\]/.exec(text)?.[1];
+    if (folders) for (const target of sourcePathReferences(folders)) dependencies.push({ target, directory: true });
+  }
+  for (const [, method, , pattern] of text.matchAll(GLOB_READ)) {
+    dependencies.push({ target: method === "rglob" ? "**/" + pattern : pattern, directory: true });
+  }
+  const arrays = new Map([...text.matchAll(/\bconst\s+(\w+)\s*=\s*\[([^\]]*)\]/g)].map(([, name, value]) => [name, value]));
+  for (const [, args] of text.matchAll(GIT_FILE_LIST)) {
+    const separator = /['"]--['"]/.exec(args);
+    if (!separator) continue;
+    const scope = args.slice(separator.index + separator[0].length);
+    const spread = [...scope.matchAll(/\.\.\.(\w+)/g)].map(([, name]) => arrays.get(name) ?? "").join(",");
+    const roots = [...(scope + "," + spread).matchAll(GIT_PATHSPEC)].map(([, , target]) => target);
+    for (const target of roots) dependencies.push({ target, directory: true });
+    if (!roots.length && /^\s*$/.test(scope)) dependencies.push({ target: ".", directory: true });
+  }
+  return dependencies.flatMap(({ target, directory }) => {
+    const resolved = path.posix.normalize(target).replace(/\/$/, "");
+    return path.posix.isAbsolute(resolved) || resolved === ".." || resolved.startsWith("../") || resolved.includes("\\")
+      ? [] : [{ target: resolved, directory }];
+  });
+}
+
+/** Match directory scans once per scope, and honor a scan's glob when it declares one. */
+export function directoryReadReasons(dependencies, changed) {
+  const reasons = new Set();
+  for (const { target, directory } of dependencies) {
+    if (!directory) continue;
+    const wildcard = target.search(/[*?{\[]/);
+    const prefix = wildcard < 0 ? target : path.posix.dirname(target.slice(0, wildcard) + "_");
+    if (changed.some(file => wildcard < 0 ? target === "." || file.startsWith(target + "/")
+      : path.posix.matchesGlob(file, target))) reasons.add(`scans directory ${prefix}`);
+  }
+  return [...reasons].sort();
+}
+
 /** Discover named and whole-tree readers from test source at the same comparison head. */
 export function fileReaderTestLanes(worktree, base, head = null) {
   if (!base) return [];
@@ -234,7 +300,7 @@ export function fileReaderTestLanes(worktree, base, head = null) {
     const changed = new Set(byPath.keys());
     const names = new Set([...changed].map(file => path.posix.basename(file)).filter(name => !/[\r\n]/.test(name)));
     if (!names.size) return [];
-    const patterns = new Set(names);
+    const patterns = new Set([...names, "readdir", "opendir", "glob(", "globSync(", "ls-files", "@vibe-test-reads"]);
     for (const file of changed) {
       const agent = /(?:^|\/)agents\/([\w-]+)\.md$/.exec(file);
       if (agent) patterns.add(agent[1]);
@@ -269,7 +335,9 @@ export function fileReaderTestLanes(worktree, base, head = null) {
             { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 4 * 1024 * 1024, timeout: 30_000 })
           : lstatSync(local).isFile() ? readFileSync(local, "utf8") : "";
         const reads = pathReaderFiles(source, file, knownPaths, changed, scripts);
-        return reads.length ? [[file, reads.map(read => `reads path ${read}`)]] : [];
+        const scans = directoryReadReasons(fileReadDependencies(file, source), [...changed]);
+        const reasons = [...reads.map(read => `reads path ${read}`), ...scans];
+        return reasons.length ? [[file, reasons]] : [];
       } catch { return []; }
     }));
     if ([...byPath.values()].includes(ValidationChange.Test)) {

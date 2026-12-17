@@ -22,7 +22,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { escapeRegExp, IMPORT_SPECIFIER, resolveImport, SOURCE_FILE } from "../../handoff/scripts/source-imports.mjs";
-import { pathReaderFiles, testPathIndex } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
+import { directoryReadReasons, fileReadDependencies, pathReaderFiles, testPathIndex } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
 import { isCollectedTestFile, isTestFile } from "./test-files.mjs";
 import { execCommand } from "./ws3-exec.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -41,35 +41,6 @@ const MAX_PRECEDENTS = 10;
 const MIN_TERM = 3;
 const MIN_TOKEN = 8;
 
-const FILE_READ = /\b(?:readFileSync|readFile)\s*\(/;
-const DIRECTORY_SCAN = /\b(?:readdirSync|readdir|opendirSync|opendir|globSync|glob)\s*\(/;
-const MODULE_URL = /\bnew URL\(\s*['"]([^'"\n]+)['"]\s*,\s*import\.meta\.url\s*\)/g;
-const READ_LITERAL = /\b(?:readFileSync|readFile|readdirSync|readdir|opendirSync|opendir)\s*\(\s*['"]([^'"\n]+)['"]/g;
-
-/** A file reader can declare a dynamic dependency with a repo-relative
- * `@vibe-test-reads path/` comment. Use a trailing slash for a directory. */
-export function fileReadDependencies(test, text) {
-  const scans = DIRECTORY_SCAN.test(text);
-  const dependencies = [...text.matchAll(/(?:\/\/|#)\s*@vibe-test-reads\s+([^\r\n]+?)[ \t]*$/gm)]
-    .map(([, target]) => ({ target, directory: target.endsWith("/") }));
-  if (scans || FILE_READ.test(text)) {
-    for (const [, target] of text.matchAll(MODULE_URL)) {
-      if (target.startsWith(".")) dependencies.push({
-        target: path.posix.join(path.posix.dirname(test), target),
-        directory: scans,
-      });
-    }
-    for (const [call, target] of text.matchAll(READ_LITERAL)) {
-      dependencies.push({ target, directory: DIRECTORY_SCAN.test(call) });
-    }
-  }
-  return dependencies.flatMap(({ target, directory }) => {
-    const resolved = path.posix.normalize(target).replace(/\/$/, "");
-    return path.posix.isAbsolute(resolved) || resolved === ".." || resolved.startsWith("../") || resolved.includes("\\")
-      ? [] : [{ target: resolved, directory }];
-  });
-}
-
 /** Map changed paths to collected tests that read them without importing them. */
 export function fileReaderTests(worktree, files, tracked, read = (file) => readFileSync(file, "utf8")) {
   const byFile = new Map(files.map(file => [file, []]));
@@ -81,8 +52,8 @@ export function fileReaderTests(worktree, files, tracked, read = (file) => readF
     const dependencies = fileReadDependencies(test, text);
     const named = new Set(pathReaderFiles(text, test, pathIndex, changed));
     for (const [file, matches] of byFile) {
-      if (test !== file && (named.has(file) || dependencies.some(({ target, directory }) =>
-        file === target || (directory && (target === "." || file.startsWith(`${target}/`)))))) {
+      if (test !== file && (named.has(file) || dependencies.some(({ target, directory }) => !directory && file === target) ||
+        directoryReadReasons(dependencies, [file]).length))) {
         matches.push({ test, node: /\bfrom\s+['"]node:test['"]|\brequire\(\s*['"]node:test['"]\s*\)/.test(text) });
       }
     }
