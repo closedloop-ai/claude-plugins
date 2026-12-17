@@ -53,7 +53,7 @@ export function fileReaderTests(worktree, files, tracked, read = (file) => readF
     const named = new Set(pathReaderFiles(text, test, pathIndex, changed));
     for (const [file, matches] of byFile) {
       if (test !== file && (named.has(file) || dependencies.some(({ target, directory }) => !directory && file === target) ||
-        directoryReadReasons(dependencies, [file]).length))) {
+        directoryReadReasons(dependencies, [file]).length)) {
         matches.push({ test, node: /\bfrom\s+['"]node:test['"]|\brequire\(\s*['"]node:test['"]\s*\)/.test(text) });
       }
     }

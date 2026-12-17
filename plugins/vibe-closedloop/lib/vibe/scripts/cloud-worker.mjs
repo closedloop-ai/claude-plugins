@@ -48,7 +48,7 @@
  * the fleet home's config.env) and is refused with a named error without one.
  * `check` reports the environment, the API and its fixes; exit 1 on a failure.
  */
-import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, prePrRequest, readPrePrReceipt } from "./cloud-pre-pr-batch.mjs";
+import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
 import { batchToolingFailure, cloudFailureDetail, HOST_BATCH_UNAVAILABLE, logText } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
@@ -1103,13 +1103,20 @@ async function main(argv) {
       }
     }
     if (raw.batch !== undefined) {
+      if (raw.batch?.shard !== undefined) return { passed: false, advisory: "Validation assigns its own shard identities." };
       const checked = inspectPrePrRequest(raw);
       if (checked.problem) return { passed: false, advisory: checked.problem };
-      const result = await validateCommit({ ...raw, streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER] },
-        { rerun: false, accountIdentity: currentClaudeAccountIdentity, program, retainStreams: true });
-      const stdout = result.lanes?.find(({ name }) => name === BATCH_LANE)?.streamAttachments?.stdout;
-      const batch = readPrePrReceipt(stdout, checked.plan);
-      return batch ? { ...result, batch } : { ...result, passed: false, advisory: "A complete receipt for this batch was not available." };
+      const run = async plan => {
+        const { tests, reverts, edition, shard } = plan;
+        const result = await validateCommit({ ...raw, batch: { ...raw.batch, tests, reverts, edition, shard },
+          streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER] },
+          { rerun: false, accountIdentity: currentClaudeAccountIdentity, program, retainStreams: true });
+        const stdout = result.lanes?.find(({ name }) => name === BATCH_LANE)?.streamAttachments?.stdout;
+        const batch = readPrePrReceipt(stdout, plan);
+        return batch ? { ...result, batch } : { ...result, passed: false, advisory: "A complete receipt for this batch was not available." };
+      };
+      if (raw.batch.edition === "prepare" && checked.plan.tests.length === 0) return run(checked.plan);
+      return runPrePrShards(checked.plan, resolveClaudeRoutinePoolSize(), run);
     }
     return validateCommit(raw, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity,
       requestFile: values.request, program, retainStreams: true });
