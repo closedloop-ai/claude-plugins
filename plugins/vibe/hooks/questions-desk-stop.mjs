@@ -87,7 +87,7 @@ export function recordWriterApprovalClaims(event, { active = activated, advisory
   const worktree = eventCwd(event);
   try {
     if (!approvalClaimWarnings(event.last_assistant_message).length || !active(event)) return;
-    for (const claim of approvalClaimWarnings(event.last_assistant_message, expectationRulings(worktree))) {
+    for (const claim of approvalClaimWarnings(event.last_assistant_message, expectationRulings(worktree), worktree)) {
       advisory({ code: "UNSOURCED_BEHAVIOR_CLAIM", worktree, found: "Writer report line " + claim.line + ": " + claim.text,
         suggest: "Cite the ticket criterion, PRD, or recorded human ruling" });
     }

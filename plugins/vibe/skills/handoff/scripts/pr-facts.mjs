@@ -497,7 +497,7 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
     const areas = sessionAreas(worktree);
     const kinds = validationKinds(worktree, base);
     const changedTests = runs === undefined ? null : changedTestLanes(worktree, base);
-    const claims = body === undefined ? [] : approvalClaimWarnings(body, expectationRulings(worktree));
+    const claims = body === undefined ? [] : approvalClaimWarnings(body, expectationRulings(worktree), worktree);
     for (const claim of claims) deferredPolicyAdvisory({
       code: "UNSOURCED_BEHAVIOR_CLAIM", worktree, found: "PR body line " + claim.line + ": " + claim.text,
       suggest: "Cite the ticket criterion, PRD, or recorded human ruling",

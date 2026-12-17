@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { expectationChanges, parseDiff } from "../../../skills/handoff/scripts/test-repair-moves.mjs";
 import { isCollectedTestFile, isTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
+import { requirementsKey, workItemKey } from "../../../skills/vibe/scripts/tracker-key.mjs";
 import { comparisonRef } from "../../vibe/scripts/fetched-default.mjs";
 import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
 import { git } from "../../vibe/scripts/session-record.mjs";
@@ -9,7 +10,10 @@ import { proseLines } from "../../../shared/markdown-lines.mjs";
 import { parseRulingRecords } from "../../fleet-orchestrator/scripts/ruling-records.mjs";
 import { settlementSources } from "../../../skills/handoff/scripts/ruling-evidence.mjs";
 
-const SOURCE = /\b(?:[A-Z][A-Z0-9]+-\d+\s+AC[- ]?\d+|PRD-\d+)\b/i;
+/** Match the bound tracker's keys or a labeled requirements document in a portable report. */
+function sourcePattern(worktree) {
+  return new RegExp(String.raw`(?<![\w#])(?:(?:${workItemKey(worktree)})\s+AC[- ]?\d+|(?:${requirementsKey(worktree)})|product requirements(?: document)?\s+${workItemKey(worktree)})\b`, "i");
+}
 const RULING = /\bRuling\s+(\d{4}-\d{2}-\d{2})\b/i;
 const CHANGE_SOURCE = /^\s*(?:-\s*)?Test expectation source:\s*(?:`([^`]+)`|(\S+))\s*(?:—|--|:)\s*(.+)$/i;
 const BEHAVIOR = "(?:behavior|contract|requirement|semantics|policy|decision)";
@@ -33,8 +37,8 @@ function gitBlob(worktree, ref, file) {
   return execFileSync("git", ["show", ref + ":" + file], { cwd: worktree, encoding: "utf8", timeout: 8_000, maxBuffer: 8 * 1024 * 1024 });
 }
 
-function citedSource(text, rulings) {
-  const citation = SOURCE.exec(text)?.[0];
+function citedSource(text, rulings, pattern) {
+  const citation = pattern.exec(text)?.[0];
   if (citation) return citation;
   const date = RULING.exec(text)?.[1];
   if (!date) return null;
@@ -43,20 +47,22 @@ function citedSource(text, rulings) {
 }
 
 /** Claims in prose require their own source. Examples in fenced blocks and mere workflow status are outside this check. */
-export function approvalClaimWarnings(text, rulings = []) {
+export function approvalClaimWarnings(text, rulings = [], worktree = null) {
+  let pattern;
   return [...proseLines(text ?? "")].flatMap(([index, raw]) => {
     const prose = raw.replace(/`[^`]*`/g, "");
-    return HUMAN_CLAIM.test(prose) && !citedSource(raw, rulings) ? [{ line: index + 1, text: prose.trim() }] : [];
+    return HUMAN_CLAIM.test(prose) && !citedSource(raw, rulings, pattern ??= sourcePattern(worktree)) ? [{ line: index + 1, text: prose.trim() }] : [];
   });
 }
 
 /** The source applies to a particular changed expectation, not every assertion in the PR. */
-export function testExpectationEvidence(diff, text = "", { readers, rulings = [] } = {}) {
+export function testExpectationEvidence(diff, text = "", { readers, rulings = [], worktree = null } = {}) {
   const sources = new Map();
+  let pattern;
   for (const [, line] of proseLines(text)) {
     const reference = CHANGE_SOURCE.exec(line);
     if (!reference) continue;
-    const source = citedSource(reference[3], rulings);
+    const source = citedSource(reference[3], rulings, pattern ??= sourcePattern(worktree));
     if (source) sources.set(reference[1] ?? reference[2], source);
   }
   return expectationChanges(parseDiff(diff), readers).map(row => ({
@@ -94,10 +100,10 @@ export function pushExpectationEvidence(worktree, { base, head = "HEAD", report 
   const cited = report || run("show", "-s", "--format=%B", tip);
   const merges = run("rev-list", "--first-parent", "--merges", `${parent}..${tip}`).split("\n").filter(Boolean);
   return {
-    changes: testExpectationEvidence(diff, cited, { readers, rulings }),
+    changes: testExpectationEvidence(diff, cited, { readers, rulings, worktree }),
     mergeHunks: merges.flatMap(commit => mergeResolutionHunks(run("-c", "core.quotePath=false", "show", "--cc", "--format=", "--no-color", "--no-ext-diff", "-U0", commit))
       .map(row => ({ ...row, commit }))),
-    approvalClaims: approvalClaimWarnings(report, rulings),
+    approvalClaims: approvalClaimWarnings(report, rulings, worktree),
   };
 }
 
@@ -165,7 +171,7 @@ export function advisePushExpectations(worktree, options = {}, {
     "Include this finding in the writer report and cite the human source for any intended change");
   for (const row of evidence.mergeHunks) warn(row.review ? "MERGE_RESOLUTION_REVIEW" : "MERGE_RESOLUTION_HUNK", `${row.commit} ${row.path}:${row.line} (${row.count} lines)`, row.review
     ? "Send this hunk to the independent read-only reviewer before pushing" : "Include this hunk in the writer report");
-  for (const row of evidence.approvalClaims) warn("UNSOURCED_BEHAVIOR_CLAIM", `line ${row.line}: ${row.text}`, "Cite the ticket criterion, PRD, or recorded human ruling");
+  for (const row of evidence.approvalClaims) warn("UNSOURCED_BEHAVIOR_CLAIM", `line ${row.line}: ${row.text}`, "Cite the ticket criterion, requirements document, or recorded human ruling");
   return notes;
 }
 
@@ -183,9 +189,9 @@ export function mergeExpectationProblem(worktree, view, {
     const base = run("merge-base", view.baseRefOid, view.headRefOid);
     const diff = run(...expectationDiffArgs(base, view.headRefOid));
     const readers = { readBase: file => read(base, file), readHead: file => read(view.headRefOid, file) };
-    const missing = testExpectationEvidence(diff, view.body ?? "", { readers, rulings }).filter(row => row.source === "unsourced");
+    const missing = testExpectationEvidence(diff, view.body ?? "", { readers, rulings, worktree }).filter(row => row.source === "unsourced");
     return missing.length ? "unsourced test-expectation changes at " +
-      missing.map(row => row.path + ":" + row.line).join(", ") + ". Cite a ticket criterion, PRD, or recorded human ruling." : null;
+      missing.map(row => row.path + ":" + row.line).join(", ") + ". Cite a ticket criterion, requirements document, or recorded human ruling." : null;
   } catch {
     return `the pull request's test expectations could not be checked. Fetch base ${view.baseRefOid} and head ${view.headRefOid} in this checkout and retry`;
   }

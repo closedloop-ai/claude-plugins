@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import test from "node:test";
+import { bindProviderInProcess } from "../../../skills/vibe/scripts/test-fixtures.mjs";
 import { mergeProblem } from "../../../hooks/merge-guard.mjs";
 import { recordWriterApprovalClaims } from "../../../hooks/questions-desk-stop.mjs";
 import { pushExpectationAdvice } from "../../../hooks/pre-tool-use.mjs";
@@ -136,8 +137,8 @@ test("only cited human behavior claims and the existing nonbinding push report p
   ].join("\n");
   assert.deepEqual(approvalClaimWarnings(report, [{ date: "2026-12-16", decision: "retain the gate until the job is verified" }]).map(row => row.line), [1]);
   const diff = "diff --git a/sample.test.ts b/sample.test.ts\n@@ -5 +5 @@\n-expect(num).toBeCloseTo(1, 8);\n+expect(num).toBeCloseTo(1, 2);";
-  assert.equal(testExpectationEvidence(diff, "Test expectation source: sample.test.ts:4 — PRD-80")[0].source, "unsourced");
-  assert.equal(testExpectationEvidence(diff, "Test expectation source: sample.test.ts:5 — PRD-80")[0].source, "PRD-80");
+  assert.equal(testExpectationEvidence(diff, "Test expectation source: sample.test.ts:4 — product requirements PRD-80")[0].source, "unsourced");
+  assert.equal(testExpectationEvidence(diff, "Test expectation source: sample.test.ts:5 — product requirements PRD-80")[0].source, "PRD-80");
   const advisory = pushExpectationAdvice({ cwd: "/repo", tool_input: { command: "git -c core.quotePath=false -C child push origin other-branch" } },
     (worktree, options) => {
       assert.equal(worktree, "/repo/child");
@@ -223,9 +224,15 @@ test("a sourced expectation passes an outside-Git merge using the registered rem
     return git(...args.slice(2));
   } });
   assert.match(merge(""), /unsourced test-expectation changes at/);
-  const body = [1, 5, 7].map(line => "Test expectation source: " + file + ":" + line + " — PRD-9").join("\n");
+  const body = [1, 5, 7].map(line => "Test expectation source: " + file + ":" + line + " — product requirements PRD-9").join("\n");
   assert.equal(merge(body), null);
   const ruling = [1, 5, 7].map(line =>
     `Test expectation source: ${file}:${line} — Ruling 2026-12-16 "retain the gate"`).join("\n");
   assert.equal(merge(ruling), null);
+});
+
+test("a bound provider supplies its unqualified requirements-document key", t => {
+  bindProviderInProcess(callback => t.after(callback));
+  const diff = "diff --git a/sample.test.ts b/sample.test.ts\n@@ -5 +5 @@\n-expect(num).toBe(1);\n+expect(num).toBe(2);";
+  assert.equal(testExpectationEvidence(diff, "Test expectation source: sample.test.ts:5: PRD-80")[0].source, "PRD-80");
 });
