@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { stopOwnedPid } from '../../../hooks/kill-guard.mjs';
 import { scheduleWorkerCheck, workerCheckHeartbeat, workerCheckLoopPid, workerCheckSeconds, workerCheckHandoff, WORKER_CHECK_RELEASE } from './worker-check-schedule.mjs';
 
 const NOW = Date.parse('2026-11-30T12:00:00Z');
@@ -126,4 +127,60 @@ test('a stale verified loop receives a single handoff tied to its lock identity'
   assert.match(schedule(), /replacement waits for the current pass/);
   assert.deepEqual(started, [[dir, token]]);
   assert.deepEqual(JSON.parse(readFileSync(workerCheckHandoff(dir, token))), { release: WORKER_CHECK_RELEASE });
+});
+
+function legacyHolder(t) {
+  const dir = program(t);
+  const started = 'Mon Nov 30 11:45:00 2026';
+  const holder = { pid: 404242, identity: started, at: new Date(NOW - 900_000).toISOString() };
+  const lock = path.join(dir, 'worker-check.lock');
+  writeFileSync(lock, JSON.stringify(holder));
+  writeFileSync(path.join(dir, 'worker-check.json'), JSON.stringify({
+    pid: holder.pid, passes: 1, at: new Date(NOW - 300_000).toISOString(), intervalSeconds: 900,
+  }));
+  return { dir, started, holder, lock };
+}
+
+test('the first upgrade retires a verified legacy holder at the idle boundary and leaves one current loop', (t) => {
+  const { dir, started, holder, lock } = legacyHolder(t);
+  writeFileSync(path.join(dir, 'plugin-version.json'), JSON.stringify({ loadedSkill: { version: '1.1.172' } }));
+  const current = { pid: 404243, identity: 'new start', release: WORKER_CHECK_RELEASE };
+  const alive = new Map([[holder.pid, started]]);
+  const calls = [];
+  const startOf = pid => alive.get(pid) ?? null;
+  const options = { startOf, now: () => NOW, wait: () => {},
+    status: (pid, identity) => startOf(pid) === identity ? 'live' : 'dead',
+    idle: pid => pid === holder.pid,
+    stop: (pid, ownership) => stopOwnedPid(pid, { ...ownership, signal(found, name) {
+      calls.push([found, name]);
+      alive.delete(found);
+      rmSync(lock);
+    } }),
+    spawnLoop() {
+      assert.equal(alive.size, 0);
+      alive.set(current.pid, current.identity);
+      writeFileSync(lock, JSON.stringify(current));
+      return current.pid;
+    },
+  };
+  assert.match(scheduleWorkerCheck(dir, options), /WORKER-CHECK-REPLACED .*legacy 1\.1\.172 loop exited between passes/);
+  assert.match(scheduleWorkerCheck(dir, options), /already runs for this program/);
+  assert.deepEqual(calls, [[holder.pid, 'SIGTERM']]);
+  assert.deepEqual([...alive.keys()], [current.pid]);
+  assert.deepEqual(JSON.parse(readFileSync(lock, 'utf8')), current);
+});
+
+test('a legacy loop warns which witness is missing and never signals or starts another loop', (t) => {
+  const { dir, started, holder, lock } = legacyHolder(t);
+  const options = { startOf: () => started, now: () => NOW, status: () => 'live', idle: () => false,
+    stop: () => assert.fail('unverified holder must not be stopped'),
+    spawnLoop: () => assert.fail('the old holder is still alive'),
+  };
+  assert.match(scheduleWorkerCheck(dir, options), /stale release could not be verified/);
+  writeFileSync(path.join(dir, 'plugin-version.json'), JSON.stringify({ loadedSkill: { version: WORKER_CHECK_RELEASE } }));
+  writeFileSync(path.join(dir, 'worker-check-schedule.json'), JSON.stringify({ ...holder,
+    script: '/fixture/plugins/cache/market/vibe/1.1.171/skills/fleet-orchestrator/scripts/worker-check.mjs',
+  }));
+  assert.match(scheduleWorkerCheck(dir, options), /pass boundary could not be verified/);
+  assert.deepEqual(JSON.parse(readFileSync(lock, 'utf8')), holder);
 });

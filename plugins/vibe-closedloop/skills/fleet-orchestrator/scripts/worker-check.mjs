@@ -453,7 +453,7 @@ export function acquireLoopLock(programDir, { pid = process.pid, identity = read
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const fd = openSync(file, "wx");
-      writeFileSync(fd, `${JSON.stringify({ pid, identity, release: WORKER_CHECK_RELEASE, token, at: new Date().toISOString() })}\n`);
+      writeFileSync(fd, `${JSON.stringify({ pid, identity, release: WORKER_CHECK_RELEASE, script: fileURLToPath(import.meta.url), token, at: new Date().toISOString() })}\n`);
       closeSync(fd);
       return () => {
         try {
