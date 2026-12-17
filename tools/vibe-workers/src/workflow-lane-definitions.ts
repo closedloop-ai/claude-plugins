@@ -36,8 +36,9 @@ type WorkflowLane = { name: string; job: string; matrix: Record<string, string |
 /** Bind the entire supported declared execution shape, not just shell steps. This identifies a definition, not proof of execution. */
 export function workflowLaneDefinitions(source: string): WorkflowLane[] {
   const document = parseDocument(source, { uniqueKeys: true });
-  if (document.errors.length || document.warnings.length) throw new Error("invalid/unsupported workflow YAML");
-  const workflow = laneWorkflow.parse(document.toJS({ maxAliasCount: 0 }));
+  const diagnostic = document.errors[0] ?? document.warnings[0];
+  if (diagnostic) throw diagnostic;
+  const workflow = laneWorkflow.parse(document.toJS({ maxAliasCount: 100 }));
   const { jobs, ...globals } = workflow;
   const canonical = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(canonical);

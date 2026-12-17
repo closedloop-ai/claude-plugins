@@ -13,7 +13,7 @@ import { NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY } from "../../vibe/scri
 import { git, gitEnv, makeCheckout, makeHome, PROVIDER_BINDING, runNode, SYMPHONY_PATH_POLICY, bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 import { seedAlignedDecisionTable } from "../../vibe/scripts/test-fixtures.mjs";
 import { GENERIC_AREAS, repositoryAreas } from "../../vibe/scripts/area-paths.mjs";
-import { workflowLaneDefinitions } from "./ci-job-shape.mjs";
+import { repositoryLaneReportProblems, workflowLaneDefinitions } from "./ci-job-shape.mjs";
 import { renderEvidenceComment } from "./pr-evidence-comment.mjs";
 import { committedLaneDelta, qaImpact, qaImpactRequest } from "./qa-impact.mjs";
 import { RULING_ID, RULINGS, TICKET } from "./targeted-tests-ruling-test-fixture.mjs";
@@ -93,6 +93,60 @@ const BASE = {
   "packages/api/src/service.ts": "export function run() {}\n",
   "packages/api/src/helper.ts": "export const helper = 1;\n",
 };
+// The checkout step is shared between two jobs, as in the PR test workflow.
+const checkoutFold = "      - uses: actions/checkout@v7\n        with:\n          sparse-checkout: scripts/ci/fold.sh";
+const anchoredWorkflow = `name: PR Tests
+on:
+  push:
+    paths: &source-paths ['src/**', '!src/generated/**']
+  pull_request:
+    paths: *source-paths
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+${checkoutFold.replace("- uses:", "- &checkout-fold-script\n        uses:")}
+      - run: npm test
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout-fold-script
+      - run: npm run test:integration
+`;
+const expandedWorkflow = anchoredWorkflow.replace("&source-paths ", "")
+  .replace("*source-paths", "['src/**', '!src/generated/**']")
+  .replace("      - &checkout-fold-script\n        uses:", "      - uses:")
+  .replace("      - *checkout-fold-script", checkoutFold);
+const prTestWorkflow = ".github/workflows/pr-test.yml";
+const unreadableWorkflow = ".github/workflows/unreadable.yml";
+const malformedYaml = "on: [\n";
+
+test("ISS-16112 AC1 the handoff gate resolves anchored PR triggers, paths and checks", () => {
+  const problems = (text, changed) => pathWorkflowProblems({}, changed, [{ path: prTestWorkflow, text }], "c".repeat(40));
+  const files = ["src/main.mjs", "src/generated/out.mjs", "docs/notes.md"];
+  const result = problems(anchoredWorkflow, files);
+  assert.deepEqual(result, problems(expandedWorkflow, files));
+  assert.deepEqual(result, [
+    ".github/workflows/pr-test.yml job unit runs on this pull request (changed paths: src/main.mjs); record a passing run on the tested commit for `npm test`",
+    ".github/workflows/pr-test.yml job integration runs on this pull request (changed paths: src/main.mjs); record a passing run on the tested commit for `npm run test:integration`",
+  ]);
+  assert.deepEqual(problems(anchoredWorkflow, files.slice(1)), []);
+});
+
+test("ISS-16112 AC4 declared CI lanes bind the same recipes when steps are aliased", () => {
+  const lanes = workflowLaneDefinitions(anchoredWorkflow);
+  assert.deepEqual(lanes, workflowLaneDefinitions(expandedWorkflow));
+  assert.deepEqual(lanes.map(({ name }) => name), ["unit", "integration"]);
+});
+
+test("ISS-16112 AC1 both workflow readers limit alias expansion", () => {
+  const excessive = anchoredWorkflow.replace("      - *checkout-fold-script\n", "      - *checkout-fold-script\n".repeat(101));
+  assert.throws(() => workflowLaneDefinitions(excessive), /excessive alias count/i);
+  const problems = pathWorkflowProblems({}, ["src/main.mjs"], [{ path: prTestWorkflow, text: excessive }], "c".repeat(40));
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /pr-test\.yml: not a readable workflow .*excessive alias count/i);
+});
+
 const PRS = [
   { number: 8900, title: "shares", headRefName: "b", files: [ROUTE] },
   { number: 8938, title: "imports", headRefName: "c", files: ["packages/api/src/helper.ts"] },
@@ -134,6 +188,33 @@ function facts({ wt, base }, extra = {}) {
   const include = new Set([ROUTE, "packages/api/src/types/links.ts", TEST, "packages/api/src/service.ts", "packages/api/src/old.test.ts"]);
   return pullRequestFacts({ worktree: wt, base, include, prs: PRS, ownBranch: "vibe/links", ticketText: "Say why POST vs DELETE in the PR.", ...extra });
 }
+
+test("ISS-16112 AC2 PR facts name an unreadable workflow and still check its readable sibling", (t) => {
+  const s = session(t);
+  mkdirSync(path.join(s.wt, ".github/workflows"), { recursive: true });
+  writeFileSync(path.join(s.wt, unreadableWorkflow), malformedYaml);
+  writeFileSync(path.join(s.wt, ".github/workflows/z-valid.yml"), expandedWorkflow.replaceAll("src/**", "packages/api/src/**"));
+  git(s.wt, ["add", "-A"], s.home);
+  git(s.wt, ["commit", "--quiet", "-m", "Workflow fixtures"], s.home);
+  const commit = git(s.wt, ["rev-parse", "HEAD"], s.home);
+  const problems = facts(s, { runs: {}, commit }).prEvidenceProblems;
+  assert.match(problems.find(problem => problem.startsWith(unreadableWorkflow)) ?? "", /not a readable workflow \(Flow sequence/);
+  assert.ok(problems.some(problem => problem.startsWith(".github/workflows/z-valid.yml job unit runs on")));
+});
+
+test("ISS-16112 AC2 a malformed declared CI workflow retains the file and parser error", (t) => {
+  const fixture = makeHome("pr-facts-lane-error-");
+  t.after(fixture.cleanup);
+  const wt = path.join(fixture.root, "wt");
+  makeCheckout({ ...fixture, checkout: wt, files: { [unreadableWorkflow]: malformedYaml } });
+  const commit = git(wt, ["rev-parse", "HEAD"], fixture.home);
+  const sha256 = createHash("sha256").update(malformedYaml).digest("hex");
+  const problems = repositoryLaneReportProblems({
+    source: { kind: "github-workflow", path: unreadableWorkflow, commit, sha256 }, matches: [],
+  }, wt, commit);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /unreadable\.yml: workflow lane source could not be verified: Flow sequence/);
+});
 
 test("facts name overlap by shared and imported file, assertion and export changes, refusals and asks", (t) => {
   const result = facts(session(t));
