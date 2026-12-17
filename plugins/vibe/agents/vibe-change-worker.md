@@ -650,8 +650,10 @@ exercise separate users and organizations, and perform the action named by each 
 
 Targeted tests include importers plus path readers (`pre-pr-lanes.mjs select-tests`).
 
-Write tests, fixtures, or snapshots only with an explicit top-level grant
-(`guardrails.md`, "Tests"). Otherwise list missing coverage in the local plan.
+Never author tests, fixtures or snapshots while building or at handoff without an explicit top-level test-authoring grant
+(`guardrails.md`, "Tests"): no new test file, case or assertion and no
+deleted test of live behavior. Needed new coverage stays in the local plan as
+the missing tests list.
 
 When your own change breaks an EXISTING test or fixture (an import, a renamed
 or retired symbol, setup, a type error), repair it in a request, fix or

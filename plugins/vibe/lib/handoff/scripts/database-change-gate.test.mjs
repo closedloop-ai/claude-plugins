@@ -323,7 +323,6 @@ test("a maintenance DDL statement needs timing and a recorded lockMode instead o
   const MAINTENANCE = [
     "CREATE STATISTICS attribution_session_stats (dependencies) ON session_id, payer_id FROM attribution",
     "ANALYZE attribution;",
-    "CREATE INDEX CONCURRENTLY attribution_session_idx ON attribution (session_id)",
   ];
   for (const line of MAINTENANCE) {
     const { input, workload, cost } = anchoredEvidence(t, { line });
@@ -343,8 +342,104 @@ test("a maintenance DDL statement needs timing and a recorded lockMode instead o
     const fixture = anchoredEvidence(t, { line });
     const problems = checkDatabaseChange({ ...fixture.input, workload: fixture.workload, cost: timed(fixture.cost, "ShareLock") }).costProblems;
     assert.equal(problems.length, 4, line);
-    assert.equal(problems[0], "account-read: missing or stale base flag off EXPLAIN and timing", line);
+    if (line.startsWith("ANALYZE")) {
+      assert.equal(problems[0], "account-read: missing or stale base flag off EXPLAIN and timing", line);
+    } else {
+      assert.match(problems[0], /DDL evidence.*missing or invalid tableRewritten, writeBlockedMs/, line);
+    }
   }
+});
+
+test("DDL accepts measured apply, locks, rewrites and write blocking without a plan", (t) => {
+  for (const line of [
+    "CREATE TABLE accounts (id integer)",
+    "ALTER TABLE accounts ADD COLUMN name text DEFAULT ';'",
+    "ALTER TABLE accounts ADD CONSTRAINT positive_id CHECK (id > 0)",
+    "DROP TABLE accounts",
+    "CREATE INDEX accounts_id ON accounts (id)",
+    "CREATE UNIQUE INDEX CONCURRENTLY accounts_id ON accounts (id)",
+    "DROP INDEX CONCURRENTLY accounts_id",
+    "DROP INDEX accounts_id",
+    "ALTER TYPE account_status ADD VALUE 'closed'",
+  ]) {
+    const { input, workload, cost } = anchoredEvidence(t, { line });
+    const measurements = cost.measurements.map(({ explain: _plan, ...cell }) => ({
+      ...cell, lockMode: "ShareLock", tableRewritten: false, writeBlockedMs: 0,
+    }));
+    const check = (rows = measurements) => checkDatabaseChange({ ...input, workload, cost: { ...cost, measurements: rows } });
+    assert.deepEqual(check().problems, [], line);
+    for (const [field, invalid] of [["lockMode", " "], ["tableRewritten", "false"], ["writeBlockedMs", undefined]]) {
+      const incomplete = structuredClone(measurements);
+      incomplete[3][field] = invalid;
+      incomplete[3].explain = [{ Plan: { "Node Type": "Placeholder" } }];
+      const result = check(incomplete);
+      assert.equal(result.problems.length, 1, line);
+      assert.match(result.problems[0], new RegExp(`head flag on DDL evidence.*missing or invalid ${field}`), line);
+      assert.doesNotMatch(result.problems[0], /EXPLAIN/);
+    }
+  }
+});
+
+test("deploy-time migration evidence names the migration and runner and reports index write blocking", async (t) => {
+  const { databaseEvidencePath, databasePublicationProblems } = await import("./database-publication.mjs");
+  const migration = "db/migrations/add-index.sql";
+  const sql = "CREATE INDEX accounts_id ON accounts (id);";
+  const input = history(t, { "db/schema.prisma": "model Account { id Int @id }" },
+    { [migration]: sql, "db/schema.prisma": "model Account { id Int @id @@index([id]) }" });
+  const valid = evidence(input);
+  const benchmark = valid.workload.statements[0].benchmark;
+  const caller = { id: "deploy", kind: "migration", migration, runner: "db migrate deploy", owner: "database team",
+    evidence: "deployment manifest and captured migration runner output" };
+  const files = [migration, "db/schema.prisma"];
+  valid.workload.statements = files.map((file, index) => ({
+    id: `index-${index}`, file, sql, benchmark, callers: [{ ...caller }], baseApplicability: "The migration is new.",
+  }));
+  valid.cost.measurements = valid.workload.statements.flatMap(({ id }) =>
+    valid.cost.measurements.filter(cell => cell.version === "head").map(({ explain: _plan, ...cell }) => ({
+      ...cell, statement: id, lockMode: "ShareLock", tableRewritten: false, writeBlockedMs: 112,
+    })));
+  const check = () => databasePublicationProblems({ ...input, binding: null, program: "fixture", policy: {}, read: () => valid });
+  const complete = check();
+  assert.deepEqual(complete.problems, []);
+  assert.equal(complete.notApplicable.length, 4);
+  assert.deepEqual(complete.indexWriteBlocking, valid.cost.measurements.map(({ statement, version, flagState, writeBlockedMs }) =>
+    ({ statement, version, flagState, writeBlockedMs })));
+  valid.workload.statements[0].callers[0].runner = "";
+  assert.match(check().problems.join("\n"), /committed SQL migration and its deploy runner/);
+  valid.workload.statements[0].callers[0] = { ...caller, migration: "db/migrations/missing.sql" };
+  assert.match(check().problems.join("\n"), /committed SQL migration/);
+  valid.workload.statements[0].callers[0] = caller;
+  valid.workload.statements[0].sql = "DROP INDEX accounts_id";
+  assert.match(check().problems.join("\n"), /verbatim SQL line from the committed migration/);
+  valid.workload.statements[0].sql = sql;
+  delete valid.cost.measurements[0].writeBlockedMs;
+  writeFileSync(databaseEvidencePath(input.git), JSON.stringify(valid));
+  const worktree = input.git("rev-parse", "--show-toplevel").trim();
+  const { fileURLToPath } = await import("node:url");
+  const report = JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL("./database-publication.mjs", import.meta.url)),
+    "check", "--worktree", worktree, "--base", input.base, "--head", input.head], { encoding: "utf8" }));
+  assert.equal(report.status, "advisory-review-findings");
+  assert.equal(report.indexWriteBlocking.length, 3);
+  assert.equal(report.findings.length, 1);
+  assert.equal(report.findings[0].blocking, false);
+  assert.match(report.findings[0].evidence, /missing or invalid writeBlockedMs/);
+  assert.match(report.findings[0].fix, /Measure apply time, lock mode, table rewrites and blocked writes/);
+  assert.doesNotMatch(report.findings[0].fix, /EXPLAIN/);
+});
+
+test("a migration that changes data still requires a query plan", (t) => {
+  const file = "db/migrations/backfill.sql";
+  const sql = "UPDATE accounts SET active = true;";
+  const input = history(t, { [file]: sql }, { [file]: sql + "\n" });
+  const { workload, cost } = evidence(input);
+  Object.assign(workload.statements[0], { file, sql, callers: [{
+    id: "deploy", kind: "migration", migration: file, runner: "db migrate", owner: "DB team", evidence: "deployment log",
+  }] });
+  assert.deepEqual(checkDatabaseChange({ ...input, workload, cost }).problems, []);
+  const { explain: _plan, ...cell } = cost.measurements[3];
+  cost.measurements[3] = { ...cell, lockMode: "RowExclusiveLock", tableRewritten: false, writeBlockedMs: 0 };
+  assert.deepEqual(checkDatabaseChange({ ...input, workload, cost }).costProblems,
+    ["account-read: missing or stale head flag on EXPLAIN and timing"]);
 });
 
 test("schema, live paths and a changed schedule still need full measurements even when called offline", t => {
