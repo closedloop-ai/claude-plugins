@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
@@ -7,6 +7,7 @@ import { providerDataOr, sessionBinding } from "../../vibe/scripts/provider.mjs"
 import { validationDiff, ValidationChange } from "../../vibe/scripts/validation-diff.mjs";
 import { isCollectedTestFile, isE2ePath, TEST_SPEC_PATTERN } from "../../../skills/vibe/scripts/test-files.mjs";
 import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
+import { gitBaseReader } from "../../../skills/handoff/scripts/frozen-render-base.mjs";
 
 const SAFE_PATH = /^(?:[\w.][\w.-]*\/)*[\w.][\w.-]*$/;
 const GENERIC_TEST = /^(?:vitest run(?: --config [\w./-]+)?|node --test)$/;
@@ -93,7 +94,7 @@ export function changedTestLanes(worktree, base, head = null, binding = sessionB
 }
 
 const NODE_PLUGIN_TEST = /^plugins\/.*\.test\.[cm]?js$/;
-const GENERIC_GUARD = /(?:^|\/)test_vibe_generic_scan\.py$/;
+const GENERIC_GUARD = /(?:^|\/)(?:generic\.test\.mjs|test_vibe_generic_scan\.py)$/;
 const IMPLEMENTATION_SCRIPT = /\.(?:[cm]?[jt]sx?|sh|py)$/;
 const SOURCE_PATH_LITERAL = /(['"`])([\w./-]+)\1/g;
 
@@ -292,59 +293,42 @@ export function directoryReadReasons(dependencies, changed) {
   return [...reasons].sort();
 }
 
+/** Keep conventional guards with changes to tests in their project when they declare no directory scan. */
+export function genericGuardReasons(file, dependencies, changedTests) {
+  if (!GENERIC_GUARD.test(file) || dependencies.some(({ directory }) => directory)) return [];
+  const root = projectRoot(file) ?? path.posix.dirname(file);
+  return changedTests.some(changed => root === "." || changed.startsWith(root + "/"))
+    ? [`test guard for changed tests in ${root}`] : [];
+}
+
 /** Discover named and whole-tree readers from test source at the same comparison head. */
 export function fileReaderTestLanes(worktree, base, head = null) {
   if (!base) return [];
   try {
     const { byPath } = validationDiff(worktree, base, head);
     const changed = new Set(byPath.keys());
-    const names = new Set([...changed].map(file => path.posix.basename(file)).filter(name => !/[\r\n]/.test(name)));
-    if (!names.size) return [];
-    const patterns = new Set([...names, "readdir", "opendir", "glob(", "globSync(", "ls-files", "@vibe-test-reads"]);
-    for (const file of changed) {
-      const agent = /(?:^|\/)agents\/([\w-]+)\.md$/.exec(file);
-      if (agent) patterns.add(agent[1]);
-    }
+    if (!changed.size) return [];
+    const atHead = head ? gitBaseReader(worktree, head) : null;
+    const inventory = atHead?.baseFiles ?? new Set(readGitInventory(worktree,
+      ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean));
+    const knownPaths = testPathIndex(inventory, changed);
     const scripts = [...byPath].filter(([file, kind]) => kind !== ValidationChange.Test && IMPLEMENTATION_SCRIPT.test(file))
       .map(([file]) => file);
-    if (scripts.length) patterns.add("sourceFolders");
-    const candidates = [":(glob)**/*.test.*", ":(glob)**/*.spec.*", ":(glob)**/test_*.py", ":(glob)**/*_test.py"];
-    const grep = (args, patterns) => {
-      const result = spawnSync("git", ["-C", worktree, "grep", "-lI", "-z", "-F", ...args,
-        "-f", "-", ...(head ? [head] : []), "--", ...candidates],
-      { input: patterns.join("\n") + "\n", encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: 30_000 });
-      if (result.status !== 0) {
-        if (result.status !== 1) policyAdvisory({ code: "FILE_READER_TEST_DISCOVERY", worktree,
-          found: "Could not search for tests that read the changed files",
-          suggest: "run the repository's test lanes and check its working tree and Git access" });
-        return [];
-      }
-      return (result.stdout ?? "").split("\0").filter(Boolean).map(file => head ? file.slice(head.length + 1) : file);
-    };
-    const inventory = head
-      ? readGitInventory(worktree, ["ls-tree", "-r", "--name-only", "-z", head])
-      : readGitInventory(worktree, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
-    const namesInTree = inventory.split("\0").filter(Boolean);
-    const knownPaths = testPathIndex(namesInTree, changed);
-    const files = new Map(grep(head ? [] : ["--untracked"], [...patterns]).flatMap(file => {
-      if (!SAFE_PATH.test(file)) return [];
-      const local = path.join(worktree, file);
+    const changedTests = [...byPath].filter(([, kind]) => kind === ValidationChange.Test).map(([file]) => file);
+    const candidates = [...inventory].filter(file => SAFE_PATH.test(file) && isCollectedTestFile(file));
+    const committed = atHead?.baseBlobs(candidates);
+    const files = new Map(candidates.flatMap(file => {
       try {
-        const source = head
-          ? execFileSync("git", ["-C", worktree, "show", `${head}:${file}`],
-            { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 4 * 1024 * 1024, timeout: 30_000 })
-          : lstatSync(local).isFile() ? readFileSync(local, "utf8") : "";
+        const local = path.join(worktree, file);
+        const source = committed ? committed.get(file) : lstatSync(local).isFile() ? readFileSync(local, "utf8") : "";
+        if (source == null) return [];
         const reads = pathReaderFiles(source, file, knownPaths, changed, scripts);
-        const scans = directoryReadReasons(fileReadDependencies(file, source), [...changed]);
-        const reasons = [...reads.map(read => `reads path ${read}`), ...scans];
+        const dependencies = fileReadDependencies(file, source);
+        const reasons = [...reads.map(read => `reads path ${read}`),
+          ...directoryReadReasons(dependencies, [...changed]), ...genericGuardReasons(file, dependencies, changedTests)];
         return reasons.length ? [[file, reasons]] : [];
       } catch { return []; }
     }));
-    if ([...byPath.values()].includes(ValidationChange.Test)) {
-      for (const file of namesInTree.filter(file => GENERIC_GUARD.test(file))) {
-        if (!files.has(file)) files.set(file, ["test guard for changed tests"]);
-      }
-    }
     let resolve;
     return [...files.keys()].sort().flatMap(file => {
       const reasons = files.get(file);
@@ -360,7 +344,9 @@ export function fileReaderTestLanes(worktree, base, head = null) {
       return /\.test\.[cm]js$/.test(file) ? [{ name: file, command: `node --test ./${file}`, reasons }] : [];
     });
   } catch {
-    // The repository's ordinary validation lanes still run if discovery is unavailable.
+    policyAdvisory({ code: "FILE_READER_TEST_DISCOVERY", worktree,
+      found: "Could not search for tests that read the changed files",
+      suggest: "run the repository's test lanes and check its working tree and Git access" });
     return [];
   }
 }

@@ -80,3 +80,13 @@ test("glob and Git directory guards report each matching scope only once", () =>
   ]);
   assert.deepEqual(selectTargetedTests({ files: [guard, ...changed], changed: ["docs/a.mjs"], read: () => source }), []);
 });
+
+test("a conventional generic guard follows changed tests in its own project", () => {
+  const changed = "plugins/sample/scripts/example.test.mjs";
+  const guard = "plugins/sample/scripts/generic.test.mjs";
+  const unrelated = "plugins/other/scripts/generic.test.mjs";
+  assert.deepEqual(selectTargetedTests({ files: [changed, guard, unrelated], changed: [changed], read: () => "export {};" }), [
+    { test: changed, reasons: ["changed test"] },
+    { test: guard, reasons: ["test guard for changed tests in plugins/sample"] },
+  ]);
+});

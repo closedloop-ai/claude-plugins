@@ -337,7 +337,7 @@ Run the matching Codex suite from the repository root with
 
 ### Runtime files
 
-Version `1.1.177` uses its `vibe-core` dependency to register hooks and run
+Version `1.1.178` uses its `vibe-core` dependency to register hooks and run
 `hooks/runtime.mjs` from the session's edition. Skill commands forward to guards
 in `hooks/` and runtime modules in `lib/`. Tests sit beside their owners.
 Python contract helpers and the generic scan live in `tools/python/`.

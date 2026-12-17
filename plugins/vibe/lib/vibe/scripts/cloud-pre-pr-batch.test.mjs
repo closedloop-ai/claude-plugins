@@ -89,7 +89,7 @@ test("a selection over one shard budget fans out, keeps reverts with their tests
   assert.ok(shards.every(shard => (shard.tests.length + shard.reverts.length) * 90 <= 18 * 60));
   let active = 0;
   let peak = 0;
-  const result = await runPrePrShards(plan, 2, async shard => {
+  const result = await runPrePrShards(plan, 3, async shard => {
     peak = Math.max(peak, ++active);
     await Promise.resolve();
     active--;
@@ -98,6 +98,19 @@ test("a selection over one shard budget fans out, keeps reverts with their tests
   assert.equal(peak, 2);
   assert.equal(result.passed, true);
   assert.deepEqual(result.batch.steps.map(step => step.file), tests);
+});
+
+test("a red shard stops later dispatches and keeps their unrun rows", async () => {
+  const tests = Array.from({ length: 26 }, (_, index) => `plugins/sample/${index}.test.mjs`);
+  const plan = { commit, tree, base, tests, reverts: [] };
+  const visited = [];
+  const result = await runPrePrShards(plan, 2, async shard => {
+    visited.push(shard.shard.index);
+    return { passed: false, batch: { steps: [{ kind: "fixture", outcome: "fail" }] } };
+  });
+  assert.deepEqual(visited, [0]);
+  assert.equal(result.passed, false);
+  assert.deepEqual(result.batch.steps.map(step => step.outcome), ["fail", "unrun", "unrun", "unrun"]);
 });
 
 test("a test failure preserves its assertion window within the batch receipt", () => {
@@ -122,6 +135,31 @@ test("a Vitest filter that collects another file never runs the package suite", 
     });
   assert.equal(result.exitCode, 78);
   assert.deepEqual(calls.map(argv => argv[1]), ["list"]);
+});
+
+test("the Vitest JSON flag cannot overwrite the selected test in the checkout", t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "batch-vitest-list-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const filename = "src/unit.test.ts";
+  mkdirSync(path.join(root, "src"));
+  const source = "export {};\n";
+  writeFileSync(path.join(root, filename), source);
+  const calls = [];
+  const result = batchTestInvocation({ key: "vitest", directory: "tools/example" }, "tools/example/" + filename,
+    () => '{"scripts":{"test":"vitest run"}}', argv => {
+      calls.push(argv);
+      if (argv[1] === "run") return { exitCode: 0 };
+      const json = JSON.stringify([{ file: path.join(root, filename) }]);
+      const destination = argv[argv.indexOf("--json") + 1];
+      if (destination && !destination.startsWith("-")) {
+        writeFileSync(path.join(root, destination), json);
+        return { exitCode: 0, stdoutTail: "" };
+      }
+      return { exitCode: 0, stdoutTail: json };
+    });
+  assert.deepEqual(calls.map(argv => argv[1]), ["list", "run"]);
+  assert.equal(result.exitCode, 0);
+  assert.equal(readFileSync(path.join(root, filename), "utf8"), source);
 });
 
 test("a benchmark package's broad npm test script is never invoked", () => {
