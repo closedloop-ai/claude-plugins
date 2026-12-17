@@ -1106,17 +1106,17 @@ async function main(argv) {
       if (raw.batch?.shard !== undefined) return { passed: false, advisory: "Validation assigns its own shard identities." };
       const checked = inspectPrePrRequest(raw);
       if (checked.problem) return { passed: false, advisory: checked.problem };
-      const run = async plan => {
+      const run = async (plan, { launchDeadline } = {}) => {
         const { tests, reverts, edition, shard } = plan;
         const result = await validateCommit({ ...raw, batch: { ...raw.batch, tests, reverts, edition, shard },
           streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER] },
-          { rerun: false, accountIdentity: currentClaudeAccountIdentity, program, retainStreams: true });
+          { rerun: false, accountIdentity: currentClaudeAccountIdentity, program, retainStreams: true, launchDeadline });
         const stdout = result.lanes?.find(({ name }) => name === BATCH_LANE)?.streamAttachments?.stdout;
         const batch = readPrePrReceipt(stdout, plan);
         return batch ? { ...result, batch } : { ...result, passed: false, advisory: "A complete receipt for this batch was not available." };
       };
       if (raw.batch.edition === "prepare" && checked.plan.tests.length === 0) return run(checked.plan);
-      return runPrePrShards(checked.plan, resolveClaudeRoutinePoolSize(), run);
+      return runPrePrShards(checked.plan, resolveClaudeRoutinePoolSize(), run, { timeoutMs: raw.maxWallMs ?? DEFAULT_WALL_MS });
     }
     return validateCommit(raw, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity,
       requestFile: values.request, program, retainStreams: true });
@@ -2020,15 +2020,15 @@ export async function validationRerunKey(request, { home, remote, currentAccount
 }
 
 /** Retry only provider-proven refusals, outside the routine lock and inside the request's launch window. */
-export async function retryValidationLaunch(start, { launchRefused, timeoutMs, signal, now = Date.now,
+export async function retryValidationLaunch(start, { launchRefused, timeoutMs, launchDeadline, signal, now = Date.now,
   sleep = (ms) => delay(ms, undefined, { signal }), report = (line) => process.stderr.write(line + "\n") }) {
-  const deadline = now() + timeoutMs;
+  const deadline = Math.min(now() + timeoutMs, launchDeadline ?? Infinity);
   const refusals = [];
   let backoffMs = 30_000;
   let lastError;
   for (;;) {
     signal?.throwIfAborted();
-    if (lastError && now() >= deadline) throw lastError;
+    if (now() >= deadline) throw lastError ?? new Error("CLOUD_VALIDATION_LAUNCH_DEADLINE: request launch window expired.");
     try {
       const started = await start();
       return { ...started, ...(refusals.length ? { launchRefusals: refusals } : {}) };
@@ -2128,7 +2128,7 @@ export async function validateCommit(request, options = {}) {
 async function validateCommitResult(request, options) {
   const { remote = cliRemote(request.worktree), sleep, now = Date.now, home = os.homedir(), executor = chromeRemoval(), stderr,
     artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeIdentity,
-    freshProbe = false, rerun = false, accountIdentity, requestFile, retainStreams = false, toolInspector = inspectPinnedTool,
+    freshProbe = false, rerun = false, accountIdentity, requestFile, retainStreams = false, toolInspector = inspectPinnedTool, launchDeadline,
     launchNotice = (line) => process.stderr.write(line + "\n") } = options;
   validateValidationRequest(request);
   if (splitValidationMembers(request)) return runSplitValidation(request, options);
@@ -2279,7 +2279,7 @@ async function validateCommitResult(request, options) {
         return startClaude({ ...subject, connectorAllowlist: [] }, brief, { remote: launchRemote, home,
           account: currentAccount, pool, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport,...hostIdentity,...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {})}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
       },
-      { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, report });
+      { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, launchDeadline, report });
       return { ...started, ...hostIdentity, ...(launchPayload ? { launchPayload } : {}), outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {}), ...(proof ? {proof} : {}) };
     },
     async poll(started, noteSession) {

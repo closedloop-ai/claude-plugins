@@ -91,14 +91,25 @@ export function partitionPrePrPlan(plan) {
 }
 
 /** Use the provisioned pool concurrently and retain every member's receipt in plan order. */
-export async function runPrePrShards(plan, concurrency, execute) {
+export async function runPrePrShards(plan, poolSize, execute, { timeoutMs = Infinity, now = Date.now } = {}) {
   const shards = partitionPrePrPlan(plan);
   const ordered = new Array(shards.length);
   const pending = shards.entries();
-  const workers = Array.from({ length: Math.min(shards.length, concurrency) }, async () => {
+  const launchDeadline = now() + timeoutMs;
+  // Keep one routine free for another request whenever the configured pool can support it.
+  const parallel = Math.max(1, Math.min(2, poolSize - 1));
+  let firstRed = null;
+  const workers = Array.from({ length: Math.min(shards.length, parallel) }, async () => {
     for (const [index, shard] of pending) {
-      try { ordered[index] = await execute(shard); }
+      if (firstRed !== null || now() >= launchDeadline) {
+        ordered[index] = { passed: false, firstError: firstRed === null
+          ? "The batch launch window expired before this shard could start."
+          : `Shard ${firstRed + 1} failed before this shard was dispatched.` };
+        continue;
+      }
+      try { ordered[index] = await execute(shard, { launchDeadline }); }
       catch (error) { ordered[index] = { passed: false, firstError: redactSecrets(error.message).slice(0, 1500) }; }
+      if (!ordered[index].passed) firstRed ??= index;
     }
   });
   await Promise.all(workers);
@@ -222,7 +233,8 @@ export function batchTestInvocation(route, file, read, execute) {
   }
   const config = manifest.scripts.test.split(/\s+/).slice(2);
   const binary = "./node_modules/.bin/vitest";
-  const listed = execute([binary, "list", ...config, "--filesOnly", "--json", relative], route.directory);
+  // The optional JSON output path must never consume the positional test filter.
+  const listed = execute([binary, "list", relative, ...config, "--filesOnly", "--json"], route.directory);
   if (listed.exitCode !== 0) return listed;
   let files;
   try { files = JSON.parse(listed.stdoutTail).map(row => row.file); }
@@ -347,8 +359,11 @@ export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
       const [, added, removed, net] = match.map(Number);
       return { outcome: net > 0 ? "heavier" : "pass", counts: { added, removed, net } };
     });
-    record({ kind: "restoration" }, () => git(["status", "--porcelain", "--untracked-files=no"])
-      ? { outcome: "setup-error", firstError: "tracked checkout was not restored" } : { outcome: "pass" });
+    record({ kind: "restoration" }, () => {
+      const dirty = git(["status", "--porcelain", "--untracked-files=no"]);
+      return dirty ? { ...setupError("tracked checkout was not restored"), failureWindow: redactSecrets(dirty).slice(0, 2000) }
+        : { outcome: "pass" };
+    });
     return receipt;
   } catch (error) {
     record({ kind: "batch" }, () => ({ outcome: "setup-error", firstError: redactSecrets(error.message.split("\n")[0]) }));
