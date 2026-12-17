@@ -996,6 +996,7 @@ test('ISS-16118 Codex validation keeps verified lane results on the requested ch
     launches++;
     assert.equal(launch.codexEnvironment, codexEnvironment);
     assert.equal(launch.baseCommit, commit);
+    assert.match(brief, /git clone --quiet --no-hardlinks --no-checkout/);
     assert.ok(brief.includes(`git rev-parse HEAD^{tree} to print ${tree}`));
     assert.match(brief, /VIBE_OUTCOMES_SHA256/);
     recordDispatch({ provider: 'codex', status: 'running', sessionId: 'codex-turn' });
