@@ -38,6 +38,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { execCommand, stdoutOf, tailLines, toolDidNotRun } from "../../vibe/scripts/ws3-exec.mjs";
 import { localPlanPaths, sessionChangeLog, sessionLocalPlanPrefix } from "../../vibe/scripts/local-plans.mjs";
+import { captureSourceGates, sourceGateRecipe } from "../../vibe/scripts/source-gates.mjs";
 import { isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { readRetiredTests } from "../../vibe/scripts/retired-tests.mjs";
 import { assertionStatements, movedTestCases, regularTestText } from "./test-repair-moves.mjs";
@@ -294,16 +295,18 @@ export function fromGateOutput(check, output, changed) {
 export function createGuardrailsGate({
   run = execCommand,
   diffRulesFn = runDiffRules,
+  sourceGateRun = (_worktree, _command, execute) => execute(),
   exists = existsSync,
   read = (file) => readFileSync(file, "utf8"),
 } = {}) {
   const git = (worktree, args) => run("git", ["-C", worktree, ...args]);
 
-  function wrappedGate({ name, script, program = "pnpm", args, worktree, changed, scripts, report }) {
+  function wrappedGate({ name, script, program = "pnpm", args, worktree, changed, scripts, report, timeoutMs = 600_000 }) {
     if (script && !(script in scripts)) return report.skip(name, `the repository defines no "${script}" script`);
     if (!exists(path.join(worktree, "node_modules"))) return report.skip(name, "dependencies are not installed in the worktree (no node_modules), so the repository's gate cannot run");
-    const result = run(program, args, { cwd: worktree, timeoutMs: 600_000 });
-    if (result.status === 124) return report.skip(name, "stopped after 600s on this machine");
+    const execute = () => run(program, args, { cwd: worktree, timeoutMs });
+    const result = name === Check.SourceGates ? sourceGateRun(worktree, [program, ...args].join(" "), execute) : execute();
+    if (result.status === 124) return report.skip(name, `stopped after ${timeoutMs / 1_000}s on this machine`);
     const missing = toolDidNotRun(result);
     if (missing) return report.skip(name, missing);
     report.ran(name);
@@ -397,9 +400,12 @@ export function createGuardrailsGate({
     if (!formatter) handle.skip(Check.Biome, "the repository's recipe names no formatter");
     else if (formatterTargets.length === 0) handle.skip(Check.Biome, formatter.noFiles);
     else wrappedGate({ name: Check.Biome, program: formatter.command[0], args: [...formatter.command.slice(1), ...formatterTargets], worktree, changed: changedPaths, scripts, report: handle });
-    const sourceGates = (verify?.checks ?? []).find((check) => check.name === Check.SourceGates);
-    if (sourceGates) wrappedGate({ name: Check.SourceGates, script: sourceGates.script, args: [sourceGates.script], worktree, changed: new Set(), scripts, report: handle });
-    else handle.skip(Check.SourceGates, "the repository's recipe names no source gates");
+    const sourceGates = sourceGateRecipe(worktree, verify);
+    if (sourceGates) {
+      const [program, ...args] = sourceGates.command;
+      wrappedGate({ name: Check.SourceGates, script: sourceGates.script, program, args, worktree, changed: new Set(),
+        scripts, report: handle, timeoutMs: sourceGates.seconds * 1_000 });
+    } else handle.skip(Check.SourceGates, "the repository's recipe names no source gates");
 
     try {
       const rules = diffRulesFn({ worktree, base: baseSha, phase: "handoff" });
@@ -443,7 +449,7 @@ export function createGuardrailsGate({
 function main(argv) {
   const { values } = parseArgs({ args: argv, options: { worktree: { type: "string" }, base: { type: "string" }, out: { type: "string" } } });
   if (!values.worktree) throw new Error("--worktree is required.");
-  const report = createGuardrailsGate().gate({ worktree: path.resolve(values.worktree), base: values.base });
+  const report = createGuardrailsGate({ sourceGateRun: captureSourceGates }).gate({ worktree: path.resolve(values.worktree), base: values.base });
   const problems = findingsProblems(report);
   if (problems.length > 0) throw new Error(`the findings report broke its own contract: ${problems.join("; ")}`);
   const gitDir = stdoutOf(execCommand("git", ["-C", values.worktree, "rev-parse", "--absolute-git-dir"]), "git rev-parse --absolute-git-dir").trim();

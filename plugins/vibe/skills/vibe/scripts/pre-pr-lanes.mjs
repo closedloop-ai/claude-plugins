@@ -154,6 +154,7 @@ import { nativeFleetRun, nativeLocalRun } from "./native-fleet-witness.mjs";
 import { importNativeReceipt, nativeCiRecipe } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 export { witnessProblem };
 import { environmentalSkipProblem, interruptedRuns, laneRunOutcome, readLaneOutcomes, rerunOf, retryRemoteAdmission, runningRecord, runRemoteLaneQueue, startLaneInBackground } from "./lane-outcomes.mjs";
+import { writeRunLog } from "./run-log.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -933,16 +934,16 @@ async function main(argv) {
         const execution = remote ? await retryRemoteAdmission(() => {
           progress("remote-pending");
           return execute(values.worktree, source);
-        }, { notify(event) {
+        }, { async notify(event) {
+          await writeRunLog(`NOT-STARTED-LANE ${lane.command} (${event.reason}; retrying in ${event.retryInMs / 1000}s)\n`);
           progress("remote-not-started", { reason: event.reason, retryAt: new Date(Date.now() + event.retryInMs).toISOString() });
-          process.stdout.write(`NOT-STARTED-LANE ${lane.command} (${event.reason}; retrying in ${event.retryInMs / 1000}s)\n`);
         } }) : await execute(values.worktree, source);
         const { outcome } = execution;
         if (outcome.result === "refused" || outcome.result === "interrupted") {
+          const label = outcome.result === "refused" ? "REFUSED-LANE" : "INTERRUPTED-LANE";
+          await writeRunLog(`${label} ${lane.command} (${outcome.reason}; ${outcome.result === "refused" ? "the lane never started, nothing recorded" : "neither a pass nor a failure; run it again"})\n`);
           withRecordsLock(values.worktree, () => writeRecords(values.worktree, [...readRecords(values.worktree).filter((record) => !ours(record)),
             ...(outcome.result === "interrupted" ? [{ ...lane, result: "interrupted", reason: outcome.reason, at: new Date().toISOString() }] : [])]));
-          const label = outcome.result === "refused" ? "REFUSED-LANE" : "INTERRUPTED-LANE";
-          process.stdout.write(`${label} ${lane.command} (${outcome.reason}; ${outcome.result === "refused" ? "the lane never started, nothing recorded" : "neither a pass nor a failure; run it again"})\n`);
           return outcome.result === "refused" ? execution.status : (execution.status ?? 130);
         }
         result = outcome.result;
@@ -997,6 +998,7 @@ async function main(argv) {
       }
     }
     const cacheKey = source.diffSha256 === createHash("sha256").digest("hex") ? laneKeyFor(values.worktree, { command: values.command, base: values.base, config: values.config }) : null;
+    await writeRunLog(`recorded ${result} for ${values.command.trim()} at ${JSON.stringify(source)}${mainSha ? ` (compared with captured main ${mainSha})` : ""}${ranOn ? ` (ran on ${ranOn.host} at ${ranOn.proofCommit})` : ""}\n`);
     // Two lanes of one pool finish close together: the read, the change and the write happen under one lock so neither record is lost.
     withRecordsLock(values.worktree, () => {
       const all = readRecords(values.worktree);
@@ -1007,7 +1009,6 @@ async function main(argv) {
       records.push({ ...(rerun ? { rerunOf: rerun } : {}), command: values.command.trim(), head: tested, source, laneKey: selected.laneKey, result, provenance: Provenance.Fresh, recordedBy: command, ...(evidenceProblem ? { reason: evidenceProblem } : {}), ...(witnessed ?? {}), ...(cacheKey ? { cacheKey } : {}), ...(mainSha ? { mainSha, mainSource } : {}), ...(failures ? { failures, mainFailures } : {}), ...(mainWitness ? { mainWitness, comparisonRoots } : {}), ...(mainComparison ? { mainComparison } : {}), ...(ranOn ? { ranOn } : {}), ...(runLog ? { runLog } : {}), ...(cloudEvidence ? { cloudEvidence } : {}), ...(cloudReceipt ? { cloudReceipt } : {}), ...(values.fleetReceipt ? { fleet: values.fleetReceipt } : {}), ...(targetedReceipt ? { targeted: targetedReceipt } : {}), ...(envSkip ? { envSkip } : {}), at: new Date().toISOString() });
       writeRecords(values.worktree, records);
     });
-    process.stdout.write(`recorded ${result} for ${values.command.trim()} at ${JSON.stringify(source)}${mainSha ? ` (compared with captured main ${mainSha})` : ""}${ranOn ? ` (ran on ${ranOn.host} at ${ranOn.proofCommit})` : ""}\n`);
     return ["pass", "main-preexisting", "env-skip", "unverified"].includes(result) ? 0 : 1;
   }
   if (command === "check") {

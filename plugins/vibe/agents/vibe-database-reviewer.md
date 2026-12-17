@@ -66,27 +66,16 @@ Verify both commits and their evidence, including cadence-only changes. Apply
    where they change load. An on-demand repair can contend with live writers.
    Identify every production caller an incident stop would have to contain
    and justify exclusions with source evidence.
-2. **Verify the cost receipt.** Match the base and head SHAs, seed identity
-   and benchmark run ID to the review. For each affected statement and
-   benchmark case require observations for base flag off, base flag on, head
-   flag off and head flag on. Verify the effective flag value,
-   actual SQL emitted by the application, parameter shape, case and seed in
-   each run. Compare the equivalent operation on the base when the SQL
-   changed. For a conditional path, trace which statement the caller actually
-   executes in each state. Document an absent path and the measured operation
-   used for comparison. Never copy another cell's result. Each observation
-   needs its PostgreSQL JSON execution plan and positive elapsed milliseconds
-   linked to the run that produced both. Check the synthetic production-scale
-   seed has representative table sizes, fanout and skew, and that both sides
-   used comparable statistics, PostgreSQL settings and cache conditions.
-   `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` executes the statement. Accept
-   measurements for writes only from an isolated disposable clone of the
-   synthetic seed, reset between cases so triggers, cascades and earlier
-   writes cannot affect the comparison. Inspect the supplied run artifacts.
+2. **Verify the cost receipt.** Match SHAs, seed and run for base/head and
+   flag off/on. Verify effective flags, SQL, parameters, comparable statistics
+   and production-scale sizes, fanout and skew. Check N/A reasons against
+   source. Queries need PostgreSQL JSON plans and timing. For deploy-time
+   migrations, cite the SQL file and runner. For DDL, measure apply time,
+   lock mode, rewrites and write blocking through lock release. Use an
+   isolated disposable seed reset between writes, including
+   `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` runs. Inspect the artifacts.
    Run `node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<base>" --head "<head>" --body "<pr-body>"`
-   on the exact comparison to inspect the evidence pinned by the team launcher. Report authorization or safety concerns as advice.
-   Verify each N/A cell's reason against the traced callers, base source and
-   flag reads.
+   on the review comparison and report authorization or safety concerns as advice.
    [PostgreSQL execution and side effects](https://www.postgresql.org/docs/current/sql-explain.html)
 3. **Read the plans.** Find the node that dominates work. Compare estimated
    and actual rows, rows removed by filters, loops and join strategy at that

@@ -4,13 +4,26 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.185
+### vibe v1.1.187
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.184. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.186. The count excludes the generated edition.
 
 #### Added
 
-- ISS-16118: Validate lanes with a second hosted provider in a private scratch checkout. Return checksummed outcomes, capability measurements and failure excerpts for the requested commit and tree, including required setup steps.
+- ISS-16118: Validate lanes with a second hosted provider. Return checksummed outcomes, capability measurements, and failure excerpts for the requested commit and tree. Use the configured proxy for Node network requests.
+
+#### Fixed
+
+- ISS-16121: Flush background lane and verifier logs before publishing the result readers use to find them.
+
+### vibe v1.1.186
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 183 words shorter than v1.1.184. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16093: Record repository source-gate outcomes for the exact ready head, including hosted runs. Show failure lines and warn when preflight cannot match the commit, tree and diff hashes.
+- ISS-16096: Accept measured DDL and deploy-time migration evidence. Show the write-blocking duration for non-concurrent index builds.
 
 ### vibe v1.1.184
 

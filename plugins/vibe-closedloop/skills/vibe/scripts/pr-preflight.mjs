@@ -21,6 +21,7 @@ import { parseArgs } from "node:util";
 import { currentPrTreeFacts, prTreeClaimProblems } from "../../handoff/scripts/pr-body-claims.mjs";
 import { isVisualBaseline, visualBaselineLedgerProblems } from "../../handoff/scripts/visual-baseline-ledger.mjs";
 import { isDesktopE2eLane, isWebE2eLane, readRecords, witnessProblem } from "./pre-pr-lanes.mjs";
+import { sourceGatePreflight } from "./source-gates.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -69,7 +70,9 @@ function main(argv) {
   const { values } = parseArgs({ args: argv, options: { title: { type: "string" }, "body-file": { type: "string" }, worktree: { type: "string" }, base: { type: "string" }, pr: { type: "string" }, max: { type: "string" } } });
   if (!values.title?.trim() || (values.base && !values.worktree)) throw new Error("Usage: pr-preflight.mjs --title <title> [--body-file <file>] [--worktree <dir> [--base <sha>]] [--pr <number>] [--max <72>]");
   const body = values["body-file"] ? readFileSync(values["body-file"], "utf8") : "";
+  const sourceGates = values.worktree ? sourceGatePreflight(values.worktree) : {};
   const problems = [
+    ...(sourceGates.warning ? [sourceGates.warning] : []),
     ...titleProblems(values.title, { pr: values.pr ?? null, max: Number(values.max ?? 72) }),
     ...claimProblems(body),
     ...followUpTicketProblems(body),
@@ -78,7 +81,7 @@ function main(argv) {
       ...prTreeClaimProblems(body, currentPrTreeFacts(values.worktree, values.base)),
       ...e2eClaimProblems(body, laneReceipts(values.worktree))] : []),
   ];
-  process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems })}\n`);
+  process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems, ...(sourceGates.result ? { sourceGates: sourceGates.result } : {}) })}\n`);
   if (problems.length) policyAdvisory({ code: "PR_CLAIMS_UNVERIFIED", worktree: values.worktree, found: problems.join('; '),
     suggest: "correct the title or cite current evidence for the pull request claims" });
   return 0;
