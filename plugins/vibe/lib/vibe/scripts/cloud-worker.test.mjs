@@ -13,6 +13,7 @@ import { machineTestReport, seedArchivedValidation } from './cloud-outcome-test-
 import { MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
 import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
+import { runCloudHostPlan } from './cloud-validation-host.mjs';
 import { cleanImportedResultBranch, cleanUnimportedResultBranch } from './cloud-import.mjs';
 import { sessionBinding } from './provider.mjs';
 import { sourceIdentity } from './tested-head.mjs';
@@ -78,13 +79,18 @@ test('AC-6 runs selected integration files with the pinned setup and without the
   assert.equal(lane.databaseWarning, undefined);
   assert.equal(lane.databaseSetup.sha256, sha256(source));
   assert.equal(databaseIntegrationArgv(lane.databaseSetup, command.split(' '), () => 'exit 96\n'), null);
-  const [binary, args] = databaseIntegrationArgv(lane.databaseSetup, command.split(' '), () => source);
-  const result = spawnSync(binary, args, { cwd: worktree, encoding: 'utf8' });
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), ['a.test.ts', 'b.test.ts']);
+  writeFileSync(path.join(worktree, script), source);
+  const [result] = runCloudHostPlan({ checkout: worktree, directory: path.dirname(worktree), lanes: [lane],
+    uid: 1000, gid: 1000, run(binary, args, options) {
+      const child = spawnSync(binary, args, { cwd: options.cwd, env: options.env, encoding: 'utf8' });
+      return { exitCode: child.status, stdoutTail: child.stdout, stderrTail: child.stderr };
+    },
+  });
+  assert.equal(result.exitCode, 0, result.stderrTail);
+  assert.deepEqual(JSON.parse(result.stdoutTail), ['a.test.ts', 'b.test.ts']);
 });
 
-test('AC-6 warns about missing database setup and keeps the lane eligible', (t) => {
+test('AC-6 warns about missing database setup before dispatch and keeps the lane eligible', async (t) => {
   const worktree = checkout(t);
   const command = 'pnpm --filter=app test:integration a.test.ts';
   const request = { ...validationRequest(worktree), lanes: [{ name: 'integration', command }] };
@@ -97,6 +103,17 @@ test('AC-6 warns about missing database setup and keeps the lane eligible', (t) 
     databaseSetup: { script: 'missing.sh', run: 'pnpm --filter=app test:integration' } }] };
   assert.doesNotThrow(() => validateValidationRequest(wrong));
   assert.equal(validationLanes(wrong).lanes[0].databaseWarning.code, 'CLOUD_DATABASE_SETUP_MISSING');
+  const messages = [];
+  const { remote } = fakeRemote(machineTestReport(request, [0]));
+  const result = await validateCommit(request, {
+    home: homeOf(worktree), sleep: async () => {}, stderr: line => messages.push(line),
+    remote(action, payload) {
+      if (action === 'run') assertPolicyAdvisory(messages.join('\n'), 'CLOUD_DATABASE_SETUP_MISSING',
+        /integration has no verified database setup/, /committed cloud integration setup/);
+      return remote(action, payload);
+    },
+  });
+  assert.equal(result.passed, true);
 });
 
 test('ISS-14438 a recorded plan and selected phase reach both cloud briefs', (t) => {

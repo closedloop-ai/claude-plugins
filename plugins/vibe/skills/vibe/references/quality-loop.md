@@ -788,15 +788,17 @@ for repairs and retired-only deletion records. Stories remain component work.
 Never ask the person about tests or any other engineering choice.
 
 At handoff the writer runs the existing affected tests and fixes the
-session's own code, never what a test asserts.
-It lists every missing test as engineering's scope of work with the behavior, row, files and any exact human
-ruling that made an expectation obsolete. Preserve valid evidence on resume.
-Verify helpers and reviewers remain read-only.
+session's own code, never what a test asserts. A failure `main-sync-validate`
+classifies `main-preexisting` is not the session's to fix. It lists every
+missing test as engineering's scope of work with the behavior, row, files
+and any exact human ruling that made an expectation obsolete. Preserve valid
+evidence on resume. Verify helpers and reviewers remain read-only.
 
 When the person asks in any plain words for a pull request, or the orchestrator
 grants `testsRequired`, the writer completes coverage and logs paths, criteria
-and rulings for independent review. Tests must reflect the ticket, PRD or
-request. See `guardrails.md`, "Tests", for allowed edits and publication.
+and rulings for independent review. A test expecting behavior absent from the
+ticket, PRD or request is never a reason to build that behavior. See
+`guardrails.md`, "Tests", for allowed edits and publication.
 
 ## Failures already on main
 

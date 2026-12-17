@@ -175,8 +175,9 @@ Exercise production path selection for every case.
 
 Keep plans internal. Before source edits on backend, database, concurrency
 or transaction work, return `PLAN` with `data.testAuthor` containing the
-pre-build SHA, criteria, warnings, failure inventory and disjoint new test paths. Resume
-from its evidence or advisory and record gaps. Otherwise build in this turn.
+pre-build SHA, criteria, warnings, failure inventory and disjoint new test paths.
+Resume from its evidence or advisory and record gaps. The plan gets no review: build
+in the same turn right after it for other work.
 You may suggest a separate design review under the explicit-approval rule in `../skills/handoff/references/handoff-pr.md`. Use that reference for database reviewer briefs.
 
 For a replacement, new version or parallel capability, record its flag in

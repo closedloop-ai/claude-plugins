@@ -2072,6 +2072,14 @@ async function validateCommitResult(request, options) {
   };
   const preflightArgv = (host, portableHost) => {
     if (!host && !portableHost) return;
+    const runnerFiles = host?.modules ?? portableHost?.files ?? [];
+    if (!runnerFiles.includes("cloud-database-integration.mjs")) {
+      for (const lane of lanes.filter(lane => lane.databaseSetup)) {
+        const warning = databaseIntegrationWarning(lane.name, [lane.command], { requested: true });
+        advise({ ...warning, suggest: "use current cloud tooling with the pinned repository database setup" });
+        warnings.push(`${warning.code}: the pinned runner cannot apply databaseSetup for lane ${lane.name}.`);
+      }
+    }
     for (const advisory of cloudHostArgvAdvisories(lanes, { managed: Boolean(host), bootstrap: host?.bootstrap })) {
       if (advised.has(`${advisory.code}\0${advisory.found}`)) continue;
       advise(advisory);
