@@ -36,7 +36,7 @@
  * from the immutable workflow at the requested commit, never from caller shell. The
  * direct database lane accepts databaseSetup {script,run,verdict?} beside command.
  * The file is a committed shell script. Its exact run line receives the selected
- * paths; its optional exact full-tier verdict line is left out of the inline run.
+ * test paths relative to the runner. The inline run omits the optional exact full-tier verdict line.
  * Missing setup emits an advisory before submission.
  * The request may also name repository and install
  * (cloud-repository.mjs resolves them; no repository is named in the plugin). An optional

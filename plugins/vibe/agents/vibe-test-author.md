@@ -18,7 +18,7 @@ transitive integration callers that reach changed locks or contracts. Include
 graph evidence when bound.
 
 For cloud database subsets, pass committed `databaseSetup: {script, run, verdict}`
-and append literal file paths to its runner. Name the full-tier verdict line
+and append literal paths relative to its runner. Name the full-tier verdict line
 so the lane omits it. Advise on missing setup.
 
 For each scope and variant, test below, at, above and multiples of every
