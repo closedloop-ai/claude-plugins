@@ -502,13 +502,16 @@ export async function startCodex(request, brief, { run = runCommand, stream = ru
     const result = stream ? await stream(args, { cwd, timeout, onLine: events.read }) : runCodex(args, { run, cwd, timeout });
     if (!stream) for (const line of result.stdout.split("\n")) events.read(line);
     const outcome = events.result(result.status);
-    if (!outcome.taskId) throw new Error(`Codex cloud did not start a turn: ${redactedLine(firstLine(outcome.failure || result.stderr || result.error?.message || "no turn.started or turn.completed event"))}`);
+    const timedOut = result.timedOut || result.error?.code === "ETIMEDOUT";
+    const failure = timedOut
+      ? `dispatch timed out at its ${timeout} ms deadline ${outcome.taskId ? "after" : "before"} a turn started`
+      : outcome.failure || result.stderr || result.error?.message;
+    if (!outcome.taskId) throw new Error(`Codex cloud did not start a turn: ${redactedLine(firstLine(failure || "no turn.started or turn.completed event"))}`);
     const finalMessage = existsSync(output) && lstatSync(output).size <= 256 * 1024 ? readFileSync(output, "utf8") : outcome.finalMessage;
     return { ...receipt(outcome.taskId), status: outcome.completed ? "completed" : "failed", completionConfirmed: outcome.completed,
       finishedAt: new Date().toISOString(), wallMs: Date.now() - Date.parse(startedAt),
       ...(finalMessage ? { finalMessage: redactSecrets(finalMessage).slice(0, 256 * 1024) } : {}),
-      ...(!outcome.completed ? { failureDetail: redactedLine(firstLine(outcome.failure || result.stderr || result.error?.message ||
-        "CLI exited before turn.completed")) } : {}) };
+      ...(!outcome.completed ? { failureDetail: redactedLine(firstLine(failure || "CLI exited before turn.completed")) } : {}) };
   } finally {
     rmSync(directory, { recursive: true, force: true });
     cleanup();
