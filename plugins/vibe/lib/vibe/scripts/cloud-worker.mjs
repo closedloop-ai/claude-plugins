@@ -52,7 +52,7 @@ import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePr
 import { batchToolingFailure, cloudFailureDetail, HOST_BATCH_UNAVAILABLE, logText } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
-import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
+import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { HOST_SETUP_WARNING, HOST_TIMEOUT, pnpmLauncherCause, redactSecrets } from "./cloud-validation-host.mjs";
 import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
@@ -1352,7 +1352,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
   const resolved = validationLanes(request);
   if (request.provider === "codex") {
     request.tree = git(request.worktree, ["rev-parse", `${request.commit}^{tree}`]);
-    requireOutcomeCapacity(resolved.lanes, null);
+    requireOutcomeCapacity(resolved.lanes, null, [], inlineOutcomeLimit(request));
   }
   if (resolved.lanes.some(isManagedWebLane) && (!managedHost || (request.resultArtifact && !outcomeArtifact(request)))) {
     throw new Error("CLOUD_E2E_UNAVAILABLE: containerized web E2E requires the managed lane runner and machine outcome evidence");

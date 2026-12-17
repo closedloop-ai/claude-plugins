@@ -964,19 +964,20 @@ test('validate refuses an unconfigured provider, a short commit and a lane with 
   assert.doesNotThrow(() => validationBrief(validationRequest()));
 });
 
-function codexValidation(t) {
+function codexValidation(t, lanes = [{ name: 'syntax', command: 'node --check fixture.mjs' }]) {
   const worktree = checkout(t);
   git(worktree, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
     'commit', '--allow-empty', '-qm', 'validation subject'], homeOf(worktree));
   const commit = git(worktree, ['rev-parse', 'HEAD'], homeOf(worktree));
   const tree = git(worktree, ['rev-parse', 'HEAD^{tree}'], homeOf(worktree));
   const codexEnvironment = '01234567-89ab-cdef-0123-456789abcdef~asenvcfg_fixture';
-  const request = { ...validationRequest(worktree), provider: 'codex', model: 'fixture', codexEnvironment, commit,
-    lanes: [{ name: 'syntax', command: 'node --check fixture.mjs' }] };
+  const request = { ...validationRequest(worktree), provider: 'codex', model: 'fixture', codexEnvironment, commit, lanes };
   const stream = { bytes: 0, sha256: sha256('') };
   const record = (identity = {}) => encodeOutcomes({
     key: sha256(JSON.stringify({ ...request, tree })), commit, repository: request.repository, host: 'fixture',
-    directory: '/tmp/vibe-lane-results-abc123', lanes: [{ exitCode: 1, privateStreams: { stdout: stream, stderr: stream } }],
+    directory: '/tmp/vibe-lane-results-abc123', lanes: lanes.map((_, index) => (
+      { exitCode: index === 0 ? 1 : 0, privateStreams: { stdout: stream, stderr: stream } }
+    )),
     ...identity,
   });
   const receipt = finalMessage => ({ provider: 'codex', status: 'completed', completionConfirmed: true,
@@ -985,7 +986,8 @@ function codexValidation(t) {
 }
 
 test('ISS-16118 Codex validation keeps verified lane results on the requested checkout', async (t) => {
-  const { request, commit, tree, codexEnvironment, record, receipt } = codexValidation(t);
+  const lanes = ['syntax', 'contracts', 'release'].map(name => ({ name, command: `node --check ${name}.mjs` }));
+  const { request, commit, tree, codexEnvironment, record, receipt } = codexValidation(t, lanes);
   const encoded = record();
   const detail = diagnosticLine({ lane0: ['', 'SyntaxError: unexpected end of input'] }, 1200, { attached: true });
   const finalMessage = `${outcomeLine(encoded)} ${detail}\n${inlineOutcomeChecksum(encoded, tree)}`;
@@ -1007,6 +1009,7 @@ test('ISS-16118 Codex validation keeps verified lane results on the requested ch
   assert.equal(report.lanes[0].name, 'syntax');
   assert.equal(report.lanes[0].exitCode, 1);
   assert.equal(report.lanes[0].stderrTail, 'SyntaxError: unexpected end of input');
+  assert.deepEqual(report.lanes.map(lane => [lane.name, lane.exitCode]), [['syntax', 1], ['contracts', 0], ['release', 0]]);
   assert.deepEqual(await validate(), report);
   assert.equal(launches, 1);
 });

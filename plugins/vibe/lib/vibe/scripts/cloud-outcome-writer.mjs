@@ -48,6 +48,7 @@ import {
   outcomeDiagnosticValue,
   outcomeLine,
   inlineOutcomeChecksum,
+  inlineOutcomeLimit,
   requireOutcomeCapacity,
   ARTIFACT_MARKER,
   OUTCOME_LOG_LIMIT,
@@ -313,7 +314,7 @@ export function machineOutcomes(spec, directory) {
   const dir = lstatSync(directory);
   if (!dir.isDirectory() || (dir.mode & 0o077) !== 0 || dir.uid !== process.getuid())
     deny("stream directory permissions or owner differ");
-  requireOutcomeCapacity(spec.names.length, spec.artifact);
+  requireOutcomeCapacity(spec.names.length, spec.artifact, [], inlineOutcomeLimit(spec));
   const records = [];
   const streams = {};
   const markers = streamMarkers(spec.streamMarkers);

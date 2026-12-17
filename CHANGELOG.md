@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Added
 
-- ISS-16118: Validate lanes with a second hosted provider and return checksummed outcomes, capability measurements and failure excerpts for the requested commit and tree.
+- ISS-16118: Validate lanes with a second hosted provider and return checksummed outcomes, capability measurements and failure excerpts for the requested commit and tree. Include required setup steps in the inline report.
 
 ### vibe v1.1.184
 
