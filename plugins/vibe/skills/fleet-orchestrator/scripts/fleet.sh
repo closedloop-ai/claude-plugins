@@ -190,6 +190,29 @@ mark_claude_row() {
     echo "fleet: WARN could not record $1 as a Claude writer on the board; run board.mjs $orch writer $1 --runtime claude" >&2
 }
 
+# Pass only the four knowledge documents and their sync snapshot over the configured fleet transport.
+remote_knowledge() {
+  local action=$1 packet=${2:-} helper=$3 program=$4 home=$5 command
+  command=$(printf '%q ' node --input-type=module - "$action" "$program" "$home")
+  {
+    cat "$helper"
+    printf '\nrunKnowledgeCli(process.argv.slice(2), '
+    if [ -n "$packet" ]; then cat "$packet"; else printf 'null'; fi
+    printf ');\n'
+  } | ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 "$REMOTE_HOST" "${REMOTE_SHELL:-zsh -lic} $(printf %q "$command")"
+}
+
+# Import remote edits first, then install the merged copy on the owning host.
+sync_remote_knowledge() (
+  local stage helper="$skills/../lib/fleet-orchestrator/scripts/program-knowledge.mjs" program
+  stage=$(mktemp -d "${TMPDIR:-/tmp}/fleet-knowledge.XXXXXX") || exit 77
+  trap 'rm -f "$stage/snapshot.json" "$stage/merged.json"; rmdir "$stage"' EXIT
+  program=$(dirname "$REMOTE_STATE_DIR")
+  remote_knowledge snapshot "" "$helper" "$program" "${REMOTE_FLEET_HOME:-$program}" > "$stage/snapshot.json" &&
+    node "$helper" prepare "$orch" "${FLEET_HOME:-$orch}" "$stage/snapshot.json" > "$stage/merged.json" &&
+    remote_knowledge apply "$stage/merged.json" "$helper" "$program" "${REMOTE_FLEET_HOME:-$program}"
+)
+
 session() {
   [ $# -ge 2 ] || usage
   local command=$1 name=$2 i prompt= target_cwd= ticket= plugin_root expected_version locked= experiment_args=() runtime=codex session_script=codex-session.mjs
@@ -269,6 +292,11 @@ session() {
       --experiment=*) experiment_args=("${args[$i]}") ;;
     esac
   done
+  if [ "$where" = remote ]; then
+    case "$command" in
+      turn|steer|fresh) sync_remote_knowledge || return $? ;;
+    esac
+  fi
   # Look up current rulings for new writers and retried turns.
   local rulings_action=
   if [ "$command" = turn ]; then

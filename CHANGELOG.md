@@ -11,6 +11,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 #### Fixed
 
 - ISS-16072: Look up cleanup verdicts for the branches on the owning host, retire clean worktrees of merged or closed pull requests, and report why each worktree was removed or kept.
+- ISS-16092: Reconcile the fleet knowledge ledgers before remote writer turns, preserve additions from both hosts, and report conflicting edits before launch.
 
 ### vibe v1.1.176
 
