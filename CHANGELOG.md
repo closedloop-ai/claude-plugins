@@ -6,12 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.179
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 194 words shorter than v1.1.176. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 194 words shorter than v1.1.177. The count excludes the generated edition.
 
 #### Fixed
 
 - ISS-16093: Record repository source-gate outcomes for the exact ready head, including hosted runs. Show failure lines and warn when preflight cannot match the commit, tree and diff hashes.
 - ISS-16096: Accept measured DDL and deploy-time migration evidence. Show the write-blocking duration for non-concurrent index builds.
+
+### vibe v1.1.177
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.176. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16071: Restore fleet steering on local and remote routes and check the session options each route forwards. Regenerate the published edition with the fix.
 
 ### vibe v1.1.176
 

@@ -117,6 +117,72 @@ test('fresh and turn carry only the owning program and configured host into the 
   assert.match(spoof.stderr, /comes from this program's configuration/);
 });
 
+/** Run the real parser at the session process boundary without starting a writer. */
+function sessionParserFixture(t) {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const program = join(f.orch, 'programs', 'example');
+  const localState = join(program, 'sessions');
+  const remoteState = join(f.root, 'remote', 'sessions');
+  for (const dir of [localState, remoteState]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'w1.json'), JSON.stringify({ threadId: 'w1', cwd: '/wt', loadedSkill: loadEvidence('w1') }));
+  }
+  writeFileSync(join(localState, 'w1.remote.json'), JSON.stringify({ host: 'box', stateDir: remoteState }));
+  writeFileSync(join(f.orch, 'current'), 'example\n');
+  writeFileSync(join(program, 'config.env'), remoteConfig(f.root,
+    'CODEX_MODEL=fixture-lead\nCODEX_EFFORT=high\nCODEX_WORKER_MODEL=fixture-code\nCODEX_EXPLORER_MODEL=fixture-explorer\n'));
+  writeFileSync(join(program, 'rulings.md'), '# Rulings\n');
+  writeFileSync(join(program, 'plugin-version.json'), readFileSync(join(f.orch, 'plugin-version.json')));
+  const probe = join(f.root, 'parse-session.mjs');
+  writeFileSync(probe, `
+    import { pathToFileURL } from 'node:url';
+    const [script, ...args] = process.argv.slice(2);
+    const { parseCli } = await import(pathToFileURL(script));
+    console.log('session-parsed:', JSON.stringify(parseCli(args)));
+  `);
+  const node = join(f.root, 'bin', 'node');
+  writeFileSync(node, readFileSync(node, 'utf8').replace('case "$1" in ',
+    `case "$1" in *codex-session.mjs) exec ${JSON.stringify(process.execPath)} ${JSON.stringify(probe)} "$@";; `));
+  return {
+    prompt: f.prompt,
+    parse(where, command, ...args) {
+      const result = f.run([where, 'session', command, 'w1', ...args]);
+      assert.equal(result.status, 0, `${where} session ${command}: ${result.stderr}`);
+      const receipt = result.stdout.match(/^session-parsed: (.+)$/m);
+      assert.ok(receipt, `${where} session ${command} reached the parser`);
+      const parsed = JSON.parse(receipt[1]);
+      assert.equal(parsed.command, command);
+      assert.equal(parsed.stateDir, where === 'local' ? localState : remoteState);
+      return parsed;
+    },
+  };
+}
+
+for (const where of ['local', 'remote']) {
+  test(`fleet ${where} sends steer, turn and fresh with program context through the session parser`, TIMEOUT, t => {
+    const { parse, prompt } = sessionParserFixture(t);
+    for (const command of ['steer', 'turn', 'fresh']) {
+      const { fleetContext, promptFile } = parse(where, command, '--prompt-file', prompt);
+      assert.ok(promptFile.endsWith('/w1-01-start.md'));
+      assert.deepEqual(fleetContext, {
+        program: 'example', remoteHost: 'box', codeModel: 'fixture-code', explorerModel: 'fixture-explorer',
+      });
+    }
+  });
+
+  test(`fleet ${where} session options are accepted by the session parser`, TIMEOUT, t => {
+    const { parse, prompt } = sessionParserFixture(t);
+    for (const command of ['turn', 'steer', 'fresh']) {
+      parse(where, command, '--prompt-file', prompt, '--experiment', 'retention');
+    }
+    parse(where, 'reload', '--retry');
+    parse(where, 'last');
+    parse(where, 'end', '--reason', 'stopped');
+    parse(where, 'interrupt', '--incident', 'fixture-incident', '--reason', 'fixture');
+  });
+}
+
 test('local turn, steer and reload send the target Codex installed root to skill-freshness and the session', TIMEOUT, () => {
   const f = fixture();
   const installed = join(f.root, 'installed');
