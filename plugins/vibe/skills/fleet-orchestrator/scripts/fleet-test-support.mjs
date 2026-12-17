@@ -17,7 +17,10 @@ export const loadEvidence = (actor = 'test', runtime = 'codex', root = PLUGIN_RO
 export const TIMEOUT = { timeout: 20_000 };
 
 /** Let the launcher find the fake Codex install before a test takes over the actual session turn. */
-export const remotePluginLookup = `if [[ "$1" == *codex-session.mjs && "$2" == verified-plugin-root ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\n`;
+export const remotePluginLookup = `if [[ "$1" == *codex-session.mjs && "$2" == verified-plugin-root ]] ||
+  [[ "$1" == --input-type=module && "$2" == - && ( "$3" == snapshot || "$3" == apply ) ]] || [[ "$1" == */program-knowledge.mjs ]]; then
+  exec ${JSON.stringify(process.execPath)} "$@"
+fi\n`;
 
 /** Shared fleet CLI fixture for the base and remote transaction suites. */
 export function fixture(config) {

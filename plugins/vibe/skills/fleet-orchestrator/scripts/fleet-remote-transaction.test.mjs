@@ -459,7 +459,7 @@ test('a remote writer option rejected before thread creation clears only its own
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
   writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash
-case "$1" in
+${remotePluginLookup}case "$1" in
   */vibe/scripts/provider.mjs) printf '%s\\n' '{"state":"unprobed"}';;
   *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*codex-session.mjs) exec ${JSON.stringify(process.execPath)} "$@";;
   *) printf 'arg:%s\\n' "$@";;

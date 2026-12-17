@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { fixture, HAS_MAC_BASH32, loadEvidence, pinMacBash, PLUGIN_ROOT, remoteConfig, startFleet, successfulRemoteWriter, TIMEOUT, waitFor, writeLoopbackSsh, writeRemoteCodexStub } from './fleet-test-support.mjs';
+import { fixture, HAS_MAC_BASH32, loadEvidence, pinMacBash, PLUGIN_ROOT, remoteConfig, remotePluginLookup, startFleet, successfulRemoteWriter, TIMEOUT, waitFor, writeLoopbackSsh, writeRemoteCodexStub } from './fleet-test-support.mjs';
 import { readAssembled } from '../../vibe/scripts/skill-split.mjs';
 import { bindProvider, makeHome, PROVIDER_BINDING } from '../../vibe/scripts/test-fixtures.mjs';
 import { OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
@@ -23,7 +23,7 @@ function shippedRoot(f) {
 /** Exercise the shipped remote launcher while keeping App Server calls inside a nonexistent test socket. */
 function realRemoteSession(f) {
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'CODEX_EFFORT=high\n'));
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs|*codex-session.mjs) exec ${JSON.stringify(process.execPath)} "$@";; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\n${remotePluginLookup}case "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs|*codex-session.mjs) exec ${JSON.stringify(process.execPath)} "$@";; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   writeFileSync(join(f.root, 'bin', 'codex'), `#!${process.execPath}\nif (process.argv.slice(2).join(' ') === 'app-server daemon start') console.log(JSON.stringify({ socketPath: ${JSON.stringify(join(f.root, 'missing.sock'))} }));\nelse console.log(JSON.stringify({ installed: [{ name: ${JSON.stringify(OWN_PLUGIN)}, installed: true, enabled: true, source: { path: ${JSON.stringify(PLUGIN_ROOT)} } }] }));\n`);
   chmodSync(join(f.root, 'bin', 'codex'), 0o755);
@@ -270,6 +270,88 @@ test('prompt preflight delegates stale turns to checked idle migration, admits o
   assert.equal(result.status, 0, result.stderr);
 });
 
+test('a remote turn refreshes the four program documents before starting the writer', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const worktree = successfulRemoteWriter(f);
+  const remoteHome = join(f.root, 'remote');
+  const remote = join(remoteHome, 'programs', 'example');
+  const program = join(f.orch, 'programs', 'example');
+  mkdirSync(remote, { recursive: true });
+  mkdirSync(program, { recursive: true });
+  writeFileSync(join(f.orch, 'current'), 'example\n');
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, `REMOTE_FLEET_HOME=${remoteHome}\n`));
+  writeFileSync(join(program, 'plugin-version.json'), readFileSync(join(f.orch, 'plugin-version.json')));
+  const files = {
+    'rulings.md': [program, '# Rulings\n- Current ruling\n'],
+    'standing-rulings.md': [f.orch, '# Standing rulings\n- Current standing rule\n'],
+    'lessons.md': [f.orch, '# Lessons\n- Current lesson\n'],
+    'experiments.md': [program, '# Experiments\n- Current experiment\n'],
+  };
+  for (const [name, [dir, content]] of Object.entries(files)) writeFileSync(join(dir, name), content);
+  writeFileSync(join(remote, 'rulings.md'), '# Rulings\n');
+  const launcher = join(f.root, 'bin', 'node');
+  writeFileSync(launcher, readFileSync(launcher, 'utf8').replace('*codex-session.mjs) mkdir',
+    `*codex-session.mjs) cmp ${JSON.stringify(join(program, 'rulings.md'))} "\${3%/sessions}/rulings.md" || exit 91; mkdir`));
+  const result = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt, '--cwd', worktree]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  for (const [name, [, content]] of Object.entries(files)) {
+    assert.equal(readFileSync(join(remote, name), 'utf8'), content, name);
+  }
+  assert.equal(readFileSync(join(remoteHome, 'standing-rulings.md'), 'utf8'), files['standing-rulings.md'][1]);
+  assert.equal(readFileSync(join(remoteHome, 'lessons.md'), 'utf8'), files['lessons.md'][1]);
+});
+
+test('a remote-only ruling comes back to the primary before a remote turn', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const worktree = successfulRemoteWriter(f);
+  const remote = join(f.root, 'remote');
+  mkdirSync(remote);
+  const primaryFile = join(f.orch, 'rulings.md');
+  const remoteFile = join(remote, 'rulings.md');
+  writeFileSync(primaryFile, '# Rulings\n- Primary addition\n');
+  writeFileSync(remoteFile, '# Rulings\n- Remote addition\n');
+  const result = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt, '--cwd', worktree]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(readFileSync(primaryFile, 'utf8'), '# Rulings\n- Primary addition\n- Remote addition\n');
+  assert.equal(readFileSync(remoteFile, 'utf8'), readFileSync(primaryFile, 'utf8'));
+});
+
+test('steer and fresh merge independent additions and refuse conflicting edits before launch', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const worktree = successfulRemoteWriter(f);
+  const remote = join(f.root, 'remote');
+  const primaryFile = join(f.orch, 'rulings.md');
+  const remoteFile = join(remote, 'rulings.md');
+  const original = '# Rulings\n- Shared edit target\n';
+  writeFileSync(primaryFile, original);
+  const first = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt, '--cwd', worktree]);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  writeFileSync(primaryFile, original + '- Primary addition\n');
+  writeFileSync(remoteFile, original + '- Remote addition\n');
+  const steer = f.run(['remote', 'session', 'steer', 'writer', '--prompt-file', f.prompt]);
+  assert.equal(steer.status, 0, steer.stdout + steer.stderr);
+  const shared = original + '- Primary addition\n- Remote addition\n';
+  assert.equal(readFileSync(primaryFile, 'utf8'), shared);
+  assert.equal(readFileSync(remoteFile, 'utf8'), shared);
+  writeFileSync(primaryFile, shared.replace('Shared edit target', 'Primary replacement'));
+  writeFileSync(remoteFile, shared.replace('Shared edit target', 'Remote replacement'));
+  const fresh = f.run(['remote', 'session', 'fresh', 'writer', '--prompt-file', f.prompt, '--cwd', worktree]);
+  assert.equal(fresh.status, 77);
+  assert.match(fresh.stderr, /rulings\.md: conflicting edits to the same line/);
+  assert.deepEqual(f.argv(fresh), []);
+  assert.match(readFileSync(primaryFile, 'utf8'), /Primary replacement/);
+  assert.match(readFileSync(remoteFile, 'utf8'), /Remote replacement/);
+
+  writeFileSync(remoteFile, readFileSync(primaryFile, 'utf8') + '- After reconciliation\n');
+  const resolved = f.run(['remote', 'session', 'fresh', 'writer', '--prompt-file', f.prompt, '--cwd', worktree]);
+  assert.equal(resolved.status, 0, resolved.stdout + resolved.stderr);
+  assert.match(readFileSync(primaryFile, 'utf8'), /After reconciliation/);
+  assert.equal(readFileSync(remoteFile, 'utf8'), readFileSync(primaryFile, 'utf8'));
+});
+
 test('an active remote writer can receive an ordinary steer with older skill evidence', TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
@@ -498,7 +580,7 @@ test('an ambiguous remote failure after state creation keeps a recoverable pendi
 test('thread acceptance before remote state save never clears pending ownership', TIMEOUT, () => {
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'CODEX_EFFORT=high\n'));
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\nif [[ "$1" == *codex-session.mjs && "$2" == verified-plugin-root ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"thread-created","threadId":"accepted-thread"}' > "$3/$4.launch.json"; exit 1;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\n${remotePluginLookup}case "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"thread-created","threadId":"accepted-thread"}' > "$3/$4.launch.json"; exit 1;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const result = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt,
     '--cwd', join(f.root, 'future-worktree'), '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
@@ -514,7 +596,7 @@ test('thread acceptance before remote state save never clears pending ownership'
 test('missing state without an attempt-bound refusal receipt keeps pending ownership', TIMEOUT, () => {
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'CODEX_EFFORT=high\n'));
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\nif [[ "$1" == *codex-session.mjs && "$2" == verified-plugin-root ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"may-have-started"}' > "$3/$4.launch.json"; exit 1;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\n${remotePluginLookup}case "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"may-have-started"}' > "$3/$4.launch.json"; exit 1;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const result = f.run(['remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt,
     '--cwd', join(f.root, 'future-worktree'), '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high']);
@@ -531,7 +613,7 @@ test('concurrent recovery cannot clear an in-flight remote launch before state a
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'CODEX_EFFORT=high\n'));
   const release = join(f.root, 'release-remote-launch');
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\nif [[ "$1" == *codex-session.mjs && "$2" == verified-plugin-root ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"may-have-started"}' > "$3/$4.launch.json"; while [ ! -f ${JSON.stringify(release)} ]; do sleep 0.05; done; printf '%s\\n' '{"threadId":"remote-thread","cwd":"/fixture"}' > "$3/$4.json"; exit 0;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\n${remotePluginLookup}case "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"may-have-started"}' > "$3/$4.launch.json"; while [ ! -f ${JSON.stringify(release)} ]; do sleep 0.05; done; printf '%s\\n' '{"threadId":"remote-thread","cwd":"/fixture"}' > "$3/$4.json"; exit 0;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const child = spawn('bash', [FLEET, f.orch, 'remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt,
     '--cwd', join(f.root, 'future-worktree'), '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high'], {
@@ -567,7 +649,7 @@ test('signal-stopped dispatch keeps uncertain thread-before-state ownership for 
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'CODEX_EFFORT=high\n'));
   const release = join(f.root, 'release-crashed-launch');
-  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\nif [[ "$1" == *codex-session.mjs && "$2" == verified-plugin-root ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"may-have-started"}' > "$3/$4.launch.json"; while [ ! -f ${JSON.stringify(release)} ]; do sleep 0.05; done; exit 1;; esac\nprintf "arg:%s\\n" "$@"\n`);
+  writeFileSync(join(f.root, 'bin', 'node'), `#!/usr/bin/env bash\n${remotePluginLookup}case "$1" in *ship-plugins.mjs|*work-dir.mjs|*rulings-check.mjs|*skill-freshness.mjs|*owned-state.mjs|*fleet-remote-evidence.mjs|*/vibe/scripts/provider.mjs) exec ${JSON.stringify(process.execPath)} "$@";; *codex-session.mjs) mkdir -p "$3"; printf '%s\\n' '{"phase":"may-have-started"}' > "$3/$4.launch.json"; while [ ! -f ${JSON.stringify(release)} ]; do sleep 0.05; done; exit 1;; esac\nprintf "arg:%s\\n" "$@"\n`);
   chmodSync(join(f.root, 'bin', 'node'), 0o755);
   const child = spawn('bash', [FLEET, f.orch, 'remote', 'session', 'turn', 'writer', '--prompt-file', f.prompt,
     '--cwd', join(f.root, 'future-worktree'), '--ticket', 'ISS-1', '--model', 'm', '--effort', 'high'], {
@@ -632,8 +714,9 @@ for (const stage of ['marker', 'owner']) {
   });
 }
 
-test('remote cleanup ships the exact board and runs on the owning host with its session state', TIMEOUT, () => {
+test('remote cleanup requests the owning host inventory and returns verdicts with the exact board', TIMEOUT, (t) => {
   const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
   writeFileSync(join(f.orch, 'board.json'), JSON.stringify({ writers: { w1: { where: 'remote', pr: '42' } } }));
   const remoteRoot = join(f.root, 'remote-vibe-cleanup');
@@ -647,8 +730,8 @@ test('remote cleanup ships the exact board and runs on the owning host with its 
   assert.deepEqual(f.argv(result), [join(remoteRoot, 'skills', 'vibe', 'scripts', 'e2e-lock.mjs'),
     'cleanup-sweep', 'sweep', '--orch-dir', shipped, '--where', 'remote', '--state-dir', join(f.root, 'remote', 'sessions'),
     '--verdicts', join(shipped, 'cleanup-verdicts.json')]);
-  assert.match(readFileSync(join(shipped, 'cleanup-verdicts.json'), 'utf8'), /^arg:.*e2e-lock\.mjs\narg:cleanup-sweep\narg:verdicts\narg:--orch-dir/,
-    'this host makes the PR verdicts and ships them beside the board');
+  assert.match(readFileSync(join(shipped, 'cleanup-verdicts.json'), 'utf8'), /^arg:.*e2e-lock\.mjs\narg:cleanup-sweep\narg:verdicts\narg:--requests\narg:.*requests\.json/,
+    'this host makes PR verdicts from the owning host requests and ships them beside the board');
 });
 
 test('remote cleanup on a host with another vibe version says so in one line', TIMEOUT, () => {

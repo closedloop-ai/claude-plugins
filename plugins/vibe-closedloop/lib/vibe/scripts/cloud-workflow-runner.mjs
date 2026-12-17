@@ -12,7 +12,7 @@ import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempS
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, HOST_SETUP_WARNING, ownTree, PACKAGE_REPAIR_FILE, pinnedPnpmVersion, prepareActorPnpm, redactUserinfo, rootSetupGitEnvironment, runLaneGroup, runsAsScript, stageUvTools, validationHostActor, withoutUserinfo } from "./cloud-validation-host.mjs";
+import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, HOST_SETUP_WARNING, laneOrigin, ownTree, PACKAGE_REPAIR_FILE, pinnedPnpmVersion, prepareActorPnpm, redactUserinfo, runLaneGroup, stageLaneGitTrust, stepGitEnvironment, runsAsScript, stageUvTools, validationHostActor } from "./cloud-validation-host.mjs";
 
 export const WORKFLOW_NOT_RUN = "CLOUD_WORKFLOW_NOT_RUN";
 // The managed host's per-lane limit, for a job that sets none.
@@ -203,25 +203,6 @@ export function laneCheckout(checkout, commit, target, origin = laneOrigin(check
   return { shallow: git(target, ["rev-parse", "--is-shallow-repository"]).trim() !== "false" };
 }
 
-/**
- * The origin a lane clone fetches from: the checkout's own origin, as GitHub's runner fetches from GitHub, so a step
- * fetching a commit the cloud checkout lacks (a shallow clone; cloud run 1: vibe-workers' release fetch failed against
- * the checkout) reaches it. The origin is written only in a form that can carry no credential into the actor's clone: a
- * plain URL after its userinfo is dropped (an ssh name with no password stays, the fetch needs it), `name@host:path`, or a local path (a relative one resolved from the
- * checkout). Any other form, and a checkout with no origin, leaves the checkout as the clone's origin.
- */
-function laneOrigin(checkout) {
-  const named = spawnSync("git", ["config", "--get", "remote.origin.url"], { cwd: checkout, encoding: "utf8" });
-  const url = named.status === 0 ? named.stdout.trim() : "", plain = /^(?:git\+)?ssh:\/\/\w+@/i.test(url) ? url : withoutUserinfo(url);
-  if (PLAIN_REMOTE.test(plain) && !/%(?:25)*(?:40|3f|23)/i.test(plain)) return plain;
-  if (SCP_REMOTE.test(url) || LOCAL_REMOTE.test(url)) return url;
-  return !url || /^(?:\/\/|[^/]+:)/.test(url) ? checkout : path.resolve(checkout, url);
-}
-
-const PLAIN_REMOTE = /^(?:(?:https?|git):\/\/|(?:git\+)?ssh:\/\/(?:\w+@)?)(?:[\w.-]+|\[[\da-f:.]+\])(?::\d+)?\/[^@?#\s]*$/i;
-const SCP_REMOTE = /^[\w.+-]+@[\w.-]+:[^@?#]+$/;
-const LOCAL_REMOTE = /^(?:\/(?!\/)|file:\/\/\/(?!\/)|file:\/\/[\w.-]+\/[^@?#]*$)/i;
-
 /** Use the actual origin default when a cloud checkout omitted its local symbolic ref. */
 export function pullRequestBase(checkout) {
   return defaultBranchName((...args) => {
@@ -264,27 +245,6 @@ export function workflowLaneLimit(command) {
 }
 
 /**
- * Git trust for every step: a step may run Git in the lane's clone or in the root-owned checkout, and Git refuses a
- * repository another uid owns as dubious ownership (2026-11-30: two tooling lanes exited 1 with "detected dubious
- * ownership in repository"). GitHub's runner runs every step as the checkout's owner, so no step there meets that
- * refusal. The runner marks those two repositories safe, and no other: each as given and by realpath, and with its
- * .git, the path an older Git's upload-pack checks (measured on Ubuntu 24.04's 2.43.0). Git drops these GIT_CONFIG_*
- * variables for the upload-pack it starts in a local remote, the root-owned checkout (2026-11-30, cloud run 1: tools-ts
- * vibe-workers' release fetch), so runLane also writes the same trust into the lane home's .gitconfig (laneGitTrust).
- * That file starts with an empty safe.directory, which clears every entry the system config added before it: GitHub's
- * Ubuntu runner image sets `safe.directory = *` in /etc/gitconfig, and with it every step trusted every directory
- * (2026-12-02, main's Node Tests run 46925693587). The variables come after the lane's .gitconfig, so they only add.
- */
-export function stepGitEnvironment(env, trusted) {
-  return trusted.reduce((settings, directory) => rootSetupGitEnvironment(settings, directory), env);
-}
-
-const trustedDirectories = (...repositories) => repositories.flatMap((directory) => [directory, realpathSync(directory)])
-  .flatMap((directory) => [directory, path.join(directory, ".git")]);
-
-const laneGitTrust = (trusted) => `[safe]\n\tdirectory =\n${trusted.map((directory) => `\tdirectory = ${JSON.stringify(directory)}\n`).join("")}`;
-
-/**
  * Run one lane's job in declared order. Step output goes to `stdio`; each step's line names the identity it ran as. The
  * lane's exit code is its first failing step's, unless that step continues on error. The runner's own streams pass by
  * name, never by number: the agent opens them write-only (`2>file`), and runLaneGroup reads back a numbered stderr,
@@ -321,8 +281,7 @@ function runLane({ checkout, commit, definition, work, base = null, uid, gid, en
   mkdirSync(scripts);
   chmodSync(scripts, 0o755);
   const { shallow } = laneCheckout(checkout, commit, clone, origin);
-  const trusted = trustedDirectories(checkout, clone);
-  writeFileSync(path.join(home, ".gitconfig"), laneGitTrust(trusted));
+  const trusted = stageLaneGitTrust(home, checkout, clone);
   const own = () => { if (asRoot) { provision(clone, actor); provision(home, actor); } };
   own();
   const github = { CI: "true", GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request", GITHUB_BASE_REF: base ?? "",
