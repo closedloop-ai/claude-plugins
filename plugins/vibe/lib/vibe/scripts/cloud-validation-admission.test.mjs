@@ -766,7 +766,7 @@ test("ISS-14476 DT-163R abandon with a terminal receipt keeps its end state, rel
   const done = await abandon(true);
   assert.deepEqual([done.status, done.released.token, queueState(f.home).active], ["completed", stuck.token, null]);
   assert.deepEqual(queueState(f.home).abandoned.at(-1), { key, reason: "abandoned locally with its receipt", sessionId: "cse_lost" });
-  assert.deepEqual([regularJson(receipt).status, readLedger(f.home).runs[0].status], ["completed", "started"], "a run that ended is not marked abandoned");
+  assert.deepEqual([regularJson(receipt).status, readLedger(f.home).runs[0].status], ["completed", "completed"], "the sweep reconciles the finished run without marking it abandoned");
 });
 
 test("ISS-14476 DT-165R abandon, then an identical rerun, launches a different provider session", async (t) => {

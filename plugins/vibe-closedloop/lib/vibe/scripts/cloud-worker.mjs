@@ -29,6 +29,7 @@
  * validationSources[] and optional plan {path, phase}; it reads criteria from the locked Spec Card itself.
  * The fleet coordinator fills it from live ticket criteria and local graph
  * research; the script checks it against the Vibe session before dispatch.
+ * See cloud-pre-pr-batch.mjs for the structured pre-PR batch route.
  * `validate` needs no Vibe session or ticket: its request names branch, full
  * commit, model and worktree (a local checkout, for its origin and receipt). Lanes are
  * either caller-safe [{name, command}] entries or named [{name}] recipes with
@@ -47,6 +48,7 @@
  * the fleet home's config.env) and is refused with a named error without one.
  * `check` reports the environment, the API and its fixes; exit 1 on a failure.
  */
+import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
 import { batchToolingFailure, cloudFailureDetail, HOST_BATCH_UNAVAILABLE, logText } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
@@ -1100,6 +1102,22 @@ async function main(argv) {
           suggest: "identify the fleet program for the next validation; this run continues" });
       }
     }
+    if (raw.batch !== undefined) {
+      if (raw.batch?.shard !== undefined) return { passed: false, advisory: "Validation assigns its own shard identities." };
+      const checked = inspectPrePrRequest(raw);
+      if (checked.problem) return { passed: false, advisory: checked.problem };
+      const run = async (plan, { launchDeadline } = {}) => {
+        const { tests, reverts, edition, shard } = plan;
+        const result = await validateCommit({ ...raw, batch: { ...raw.batch, tests, reverts, edition, shard },
+          streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER] },
+          { rerun: false, accountIdentity: currentClaudeAccountIdentity, program, retainStreams: true, launchDeadline });
+        const stdout = result.lanes?.find(({ name }) => name === BATCH_LANE)?.streamAttachments?.stdout;
+        const batch = readPrePrReceipt(stdout, plan);
+        return batch ? { ...result, batch } : { ...result, passed: false, advisory: "A complete receipt for this batch was not available." };
+      };
+      if (raw.batch.edition === "prepare" && checked.plan.tests.length === 0) return run(checked.plan);
+      return runPrePrShards(checked.plan, resolveClaudeRoutinePoolSize(), run, { timeoutMs: raw.maxWallMs ?? DEFAULT_WALL_MS });
+    }
     return validateCommit(raw, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity,
       requestFile: values.request, program, retainStreams: true });
   }
@@ -1170,7 +1188,37 @@ async function main(argv) {
 }
 
 /** Resolve caller-safe commands or immutable, repository-owned workflow lane recipes. */
+/** Inspect only committed input and prove the advertised remote ref before dispatch. */
+function inspectPrePrRequest(request, { requirePushed = true } = {}) {
+  if (!/^[a-f0-9]{40}$/.test(request.commit ?? "") || !/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/.test(request.branch ?? "") ||
+      !request.worktree || request.branch.includes("..")) return { problem: "Name a pushed branch, full candidate SHA and local checkout." };
+  try {
+    const { worktree, commit } = request;
+    const plan = prePrRequest(request, {
+      tree: git(worktree, ["rev-parse", `${commit}^{tree}`]),
+      tracked: new Set(readGitInventory(worktree, ["ls-tree", "-rz", "--name-only", commit]).split("\0")),
+      baseExists: /^[a-f0-9]{40}$/.test(request.batch?.base?.commit ?? "") &&
+        git(worktree, ["rev-parse", "--verify", `${request.batch.base.commit}^{commit}`]) === request.batch.base.commit,
+    });
+    if (plan.problem || !requirePushed) return plan;
+    const ref = "refs/heads/" + request.branch;
+    const output = runCommand("git", ["-C", worktree, "ls-remote", "--refs", "origin", ref], { cwd: worktree, timeout: 30_000 });
+    if (output.error?.code === "ETIMEDOUT") return { problem: "Candidate ref lookup stalled. Candidate bytes uploaded: 0." };
+    if (output.status !== 0 || output.stdout.trim() !== `${commit}\t${ref}`) {
+      return { problem: "The remote branch must point to the requested commit. Candidate bytes uploaded: 0." };
+    }
+    return plan;
+  } catch (error) {
+    return { problem: `Candidate Git evidence unavailable: ${redactedLine(error.message)}` };
+  }
+}
+
 export function validationLanes(request) {
+  if (request.batch !== undefined) {
+    const { plan, problem } = inspectPrePrRequest(request, { requirePushed: false });
+    if (problem) throw new Error(problem);
+    return { lanes: [{ name: BATCH_LANE, command: `node ${BATCH_SCRIPT} ${encodePrePrPlan(plan)}` }], laneSource: null };
+  }
   const mainSync = cloudMainSyncLane(request);
   if (mainSync) return { lanes: [mainSync], laneSource: null };
   const read = (file) => committedFile(request.worktree, request.commit, file);
@@ -1231,7 +1279,7 @@ const ROUTED_ADVISED = new Set();
 
 /** Flag a hand-written command using the name of a job in the validated commit's CI workflow. */
 export function validationWorkflowWarnings(request) {
-  if (request.laneSource) return [];
+  if (request.laneSource || request.batch !== undefined) return [];
   const ci = ".github/workflows/ci.yml";
   let definitions;
   try {
@@ -1267,8 +1315,10 @@ export function validateValidationRequest(request) {
   if (typeof request.worktree !== "string" || !request.worktree) throw new Error("a local checkout of the repository is required as worktree");
   checkCloudcheckRequest(request);
   if (Object.hasOwn(request, "env") || Object.hasOwn(request, "envValues")) throw new Error("caller test environment values are refused");
-  if (!Array.isArray(request.lanes) || request.lanes.length === 0) throw new Error("at least one lane is required");
-  if (new Set(request.lanes.map((lane) => lane.name)).size !== request.lanes.length) throw new Error("lane names must be unique");
+  if (request.batch === undefined) {
+    if (!Array.isArray(request.lanes) || request.lanes.length === 0) throw new Error("at least one lane is required");
+    if (new Set(request.lanes.map((lane) => lane.name)).size !== request.lanes.length) throw new Error("lane names must be unique");
+  }
   validationLanes(withRepository(request));
   if (request.resultArtifact !== undefined) {
     const artifact = request.resultArtifact;
@@ -1319,7 +1369,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     throw Object.assign(new Error(`${HOST_BATCH_UNAVAILABLE}: runtimeTool ${host.commit} lacks HOST_BATCH_PROTOCOL = 1. Submit one requested lane per session.`),
       { code: HOST_BATCH_UNAVAILABLE });
   }
-  const portableBrief = portable ? portableHostInstruction(subject, resolved.lanes, validationInstallOverride(request) ?? installScript(),
+  const portableBrief = portable ? portableHostInstruction(subject, resolved.lanes, request.batch ? null : validationInstallOverride(request) ?? installScript(),
     legacyArtifact ? artifact.path : undefined, { key: requestKey, laneSeconds, host }) : null;
   const finish = legacyArtifact
     ? [
@@ -1331,6 +1381,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
   return [
     `Validation only. Repository: ${requireRepository(request)}. Branch: ${branch}. Commit: ${request.commit}.`,
     `Check out the exact commit: run \`git fetch origin refs/heads/${branch}\`, then \`git checkout --detach ${request.commit}\`, then confirm \`git rev-parse HEAD\` prints ${request.commit}. If it does not, run no lane and report the commit you have.`,
+    ...(request.batch ? [`Fetch the named base commit using \`git fetch --no-tags origin ${request.batch.base.commit}\` before runner setup.`] : []),
     `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
     ...(managedHost || compact || portable ? [] : [installInstruction(request)]),
     desktop ? null : (mainSync ? cloudMainSyncInstruction(mainSync) : null) ?? compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact || !attachedReporter ? null : hostReporter(subject, resolved.lanes, requestKey), key: requestKey, laneSeconds })
@@ -1361,7 +1412,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
 /** Merge only request-bound observations, and offer the requested lanes with no recorded process exit. */
 export function unfinishedValidation(request, lanes, observed, stop = null) {
   const exits = new Map(observed.filter(lane => Number.isInteger(lane.exitCode)).map(lane => [lane.name, lane]));
-  const named = new Set(request.lanes.map(({ name }) => name));
+  const named = new Set((request.lanes ?? lanes).map(({ name }) => name));
   return {
     ...(stop ? { stop } : {}),
     knownLanes: lanes.filter(lane => exits.has(lane.name)).map(({ name }) => ({ name, exitCode: exits.get(name).exitCode })),
@@ -1969,15 +2020,15 @@ export async function validationRerunKey(request, { home, remote, currentAccount
 }
 
 /** Retry only provider-proven refusals, outside the routine lock and inside the request's launch window. */
-export async function retryValidationLaunch(start, { launchRefused, timeoutMs, signal, now = Date.now,
+export async function retryValidationLaunch(start, { launchRefused, timeoutMs, launchDeadline, signal, now = Date.now,
   sleep = (ms) => delay(ms, undefined, { signal }), report = (line) => process.stderr.write(line + "\n") }) {
-  const deadline = now() + timeoutMs;
+  const deadline = Math.min(now() + timeoutMs, launchDeadline ?? Infinity);
   const refusals = [];
   let backoffMs = 30_000;
   let lastError;
   for (;;) {
     signal?.throwIfAborted();
-    if (lastError && now() >= deadline) throw lastError;
+    if (now() >= deadline) throw lastError ?? new Error("CLOUD_VALIDATION_LAUNCH_DEADLINE: request launch window expired.");
     try {
       const started = await start();
       return { ...started, ...(refusals.length ? { launchRefusals: refusals } : {}) };
@@ -2012,10 +2063,10 @@ function validationLaunchTransport(remote, { file, requestDigest, commit, enviro
       const receipt = path.join(path.dirname(file), path.basename(file).replace(/^cloud-validate-/, "cloud-submit-"));
       const detail = redactedLine(redactSecrets(error.message)).slice(0, 4000);
       const code = CloudCallError.UpdateTimeout;
-      const context = `${code}: ${detail}. No cloud session was launched. Retry with ${retryCommand} when the local Claude CLI responds.`;
+      const context = `${code}: Upload stalled (${bytes} bytes, ${timeout} ms). ${detail}. No cloud session was launched. Retry with ${retryCommand} when the local Claude CLI responds.`;
       try {
         writeAtomic(receipt, { provider: "claude", status: "failed-before-run", phase: "update", code, detail, requestDigest,
-          commit, environmentId, routineId: payload.trigger_id, failedAt: new Date().toISOString() });
+          commit, environmentId, bytes, timeoutMs: timeout, routineId: payload.trigger_id, failedAt: new Date().toISOString() });
       } catch (writeError) {
         throw Object.assign(new Error(`${context} Could not save the failure receipt ${receipt}: ${writeError.message}`, { cause: error }), { code });
       }
@@ -2026,7 +2077,7 @@ function validationLaunchTransport(remote, { file, requestDigest, commit, enviro
 
 /** Direct lane metadata is advisory. The actual host plan supplies its batch budget. */
 export function directLaneRouting(request, budgetMinutes) {
-  if (request.laneSource) return [];
+  if (request.laneSource || request.batch !== undefined) return [];
   return request.lanes.flatMap(({ name, expectedMinutes, intent }) => {
     const overBudget = Number.isFinite(expectedMinutes) && expectedMinutes > budgetMinutes;
     if (!overBudget && !(intent === "database-measurement" && !(expectedMinutes > 0 && expectedMinutes <= budgetMinutes))) return [];
@@ -2077,7 +2128,7 @@ export async function validateCommit(request, options = {}) {
 async function validateCommitResult(request, options) {
   const { remote = cliRemote(request.worktree), sleep, now = Date.now, home = os.homedir(), executor = chromeRemoval(), stderr,
     artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeIdentity,
-    freshProbe = false, rerun = false, accountIdentity, requestFile, retainStreams = false, toolInspector = inspectPinnedTool,
+    freshProbe = false, rerun = false, accountIdentity, requestFile, retainStreams = false, toolInspector = inspectPinnedTool, launchDeadline,
     launchNotice = (line) => process.stderr.write(line + "\n") } = options;
   validateValidationRequest(request);
   if (splitValidationMembers(request)) return runSplitValidation(request, options);
@@ -2170,7 +2221,7 @@ async function validateCommitResult(request, options) {
     const revisions = verifyPortable(host);
     const runner = host ?? revisions.portableHost;
     preflightArgv(host, revisions.portableHost);
-    if (runner?.batch === false && request.lanes.length > 1) {
+    if (runner?.batch === false && lanes.length > 1) {
       report(`${HOST_BATCH_UNAVAILABLE}: runtimeTool ${host?.tool.commit ?? runner.commit} lacks HOST_BATCH_PROTOCOL = 1. Running one requested lane per session.`);
       return runSplitValidation(request, options);
     }
@@ -2228,7 +2279,7 @@ async function validateCommitResult(request, options) {
         return startClaude({ ...subject, connectorAllowlist: [] }, brief, { remote: launchRemote, home,
           account: currentAccount, pool, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport,...hostIdentity,...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {})}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
       },
-      { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, report });
+      { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, launchDeadline, report });
       return { ...started, ...hostIdentity, ...(launchPayload ? { launchPayload } : {}), outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {}), ...(proof ? {proof} : {}) };
     },
     async poll(started, noteSession) {

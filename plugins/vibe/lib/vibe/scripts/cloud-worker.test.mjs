@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
+import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, retryValidationLaunch, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
 import { machineTestReport, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
@@ -23,6 +23,29 @@ import "./test-slot-isolation.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
+
+test("a busy routine keeps its shard queued and retries within the shared launch deadline", async () => {
+  const busy = Object.assign(new Error("all routines are occupied"), {
+    code: "CLOUD_ROUTINE_POOL_BUSY", validationLaunchRefusal: "all routines are occupied",
+  });
+  let now = 0;
+  const waits = [];
+  const options = { timeoutMs: 180_000, launchDeadline: 75_000, now: () => now, report: () => {},
+    sleep: async time => { waits.push(time); now += time; } };
+  let attempts = 0;
+  const admitted = await retryValidationLaunch(async () => {
+    if (++attempts === 1) throw busy;
+    return { runId: "one-run" };
+  }, options);
+  assert.equal(admitted.runId, "one-run");
+  assert.equal(admitted.launchRefusals.length, 1);
+  assert.deepEqual(waits, [30_000]);
+  await assert.rejects(retryValidationLaunch(async () => { throw busy; }, options), error => error === busy);
+  assert.deepEqual(waits, [30_000, 30_000, 15_000]);
+  assert.equal(now, 75_000);
+  await assert.rejects(retryValidationLaunch(async () => assert.fail("expired shard must not launch"), options),
+    /CLOUD_VALIDATION_LAUNCH_DEADLINE/);
+});
 
 const markRunStatus = (home, runId, status) => markRun(home, runId, status, 60_000);
 
@@ -1246,7 +1269,7 @@ test('AC-5 (ISS-13998): import and abandon remove recorded routines, and only ge
   assert.deepEqual(readLedger(home).removal, [], 'abandon sweeps the recorded routines');
 });
 
-test('AC-6 (ISS-13998): a removal that fails stays on vibe\'s record and is retried at the next run, printing only the pending line', async (t) => {
+test('AC-6 (ISS-13998): a failed removal stays recorded and reports its first error line', async (t) => {
   const home = fixtureHome(t);
   const service = routineService();
   await sweepRemovals({ home, remote: service.remote, stderr: () => {} });
@@ -1254,7 +1277,7 @@ test('AC-6 (ISS-13998): a removal that fails stays on vibe\'s record and is retr
   seed.removal.push({ id: 'trig_stuck', name: 'validate 397210d7b800', reason: 'legacy-receipt', source: 'test', attempts: 0 });
   writeFileSync(ledgerPath(home), JSON.stringify(seed));
   let tries = 0;
-  const failing = async () => { tries += 1; throw new Error('the browser was not available'); };
+  const failing = async () => { tries += 1; throw new Error('the browser was not available\nadditional details'); };
   const lines = [];
   // The second run comes after the 30-minute backoff window a first failure opens.
   const times = [Date.parse('2026-11-13T22:00:00Z'), Date.parse('2026-11-13T22:31:00Z')];
@@ -1266,8 +1289,8 @@ test('AC-6 (ISS-13998): a removal that fails stays on vibe\'s record and is retr
     assert.equal(entry.lastError, 'the browser was not available');
   }
   assert.equal(tries, 2, 'each run retries');
-  assert.deepEqual(lines, [PENDING_1, PENDING_1]);
-  assert.equal(lines[0], 'CLOUD_ROUTINE_REMOVAL_PENDING: 1 routine(s) vibe created are still recorded for removal; vibe retries on the next cloud run');
+  const diagnostic = PENDING_1 + '; the browser was not available';
+  assert.deepEqual(lines, [diagnostic, diagnostic]);
   for (const line of lines) assert.doesNotMatch(line, /delete|routines page|claude\.ai|operator|you /i);
 });
 
@@ -1384,7 +1407,8 @@ test('C7: a removal sweep that cannot read its ledger never stops the run', asyn
   const lines = [];
   const outcome = await sweepRemovals({ home, remote: routineService().remote, worktree, executor: NO_EXECUTOR, stderr: (line) => lines.push(line) });
   assert.deepEqual(outcome, { proved: [], pending: 0 });
-  assert.deepEqual(lines, []);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^CLOUD_ROUTINE_REMOVAL_PENDING: 0 .* is not a vibe\.cloud-routines\/1 ledger$/);
   assert.equal(JSON.parse(readFileSync(ledgerPath(home), 'utf8')).schema, 'something-else/9', 'an unknown ledger is never overwritten');
 });
 
@@ -1552,7 +1576,7 @@ test('G8: after a failed Chrome removal the next sweeps skip the Chrome run insi
   await sweepRemovals({ home, remote: service.remote, executor: failing, now: at('2026-11-13T23:20:00Z'), stderr: (line) => lines.push(line) });
   assert.equal(tries, 2, 'the window doubles after the second failure');
   assert.deepEqual(readLedger(home).removal.map(({ id, attempts }) => [id, attempts]), [['trig_stuck', 2]]);
-  assert.deepEqual(lines, [PENDING_1, PENDING_1, PENDING_1, PENDING_1]);
+  assert.deepEqual(lines, [PENDING_1 + '; no Chrome connection', PENDING_1, PENDING_1 + '; no Chrome connection', PENDING_1]);
 });
 
 test('G9: a ledger that cannot be read is refused with its approved line, never read as empty', async (t) => {
@@ -1654,7 +1678,11 @@ test('ISS-13998 q5: a Chrome removal that cannot run or fails keeps the entry an
     assert.ok(entry.lastError);
   }
   assert.match(readLedger(home).removal[0].lastError, /ENOENT/);
-  assert.deepEqual(lines, [PENDING_1, PENDING_1, PENDING_1]);
+  assert.deepEqual(lines, [
+    PENDING_1 + '; spawnSync claude ETIMEDOUT',
+    PENDING_1 + '; claude --chrome exited 1: Claude in Chrome is not connected',
+    PENDING_1 + '; spawnSync claude ENOENT',
+  ]);
 });
 
 /** Lines in plugin text that tell someone to delete routines or hand a routine id over for deletion. */
@@ -1989,6 +2017,7 @@ test('a slow routine update records its failed submit while two peer validations
     await Promise.all(live.map(({ promise }) => promise));
     await assert.rejects(submit(third), (error) => {
       assert.equal(error.code, CloudCallError.UpdateTimeout);
+      assert.match(error.message, /Upload stalled \(\d+ bytes, \d+ ms\)/);
       assert.match(error.message, /RemoteTrigger update timed out on this machine after 90 s .*ETIMEDOUT/);
       assert.match(error.message, /No cloud session was launched.*Retry.*validate --request/);
       assert.ok(error.message.includes(failureReceipt));
@@ -2000,6 +2029,8 @@ test('a slow routine update records its failed submit while two peer validations
     assert.equal(failure.requestDigest, key);
     assert.equal(failure.status, 'failed-before-run');
     assert.equal(failure.phase, 'update');
+    assert.ok(failure.bytes > 0);
+    assert.ok(failure.timeoutMs > 0);
     assert.match(failure.detail, /ETIMEDOUT/);
     const active = readLedger(home).runs;
     assert.deepEqual(active.map(({ status }) => status), ['started', 'started']);

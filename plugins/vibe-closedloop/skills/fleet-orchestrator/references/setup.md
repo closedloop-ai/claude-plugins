@@ -22,7 +22,8 @@ CODEX_EFFORT=<the high effort level, not the maximum>
 
 HEAVY_SLOTS=<concurrent heavy checks this machine can take>
 LOCAL_HEAVY_BARRED=1                        # set only when the operator bars heavy work here; absent or any other value means not barred
-MAX_LOAD_PER_CORE=1.5                       # a heavy slot refuses this machine above this load per core
+MAX_LOAD_PER_CORE=1.5                       # heavy and medium slot load ceiling
+MAX_DOCKER_VM_MEMORY_PERCENT=75              # percent of host RAM
 MOVE_AT_PERCENT=<codex-usage band at which to move writers off a machine>
 USAGE_STALE_SECONDS=1800                   # reader freshness limit; absent defaults to 30 minutes
 
@@ -38,12 +39,13 @@ REMOTE_FLEET_HOME=<the fleet home on that machine>
 REMOTE_SHELL="zsh -lic"                     # a login shell there that puts node, codex and gh on PATH
 REMOTE_HEAVY_SLOTS=<concurrent heavy checks that machine can take>
 REMOTE_MAX_LOAD_PER_CORE=1.5
+REMOTE_MAX_DOCKER_VM_MEMORY_PERCENT=75       # defaults to the local threshold
 ```
 
-`FLEET_FORCE_HERE=1` and `FLEET_FORCE_REASON=<operator reason>` are per-command
-inputs read by `fleet.sh` and `load-check.sh`; only the operator sets them, and
-they are never stored in `config.env`. With either absent, heavy work uses the
-normal load routing and a busy machine is refused.
+Heavy and medium slots queue on macOS memory pressure at warning or higher,
+or when Docker VM resident plus compressed memory exceeds the operator's
+threshold. Missing readings are advisory. Only the operator sets
+`FLEET_FORCE_HERE=1` and `FLEET_FORCE_REASON` per command, and only for CPU.
 
 Fleet setup derives state directories per program. `fleet.sh` reads these settings when launching. Configure both worker IDs for programs with delegating leads. Unset IDs produce a brief advisory. Compare `MOVE_AT_PERCENT` with `codex-usage`.
 

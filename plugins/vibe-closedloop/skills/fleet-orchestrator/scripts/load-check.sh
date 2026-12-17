@@ -1,11 +1,82 @@
 #!/usr/bin/env bash
-# Usage: load-check.sh [--evaluate <load1> <cores>]. Exits 0 when this machine can take a heavy run, 4 when its load per core is over
-# MAX_LOAD_PER_CORE (default 1.5), naming the load so the run goes to the less loaded machine. A fixed
-# machine choice once drove one laptop past twice its core count while the other sat idle.
+# Usage: load-check.sh [--evaluate <load1> <cores>]. Exits 4 when load or memory queues the run.
 # FLEET_FORCE_HERE=1 runs a bounded overload here only with an operator-set FLEET_FORCE_REASON.
 # A load above four times the core count is never admitted. --evaluate exposes the pure policy for tests;
-# fleet.sh never passes it, so a heavy slot always uses this machine's OS reading.
+# fleet.sh never passes it, so heavy and medium slots read the executing host.
 set -euo pipefail
+
+check_memory() {
+  local pressure ram processes vm share max_share pid executable pid_count=0
+  local pids=()
+  if [ "$(uname -s)" != Darwin ]; then
+    echo "load-check: host memory pressure and Docker VM memory readings unavailable on $(hostname)" >&2
+    return 0
+  fi
+  pressure=$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null) || pressure=
+  case "$pressure" in
+    1) ;;
+    2|4)
+      local level=warning
+      [ "$pressure" = 2 ] || level=critical
+      echo "load-check: host memory pressure is $level on $(hostname); queueing this check until pressure subsides" >&2
+      return 4 ;;
+    *) echo "load-check: host memory pressure reading unavailable on $(hostname)" >&2 ;;
+  esac
+
+  # Read the VM from the host so a hung Docker daemon cannot stall admission.
+  if processes=$(ps -ww -ax -o pid= -o comm= 2>/dev/null); then
+    while read -r pid executable; do
+      case "${executable##*/}" in
+        com.docker.virtualization|com.docker.krun|com.docker.vmm|com.docker.hyperkit) ;;
+        hyperkit) [[ "$executable" == */Docker.app/*/hyperkit ]] || continue ;;
+        com.apple.Virtualization.VirtualMachine)
+          # Apple's XPC service also hosts non-Docker VMs. Match Docker's open disk.
+          lsof -b -w -p "$pid" -Fn 2>/dev/null | awk '/^n.*\/Docker\.(raw|qcow2)$/ { found=1 } END { exit !found }' || continue ;;
+        *) continue ;;
+      esac
+      pids+=(-pid "$pid")
+      pid_count=$((pid_count + 1))
+    done <<<"$processes"
+  fi
+  ram=$(sysctl -n hw.memsize 2>/dev/null) || ram=
+  if [ "$pid_count" -eq 0 ] || ! [[ "$ram" =~ ^[1-9][0-9]*$ ]] ||
+    ! vm=$(LC_ALL=C top -l 1 -F -R "${pids[@]}" -stats pid,rsize,cmprs 2>/dev/null); then
+    echo "load-check: Docker VM memory reading unavailable on $(hostname)" >&2
+    return 0
+  fi
+  max_share=${MAX_DOCKER_VM_MEMORY_PERCENT:-75}
+  if ! awk -v max="$max_share" 'BEGIN { exit !(max ~ /^[0-9]+([.][0-9]+)?$/ && max > 0 && max <= 100) }'; then
+    echo "load-check: invalid MAX_DOCKER_VM_MEMORY_PERCENT; using 75%" >&2
+    max_share=75
+  fi
+  # macOS top emits scaled byte counts and may decorate a value with +/-.
+  # Require both columns for every matched VM so partial data never queues a lane.
+  share=$(LC_ALL=C awk -v ram="$ram" -v expected="$pid_count" -v max="$max_share" '
+    function bytes(value,   unit, scale) {
+      sub(/[+-]$/, "", value)
+      if (value !~ /^[0-9]+([.][0-9]+)?[BKMGT]?$/) return -1
+      unit = substr(value, length(value), 1)
+      scale = index("BKMGT", unit)
+      return (value + 0) * 1024 ^ (scale > 0 ? scale - 1 : 0)
+    }
+    $1 ~ /^[0-9]+$/ && NF == 3 {
+      resident = bytes($2); compressed = bytes($3)
+      if (resident > 0 && compressed >= 0) { total += resident + compressed; count++ }
+    }
+    END {
+      if (count != expected) exit 1
+      if (100 * total / ram > max) printf "%.1f", 100 * total / ram
+    }
+  ' <<<"$vm") || {
+    echo "load-check: Docker VM memory reading unavailable on $(hostname)" >&2
+    return 0
+  }
+  if [ -n "$share" ]; then
+    echo "load-check: Docker VM resident plus compressed memory is ${share}% of host RAM on $(hostname), over ${max_share}%; queueing this check until memory is available" >&2
+    return 4
+  fi
+}
+
 if [ "${1:-}" = --wait-seconds ]; then
   [ "$#" -eq 2 ] && [[ "$2" =~ ^[1-9][0-9]*$ ]] || exit 2
   deadline=$((SECONDS + $2))
@@ -44,8 +115,9 @@ fi
 if awk -v l="$load" -v c="$cores" -v m="$max" 'BEGIN { exit !(c > 0 && l / c > m) }'; then
   if [ "${FLEET_FORCE_HERE:-}" = 1 ]; then
     echo "load-check: load $load on $cores cores is over $max per core; running here because FLEET_FORCE_HERE=1; force reason: $FLEET_FORCE_REASON" >&2
-    exit 0
+  else
+    echo "load-check: load $load on $cores cores is over $max per core on $(hostname); run this heavy check on the other machine (fleet.sh <orchDir> local|remote slot heavy ...)" >&2
+    exit 4
   fi
-  echo "load-check: load $load on $cores cores is over $max per core on $(hostname); run this heavy check on the other machine (fleet.sh <orchDir> local|remote slot heavy ...)" >&2
-  exit 4
 fi
+if [ "$#" -eq 0 ]; then check_memory; fi
