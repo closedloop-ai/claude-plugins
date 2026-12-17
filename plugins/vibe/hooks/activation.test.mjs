@@ -28,6 +28,7 @@ const sh = (...words) => words.join(" ");
 const GATED_CALLS = [
   { guard: "kill-guard", script: PRE, event: { tool_name: "Bash", tool_input: { command: sh("p" + "kill", "-f", "vitest") } } },
   { guard: "merge-guard", script: PRE, event: { tool_name: "Bash", tool_input: { command: "gh pr merge 9169 --auto" } } },
+  { guard: "test-expectation-advice", script: PRE, event: { tool_name: "Bash", tool_input: { command: "git push origin HEAD" } } },
   { guard: "app-binary-guard", script: PRE, event: { tool_name: "Bash", tool_input: { command: "/Applications/Example.app/Contents/MacOS/Example --version" } } },
   { guard: "shell-safety-guard", script: PRE, event: { tool_name: "Bash", tool_input: { command: sh("git push", "-f", "origin fix/x") } } },
   { guard: "pause-guard", script: PRE, event: { tool_name: "SendMessage", tool_input: { to: "w", message: "HOLD everything" } } },

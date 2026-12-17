@@ -1993,7 +1993,8 @@ export async function validateCommit(request, options = {}) {
 async function validateCommitResult(request, options) {
   const { remote = cliRemote(request.worktree), sleep, now = Date.now, home = os.homedir(), executor = chromeRemoval(), stderr,
     artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeIdentity,
-    freshProbe = false, rerun = false, accountIdentity, requestFile, toolInspector = inspectPinnedTool } = options;
+    freshProbe = false, rerun = false, accountIdentity, requestFile, toolInspector = inspectPinnedTool,
+    launchNotice = (line) => process.stderr.write(line + "\n") } = options;
   validateValidationRequest(request);
   if (splitValidationMembers(request)) return runSplitValidation(request, options);
   const verified = { ...request, repository: verifyRepository(request.worktree, request.repository) };
@@ -2087,7 +2088,7 @@ async function validateCommitResult(request, options) {
     retryCommand: `${command} <same request file>`, payloadNotice: (bytes, timeoutMs) => {
       if (!fallback) return;
       launchPayload = { bytes, timeoutMs, fallback };
-      report(`CLOUD_EMBEDDED_TOOLING: update is ${bytes} bytes (timeout ${timeoutMs} ms). ${fallback}.`);
+      launchNotice(`CLOUD_EMBEDDED_TOOLING: update is ${bytes} bytes (timeout ${timeoutMs} ms). ${fallback}.`);
     } });
   const resume = `${requestFile ? `run ${resumeCommand}` : `run the same ${command} again`}; its receipt ${selected} resumes this poll`;
   const readPoll = (receipt, deadline) => validationPollReader(receipt, routed, { remote, resume, sleep, now, deadline });

@@ -1774,7 +1774,7 @@ async function validationUpdate(t, { compact = false, maxWallMs } = {}) {
     if (action === 'update') throw stopAtUpdate;
     return reply;
   };
-  await assert.rejects(validateCommit(request, { remote, home: homeOf(worktree), executor: NO_EXECUTOR, stderr: line => notices.push(line) }),
+  await assert.rejects(validateCommit(request, { remote, home: homeOf(worktree), executor: NO_EXECUTOR, launchNotice: line => notices.push(line) }),
     (error) => error === stopAtUpdate);
   const { action, payload, extra } = service.calls.find(({ action }) => action === 'update');
   return { timeout: extra.timeout, bytes: Buffer.byteLength(JSON.stringify({ action, ...payload })), notices };

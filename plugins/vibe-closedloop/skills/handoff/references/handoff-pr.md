@@ -196,7 +196,7 @@ never asking for a restart.
    from the session record using the same template and rules as opening it.
    When the operator requests replies, Use the REST review-comment reply endpoint for each missing reply. Give the
    fixing commit SHA for a fix and the concrete reason for a rationale.
-   If requested, `scripts/review-threads.mjs resolve` checks fixes and rationales before resolution and records deferrals with `--worktree`, `--repo` and `--pr`. Re-read the threads to confirm resolution.
+   If requested, `scripts/review-threads.mjs resolve` resolves verified fixes and verified human rationales after its check passes in the same run. Pass `--worktree`, `--repo` and `--pr` for deferrals, then confirm resolution.
 8. Run the same root-owned `touch --status handed-off --pr-repo <owner/repo>
    --pr-number <n> --pr-head <full pushed sha>` transition again for the updated
    PR head, stop local Storybook and Desktop with

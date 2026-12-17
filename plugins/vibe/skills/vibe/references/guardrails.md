@@ -391,10 +391,9 @@ repairs under `testRepairs` and reports an added or deleted test file, or a
 changed snapshot, as outside the allowed paths; `vibe-guardrails-reviewer`
 checks that every repair left each assertion unchanged.
 
-When the only way to make a test compile would change what it asserts, that
-is not a repair. If the test covers only code the request retires, delete it
-as below; otherwise the test stays unedited, goes on Missing tests, and the
-blocked commit goes to engineering.
+When compiling a test would change what it asserts, that is not a repair. Delete a retired-only test as below, otherwise the test stays unedited, goes on Missing tests, and the blocked commit goes to engineering.
+
+Before pushing, report changed expectations as `Test expectation source: path:line — ISSUE AC-1` or `unsourced`. Send merge-only test or code hunks to independent read-only review.
 
 ### Retired-only tests may be deleted
 

@@ -401,10 +401,10 @@ const api = (endpoint) => ["api", endpoint, "--context", "example", "--json"];
 const prRead = (...args) => ["pr", ...args, ...repoArgs, "--json"];
 const viewPr = prRead("view", "7");
 const repositoryPath = "/repositories/example-workspace/service-a";
-const prFixture = (head, branch = "feature", state = "OPEN", author = "actor-1") => ({
+const prFixture = (head, branch = "feature", state = "OPEN", author = "actor-1", base) => ({
   id: 7, state, author: { uuid: author }, links: { html: { href: BB_WEB } },
   source: { branch: { name: branch }, commit: { hash: head }, repository: { full_name: "example-workspace/service-a" } },
-  destination: { branch: { name: "main" } },
+  destination: { branch: { name: "main" }, ...(base ? { commit: { hash: base } } : {}) },
 });
 
 test("the merge CLI sends a GitHub checkout to the guarded gh entry even before looking up the PR", (t) => {
@@ -453,7 +453,7 @@ test("the Bitbucket merge entry checks author, visual QA and exact-head CI, and 
     state: { name: "COMPLETED", result: { name: "SUCCESSFUL" } } }] };
   const diff = api(`${repositoryPath}/pullrequests/7/diffstat`);
   const write = ["pr", "merge", "7", "--close-source=false", ...repoArgs];
-  const open = [viewPr, { pull_request: prFixture(head) }];
+  const open = [viewPr, { pull_request: prFixture(head, "feature", "OPEN", "actor-1", git(f.repo, "rev-parse", "main")) }];
   const user = [api("/user"), { uuid: "actor-1" }];
   const source = [diff, { values: [{ new: { path: "ui/button.js" } }] }];
   const merge = () => f.cli("merge", "--pr", "7", "--head", head);

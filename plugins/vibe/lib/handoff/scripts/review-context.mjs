@@ -43,7 +43,7 @@ function checkBinding(binding, expectedTicket) {
     if (rulingRecord !== null && (!path.isAbsolute(rulingRecord) || !statSync(rulingRecord).isFile())) throw new Error();
     const recorded = rulingRecord === null ? [] : programRulings(readFileSync(rulingRecord, "utf8"), read);
     if (!isDeepStrictEqual(recorded, rulings)) throw new Error();
-  } catch { throw new Error(`Ticket ${ticket} has missing or mismatched ruling evidence. ${supply}`); }
+  } catch { throw new TypeError(`Ticket ${ticket} has missing or mismatched operator decision evidence. ${supply}`); }
   const visible = [...proseLines(version.content)];
   const start = visible.findIndex(([, line]) => isReviewCriteriaHeading(line) || REVIEW_CRITERIA_START.test(line));
   const end = visible.findIndex(([, line], index) => index > start && /^#{1,6}\s/.test(line));
