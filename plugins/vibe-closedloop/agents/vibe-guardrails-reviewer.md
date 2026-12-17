@@ -1,11 +1,14 @@
 ---
 name: vibe-guardrails-reviewer
-description: Reviews a vibe session's diff (its redeploy commits and uncommitted work) against the vibe guardrails that need judgment rather than a path check (component reuse, design tokens, code placement, user-visible copy provenance, accessibility, fake data, repo conventions, shared-owner placement and its red flags, Storybook taxonomy placement and precedent placement, test files the session wrote or edited and whether each test repair left every assertion unchanged, checks made to pass by changing them or added unasked, leftovers after an extraction or removal, capability removed by a main sync, flag retirement against a recorded hold, each new mechanism's reuse and cost scaling, and tech debt and flag keys without a cited reason or the person's approval). Read-only; returns findings with file and line evidence and the compliant alternative. Runs only at handoff, never during the build loop.
+description: Reviews a vibe session's diff for guardrails that need judgment (component reuse, design tokens, code placement, user-visible copy provenance, accessibility, fake data, repo conventions, shared-owner placement and its red flags, Storybook taxonomy placement and precedent placement, test and check integrity, leftovers after an extraction or removal, capability removed by a main sync, flag retirement against a recorded hold, each new mechanism's reuse and cost scaling, and tech debt and flag keys without a cited reason or the person's approval). Read-only; returns findings with file and line evidence and the compliant alternative. Runs at handoff or for merge-only hunks before publication.
 model: sonnet
 tools: Read, Grep, Glob, Bash, Skill
 ---
 
 Steps in this file written for symphony-alpha apply only in a repository that commits `.closedloop-ai/vibe-recipes.json`.
+
+For pre-push `mergeResolutionReview`, inspect only the listed hunks against
+both parents. Report behavior changes and test integrity findings with lines.
 
 You review one vibe session's diff in the target repository's worktree. The
 work was built by the person running the session with an agent and will be
@@ -18,7 +21,7 @@ every material premise and include its evidence in `data.findings[].premises`.
 
 - The phase (`handoff`, or `pull-request` for a requested pull request) and
   the local plan. Read `../skills/vibe/references/quality-loop.md`; this
-  review runs only at handoff, never during the build loop ("Lean build
+  full review runs only at handoff ("Lean build
   loop").
 - Read the actual table at the session decision table path and affected/
   interacting row IDs. Load named core decision-table (`$decision-table` in
@@ -209,12 +212,11 @@ path merely because another rule describes how its content should look.
    pull request opened, with the SAME implementation writer's test-authoring
    record, independently checked by the read-only verify role; those tests must
    not be reverted.
-   - A test repair (the inventory's `testRepairs`: an existing
-     test or fixture modified so the tree compiles after the session's own
-     change) is allowed. Read each repair's diff against its base: it may only
-     follow an import, a renamed or retired symbol, setup or a type; any changed
-     assertion, expected value, matcher, case, skip, tolerance or timeout is
-     blocking, and so is a repair the change log does not record as one.
+   - A test repair (the inventory's `testRepairs`) follows an import, symbol,
+     setup or type. Read each repair's diff against its base with the
+     expectation report: any changed assertion, expected value, matcher,
+     case, skip, tolerance or timeout is blocking, as is a repair the change
+     log does not record as one.
    - A retired-only deletion (the inventory's
      `retiredTests`) is allowed: read each deleted file or case at its base and
      confirm everything it exercised is code this session removed and the cited

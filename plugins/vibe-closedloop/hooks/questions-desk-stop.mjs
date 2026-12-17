@@ -82,16 +82,22 @@ function turnSends(event, desk, runtime) {
   return currentTurn ? sent.map(normalized) : [];
 }
 
+/** Record provenance findings without changing the stop decision. */
+export function recordWriterApprovalClaims(event, { active = activated, advisory = policyAdvisory } = {}) {
+  const worktree = eventCwd(event);
+  try {
+    if (!approvalClaimWarnings(event.last_assistant_message).length || !active(event)) return;
+    for (const claim of approvalClaimWarnings(event.last_assistant_message, expectationRulings(worktree))) {
+      advisory({ code: "UNSOURCED_BEHAVIOR_CLAIM", worktree, found: "Writer report line " + claim.line + ": " + claim.text,
+        suggest: "Cite the ticket criterion, PRD, or recorded human ruling" });
+    }
+  } catch { /* Advisory delivery cannot alter stop behavior. */ }
+}
+
 /** Continue a bound orchestrator turn once when an operator question has yet to reach its desk. */
 export function questionsDeskStop(event, report, afterOutput, { runtime = event.turn_id ? "codex" : "claude" } = {}) {
   if (event.stop_hook_active || typeof event.last_assistant_message !== "string") return null;
-  const worktree = eventCwd(event);
-  if (approvalClaimWarnings(event.last_assistant_message).length && activated(event)) {
-    for (const claim of approvalClaimWarnings(event.last_assistant_message, expectationRulings(worktree))) {
-      policyAdvisory({ code: "UNSOURCED_BEHAVIOR_CLAIM", worktree, found: "Writer report line " + claim.line + ": " + claim.text,
-        suggest: "Cite the ticket criterion, PRD, or recorded human ruling" });
-    }
-  }
+  recordWriterApprovalClaims(event);
   const binding = chatBinding(validChat(event.session_id));
   if (!binding || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(binding.program)) return null;
   const desk = questionsDesk(path.join(binding.home, "programs", binding.program));

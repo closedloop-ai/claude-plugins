@@ -23,6 +23,7 @@ export function parseDiff(text) {
       hunk = undefined;
     } else if (file && !hunk && line.startsWith("deleted file mode")) file.status = "D";
     else if (file && !hunk && line.startsWith("new file mode")) file.status = "A";
+    else if (file && !hunk && line.startsWith("+++ b/")) file.path = line.slice(6).replace(/\t$/, "");
     else if (file && !hunk && line.startsWith("rename from ")) file.oldPath = line.slice(12);
     else if (file && !hunk && line.startsWith("rename to ")) { file.path = line.slice(10); file.status = "R"; }
     else if (file && HUNK.test(line)) {
@@ -41,7 +42,7 @@ export function parseDiff(text) {
 const squash = (text) => text.replace(/\s+/g, " ").replace(/,\s*([)\]}])/g, "$1").replace(/\s*([()[\]{},;])\s*/g, "$1").replace(/;$/, "").trim();
 /** What may stand before a `/` that opens a regex literal; after anything else it divides or closes a JSX tag. */
 const REGEX_PREFIX = /(?:^|[([{:;,=!?&|+\-*%^~]|=>|\b(?:return|typeof|void|await|yield))\s*$/;
-const ASSERTION_START = /\b(?:expect|assert[\w.]*)\s*[.(]/g;
+const ASSERTION_START = /\b(?:expect|assert[\w.]*)\s*[.(]|^[ \t]*assert[ \t]+(?=\S)/gm;
 
 /** Where the statement opening at `start` ends; `literals` skips what its comments and regex literals hold. */
 function statementEnd(source, start, literals) {
@@ -60,7 +61,11 @@ function statementEnd(source, start, literals) {
     } else if (char === '"' || char === "'" || char === "`") quote = char;
     else if ("([{".includes(char)) depth += 1;
     else if (")]}".includes(char)) depth -= 1;
-    else if (depth === 0 && (char === ";" || (char === "\n" && /[)\]}]\s*$/.test(source.slice(start, at))))) return at;
+    else if (depth === 0) {
+      if (char === ";") return at;
+      if (char === "\n" && !/^[ \t]*\./.test(source.slice(at + 1))
+          && (/[)\]}]\s*$/.test(source.slice(start, at)) || /^\s*assert[ \t]+\S/.test(source.slice(start, at)))) return at;
+    }
     if (depth < 0) return at;
   }
   return source.length;
@@ -184,7 +189,7 @@ export function assertionChanges(files, readers = null) {
 }
 
 const EXPECTATION = /\b(?:expect|assert)\b|\bassert(?:Equal|True|False|Raises|AlmostEqual)\s*\(|\bpytest\.(?:raises|approx|mark\.(?:skip|skipif|xfail))\b/;
-const DISABLED = /\b(?:x(?:it|test|describe)|(?:it|test|describe)\.(?:skip(?:If)?|todo|only))\s*\(|\b(?:skip|todo|only)\s*:\s*true\b|\b(?:pytest\.mark\.(?:skip(?:if)?|xfail)|unittest\.skip\w*)\b/;
+const DISABLED = /\b(?:x(?:it|test|describe)|(?:it|test|describe)\.(?:skip(?:If)?|fixme|todo|only))\s*\(|\b(?:skip|todo|only)\s*:\s*true\b|\b(?:pytest\.mark\.(?:skip(?:if)?|xfail)|unittest\.skip\w*)\b/;
 
 /** Existing assertion edits, including changes on continuation lines and whole test renames. */
 export function expectationChanges(files, readers) {

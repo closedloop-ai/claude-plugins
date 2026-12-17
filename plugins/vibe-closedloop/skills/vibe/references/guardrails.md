@@ -399,13 +399,16 @@ expected value or snapshot, no new skip, no loosened matcher, tolerance or
 timeout. It adds no test file, no case and no coverage; new tests still go on
 Missing tests. The writer records each repaired file in the session change log
 as a repair, with the symbol or setup it followed. The handoff inventory lists
-repairs under `testRepairs` and reports an added or deleted test file, or a
-changed snapshot, as outside the allowed paths; `vibe-guardrails-reviewer`
+repairs under `testRepairs` and flags out-of-scope edits. The
+`vibe-guardrails-reviewer`
 checks that every repair left each assertion unchanged.
 
-When compiling a test would change what it asserts, that is not a repair. Delete a retired-only test as below, otherwise the test stays unedited, goes on Missing tests, and the blocked commit goes to engineering.
+When the only way to make a test compile would change what it asserts, that
+is not a repair. If the test covers only code the request retires, delete it
+as below; otherwise the test stays unedited, goes on Missing tests, and the
+blocked commit goes to engineering.
+Before pushing, report each advisory as `Test expectation source: path:line — ISSUE AC-1` or `unsourced`. Run `vibe-sessions.mjs push-expectations --worktree <wt>` before build, review-fix and main-sync pushes. Send `mergeResolutionReview` to an independent read-only reviewer before publication.
 
-Before pushing, report changed expectations as `Test expectation source: path:line — ISSUE AC-1` or `unsourced`. Send merge-only test or code hunks to independent read-only review.
 
 ### Retired-only tests may be deleted
 

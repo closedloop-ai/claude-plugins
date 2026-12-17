@@ -237,7 +237,7 @@ const result = withStableSource(worktree, (source) => {
   const localFixTickets = localFixPaths(record);
   const mainSync = record?.status === "active" && record?.operator ? readMainSyncProvenance(worktree) : undefined;
   let mergeResolutionReview;
-  if (mainSync) {
+  if (record?.status === "active") {
     try { mergeResolutionReview = pushExpectationEvidence(worktree, { base: baseCommit }).mergeHunks.filter(hunk => hunk.review); }
     catch (error) {
       policyAdvisory({ code: "MERGE_RESOLUTION_REVIEW_UNAVAILABLE", worktree, found: String(error.message).split("\n")[0],

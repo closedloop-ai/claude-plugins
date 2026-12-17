@@ -152,7 +152,7 @@ test("facts name overlap by shared and imported file, assertion and export chang
 test("PR facts flag an uncited human approval without adding a body refusal", t => {
   const result = facts(session(t), { body: COMPLETE_BODY + "\nThe operator explicitly approved the gate behavior." });
   assert.deepEqual(result.approvalClaimWarnings, [{ line: 5, text: "The operator explicitly approved the gate behavior." }]);
-  assert.ok(!result.bodyProblems?.some(problem => String(problem).includes("approved the gate")));
+  assert.ok(!result.prBodyProblems.some(problem => String(problem).includes("approved the gate")));
 });
 
 test("overlap retrieves a complete file list when gh pr diff rejects a large PR", (t) => {

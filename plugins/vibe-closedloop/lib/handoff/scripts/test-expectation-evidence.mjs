@@ -4,6 +4,7 @@ import { isCollectedTestFile, isTestFile } from "../../../skills/vibe/scripts/te
 import { comparisonRef } from "../../vibe/scripts/fetched-default.mjs";
 import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
 import { git } from "../../vibe/scripts/session-record.mjs";
+import { codeHost } from "../../vibe/scripts/code-host.mjs";
 import { proseLines } from "../../../shared/markdown-lines.mjs";
 import { parseRulingRecords } from "../../fleet-orchestrator/scripts/ruling-records.mjs";
 import { settlementSources } from "../../../skills/handoff/scripts/ruling-evidence.mjs";
@@ -11,13 +12,20 @@ import { settlementSources } from "../../../skills/handoff/scripts/ruling-eviden
 const SOURCE = /\b(?:[A-Z][A-Z0-9]+-\d+\s+AC[- ]?\d+|PRD-\d+)\b/i;
 const RULING = /\bRuling\s+(\d{4}-\d{2}-\d{2})\b/i;
 const CHANGE_SOURCE = /^\s*(?:-\s*)?Test expectation source:\s*(?:`([^`]+)`|(\S+))\s*(?:—|--|:)\s*(.+)$/i;
-const HUMAN_CLAIM = /\b(?:(?:approved|decided)\s+(?:behavior|[^.!?,;\n]{1,32}\sbehavior)|(?:operator|human|user|person)\s+(?:has\s+)?(?:approved|ruled|decided)|(?:approved|ruled|decided)\s+by\s+(?:the\s+)?(?:operator|human|user|person)|(?:behavior|contract|requirement)\s+(?:was\s+)?(?:approved|ruled|decided))\b/i;
+const BEHAVIOR = "(?:behavior|contract|requirement|semantics|policy|decision)";
+const HUMAN = "(?:operator|human|user|person|requester)";
+const DECISION = "(?:approved|ruled|decided)";
+const MODIFIER = "(?:[a-z]+ly ){0,2}";
+const HUMAN_CLAIM = new RegExp([
+  `\\b${DECISION} (?:[\\w-]+ ){0,4}${BEHAVIOR}\\b`,
+  `\\b${HUMAN} (?:has |had )?${MODIFIER}${DECISION}\\b`,
+  `\\b${DECISION} by (?:the )?${HUMAN}\\b`,
+  `\\b${BEHAVIOR} (?:is |was |has been )?${MODIFIER}${DECISION}\\b`,
+].join("|"), "i");
 
-export function expectationRulings(worktree) {
-  try {
-    return settlementSources(worktree).filter(Boolean).flatMap(text => parseRulingRecords(text).records)
-      .map(row => ({ ...row, date: /\b\d{4}-\d{2}-\d{2}\b/.exec(row.text.split("\n", 1)[0])?.[0] }));
-  }
+/** Load dated decisions from the existing session and program ruling records. */
+export function expectationRulings(worktree, read = settlementSources) {
+  try { return read(worktree).filter(Boolean).flatMap(text => parseRulingRecords(text, { includeDate: true }).records); }
   catch { return []; }
 }
 
@@ -62,41 +70,93 @@ export function mergeResolutionHunks(diff) {
   let file;
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --cc ")) file = line.slice(10);
-    else if (line.startsWith("+++ b/")) file = line.slice(6);
+    else if (line.startsWith("+++ b/")) file = line.slice(6).replace(/\t$/, "");
     else if (file && line.startsWith("@@@")) {
       const range = /\+(\d+)(?:,(\d+))?\s+@@@/.exec(line);
       if (range) hunks.push({ path: file, line: Math.max(1, Number(range[1])), count: Number(range[2] ?? 1),
-        review: isTestFile(file) || isCollectedTestFile(file) || /\.(?:[cm]?[jt]sx?|py|sh|sql|go|rs|java|rb|php|vue|svelte|ya?ml|json|html|css|scss)$/i.test(file) });
+        review: isTestFile(file) || isCollectedTestFile(file) || !/\.(?:md|mdx|rst|adoc|txt)$/i.test(file) });
     }
   }
   return hunks;
 }
 
-/** Compare committed trees and inspect merge commits even when their changes disappeared from the final diff. */
+function expectationDiffArgs(base, head) {
+  return ["-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames", base, head];
+}
+
+/** Compare committed trees and report merge-only hunks even if later commits removed them. */
 export function pushExpectationEvidence(worktree, { base, head = "HEAD", report = "", rulings = [] } = {}) {
   const run = (...args) => git(worktree, args, { timeout: 12_000 });
   const tip = run("rev-parse", "--verify", "--end-of-options", `${head}^{commit}`);
   const parent = run("merge-base", "--", base ?? comparisonRef(run), tip);
   const readers = { readBase: file => gitBlob(worktree, parent, file), readHead: file => gitBlob(worktree, tip, file) };
-  const diff = run("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames=100%", parent, tip);
+  const diff = run(...expectationDiffArgs(parent, tip));
+  const cited = report || run("show", "-s", "--format=%B", tip);
   const merges = run("rev-list", "--first-parent", "--merges", `${parent}..${tip}`).split("\n").filter(Boolean);
   return {
-    changes: testExpectationEvidence(diff, report, { readers, rulings }),
+    changes: testExpectationEvidence(diff, cited, { readers, rulings }),
     mergeHunks: merges.flatMap(commit => mergeResolutionHunks(run("-c", "core.quotePath=false", "show", "--cc", "--format=", "--no-color", "--no-ext-diff", "-U0", commit))
       .map(row => ({ ...row, commit }))),
     approvalClaims: approvalClaimWarnings(report, rulings),
   };
 }
 
+/** Find the open PR for the branch that will receive the push, before its head changes. */
+export function pushPullRequest(worktree, { head = "HEAD", branch } = {}, hostFactory = codeHost) {
+  const branchName = branch ?? (head === "HEAD" ? git(worktree, ["branch", "--show-current"]) : head.replace(/^refs\/heads\//, ""));
+  if (!branchName || /^[a-f0-9]{40}$/.test(branchName) || branchName.startsWith("-")) return null;
+  let remoteHead;
+  try { remoteHead = git(worktree, ["rev-parse", "--verify", "refs/remotes/origin/" + branchName], { timeout: 2_000 }); }
+  catch { return null; }
+  const host = hostFactory({ worktree, deadline: Date.now() + 3_000, runGh: (args, { cwd }) => execFileSync("gh", args, {
+    cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 3_000,
+  }) });
+  if (host.kind === "bitbucket") return host.findOpenPullRequest(branchName, remoteHead);
+  try {
+    const pr = host.pullRequest(branchName, "state,headRefName,baseRefOid,body");
+    return pr.state === "OPEN" && pr.headRefName === branchName ? pr : null;
+  } catch (error) {
+    if (/no pull requests found/i.test(error.stderr ?? "")) return null;
+    throw error;
+  }
+}
+
+/** Return review inputs to the owning publisher before it calls push. */
+export function pushReviewEvidence(worktree, options, dependencies = {}) {
+  let mergeResolutionReview;
+  const testExpectationAdvisories = advisePushExpectations(worktree, options, {
+    ...dependencies, onEvidence: ({ mergeHunks }) => { mergeResolutionReview = mergeHunks.filter(row => row.review); },
+  });
+  return {
+    ...(testExpectationAdvisories.length ? { testExpectationAdvisories } : {}),
+    ...(mergeResolutionReview?.length ? { mergeResolutionReview } : {}),
+  };
+}
+
 /** Push preparation stays advisory, while preserving actionable findings for the writer and independent reviewer. */
-export function advisePushExpectations(worktree, options, { inspect = pushExpectationEvidence, advisory = policyAdvisory } = {}) {
+export function advisePushExpectations(worktree, options = {}, {
+  inspect = pushExpectationEvidence, advisory = policyAdvisory, findPullRequest = pushPullRequest, onEvidence,
+} = {}) {
   const notes = [];
   const warn = (code, found, suggest) => {
     notes.push(`${found}. ${suggest}.`);
-    advisory({ code, worktree, found, suggest });
+    try { advisory({ code, worktree, found, suggest }); }
+    catch { /* Advisory delivery cannot prevent a push. */ }
   };
   let evidence;
-  try { evidence = inspect(worktree, { rulings: expectationRulings(worktree), ...options }); }
+  let pr;
+  if (!options.base) {
+    try { pr = findPullRequest(worktree, options); }
+    catch {
+      warn("TEST_EXPECTATION_PR_BASE_UNAVAILABLE", "Could not look up the open pull request base",
+        "Verify the comparison base before relying on this report");
+    }
+  }
+  try {
+    evidence = inspect(worktree, { rulings: expectationRulings(worktree), ...options,
+      base: options.base ?? pr?.baseRefOid, report: [options.report, pr?.body].filter(Boolean).join("\n") });
+    onEvidence?.(evidence);
+  }
   catch (error) {
     warn("TEST_EXPECTATION_EVIDENCE_UNAVAILABLE", String(error.message).split("\n")[0], "Check the PR base and pushed commit, then rerun the evidence check");
     return notes;
@@ -117,7 +177,7 @@ export function mergeExpectationProblem(worktree, view, rulings = expectationRul
   }
   try {
     const base = git(worktree, ["merge-base", view.baseRefOid, view.headRefOid], { timeout: 8_000 });
-    const diff = git(worktree, ["-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames=100%", base, view.headRefOid], { timeout: 8_000 });
+    const diff = git(worktree, expectationDiffArgs(base, view.headRefOid), { timeout: 8_000 });
     const readers = { readBase: file => gitBlob(worktree, base, file), readHead: file => gitBlob(worktree, view.headRefOid, file) };
     const missing = testExpectationEvidence(diff, view.body ?? "", { readers, rulings }).filter(row => row.source === "unsourced");
     return missing.length ? "unsourced test-expectation changes at " +

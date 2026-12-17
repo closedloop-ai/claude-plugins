@@ -51,7 +51,10 @@ export function pushExpectationAdvice(event, advise = advisePushExpectations) {
     const targets = gitPushTargets(words.map((word, index) => valueAt(index) ?? word));
     if (!targets) continue;
     const worktree = targets.directories.reduce((root, directory) => path.resolve(root, directory), cwd);
-    for (const head of targets.heads) messages.push(...advise(worktree, { head }));
+    for (const ref of targets.refs) {
+      try { messages.push(...advise(worktree, ref)); }
+      catch { messages.push("Test-expectation advice unavailable for " + ref.head); }
+    }
   }
   return messages.length ? { context: messages.join("\n") } : null;
 }

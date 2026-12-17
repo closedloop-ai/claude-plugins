@@ -117,7 +117,8 @@ export function mergeProblem(command, gh, { cwd, environment = process.env, bind
     }
     // `--disable-auto` only turns auto-merge off, so it never needs visual QA findings; the author check still applies.
     if (call.disableAuto) continue;
-    const testProblem = mergeExpectationProblem(call.cwd, view);
+    const expectationCheckout = view.number ? headBranchCheckout(call, headRefName, environment).checkout : undefined;
+    const testProblem = mergeExpectationProblem(expectationCheckout ?? call.cwd, view);
     if (testProblem) return "gh pr merge refused: " + testProblem;
     const visual = mergeVisualQaProblem(call, gh, binding, headRefName, environment, readRemote);
     if (visual) return visual;
