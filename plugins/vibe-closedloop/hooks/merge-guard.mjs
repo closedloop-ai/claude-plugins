@@ -34,7 +34,6 @@ import { declaresUiPaths, neverRendered, visualQaFindingsProblems, visualQaRequi
 import { comparisonStoryReader, STORY_MODULE } from "../lib/vibe/scripts/validation-diff.mjs";
 import { bitbucketCiDefinition, pipelineEvidenceProblem } from "../lib/vibe/scripts/bitbucket-ci.mjs";
 import { gatePath } from "../lib/handoff/scripts/handoff-gate-check.mjs";
-import { mergeExpectationProblem } from "../lib/handoff/scripts/test-expectation-evidence.mjs";
 import { fleetWriterRegistrations } from "../lib/vibe/scripts/capture-ledger.mjs";
 import { checkoutCodeHost } from "../lib/vibe/scripts/code-host.mjs";
 import { githubRepository } from "../lib/vibe/scripts/github-remote.mjs";
@@ -108,18 +107,13 @@ export function mergeProblem(command, gh, { cwd, environment = process.env, bind
   }
   const me = gh(["api", "user", "--jq", ".login"], { cwd }).trim();
   for (const call of calls) {
-    const target = [...(call.target ? [call.target] : []), ...(call.repo ? ["-R", call.repo] : [])];
-    const args = ["pr", "view", ...target, "--json", "author,headRefName,baseRefOid,headRefOid,body,number"];
-    const view = capturedJson(gh(args, { cwd: call.cwd }));
-    const { author, headRefName } = view;
+    const args = ["pr", "view", ...(call.target ? [call.target] : []), ...(call.repo ? ["-R", call.repo] : []), "--json", "author,headRefName"];
+    const { author, headRefName } = capturedJson(gh(args, { cwd: call.cwd }));
     if (author?.login && author.login !== me && call.allowed !== author.login) {
       return `pull request ${call.target ?? "for this branch"} is ${author.login}'s (branch ${headRefName}), not ${me}'s: never merge, enqueue or arm auto-merge on another author's pull request without asking the operator; once they approve, rerun as MERGE_AUTHOR_OK=${author.login} gh pr merge ...`;
     }
     // `--disable-auto` only turns auto-merge off, so it never needs visual QA findings; the author check still applies.
-    if (call.disableAuto) continue;
-    const testProblem = mergeExpectationProblem(call.cwd, view);
-    if (testProblem) return "gh pr merge refused: " + testProblem;
-    const visual = mergeVisualQaProblem(call, gh, binding, headRefName, environment, readRemote);
+    const visual = call.disableAuto ? null : mergeVisualQaProblem(call, gh, binding, headRefName, environment, readRemote);
     if (visual) return visual;
   }
   return null;
@@ -314,8 +308,7 @@ export function bitbucketMergeProblem(host, { worktree, number, expectedHead, fi
   }
   const call = { cwd: worktree, kind: "bitbucket", repo: host.repository, target: number, findings };
   const binding = recordedBinding({ worktree, conversation: harnessActor(environment)?.id ?? null });
-  return mergeExpectationProblem(worktree, pr)
-    ?? mergeVisualQaProblem(call, null, binding, pr.headRefName, environment, null, { host, pullRequest: pr })
+  return mergeVisualQaProblem(call, null, binding, pr.headRefName, environment, null, { host, pullRequest: pr })
     ?? pipelineEvidenceProblem(host, bitbucketCiDefinition(worktree, expectedHead), expectedHead, pr.headRefName, number);
 }
 

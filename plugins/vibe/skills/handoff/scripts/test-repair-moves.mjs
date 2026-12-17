@@ -1,42 +1,12 @@
 import { lineIndex } from "./line-index.mjs";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { isCollectedTestFile, isTestFile } from "../../vibe/scripts/test-files.mjs";
+import { isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { topLevelTestCases } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 import { regexEnd } from "./source-imports.mjs";
 
 const ASSERTION = /\b(?:expect|assert)\s*[.(]|\.(?:toBe|toEqual|toStrictEqual|toMatch|toThrow|toContain|toHave\w*)\b/;
 const SKIP = /\b(?:it|test|describe)\.(?:skip|todo|only)\s*\(/;
-const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
-
-/** Zero-context Git or PR diff, retaining both sides of a test rename. */
-export function parseDiff(text) {
-  const files = [];
-  let file;
-  let hunk;
-  let oldLine;
-  let newLine;
-  for (const line of text.split("\n")) {
-    if (line.startsWith("diff --git ")) {
-      file = { path: line.replace(/^diff --git a\/.+ b\//, ""), status: "M", hunks: [] };
-      files.push(file);
-      hunk = undefined;
-    } else if (file && !hunk && line.startsWith("deleted file mode")) file.status = "D";
-    else if (file && !hunk && line.startsWith("new file mode")) file.status = "A";
-    else if (file && !hunk && line.startsWith("rename from ")) file.oldPath = line.slice(12);
-    else if (file && !hunk && line.startsWith("rename to ")) { file.path = line.slice(10); file.status = "R"; }
-    else if (file && HUNK.test(line)) {
-      const [, oldStart, , newStart, newCount] = HUNK.exec(line);
-      hunk = { newStart: Number(newStart), newCount: newCount === undefined ? 1 : Number(newCount), removed: [], added: [] };
-      file.hunks.push(hunk);
-      oldLine = Number(oldStart);
-      newLine = hunk.newStart;
-    } else if (hunk && line.startsWith("-")) hunk.removed.push({ line: oldLine++, text: line.slice(1) });
-    else if (hunk && line.startsWith("+")) hunk.added.push({ line: newLine++, text: line.slice(1) });
-    else if (hunk && line.startsWith(" ")) { oldLine += 1; newLine += 1; }
-  }
-  return files;
-}
 
 const squash = (text) => text.replace(/\s+/g, " ").replace(/,\s*([)\]}])/g, "$1").replace(/\s*([()[\]{},;])\s*/g, "$1").replace(/;$/, "").trim();
 /** What may stand before a `/` that opens a regex literal; after anything else it divides or closes a JSX tag. */
@@ -78,7 +48,7 @@ export function assertionStatements(source) {
     const plain = statementEnd(source, match.index, false);
     if (plain < end && source.slice(plain, end).search(ASSERTION_START) >= 0) end = plain;
     const raw = source.slice(match.index, end);
-    found.push({ line: lineOf(match.index), endLine: lineOf(end), raw: raw.replace(/\s+/g, " ").trim(), norm: squash(raw) });
+    found.push({ line: lineOf(match.index), raw: raw.replace(/\s+/g, " ").trim(), norm: squash(raw) });
     resume = end;
   }
   return found;
@@ -181,61 +151,4 @@ export function assertionChanges(files, readers = null) {
       ];
     });
   });
-}
-
-const EXPECTATION = /\b(?:expect|assert)\b|\bassert(?:Equal|True|False|Raises|AlmostEqual)\s*\(|\bpytest\.(?:raises|approx|mark\.(?:skip|skipif|xfail))\b/;
-const DISABLED = /\b(?:x(?:it|test|describe)|(?:it|test|describe)\.(?:skip(?:If)?|todo|only))\s*\(|\b(?:skip|todo|only)\s*:\s*true\b|\b(?:pytest\.mark\.(?:skip(?:if)?|xfail)|unittest\.skip\w*)\b/;
-
-/** Existing assertion edits, including changes on continuation lines and whole test renames. */
-export function expectationChanges(files, readers) {
-  const changes = [];
-  const addedFiles = new Map();
-  for (const file of files.filter(file => file.status === "A" && file.hunks.length)) {
-    const text = JSON.stringify(file.hunks.flatMap(hunk => hunk.added.map(line => line.text)));
-    addedFiles.set(text, (addedFiles.get(text) ?? 0) + 1);
-  }
-  for (const file of files) {
-    if (file.status === "A" || ![file.path, file.oldPath].some(name => name && (isTestFile(name) || isCollectedTestFile(name)))) continue;
-    if (file.status === "D") {
-      const removed = JSON.stringify(file.hunks.flatMap(hunk => hunk.removed.map(line => line.text)));
-      const copies = addedFiles.get(removed) ?? 0;
-      if (file.hunks.length && copies) { addedFiles.set(removed, copies - 1); continue; }
-      changes.push({ path: file.path, line: 1, kind: "deleted-test-file" });
-      continue;
-    }
-    const before = readers?.readBase(file.oldPath ?? file.path);
-    const after = readers?.readHead(file.path);
-    const moves = readers ? movedDiffCases(file, files, readers) : [];
-    const previous = typeof before === "string" ? assertionStatements(before) : [];
-    const next = typeof after === "string" ? assertionStatements(after) : [];
-    for (const hunk of file.hunks) {
-      const normalized = new Map();
-      for (const line of hunk.added) {
-        const text = line.text;
-        normalized.set(text, (normalized.get(text) ?? 0) + 1);
-      }
-      for (const [index, line] of hunk.removed.entries()) {
-        const text = line.text;
-        const copies = normalized.get(text) ?? 0;
-        if (copies) { normalized.set(text, copies - 1); continue; }
-        if (moves.some(move => line.line >= move.firstLine && line.line <= move.lastLine)) continue;
-        const span = previous.some(assertion => line.line >= assertion.line && line.line <= assertion.endLine);
-        if (span || EXPECTATION.test(line.text) || DISABLED.test(line.text) || file.path.endsWith('.snap')) {
-          const replacement = hunk.added[index];
-          changes.push({ path: file.path, line: replacement?.line ?? (hunk.newStart || 1), oldLine: line.line,
-            kind: replacement ? "changed-expectation" : "removed-expectation" });
-        }
-      }
-      for (const line of hunk.added.filter(line => DISABLED.test(line.text))) {
-        changes.push({ path: file.path, line: line.line, kind: "disabled-test" });
-      }
-      if (!hunk.removed.length) {
-        const first = hunk.added[0]?.line;
-        const extended = next.find(assertion => assertion.line < first && assertion.endLine >= first &&
-          !previous.some(old => old.norm === assertion.norm));
-        if (extended) changes.push({ path: file.path, line: extended.line, kind: "changed-expectation" });
-      }
-    }
-  }
-  return changes;
 }

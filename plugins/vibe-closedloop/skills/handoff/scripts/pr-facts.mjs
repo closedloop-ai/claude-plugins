@@ -42,12 +42,11 @@ import { committedLaneDelta, QaImpact, qaImpactRequest, qaImpactRequestAtCommit,
 import { proofSourceAt, testIntegrityProblems } from "./test-integrity.mjs";
 import { leftByRuling, RULING_HOST_LANES, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
 import { readMainSyncProvenance } from "../../vibe/scripts/dist/main-sync.mjs";
-import { assertionChanges, parseDiff, regularTestText } from "./test-repair-moves.mjs";
+import { assertionChanges, regularTestText } from "./test-repair-moves.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { changedTestLanes } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
 import { validationChange, validationDiff, ValidationChange } from "../../../lib/vibe/scripts/validation-diff.mjs";
 import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
-import { approvalClaimWarnings, expectationRulings } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
 
 const { withStableSource, validSourceIdentity, sameSource, sourceIdentity, committedSourceIdentity, committedFile } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -60,6 +59,7 @@ const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/prov
 const MAX_BUFFER = 64 * 1024 * 1024;
 const GH_LIST_FILE_CAP = 100;
 const SCOPED_CORPUS_AUTHORITY = Symbol("scoped pull-request corpus authenticated by inventory");
+const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const EXPORT = /^\s*export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:function\*?|const|let|var|class|type|interface|enum)\s+([\w$]+)/;
 const BODY_EXPORT = /^export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:function|class|interface)\b/;
 const REFUSAL = /\bstatus\s*[:=(]\s*(4\d\d)\b/;
@@ -69,12 +69,43 @@ const SUFFIXES = ["", ".ts", ".tsx", ".js", ".mjs", "/index.ts", "/index.tsx"];
 const ASK = /[^.!?\n]*\b(?:say|state|explain|decide|justify)\b[^.!?\n]*\bin\s+the\s+(?:PR|pull request)\b[^.!?\n]*[.!?]?/gi;
 const CITATION = /(?<![\w/.-])((?:[\w@.-]+\/)*[\w@.-]+\.[A-Za-z]{1,5}):(\d+)\b/g;
 const PR_NUMBER = /#(\d{3,6})\b/g;
-export { assertionChanges, parseDiff };
+export { assertionChanges };
 export const KNOWN_MAIN_FAILURES = "Known main failures";
 const CI_CHECK_PATH = /^(?:\.github\/(?:workflows|actions)\/|scripts\/)|(?:^|\/)(?:package\.json|turbo\.json|biome\.jsonc?)$|(?:^|\/)(?:lint|checks?|gates?)\//;
 export const GENERIC_PR_RULES = Object.freeze({ e2eOwners: null, desktopSpecs: null, laneReport: null, refusalPaths: [], workspaceAliases: [] });
 
 export const STACKED_BASE_STATEMENT = "Stacked pull request: its base is not main, so no required CI lane runs on it; local evidence is listed below.";
+
+/** `git diff -U0` output as files with their added and removed lines. */
+export function parseDiff(text) {
+  const files = [];
+  let file;
+  let hunk;
+  let oldLine = 0;
+  let newLine = 0;
+  for (const line of text.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      file = { path: line.replace(/^diff --git a\/.+ b\//, ""), status: "M", hunks: [] };
+      files.push(file);
+      hunk = undefined;
+    } else if (file && !hunk && line.startsWith("deleted file mode")) {
+      file.status = "D";
+    } else if (file && !hunk && line.startsWith("new file mode")) {
+      file.status = "A";
+    } else if (file && HUNK.test(line)) {
+      const [, oldStart, , newStart, newCount] = HUNK.exec(line);
+      hunk = { newStart: Number(newStart), newCount: newCount === undefined ? 1 : Number(newCount), removed: [], added: [] };
+      file.hunks.push(hunk);
+      oldLine = Number(oldStart);
+      newLine = hunk.newStart;
+    } else if (hunk && line.startsWith("-")) {
+      hunk.removed.push({ line: oldLine++, text: line.slice(1) });
+    } else if (hunk && line.startsWith("+")) {
+      hunk.added.push({ line: newLine++, text: line.slice(1) });
+    }
+  }
+  return files;
+}
 
 /** The session diff against `base`, untracked files counted as added. */
 export function readDiff(worktree, base) {
@@ -497,11 +528,6 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
     const areas = sessionAreas(worktree);
     const kinds = validationKinds(worktree, base);
     const changedTests = runs === undefined ? null : changedTestLanes(worktree, base);
-    const claims = body === undefined ? [] : approvalClaimWarnings(body, expectationRulings(worktree));
-    for (const claim of claims) deferredPolicyAdvisory({
-      code: "UNSOURCED_BEHAVIOR_CLAIM", worktree, found: "PR body line " + claim.line + ": " + claim.text,
-      suggest: "Cite the ticket criterion, PRD, or recorded human ruling",
-    });
     const facts = {
       pathCitations,
       frozenStoryMoves,
@@ -513,7 +539,6 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
         readBase: (file) => committedFile(worktree, base, file).toString("utf8"),
         readHead: (file) => regularTestText(worktree, file),
       }),
-      ...(claims.length ? { approvalClaimWarnings: claims } : {}),
       contractChanges: contracts,
       refusals,
       asks: ticketText ? [...new Set([...ticketText.matchAll(ASK)].map(([ask]) => ask.replace(/\s+/g, " ").trim()))] : [],

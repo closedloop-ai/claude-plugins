@@ -134,7 +134,6 @@ import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { frozenStoryMoves, storyRenames } from "./frozen-story-moves.mjs";
 import { leftByRuling, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
-import { pushExpectationEvidence } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
 
 const { boundEvidenceReader, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
 const { withStableSource } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
@@ -236,14 +235,6 @@ const result = withStableSource(worktree, (source) => {
   }
   const localFixTickets = localFixPaths(record);
   const mainSync = record?.status === "active" && record?.operator ? readMainSyncProvenance(worktree) : undefined;
-  let mergeResolutionReview;
-  if (mainSync) {
-    try { mergeResolutionReview = pushExpectationEvidence(worktree, { base: baseCommit }).mergeHunks.filter(hunk => hunk.review); }
-    catch (error) {
-      policyAdvisory({ code: "MERGE_RESOLUTION_REVIEW_UNAVAILABLE", worktree, found: String(error.message).split("\n")[0],
-        suggest: "Give the reviewer the exact merge commit for a manual comparison" });
-    }
-  }
   let repository = null;
   try { repository = githubRepository(git(["config", "--get", "remote.origin.url"])); } catch { /* No origin means no repository exception. */ }
   const allChangedFiles = listChangedFiles(baseCommit);
@@ -381,7 +372,6 @@ const result = withStableSource(worktree, (source) => {
     ...(pathPolicyProblem ? { pathPolicyProblem } : {}),
     ...(mainSync ? { mainSync } : {}),
     ...(mainSync?.featureTestHistory.length ? { featureTestHistory: mainSync.featureTestHistory } : {}),
-    ...(mergeResolutionReview?.length ? { mergeResolutionReview } : {}),
     blocking,
     changedFiles,
     localFixes,

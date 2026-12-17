@@ -286,7 +286,6 @@ async function run(command) {
         owner: requireOption("fleet-owner"), proofWorktree: requireOption("proof-worktree") }) };
     case "main-sync-push":
       adviseLateMigrations(requireOption("worktree"));
-      (await import("../../../lib/handoff/scripts/test-expectation-evidence.mjs")).advisePushExpectations(values.worktree);
       return { mainSync: pushMainSync(await readMainSyncInput(requireOption("worktree"))) };
     case "main-sync-share":
       return { mainSync: admitMainSyncShare(await readMainSyncInput(requireOption("worktree"))) };

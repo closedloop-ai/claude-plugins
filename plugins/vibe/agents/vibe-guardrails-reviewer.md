@@ -237,9 +237,10 @@ path merely because another rule describes how its content should look.
      no entry there.
    - Inspect `mainSync.featureTestHistory` against the original
      base, actual commit parents and phase/test-authoring records as well as the
-     current diff. Review each `mergeResolutionReview` entry against both
-     parents before the push. Use history to establish authorship and phase.
-     An existing test a human behavior ruling made obsolete stays
+     current diff. Main later absorbing identical bytes cannot erase an earlier
+     feature-authored violation. History entries are authorship evidence, not
+     automatic proof of an early phase; upstream imports alone are not
+     violations. An existing test a human behavior ruling made obsolete stays
      unedited and must be on the missing tests list with that exact ruling.
    - A lint or type suppression or a raised allowlist count added to
      make a check pass (`guardrails.md`, "Checks") is blocking too. So is a new

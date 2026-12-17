@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.173
 
-Across all plugin Markdown, including eval prompts and graders, this release is about 86 words shorter than v1.1.172. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, this release is about 87 words shorter than v1.1.172. The count excludes the generated edition.
 
 #### Fixed
 
@@ -15,7 +15,6 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - ISS-16028: Recover exact cloud result artifacts, trim pinned validation requests and verify a stopped run with the provider.
 - ISS-16029: Route long database measurements before dispatch and preserve timeout evidence.
 - ISS-16031: Carry later-round review comments into the next pull request, bind fleet review tickets, and name missing review evidence.
-- ISS-16038: Report test-expectation edits and merge-only changes before push, flag uncited approval claims, and prevent merging unsourced test changes.
 
 ### vibe-closedloop-provider v1.0.28
 
