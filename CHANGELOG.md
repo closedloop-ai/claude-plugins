@@ -4,6 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.184
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.182. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16112: Read GitHub CI workflows with bounded YAML aliases and report unreadable files without losing the evidence for other workflows.
+
 ### vibe v1.1.182
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.181. The count excludes the generated edition.
