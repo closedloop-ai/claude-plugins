@@ -174,7 +174,7 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
     ...(batched ? { batches, batchKey: key } : {}) };
   const inventory = "The runner executes these commands. Do not run them separately:\n" +
     lanes.map(({ name, command }) => `- ${name}: ${command}`).join("\n");
-  if (prepare) return inventory + "\n\n" + cloudHostCommands(target, plan, [prepare], { hostSha: commit });
+  if (prepare) return cloudHostCommands(target, plan, [prepare], { hostSha: commit });
   const packed = packedTools(files, "vibe-validation-host");
   return inventory + "\n\n" + cloudHostCommands(packed.dir + "/" + files[0], plan, [packed.install]);
 }

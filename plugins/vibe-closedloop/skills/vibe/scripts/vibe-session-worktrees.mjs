@@ -16,6 +16,7 @@ import { adoptStartupQuestions } from "./session-questions.mjs";
 import { listedFlagKeys } from "./flag-keys.mjs";
 import { validateOperator, validEnvironmentOrgId, vercelAliases } from "./vibe-session-data.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { takeDeferredReview } from "../../../lib/handoff/scripts/deferred-review.mjs";
 import { pathCitationAuthority } from "../../handoff/scripts/path-citations.mjs";
 
 const { assertOwnedSessionLocation, git, readSessionRecord, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -369,7 +370,19 @@ async function newSession(values, { prototype = false } = {}) {
   const adopted = versionProblem || unprobed ? null : adoptStartupRecord(worktree);
   if (adopted && provider) writeVibeSessionRecord(worktree, { ...readSessionRecord(worktree), provider });
   const questions = adoptStartupQuestions(worktree);
-  return { worktree, ...record, ...(questions.length ? { questions } : {}) };
+  return { worktree, ...record, ...(questions.length ? { questions } : {}), ...deferredForSession(worktree, record) };
+}
+
+/** Surface carried review comments at startup or when the session first attaches its ticket. */
+function deferredForSession(worktree, record) {
+  try {
+    const deferredReview = takeDeferredReview(worktree, sessionLiveTicket(record) ?? record.ticket);
+    return deferredReview.length ? { deferredReview } : {};
+  } catch (error) {
+    policyAdvisory({ code: "DEFERRED_REVIEW_UNAVAILABLE", worktree, found: error.code ?? "the deferred review inbox could not be read",
+      suggest: "read the prior PR's deferred review threads when preparing the next PR" });
+    return {};
+  }
 }
 
 /** Explain a tracker-backed start whose ticket can only be kept as a local reference. */
@@ -660,7 +673,8 @@ async function touchSession(values, requireOption) {
     try { registerWorktreeRetirement(retirement); }
     catch (error) { retirementWarning = String(error instanceof Error ? error.message : error); }
   }
-  return { worktree, ...updated, ...(retirementWarning ? { retirementWarning } : {}) };
+  const attached = (sessionLiveTicket(updated) ?? updated.ticket) !== (sessionLiveTicket(record) ?? record.ticket);
+  return { worktree, ...updated, ...(retirementWarning ? { retirementWarning } : {}), ...(attached ? deferredForSession(worktree, updated) : {}) };
 }
 
 /**

@@ -46,8 +46,13 @@ export function isDirectCiCommand(command) {
 const heavyHostCommand = "fleet.sh remote slot heavy";
 
 /** Record an advisory for a check whose CI dependencies or breadth may need a heavy host. */
-export function directCiWarning(command) {
-  const words = literalArgv(command);
+export function directCiWarning(command, lane) {
+  let words;
+  try { words = literalArgv(command, lane); }
+  catch (error) {
+    if (error.code !== "CLOUD_HOST_ARGV") throw error;
+    return null; // The selected runner emits the lane-specific argv advisory.
+  }
   if (words[0] === "node" && words.includes("--test") &&
       (words.some(word => !word.startsWith("-") && /[*?{}]/.test(word)) ||
        !words.slice(1).some(word => !word.startsWith("-") && /\.(?:[cm]?[jt]s|[jt]sx)$/.test(word)))) {

@@ -1095,8 +1095,9 @@ cleanup() {
   local expected_version remote_root
   expected_version=$(jq -er '.version' "$skills/../.codex-plugin/plugin.json")
   remote_root=$remote_vibe_root
-  # A version or install mismatch says so in one line instead of ending the sweep silently.
-  run_remote "command -v codex >/dev/null 2>&1 && remote_root=$remote_root; if test -z \"\$remote_root\"; then echo \"fleet: remote cleanup skipped: $(printf %q "$REMOTE_HOST") has no installed vibe plugin\" >&2; exit 1; fi; remote_version=\$(jq -er .version \"\$remote_root/.codex-plugin/plugin.json\" 2>/dev/null); if test \"\$remote_version\" != $(printf %q "$expected_version"); then echo \"fleet: remote cleanup skipped: $(printf %q "$REMOTE_HOST") has vibe \${remote_version:-unknown}, this host has $(printf %q "$expected_version")\" >&2; exit 1; fi; node \"\$remote_root/skills/vibe/scripts/e2e-lock.mjs\" cleanup-sweep sweep --orch-dir $(printf %q "$remote_dir") --where remote --state-dir $(printf %q "$REMOTE_STATE_DIR") --verdicts $(printf %q "$remote_dir/cleanup-verdicts.json")" || status=$?
+  # Only the enabled Codex installation runs the sweep. Claude is reported for diagnosis.
+  local claude_query='[.[] | select((.id // "" | startswith($plugin + "@")) and .enabled != false) | .version | strings | select(test("^[0-9]+[.][0-9]+[.][0-9]+([+.-][a-zA-Z0-9.+-]+)?$"))] | unique | select(length == 1) | .[0]'
+  run_remote "command -v codex >/dev/null 2>&1 && remote_root=$remote_root; if test -z \"\$remote_root\"; then echo \"fleet: remote cleanup skipped: no enabled Codex $own_plugin installation\" >&2; exit 1; fi; remote_version=\$(jq -er .version \"\$remote_root/.codex-plugin/plugin.json\" 2>/dev/null); if test \"\$remote_version\" != $(printf %q "$expected_version"); then claude_version=\$(claude plugin list --json 2>/dev/null | jq -er --arg plugin $(printf %q "$own_plugin") $(printf %q "$claude_query") 2>/dev/null); echo \"fleet: remote cleanup skipped: remote Codex \${remote_version:-unknown}, remote Claude \${claude_version:-unknown}, local sweep $(printf %q "$expected_version")\" >&2; exit 1; fi; node \"\$remote_root/skills/vibe/scripts/e2e-lock.mjs\" cleanup-sweep sweep --orch-dir $(printf %q "$remote_dir") --where remote --state-dir $(printf %q "$REMOTE_STATE_DIR") --verdicts $(printf %q "$remote_dir/cleanup-verdicts.json")" || status=$?
   rm -f "$verdict_dir/cleanup-verdicts.json"
   rmdir "$verdict_dir"
   return "$status"
@@ -1178,7 +1179,7 @@ scratch_run_remote() {
 remote_plugin_update() {
   [ "$where" = remote ] && [ "$#" -eq 0 ] || usage
   local approval script body
-  approval=$(jq -ec 'select(.choice.choice == "update") | {choice: {choice: .choice.choice}}' "$orch/plugin-version.json") || {
+  approval=$(jq -ec --arg plugin "$own_plugin" 'select(.choice.choice == "update" and (.choice.targets[$plugin] | type == "string")) | {choice: {choice: .choice.choice, targets: .choice.targets}}' "$orch/plugin-version.json") || {
     echo 'fleet: record the operator choice to update before updating the target plugins' >&2
     return 2
   }
