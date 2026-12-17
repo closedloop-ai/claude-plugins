@@ -130,8 +130,8 @@ Native package and E2E runs use the repository's native receipt producer and its
   export PATH="$HOME/.local/bin:$PATH"
   uv python install 3.13 || echo "python 3.13 failed"
 
-  # Node 24 beside the default Node 22 (vibe-eval-t0 lane)
-  N24="$HOME/.node24"
+  # Keep both distributions. The lane actor can read /opt.
+  N24=/opt/vibe-node24
   BASE="https://nodejs.org/dist/latest-v24.x"
   if [ ! -x "$N24/bin/node" ]; then
     A=$(uname -m)
@@ -147,12 +147,12 @@ Native package and E2E runs use the repository's native receipt producer and its
     fi
   fi
 
-  # Node 24 and the repo's pinned pnpm as the agent's defaults.
-  # The agent's shell never reads .bashrc; its PATH has ~/.local/bin ahead of /opt/node22/bin.
+  # Use Node 24 by default and retain /opt/node22/bin for workflow selection.
   mkdir -p "$HOME/.local/bin"
-  if [ -x "$HOME/.node24/bin/node" ]; then
+  if [ -x "$N24/bin/node" ]; then
+    chmod -R a+rX "$N24"
     for b in node npm npx corepack; do
-      [ ! -x "$HOME/.node24/bin/$b" ] || ln -sf "$HOME/.node24/bin/$b" "$HOME/.local/bin/$b"
+      [ ! -x "$N24/bin/$b" ] || ln -sf "$N24/bin/$b" "$HOME/.local/bin/$b"
     done
   else
     echo "Node 24 is unavailable; keeping the image's Node installation" >&2

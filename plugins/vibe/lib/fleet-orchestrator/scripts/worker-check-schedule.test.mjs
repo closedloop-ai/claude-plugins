@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { scheduleWorkerCheck, workerCheckHeartbeat, workerCheckLoopPid, workerCheckSeconds } from './worker-check-schedule.mjs';
+import { stopOwnedPid } from '../../../hooks/kill-guard.mjs';
+import { scheduleWorkerCheck, workerCheckHeartbeat, workerCheckLoopPid, workerCheckSeconds, workerCheckHandoff, WORKER_CHECK_RELEASE } from './worker-check-schedule.mjs';
 
 const NOW = Date.parse('2026-11-30T12:00:00Z');
 
@@ -64,13 +65,13 @@ test('AC-18 scheduling starts the loop once and leaves a live loop alone', (t) =
   assert.equal(scheduleWorkerCheck(dir, { spawnLoop }),
     'WORKER-CHECK-SCHEDULED 5151 every 15m: it runs until this program is closed; its findings arrive as events/worker-check.md, which the watcher reports');
   assert.deepEqual(started, [dir]);
-  writeFileSync(path.join(dir, 'worker-check.lock'), JSON.stringify({ pid: 5151, identity: 'start and command' }));
+  writeFileSync(path.join(dir, 'worker-check.lock'), JSON.stringify({ pid: 5151, identity: 'start and command', release: WORKER_CHECK_RELEASE }));
   const status = (pid, identity) => (pid === 5151 && identity === 'start and command' ? 'live' : 'dead');
   assert.equal(scheduleWorkerCheck(dir, { spawnLoop, status }), 'WORKER-CHECK-LIVE 5151: the recurring worker check already runs for this program every 15m');
   assert.deepEqual(started, [dir], 'a live loop is not started again');
   // A lock whose identity cannot be read is treated as live, so two loops never run.
-  assert.match(scheduleWorkerCheck(dir, { spawnLoop, status: () => 'unknown' }), /^WORKER-CHECK-LIVE 5151/);
-  assert.match(scheduleWorkerCheck(dir, { spawnLoop, status: () => 'dead' }), /^WORKER-CHECK-SCHEDULED 5151/);
+  assert.match(scheduleWorkerCheck(dir, { spawnLoop, status: () => 'unknown' }), /lock identity could not be verified.*owning session/);
+  assert.match(scheduleWorkerCheck(dir, { spawnLoop, status: () => 'dead', startOf: () => null }), /^WORKER-CHECK-SCHEDULED 5151/);
   assert.deepEqual(started, [dir, dir], 'a dead loop is replaced');
 });
 
@@ -105,7 +106,81 @@ test('AC-18 the schedule reads only the loop\'s birth time, never a command line
   }
   lock('Mon Nov 30 11:00:00 2026 node worker-check.mjs loop');
   assert.equal(workerCheckLoopPid(dir), null, 'a reused pid is not the loop');
-  assert.match(scheduleWorkerCheck(dir, { spawnLoop }), /^WORKER-CHECK-SCHEDULED /);
+  assert.match(scheduleWorkerCheck(dir, { spawnLoop }), /lock identity could not be verified/);
+  assert.equal(JSON.parse(readFileSync(path.join(dir, 'worker-check.lock'))).identity, 'Mon Nov 30 11:00:00 2026 node worker-check.mjs loop');
   assert.match(readFileSync(calls, 'utf8'), /lstart=/);
   assert.doesNotMatch(readFileSync(calls, 'utf8'), /command|args/);
+});
+
+
+test('a stale verified loop receives a single handoff tied to its lock identity', (t) => {
+  const dir = program(t);
+  const token = 'af1267ef-1b29-439e-903e-12c064e3c57c';
+  const lock = { pid: 5151, identity: 'start', release: '1.0.0', token };
+  writeFileSync(path.join(dir, 'worker-check.lock'), JSON.stringify(lock));
+  const started = [];
+  const schedule = () => scheduleWorkerCheck(dir, { status: () => 'live', spawnLoop(target, _env, predecessor) {
+    started.push([target, predecessor]);
+    return 6161;
+  } });
+  assert.match(schedule(), /WORKER-CHECK-REPLACING 5151: 6161 takes over/);
+  assert.match(schedule(), /replacement waits for the current pass/);
+  assert.deepEqual(started, [[dir, token]]);
+  assert.deepEqual(JSON.parse(readFileSync(workerCheckHandoff(dir, token))), { release: WORKER_CHECK_RELEASE });
+});
+
+function legacyHolder(t) {
+  const dir = program(t);
+  const started = 'Mon Nov 30 11:45:00 2026';
+  const holder = { pid: 404242, identity: started, at: new Date(NOW - 900_000).toISOString() };
+  const lock = path.join(dir, 'worker-check.lock');
+  writeFileSync(lock, JSON.stringify(holder));
+  writeFileSync(path.join(dir, 'worker-check.json'), JSON.stringify({
+    pid: holder.pid, passes: 1, at: new Date(NOW - 300_000).toISOString(), intervalSeconds: 900,
+  }));
+  return { dir, started, holder, lock };
+}
+
+test('the first upgrade retires a verified legacy holder at the idle boundary and leaves one current loop', (t) => {
+  const { dir, started, holder, lock } = legacyHolder(t);
+  writeFileSync(path.join(dir, 'plugin-version.json'), JSON.stringify({ loadedSkill: { version: '1.1.172' } }));
+  const current = { pid: 404243, identity: 'new start', release: WORKER_CHECK_RELEASE };
+  const alive = new Map([[holder.pid, started]]);
+  const calls = [];
+  const startOf = pid => alive.get(pid) ?? null;
+  const options = { startOf, now: () => NOW, wait: () => {},
+    status: (pid, identity) => startOf(pid) === identity ? 'live' : 'dead',
+    idle: pid => pid === holder.pid,
+    stop: (pid, ownership) => stopOwnedPid(pid, { ...ownership, signal(found, name) {
+      calls.push([found, name]);
+      alive.delete(found);
+      rmSync(lock);
+    } }),
+    spawnLoop() {
+      assert.equal(alive.size, 0);
+      alive.set(current.pid, current.identity);
+      writeFileSync(lock, JSON.stringify(current));
+      return current.pid;
+    },
+  };
+  assert.match(scheduleWorkerCheck(dir, options), /WORKER-CHECK-REPLACED .*legacy 1\.1\.172 loop exited between passes/);
+  assert.match(scheduleWorkerCheck(dir, options), /already runs for this program/);
+  assert.deepEqual(calls, [[holder.pid, 'SIGTERM']]);
+  assert.deepEqual([...alive.keys()], [current.pid]);
+  assert.deepEqual(JSON.parse(readFileSync(lock, 'utf8')), current);
+});
+
+test('a legacy loop warns which witness is missing and never signals or starts another loop', (t) => {
+  const { dir, started, holder, lock } = legacyHolder(t);
+  const options = { startOf: () => started, now: () => NOW, status: () => 'live', idle: () => false,
+    stop: () => assert.fail('unverified holder must not be stopped'),
+    spawnLoop: () => assert.fail('the old holder is still alive'),
+  };
+  assert.match(scheduleWorkerCheck(dir, options), /stale release could not be verified/);
+  writeFileSync(path.join(dir, 'plugin-version.json'), JSON.stringify({ loadedSkill: { version: WORKER_CHECK_RELEASE } }));
+  writeFileSync(path.join(dir, 'worker-check-schedule.json'), JSON.stringify({ ...holder,
+    script: '/fixture/plugins/cache/market/vibe/1.1.171/skills/fleet-orchestrator/scripts/worker-check.mjs',
+  }));
+  assert.match(scheduleWorkerCheck(dir, options), /pass boundary could not be verified/);
+  assert.deepEqual(JSON.parse(readFileSync(lock, 'utf8')), holder);
 });

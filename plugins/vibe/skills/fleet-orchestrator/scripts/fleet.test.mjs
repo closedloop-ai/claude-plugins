@@ -594,7 +594,28 @@ test('remote cleanup on a host with another vibe version says so in one line', T
   const result = f.run(['remote', 'cleanup'], { FAKE_REMOTE_PLUGIN_ROOT: remoteRoot });
   assert.equal(result.status, 1);
   assert.deepEqual(f.argv(result), [], 'no sweep runs on a mismatched install');
-  assert.equal(result.stderr.trim(), `fleet: remote cleanup skipped: box has vibe 0.0.1, this host has ${version}`);
+  assert.equal(result.stderr.trim(), `fleet: remote cleanup skipped: remote Codex 0.0.1, remote Claude unknown, local sweep ${version}`);
+});
+
+test("cleanup reports each harness's version and uses Codex compatibility", TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, "config.env"), remoteConfig(f.root));
+  writeFileSync(join(f.orch, "board.json"), JSON.stringify({ writers: {} }));
+  const root = join(f.root, "old-remote-vibe");
+  remotePlugin(root, "0.0.1", true);
+  const version = JSON.parse(readFileSync(join(PLUGIN_ROOT, ".codex-plugin", "plugin.json"))).version;
+  const claude = join(f.root, "bin", "claude");
+  writeFileSync(claude, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify([{ id: `${OWN_PLUGIN}@fixture-marketplace`, version, enabled: true }])}'\n`, { mode: 0o755 });
+  chmodSync(claude, 0o755);
+  const mismatched = f.run(["remote", "cleanup"], { FAKE_REMOTE_PLUGIN_ROOT: root });
+  assert.equal(mismatched.status, 1);
+  assert.match(mismatched.stderr, new RegExp(`remote Codex 0[.]0[.]1, remote Claude ${version.replaceAll(".", "[.]")}`));
+  const codex = join(f.root, "bin", "codex");
+  writeFileSync(codex, "#!/bin/sh\nprintf '%s\\n' '{\"installed\":[]}'\n");
+  const missing = f.run(["remote", "cleanup"]);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /no enabled Codex .* installation/);
 });
 
 test('remote preflight uses the target host plugin and target actor state', TIMEOUT, () => {
@@ -1196,10 +1217,10 @@ test("fleet forwards only the recorded update choice to the target updater", TIM
   writeFileSync(node, readFileSync(node, "utf8").replace("#!/usr/bin/env bash\n",
     '#!/usr/bin/env bash\nif [[ "$1" == *plugin-version.mjs && "$2" == update-target ]]; then cat "$4"; exit; fi\n'));
   writeFileSync(join(f.orch, "plugin-version.json"),
-    JSON.stringify({ choice: { choice: "update", note: "local decision note" }, unrelated: "local only" }));
+    JSON.stringify({ choice: { choice: "update", targets: { [OWN_PLUGIN]: "1.0.53" }, note: "local decision note" }, unrelated: "local only" }));
   const updated = f.run(["remote", "plugin-update"]);
   assert.equal(updated.status, 0, updated.stderr);
-  assert.deepEqual(JSON.parse(updated.stdout), { choice: { choice: "update" } });
+  assert.deepEqual(JSON.parse(updated.stdout), { choice: { choice: "update", targets: { [OWN_PLUGIN]: "1.0.53" } } });
 });
 
 test("closes Codex prompt stdin after fleet exact-head wrapping", TIMEOUT, (t) => {

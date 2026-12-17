@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { DOCKER_HELLO_WORLD, DOCKER_RATE_LIMIT, DOCKER_RATE_LIMIT_PATTERN, dockerDaemonArgs } from "./cloud-docker-daemon.mjs";
 import { boundedFailureLine, boundedDiagnostic, FAILURES_LINE_BYTES, diagnosticSecrets } from "./cloud-outcome-artifact.mjs";
+import { measureE2eIdentity } from "./cloud-e2e-identity.mjs";
+import { e2eRecipe } from "./cloud-validation-recipes.mjs";
 import { probeCloudHostRuntime, redactSecrets } from "./cloud-validation-host.mjs";
 import { runBoundedDetailed } from "../../../skills/vibe/scripts/run-bounded.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -45,16 +47,16 @@ export function boundedSteps(command, { graceMs = STEP_GRACE_MS, timer = (ms) =>
 }
 
 /** Measure the lane tools the cloud worker shell actually selects: zsh's configured packages and the exact tool versions. */
-export async function measureLaneTools(command = run, failures = {}) {
+export async function measureLaneTools(command = run, failures = {}, { actorNodeMajor } = {}) {
   const probes = [
     // dpkg's own state, not `zsh --version`: an unpacked but unconfigured zsh still runs (r24 left both iU).
     ["zsh", "dpkg-query", ["-W", "-f=${Status}\\n", "zsh", "zsh-common"], /^install ok installed\ninstall ok installed$/],
     ["uv", "uv", ["--version"], /^uv [0-9]+\./],
     ["python313", "uv", ["run", "--offline", "--no-project", "--python", "3.13", "python", "--version"], /^Python 3\.13\.[0-9]+/],
-    ["node24", "node", ["--version"], /^v24\.[0-9]+\.[0-9]+/],
+    ...(actorNodeMajor === undefined ? [["node24", "node", ["--version"], /^v24\.[0-9]+\.[0-9]+/]] : []),
     ["pnpm", "pnpm", ["--version"], /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/],
   ];
-  const flags = {};
+  const flags = actorNodeMajor === undefined ? {} : { node24: actorNodeMajor === 24 };
   for (const [name, binary, args, version] of probes) {
     const result = await command(binary, args, 10);
     // The capture merges stderr, where uv prints environment deprecation warnings ahead of the version line.
@@ -291,14 +293,15 @@ if (isEntryPoint(import.meta.url)) {
         const docker = await boundedSteps(run)("docker", ["info", "--format", "{{.ServerVersion}}"], 10);
         const laneToolFailures = {};
         const dockerReady = dockerBootstrapMeasured(outcome, docker);
-        const checks = { ...host.checks, ...await measureLaneTools(boundedSteps(run), laneToolFailures), docker: dockerReady,
+        const checks = { ...host.checks, ...await measureLaneTools(boundedSteps(run), laneToolFailures, { actorNodeMajor: host.nodeMajor }), docker: dockerReady,
           dockerBootstrap: dockerReady,
           display: outcome.electron.version.result === "YES" && outcome.electron.window.result === "YES" };
         process.stdout.write(`CLOUD_HOST_DETAILS ${JSON.stringify(host.details)}\n`);
         process.stdout.write(capabilityStatusLine(outcome)+"\n");
         process.stdout.write(capabilityReasonLine(outcome)+"\n");
         process.stdout.write(capabilityFailureLine(outcome, laneToolFailures, host)+"\n");
-        process.stdout.write(`CLOUD_HOST_RUNTIME ${JSON.stringify({ commit, checks })}\n`);
+        const e2eIdentity = measureE2eIdentity(e2eRecipe);
+        process.stdout.write(`CLOUD_HOST_RUNTIME ${JSON.stringify({ commit, checks, nodeMajor: host.nodeMajor, ...(e2eIdentity ? { e2eIdentity } : {}) })}\n`);
       }
     } catch (error) {
       // The lane keeps only stdout tails, so a crash is named there as well as on stderr.

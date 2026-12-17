@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { git, makeCheckout, makeHome, privateSudoers } from "../../../skills/vibe/scripts/test-fixtures.mjs";
-import { actorCanSearch, validationHostActor } from "./cloud-validation-host.mjs";
+import { actorCanSearch, cloudHostEnvironment, validationHostActor } from "./cloud-validation-host.mjs";
 import { CLOUD_LANE_MAX_MINUTES, cloudLaneLimit, conditionHolds, grantActorSudo, lanePath, pullRequestBase, runWorkflowLane, workflowLanePlan } from "./cloud-workflow-runner.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
 import { cloudToolModules } from "./cloud-tool-modules.mjs";
@@ -699,4 +699,27 @@ test("ISS-14874 AC-8 a lane gets a cloud limit that fits its job, or runs under 
   assert.match(lines[0], /^Warning \[CLOUD_LANE_ROUTED\]: its job allows 40 min, over the cloud host's per-lane limit of 25 min\. Suggested route: run it on another machine/);
   assert.deepEqual(timeouts, [CLOUD_LANE_MAX_MINUTES * 60_000], "it runs under the cloud cap");
   assert.match(lines.at(-1), new RegExp(`"limitMinutes":${CLOUD_LANE_MAX_MINUTES}`));
+});
+
+
+test("a workflow's Node 22 selection takes precedence over the shared Node 24", (t) => {
+  const f = lane(t);
+  const n24 = path.join(f.root, "vibe-node24");
+  const n22 = path.join(f.root, "image-node22");
+  for (const [root, version] of [[n24, 24], [n22, 22]]) {
+    executable(path.join(root, "bin/node"), `echo v${version}.4.0`);
+    file(path.join(root, "lib/node_modules/npm/bin/npm-cli.js"), `npm for ${version}\n`);
+  }
+  const fallback = [path.join(n22, "bin"), "/usr/bin", "/bin"].join(":");
+  const environment = cloudHostEnvironment({ PATH: fallback }, f.work, f.work, path.join(n24, "bin"));
+  assert.equal(spawnSync("node", ["--version"], { env: environment, encoding: "utf8" }).stdout.trim(), "v24.4.0");
+  const definition = job([{ uses: "actions/setup-node@v4", with: { "node-version": "22" } }, { run: "node --version" }]);
+  let observed;
+  runWorkflowLane({ checkout: f.checkout, commit: f.commit, definition, work: f.work, environment,
+    log: () => {}, sudo: NO_GRANT, run: (_binary, _argv, options) => {
+      observed = readFileSync(path.join(options.env.PATH.split(":")[0], "node"), "utf8");
+      return PASS;
+    } });
+  assert.match(observed, /v22\.4\.0/);
+
 });

@@ -565,7 +565,7 @@ test("AC-101 the host probe runs its actor checks with node from the actor's PAT
   const f = makeHome("host-probe-"); t.after(f.cleanup);
   const directory = path.join(f.root, "state"); mkdirSync(directory);
   const calls = [];
-  const runtime = probeCloudHostRuntime(directory, f.root, (command, args, options) => { calls.push({ command, args, options }); return { exitCode: 0, stdoutTail: "", stderrTail: "" }; });
+  const runtime = probeCloudHostRuntime(directory, f.root, (command, args, options) => { calls.push({ command, args, options }); return { exitCode: 0, stdoutTail: args[0] === "--version" ? "v24.12.0\n" : "", stderrTail: "" }; });
   const actor = calls.filter(({ options }) => options?.uid !== undefined);
   assert.ok(actor.some(({ command }) => command === "pnpm"), "the probe ran its actor checks");
   for (const { command, args } of actor) assert.ok(command !== process.execPath && !args.includes(process.execPath), `${command} ${args.join(" ")} runs as the actor without the runner's binary`);
@@ -575,6 +575,9 @@ test("AC-101 the host probe runs its actor checks with node from the actor's PAT
   const pair = calls.find(({ command, args }) => command === "unshare" && args.at(-1).includes("3200"));
   assert.match(pair.args.at(-1), /server\.listen\(\{ port, host: '::', ipv6Only: false \}/);
   assert.match(pair.args.at(-1), /open\.push\(await bind\(port\)\);\s+open\.push\(await bind\(port \+ 1\)\);/);
+  const node = calls.find(({ command, args }) => command === "node" && args[0] === "--version");
+  assert.equal(runtime.nodeMajor, 24);
+  assert.deepEqual(node.options, calls[0].options, "Node is measured under the ordinary lane actor and PATH");
   assert.equal(runtime.checks.nonRoot, true);
   assert.equal(runtime.checks.controlPortPairs, true);
 });
@@ -780,7 +783,8 @@ test("only the managed web suite gets the provider's present identity values and
   const recipes = { e2e: {
     identityKey: "FIXTURE_LOGIN",
     sandboxOrgIdentityKey: "FIXTURE_ORG",
-    containerIdentity: ["FIXTURE_WEB_KEY", { name: "FIXTURE_CONTACT", required: false }, "FIXTURE_UNSET", "FIXTURE_EMPTY"],
+    containerIdentity: ["FIXTURE_WEB_KEY", { name: "FIXTURE_CONTACT", required: false },
+      { name: "FIXTURE_UNSET", required: false }, { name: "FIXTURE_EMPTY", required: false }],
   } };
   const identity = {
     FIXTURE_LOGIN: "plain password with whitespace ",
@@ -1348,4 +1352,62 @@ test("ISS-15850 lane launch reports a real child spawn failure as exit 127", asy
   const failed = runLaneGroup(path.join(directory, "missing-program"), [], { cwd: directory, encoding: "utf8" }, { timeout: 1000 });
   assert.equal(failed.exitCode, 127);
   assert.match(failed.stderrTail, /ENOENT/);
+});
+
+
+test("the shared setup distribution wins over the image Node for ordinary actors", (t) => {
+  const { directory } = fixture(t);
+  const shared = path.join(directory, "opt", "vibe-node24", "bin");
+  mkdirSync(shared, { recursive: true, mode: 0o755 });
+  writeFileSync(path.join(shared, "node"), "#!/bin/sh\necho v24.12.0\n", { mode: 0o755 });
+  const fallback = path.join(directory, "image-node22");
+  mkdirSync(fallback);
+  writeFileSync(path.join(fallback, "node"), "#!/bin/sh\necho v22.9.0\n", { mode: 0o755 });
+  const env = cloudHostEnvironment({ PATH: fallback }, directory, directory, shared);
+  const result = spawnSync("node", ["--version"], { env, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "v24.12.0");
+});
+
+
+test("host argv diagnostics identify the rejected word and rule without running the lane", (t) => {
+  const lane = { name: "setup:repo-bootstrap", command: "./scripts/bootstrap.sh", prerequisite: true };
+  const f = fixture(t);
+  const report = (target, contract) => runCloudHostPlan({ ...f, lanes: [target], contract, uid: 1000, gid: 1000,
+    run(file) {
+      assert.equal(file, lane.command);
+      return PASS;
+    } });
+  assert.throws(() => report(lane), /setup:repo-bootstrap rejected word "\.\/scripts\/bootstrap.sh": entry point must be on the runner's allowlist/);
+  assert.throws(() => report({ name: "unit", command: "node --test \"unit.test.mjs" }), /unit rejected word "unit.test.mjs": literal argv requires closing quotes/);
+  assert.throws(() => report({ name: "unit", command: "node --test remapped;path" }), /unit rejected word "remapped;path": only literal workspace arguments/);
+  const contract = { data: { recipes: { bootstrap: { command: lane.command } } } };
+  assert.equal(report(lane, contract)[0].exitCode, 0);
+});
+
+test("managed web identity rejects missing and empty required keys before the container runs", (t) => {
+  const f = fixture(t);
+  const lanes = [
+    { name: "unit", command: "node --version" },
+    { name: "web", command: "pnpm e2e:containerized", container: true },
+    { name: "list", command: "e2e/run-containerized.sh -- --list", container: true },
+  ];
+  const contract = { data: { recipes: { e2e: { containerIdentity: [
+    "FIXTURE_MISSING", "FIXTURE_EMPTY", "FIXTURE_PRESENT", { name: "FIXTURE_OPTIONAL", required: false },
+  ] } } } };
+  const calls = [];
+  const result = runCloudHostPlan({ ...f, contract, lanes, uid: 1000, gid: 1000,
+    environment: { PATH: "/bin", FIXTURE_EMPTY: "   ", FIXTURE_PRESENT: "private-fixture-value" },
+    containerCommand: command => [command, command.endsWith("--list") ? ["--", "--list"] : []],
+    containerResult: outcome => outcome,
+    run(command, args, { env }) {
+      calls.push(command);
+      if (command === "node") assert.equal(env.FIXTURE_PRESENT, undefined);
+      return PASS;
+    },
+  });
+  assert.deepEqual(calls, ["node", lanes[2].command]);
+  assert.deepEqual(result.map(lane => lane.exitCode), [0, 78, 0]);
+  assert.match(result[1].diagnosis, /lane web requires FIXTURE_MISSING, FIXTURE_EMPTY before stack startup/);
+  assert.doesNotMatch(JSON.stringify(result), /FIXTURE_OPTIONAL|private-fixture-value/);
 });

@@ -4,6 +4,24 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.173
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 30 words shorter than v1.1.172. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16026: Replace verified fleet cleanup loops at a pass boundary, including the first upgrade from an older lock, and keep the approved release through a primary-first update.
+- ISS-16027: Share the default Node distribution with ordinary validation lanes, measure the runtime they use, check entry points before dispatch, and surface missing web sign-in keys before stack startup.
+- ISS-16028: Recover exact cloud result artifacts, trim pinned validation requests and verify a stopped run with the provider.
+- ISS-16029: Route long database measurements before dispatch and preserve timeout evidence.
+- ISS-16031: Carry later-round review comments into the next pull request, bind reviews to the fleet board's ticket unit, and name missing review evidence.
+
+### vibe-closedloop-provider v1.0.28
+
+#### Fixed
+
+- ISS-16027: Install the default cloud Node distribution where lane actors can execute it.
+
 ### vibe v1.1.172
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 162 words shorter than v1.1.171. The count excludes the generated edition.

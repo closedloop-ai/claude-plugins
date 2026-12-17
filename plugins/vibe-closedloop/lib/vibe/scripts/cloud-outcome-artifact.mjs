@@ -1,3 +1,4 @@
+import { e2eIdentityMeasurement } from "./cloud-e2e-identity.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { createHash } from "node:crypto";
 import { capturedJson, jsonValueAt } from "./captured-json.mjs";
@@ -40,7 +41,9 @@ const DIAGNOSES = [
   "process failed; see private stream evidence",
   INTERRUPTED_LANE,
   UNSTARTED_LANE,
+  "ETIMEDOUT: the host ended the lane process group",
 ];
+const TIMEOUT_DIAGNOSIS = DIAGNOSES.length - 1;
 const STATUS = [
   "defaultDaemon",
   "defaultHello",
@@ -113,6 +116,13 @@ export function observeProbeLine(evidence,line,commit) {
   const record=capturedJson(line.slice(space+1));
   if (key==="checks" && record?.commit!==commit) fail("runtime commit differs");
   evidence[key]=key==="checks" ? record.checks : record;
+  if (key === "checks") {
+    const measurement = e2eIdentityMeasurement(record.e2eIdentity);
+    if (measurement) evidence.e2eIdentity = measurement;
+  }
+  if (key === "checks" && Number.isSafeInteger(record.nodeMajor) && record.nodeMajor > 0 && record.nodeMajor <= 255) {
+    evidence.nodeMajor = record.nodeMajor;
+  }
 }
 
 /** Keep only the allowlisted measurements in a passing lane, irrespective of its selected transport. */
@@ -122,7 +132,7 @@ export function measuredProbeTranscript(text,commit) {
   completeProbe(evidence.checks,evidence.capabilities);
   const fields=(keys,values)=>Object.fromEntries(keys.map(key=>[key,values[key]]));
   return "CLOUD_CAPABILITY_STATUS "+JSON.stringify(fields(STATUS,evidence.capabilities))+"\nCLOUD_HOST_RUNTIME "+
-    JSON.stringify({commit,checks:fields(CHECKS,evidence.checks)});
+    JSON.stringify({commit,checks:fields(CHECKS,evidence.checks), ...(evidence.nodeMajor ? { nodeMajor: evidence.nodeMajor } : {}), ...(evidence.e2eIdentity ? { e2eIdentity: evidence.e2eIdentity } : {})});
 }
 
 export const FAILURES_LABEL = "CLOUD_CAPABILITY_FAILURES";
@@ -548,7 +558,11 @@ export function encodeOutcomes({ key, commit, host, repository, directory, lanes
     data.copy(bytes, at);
     at += data.length;
   }
-  bytes[at++] = 1;
+  // Version 2 reuses frozen counts on mutually exclusive probe and timeout lanes.
+  const nodeMajor = lanes[probe]?.nodeMajor;
+  const measuredNode = Number.isSafeInteger(nodeMajor) && nodeMajor > 0 && nodeMajor <= 255;
+  const identity = lanes[probe]?.exitCode === 0 ? e2eIdentityMeasurement(lanes[probe]?.e2eIdentity) : null;
+  bytes[at++] = measuredNode || identity || lanes.some(lane => lane.timeoutSeconds !== undefined) ? 2 : 1;
   put(digest([key, commit, repository.toLowerCase()].join("\n")));
   put(digest(host));
   put(Buffer.from(DIRECTORY.exec(directory)[1], "ascii"));
@@ -580,15 +594,16 @@ export function encodeOutcomes({ key, commit, host, repository, directory, lanes
     bytes[at++] = positive;
     // Preserve the V1 diagnosis index for hosts still emitting the original routing suffix.
     const portRange = typeof lane.diagnosis === "string" && lane.diagnosis.startsWith(PORT_RANGE_DIAGNOSIS);
-    const diagnosis = portRange ? 2 : DIAGNOSES.indexOf(lane.diagnosis);
+    const diagnosis = lane.timeoutSeconds !== undefined ? TIMEOUT_DIAGNOSIS : portRange ? 2 : DIAGNOSES.indexOf(lane.diagnosis);
     bytes[at++] = diagnosis > 0 ? diagnosis : lane.exitCode === 0 ? 0 : lane.exitCode === null ? 4 : 5;
     const frozen = lane.frozen;
     bytes[at++] = frozen?.verdict ?? 0;
-    bytes.writeUInt32BE(frozen?.files ?? 0, at);
+    bytes.writeUInt32BE(lane.timeoutSeconds ?? (index === probe && measuredNode ? nodeMajor : frozen?.files ?? 0), at);
     at += 4;
-    bytes.writeUInt32BE(frozen?.stories ?? 0, at);
+    const probeIdentity = index === probe ? identity : null;
+    bytes.writeUInt32BE(lane.timeoutBudgetSeconds ?? probeIdentity?.present ?? frozen?.stories ?? 0, at);
     at += 4;
-    put(Buffer.from(frozen?.inputs ?? "0000000000000000", "hex"));
+    put(Buffer.from(probeIdentity?.declaration ?? frozen?.inputs ?? "0000000000000000", "hex"));
   }
   return bytes.toString("base64");
 }
@@ -602,7 +617,7 @@ export function decodeOutcomes(encoded, { key, commit, repository, names, probe,
   )
     fail("size differs from the request");
   const b = Buffer.from(encoded, "base64");
-  if (b.length !== HEADER + LANE * names.length || b.toString("base64") !== encoded || b[0] !== 1)
+  if (b.length !== HEADER + LANE * names.length || b.toString("base64") !== encoded || ![1, 2].includes(b[0]))
     fail("format is invalid");
   let at = 1;
   const take = (n) => {
@@ -640,19 +655,26 @@ export function decodeOutcomes(encoded, { key, commit, repository, names, probe,
       observed = masks(1, STATUS),
       measured = Object.fromEntries(Object.entries(observed).map(([k, v]) => [k, v ? "YES" : "NO"]));
     if(index===probe && status===0) completeProbe(checks,measured);
-    const diagnosis = DIAGNOSES[take(1)[0]];
+    const diagnosisIndex = take(1)[0];
+    const diagnosis = DIAGNOSES[diagnosisIndex];
     if (diagnosis === undefined) fail("contains an unknown diagnosis");
     if (status !== 256 && incompleteManagedLane(diagnosis)) fail("cannot assign a process exit to an interrupted managed lane");
     const verdict = take(1)[0],
       files = take(4).readUInt32BE(),
       stories = take(4).readUInt32BE(),
       inputs = take(8).toString("hex");
+    const timeout = b[0] === 2 && diagnosisIndex === TIMEOUT_DIAGNOSIS && status === 124 && verdict === 0
+      ? { code: "CLOUD_HOST_LANE_TIMEOUT", elapsedSeconds: files, ...(stories ? { budgetSeconds: stories } : {}), reason: diagnosis } : null;
+    if (diagnosisIndex === TIMEOUT_DIAGNOSIS && !timeout) fail("invalid lane timeout evidence");
+    const identity = b[0] === 2 && index === probe && status === 0 && verdict === 0
+      ? e2eIdentityMeasurement({ declaration: inputs, present: stories }) : null;
+    const actorNode = b[0] === 2 && !timeout && index === probe && verdict === 0 && files > 0 && files <= 255 ? files : null;
     const verdictName = ["", "PASS", "BLOCK", "ERROR", "BUSY", "UNAVAILABLE"][verdict];
     if (
       verdictName === undefined ||
       (verdict && !frozen.includes(index)) ||
       (verdict === 1) !== (frozen.includes(index) && status === 0) ||
-      (verdict !== 1 && (files !== 0 || inputs !== "0000000000000000" || (verdict !== 2 && stories !== 0)))
+      (verdict !== 1 && ((files !== 0 && actorNode === null && !timeout) || (inputs !== "0000000000000000" && !identity) || (verdict !== 2 && stories !== 0 && !timeout && !identity)))
     )
       fail("invalid frozen verdict for requested lane");
     const frozenLine =
@@ -668,7 +690,7 @@ export function decodeOutcomes(encoded, { key, commit, repository, names, probe,
     const stdoutTail = [
       ...(frozenLine ? [frozenLine] : []),
       ...(Object.keys(measured).length ? ["CLOUD_CAPABILITY_STATUS " + JSON.stringify(measured)] : []),
-      ...(Object.keys(checks).length ? ["CLOUD_HOST_RUNTIME " + JSON.stringify({ commit, checks })] : []),
+      ...(Object.keys(checks).length ? ["CLOUD_HOST_RUNTIME " + JSON.stringify({ commit, checks, ...(actorNode ? { nodeMajor: actorNode } : {}), ...(identity ? { e2eIdentity: identity } : {}) })] : []),
     ].join("\n");
     return {
       name,
@@ -677,6 +699,7 @@ export function decodeOutcomes(encoded, { key, commit, repository, names, probe,
       ...(combined.includes(index) && status!==256
         ? {combinedOutput:{...privateStreams.stdout,file:directory+"/"+index+".combined"}}
         : {privateStreams}),
+      ...(timeout ? { timeout } : {}),
       stdoutTail,
       stderrTail: "",
       diagnosis,

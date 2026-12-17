@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { abandonValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
+import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
 import { machineTestReport, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
@@ -466,6 +466,11 @@ for (const batch of [true, false]) {
         'cloud-validation-container.mjs', 'cloud-docker-daemon.mjs', 'cloud-host-lifecycle.mjs', 'workflow-lane-definitions.mjs'];
       const hash = sha256(suppliedHost + modules.map(name => readFileSync(new URL(name, import.meta.url), 'utf8')).join(''));
       assert.ok(install.includes(hash), 'remote verifies the pinned bytes');
+      for (const lane of request.lanes) {
+        const inPlan = brief.split(JSON.stringify(lane.command)).length - 1;
+        const repeated = brief.includes(`- ${lane.name}: ${lane.command}`);
+        assert.ok(inPlan <= 1 && !repeated, 'the pinned plan is the only transport of each lane command');
+      }
       assert.equal(brief.includes('"batches":'), batch);
       if (batch) assert.match(brief, new RegExp(`CLOUD_HOST_BATCH_UNAVAILABLE: hostSha=${tool.commit} exit=78`));
     }
@@ -1763,21 +1768,23 @@ async function validationUpdate(t, { compact = false, maxWallMs } = {}) {
     ...(compact ? { resultArtifact: { branch: 'test-result', path: 'results.json' } } : {}) };
   const stopAtUpdate = new Error('routine update captured');
   const service = routineService();
+  const notices = [];
   const remote = (action, payload, options) => {
     const reply = service.remote(action, payload, options);
     if (action === 'update') throw stopAtUpdate;
     return reply;
   };
-  await assert.rejects(validateCommit(request, { remote, home: homeOf(worktree), executor: NO_EXECUTOR }),
+  await assert.rejects(validateCommit(request, { remote, home: homeOf(worktree), executor: NO_EXECUTOR, launchNotice: line => notices.push(line) }),
     (error) => error === stopAtUpdate);
   const { action, payload, extra } = service.calls.find(({ action }) => action === 'update');
-  return { timeout: extra.timeout, bytes: Buffer.byteLength(JSON.stringify({ action, ...payload })) };
+  return { timeout: extra.timeout, bytes: Buffer.byteLength(JSON.stringify({ action, ...payload })), notices };
 }
 
 test('ISS-15976: a large routine update gets 10 ms per serialized UTF-8 byte', async (t) => {
   const update = await validationUpdate(t);
   assert.ok(update.bytes >= 34_500);
   assert.equal(update.timeout, update.bytes * 10);
+  assert.ok(update.notices.some(line => line.includes(`update is ${update.bytes} bytes`) && line.includes("no verified commit-pinned")));
 });
 
 test('ISS-15976: a small routine update keeps 90 s as the payload crosses the floor', async (t) => {
@@ -2033,4 +2040,100 @@ test("start-only records one cloud writer, returns before polling and resumes th
   assert.deepEqual([starts, polls], [1, 0]);
   assert.equal((await runCloudDispatch("poll", request, options)).status, "completed");
   assert.deepEqual([starts, polls], [1, 1]);
+});
+
+test('resumed legacy validation recovers its already published artifact without replaying lanes', async (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  const request = { ...validationRequest(worktree), resultArtifact: { path: 'results.json', branch: 'proof/result' } };
+  const digest = sha256(JSON.stringify(request));
+  const file = path.join(gitDir(worktree), validationReceiptName(request.commit, digest));
+  const saved = { provider: 'claude', status: 'completed', completionConfirmed: true, startedAt: new Date().toISOString(),
+    taskId: 'run-1', sessionId: 'session-1', requestDigest: digest, resultArtifact: request.resultArtifact, outcomeTransport: 'eval-artifact' };
+  writeFileSync(file, JSON.stringify(saved));
+  const calls = [];
+  const artifactRead = [];
+  const result = await validateCommit(request, { home, executor: NO_EXECUTOR,
+    remote(action) {
+      calls.push(action);
+      assert.equal(action, 'get_run_log');
+      return { log: 'VIBE_VALIDATION_RESULT {"commit":… [+144 chars]' };
+    },
+    artifactReader(_request, artifact, options) {
+      artifactRead.push([artifact.branch, options.legacyRecovery?.branch]);
+      return { ...artifact, commit: 'b'.repeat(40), sha256: 'c'.repeat(64), result: { complete: true } };
+    }
+  });
+  assert.deepEqual(calls, ['get_run_log']);
+  assert.deepEqual(artifactRead, [['proof/result', 'proof/result'], ['proof/result', undefined]]);
+  assert.equal(result.recoveredPublication, true);
+  assert.equal(result.verification, 'unverified');
+  assert.deepEqual(result.lanes.map(lane => lane.verification), ['unverified', 'unverified']);
+  assert.deepEqual(result.artifact.result, { complete: true });
+});
+
+test('a recovered legacy publication verifies its single parent, file and request trailer', () => {
+  const commit = 'b'.repeat(40);
+  const requestKey = 'c'.repeat(64);
+  const artifact = { path: 'results.json', branch: 'proof/result' };
+  const request = { worktree: '/fixture', commit: COMMIT, resultArtifact: artifact };
+  const bytes = '{"ready":true}';
+  const facts = {
+    'rev-list': `${commit} ${COMMIT}`,
+    'diff-tree': 'A\0results.json\0',
+    'ls-tree': `100644 blob ${'d'.repeat(40)}\tresults.json\0`,
+    show: `chore(vibe): record cloud eval result\n\nVibe-Publication: ${requestKey}`,
+  };
+  // The two rev-parse calls resolve first the branch and then its direct parent.
+  const load = (override = {}) => readValidationArtifact(request, artifact, { requestKey, legacyRecovery: { branch: artifact.branch, keyed: true },
+    run: (_git, args) => ({ status: 0, stdout: args.includes('show') ? bytes : '' }),
+    gitRead: (_tree, [action, arg]) => action === 'rev-parse' ? arg.endsWith('^') ? COMMIT : commit : (override[action] ?? facts[action]),
+  });
+  assert.deepEqual(load().result, { ready: true });
+  for (const bad of [{ 'rev-list': `${commit} ${COMMIT} ${OTHER_COMMIT}` }, { 'diff-tree': 'A\0results.json\0A\0extra.json\0' }, { show: 'foreign publication' }]) {
+    assert.throws(() => load(bad), /recorded publication identity/);
+  }
+});
+
+test('stop reads the saved run, preserves its evidence, and requires provider cancellation', async (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  const request = validationRequest(worktree);
+  const account = { accountUuid: '11111111-1111-4111-8111-111111111111', organizationUuid: '22222222-2222-4222-8222-222222222222' };
+  await recordEnvironmentPin({ home, environmentId: request.claudeEnvironment, ...account });
+  const key = sha256(JSON.stringify(request));
+  const file = path.join(gitDir(worktree), validationReceiptName(request.commit, key));
+  const receipt = { ...account, requestDigest: key, environment: { id: request.claudeEnvironment }, routineId: 'routine-a',
+    runId: 'run-a', sessionId: 'session-a', status: 'running', laneProgress: [{ name: 'node', exitCode: 0 }] };
+  writeFileSync(file, JSON.stringify(receipt));
+  let state = 'running';
+  let reads = 0;
+  const options = { home, currentAccount: () => account, remote(action, payload) {
+    assert.equal(action, 'list_runs');
+    assert.deepEqual(payload, { trigger_id: 'routine-a' });
+    reads++;
+    return { data: [{ id: 'run-a', session_id: 'session-a', status: state }] };
+  } };
+  assert.equal((await stopValidation(request, options)).status, 'stop-unconfirmed');
+  assert.equal(existsSync(file + '.stop.json'), false);
+  assert.equal((await stopValidation(request, { ...options, currentAccount: () => ({ accountUuid: 'other' }) })).status, 'unverified');
+  assert.equal(reads, 1);
+  state = 'cancelled';
+  const stopped = await stopValidation(request, options);
+  assert.deepEqual(await stopValidation(request, options), stopped);
+  assert.equal(stopped.status, 'cancelled');
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), receipt);
+  assert.deepEqual(JSON.parse(readFileSync(file + '.stop.json', 'utf8')), stopped);
+});
+
+test('a declared direct measurement routes against the actual batch or lane budget', () => {
+  const request = { lanes: [{ name: 'cost', expectedMinutes: 40 }, { name: 'seed', intent: 'database-measurement' }, { name: 'small', expectedMinutes: 8 }] };
+  assert.deepEqual(directLaneRouting(request, 25).map(({ found }) => found), [
+    'lane cost expects 40 min; the cloud budget is 25 min', 'lane seed has an unbounded database measurement; the cloud budget is 25 min',
+  ]);
+  assert.match(directLaneRouting(request, 60)[0].suggest, /remote slot heavy/);
+  assert.equal(directLaneRouting(request, 60).length, 1);
+  const instructions = readFileSync(new URL('../../../skills/fleet-orchestrator/SKILL.md', import.meta.url), 'utf8');
+  assert.match(instructions, /database costs in a heavy slot on a disposable production-scale database/);
+  assert.match(instructions, /Keep the workload manifest and cost receipt/);
 });

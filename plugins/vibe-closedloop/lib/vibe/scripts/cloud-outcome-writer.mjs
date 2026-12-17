@@ -329,7 +329,8 @@ export function machineOutcomes(spec, directory) {
       deny(`lane ${index} expected name=${outcomeDiagnosticValue(name)}; received name=${outcomeDiagnosticValue(rec.name)}`);
     if (rec.exitCode === null && !rec.notRun) deny(`lane ${index} is missing its recorded status`);
     records.push(rec);
-    const evidence = { exitCode: rec.exitCode, diagnosis: rec.diagnosis, privateStreams: {} };
+    const timedOut = rec.exitCode === 124 && rec.diagnosis?.startsWith("ETIMEDOUT:") && Number.isSafeInteger(rec.seconds) && rec.seconds >= 0;
+    const evidence = { exitCode: rec.exitCode, diagnosis: rec.diagnosis, privateStreams: {}, ...(timedOut ? { timeoutSeconds: rec.seconds, timeoutBudgetSeconds: rec.timeoutBudgetSeconds } : {}) };
     const capture = index !== spec.probe && rec.exitCode !== 0
       ? [...secrets, ...Object.values(e2eIdentityEnvironment(spec.identity?.[index] ?? []))
         .flatMap(value => value.split(/[\r\n]+/)).filter(Boolean)].sort((a, b) => b.length - a.length) : null;
@@ -351,6 +352,8 @@ export function machineOutcomes(spec, directory) {
       windows[ch] = read.window;
       streamTests[ch] = read.tests;
       if (read.checks) evidence.checks = read.checks;
+      if (read.nodeMajor) evidence.nodeMajor = read.nodeMajor;
+      if (read.e2eIdentity) evidence.e2eIdentity = read.e2eIdentity;
       if (read.capabilities) evidence.capabilities = read.capabilities;
     }
     if (spec.combined?.includes(index) && rec.exitCode !== null) {
@@ -363,7 +366,7 @@ export function machineOutcomes(spec, directory) {
     const laneKey = "lane" + index;
     const playwright = capture ? [0, 1].map(position => playwrightEvidence(path.join(directory, `${index}.playwright-${position}.json`), capture)) : [];
     if (playwright.some(Boolean)) playwrightReports[laneKey] = playwright;
-    const failedTests = mergeTestFailures([...Object.values(streamTests), ...playwright], rec.exitCode === null);
+    const failedTests = mergeTestFailures([...Object.values(streamTests), ...playwright], rec.exitCode === null || timedOut);
     if (failedTests) testFailures["lane" + index] = failedTests;
     // This managed-runner diagnostic is more specific than named test failures in the surrounding output.
     if (capture && typeof rec.diagnosis === "string" && rec.diagnosis.startsWith("CLOUD_EXEC_FORMAT: ")) {

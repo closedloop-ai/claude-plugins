@@ -19,7 +19,8 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { lastSetupMeasurement } from "./cloud-validation-environment.mjs";
-import { cloudRecipe } from "./cloud-validation-recipes.mjs";
+import { e2eIdentityPresence } from "./cloud-e2e-identity.mjs";
+import { cloudRecipe, e2eRecipe } from "./cloud-validation-recipes.mjs";
 import { parseConfig } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { defaultHome } from "../../fleet-orchestrator/scripts/fleet-home.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
@@ -265,7 +266,7 @@ function environmentSetupCheck(routine) {
  * as the last measured run on this account and environment found them, and the Chrome account check this script
  * cannot make; `pending` is the routine-removal line when routines vibe created are still recorded for removal.
  */
-export function checkCloudSetup(request, { remote, env = process.env, home = os.homedir(), standing = null, pending = null, ledgerProblem = null, githubTokenMissingAt = null, account, environmentPin = null, probe = null } = {}) {
+export function checkCloudSetup(request, { remote, env = process.env, home = os.homedir(), standing = null, pending = null, ledgerProblem = null, githubTokenMissingAt = null, account, environmentPin = null, probe = null, identityRecipe = e2eRecipe } = {}) {
   const checks = [];
   let environment = null;
   try {
@@ -329,7 +330,13 @@ export function checkCloudSetup(request, { remote, env = process.env, home = os.
     ? lastSetupMeasurement(home, environmentPin, account.uuid, environment.id) : null;
   checks.push(checks.some((row) => row.check === "environment-use" && row.code === CloudSetupError.EnvUnknown)
     ? { check: "lane-tools", ok: null, detail: "See environment-use for the lane-tool measurements of the in-use environments." }
-    : laneToolsCheck(measured, cloudSetupScript(), env));
+    : { ...laneToolsCheck(measured, cloudSetupScript(), env), ...(measured?.nodeMajor ? { nodeMajor: measured.nodeMajor } : {}) });
+  const webIdentity = e2eIdentityPresence(identityRecipe, measured?.fresh ? measured.e2eIdentity : null);
+  if (Object.keys(webIdentity).length) {
+    const detail = Object.entries(webIdentity).map(([key, present]) => `${key} ${present === null ? "unverified" : present ? "present" : "missing"}`).join(", ");
+    checks.push({ check: "web-e2e-identity", ok: Object.values(webIdentity).every(present => present === true) ? true : null,
+      detail, presence: webIdentity });
+  }
   checks.push({ check: "chrome-account", ok: null, detail: CHROME_ACCOUNT });
   if (environment) checks.push(probe?.code === CloudSetupError.EnvArchived
     ? { check: "environment-lifecycle", ...probe }

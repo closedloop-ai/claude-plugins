@@ -49,8 +49,14 @@ function dependencies(pkg) {
     });
 }
 
-function lanePackageNames(command, packages, read) {
-  const tokens = canonicalCloudArgv(cloudTypecheckArgv(literalArgv(command),read));
+function lanePackageNames({ command, name }, packages, read) {
+  let argv;
+  try { argv = literalArgv(command, name); }
+  catch (error) {
+    if (error.code !== "CLOUD_HOST_ARGV") throw error;
+    return [];
+  }
+  const tokens = canonicalCloudArgv(cloudTypecheckArgv(argv,read));
   const selected = new Set();
   const take = (token) => {
     if (!token) return;
@@ -91,7 +97,7 @@ export function validationPrerequisites(lanes, { read, files }) {
   const optedIn = optInPath && manifest(read, optInPath)?.provider === recipeProvider;
   const setup = optedIn && bootstrapCommand && readOptional(read, bootstrapCommand.replace(/^\.\//, "")) !== null ? [{ name: "setup:repo-bootstrap", command: bootstrapCommand, prerequisite: true }] : [];
   if (setup.length === 0 && readOptional(read, "pnpm-lock.yaml") !== null) setup.push({ name: "setup:lockfile", command: "pnpm install --frozen-lockfile", prerequisite: true });
-  const targets = new Set(lanes.flatMap(({ command }) => [...lanePackageNames(command, packages, read)]));
+  const targets = new Set(lanes.flatMap(lane => [...lanePackageNames(lane, packages, read)]));
   const visiting = new Set();
   const done = new Set();
   const visit = (name, build) => {

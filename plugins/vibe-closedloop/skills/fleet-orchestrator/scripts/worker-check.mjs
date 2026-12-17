@@ -66,7 +66,7 @@ import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
-const { DEFAULT_WORKER_CHECK_SECONDS, positiveConfig, workerCheckSeconds, WORKER_CHECK_HEARTBEAT, WORKER_CHECK_LOCK } = await vibeCore("lib/fleet-orchestrator/scripts/worker-check-schedule.mjs");
+const { DEFAULT_WORKER_CHECK_SECONDS, positiveConfig, workerCheckSeconds, WORKER_CHECK_HEARTBEAT, WORKER_CHECK_LOCK, WORKER_CHECK_RELEASE, workerCheckHandoff, workerCheckLock } = await vibeCore("lib/fleet-orchestrator/scripts/worker-check-schedule.mjs");
 const { currentProgram, programChats, pruneChatBindings } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
 const { processStartStatus, readProcessStart } = await vibeCore("shared/process-identity.mjs");
 const { machineSlotLockDir } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
@@ -449,14 +449,15 @@ export function programOpen(programDir, env = process.env) {
 /** Takes worker-check.lock for this process; null when a live loop holds it. Returns the release function. */
 export function acquireLoopLock(programDir, { pid = process.pid, identity = readProcessStart(process.pid), status = processStartStatus } = {}) {
   const file = path.join(programDir, WORKER_CHECK_LOCK);
+  const token = randomUUID();
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const fd = openSync(file, "wx");
-      writeFileSync(fd, `${JSON.stringify({ pid, identity, at: new Date().toISOString() })}\n`);
+      writeFileSync(fd, `${JSON.stringify({ pid, identity, release: WORKER_CHECK_RELEASE, script: fileURLToPath(import.meta.url), token, at: new Date().toISOString() })}\n`);
       closeSync(fd);
       return () => {
         try {
-          if (JSON.parse(readFileSync(file, "utf8")).pid === pid) unlinkSync(file);
+          if (workerCheckLock(programDir)?.token === token) unlinkSync(file);
         } catch { /* Already gone or replaced. */ }
       };
     } catch (error) {
@@ -480,12 +481,21 @@ export function acquireLoopLock(programDir, { pid = process.pid, identity = read
  * pass it runs `cleanup`, the worktree and Docker sweep (cleanup-pass.mjs), which only the `loop` command passes: a
  * caller that names none, a test included, sweeps nothing. A failed sweep never fails the pass.
  */
-export async function workerCheckLoop(programDir, { passes = 0, env = process.env, pollMs = POLL_MS, clock = Date.now, cleanup = null } = {}) {
+export async function workerCheckLoop(programDir, { passes = 0, env = process.env, pollMs = POLL_MS, clock = Date.now, cleanup = null, predecessor } = {}) {
+  if (predecessor) {
+    let holder;
+    while ((holder = workerCheckLock(programDir))?.token === predecessor && processStartStatus(holder.pid, holder.identity) === "live") {
+      await sleep(pollMs);
+    }
+    if (holder && (holder.token !== predecessor || readProcessStart(holder.pid))) return 0;
+  }
   const release = acquireLoopLock(programDir);
   if (!release) {
     process.stdout.write(`worker-check: another loop holds ${path.join(programDir, WORKER_CHECK_LOCK)}\n`);
     return 0;
   }
+  const handoff = workerCheckHandoff(programDir, workerCheckLock(programDir)?.token);
+  const replacing = () => handoff && existsSync(handoff);
   const stop = () => { release(); process.exit(143); };
   process.once("SIGTERM", stop);
   process.once("SIGHUP", stop);
@@ -505,7 +515,7 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
         process.stdout.write(`${new Date(clock()).toISOString()} binding prune failed: ${oneLine(failure)}\n`);
       }
     };
-    while (open()) {
+    while (!replacing() && open()) {
       count += 1;
       let error;
       try {
@@ -524,13 +534,14 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
       let seconds = DEFAULT_WORKER_CHECK_SECONDS;
       try { seconds = workerCheckSeconds(programDir); } catch { /* The next pass reports it. */ }
       const due = clock() + seconds * 1000;
-      while (clock() < due && open()) await sleep(Math.min(pollMs, Math.max(0, due - clock())));
+      while (clock() < due && !replacing() && open()) await sleep(Math.min(pollMs, Math.max(0, due - clock())));
     }
     if (!passes || count < passes) pruneBindings(); // The final holder may have exited between scheduled passes.
     return 0;
   } finally {
     process.off("SIGTERM", stop);
     process.off("SIGHUP", stop);
+    if (replacing()) rmSync(handoff, { force: true });
     release();
   }
 }
@@ -579,10 +590,10 @@ async function main(argv) {
   const [command, target, name] = argv;
   const { values } = parseArgs({ args: argv.slice(1), allowPositionals: true, options: {
     now: { type: "string" }, passes: { type: "string" }, filed: { type: "boolean" }, start: { type: "string" }, fixes: { type: "string" },
-    closed: { type: "boolean" }, eta: { type: "string" }, started: { type: "string" },
+    predecessor: { type: "string" }, closed: { type: "boolean" }, eta: { type: "string" }, started: { type: "string" },
   } });
   if (!target) throw new Error("Usage: worker-check.mjs run|loop|ticket|writer|fold <orchDir> ...");
-  if (command === "loop") return workerCheckLoop(path.resolve(target), { passes: countOption(values.passes, "--passes") ?? 0, cleanup: runCleanupPass });
+  if (command === "loop") return workerCheckLoop(path.resolve(target), { passes: countOption(values.passes, "--passes") ?? 0, cleanup: runCleanupPass, predecessor: values.predecessor });
   const { dir } = resolveWorkDir(target);
   if (command === "run") {
     const { findings, error } = await runWorkerCheck(dir, { now: values.now ? Date.parse(values.now) : Date.now() });

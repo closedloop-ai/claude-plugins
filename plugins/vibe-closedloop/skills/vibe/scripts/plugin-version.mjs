@@ -292,14 +292,30 @@ export async function checkVersions({ clis = {}, latestBase = LATEST_BASE, timeo
   return { ...result, missingChanges, updateQuestion: updateQuestion({ ...result, missingChanges }) };
 }
 
+/** Snapshot the marketplace versions the operator saw, with one unambiguous target per plugin. */
+function rolloutTargets(record) {
+  const targets = new Map();
+  for (const { plugins = [] } of record.harnesses ?? []) {
+    for (const { name, latest } of plugins) {
+      if (!VERSION.test(latest ?? "")) continue;
+      if (targets.has(name) && targets.get(name) !== latest) return {};
+      targets.set(name, latest);
+    }
+  }
+  return Object.fromEntries([...targets].sort(([a], [b]) => a.localeCompare(b)));
+}
+
 /**
  * Apply the fleet lead's recorded choice using versions and executable paths found on this host.
  * Each harness is verified or reported separately, including one whose plugin cannot be listed.
  */
-async function updateTarget({ clis, latestBase, timeoutMs, env, home }) {
+async function updateTarget({ clis, latestBase, timeoutMs, env, home, targets }) {
   const fetchText = cachedFetch(fetch, timeoutMs);
   const record = { harnesses: await Promise.all([Harness.Claude, Harness.Codex].map((harness) =>
     checkHarness(harness, clis[harness] ?? findCli(harness, env, home), latestBase, fetchText))) };
+  const mismatch = record.harnesses.flatMap(({ plugins = [] }) => plugins).find(plugin =>
+    (plugin.name === OWN_PLUGIN || plugin.status === VersionStatus.Outdated) && targets[plugin.name] !== plugin.latest);
+  if (mismatch) return { status: "failed", reason: `Approval does not match ${mismatch.name} ${mismatch.latest ?? "(unverified)"}. Recheck the release and record the operator choice.` };
   const result = updatePlugins(record, { clis, env, home });
   const harnesses = record.harnesses.map((entry) => {
     const vibe = entry.plugins?.find((plugin) => plugin.name === OWN_PLUGIN);
@@ -315,7 +331,8 @@ async function updateTarget({ clis, latestBase, timeoutMs, env, home }) {
   });
   const { plugins, restart, commands } = result;
   const codex = await withHookApproval(afterUpdate(record, result, Harness.Codex));
-  return { status: harnesses.every(({ status }) => status !== "not-updated") ? "updated" : "failed",
+  const status = harnesses.some(entry => entry.status === "not-updated") ? "failed" : plugins.length ? "updated" : "current";
+  return { status,
     harnesses, plugins, restart, commands, ...hookApprovalOutput(codex) };
 }
 
@@ -683,12 +700,13 @@ async function main(argv, env, home) {
   const clis = Object.fromEntries([[Harness.Claude, values.claude], [Harness.Codex, values.codex]].filter(([, cli]) => cli));
   const now = new Date();
   if (command === UPDATE_TARGET) {
-    if (!values.state || values.worktree || readJson(path.resolve(values.state))?.choice?.choice !== Choice.Update) {
-      throw new Error("the person has not chosen to update in the supplied fleet record");
+    const approval = values.state && !values.worktree ? readJson(path.resolve(values.state))?.choice : null;
+    if (approval?.choice !== Choice.Update || !VERSION.test(approval?.targets?.[OWN_PLUGIN] ?? "")) {
+      throw new Error("the person has not chosen to update to a recorded release in the supplied fleet record");
     }
-    const result = await updateTarget({ clis, latestBase: values["latest-base"] ?? LATEST_BASE,
+    const result = await updateTarget({ clis, latestBase: values["latest-base"] ?? LATEST_BASE, targets: approval.targets,
       timeoutMs: values["timeout-ms"] ? Number(values["timeout-ms"]) : DEFAULT_TIMEOUT_MS, env, home });
-    return { code: result.status === "updated" ? 0 : 1, output: result };
+    return { code: result.status === "failed" ? 1 : 0, output: result };
   }
   if (command === "pending") {
     return { code: 0, output: markPending(values.conversation ?? conversationId(env), home, now) };
@@ -761,6 +779,13 @@ async function main(argv, env, home) {
     if (record.status === VersionStatus.Outdated && previous?.choice && previous.conversation === conversation && previous.versions === record.versions) {
       record.choice = previous.choice;
     }
+    if (previous?.choice?.choice === Choice.Update && previous.conversation === conversation
+        && previous.choice.targets?.[OWN_PLUGIN]
+        && JSON.stringify(previous.choice.targets) === JSON.stringify(rolloutTargets(record))) {
+      record.choice = previous.choice;
+    } else if (record.choice?.choice === Choice.Update) {
+      delete record.choice;
+    }
     if (previous?.statusShown?.conversation === conversation) {
       record.statusShown = previous.statusShown;
     }
@@ -827,7 +852,7 @@ async function main(argv, env, home) {
     if (record?.status !== VersionStatus.Outdated) {
       throw new Error(`there is nothing to choose: the recorded check is ${record?.status ?? "missing"}; run plugin-version.mjs check first`);
     }
-    const choice = { choice: values.choice, by, at: now.toISOString(), ...(values.choice === Choice.Proceed ? { acceptedWorseResults: true } : {}) };
+    const choice = { choice: values.choice, by, at: now.toISOString(), ...(values.choice === Choice.Proceed ? { acceptedWorseResults: true } : { targets: rolloutTargets(record) }) };
     store.write({ ...record, choice });
     return { code: 0, output: { ok: true, choice, state: store.where } };
   }

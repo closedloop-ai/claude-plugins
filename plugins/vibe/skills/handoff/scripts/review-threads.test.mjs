@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkThreads } from "./review-threads.mjs";
+import { readReviewHistory, suggestedReviewResult } from "../../vibe/scripts/pr-threads.mjs";
+import { DEFERRED_REPLY, takeDeferredReview } from "../../../lib/handoff/scripts/deferred-review.mjs";
+import { git } from "../../../lib/vibe/scripts/session-record.mjs";
+import { checkThreads, deferReviewThread, resolveThreads } from "./review-threads.mjs";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "review-threads.mjs");
 const SHA = "a".repeat(40);
@@ -31,7 +34,7 @@ function workspace(t) {
     return { status: out.status, json: JSON.parse(out.stdout) };
   };
   const calls = () => (existsSync(path.join(dir, "calls.txt")) ? readFileSync(path.join(dir, "calls.txt"), "utf8") : "");
-  return { run, calls };
+  return { dir, run, calls };
 }
 
 test("the CLI resolves a verified fix and human rationale in the same run", (t) => {
@@ -132,4 +135,112 @@ test("a bot finding answered with evidence resolves without the verification req
   const unexplained = checkThreads({ writer: WRITER, threads: [{ ...bot, evidence: "" }] }, [{ threadId: "B1" }]);
   assert.match(unexplained.problems.join(), /evidence/);
   assert.match(checkThreads({ writer: WRITER, threads: [{ ...bot, source: "reviewer" }] }, [{ threadId: "B1" }]).problems.join(), /source must be bot or human/);
+});
+
+function historyFixture() {
+  const next = "b".repeat(40);
+  const time = (day) => `2026-01-0${day}T00:00:00Z`;
+  const open = (id, author, head, day, isResolved = false) => ({
+    id: `T${id}`, isResolved, comments: { nodes: [{ databaseId: id, author, originalCommit: { oid: head },
+      publishedAt: time(day), url: `https://github.com/example/repo/pull/7#discussion_r${id}`, path: "src/example.mjs",
+      originalLine: 10, body: "Check the result.\nAdditional context." }] },
+  });
+  const personal = { login: "fixture-person", __typename: "User" };
+  const bot = { login: "fixture-bot", __typename: "Bot" };
+  const first = open(1, personal, SHA, 1, true);
+  const later = [open(2, personal, next, 2), open(3, bot, next, 2)];
+  const page = (key, nodes, endCursor = null) => JSON.stringify({ data: { repository: { pullRequest: {
+    [key]: { nodes, pageInfo: { hasNextPage: Boolean(endCursor), endCursor } },
+  } } } });
+  return readReviewHistory("example/repo", 7, { run(_command, args) {
+    if (args.some(arg => arg.includes("query=") && arg.includes("reviews(first:"))) {
+      return page("reviews", [{ submittedAt: time(1), commit: { oid: SHA } }, { submittedAt: time(2), commit: { oid: next } }]);
+    }
+    return args.includes("cursor=after-first") ? page("reviewThreads", later) : page("reviewThreads", [first], "after-first");
+  } });
+}
+
+test("the first reviewed head includes resolved threads and both author types defer on a later head", (t) => {
+  const { dir } = workspace(t);
+  git(dir, ["init", "-q"]);
+  const [first, ...later] = historyFixture();
+  assert.equal(first.round, 1);
+  assert.equal(first.resolved, true);
+  const replies = [], resolutions = [];
+  const decisions = later.map(thread => {
+    assert.equal(thread.round, 2);
+    return { threadId: thread.threadId, commentId: thread.commentId, result: suggestedReviewResult(thread) };
+  });
+  const result = resolveThreads({ writer: WRITER, threads: decisions }, later, undefined, id => resolutions.push(id),
+    (decision, resolve) => deferReviewThread({ worktree: dir, ticket: "TASK-5", repo: "example/repo", pr: 7,
+      thread: later.find(thread => thread.threadId === decision.threadId), result: decision,
+      reply: (...args) => replies.push(args), resolve }));
+  const receipts = result.deferred;
+  assert.deepEqual(result.resolved, ["T2", "T3"]);
+  assert.deepEqual(replies, [[2, "Deferred to the next PR."], [3, "Deferred to the next PR."]]);
+  assert.deepEqual(resolutions, ["T2", "T3"]);
+  for (const row of receipts) assert.deepEqual({ ...row, link: row.link.replace(/discussion_r[23]/, "discussion_rX") }, {
+    ticket: "TASK-5", pr: "example/repo#7", link: "https://github.com/example/repo/pull/7#discussion_rX",
+    path: "src/example.mjs", line: 10, summary: "Check the result. Additional context.",
+  });
+  git(dir, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "base"]);
+  const next = path.join(dir, "next");
+  git(dir, ["worktree", "add", "-qb", "next", next]);
+  assert.deepEqual(takeDeferredReview(next, "TASK-6"), []);
+  assert.deepEqual(takeDeferredReview(next, "TASK-5").sort((a, b) => a.link.localeCompare(b.link)), receipts);
+  assert.deepEqual(takeDeferredReview(next, "TASK-5"), []);
+});
+
+test("a confirmed prior deferral is safe to retry", (t) => {
+  const { dir } = workspace(t);
+  git(dir, ["init", "-q"]);
+  const [, row] = historyFixture();
+  const thread = { ...row, resolved: true, ownReply: DEFERRED_REPLY };
+  const args = { worktree: dir, ticket: "TASK-5", repo: "example/repo", pr: 7, thread,
+    result: { threadId: thread.threadId, commentId: thread.commentId },
+    reply: () => assert.fail("a prior reply already exists"), resolve: () => assert.fail("the thread is already resolved") };
+  assert.deepEqual(deferReviewThread(args), deferReviewThread(args));
+  assert.equal(takeDeferredReview(dir, "TASK-5").length, 1);
+});
+
+test("a passing later-round fix already in the worktree can ship and be resolved as fixed", (t) => {
+  const { dir } = workspace(t);
+  git(dir, ["init", "-q"]);
+  const commit = (...args) => git(dir, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", ...args]);
+  const file = path.join(dir, "result.mjs");
+  writeFileSync(file, 'throw new Error("wrong result");\n');
+  git(dir, ["add", "result.mjs"]);
+  commit("-m", "base");
+  const parent = git(dir, ["rev-parse", "HEAD"]);
+  writeFileSync(file, 'process.exitCode = 0;\n');
+  const row = historyFixture()[1];
+  const evidence = { alreadyFixed: true, targetedTestsPassed: spawnSync(process.execPath, [file]).status === 0 };
+  assert.equal(git(dir, ["rev-parse", "HEAD"]), parent);
+  assert.equal(suggestedReviewResult(row, { ...evidence, targetedTestsPassed: false }), "deferred");
+  assert.equal(suggestedReviewResult(row, evidence), "fixed");
+  git(dir, ["add", "result.mjs"]);
+  commit("-m", "tested fix");
+  const repo = path.join(dir, "remote.git");
+  git(dir, ["init", "--bare", "-q", repo]);
+  git(dir, ["push", repo, "HEAD:refs/heads/review-fixes"]);
+  const resolved = [];
+  const thread = fixed(row.threadId, { commentId: row.commentId, fixingCommit: git(dir, ["rev-parse", "HEAD"]) });
+  assert.equal(git(repo, ["rev-parse", "refs/heads/review-fixes"]), thread.fixingCommit);
+  const result = resolveThreads({ writer: WRITER, threads: [thread] }, [row], undefined, id => resolved.push(id));
+  assert.deepEqual(result.resolved, [row.threadId]);
+  assert.deepEqual(resolved, [row.threadId]);
+  assert.notEqual(thread.fixingCommit, parent);
+});
+
+test("the three review entry points prescribe the same author-independent round rule", () => {
+  const paths = [
+    "../references/handoff-pr.md",
+    "../../pr-takeover/SKILL.md",
+    "../../../agents/vibe-environment-worker.md",
+  ];
+  for (const file of paths) {
+    const text = readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.equal(text.split("Fix review threads from the first reviewed head. Defer later rounds unless the fix already passes targeted tests, with or without a commit.").length, 2, file);
+  }
+  assert.equal(DEFERRED_REPLY, "Deferred to the next PR.");
 });

@@ -9,17 +9,13 @@
 // names the test or missing-tests entry pinning flag-off behavior to main.
 // Every unresolved thread from the pull request needs a result.
 // Validation problems prevent all resolution calls.
-// A scheduled review bot posts under a teammate's account and can ask for a fix
-// on one pull request and the opposite on the next (2026-10-24). Its thread
-// (`"source": "bot"`) is fixed only when the finding reproduces and the fix
-// stays contained; otherwise it is answered `reason` with the `evidence` that
-// it does not, and resolved.
+// Deferred replies are recorded for the next session before the thread is resolved.
 //
 // Usage:
-//   review-threads.mjs resolve --results <results.json> --threads <threads.json> [--gh <gh CLI>]
+//   review-threads.mjs resolve --results <results.json> --threads <threads.json> [--gh <gh CLI>] [--worktree <path> --repo OWNER/REPO --pr NUMBER --ticket SLUG]
 //
 // results.json: {"writer": "<writer id>", "threads": [{"threadId", "commentId",
-//   "result": "fixed"|"partial"|"reason", "fixingCommit", "remaining", "reason",
+//   "result": "fixed"|"partial"|"reason"|"deferred", "fixingCommit", "remaining", "reason",
 //   "verification": {"by", "verdict": "verified"|"not-verified", "evidence"},
 //   "flagGated", "flagOffEqualsMain": "test:<path>"|"missing-test:<entry>",
 //   "source": "bot"|"human" (default human), "evidence" for a bot thread answered reason}]}
@@ -32,6 +28,10 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { checkoutBitbucket } from "../../../lib/vibe/scripts/code-host.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { readReviewHistory } from "../../vibe/scripts/pr-threads.mjs";
+import { DEFERRED_REPLY, recordDeferredReview } from "../../../lib/handoff/scripts/deferred-review.mjs";
+import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
+import { git, readSessionRecord, sessionLiveTicket } from "../../../lib/vibe/scripts/session-record.mjs";
 
 const WRITER_ROLE = "vibe-change-worker";
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -51,6 +51,7 @@ export function checkThreads(results, unresolved) {
       problems.push(`a thread result lacks threadId or a numeric commentId: ${JSON.stringify(thread)}`);
       continue;
     }
+    if (thread.result === "deferred") continue;
     const found = problemsFor(thread, writer);
     problems.push(...found.map((problem) => `${id}: ${problem}`));
     if (!found.length) resolve.push(id);
@@ -63,24 +64,43 @@ export function checkThreads(results, unresolved) {
 }
 
 /** Runs the check, then resolves its threads through `gh`; a failed check makes no call at all. */
-export function resolveThreads(results, unresolved, gh = "gh", resolve = null) {
+export function resolveThreads(results, unresolved, gh = "gh", resolve = null, defer = null) {
   const checked = checkThreads(results, unresolved);
   if (!checked.ok) return { ok: false, resolved: [], problems: checked.problems };
   const resolved = [];
+  const deferred = [];
+  const warnings = [];
+  const publish = resolve ?? (id => {
+    const call = spawnSync(gh, ["api", "graphql", "-f", `query=${RESOLVE}`, "-f", `id=${id}`], { encoding: "utf8", timeout: 30_000 });
+    if (call.error || call.status !== 0) throw new Error((call.stderr ?? "").trim().slice(0, 300) || "GitHub could not resolve the thread");
+  });
   for (const id of checked.resolve) {
-    if (resolve) {
-      try { resolve(id); }
-      catch (error) { return { ok: false, resolved, problems: [`${id}: resolve failed: ${error.message}`] }; }
-      resolved.push(id);
-      continue;
-    }
-    const call = spawnSync(gh, ["api", "graphql", "-f", `query=${RESOLVE}`, "-f", `id=${id}`], { encoding: "utf8" });
-    if (call.error || call.status !== 0) {
-      return { ok: false, resolved, problems: [`${id}: resolve failed: ${(call.stderr ?? "").trim().slice(0, 300)}`] };
-    }
+    try { publish(id); }
+    catch (error) { return { ok: false, resolved, problems: [`${id}: resolve failed: ${error.message}`] }; }
     resolved.push(id);
   }
-  return { ok: true, resolved, problems: [] };
+  for (const result of (Array.isArray(results.threads) ? results.threads : []).filter(thread => thread.result === "deferred")) {
+    try {
+      if (!defer) throw new Error("Pass --worktree and --pr to record and reply to the deferred thread.");
+      const saved = defer(result, publish);
+      resolved.push(result.threadId);
+      deferred.push(saved);
+    } catch (error) { warnings.push(`${result.threadId}: deferral unconfirmed. ${error.message}`); }
+  }
+  return { ok: true, resolved, problems: [], ...(deferred.length ? { deferred } : {}), ...(warnings.length ? { warnings } : {}) };
+}
+
+/** Record a later-round comment, post its exact reply once, and resolve the live thread. */
+export function deferReviewThread({ worktree, ticket, repo, pr, thread, result, reply, resolve }) {
+  if (!thread || thread.threadId !== result.threadId || thread.commentId !== result.commentId || !(thread.round > 1)) {
+    throw new Error("Read the live review history to confirm this thread belongs to a later reviewed head.");
+  }
+  const saved = recordDeferredReview(worktree, ticket, `${repo}#${pr}`, thread);
+  if (!saved) throw new Error("Record the ticket for this PR before deferring its thread.");
+  const replied = thread.ownReply === DEFERRED_REPLY;
+  if (!replied) reply(thread.commentId, DEFERRED_REPLY);
+  if (!thread.resolved || !replied) resolve(thread.threadId);
+  return saved;
 }
 
 /** Checks whether a single result has the evidence and disposition needed to resolve its thread. */
@@ -130,15 +150,35 @@ function text(value) {
 function main(argv) {
   const [command, ...rest] = argv;
   if (command !== "resolve") throw new Error("command must be resolve");
-  const { values } = parseArgs({ args: rest, options: { results: { type: "string" }, threads: { type: "string" }, gh: { type: "string" }, worktree: { type: "string" }, pr: { type: "string" } } });
+  const { values } = parseArgs({ args: rest, options: { results: { type: "string" }, threads: { type: "string" }, gh: { type: "string" }, worktree: { type: "string" }, pr: { type: "string" }, repo: { type: "string" }, ticket: { type: "string" } } });
   if (!values.results || !values.threads) throw new Error("--results and --threads are required");
   if (Boolean(values.worktree) !== Boolean(values.pr) || (values.pr && !/^\d+$/.test(values.pr))) {
     throw new Error("Pass --worktree and a numeric --pr together to select the code host");
   }
   const host = values.worktree ? checkoutBitbucket(values.worktree) : null;
   const unresolved = JSON.parse(readFileSync(values.threads, "utf8"));
-  return resolveThreads(JSON.parse(readFileSync(values.results, "utf8")),
-    Array.isArray(unresolved) ? unresolved : unresolved.threads ?? [], values.gh, host ? id => host.resolveThread(values.pr, id) : null);
+  const results = JSON.parse(readFileSync(values.results, "utf8"));
+  const gh = values.gh ?? "gh";
+  let history;
+  const defer = values.worktree && !host ? (result, resolve) => {
+    const repo = values.repo ?? githubRepository(git(values.worktree, ["remote", "get-url", "origin"]));
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo ?? "")) throw new Error("Provide the pull request repository with --repo.");
+    const pr = Number(values.pr);
+    const session = readSessionRecord(values.worktree) ?? {};
+    const ticket = values.ticket ?? sessionLiveTicket(session) ?? session.ticket;
+    history ??= readReviewHistory(repo, pr, { gh });
+    const thread = history.find(row => row.threadId === result.threadId);
+    return deferReviewThread({ worktree: values.worktree, ticket, repo, pr, thread, result, resolve, reply(comment, body) {
+      const endpoint = `repos/${repo}/pulls/${pr}/comments/${comment}/replies`;
+      const call = spawnSync(gh, ["api", "-X", "POST", endpoint, "--input", "-"], {
+        encoding: "utf8", timeout: 30_000, input: JSON.stringify({ body }),
+      });
+      if (call.error || call.status !== 0) throw new Error("GitHub did not confirm the reply. Re-read the thread before retrying.");
+    } });
+  } : null;
+  return resolveThreads(results, Array.isArray(unresolved) ? unresolved : unresolved.threads ?? [], gh,
+    host ? id => host.resolveThread(values.pr, id) : null, defer);
+
 }
 
 if (isEntryPoint(import.meta.url)) {

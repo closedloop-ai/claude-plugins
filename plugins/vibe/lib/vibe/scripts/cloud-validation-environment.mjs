@@ -1,3 +1,4 @@
+import { e2eIdentityMeasurement } from "./cloud-e2e-identity.mjs";
 import { bootstrapCommand, cloudRecipe, recipeProvider, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { capturedJson } from "./captured-json.mjs";
 import { ARTIFACT_MARKER, DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, MACHINE_OUTCOMES, MISSING_RESULT_BRANCH, OUTCOMES_MARKER, PUBLICATION_MARKER, TEST_FAILURES_LABEL, probeFailureLine } from "./cloud-outcome-artifact.mjs";
@@ -110,7 +111,7 @@ export function lastSetupMeasurement(home, pin, accountUuid, environmentId, now 
   if (!pin || pin.environmentId !== environmentId || pin.accountUuid !== accountUuid) return null;
   const record = readProof(home, proofPath(home, pin), now);
   const proof = record && record.environmentId === environmentId && record.accountUuid === accountUuid ? record : null;
-  return proof ? { checks: proof.checks ?? {}, at: proof.at, fresh: now - proof.at <= PROOF_MAX_MS } : null;
+  return proof ? { checks: proof.checks ?? {}, at: proof.at, fresh: now - proof.at <= PROOF_MAX_MS, ...(proof.nodeMajor ? { nodeMajor: proof.nodeMajor } : {}), ...(proof.e2eIdentity ? { e2eIdentity: proof.e2eIdentity } : {}) } : null;
 }
 
 function laneCommands(lane) {
@@ -277,8 +278,24 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
   if (lanes.some((lane) => lane.capabilityProbe || lane.cloudFrozen || (container(lane) && !hostContainer(lane)))) {
     throw new Error("submit frozen-render, containerized or Desktop E2E, or exact-tooling capability probes separately from non-root application lanes");
   }
-  for (const lane of lanes) if (!hostContainer(lane)) routeArgv(lane.command, bootstrapCommand);
   return { tool, affected };
+}
+
+/** Preflight the same literal argv contract as the selected host. Workflow and specialized lanes own their own entry points. */
+export function cloudHostArgvAdvisories(lanes, { managed = false, bootstrap } = {}) {
+  const web = managed && lanes.some(isManagedWebLane);
+  return lanes.flatMap(lane => {
+    if (lane.workflow || lane.cloudFrozen || lane.capabilityProbe || lane.mainSync ||
+        (web && (isManagedWebLane(lane) || lane.containerPnpm))) return [];
+    try {
+      routeArgv(lane.command, managed ? bootstrap : undefined, lane.name);
+      return [];
+    } catch (error) {
+      if (error.code !== "CLOUD_HOST_ARGV") throw error;
+      return [{ code: error.code, found: `${managed ? "Managed" : "Fallback"} runner: ${error.message}`,
+        suggest: "use the managed runner with the committed provider recipe and its pinned runtimeTool" }];
+    }
+  });
 }
 
 /** Recheck live account and exact runtime proof before using a protected lane. */
@@ -311,8 +328,10 @@ export function confirmCloudEnvironment({ home, pin, environmentId, tool, sessio
     && PROOF_KEYS.every((key) => typeof evidence.checks[key] === "boolean");
   const checks = valid ? evidence.checks : Object.fromEntries([...PROOF_KEYS, ...OPTIONAL_PROOF_KEYS].map((key) => [key, false]));
   const failureLine = probeFailureLine(outcome?.stdoutTail, { redact: redactSecrets });
+  const e2eIdentity = valid ? e2eIdentityMeasurement(evidence.e2eIdentity) : null;
   writeAtomic(proofPath(home, pin), { schema: PROOF_SCHEMA, ...pin, tool, sessionId, at: now, checks,
-    ...(failureLine ? { failureLine } : {}) });
+    ...(valid && Number.isSafeInteger(evidence.nodeMajor) && evidence.nodeMajor > 0 ? { nodeMajor: evidence.nodeMajor } : {}),
+    ...(e2eIdentity ? { e2eIdentity } : {}), ...(failureLine ? { failureLine } : {}) });
   return Boolean(valid);
 }
 
@@ -361,9 +380,13 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
         suggest: `GitHub Actions workflow ${step.file}, job ${step.job}, at the validation commit` });
     }
   }
+  let bootstrap;
   if (recipeProvider) {
-    try { read(`${toolingRoot}/provider/provider.json`); }
+    let recipe;
+    try { recipe = read(`${toolingRoot}/provider/provider.json`); }
     catch (error) { fail(`the pinned provider recipe could not be read (${redactSecrets(error.message).slice(0, 220)})`); }
+    try { bootstrap = JSON.parse(recipe)?.data?.recipes?.bootstrap?.command; }
+    catch { /* The preflight cannot attest a bootstrap from an unreadable declaration. */ }
   }
   if (web) {
     for (const name of ["HOST_MANAGED_WEB_PROTOCOL", "HOST_PLAYWRIGHT_REPORT_PROTOCOL"]) {
@@ -376,7 +399,7 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
   }
   const reporterModules = reporter && managedReporter
     ? [...cloudToolModules(["cloud-outcome-writer.mjs"], source).keys()] : undefined;
-  return { batch, modules, reporter: managedReporter, reporterModules,
+  return { batch, modules, reporter: managedReporter, reporterModules, ...(bootstrap ? { bootstrap } : {}),
     ...(ciRuntime ? { ciRuntime } : {}), ...(recoverInterrupted ? { recoverInterrupted } : {}) };
 }
 
@@ -617,6 +640,7 @@ export async function executeCloudValidation({ file, digest, originalRequestDige
       ...(finished.hostSourceSha256 ? { hostSourceSha256: finished.hostSourceSha256 } : {}),
       sessionId: finished.sessionId, wallMs: finished.wallMs, receipt: file, ...(finished.proof ? { proof: finished.proof } : {}),
       ...(warnings.length ? { warnings: [...new Set([...warnings, ...(result.warnings ?? [])])] } : {}), ...(laneWarnings.length ? { laneWarnings } : {}),
+      ...(finished.launchPayload ? { launchPayload: finished.launchPayload } : {}),
       ...(finished.launchRefusals ? { launchRefusals: finished.launchRefusals } : {}) };
   }));
 }
