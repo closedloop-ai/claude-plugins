@@ -4,7 +4,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { actorNetworkEnvironment, stageLaneGitTrust, validationHostActor } from "./cloud-validation-host.mjs";
+import { pathToFileURL } from "node:url";
+import { actorNetworkEnvironment, stageBatchGit, stageLaneGitTrust, validationHostActor } from "./cloud-validation-host.mjs";
 import { batchEdition, batchInstalls, batchTestInvocation, batchTestResult, criterionRevert, partitionPrePrPlan, prePrRequest, runPrePrBatch, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
 
 const commit = "a".repeat(40);
@@ -59,6 +60,31 @@ test("Git upload-pack trust names the host checkout and isolated clone without a
     assert.ok(config.includes(JSON.stringify(directory)));
   }
   assert.ok(!config.includes("*"));
+});
+
+test("a pre-PR batch fetches a pinned release that its shallow host checkout lacks", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "batch-origin-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const upstream = path.join(directory, "upstream");
+  const checkout = path.join(directory, "host");
+  const clone = path.join(directory, "batch");
+  const home = path.join(directory, "home");
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  mkdirSync(home);
+  git(directory, "init", "-q", "--initial-branch=main", upstream);
+  const commit = subject => git(upstream, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", subject);
+  commit("pinned release");
+  const release = git(upstream, "rev-parse", "HEAD");
+  commit("candidate");
+  const head = git(upstream, "rev-parse", "HEAD");
+  git(directory, "clone", "-q", "--depth=1", pathToFileURL(upstream).href, checkout);
+  git(directory, "clone", "-q", "--no-hardlinks", "--no-checkout", checkout, clone);
+  git(clone, "checkout", "-q", "--detach", head);
+  assert.throws(() => git(clone, "rev-parse", "--verify", "--quiet", `${release}^{commit}`));
+  stageBatchGit(home, checkout, clone);
+  git(clone, "fetch", "-q", "--no-tags", "--depth=1", "origin", release);
+  assert.equal(git(clone, "rev-parse", `${release}^{commit}`), release);
+  assert.equal(git(clone, "rev-parse", "HEAD"), head);
 });
 
 test("the Python CI job provides both installs and the Python version", () => {

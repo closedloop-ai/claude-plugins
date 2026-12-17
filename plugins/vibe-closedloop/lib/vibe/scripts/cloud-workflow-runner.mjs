@@ -12,7 +12,7 @@ import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempS
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, HOST_SETUP_WARNING, ownTree, PACKAGE_REPAIR_FILE, pinnedPnpmVersion, prepareActorPnpm, redactUserinfo, runLaneGroup, stageLaneGitTrust, stepGitEnvironment, runsAsScript, stageUvTools, validationHostActor, withoutUserinfo } from "./cloud-validation-host.mjs";
+import { actorCanSearch, actorNetworkEnvironment, cloudHostEnvironment, HOST_NETWORK, HOST_SETUP_WARNING, laneOrigin, ownTree, PACKAGE_REPAIR_FILE, pinnedPnpmVersion, prepareActorPnpm, redactUserinfo, runLaneGroup, stageLaneGitTrust, stepGitEnvironment, runsAsScript, stageUvTools, validationHostActor } from "./cloud-validation-host.mjs";
 
 export const WORKFLOW_NOT_RUN = "CLOUD_WORKFLOW_NOT_RUN";
 // The managed host's per-lane limit, for a job that sets none.
@@ -202,25 +202,6 @@ export function laneCheckout(checkout, commit, target, origin = laneOrigin(check
   if (git(target, ["rev-parse", "HEAD"]).trim() !== commit) refuse("the lane checkout is not the validation commit");
   return { shallow: git(target, ["rev-parse", "--is-shallow-repository"]).trim() !== "false" };
 }
-
-/**
- * The origin a lane clone fetches from: the checkout's own origin, as GitHub's runner fetches from GitHub, so a step
- * fetching a commit the cloud checkout lacks (a shallow clone; cloud run 1: vibe-workers' release fetch failed against
- * the checkout) reaches it. The origin is written only in a form that can carry no credential into the actor's clone: a
- * plain URL after its userinfo is dropped (an ssh name with no password stays, the fetch needs it), `name@host:path`, or a local path (a relative one resolved from the
- * checkout). Any other form, and a checkout with no origin, leaves the checkout as the clone's origin.
- */
-function laneOrigin(checkout) {
-  const named = spawnSync("git", ["config", "--get", "remote.origin.url"], { cwd: checkout, encoding: "utf8" });
-  const url = named.status === 0 ? named.stdout.trim() : "", plain = /^(?:git\+)?ssh:\/\/\w+@/i.test(url) ? url : withoutUserinfo(url);
-  if (PLAIN_REMOTE.test(plain) && !/%(?:25)*(?:40|3f|23)/i.test(plain)) return plain;
-  if (SCP_REMOTE.test(url) || LOCAL_REMOTE.test(url)) return url;
-  return !url || /^(?:\/\/|[^/]+:)/.test(url) ? checkout : path.resolve(checkout, url);
-}
-
-const PLAIN_REMOTE = /^(?:(?:https?|git):\/\/|(?:git\+)?ssh:\/\/(?:\w+@)?)(?:[\w.-]+|\[[\da-f:.]+\])(?::\d+)?\/[^@?#\s]*$/i;
-const SCP_REMOTE = /^[\w.+-]+@[\w.-]+:[^@?#]+$/;
-const LOCAL_REMOTE = /^(?:\/(?!\/)|file:\/\/\/(?!\/)|file:\/\/[\w.-]+\/[^@?#]*$)/i;
 
 /** Use the actual origin default when a cloud checkout omitted its local symbolic ref. */
 export function pullRequestBase(checkout) {

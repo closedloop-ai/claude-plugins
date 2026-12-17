@@ -107,6 +107,26 @@ export function stageLaneGitTrust(home, ...repositories) {
   return trusted;
 }
 
+const PLAIN_REMOTE = /^(?:(?:https?|git):\/\/|(?:git\+)?ssh:\/\/(?:\w+@)?)(?:[\w.-]+|\[[\da-f:.]+\])(?::\d+)?\/[^@?#\s]*$/i;
+const SCP_REMOTE = /^[\w.+-]+@[\w.-]+:[^@?#]+$/;
+const LOCAL_REMOTE = /^(?:\/(?!\/)|file:\/\/\/(?!\/)|file:\/\/[\w.-]+\/[^@?#]*$)/i;
+
+/** Resolve the lane origin without copying credentials from the host checkout. */
+export function laneOrigin(checkout) {
+  const named = spawnSync("git", ["config", "--get", "remote.origin.url"], { cwd: checkout, encoding: "utf8" });
+  const url = named.status === 0 ? named.stdout.trim() : "", plain = /^(?:git\+)?ssh:\/\/\w+@/i.test(url) ? url : withoutUserinfo(url);
+  if (PLAIN_REMOTE.test(plain) && !/%(?:25)*(?:40|3f|23)/i.test(plain)) return plain;
+  if (SCP_REMOTE.test(url) || LOCAL_REMOTE.test(url)) return url;
+  return !url || /^(?:\/\/|[^/]+:)/.test(url) ? checkout : path.resolve(checkout, url);
+}
+
+/** Let a batch fetch fixture commits beyond the host's shallow checkout. */
+export function stageBatchGit(home, checkout, target) {
+  const configured = execFile("git", ["remote", "set-url", "origin", laneOrigin(checkout)], { cwd: target });
+  if (configured.exitCode !== 0) throw new Error("could not set the pre-PR batch clone's origin");
+  stageLaneGitTrust(home, checkout, target);
+}
+
 /**
  * Standard Git and process environment for the dedicated non-root cloud subprocess. pnpm's home is inside the actor's
  * home, so the pinned pnpm that root setup fetches there is the one every actor command finds.
@@ -1639,7 +1659,7 @@ if (runsAsScript(import.meta.url)) {
         if (plan.lanes.some(lane => lane.name === "pre-pr-batch")) {
           const home = path.join(directory, "home");
           mkdirSync(home, { mode: 0o700 });
-          stageLaneGitTrust(home, checkout, target);
+          stageBatchGit(home, checkout, target);
         }
         const results = runCloudHostPlan({ checkout: target, directory, lanes: hostPhaseLanes(plan, "setup"), leaseDirectory: ports, contract, onLane, onWarning, install: plan.install, deadline });
         writeFileSync(setupResults, JSON.stringify(results), { mode: 0o600 });
