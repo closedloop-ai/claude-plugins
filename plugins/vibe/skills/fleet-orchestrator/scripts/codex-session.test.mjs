@@ -64,6 +64,7 @@ test('parseCli rejects bad commands, names and option combinations', () => {
   rejects(['turn', 'state', 'w1', '--prompt-file', 'p', '--sandbox', 'open'], /sandbox must be one of/);
   rejects(['last', 'state', 'w1', '--count', '0'], /count must be a positive integer/);
   rejects(['last', 'state', 'w1', '--count', '1.5'], /count must be a positive integer/);
+  rejects(['last', 'state', 'w1', '--fleet-context', '{"program":"example","remoteHost":"box"}'], /--fleet-context applies to turn, steer and fresh only/);
   rejects(['last', 'state', 'w1', '--bogus'], /Unknown option/);
   rejects(['steer', 'state', 'w1', '--prompt-file', 'p', '--ticket', 'ISS-1'], /--ticket applies to turn and fresh only/);
   rejects(['end', 'state', 'w1'], /end needs --reason stopped\|merged/);
@@ -550,6 +551,23 @@ test('steer targets the active turn and refuses when no turn is running', async 
   const idle = stubClient({ 'thread/read': { thread: { turns: [{ id: 'U1', status: 'completed' }] } } });
   await assert.rejects(run(idle, parseCli(['steer', dir, 'w1', '--prompt-file', promptFile])), /last turn is completed/);
   await assert.rejects(run(idle, parseCli(['steer', dir, 'none', '--prompt-file', promptFile])), /no session none/);
+});
+
+test('steer delivers the fleet delegation guidance to the active turn', async t => {
+  const { dir, promptFile } = workDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(promptFile, 'Delegates: yes\n');
+  saveState(dir, 'w1', { threadId: 'T1', cwd: '/wt', model: 'fixture-lead', turns: [] });
+  const active = stubClient({
+    'thread/read': { thread: { turns: [{ id: 'U2', status: 'inProgress' }] } },
+    'turn/steer': { turnId: 'U2' },
+  });
+  const context = JSON.stringify({
+    program: 'example', remoteHost: 'box', codeModel: 'fixture-code', explorerModel: 'fixture-explorer',
+  });
+  await run(active, parseCli(['steer', dir, 'w1', '--prompt-file', promptFile, '--fleet-context', context]));
+  const steer = active.calls.find(({ method }) => method === 'turn/steer');
+  assert.match(steer.params.input[0].text, /Delegated roles .*code: fixture-code; exploration: fixture-explorer; lead only: fixture-lead/);
 });
 
 test('last prints the monitor status line and the newest agent messages across turns', async (t) => {
