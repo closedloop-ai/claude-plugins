@@ -622,7 +622,7 @@ test('vibe sessions build right after the plan with no plan review', () => {
 
   assert.match(skill, /^2\. There is no plan review\.[^\n]*(?:\n {3}[^\n]*)*\n3\. The writer implements in dependency order and owns integration\./m);
   assert.match(loop, /The plan gets no review: the writer writes it and builds in the same turn/);
-  assert.match(writer, /The plan gets no review: build in the same turn/);
+  assert.match(writer, /The plan gets no review: build\s+in the same turn/);
   assert.doesNotMatch(reviewer, /## Plan mode|PLAN_REVIEW/);
   for (const source of [skill, loop, writer]) {
     assert.doesNotMatch(source, /adversarial plan review|A plan gets exactly one review/);
