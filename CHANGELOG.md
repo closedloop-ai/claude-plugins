@@ -13,7 +13,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - ISS-16048: Report inherited worker assignments and edits made by exploration workers.
 - ISS-16046: Include tests that read changed files by path in targeted checks and explain why each test was selected.
 - ISS-16040: Publish Desktop validation outcomes when a step stops, identify unfinished lanes for retry, and return private output with the receipt.
-- ISS-16041: Use the supported cloud execution command, verify returned changes against the requested commit, and record why the setup probe changes the marketplace test's call sequence.
+- ISS-16041: Use the supported cloud execution command with immediate end of input, record dispatch when the first turn starts, verify returned changes against the requested commit, and account for the setup capability probe in the marketplace fixture.
 
 ### vibe v1.1.174
 

@@ -9,7 +9,7 @@ const thread = "01234567-89ab-cdef-0123-456789abcdef";
 const request = { codexEnvironment: `${thread}~asenvcfg_fixture`, model: "test-model", maxWallMs: 123_000 };
 const help = () => ({ status: 0, stdout: "      --cloud     Run in Cloud" });
 
-test("starts only after a thread event and awaits a successful completion plus the final file", async t => {
+test("records a started turn and awaits a successful completion plus the final file", async t => {
   const cwd = mkdtempSync(path.join(tmpdir(), "codex-cloud-exec-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const receipts = [];
@@ -19,6 +19,8 @@ test("starts only after a thread event and awaits a successful completion plus t
       assert.deepEqual(args.slice(0, 5), ["exec", "--cloud", "--env", request.codexEnvironment, "--json"]);
       assert.deepEqual(receipts, []);
       options.onLine(JSON.stringify({ type: "thread.started", thread_id: thread }));
+      assert.deepEqual(receipts, []);
+      options.onLine('{"type":"turn.started"}');
       assert.equal(receipts[0].taskId, thread);
       assert.equal(receipts[0].status, "running");
       options.onLine('{"type":"turn.completed"}');
@@ -39,7 +41,7 @@ test("missing cloud surface names the version and neither dispatches nor reports
   }), stream: () => assert.fail("unexpected cloud dispatch"), recordDispatch: () => assert.fail("unexpected receipt") }), /codex-cli 0\.174\.0 does not expose/);
   await assert.rejects(startCodex(request, "brief", { cwd, run: help,
     async stream() { return { status: 0 }; }, recordDispatch: () => assert.fail("unexpected receipt"),
-  }), /did not start a thread/);
+  }), /did not start a turn/);
   const failed = await startCodex(request, "brief", { cwd, run: help, async stream(_, options) {
     options.onLine(JSON.stringify({ type: "thread.started", thread_id: thread }));
     options.onLine('{"type":"turn.completed"}');
@@ -48,7 +50,45 @@ test("missing cloud surface names the version and neither dispatches nor reports
   assert.equal(failed.status, "failed");
   const missingCompletion = await startCodex(request, "brief", { cwd, run: help, async stream(_, options) {
     options.onLine(JSON.stringify({ type: "thread.started", thread_id: thread }));
+    options.onLine('{"type":"turn.started"}');
     return { status: 0 };
   } });
   assert.equal(missingCompletion.status, "failed");
+});
+
+test("the spawned CLI sees EOF and an allocated thread without a turn is never reported as started", async t => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "codex-cloud-exec-"));
+  const originalPath = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = originalPath;
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  writeFileSync(path.join(cwd, "codex"), `#!/bin/sh
+if [ "$2" = --help ]; then
+  printf '      --cloud     Run in Cloud\\n'
+  exit 0
+fi
+printf '%s\\n' '{"type":"thread.started","thread_id":"${thread}"}'
+for prompt do :; done
+if [ "$prompt" = hang ]; then
+  printf '%s\\n' 'Waiting without starting a turn' >&2
+  exec sleep 30
+fi
+if IFS= read -r unexpected; then
+  printf '%s\\n' 'Expected EOF on stdin' >&2
+  exit 1
+fi
+printf '%s\\n' '{"type":"turn.started"}' '{"type":"turn.completed"}'
+`, { mode: 0o700 });
+  process.env.PATH = cwd + path.delimiter + originalPath;
+  const receipts = [];
+  const dispatch = { cwd, recordDispatch: receipt => receipts.push(receipt) };
+
+  const completed = await startCodex({ ...request, maxWallMs: 2_000 }, "wait for EOF", dispatch);
+  assert.equal(completed.status, "completed");
+  assert.deepEqual(receipts.map(receipt => receipt.taskId), [thread]);
+
+  receipts.length = 0;
+  await assert.rejects(startCodex({ ...request, maxWallMs: 500 }, "hang", dispatch), /did not start a turn: Waiting without starting a turn/);
+  assert.deepEqual(receipts, []);
 });

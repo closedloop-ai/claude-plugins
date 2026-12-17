@@ -483,7 +483,7 @@ export async function startClaude(request, brief, { remote = remoteTrigger, env 
   return receipt(started);
 }
 
-/** Launch the streaming Cloud CLI, preserving the assigned thread as soon as it exists. */
+/** Launch the streaming Cloud CLI and preserve the thread once its turn starts. */
 export async function startCodex(request, brief, { run = runCommand, stream = run === runCommand ? runCodexCloud : null,
   cwd = request.worktree, recordDispatch = () => {} } = {}) {
   const environment = codexEnvironment(request);
@@ -502,7 +502,7 @@ export async function startCodex(request, brief, { run = runCommand, stream = ru
     const result = stream ? await stream(args, { cwd, timeout, onLine: events.read }) : runCodex(args, { run, cwd, timeout });
     if (!stream) for (const line of result.stdout.split("\n")) events.read(line);
     const outcome = events.result(result.status);
-    if (!outcome.taskId) throw new Error(`Codex cloud did not start a thread: ${redactedLine(firstLine(outcome.failure || result.stderr || result.error?.message || "no thread.started event"))}`);
+    if (!outcome.taskId) throw new Error(`Codex cloud did not start a turn: ${redactedLine(firstLine(outcome.failure || result.stderr || result.error?.message || "no turn.started or turn.completed event"))}`);
     const finalMessage = existsSync(output) && lstatSync(output).size <= 256 * 1024 ? readFileSync(output, "utf8") : outcome.finalMessage;
     return { ...receipt(outcome.taskId), status: outcome.completed ? "completed" : "failed", completionConfirmed: outcome.completed,
       finishedAt: new Date().toISOString(), wallMs: Date.now() - Date.parse(startedAt),

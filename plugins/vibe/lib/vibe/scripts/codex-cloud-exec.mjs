@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
+import { devNull } from "node:os";
 import { createInterface } from "node:readline";
 
 const THREAD = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -13,32 +15,42 @@ export function codexCloudSurface(run, cwd) {
   return { ok: false, detail: `${app} does not expose codex exec --cloud` };
 }
 
-/** The synchronous cloud turn is live only after its actual thread event, and complete only after exit and turn completion. */
+/** A thread can be allocated before its first turn is submitted. Publish only an observed turn. */
 export function codexCloudEvents(onThread = () => {}) {
-  let taskId, completed = false, failure, finalMessage;
+  let threadId, started = false, completed = false, failure, finalMessage;
   return {
     read(line) {
       let parsed;
       try { parsed = JSON.parse(line); } catch { return; }
-      if (parsed.type === "thread.started" && THREAD.test(parsed.thread_id) && !taskId) {
-        taskId = parsed.thread_id;
-        onThread(taskId);
-      } else if (taskId && parsed.type === "turn.completed") {
-        completed = true;
+      if (parsed.type === "thread.started" && THREAD.test(parsed.thread_id) && !threadId) {
+        threadId = parsed.thread_id;
+      } else if (threadId && (parsed.type === "turn.started" || parsed.type === "turn.completed")) {
+        if (!started) {
+          started = true;
+          onThread(threadId);
+        }
+        if (parsed.type === "turn.completed") completed = true;
       } else if (parsed.type === "turn.failed") {
         failure = parsed.error?.message;
-      } else if (taskId && parsed.type === "item.completed" && parsed.item?.type === "agent_message" &&
+      } else if (threadId && parsed.type === "item.completed" && parsed.item?.type === "agent_message" &&
         (parsed.item.phase === undefined || parsed.item.phase === "final_answer")) {
         finalMessage = parsed.item.text;
       }
     },
-    result(status) { return { taskId, completed: status === 0 && completed && !failure, failure, finalMessage }; },
+    result(status) { return { taskId: started ? threadId : undefined, completed: status === 0 && completed && !failure, failure, finalMessage }; },
   };
 }
 
 /** Consume the stream incrementally and keep bounded diagnostics without a tool-content buffer. */
 export async function runCodexCloud(args, { cwd, timeout, onLine }) {
-  const child = spawn("codex", args, { cwd, timeout, stdio: ["ignore", "pipe", "pipe"] });
+  // The CLI reads to EOF even with a positional prompt. Supply the read end of the null device directly.
+  const input = openSync(devNull, "r");
+  let child;
+  try {
+    child = spawn("codex", args, { cwd, timeout, stdio: [input, "pipe", "pipe"] });
+  } finally {
+    closeSync(input);
+  }
   let stderr = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", data => { stderr = (stderr + data).slice(-4096); });
