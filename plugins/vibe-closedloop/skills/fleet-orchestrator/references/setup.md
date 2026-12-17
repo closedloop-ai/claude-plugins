@@ -16,6 +16,8 @@ UX_PRECEDENT=<the established product the team follows for UX precedent>
 
 # Codex model policy, with names from your Codex account
 CODEX_MODEL=<model for each Codex writer thread>
+CODEX_WORKER_MODEL=<code worker model ID>
+CODEX_EXPLORER_MODEL=<explorer model ID>
 CODEX_EFFORT=<the high effort level, not the maximum>
 
 HEAVY_SLOTS=<concurrent heavy checks this machine can take>
@@ -43,7 +45,7 @@ inputs read by `fleet.sh` and `load-check.sh`; only the operator sets them, and
 they are never stored in `config.env`. With either absent, heavy work uses the
 normal load routing and a busy machine is refused.
 
-Session, request and remote state dirs are derived per program. `fleet.sh` uses `CODEX_MODEL` and `CODEX_EFFORT` as `turn` defaults, the slot and load keys, and the `REMOTE_*` keys. Vibe's worker-model policy owns sub-agent models. `MOVE_AT_PERCENT` is yours to compare with each `codex-usage` line.
+Fleet setup derives state directories per program. `fleet.sh` reads these settings when launching. Configure both worker IDs for programs with delegating leads. Unset IDs produce a brief advisory. Compare `MOVE_AT_PERCENT` with `codex-usage`.
 
 `slot-lock.sh heavy` uses `HEAVY_SLOTS` from `$FLEET_HOME/config.env`, otherwise observed slots (minimum one).
 Medium defaults to two slots per host. `--slots N` limits a direct call. View both tiers with

@@ -1,0 +1,90 @@
+import { closeSync, constants, copyFileSync, lstatSync, openSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { hostLaneProgress, INTERRUPTED_LANE, UNSTARTED_LANE } from "./cloud-host-lifecycle.mjs";
+
+export const DESKTOP_STOP = "CLOUD_DESKTOP_STOP";
+// The provider moves a tool call to the background at 600 s. Reserve time to
+// kill the child group, retain streams, and push and verify the result ref.
+export const DESKTOP_WORK_MS = 510_000;
+
+function lastStep(file) {
+  const end = statSync(file).size;
+  const bytes = Buffer.alloc(Math.min(end, 128 * 1024));
+  const fd = openSync(file, "r");
+  try { readSync(fd, bytes, 0, bytes.length, end - bytes.length); }
+  finally { closeSync(fd); }
+  return [...bytes.toString("utf8").matchAll(/^CLOUD_E2E_STEP ([^\r\n]{1,150})$/gm)].at(-1)?.[1];
+}
+
+function copyPlaywrightReport(relative, target) {
+  if (!relative) return;
+  try {
+    const file = path.resolve(relative);
+    if (!file.startsWith(realpathSync(process.cwd()) + path.sep) || realpathSync(file) !== file) return;
+    const info = lstatSync(file);
+    if (info.isFile() && info.size <= 32 * 1024 * 1024) copyFileSync(file, target, constants.COPYFILE_EXCL);
+  } catch { /* The test runner may have stopped before writing the optional report. */ }
+}
+
+/**
+ * Run the already-resolved Desktop workflow and its prerequisites in the reporter's own process lifetime.
+ * A shared deadline leaves time for Git publication before the provider ends its background task.
+ */
+export function runDesktopOutcomes(spec, plan, directory, { run = spawnSync, now = Date.now, emit = console.error, budgetMs = DESKTOP_WORK_MS } = {}) {
+  if (plan.length !== spec.names.length || plan.some((lane, index) =>
+    typeof lane.command !== "string" || lane.name !== spec.names[index])) throw new Error("Desktop lanes differ from the outcome specification");
+  const deadline = now() + budgetMs;
+  let stopped, stop;
+  for (const [index, lane] of plan.entries()) {
+    const base = path.join(directory, String(index));
+    const stdout = openSync(base + ".stdout", "wx", 0o600);
+    const stderr = openSync(base + ".stderr", "wx", 0o600);
+    const started = now();
+    let result;
+    try {
+      const remaining = deadline - started;
+      if (!stopped && remaining > 0) {
+        result = run("timeout", ["--kill-after=10s", `${remaining / 1000}s`, "bash", "-c", lane.command],
+          { stdio: ["ignore", stdout, stderr] });
+      }
+    } finally {
+      closeSync(stdout);
+      closeSync(stderr);
+    }
+    let diagnosis;
+    if (result && (result.error || result.signal || [124, 137, 143].includes(result.status))) {
+      const reason = result.error?.code ?? result.signal ?? (result.status === 124 ? "execution deadline" : `terminated (exit ${result.status})`);
+      const step = lastStep(base + ".stderr") ?? lane.name;
+      stopped = "the previous lane stopped";
+      diagnosis = INTERRUPTED_LANE;
+      stop = { lane: lane.name, step, reason };
+      emit(`${DESKTOP_STOP} ${spec.key} ${JSON.stringify(stop)}`);
+    } else if (!result) {
+      diagnosis = UNSTARTED_LANE;
+    } else if (lane.prerequisite && result.status !== 0) {
+      stopped = `prerequisite ${lane.name} failed`;
+    }
+    const exitCode = diagnosis ? null : result.status;
+    const seconds = Math.ceil((now() - started) / 1000);
+    if (result && exitCode !== 0) copyPlaywrightReport(lane.playwrightReport, base + ".playwright-0.json");
+    writeFileSync(base + ".json", JSON.stringify({ name: lane.name, exitCode, seconds,
+      ...(diagnosis ? { diagnosis, notRun: stopped ?? diagnosis } : {}) }), { mode: 0o600, flag: "wx" });
+    emit(hostLaneProgress(spec.key, index, { exitCode, seconds }));
+  }
+  return stop;
+}
+
+/** Recover only stop markers emitted for this request. */
+export function desktopStop(log, key) {
+  const prefix = `${DESKTOP_STOP} ${key} `;
+  for (const line of String(log ?? "").split("\n").reverse()) {
+    const at = line.indexOf(prefix);
+    if (at < 0) continue;
+    try {
+      const stop = JSON.parse(line.slice(at + prefix.length));
+      if (["lane", "step", "reason"].every(field => typeof stop[field] === "string" && stop[field].length <= 150)) return stop;
+    } catch { /* An incomplete marker supplies no evidence. */ }
+  }
+  return null;
+}

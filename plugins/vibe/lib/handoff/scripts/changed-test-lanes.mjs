@@ -108,7 +108,8 @@ function sourcePathReferences(source) {
   for (let i = 0; i < words.length; i++) {
     const first = words[i];
     let ref = first[2];
-    const inJoin = source.lastIndexOf("join(", first.index) > source.lastIndexOf(")", first.index);
+    const inJoin = Math.max(source.lastIndexOf("join(", first.index), source.lastIndexOf("resolve(", first.index)) >
+      source.lastIndexOf(")", first.index);
     while (i + 1 < words.length) {
       const current = words[i], next = words[i + 1];
       const separator = source.slice(current.index + current[0].length, next.index).trim();
@@ -121,40 +122,108 @@ function sourcePathReferences(source) {
   return refs;
 }
 
+const LOAD_CALL = "readFile(?:Sync)?|readAssembled|skill_split\\.read|createReadStream|open(?:Sync)?|require|import|spawn(?:Sync)?|execFile(?:Sync)?";
+
+function callArguments(source, start) {
+  let depth = 1;
+  const tokens = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|[()]/g;
+  tokens.lastIndex = start;
+  for (let token; (token = tokens.exec(source));) {
+    if (token[1]) continue;
+    depth += token[0] === "(" ? 1 : -1;
+    if (depth === 0) return source.slice(start, token.index);
+  }
+  return "";
+}
+
+/** Limit candidates to loader arguments, including paths stored in a test's local bindings. */
+function loadedPathReferences(source) {
+  const bindings = new Map();
+  for (const [, name, expression] of source.matchAll(/^\s*(?:(?:const|let)\s+)?(\w+)\s*=\s*([^;\n]+)[;\s]*$/gm)) {
+    bindings.set(name, expression);
+  }
+  const localReaders = [...bindings].filter(([, body]) =>
+    new RegExp(`=>\\s*(?:[\\w.]+\\.)?(?:${LOAD_CALL})\\(`).test(body)).map(([name]) => name);
+  const calls = new RegExp(`\\b(?:${[LOAD_CALL, ...localReaders].join("|")})\\s*\\(`, "g");
+  const inputs = [...source.matchAll(calls)].map(match =>
+    [callArguments(source, match.index + match[0].length), match[0].replace(/\s*\($/, "")]);
+  for (const [, receiver] of source.matchAll(/^\s*(?:\w+\s*=\s*)?(.+?)\.(?:read_text|read_bytes)\s*\(/gm)) {
+    inputs.push([receiver]);
+  }
+  const refs = new Set();
+  const visited = new Set();
+  function collect(expression, relativeRoot) {
+    for (const reference of sourcePathReferences(expression)) {
+      refs.add(relativeRoot ? "./" + path.posix.join(relativeRoot, reference) : reference);
+    }
+    const unquoted = expression.replace(SOURCE_PATH_LITERAL, "");
+    for (const [name] of unquoted.matchAll(/\b\w+\b/g)) {
+      if (visited.has(name) || !bindings.has(name)) continue;
+      visited.add(name);
+      collect(bindings.get(name));
+    }
+  }
+  for (const [input, reader] of inputs) {
+    const base = /\b(?:join|resolve)\(\s*(\w+)\s*,\s*\w+\)/.exec(bindings.get(reader) ?? "")?.[1];
+    const relativeRoot = /\b(?:join|resolve)\(\s*import\.meta\.dirname\s*,\s*(['"])([\w./-]+)\1\)/.exec(bindings.get(base) ?? "")?.[2];
+    collect(input, relativeRoot);
+  }
+  return refs;
+}
+
 /** Prefer the test's explicit relative path or project over ambiguous bare filenames. */
-function targetsReference(reference, testFile, knownPaths, changed) {
+function referenceTargets(reference, testFile, knownPaths) {
   const normalized = path.posix.normalize(reference);
   if (reference.startsWith("./") || reference.startsWith("../")) {
-    return changed.has(path.posix.join(path.posix.dirname(testFile), normalized));
+    return [path.posix.join(path.posix.dirname(testFile), normalized)];
   }
   if (normalized.startsWith("plugins/") || normalized.startsWith("tools/") || normalized.startsWith(".github/")) {
-    return changed.has(normalized);
+    return [normalized];
   }
   const candidates = (knownPaths.get(path.posix.basename(normalized)) ?? [])
     .filter(file => file === normalized || file.endsWith("/" + normalized));
   const testDir = path.posix.dirname(testFile);
   const adjacent = candidates.find(file => file === path.posix.join(testDir, normalized));
-  if (adjacent) return changed.has(adjacent);
+  if (adjacent) return [adjacent];
   const project = projectRoot(testFile);
   const scoped = project ? candidates.filter(file => file.startsWith(project + "/")) : [];
-  return (scoped.length ? scoped : candidates).some(file => changed.has(file));
+  return scoped.length ? scoped : candidates;
 }
 
-/** The guard declares sourceFolders and walks them recursively. Use that scope directly from its source. */
-function readsImplementationTree(source, scripts) {
-  if (!source.includes("readdirSync(") || !source.includes("readFileSync(")) return false;
-  const scope = /\bconst sourceFolders\s*=\s*\[([^\]]*)\]/.exec(source)?.[1];
-  return !!scope && sourcePathReferences(scope).some(folder => scripts.some(file => file.startsWith(folder + "/")));
-}
-
-function readsChangedPath(source, testFile, knownPaths, changed, scripts) {
-  if (readsImplementationTree(source, scripts)) return true;
-  if (/^\s*from vibe_contract_text import .*\bagent\b/m.test(source)) {
-    // This helper appends .md under the consuming plugin's agents directory.
-    const agents = [...source.matchAll(/\bagent\(\s*(['"])([\w-]+)\1\s*\)/g)];
-    if (agents.some(([, , name]) => changed.has(projectRoot(testFile) + "/agents/" + name + ".md"))) return true;
+/** Index the changed basenames alongside their unchanged peers for suffix resolution. */
+export function testPathIndex(files, changed) {
+  const names = new Set([...changed].map(file => path.posix.basename(file)));
+  const byName = new Map();
+  for (const file of new Set([...files, ...changed])) {
+    const name = path.posix.basename(file);
+    if (!names.has(name)) continue;
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name).push(file);
   }
-  return sourcePathReferences(source).some(reference => targetsReference(reference, testFile, knownPaths, changed));
+  return byName;
+}
+
+/** Return changed files read or executed by a test, including its declared source-tree scan. */
+export function pathReaderFiles(source, testFile, knownPaths, changed, scripts = [], imports = new Set()) {
+  const paths = new Set();
+  for (const reference of loadedPathReferences(source)) {
+    if (imports.has(reference)) continue;
+    for (const file of referenceTargets(reference, testFile, knownPaths)) {
+      if (changed.has(file)) paths.add(file);
+    }
+  }
+  if (source.includes("readdirSync(") && source.includes("readFileSync(")) {
+    const scope = /\bconst sourceFolders\s*=\s*\[([^\]]*)\]/.exec(source)?.[1];
+    const folders = scope ? sourcePathReferences(scope) : [];
+    for (const file of scripts) if (folders.some(folder => file.startsWith(folder + "/"))) paths.add(file);
+  }
+  if (/^\s*from vibe_contract_text import .*\bagent\b/m.test(source)) {
+    for (const [, , name] of source.matchAll(/\bagent\(\s*(['"])([\w-]+)\1\s*\)/g)) {
+      const file = projectRoot(testFile) + "/agents/" + name + ".md";
+      if (changed.has(file)) paths.add(file);
+    }
+  }
+  return [...paths].sort();
 }
 
 /** Discover named and whole-tree readers from test source at the same comparison head. */
@@ -190,39 +259,37 @@ export function fileReaderTestLanes(worktree, base, head = null) {
       ? readGitInventory(worktree, ["ls-tree", "-r", "--name-only", "-z", head])
       : readGitInventory(worktree, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
     const namesInTree = inventory.split("\0").filter(Boolean);
-    const knownPaths = new Map();
-    for (const file of new Set([...namesInTree, ...changed])) {
-      const basename = path.posix.basename(file);
-      if (!names.has(basename)) continue;
-      if (!knownPaths.has(basename)) knownPaths.set(basename, []);
-      knownPaths.get(basename).push(file);
-    }
-    const files = new Set(grep(head ? [] : ["--untracked"], [...patterns]).filter(file => {
-      if (!SAFE_PATH.test(file)) return false;
+    const knownPaths = testPathIndex(namesInTree, changed);
+    const files = new Map(grep(head ? [] : ["--untracked"], [...patterns]).flatMap(file => {
+      if (!SAFE_PATH.test(file)) return [];
       const local = path.join(worktree, file);
       try {
         const source = head
           ? execFileSync("git", ["-C", worktree, "show", `${head}:${file}`],
             { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 4 * 1024 * 1024, timeout: 30_000 })
           : lstatSync(local).isFile() ? readFileSync(local, "utf8") : "";
-        return readsChangedPath(source, file, knownPaths, changed, scripts);
-      } catch { return false; }
+        const reads = pathReaderFiles(source, file, knownPaths, changed, scripts);
+        return reads.length ? [[file, reads.map(read => `reads path ${read}`)]] : [];
+      } catch { return []; }
     }));
     if ([...byPath.values()].includes(ValidationChange.Test)) {
-      for (const file of namesInTree.filter(file => GENERIC_GUARD.test(file))) files.add(file);
+      for (const file of namesInTree.filter(file => GENERIC_GUARD.test(file))) {
+        if (!files.has(file)) files.set(file, ["test guard for changed tests"]);
+      }
     }
     let resolve;
-    return [...files].sort().flatMap(file => {
+    return [...files.keys()].sort().flatMap(file => {
+      const reasons = files.get(file);
       if (!isCollectedTestFile(file) || !SAFE_PATH.test(file) || isE2ePath(file)) return [];
       const command = file.endsWith(".py") ? "uv run pytest"
         : NODE_PLUGIN_TEST.test(file) ? "node --test" : null;
-      if (command) return [{ name: file, command: `${command} ./${file}` }];
+      if (command) return [{ name: file, command: `${command} ./${file}`, reasons }];
       try {
         resolve ??= testLaneResolver(worktree, head, sessionBinding(worktree));
         const lane = resolve(file, ValidationChange.Test);
-        if (lane) return [lane];
+        if (lane) return [{ ...lane, reasons }];
       } catch { /* Keep conventional Node specs available without a provider recipe. */ }
-      return /\.test\.[cm]js$/.test(file) ? [{ name: file, command: `node --test ./${file}` }] : [];
+      return /\.test\.[cm]js$/.test(file) ? [{ name: file, command: `node --test ./${file}`, reasons }] : [];
     });
   } catch {
     // The repository's ordinary validation lanes still run if discovery is unavailable.

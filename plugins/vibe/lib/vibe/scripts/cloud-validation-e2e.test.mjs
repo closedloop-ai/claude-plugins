@@ -268,8 +268,11 @@ test("ISS-14476 requires the committed cloud E2E harnesses", (t) => {
     assert.throws(() => validateValidationRequest(f.request(argv)), /Cloud E2E lanes|committed file/);
   }
   const brief = validationBrief(f.request(desktop));
-  assert.match(brief, /\(cd 'apps\/desktop' && bash -eo pipefail -c .*xvfb-run -a.*pnpm test:e2e test\/e2e\/approved\.spec\.ts/);
-  assert.ok(brief.includes("fails and creates apps/desktop/playwright-report-e2e/results.json"));
+  const packed = / --desktop ([\w-]+)/.exec(brief)?.[1];
+  assert.ok(packed, "the brief passes the lane to the Desktop supervisor");
+  const lane = JSON.parse(Buffer.from(packed, "base64url").toString("utf8")).find(lane => lane.playwrightReport);
+  assert.match(lane.command, /\(cd 'apps\/desktop' && bash -eo pipefail -c .*xvfb-run -a.*pnpm test:e2e test\/e2e\/approved\.spec\.ts/);
+  assert.equal(lane.playwrightReport, "apps/desktop/playwright-report-e2e/results.json");
 });
 
 test("ISS-14476 refuses missing cloud Docker or displayless capability before invoking the harmless runners", (t) => {

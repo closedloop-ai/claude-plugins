@@ -18,6 +18,8 @@ import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
+import { retainPrivateStream, streamMarkers } from "./cloud-private-streams.mjs";
+import { runDesktopOutcomes } from "./cloud-desktop-outcomes.mjs";
 import { githubRepository } from "./github-remote.mjs";
 import { e2eIdentityEnvironment } from "./cloud-e2e-identity.mjs";
 import {
@@ -309,6 +311,8 @@ export function machineOutcomes(spec, directory) {
     deny("stream directory permissions or owner differ");
   requireOutcomeCapacity(spec.names.length, spec.artifact);
   const records = [];
+  const streams = {};
+  const markers = streamMarkers(spec.streamMarkers);
   const diagnostics = {};
   const failureWindows = {};
   const testFailures = {};
@@ -364,6 +368,11 @@ export function machineOutcomes(spec, directory) {
       streamTests.stdout = retained.tests;
     }
     const laneKey = "lane" + index;
+    if (spec.artifact && spec.probe !== index) {
+      streams[laneKey] = Object.fromEntries(Object.entries(evidence.privateStreams).map(([channel, stream]) => [
+        channel, retainPrivateStream(stream, { markers, secrets: capture ?? secrets, count: spec.names.length }),
+      ]));
+    }
     const playwright = capture ? [0, 1].map(position => playwrightEvidence(path.join(directory, `${index}.playwright-${position}.json`), capture)) : [];
     if (playwright.some(Boolean)) playwrightReports[laneKey] = playwright;
     const failedTests = mergeTestFailures([...Object.values(streamTests), ...playwright], rec.exitCode === null || timedOut);
@@ -393,7 +402,7 @@ export function machineOutcomes(spec, directory) {
   return { encoded: encodeOutcomes({ ...spec, directory: "/tmp/" + path.basename(directory), host: hostname(), lanes }),
     failures: failures || laneFailureLine(records),
     diagnostics: { ...boundedDiagnostics(diagnostics), ...boundedFailureWindows(failureWindows) },
-    testFailures: boundedTestFailures(testFailures), playwrightReports: boundedPlaywrightReports(playwrightReports) };
+    testFailures: boundedTestFailures(testFailures), playwrightReports: boundedPlaywrightReports(playwrightReports), streams };
 }
 /**
  * A new bare repository with no hooks installed (`--template=` copies none) that reads the checkout's objects through
@@ -423,7 +432,7 @@ function hookFreeRepository() {
  * the checkout's own push URL, so no hook of the checkout runs and none is bypassed. The checkout's HEAD, index,
  * working tree and object store stay as they were.
  */
-export function publishOutcomes(artifact, parent, encoded, diagnostics, failures, playwright) {
+export function publishOutcomes(artifact, parent, encoded, diagnostics, failures, playwright, streams = {}, stop) {
   checkOutcomeArtifact({ resultArtifact: artifact }, { required: true });
   const ref = "refs/heads/" + artifact.branch;
   if (git("ls-remote", "--refs", "origin", ref))
@@ -433,7 +442,8 @@ export function publishOutcomes(artifact, parent, encoded, diagnostics, failures
   const reports = boundedPlaywrightReports(playwright);
   const bytes = JSON.stringify({ version: 1, encoded, ...(Object.keys(safe).length ? { diagnostics: safe } : {}),
     ...(Object.keys(tests).length ? { testFailures: tests } : {}),
-    ...(Object.keys(reports).length ? { playwrightReports: reports } : {}) }) + "\n",
+    ...(Object.keys(reports).length ? { playwrightReports: reports } : {}),
+    ...(Object.keys(streams).length ? { streams } : {}), ...(stop ? { stop } : {}) }) + "\n",
     hash = createHash("sha256").update(bytes).digest("hex");
   const url = git("remote", "get-url", "--push", "origin");
   const publisher = hookFreeRepository();
@@ -472,11 +482,20 @@ function outcomeErrorMessage(error, limit) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const spec = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
-    const { encoded, failures, diagnostics, testFailures, playwrightReports } = machineOutcomes(spec, process.argv[3]);
+    let directory = process.argv[3], stop;
+    if (directory === "--desktop") {
+      if (process.env.CLAUDE_CODE_REMOTE !== "true" || process.platform !== "linux" ||
+          git("rev-parse", "HEAD") !== spec.commit ||
+          githubRepository(git("remote", "get-url", "origin"))?.toLowerCase() !== spec.repository.toLowerCase() ||
+          git("status", "--porcelain")) deny("unverified Desktop cloud checkout");
+      directory = mkdtempSync(path.join(realpathSync(tmpdir()), "vibe-lane-results-"));
+      stop = runDesktopOutcomes(spec, JSON.parse(Buffer.from(process.argv[4], "base64url").toString("utf8")), directory);
+    }
+    const { encoded, failures, diagnostics, testFailures, playwrightReports, streams } = machineOutcomes(spec, directory);
     let line = outcomeLine(encoded);
     let publication = "";
     if (spec.artifact) {
-      try { line = publishOutcomes(spec.artifact, spec.commit, encoded, diagnostics, testFailures, playwrightReports); }
+      try { line = publishOutcomes(spec.artifact, spec.commit, encoded, diagnostics, testFailures, playwrightReports, streams, stop); }
       catch (error) {
         publication = `${PUBLICATION_MARKER} ${error.publication ?? "publication-failed"}`;
         // Git's denial category is the diagnostic. Its raw output may contain credentials.

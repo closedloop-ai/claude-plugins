@@ -836,11 +836,15 @@ export function readOutcomeReport(log, request, context, artifactReader) {
       commit: fetched?.commit ?? artifact.commit,
       sha256: fetched?.sha256 ?? artifact.sha256,
     };
-    if (!stored || Object.keys(stored).some((key) => !["diagnostics", "encoded", "playwrightReports", "testFailures", "version"].includes(key)) || stored.version !== 1)
+    if (!stored || Object.keys(stored).some((key) => !["diagnostics", "encoded", "playwrightReports", "testFailures", "version", "streams", "stop"].includes(key)) || stored.version !== 1)
       fail("artifact is not an allowlisted versioned report for " + outcomeArtifactTarget(artifact));
+    if (stored.stop && (!context.names.includes(stored.stop.lane) ||
+      !["step", "reason"].every(key => typeof stored.stop[key] === "string" && stored.stop[key].length <= 150))) {
+      fail("artifact stop does not identify a requested lane and step");
+    }
     encoded = stored.encoded;
     return { ...decodeOutcomes(encoded, context), diagnostics: boundedDiagnostics(stored.diagnostics), failureWindows: boundedFailureWindows(stored.diagnostics),
-      testFailures: boundedTestFailures(stored.testFailures), playwrightReports: boundedPlaywrightReports(stored.playwrightReports), artifact };
+      testFailures: boundedTestFailures(stored.testFailures), playwrightReports: boundedPlaywrightReports(stored.playwrightReports), streams: stored.streams, stop: stored.stop, artifact };
   } else {
     encoded = inlineOutcome(log, context);
     if (!encoded) return null;

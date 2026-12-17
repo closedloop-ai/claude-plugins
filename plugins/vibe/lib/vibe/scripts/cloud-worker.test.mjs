@@ -10,7 +10,7 @@ import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, c
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
 import { machineTestReport, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
-import { MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
+import { encodeOutcomes, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
 import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
 import { runCloudHostPlan } from './cloud-validation-host.mjs';
@@ -150,7 +150,7 @@ test('ISS-14438 a recorded plan and selected phase reach both cloud briefs', (t)
     placement: { codeOnly: true, needsRunningApp: false, localEvidence: [] } };
   const { evidenceSha256 } = recordCloudEvidence(request, { graph, validationCommands: ['node --test widget.test.mjs'],
     validationSources: ['package.json'], plan: { path: 'plan.md', phase: 'Phase 1' } });
-  for (const subject of [request, { ...request, provider: 'codex', codexEnvironment: 'fixture' }]) {
+  for (const subject of [request, { ...request, provider: 'codex', codexEnvironment: '01234567-89ab-cdef-0123-456789abcdef~asenvcfg_fixture' }]) {
     const bound = hydrateCloudRequest({ ...subject, evidenceSha256 });
     const brief = generateBrief(bound, record, rules);
     assert.ok(brief.includes(`Implementation plan (plan.md, SHA-256 ${sha256(text)}):`));
@@ -171,7 +171,7 @@ test('ISS-14438 a recorded plan and selected phase reach both cloud briefs', (t)
   })));
   assert.throws(() => hydrateCloudRequest({ ...request, evidenceSha256: pinnedClaude.evidenceSha256 }), /provider or model differs/);
   assert.equal(hydrateCloudRequest({ ...request, evidenceSha256 }).model, suppliedModel);
-  const codex = { ...withoutModel, provider: 'codex', codexEnvironment: 'fixture' };
+  const codex = { ...withoutModel, provider: 'codex', codexEnvironment: '01234567-89ab-cdef-0123-456789abcdef~asenvcfg_fixture' };
   const pinnedCodex = recordCloudEvidence(codex, source);
   assert.equal(pinnedCodex.model, 'gpt-6.2-sol');
   assert.equal(hydrateCloudRequest({ ...codex, evidenceSha256: pinnedCodex.evidenceSha256 }).model, pinnedCodex.model);
@@ -466,13 +466,44 @@ test('a validate request starts a Claude session bound to the branch and the exa
   assert.equal(JSON.parse(readFileSync(result.receipt, 'utf8')).commit, COMMIT);
 });
 
-test('a final provider success without publication saves an unverified result and partial checkpoints', async (t) => {
+test('validation returns a private stream file when the caller requests local attachments', async (t) => {
+  const worktree = checkout(t);
+  const request = { ...validationRequest(worktree), lanes: [LANES[0]] };
+  const bytes = Buffer.from('the teardown evidence\n');
+  const stdout = { bytes: bytes.length, sha256: sha256(bytes) };
+  const stderr = { bytes: 0, sha256: sha256('') };
+  const encoded = encodeOutcomes({
+    key: sha256(JSON.stringify(request)), commit: request.commit, repository: request.repository, host: 'fixture',
+    directory: '/tmp/vibe-lane-results-abc123',
+    lanes: [{ exitCode: 0, privateStreams: { stdout, stderr } }],
+  });
+  const published = 'b'.repeat(40);
+  const hash = 'c'.repeat(64);
+  const { remote } = fakeRemote(`VIBE_OUTCOME_ARTIFACT ${published}:${hash}`);
+  const result = await validateCommit(request, {
+    home: homeOf(worktree), remote, executor: NO_EXECUTOR, sleep: async () => {}, retainStreams: true, proofGit: () => '',
+    artifactReader: (_request, pointer) => {
+      assert.equal(pointer.commit, published);
+      return { ...pointer, result: { version: 1, encoded, streams: {
+        lane0: { stdout: { sourceBytes: stdout.bytes, sourceSha256: stdout.sha256, sha256: stdout.sha256, data: bytes.toString('base64') } },
+      } } };
+    },
+  });
+  assert.equal(result.passed, true);
+  assert.equal(result.artifact.commit, published);
+  assert.deepEqual(readFileSync(result.lanes[0].streamAttachments.stdout.file), bytes);
+});
+
+for (const stopped of [false, true]) test(`a final provider success without publication saves unverified checkpoints (${stopped ? "Desktop timeout" : "finished lanes"})`, async (t) => {
   const worktree = checkout(t);
   const request = validationRequest(worktree);
   const key = createHash('sha256').update(JSON.stringify(request)).digest('hex');
   const log = [
-    `[2026-12-10T02:32:35Z] tool_result: CLOUD_HOST_LANE_FINISHED ${key} 0 1 391`,
-    `[2026-12-10T02:42:35Z] tool_result: CLOUD_HOST_LANE_FINISHED ${key} 1 1 588`,
+    `[2026-12-10T02:32:35Z] tool_result: CLOUD_HOST_LANE_FINISHED ${key} 0 ${stopped ? 0 : 1} 391`,
+    ...(stopped ? [
+      `[2026-12-10T02:42:35Z] tool_result: CLOUD_DESKTOP_STOP ${key} {"lane":"pytest","step":"Run Electron e2e","reason":"execution deadline"}`,
+      `[2026-12-10T02:42:35Z] tool_result: CLOUD_HOST_LANE_FINISHED ${key} 1 unrun 510`,
+    ] : [`[2026-12-10T02:42:35Z] tool_result: CLOUD_HOST_LANE_FINISHED ${key} 1 1 588`]),
     '[2026-12-10T03:02:35Z] result: success is_error=false turns=12 duration=3289s: The lane runner was stopped at the 30-minute background limit before it finished, so there is no result record.',
   ].join('\n');
   const { remote } = fakeRemote(log);
@@ -484,7 +515,14 @@ test('a final provider success without publication saves an unverified result an
   assert.equal(result.missingPublication, true);
   assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", /requires machine outcome evidence/, /rerun the missing validation/);
   const receipt = JSON.parse(readFileSync(path.join(worktree, '.git', validationReceiptName(request.commit, key)), 'utf8'));
-  assert.deepEqual(receipt.laneProgress.map(({ name, exitCode, seconds }) => [name, exitCode, seconds]), [['node', 1, 391], ['pytest', 1, 588]]);
+  assert.deepEqual(receipt.laneProgress.map(({ name, exitCode, seconds }) => [name, exitCode, seconds]),
+    stopped ? [['node', 0, 391], ['pytest', null, 510]] : [['node', 1, 391], ['pytest', 1, 588]]);
+  if (stopped) {
+    assert.deepEqual(result.knownLanes, [{ name: "node", exitCode: 0 }]);
+    assert.deepEqual(result.retryLanes, ["pytest"]);
+    assert.deepEqual(result.lanes.map(({ name, exitCode }) => [name, exitCode]), [["node", 0], ["pytest", null]]);
+    assert.equal(result.stop.step, "Run Electron e2e");
+  }
   assert.deepEqual(receipt.validationReport.laneProgress, receipt.laneProgress);
   assert.equal(receipt.validationReport.verification, "unverified");
 });
@@ -769,8 +807,7 @@ test('poll replaces a Claude result branch that was published without a commit',
 
 test('provider-reported Codex and Claude follow-up failures retain their diagnostic', (t) => {
   const worktree = checkout(t);
-  const state = codexStatus('task_fixture', { cwd: worktree,
-    run: () => ({ status: 1, stdout: 'status: failed\nfatal: checkout failed', stderr: '' }) });
+  const state = codexStatus({ status: 'failed', failureDetail: 'fatal: checkout failed' });
   assert.deepEqual(state, { status: 'failed', detail: 'fatal: checkout failed' });
   const credential = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
   assert.throws(() => followupClaude('session-fixture', 'Retry', { cwd: worktree,
@@ -987,7 +1024,7 @@ test('implementation dispatch shares the resolved default branch between the bri
     criteria: [{ id: 'AC-1', source: 'ISS-13804 v2', text: 'Dispatch autonomously.' }],
     graph: { ownership: 'owner', collisions: 'none', blastRadius: 'tests' },
     validationCommands: ['node --test plugins/x.test.mjs'], connectorAllowlist: [], claudeEnvironment: 'env_01TestRequest',
-    repository: 'closedloop-ai/claude-plugins', codexEnvironment: 'claude-plugins',
+    repository: 'closedloop-ai/claude-plugins', codexEnvironment: '01234567-89ab-cdef-0123-456789abcdef~asenvcfg_fixture',
   };
   const record = { summary: 'x', branch: 'vibe/x', operator: { name: 'Test Operator', email: 'operator@example.test' } };
   assert.match(generateBrief(request, record), /Base: master\./);
@@ -1007,16 +1044,20 @@ test('implementation dispatch shares the resolved default branch between the bri
   assert.equal(recorded.taskId, 'run_1');
   assert.deepEqual(calls[0].payload.body.job_config.ccr.session_context.sources, [{ git_repository: { url: 'https://github.com/closedloop-ai/claude-plugins' } }]);
   const codexCalls = [];
-  const run = (command, args) => { codexCalls.push([command, ...args]); return { status: 0, stdout: 'Task ID: task_abc', stderr: '' }; };
-  const codex = { ...request, provider: 'codex', model: 'gpt-6-sol' };
-  startCodex(codex, generateBrief(codex, record), { cwd: worktree, run });
-  assert.deepEqual(codexCalls[0].slice(0, 7), ['codex', 'cloud', 'exec', '--env', 'claude-plugins', '--branch', 'master']);
-  git(worktree, ['config', 'vibe.baseRef', 'origin/trunk'], worktree);
-  startCodex(codex, generateBrief(codex, record), { cwd: worktree, run });
-  assert.equal(codexCalls[1][6], 'trunk');
-  assert.match(codexCalls[1].at(-1), /Base: trunk\./);
-  assert.match(codexCalls[1].at(-1), /Return the changes in the Codex task diff\. Do not push a Git branch/);
-  assert.doesNotMatch(codexCalls[1].at(-1), /Cloud result branch:/);
+  const run = (command, args) => {
+    codexCalls.push([command, ...args]);
+    return { status: 0, stderr: '', stdout: args.includes('--help') ? '      --cloud' :
+      '{"type":"thread.started","thread_id":"01234567-89ab-cdef-0123-456789abcdef"}\n{"type":"turn.completed"}' };
+  };
+  const codex = { ...request, provider: 'codex', model: 'gpt-6-sol', baseCommit: 'a'.repeat(40), baseBranch: 'master' };
+  await startCodex(codex, generateBrief(codex, record), { cwd: worktree, run });
+  assert.deepEqual(codexCalls[1].slice(0, 6), ['codex', 'exec', '--cloud', '--env', request.codexEnvironment, '--json']);
+  const trunk = { ...codex, baseBranch: 'trunk' };
+  await startCodex(trunk, generateBrief(trunk, record), { cwd: worktree, run });
+  assert.match(codexCalls[3].at(-1), /Base: trunk\./);
+  assert.ok(codexCalls[3].at(-1).includes(codex.baseCommit));
+  assert.match(codexCalls[3].at(-1), /Cloud result branch:/);
+  assert.ok(!codexCalls[3].includes('--branch'));
 });
 
 test('a real condensed run log reaches the parser: the header line, then the log, with the result folded into the final message', async (t) => {

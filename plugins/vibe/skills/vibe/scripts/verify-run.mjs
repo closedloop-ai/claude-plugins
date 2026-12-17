@@ -346,14 +346,15 @@ export function createVerifyRun({
     for (const entry of entries) {
       const command = typeof entry?.command === "string" ? entry.command.trim() : "";
       const key = entry?.argv ? JSON.stringify(entry.argv) : command || `no-command:${entry?.file}`;
-      const group = byCommand.get(key) ?? { command, argv: entry?.argv, files: [], tests: new Set(), selectors: new Set() };
+      const group = byCommand.get(key) ?? { command, argv: entry?.argv, files: [], tests: new Set(), selectors: new Set(), selectionReasons: new Set() };
       group.files.push(entry?.file);
       for (const test of entry?.tests ?? []) group.tests.add(test);
       if (entry?.selector) group.selectors.add(entry.selector);
+      if (entry?.selectionReason ?? entry?.file) group.selectionReasons.add(entry.selectionReason ?? `imports ${entry.file}`);
       byCommand.set(key, group);
     }
     return [...byCommand.values()].map((group) => {
-      const base = { name: `tests: ${group.command || group.files.join(", ")}`, required: false, files: group.files, tests: [...group.tests], selectors: [...group.selectors] };
+      const base = { name: `tests: ${group.command || group.files.join(", ")}`, required: false, files: group.files, tests: [...group.tests], selectors: [...group.selectors], selectionReasons: [...group.selectionReasons] };
       if (!group.command) return { ...base, command: null, status: Status.NotRun, owner: "verify-worker", reason: "the selection named no command to run its tests" };
       const [command, ...args] = group.argv ?? group.command.split(/\s+/);
       const result = bounded(TIME_LIMITS.tests, command, args, worktree);
@@ -417,7 +418,7 @@ export function createVerifyRun({
     for (const [file, readers] of fileReaderTests(worktree, changed, files, read)) {
       for (const { test, node } of readers) {
         if (covered.has(test)) continue;
-        entries.push({ file, tests: [test], selector: "file-reader",
+        entries.push({ file, tests: [test], selector: "file-reader", selectionReason: `reads path ${file}`,
           ...(node && !isE2ePath(test) ? { command: `node --test ${test}`, argv: [process.execPath, "--test", `./${test}`] } : {}) });
       }
     }

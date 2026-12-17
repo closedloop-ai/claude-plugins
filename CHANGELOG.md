@@ -4,6 +4,17 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.175
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 8 words shorter than v1.1.174. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16048: Report inherited worker assignments and edits made by exploration workers.
+- ISS-16046: Include tests that read changed files by path in targeted checks and explain why each test was selected.
+- ISS-16040: Publish Desktop validation outcomes when a step stops, identify unfinished lanes for retry, and return private output with the receipt.
+- ISS-16041: Use the supported cloud execution command and verify returned changes against the requested commit.
+
 ### vibe v1.1.174
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 72 words shorter than v1.1.173. The count excludes the generated edition.

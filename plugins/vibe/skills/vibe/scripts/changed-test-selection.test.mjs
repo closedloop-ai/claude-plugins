@@ -158,8 +158,8 @@ test("pre-PR adds instruction readers from the test sources, plus guards for cha
   const scan = "plugins/sample/tools/test_vibe_generic_scan.py";
   const files = {
     [doc]: "old instruction\n", [other]: "unrelated instruction\n",
-    [python]: 'source = "instructions.md"\n',
-    [node]: 'const source = "instructions.md";\n',
+    [python]: 'from pathlib import Path\nsource = Path("instructions.md").read_text()\n',
+    [node]: 'import {readFileSync} from "node:fs";\nconst source = readFileSync("instructions.md", "utf8");\n',
     [generic]: "export {};\n", [scan]: "def test_scan(): pass\n",
   };
   for (const [file, body] of Object.entries(files)) {
@@ -174,6 +174,7 @@ test("pre-PR adds instruction readers from the test sources, plus guards for cha
   let output = check();
   assert.match(output, /MISSING-LANE uv run pytest .\/plugins\/sample\/tools\/test_contract\.py:/);
   assert.match(output, /MISSING-LANE node --test .\/plugins\/sample\/scripts\/contract\.test\.mjs:/);
+  assert.ok(output.includes(`SELECTED-TEST ${node} (reads path ${doc})`));
   assert.match(output, /^MISSING-LANE pnpm test:ci:/m);
   assert.doesNotMatch(output, /MISSING-LANE .*generic\.test\.mjs|MISSING-LANE .*test_vibe_generic_scan\.py/);
   fixture.write(node, "export {};\n");
@@ -208,7 +209,7 @@ test("reader discovery resolves agent helper calls and distinguishes skill files
   const sources = {
     [fleet]: "fleet\n", [handoff]: "handoff\n", [agent]: "agent\n",
     [ws8]: readFileSync(new URL("../../../tools/python/test_vibe_ws8_load_contract.py", import.meta.url), "utf8"),
-    [fleetReader]: 'SKILL = PLUGIN_ROOT / "skills" / "fleet-orchestrator" / "SKILL.md"\n',
+    [fleetReader]: 'import skill_split\nSKILL = PLUGIN_ROOT / "skills" / "fleet-orchestrator" / "SKILL.md"\ntext = skill_split.read(SKILL)\n',
   };
   for (const [file, text] of Object.entries(sources)) {
     mkdirSync(path.join(fixture.worktree, path.dirname(file)), { recursive: true });

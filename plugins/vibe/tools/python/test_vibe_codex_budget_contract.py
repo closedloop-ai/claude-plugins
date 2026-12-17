@@ -35,12 +35,14 @@ WHOLE_STORYBOOK_SUITE = re.compile(r"`pnpm --filter storybook test`(?! suite)")
 
 def test_cloud_eval_rule_states_runtime_and_evidence_boundaries() -> None:
     required = (
-        "codex cloud exec --env claude-plugins --branch <branch>",
+        'codex exec --cloud --env <full published environment config ID> --json -o <result file> "<brief>" </dev/null',
+        "pin the pushed commit",
         "plugins/vibe/evals/codex/run.py",
         "results.json",
         "failed-run rollouts",
-        "never `auth.json`",
-        "codex cloud diff",
+        "excluding `auth.json`",
+        "fresh result branch",
+        "Verify the result branch against the pinned commit before importing",
         "Everything inside that task is Codex",
         "Claude evals run in a Claude cloud session",
         "Never mix runtimes",
@@ -53,6 +55,8 @@ def test_cloud_eval_rule_states_runtime_and_evidence_boundaries() -> None:
     text = (REPO_ROOT / "AGENTS.md").read_text()
     for phrase in required:
         assert phrase in text, f"AGENTS.md: {phrase}"
+    assert "codex cloud exec" not in text
+    assert "codex cloud diff" not in text
 
 
 def harness_notes() -> str:

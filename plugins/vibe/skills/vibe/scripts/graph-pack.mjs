@@ -22,6 +22,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { escapeRegExp, IMPORT_SPECIFIER, resolveImport, SOURCE_FILE } from "../../handoff/scripts/source-imports.mjs";
+import { pathReaderFiles, testPathIndex } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
 import { isCollectedTestFile, isTestFile } from "./test-files.mjs";
 import { execCommand } from "./ws3-exec.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -72,13 +73,16 @@ export function fileReadDependencies(test, text) {
 /** Map changed paths to collected tests that read them without importing them. */
 export function fileReaderTests(worktree, files, tracked, read = (file) => readFileSync(file, "utf8")) {
   const byFile = new Map(files.map(file => [file, []]));
+  const changed = new Set(files);
+  const pathIndex = testPathIndex(tracked, changed);
   for (const test of [...tracked].filter(isCollectedTestFile).sort()) {
     let text;
     try { text = read(path.join(worktree, test)); } catch { continue; }
     const dependencies = fileReadDependencies(test, text);
+    const named = new Set(pathReaderFiles(text, test, pathIndex, changed));
     for (const [file, matches] of byFile) {
-      if (test !== file && dependencies.some(({ target, directory }) =>
-        file === target || (directory && (target === "." || file.startsWith(`${target}/`))))) {
+      if (test !== file && (named.has(file) || dependencies.some(({ target, directory }) =>
+        file === target || (directory && (target === "." || file.startsWith(`${target}/`)))))) {
         matches.push({ test, node: /\bfrom\s+['"]node:test['"]|\brequire\(\s*['"]node:test['"]\s*\)/.test(text) });
       }
     }

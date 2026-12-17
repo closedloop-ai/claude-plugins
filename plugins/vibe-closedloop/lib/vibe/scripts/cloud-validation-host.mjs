@@ -1371,12 +1371,12 @@ const TOOL_ROOT = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/;
  * cut the plan's last brace). Its shape is outcomeSpec's in cloud-outcome-instruction.mjs, which the host runner does not import; a test holds the two equal.
  */
 export function hostOutcomeSpec(plan, contract) {
-  const { key, repository, probe, frozen, artifact } = plan.reporter;
+  const { key, repository, probe, frozen, artifact, streamMarkers } = plan.reporter;
   const identity = Object.fromEntries(plan.lanes.flatMap((lane, index) => {
     const keys = hostE2eIdentityKeys(lane, contract);
     return keys.length ? [[index, keys]] : [];
   }));
-  return { key, commit: plan.commit, repository, names: plan.lanes.map((lane) => lane.name), combined: [], probe, frozen, artifact,
+  return { key, commit: plan.commit, repository, names: plan.lanes.map((lane) => lane.name), combined: [], probe, frozen, artifact, ...(streamMarkers ? { streamMarkers } : {}),
     ...(Object.keys(identity).length ? { identity } : {}) };
 }
 

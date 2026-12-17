@@ -36,6 +36,7 @@ import { briefProviderProblem, briefTicket, briefWithProviderLine, launchCwd, re
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { requireWorkerStop } from "./incident.mjs";
+import { leadWorkerBrief } from "./lead-worker-advisory.mjs";
 import { reloadBlockers } from "./codex-session-reload-blockers.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 export { reloadBlockers };
@@ -156,11 +157,11 @@ export function parseCli(argv) {
 
 /** Accept only identifiers from the program binding. Shell credentials and arbitrary brief text do not belong here. */
 function parseFleetContext(value) {
-  const { program, remoteHost } = JSON.parse(value) ?? {};
+  const { program, remoteHost, codeModel, explorerModel } = JSON.parse(value) ?? {};
   if (typeof program !== 'string' || !NAME_PATTERN.test(program) || typeof remoteHost !== 'string' || !/^[A-Za-z0-9._:\[\]-]*$/.test(remoteHost)) {
     throw new Error('invalid fleet program or configured remote host');
   }
-  return { program, remoteHost };
+  return { program, remoteHost, codeModel, explorerModel };
 }
 
 export function statePath(stateDir, name) {
@@ -1007,6 +1008,12 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   }
   const promptFile = resolve(options.promptFile);
   if (options.command === 'turn') nextState(saved, options); // validate identity/options before queue persistence
+  if (options.fleetContext && !isSkillReload(prompt)) {
+    const delegation = leadWorkerBrief(prompt, { ...options.fleetContext, leadModel: options.model ?? saved?.model });
+    if (delegation.problems.length) adviseBrief(options, dependencies, 'LEAD_WORKER_MODELS', delegation.problems.join('; '),
+      'name both configured worker IDs in the brief and pass an explicit model on every spawn');
+    prompt = delegation.brief;
+  }
   let plan;
   if (options.fleetContext && (options.command === 'turn' || fresh) && !isSkillReload(prompt)) {
     const worktree = saved?.cwd ?? options.cwd;

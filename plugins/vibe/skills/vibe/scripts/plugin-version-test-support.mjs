@@ -105,7 +105,12 @@ const refresh = (name) => {
   else if (!p && s.refreshed && !s.stuck && s.main[name]) s.installed.push({ name, version: s.main[name] });
 };
 const localVersion = (name) => JSON.parse(fs.readFileSync(s.root + "/plugins/" + name + "/.codex-plugin/plugin.json", "utf8")).version;
-if (line === "plugin list --json") {
+if (line === "exec --help" && kind === "codex") {
+  if (s.noCloud) { save(); process.exit(2); }
+  process.stdout.write("Options:\\n      --cloud  Run in a cloud environment\\n");
+} else if (line === "--version" && kind === "codex") {
+  process.stdout.write("codex-cli 0.174.0\\n");
+} else if (line === "plugin list --json") {
   if (kind === "claude") process.stdout.write(JSON.stringify(s.installed.map((p) => ({ id: p.name + "@" + (p.market ?? "closedloop-ai"), version: p.version, scope: "user", enabled: p.enabled !== false }))));
   else process.stdout.write(JSON.stringify({ installed: s.installed.map((p) => ({ pluginId: p.name + "@" + (p.market ?? "closedloop-ai"), name: p.name, marketplaceName: p.market ?? "closedloop-ai", version: p.version, installed: true, enabled: p.enabled !== false, marketplaceSource: s.root ? { sourceType: "local", source: s.root } : { sourceType: "git", source: "https://example.invalid/claude-plugins.git" } })), available: [] }));
 } else if (line === "plugin marketplace update closedloop-ai" || line === "plugin marketplace upgrade closedloop-ai") {

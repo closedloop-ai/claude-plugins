@@ -10,7 +10,7 @@ const { writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.m
 
 export const cloudRequest = (worktree = '/tmp/vibe-example') => ({
   worktree, ticket: 'ISS-13804', provider: 'codex', model: 'gpt-6-sol', reservedVersion: '1.1.61', branch: 'codex-cloud/iss-13804-cloud',
-  repository: 'acme/widgets', codexEnvironment: 'widgets-env',
+  repository: 'acme/widgets', codexEnvironment: '01234567-89ab-cdef-0123-456789abcdef~asenvcfg_widgets',
   placement: { codeOnly: true, needsRunningApp: false, localEvidence: [] },
   criteria: [{ id: 'AC-1', source: 'ISS-13804 v2', text: 'Dispatch autonomously.' }],
   graph: { ownership: 'dispatch-route.mjs owns routing', collisions: 'No active duplicate', blastRadius: 'fleet skill and tests' },
@@ -62,7 +62,8 @@ export function sourcedCloudRequest(worktree) {
 export function completedReceipt(request, gitDir, taskId, extras = {}) {
   const dispatchIdentity = { ...hydrateCloudRequest(request, { requireCurrentSource: false }) };
   delete dispatchIdentity.reservedVersion;
-  const receipt = { provider: request.provider, taskId, status: 'completed', requestDigest: createHash('sha256').update(JSON.stringify(dispatchIdentity)).digest('hex'), ...extras };
+  const receipt = { provider: request.provider, taskId, status: 'completed',
+    ...(request.provider === 'codex' ? { baseCommit: gitFixtureResult(request.worktree, 'rev-parse', 'HEAD').stdout.trim(), completionConfirmed: true } : {}), requestDigest: createHash('sha256').update(JSON.stringify(dispatchIdentity)).digest('hex'), ...extras };
   writeFileSync(path.join(gitDir, 'cloud-worker-iss-13804.json'), `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
   return receipt;
 }

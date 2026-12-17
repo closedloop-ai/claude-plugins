@@ -6,8 +6,8 @@ Moved out of `../SKILL.md`, which says when to read it; later edits to that text
 - Codex: invoke as `$vibe`. Workers are this plugin's agents in `agents/`
   (`../../agents/<name>.md` from this file). Codex cannot load them as
   registered agents, so spawn a subagent with the file's body as its
-  instructions plus the inputs below, and set the spawn's `model` and
-  `reasoning_effort` to what `node scripts/worker-model.mjs codex <name>`
+  instructions plus the inputs below, and set every spawn's `model` and
+  `reasoning_effort` explicitly. Without `model`, `spawn_agent` runs the parent's model. Use what `node scripts/worker-model.mjs codex <name>`
   prints: by default explorers (requirements, backend, primitive and Storybook
   advice, the handoff summary) run on `gpt-5.6-terra`, every other role on
   `gpt-6.2-sol`, all at `high`. When the running Codex does not list that

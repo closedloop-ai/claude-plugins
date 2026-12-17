@@ -78,8 +78,8 @@ export function installInstruction(request) {
 /** Codex cloud runs only in a Codex environment configured for the repository; none is assumed. */
 export function codexEnvironment(request) {
   const environment = request.codexEnvironment;
-  if (typeof environment !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(environment)) {
-    throw cloudSetupError(CloudRepoError.CodexEnvMissing, `Codex cloud needs a Codex environment configured for ${request.repository ?? "this repository"}. Fix: name it as "codexEnvironment" in the request, or use provider claude.`);
+  if (typeof environment !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}~asenvcfg_[A-Za-z0-9_-]+$/i.test(environment)) {
+    throw cloudSetupError(CloudRepoError.CodexEnvMissing, `Codex cloud needs a Codex environment configured for ${request.repository ?? "this repository"}. Set "codexEnvironment" to the full <uuid>~asenvcfg_… config ID from the environment settings URL.`);
   }
   return environment;
 }
