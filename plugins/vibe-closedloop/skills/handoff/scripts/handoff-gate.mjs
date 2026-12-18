@@ -34,6 +34,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { bodyCriteriaIds } from "./criteria-list.mjs";
 import { reusableReviewRoles } from "./review-impact.mjs";
+import { withRecordedExpectationSources } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
 import { comparisonStoryReader, STORY_MODULE, validationDiff, ValidationChange } from "../../../lib/vibe/scripts/validation-diff.mjs";
 
 const { sameSource, sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
@@ -226,7 +227,13 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   const session = readSessionRecord(worktree);
   if (session?.prBodyStale) throw new Error(`PR body is stale after a scope change (${session.prBodyStale.reason}); refresh it with env-ctl pr-update before recording readiness`);
   const source = sourceIdentity(worktree);
-  const bodyEvidence = readPrBodyEvidence(body);
+  let bodyEvidence = readPrBodyEvidence(body);
+  const bodyWithSources = withRecordedExpectationSources(worktree, { base: targets.base.oid, head: source.head, body: bodyEvidence.text });
+  if (bodyWithSources !== bodyEvidence.text) {
+    if (evidenceFingerprint(body).sha256 !== bodyEvidence.fingerprint.sha256) throw new Error("PR body changed while recording expectation citations");
+    writeFileSync(bodyEvidence.fingerprint.path, bodyWithSources);
+    bodyEvidence = readPrBodyEvidence(body);
+  }
   const bodyText = bodyEvidence.text;
   const binding = sessionBinding(worktree);
   const allowDiffRuleOverride = overriddenChecks(bodyText, binding).has(OVERRIDE_CHECKS.HandoffGate);
@@ -369,7 +376,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
       ...(inventory?.unexplainedLockfileEntries ?? []), ...(inventory?.trackedLocalPlans ?? []),
       ...(inventory?.runLeftovers?.paths ?? []), inventory?.runLeftovers?.fix,
       inventory?.publicationProblem, ...(inventory?.v1Stories ?? []),
-      ...(inventory?.retitledStories ?? []).filter(({ replacement }) => replacement === null),
+      ...(inventory?.retitledStories ?? []).filter(({ replacement, citation }) => replacement === null && !citation),
       inventory?.diffRules?.frozenRenderDisposition?.problem,
       ...(inventory?.diffRules?.blocking ?? []), ...(inventory?.decisionTableProblems ?? []),
       ...(inventory?.prBodyProblems ?? []), ...(inventory?.prEvidenceProblems ?? []),
@@ -383,13 +390,9 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   if (!sameSource(source, sourceIdentity(worktree))) throw new Error("source changed while the handoff gate ran");
   if (evidenceFingerprint(body).sha256 !== bodyEvidence.fingerprint.sha256) throw new Error("PR body changed while the handoff gate ran");
   const boundReceipts = receiptEvidence.map((entry) => entry.fingerprint);
-  const finalMergeProblem = checkedMergeProblem(worktree, targets);
-  if (finalMergeProblem) throw new Error(finalMergeProblem);
   const current = mergeTargets(worktree, base);
-  if (current.base.oid !== targets.base.oid) throw new Error("PR base moved during the handoff gate");
-  if (current.main?.oid !== targets.main?.oid || current.main?.name !== targets.main?.name) {
-    throw new Error(`current ${current.main?.name ?? current.base.name} moved during the handoff gate`);
-  }
+  const finalMergeProblem = checkedMergeProblem(worktree, current);
+  if (finalMergeProblem) throw new Error(finalMergeProblem);
   const citationProblem = pathCitationProblem(worktree, inventory.pathCitations, inventory.pathCitationEvidence);
   if (citationProblem) throw new Error(citationProblem);
   const frozenRenderDisposition = inventory.diffRules?.frozenRenderDisposition;

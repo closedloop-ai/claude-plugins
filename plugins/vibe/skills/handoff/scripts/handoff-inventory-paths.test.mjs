@@ -20,6 +20,43 @@ function useMasterDefault({ home, checkout, origin, worktree }) {
   git(worktree, ["remote", "set-head", "origin", "-a"], home);
 }
 
+test("inventory honors exact ticket criteria for a live story retitle and a Playwright file retirement", (t) => {
+  const story = "apps/storybook/stories/grid-table.stories.tsx";
+  const spec = "packages/app/retired.spec.ts";
+  const oldTitle = "Composites v2.0/Tables/Table Rows";
+  const newTitle = "Composites v2.0/Tables/Accounts";
+  const storyText = title => `const meta = { title: "${title}", tags: ["v2.0"] };\nexport default meta;\n`;
+  const { home, worktree } = setup(t, "cited-retitle-and-retirement", {
+    [story]: storyText(oldTitle),
+    [spec]: 'import { test } from "@playwright/test";\ntest("old page renders", async ({ page }) => { await page.getByRole("heading").waitFor(); });\n',
+  });
+  const ticket = "ISS-16113";
+  const run = (script, ...args) => runNode(script, ["--worktree", worktree, ...args], home);
+  assert.equal(runNode(SESSIONS, ["touch", "--worktree", worktree, "--live-ticket", ticket], home).status, 0);
+  const paths = runNode(path.resolve(HERE, "../../vibe/scripts/session-plan.mjs"), ["paths", "--worktree", worktree], home).json;
+  mkdirSync(paths.root, { recursive: true });
+  const content = `## Acceptance criteria\n1. Rename \`${story}\` to "${newTitle}".\n2. Retire the removed page and delete \`${spec}\`.\n`;
+  writeFileSync(paths.liveTicketDocument, JSON.stringify({ slug: ticket, latestVersion: 1, version: { version: 1, content } }));
+  writeFileSync(paths.liveTicket, content);
+  write(worktree, story, storyText(newTitle));
+  git(worktree, ["rm", "--quiet", spec], home);
+  const retirement = runNode(RETIRED, ["record", "--worktree", worktree, "--path", spec, "--retired-by", ticket, "--covers", "Removed page"], home);
+  assert.equal(retirement.status, 0, retirement.stderr);
+  const inventory = () => run(INVENTORY, "--phase", "handoff").json;
+  const uncited = inventory();
+  assert.equal(uncited.blocking.existingStoryTitlesKept, false);
+  assert.ok(uncited.diffRules.blocking.some(({ rule }) => rule === "retired-test-record"));
+  for (const [file, criterion] of [[story, "AC-1"], [spec, "AC-2"]]) {
+    const cited = runNode(SESSIONS, ["touch", "--worktree", worktree, "--cite-path", file, "--criterion", criterion], home);
+    assert.equal(cited.status, 0, cited.stderr || JSON.stringify(cited.json));
+  }
+  const result = inventory();
+  assert.equal(result.blocking.existingStoryTitlesKept, true);
+  assert.equal(result.retitledStories[0].citation.criterion, "AC-1");
+  assert.equal(result.retiredTests[0].citation.criterion, "AC-2");
+  assert.ok(!result.diffRules.blocking.some(({ rule }) => rule === "retired-test-record"));
+});
+
 test("ISS-15204 requires a current exact criterion and a recorded operator authorization for each forbidden path", (t) => {
   const { home, worktree } = setup(t, "ruled-paths");
   const ticket = "ISS-15204";

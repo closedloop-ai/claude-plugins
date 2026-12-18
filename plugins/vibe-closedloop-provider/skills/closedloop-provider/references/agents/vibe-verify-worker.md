@@ -287,6 +287,8 @@ session touched:
 
 The control bridge is read only, with no supported Desktop write capture against
 the seeded vibe stack. Report this first; write evidence uses displayless E2E.
+Report any dev-launch warning from `vibe-sessions.mjs desktop-tab`. For Desktop
+QA, use only the E2E launch below to avoid the dev updater.
 
 1. Resolve it to its `FEATURE_MAP.md` entry with `pnpm control feature list`
    and `pnpm control feature show <id>`; a screen with no entry is reported as

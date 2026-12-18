@@ -2,14 +2,10 @@
 
 Steps in this file written for symphony-alpha apply only in a repository that commits `.closedloop-ai/vibe-recipes.json`.
 
-Moved out of `quality-loop.md`, which says when to read it; later edits to that text land here. Markdown links are relative to this file; other paths stay relative to the skill folder.
-
 <!-- block: visual-qa-body -->
 This section adds an opt-in visual QA the orchestrator offers during the
 session, in Codex and Claude Code alike; it takes precedence over the lean build loop's rule that leaves
-visual QA to handoff alone. This section
-is the rule's one canonical statement, and handoff's visual QA compares
-against the same basis.
+visual QA to handoff alone. Handoff uses the same basis.
 
 ### What it checks
 
@@ -137,6 +133,11 @@ accepted; after that, any edit to the file is refused as changed evidence.
   retaken because main moved. After a fix, recapture only the states the fix
   can reach. A final check is never a new capture: it is one visual-qa pass
   scoped to the changes since the last reviewed capture.
+
+For moved, hidden or reordered navigation entries or table columns, capture
+or assert rendered visibility and order on each touched web and Desktop
+surface. Claude critics can finalize using their completed runtime result
+with `helpers.mjs final --completion-event` and then `accepted`.
 
 Merging or rebasing onto main never triggers a re-baseline capture;
 differences that come from main are not reviewed as the ticket's.

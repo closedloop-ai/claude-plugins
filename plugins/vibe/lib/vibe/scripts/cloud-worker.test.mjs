@@ -9,7 +9,7 @@ import test, { after } from 'node:test';
 import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, retryValidationLaunch, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
-import { machineTestReport, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
+import { machineTestReport, readHostPlan, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
 import { diagnosticLine, encodeOutcomes, inlineOutcomeChecksum, outcomeLine, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
 import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
@@ -60,7 +60,7 @@ test("ISS-14023 ordinary Node and Python validation use the non-root host runner
   const worktree = checkout(t);
   const brief = validationBrief(validationRequest(worktree));
   assert.match(brief, /verified non-root lane runner/);
-  assert.match(brief, /\.git\/vibe-validation-host-[^\s]+\.mjs lanes/);
+  assert.match(brief, /\/tmp\/vibe-validation-host-[^\s]+\/cloud-validation-host\.mjs lanes/);
   assert.doesNotMatch(brief, /Run each lane once, in order, from the repository root/);
 });
 
@@ -593,6 +593,7 @@ for (const batch of [true, false]) {
     assert.equal(result.passed, true);
     assert.equal(result.hostSha, tool.commit);
     assert.equal(started, batch ? 1 : 2);
+    const executed = [];
     for (const brief of briefs) {
       const install = brief.split('\n').find(line => line.startsWith('(umask') && line.includes('cloud-validation-host.mjs'));
       assert.ok(install.includes(`git fetch --no-tags https://github.com/closedloop-ai/claude-plugins.git ${tool.ref}`));
@@ -603,14 +604,16 @@ for (const batch of [true, false]) {
         'cloud-host-lifecycle.mjs', 'workflow-lane-definitions.mjs'];
       const hash = sha256(suppliedHost + modules.map(name => readFileSync(new URL(name, import.meta.url), 'utf8')).join(''));
       assert.ok(install.includes(hash), 'remote verifies the pinned bytes');
-      for (const lane of request.lanes) {
-        const inPlan = brief.split(JSON.stringify(lane.command)).length - 1;
-        const repeated = brief.includes(`- ${lane.name}: ${lane.command}`);
-        assert.ok(inPlan <= 1 && !repeated, 'the pinned plan is the only transport of each lane command');
+      const plan = readHostPlan(brief);
+      for (const { name, command } of plan.lanes) {
+        executed.push({ name, command });
+        assert.ok(brief.split('\n').includes(`- ${name}: ${command}`), 'the brief shows the command before running it');
       }
-      assert.equal(brief.includes('"batches":'), batch);
+      assert.equal(Object.hasOwn(plan, "batches"), batch);
       if (batch) assert.match(brief, new RegExp(`CLOUD_HOST_BATCH_UNAVAILABLE: hostSha=${tool.commit} exit=78`));
     }
+    assert.deepEqual(executed, request.lanes.map(({ name, command }) => ({ name, command })),
+      'each requested command is executed once from the pinned plans');
     for (const attempt of result.attempts ?? [result]) {
       assert.equal(JSON.parse(readFileSync(attempt.receipt, 'utf8')).hostSha, tool.commit);
     }

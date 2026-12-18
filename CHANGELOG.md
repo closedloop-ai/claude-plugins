@@ -4,6 +4,24 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.192
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.192 is about 5 words shorter than v1.1.191. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16113: Cite requested Storybook retitles, test retirements and expectation changes. Record visual QA from a completed native critic result and check rendered navigation and column changes.
+- ISS-16114: Keep review and validation evidence through compatible main moves and preserve split Storybook version histories.
+- ISS-16115: Explain failed pushes and invalid requests, migrate eligible writer bindings with their stopped requests, support Bash 3.2 slots and retry a timed-out screenshot page load once. Warn about Desktop launches that can update the branch.
+- ISS-16116: Preserve permission-denial details and named test failures. Identify commands clipped by the provider and pass the verified hosted runner a readable file with its commands and lane options.
+- Rebuild the edition with the updated worker launcher and validation host.
+
+### vibe-closedloop-provider v1.0.29
+
+#### Fixed
+
+- ISS-16115: Keep the verified Desktop build prerequisite, report development launch warnings, and use the supported Desktop QA mode.
+
 ### vibe v1.1.191
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.191 is about 0 words longer than v1.1.188. The count excludes the generated edition.

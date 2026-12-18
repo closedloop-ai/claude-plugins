@@ -558,12 +558,6 @@
    "reason": "a remote service or child step failed, or required data is absent"
   },
   {
-   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:62038dbd745b",
-   "class": "POLICY",
-   "status": "held",
-   "reason": "propagates an actual failure to publish the exact commit"
-  },
-  {
    "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:66080f235da4",
    "class": "ERROR",
    "reason": "a remote service or child step failed, or required data is absent"

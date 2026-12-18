@@ -428,7 +428,8 @@ export function readVisualQaFindings(file, head, git, binding, coverage, worktre
       const stale = headProblems(JSON.parse(readEvidence(file).text), file, head, git);
       return { problems: stale.length ? stale : [`visual QA findings ${file}: no accepted visual-qa-critic report names these findings for head ${head || "(unknown)"}: ${CRITIC_STEP}`] };
     }
-    const { text, fingerprint } = readEvidence(file, expected ?? accepted);
+    const retained = expected ?? accepted;
+    const { text, fingerprint } = readEvidence(file, retained && { path: retained.path, sha256: retained.sha256 });
     if (accepted && (accepted.sha256 !== fingerprint.sha256 || accepted.path !== fingerprint.path)) {
       return { problems: [`visual QA findings ${file} changed after the visual-qa-critic accepted them: ${CRITIC_STEP}`] };
     }
@@ -437,7 +438,8 @@ export function readVisualQaFindings(file, head, git, binding, coverage, worktre
     const decisionTableWorktree = coverage?.decisionTableWorktree === undefined ? worktree : coverage.decisionTableWorktree;
     const verification = { git, reviewed: Boolean(accepted), base: coverage?.base ?? null, worktree: decisionTableWorktree, criteria: coverage?.criteria, criteriaOnly: coverage?.criteriaOnly,
       recorded: () => (recorded ??= recordedDispositions(fingerprint, coverage?.gateWitness, head, coverage?.gateBranch)), verified: [] };
-    const problems = parsedFindingsProblems(record, fingerprint.path, coverage?.renderSection ? record?.head : head, binding, coverage, verification);
+    const evidenceHead = accepted?.carriedFrom ?? head;
+    const problems = parsedFindingsProblems(record, fingerprint.path, coverage?.renderSection ? record?.head : evidenceHead, binding, coverage, verification);
     return { fingerprint, problems, verifiedDispositions: verification.verified, ...(problems.length ? {} : { record }) };
   } catch (error) {
     if (expected && error.code === "ENOENT") return { problems: ["the handoff gate's visual QA findings could not be verified"] };

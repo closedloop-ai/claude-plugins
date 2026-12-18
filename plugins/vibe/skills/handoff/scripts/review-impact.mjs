@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { normalizeImporters, qaImpactRequest, QaImpact } from "./qa-impact.mjs";
+import { documentationOnlyMainMerge } from "../../../lib/vibe/scripts/main-merge-evidence.mjs";
 import { REVIEW_ROLES } from "../../../lib/handoff/scripts/review-receipts.mjs";
 
 const CLEAN_DIFF = createHash("sha256").digest("hex");
@@ -46,7 +47,7 @@ function importerStoryReach(files, importers) {
  * so they are reusable only when the source identity still matches exactly in reviewReceiptProblems.
  */
 export function reusableReviewRoles(worktree, receipts, request) {
-  if (!request || !Array.isArray(receipts)) return new Set();
+  if (!Array.isArray(receipts)) return new Set();
   const reusable = new Set();
   const byBoundary = new Map();
   for (const receipt of receipts) {
@@ -54,9 +55,12 @@ export function reusableReviewRoles(worktree, receipts, request) {
     let roles = byBoundary.get(receipt.source.head);
     if (!roles) {
       try {
-        const impact = qaImpactRequest(worktree, { ...request,
-          lastQa: { ...(request.lastQa ?? {}), boundary: receipt.source.head } });
-        roles = reusableRolesForImpact(impact, request.graphImporters ?? null);
+        if (documentationOnlyMainMerge(worktree, receipt.source.head, "HEAD")) roles = new Set(REVIEW_ROLES);
+        else if (request) {
+          const impact = qaImpactRequest(worktree, { ...request,
+            lastQa: { ...(request.lastQa ?? {}), boundary: receipt.source.head } });
+          roles = reusableRolesForImpact(impact, request.graphImporters ?? null);
+        } else roles = new Set();
       } catch {
         roles = new Set();
       }

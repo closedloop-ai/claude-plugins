@@ -9,12 +9,29 @@ import { setTimeout as delay } from "node:timers/promises";
 import { git, gitEnv, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { actorNetworkEnvironment, canonicalGitTimestamp, cloudHostEnvironment, laneGroupSpawn, pinnedPnpmVersion, probeCloudHostRuntime, runLaneGroup, prepareHostChromium, reserveCloudPorts, runCloudHostPlan, hostFailureLine, hostLanesLine, hostPhaseLanes, hostResultLines, hostTimeLine, mergeHostPhases, runHostReporter, validationHostActor, writeHostRunFiles } from "./cloud-validation-host.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
+import { readHostPlan } from "./cloud-outcome-test-fixture.mjs";
 import { cloudToolModules } from "./cloud-tool-modules.mjs";
 
 installPnpmHelpFixture();
 
 const PASS = { exitCode: 0, stdoutTail: "ok", stderrTail: "", diagnosis: "" };
 const FAIL = { exitCode: 1, stdoutTail: "", stderrTail: "fixture failure", diagnosis: "fixture failure" };
+
+test("the portable bootstrap identifies its verified host and writes the lane plan before invoking it", async () => {
+  const { portableHostInstruction } = await import("./cloud-outcome-instruction.mjs");
+  const commit = "a".repeat(40);
+  const hash = "f".repeat(64);
+  const brief = portableHostInstruction({ commit }, [{ name: "check", command: "node --test example.test.mjs" }],
+    undefined, undefined, { key: "b".repeat(64), host: { commit, sha256: hash, ref: "refs/heads/main",
+      files: ["cloud-validation-host.mjs"] } });
+  const host = "/tmp/vibe-validation-host-" + "b".repeat(16) + "/cloud-validation-host.mjs";
+  assert.ok(brief.includes(`Host script: ${host}, from verified tooling commit ${commit}`));
+  assert.ok(brief.includes(`| sha256sum | cut -c1-64)" = ${hash}`));
+  assert.ok(brief.includes("- check: node --test example.test.mjs"));
+  assert.ok(brief.includes(`cat > ${host}.input.json <<'VIBE_HOST_PLAN'`));
+  assert.ok(brief.includes(`node ${host} --plan ${host}.input.json`));
+  assert.doesNotMatch(brief, /\.git\/vibe-validation-host|node[^\n]+\s'\{"commit"/);
+});
 
 test("durations split a lane set over the background limit into ordered bounded calls", async () => {
   const { hostLaneBatches } = await import("./cloud-host-lifecycle.mjs");
@@ -1154,12 +1171,8 @@ test("ISS-14799 the managed brief's reporter publishes one exact file from a sha
     const brief = cloudHostInstruction({ tool, affected: [] }, {
       lanes, commit, reporter: hostReporter(request, lanes, key),
     });
-    const command = brief.split("\n").find((line) => /^node \.git\/[^ ]+ '\{/.test(line));
-    assert.ok(command, "the managed brief has a shell-quoted reporter plan");
-    // Let the shell parse exactly the arguments the brief hands to Node, without running host provisioning.
-    const parsed = spawnSync("bash", ["-c", 'node() { printf "%s" "$2"; }; ' + command], { encoding: "utf8" });
-    assert.equal(parsed.status, 0, parsed.stderr);
-    const plan = JSON.parse(parsed.stdout);
+    const plan = readHostPlan(brief);
+    assert.ok(plan.reporter, "the readable host plan carries the pinned reporter");
     return runHostReporter(worktree, plan, directory, (binary, args, options) => spawnSync(binary, args, {
       ...options, env: { ...gitEnv(f.home), CLAUDE_CODE_REMOTE: "true", GIT_SSH_VARIANT: "simple",
         GIT_SSH_COMMAND: ".git/fixture-upload-pack" },
@@ -1294,7 +1307,7 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
   t.after(f.cleanup);
   const repository = "closedloop-ai/claude-plugins";
   const { worktree, env } = reporterCheckout(f, repository);
-  const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = "d".repeat(64);
+  const commit = git(worktree, ["rev-parse", "HEAD"], f.home), key = createHash("sha256").update(worktree).digest("hex");
   const request = { worktree, provider: "claude", model: "claude-opus-5-5", repository, branch: "main", commit,
     lanes: [{ name: "test-ci", command: "pnpm test:ci" }] };
   const host = fixture(t);
@@ -1310,7 +1323,10 @@ test("ISS-15038 the managed brief reads the runner's record in its own short cal
     { cwd: worktree, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   assert.match(record, /^VIBE_OUTCOMES_V1 \S+$/);
   const tool = { commit: "2fc9d54e8c726c16a042eb129f8a1e99d0ecefbe", ref: "refs/heads/main" };
-  const target = path.join(worktree, ".git", `vibe-validation-host-${tool.commit}.mjs`);
+  const runnerDirectory = "/tmp/vibe-validation-host-" + key.slice(0, 16);
+  mkdirSync(runnerDirectory, { mode: 0o700 });
+  t.after(() => rmSync(runnerDirectory, { recursive: true, force: true }));
+  const target = path.join(runnerDirectory, "cloud-validation-host.mjs");
   // The lanes call's output file as that session's runner wrote it: timing lines first, then the record.
   writeFileSync(target + ".out", [
     'CLOUD_HOST_LANE_TIME {"name":"root services","exitCode":0,"seconds":0}',

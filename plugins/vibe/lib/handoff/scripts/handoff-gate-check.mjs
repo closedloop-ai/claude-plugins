@@ -121,9 +121,10 @@ export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPu
     if (tableProblems.length) return `handoff decision table needs reconciliation: ${tableProblems.join("; ")}`;
     if (base && base.replace(/^origin\//, "") !== record.base?.name) return "PR base does not match the handoff gate";
     const { base: currentBase, main: currentDefault } = mergeTargets(worktree, base);
-    if (record.base?.name !== currentBase.name || record.base?.oid !== currentBase.oid) return "handoff gate is stale for the PR base";
-    if (record.main?.oid !== currentDefault?.oid || record.main?.name !== currentDefault?.name) {
-      return `handoff gate is stale for current ${currentDefault?.name ?? currentBase.name}`;
+    if (record.base?.name !== currentBase.name || record.main?.name !== currentDefault?.name) return "PR base does not match the handoff gate";
+    if (record.base?.oid !== currentBase.oid || record.main?.oid !== currentDefault?.oid) {
+      const conflict = checkedMergeProblem(worktree, { base: currentBase, main: currentDefault });
+      if (conflict) return conflict;
     }
     if (!bodyFile || realpathSync(bodyFile) !== record.evidence?.body?.path) return "PR body file does not match the handoff gate";
     for (const key of EVIDENCE_KEYS) {

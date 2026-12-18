@@ -11,6 +11,7 @@ import { validateCommit, validationLanes } from "../../../../vibe-closedloop/lib
 import { ledgerPath, NO_EXECUTOR, readLedger } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-routines.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
 import { encodeOutcomes, outcomeLine } from "./cloud-outcome-artifact.mjs";
+import { readHostPlan } from "./cloud-outcome-test-fixture.mjs";
 
 installPnpmHelpFixture();
 
@@ -66,7 +67,7 @@ test("an ordinary Docker request declares bootstrap and preserves the managed pl
   const direct = directValidationLanes({ lanes: [lane] }, options);
   assert.deepEqual(describeCloudLanes(direct)[0].prerequisites.capabilities, ["dockerBootstrap"]);
   const brief = cloudHostInstruction({ tool: TOOL, affected: [] }, { lanes: direct, commit: TOOL.commit });
-  assert.match(brief, /"docker":true/);
+  assert.equal(readHostPlan(brief).lanes[0].docker, true);
   const classified = describeCloudLanes([
     { name: "web", command: "pnpm e2e:containerized", cloudE2E: "web wrapper" },
     { name: "container", command: "pnpm docker:ensure", containerPnpm: true },
@@ -92,7 +93,7 @@ test("current managed tooling checkpoints a one-lane request", () => {
   const lane = { name: "unit", command: "node --test unit.mjs" };
   const brief = cloudHostInstruction({ tool: TOOL, affected: [], recoverInterrupted: true },
     { lanes: [lane], commit: TOOL.commit });
-  assert.match(brief, /"batches":\[\[0\]\]/);
+  assert.deepEqual(readHostPlan(brief).batches, [[0]]);
   assert.match(brief, /cloud-host-lifecycle\.mjs/);
   assert.match(brief, /file-tail\.mjs/);
   assert.match(brief, /report-interrupted/);
@@ -173,18 +174,19 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   assert.match(instructions, /git merge-base --is-ancestor a{40} FETCH_HEAD/);
   // The runner outlasts the Bash tool's 10-minute wait, so it leaves files to poll and the agent may not give up early.
   // Its output stays visible: r13 and r14 were refused as undermining oversight when a redirect hid it in .git.
-  const runnerLine = instructions.split("\n").find((line) => line.startsWith("node .git/vibe-validation-host-"));
-  assert.match(runnerLine, /^node \.git\/vibe-validation-host-a{40}\.mjs '[^\n]+'$/);
-  assert.doesNotMatch(runnerLine.slice(runnerLine.lastIndexOf("'") + 1), /[>|&;]/, "nothing follows the plan: no redirect, pipe or chained command");
-  assert.doesNotMatch(instructions, />\s*\.git\/vibe-validation-host-[^\s]*\.(?:out|exit)/, "the agent never redirects the runner into its own files");
-  const host = `node .git/vibe-validation-host-${"a".repeat(40)}.mjs`;
-  assert.deepEqual(instructions.split("\n").filter(line => line.startsWith(host)), [runnerLine, host + " lanes-0", host + " lanes-1", host + " report"]);
+  const runnerLine = instructions.split("\n").find((line) => line.startsWith("if grep -q '^const HOST_PLAN_FILE"));
+  const host = /then (node \/tmp\/vibe-validation-host-[a-f0-9]{16}\/cloud-validation-host\.mjs)/.exec(runnerLine)?.[1];
+  assert.ok(host);
+  assert.match(runnerLine, /--plan \/tmp\/vibe-validation-host-[a-f0-9]{16}\/cloud-validation-host\.mjs\.input\.json;/);
+  assert.doesNotMatch(runnerLine, /[>|]/, "runner output stays visible");
+  assert.doesNotMatch(instructions, />\s*\/tmp\/vibe-validation-host-[^\s]*\.(?:out|exit)/, "the agent never redirects the runner into its own files");
+  assert.deepEqual(instructions.split("\n").filter(line => line.startsWith(host)), [host + " lanes-0", host + " lanes-1", host + " report"]);
   assert.match(instructions, /each lanes-N call writes .*\.lanes-N\.exit/);
   assert.match(instructions, /wait for its exit file with a foreground `until` loop before starting the next call/);
   assert.match(instructions, /CLOUD_HOST_LANE_FINISHED lines from its .out file/);
   assert.match(instructions, /report-interrupted` once instead of the remaining phases/);
-  assert.match(instructions, /"browser":true/);
-  assert.match(instructions, /\"commit\":\"c{40}\"/);
+  assert.match(instructions, /"browser":\s*true/);
+  assert.match(instructions, /"commit":\s*"c{40}"/);
   const expiresAt = NOW + 8 * 60 * 60_000;
   const localTime = new Date(expiresAt).toLocaleString("en-US", {
     year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
@@ -394,8 +396,10 @@ test("ISS-15038 the host runs an API test lane with the CI step's environment an
   const run = (command, args, options) => { calls.push({ command, args, env: options.env }); return { exitCode: 0, stdoutTail: "", stderrTail: "" }; };
   const lanes = describeCloudLanes([{ name: "api", command: API_COMMAND }, { name: "web", command: "pnpm --filter app test" }]);
   const instructions = cloudHostInstruction({ tool: TOOL, affected: lanes.map((l) => ({ name: l.name, ...l.prerequisites })) }, { lanes, commit: TOOL.commit });
-  assert.match(instructions, /"name":"api","command":"pnpm --filter api test",[^}]*"apiTest":true/);
-  assert.match(instructions, /"name":"web","command":"pnpm --filter app test",[^}]*"apiTest":false/);
+  assert.deepEqual(readHostPlan(instructions).lanes.map(({ name, command, apiTest }) => ({ name, command, apiTest })), [
+    { name: "api", command: API_COMMAND, apiTest: true },
+    { name: "web", command: "pnpm --filter app test", apiTest: false },
+  ]);
   const plan = { lanes: [{ name: "api", command: API_COMMAND, apiTest: true }, { name: "web", command: "pnpm --filter app test", apiTest: false }] };
   const work = path.join(f.root, "work");
   mkdirSync(work);
@@ -418,12 +422,12 @@ test("a pinned host without CI runtime support still receives the API test envir
     tool: TOOL, affected, ...verifyCloudHostProtocol(TOOL, lanes, { read: () => host }),
   }, { lanes, commit: TOOL.commit });
 
-  const legacy = brief("");
-  assert.match(legacy, /"apiTest":true/);
-  assert.doesNotMatch(legacy, /"ciRuntime":/);
-  const current = brief("export const HOST_CI_RUNTIME_PROTOCOL = 1;");
-  assert.match(current, /"apiTest":false/);
-  assert.match(current, /"ciRuntime":/);
+  const [legacy] = readHostPlan(brief("")).lanes;
+  assert.equal(legacy.apiTest, true);
+  assert.equal(Object.hasOwn(legacy, "ciRuntime"), false);
+  const [current] = readHostPlan(brief("export const HOST_CI_RUNTIME_PROTOCOL = 1;")).lanes;
+  assert.equal(current.apiTest, false);
+  assert.deepEqual(current.ciRuntime, lane.ciRuntime);
 });
 
 test("ISS-15038 only a setup lane receives the Claude cloud marker, so the repository bootstrap knows where it runs", (t) => {
@@ -470,7 +474,7 @@ test("both control filters and the pkgs-a group consume the measured namespace c
     assert.ok(lanes[0].prerequisites.capabilities.includes("controlNamespace"));
     assert.ok(lanes[0].prerequisites.capabilities.includes("controlPortPairs"));
     const instructions=cloudHostInstruction({tool:TOOL,affected:lanes.map(l=>({name:l.name,...l.prerequisites}))},{lanes,commit:TOOL.commit});
-    assert.match(instructions,/"isolateControlPorts":true/);
+    assert.equal(readHostPlan(instructions).lanes[0].isolateControlPorts, true);
   }
 });
 

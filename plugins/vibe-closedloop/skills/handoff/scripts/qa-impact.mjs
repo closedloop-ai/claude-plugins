@@ -8,6 +8,7 @@
 // Evidence JSON shape: {"screens":[{"id":"screen","states":[],"flagArms":[]}]}.
 
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { documentationOnlyMainMerge } from "../../../lib/vibe/scripts/main-merge-evidence.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -472,6 +473,10 @@ export function committedLaneDelta(worktree, request, base, head) {
   const trees = [base, head].map(sha => git(worktree, ["rev-parse", `${sha}^{tree}`]));
   const proof = { base, head, fromTree: trees[0], toTree: trees[1], files,
     digest: createHash("sha256").update(JSON.stringify({ trees, files })).digest("hex") };
+  if (files.length === 0 && documentationOnlyMainMerge(worktree, base, head)) {
+    const impact = { outcome: QaImpact.None, changedFiles: files, lanes: [], screens: [] };
+    return { impact, proof: { ...proof, selection: { repository: {}, graph: null, lanes: [], tests: [] } } };
+  }
   const candidates = Array.isArray(request.committedSelection) ? request.committedSelection : [request.committedSelection];
   const matching = candidates.filter(row => row?.base === base && row.head === head);
   const selection = matching.length === 1 ? matching[0] : null;

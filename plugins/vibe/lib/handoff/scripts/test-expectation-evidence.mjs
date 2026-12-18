@@ -9,6 +9,9 @@ import { codeHost } from "../../vibe/scripts/code-host.mjs";
 import { proseLines } from "../../../shared/markdown-lines.mjs";
 import { parseRulingRecords } from "../../fleet-orchestrator/scripts/ruling-records.mjs";
 import { settlementSources } from "../../../skills/handoff/scripts/ruling-evidence.mjs";
+import { currentLiveTicket, namesFile } from "../../../skills/handoff/scripts/path-citations.mjs";
+import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
+import { readFileSync } from "node:fs";
 
 /** Match the bound tracker's keys or a labeled requirements document in a portable report. */
 function sourcePattern(worktree) {
@@ -109,6 +112,36 @@ export function pushExpectationEvidence(worktree, { base, head = "HEAD", report 
       .map(row => ({ ...row, commit }))),
     approvalClaims: approvalClaimWarnings(report, rulings, worktree),
   };
+}
+
+/** Write citations only where a recorded decision explicitly names the affected file or expectation. */
+export function recordedExpectationLines(changes, ticket, criteria, rulings) {
+  return changes.flatMap(({ path: file, line, source }) => {
+    if (source !== "unsourced") return [];
+    const target = `${file}:${line}`;
+    const intent = /\b(?:expectations?|assertions?|tests?)\b/i;
+    const match = criteria.filter(row => namesFile(row.text, file) && intent.test(row.text) &&
+      (!row.text.includes(file + ":") || namesFile(row.text, target)));
+    const rule = rulings.find(row => /^\d{4}-\d{2}-\d{2}$/.test(row.date ?? "") &&
+      intent.test(row.decision) && namesFile(row.decision, target));
+    const reference = match.length === 1 && ticket ? `${ticket} ${match[0].id}`
+      : rule ? `Ruling ${rule.date} "${target}"` : null;
+    return reference ? [`Test expectation source: \`${target}\` — ${reference}`] : [];
+  });
+}
+
+/** Add verified citations before the handoff gate fingerprints the PR body. */
+export function withRecordedExpectationSources(worktree, { base, head, body }) {
+  const session = readSessionRecord(worktree);
+  if (session?.status !== "active") return body;
+  const ticket = sessionLiveTicket(session);
+  const rulings = expectationRulings(worktree);
+  let criteria = [];
+  try { criteria = ticket ? currentLiveTicket(worktree, ticket, file => readFileSync(file, "utf8"))?.criteria ?? [] : []; }
+  catch { /* A missing ticket snapshot does not supply authority. */ }
+  const { changes } = pushExpectationEvidence(worktree, { base, head, report: body, rulings });
+  const lines = recordedExpectationLines(changes, ticket, criteria, rulings);
+  return lines.length ? body.trimEnd() + "\n\n" + lines.join("\n") + "\n" : body;
 }
 
 /** Find the open PR for the branch that will receive the push, before its head changes. */

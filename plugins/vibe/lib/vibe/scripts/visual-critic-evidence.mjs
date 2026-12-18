@@ -1,5 +1,7 @@
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { absoluteGitDir } from "./session-record.mjs";
+import { documentationOnlyMainMerge } from "./main-merge-evidence.mjs";
 import { writeAtomic } from "./owned-state.mjs";
 import { evidenceFingerprint, evidenceReaderSource, readEvidence } from "../../handoff/scripts/handoff-evidence.mjs";
 
@@ -33,7 +35,18 @@ export function recordAcceptedCritic(worktree, head, report) {
 
 /** Authenticate the accepted report, then use its findings fingerprint on the consumer's actual read. */
 export function acceptedCriticFindings(worktree, head) {
-  return worktree ? acceptedCriticAt(absoluteGitDir(worktree), head) : undefined;
+  if (!worktree) return undefined;
+  const gitDir = absoluteGitDir(worktree);
+  const exact = acceptedCriticAt(gitDir, head);
+  if (exact) return exact;
+  let parent;
+  try {
+    parent = execFileSync("git", ["-C", worktree, "rev-parse", "--verify", `${head}^1`],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  } catch { return undefined; }
+  if (!documentationOnlyMainMerge(worktree, parent, head)) return undefined;
+  const earlier = acceptedCriticAt(gitDir, parent);
+  return earlier && { ...earlier, carriedFrom: parent };
 }
 
 function acceptedCriticAt(gitDir, head) {

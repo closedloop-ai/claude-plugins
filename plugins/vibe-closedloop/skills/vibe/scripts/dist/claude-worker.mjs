@@ -140,9 +140,9 @@ var module = await vibeCore("lib/vibe/scripts/captured-json.mjs");
 var { capturedJson, capturedJsonDocuments, firstLine, jsonValueAt } = module;
 
 // src/claude-worker.ts
-import { execFileSync as execFileSync3, spawn, spawnSync as spawnSync2 } from "node:child_process";
+import { execFileSync as execFileSync4, spawn, spawnSync as spawnSync2 } from "node:child_process";
 import { createHash as createHash4, randomUUID as randomUUID3 } from "node:crypto";
-import { closeSync, openSync, readFileSync as readFileSync10, realpathSync as realpathSync9, rmSync as rmSync3, writeFileSync as writeFileSync5, writeSync } from "node:fs";
+import { closeSync, existsSync as existsSync10, openSync, readFileSync as readFileSync10, realpathSync as realpathSync9, rmSync as rmSync3, writeFileSync as writeFileSync5, writeSync } from "node:fs";
 import { basename as basename3, join as join11 } from "node:path";
 import { isDeepStrictEqual as isDeepStrictEqual2 } from "node:util";
 import { StringDecoder } from "node:string_decoder";
@@ -4216,6 +4216,11 @@ function mcpToolIdentity(name) {
   const boundary = name.lastIndexOf("__");
   return `${name.slice(0, boundary)}__${name.slice(boundary + 2).replaceAll("-", "_")}`;
 }
+function capabilityIdentity(capability) {
+  const identity = mcpToolIdentity(capability.name) ?? capability.name;
+  const server = identity.slice(identity.indexOf("__") + 2, identity.lastIndexOf("__")).replaceAll("-", "_");
+  return [capability.service, server, capability.operation, capability.access].join("\0");
+}
 var capabilitySchema = external_exports.object({
   name: external_exports.string().regex(capabilityName),
   service: external_exports.enum(["graph", TRACKER_SERVICE, LEGACY_TRACKER_SERVICE]).transform((service) => service === LEGACY_TRACKER_SERVICE ? TRACKER_SERVICE : service),
@@ -5073,6 +5078,138 @@ function registerWriter(input) {
     return summary(ledger);
   });
 }
+function migrateWriter(input, currentPluginRoot, verifyRetained) {
+  const data = migrateSchema.parse(input);
+  if (data.harnessSwitch && !data.capabilities) {
+    throw new Error("A harness switch requires the capabilities the parent discovered in the new runtime's names; the recorded ones are spelled for the old runtime");
+  }
+  if (data.capabilities) requireSupportedCapabilities(data.capabilities, sessionBinding(data.worktree));
+  const currentDefinition = (capabilities) => {
+    const found = readDefinition(currentPluginRoot, "vibe-change-worker", capabilities);
+    if (realpathSync7(data.agentRoot) !== found.root || data.agentName !== "vibe-change-worker") {
+      throw new Error("Migration must use this command's current canonical plugin definition");
+    }
+    const version = found.version;
+    if (!version) throw new Error("Current plugin release has no version");
+    return found;
+  };
+  if (data.capabilities) currentDefinition(data.capabilities);
+  const place = location(data.worktree);
+  return locked(place, () => {
+    const ledger = readLedger(place);
+    if (ledger.runtime !== data.runtime || ledger.workerId !== data.previousWorkerId || ledger.binding.digest !== data.previousDigest) throw new Error("Migration requires the exact recorded writer and digest");
+    const runtime = data.harnessSwitch?.to ?? data.runtime;
+    const capabilities = data.capabilities ? keptCapabilities(data.worktree, runtime, data.capabilities) : ledger.binding.capabilities;
+    const definition = currentDefinition(capabilities);
+    const lock = join6(place.dir, "vibe-record-turn.lock");
+    const retained = existsSync4(lock);
+    if (ledger.active?.lease || retained && !(data.retainedRecord && verifyRetained)) {
+      throw new Error("Wait for owned source and record turns to stop before migration");
+    }
+    if (!retained && data.retainedRecord) throw new Error("No retained record grant exists to release");
+    const harnessSwitch = data.harnessSwitch;
+    if (harnessSwitch && (harnessSwitch.to === ledger.runtime || data.retainedRecord)) {
+      throw new Error("A harness switch moves a stopped writer to the other runtime and releases no record grant");
+    }
+    if (harnessSwitch) refuseDroppedCapabilities(keptCapabilities(ledger.worktree, runtime, ledger.binding.capabilities), capabilities);
+    const evidence = definitionUpgradeEvidence(ledger, currentPluginRoot);
+    const observedDigest = evidence.observedDigest;
+    const reason = harnessSwitch ? "harness-switch" : renamedOnly(ledger, data.runtime, data.capabilities, capabilities, evidence) ? "capability-names" : provenDefinitionChange(evidence);
+    if (reason !== "capability-names") refuseUndeclaredAdditions(ledger, capabilities);
+    const releasedRecord = retained && data.retainedRecord && verifyRetained ? verifyRetained(lock, ledger, data.retainedRecord) : void 0;
+    const block = migratableBlock(ledger, evidence, releasedRecord);
+    const workerId = runtime === "claude" ? randomUUID() : data.workerId;
+    if (!workerId) throw new Error("Native migration requires the new read-only held worker's actual ID");
+    const oldIds = [ledger.workerId, ...ledger.migrations.map((item) => item.previous.workerId)];
+    if (oldIds.includes(workerId)) throw new Error("Migration requires a new writer identity");
+    const { migrations, ...current } = ledger;
+    const previous = structuredClone(current);
+    ledger.migrations = [...migrations, {
+      id: randomUUID(),
+      at: (/* @__PURE__ */ new Date()).toISOString(),
+      reason,
+      observedDigest,
+      previous,
+      workerId,
+      binding: definition.binding,
+      ...releasedRecord ? { releasedRecord } : {},
+      ...harnessSwitch ? { harnessSwitch: { ...harnessSwitch, from: ledger.runtime } } : {}
+    }];
+    ledger.runtime = runtime;
+    ledger.workerId = workerId;
+    ledger.binding = definition.binding;
+    ledger.started = false;
+    if (block === "proven-legacy" && ledger.active) ledger.active.blockReason = "recorded-definition-removed";
+    const carriedBlock = block === "carried" && ledger.active ? {
+      requestId: ledger.active.id,
+      blockReason: ledger.active.blockReason,
+      resultSummary: ledger.active.resultSummary
+    } : void 0;
+    if (!releasedRecord) save(place, ledger);
+    else {
+      const parked = `${lock}.${randomUUID()}.released`;
+      renameSync(lock, parked);
+      try {
+        save(place, ledger);
+      } catch (error) {
+        renameSync(parked, lock);
+        throw error;
+      }
+      rmSync(parked, { recursive: true, force: true });
+    }
+    return { ...summary(ledger), capabilities: ledger.binding.capabilities, ...carriedBlock ? { carriedBlock } : {} };
+  });
+}
+function refuseDroppedCapabilities(kept, target) {
+  const present = new Set(target.map(capabilityIdentity));
+  const dropped = kept.filter((capability) => !present.has(capabilityIdentity(capability))).map((capability) => capability.name).sort().join(", ");
+  if (dropped) throw new Error(`A harness switch may rename capabilities and drop undeclared writes, never drop a declared one: ${dropped}`);
+}
+function refuseUndeclaredAdditions(ledger, target) {
+  const known = new Set(ledger.binding.capabilities.map(capabilityIdentity));
+  const added = target.filter((capability) => !known.has(capabilityIdentity(capability)));
+  if (!added.length) return;
+  const declared = new Set(declaredByChangeWorker(ledger.worktree, added).map(capabilityIdentity));
+  const undeclared = added.filter((capability) => !declared.has(capabilityIdentity(capability)));
+  if (undeclared.length) {
+    throw new Error(`A migration may add only the capabilities the current definition declares: ${undeclared.map((capability) => capability.name).sort().join(", ")}`);
+  }
+}
+function keptCapabilities(worktree, runtime, capabilities) {
+  return runtime === "claude" ? declaredByChangeWorker(worktree, capabilities) : capabilities;
+}
+function declaredByChangeWorker(worktree, capabilities) {
+  const declared = new Set(Object.values(recordModes(sessionBinding(worktree))["vibe-change-worker"] ?? {}).flat());
+  return capabilities.filter((capability) => capability.access === "read" || declared.has(capability.operation));
+}
+function renamedOnly(ledger, runtime, supplied, target, evidence) {
+  if (!supplied || runtime !== ledger.runtime || evidence.observedDigest !== evidence.recordedDigest || evidence.installedDigest !== evidence.recordedDigest) return false;
+  const names = (values) => JSON.stringify(values.map((value) => value.name).sort());
+  if (names(target) === names(ledger.binding.capabilities)) return false;
+  const kept = keptCapabilities(ledger.worktree, runtime, ledger.binding.capabilities);
+  const identities = (values) => JSON.stringify(values.map(capabilityIdentity).sort());
+  if (identities(target) !== identities(kept)) {
+    throw new Error("A rebind may change capabilities only in naming and by dropping record writes the runtime does not declare; the supplied capabilities add, drop or change one");
+  }
+  return true;
+}
+function provenDefinitionChange(evidence) {
+  if (evidence.observedDigest === null) return "definition-missing";
+  if (evidence.observedDigest === evidence.recordedDigest && evidence.installedDigest === evidence.recordedDigest) {
+    throw new Error("Recorded and installed definitions are present and matching; resume the existing writer");
+  }
+  if (!evidence.provenNewer) {
+    throw new Error("Digest mismatch has no proven plugin version upgrade; retain the original writer");
+  }
+  return "definition-upgraded";
+}
+function migratableBlock(ledger, evidence, releasedRecord) {
+  const active = ledger.active;
+  if (active?.status !== "BLOCKED" || active.blockReason === "recorded-definition-removed") return "migratable";
+  if (active.blockReason === void 0 && evidence.observedDigest === null && releasedRecord?.requestId === active.id) return "proven-legacy";
+  if (evidence.observedDigest === null || !writerUpgradeCompatible(evidence) && evidence.provenNewer && evidence.observedDigest === evidence.recordedDigest) return "carried";
+  throw new Error("Migration cannot bypass a writer refusal while the recorded writer can still run; resolve the blocked request first");
+}
 function isNewerRelease(current, previous) {
   if (!/^\d+\.\d+\.\d+$/.test(previous)) return false;
   const left = current.split(".").map(Number);
@@ -5550,6 +5687,7 @@ var GENERIC_AREAS = Object.freeze({ ui: [], desktopHost: [], desktopRelevant: []
 var { git: git3, readSessionRecord: readSessionRecord2, writeSessionRecord: writeSessionRecord2 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 
 // src/main-sync-preparation.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { existsSync as existsSync6 } from "node:fs";
 import { join as join7 } from "node:path";
@@ -5792,9 +5930,10 @@ function importedFileFacts(files) {
   return { importedFileCount: files.length, importedFilesSha256: digest(JSON.stringify(files.map(({ path: path4, status }) => [path4, status]))) };
 }
 function checkPreparationResult(output, dir, grant, lease) {
-  if (output.status !== "DONE" && output.status !== "NEEDS_COMMIT") return;
+  const success = output.status === "DONE" || output.status === "NEEDS_COMMIT";
+  if (!success && !(output.status === "BLOCKED" && grant.publicationStep === "prepare")) return;
   const file = join7(dir, MAIN_SYNC_FILE);
-  const refusal = () => new WorkerRefusal("MAIN_SYNC_RESULT_INVALID", "Publication preparation needs its own UUID and captured main facts from the private receipt.");
+  const refusal = () => new WorkerRefusal("MAIN_SYNC_RESULT_INVALID", "Publication preparation needs its own UUID and captured main facts from the private receipt. Expected data.mainSyncResult.mainSync with transactionId, mainSha, originalBase and importedFiles, or importedFileCount and importedFilesSha256.");
   let saved;
   try {
     saved = existsSync6(file) ? readPrivateJson(file) : void 0;
@@ -5804,10 +5943,34 @@ function checkPreparationResult(output, dir, grant, lease) {
   const receipt = mainSyncReceiptSchema.safeParse(saved);
   const owned = receipt.success && receipt.data.preparationTurn?.lease === lease;
   if (grant.publicationStep !== "prepare" && !owned) return;
-  const result = resultSchema.safeParse(output.data?.mainSyncResult);
-  if (!owned || !receipt.success || !result.success || receipt.data.purpose !== grant.publicationPurpose) throw refusal();
-  const facts = result.data.mainSync;
+  if (!owned || !receipt.success || receipt.data.purpose !== grant.publicationPurpose) {
+    if (success) throw refusal();
+    return;
+  }
   const compact = importedFileFacts(receipt.data.importedFiles);
+  if (output.data?.mainSyncResult === void 0 && grant.publicationStep === "prepare") {
+    const { worktree, transactionId, startingHead, mainSha, originalBase } = receipt.data;
+    const git4 = (...args) => execFileSync2(
+      "git",
+      ["-C", worktree, ...args],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }
+    ).trim();
+    try {
+      if (git4("rev-parse", "--absolute-git-dir") === dir && git4("rev-parse", "HEAD") === startingHead && git4("rev-parse", "--verify", "MERGE_HEAD") === mainSha && !git4("diff", "--name-only", "--diff-filter=U")) {
+        output.status = "NEEDS_COMMIT";
+        output.data = { ...output.data, mainSyncResult: {
+          status: "NEEDS_COMMIT",
+          mainSync: { transactionId, mainSha, originalBase, headSha: startingHead, requiresCommit: true, ...compact }
+        } };
+        return;
+      }
+    } catch {
+    }
+  }
+  if (!success) return;
+  const result = resultSchema.safeParse(output.data?.mainSyncResult);
+  if (!result.success) throw refusal();
+  const facts = result.data.mainSync;
   const hasCompact = facts.importedFileCount !== void 0 || facts.importedFilesSha256 !== void 0;
   if (hasCompact && (compact.importedFileCount !== facts.importedFileCount || compact.importedFilesSha256 !== facts.importedFilesSha256)) throw refusal();
   if (!hasCompact && !facts.importedFiles) throw refusal();
@@ -6026,7 +6189,7 @@ var module17 = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.m
 var { experimentBriefProblem, prepareExperimentBrief, recordExperimentDispatch, renderExperimentBrief } = module17;
 
 // src/worker-result-cap.ts
-import { execFileSync as execFileSync2 } from "node:child_process";
+import { execFileSync as execFileSync3 } from "node:child_process";
 import { existsSync as existsSync8, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join9 } from "node:path";
 var SUMMARY_LIMIT = 4096;
@@ -6048,7 +6211,7 @@ function capWorkerResult(value) {
 }
 function capCheckpoint(root, gitDir, turnId) {
   try {
-    const run = (args) => execFileSync2("git", args, {
+    const run = (args) => execFileSync3("git", args, {
       cwd: root,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
@@ -6185,7 +6348,10 @@ var launchSchema = recordContextSchema.extend({
   reviewModel: external_exports.string().refine(isModelName).optional(),
   /** Explicit experiment dispatch searches the caller's bound fleet program before starting. */
   experiment: external_exports.string().min(1).optional()
-}).strict().refine((data) => !(data.input && data.continuation), "Supply input or continuation, not both");
+}).strict().refine((data) => !(data.input && data.continuation), {
+  path: ["continuation"],
+  message: "Omit continuation when input starts a new request. For an active request, omit input and supply continuation."
+});
 var resultSchema2 = external_exports.object({
   type: external_exports.literal("result"),
   session_id: external_exports.string().uuid(),
@@ -6424,7 +6590,7 @@ function checkPreviewResult(input, output, pluginRoot, worktree, run = spawnSync
   );
 }
 function reviewSourceIdentity(pluginRoot, worktree) {
-  return capturedJson(execFileSync3(
+  return capturedJson(execFileSync4(
     process.execPath,
     [realpathSync9(join11(pluginRoot, "skills/vibe/scripts/tested-head.mjs")), "source", worktree],
     { encoding: "utf8" }
@@ -6460,7 +6626,7 @@ function boundDefinition(definition, input) {
   if (input.capabilities.some((capability) => capability.access === "write") && (reader || undeclaredWrite)) {
     throw new WorkerRefusal(
       "RECORD_CAPABILITY_UNDECLARED",
-      `Record capability ${undeclaredWrite?.operation ?? "write"} is not declared for ${input.agentName}.`
+      `The capabilities array contains undeclared write operation ${undeclaredWrite?.operation ?? "write"} for ${input.agentName}. Supply read capabilities or writes declared for its record actions.`
     );
   }
   let permittedWrites = [];
@@ -6484,7 +6650,7 @@ function boundDefinition(definition, input) {
       const allowedActions = Object.entries(declaredModes).filter(([, operations]) => operations.includes(outsideAction.operation)).map(([action]) => action);
       throw new WorkerRefusal(
         "RECORD_CAPABILITY_OUTSIDE_ACTION",
-        `Record capability ${outsideAction.operation} is outside action ${input.recordAction} for ${input.agentName}. Allowed actions: ${allowedActions.join(", ") || "none"}.`
+        `The capabilities array contains write operation ${outsideAction.operation}, outside action ${input.recordAction} for ${input.agentName}. Allowed recordAction values for this operation: ${allowedActions.join(", ") || "none"}.`
       );
     }
   } else if (input.recordAction || input.exclusiveRecordTurn) throw new WorkerRefusal(
@@ -6492,7 +6658,7 @@ function boundDefinition(definition, input) {
     "Record grants require mode record and a separate record continuation."
   );
   if (boundWith(binding, "graph") && !input.capabilities.some((capability) => capability.service === "graph")) {
-    throw new WorkerRefusal("GRAPH_CAPABILITIES_REQUIRED", "Parent-discovered read-only graph capabilities are required.");
+    throw new WorkerRefusal("GRAPH_CAPABILITIES_REQUIRED", "Parent-discovered read-only graph capabilities are required. Supply a capabilities array entry with service graph, access read and its exact name and operation.");
   }
   const roleTools = prototypeAdvice ? definition.tools.filter((tool) => tool !== "Write" && tool !== "Edit") : definition.tools;
   const grants = input.capabilities.filter((capability) => capability.access === "read" || permittedWrites.includes(capability.operation)).map((capability) => capability.name);
@@ -6583,16 +6749,17 @@ async function runWorker(rawInput) {
   if (process.platform === "win32") throw new Error("Owned descendant cleanup requires a supported POSIX process-group harness");
   const recorded = input.agentName === "vibe-change-worker" && (!input.sessionless || input.sessionless.kind === "takeover") ? recordedWriterRoot(input.worktree) : void 0;
   const installedRoot = installedPluginRoot(import.meta.url);
-  const resolvedRoot = resolveAgentRoot(input.agentRoot, installedRoot, recorded);
+  const suppliedRoot = input.agentRoot === recorded && recorded && !existsSync10(recorded) ? void 0 : input.agentRoot;
+  const resolvedRoot = resolveAgentRoot(suppliedRoot, installedRoot, recorded);
   const upgrade = recorded ? readWriterUpgradeEvidence(input.worktree, installedRoot) : void 0;
   const unchangedUpgrade = upgrade?.provenNewer && upgrade.installedDigest === upgrade.recordedDigest;
   const compatible = upgrade && writerUpgradeCompatible(upgrade);
-  if (upgrade && !compatible) {
-    const command = `node ${join11(installedRoot, "skills/vibe/scripts/dist/writer-state.mjs")} migrate`;
-    const message = upgrade.provenNewer || upgrade.observedDigest === null ? `Claude dispatch definition is from a stale installed plugin release; run ${command} with the recorded migration JSON on stdin` : "Writer definition mismatch has no proven installed release upgrade; retain the original writer";
-    throw new AgentRootError("STALE_PLUGIN_ROOT", message);
-  }
-  const agentRoot = unchangedUpgrade && resolvedRoot === installedRoot ? recorded : resolvedRoot;
+  const migrate = upgrade && !compatible && (upgrade.provenNewer || upgrade.observedDigest === null) && !input.sessionless;
+  if (upgrade && !compatible && !migrate) throw new AgentRootError(
+    "STALE_PLUGIN_ROOT",
+    "Writer definition mismatch has no proven installed release upgrade eligible for this request; retain the original writer"
+  );
+  const agentRoot = migrate ? installedRoot : unchangedUpgrade && resolvedRoot === installedRoot ? recorded : resolvedRoot;
   const dispatchProblem = dispatchFreshnessProblem(
     unchangedUpgrade ? installedRoot : agentRoot,
     installedRoot,
@@ -6645,6 +6812,21 @@ async function runWorker(rawInput) {
   if (reviewCriteria) turnInput += "\n\n" + reviewDoctrine;
   if (persistent) {
     if (takeover) bindTakeoverWriter(place.root, { prUrl: takeover.prUrl, headSha: takeover.headSha, sourceBranch: takeover.sourceBranch });
+    if (migrate) {
+      const previous = readWriterSummary(input.worktree);
+      if (previous?.runtime !== "claude" || previous.running || previous.definitionDigest !== upgrade.recordedDigest) {
+        throw new AgentRootError("STALE_PLUGIN_ROOT", "The recorded Claude writer must finish its owned turn before its definition can migrate.");
+      }
+      migrateWriter({
+        worktree: input.worktree,
+        runtime: "claude",
+        previousWorkerId: previous.workerId,
+        previousDigest: previous.definitionDigest,
+        agentRoot: installedRoot,
+        agentName: input.agentName,
+        capabilities: input.capabilities
+      }, installedRoot);
+    }
     const registered = registerWriter({
       worktree: input.worktree,
       runtime: "claude",
@@ -7398,7 +7580,7 @@ function workerSessionName(agentName, branch, requestId) {
   return `vibe ${role} \xB7 ${branch.replace(/^vibe\//, "")} \xB7 ${requestId}`;
 }
 function checkoutHead(root) {
-  return execFileSync3("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  return execFileSync4("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 }
 export {
   DEFAULT_WORKER_TIMEOUT_MS,
