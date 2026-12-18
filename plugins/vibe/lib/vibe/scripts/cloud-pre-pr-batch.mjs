@@ -4,11 +4,11 @@ import { isCollectedTestFile, isE2ePath } from "../../../skills/vibe/scripts/tes
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { readGitInventory } from "./git-inventory.mjs";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import path from "node:path";
-import { userInfo } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { pathToFileURL } from "node:url";
 
 const CI = ".github/workflows/ci.yml";
@@ -178,26 +178,45 @@ export function batchEdition(ci) {
   return { job: entries[0].job, tool, dist, directory: "tools/" + tool };
 }
 
-/** Keep timeout and setup states separate from completed test results. */
+/** Read the runner's counts while preserving timeout, setup and parse failures. */
 export function batchTestResult(key, result) {
   const text = result.stdoutTail ?? "";
   const stderr = result.stderrTail ?? "";
   if (result.timeoutBudgetSeconds !== undefined || result.diagnosis === "ETIMEDOUT") {
     return { outcome: "timeout", counts: {}, firstError: result.diagnosis ?? "test process timed out" };
   }
-  const counts = Object.fromEntries(["passed", "failed", "skipped"].map(label => {
-    const tap = { passed: "pass", failed: "fail", skipped: "skipped" }[label];
-    const match = key === "python" ? [...text.matchAll(new RegExp(`(\\d+) ${label}\\b`, "g"))].at(-1)
-      : [...text.matchAll(new RegExp(`^# ${tap} (\\d+)$`, "gm"))].at(-1);
-    return [label, Number(match?.[1] ?? 0)];
-  }));
-  if (key === "vitest") {
+  let counts;
+  let diagnostics = text;
+  if (key === "vitest" && !result.setupFailed) {
+    let source = "stdout";
+    if (result.reportPath) {
+      try {
+        diagnostics = readFileSync(result.reportPath, "utf8");
+        source = "the report file";
+      } catch (error) {
+        if (error.code !== "ENOENT") {
+          return { outcome: "unparsable", firstError: "Could not read the Vitest JSON report file." };
+        }
+      }
+    }
     try {
-      const json = JSON.parse(text);
-      Object.assign(counts, { passed: json.numPassedTests ?? 0, failed: json.numFailedTests ?? 0, skipped: json.numPendingTests ?? 0 });
-    } catch { /* The setup error remains in stderr. */ }
+      const json = JSON.parse(diagnostics);
+      counts = { passed: json?.numPassedTests, failed: json?.numFailedTests, skipped: json?.numPendingTests };
+      if (!Object.values(counts).every(count => Number.isInteger(count) && count >= 0)) {
+        throw new Error("invalid test counts");
+      }
+    } catch {
+      return { outcome: "unparsable", firstError: `Could not parse Vitest JSON from ${source}.` };
+    }
+  } else {
+    counts = Object.fromEntries(["passed", "failed", "skipped"].map(label => {
+      const tap = { passed: "pass", failed: "fail", skipped: "skipped" }[label];
+      const match = key === "python" ? [...text.matchAll(new RegExp(`(\\d+) ${label}\\b`, "g"))].at(-1)
+        : [...text.matchAll(new RegExp(`^# ${tap} (\\d+)$`, "gm"))].at(-1);
+      return [label, Number(match?.[1] ?? 0)];
+    }));
   }
-  const lines = (stderr + "\n" + text).split(/\r?\n/);
+  const lines = (stderr + "\n" + diagnostics).split(/\r?\n/);
   const failure = lines.findIndex(line => /^(?:E\s+|not ok\b)|\b(?:[A-Za-z]*Error|Exception|ERROR|FAILED)\b/.test(line));
   const first = lines[failure];
   const outcome = result.exitCode === 0 && counts.passed > 0 ? "pass"
@@ -219,8 +238,8 @@ export function criterionRevert({ file, test }, base, candidate, git, execute) {
   }
 }
 
-/** Run a test only after an exact file match when using a substring-based runner. */
-export function batchTestInvocation(route, file, read, execute) {
+/** Run only the exact requested test file and carry any requested Vitest report to the parser. */
+export function batchTestInvocation(route, file, read, execute, reportPath) {
   const relative = path.posix.relative(route.directory, file);
   if (route.key === "python") return execute(["uv", "run", "--no-sync", "pytest", relative], route.directory);
   if (route.key !== "vitest") {
@@ -229,20 +248,22 @@ export function batchTestInvocation(route, file, read, execute) {
   }
   const manifest = JSON.parse(read(route.directory + "/package.json"));
   if (!/^vitest run(?: --config [\w./-]+)?$/.test(manifest.scripts?.test ?? "")) {
-    return { exitCode: 78, diagnosis: "The CI package test command does not support exact file selection." };
+    return { exitCode: 78, setupFailed: true, diagnosis: "The CI package test command does not support exact file selection." };
   }
   const config = manifest.scripts.test.split(/\s+/).slice(2);
   const binary = "./node_modules/.bin/vitest";
   // The optional JSON output path must never consume the positional test filter.
   const listed = execute([binary, "list", relative, ...config, "--filesOnly", "--json"], route.directory);
-  if (listed.exitCode !== 0) return listed;
+  if (listed.exitCode !== 0) return { ...listed, setupFailed: true };
   let files;
   try { files = JSON.parse(listed.stdoutTail).map(row => row.file); }
   catch { /* Unverified collection must never become a full run. */ }
   if (files?.length !== 1 || !files[0]?.endsWith("/" + relative) && files[0] !== relative) {
-    return { exitCode: 78, diagnosis: "The CI runner did not collect exactly the requested file." };
+    return { exitCode: 78, setupFailed: true, diagnosis: "The CI runner did not collect exactly the requested file." };
   }
-  return execute([binary, "run", ...config, "--reporter=json", relative], route.directory);
+  const output = reportPath ? ["--outputFile=" + reportPath] : [];
+  const result = execute([binary, "run", ...config, "--reporter=json", ...output, relative], route.directory);
+  return { ...result, reportPath };
 }
 
 /** Run the batch inside the existing non-root validation host and emit one private receipt. */
@@ -337,7 +358,12 @@ export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
     const results = new Map();
     const execute = (file, until) => {
       const route = batchTestRoute(file);
-      return batchTestResult(route.key, batchTestInvocation(route, file, read, (argv, dir) => run(argv, dir, until)));
+      const invoke = reportPath => batchTestResult(route.key,
+        batchTestInvocation(route, file, read, (argv, dir) => run(argv, dir, until), reportPath));
+      if (route.key !== "vitest") return invoke();
+      const directory = mkdtempSync(path.join(tmpdir(), "vibe-vitest-"));
+      try { return invoke(path.join(directory, "report.json")); }
+      finally { rmSync(directory, { recursive: true, force: true }); }
     };
     for (const [route, files] of groups) {
       const owner = JSON.parse(route);
