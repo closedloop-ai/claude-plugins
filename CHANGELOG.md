@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.200 is abou
 
 #### Fixed
 
-- ISS-16151: Install the pinned mutation proof runner in the managed Claude checkout before test lanes start. If Git cannot install it, report the Git error and leave the mutation lanes unrun.
+- ISS-16151: Install the pinned mutation proof runner in the managed Claude checkout before test lanes start. Retain the setup output for the machine report. If Git cannot install the runner, report the Git error and leave the mutation lanes unrun.
 
 ### vibe v1.1.199
 

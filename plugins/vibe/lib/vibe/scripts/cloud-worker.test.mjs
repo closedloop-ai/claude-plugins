@@ -2,7 +2,7 @@ import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,12 +16,12 @@ import { validationReceiptName } from './cloud-receipts.mjs';
 import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
 import { MUTATION_CLOUD_SCRIPT, MUTATION_STREAM } from './cloud-mutation-proof.mjs';
 import { toolingRoot } from './cloud-validation-recipes.mjs';
-import { hostPhaseLanes, runCloudHostPlan, TOOL_REPO } from './cloud-validation-host.mjs';
+import { hostPhaseLanes, runCloudHostPlan, TOOL_REPO, writeHostLaneFiles } from './cloud-validation-host.mjs';
 import { cleanImportedResultBranch, cleanUnimportedResultBranch } from './cloud-import.mjs';
 import { sessionBinding } from './provider.mjs';
 import { sourceIdentity } from './tested-head.mjs';
 import { pluginInstall, pluginMarketplace } from '../../../shared/plugin-roots.mjs';
-import { git, makeCheckout, makeHome, bindProviderInProcess } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
+import { git, gitEnv, makeCheckout, makeHome, bindProviderInProcess } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import "./test-slot-isolation.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
@@ -152,18 +152,17 @@ test('the managed setup phase installs the pinned application mutation runner be
   const runner = requested[0].command.split(' ')[1];
   assert.equal(existsSync(path.join(target, runner)), false);
   const setup = runCloudHostPlan({ checkout: target, directory, lanes: hostPhaseLanes(plan, 'setup'), uid: 1000, gid: 1000,
-    run(program, argv, options) {
-      assert.equal(program, 'git');
-      assert.equal(options.cwd, realpathSync(target));
-      const child = spawnSync(program, ['-c', `url.${origin}.insteadOf=${TOOL_REPO}`, ...argv],
-        { cwd: options.cwd, encoding: 'utf8' });
-      return { exitCode: child.status, stdoutTail: child.stdout, stderrTail: child.stderr };
-    },
+    startServices: false, repair: () => null, environment: { ...gitEnv(home), GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: `url.${origin}.insteadOf`, GIT_CONFIG_VALUE_0: TOOL_REPO },
   });
   assert.deepEqual(setup.map(({ exitCode }) => exitCode), [0], JSON.stringify(setup));
   assert.match(runner, /^\.git\/vibe-mutation-tool-/);
   assert.equal(readFileSync(path.join(target, runner), 'utf8'), 'export {};\n');
   assert.equal(existsSync(path.join(worktree, runner)), false);
+  const evidence = writeHostLaneFiles(directory, setup);
+  for (const channel of ['stdout', 'stderr']) {
+    assert.ok(existsSync(path.join(evidence, `0.${channel}`)), `the outcome writer requires a ${channel} file`);
+  }
 });
 
 test('a cloud mutation lane runs both case results inside the pinned database lifecycle', (t) => {

@@ -45,7 +45,7 @@ export function validTool(tool) {
 export const mutationToolDirectory = commit => `.git/vibe-mutation-tool-${commit.slice(0, 16)}`;
 
 /** Install only the pinned tooling revision in the checkout the mutation lanes will use. */
-function installMutationTool(tool, cwd, run) {
+function installMutationTool(tool, { cwd, env }, run) {
   if (!validTool(tool)) return { exitCode: 1, diagnosis: "mutation runner setup requires a pinned tooling commit and ref" };
   const directory = mutationToolDirectory(tool.commit);
   const commands = [
@@ -56,7 +56,7 @@ function installMutationTool(tool, cwd, run) {
   ];
   let result;
   for (const args of commands) {
-    result = run("git", args, { cwd });
+    result = run("git", args, { cwd, env });
     if (result.exitCode !== 0) {
       const error = result.stderrTail?.trim() || result.diagnosis || result.stdoutTail?.trim();
       return { ...result, diagnosis: redactSecrets(`git ${args.join(" ")} (exit ${result.exitCode})${error ? ": " + error : ""}`) };
@@ -1214,10 +1214,16 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       if (prerequisiteFailure) return skipped(lane.name, `prerequisite ${prerequisiteFailure} failed${prerequisiteDetail ? ": " + prerequisiteDetail : ""}`);
       if (now() >= deadline) return skipped(lane.name, "the cloud lane batch reached its execution budget");
       if (lane.prerequisite && lane.mutationSetup) {
-        const result = installMutationTool(lane.mutationSetup, root, boundedRun);
+        const result = installMutationTool(lane.mutationSetup, { cwd: root, env: environment }, boundedRun);
         if (result.exitCode !== 0) prerequisiteFailure = lane.name;
         else if (asRoot) provision(path.join(root, mutationToolDirectory(lane.mutationSetup.commit)), actor);
-        return { name: lane.name, ...result };
+        // The outcome writer verifies both files for every setup lane that ran.
+        if (streamFiles) {
+          for (const channel of ["stdout", "stderr"]) {
+            writeFileSync(streamFiles[channel], redactSecrets(result[channel + "Tail"] ?? ""), { flag: "wx", mode: 0o600 });
+          }
+        }
+        return { name: lane.name, ...result, ...(streamFiles ? { streamFiles } : {}) };
       }
       if (residentProbe && lane.capabilityProbe) {
         const options = { cwd: root, env: environment };
