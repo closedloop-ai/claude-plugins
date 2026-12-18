@@ -163,7 +163,7 @@ export function matrixProblems(matrix, criteria, marks = new Map()) {
 function waitingRowProblems(id, row, { passingOn, statuses, postMerge, worktree }) {
   const slug = waitsRef(worktree).exec(row.ref)[1];
   if (!slug) return [`${id}: a waiting row names the ticket it waits on: not met yet: waits on <ticket>`];
-  if (!passingOn) return postMerge.get(id) === slug ? [] : [`${id}: waits on ${slug}; a pull request needs a sourced post-merge operator ruling, a live open BLOCKS target, and an explicit unmet disclosure in its body`];
+  if (!passingOn) return postMerge.get(id) === slug ? [] : [`${id}: waits on ${slug}; a pull request needs a sourced post-merge operator ruling, a live open BLOCKS target, and an explicit unmet disclosure in the ticket`];
   const status = statuses[slug];
   if (!status) return [`${id}: waits on ${slug}, whose status was not given; pass --ticket-status ${slug}=<its status>`];
   if (CLOSED_TICKET.has(status)) return [`${id}: waits on ${slug}, which is ${status}; check the criterion against the shipped work instead`];
@@ -172,7 +172,7 @@ function waitingRowProblems(id, row, { passingOn, statuses, postMerge, worktree 
 
 const OPEN_TICKET = new Set(["TRIAGE", "BACKLOG", "TODO", "IN_PROGRESS", "IN_REVIEW", "BLOCKED"]);
 
-/** Verify each waiting criterion against the operator's words, the PR body and a live directed ticket edge. */
+/** Verify each waiting criterion against the operator's words, the ticket and a live directed ticket edge. */
 export async function verifyPostMergeWaiting({ audit, body, lead, operator, worktree, tracker }) {
   let program = "";
   if (worktree) {
@@ -254,10 +254,8 @@ async function main(argv) {
   const audit = read(values.audit);
   let session;
   try { session = readSessionRecord(values.worktree); } catch { /* Standalone audits can use a ticket slug. */ }
-  // The parent gate sends its authenticated PR body first in the evidence manifest.
-  const bodyFile = manifest?.[0]?.[0] ?? values.body;
-  const postMerge = values["passing-on"] || !bodyFile ? new Map() : await verifyPostMergeWaiting({
-    audit, body: read(bodyFile),
+  const postMerge = values["passing-on"] ? new Map() : await verifyPostMergeWaiting({
+    audit, body: [values.ticket, ...(values.member ?? []).map(entry => entry.slice(entry.indexOf("=") + 1))].map(read).join("\n"),
     lead: session?.liveTicket ?? session?.ticket ?? values.slug, operator: session?.operator?.name,
     worktree: values.worktree, tracker: trackerArtifacts(values.worktree),
   });

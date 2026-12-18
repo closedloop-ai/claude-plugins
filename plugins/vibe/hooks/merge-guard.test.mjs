@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { capturedFindings } from "../skills/vibe/scripts/fixtures/visual-qa-capture.mjs";
-import { visualQaBodySection } from "../lib/vibe/scripts/required-visual-qa.mjs";
+import { visualQaSessionSection } from "../lib/vibe/scripts/required-visual-qa.mjs";
 import { recordAcceptedCritic } from "../lib/vibe/scripts/visual-critic-evidence.mjs";
 import { evidenceFingerprint } from "../lib/handoff/scripts/handoff-evidence.mjs";
 import { bitbucketMergeProblem, mergeCalls, mergeGuard, mergeProblem } from "./merge-guard.mjs";
@@ -274,7 +274,7 @@ test("a pull request that changes UI paths is merged only with visual QA finding
   };
   const findings = (value) => {
     const record = capturedFindings(worktree, value, ["apps/app/header.tsx"]);
-    body = visualQaBodySection(record);
+    body = visualQaSessionSection(record);
     const file = path.join(worktree, "findings.json");
     writeFileSync(file, JSON.stringify(record));
     // AC-10: the merge reads findings only as the merge worktree's accepted visual-qa-critic left them for the PR head.
@@ -320,7 +320,7 @@ test("AC-7 V-09: the merge guard counts a reason only when the merge's worktree 
   const gh = (args) => {
     if (args[0] === "api") return "operator\n";
     if (args.includes("files,changedFiles,headRefOid,body")) {
-      return JSON.stringify({ files: [{ path: "apps/app/header.tsx" }, { path: types }, { path: "apps/app/header.test.tsx" }], changedFiles: 3, headRefOid: head, body: visualQaBodySection(record) });
+      return JSON.stringify({ files: [{ path: "apps/app/header.tsx" }, { path: types }, { path: "apps/app/header.test.tsx" }], changedFiles: 3, headRefOid: head, body: visualQaSessionSection(record) });
     }
     return JSON.stringify({ author: { login: "operator" }, headRefName: "vibe/ui" });
   };
@@ -341,7 +341,7 @@ test("AC-10 W-15: the merge guard reads findings only with the merge worktree's 
   writeFileSync(findings, JSON.stringify(record));
   const gh = (args) => {
     if (args[0] === "api") return "operator\n";
-    if (args.includes("files,changedFiles,headRefOid,body")) return JSON.stringify({ files: [{ path: "apps/app/header.tsx" }], changedFiles: 1, headRefOid: head, body: visualQaBodySection(record) });
+    if (args.includes("files,changedFiles,headRefOid,body")) return JSON.stringify({ files: [{ path: "apps/app/header.tsx" }], changedFiles: 1, headRefOid: head, body: visualQaSessionSection(record) });
     return JSON.stringify({ author: { login: "operator" }, headRefName: "vibe/ui" });
   };
   const problem = () => mergeProblem("VISUAL_QA_FINDINGS=findings.json gh pr merge 7 --squash --auto", gh, { cwd: worktree, environment: {}, binding });

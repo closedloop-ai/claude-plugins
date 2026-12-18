@@ -3,7 +3,6 @@ import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:f
 import path from "node:path";
 import { git, readSessionRecord } from "../../vibe/scripts/session-record.mjs";
 import { sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
-import { readPrBodyFile } from "./gate-override.mjs";
 import { databasePublicationProblems } from "./database-publication.mjs";
 import { DATABASE_REVIEW_ROLE } from "./database-change-gate.mjs";
 import { REVIEW_ROLES } from "./code-review-roles.mjs";
@@ -71,7 +70,7 @@ export function reviewCandidate({ worktree, base, body }, { check = databasePubl
     if (source.diffSha256 !== createHash("sha256").digest("hex")) warnings.push("The review candidate includes uncommitted changes");
     if (base) {
       target = git(worktree, ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`]);
-      database = check({ worktree, base: target, head: source.head, bodyText: body ? readPrBodyFile(body) : "" });
+      database = check({ worktree, base: target, head: source.head });
       warnings.push(...database.problems);
     }
   } catch (error) { warnings.push("Could not inspect review candidate: " + error.message); }

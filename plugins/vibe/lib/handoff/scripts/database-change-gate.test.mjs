@@ -1,3 +1,4 @@
+import { fixtureGateOverride } from "./gate-override-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -627,13 +628,14 @@ test("the database check reads private evidence and an exact operator reply befo
   assert.deepEqual(publication.problems, []);
   const read = () => ({ workload: valid.workload });
   const bodyText = "Vibe gate override: #1: database cost: seed access is pending";
-  const refused = databasePublicationProblems({ ...options, bodyText, read, verifyReply: () => null });
-  assert.match(refused.problems.join("\n"), /account-read/);
-  const verifyReply = (_program, text) => text ===
-    `Approve database cost ${input.base} ${input.head} [account-read]: seed access is pending`;
-  assert.deepEqual(databasePublicationProblems({ ...options, bodyText, read, verifyReply }).problems, []);
-  assert.match(databasePublicationProblems({ ...options, program: "/fictional/programs/strict", bodyText, read, verifyReply }).problems.join("\n"), /required for this program/);
-  assert.match(databasePublicationProblems({ ...options, bodyText, read: () => ({}), verifyReply }).problems.join("\n"), /workload manifest/);
+  const prefix = `Approve database cost ${input.base} ${input.head} [account-read]:`;
+  const verifyReply = (_program, text) => text === prefix + " seed access is pending";
+  assert.match(databasePublicationProblems({ ...options, bodyText, read, verifyReply }).problems.join("\n"), /account-read/);
+  fixtureGateOverride(t, worktree, "database cost", "seed access is pending", { ticket: "#1", prefix });
+  assert.match(databasePublicationProblems({ ...options, read, verifyReply: () => null }).problems.join("\n"), /account-read/);
+  assert.deepEqual(databasePublicationProblems({ ...options, read, verifyReply }).problems, []);
+  assert.match(databasePublicationProblems({ ...options, program: "/fictional/programs/strict", read, verifyReply }).problems.join("\n"), /required for this program/);
+  assert.match(databasePublicationProblems({ ...options, read: () => ({}), verifyReply }).problems.join("\n"), /workload manifest/);
 });
 
 test("explicit database review requires the specialist and detects a receipt from another commit", async t => {

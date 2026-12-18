@@ -127,7 +127,7 @@ test("the existing merge guard blocks merge and auto-arm with an unsourced expec
   assert.match(mergeProblem("gh pr merge 7 --auto", gh, { cwd: dir }), /unsourced test-expectation changes/);
   assert.equal(mergeProblem("gh pr merge 7 --disable-auto", gh, { cwd: dir }), null);
   body = [1, 5, 7].map(line => "Test expectation source: " + file + ":" + line + " — ISS-55 AC-2").join("\n");
-  assert.equal(mergeProblem("gh pr merge 7 --auto", gh, { cwd: dir }), null);
+  assert.match(mergeProblem("gh pr merge 7 --auto", gh, { cwd: dir }), /unsourced test-expectation changes/);
 });
 
 test("literal strings, multiline tolerances, and a non-ASCII test path retain exact locations", t => {
@@ -239,10 +239,10 @@ test("a sourced expectation passes an outside-Git merge using the registered rem
   } });
   assert.match(merge(""), /unsourced test-expectation changes at/);
   const body = [1, 5, 7].map(line => "Test expectation source: " + file + ":" + line + " — product requirements PRD-9").join("\n");
-  assert.equal(merge(body), null);
+  assert.match(merge(body), /unsourced test-expectation changes/);
   const ruling = [1, 5, 7].map(line =>
     `Test expectation source: ${file}:${line} — Ruling 2026-12-16 "retain the gate"`).join("\n");
-  assert.equal(merge(ruling), null);
+  assert.match(merge(ruling), /unsourced test-expectation changes/);
 });
 
 test("a bound provider supplies its unqualified requirements-document key", t => {

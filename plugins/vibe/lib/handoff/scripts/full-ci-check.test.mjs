@@ -1,3 +1,5 @@
+import os from "node:os";
+import { fixtureGateOverride } from "./gate-override-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -38,11 +40,15 @@ test("class B: each job needs a passing run of the head's exact tree with a witn
   assert.equal(fullCiProblem(r.worktree, r.head), null);
 });
 
-test("class B: only a ticketed override for ci lanes that quotes its ruling covers the skip; an undeclared repository is not asked", (t) => {
+test("CI exceptions use the exact-head operator reply in the session", (t) => {
   const r = ciRepository(t);
-  assert.equal(fullCiProblem(r.worktree, r.head, { bodyText: `Vibe gate override: #12: ${CI_LANES_OVERRIDE}: "skip the Node suite for this docs-only change" (operator, 2026-12-02)\n` }), null);
-  assert.ok(fullCiProblem(r.worktree, r.head, { bodyText: `Vibe gate override: #12: ${CI_LANES_OVERRIDE}: ran the focused files\n` }), "an unquoted reason covers nothing");
-  assert.ok(fullCiProblem(r.worktree, r.head, { bodyText: `Vibe gate override: #12: visual QA: "a ruling"\n` }), "an override for another check covers nothing");
+  const check = () => fullCiProblem(r.worktree, r.head, { bodyText: 'Vibe gate override: #12: ci lanes: "Skip these jobs."' });
+  assert.ok(check());
+  const recorded = fixtureGateOverride(t, r.worktree, CI_LANES_OVERRIDE, "Skip these jobs.");
+  t.mock.method(os, "homedir", () => recorded.home);
+  assert.equal(check(), null);
+  writeFileSync(recorded.transcript, "");
+  assert.ok(check());
   const undeclared = ciRepository(t, { declared: false });
   assert.deepEqual(unrunCiLanes(undeclared.worktree, undeclared.head), []);
 });

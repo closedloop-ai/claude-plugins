@@ -15,8 +15,8 @@ export const REFUSING_CHECKS = Object.freeze({
   proofGateProblems: {
     replay: ({ worktree, base, head, passed, bodyText }) => proofGateProblems(worktree, { base, head, bodyText, ticketText: "", accepted: { passed } }) },
   e2eGateProblems: {
-    replay: ({ worktree, base, head, pushed, passed, bodyText, binding }) => alreadyAccepted(head, pushed, passed)
-      ? [] : e2eGateProblems(worktree, { base, head, bodyText, binding }) },
+    replay: ({ worktree, base, head, pushed, passed, binding }) => alreadyAccepted(head, pushed, passed)
+      ? [] : e2eGateProblems(worktree, { base, head, binding }) },
 });
 
 /** Handoff checks that predate the registry and have no replay (shrink-only). */

@@ -213,8 +213,8 @@ no `APPROVED` PLN recorded. It returns:
   path, username, secret or private input: correct that metadata. A source or
   criterion mismatch returns to the SAME writer: repeat steps 3 through 7 on
   the corrected source and have ROOT make a new commit; never amend a pushed
-  commit. The pull request body says why local checks missed the correction;
-  publish the repaired head, then retry ticket fill.
+  commit. Record the missed check in the session and ticket.
+  Publish the repaired head, then retry ticket fill.
 
 Repeat until it returns `DONE`. Never go on to step 9 while a behavior answer
 has not been through the change worker, while its re-run checks, reviews,
@@ -290,8 +290,7 @@ then reruns the normal pre-push checks; it never creates a second repair commit.
 Once pushed, that commit is immutable in this flow. Any later required source fix
 from CI, review, or ticket/source verification goes through the SAME writer and
 all affected checks, then ROOT makes a new commit; never amend a pushed commit and
-never force push. The pull request body records why the local pre-push evidence
-missed the required correction.
+never force push. Record the reason for missed pre-push evidence in the session and ticket.
 Preserve canonical no-ops, `NEEDS_DESKTOP_STOP`, request-only flags/Desktop
 rights, CI identity and no manual CI/review triggers.
 `requiredE2eComplete: false` blocks assignment; Desktop comes back under

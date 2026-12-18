@@ -6,7 +6,7 @@ import path from "node:path";
 import test, { after } from "node:test";
 import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { sessionBinding } from "../../../lib/vibe/scripts/provider.mjs";
-import { visualQaBodySection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
+import { visualQaSessionSection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
 import { mergeProblem } from "../../../hooks/merge-guard.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 import { capturedFindings } from "../../vibe/scripts/fixtures/visual-qa-capture.mjs";
@@ -120,7 +120,7 @@ test("ISS-14883 AC-7 a merge both sides require needs captures of each side's fi
     const record = capturedFindings(root, { head: HEAD, findings: [] }, paths);
     const findings = path.join(root, "findings.json");
     writeFileSync(findings, JSON.stringify(record));
-    return { findings, body: visualQaBodySection(record) };
+    return { findings, body: visualQaSessionSection(record) };
   };
   for (const [session, record] of [[web, desk], [desk, web]]) {
     assert.equal(merge({ session, record, files, ...capture(files) }), "");

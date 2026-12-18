@@ -554,14 +554,12 @@ test("ISS-14682 AC4: an AC-authorized frozen story move passes and is listed wit
   assert.deepEqual(after.retitledStories.map((story) => story.path), [FROZEN_CELL]);
   assert.deepEqual(after.diffRules.blocking.filter((finding) => ["frozen-render", "lost-story-id"].includes(finding.rule)
     && [FROZEN_ROW, MOVED_ROW].includes(finding.file)), []);
-  // ISS-14682 AC3: the pull request body lists each moved story ID with its ticket and criterion.
+  // The verified move lives in the inventory, so the summary can stay short.
   const prs = path.join(home, "prs.json");
   writeFileSync(prs, "[]");
   const bodyProblems = () => runNode(INVENTORY, ["--worktree", worktree, "--phase", "pull-request", "--body", evidence.prBody, "--prs-json", prs], home)
     .json.prBodyProblems.filter((problem) => problem.includes("Frozen story moved:"));
   writeFileSync(evidence.prBody, "Moves the Row story.\n");
-  assert.deepEqual(bodyProblems(), after.frozenStoryMoves[0].disclosures.map((line) => `PR body must include: ${line}`));
-  writeFileSync(evidence.prBody, `Moves the Row story.\n\n${after.frozenStoryMoves[0].disclosures.map((line) => `- ${line}`).join("\n")}\n`);
   assert.deepEqual(bodyProblems(), []);
 });
 

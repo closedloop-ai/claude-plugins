@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
-import { visualQaBodySection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
+import { visualQaSessionSection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
 import { sessionBinding } from "../../../lib/vibe/scripts/provider.mjs";
 import { localPlanPaths } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { absoluteGitDir } from "../../../lib/vibe/scripts/session-record.mjs";
@@ -29,7 +29,7 @@ function laterChecks(session, file, mergeFrom = session.worktree, environment = 
   const gh = (args) => {
     if (args[0] === "api") return "operator\n";
     if (args.includes("files,changedFiles,headRefOid,body")) {
-      return JSON.stringify({ files: [{ path: FILE }], changedFiles: 1, headRefOid: session.head, body: visualQaBodySection(record) });
+      return JSON.stringify({ files: [{ path: FILE }], changedFiles: 1, headRefOid: session.head, body: visualQaSessionSection(record) });
     }
     return JSON.stringify({ author: { login: "operator" }, headRefName: "vibe/board" });
   };
@@ -151,7 +151,7 @@ test("ISS-14883 AC-7 an outside-Git merge for a remote writer exempts Markdown a
     mergeProblem(`VISUAL_QA_FINDINGS=${findings} gh pr merge 7 --repo org/example --auto`, (args) => {
     if (args[0] === "api") return "operator";
     return JSON.stringify(args.includes("files,changedFiles,headRefOid,body")
-      ? { files: [{ path: file }], changedFiles: 1, headRefOid: session.head, body: visualQaBodySection(record) }
+      ? { files: [{ path: file }], changedFiles: 1, headRefOid: session.head, body: visualQaSessionSection(record) }
       : { author: { login: "operator" }, headRefName: "vibe/board" });
   }, { cwd: session.root, environment: { FLEET_HOME: session.root }, binding, readRemote });
   assert.equal(check("apps/app/notes.md"), null, "Markdown-only merges need no visual evidence");

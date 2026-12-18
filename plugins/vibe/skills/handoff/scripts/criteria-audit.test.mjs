@@ -232,7 +232,7 @@ test("passing on lists open waiting criteria and a PR still needs post-merge evi
   const open = { passingOn: true, statuses: { "ISS-9": "IN_PROGRESS" } };
   assert.deepEqual(run("not met yet: waits on ISS-9", open), { problems: [], waiting: ["AC-1 waits on ISS-9"] });
   assert.deepEqual(run("not met yet: waits on ISS-9", { statuses: open.statuses }).problems,
-    ["AC-1: waits on ISS-9; a pull request needs a sourced post-merge operator ruling, a live open BLOCKS target, and an explicit unmet disclosure in its body"], "the refusal names the missing PR evidence");
+    ["AC-1: waits on ISS-9; a pull request needs a sourced post-merge operator ruling, a live open BLOCKS target, and an explicit unmet disclosure in the ticket"], "the refusal names the missing PR evidence");
   assert.deepEqual(run("not met yet: waits on the API team", open).problems, ["AC-1: a waiting row names the ticket it waits on: not met yet: waits on <ticket>"]);
   assert.deepEqual(run("not met yet: waits on ISS-9", { passingOn: true, statuses: { "ISS-9": "DONE" } }).problems,
     ["AC-1: waits on ISS-9, which is DONE; check the criterion against the shipped work instead"]);

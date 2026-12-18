@@ -35,7 +35,6 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { bodyCriteriaIds } from "./criteria-list.mjs";
 import { reusableReviewRoles } from "./review-impact.mjs";
-import { withRecordedExpectationSources } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
 import { comparisonStoryReader, STORY_MODULE, validationDiff, ValidationChange } from "../../../lib/vibe/scripts/validation-diff.mjs";
 
 const { sameSource, sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
@@ -49,7 +48,7 @@ const { placementLineProblem } = await vibeCore("lib/fleet-orchestrator/scripts/
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { passedGateHeads, proofGateProblems, proofTicketText, recordGatePass } = await vibeCore("lib/handoff/scripts/proof-receipts.mjs");
 const { e2eGateProblems } = await vibeCore("lib/handoff/scripts/e2e-gate-check.mjs");
-const { OVERRIDE_CHECKS, overriddenChecks, quotedGateOverride, readPrBodyEvidence } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
+const { OVERRIDE_CHECKS, sessionGateOverride, readPrBodyEvidence } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
 const FETCH_TIMEOUT_MS = 120_000;
 const AUDIT_TIMEOUT_MS = 120_000;
 // Inventory can deepen a shallow checkout and run its existing fallback searches.
@@ -173,7 +172,7 @@ function onlyDiffRulesBlocked(inventory) {
  * UI files cannot be covered, because visual QA runs on a commit. `criteria` returns the ids an intended overflow may
  * cite from the ticket and member bodies.
  */
-export function visualQaGate(worktree, baseOid, head, findings, binding = sessionBinding(worktree), body, criteria = () => new Set()) {
+export function visualQaGate(worktree, baseOid, head, findings, binding = sessionBinding(worktree), _body, criteria = () => new Set()) {
   const git = (...args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim();
   const listed = (...args) => git(...args, "-z").split("\0").filter(Boolean);
   const uncommitted = [...listed("diff", "--name-only", "--no-renames", "HEAD"), ...readGitInventory(worktree, ["ls-files", "--others", "--exclude-standard", "-z"]).trim().split("\0").filter(Boolean)];
@@ -189,9 +188,9 @@ export function visualQaGate(worktree, baseOid, head, findings, binding = sessio
   const open = pending.paths;
   const problems = open.length ? [`uncommitted UI changes (${open.join(", ")}) have no visual QA: commit them, then run visual QA on that head`] : [];
   // A disclosed exception covers the missing capture only. Supplied findings and dirty UI still need verification.
-  const override = !open.length && !findings && quotedGateOverride(body, binding, OVERRIDE_CHECKS.VisualQa);
+  const override = !open.length && !findings && sessionGateOverride(worktree, head, OVERRIDE_CHECKS.VisualQa);
   if (override) return { ...verdict, problems, override: override.quote };
-  const checked = readVisualQaFindings(findings, head, git, binding, { paths: verdict.paths, body, base: baseOid, criteria }, worktree);
+  const checked = readVisualQaFindings(findings, head, git, binding, { paths: verdict.paths, base: baseOid, criteria }, worktree);
   // Later checks without the repository or the decision table read this gate's verdict on the dispositions, bound
   // into the witness (recordHandoffGate); a run that does not pass withdraws it.
   const dispositions = recordVerifiedDispositions(findings, { ...checked, problems: [...problems, ...checked.problems] });
@@ -234,16 +233,10 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   const session = readSessionRecord(worktree);
   if (session?.prBodyStale) throw new Error(`PR body is stale after a scope change (${session.prBodyStale.reason}); refresh it with env-ctl pr-update before recording readiness`);
   const source = sourceIdentity(worktree);
-  let bodyEvidence = readPrBodyEvidence(body);
-  const bodyWithSources = withRecordedExpectationSources(worktree, { base: targets.base.oid, head: source.head, body: bodyEvidence.text });
-  if (bodyWithSources !== bodyEvidence.text) {
-    if (evidenceFingerprint(body).sha256 !== bodyEvidence.fingerprint.sha256) throw new Error("PR body changed while recording expectation citations");
-    writeFileSync(bodyEvidence.fingerprint.path, bodyWithSources);
-    bodyEvidence = readPrBodyEvidence(body);
-  }
+  const bodyEvidence = readPrBodyEvidence(body);
   const bodyText = bodyEvidence.text;
   const binding = sessionBinding(worktree);
-  const allowDiffRuleOverride = overriddenChecks(bodyText, binding).has(OVERRIDE_CHECKS.HandoffGate);
+  const allowDiffRuleOverride = sessionGateOverride(worktree, source.head, OVERRIDE_CHECKS.HandoffGate);
   const reviewWarnings = [];
   const receiptEvidence = [];
   const loadReceipts = (files) => {
@@ -295,13 +288,13 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
     return text;
   });
   const bind = (file) => cited.get(path.resolve(file)) ?? evidenceFingerprint(file);
-  const visual = visualQaGate(worktree, targets.base.oid, source.head, visualQa, binding, bodyText, criteria);
+  const visual = visualQaGate(worktree, targets.base.oid, source.head, visualQa, binding, undefined, criteria);
   if (visual.problems.length) throw new Error(`visual QA is required (${visual.reason}): ${visual.problems.join("; ")}`);
   if (ticket && (!audit || !matrix)) throw new Error("criteria audit and matrix are required with a ticket");
   const naming = memberNameProblems(memberTickets, title, bodyText);
   if (naming.length) throw new Error(naming.join("; "));
-  // Check the final PR body for its recorded delivery placement.
-  const placement = session?.status === "active" ? placementLineProblem(bodyText) : null;
+  // Verify the placement recorded by the owning session.
+  const placement = session?.status === "active" ? placementLineProblem(session.deliveryPlacement) : null;
   if (placement) throw new Error(placement);
   // A head that passed this gate counts; a pushed one does not, since a redeploy push never passed it (proof-scope.mjs).
   let proofAccepted = { passed: [] };
@@ -315,7 +308,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   }
   for (const problem of proofs) warn(`PROOF-MISSING: ${problem}`);
   try {
-    for (const problem of e2eGateProblems(worktree, { base: targets.base.oid, bodyText, binding })) warn(`E2E-NOT-RUN: ${problem}`);
+    for (const problem of e2eGateProblems(worktree, { base: targets.base.oid, binding })) warn(`E2E-NOT-RUN: ${problem}`);
   } catch (error) {
     warn(`E2E-NOT-RUN: could not check e2e evidence: ${error.message}`);
   }

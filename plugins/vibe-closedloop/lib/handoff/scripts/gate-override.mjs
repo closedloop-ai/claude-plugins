@@ -1,9 +1,11 @@
+import { git, readSessionRecord, sessionLiveTicket, writeSessionRecord } from "../../vibe/scripts/session-record.mjs";
+import { worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
+import { recordedOperatorReply } from "./operator-reply.mjs";
 import { readEvidence } from "./handoff-evidence.mjs";
-import { providerDataOr, ticketReference } from "../../vibe/scripts/provider.mjs";
 
 export class BodyFileError extends Error {}
 
-/** The named checks a ticketed PR-body override may cover. */
+/** The named checks a ticketed session override may cover. */
 export const OVERRIDE_CHECKS = Object.freeze({
   HeadOwnership: "head ownership", SessionRecord: "session record", HandoffGate: "handoff gate", VisualQa: "visual QA",
 });
@@ -23,48 +25,33 @@ export function readPrBodyFile(bodyFile, maxBytes) {
   return readPrBodyEvidence(bodyFile, maxBytes).text;
 }
 
-/** Parsed ticketed override lines. Every reference in a comma-separated list must match the bound tracker. */
-export function gateOverrideEntries(body, binding) {
-  const issue = providerDataOr(binding, "tickets", "issuePattern", null)?.replace(/^\^/, "").replace(/\$$/, "");
-  const reference = `(?:${issue ?? ticketReference(binding).source})`;
-  const declaration = new RegExp(`^Vibe gate override:\\s*(?<tickets>${reference}(?:\\s*,\\s*${reference})*)\\s*:\\s*(?<reason>\\S.*)$`);
-  return String(body ?? "").split(/\r?\n/).flatMap((line) => {
-    const match = declaration.exec(line);
-    return match?.groups ? [{ tickets: match.groups.tickets.split(/\s*,\s*/), reason: match.groups.reason }] : [];
-  });
-}
 
-// A quoted ruling: text in straight or curly double quotes.
-const QUOTED_RULING = /"[^"]{3,}"|“[^”]{3,}”/;
+const CHECKS = new Set([...Object.values(OVERRIDE_CHECKS), "ci lanes", "e2e lane", "database cost", "unit review"]);
+const members = session => new Set([sessionLiveTicket(session), session.ticket, ...(Array.isArray(session.memberTickets) ? session.memberTickets : [])]);
 
-/**
- * Whether the body carries a ticketed override naming `check` whose reason quotes the ruling that allows the skip:
- * `Vibe gate override: <ticket>: <check>[, <check>]: <reason with the ruling in double quotes>`.
- */
-export function quotedRulingOverride(body, binding, check) {
-  return Boolean(quotedGateOverride(body, binding, check));
-}
-
-/** Return the scoped ticket list and quoted operator words for one named exception. */
-export function quotedGateOverride(body, binding, check) {
-  for (const { tickets, reason } of gateOverrideEntries(body, binding)) {
-    const [names, ...rest] = reason.split(":");
-    if (!names.split(",").some(name => name.trim().toLowerCase() === check.toLowerCase())) continue;
-    const quoted = QUOTED_RULING.exec(rest.join(":"));
-    if (quoted) return { tickets, quote: quoted[0].slice(1, -1) };
+/** Scope a verbatim operator reply to one bound ticket, check and committed head. */
+export function sessionGateOverride(worktree, head, check, { program, prefix, verifyReply = recordedOperatorReply } = {}) {
+  const session = readSessionRecord(worktree);
+  if (!session || !CHECKS.has(check) || !/^[a-f0-9]{40}$/.test(head ?? "")) return null;
+  const programs = program ? [program] : worktreePrograms(worktree);
+  if (programs.length > 1) return null;
+  const start = Number(git(worktree, ["show", "-s", "--format=%ct", head])) * 1000 - 1;
+  for (const row of Array.isArray(session.gateOverrides) ? session.gateOverrides : []) {
+    if (row?.head !== head || row.check !== check || !members(session).has(row.ticket) || !row.ticket) continue;
+    const expected = prefix ?? `Approve ${row.ticket} ${check} ${head}:`;
+    if (typeof row.quote === "string" && row.quote.startsWith(expected + " ") && row.quote.slice(expected.length).trim()
+        && verifyReply(programs[0], row.quote, start, { worktree })) return row;
   }
   return null;
 }
 
-/** An entry must name only recognized checks and contain a specific reason. */
-export function overriddenChecks(body, binding) {
-  const covered = new Set();
-  const known = new Map(Object.values(OVERRIDE_CHECKS).map((check) => [check.toLowerCase(), check]));
-  for (const { reason } of gateOverrideEntries(body, binding)) {
-    const names = /^([^:]+):\s*\S/.exec(reason)?.[1].split(",").map((check) => check.trim().toLowerCase()) ?? [];
-    if (names.length > 0 && names.every((check) => known.has(check))) {
-      for (const check of names) covered.add(known.get(check));
-    }
+/** Store a candidate from the owning conversation. Publication re-verifies its native source. */
+export function recordSessionGateOverride(worktree, { ticket, check, quote }) {
+  const session = readSessionRecord(worktree);
+  const head = git(worktree, ["rev-parse", "HEAD"]);
+  if (!session || !ticket || !members(session).has(ticket) || !CHECKS.has(check) || !quote?.trim()) {
+    throw new Error("A gate override needs the session's ticket, a named check and the verbatim operator reply");
   }
-  return covered;
+  const gateOverrides = (session.gateOverrides ?? []).filter(row => row.head !== head || row.check !== check || row.ticket !== ticket);
+  writeSessionRecord(worktree, { ...session, gateOverrides: [...gateOverrides, { ticket, check, head, quote }] });
 }

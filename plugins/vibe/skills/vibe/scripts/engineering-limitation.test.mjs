@@ -11,7 +11,7 @@ import { parseLaneCheck } from "./verify-run.mjs";
 import { desktopHarnessFixture } from "./test-fixtures.mjs";
 import { bodyProblems, evidenceProblems, targetedEvidenceProblems } from "../../handoff/scripts/pr-facts.mjs";
 
-test("DT-07 F08 the lane gate and PR body share a verified engineer-only limitation; a failed run still blocks", t => {
+test("the lane record verifies credential limitations and a failed run still blocks", t => {
   const dir = mkdtempSync(path.join(tmpdir(), "fleet-credential-check-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const worktree = path.join(dir, "repo");
@@ -40,9 +40,7 @@ test("DT-07 F08 the lane gate and PR body share a verified engineer-only limitat
   assert.ok(verifiedCredentialLimitation(row, record.source, [record], worktree));
   const facts = { overlap: [], assertionChanges: [], contractChanges: [], asks: [], refusals: [] };
   for (const key of ["runs", "testRuns"]) {
-    const problems = body => bodyProblems(body, facts, [], "main", "", { [key]: [row] });
-    assert.ok(problems("## Engineering review\nPending").some(problem => problem.includes("credential limitation")));
-    assert.ok(!problems("## Engineering review\n" + row.reason).some(problem => problem.includes("credential limitation")));
+    assert.deepEqual(bodyProblems("## Summary\nFix the check.\n", facts, [], "main", "", { [key]: [row] }), []);
   }
   const evidence = { source: record.source, touchFlows: [], touchFlowsReason: "test only", runs: [row], testRuns: [row],
     testSelection: [], rerunCycles: [], targetedInventory: { actor: "read-only", source: "final-committed-diff", commit: record.head,

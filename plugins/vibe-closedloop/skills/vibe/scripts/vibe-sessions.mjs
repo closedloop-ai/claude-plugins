@@ -52,7 +52,7 @@
 // retitled existing story file (design ruling, 2026-10-15). `frozen-story-move` records the live-ticket
 // criterion that authorizes moving or retiring a frozen v1.0 story file, refusing a criterion the ticket worker's
 // latest read of the live ticket does not have or that does not speak of moving or retiring a story; handoff then
-// lifts that file's frozen blocks and lists its story IDs for the pull request body (frozen-story-moves.mjs).
+// lifts that file's frozen blocks and lists its story IDs in the session (frozen-story-moves.mjs).
 //
 // `new` also moves the questions session-questions.mjs kept before the
 // session existed onto the new record, so none of them is asked again, and
@@ -158,6 +158,9 @@ const { positionals, values } = parseArgs({
     workspace: { type: "string" },
     worktree: { type: "string" },
     recover: { type: "boolean" },
+    check: { type: "string" },
+    quote: { type: "string" },
+    "delivery-placement": { type: "string" },
     "adopt-branch": { type: "string" },
     slug: { type: "string" },
     summary: { type: "string" },
@@ -209,6 +212,8 @@ const { positionals, values } = parseArgs({
   },
 });
 
+const { recordSessionGateOverride } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
+
 const worktreeCommands = createSessionWorktreeCommands(values, requireOption);
 
 try {
@@ -246,6 +251,14 @@ async function run(command) {
       return { repo: worktreeCommands.resolveRepo() };
     case "list":
       return { sessions: worktreeCommands.listSessions(worktreeCommands.resolveRepo()) };
+    case "gate-override":
+      recordSessionGateOverride(requireOption("worktree"), values);
+      return {};
+    case "delivery-placement": {
+      const worktree = requireOption("worktree");
+      writeVibeSessionRecord(worktree, { ...requireRecord(worktree), deliveryPlacement: requireOption("delivery-placement") });
+      return {};
+    }
     case "show":
       return { session: showSession() };
     case "new":

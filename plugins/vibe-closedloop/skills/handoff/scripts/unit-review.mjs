@@ -127,7 +127,7 @@ const { resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-
 const { unitReviewFile } = await vibeCore("lib/handoff/scripts/unit-review-record.mjs");
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
-const { gateOverrideEntries, readPrBodyFile } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
+const { sessionGateOverride } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
 
 export const Part = Object.freeze({ Code: "code", Visual: "visual", Measured: "measured" });
 export const Origin = Object.freeze({ Ticket: "ticket", Prd: "prd" });
@@ -694,8 +694,8 @@ export function reviewUnit({ worktree, ticket, review, body, slug, members = [],
   const unitMarks = new Map([...surface.marks].map(([id, mark]) => [LOCAL_CRITERION_ID.test(id) ? `${anchor}:${id}` : id, mark]));
   const result = reviewGaps(criteria, parsed, { codeRef: codeRefChecker(worktree, at), capture: captureChecker(path.dirname(path.resolve(review))), anchor, marks: unitMarks, lookups: lookups ?? defaultLookups(worktree), advisoryCode });
   result.problems.unshift(...criteriaProblems, ...surface.problems);
-  const overrideTickets = new Set(body ? gateOverrideEntries(readPrBodyFile(body, 8 * 1024 * 1024), sessionBinding(worktree))
-    .flatMap((entry) => entry.tickets) : []);
+  const override = sessionGateOverride(worktree, execFileSync("git", ["-C", worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), "unit review");
+  const overrideTickets = new Set(override ? [override.ticket] : []);
   const coveredGaps = [];
   const gapIds = shapeProblems(parsed).length > 0 ? null : result.gaps.map((gap) => `${gap.ticket}:${gap.criterion}`);
   result.gaps = result.gaps.filter((gap) => {

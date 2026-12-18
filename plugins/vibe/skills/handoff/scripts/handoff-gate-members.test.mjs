@@ -299,7 +299,7 @@ test("with member tickets the gate needs a PR title while the body names every m
   assert.equal(handoffGateProblem(worktree, { base: "main", bodyFile: body, title: TITLE }), null);
 });
 
-test("an active session's gate refuses a body without one Delivery placement line before it records anything", (t) => {
+test("an active session's gate uses the delivery placement from its record", (t) => {
   const { gitDir, worktree, receipts, body, ticket, member, audit, matrix, review } = fixture(t);
   const record = JSON.parse(readFileSync(path.join(gitDir, "vibe-session.json"), "utf8"));
   writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ ...record, status: "active" }));
@@ -314,9 +314,10 @@ test("an active session's gate refuses a body without one Delivery placement lin
     members: [`ISS-124=${member}`], title: TITLE, review: review(ids) }, { runScript });
   assert.throws(gate, /record one Delivery placement line/);
   assert.deepEqual(inventoryArgs, [], "nothing runs before the body is final");
-  writeFileSync(body, "Delivers ISS-123 and ISS-124.\nDelivery placement: unit ISS-123\nDelivery placement: unrelated: twice\n");
+  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ ...record, status: "active", deliveryPlacement: "Delivery placement: unit ISS-123\nDelivery placement: unrelated: twice" }));
   assert.throws(gate, /record one Delivery placement line/, "two placement lines are not one");
-  writeFileSync(body, "Delivers ISS-123 and ISS-124.\nDelivery placement: unit ISS-123\n");
+  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ ...record, status: "active", deliveryPlacement: "Delivery placement: unit ISS-123" }));
+  writeFileSync(body, "Delivers ISS-123 and ISS-124.\n");
   gate();
   assert.equal(inventoryArgs.length, 1);
 });

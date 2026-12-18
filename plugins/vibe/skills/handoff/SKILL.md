@@ -281,7 +281,7 @@ and any migration), the backend checks when it did. If a later inventory run
 reports `backendChanged` true (a fix or a behavior answer added backend code),
 use the backend checks from then on and update the internal checklist.
 Its `serverOnly` true skips step 4, Desktop runs and visual QA (record why).
-A repository-protected path can enter the inventory when the ticket worker's latest native tracker read names the exact file in a bound ticket criterion and `session-questions.mjs record-ruling` verified the operator's reply `Authorize path: <ticket> <criterion ID> <repository-relative file>`. The ticket worker reads the full current document and saves the version and body. Record the path citation in the session or locked card and include its inventory disclosure in the PR body.
+A repository-protected path can enter the inventory when the ticket worker's latest native tracker read names the exact file in a bound ticket criterion and `session-questions.mjs record-ruling` verified the operator's reply `Authorize path: <ticket> <criterion ID> <repository-relative file>`. The ticket worker reads the full current document and saves the version and body. Record the path citation in the session or locked card and ticket.
 
 Stop when `blocking.forbiddenPaths` is false. When `blocking.diffRulesClear` is false,
 send its findings to the same writer for repair or the change log line the finding names.
@@ -293,7 +293,7 @@ On `FROZEN BLOCK`, inspect the diffs and plays in `results.json`. For required p
 `reason`, `results` ({path, sha256}) and `stories` ([{id, diff: {path, sha256}}]). Use canonical paths.
 Report the recorded acceptance alongside `FROZEN BLOCK`.
 For an uncaused `baseBrokenCandidate`, use `--base-broken <story-id> --base-broken-reason "<evidence>"`.
-Report a reproduced base-only failure with identical pixels in Engineering review.
+Report a reproduced base-only failure with identical pixels in the session and ticket.
 Retry `FROZEN BUSY` when capacity is available and fix setup on `FROZEN ERROR`.
 Reuse the recorded verdict while `qa-impact.mjs` leaves the compared states alone and the input digest matches.
 On a host barred from heavy work, pin that merge base and run
@@ -622,8 +622,7 @@ the surface, story or route, viewport, theme, changed paths and relative PNG. Te
 `__tests__` folders and Markdown need no capture; any other changed UI path no capture
 covers needs the visual reviewer's `uncaptured` entry (`path`, `reason`, `verdict:
 "accepted"`) in the findings its accepted report binds. Every findings file needs
-that record (`helpers.mjs <orchDir> accepted <name> --report <report>`). Use
-`finding-brief.mjs --pr-body-section --worktree "<wt>"` to insert the complete ledger in the PR body.
+that record (`helpers.mjs <orchDir> accepted <name> --report <report>`). Keep the ledger in the session and ticket.
 
 Storybook plays run in a real browser, and card or narrow-layout
 interactions with real touch on WebKit iPhone and Chromium Pixel, as the verify

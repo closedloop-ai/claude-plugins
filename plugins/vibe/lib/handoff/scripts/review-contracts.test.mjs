@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { completionEventProblem } from '../../fleet-orchestrator/scripts/helpers.mjs';
-import { visualQaBodySection } from '../../vibe/scripts/required-visual-qa.mjs';
+import { visualQaSessionSection } from '../../vibe/scripts/required-visual-qa.mjs';
 import { replaceFrontmatterDescription } from '../../vibe/scripts/agent-frontmatter.mjs';
 
 test('critic runtime pages collectively attest the registered cwd', () => {
@@ -12,7 +12,7 @@ test('critic runtime pages collectively attest the registered cwd', () => {
 });
 
 test('the required Visual QA publication describes each finding and its disposition', () => {
-  const body = visualQaBodySection({rounds: [], findings: [{id: 'F1', summary: 'Menu clips text', disposition: 'fixed: abcdef0'}]});
+  const body = visualQaSessionSection({rounds: [], findings: [{id: 'F1', summary: 'Menu clips text', disposition: 'fixed: abcdef0'}]});
   assert.match(body, /Menu clips text/);
   assert.match(body, /fixed: abcdef0/);
 });
@@ -43,7 +43,7 @@ test('visual findings validation returns a fingerprint of the exact parsed bytes
 });
 
 test("publication requires a readable touched-finding summary", () => {
-  assert.throws(() => visualQaBodySection({rounds: [], findings: [{id:"F1", touchedSurface:true, disposition:"fixed: abcdef0"}]}), /summary/i);
+  assert.throws(() => visualQaSessionSection({rounds: [], findings: [{id:"F1", touchedSurface:true, disposition:"fixed: abcdef0"}]}), /summary/i);
 });
 test("a worktree-less remote writer has no independently identified critic", async () => {
   const {fleetCriticFindings} = await import("../../vibe/scripts/visual-critic-evidence.mjs");
@@ -52,7 +52,7 @@ test("a worktree-less remote writer has no independently identified critic", asy
 });
 
 test("published finding summaries preserve ordinary pipe punctuation", () => {
-  assert.match(visualQaBodySection({rounds:[], findings:[{id:"F1", summary:"Open | Closed appears twice", disposition:"fixed: abcdef1"}]}), /Open \| Closed appears twice/);
+  assert.match(visualQaSessionSection({rounds:[], findings:[{id:"F1", summary:"Open | Closed appears twice", disposition:"fixed: abcdef1"}]}), /Open \| Closed appears twice/);
 });
 
 test("equal latest critic timestamps require one authenticated findings identity",async t=>{

@@ -1,3 +1,4 @@
+import { fixtureGateOverride } from "../../../lib/handoff/scripts/gate-override-test-fixture.mjs";
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -127,7 +128,7 @@ test("the unit's criteria are the ticket's, every member's and every PRD's", () 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("the CLI prints the gap list, exits 1 until both parts pass on every page and surface, and records the unit's review", () => {
+test("the CLI prints the gap list, exits 1 until both parts pass on every page and surface, and records the unit's review", (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "unit-review-"));
   try {
     const wt = path.join(dir, "wt");
@@ -155,13 +156,14 @@ test("the CLI prints the gap list, exits 1 until both parts pass on every page a
     mkdirSync(orch);
     writeFileSync(path.join(wt, ".git", "vibe-session.json"), JSON.stringify({ liveTicket: "ISS-9", memberTickets: ["ISS-3"] }));
     writeFileSync(path.join(orch, "board.json"), JSON.stringify({ units: { "ISS-1": { tickets: ["ISS-1", "ISS-2"], writer: "w" } } }));
-    const run = () => spawnSync(process.execPath, [SCRIPT, "--worktree", wt, "--slug", "ISS-1", "--ticket", path.join(dir, "ticket.md"), "--member", `ISS-2=${path.join(dir, "member.md")}`, "--review", path.join(dir, "review.json"), "--body", body, "--at", "head", "--record", orch, "--unit", "ISS-1"], { encoding: "utf8" });
+    const operatorHome = path.join(dir, "operator-home");
+    const run = () => spawnSync(process.execPath, [SCRIPT, "--worktree", wt, "--slug", "ISS-1", "--ticket", path.join(dir, "ticket.md"), "--member", `ISS-2=${path.join(dir, "member.md")}`, "--review", path.join(dir, "review.json"), "--body", body, "--at", "head", "--record", orch, "--unit", "ISS-1"], { encoding: "utf8", env: { ...process.env, HOME: operatorHome } });
     write(rows);
     const failing = run();
     assert.equal(failing.status, 1, failing.stderr);
     assert.match(failing.stdout, /^GAP ISS-2 AC-1: code ref src\/a\.ts:9 is past the end of src\/a\.ts \(3 lines\); Branches on Desktop: capture .*text\.png is not a PNG, JPEG, WebP or GIF image$/m);
     assert.match(unitReviewProblem(orch, "ISS-1", { tickets: ["ISS-1", "ISS-2"] }), /has 1 gaps/);
-    writeFileSync(body, "Vibe gate override: ISS-14136: approved unit-review gate defect.\n");
+    fixtureGateOverride(null, wt, "unit review", "Approve the unit-review exception.", { ticket: "ISS-14136", home: operatorHome });
     write(rows.map((row) => row.criterion === "ISS-2:AC-1" ? { ...row, override: "ISS-14136" } : row));
     const overridden = run();
     assert.equal(overridden.status, 0, overridden.stdout + overridden.stderr);
@@ -733,7 +735,7 @@ test("ISS-14694 AC-3 ADV-1: a verified delivered-elsewhere citation does not clo
   assert.deepEqual([met.gaps, met.deliveredElsewhere?.length], [[], 1], "an own row that passes leaves the citation to close the row");
 });
 
-test("ISS-14694 AC-5 G-1: a disposition is not reported as matching no gap after a review.json shape problem, or when the gate override covers its gap", () => {
+test("ISS-14694 AC-5 G-1: a disposition is not reported as matching no gap after a review.json shape problem, or when the gate override covers its gap", (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "unit-review-g1-"));
   try {
     const wt = path.join(dir, "wt");
@@ -747,8 +749,9 @@ test("ISS-14694 AC-5 G-1: a disposition is not reported as matching no gap after
     const body = path.join(dir, "body.md");
     const write = (rows) => writeFileSync(path.join(dir, "review.json"), JSON.stringify({ pages: [], surfaces: [], listQueries: [], rows,
       dispositions: [{ criterion: "AC-1", rulings: "rulings.md", line: 2 }] }));
+    const operatorHome = path.join(dir, "operator-home");
     const run = () => spawnSync(process.execPath, [SCRIPT, "--worktree", wt, "--slug", "ISS-1", "--ticket", path.join(dir, "ticket.md"),
-      "--review", path.join(dir, "review.json"), "--body", body, "--at", "head", "--json"], { encoding: "utf8" });
+      "--review", path.join(dir, "review.json"), "--body", body, "--at", "head", "--json"], { encoding: "utf8", env: { ...process.env, HOME: operatorHome } });
     writeFileSync(body, "## Summary\nNo override.\n");
     write([{ criterion: "AC-1", part: "sideways", verdict: "MET", ref: "a.mjs:1" }]);
     const shape = run();
@@ -756,7 +759,7 @@ test("ISS-14694 AC-5 G-1: a disposition is not reported as matching no gap after
     const shapeProblems = JSON.parse(shape.stdout).problems;
     assert.ok(shapeProblems.length > 0, "the shape problem itself is reported");
     assert.deepEqual(shapeProblems.filter((problem) => problem.includes("matches no gap")), [], shapeProblems.join("\n"));
-    writeFileSync(body, "Vibe gate override: ISS-14136: approved unit-review gate defect.\n");
+    fixtureGateOverride(null, wt, "unit review", "Approve the unit-review exception.", { ticket: "ISS-14136", home: operatorHome });
     write([{ criterion: "AC-1", part: "code", verdict: "MET", ref: "a.mjs:9", override: "ISS-14136" }]);
     const covered = run();
     const coveredResult = JSON.parse(covered.stdout);

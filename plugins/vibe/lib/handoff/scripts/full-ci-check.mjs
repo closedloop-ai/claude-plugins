@@ -24,12 +24,12 @@ import { laneRunCommit, PACKAGE_SELECTION_KEYS, witnessProblem } from "../../../
 import { mergedMainRecordCheck } from "../../../skills/vibe/scripts/merged-main-proof.mjs";
 import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mjs";
 import { nativeReceiptCoversPackage, verifiedNativeReceipts, workflowReceiptPasses } from "./native-lane-evidence.mjs";
-import { quotedRulingOverride } from "./gate-override.mjs";
+import { sessionGateOverride } from "./gate-override.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { deferredPolicyAdvisory } from "../../vibe/scripts/policy-advisory-deferred.mjs";
 import { changedTestLanes } from "./changed-test-lanes.mjs";
 
-/** The override check name: `Vibe gate override: <ticket>: ci lanes: <reason quoting the ruling>`. */
+/** The named CI exception in the session record. */
 export const CI_LANES_OVERRIDE = "ci lanes";
 
 /** Recovery instructions shared by CI readiness and pre-PR lane checks. */
@@ -243,13 +243,13 @@ function cloudWorkflowCheckout(worktree, head) {
   } catch { return null; }
 }
 
-function workflowLaneStatus(worktree, head, { bodyText = "", binding = null, branch } = {}) {
+function workflowLaneStatus(worktree, head, { branch } = {}) {
   const bitbucket = checkoutBitbucket(worktree);
   const declared = hostCiDefinition(bitbucket?.kind, worktree, head, declaredWorkflowLanes);
   const fetched = declared ? fetchedDefaultBranch((...args) => git(worktree, args)) : null;
   if (bitbucket) {
     const pipeline = pipelineEvidenceProblem(bitbucket, declared, head, branch ?? git(worktree, ["branch", "--show-current"]).trim());
-    const covered = pipeline && quotedRulingOverride(typeof bodyText === "function" ? bodyText() : bodyText, binding, CI_LANES_OVERRIDE);
+    const covered = pipeline && sessionGateOverride(worktree, head, CI_LANES_OVERRIDE);
     return { declared, bitbucket: true, problem: covered ? null : pipeline, missing: [] };
   }
   const ledger = declared ? laneRecords(worktree) : { records: [] };
@@ -274,16 +274,16 @@ export function prCiLaneStatus(worktree, head, options) {
   };
 }
 
-/** Describe missing CI evidence for a pull request head. Read bodyText only when evidence is missing. */
-export function fullCiProblem(worktree, head, { bodyText = "", binding = null, branch } = {}) {
-  const { problem, missing: unrun } = workflowLaneStatus(worktree, head, { bodyText, binding, branch });
+/** Describe missing CI evidence for a pull request head. Consult an operator exception only when evidence is missing. */
+export function fullCiProblem(worktree, head, { branch } = {}) {
+  const { problem, missing: unrun } = workflowLaneStatus(worktree, head, { branch });
   if (problem) return problem;
-  if (!unrun.length || quotedRulingOverride(typeof bodyText === "function" ? bodyText() : bodyText, binding, CI_LANES_OVERRIDE)) {
+  if (!unrun.length || sessionGateOverride(worktree, head, CI_LANES_OVERRIDE)) {
     return packageLaneNotice(worktree, head);
   }
   return `every CI workflow job runs in full on the exact head before a pull request, and ${unrun.length} have no witnessed passing run of ${head.slice(0, 12)}: `
     + `${unrun.map(({ name }) => name).join(", ")}; full-ci-check.mjs report --worktree ${worktree} names each job's run, `
-    + `or add "Vibe gate override: <ticket>: ${CI_LANES_OVERRIDE}: <the quoted ruling>"`;
+    + `or record the operator's ${CI_LANES_OVERRIDE} exception in the session`;
 }
 
 /** Write the declared workflow's lane report for `head` (the JSON pre-pr-lanes.mjs takes as --report) into the git dir. */
