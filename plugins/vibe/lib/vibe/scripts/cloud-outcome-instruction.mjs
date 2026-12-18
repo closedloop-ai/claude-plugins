@@ -96,6 +96,9 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
       const verified = inspect(candidate, read => {
         const source = name => read(`${toolingRoot}/lib/vibe/scripts/${name}`);
         const runner = source(HOST_MODULE);
+        if (lanes.some(lane => lane.docker === true) && !/^export const HOST_DOCKER_BOOTSTRAP_PROTOCOL = 1;$/m.test(runner)) {
+          throw new Error('the host cannot apply the validate lane "docker" field');
+        }
         const batch = supportsHostBatches(runner);
         // A split request verifies its own single-lane files before launching.
         if (pinned && requested > 1 && !batch) return { ...candidate, batch };
@@ -176,8 +179,8 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
     ? `(umask 077 && git fetch --no-tags ${TOOL_REPO} ${host.ref} && git merge-base --is-ancestor ${commit} FETCH_HEAD && git show ${commit}:${root}/${files[0]} > ${target} && ${reads}test "$(cat ${target} ${modules.map(name => ".git/" + name).join(" ")} | sha256sum | cut -c1-64)" = ${host.sha256})`
     : null;
   const codex = request.provider === "codex";
-  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup, ciRuntime, capabilityProbe }) =>
-    ({ name, command, prerequisite, databaseSetup, ...(codex ? { ciRuntime, capabilityProbe } : {}) })),
+  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup, ciRuntime, capabilityProbe, docker }) =>
+    ({ name, command, prerequisite, databaseSetup, ...(docker === true ? { docker: true } : {}), ...(codex ? { ciRuntime, capabilityProbe } : {}) })),
     install: codex && lanes.every(lane => lane.capabilityProbe) ? null : install, legacyPath,
     ...(codex ? { provider: request.provider, tree: request.tree } : {}),
     ...(batched ? { batches, batchKey: key } : {}) };

@@ -329,6 +329,35 @@ function fixture(t) {
   return { checkout, directory };
 }
 
+test("a Docker lane starts the shared daemon bootstrap before its command", (t) => {
+  const calls = [];
+  const results = runCloudHostPlan({ ...fixture(t), uid: 1000, gid: 1000,
+    lanes: [{ name: "compose", command: "node compose-check.mjs", docker: true },
+      { name: "plain", command: "node ordinary-check.mjs" }],
+    run(program, args, options) { calls.push({ program, args, uid: options.uid }); return PASS; },
+  });
+  assert.deepEqual(results.map(({ exitCode }) => exitCode), [0, 0]);
+  assert.deepEqual(calls.map(({ program }) => program), ["bash", "node", "node"]);
+  assert.match(calls[0].args[1], /for driver in default vfs/);
+  assert.equal(calls[1].uid, 1000);
+  assert.deepEqual(calls[1].args, ["compose-check.mjs"]);
+});
+
+test("a daemon connection failure names the validate lane Docker field", (t) => {
+  for (const stderrTail of [
+    "failed to connect to the docker API at unix:///var/run/docker.sock: no such file or directory",
+    "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+  ]) {
+    const [result] = runCloudHostPlan({ ...fixture(t), uid: 1000, gid: 1000,
+      lanes: [{ name: "integration", command: "node integration-check.mjs" }],
+      run() { return { ...FAIL, stderrTail }; },
+    });
+    assert.match(result.diagnosis, /CLOUD_DOCKER_REQUIRED: lane integration.*"docker": true/);
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.stderrTail, stderrTail);
+  }
+});
+
 test("ISS-14476 reserves ten disjoint cloud ranges, refuses exhaustion, and reuses exact released leases", async (t) => {
   const { directory } = fixture(t);
   const range = { first: 30000, last: 30319, width: 32 };

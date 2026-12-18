@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { admitCloudEnvironment, cloudHostArgvAdvisories, cloudHostInstruction, confirmCloudEnvironment, describeCloudLanes, verifyCloudHostProtocol } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-environment.mjs";
+import { directValidationLanes } from "./cloud-check-command.mjs";
 import { runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { validateCommit, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
 import { ledgerPath, NO_EXECUTOR, readLedger } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-routines.mjs";
@@ -56,6 +57,34 @@ test("declared host protocols admit current tooling and each missing marker has 
   for (const name of ["HOST_MANAGED_WEB_PROTOCOL", "HOST_CI_SELECTION_PROTOCOL", "HOST_PLAYWRIGHT_REPORT_PROTOCOL"]) {
     assert.throws(() => inspect(web, name), { code: "CLOUD_HOST_TOOL_UNAVAILABLE",
       message: new RegExp(name + ".*validate --request cloud-capabilities-request[.]json") });
+  }
+});
+
+test("an ordinary Docker request declares bootstrap and preserves the managed plan field", () => {
+  const lane = { name: "integration", command: "node integration-check.mjs", docker: true };
+  const options = { readCommitted: () => { throw new Error("missing fixture"); } };
+  const direct = directValidationLanes({ lanes: [lane] }, options);
+  assert.deepEqual(describeCloudLanes(direct)[0].prerequisites.capabilities, ["dockerBootstrap"]);
+  const brief = cloudHostInstruction({ tool: TOOL, affected: [] }, { lanes: direct, commit: TOOL.commit });
+  assert.match(brief, /"docker":true/);
+  const classified = describeCloudLanes([
+    { name: "web", command: "pnpm e2e:containerized", cloudE2E: "web wrapper" },
+    { name: "container", command: "pnpm docker:ensure", containerPnpm: true },
+    { name: "desktop", command: "pnpm --dir apps/desktop test:e2e", cloudE2E: "desktop wrapper" },
+  ]);
+  assert.deepEqual(classified.map(item => item.prerequisites.capabilities.filter(name => ["dockerBootstrap", "display"].includes(name))),
+    [["dockerBootstrap"], ["dockerBootstrap"], ["display"]]);
+});
+
+test("an undeclared Docker command or committed script names the request field", () => {
+  const committed = {
+    "package.json": JSON.stringify({ scripts: { integration: "docker compose up -d" } }),
+    "scripts/integration.mjs": 'execFileSync("docker", ["compose", "up"])',
+  };
+  const options = { readCommitted: file => committed[file] };
+  for (const command of ["docker info", "pnpm integration", "node scripts/integration.mjs"]) {
+    assert.throws(() => directValidationLanes({ lanes: [{ name: "integration", command }] }, options),
+      { code: "CLOUD_DOCKER_REQUIRED", message: /"docker": true/ });
   }
 });
 
