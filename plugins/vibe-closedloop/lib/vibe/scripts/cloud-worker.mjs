@@ -54,7 +54,7 @@ import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepTriggerStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
-import { HOST_SETUP_WARNING, HOST_TIMEOUT, pnpmLauncherCause, redactSecrets } from "./cloud-validation-host.mjs";
+import { HOST_SETUP_WARNING, HOST_TIMEOUT, pnpmLauncherCause, redactSecrets, routeArgv } from "./cloud-validation-host.mjs";
 import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
 import { hostReporter, outcomeInstruction, portableHostInstruction, portableToolSources, verifyPortableHost, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
 export { LANE_DISCIPLINE };
@@ -81,7 +81,7 @@ import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, pendingC
 import { claudeRunState, dispatchReceiptName, RECEIPT_NAME, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, CLOUD_CAPABILITIES_LANE, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
-import { boundProbeReceipt, cloudHostArgvAdvisories, cloudHostInstruction, describeCloudLanes, executeCloudValidation, recordRuntimeFromValidation, syntaxOnlyLane, TOOL_REPO, validationRuntimeAdmission, verifyCloudHostProtocol } from "./cloud-validation-environment.mjs";
+import { boundProbeReceipt, cloudHostArgvAdvisories, cloudHostInstruction, describeCloudLanes, executeCloudValidation, recordRuntimeFromValidation, syntaxOnlyLane, TOOL_REPO, validationRuntimeAdmission, validTool, verifyCloudHostProtocol } from "./cloud-validation-environment.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
 import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary, withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
@@ -94,6 +94,7 @@ import { workflowLaneDefinitions, workflowServiceJobs } from "./workflow-lane-de
 import { serviceWarning } from "./cloud-validation-ci.mjs";
 import { CLOUD_LANE_ROUTED, workflowLaneLimit } from "./cloud-workflow-runner.mjs";
 import { databaseIntegrationWarning } from "./cloud-database-integration.mjs";
+import { cloudMutationLane, MUTATION_CLOUD_SCRIPT } from "./cloud-mutation-proof.mjs";
 import { connectionLabel, failScript, providerDataOr, sessionBinding } from "./provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { isTransientNetworkError } from "../../../shared/transient-network.mjs";
@@ -1224,6 +1225,25 @@ function inspectPrePrRequest(request, { requirePushed = true } = {}) {
   }
 }
 
+// Direct mutation lanes use the checked-out tool when validating the tooling repository itself.
+function mutationTool(request) {
+  if (!request.lanes?.some(lane => lane?.mutationProof !== undefined)) return null;
+  if (request.provider !== "claude" || request.laneSource || request.mainSync || request.batch ||
+      (request.resultArtifact && !outcomeArtifact(request))) {
+    throw new Error("mutationProof requires direct Claude validation and machine outcome evidence");
+  }
+  const committed = `https://github.com/${String(request.repository).toLowerCase()}.git` === TOOL_REPO;
+  if (committed) {
+    committedFile(request.worktree, request.commit, `${toolingRoot}/${MUTATION_CLOUD_SCRIPT}`);
+    return { path: toolingRoot };
+  }
+  const tool = request.runtimeTool;
+  if (!validTool(tool)) throw new Error("mutationProof in an application repository needs a pinned runtimeTool commit and ref");
+  const directory = `.git/vibe-mutation-tool-${tool.commit.slice(0, 16)}`;
+  return { path: `${directory}/${toolingRoot}`, prepare:
+    `git init ${directory} && git -C ${directory} fetch --no-tags ${TOOL_REPO} ${tool.ref} && git -C ${directory} merge-base --is-ancestor ${tool.commit} FETCH_HEAD && git -C ${directory} checkout --detach ${tool.commit}` };
+}
+
 export function validationLanes(request) {
   if (request.batch !== undefined) {
     const { plan, problem } = inspectPrePrRequest(request, { requirePushed: false });
@@ -1233,6 +1253,7 @@ export function validationLanes(request) {
   const mainSync = cloudMainSyncLane(request);
   if (mainSync) return { lanes: [mainSync], laneSource: null };
   const read = (file) => committedFile(request.worktree, request.commit, file);
+  const tool = mutationTool(request);
   if (request.laneSource === undefined) {
     const lanes = directValidationLanes(request, { readCommitted: read, currentHead: () => git(request.worktree, ["rev-parse", "HEAD"]) });
     if (request.frozenRender !== undefined && !lanes.some((lane) => lane.cloudFrozen)) throw new Error("frozenRender requires the documented direct frozen-render gate lane");
@@ -1242,7 +1263,19 @@ export function validationLanes(request) {
     if (setup.some(({ name }) => lanes.some((lane) => lane.name === name))) throw new Error("a lane name conflicts with a derived prerequisite");
     // A container wrapper writes its summary into its own stream file, so it needs its final position.
     const ordered = [...setup, ...lanes].map((lane, index) => lane.containerPnpm ? { ...lane, cloudE2E: lane.cloudE2E.replaceAll(LANE_INDEX, String(index)) } : lane);
-    return { lanes: describeCloudLanes(ordered, { read, commit: request.commit }), laneSource: null };
+    const described = describeCloudLanes(ordered, { read, commit: request.commit });
+    if (!tool) return { lanes: described, laneSource: null };
+    const tree = git(request.worktree, ["rev-parse", `${request.commit}^{tree}`]);
+    const inputs = new Map(request.lanes.map(lane => [lane.name, lane]));
+    return { lanes: described.map(lane => {
+      const input = inputs.get(lane.name);
+      if (input?.mutationProof === undefined) return lane;
+      if (lane.command !== input.command || (input.databaseSetup && !lane.databaseSetup)) {
+        throw new Error(`mutation proof lane ${lane.name} needs its exact test command and a verified database setup`);
+      }
+      return cloudMutationLane(lane, input.mutationProof,
+        { commit: request.commit, tree, tools: tool.path, argv: routeArgv(input.command, undefined, lane.name) });
+    }), laneSource: null, ...(tool.prepare ? { mutationSetup: tool.prepare } : {}) };
   }
   if (request.frozenRender !== undefined) throw new Error("frozenRender cannot be combined with workflow lanes");
   const source = request.laneSource;
@@ -1411,6 +1444,9 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     ] : []),
     `Check out the exact commit: run \`git fetch origin refs/heads/${branch}\`, then \`git checkout --detach ${request.commit}\`, then confirm \`git rev-parse HEAD\` prints ${request.commit}. If it does not, run no lane and report the commit you have.`,
     ...(request.batch ? [`Fetch the named base commit using \`git fetch --no-tags origin ${request.batch.base.commit}\` before runner setup.`] : []),
+    ...(resolved.mutationSetup ? [`Install the exact shipped mutation proof runner once before the lanes: \`${resolved.mutationSetup}\`. If this fails, run no mutation lane and report the failure.`] : []),
+    ...[...new Set((request.lanes ?? []).map(lane => lane?.mutationProof?.base).filter(Boolean))]
+      .map(base => `Fetch the named proof base using \`git fetch --no-tags origin ${base}\` before runner setup.`),
     request.provider === "codex"
       ? `Require git rev-parse HEAD^{tree} to print ${request.tree} before starting any lane. Return the reporter's complete outcome and diagnostic lines verbatim in your final answer, without code fences or a summary. If setup or the environment refuses, return its exact error instead.`
       : `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
@@ -1798,44 +1834,51 @@ function validationArtifactAttempt(request, count, key, retry, reportArtifact = 
 function validationReceiptPath(request, digest) { return path.join(gitDir(request.worktree), validationReceiptName(request.commit, digest)); }
 
 const splitValidationFile = request => validationReceiptPath(request, sha256(JSON.stringify(request))) + ".split";
+// Keep each mutation artifact within the existing per-run retained-stream allowance.
+const MUTATION_LANES_PER_RUN = 8;
 
-/** Derive stable single-lane members so retries, abandon, and evidence follow-up use the same receipts. */
+/** Derive stable members so retries, abandon, and evidence follow-up use the same receipts. */
 function splitValidationMembers(request, create = false) {
   const file = splitValidationFile(request);
-  if (!create && !existsSync(file)) return null;
+  const mutationBatch = request.lanes?.length > MUTATION_LANES_PER_RUN &&
+    request.lanes.some(lane => lane?.mutationProof !== undefined);
+  if (!create && !mutationBatch && !existsSync(file)) return null;
+  const limit = mutationBatch ? MUTATION_LANES_PER_RUN : 1;
   const key = sha256(JSON.stringify(request));
-  return request.lanes.map((lane, index) => ({
-    ...request, lanes: [lane],
+  return Array.from({ length: Math.ceil(request.lanes.length / limit) }, (_, index) => ({
+    ...request, lanes: request.lanes.slice(index * limit, (index + 1) * limit),
     ...(request.resultArtifact ? { resultArtifact: { ...request.resultArtifact,
       branch: `vibe-validation-results/${request.commit.slice(0, 12)}-${key.slice(0, 12)}-${index + 1}` } } : {}),
   }));
 }
 
-/** Legacy hosts get one requested lane per provider session, with each member's own exact evidence and retry state. */
+/** Legacy hosts and large mutation requests retain each member's exact evidence and retry state. */
 async function runSplitValidation(request, options) {
   const members = splitValidationMembers(request, true);
   const file = splitValidationFile(request);
   return withValidationReportLock(file, async () => {
-    writeAtomic(file, { requestDigest: sha256(JSON.stringify(request)), lanes: members.map(member => member.lanes[0].name) });
+    writeAtomic(file, { requestDigest: sha256(JSON.stringify(request)), lanes: members.flatMap(member => member.lanes.map(lane => lane.name)) });
     const attempts = [], lanes = [];
     for (const member of members) {
+      const names = new Set(member.lanes.map(lane => lane.name));
       try {
         const result = await validateCommit(member, { ...options, requestFile: undefined, rerun: false });
         attempts.push(result);
-        lanes.push(...result.lanes.filter(lane => lane.name === member.lanes[0].name));
+        lanes.push(...result.lanes.filter(lane => names.has(lane.name)));
       } catch (error) {
         if (options.signal?.aborted) throw error;
         const firstError = redactedLine(error.message);
-        const lane = { ...member.lanes[0], passed: false, exitCode: null, notRun: firstError, firstError };
+        const stopped = member.lanes.map(({ name, command }) =>
+          ({ name, command, passed: false, exitCode: null, notRun: firstError, firstError }));
         let attempt;
         try {
           const current = validationAttempt(member, validationLanes(withRepository(member)).lanes,
             readLedger(options.home ?? os.homedir()), resolveClaudeEnvironment(member));
           attempt = current.receipt ? current : current.previous;
         } catch { /* A preflight failure may have no receipt. */ }
-        attempts.push({ passed: false, lanes: [lane], hostSha: error.hostSha ?? attempt?.receipt?.hostSha ?? null, ...(error.code ? { code: error.code } : {}),
+        attempts.push({ passed: false, lanes: stopped, hostSha: error.hostSha ?? attempt?.receipt?.hostSha ?? null, ...(error.code ? { code: error.code } : {}),
           ...(attempt?.receipt ? { receipt: attempt.selected, sessionId: attempt.receipt.sessionId, taskId: attempt.receipt.taskId } : {}) });
-        lanes.push(lane);
+        lanes.push(...stopped);
       }
     }
     const hostSha = attempts.every(attempt => attempt.hostSha === attempts[0]?.hostSha) ? attempts[0]?.hostSha ?? null : null;
@@ -2226,7 +2269,8 @@ async function validateCommitResult(request, options) {
   // The CLI returns local attachments. Preserve inline transport for callers
   // that only request lane outcomes, except where an artifact is already needed.
   const playwright = lanes.some(lane => isManagedWebLane(lane) || (lane.cloudE2E && !lane.containerPnpm));
-  const streamArtifact = (retainStreams || request.streamMarkers?.length) &&
+  const streamArtifact = (retainStreams || request.streamMarkers?.length ||
+    request.lanes?.some(lane => lane?.mutationProof !== undefined)) &&
     lanes.some(lane => !lane.capabilityProbe && !lane.mainSync && !lane.cloudFrozen);
   const routed = receipt?.resultArtifact ? { ...verified, resultArtifact: receipt.resultArtifact }
     : validationArtifactAttempt(verified, lanes.length, digest, digest !== original, !receipt && (playwright || streamArtifact));

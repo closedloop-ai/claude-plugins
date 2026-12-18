@@ -14,6 +14,7 @@ import { boundReviewContext } from "./review-context.mjs";
 import { changedTestCases } from "./proof-parsers.mjs";
 import { reviewBrief } from "./review-context-test-support.mjs";
 import { localPlanPaths, sessionDecisionTable } from "../../vibe/scripts/session-artifact-paths.mjs";
+import { exportProofSession } from "../../vibe/scripts/session-record.mjs";
 import { testIntegrityProblems } from "../../../skills/handoff/scripts/test-integrity.mjs";
 
 const TICKET = "## Bug report\nSteps to reproduce: open the Sessions list with two archived sessions; it shows none.\n";
@@ -63,6 +64,84 @@ const gate = (f, { inventory = true, ...options } = {}) => {
   if (inventory) writeMutantInventory(f.worktree);
   return proofGateProblems(f.worktree, { base: f.parent, ticketText: TICKET, bodyText: "", ...options });
 };
+
+function detachedFixture(t) {
+  const f = fixture(t);
+  const sessionFile = path.join(f.gitDir, "vibe-session.json");
+  writeFileSync(sessionFile, JSON.stringify({ ...JSON.parse(readFileSync(sessionFile)), slug: "fix" }));
+  f.commit();
+  const detached = path.join(f.root, "detached");
+  f.git("worktree", "add", "--detach", detached, "HEAD");
+  const binding = exportProofSession(f.worktree);
+  const spec = { path: "src/add.test.mjs", case: "adds two numbers", target: "src/add.mjs",
+    mutation: "subtract instead", find: "a + b", replace: "a - b", command: "node --test src/add.test.mjs",
+    grant: AUTHORING.grant, requestId: AUTHORING.request };
+  const cli = (...args) => {
+    const file = fileURLToPath(new URL("./proof-receipts.mjs", import.meta.url));
+    const run = spawnSync(process.execPath, [file, ...args], { encoding: "utf8" });
+    assert.ok(run.stdout, run.stderr);
+    const json = JSON.parse(run.stdout);
+    assert.equal(run.status, json.ok ? 0 : 1, run.stderr);
+    return json;
+  };
+  const manifest = (cases = [spec]) => f.evidence("manifest.json", JSON.stringify({ cases, base: f.parent }));
+  const out = path.join(f.root, "remote.json");
+  const run = (cases = manifest(), identity = binding) => cli("mutation", "--worktree", detached,
+    "--proof-session", JSON.stringify(identity), "--cases", cases, "--out", out);
+  const load = () => JSON.parse(readFileSync(out, "utf8"));
+  const importBatch = (cases = manifest()) => cli("import-mutation", "--worktree", f.worktree, "--cases", cases, "--from", out);
+  return { ...f, binding, detached, spec, manifest, out, run, load, importBatch };
+}
+
+test("detached mutation checkpoints resume and the gate credits each imported run", (t) => {
+  const f = detachedFixture(t);
+  const first = f.run();
+  assert.equal(first.ok, true, first.error);
+  const cases = f.manifest([f.spec, { ...f.spec, mutation: "multiply instead", replace: "a * b" }]);
+  const resumed = f.run(cases);
+  assert.equal(resumed.ok, true, resumed.error);
+  const artifact = f.load();
+  assert.deepEqual(artifact.mutationLog.slice(0, 1), first.result.mutationLog);
+  assert.deepEqual(artifact.mutationLog.map(({ outcome }) => outcome), ["killed", "killed"]);
+  assert.deepEqual(f.importBatch(cases), { ok: true, result: { imported: 2 } });
+  assert.deepEqual(f.importBatch(cases), { ok: true, result: { imported: 0 } });
+  assert.deepEqual(readProofReceipt(f.worktree).mutationLog, artifact.mutationLog);
+  assert.deepEqual(gate(f, { ticketText: "" }), []);
+});
+
+test("detached mutation refuses the wrong commit, tree, or dirty worktree and refuses a stale import", (t) => {
+  const f = detachedFixture(t);
+  assert.match(f.run(f.manifest(), { ...f.binding, head: f.parent }).error, /exact commit/);
+  assert.match(f.run(f.manifest(), { ...f.binding, tree: "a".repeat(40) }).error, /exact tree/);
+  const stray = path.join(f.detached, "stray");
+  writeFileSync(stray, "uncommitted");
+  assert.match(f.run().error, /changes outside/);
+  rmSync(stray);
+  const result = f.run();
+  assert.equal(result.ok, true, result.error);
+  writeFileSync(path.join(f.worktree, "new.txt"), "new head");
+  f.commit();
+  assert.match(f.importBatch().error, /stale mutation proof: lead commit differs/);
+  assert.deepEqual(readProofReceipt(f.worktree).mutationLog, []);
+});
+
+test("detached mutation import verifies every entry against the lead manifest before writing", (t) => {
+  const f = detachedFixture(t);
+  const cases = f.manifest([f.spec, { ...f.spec, mutation: "multiply instead", replace: "a * b" }]);
+  const result = f.run(cases);
+  assert.equal(result.ok, true, result.error);
+  const { sha256, ...body } = f.load();
+  for (const [field, value] of Object.entries({ command: "true", targetSha256: "a".repeat(64), replaceSha256: "a".repeat(64) })) {
+    const edited = structuredClone(body);
+    edited.mutationLog[1][field] = value;
+    writeFileSync(f.out, JSON.stringify({ ...edited, sha256: createHash("sha256").update(JSON.stringify(edited)).digest("hex") }));
+    assert.match(f.importBatch(cases).error, new RegExp(`tampered mutation entry 2 .* ${field} differs`));
+    assert.deepEqual(readProofReceipt(f.worktree).mutationLog, []);
+  }
+  const differentSession = { ...body, binding: { ...body.binding, sessionId: "another-lead" } };
+  writeFileSync(f.out, JSON.stringify({ ...differentSession, sha256 }));
+  assert.match(f.importBatch(cases).error, /binding mismatch: sessionId differs/);
+});
 
 test("AC-10 AC-1 a bug-fix session with no reproduction receipt is refused", (t) => {
   const f = fixture(t);

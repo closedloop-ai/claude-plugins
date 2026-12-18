@@ -11,7 +11,7 @@ function relativeFile(file) {
 }
 
 /** Compile an inline invocation around the checkout's own database lifecycle. */
-export function databaseIntegrationScript(source, { run, verdict }, args) {
+export function databaseIntegrationScript(source, { run, verdict }, args, execute) {
   if (typeof run !== "string" || (verdict !== undefined && typeof verdict !== "string")) return null;
   const lines = source.split("\n");
   const positions = line => lines.flatMap((text, index) => text.trim() === line ? [index] : []);
@@ -23,7 +23,10 @@ export function databaseIntegrationScript(source, { run, verdict }, args) {
   const selected = args.slice(runner.length);
   if (!runner.every((word, index) => word === args[index]) || !selected.length
       || !selected.every(file => relativeFile(file) && !file.startsWith("-") && SUITE_FILE.test(file))) return null;
-  lines[testLine] += " " + selected.join(" ");
+  // Mutation runs replace the selected runner within the same database lifecycle.
+  // Each argument is literal even if its filename or manifest contains shell syntax.
+  lines[testLine] = execute ? execute.map(word => "'" + word.replaceAll("'", "'\\''") + "'").join(" ")
+    : lines[testLine] + " " + selected.join(" ");
   if (verdictLine !== undefined) lines.splice(verdictLine, 1);
   return lines.join("\n");
 }
@@ -40,11 +43,11 @@ export function databaseIntegrationSetup(setup, argv, readCommitted) {
 }
 
 /** Read the same script again in the host checkout so the lane uses the pinned bytes. */
-export function databaseIntegrationArgv(setup, argv, readCheckout) {
+export function databaseIntegrationArgv(setup, argv, readCheckout, execute) {
   try {
     const source = readCheckout(setup.script);
     if (digest(source) !== setup.sha256) return null;
-    const command = databaseIntegrationScript(source, setup, argv);
+    const command = databaseIntegrationScript(source, setup, argv, execute);
     return command === null ? null : ["bash", ["-c", command, setup.script]];
   } catch { return null; }
 }

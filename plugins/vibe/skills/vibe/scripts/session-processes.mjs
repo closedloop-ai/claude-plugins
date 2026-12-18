@@ -32,11 +32,11 @@ export function processInfo(pid) {
   return { command: command.join(" "), cwd: processCwd(pid), started: startTimeOf(pid) };
 }
 
-/** A private fingerprint of the PID's observed lifetime, command and worktree at recording time. */
-function processIdentity(pid, info) {
+/** Fingerprint the lifetime and working directory. A launcher may exec without changing its role or PID. */
+function processIdentity(pid, info, discriminator) {
   if (!info?.started || !info.cwd) return null;
   try {
-    return createHash("sha256").update(JSON.stringify([pid, info.started, info.command, realpathSync(info.cwd)])).digest("hex");
+    return createHash("sha256").update(JSON.stringify([pid, info.started, discriminator, realpathSync(info.cwd)])).digest("hex");
   } catch { return null; }
 }
 
@@ -117,7 +117,7 @@ export function captureSessionProcessIdentities(worktree, stack, { read = proces
     }
     const info = read(pid);
     if (ownership(kind, info, worktree).owned) {
-      const identity = processIdentity(pid, info);
+      const identity = processIdentity(pid, info, { kind });
       if (identity) next[spec.identityKey] = identity;
     }
   }
@@ -153,9 +153,12 @@ export async function stopSessionProcesses(worktree, stack, { read = processInfo
     const info = read(pid);
     const { owned, reason } = ownership(kind, info, worktree);
     const recordedIdentity = stack?.[spec.identityKey];
-    const matches = (current) => recordedIdentity
-      ? processIdentity(pid, current) === recordedIdentity
-      : legacyRecordedOwn(pid, worktree, current);
+    const matches = (current) => {
+      if (!recordedIdentity) return legacyRecordedOwn(pid, worktree, current);
+      // Previously recorded witnesses include the literal command instead of the role.
+      return processIdentity(pid, current, { kind }) === recordedIdentity
+        || processIdentity(pid, current, current?.command) === recordedIdentity;
+    };
     if (!owned || !matches(info)) {
       results.push({ kind, pid, result: info ? "left-alone" : "not-running",
         reason: !owned ? reason : recordedIdentity ? "its recorded process identity changed" : "no matching legacy birth record" });
@@ -165,7 +168,7 @@ export async function stopSessionProcesses(worktree, stack, { read = processInfo
     for (const member of tree(pid)) {
       const current = read(member);
       // Descendants can run another ticket's command. Signal only those still in this session's worktree.
-      if (!current || (member === pid ? !matches(current)
+      if (!current || (member === pid ? !ownership(kind, current, worktree).owned || !matches(current)
         : !ownershipWorktree(current, worktree))) continue;
       try { signal(member, "SIGTERM"); } catch { /* already gone */ }
     }
