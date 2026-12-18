@@ -17,7 +17,7 @@ test("plugin report scripts allow asynchronous stdout to drain before exit", () 
   const files = execFileSync("git", ["ls-files", "-z", "--", "plugins"], { cwd: repo, encoding: "utf8" }).split("\0");
   const offenders = [];
   for (const file of files) {
-    if (!/\.[cm]?[jt]s$/.test(file) || /(?:\.test\.|\.min\.js$|\/fixtures\/|test-fixture|test-support)/.test(file)) continue;
+    if (!/\.[cm]?[jt]s$/.test(file) || /(?:\.test\.|\.min\.js$|\/fixtures\/|-fixture\.|test-fixture|test-support)/.test(file)) continue;
     const source = readFileSync(path.join(repo, file), "utf8");
     if (!source.includes("process.exit") || !writesReport.test(source)) continue;
     // Dependencies bundled for other tools may write diagnostics and expose their own exit APIs.
