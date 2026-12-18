@@ -441,6 +441,8 @@ session touched:
 
 The control bridge is read only, with no supported Desktop write capture against
 the seeded vibe stack. Report this first; write evidence uses displayless E2E.
+Report any dev-launch warning from `vibe-sessions.mjs desktop-tab`. For Desktop
+QA, use only the E2E launch below to avoid the dev updater.
 
 1. Resolve it to its `FEATURE_MAP.md` entry with `pnpm control feature list`
    and `pnpm control feature show <id>`; a screen with no entry is reported as
@@ -452,9 +454,8 @@ the seeded vibe stack. Report this first; write evidence uses displayless E2E.
    main bundle's workspace imports resolve. If
    the build fails or that output is absent, return the exact limitation and
    abort the Desktop scenario without calling any Electron or `control up
-   desktop` launch command. Report any dev-launch warning from
-   `vibe-sessions.mjs desktop-tab`. With verified output, run only
-   `pnpm control up desktop --mode e2e` to avoid the dev updater,
+   desktop` launch command. With verified output, run
+   `pnpm control up desktop --mode e2e`,
    adding `--flag <key>=true` for a gated surface. Run `pnpm control doctor`
    when one fails to start. Never pass `--headed`: without it the browser and
    app stay hidden, so no window opens on the person's Mac. On Linux, Desktop
