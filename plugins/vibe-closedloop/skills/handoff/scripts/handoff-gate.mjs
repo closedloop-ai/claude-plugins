@@ -23,7 +23,8 @@
 import { acceptedCriticFindings } from "../../../lib/vibe/scripts/visual-critic-evidence.mjs";
 import { read as readHelpers } from "../../../lib/fleet-orchestrator/scripts/helpers.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
-import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
+import { capturedJson, firstLine } from "../../../lib/vibe/scripts/captured-json.mjs";
+import { redactSecrets } from "../../../lib/vibe/scripts/secret-redaction.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
@@ -68,6 +69,12 @@ function fetchDefaultBranch(worktree) {
 /** Preserve the step's identity when spawnSync returns a timeout with empty output. */
 function reportStepTimeout(result, step, timeout) {
   if (result.error?.code === "ETIMEDOUT") throw new Error(`${step} timed out after ${timeout / 1000}s`, { cause: result.error });
+}
+
+/** Report a bounded first-line preview without printing secrets or control characters. */
+function auditPreview(stream) {
+  const line = String(stream ?? "").split(/[\r\n\u2028\u2029]/, 1)[0];
+  return JSON.stringify(redactSecrets(line).slice(0, 200));
 }
 
 /** The criteria audit's unit review arguments: the review of the completed work and the PRD and plan bodies it reads. */
@@ -343,7 +350,12 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
     }
     let auditResult;
     try { auditResult = capturedJson(criteria.stdout); }
-    catch (error) { throw new Error("acceptance criteria audit returned unreadable JSON", { cause: error }); }
+    catch (error) {
+      const bytes = Buffer.byteLength(criteria.stdout ?? "");
+      throw new Error(`acceptance criteria audit returned unreadable JSON: ${firstLine(error.message)}`
+        + `; stdout (${bytes} bytes), first line: ${auditPreview(criteria.stdout)}; stderr first line: ${auditPreview(criteria.stderr)}`,
+      { cause: error });
+    }
     if (typeof auditResult?.ok !== "boolean" || !Array.isArray(auditResult.problems)
       || auditResult.problems.some(problem => typeof problem !== "string") || auditResult.ok !== (auditResult.problems.length === 0)) {
       throw new Error("acceptance criteria audit returned an invalid report");
