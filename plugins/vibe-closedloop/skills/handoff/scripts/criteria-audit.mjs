@@ -27,12 +27,13 @@
 // for a candidate audit (the writer's new tests are not committed yet), at HEAD with `--at head`, which handoff-gate.mjs passes. Later work is classified by qa-impact.mjs, which reruns this
 // audit only when its affected scope changed.
 // The matrix: {"surfaces": [...], "inputs": [...], "flags": ["on", "off"] or [],
-// "rows": [{"criterion", "surface", "input", "flag", "evidence"}]}. Every
-// criterion x surface x input x flag cell needs a row with evidence; `"input":
-// "*"` covers every input only with evidence starting `not input-driven:`.
-// A flag-off cell's evidence starts `no behavior change:` (a story,
+// "rows": [{"criterion", "surface", "input", "flag", "evidence"}]}. Every cell
+// needs evidence except on accepted `No surface:` criteria. Use `"surface": "*"`
+// with `not surface-specific:` and a named test, and `"input": "*"` with
+// `not input-driven:`. When combined, put the surface prefix first.
+// Flag-off evidence after any surface prefix starts `no behavior change:` (a story,
 // accessibility or snapshot diff against the base) or `ruling:` (the human
-// source). A criterion that needs the product running on a surface (it names
+// source), with the existing `not input-driven:` allowance. A criterion that needs the product running on a surface (it names
 // Web, Desktop, the browser or the running app, as in "verified on web and
 // Desktop") is never MET by typecheck, unit-test or source evidence alone: it
 // needs a MET screenshot row, or a test or script row whose ref is an e2e spec
@@ -73,8 +74,9 @@ const { boundEvidenceReader } = await vibeCore("lib/handoff/scripts/handoff-evid
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
-const FLAG_OFF_EVIDENCE = /^(?:no behavior change:|ruling:)\s*\S/;
-const ANY_INPUT_EVIDENCE = /^not input-driven:\s*\S/;
+const FLAG_OFF_EVIDENCE = /^(?:no behavior change:|ruling:)\s*(\S[\s\S]*)/;
+const ANY_INPUT_EVIDENCE = /^not input-driven:\s*(\S[\s\S]*)/;
+const ANY_SURFACE_EVIDENCE = /^not surface-specific:\s*(\S[\s\S]*)/;
 const waitsRef = (worktree = null) => new RegExp(String.raw`^not met yet: waits on(?:\s+(${workItemKey(worktree)})\b)?`);
 const CLOSED_TICKET = new Set(["DONE", "CANCELED"]);
 const RUNTIME_REF = /\be2e\b|\.spec\.[cm]?[jt]sx?\b|\bplaywright\b|\bcontrol\b/i;
@@ -109,12 +111,19 @@ export function auditProblems(audit, criteria, worktree = null, at = EvidenceAt.
   return problems;
 }
 
-/** Empty or unproven cells of the criteria x surface x input x flag matrix. */
-export function matrixProblems(matrix, criteria) {
+/** Missing or unproven matrix cells, excluding criteria with an accepted no-surface mark. */
+export function matrixProblems(matrix, criteria, marks = new Map()) {
   const surfaces = Array.isArray(matrix?.surfaces) ? matrix.surfaces : [];
   const inputs = Array.isArray(matrix?.inputs) ? matrix.inputs : [];
   const flags = Array.isArray(matrix?.flags) && matrix.flags.length > 0 ? matrix.flags : [null];
-  const rows = Array.isArray(matrix?.rows) ? matrix.rows : [];
+  const rows = (Array.isArray(matrix?.rows) ? matrix.rows : []).flatMap((row) => {
+    if (row?.surface !== "*") return [row];
+    const shared = ANY_SURFACE_EVIDENCE.exec(String(row.evidence ?? ""))?.[1];
+    if (!shared) return [];
+    // Scope comes first, followed by the existing input or flag evidence and the named test.
+    const proof = testRef(ANY_INPUT_EVIDENCE.exec(shared)?.[1] ?? FLAG_OFF_EVIDENCE.exec(shared)?.[1] ?? shared);
+    return proof.file && proof.name ? [{ ...row, evidence: shared }] : [];
+  });
   if (surfaces.length === 0 || inputs.length === 0) {
     return ["the matrix names no surfaces or no input modes; list every host or adapter and every input mode (pointer, keyboard, touch)"];
   }
@@ -123,20 +132,26 @@ export function matrixProblems(matrix, criteria) {
   }
   const problems = [];
   for (const { id } of criteria) {
+    if (marks.has(id)) continue;
+    let missing = 0;
+    const examples = [];
     for (const surface of surfaces) {
       for (const flag of flags) {
         for (const input of inputs) {
-          const cell = `${id} x ${surface} x ${input}${flag === null ? "" : ` x flag ${flag}`}`;
-          const row = rows.find((entry) => entry?.criterion === id && entry.surface === surface && (flag === null || entry.flag === flag)
+          const cell = `${surface} x ${input}${flag === null ? "" : ` x flag ${flag}`}`;
+          const row = rows.find((entry) => entry?.criterion === id && (entry.surface === surface || entry.surface === "*") && (flag === null || entry.flag === flag)
             && (entry.input === input || (entry.input === "*" && ANY_INPUT_EVIDENCE.test(String(entry.evidence ?? "")))));
           const evidence = String(row?.evidence ?? "").trim();
-          if (!evidence) problems.push(`${cell}: no test or QA evidence`);
-          else if (flag === "off" && !FLAG_OFF_EVIDENCE.test(evidence) && !ANY_INPUT_EVIDENCE.test(evidence)) {
-            problems.push(`${cell}: flag-off evidence must start "no behavior change:" (a diff against the base) or "ruling:"`);
+          if (!evidence) {
+            missing += 1;
+            if (examples.length < 3) examples.push(cell);
+          } else if (flag === "off" && !FLAG_OFF_EVIDENCE.test(evidence) && !ANY_INPUT_EVIDENCE.test(evidence)) {
+            problems.push(`${id} x ${cell}: flag-off evidence must start "no behavior change:" (a diff against the base) or "ruling:"`);
           }
         }
       }
     }
+    if (missing) problems.push(`${id}: ${missing} missing matrix cell${missing === 1 ? "" : "s"}: ${examples.join(", ")}`);
   }
   return problems;
 }
@@ -253,7 +268,7 @@ async function main(argv) {
     ...members.problems,
     ...auditProblems(audit, criteria, values.worktree, at, { passingOn: values["passing-on"] === true, statuses: ticketStatuses(values["ticket-status"] ?? [], values.worktree), waiting, marks: surface.marks, postMerge }),
     ...surface.problems,
-    ...matrixProblems(JSON.parse(read(values.matrix)), criteria),
+    ...matrixProblems(JSON.parse(read(values.matrix)), criteria, surface.marks),
   ];
   const unit = unitReview(values, recorded, at, surface.marks, read);
   problems.push(...unit.problems);
