@@ -539,9 +539,9 @@ async function main(argv) {
 
 if (isEntryPoint(import.meta.url)) {
   main(process.argv.slice(2)).then(
-    (code) => process.exit(code),
+    (code) => { process.exitCode = code; },
     (error) => {
-      process.exit(failScript(error, 2));
+      process.exitCode = failScript(error, 2);
     },
   );
 }

@@ -7,7 +7,7 @@ import test, { after } from "node:test";
 import { changedPaths, dispositionProblems, readVisualQaFindings, visualQaBodySection, visualQaFindingsProblems, visualQaRequired } from "./required-visual-qa.mjs";
 import { sessionBinding } from "./provider.mjs";
 import { comparisonStoryReader } from "./validation-diff.mjs";
-import { recordAcceptedCritic } from "./visual-critic-evidence.mjs";
+import { managedFindingsRecord, recordAcceptedCritic } from "./visual-critic-evidence.mjs";
 import { evidenceFingerprint } from "../../handoff/scripts/handoff-evidence.mjs";
 import { bindProviderInProcess } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { capturedFindings } from "../../../skills/vibe/scripts/fixtures/visual-qa-capture.mjs";
@@ -134,7 +134,7 @@ const HEADER = "apps/app/components/header.tsx";
 const TYPES = "apps/app/components/header.types.ts";
 const FIXTURE = "apps/app/components/data/header-sample.json";
 const NOT_ACCEPTED = ", and the visual reviewer has not accepted a reason for it";
-const CRITIC_REFUSAL = /: no accepted visual-qa-critic report names these findings for head a{40}: have the visual-qa-critic review these findings at this head and accept its report \(helpers\.mjs <orchDir> accepted <name> --report <report>, or codex-reviewer\.mjs --role visual-qa-critic\); when changed files need captures, use a native visual-qa-critic whose whole deliverable is the findings file's path, rounds included \(helpers\.mjs start, final, accepted\); codex-reviewer\.mjs --role visual-qa-critic records no rounds$/;
+const CRITIC_REFUSAL = /: no accepted visual-qa-critic report names these findings for head a{40}: have the visual-qa-critic review these findings at this head and accept its report \(helpers\.mjs <orchDir> accepted <name> --report <report>, or codex-reviewer\.mjs --role visual-qa-critic\); when changed files need captures, use a native visual-qa-critic whose whole deliverable is the findings file's path, rounds included \(helpers\.mjs start, final, accepted\)$/;
 
 /**
  * Reads a findings file for head a...a against `paths`, the changed paths the gates pass. `captured` lists what the
@@ -215,6 +215,26 @@ test("AC-7 V-05 V-06: a reason the visual reviewer did not accept is refused", (
     ["an uncaptured value that is not a list", { [TYPES]: entry }]]) {
     assert.ok(onlyProblem(ledger(uncaptured), name).endsWith(`: no current-head visual QA capture covers ${TYPES}`), name);
   }
+});
+
+test("the gate rejects invalid uncaptured reasons from a managed critic", t => {
+  const entry = { path: TYPES, reason: "type-only module", verdict: "accepted" };
+  const problems = uncaptured => problemsOf(t, {
+    paths: [HEADER, TYPES],
+    captured: [HEADER],
+    uncaptured: managedFindingsRecord({ findings: [], uncaptured }).uncaptured,
+  });
+  for (const invalid of [
+    { ...entry, reason: "type-only\nmodule" },
+    { ...entry, reason: "types | no screen" },
+    { ...entry, reason: "a".repeat(251) },
+    { ...entry, verdict: "rejected" },
+  ]) {
+    const problem = onlyProblem(problems([invalid]), JSON.stringify(invalid));
+    assert.ok(problem.endsWith(`: no current-head visual QA capture covers ${TYPES}${NOT_ACCEPTED}`), problem);
+  }
+  const outsideDiff = onlyProblem(problems([{ ...entry, path: FIXTURE }]), "path outside the diff");
+  assert.ok(outsideDiff.endsWith(`: no current-head visual QA capture covers ${TYPES}`), outsideDiff);
 });
 
 test("AC-7 V-07 V-08 V-11: a JSON fixture or type-only file passes with an accepted reason", (t) => {

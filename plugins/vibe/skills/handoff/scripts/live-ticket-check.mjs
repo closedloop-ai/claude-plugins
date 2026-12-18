@@ -282,10 +282,10 @@ function main() {
       result.ok = false;
     }
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-    process.exit(result.ok ? 0 : 1);
+    process.exitCode = result.ok ? 0 : 1;
   } catch (error) {
     process.stdout.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) })}\n`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 

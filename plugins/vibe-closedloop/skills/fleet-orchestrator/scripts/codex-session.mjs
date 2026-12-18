@@ -1194,7 +1194,7 @@ async function main() {
   try {
     if (process.argv.length <= 4 && process.argv[2] === 'verified-plugin-root') {
       console.log(verifiedPluginRoot(process.argv[3]));
-      process.exit(0);
+      return;
     }
     const argv = process.argv.slice(2);
     // Fleet exec appends its claim last. Verify that receipt independently of
@@ -1236,7 +1236,7 @@ async function main() {
     console.error(`codex-session: fleet handoff settlement failed: ${error.message}`);
     code = 1;
   }
-  process.exit(code);
+  process.exitCode = code;
 }
 
 if (isEntryPoint(import.meta.url)) await main();

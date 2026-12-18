@@ -371,9 +371,9 @@ function main(argv) {
 
 if (isEntryPoint(import.meta.url)) {
   try {
-    process.exit(main(process.argv.slice(2)));
+    process.exitCode = main(process.argv.slice(2));
   } catch (error) {
     process.stdout.write(`${JSON.stringify({ ok: false, error: error.message })}\n`);
-    process.exit(scriptExitCode(error, 1));
+    process.exitCode = scriptExitCode(error, 1);
   }
 }

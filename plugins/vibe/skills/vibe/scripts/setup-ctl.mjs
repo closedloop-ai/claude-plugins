@@ -353,11 +353,11 @@ if (isEntryPoint(import.meta.url)) {
   main(process.argv.slice(2)).then(
     (result) => {
       process.stdout.write(`${JSON.stringify(result)}\n`);
-      process.exit(result.status === Status.Ok ? 0 : 1);
+      process.exitCode = result.status === Status.Ok ? 0 : 1;
     },
     (error) => {
       process.stdout.write(`${JSON.stringify({ status: Status.Blocked, error: error instanceof Error ? error.message : String(error) })}\n`);
-      process.exit(scriptExitCode(error, 2));
+      process.exitCode = scriptExitCode(error, 2);
     },
   );
 }

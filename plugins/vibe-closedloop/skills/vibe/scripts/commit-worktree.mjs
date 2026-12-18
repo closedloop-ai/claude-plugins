@@ -74,7 +74,7 @@ try {
     `${JSON.stringify({ ok: false, ...(values["prepare-main-sync"] ? mainSyncFailure(error)
       : { error: error instanceof Error ? error.message : String(error) }) })}\n`
   );
-  process.exit(1);
+  process.exitCode = 1;
 }
 
 function commitWorktree() {

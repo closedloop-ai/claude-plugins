@@ -93,7 +93,7 @@ function main() {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } catch (error) {
     process.stdout.write(`${JSON.stringify({ error: error instanceof Error ? error.message : String(error) })}\n`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 

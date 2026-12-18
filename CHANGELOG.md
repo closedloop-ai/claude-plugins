@@ -6,12 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.198
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.198 is about 14 words shorter than v1.1.196. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.198 is about 14 words shorter than v1.1.197. The count excludes the generated edition.
 
 #### Fixed
 
 - ISS-16139: Run per-case mutation proofs in remote heavy slots or Claude cloud, including database cases. Resume batches and import verified runs into the lead's handoff receipt.
 - ISS-16140: Keep Storybook and Desktop process ownership stable across launcher exec while checking the process lifetime, role and working directory. Preserve the renamed stop test in the provider migration inventory.
+
+### closedloop-core v1.6.6
+
+#### Fixed
+
+- Drain report output in the ERD, guided QA, and dependency graph CLIs.
+
+### code v2.0.3
+
+#### Fixed
+
+- Drain design inventory output before the CLI exits.
+
+### code-review v3.13.4
+
+#### Fixed
+
+- Drain the cost-report output before the CLI exits.
+
+### vibe v1.1.197
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.197 is about 0 words shorter than v1.1.196. The count excludes the generated edition.
+
+#### Fixed
+
+- Preserve managed visual critic explanations for uncaptured files so a head with every changed UI path explained can pass visual QA without capture rounds.
+- Show the criteria audit parse error, stdout byte count, and redacted first lines when handoff receives unreadable JSON. Let the audit, lane discovery, and other plugin report commands finish writing before exiting.
 
 ### vibe v1.1.196
 

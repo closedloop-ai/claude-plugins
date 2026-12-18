@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
@@ -232,6 +232,57 @@ test("the gate records criteria findings and runs inventory after the real membe
   writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ ticket: "ISS-123", memberTickets: ["ISS-124", "ISS-125"] }));
   assert.equal(handoffGateProblem(worktree, { base: "main", bodyFile: body, title: TITLE }), "the session's member tickets changed since the handoff gate");
 });
+
+const noisePrefix = "préflight token=<redacted> ";
+const noise = "x".repeat(210);
+const auditParseCases = [
+  {
+    name: "empty audit stdout",
+    stdout: "",
+    stderr: "audit warning\nsecond line",
+    bytes: 0,
+    parse: "Captured JSON is empty",
+    preview: "",
+    stderrPreview: "audit warning",
+  },
+  {
+    name: "two audit documents",
+    stdout: "{}\n{}",
+    stderr: "",
+    bytes: 5,
+    parse: "Expected one JSON document in captured output, received 2",
+    preview: "{}",
+    stderrPreview: "",
+  },
+  {
+    name: "text before the audit document",
+    stdout: `préflight token=fixture-secret ${noise}\n{}`,
+    stderr: "auth token=stderr-fixture\r\nsecond line",
+    bytes: Buffer.byteLength("préflight token=fixture-secret \n{}") + noise.length,
+    parse: "Invalid captured JSON at offset 0: incomplete value or trailing output",
+    preview: noisePrefix + noise.slice(0, 200 - noisePrefix.length),
+    stderrPreview: "auth token=<redacted>",
+  },
+];
+
+for (const { name, stdout, stderr, bytes, parse, preview, stderrPreview } of auditParseCases) {
+  test(`the handoff gate diagnoses ${name}`, t => {
+    const { worktree, receipts, body, ticket, member, audit, matrix, review } = fixture(t);
+    const ids = ["AC-1", "ISS-124:AC-1"];
+    const runScript = (_command, args) => {
+      assert.match(args[0], /criteria-audit\.mjs$/);
+      return { status: 0, stdout, stderr };
+    };
+    assert.throws(() => recordHandoffGate({
+      worktree, base: "main", body, runs: receipts[0], receipts, ticket, audit: audit(ids), matrix: matrix(ids),
+      members: [`ISS-124=${member}`], title: TITLE, review: review(ids),
+    }, { runScript }), {
+      message: `acceptance criteria audit returned unreadable JSON: ${parse}`
+        + `; stdout (${bytes} bytes), first line: "${preview}"; stderr first line: "${stderrPreview}"`,
+    });
+    assert.ok(!existsSync(gatePath(worktree)));
+  });
+}
 
 test("with member tickets the gate needs a PR title while the body names every member", (t) => {
   const { worktree, receipts, body, ticket, member, audit, matrix, review } = fixture(t);

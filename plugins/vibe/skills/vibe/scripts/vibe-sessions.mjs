@@ -219,7 +219,7 @@ try {
     `${JSON.stringify({ ok: false, ...(error instanceof MainSyncError || ["main-sync-inputs", "main-sync-validate", "main-sync-record-remote", "main-sync-push", "main-sync-share"].includes(positionals[0])
       ? mainSyncFailure(error) : { error: error instanceof Error ? error.message : String(error) }) })}\n`
   );
-  process.exit(1);
+  process.exitCode = 1;
 }
 
 async function run(command) {

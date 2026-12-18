@@ -901,6 +901,21 @@ test("DT-10 AC-10 managed repository critic produces only ready-gate findings fo
   assert.throws(() => readFileSync(path.join(path.dirname(visualQa), "receipt.json")), { code: "ENOENT" });
 });
 
+test("a managed critic finalizes a head-bound record with uncaptured reasons", async t => {
+  const uncaptured = [{
+    path: "apps/desktop/src/renderer/types/desktop-api.d.ts",
+    reason: "type declaration only",
+    verdict: "accepted",
+  }];
+  const { input, client } = criticFixture(t, {
+    finalBody: result => JSON.stringify({ ...result, findings: [], uncaptured }),
+  });
+  const { visualQa, report } = await runManagedReviewer(input, async () => client);
+  const head = execFileSync("git", ["-C", input.worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  assert.deepEqual(JSON.parse(readFileSync(visualQa)), { head, findings: [], uncaptured });
+  assert.equal(JSON.parse(readFileSync(report)).findings.path, realpathSync(visualQa));
+});
+
 test("AC-10 W-09: a managed critic's findings are fingerprinted at finalization, pass the gate once accepted, and are refused when changed", async t => {
   const helpersCli = fileURLToPath(new URL("../../fleet-orchestrator/scripts/helpers.mjs", import.meta.url));
   const accept = (input, report) => spawnSync(process.execPath, [helpersCli, input.orchDir, "accepted", input.helper, "--report", report], { encoding: "utf8" });
@@ -937,19 +952,20 @@ test("AC-10 W-09: final binds a managed critic's findings file only when it is e
     "--worker-id", session, "--agent-definition", definition, "--capabilities", input.capabilities, "--brief", input.brief).status, 0);
   const head = execFileSync("git", ["-C", input.worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const output = path.join(input.orchDir, "final.txt"), page = path.join(input.orchDir, "thread.json"), findings = path.join(input.orchDir, "findings.json");
-  writeFileSync(output, JSON.stringify({ head, findings: [] }) + "\n" + finalMarker(readHelper(), { sessionId: session, turnId: turn }));
+  const uncaptured = [{ path: "apps/app/types.d.ts", reason: "type declaration only", verdict: "accepted" }];
+  writeFileSync(output, JSON.stringify({ head, findings: [], uncaptured }) + "\n" + finalMarker(readHelper(), { sessionId: session, turnId: turn }));
   writeFileSync(page, JSON.stringify({ thread: { id: session, cwd: input.worktree, turns: [{ id: turn, status: "completed" }] } }));
   const final = (out) => run("final", input.helper, "--deliverable", output, "--session-id", session, "--turn-id", turn,
     "--completion-event", page, "--findings", findings, "--out", path.join(input.orchDir, out));
-  writeFileSync(findings, JSON.stringify({ head, findings: [{ id: "F1", touchedSurface: false }] }));
+  writeFileSync(findings, JSON.stringify({ head, findings: [], uncaptured: [{ ...uncaptured[0], reason: "edited" }] }));
   const differs = final("differs.json");
   assert.notEqual(differs.status, 0);
   assert.match(differs.stderr, /managed critic findings differ from its finalized result/);
   assert.equal(readHelper().finalizedAt, undefined, "nothing is finalized");
   // The finalized report carries the warning without changing the fingerprinted findings.
   const asked = { contradicts: "a paraphrase of the label ruling", question: "Should mobile use the new label?" };
-  writeFileSync(output, JSON.stringify({ head, findings: [], questions: [asked] }) + "\n" + finalMarker(readHelper(), { sessionId: session, turnId: turn }));
-  writeFileSync(findings, JSON.stringify({ head, findings: [], questions: [{ kind: "QUESTION", ...asked, unmatched: true }] }));
+  writeFileSync(output, JSON.stringify({ head, findings: [], uncaptured, questions: [asked] }) + "\n" + finalMarker(readHelper(), { sessionId: session, turnId: turn }));
+  writeFileSync(findings, JSON.stringify({ head, findings: [], uncaptured, questions: [{ kind: "QUESTION", ...asked, unmatched: true }] }));
   const unmatched = final("unmatched.json");
   assert.equal(unmatched.status, 0, unmatched.stderr);
   assert.match(unmatched.stderr, /QUESTION quotes no bound criterion or ruling.*Should mobile use the new label\?/);

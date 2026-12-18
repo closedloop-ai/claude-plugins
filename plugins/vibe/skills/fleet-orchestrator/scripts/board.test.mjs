@@ -8,7 +8,7 @@ import { after, test } from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { capturedFindings } from "../../vibe/scripts/fixtures/visual-qa-capture.mjs";
-import { recordAcceptedCritic } from "../../../lib/vibe/scripts/visual-critic-evidence.mjs";
+import { managedFindingsRecord, recordAcceptedCritic } from "../../../lib/vibe/scripts/visual-critic-evidence.mjs";
 import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { acceptRemoteCritic } from './writer-placement-test-fixture.mjs';
 import { recordUsageReading } from '../../codex-fleet-monitor/scripts/usage-state.mjs';
@@ -1247,6 +1247,26 @@ test('ready visual QA excludes UI paths inherited from the fetched default after
   const row = { worktree: wt, trustedBase: { oid: oldBase } };
   assert.equal(readyVisualQa(row, heads[1]).required, false);
   assert.throws(() => readyVisualQa(row, heads[2]), /visual QA is required/);
+});
+
+test('writer ready accepts managed reasons covering every changed UI path without rounds', t => {
+  const dir = tempDir(t);
+  const files = ['apps/app/header.d.ts', 'apps/app/footer.d.ts'];
+  const { wt, heads } = uiWriter(t, files);
+  const head = heads.at(-1);
+  const findings = path.join(dir, 'findings.json');
+  assert.equal(run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--worktree', wt, '--head', head]).status, 0);
+  const ready = paths => {
+    const uncaptured = paths.map(file => ({ path: file, reason: 'type declaration only', verdict: 'accepted' }));
+    writeFileSync(findings, JSON.stringify(managedFindingsRecord({ head, findings: [], uncaptured })));
+    return run([dir, 'writer', 'w', '--tickets', 'ISS-1', '--ready', head,
+      '--visual-qa', acceptCritic(dir, wt, head, findings, { local: true })]);
+  };
+  const incomplete = ready(files.slice(0, 1));
+  assert.equal(incomplete.status, 2, incomplete.stderr);
+  assert.match(incomplete.stderr, /visual QA needs captured rounds: use a native visual-qa-critic/);
+  const complete = ready(files);
+  assert.equal(complete.status, 0, complete.stderr);
 });
 
 test('a UI head needs dispositioned visual QA to be marked ready, and status reports stale findings', (t) => {
