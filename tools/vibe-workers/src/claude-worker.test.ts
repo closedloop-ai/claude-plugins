@@ -1,7 +1,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { capWorkerResult } from "./worker-result-cap.js";
 import { applyWorkerExperiment, boundDefinition, checkPreviewResult, createTurnCap, DEFAULT_WORKER_TIMEOUT_MS, dispatchFreshnessProblem, MAX_WORKER_TIMEOUT_MS, protectedWriteLaunchArgs, protectedWriteSettings, safeFailure, stderrTail, testAuthoringGranted, verifyRequirementsAnalysis, workerResultJsonSchemaFor, workerSessionName } from "./claude-worker.js";
 import { beginReviewPass } from "../../../plugins/vibe/lib/handoff/scripts/code-review-pass.mjs";
@@ -120,17 +120,21 @@ describe("production Claude CLI adapter", () => {
       expect(sent).toContain("Preserve the original label.");
       expect(sent).toContain("keeps the label on mobile");
     });
-  it("returns a QUESTION that quotes a paraphrase marked unmatched, on a first turn, a retry and a later request", () => {
-    const value = setup();
+  describe("returns an unmatched paraphrase as a QUESTION", () => {
+    let value: ReturnType<typeof fixture>;
     const agentName = "vibe-verify-worker";
-    writeAgent(value.agentRoot, agentName, "Read, Grep, Glob, Bash, Skill");
-    for (const requestId of ["first", "first", "second"]) {
+    beforeAll(() => {
+      value = fixture();
+      writeAgent(value.agentRoot, agentName, "Read, Grep, Glob, Bash, Skill");
+    });
+    afterAll(() => value?.cleanup());
+    it.each([["the first turn", "first"], ["a retry", "first"], ["a later request", "second"]])("on %s", (_, requestId) => {
       const returned = run(value, { agentName, requestId, input: "REVIEW_RECEIPT REVIEW_PARAPHRASE" });
       expect(returned.status, returned.stdout + returned.stderr).toBe(0);
       const saved = JSON.parse(returned.stdout);
       expect(saved.data).toMatchObject({ findings: [], questions: [{ kind: "QUESTION",
         contradicts: "a paraphrase of the label ruling", question: "Should the label change?", unmatched: true }] });
-    }
+    });
   });
   it("AC-020 Claude dispatch accepts a repository test shorthand and names a real missing plugin script", () => {
     const value = setup();
@@ -417,7 +421,7 @@ describe("production Claude CLI adapter", () => {
       { worktree: value.worktree, agentRoot: value.agentRoot, requestId: "open-pr", input: "open the requested PR",
         timeoutMs: 1000, capabilities, ...item });
     expect(launch(graph).agent.prompt).toContain("Never start another implementation writer, commit, or push.");
-    expect(() => launch([...graph, recordWrite])).toThrow(/outside action pull-request/);
+    expect(() => launch([...graph, recordWrite])).toThrow(/capabilities array.*create_document_version.*outside action pull-request.*Allowed recordAction values/);
   });
   it("a record turn with malformed final formatting reports unverified outcome without replaying its write", () => {
     const value = setup();
@@ -446,7 +450,7 @@ describe("production Claude CLI adapter", () => {
       write("update_document").name]));
     expect(launch("handoff", [...graph, write("create_document"), recordWrite, link, write("update_document")]).tools)
       .toEqual(expect.arrayContaining([link.name, write("update_document").name]));
-    expect(() => launch("plan", [...graph, write("upload_attachment")])).toThrow(/outside action plan/);
+    expect(() => launch("plan", [...graph, write("upload_attachment")])).toThrow(/capabilities array.*upload_attachment.*outside action plan.*recordAction values.*handoff/);
     expect(() => launch("create", [...graph, write("update_document")])).toThrow(/outside action create/);
     expect(() => launch("assign", [...graph, link])).toThrow(/outside action assign/);
     expect(() => launch("cancel", [...graph, link])).toThrow(/outside action cancel/);
@@ -1007,7 +1011,7 @@ describe("production Claude CLI adapter", () => {
     const launch = (capabilities: typeof graph) => boundDefinition(readDefinition(value.agentRoot, "vibe-verify-worker", capabilities),
       { worktree: value.worktree, agentRoot: value.agentRoot, agentName: "vibe-verify-worker", requestId: "verify",
         input: "verify", timeoutMs: 1000, capabilities, mode: "request" });
-    expect(() => launch([])).toThrow(/graph capabilities are required/);
+    expect(() => launch([])).toThrow(/graph capabilities are required.*capabilities array.*service graph.*access read.*name and operation/);
     expect(launch(graph).agent.prompt).toContain("Never write a ClosedLoop or session record.");
     writeFileSync(join(value.metadata, "vibe-session.json"), JSON.stringify({ worktree: value.worktree, branch: "vibe/test", provider: { state: "none" } }));
     const generic = launch([]);
