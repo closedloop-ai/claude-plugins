@@ -4,14 +4,22 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.195
+### vibe v1.1.198
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.195 is about 14 words shorter than v1.1.193. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.198 is about 14 words shorter than v1.1.196. The count excludes the generated edition.
 
 #### Fixed
 
 - ISS-16139: Run per-case mutation proofs in remote heavy slots or Claude cloud, including database cases. Resume batches and import verified runs into the lead's handoff receipt.
 - ISS-16140: Keep Storybook and Desktop process ownership stable across launcher exec while checking the process lifetime, role and working directory. Preserve the renamed stop test in the provider migration inventory.
+
+### vibe v1.1.196
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.196 is about 29 words shorter than v1.1.193. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16141: Exempt criteria with accepted no-surface marks, let named tests cover shared behavior across surfaces, and report missing matrix cells once per criterion. The ClosedLoop edition includes the updated audit and writer guidance.
 
 ### vibe v1.1.193
 
