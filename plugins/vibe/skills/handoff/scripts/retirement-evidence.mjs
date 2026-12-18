@@ -6,6 +6,12 @@ function byPath(read) {
   return (files) => new Map(files.map((file) => [file, read(file)]));
 }
 
+/** An exact criterion can authorize retiring a whole named test even when its assertions cannot be parsed. */
+export function wholeFileRetirementCitation(record, citations) {
+  return citations?.find(row => row.path === record.path && row.ticket === record.retiredBy &&
+    /\b(?:delete|retire|remove)\b/i.test(row.text));
+}
+
 /** Every assertion in a wholly deleted JS/TS test needs a live owner and replacement, or a verified retired source. */
 export function checkRetiredTestDeletions(files, repo, add) {
   const removed = files.filter(({ path, status }) => status === "D" && isTestFile(path));
@@ -32,6 +38,7 @@ function checkDeletedAssertions(file, record, repo, emit) {
   const before = testAssertionCases(file, repo.base(file));
   const assertions = before.flatMap((entry) => entry.assertions.map((statement, index) => ({ name: entry.name, index: index + 1, statement })));
   if (assertions.length === 0) {
+    if (wholeFileRetirementCitation(record, repo.retirementCitations)) return;
     emit("deleted file has no machine-readable runnable assertion census; preserve its tests until the retirement evidence can be verified");
     return;
   }

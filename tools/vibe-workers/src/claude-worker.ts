@@ -1,7 +1,7 @@
 import { capturedJson } from "../../../plugins/vibe/lib/vibe/scripts/captured-json.mjs";
 import { execFileSync, spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { StringDecoder } from "node:string_decoder";
@@ -12,7 +12,7 @@ import { runFromCanonicalEntry } from "./cli.js";
 import { capabilitiesSchema, identifierSchema, mcpToolIdentity, readInput, requireSupportedCapabilities, statusSchema, type WorkerStatus } from "./contracts.js";
 import { readDefinition } from "./definition.js";
 import { acquireRecordTurnAt, attachClaudeProcess, bindTakeoverWriter, changeWriter, checkoutLocation, markClaudeStarted, readWriterSummary, recordedWriterRoot,
-  readWriterUpgradeEvidence, registerWriter, writerUpgradeCompatible } from "./ledger.js";
+  migrateWriter, readWriterUpgradeEvidence, registerWriter, writerUpgradeCompatible } from "./ledger.js";
 import { AgentRootError, installedPluginRoot, readPluginManifest, resolveAgentRoot } from "./plugin-root.js";
 import { graphCalls, reviewGraphAdvisory, reviewTraceFacts } from "../../../plugins/vibe/lib/handoff/scripts/review-receipts.mjs";
 import { mcpToolAliases } from "../../../plugins/vibe/lib/handoff/scripts/mcp-tool-names.mjs";
@@ -64,7 +64,9 @@ const launchSchema = recordContextSchema.extend({
   reviewModel: z.string().refine(isModelName).optional(),
   /** Explicit experiment dispatch searches the caller's bound fleet program before starting. */
   experiment: z.string().min(1).optional(),
-}).strict().refine((data) => !(data.input && data.continuation), "Supply input or continuation, not both");
+}).strict().refine((data) => !(data.input && data.continuation), {
+  path: ["continuation"], message: "Omit continuation when input starts a new request. For an active request, omit input and supply continuation.",
+});
 type LaunchInput = z.infer<typeof launchSchema>;
 type Definition = ReturnType<typeof readDefinition>;
 const resultSchema = z.object({ type: z.literal("result"), session_id: z.string().uuid(),
@@ -306,7 +308,7 @@ export function boundDefinition(definition: Definition, input: LaunchInput) {
   const undeclaredWrite = input.capabilities.find((capability) => capability.access === "write" && !possibleWrites.has(capability.operation));
   if (input.capabilities.some((capability) => capability.access === "write") && (reader || undeclaredWrite)) {
     throw new WorkerRefusal("RECORD_CAPABILITY_UNDECLARED",
-      `Record capability ${undeclaredWrite?.operation ?? "write"} is not declared for ${input.agentName}.`);
+      `The capabilities array contains undeclared write operation ${undeclaredWrite?.operation ?? "write"} for ${input.agentName}. Supply read capabilities or writes declared for its record actions.`);
   }
   let permittedWrites: readonly string[] = [];
   if (input.mode === "record") {
@@ -323,13 +325,13 @@ export function boundDefinition(definition: Definition, input: LaunchInput) {
       const allowedActions = Object.entries(declaredModes).filter(([, operations]) => operations.includes(outsideAction.operation))
         .map(([action]) => action);
       throw new WorkerRefusal("RECORD_CAPABILITY_OUTSIDE_ACTION",
-        `Record capability ${outsideAction.operation} is outside action ${input.recordAction} for ${input.agentName}. Allowed actions: ${allowedActions.join(", ") || "none"}.`);
+        `The capabilities array contains write operation ${outsideAction.operation}, outside action ${input.recordAction} for ${input.agentName}. Allowed recordAction values for this operation: ${allowedActions.join(", ") || "none"}.`);
     }
   } else if (input.recordAction || input.exclusiveRecordTurn) throw new WorkerRefusal("RECORD_GRANT_OUTSIDE_RECORD",
     "Record grants require mode record and a separate record continuation.");
   // A bound graph provider's tools are discovered by the parent and required; with no graph bound there are none.
   if (boundWith(binding, "graph") && !input.capabilities.some((capability) => capability.service === "graph")) {
-    throw new WorkerRefusal("GRAPH_CAPABILITIES_REQUIRED", "Parent-discovered read-only graph capabilities are required.");
+    throw new WorkerRefusal("GRAPH_CAPABILITIES_REQUIRED", "Parent-discovered read-only graph capabilities are required. Supply a capabilities array entry with service graph, access read and its exact name and operation.");
   }
   const roleTools = prototypeAdvice ? definition.tools.filter((tool) => tool !== "Write" && tool !== "Edit") : definition.tools;
   const grants = input.capabilities
@@ -447,18 +449,15 @@ export async function runWorker(rawInput: unknown) {
   const recorded = input.agentName === "vibe-change-worker" && (!input.sessionless || input.sessionless.kind === "takeover")
     ? recordedWriterRoot(input.worktree) : undefined;
   const installedRoot = installedPluginRoot(import.meta.url);
-  const resolvedRoot = resolveAgentRoot(input.agentRoot, installedRoot, recorded);
+  const suppliedRoot = input.agentRoot === recorded && recorded && !existsSync(recorded) ? undefined : input.agentRoot;
+  const resolvedRoot = resolveAgentRoot(suppliedRoot, installedRoot, recorded);
   const upgrade = recorded ? readWriterUpgradeEvidence(input.worktree, installedRoot) : undefined;
   const unchangedUpgrade = upgrade?.provenNewer && upgrade.installedDigest === upgrade.recordedDigest;
   const compatible = upgrade && writerUpgradeCompatible(upgrade);
-  if (upgrade && !compatible) {
-    const command = `node ${join(installedRoot, "skills/vibe/scripts/dist/writer-state.mjs")} migrate`;
-    const message = upgrade.provenNewer || upgrade.observedDigest === null
-      ? `Claude dispatch definition is from a stale installed plugin release; run ${command} with the recorded migration JSON on stdin`
-      : "Writer definition mismatch has no proven installed release upgrade; retain the original writer";
-    throw new AgentRootError("STALE_PLUGIN_ROOT", message);
-  }
-  const agentRoot = unchangedUpgrade && resolvedRoot === installedRoot ? recorded! : resolvedRoot;
+  const migrate = upgrade && !compatible && (upgrade.provenNewer || upgrade.observedDigest === null) && !input.sessionless;
+  if (upgrade && !compatible && !migrate) throw new AgentRootError("STALE_PLUGIN_ROOT",
+    "Writer definition mismatch has no proven installed release upgrade eligible for this request; retain the original writer");
+  const agentRoot = migrate ? installedRoot : unchangedUpgrade && resolvedRoot === installedRoot ? recorded! : resolvedRoot;
   const dispatchProblem = dispatchFreshnessProblem(unchangedUpgrade ? installedRoot : agentRoot,
     installedRoot, input.worktree, input.input ?? input.continuation ?? "", reviewsSource(input.agentName));
   if (dispatchProblem) throw new WorkerRefusal("DISPATCH_SCRIPT_INVALID", dispatchProblem);
@@ -500,6 +499,15 @@ export async function runWorker(rawInput: unknown) {
   if (reviewCriteria) turnInput += "\n\n" + reviewDoctrine;
   if (persistent) {
     if (takeover) bindTakeoverWriter(place.root, { prUrl: takeover.prUrl, headSha: takeover.headSha, sourceBranch: takeover.sourceBranch! });
+    if (migrate) {
+      const previous = readWriterSummary(input.worktree);
+      if (previous?.runtime !== "claude" || previous.running || previous.definitionDigest !== upgrade.recordedDigest) {
+        throw new AgentRootError("STALE_PLUGIN_ROOT", "The recorded Claude writer must finish its owned turn before its definition can migrate.");
+      }
+      migrateWriter({ worktree: input.worktree, runtime: "claude", previousWorkerId: previous.workerId,
+        previousDigest: previous.definitionDigest, agentRoot: installedRoot, agentName: input.agentName,
+        capabilities: input.capabilities }, installedRoot);
+    }
     const registered = registerWriter({ worktree: input.worktree, runtime: "claude", agentRoot: definition.root,
       agentName: input.agentName, capabilities: input.capabilities });
     workerId = registered.workerId;

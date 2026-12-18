@@ -46,6 +46,7 @@ export function fakeBrowser(plays) {
               const index = served.get(key) ?? 0;
               served.set(key, index + 1);
               play = Array.isArray(configured) ? configured[Math.min(index, configured.length - 1)] : configured;
+              if (play instanceof Error) throw play;
             },
             waitForFunction: async (_fn, _args, { timeout } = {}) => {
               visit.playTimeout = timeout;

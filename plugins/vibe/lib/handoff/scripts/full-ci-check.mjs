@@ -1,4 +1,4 @@
-// Surface the whole lanes owed for a pull request head containing the fetched default branch.
+// Surface the lanes owed for a pull request's committed head.
 // Workflow repositories declare their jobs in vibe-handoff-paths.json. pnpm/Turbo workspaces declare package tests
 // and compatibility scripts in their manifests. Focused tests remain useful for development.
 //
@@ -213,9 +213,22 @@ export function unrunCiLanes(worktree, head, { exactCommit = false, declared = d
   if (!records.length) return declared.lanes;
   const tree = committedSourceIdentity(worktree, head).treeSha256;
   const { verified } = mergedLaneEvidence(worktree, head, records);
+  const equivalent = new Set([head]);
+  if (exactCommit) {
+    const gitTree = git(worktree, ["rev-parse", `${head}^{tree}`]).trim();
+    let revision = head;
+    // Credit the original receipt, without rebinding it, when a first-parent merge added no bytes.
+    for (;;) {
+      const [, first, second] = git(worktree, ["rev-list", "--parents", "-n", "1", revision]).trim().split(" ");
+      if (!second || git(worktree, ["rev-parse", `${first}^{tree}`]).trim() !== gitTree) break;
+      equivalent.add(first);
+      revision = first;
+    }
+  }
   const cloudCheckout = records.some(record => record?.ranOn?.source === "cloud-worker") ? cloudWorkflowCheckout(worktree, head) : null;
   return declared.lanes.filter(({ name, command }) => !records.some((record) => record?.command === command && record.result === "pass"
-    && (!exactCommit || (record.head === head && record.source?.head === head && (laneRunCommit(record) === head || verified.has(record))))
+    && (!exactCommit || (equivalent.has(record.head) && record.source?.head === record.head
+      && (laneRunCommit(record) === record.head || verified.has(record))))
     && record.targeted === undefined && record.source?.treeSha256 === tree
     && (record.ranOn?.source === "cloud-worker" ? cloudCheckout : record.witness)
     && (verified.has(record) || !witnessProblem(record, { workflow: {
@@ -234,17 +247,16 @@ function workflowLaneStatus(worktree, head, { bodyText = "", binding = null, bra
   const bitbucket = checkoutBitbucket(worktree);
   const declared = hostCiDefinition(bitbucket?.kind, worktree, head, declaredWorkflowLanes);
   const fetched = declared ? fetchedDefaultBranch((...args) => git(worktree, args)) : null;
-  const ledger = declared && !bitbucket ? laneRecords(worktree) : { records: [] };
-  const { proof } = mergedLaneEvidence(worktree, head, ledger.records);
-  const problem = !proof && defaultAncestryNotice(worktree, head, fetched);
-  if (problem) return { declared, problem, missing: [] };
   if (bitbucket) {
     const pipeline = pipelineEvidenceProblem(bitbucket, declared, head, branch ?? git(worktree, ["branch", "--show-current"]).trim());
     const covered = pipeline && quotedRulingOverride(typeof bodyText === "function" ? bodyText() : bodyText, binding, CI_LANES_OVERRIDE);
     return { declared, bitbucket: true, problem: covered ? null : pipeline, missing: [] };
   }
+  const ledger = declared ? laneRecords(worktree) : { records: [] };
+  const { proof } = mergedLaneEvidence(worktree, head, ledger.records);
+  const base = proof?.base ?? (!defaultAncestryNotice(worktree, head, fetched) ? fetched?.oid : null);
   return { declared, problem: ledger.problem ?? null,
-    missing: changedTestLanes(worktree, proof?.base ?? fetched?.oid, proof?.tree ?? head) ? []
+    missing: changedTestLanes(worktree, base, proof?.tree ?? head) ? []
       : unrunCiLanes(worktree, head, { exactCommit: Boolean(fetched), declared, records: ledger.records }) };
 }
 

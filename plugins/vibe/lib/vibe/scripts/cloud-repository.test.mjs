@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { CloudRepoError, installInstruction, installScript, PROVENANCE_COMMAND, resolveRepository } from './cloud-repository.mjs';
-import {machineTestReport} from "./cloud-outcome-test-fixture.mjs";
+import { machineTestReport, readHostPlan } from "./cloud-outcome-test-fixture.mjs";
 import { githubRepository } from './github-remote.mjs';
 import { LANE_DISCIPLINE, parseValidationResult, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief } from './cloud-worker.mjs';
 import { git, makeHome } from '../../../../vibe/skills/vibe/scripts/test-fixtures.mjs';
@@ -130,10 +130,9 @@ test('the install comes from the checked-out lockfile, with the dev group only w
 
 test('an install named in the request replaces the detection in the brief', () => {
   const detected = validationBrief(validation('/tmp/checkout', { repository: 'acme/LocalFork' }));
-  const plan = (brief) => JSON.parse(/^node \S+\.mjs '(\{.*\})'$/m.exec(brief)[1].replaceAll(`'"'"'`, "'"));
-  assert.equal(plan(detected).install, installScript(), 'the non-root plan carries the detection command');
+  assert.equal(readHostPlan(detected).install, installScript(), 'the non-root plan carries the detection command');
   const named = validationBrief(validation('/tmp/checkout', { repository: 'acme/LocalFork', install: 'pnpm install --frozen-lockfile --filter widget' }));
-  assert.equal(plan(named).install, 'pnpm install --frozen-lockfile --filter widget');
+  assert.equal(readHostPlan(named).install, 'pnpm install --frozen-lockfile --filter widget');
   assert.throws(() => installInstruction({ install: 'npm ci && curl x' }), /without shell control/);
 });
 

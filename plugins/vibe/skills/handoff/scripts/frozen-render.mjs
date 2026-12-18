@@ -396,7 +396,16 @@ export async function renderStory(browser, url, id, { viewport = DEFAULT_VIEWPOR
     const page = await context.newPage();
     await page.clock.setFixedTime(new Date(now));
     await page.addInitScript(PLAY_EVENT_RECORDER);
-    await measurePhase(timingsMs, "pageLoad", () => page.goto(`${url.replace(/\/+$/, "")}/iframe.html?id=${encodeURIComponent(id)}&viewMode=story`, { waitUntil: "load", timeout: timeoutMs }));
+    const iframe = `${url.replace(/\/+$/, "")}/iframe.html?id=${encodeURIComponent(id)}&viewMode=story`;
+    const loadPage = () => page.goto(iframe, { waitUntil: "load", timeout: timeoutMs });
+    await measurePhase(timingsMs, "pageLoad", async () => {
+      try { await loadPage(); }
+      catch (error) {
+        if (error?.name !== "TimeoutError") throw error;
+        process.stderr.write(`frozen-render: ${id} page load timed out after ${timeoutMs} ms; retrying once\n`);
+        await loadPage();
+      }
+    });
     let finished = true;
     try {
       // The iframe renders only this story, so an event Storybook sent without a story ID is its own.

@@ -887,16 +887,16 @@ slot() {
     export FLEET_HOME
     if [ -z "$capture" ]; then
       if [ "$name" != heavy ] || [ -n "${FLEET_SLOT_RUN_DIR:-}" ]; then
-        exec bash "$here/slot-lock.sh" "${slot_args[@]}" "$name" "$owner" "${command_args[@]}"
+        exec bash "$here/slot-lock.sh" ${slot_args[@]+"${slot_args[@]}"} "$name" "$owner" "${command_args[@]}"
       fi
       local local_head
       local_head=$(git rev-parse HEAD 2>/dev/null) || local_head=
-      record_attached_slot "$local_head" "$(printf '%q ' "$@")" "$dir" "$report_json" bash "$here/slot-lock.sh" "${slot_args[@]}" "$slot_name" "$owner" "${command_args[@]}"
+      record_attached_slot "$local_head" "$(printf '%q ' "$@")" "$dir" "$report_json" bash "$here/slot-lock.sh" ${slot_args[@]+"${slot_args[@]}"} "$slot_name" "$owner" "${command_args[@]}"
       return
     fi
     slot_args+=(--drain-command)
     # Kept as a child so a signal to this script stops slot-lock (which stops the command and frees the slot) before the entry is recorded failed.
-    bash "$here/slot-lock.sh" "${slot_args[@]}" "$slot_name" "$owner" "${command_args[@]}" <&0 &
+    bash "$here/slot-lock.sh" ${slot_args[@]+"${slot_args[@]}"} "$slot_name" "$owner" "${command_args[@]}" <&0 &
     local slot_pid=$!
     trap 'kill -TERM "$slot_pid" 2>/dev/null; wait "$slot_pid"; exit 143' TERM
     trap 'kill -TERM "$slot_pid" 2>/dev/null; wait "$slot_pid"; exit 130' INT
@@ -974,12 +974,12 @@ slot() {
     expected_version=$(jq -er '.version' "$skills/../.codex-plugin/plugin.json")
     remote_root=$remote_vibe_root
     remote_gate="command -v codex >/dev/null 2>&1 && remote_root=$remote_root && test -n \"\$remote_root\" && test \"\$(jq -er .version \"\$remote_root/.codex-plugin/plugin.json\")\" = $(printf %q "$expected_version") || { printf 'fleet: remote vibe plugin is missing or not version %s; heavy build not started\\n' $(printf %q "$expected_version") >&2; exit 78; }; "
-    remote_line="${remote_pid_first}${present}${remote_gate}cd $(printf %q "$dir") && $gate${remote_pid_part}$(printf '%q ' bash "$remote_scripts/slot-lock.sh" "${slot_args[@]}")$lock_option \"\$remote_root/skills/vibe/scripts/e2e-lock.mjs\" $(printf '%q ' "$slot_name" "$owner" "${remote_command_args[@]}")"
+    remote_line="${remote_pid_first}${present}${remote_gate}cd $(printf %q "$dir") && $gate${remote_pid_part}$(printf '%q ' bash "$remote_scripts/slot-lock.sh" ${slot_args[@]+"${slot_args[@]}"})$lock_option \"\$remote_root/skills/vibe/scripts/e2e-lock.mjs\" $(printf '%q ' "$slot_name" "$owner" "${remote_command_args[@]}")"
   else
     if [ -n "$cloud_route" ]; then
-      remote_line="${cloud_prepare}${present}cd $(printf %q "$dir") || exit \$?; $gate$(printf '%q ' bash "$remote_scripts/slot-lock.sh" "${slot_args[@]}" "$slot_name" "$owner" "${remote_command_args[@]}")"
+      remote_line="${cloud_prepare}${present}cd $(printf %q "$dir") || exit \$?; $gate$(printf '%q ' bash "$remote_scripts/slot-lock.sh" ${slot_args[@]+"${slot_args[@]}"} "$slot_name" "$owner" "${remote_command_args[@]}")"
     else
-      remote_line="${remote_pid_first}${present}cd $(printf %q "$dir") && $gate${remote_pid_part}$(printf '%q ' bash "$remote_scripts/slot-lock.sh" "${slot_args[@]}" "$slot_name" "$owner" "${remote_command_args[@]}")"
+      remote_line="${remote_pid_first}${present}cd $(printf %q "$dir") && $gate${remote_pid_part}$(printf '%q ' bash "$remote_scripts/slot-lock.sh" ${slot_args[@]+"${slot_args[@]}"} "$slot_name" "$owner" "${remote_command_args[@]}")"
     fi
   fi
   if [ -n "$detached" ]; then

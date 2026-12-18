@@ -124,7 +124,7 @@ import { admitMainSyncRequest, admitMainSyncShare, MainSyncError, mainSyncFailur
 import { migrationOrderProblems } from "./migration-order.mjs";
 import { pageLink, storyLink } from "./person-links.mjs";
 import { savePrototypePublication } from "./prototype-session.mjs";
-import { captureSessionProcessIdentities } from "./session-processes.mjs";
+import { captureSessionProcessIdentities, desktopQaLaunchWarning } from "./session-processes.mjs";
 import {
   buildDispatchInputs,
   DispatchInput,
@@ -677,7 +677,8 @@ function desktopTab() {
   const worktree = requireOption("worktree");
   const { stack } = requireRecord(worktree);
   const running = isRunning(stack?.desktopPid);
-  return { worktree, running, url: running ? (stack.desktopBrowserUrl ?? null) : null };
+  const warning = desktopQaLaunchWarning(worktree);
+  return { worktree, running, url: running ? (stack.desktopBrowserUrl ?? null) : null, ...(warning ? { warning } : {}) };
 }
 
 /**

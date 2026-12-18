@@ -9,8 +9,19 @@ const emptyStream = { bytes: 0, sha256: createHash("sha256").digest("hex") };
 
 /** Simulate the result carrier selected by a new validation, bound to the fixture's exact request. */
 export function machineTestReport(request, codes, repository = request.repository) {
+  return outcomeLine(machineTestOutcomes(request, codes, repository));
+}
+
+export function machineTestOutcomes(request, codes, repository = request.repository) {
   const lanes = codes.map(exitCode => ({exitCode,privateStreams:{stdout:emptyStream,stderr:emptyStream}}));
-  return outcomeLine(encodeOutcomes({key:requestKey(request),commit:request.commit,repository,host:"vm",directory:"/tmp/vibe-lane-results-a1b2c3",lanes}));
+  return encodeOutcomes({key:requestKey(request),commit:request.commit,repository,host:"vm",directory:"/tmp/vibe-lane-results-a1b2c3",lanes});
+}
+
+/** Read the JSON bytes the brief writes before invoking the pinned host. */
+export function readHostPlan(brief) {
+  const match = /<<'VIBE_HOST_PLAN'\n([\s\S]+?)\nVIBE_HOST_PLAN(?:\n|$)/.exec(brief);
+  if (!match) throw new Error("The brief must write a readable host plan");
+  return JSON.parse(match[1]);
 }
 
 /** Replay a real archived provider transcript through its original, pre-machine receipt. */

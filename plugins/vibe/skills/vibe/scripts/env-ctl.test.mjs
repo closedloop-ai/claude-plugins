@@ -322,6 +322,15 @@ test("publish passes the parent context on stdin and forwards a refusal's own st
   assert.equal(refused.status, "NEEDS_DESKTOP_STOP");
 });
 
+test("publish keeps the failed push exit code and redacted stderr when stdout is not JSON", () => {
+  const run = router(publishRoutes({ push: {
+    status: 17, stdout: "the hook wrote plain text", stderr: "remote rejected the push\nTOKEN=fixture-credential\n",
+  } }));
+  const result = createEnvCtl({ ...BOUND, run }).publish({ stdin: CTX, worktree: "/wt" });
+  assert.deepEqual(result, { status: Status.Blocked, error: "main-sync-push refused", exitCode: 17,
+    stderrTail: "remote rejected the push\nTOKEN=<redacted>" });
+});
+
 test("an already published head is reported as such and redeploy then requests nothing", async () => {
   const routes = publishRoutes({ push: ok({ ok: true, mainSync: { alreadyPublished: true, pushed: false } }) });
   const published = createEnvCtl({ ...BOUND, run: router(routes) }).publish({ stdin: CTX, worktree: "/wt" });

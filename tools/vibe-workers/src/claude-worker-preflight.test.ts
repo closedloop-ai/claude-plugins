@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveAgentRoot } from "./plugin-root.js";
 import * as worker from "./claude-worker.js";
-import { bundleDirectory, fixture, graph, liveReads, readProof, testsForChanges, withReviewCriteria } from "./test-fixtures.js";
+import { bundleDirectory, fixture, graph, liveReads, readProof, recordWrite, testsForChanges, updateDocument, withReviewCriteria } from "./test-fixtures.js";
 
 const installedRoot = resolve(bundleDirectory, "../../../..");
 /** The name the installed plugin is published under: this source is vibe-generic, its ClosedLoop build vibe. */
@@ -36,6 +36,18 @@ function staleCopy(value: ReturnType<typeof fixture>) {
 }
 
 describe("launcher agent root (operator ruling, 2026-10-15)", () => {
+  it("names the request fields and accepted shapes for conflicting input and record capabilities", () => {
+    const value = setup();
+    expect(launch(value, { input: "new request", continuation: "other request" }).json)
+      .toMatchObject({ code: "INVALID_REQUEST", summary: expect.stringMatching(/continuation.*omit input/i) });
+    expect(launch(value, { input: "new request", capabilities: [...graph, updateDocument] }).json)
+      .toMatchObject({ code: "RECORD_CAPABILITY_UNDECLARED", summary: expect.stringMatching(/capabilities array.*update_document/) });
+    expect(launch(value, { agentName: "vibe-setup-worker", input: "record", mode: "record", recordAction: "create",
+      exclusiveRecordTurn: true, capabilities: [...graph, recordWrite] }).json)
+      .toMatchObject({ code: "RECORD_CAPABILITY_OUTSIDE_ACTION",
+        summary: expect.stringMatching(/capabilities array.*create_document_version.*outside action create.*recordAction.*progress/) });
+    expect(proofCount(value)).toBe(0);
+  });
   it("binds the installed plugin's own definition when the caller omits agentRoot", () => {
     const value = setup();
     const result = launch(value, { agentName: "vibe-guardrails-reviewer", input: "inspect" });
@@ -87,6 +99,16 @@ describe("launcher agent root (operator ruling, 2026-10-15)", () => {
       expect(tools).toEqual(expect.arrayContaining(["mcp__custom_graph__sync_status", "mcp__custom-graph__sync-status",
         "mcp__custom_graph__code_tests_for_changes", "mcp__custom-graph__code-tests-for-changes"]));
     }
+  });
+  it("migrates a recorded writer automatically when its definition was removed by an upgrade", () => {
+    const value = setup();
+    const first = launch(value, { agentRoot: value.agentRoot, input: "PLAN_FIRST" });
+    expect(first.status, JSON.stringify(first.json)).toBe(0);
+    rmSync(join(value.agentRoot, "agents", "vibe-change-worker.md"));
+    const resumed = launch(value, { continuation: "Continue the same request" });
+    expect(resumed.status, JSON.stringify(resumed.json)).toBe(0);
+    expect(resumed.json.sessionId).not.toBe(first.json.sessionId);
+    expect(resumed.json.writer).toMatchObject({ migrationCount: 1, lastMigration: { reason: "definition-missing" } });
   });
   it("resolves the same way for the Codex writer registration (writer-state)", () => {
     const value = setup();

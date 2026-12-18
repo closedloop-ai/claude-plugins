@@ -61,6 +61,14 @@ def test_ac1_the_canonical_block_holds_the_approved_text_verbatim() -> None:
     assert block.startswith("### When to capture screenshots")
 
 
+def test_navigation_and_column_changes_require_rendered_evidence_on_each_surface() -> None:
+    block = flat(skill_split.block_text(SKILLS / "vibe", "references/quality-loop-visual-qa.md", "when-to-capture"))
+    assert (
+        "For moved, hidden or reordered navigation entries or table columns, capture"
+        " or assert rendered visibility and order on each touched web and Desktop surface."
+    ) in block
+
+
 def test_ac1_fleet_and_vibe_point_at_the_one_block_and_copy_none_of_it() -> None:
     canonical = skill_split.block_text(SKILLS / "vibe", "references/quality-loop-visual-qa.md", "when-to-capture")
     assert _stub_block(FLEET_QA_GATE, FLEET_POINTER) == canonical

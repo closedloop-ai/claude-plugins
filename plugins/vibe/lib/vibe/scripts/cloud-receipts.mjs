@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
  */
 
 /** A run in one of these states never runs again; its routine may be removed. */
-export const TERMINAL = new Set(["completed", "failed", "canceled", "cancelled", "archived", "abandoned"]);
+export const TERMINAL = new Set(["completed", "failed", "denied", "canceled", "cancelled", "archived", "abandoned"]);
 
 /** Claude's routine status can say completed while the session worker is still active. */
 export function claudeRunState(run) {

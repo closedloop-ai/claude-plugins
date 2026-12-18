@@ -118,9 +118,19 @@ export function readHelperInput(file) {
 }
 
 /** Strip the exact FINAL last line and preserve everything before it for the owning parser. */
-export function finalBodyLines(text, helper, completion) {
+export function finalBodyLines(text, helper, completion, eventText) {
   const lines = text.split(/\r?\n/);
   if (lines.at(-1) === "") lines.pop();
+  if (helper.kind === "critic" && helper.role === "visual-qa-critic" && helper.loadedSkill?.runtime === "claude" && eventText) {
+    // The native Claude result attests to the exact report path and turn without a token in the worker's message.
+    let result;
+    try { result = JSON.parse(eventText); } catch { /* The existing FINAL route still accepts its completion format. */ }
+    if (result?.type === "result" && result.subtype === "success" && result.is_error === false &&
+        result.session_id === helper.workerId && result.session_id === completion.sessionId && result.uuid === completion.turnId &&
+        Array.isArray(result.permission_denials) && result.permission_denials.length === 0 &&
+        lines.length === 1 && path.isAbsolute(lines[0]) && typeof result.result === "string" &&
+        result.result.trim() === lines[0]) return lines;
+  }
   if (lines.pop() !== finalMarker(helper, completion)) throw new Error("helper deliverable lacks its exact FINAL marker");
   return lines;
 }
@@ -199,14 +209,14 @@ export function verifiedFinalReport(helper, reportFile, readInput = readEvidence
   if (!(stopping && !existsSync(helper.agentDefinition.path))
     && !isDeepStrictEqual(readInput(helper.agentDefinition.path).fingerprint, helper.agentDefinition)) throw new Error("helper canonical agent definition changed");
   if (helper.kind === "critic" && helper.loadedSkill?.runtime === "codex" && report.findings && !report.completionEvidence) throw new Error("native critic needs runtime completion evidence");
-  if (report.completionEvidence) {
-    const event = readInput(report.completionEvidence.path, report.completionEvidence);
+  const completionEvent = report.completionEvidence && readInput(report.completionEvidence.path, report.completionEvidence);
+  const deliverable = readInput(report.deliverable.path, report.deliverable);
+  const lines = finalBodyLines(deliverable.text, helper, report.completion, completionEvent?.text);
+  if (completionEvent && !usesClaudeCriticResult(deliverable.text, lines, helper)) {
     const checkout = stopping && !existsSync(helper.worktree) ? null : helper.worktree;
-    const problem = completionEventProblem(event.text, report.completion, checkout, helper.kind === "critic" && helper.loadedSkill?.runtime === "codex");
+    const problem = completionEventProblem(completionEvent.text, report.completion, checkout, helper.kind === "critic" && helper.loadedSkill?.runtime === "codex");
     if (problem) throw new Error(problem);
   }
-  const deliverable = readInput(report.deliverable.path, report.deliverable);
-  const lines = finalBodyLines(deliverable.text, helper, report.completion);
   const findings = criticFindings(helper, lines)
     ?? (report.findings ? managedCriticFindings(helper, lines, readInput(report.findings.path)) : null);
   if (findings && (findings.path !== report.findings?.path || findings.sha256 !== report.findings?.sha256)) throw new Error("visual critic findings changed since finalization");
@@ -223,6 +233,10 @@ export function verifiedFinalReport(helper, reportFile, readInput = readEvidence
     if (!sameSource(report.source ?? {}, current)) throw new Error("helper report is stale for the current source");
   }
   return { report, record, capabilities, deliverable, lines };
+}
+
+function usesClaudeCriticResult(text, lines, helper) {
+  return helper.loadedSkill?.runtime === "claude" && helper.kind === "critic" && lines.length === 1 && text.trim() === lines[0];
 }
 
 /** Diagnostic for existing callers that only need the final-report verdict. */
@@ -553,7 +567,7 @@ function prepareTransition(action, entry, values, orchDir) {
       if (entry.loadedSkill?.runtime === "codex" && completion.sessionId !== entry.workerId) throw new Error("runtime did not confirm the registered helper thread");
       const event = values["completion-event"] ? readInput(values["completion-event"]) : null;
       const deliverable = readInput(values.deliverable);
-      const lines = finalBodyLines(deliverable.text, entry, completion);
+      const lines = finalBodyLines(deliverable.text, entry, completion, event?.text);
       const reviewWarnings = [];
       let findings = criticFindings(entry, lines);
       if (values.findings) {
@@ -563,7 +577,7 @@ function prepareTransition(action, entry, values, orchDir) {
       if (findings) rememberVersion(findings.path);
       // A native critic's findings file is accepted evidence, so its completed turn must be shown.
       if (nativeCritic && findings && !event) throw new Error("native critic needs runtime completion evidence");
-      if (event) {
+      if (event && !usesClaudeCriticResult(deliverable.text, lines, entry)) {
         const problem = completionEventProblem(event.text, completion, entry.worktree, nativeCritic);
         if (problem) throw new Error(problem);
       }

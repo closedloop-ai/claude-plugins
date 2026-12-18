@@ -9,9 +9,23 @@ import { bindProviderInProcess } from "../../../skills/vibe/scripts/test-fixture
 import { mergeProblem } from "../../../hooks/merge-guard.mjs";
 import { recordWriterApprovalClaims } from "../../../hooks/questions-desk-stop.mjs";
 import { pushExpectationAdvice } from "../../../hooks/pre-tool-use.mjs";
-import { advisePushExpectations, approvalClaimWarnings, expectationRulings, pushExpectationEvidence, pushPullRequest, pushReviewEvidence, testExpectationEvidence } from "./test-expectation-evidence.mjs";
+import { advisePushExpectations, approvalClaimWarnings, expectationRulings, pushExpectationEvidence, pushPullRequest, pushReviewEvidence, recordedExpectationLines, testExpectationEvidence } from "./test-expectation-evidence.mjs";
 
 const file = "restore.integration.test.ts";
+test("handoff formats recorded criterion and ruling sources only for the exact changed expectations", () => {
+  const criterionFile = "src/visibility.test.ts", rulingFile = "src/order.test.ts";
+  const lines = recordedExpectationLines([
+    { path: criterionFile, line: 3, source: "unsourced" },
+    { path: rulingFile, line: 8, source: "unsourced" },
+    { path: rulingFile, line: 80, source: "unsourced" },
+    { path: criterionFile, line: 5, source: "ISS-55 AC-3" },
+  ], "ISS-55", [{ id: "AC-2", text: `Change the visibility assertion in \`${criterionFile}\`.` }],
+  [{ date: "2026-12-16", decision: `Update the ordering expectation in \`${rulingFile}:8\`.` }]);
+  assert.deepEqual(lines, [
+    `Test expectation source: \`${criterionFile}:3\` — ISS-55 AC-2`,
+    `Test expectation source: \`${rulingFile}:8\` — Ruling 2026-12-16 "${rulingFile}:8"`,
+  ]);
+});
 const sessions = new URL("../../../skills/vibe/scripts/vibe-sessions.mjs", import.meta.url);
 // The three expectation changes from PR #10722, 72ade9249b vs parent 5f65b834.
 const before = [

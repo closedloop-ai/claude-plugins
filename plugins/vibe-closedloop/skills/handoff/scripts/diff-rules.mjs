@@ -883,7 +883,8 @@ export function untrackedAsAdded(worktree, planPrefix, {
  * repository rules read (none without one).
  */
 export function runDiffRules({ worktree, base, changeLog, exclude = new Set(), isFrozenStory = null, storyReplacements = new Set(),
-  frozenStoryMoves = new Set(), phase = "pull-request", binding = sessionBinding(worktree), fileRuleCache = null, reportStep = () => {} }) {
+  frozenStoryMoves = new Set(), phase = "pull-request", binding = sessionBinding(worktree), fileRuleCache = null, reportStep = () => {},
+  retirementCitations = [] }) {
   reportStep("read diff");
   const planPrefix = localPlanPrefix(binding);
   const diff = git(worktree, ["diff", "--no-color", "--unified=0", "-M", base]);
@@ -905,6 +906,7 @@ export function runDiffRules({ worktree, base, changeLog, exclude = new Set(), i
     repo.frozenBinaryChanges = parseNameStatus(fields).filter(({ path }) => !parsed.has(path) && !exclude.has(path) && !isLocalPlanPath(path, planPrefix));
   }
   repo.retiredTests = () => readRetiredTests(worktree);
+  repo.retirementCitations = retirementCitations;
   repo.tableRows = sessionTableRows(worktree);
   repo.currentHead = () => git(worktree, ["rev-parse", "HEAD"]);
   repo.receiptDir = receiptDir;

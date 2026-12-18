@@ -18,8 +18,8 @@
    a v1.0 file.
 3. The guardrails reviewer blocks an edited or moved v1.0 story file, and a
    retitled, re-tagged or moved non-v1.0 one unless it is a recorded
-   replacement; the handoff inventory finds both mechanically (its node tests
-   prove the checks themselves).
+   replacement. The handoff inventory also recognizes an exact ticket or
+   ruling citation for a retitle (ISS-16113 AC-1).
 4. The provenance is the design ruling, unattributed to a person.
 """
 
@@ -139,11 +139,11 @@ def test_the_reviewer_blocks_an_edited_v1_file_and_a_retitled_one_unless_it_is_a
         assert required in check, required
 
 
-def test_the_inventory_freezes_v1_files_and_admits_only_recorded_replacements_for_retitles() -> None:
+def test_the_inventory_freezes_v1_files_and_requires_replacement_or_citation_for_retitles() -> None:
     inventory = skill_split.read(INVENTORY)
     for required in (
         '...(base !== undefined && isV1Story(base) ? ["frozen"] : []),',
-        "existingStoryTitlesKept: retitledStories.every((story) => story.replacement !== null),",
+        "existingStoryTitlesKept: retitledStories.every((story) => story.replacement !== null || story.citation),",
         "storyRenames(worktree, baseCommit, { pathspecs: STORY_PATHSPECS })",
         "record?.storyReplacements",
     ):

@@ -21,6 +21,23 @@ bindProviderInProcess(after);
 
 const runScript = () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" });
 
+test("an isolated main documentation merge keeps the accepted visual QA evidence", (t) => {
+  const { worktree, git, heads, findings, body } = fixture(t, ["apps/app/header.tsx"]);
+  const old = heads[0];
+  const captured = findings({ head: old, findings: [] });
+  const content = readFileSync(body, "utf8");
+  git("switch", "-qc", "upstream-docs", "origin/main");
+  writeFileSync(path.join(worktree, "CHANGELOG.md"), "Upstream release notes\n");
+  git("add", "CHANGELOG.md");
+  git("commit", "-qm", "upstream documentation");
+  const upstream = git("rev-parse", "HEAD");
+  git("switch", "-q", "vibe/visual");
+  git("merge", "--no-edit", upstream);
+  const verdict = visualQaGate(worktree, upstream, git("rev-parse", "HEAD"), captured, undefined, content);
+  assert.deepEqual(verdict.problems, []);
+  assert.ok(verdict.fingerprint);
+});
+
 /** A vibe worktree whose branch changes `changed` over a pushed main, with review receipts for that source. */
 function fixture(t, changed) {
   const worktree = mkdtempSync(path.join(tmpdir(), "vibe-gate-visual-qa-"));

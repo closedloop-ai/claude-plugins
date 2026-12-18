@@ -85,6 +85,6 @@ test("stages new transitive modules from the pinned host sources", { timeout: 5_
   const portable = verifyPortableHost(request, lanes, tool, (_tool, inspect) => inspect(read));
   const brief = portableHostInstruction(request, lanes, null, null, { host: portable });
   assert.match(managed, /for f in new-runtime\.mjs new-helper\.mjs/);
-  assert.match(brief, /new-runtime\.mjs > \.git\/new-runtime\.mjs/);
-  assert.match(brief, /new-helper\.mjs > \.git\/new-helper\.mjs/);
+  assert.match(brief, /new-runtime\.mjs > \/tmp\/vibe-validation-host-b{16}\/new-runtime\.mjs/);
+  assert.match(brief, /new-helper\.mjs > \/tmp\/vibe-validation-host-b{16}\/new-helper\.mjs/);
 });

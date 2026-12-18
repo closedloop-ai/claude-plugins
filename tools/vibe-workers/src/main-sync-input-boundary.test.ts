@@ -10,6 +10,7 @@ import { gzipSync, gunzipSync } from "node:zlib";
 import { inspectInputInventory } from "./main-sync-checks.js";
 import { originIdentity } from "./main-sync-input-files.js";
 import { prepareMainSyncInputs } from "./main-sync.js";
+import { checkPreparationResult } from "./main-sync-preparation.js";
 import { pristineInputReport } from "./main-sync-input-origin.js";
 
 const fixtures: ReturnType<typeof syncFixture>[] = [];
@@ -76,6 +77,22 @@ describe("production committed-input privacy and origin boundaries", () => {
     const released = release({ status: "DONE", data: { mainSyncResult: result.json } });
     expect(released.status, released.stderr).toBe(0);
     expect(JSON.parse(released.stdout).released).toBe(true);
+  });
+
+  it("reports an owned staged main merge as needing commit when the worker omits the preparation result", () => {
+    const value = setup();
+    advanceMain(value);
+    finalMerge(value);
+    const turn = value.start("redeploy");
+    const prepared = invokeSync(value, "prepare", turn.context);
+    expect(prepared.json, prepared.stdout).toMatchObject({ ok: true, mainSync: { status: "NEEDS_COMMIT" } });
+    const output: { status: string; data?: Record<string, unknown> } = { status: "BLOCKED" };
+    const grant = { publicationStep: "prepare", publicationPurpose: "build" } as const;
+    checkPreparationResult(output, value.metadata, grant, turn.context.lease);
+    expect(output).toMatchObject({ status: "NEEDS_COMMIT", data: { mainSyncResult: { status: "NEEDS_COMMIT", mainSync: {
+      transactionId: (prepared.json?.mainSync as { transactionId: string }).transactionId, requiresCommit: true,
+    } } } });
+    turn.finish(output);
   });
 
   it("orders distinct paths sharing a prefix and collapses report-parent ties to one labeled row", () => {
