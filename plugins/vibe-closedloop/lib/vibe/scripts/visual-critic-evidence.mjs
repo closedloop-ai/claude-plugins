@@ -17,10 +17,16 @@ export function criticFindings(helper, lines) {
 
 /**
  * The head-bound findings record a managed critic's launcher writes from its inline result before finalization, and
- * the record `helpers.mjs final --findings` requires that file to equal: one shape for the writer and the check.
+ * the record `helpers.mjs final --findings` requires that file to equal. The visual QA gate checks
+ * uncaptured reasons against the changed UI paths.
  */
 export function managedFindingsRecord(result) {
-  return { head: result.head, findings: result.findings, ...(result.questions ? { questions: result.questions } : {}) };
+  return {
+    head: result.head,
+    findings: result.findings,
+    ...(result.questions ? { questions: result.questions } : {}),
+    ...(Array.isArray(result.uncaptured) ? { uncaptured: result.uncaptured } : {}),
+  };
 }
 
 function acceptanceFile(gitDir, head) {

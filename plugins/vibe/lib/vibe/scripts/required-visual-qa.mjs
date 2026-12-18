@@ -33,9 +33,9 @@ export const VISUAL_QA_STEP = "run the repository's visual QA skill on the affec
   + "with captured rounds and give every touched-surface finding a disposition "
   + "(finding-brief.mjs --require-disposition)";
 
-/** The only critic route whose findings can carry captures: the managed one records its inline findings alone. */
+/** The native critic accepts a findings file with capture rounds. */
 const CAPTURE_STEP = "use a native visual-qa-critic whose whole deliverable is the findings file's path, rounds included "
-  + "(helpers.mjs start, final, accepted); codex-reviewer.mjs --role visual-qa-critic records no rounds";
+  + "(helpers.mjs start, final, accepted)";
 
 /** What a findings file with no matching accepted critic needs: the critic's review of those exact bytes at this head. */
 export const CRITIC_STEP = "have the visual-qa-critic review these findings at this head and accept its report "
