@@ -69,13 +69,37 @@ test("every criterion x surface x input x flag cell needs evidence, and flag-off
   }
   assert.deepEqual(matrixProblems({ ...base, rows }, criteria), []);
   const desktopPointerMissing = rows.filter((row) => !(row.surface === "desktop" && row.input === "pointer" && row.flag === "on"));
-  assert.deepEqual(matrixProblems({ ...base, rows: desktopPointerMissing }, criteria), ["AC-1 x desktop x pointer x flag on: no test or QA evidence"]);
+  assert.deepEqual(matrixProblems({ ...base, rows: desktopPointerMissing }, criteria), ["AC-1: 1 missing matrix cell: desktop x pointer x flag on"]);
   const offAsserted = rows.map((row) => (row.flag === "off" && row.surface === "web" ? { ...row, input: "pointer", evidence: "looks the same" } : row));
   assert.ok(matrixProblems({ ...base, rows: offAsserted }, criteria).includes('AC-1 x web x pointer x flag off: flag-off evidence must start "no behavior change:" (a diff against the base) or "ruling:"'));
   assert.match(matrixProblems({ ...base, flags: ["on"], rows }, criteria)[0], /no "off"/);
   assert.match(matrixProblems({ surfaces: [], inputs: ["pointer"], rows }, criteria)[0], /no surfaces or no input modes/);
   const anyInputWithoutReason = [{ criterion: "AC-1", surface: "web", input: "*", evidence: "covered" }];
   assert.equal(matrixProblems({ surfaces: ["web"], inputs: ["pointer"], rows: anyInputWithoutReason }, criteria).length, 1, "* needs a not input-driven reason");
+});
+
+test("surface wildcards require named evidence, compose with input scoping, and group uncovered cells", () => {
+  const criteria = ticketCriteria(TICKET);
+  const base = { surfaces: ["web", "desktop"], inputs: ["pointer", "keyboard"], flags: ["on", "off"] };
+  const ref = "checks/drag.test.mjs::drags a row";
+  const evidence = `not surface-specific: not input-driven: ${ref}`;
+  const row = (flag, proof) => ({ criterion: "AC-1", surface: "*", input: "*", flag, evidence: proof });
+  const shared = (rows, ids = criteria.slice(0, 1)) => matrixProblems({ ...base, rows }, ids);
+  assert.deepEqual(shared([row("on", evidence), row("off", evidence)]), []);
+
+  const missing = "4 missing matrix cells: web x pointer x flag off, web x keyboard x flag off, desktop x pointer x flag off";
+  for (const unproven of [`not input-driven: ${ref}`, "not surface-specific: not input-driven: generic claim"]) {
+    assert.deepEqual(shared([row("on", evidence), row("off", unproven)]), [`AC-1: ${missing}`]);
+  }
+  assert.deepEqual(shared([row("on", evidence)], criteria), [
+    `AC-1: ${missing}`,
+    "AC-2: 8 missing matrix cells: web x pointer x flag on, web x keyboard x flag on, web x pointer x flag off",
+  ]);
+
+  const off = (input, proof) => ({ ...row("off", `not surface-specific: ${proof}`), input });
+  assert.deepEqual(shared([row("on", evidence), off("pointer", `no behavior change: ${ref}`), off("keyboard", `ruling: ${ref}`)]), []);
+  assert.ok(shared([row("on", evidence), off("pointer", ref)]).some((problem) =>
+    problem.startsWith("AC-1 x web x pointer x flag off: flag-off evidence must start")));
 });
 
 test("every criterion needs a MET audit row of a known type with a ref; anything else blocks done", () => {
@@ -143,7 +167,7 @@ test("a fleet unit's member tickets are audited with the session's ticket, as <s
     assert.equal(unaudited.status, 0, unaudited.stderr);
     assertPolicyAdvisory(unaudited.stderr, "CRITERIA_UNVERIFIED", /ISS-124:AC-1: not audited/, /update the criteria audit/);
     assert.match(readFileSync(path.join(gitDir, "vibe-policy-advisories.jsonl"), "utf8"), /ISS-124:AC-1: not audited/);
-    assert.deepEqual(unaudited.json.problems, ["ISS-124:AC-1: not audited", "ISS-124:AC-1 x web x *: no test or QA evidence", needsReview]);
+    assert.deepEqual(unaudited.json.problems, ["ISS-124:AC-1: not audited", "ISS-124:AC-1: 1 missing matrix cell: web x *", needsReview]);
     writeFileSync(audit, met("AC-1") + met("AC-2") + met("ISS-124:AC-1"));
     writeFileSync(matrix, cells(["AC-1", "AC-2", "ISS-124:AC-1"]));
     const review = path.join(dir, "review.json");
@@ -271,12 +295,12 @@ test("ISS-14136 AC-4: the audit script refuses a ticket, and a member ticket, wh
   assert.ok(JSON.parse(member.stdout).problems.includes(`member ISS-124: ${UNREAD("Added criteria")}`), member.stdout);
 });
 
-test("ISS-14136 AC-1 AC-2: the audit script accepts a marked criterion, alone and through the unit review, and refuses the same audit without the mark", (t) => {
+test("the audit script accepts a marked criterion without matrix cells, alone and through the unit review", (t) => {
   const dir = proofFolder(t);
   const file = (name, content) => { writeFileSync(path.join(dir, name), content); return path.join(dir, name); };
   const ticket = file("ticket.md", `## Acceptance criteria\n\n- [ ] ${NO_SURFACE_FIXTURES[2].text}\n`);
   const id = "AC-16";
-  const matrix = file("matrix.json", JSON.stringify({ surfaces: ["cli"], inputs: ["*"], flags: [], rows: [{ criterion: id, surface: "cli", input: "*", evidence: "not input-driven: unit test" }] }));
+  const matrix = file("matrix.json", JSON.stringify({ surfaces: ["cli"], inputs: ["*"], flags: [], rows: [] }));
   const review = file("review.json", JSON.stringify({ pages: [], surfaces: [], listQueries: [], rows: [{ criterion: id, part: "code", verdict: "MET", ref: `${PROOF_TEST}:2` }] }));
   const run = (audit, ...extra) => {
     const result = spawnSync(process.execPath, [SCRIPT, "--worktree", dir, "--ticket", ticket, "--audit", file("audit.md", audit), "--matrix", matrix, ...extra], { encoding: "utf8" });
@@ -285,11 +309,12 @@ test("ISS-14136 AC-1 AC-2: the audit script accepts a marked criterion, alone an
   const marked = markLine(id) + testRow(id);
   assert.deepEqual(run(marked), { status: 0, json: { ok: true, criteria: [id], problems: [], noSurface: [`NO-SURFACE ${id}: Desktop here is the client process, not a screen`] } });
   const unmarked = run(testRow(id));
-  assert.deepEqual([unmarked.status, unmarked.json.problems], [0, [`${id}: ${NEEDS_APP_RUN}`]]);
+  const missing = `${id}: 1 missing matrix cell: cli x *`;
+  assert.deepEqual([unmarked.status, unmarked.json.problems], [0, [`${id}: ${NEEDS_APP_RUN}`, missing]]);
   const inUnit = run(marked, "--review", review, "--slug", "ISS-1");
   assert.deepEqual([inUnit.status, inUnit.json.problems, inUnit.json.noSurface], [0, [], [`NO-SURFACE ISS-1 ${id}: Desktop here is the client process, not a screen`]]);
   const unmarkedInUnit = run(testRow(id), "--review", review, "--slug", "ISS-1");
-  assert.deepEqual([unmarkedInUnit.status, unmarkedInUnit.json.problems], [0, [`${id}: ${NEEDS_APP_RUN}`, `GAP ISS-1 ${id}: ${NAMES_DESKTOP}`]]);
+  assert.deepEqual([unmarkedInUnit.status, unmarkedInUnit.json.problems], [0, [`${id}: ${NEEDS_APP_RUN}`, missing, `GAP ISS-1 ${id}: ${NAMES_DESKTOP}`]]);
 });
 
 test("ISS-14136 AC-2: the audit script reports a marked criterion whose test file is missing once, through its row", (t) => {
