@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ciRepository } from "../../../lib/handoff/scripts/full-ci-fixture.mjs";
+import { makeHome } from "./test-fixtures.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./pre-pr-lanes.mjs", import.meta.url));
 const WHOLE_PACKAGE = "pnpm turbo run test --filter=web --force";
@@ -12,8 +12,8 @@ const CHANGED_TEST = "VITEST_SHARD= NODE_TEST_SHARD= AFFECTED_SCRIPT_SUITES= nod
 
 /** Divergent heads, a detached proof, and real clean run witnesses for the checks. */
 export function mergedMainFixture(t, { packageLanes = false } = {}) {
-  const root = mkdtempSync(path.join(tmpdir(), "vibe-merged-main-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { root, cleanup } = makeHome("vibe-merged-main-");
+  t.after(cleanup);
   const { worktree, git } = ciRepository(t, { worktree: path.join(root, "candidate"), declared: false });
   git("checkout", "-q", "main");
   writeFileSync(path.join(worktree, "anchor.txt"), "shared\n");

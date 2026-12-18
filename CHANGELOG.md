@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.193
 
-The net change is 0 instruction words relative to v1.1.192 (about 0 words longer). The count covers plugin Markdown and excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.193 is about 0 words longer than v1.1.192. The count excludes the generated edition.
 
 #### Fixed
 
