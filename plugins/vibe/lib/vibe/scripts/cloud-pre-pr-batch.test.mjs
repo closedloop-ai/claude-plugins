@@ -152,6 +152,39 @@ test("timeouts leave unfinished tests without a failed test count", () => {
     { outcome: "timeout", counts: {}, firstError: "ETIMEDOUT" });
 });
 
+test("Vitest counts come from the lane's JSON report file", t => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "batch-vitest-report-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const reportPath = path.join(directory, "report.json");
+  const filename = "src/unit.test.ts";
+  const run = batchTestInvocation({ key: "vitest", directory: "tools/example" }, "tools/example/" + filename,
+    () => '{"scripts":{"test":"vitest run"}}', argv => {
+      if (argv[1] === "list") return { exitCode: 0, stdoutTail: JSON.stringify([{ file: filename }]) };
+      assert.ok(argv.includes("--outputFile=" + reportPath));
+      writeFileSync(reportPath, '{"numPassedTests":21,"numFailedTests":0,"numPendingTests":2}');
+      return { exitCode: 0, stdoutTail: '{"numPassedTests":1,"numFailedTests":0,"numPendingTests":0}' };
+    }, reportPath);
+  assert.deepEqual(batchTestResult("vitest", run), { outcome: "pass", counts: { passed: 21, failed: 0, skipped: 2 } });
+  writeFileSync(reportPath, '{"numPassedTests":21');
+  assert.deepEqual(batchTestResult("vitest", run),
+    { outcome: "unparsable", firstError: "Could not parse Vitest JSON from the report file." });
+});
+
+test("Vitest falls back to stdout when the report file is missing", t => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "batch-vitest-missing-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const result = batchTestResult("vitest", {
+    exitCode: 0, reportPath: path.join(directory, "report.json"),
+    stdoutTail: '{"numPassedTests":3,"numFailedTests":0,"numPendingTests":1}',
+  });
+  assert.deepEqual(result, { outcome: "pass", counts: { passed: 3, failed: 0, skipped: 1 } });
+});
+
+test("Vitest reports a truncated stdout tail as unparsable", () => {
+  assert.deepEqual(batchTestResult("vitest", { exitCode: 0, stdoutTail: '"numFailedTests":0,"numPendingTests":0}' }),
+    { outcome: "unparsable", firstError: "Could not parse Vitest JSON from stdout." });
+});
+
 test("a Vitest filter that collects another file never runs the package suite", () => {
   const calls = [];
   const result = batchTestInvocation({ key: "vitest", directory: "tools/example" }, "tools/example/src/unit.test.ts",
@@ -160,6 +193,7 @@ test("a Vitest filter that collects another file never runs the package suite", 
       return { exitCode: 0, stdoutTail: JSON.stringify([{ file: "src/unit.test.ts" }, { file: "src/other.test.ts" }]) };
     });
   assert.equal(result.exitCode, 78);
+  assert.equal(batchTestResult("vitest", result).outcome, "setup-error");
   assert.deepEqual(calls.map(argv => argv[1]), ["list"]);
 });
 

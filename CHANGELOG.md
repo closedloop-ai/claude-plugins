@@ -4,6 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.199
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.199 has the same word count as v1.1.198. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16142: Read Vitest counts from the report file when available, fall back to stdout when the report is missing, and report unreadable results as a parse failure.
+
 ### vibe v1.1.198
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.198 is about 14 words shorter than v1.1.197. The count excludes the generated edition.
