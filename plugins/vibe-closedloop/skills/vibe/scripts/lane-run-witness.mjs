@@ -179,9 +179,9 @@ export function remoteRunLog(values) {
  * The remote run a `record --ran-on` names, or null without it. Its proof commit is provenance only: the
  * binding is the clean local HEAD's Git tree, so the row's source identity is this content's.
  */
-export function remoteRun(values, source, cloudEvidence) {
+export function remoteRun(values, source, cloudEvidence, mergedMain) {
   if (values["cloud-result"] !== undefined) {
-    if (["ran-on", "proof-commit", "git-tree"].some((key) => values[key] !== undefined) || values.source) {
+    if (["ran-on", "proof-commit", "git-tree"].some((key) => values[key] !== undefined) || values.source || mergedMain) {
       throw new Error("--cloud-result is the complete remote identity and cannot be combined with --ran-on or --source");
     }
     if (source.diffSha256 !== NO_DIFF) throw new Error("a cloud lane result needs a clean worktree so the validated commit is the recorded source");
@@ -216,15 +216,19 @@ export function remoteRun(values, source, cloudEvidence) {
     return { host: result.provenance.host, repository, proofCommit: source.head, gitTree: tree,
       command, ...(alias ? { cloudCommand } : {}), lane: lane.name, source: "cloud-worker" };
   }
-  if (["ran-on", "proof-commit", "git-tree"].every((key) => values[key] === undefined)) return null;
+  if (!mergedMain && ["ran-on", "proof-commit", "git-tree"].every((key) => values[key] === undefined)) return null;
   if (values.source) throw new Error("record --ran-on binds by Git tree; it never takes --source");
   if (!RUNNER_HOST.test(values["ran-on"] ?? "") || !COMMIT.test(values["proof-commit"] ?? "") || !COMMIT.test(values["git-tree"] ?? "")) {
     throw new Error("record of a remote run needs --ran-on <host name>, --proof-commit <full sha> and --git-tree <full Git tree hash>");
   }
   if (source.diffSha256 !== NO_DIFF) throw new Error("record --ran-on needs a clean worktree: uncommitted inputs are not the proof's Git tree");
-  const tree = git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
-  if (tree !== values["git-tree"]) throw new Error(`record --git-tree ${values["git-tree"]} is not HEAD's Git tree ${tree}`);
-  return { host: values["ran-on"], proofCommit: values["proof-commit"], gitTree: tree, command: values.command.trim() };
+  const tree = mergedMain?.tree ?? git(values.worktree, ["rev-parse", "--verify", `${source.head}^{tree}`]);
+  if (tree !== values["git-tree"]) {
+    const expected = mergedMain ? "the recomputed merged-main Git tree" : "HEAD's Git tree";
+    throw new Error(`record --git-tree ${values["git-tree"]} is not ${expected} ${tree}`);
+  }
+  return { host: values["ran-on"], proofCommit: values["proof-commit"], gitTree: tree, command: values.command.trim(),
+    ...(mergedMain ? { mergedMain: { head: source.head, base: mergedMain.base } } : {}) };
 }
 
 /** Run inside the heavy slot and return evidence captured against the caller's requested tree. */

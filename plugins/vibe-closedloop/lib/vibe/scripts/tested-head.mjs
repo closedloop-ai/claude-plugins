@@ -185,12 +185,19 @@ export function committedFile(worktree, commit, file) {
 /** Fingerprint immutable Git blobs using exactly the working-source framing, without checkout or index mutation. */
 export function committedSourceIdentity(worktree, commit) {
   if (!/^[a-f0-9]{40}$/.test(commit ?? "")) throw new Error("a verified full commit SHA is required");
+  const tree = git(worktree, ['rev-parse', '--verify', `${commit}^{tree}`]);
+  if (git(worktree, ['rev-parse', '--verify', `${commit}^{commit}`]) !== commit) throw new Error('unverified commit');
+  return { head: commit, diffSha256: createHash('sha256').digest('hex'), treeSha256: gitTreeSha256(worktree, tree) };
+}
+
+/** Compute the source hash of a Git tree without a checkout, including trees without a commit. */
+export function gitTreeSha256(worktree, tree) {
+  if (!/^[a-f0-9]{40}$/.test(tree ?? "") || git(worktree, ['cat-file', '-t', tree]) !== 'tree') throw new Error('unverified Git tree');
   const run = (args, input) => execFileSync('git', ['-C', worktree, ...args], {
     input, maxBuffer: COMMITTED_READ_BYTES, timeout: 30_000, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   });
-  if (run(['rev-parse', '--verify', `${commit}^{commit}`]).toString().trim() !== commit) throw new Error('unverified commit');
   // Path remains primary; blob identity and mode also order duplicate-path tree entries.
-  const entries = readGitInventory(worktree, ['ls-tree', '-rz', '--full-tree', commit]).split('\0').filter(Boolean).map(line => {
+  const entries = readGitInventory(worktree, ['ls-tree', '-rz', '--full-tree', tree]).split('\0').filter(Boolean).map(line => {
     const match = /^(100644|100755|120000) blob ([a-f0-9]{40})\t(.+)$/.exec(line);
     if (!match) throw new Error('unsupported committed source entry');
     return { mode: match[1], oid: match[2], file: match[3] };
@@ -198,7 +205,7 @@ export function committedSourceIdentity(worktree, commit) {
     : a.oid < b.oid ? -1 : a.oid > b.oid ? 1 : a.mode < b.mode ? -1 : a.mode > b.mode ? 1 : 0);
   const hash = createHash('sha256');
   hashCommittedBlobs(run, entries, hash);
-  return { head: commit, diffSha256: createHash('sha256').digest('hex'), treeSha256: hash.digest('hex') };
+  return hash.digest('hex');
 }
 
 /** Resolve a named HEAD and return its complete dirty-aware source identity. */
