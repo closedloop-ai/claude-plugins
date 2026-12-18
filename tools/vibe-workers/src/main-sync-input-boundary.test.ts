@@ -85,7 +85,7 @@ describe("production committed-input privacy and origin boundaries", () => {
     finalMerge(value);
     const turn = value.start("redeploy");
     const prepared = invokeSync(value, "prepare", turn.context);
-    expect(prepared.json?.status, prepared.stdout).toBe("NEEDS_COMMIT");
+    expect(prepared.json, prepared.stdout).toMatchObject({ ok: true, mainSync: { status: "NEEDS_COMMIT" } });
     const output: { status: string; data?: Record<string, unknown> } = { status: "BLOCKED" };
     const grant = { publicationStep: "prepare", publicationPurpose: "build" } as const;
     checkPreparationResult(output, value.metadata, grant, turn.context.lease);

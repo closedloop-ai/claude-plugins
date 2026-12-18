@@ -228,10 +228,10 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   if (session?.prBodyStale) throw new Error(`PR body is stale after a scope change (${session.prBodyStale.reason}); refresh it with env-ctl pr-update before recording readiness`);
   const source = sourceIdentity(worktree);
   let bodyEvidence = readPrBodyEvidence(body);
-  const cited = withRecordedExpectationSources(worktree, { base: targets.base.oid, head: source.head, body: bodyEvidence.text });
-  if (cited !== bodyEvidence.text) {
+  const bodyWithSources = withRecordedExpectationSources(worktree, { base: targets.base.oid, head: source.head, body: bodyEvidence.text });
+  if (bodyWithSources !== bodyEvidence.text) {
     if (evidenceFingerprint(body).sha256 !== bodyEvidence.fingerprint.sha256) throw new Error("PR body changed while recording expectation citations");
-    writeFileSync(bodyEvidence.fingerprint.path, cited);
+    writeFileSync(bodyEvidence.fingerprint.path, bodyWithSources);
     bodyEvidence = readPrBodyEvidence(body);
   }
   const bodyText = bodyEvidence.text;

@@ -45,7 +45,7 @@ describe("launcher agent root (operator ruling, 2026-10-15)", () => {
     expect(launch(value, { agentName: "vibe-setup-worker", input: "record", mode: "record", recordAction: "create",
       exclusiveRecordTurn: true, capabilities: [...graph, recordWrite] }).json)
       .toMatchObject({ code: "RECORD_CAPABILITY_OUTSIDE_ACTION",
-        summary: expect.stringMatching(/capabilities array.*create_document_version.*recordAction create.*progress/) });
+        summary: expect.stringMatching(/capabilities array.*create_document_version.*outside action create.*recordAction.*progress/) });
     expect(proofCount(value)).toBe(0);
   });
   it("binds the installed plugin's own definition when the caller omits agentRoot", () => {

@@ -325,13 +325,13 @@ export function boundDefinition(definition: Definition, input: LaunchInput) {
       const allowedActions = Object.entries(declaredModes).filter(([, operations]) => operations.includes(outsideAction.operation))
         .map(([action]) => action);
       throw new WorkerRefusal("RECORD_CAPABILITY_OUTSIDE_ACTION",
-        `The capabilities array contains write operation ${outsideAction.operation}, outside recordAction ${input.recordAction} for ${input.agentName}. Allowed actions: ${allowedActions.join(", ") || "none"}.`);
+        `The capabilities array contains write operation ${outsideAction.operation}, outside action ${input.recordAction} for ${input.agentName}. Allowed recordAction values for this operation: ${allowedActions.join(", ") || "none"}.`);
     }
   } else if (input.recordAction || input.exclusiveRecordTurn) throw new WorkerRefusal("RECORD_GRANT_OUTSIDE_RECORD",
     "Record grants require mode record and a separate record continuation.");
   // A bound graph provider's tools are discovered by the parent and required; with no graph bound there are none.
   if (boundWith(binding, "graph") && !input.capabilities.some((capability) => capability.service === "graph")) {
-    throw new WorkerRefusal("GRAPH_CAPABILITIES_REQUIRED", "The capabilities array must contain a parent-discovered graph entry with service graph, access read and its exact name and operation.");
+    throw new WorkerRefusal("GRAPH_CAPABILITIES_REQUIRED", "Parent-discovered read-only graph capabilities are required. Supply a capabilities array entry with service graph, access read and its exact name and operation.");
   }
   const roleTools = prototypeAdvice ? definition.tools.filter((tool) => tool !== "Write" && tool !== "Edit") : definition.tools;
   const grants = input.capabilities

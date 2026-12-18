@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -57,4 +58,3 @@ export function checkPreparationResult(output: { status: string; data?: Record<s
   if (receipt.data.transactionId !== facts.transactionId || receipt.data.mainSha !== facts.mainSha ||
       receipt.data.originalBase !== facts.originalBase) throw refusal();
 }
-import { execFileSync } from "node:child_process";

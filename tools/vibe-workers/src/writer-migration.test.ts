@@ -227,7 +227,7 @@ describe("ISS-13506 installed release upgrade", () => {
       expect(proof[0]!.args).toContain(migrated.workerId);
     } finally { process.env.PATH = previousPath; }
   });
-  it("ISS-14116 carries a BLOCKED request across a proven cached definition upgrade, so resume and migrate never deadlock", async () => {
+  it("ISS-14116 continues a BLOCKED request across a proven cached definition upgrade", () => {
     const value = setupInstalledUpgrade(true);
     const owner = { worktree: value.worktree, workerId: value.registered.workerId, requestId: value.launch.requestId };
     changeWriter("enqueue", { ...owner, input: "Request blocked under the older release" });
@@ -237,12 +237,17 @@ describe("ISS-13506 installed release upgrade", () => {
     delete ledger.active.blockReason;
     writeFileSync(value.ledgerFile, JSON.stringify(ledger));
 
-    await expect(runWorker({ ...value.launch, input: undefined, continuation: "Resume the blocked request" }))
-      .rejects.toThrow(/writer-state\.mjs.*migrate/);
-    const migrated = migrateWriter(value.migrationInput, value.installedRoot);
-    expect(migrated).toMatchObject({ status: "BLOCKED", activeRequestId: value.launch.requestId,
-      carriedBlock: { requestId: value.launch.requestId } });
-    expect(JSON.parse(readFileSync(value.ledgerFile, "utf8")).migrations[0]).toMatchObject({ reason: "definition-upgraded" });
+    const resumed = runReleasedWorker(value.installedRoot, value.bin,
+      { ...value.launch, input: undefined, continuation: "Resume the blocked request" });
+    const updated = JSON.parse(readFileSync(value.ledgerFile, "utf8"));
+    expect(updated.migrations).toHaveLength(1);
+    expect(updated.migrations[0]).toMatchObject({ reason: "definition-upgraded", workerId: resumed.workerId,
+      previous: { workerId: value.registered.workerId,
+        active: { id: value.launch.requestId, input: "Request blocked under the older release", resultSummary: "Finished wait needs recovery" } } });
+    const proof = readProof(value.metadata);
+    expect(proof).toHaveLength(1);
+    expect(proof[0]!.args).toContain(resumed.workerId);
+    expect(proof[0]!.payload.input).toContain("Resume the blocked request");
   });
   describe("live 1.1.23 to 1.1.25 writer upgrade", () => {
     let value: ReturnType<typeof setupLiveUpgrade>;
@@ -307,8 +312,10 @@ describe("ISS-13506 installed release upgrade", () => {
       requestId: "upgrade-request" }).turn?.input).toBe("Continue under installed release");
   });
 
-  it("AC3 refuses a changed unmigrated dispatch before spawn and names only the documented migrate command", () => {
+  it("refuses an unproven definition change before spawn and retains the writer", () => {
     const value = setupInstalledUpgrade(true);
+    const installedVersion = JSON.parse(readFileSync(join(value.installedRoot, ".claude-plugin", "plugin.json"), "utf8")).version;
+    writeFileSync(join(value.oldRoot, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "vibe", version: installedVersion }));
     const before = readFileSync(value.ledgerFile, "utf8");
     const result = spawnSync(process.execPath, [join(bundleDirectory, "claude-worker.mjs")], {
       input: JSON.stringify(value.launch), encoding: "utf8", timeout: 10000,
@@ -317,8 +324,8 @@ describe("ISS-13506 installed release upgrade", () => {
     const outcome = JSON.parse(result.stdout || "{}");
     expect(result.status).toBe(1);
     expect(outcome.status).toBe("BLOCKED");
-    expect(outcome.summary).toContain(`node ${join(value.installedRoot, "skills/vibe/scripts/dist/writer-state.mjs")} migrate`);
-    expect(outcome.summary.match(/writer-state\.mjs migrate/g)).toHaveLength(1);
+    expect(outcome.code).toBe("STALE_PLUGIN_ROOT");
+    expect(outcome.summary).toContain("no proven installed release upgrade");
     expect(readFileSync(value.ledgerFile, "utf8")).toBe(before);
     expect(existsSync(join(value.metadata, "fake-proof.jsonl"))).toBe(false);
   });
