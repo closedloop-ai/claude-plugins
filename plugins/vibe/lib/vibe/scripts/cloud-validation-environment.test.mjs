@@ -474,7 +474,7 @@ test("both control filters and the pkgs-a group consume the measured namespace c
     assert.ok(lanes[0].prerequisites.capabilities.includes("controlNamespace"));
     assert.ok(lanes[0].prerequisites.capabilities.includes("controlPortPairs"));
     const instructions=cloudHostInstruction({tool:TOOL,affected:lanes.map(l=>({name:l.name,...l.prerequisites}))},{lanes,commit:TOOL.commit});
-    assert.equal(readHostPlan(instructions).isolateControlPorts, true);
+    assert.equal(readHostPlan(instructions).lanes[0].isolateControlPorts, true);
   }
 });
 

@@ -13,7 +13,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.192 is abou
 - ISS-16113: Cite requested Storybook retitles, test retirements and expectation changes. Record visual QA from a completed native critic result and check rendered navigation and column changes.
 - ISS-16114: Keep review and validation evidence through compatible main moves and preserve split Storybook version histories.
 - ISS-16115: Explain failed pushes and invalid requests, migrate eligible writer bindings with their stopped requests, support Bash 3.2 slots and retry a timed-out screenshot page load once. Warn about Desktop launches that can update the branch.
-- ISS-16116: Preserve permission-denial details and named test failures. Identify commands clipped by the provider and pass the verified hosted runner its lane plan in a file.
+- ISS-16116: Preserve permission-denial details and named test failures. Identify commands clipped by the provider and pass the verified hosted runner a readable file with its commands and lane options.
 
 ### vibe v1.1.191
 
