@@ -103,7 +103,7 @@ test("ISS-14476 cloud validation refuses other commits and keeps separate bounde
     stderrTail: "b".repeat(5_000) + "stderr end", diagnosis: "bootstrap missing" };
   const result = (sha) => "VIBE_VALIDATION_RESULT " + JSON.stringify({ commit: sha, status: [],
     lanes: [entry], provenance: { host: "validation", remote: "true", origin: "https://github.com/example/plugin", commit: sha } });
-  assert.throws(() => validateValidationRequest({ ...request, provider: "codex" }), /use provider claude/);
+  assert.throws(() => validateValidationRequest({ ...request, provider: "codex" }), { code: "CLOUD_CODEX_ENV_MISSING" });
   assert.throws(() => parseValidationResult(result("b".repeat(40)), request), /not the requested/);
   const parsed = parseValidationResult(result(commit), request);
   assert.equal(parsed.passed, false);

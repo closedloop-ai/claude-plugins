@@ -10,7 +10,7 @@ import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, c
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
 import { machineTestReport, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
-import { encodeOutcomes, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
+import { diagnosticLine, encodeOutcomes, inlineOutcomeChecksum, outcomeLine, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
 import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
 import { runCloudHostPlan } from './cloud-validation-host.mjs';
@@ -956,12 +956,85 @@ test('ISS-14355 result branch is a one-file direct child with the recorded full-
   assert.equal(read.commit, commit);
 });
 
-test('validate refuses Codex, a short commit and a lane with shell control before starting anything', () => {
-  assert.throws(() => validateValidationRequest({ ...validationRequest(), provider: 'codex' }), /Codex Cloud returns no task report/);
+test('validate refuses an unconfigured provider, a short commit and a lane with shell control before starting anything', () => {
+  assert.throws(() => validateValidationRequest({ ...validationRequest(), provider: 'codex' }), /Set "codexEnvironment" to the full/);
   assert.throws(() => validateValidationRequest({ ...validationRequest(), commit: COMMIT.slice(0, 12) }), /full 40-character commit/);
   assert.throws(() => validateValidationRequest({ ...validationRequest(), lanes: [{ name: 'node', command: 'node --test a.mjs; git push' }] }), /without shell control/);
   assert.throws(() => validateValidationRequest({ ...validationRequest(), lanes: [{ name: 'checkout', command: 'git checkout main' }] }), /documented check entry point/);
   assert.doesNotThrow(() => validationBrief(validationRequest()));
+});
+
+function codexValidation(t, lanes = [{ name: 'syntax', command: 'node --check fixture.mjs' }]) {
+  const worktree = checkout(t);
+  git(worktree, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--allow-empty', '-qm', 'validation subject'], homeOf(worktree));
+  const commit = git(worktree, ['rev-parse', 'HEAD'], homeOf(worktree));
+  const tree = git(worktree, ['rev-parse', 'HEAD^{tree}'], homeOf(worktree));
+  const codexEnvironment = '01234567-89ab-cdef-0123-456789abcdef~asenvcfg_fixture';
+  const request = { ...validationRequest(worktree), provider: 'codex', model: 'fixture', codexEnvironment, commit, lanes };
+  const stream = { bytes: 0, sha256: sha256('') };
+  const record = (identity = {}) => encodeOutcomes({
+    key: sha256(JSON.stringify({ ...request, tree })), commit, repository: request.repository, host: 'fixture',
+    directory: '/tmp/vibe-lane-results-abc123', lanes: lanes.map((_, index) => (
+      { exitCode: index === 0 ? 1 : 0, privateStreams: { stdout: stream, stderr: stream } }
+    )),
+    ...identity,
+  });
+  const receipt = finalMessage => ({ provider: 'codex', status: 'completed', completionConfirmed: true,
+    sessionId: 'codex-turn', wallMs: 1500, finalMessage });
+  return { request, commit, tree, codexEnvironment, record, receipt };
+}
+
+test('ISS-16118 Codex validation keeps verified lane results on the requested checkout', async (t) => {
+  const lanes = ['syntax', 'contracts', 'release'].map(name => ({ name, command: `node --check ${name}.mjs` }));
+  const { request, commit, tree, codexEnvironment, record, receipt } = codexValidation(t, lanes);
+  const encoded = record();
+  const detail = diagnosticLine({ lane0: ['', 'SyntaxError: unexpected end of input'] }, 1200, { attached: true });
+  const finalMessage = `${outcomeLine(encoded)} ${detail}\n${inlineOutcomeChecksum(encoded, tree)}`;
+  let launches = 0;
+  const validate = () => validateCommit(request, { launchCodex: async (launch, brief, { recordDispatch }) => {
+    launches++;
+    assert.equal(launch.codexEnvironment, codexEnvironment);
+    assert.equal(launch.baseCommit, commit);
+    assert.match(brief, /export NODE_USE_ENV_PROXY=1/);
+    assert.match(brief, /git clone --quiet --no-hardlinks --no-checkout/);
+    assert.match(brief, /temporary storage for dependency installation/);
+    assert.ok(brief.includes(`git rev-parse HEAD^{tree} to print ${tree}`));
+    assert.match(brief, /VIBE_OUTCOMES_SHA256/);
+    recordDispatch({ provider: 'codex', status: 'running', sessionId: 'codex-turn' });
+    return receipt(finalMessage);
+  } });
+  const report = await validate();
+  assert.equal(report.provenance.gitTree, tree);
+  assert.equal(report.commit, commit);
+  assert.equal(report.environmentId, codexEnvironment);
+  assert.equal(report.passed, false);
+  assert.equal(report.lanes[0].name, 'syntax');
+  assert.equal(report.lanes[0].exitCode, 1);
+  assert.equal(report.lanes[0].stderrTail, 'SyntaxError: unexpected end of input');
+  assert.deepEqual(report.lanes.map(lane => [lane.name, lane.exitCode]), [['syntax', 1], ['contracts', 0], ['release', 0]]);
+  assert.deepEqual(await validate(), report);
+  assert.equal(launches, 1);
+});
+
+test('ISS-16118 Codex validation refuses wrong or missing final evidence without retrying', async (t) => {
+  for (const scenario of ['wrong commit', 'wrong tree', 'bad checksum', 'environment refusal']) {
+    const { request, tree, record, receipt } = codexValidation(t);
+    const encoded = scenario === 'wrong commit' ? record({ commit: OTHER_COMMIT }) : record();
+    const checksum = inlineOutcomeChecksum(encoded, scenario === 'wrong tree' ? 'f'.repeat(40) : tree);
+    const finalMessage = scenario === 'environment refusal' ? 'error: fixture service refused port 5432'
+      : `${outcomeLine(encoded)}${scenario === 'bad checksum' ? '' : `\n${checksum}`}`;
+    const expected = scenario === 'environment refusal' ? /fixture service refused port 5432/
+      : scenario === 'wrong commit' ? /result refused/ : /checksum or tree differs/;
+    let launches = 0;
+    const validate = () => validateCommit(request, { launchCodex: async () => {
+      launches++;
+      return receipt(finalMessage);
+    } });
+    await assert.rejects(validate(), expected);
+    await assert.rejects(validate(), expected);
+    assert.equal(launches, 1, scenario);
+  }
 });
 
 test('ISS-14374 cloud validation resolves named CI lanes from the immutable workflow instead of accepting caller shell', (t) => {
@@ -1050,7 +1123,10 @@ test('implementation dispatch shares the resolved default branch between the bri
     repository: 'closedloop-ai/claude-plugins', codexEnvironment: '01234567-89ab-cdef-0123-456789abcdef~asenvcfg_fixture',
   };
   const record = { summary: 'x', branch: 'vibe/x', operator: { name: 'Test Operator', email: 'operator@example.test' } };
-  assert.match(generateBrief(request, record), /Base: master\./);
+  const claudeBrief = generateBrief(request, record);
+  assert.match(claudeBrief, /Base: master\./);
+  assert.doesNotMatch(claudeBrief, /NODE_USE_ENV_PROXY/);
+  assert.match(generateBrief({ ...request, provider: 'codex', model: 'gpt-6-sol' }, record), /export NODE_USE_ENV_PROXY=1/);
   const calls = [];
   let recorded;
   const home = mkdtempSync(path.join(tmpdir(), 'cloud-dispatch-home-'));

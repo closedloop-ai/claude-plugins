@@ -107,9 +107,9 @@
    "reason": "The tool rejected its input before the routine operation ran."
   },
   {
-   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:461c63ae57ba",
-   "class": "ERROR",
-   "reason": "The Codex validation transport cannot execute this report protocol. Claude implements it."
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:3ea3cef6765b",
+   "class": "ALLOWED-SAFETY",
+   "reason": "A Codex outcome whose request binding or checksum fails cannot establish a verified lane result."
   },
   {
    "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:69e3e7cdcf1a",

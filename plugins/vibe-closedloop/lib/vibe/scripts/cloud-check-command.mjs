@@ -21,8 +21,11 @@ export function isCheckCommand(command) {
 function capabilityProbe(lane, request, readCommitted, currentHead) {
   if (lane.name !== CLOUD_CAPABILITIES_LANE && !capabilityMention(lane.command ?? "")) return null;
   if (lane.name !== CLOUD_CAPABILITIES_LANE || Object.keys(lane).some((key) => !["name", "command"].includes(key))
-    || (lane.command !== undefined && lane.command !== CLOUD_CAPABILITIES_COMMAND)
-    || String(request.repository ?? "").toLowerCase() !== "closedloop-ai/claude-plugins" || currentHead() !== request.commit) {
+    || (lane.command !== undefined && lane.command !== CLOUD_CAPABILITIES_COMMAND)) {
+    throw new Error("CLOUD_CAPABILITY_UNAVAILABLE: use the exact cloud-capabilities lane and its fixed command; no caller arguments or steps");
+  }
+  if (request.provider === "codex") return { name: lane.name, command: CLOUD_CAPABILITIES_COMMAND, capabilityProbe: true };
+  if (String(request.repository ?? "").toLowerCase() !== "closedloop-ai/claude-plugins" || currentHead() !== request.commit) {
     throw new Error("CLOUD_CAPABILITY_UNAVAILABLE: use the exact cloud-capabilities lane and its fixed command on the pushed claude-plugins checkout; no caller arguments or steps");
   }
   for (const file of [PROBE, ELECTRON_SMOKE]) {
@@ -52,7 +55,7 @@ export function directValidationLanes(request, { readCommitted, currentHead, ali
     }
     if (!isCheckCommand(lane.command)) throw new Error("each lane needs a name and a documented check entry point without shell control");
     // Preserve a provider's repository-owned equivalent before resolving a generic managed CI step.
-    const cloudCommand = serviceLaneAlias(lane.command, readCommitted, aliases);
+    const cloudCommand = request.provider === "codex" ? null : serviceLaneAlias(lane.command, readCommitted, aliases);
     if (cloudCommand && isCheckCommand(cloudCommand)) return { name: lane.name, command: cloudCommand };
     const runtime = directCiRuntime(lane.command, jobs ??= committedCiJobs(request, readCommitted), request.runtimeTool);
     const warning = directCiWarning(lane.command, lane.name);
