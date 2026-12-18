@@ -6,7 +6,7 @@
 set -euo pipefail
 
 check_memory() {
-  local pressure ram processes vm share max_share pid executable pid_count=0
+  local pressure free_percent ram processes vm share max_share pid executable pid_count=0
   local pids=()
   if [ "$(uname -s)" != Darwin ]; then
     echo "load-check: host memory pressure and Docker VM memory readings unavailable on $(hostname)" >&2
@@ -14,7 +14,14 @@ check_memory() {
   fi
   pressure=$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null) || pressure=
   case "$pressure" in
-    1) ;;
+    1)
+      free_percent=$(sysctl -n kern.memorystatus_level 2>/dev/null) || free_percent=
+      if ! [[ "$free_percent" =~ ^([0-9]|[1-9][0-9]|100)$ ]]; then
+        echo "load-check: host free-memory reading unavailable on $(hostname)" >&2
+      elif [ "$free_percent" -lt 10 ]; then
+        echo "load-check: host free memory is ${free_percent}% on $(hostname), below 10%; queueing this check until memory is available" >&2
+        return 4
+      fi ;;
     2|4)
       local level=warning
       [ "$pressure" = 2 ] || level=critical
@@ -40,7 +47,7 @@ check_memory() {
   fi
   ram=$(sysctl -n hw.memsize 2>/dev/null) || ram=
   if [ "$pid_count" -eq 0 ] || ! [[ "$ram" =~ ^[1-9][0-9]*$ ]] ||
-    ! vm=$(LC_ALL=C top -l 1 -F -R "${pids[@]}" -stats pid,rsize,cmprs 2>/dev/null); then
+    ! vm=$(LC_ALL=C top -l 1 -F -R "${pids[@]}" -stats pid,mem 2>/dev/null); then
     echo "load-check: Docker VM memory reading unavailable on $(hostname)" >&2
     return 0
   fi
@@ -49,8 +56,8 @@ check_memory() {
     echo "load-check: invalid MAX_DOCKER_VM_MEMORY_PERCENT; using 75%" >&2
     max_share=75
   fi
-  # macOS top emits scaled byte counts and may decorate a value with +/-.
-  # Require both columns for every matched VM so partial data never queues a lane.
+  # MEM is the footprint. CMPRS can overlap it and exceed the host compressor total.
+  # Require a readable footprint for every matched VM before comparing with host RAM.
   share=$(LC_ALL=C awk -v ram="$ram" -v expected="$pid_count" -v max="$max_share" '
     function bytes(value,   unit, scale) {
       sub(/[+-]$/, "", value)
@@ -59,9 +66,9 @@ check_memory() {
       scale = index("BKMGT", unit)
       return (value + 0) * 1024 ^ (scale > 0 ? scale - 1 : 0)
     }
-    $1 ~ /^[0-9]+$/ && NF == 3 {
-      resident = bytes($2); compressed = bytes($3)
-      if (resident > 0 && compressed >= 0) { total += resident + compressed; count++ }
+    $1 ~ /^[0-9]+$/ && NF == 2 {
+      footprint = bytes($2)
+      if (footprint > 0) { total += footprint; count++ }
     }
     END {
       if (count != expected) exit 1
@@ -72,7 +79,7 @@ check_memory() {
     return 0
   }
   if [ -n "$share" ]; then
-    echo "load-check: Docker VM resident plus compressed memory is ${share}% of host RAM on $(hostname), over ${max_share}%; queueing this check until memory is available" >&2
+    echo "load-check: Docker VM footprint is ${share}% of host RAM on $(hostname), over ${max_share}%; queueing this check until memory is available" >&2
     return 4
   fi
 }
