@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,8 @@ import { git, makeCheckout, makeHome, runNode } from "../../vibe/scripts/test-fi
 import { backendGroups, blastBundle, buildInventoryBundle, flagKeys, flagModuleLookup, guardPredicates, resolveConstant, storybookLinks } from "./inventory-bundle.mjs";
 import { parseUnifiedDiff } from "./diff-rules.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
+import { createGraphPack } from "../../vibe/scripts/graph-pack.mjs";
+import { execCommand } from "../../vibe/scripts/ws3-exec.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
@@ -155,6 +157,88 @@ test("the blast bundle covers changed source files only, says it is worktree evi
 test("a bundle that cannot be built is reported unavailable, never thrown", () => {
   const result = buildInventoryBundle({ worktree: "/wt", diffText: diff("a.ts", ["x"]), backendFiles: [], record: null, readHead: () => "", pack: { pack: () => { throw new Error("git exploded\nmore"); } } });
   assert.deepEqual(result, { unavailable: "git exploded" });
+});
+
+test("an expired bundle retains completed fields and names the work it skipped", () => {
+  let time = 0;
+  const read = [];
+  const pack = createGraphPack({
+    binding: null,
+    run: (_command, args) => ({ status: 0, stdout: args.includes("ls-files") ? "service.ts\nfirst.test.ts\nsecond.test.ts\n" : "" }),
+    read: (file) => {
+      read.push(path.basename(file));
+      time = 10;
+      return "";
+    },
+  });
+  const bundle = buildInventoryBundle({ worktree: "/wt", diffText: diff("service.ts", ["const change = 1;"]),
+    backendFiles: ["service.ts"], record: null, readHead: () => "", pack, now: () => time, budgetMs: 10 });
+  assert.deepEqual(bundle, {
+    backendPaths: { services: ["service.ts"] },
+    guards: { predicates: [], total: 0 },
+    flagKeys: { readInDiff: [], recorded: null },
+    storybookLinks: { base: null, source: null, stories: [], total: 0 },
+    testTimingAdvice: [],
+    skipped: ["blastBundle"],
+  });
+  assert.deepEqual(read, ["first.test.ts"], "the next test file is not read after expiry");
+});
+
+test("batching graph discovery preserves every field on a small diff", (t) => {
+  const fixture = makeHome("inventory-bundle-parity-");
+  t.after(fixture.cleanup);
+  const worktree = path.join(fixture.home, "repo");
+  const index = "lib/index.ts";
+  const service = "lib/service.ts";
+  const explicit = "lib/consumer.tsx";
+  const implicit = "consumer.ts";
+  const nestedTest = "lib/__tests__/service.spec.ts";
+  const reader = "checks/reader.test.mjs";
+  const story = "lib/service.stories.tsx";
+  const source = {
+    [index]: "export const Index = 1;\n",
+    [service]: "export const Service = 1;\n",
+    [explicit]: 'import { Index } from "./index";\nimport { Service } from "./service";\n',
+    [implicit]: 'import { Index } from "./lib";\nimport { Service } from "./lib/service";\n',
+    [nestedTest]: "test('service behavior', () => {});\n",
+    [reader]: `// @vibe-test-reads ${index}\n`,
+    [story]: "export default { title: 'Service' };\n",
+  };
+  makeCheckout({ root: fixture.root, home: fixture.home, checkout: worktree, files: source });
+  const calls = [];
+  const reads = [];
+  const pack = createGraphPack({
+    binding: null,
+    run: (command, args, options) => {
+      calls.push(args);
+      return execCommand(command, args, options);
+    },
+    read: (file) => {
+      reads.push(path.relative(worktree, file));
+      return readFileSync(file, "utf8");
+    },
+  });
+  const owner = { agentsMd: null, package: null, codeowners: [] };
+  const bundle = buildInventoryBundle({ worktree, diffText: diff(index, ["export const Index = 2;"]) + diff(service, ["export const Service = 2;"]),
+    backendFiles: [service], record: null, readHead: file => source[file], pack });
+  assert.deepEqual(bundle, {
+    backendPaths: { services: [service] },
+    guards: { predicates: [], total: 0 },
+    flagKeys: { readInDiff: [], recorded: null },
+    storybookLinks: { base: null, source: null, stories: [], total: 0 },
+    testTimingAdvice: [],
+    blastBundle: {
+      source: "worktree: git ls-files, git grep and CODEOWNERS",
+      files: [
+        { path: index, owner, importers: { components: [explicit], other: [], total: 1 }, tests: [reader], stories: [], featureMap: [] },
+        { path: service, owner, importers: { components: [explicit], other: [implicit], total: 2 }, tests: [nestedTest], stories: [story], featureMap: [] },
+      ],
+      truncated: 0,
+      graphCallsStillOwed: [],
+    },
+  });
+  assert.equal(calls.filter(args => args.includes("grep")).length, 1, "one grep for both stems");
+  assert.equal(reads.filter(file => file === explicit).length, 1, "a host importing both files is read once");
 });
 
 function setup(t, extra) {

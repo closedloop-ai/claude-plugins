@@ -21,10 +21,10 @@ import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { escapeRegExp, IMPORT_SPECIFIER, resolveImport, SOURCE_FILE } from "../../handoff/scripts/source-imports.mjs";
+import { createImportResolver, escapeRegExp, IMPORT_SPECIFIER, SOURCE_FILE } from "../../handoff/scripts/source-imports.mjs";
 import { directoryReadReasons, fileReadDependencies, pathReaderFiles, testPathIndex } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
 import { isCollectedTestFile, isTestFile } from "./test-files.mjs";
-import { execCommand } from "./ws3-exec.mjs";
+import { DEFAULT_TIMEOUT_MS, execCommand } from "./ws3-exec.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -40,25 +40,53 @@ const MAX_LIST = 25;
 const MAX_PRECEDENTS = 10;
 const MIN_TERM = 3;
 const MIN_TOKEN = 8;
+const IMPORT_PATHSPECS = ["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs"];
+const fileStem = file => path.posix.basename(file).replace(/\.[jt]sx?$/, "");
 
 /** Map changed paths to collected tests that read them without importing them. */
-export function fileReaderTests(worktree, files, tracked, read = (file) => readFileSync(file, "utf8")) {
+export function fileReaderTests(worktree, files, tracked, read = (file) => readFileSync(file, "utf8"), checkpoint, tests) {
   const byFile = new Map(files.map(file => [file, []]));
+  if (byFile.size === 0) return byFile;
   const changed = new Set(files);
   const pathIndex = testPathIndex(tracked, changed);
-  for (const test of [...tracked].filter(isCollectedTestFile).sort()) {
+  for (const test of (tests ?? [...tracked].filter(isCollectedTestFile)).sort()) {
+    checkpoint?.();
     let text;
     try { text = read(path.join(worktree, test)); } catch { continue; }
     const dependencies = fileReadDependencies(test, text);
-    const named = new Set(pathReaderFiles(text, test, pathIndex, changed));
-    for (const [file, matches] of byFile) {
-      if (test !== file && (named.has(file) || dependencies.some(({ target, directory }) => !directory && file === target) ||
-        directoryReadReasons(dependencies, [file]).length)) {
-        matches.push({ test, node: /\bfrom\s+['"]node:test['"]|\brequire\(\s*['"]node:test['"]\s*\)/.test(text) });
+    const targets = new Set(pathReaderFiles(text, test, pathIndex, changed));
+    const directories = [];
+    for (const dependency of dependencies) {
+      if (dependency.directory) directories.push(dependency);
+      else if (changed.has(dependency.target)) targets.add(dependency.target);
+    }
+    if (directories.length) {
+      for (const file of changed) {
+        if (directoryReadReasons(directories, [file]).length) targets.add(file);
       }
+    }
+    for (const file of targets) {
+      if (file !== test) byFile.get(file).push({ test, node: /\bfrom\s+['"]node:test['"]|\brequire\(\s*['"]node:test['"]\s*\)/.test(text) });
     }
   }
   return byFile;
+}
+
+/** Index the requested sibling directories and collect test candidates in the same tracked-file pass. */
+function trackedByDirectory(tracked, files, checkpoint) {
+  const byDirectory = new Map();
+  for (const file of files) {
+    const directory = path.posix.dirname(file);
+    byDirectory.set(directory, []);
+    byDirectory.set(path.posix.join(directory, "__tests__"), []);
+  }
+  const tests = [];
+  for (const file of tracked) {
+    checkpoint?.();
+    byDirectory.get(path.posix.dirname(file))?.push(file);
+    if (isCollectedTestFile(file)) tests.push(file);
+  }
+  return { byDirectory, tests };
 }
 
 /** The CODEOWNERS pattern as a RegExp, or null for one it cannot express. */
@@ -105,13 +133,6 @@ export function graphCallsStillOwed(binding) {
  * `binding` is the session's provider binding (by default the one recorded for the worktree each pack reads).
  */
 export function createGraphPack({ run = execCommand, read = (file) => readFileSync(file, "utf8"), binding } = {}) {
-  const git = (worktree, args) => run("git", ["-C", worktree, ...args]);
-
-  function trackedFiles(worktree) {
-    const result = readGitInventory(worktree, ["ls-files"], { run });
-    return new Set(result.status === 0 ? result.stdout.split("\n").filter(Boolean) : []);
-  }
-
   /** The nearest tracked AGENTS.md at or above `file`'s folder, and the nearest package.json name. */
   function nearest(worktree, file, tracked) {
     let directory = path.posix.dirname(file);
@@ -130,37 +151,45 @@ export function createGraphPack({ run = execCommand, read = (file) => readFileSy
     return { agentsMd, package: packageName };
   }
 
-  /** Tracked source files whose imports resolve to `file`. */
-  function importers(worktree, file, tracked) {
-    const stem = path.posix.basename(file).replace(/\.[jt]sx?$/, "");
-    const hits = git(worktree, ["grep", "-lF", "-e", stem, "--", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs"]).stdout.split("\n").filter(Boolean);
-    const found = [];
-    for (const hit of hits.filter((candidate) => candidate !== file && SOURCE_FILE.test(candidate))) {
+  /** Match all stems in one Git pass and resolve each candidate file's imports once. */
+  function collectImporters(worktree, files, tracked, git, checkpoint) {
+    const stems = new Map(files.map(file => [file, fileStem(file)]));
+    const found = new Map(files.map(file => [file, []]));
+    if (stems.size === 0) return found;
+    const patterns = [...new Set(stems.values())].flatMap(stem => ["-e", stem]);
+    const hits = git(["grep", "-lF", ...patterns, "--", ...IMPORT_PATHSPECS]).stdout.split("\n");
+    const resolve = createImportResolver(tracked);
+    for (const hit of hits) {
+      checkpoint?.();
+      if (!SOURCE_FILE.test(hit)) continue;
       let text;
       try { text = read(path.join(worktree, hit)); } catch { continue; }
+      const targets = new Set();
       for (const match of text.matchAll(IMPORT_SPECIFIER)) {
-        if (resolveImport(hit, match[1], tracked) === file) { found.push(hit); break; }
+        checkpoint?.();
+        const file = resolve(hit, match[1]);
+        // Keep the per-target grep filter even when a directory import resolves to an index.
+        if (file !== hit && stems.has(file) && text.includes(stems.get(file))) targets.add(file);
       }
+      for (const file of targets) found.get(file).push(hit);
     }
-    return found.sort();
+    for (const hits of found.values()) hits.sort();
+    return found;
   }
 
-  function siblingTests(file, tracked) {
-    const stem = path.posix.basename(file).replace(/\.[jt]sx?$/, "");
+  function siblingTests(file, byDirectory) {
+    const matcher = new RegExp(`^${escapeRegExp(fileStem(file))}\\.(?:test|spec)\\.[jt]sx?$`);
     const directory = path.posix.dirname(file);
-    const names = [directory, path.posix.join(directory, "__tests__")];
-    return [...tracked].filter((candidate) => names.includes(path.posix.dirname(candidate))
-      && new RegExp(`^${escapeRegExp(stem)}\\.(?:test|spec)\\.[jt]sx?$`).test(path.posix.basename(candidate))).sort();
+    const nested = path.posix.join(directory, "__tests__");
+    return [...byDirectory.get(directory), ...byDirectory.get(nested)].filter(candidate => matcher.test(path.posix.basename(candidate))).sort();
   }
 
-  function siblingStories(file, tracked) {
-    const stem = path.posix.basename(file).replace(/\.[jt]sx?$/, "");
-    const directory = path.posix.dirname(file);
-    return [...tracked].filter((candidate) => path.posix.dirname(candidate) === directory && path.posix.basename(candidate).startsWith(`${stem}.stories.`)).sort();
+  function siblingStories(file, byDirectory) {
+    const prefix = `${fileStem(file)}.stories.`;
+    return byDirectory.get(path.posix.dirname(file)).filter(candidate => path.posix.basename(candidate).startsWith(prefix)).sort();
   }
 
-  function describePath(worktree, file, tracked, texts, readers) {
-    const normalized = file.replace(/^\.\//, "").replace(/\/$/, "");
+  function describePath(worktree, normalized, tracked, texts, readers, importers, byDirectory) {
     const isFile = tracked.has(normalized);
     const entry = { path: normalized, tracked: isFile || [...tracked].some((candidate) => candidate.startsWith(`${normalized}/`)), kind: isFile ? "file" : "directory" };
     const owner = nearest(worktree, isFile ? normalized : `${normalized}/x`, tracked);
@@ -168,10 +197,10 @@ export function createGraphPack({ run = execCommand, read = (file) => readFileSy
     entry.owner = { ...owner, codeowners: ownersFile ? codeowners(ownersFile, normalized) : [] };
     entry.featureMap = texts.featureMap ? featureMapIds(texts.featureMap, normalized) : [];
     if (!isFile) return { ...entry, importers: null, tests: null, stories: null };
-    const all = importers(worktree, normalized, tracked);
+    const all = importers.get(normalized);
     const fileReaders = (readers.get(normalized) ?? []).map(({ test }) => test);
-    const tests = [...new Set([...all.filter((item) => isTestFile(item)), ...siblingTests(normalized, tracked)])].sort();
-    const stories = [...new Set([...all.filter((item) => STORY.test(item)), ...siblingStories(normalized, tracked)])].sort();
+    const tests = [...new Set([...all.filter((item) => isTestFile(item)), ...siblingTests(normalized, byDirectory)])].sort();
+    const stories = [...new Set([...all.filter((item) => STORY.test(item)), ...siblingStories(normalized, byDirectory)])].sort();
     const hosts = all.filter((item) => !isTestFile(item) && !STORY.test(item));
     return {
       ...entry,
@@ -185,36 +214,63 @@ export function createGraphPack({ run = execCommand, read = (file) => readFileSy
     };
   }
 
-  function precedents(worktree, term) {
-    const grepped = git(worktree, ["grep", "-liwF", "-e", term, "--", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs"]).stdout.split("\n").filter(Boolean)
+  function precedents(git, term) {
+    const grepped = git(["grep", "-liwF", "-e", term, "--", ...IMPORT_PATHSPECS]).stdout.split("\n").filter(Boolean)
       .filter((file) => !isTestFile(file));
     return { term, total: grepped.length, files: grepped.slice(0, MAX_PRECEDENTS) };
   }
 
-  function pack({ worktree, paths, terms = [] }) {
+  /** `remainingMs` is the caller's optional deadline check and remaining command time. */
+  function pack({ worktree, paths, terms = [], remainingMs }) {
+    const checkedRun = (command, args, options) => {
+      const result = run(command, args, remainingMs ? {
+        ...options, timeoutMs: Math.min(options?.timeoutMs ?? DEFAULT_TIMEOUT_MS, remainingMs()),
+      } : options);
+      remainingMs?.();
+      if (remainingMs && result.status === 124) throw new Error(result.stderr);
+      return result;
+    };
+    const git = args => checkedRun("git", ["-C", worktree, ...args]);
+    remainingMs?.();
     const bound = binding === undefined ? sessionBinding(worktree) : binding;
     const featureMap = providerDataOr(bound, "recipes", "featureMap", null);
-    const tracked = trackedFiles(worktree);
+    const inventory = readGitInventory(worktree, ["ls-files"], { run: checkedRun });
+    const tracked = new Set(inventory.status === 0 ? inventory.stdout.split("\n").filter(Boolean) : []);
     const readIf = (candidates) => {
       const found = candidates.find((file) => tracked.has(file));
       return found ? read(path.join(worktree, found)) : null;
     };
     const texts = {
       codeowners: readIf(CODEOWNERS_PATHS),
-      featureMap: featureMap ? readIf([...tracked].filter((file) => new RegExp(featureMap).test(file)).slice(0, 1)) : null,
+      featureMap: featureMap ? readIf([firstMatchingFile(tracked, new RegExp(featureMap), remainingMs)]) : null,
     };
-    const readers = fileReaderTests(worktree, paths.map(file => file.replace(/^\.\//, "")), tracked, read);
+    const normalized = paths.map(file => file.replace(/^\.\//, "").replace(/\/$/, ""));
+    const files = normalized.filter(file => tracked.has(file));
+    const { byDirectory, tests } = trackedByDirectory(tracked, files, remainingMs);
+    const readers = files.length ? fileReaderTests(worktree, paths.map(file => file.replace(/^\.\//, "")), tracked, read, remainingMs, tests) : new Map();
+    const importers = collectImporters(worktree, files, tracked, git, remainingMs);
     return {
       schema: PACK_SCHEMA,
-      head: git(worktree, ["rev-parse", "HEAD"]).stdout.trim(),
+      head: git(["rev-parse", "HEAD"]).stdout.trim(),
       source: providerDataOr(bound, "graph", "packSource", WORKTREE_SOURCE),
-      paths: paths.map((file) => describePath(worktree, file, tracked, texts, readers)),
-      precedents: terms.filter((term) => term.length >= MIN_TERM).map((term) => precedents(worktree, term)),
+      paths: normalized.map((file) => {
+        remainingMs?.();
+        return describePath(worktree, file, tracked, texts, readers, importers, byDirectory);
+      }),
+      precedents: terms.filter((term) => term.length >= MIN_TERM).map((term) => precedents(git, term)),
       graphCallsStillOwed: graphCallsStillOwed(bound),
     };
   }
 
   return { pack };
+}
+
+/** Find the first feature map in Git order without exhausting the inventory. */
+function firstMatchingFile(tracked, matcher, checkpoint) {
+  for (const file of tracked) {
+    checkpoint?.();
+    if (matcher.test(file)) return file;
+  }
 }
 
 function main(argv) {

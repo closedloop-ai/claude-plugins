@@ -1,9 +1,10 @@
 import path from "node:path";
 import { dockerStartCommand as startDocker, e2eSelection, isManagedWebLane, webContainerArgv } from "./cloud-validation-container.mjs";
+import { literalArgv } from "./cloud-validation-host.mjs";
 import { cloudRecipe, e2eWorkflow } from "./cloud-validation-recipes.mjs";
 import { workflowSuiteSteps } from "./workflow-lane-definitions.mjs";
 const SPEC = /^test\/e2e\/[A-Za-z0-9/_.-]+\.spec\.[cm]?[jt]sx?$/;
-const E2E_INTENT = /(?:\b(?:docker:ensure|e2e:containerized)\b|run-containerized\.sh|(?:^|\s|:)test:e2e\b|\bplaywright\s+test\b|(?:^|[\s"'])e2e\/|\/test\/e2e\/)/i;
+const E2E_TASK = /^(?:test:e2e|e2e:containerized|docker:ensure)(?::[\w-]+)*$/;
 
 const unavailable = (detail) => `{ printf '%s\\n' 'CLOUD_E2E_UNAVAILABLE: ${detail}' >&2; exit 78; }`;
 const DESKTOP_WORKFLOW = ".github/workflows/desktop-e2e-validation.yml";
@@ -61,7 +62,22 @@ export function pnpmContainerLane(command, readCommitted) {
 
 /** Name an E2E attempt even when its argv is outside the approved direct-lane shapes. */
 export function looksLikeCloudE2E(command) {
-  return typeof command === "string" && E2E_INTENT.test(command);
+  if (typeof command !== "string") return false;
+  let words;
+  try { words = literalArgv(command); } catch { return false; }
+  while (/^[A-Z][A-Z0-9_]*=/.test(words[0] ?? "")) words.shift();
+  const program = path.posix.basename(words.shift() ?? "");
+  if (program === "run-containerized.sh" || E2E_TASK.test(program)) return true;
+  if (["bash", "sh"].includes(program)) return path.posix.basename(words[0] ?? "") === "run-containerized.sh";
+  if (program === "playwright") return words[0] === "test";
+  if (!["pnpm", "pnpx", "npm", "npx", "yarn"].includes(program)) return false;
+  // Workspace selectors precede the task; tool arguments begin after the task and cannot select a different runner.
+  while (words[0]?.startsWith("-") || ["run", "exec", "dlx"].includes(words[0])) {
+    const flag = words.shift();
+    if (["-C", "--dir", "-F", "--filter", "--filter-prod", "--prefix", "--cwd", "--workspace"].includes(flag)) words.shift();
+  }
+  const task = path.posix.basename(words[0] ?? "");
+  return E2E_TASK.test(task) || task === "run-containerized.sh" || (task === "playwright" && words[1] === "test");
 }
 
 /** Prefer the dedicated workflow and fall back to the Desktop job in the main E2E workflow. */

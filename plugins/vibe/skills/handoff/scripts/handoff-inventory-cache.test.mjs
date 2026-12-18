@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { git, makeCheckout, makeHome, runNode, SYMPHONY_PATH_POLICY, seedAlignedDecisionTable } from "../../vibe/scripts/test-fixtures.mjs";
+import { bindProvider, git, gitEnv, makeCheckout, makeHome, runNode, SYMPHONY_PATH_POLICY, seedAlignedDecisionTable } from "../../vibe/scripts/test-fixtures.mjs";
 import { hashParts, readInventoryCache, rulesVersion, writeInventoryCache } from "./inventory-cache.mjs";
 import { inventoryGateProblem } from "./handoff-gate.mjs";
 
@@ -32,6 +33,57 @@ function setup(t, slug = "cache") {
 }
 
 const inventory = (fixture, ...args) => runNode(INVENTORY, ["--worktree", fixture.worktree, ...args], fixture.home);
+
+test("handoff writes and reuses the inventory cache when optional bundle evidence is incomplete", (t) => {
+  const injections = {
+    partial: `
+      let worktreeScanStarted = false;
+      Object.defineProperty(performance, "now", { value: () => worktreeScanStarted ? Infinity : 0 });
+      const originalSpawn = childProcess.spawnSync;
+      childProcess.spawnSync = function (command, args, options) {
+        if (command === "git" && args[2] === "ls-files") worktreeScanStarted = true;
+        return originalSpawn(command, args, options);
+      };
+    `,
+    unavailable: `
+      const originalExec = childProcess.execFileSync;
+      childProcess.execFileSync = function (command, args, options) {
+        if (command === "git" && args[0] === "diff" && args.includes("--unified=0") && args.includes(".")) {
+          throw new Error("optional diff read failed");
+        }
+        return originalExec(command, args, options);
+      };
+    `,
+  };
+  for (const [kind, script] of Object.entries(injections)) {
+    const fixture = setup(t, kind);
+    const preload = path.join(fixture.root, "inventory-injection.mjs");
+    writeFileSync(preload, `
+      import childProcess from "node:child_process";
+      import { syncBuiltinESMExports } from "node:module";
+      ${script}
+      syncBuiltinESMExports();
+    `);
+    const result = spawnSync(process.execPath, ["--import", preload, INVENTORY, "--worktree", fixture.worktree, "--phase", "handoff"], {
+      env: { ...gitEnv(fixture.home), ...bindProvider(fixture.home) }, cwd: fixture.home, encoding: "utf8",
+    });
+    assert.ifError(result.error);
+    assert.ok(result.stdout, result.stderr);
+    const first = JSON.parse(result.stdout);
+    assert.equal(first.inventoryCache, "miss");
+    assert.equal(first.inventoryCacheProblem, undefined);
+    if (kind === "partial") {
+      assert.deepEqual(first.bundle.skipped, ["blastBundle"]);
+      assert.ok(first.bundle.guards);
+    } else {
+      assert.deepEqual(first.bundle, { unavailable: "optional diff read failed" });
+    }
+    const second = inventory(fixture, "--phase", "handoff").json;
+    assert.equal(second.inventoryCache, "hit");
+    assert.deepEqual(second.bundle, first.bundle);
+    assert.deepEqual(second.diffRules, first.diffRules);
+  }
+});
 
 /** Mark aggregate inventories so their reuse is visible independently of per-file findings. */
 function plantMarker(gitDir) {

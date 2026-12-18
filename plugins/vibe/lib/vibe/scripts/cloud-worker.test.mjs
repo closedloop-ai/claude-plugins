@@ -1981,6 +1981,76 @@ test('ISS-14116 a RemoteTrigger read that times out locally is retried with a lo
   assert.equal(always, 3, 'the retry is bounded');
 });
 
+const cleanHelperExit = () => ({ status: 0, stderr: '', stdout: JSON.stringify({
+  type: 'result', subtype: 'success', is_error: false, result: 'Finished',
+}) });
+
+test('a clean helper exit retries the update and keeps the failed stream', (t) => {
+  const home = fixtureHome(t);
+  const failed = cleanHelperExit();
+  const pauses = [];
+  const answers = [failed, toolStream('update', 'HTTP 200\n{"trigger":{"id":"routine_v"}}')()];
+  let result;
+  assert.doesNotThrow(() => {
+    result = remoteTrigger('update', {}, { home, retryTimeouts: false, run: () => answers.shift(), pause: ms => pauses.push(ms) });
+  });
+  assert.deepEqual(result, { trigger: { id: 'routine_v' } });
+  assert.deepEqual(pauses, [5000]);
+  const dir = path.join(home, '.codex', 'vibe', 'cloud', 'trigger-streams');
+  const [stream, ...rest] = readdirSync(dir);
+  assert.deepEqual(rest, []);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, stream), 'utf8')).lines, [failed.stdout]);
+});
+
+test('exhausted update retries name the last helper stream', (t) => {
+  const home = fixtureHome(t);
+  const pauses = [];
+  let calls = 0;
+  assert.throws(() => remoteTrigger('update', {}, {
+    home, pause: ms => pauses.push(ms), run: () => ({
+      ...cleanHelperExit(), stderr: `attempt ${++calls}`,
+    }),
+  }), error => {
+    assert.equal(error.code, 'CLOUD_REMOTE_TRIGGER_NO_TOOL_CALL');
+    assert.match(error.message, /never called the tool.*nothing reached the routine service/);
+    const saved = /\[stream kept at (.+)\]/.exec(error.message)?.[1];
+    assert.equal(JSON.parse(readFileSync(saved, 'utf8')).stderr, 'attempt 3');
+    return true;
+  });
+  assert.equal(calls, 3);
+  assert.deepEqual(pauses, [5000, 15000]);
+});
+
+test('a clean helper exit keeps the create stream without retrying', (t) => {
+  const home = fixtureHome(t);
+  const intent = 'recorded-intent';
+  const ledger = ledgerPath(home);
+  mkdirSync(path.dirname(ledger), { recursive: true });
+  writeFileSync(ledger, JSON.stringify({ ...readLedger(home), intents: [{ token: intent }] }));
+  const failed = cleanHelperExit();
+  let calls = 0;
+  assert.throws(() => remoteTrigger('create', {}, {
+    home, intent, run: () => { calls += 1; return failed; }, pause: () => assert.fail('retried create'),
+  }), error => {
+    assert.equal(error.code, 'CLOUD_REMOTE_TRIGGER_NO_TOOL_CALL');
+    const saved = /\[stream kept at (.+)\]/.exec(error.message)?.[1];
+    assert.deepEqual(JSON.parse(readFileSync(saved, 'utf8')).lines, [failed.stdout]);
+    return true;
+  });
+  assert.equal(calls, 1);
+});
+
+test('two executed routine calls are refused as an unexpected action', (t) => {
+  const first = toolStream('update', 'HTTP 200\n{}')();
+  const stream = [first.stdout, first.stdout.replaceAll('tool_1', 'tool_2'), cleanHelperExit().stdout].join('\n');
+  let calls = 0;
+  assert.throws(() => remoteTrigger('update', {}, {
+    home: fixtureHome(t), run: () => { calls += 1; return { ...first, stdout: stream }; },
+    pause: () => assert.fail('retried a helper with two executed calls'),
+  }), { code: 'CLOUD_REMOTE_TRIGGER_MULTIPLE_CALLS', message: /called an unexpected action/ });
+  assert.equal(calls, 1);
+});
+
 /** Capture the timeout and serialized tool input at the validation transport boundary. */
 async function validationUpdate(t, { compact = false, maxWallMs } = {}) {
   const worktree = checkout(t);

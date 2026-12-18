@@ -26,6 +26,8 @@ const SOURCE = /\.(?:tsx?|jsx?|mjs|cjs)$/;
 const STORY = /\.stories\.[jt]sx?$/;
 const MAX_ITEMS = 50;
 const MAX_BLAST_FILES = 40;
+export const INVENTORY_BUNDLE_BUDGET_MS = 30_000;
+const BUDGET_EXPIRED = Symbol("inventory bundle budget exhausted");
 // A flag read: the key is a string literal or an upper-case constant; the call or tag may span lines.
 const FLAG_CALL = /\b(?:useFeatureFlag(?:Enabled)?|isFlagEnabled|getFeatureFlag|checkFeatureFlag)\s*\(\s*(?:["'`]([^"'`]+)["'`]|([A-Z][A-Z0-9_]*)\b)|<FeatureFlagged\b[^>]*?\b(?:flag|flagKey|name)=(?:["']([^"']+)["']|\{\s*(?:["'`]([^"'`]+)["'`]|([A-Z][A-Z0-9_]*)\b))/g;
 const MAX_ALIAS_DEPTH = 4;
@@ -58,11 +60,12 @@ export function backendGroups(backendFiles, groups = providerDataOr(sessionBindi
 }
 
 /** Added lines in changed source files that read a guard (auth, role, org match) or a feature flag; import lines and comments are not predicates. */
-export function guardPredicates(files, readHead = () => undefined) {
+export function guardPredicates(files, readHead = () => undefined, checkpoint) {
   const found = [];
   for (const file of files.filter((entry) => entry.status !== "D" && SOURCE.test(entry.path) && !isTestFile(entry.path))) {
     const imports = renameLines(readHead(file.path) ?? "");
     for (const { line, text } of file.added) {
+      checkpoint?.();
       if (imports.has(line) || /^\s*(?:import|export)\b[^=]*\bfrom\b/.test(text) || /^\s*(?:\/\/|\/\*|\*)/.test(text)) continue;
       if (GUARD.test(text) || FLAG_NAME.test(text)) found.push({ file: file.path, line, text: text.trim().slice(0, 200) });
     }
@@ -88,7 +91,7 @@ export function resolveConstant(name, texts, lookup, depth = 0) {
 }
 
 /** Flag keys read in the changed source files (literal or constant, calls spanning lines included) on added lines, and the keys the session record proposed. */
-export function flagKeys(files, record, readHead = () => undefined, lookup = () => []) {
+export function flagKeys(files, record, readHead = () => undefined, lookup = () => [], checkpoint) {
   const reads = [];
   const sources = files.filter((entry) => entry.status !== "D" && SOURCE.test(entry.path) && !isTestFile(entry.path));
   const texts = sources.map((entry) => readHead(entry.path)).filter((text) => typeof text === "string");
@@ -100,6 +103,7 @@ export function flagKeys(files, record, readHead = () => undefined, lookup = () 
     const lineOf = typeof head === "string" ? offsetToLine : (index) => file.added[offsetToLine(index) - 1]?.line ?? 0;
     let changed = 0;
     for (const match of scanned.matchAll(FLAG_CALL)) {
+      checkpoint?.();
       const line = lineOf(match.index);
       while (added[changed] < line) changed++;
       if (changed === added.length) break;
@@ -119,9 +123,11 @@ export function flagKeys(files, record, readHead = () => undefined, lookup = () 
 }
 
 /** Looks a constant's definition up in the repository's flag key modules (`git grep`, a few lines of context). */
-export function flagModuleLookup(worktree, run = execCommand) {
+export function flagModuleLookup(worktree, run = execCommand, remainingMs) {
   return (name) => {
-    const grepped = run("git", ["-C", worktree, "grep", "-h", "-A3", "-E", `export const ${name}\\b`, "--", ...FLAG_MODULE_PATHSPECS]);
+    const grepped = run("git", ["-C", worktree, "grep", "-h", "-A3", "-E", `export const ${name}\\b`, "--", ...FLAG_MODULE_PATHSPECS],
+      remainingMs ? { timeoutMs: remainingMs() } : undefined);
+    remainingMs?.();
     return grepped.status === 0 ? grepped.stdout.split(/^--$/m) : [];
   };
 }
@@ -143,7 +149,7 @@ export function storybookLinks(files, record, readHead) {
 }
 
 /** Advisory findings on added lines in E2E specs, helpers and Storybook files. */
-export function testTimingAdvice(files, readHead) {
+export function testTimingAdvice(files, readHead, checkpoint) {
   const findings = [];
   for (const file of files) {
     if (file.status === "D" || !file.added.length || !SOURCE.test(file.path)
@@ -153,6 +159,7 @@ export function testTimingAdvice(files, readHead) {
     const lineOf = lineIndex(text);
     const rangeTouched = changedLineRange(file.added.map(entry => entry.line));
     for (const wait of fixedTestWaits(file.path, text)) {
+      checkpoint?.();
       const line = lineOf(wait.start);
       const end = lineOf(wait.end);
       if (!rangeTouched(line, end)) continue;
@@ -165,9 +172,9 @@ export function testTimingAdvice(files, readHead) {
 }
 
 /** Owner, importing hosts, tests, stories and feature map ids for each changed source file, from the worktree. */
-export function blastBundle(worktree, files, pack = createGraphPack()) {
+export function blastBundle(worktree, files, pack = createGraphPack(), remainingMs) {
   const paths = files.filter((entry) => entry.status !== "D" && SOURCE.test(entry.path) && !isTestFile(entry.path) && !STORY.test(entry.path)).map((entry) => entry.path);
-  const result = pack.pack({ worktree, paths: paths.slice(0, MAX_BLAST_FILES), terms: [] });
+  const result = pack.pack({ worktree, paths: paths.slice(0, MAX_BLAST_FILES), terms: [], remainingMs });
   return {
     source: result.source,
     files: result.paths.map(({ path: file, owner, importers, tests, stories, featureMap }) => ({ path: file, owner, importers, tests, stories, featureMap })),
@@ -176,19 +183,49 @@ export function blastBundle(worktree, files, pack = createGraphPack()) {
   };
 }
 
-/** The whole bundle, or `{ unavailable }` when reading it failed: the inventory never fails because of it. */
-export function buildInventoryBundle({ worktree, diffText, backendFiles, record, readHead, pack, lookup }) {
+/**
+ * Collect optional evidence under one monotonic deadline, including the lazy diff read.
+ * Preserve completed fields on expiry and name the omitted fields in `skipped`.
+ */
+export function buildInventoryBundle({ worktree, diffText, backendFiles, record, readHead, pack, lookup,
+  now = () => performance.now(), budgetMs = INVENTORY_BUNDLE_BUDGET_MS }) {
+  const deadline = now() + budgetMs;
+  const remainingMs = () => {
+    const remaining = deadline - now();
+    if (remaining <= 0) throw BUDGET_EXPIRED;
+    return Math.ceil(remaining);
+  };
+  const read = file => {
+    remainingMs();
+    return readHead?.(file);
+  };
+  let files;
+  const steps = [
+    ["backendPaths", () => backendGroups(backendFiles)],
+    ["guards", () => guardPredicates(files, read, remainingMs)],
+    ["flagKeys", () => flagKeys(files, record, read, lookup ?? flagModuleLookup(worktree, execCommand, remainingMs), remainingMs)],
+    ["storybookLinks", () => storybookLinks(files, record, read)],
+    ["testTimingAdvice", () => testTimingAdvice(files, read, remainingMs)],
+    ["blastBundle", () => blastBundle(worktree, files, pack, remainingMs)],
+  ];
+  const result = {};
+  let completed = 0;
   try {
-    const files = parseUnifiedDiff(diffText);
-    return {
-      backendPaths: backendGroups(backendFiles),
-      guards: guardPredicates(files, readHead),
-      flagKeys: flagKeys(files, record, readHead, lookup ?? flagModuleLookup(worktree)),
-      storybookLinks: storybookLinks(files, record, readHead),
-      testTimingAdvice: testTimingAdvice(files, readHead),
-      blastBundle: blastBundle(worktree, files, pack),
-    };
+    const text = typeof diffText === "function" ? diffText(remainingMs()) : diffText;
+    remainingMs();
+    files = parseUnifiedDiff(text);
+    for (const [name, collect] of steps) {
+      remainingMs();
+      const evidence = collect();
+      remainingMs();
+      result[name] = evidence;
+      completed++;
+    }
+    return result;
   } catch (error) {
+    if (error === BUDGET_EXPIRED || (error?.code === "ETIMEDOUT" && now() >= deadline)) {
+      return { ...result, skipped: steps.slice(completed).map(([name]) => name) };
+    }
     return { unavailable: String(error?.message ?? error).split("\n")[0] };
   }
 }
