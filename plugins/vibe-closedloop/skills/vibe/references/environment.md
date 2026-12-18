@@ -301,10 +301,9 @@ not silently included or discarded. A clean result needs no extra local commit.
    with `{ "context": <granted operationContext> }` on stdin. It fetches
    `origin main`, captures the private FETCH_HEAD SHA once, and stages an
    ordinary noncommitting merge only in final-merge mode
-   (`vibe-sessions.mjs touch --main-merge final`, set once QA passes or when
-   the person asks for a main merge now). Otherwise main waits
-   (`mainMerge: "deferred"`), conflicts included, and the branch's own base
-   stands in as its main; a failing check is fixed on that base. It never commits or pushes. Retain the
+   (`vibe-sessions.mjs touch --main-merge final`) for a GitHub-reported
+   conflict or required newer main code. Otherwise checks use the branch's
+   own base. The command leaves the result staged. Retain the
    returned `transactionId`, `mainSha`, original base and imported-file facts.
    If the launcher cannot mint the publisher grant or pipe its owned operation
    context, stop with the named refusal and relaunch that record action. Preserve

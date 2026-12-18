@@ -56,9 +56,25 @@ export function mergeHistory(base, ours, theirs, sessionVersion, version) {
   const insert = sessionInsert(base, ours);
   if (insert === null) return null;
   const t = lines(theirs);
-  if (insert.before.some((line, index) => t[index] !== line)) return null;
-  const added = renumber(insert.added, sessionVersion, version);
-  return [...t.slice(0, insert.before.length), added, ...t.slice(insert.before.length)].join("");
+  let at = insert.before.length;
+  let entry = insert.added;
+  if (insert.before.some((line, index) => t[index] !== line)) {
+    // Main may split older releases into a separate list or change imports above the current list.
+    // Keep its layout and use the same, uniquely identified list opening as the session.
+    const opening = insert.before.findLastIndex(line => /\[\s*$/.test(line));
+    if (opening < 0) return null;
+    const list = insert.before[opening];
+    const first = t.indexOf(list);
+    if (first < 0 || first !== t.lastIndexOf(list)) return null;
+    // A diff can share the first lines of two entries, such as their opening brace.
+    // Move that shared prefix from the next entry back to the inserted entry.
+    const entryPrefix = insert.before.slice(opening + 1).join("");
+    if (entryPrefix && !entry.endsWith(entryPrefix)) return null;
+    if (entryPrefix) entry = entryPrefix + entry.slice(0, -entryPrefix.length);
+    at = first + 1;
+  }
+  const added = renumber(entry, sessionVersion, version);
+  return [...t.slice(0, at), added, ...t.slice(at)].join("");
 }
 
 /**

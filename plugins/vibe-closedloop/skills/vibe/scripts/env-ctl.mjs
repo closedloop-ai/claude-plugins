@@ -37,6 +37,7 @@
 
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
+import { ciSecretRedactor } from "../../../lib/vibe/scripts/secret-redaction.mjs";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -370,8 +371,14 @@ export function createEnvCtl({
     if (migrationProblem) return migrationProblem;
     const left = uncommittedDeliverables(stdoutOf(run("git", ["-C", worktree, "status", "--porcelain"]), "git status"), (session.localFixes ?? []).map((fix) => fix.path ?? fix), planPrefixFor(worktree));
     if (left.length > 0) return { status: Status.NeedsCommit, files: left };
-    const pushed = parseJson(sessions(["main-sync-push", "--worktree", worktree], { input: stdin }).stdout, {});
-    if (pushed.ok !== true) return { status: pushed.status ?? Status.Blocked, error: pushed.error ?? "main-sync-push refused" };
+    const child = sessions(["main-sync-push", "--worktree", worktree], { input: stdin });
+    const pushed = parseJson(child.stdout, {});
+    if (pushed?.ok !== true || child.status !== 0) {
+      const redact = ciSecretRedactor(env);
+      return { status: pushed?.status ?? Status.Blocked,
+        error: redact(pushed?.error ?? "main-sync-push refused"),
+        exitCode: child.status, stderrTail: tailLines(redact(child.stderr), 8) };
+    }
     const sync = pushed.mainSync ?? {};
     return { status: Status.Done, pushed: sync.pushed ?? null, alreadyPublished: sync.alreadyPublished ?? false, ...(sync.sha ? { sha: sync.sha } : {}) };
   }
