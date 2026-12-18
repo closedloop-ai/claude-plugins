@@ -14,6 +14,7 @@ const CONVERSATION = /^[A-Za-z0-9_.:-]{1,128}$/;
 const MAX_ANCESTORS = 32;
 const PS_TIMEOUT_MS = 2000;
 const PS_MAX_BUFFER = 64 * 1024;
+const ancestryByReader = new Map();
 
 function valid(value) {
   return typeof value === "string" && CONVERSATION.test(value) ? value : null;
@@ -48,9 +49,12 @@ export function processAncestorRecords(pid = process.ppid, { ps = "ps" } = {}) {
   return records;
 }
 
-/** Command lines of this process's ancestors, nearest first. */
-export function processAncestry(pid, options) {
-  return processAncestorRecords(pid, options).map(({ command }) => command);
+/** Command lines of the ancestors, nearest first. Cache partial and empty walks too. */
+export function processAncestry(pid = process.ppid, { ps = "ps" } = {}) {
+  if (!ancestryByReader.has(ps)) ancestryByReader.set(ps, new Map());
+  const ancestry = ancestryByReader.get(ps);
+  if (!ancestry.has(pid)) ancestry.set(pid, processAncestorRecords(pid, { ps }).map(({ command }) => command));
+  return ancestry.get(pid).slice();
 }
 
 /**

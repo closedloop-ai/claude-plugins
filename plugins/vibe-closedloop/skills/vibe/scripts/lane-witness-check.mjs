@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { evidenceFingerprint, readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { laneExecutionProblem } from "../../../lib/handoff/scripts/lane-execution-evidence.mjs";
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
@@ -7,9 +8,14 @@ import { targetedCommand, targetedEnvironmentProblem } from "./lane-targeted-com
 import { cloudReceiptProblem } from "./lane-cloud-receipt.mjs";
 
 export const LANE_LOG_MAX_BYTES = 100 * 1024 * 1024;
+const NO_DIFF = createHash("sha256").digest("hex");
 
 /** Why a lane record no longer matches its run witness, or null when its head, tree, command and environment do. */
-export function witnessProblem(record, { workflow } = {}) {
+export function witnessProblem(record, { workflow, mergedTreeSha256 } = {}) {
+  const mergedMain = record?.ranOn?.mergedMain !== undefined;
+  if (mergedMain && (!mergedTreeSha256 || !record.witness || record.source?.diffSha256 !== NO_DIFF)) {
+    return "its merged-main proof or clean source cannot be verified";
+  }
   if (record?.targeted && !record.witness) return "the targeted specs have no matching run witness";
   if (record?.ranOn?.source === "cloud-worker" && record.result === "pass") return cloudWitnessProblem(record, workflow);
   if (!record?.witness) {
@@ -41,10 +47,13 @@ export function witnessProblem(record, { workflow } = {}) {
     return `its witness or log changed or cannot be read: ${error.message}`;
   }
   if (record.head !== record.source?.head) return "head differs from its witness";
+  if (mergedMain && (witness.source?.head !== record.ranOn.proofCommit || witness.source?.diffSha256 !== NO_DIFF)) {
+    return "its merged-main run was not witnessed on a clean proof";
+  }
   if (record.ranOn && witness.gitTree !== record.ranOn.gitTree) return "tree differs from its witness";
   if (record.ranOn && witness.command !== record.ranOn.command) return "command differs from its witness";
   return laneExecutionProblem({
-    head: record.ranOn?.proofCommit ?? record.head, tree: record.source?.treeSha256,
+    head: record.ranOn?.proofCommit ?? record.head, tree: mergedMain ? mergedTreeSha256 : record.source?.treeSha256,
     recipe: record.command, selection: record.environment ?? {},
   }, {
     head: witness.head, tree: witness.source?.treeSha256, recipe: witness.command, selection: witness.environment ?? {},

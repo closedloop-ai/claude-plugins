@@ -4,6 +4,15 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.193
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.193 is about 0 words longer than v1.1.192. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16135: Credit witnessed pre-PR lanes on the verified merge of the candidate and the fetched default branch. Select changed tests from that comparison and reserve merging the branch for conflicts.
+- ISS-16136: Cache harness ancestry, including partial and unavailable reads, for each starting process ID.
+
 ### vibe v1.1.192
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.192 is about 5 words shorter than v1.1.191. The count excludes the generated edition.
