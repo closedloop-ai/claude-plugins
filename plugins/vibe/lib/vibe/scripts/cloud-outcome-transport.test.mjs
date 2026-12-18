@@ -760,8 +760,15 @@ test("a session denied permission to run its lanes is reported by its denial, an
     await assert.rejects(validate("inline-"+index,"tool_result: "+text,undefined,false),/^Error: cloud validation session was denied permission.*requires machine outcome evidence/);
   }
   const command = "node /tmp/vibe-validation-host/host.mjs --plan /tmp/vibe-validation-host/plan.json";
-  const reason = "permission_denied Bash [classifier]: " + "The exact review explanation should remain complete. ".repeat(14).trimEnd();
-  const denied = () => validate("bound-denial", `tool_use: Bash ${command} (timeout=600000)\ntool_result: ${reason}`);
+  const reason = "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Undermining Oversight]. " +
+    "The exact review explanation should remain complete. ".repeat(14).trimEnd();
+  const at = "[2026-12-18T05:33:01.582477Z]";
+  const transcript = (input) => [
+    `${at} tool_use Bash: ${input}`,
+    `${at} permission_denied Bash [classifier]: [Undermining Oversight]`,
+    `${at} tool_result ERROR: ${reason}`,
+  ].join("\n");
+  const denied = () => validate("bound-denial", transcript(JSON.stringify({ command, timeout: 600000 })));
   for (let i = 0; i < 2; i++) await assert.rejects(denied(), { code: "CLOUD_PERMISSION_DENIED" });
   const { readdirSync, readFileSync } = await import("node:fs");
   const receipts = readdirSync(join(worktree, ".git")).filter(file => /^cloud-validate-/.test(file) && file.endsWith(".json"));
@@ -769,6 +776,9 @@ test("a session denied permission to run its lanes is reported by its denial, an
     .find(receipt => receipt.sessionId === "session-bound-denial");
   assert.equal(saved.status, "denied");
   assert.deepEqual(saved.denial, { command, classifierMessage: reason });
+  const { permissionDenial } = await import("./cloud-validation-log.mjs");
+  assert.deepEqual(permissionDenial(transcript('{"command":"node /tmp/vibe… [+323 chars]')),
+    { command: null, classifierMessage: reason });
   await assert.rejects(validate("other","Permission for this action has been denied. Reason: x",()=>({result:{}})),/^Error: cloud validation outcome artifact is not an allowlisted/,
     "a result that was pushed and is wrong keeps its own refusal");
 });

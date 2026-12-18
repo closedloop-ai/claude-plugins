@@ -3,7 +3,7 @@ import { redactSecrets } from "./cloud-redaction.mjs";
 export const HOST_BATCH_UNAVAILABLE = "CLOUD_HOST_BATCH_UNAVAILABLE";
 export const CLOUD_PERMISSION_DENIED = "CLOUD_PERMISSION_DENIED";
 
-const TOOL_EVENT = /^(?:\[[^\]\n]+\]\s+)?(tool_use|tool_result|assistant|user|result|env\[error\]):\s*/;
+const TOOL_EVENT = /^(?:\[[^\]\n]+\]\s+)?(tool_use(?: [\w.-]+)?|tool_result(?: ERROR)?|permission_denied [\w.-]+ \[classifier\]|assistant|user|result|env\[error\]):\s*/;
 const CLASSIFIER = /^(?:Permission for this action (?:has been denied|was denied by the Claude Code auto mode classifier)\. Reason:\s*|permission_denied\s+\S+\s+\[classifier\]:\s*|(?=\[Destructive or Unwanted Actions\]))/i;
 const TRUNCATED = /[…]|\[\+\d+ chars\]|\[truncated\]/i;
 
@@ -19,16 +19,30 @@ export function permissionDenial(text) {
   const entries = [];
   for (const line of String(text ?? "").split(/\r?\n/)) {
     const event = TOOL_EVENT.exec(line);
-    if (event) entries.push({ kind: event[1], text: line.slice(event[0].length) });
+    if (event) {
+      const label = event[1];
+      const kind = label.split(" ")[0];
+      const content = line.slice(event[0].length);
+      entries.push({ kind, label, text: kind === "permission_denied" ? `${label}: ${content}` : content });
+    }
     else if (entries.length) entries.at(-1).text += "\n" + line;
     else if (line.trim()) entries.push({ kind: "tool_result", text: line });
   }
   for (const [index, entry] of entries.entries()) {
-    if (entry.kind !== "tool_result" || !CLASSIFIER.test(entry.text)) continue;
-    const input = entries[index - 1];
-    const command = input?.kind === "tool_use" ? /^(?:Bash\s+)([\s\S]+)$/i.exec(input.text)?.[1] : null;
-    return { command: completeField(command?.replace(/\s+\(timeout=\d+\)\s*$/, "").trim()),
-      classifierMessage: completeField(entry.text.trim()) };
+    if (!["tool_result", "permission_denied"].includes(entry.kind) || !CLASSIFIER.test(entry.text)) continue;
+    const preceding = entries[index - 1];
+    const input = preceding?.kind === "permission_denied" ? entries[index - 2] : preceding;
+    const next = entries[index + 1];
+    const detail = entry.kind === "permission_denied" && next?.kind === "tool_result" && CLASSIFIER.test(next.text)
+      ? next.text : entry.text;
+    let command;
+    if (input?.label === "tool_use Bash") {
+      try { command = JSON.parse(input.text).command; }
+      catch { /* The provider may have clipped the tool event. */ }
+    } else if (input?.kind === "tool_use") {
+      command = /^Bash\s+([\s\S]+)$/i.exec(input.text)?.[1]?.replace(/\s+\(timeout=\d+\)\s*$/, "");
+    }
+    return { command: completeField(typeof command === "string" ? command : null), classifierMessage: completeField(detail) };
   }
   return null;
 }
