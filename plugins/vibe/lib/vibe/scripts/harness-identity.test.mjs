@@ -54,3 +54,9 @@ test("an unreadable ps leaves no ancestry, and the Codex thread then wins", (t) 
   assert.deepEqual(processAncestry(process.ppid, { ps: path.join(dir, "missing") }), []);
   assert.deepEqual(harnessActor(INHERITED, { ancestry: () => processAncestry(process.ppid, { ps: refused }) }), { runtime: Harness.Codex, id: CODEX_ID });
 });
+
+test("the real ancestry walk reads this process's parents", () => {
+  const ancestry = processAncestry();
+  assert.ok(ancestry.length > 0);
+  assert.ok(ancestry.every((command) => typeof command === "string" && command !== ""));
+});
