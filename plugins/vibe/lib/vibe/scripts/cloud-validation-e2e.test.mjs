@@ -254,6 +254,28 @@ fakeDocker.runs = 0;
 // The lane start waits in whole seconds per daemon (up to about 4 s when both drivers fail), so its runs get more room.
 const DOCKER_RUN_MS = 30_000;
 
+test("file arguments do not turn lint typecheck or unit tests into E2E", async () => {
+  const { directValidationLanes } = await import("./cloud-check-command.mjs");
+  const options = { readCommitted() { throw new Error("missing fixture"); } };
+  const commands = [
+    "pnpm exec biome check e2e/helpers/auth.ts",
+    "pnpm exec biome check apps/desktop/test/e2e/foo.ts",
+    "pnpm exec tsc apps/desktop/test/e2e/foo.spec.ts",
+    "pnpm exec eslint e2e/foo.spec.ts",
+    "pnpm exec vitest run apps/desktop/test/e2e/foo.spec.ts",
+  ];
+  for (const command of commands) {
+    const lane = { name: "check", command };
+    let resolved;
+    assert.doesNotThrow(() => { resolved = directValidationLanes({ lanes: [lane] }, options); });
+    assert.deepEqual(resolved, [lane]);
+  }
+  for (const command of ["pnpm --dir apps/web test:e2e", "pnpm exec playwright test e2e/foo.spec.ts"]) {
+    assert.throws(() => directValidationLanes({ lanes: [{ name: "check", command }] }, options),
+      /Cloud E2E lanes need the repository's containerized web runner or its displayless Desktop suite/);
+  }
+});
+
 test("ISS-14476 requires the committed cloud E2E harnesses", (t) => {
   const f = fixture(t);
   for (const argv of [web, desktop, "pnpm --dir apps/desktop test:e2e " + desktopPath]) {

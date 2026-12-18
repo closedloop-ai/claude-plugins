@@ -1,5 +1,17 @@
 import { DOCKER_DRIVERS, DOCKER_HELLO_WORLD, DOCKER_RATE_LIMIT, DOCKER_RATE_LIMIT_PATTERN, dockerDaemonArgs } from "./cloud-docker-daemon.mjs";
 
+export const DOCKER_REQUIRED = "CLOUD_DOCKER_REQUIRED";
+
+/** Explain a missing daemon in an ordinary lane using the request field that enables it. */
+export function dockerRequestDiagnostic(name) {
+  return `${DOCKER_REQUIRED}: lane ${name} needs a Docker daemon. Set "docker": true on the validate lane.`;
+}
+
+/** Recognize daemon connection errors in both old and current Docker CLI wording. */
+export function missingDockerDaemon(output) {
+  return /(?:cannot connect to the docker daemon|failed to connect to (?:the )?docker (?:api|daemon)|(?:docker\.sock|Docker daemon).*?(?:no such file or directory|connection refused|is the docker daemon running))/i.test(output);
+}
+
 export const WEB_LIST = "e2e/run-containerized.sh -- --list";
 const WEB_RUNNER = "e2e/run-containerized.sh";
 const WEB_ENTRY = /^(?:pnpm (?:e2e:containerized|docker:ensure)|e2e\/run-containerized\.sh)(?:\s|$)/;

@@ -6,10 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.191
 
-Across all plugin Markdown, v1.1.191 is about 0 words longer than v1.1.188. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.191 is about 0 words longer than v1.1.188. The count excludes the generated edition.
+
+#### Added
+
+- ISS-16131: Set `"docker": true` on an ordinary Claude cloud validate lane to start Docker before the lane command. An undeclared Docker command or daemon connection failure names the request field.
 
 #### Fixed
 
+- ISS-16130: Retry an idempotent routine action when its helper exits cleanly without calling RemoteTrigger. Keep the helper stream and report its path when retries run out.
+- ISS-16132: Admit lint, typecheck, and unit-test commands that take files under E2E directories. Unsupported E2E runner invocations still get the existing route diagnostic.
 - ISS-16133: Batch handoff inventory lookups and bound optional evidence collection. The inventory and its cache complete even when the bundle is partial or unavailable.
 
 ### vibe v1.1.188

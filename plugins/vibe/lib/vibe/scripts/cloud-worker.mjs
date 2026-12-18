@@ -51,7 +51,7 @@
 import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
 import { batchToolingFailure, cloudFailureDetail, HOST_BATCH_UNAVAILABLE, logText } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
-import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
+import { keepTriggerStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { HOST_SETUP_WARNING, HOST_TIMEOUT, pnpmLauncherCause, redactSecrets } from "./cloud-validation-host.mjs";
@@ -89,7 +89,7 @@ import { githubRepository } from "./github-remote.mjs";
 import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, provenanceProblem, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
 import { findRun, releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
-import { isManagedWebLane } from "./cloud-validation-container.mjs";
+import { dockerRequestDiagnostic, missingDockerDaemon, isManagedWebLane } from "./cloud-validation-container.mjs";
 import { workflowLaneDefinitions, workflowServiceJobs } from "./workflow-lane-definitions.mjs";
 import { serviceWarning } from "./cloud-validation-ci.mjs";
 import { CLOUD_LANE_ROUTED, workflowLaneLimit } from "./cloud-workflow-runner.mjs";
@@ -125,7 +125,7 @@ const VALIDATION_UPDATE_MS_PER_BYTE = 10;
 const RETRIED_ACTIONS = new Set(["list_runs", "get_run_log", "update"]);
 const RETRIED_MS = 180 * 1000;
 const RETRY_PAUSES_MS = [5_000, 15_000];
-export const CloudCallError = Object.freeze({ Timeout: "CLOUD_CALL_TIMEOUT", UpdateTimeout: "CLOUD_VALIDATION_UPDATE_TIMEOUT",
+export const CloudCallError = Object.freeze({ NoToolCall: "CLOUD_REMOTE_TRIGGER_NO_TOOL_CALL", Timeout: "CLOUD_CALL_TIMEOUT", UpdateTimeout: "CLOUD_VALIDATION_UPDATE_TIMEOUT",
   PollTimeout: "CLOUD_POLL_TIMEOUT", PollReadFailed: "CLOUD_POLL_READ_FAILED" });
 const GRAPH_FIELDS = ["ownership", "collisions", "blastRadius"];
 const PERSISTED_BYTES = 64 * 1024 * 1024;
@@ -367,8 +367,8 @@ function pauseSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 
 
 /**
  * Use the signed-in Claude client's RemoteTrigger tool. Create requires an intent already recorded in the routine ledger.
- * A loaded machine can time out the local `claude -p` (spawnSync ETIMEDOUT); an idempotent action is then sent again
- * after a pause, at most twice, and the last timeout is thrown as CLOUD_CALL_TIMEOUT. A `run` whose stream already
+ * Retry an idempotent action at most twice after a helper timeout or a clean exit that never invoked the tool.
+ * A `run` whose stream already
  * holds its one tool result at the timeout is read as that result, so a run the provider accepted keeps its run and session ids.
  */
 export function remoteTrigger(action, payload, { pause = pauseSync, timeout, retryTimeouts = true, ...options } = {}) {
@@ -376,7 +376,8 @@ export function remoteTrigger(action, payload, { pause = pauseSync, timeout, ret
   for (let attempt = 0; ; attempt += 1) {
     try { return remoteTriggerOnce(action, payload, { ...options, timeout: timeout ?? (retried ? RETRIED_MS : COMMAND_MS) }); }
     catch (error) {
-      if (!retried || !retryTimeouts || error?.code !== CloudCallError.Timeout || attempt >= RETRY_PAUSES_MS.length) throw error;
+      const retryable = error?.code === CloudCallError.NoToolCall || (retryTimeouts && error?.code === CloudCallError.Timeout);
+      if (!retried || !retryable || attempt >= RETRY_PAUSES_MS.length) throw error;
       pause(RETRY_PAUSES_MS[attempt]);
     }
   }
@@ -386,12 +387,12 @@ function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, hom
   if (action === "create" && !hasIntent(home, intent)) throw new Error(`RemoteTrigger ${action} called an unexpected action`);
   const sent = JSON.parse(JSON.stringify({ action, ...payload }));
   const result = run("claude", ["-p", remoteTriggerPrompt(sent), "--no-session-persistence", "--tools", "RemoteTrigger", "--allowedTools", "RemoteTrigger", "--max-turns", action === "create" || singleTurn ? "1" : "3", "--output-format", "stream-json", "--verbose"], { cwd, timeout });
-  if (action !== "create") return triggerAnswer(action, sent, result, timeout, singleTurn);
-  try { return triggerAnswer(action, sent, result, timeout); }
+  try { return triggerAnswer(action, sent, result, timeout, singleTurn && action !== "create"); }
   catch (error) {
-    // The full stream of a failed create stays in vibe's private state; the error names where.
-    const saved = keepCreateStream({ home, intent, result });
-    if (saved && error instanceof Error) error.message += ` [stream kept at ${saved}]`;
+    if (action === "create" || error?.code === CloudCallError.NoToolCall) {
+      const saved = keepTriggerStream({ home, action, intent, result });
+      if (saved) error.message += ` [stream kept at ${saved}]`;
+    }
     throw error;
   }
 }
@@ -419,9 +420,16 @@ function triggerAnswer(action, sent, result, timeout, singleTurn = false) {
   }
   const details = diagnostic ? ` (${diagnostic})` : "";
   const processFailed = result.status !== 0 || terminal?.is_error === true || String(terminal?.subtype ?? "").startsWith("error_");
+  if (!result.error && !processFailed && terminal?.subtype === "success" && executed.length === 0 && frames.unanswered === 0) {
+    throw Object.assign(new Error(`RemoteTrigger ${action}: the Claude helper never called the tool, so nothing reached the routine service${details}`),
+      { code: CloudCallError.NoToolCall });
+  }
+  if (!processFailed && executed.length > 1) {
+    throw Object.assign(new Error(`${unexpected}${details}`), { code: "CLOUD_REMOTE_TRIGGER_MULTIPLE_CALLS" });
+  }
   if (executed.length !== 1 || !last?.raw.trim()) {
     if (processFailed) throw new Error(`Claude RemoteTrigger ${action} failed: ${diagnostic || `exit ${result.status}`}`);
-    throw new Error(`${executed.length > 1 ? unexpected : `RemoteTrigger ${action} returned no verified tool result`}${details}`);
+    throw new Error(`RemoteTrigger ${action} returned no verified tool result${details}`);
   }
   if (!last.input || Object.hasOwn(last.input, "__unparsedToolInput")) throw new Error(`${unexpected}${processFailed ? details : ""}`);
   const echoProblem = !isDeepStrictEqual(last.input, sent) ? unexpected : null;
@@ -1346,7 +1354,7 @@ export function validateValidationRequest(request) {
 const ordinaryLane = lane => !lane.capabilityProbe && !lane.cloudFrozen && !lane.cloudE2E && !lane.prerequisite && !lane.mainSync;
 const usesPortableHost = (request, lanes, managedHost) => !request.laneSource && !managedHost &&
   lanes.some(lane => (request.provider === "codex" && lane.capabilityProbe) ||
-    (ordinaryLane(lane) && !syntaxOnlyLane(lane.command)));
+    (ordinaryLane(lane) && (lane.docker === true || !syntaxOnlyLane(lane.command))));
 
 /** The validation-only brief: exact checkout, install, lanes, no changes, one bound result line. */
 export function validationBrief(raw, managedHost = null, provedBranch = null, requestKey = sha256(JSON.stringify(raw)), laneSeconds, { portableHost, portableReporterCommit } = {}) {
@@ -1554,7 +1562,9 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       const windowError = window?.flatMap(channel => channel.split("\n").slice(0, 1))
         .find(line => /(?:^|[\s|\]])error\s*:/iu.test(line));
       const reason = first?.error || windowError || cloudFailureDetail(output) || result.notRun || firstLine(output) || result.diagnosis;
-      if (reason) result.firstError = reason;
+      const dockerError = ordinaryLane(lane) && !lane.docker && !lane.ciRuntime?.services &&
+        missingDockerDaemon([output, ...(window ?? [])].join("\n")) ? dockerRequestDiagnostic(lane.name) : null;
+      if (dockerError || reason) result.firstError = dockerError ?? reason;
       const likelyCause = setupWarnings.map(warning => {
         const file = /^pnpm \S+ launcher (.+?) \(/.exec(warning)?.[1];
         return file && pnpmLauncherCause({ warning, file }, output + "\n" + result.diagnosis);

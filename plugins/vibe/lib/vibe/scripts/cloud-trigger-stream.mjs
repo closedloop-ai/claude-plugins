@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -75,12 +76,12 @@ export function rejectedBeforeRun(frames) {
 export function createStreamDir(home = os.homedir()) { return path.join(home, ".codex", "vibe", "cloud", "create-streams"); }
 
 /**
- * Keep the redacted Claude stream of a failed RemoteTrigger create, so the next person can read what the tool call
- * was sent and what came back instead of a 400-character excerpt. Credential strings are removed before the stream is
+ * Keep the redacted stream of a failed RemoteTrigger helper. Create retains its existing intent-based location;
+ * other actions have a separate bounded history and unique names for repeated attempts. Credential strings are removed before the stream is
  * cut to its last STREAM_CHARS characters; only the newest KEPT_STREAMS files stay. Returns the saved path, or null
  * when nothing could be saved: keeping the evidence never hides the create's own failure.
  */
-export function keepCreateStream({ home = os.homedir(), intent, result, now = new Date() }) {
+export function keepTriggerStream({ home = os.homedir(), action, intent, result, now = new Date() }) {
   try {
     const lines = String(result?.stdout ?? "").split("\n").filter((line) => line.trim()).map((line) => redactedLine(line, true));
     const kept = [];
@@ -90,11 +91,12 @@ export function keepCreateStream({ home = os.homedir(), intent, result, now = ne
       if (chars > STREAM_CHARS) break;
       kept.unshift(lines[index]);
     }
-    const dir = createStreamDir(home);
+    const dir = action === "create" ? createStreamDir(home) : path.join(path.dirname(createStreamDir(home)), "trigger-streams");
     const stamp = now.toISOString().replace(/[-:.]/g, "");
-    const file = path.join(dir, `${stamp}-${/^[\w-]{1,64}$/.test(intent ?? "") ? intent : "no-intent"}.json`);
+    const label = action === "create" ? (/^[\w-]{1,64}$/.test(intent ?? "") ? intent : "no-intent") : randomUUID();
+    const file = path.join(dir, `${stamp}-${label}.json`);
     writeAtomic(file, {
-      savedAt: now.toISOString(), action: "create", intent: intent ?? null, exitStatus: result?.status ?? null,
+      savedAt: now.toISOString(), action, intent: intent ?? null, exitStatus: result?.status ?? null,
       processError: redactedLine(result?.error?.message) || null, stderr: redactedLine(String(result?.stderr ?? ""), true).slice(-4096),
       droppedLines: lines.length - kept.length, lines: kept,
     });
@@ -105,3 +107,6 @@ export function keepCreateStream({ home = os.homedir(), intent, result, now = ne
     return null;
   }
 }
+
+/** Preserve the create stream interface for existing callers. */
+export const keepCreateStream = (options) => keepTriggerStream({ ...options, action: "create" });
