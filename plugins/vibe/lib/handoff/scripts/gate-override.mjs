@@ -1,4 +1,4 @@
-import { git, readSessionRecord, sessionLiveTicket, writeSessionRecord } from "../../vibe/scripts/session-record.mjs";
+import { git, readSessionRecord, readSessionRecordFile, sessionLiveTicket, sessionRecordPath, writeSessionRecord } from "../../vibe/scripts/session-record.mjs";
 import { worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
 import { recordedOperatorReply } from "./operator-reply.mjs";
 import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
@@ -32,7 +32,10 @@ const members = session => new Set([sessionLiveTicket(session), session.ticket, 
 
 /** Scope a verbatim operator reply to one bound ticket, check and committed head. */
 export function sessionGateOverride(worktree, head, check, { program, prefix, verifyReply = recordedOperatorReply } = {}) {
-  const session = readSessionRecord(worktree);
+  let file;
+  try { file = sessionRecordPath(worktree); }
+  catch { return null; } // Outside a git checkout there is no session record, so nothing is excepted.
+  const session = readSessionRecordFile(file);
   const rows = Array.isArray(session?.gateOverrides) ? session.gateOverrides : [];
   if (!CHECKS.has(check) || !rows.some(row => row?.check === check)) return null;
   if (head === undefined) {

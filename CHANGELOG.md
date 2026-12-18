@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.201 is abou
 
 #### Fixed
 
-- ISS-16192: Keep pull request descriptions focused on the change and test results. Verify handoff evidence and operator exceptions from session and ticket records.
+- ISS-16192: Keep pull request descriptions focused on the change and test results. Verify handoff evidence and operator exceptions from session and ticket records. A check run outside a git checkout finds no recorded exception and still reports.
 
 ### vibe-closedloop-provider v1.0.30
 
