@@ -1230,7 +1230,7 @@ test('heavy and medium slots check the executing host memory before launch', { t
   assert.equal(readFileSync(settings, 'utf8'), vmLimit);
 });
 
-test('ISS-16129 admits the healthy host with an inflated Docker VM compressed reading', TIMEOUT, (t) => {
+test('admits the healthy host with an inflated Docker VM compressed reading', TIMEOUT, (t) => {
   const { run } = memoryGateFixture(t);
   const admitted = run('remote', 'heavy', { ram: '51539607552', footprint: '24G', resident: '24G', compressed: '32G' });
   assert.equal(admitted.status, 0, admitted.stderr);
@@ -1238,7 +1238,7 @@ test('ISS-16129 admits the healthy host with an inflated Docker VM compressed re
   assert.doesNotMatch(admitted.stderr, /memory reading unavailable/);
 });
 
-test('ISS-16129 queues below the host free-memory floor and admits incomplete host readings', TIMEOUT, (t) => {
+test('queues below the host free-memory floor and admits incomplete host readings', TIMEOUT, (t) => {
   const { run } = memoryGateFixture(t);
   const queued = run('local', 'heavy', { free: '9' });
   assert.equal(queued.status, 4, queued.stderr);
