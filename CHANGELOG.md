@@ -4,6 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.200
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.200 is about 0 words shorter than v1.1.199. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16151: Install the pinned mutation proof runner in the managed Claude checkout before test lanes start. If Git cannot install it, report the Git error and leave the mutation lanes unrun.
+
 ### vibe v1.1.199
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.199 has the same word count as v1.1.198. The count excludes the generated edition.
