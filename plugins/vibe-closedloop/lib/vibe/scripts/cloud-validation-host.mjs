@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ciSecretRedactor, declaredIdentityRedactor, redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
 import { e2eIdentityEnvironment, e2eIdentityKeys, missingE2eIdentity } from "./cloud-e2e-identity.mjs";
-import { isManagedWebLane } from "./cloud-validation-container.mjs";
+import { dockerRequestDiagnostic, dockerStartCommand, isManagedWebLane, missingDockerDaemon } from "./cloud-validation-container.mjs";
 import { databaseIntegrationArgv } from "./cloud-database-integration.mjs";
 export { redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
 
@@ -30,6 +30,7 @@ export const HOST_MACHINE_OUTCOME_PROTOCOL = 1;
 export const HOST_MANAGED_WEB_PROTOCOL = 1;
 export const HOST_CI_SELECTION_PROTOCOL = 1;
 export const HOST_CI_RUNTIME_PROTOCOL = 1;
+export const HOST_DOCKER_BOOTSTRAP_PROTOCOL = 1;
 export const HOST_PLAYWRIGHT_REPORT_PROTOCOL = 1;
 const E2E_IDENTITY_MISSING = "CLOUD_E2E_IDENTITY_MISSING";
 const WEB_REPORT_FILES = ["playwright-results.json", "playwright-results-quarantine.json"];
@@ -148,7 +149,7 @@ export function cloudHostEnvironment(current, home, registry, nodeBin = SHARED_N
 // the system trust store only under UV_NATIVE_TLS or UV_SYSTEM_CERTS, which the cloud sets (r24's `uv sync` warned about
 // UV_NATIVE_TLS).
 export const HOST_NETWORK = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO",
-  "NODE_USE_SYSTEM_CA", "UV_NATIVE_TLS", "UV_SYSTEM_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];
+  "NODE_USE_SYSTEM_CA", "NODE_USE_ENV_PROXY", "UV_NATIVE_TLS", "UV_SYSTEM_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];
 
 /** Stage the host's uv executables in the private tools directory the lane actor can search. */
 export function stageUvTools(directory, hostPath) {
@@ -705,14 +706,15 @@ export function literalArgv(command, lane = "(unnamed)") {
 }
 
 /** Check the decoded program and arguments against the managed host's allowed entry points. */
-export function routeArgv(command, bootstrap, lane = "(unnamed)") {
+export function routeArgv(command, bootstrap, lane = "(unnamed)", docker = false) {
   const words = literalArgv(command, lane);
   const [program] = words;
   const nodeTest = program === "node" && words.includes("--test");
   const nodeTestGlob = /^[A-Za-z0-9_./*?{},\[\]-]+$/;
   const rejected = words.find((word) => !WORKSPACE.test(word) && !(nodeTest && nodeTestGlob.test(word)));
   if (rejected !== undefined) throw hostArgvError(lane, rejected, "only literal workspace arguments and Node test globs are allowed");
-  if (!program || !["node", "pnpm", "uv", "pytest", "ruff", "pyright", bootstrap].includes(program)) {
+  const dockerCli = docker && ["docker", "docker-compose"].includes(program);
+  if (!dockerCli && (!program || !["node", "pnpm", "uv", "pytest", "ruff", "pyright", bootstrap].includes(program))) {
     throw hostArgvError(lane, program ?? "", "entry point must be on the runner's allowlist or be its declared bootstrap");
   }
   return words;
@@ -966,15 +968,17 @@ export function ciStepRuntime(plan) {
 /** Start committed database services with private input and release exactly the containers this lane owns. */
 function startCiServices(services, { run, cleanup, work, cwd, environment, startDocker }) {
   const containers = [];
-  const env = { PATH: environment.PATH, ...(environment.HOME ? { HOME: environment.HOME } : {}) };
+  const env = Object.fromEntries(["PATH", "HOME", "DOCKER_HOST", "XDG_RUNTIME_DIR"]
+    .filter(key => environment[key]).map(key => [key, environment[key]]));
   const docker = (args, timeout) => run("docker", args, { cwd, env, timeout });
   const release = () => {
     for (const name of containers) cleanup("docker", ["rm", "--force", name], { cwd, env, timeout: 10_000 });
   };
   if (!services.length) return { release };
-  if (docker(["info", "--format", "{{.ServerVersion}}"], 10_000).exitCode !== 0
-    && (!startDocker || run("bash", ["-c", startDocker()], { cwd, env: environment, timeout: 120_000 }).exitCode !== 0)) {
-    return { release, problem: "Docker setup failed" };
+  const info = docker(["info", "--format", "{{.ServerVersion}}"], 10_000);
+  if (info.exitCode !== 0) {
+    const setup = startDocker ? run("bash", ["-c", startDocker()], { cwd, env: environment, timeout: 120_000 }) : info;
+    if (setup.exitCode !== 0) return { release, problem: ["Docker setup failed", setupFailureDetail(setup)].filter(Boolean).join(": ") };
   }
   try {
     for (const service of services) {
@@ -985,7 +989,7 @@ function startCiServices(services, { run, cleanup, work, cwd, environment, start
         writeFileSync(file, Object.entries(service.env ?? {}).map(([key, value]) => `${key}=${value}\n`).join(""), { mode: 0o600, flag: "wx" });
         const ports = service.ports.flatMap(port => ["--publish", port]);
         const started = docker(["run", "--detach", "--name", name, "--env-file", file, ...ports, ...service.health, service.image], 120_000);
-        if (started.exitCode !== 0) return { release, problem: `service ${service.name} could not start` };
+        if (started.exitCode !== 0) return { release, problem: [`service ${service.name} could not start`, setupFailureDetail(started)].filter(Boolean).join(": ") };
       } finally { rmSync(file, { force: true }); }
       const healthy = service.health.includes("--health-cmd");
       let ready = false;
@@ -1047,6 +1051,21 @@ function scrubCiOutcome(result, clean) {
     ...(result.diagnosis ? { diagnosis: clean(result.diagnosis) } : {}), ...(result.notRun ? { notRun: clean(result.notRun) } : {}) };
 }
 
+/** Give this actor access to the daemon socket for the lifetime of its requested lane. */
+function leaseDockerSocket(socket, gid) {
+  const original = lstatSync(socket);
+  if (!original.isSocket()) throw new Error("Docker did not create a Unix socket");
+  lchownSync(socket, original.uid, gid);
+  try { chmodSync(socket, original.mode | 0o060); }
+  catch (error) { lchownSync(socket, original.uid, original.gid); throw error; }
+  return () => {
+    const current = lstatSync(socket, { throwIfNoEntry: false });
+    if (current?.ino !== original.ino || current.dev !== original.dev) return;
+    chmodSync(socket, original.mode);
+    lchownSync(socket, original.uid, original.gid);
+  };
+}
+
 /**
  * Execute a committed plan with a non-root child, dedicated state and a port lease for every lane. Workspace
  * preparation runs before requested lanes and leaves each result available to the existing per-lane importer.
@@ -1054,7 +1073,9 @@ function scrubCiOutcome(result, clean) {
 export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environment = process.env,
   contract, run = execFile, provision = ownTree, allocate = reserveCloudPorts, browser = prepareHostChromium, leaseDirectory,
   install = null, provisioned = false, onLane = () => {}, onLaneStart = () => {}, onWarning = () => {}, now = Date.now, laneLimits,
-  containerCommand, containerResult, workflowSuiteSteps, startDocker, repair = run === execFile ? repairHostPackages : () => null, deadline = Infinity, startServices = true,
+  containerCommand, containerResult, workflowSuiteSteps,
+  startDocker = () => dockerStartCommand(contract?.data?.recipes?.cloudValidation), dockerSocket = "/var/run/docker.sock", repair = run === execFile ? repairHostPackages : () => null, deadline = Infinity, startServices = true,
+  residentProbe = null,
   traceExecutable = process.platform === "linux" ? "/usr/bin/strace" : null,
 }) {
   const actor = validationHostActor({ uid, gid });
@@ -1120,7 +1141,8 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
     onLane({ name: `root pnpm ${pinned}`, exitCode }, (now() - started) / 1000);
   }
   const actorEnv = { ...cloudHostEnvironment(laneEnvironment, home, home), ...actorNetwork };
-  const pnpm = prerequisiteFailure ? {} : prepareActorPnpm(pinned, {
+  const onlyResidentProbe = residentProbe && lanes.length === 1 && lanes[0].capabilityProbe;
+  const pnpm = prerequisiteFailure || onlyResidentProbe ? {} : prepareActorPnpm(pinned, {
     cwd: root, env: actorEnv, ...actor, timeout: Math.min(15_000, limits().timeout),
   }, { run: boundedRun, onWarning });
   if (pnpm.path) actorEnv.PATH = pnpm.path;
@@ -1158,6 +1180,12 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
     const runOne = (lane, index, streamFiles) => {
       if (prerequisiteFailure) return skipped(lane.name, `prerequisite ${prerequisiteFailure} failed${prerequisiteDetail ? ": " + prerequisiteDetail : ""}`);
       if (now() >= deadline) return skipped(lane.name, "the cloud lane batch reached its execution budget");
+      if (residentProbe && lane.capabilityProbe) {
+        const options = { cwd: root, env: environment };
+        const result = streamFiles ? runLane(process.execPath, [residentProbe], options, streamFiles, limits(), process.execPath)
+          : boundedRun(process.execPath, [residentProbe], options);
+        return { name: lane.name, ...result };
+      }
       if (lane.container === true) {
         if (!containerCommand || !containerResult) throw new Error("containerized web E2E requires the shipped managed container runner");
         const argv = containerCommand(lane.command, (file) => {
@@ -1191,7 +1219,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       if ((uid ?? process.getuid?.()) === 0) provision(registry, actor);
       const env = { ...actorEnv, CONTROL_REGISTRY_DIR: registry };
       const read = file => readFileSync(path.join(root,file),"utf8");
-      const [command, ...args] = cloudTypecheckArgv(routeArgv(lane.command, contract?.data?.recipes?.bootstrap?.command, lane.name), read);
+      const [command, ...args] = cloudTypecheckArgv(routeArgv(lane.command, contract?.data?.recipes?.bootstrap?.command, lane.name, lane.docker === true), read);
       const [,program] = canonicalCloudArgv([command,...args]);
       if (cloudTurboTasks([command,...args],read).includes("typecheck")) {
         const separator = args.indexOf("--");
@@ -1239,8 +1267,18 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       const runCommand = (binary, args, options, tracer, traceFirst = false, requestedCommand = binary) => streamFiles
         ? runLane(binary, args, options, streamFiles, limits(), requestedCommand, tracer, traceFirst, clean)
         : boundedRun(binary, args, options);
-      let includingBrowser, services;
+      let includingBrowser, services, releaseDocker;
       try {
+        if (lane.docker === true && !failedPreflight) {
+          const setup = boundedRun("bash", ["-c", startDocker()], {
+            cwd: root, env: rootSetupEnvironment(laneEnvironment, environment, root), timeout: 390_000,
+          });
+          if (setup.exitCode !== 0) return { ...skipped(lane.name, `Docker setup failed: ${setupFailureDetail(setup)}`), exitCode: setup.exitCode };
+          if (asRoot) {
+            try { releaseDocker = leaseDockerSocket(dockerSocket, actor.gid); }
+            catch (error) { return { ...skipped(lane.name, `Docker socket access failed: ${error.message}`), exitCode: 78 }; }
+          }
+        }
         if (runtime && !failedPreflight) {
           try { services = startCiServices(runtime.services, { run: boundedRun, cleanup: run, work, cwd, environment, startDocker }); }
           catch { throw new Error("the Docker service operation failed"); }
@@ -1259,10 +1297,18 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
         includingBrowser = failedPreflight
           ? { ...preflight, stderrTail:redactSecrets([preflight.stderrTail,preflight.diagnosis].filter(Boolean).join("\n")), diagnosis: "Chromium preflight failed" }
           : runCommand(...validCommand, options, findTracer, command === "pnpm" && program === "test:lint", command);
-      } finally { services?.release(); }
+      } finally {
+        try { services?.release(); } finally { releaseDocker?.(); }
+      }
+      if (includingBrowser.exitCode !== 0 && !lane.docker && !runtime?.services &&
+          missingDockerDaemon([includingBrowser.stderrTail, includingBrowser.stdoutTail].join("\n"))) {
+        const diagnostic = dockerRequestDiagnostic(lane.name);
+        includingBrowser.diagnosis = [diagnostic, includingBrowser.diagnosis].filter(Boolean).join("\n");
+        if (streamFiles) appendFileSync(streamFiles.stderr, `\n${diagnostic}\n`);
+      }
       if (!streamFiles && !failedPreflight) {
         const diagnosis = execFormatDiagnosis(includingBrowser, command, options);
-        if (diagnosis) includingBrowser.diagnosis = diagnosis;
+        if (diagnosis) includingBrowser.diagnosis = [includingBrowser.diagnosis, diagnosis].filter(Boolean).join("\n");
         delete includingBrowser.execTrace;
       }
       const cause = includingBrowser.exitCode !== 0 && pnpmLauncherCause(pnpm, includingBrowser.diagnosis ?? "");
@@ -1611,8 +1657,8 @@ if (runsAsScript(import.meta.url)) {
     stream.write(line + "\n");
   };
   try {
-    if (process.platform !== "linux" || process.env.CLAUDE_CODE_REMOTE !== "true" || process.argv.length !== 3) {
-      throw new Error("run the exact checked Cloud validation host plan on Claude cloud Linux");
+    if (process.platform !== "linux" || process.argv.length !== 3) {
+      throw new Error("run the exact checked Cloud validation host plan on cloud Linux");
     }
     if (phase !== "setup" && !existsSync(runner + ".plan.json")) throw new Error("run the setup call with the plan before the lanes call");
     const plan = JSON.parse(phase === "setup" ? argument : readFileSync(runner + ".plan.json", "utf8"));
@@ -1630,6 +1676,14 @@ if (runsAsScript(import.meta.url)) {
     const checkout = realpathSync(process.cwd());
     const head = execFile("git", ["rev-parse", "HEAD"], { cwd: checkout });
     if (head.exitCode !== 0 || head.stdoutTail.trim() !== plan.commit) throw new Error("cloud host plan checkout differs from the exact validation commit");
+    const codex = plan.provider === "codex";
+    if (codex) {
+      const tree = execFile("git", ["rev-parse", "HEAD^{tree}"], { cwd: checkout });
+      if (tree.exitCode !== 0 || !/^[a-f0-9]{40}$/.test(plan.tree ?? "") || tree.stdoutTail.trim() !== plan.tree)
+        throw new Error("cloud host plan checkout differs from the exact validation tree");
+    } else if (process.env.CLAUDE_CODE_REMOTE !== "true") {
+      throw new Error("run the exact checked Cloud validation host plan on Claude cloud Linux");
+    }
     const directory = path.join(os.tmpdir(), "vibe-validation-" + createHash("sha256").update(JSON.stringify(plan)).digest("hex").slice(0, 16));
     const target = path.join(directory, "checkout");
     const ports = path.join(os.tmpdir(), "vibe-cloud-validation-ports");
@@ -1661,7 +1715,10 @@ if (runsAsScript(import.meta.url)) {
           mkdirSync(home, { mode: 0o700 });
           stageBatchGit(home, checkout, target);
         }
-        const results = runCloudHostPlan({ checkout: target, directory, lanes: hostPhaseLanes(plan, "setup"), leaseDirectory: ports, contract, onLane, onWarning, install: plan.install, deadline });
+        const setupLanes = hostPhaseLanes(plan, "setup");
+        const probeOnly = codex && plan.lanes.every(lane => lane.capabilityProbe);
+        const results = runCloudHostPlan({ checkout: target, directory, lanes: setupLanes, leaseDirectory: ports, contract,
+          onLane, onWarning, install: plan.install, deadline, startServices: !probeOnly, provisioned: probeOnly });
         writeFileSync(setupResults, JSON.stringify(results), { mode: 0o600 });
         emit("CLOUD_HOST_SETUP_DONE " + JSON.stringify({ lanes: results.length, failed: results.filter((lane) => lane.exitCode !== 0).map((lane) => lane.name) }));
       } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error; }
@@ -1674,7 +1731,8 @@ if (runsAsScript(import.meta.url)) {
       const ciContainer = ciRuntime ? await import("./cloud-validation-container.mjs") : null;
       const runRequested = (lanes, callbacks = {}) => runCloudHostPlan({ checkout: target, directory, lanes,
         leaseDirectory: ports, contract, provisioned: true, deadline, startServices: !phases, workflowSuiteSteps,
-        startDocker: ciContainer ? () => ciContainer.dockerStartCommand(contract?.data?.recipes?.cloudValidation) : null,
+        residentProbe: codex ? fileURLToPath(new URL("./cloud-resident-probe.mjs", import.meta.url)) : null,
+        ...(ciContainer ? { startDocker: () => ciContainer.dockerStartCommand(contract?.data?.recipes?.cloudValidation) } : {}),
         onLane, onWarning, containerCommand: container?.managedWebContainerCommand, containerResult: lifecycle?.containerLaneResult, ...callbacks });
       if (batchCall) {
         const index = phases.indexOf(phase);

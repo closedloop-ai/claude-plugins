@@ -12,6 +12,7 @@ import { environmentalSkipProblem, laneRunOutcome, laneWaste, readLaneOutcomes, 
 import * as processIdentity from "../../../shared/process-identity.mjs";
 import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { desktopHarnessFixture, git, makeHome } from "./test-fixtures.mjs";
+import { holdRunLog, waitForRunState } from "./run-log-test-fixture.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./pre-pr-lanes.mjs", import.meta.url));
 const WORKER_CHECK = fileURLToPath(new URL("../../fleet-orchestrator/scripts/worker-check.mjs", import.meta.url));
@@ -21,7 +22,7 @@ test("ISS-15803 busy remote admission backs off, stays not started and continues
   const holds = [];
   const attempts = [{ status: 75 }, { status: 75 }, { status: 0 }];
   const result = await retryRemoteAdmission(() => attempts.shift(), {
-    sleep: async ms => holds.push(ms), notify: event => holds.push(event),
+    sleep: async ms => holds.push(ms), notify: async event => { await Promise.resolve(); holds.push(event); },
   });
   assert.equal(result.status, 0);
   assert.deepEqual(holds.map(item => typeof item === "number" ? item : item.result),
@@ -384,6 +385,29 @@ test("AC-10 a run interrupted after an earlier pass at the same source keeps tha
   assert.match(check.stdout, /^INTERRUPTED-LANE node -e /m);
   assert.doesNotMatch(check.stdout, /MISSING-LANE/);
 });
+
+for (const { result, lane, prefix } of [
+  { result: "pass", lane: 'node -e "process.exit(0)"', prefix: "recorded pass for node -e " },
+  { result: "interrupted", lane: `node -e "${signalChild}"`, prefix: "INTERRUPTED-LANE node -e " },
+]) {
+  test(`ISS-16121 background lane logs ${result} before publishing its record`, TIMEOUT, async t => {
+    const repo = lanes(t, [lane]);
+    const hold = holdRunLog(repo.root, SCRIPT, prefix);
+    const started = repo.run(lane, ["--background"], { NODE_OPTIONS: hold.options });
+    assert.equal(started.status, 0, started.stderr);
+    const [, log] = /^LANE-STARTED .* log=(\S+): it records its own result/m.exec(started.stdout) ?? [];
+    assert.ok(log, started.stdout);
+    let before;
+    try {
+      await waitForRunState(hold.entered, "the detached lane attempted to write its completion line");
+      before = repo.records().map(record => record.result);
+      assert.ok(!readFileSync(log, "utf8").includes(prefix), "the completion line is held");
+    } finally { hold.release(); }
+    await waitForRunState(() => repo.records().some(record => record.result === result), "the lane published its result");
+    assert.deepEqual(before, ["running"], "the result became visible before the completion log");
+    assert.ok(readFileSync(log, "utf8").includes(prefix));
+  });
+}
 
 /** A failing `pnpm test:e2e` that writes `outcomes` where the witness looks for them, run under `witness`. */
 function witnessedOutcomes(repo, lane, outcomes) {

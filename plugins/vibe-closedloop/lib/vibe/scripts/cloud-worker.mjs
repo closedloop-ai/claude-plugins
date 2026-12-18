@@ -51,8 +51,8 @@
 import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
 import { batchToolingFailure, cloudFailureDetail, HOST_BATCH_UNAVAILABLE, logText } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
-import { keepCreateStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
-import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
+import { keepTriggerStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
+import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { HOST_SETUP_WARNING, HOST_TIMEOUT, pnpmLauncherCause, redactSecrets } from "./cloud-validation-host.mjs";
 import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
@@ -89,7 +89,7 @@ import { githubRepository } from "./github-remote.mjs";
 import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, provenanceProblem, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
 import { findRun, releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
-import { isManagedWebLane } from "./cloud-validation-container.mjs";
+import { dockerRequestDiagnostic, missingDockerDaemon, isManagedWebLane } from "./cloud-validation-container.mjs";
 import { workflowLaneDefinitions, workflowServiceJobs } from "./workflow-lane-definitions.mjs";
 import { serviceWarning } from "./cloud-validation-ci.mjs";
 import { CLOUD_LANE_ROUTED, workflowLaneLimit } from "./cloud-workflow-runner.mjs";
@@ -125,7 +125,7 @@ const VALIDATION_UPDATE_MS_PER_BYTE = 10;
 const RETRIED_ACTIONS = new Set(["list_runs", "get_run_log", "update"]);
 const RETRIED_MS = 180 * 1000;
 const RETRY_PAUSES_MS = [5_000, 15_000];
-export const CloudCallError = Object.freeze({ Timeout: "CLOUD_CALL_TIMEOUT", UpdateTimeout: "CLOUD_VALIDATION_UPDATE_TIMEOUT",
+export const CloudCallError = Object.freeze({ NoToolCall: "CLOUD_REMOTE_TRIGGER_NO_TOOL_CALL", Timeout: "CLOUD_CALL_TIMEOUT", UpdateTimeout: "CLOUD_VALIDATION_UPDATE_TIMEOUT",
   PollTimeout: "CLOUD_POLL_TIMEOUT", PollReadFailed: "CLOUD_POLL_READ_FAILED" });
 const GRAPH_FIELDS = ["ownership", "collisions", "blastRadius"];
 const PERSISTED_BYTES = 64 * 1024 * 1024;
@@ -272,6 +272,8 @@ function checkPollingBounds(request) {
   if (!Number.isInteger(request.pollMs ?? DEFAULT_POLL_MS) || (request.pollMs ?? DEFAULT_POLL_MS) < 1000 || (request.pollMs ?? DEFAULT_POLL_MS) > 60_000) throw new Error("pollMs must be between 1 and 60 seconds");
 }
 
+const CODEX_PROXY_INSTRUCTION = "Before running Node commands, run `export NODE_USE_ENV_PROXY=1` in each new shell so Node uses the configured proxy.";
+
 /** Render the same sourced input for either remote harness. */
 export function generateBrief(request, record, rules = requestRules(request)) {
   request = validateRequest(request, rules);
@@ -280,6 +282,7 @@ export function generateBrief(request, record, rules = requestRules(request)) {
     .filter(([field]) => request.graph?.[field]).map(([field, heading]) => `${heading}:\n${request.graph[field]}`);
   return [
     `Work item: ${request.ticket}. Repository: ${requireRepository(request)}.`,
+    ...(request.provider === "codex" ? [CODEX_PROXY_INSTRUCTION] : []),
     `Local Vibe session: ${record.summary ?? request.ticket}; branch ${record.branch}. This local session owns the eventual handoff and PR gate.`,
     `Base: ${request.baseBranch ?? defaultBranchName((...args) => git(request.worktree, args))}. Reserved plugin version: ${request.reservedVersion}.`,
     ...(request.provider === "codex" && request.baseCommit ? [
@@ -364,8 +367,8 @@ function pauseSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 
 
 /**
  * Use the signed-in Claude client's RemoteTrigger tool. Create requires an intent already recorded in the routine ledger.
- * A loaded machine can time out the local `claude -p` (spawnSync ETIMEDOUT); an idempotent action is then sent again
- * after a pause, at most twice, and the last timeout is thrown as CLOUD_CALL_TIMEOUT. A `run` whose stream already
+ * Retry an idempotent action at most twice after a helper timeout or a clean exit that never invoked the tool.
+ * A `run` whose stream already
  * holds its one tool result at the timeout is read as that result, so a run the provider accepted keeps its run and session ids.
  */
 export function remoteTrigger(action, payload, { pause = pauseSync, timeout, retryTimeouts = true, ...options } = {}) {
@@ -373,7 +376,8 @@ export function remoteTrigger(action, payload, { pause = pauseSync, timeout, ret
   for (let attempt = 0; ; attempt += 1) {
     try { return remoteTriggerOnce(action, payload, { ...options, timeout: timeout ?? (retried ? RETRIED_MS : COMMAND_MS) }); }
     catch (error) {
-      if (!retried || !retryTimeouts || error?.code !== CloudCallError.Timeout || attempt >= RETRY_PAUSES_MS.length) throw error;
+      const retryable = error?.code === CloudCallError.NoToolCall || (retryTimeouts && error?.code === CloudCallError.Timeout);
+      if (!retried || !retryable || attempt >= RETRY_PAUSES_MS.length) throw error;
       pause(RETRY_PAUSES_MS[attempt]);
     }
   }
@@ -383,12 +387,12 @@ function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, hom
   if (action === "create" && !hasIntent(home, intent)) throw new Error(`RemoteTrigger ${action} called an unexpected action`);
   const sent = JSON.parse(JSON.stringify({ action, ...payload }));
   const result = run("claude", ["-p", remoteTriggerPrompt(sent), "--no-session-persistence", "--tools", "RemoteTrigger", "--allowedTools", "RemoteTrigger", "--max-turns", action === "create" || singleTurn ? "1" : "3", "--output-format", "stream-json", "--verbose"], { cwd, timeout });
-  if (action !== "create") return triggerAnswer(action, sent, result, timeout, singleTurn);
-  try { return triggerAnswer(action, sent, result, timeout); }
+  try { return triggerAnswer(action, sent, result, timeout, singleTurn && action !== "create"); }
   catch (error) {
-    // The full stream of a failed create stays in vibe's private state; the error names where.
-    const saved = keepCreateStream({ home, intent, result });
-    if (saved && error instanceof Error) error.message += ` [stream kept at ${saved}]`;
+    if (action === "create" || error?.code === CloudCallError.NoToolCall) {
+      const saved = keepTriggerStream({ home, action, intent, result });
+      if (saved) error.message += ` [stream kept at ${saved}]`;
+    }
     throw error;
   }
 }
@@ -416,9 +420,16 @@ function triggerAnswer(action, sent, result, timeout, singleTurn = false) {
   }
   const details = diagnostic ? ` (${diagnostic})` : "";
   const processFailed = result.status !== 0 || terminal?.is_error === true || String(terminal?.subtype ?? "").startsWith("error_");
+  if (!result.error && !processFailed && terminal?.subtype === "success" && executed.length === 0 && frames.unanswered === 0) {
+    throw Object.assign(new Error(`RemoteTrigger ${action}: the Claude helper never called the tool, so nothing reached the routine service${details}`),
+      { code: CloudCallError.NoToolCall });
+  }
+  if (!processFailed && executed.length > 1) {
+    throw Object.assign(new Error(`${unexpected}${details}`), { code: "CLOUD_REMOTE_TRIGGER_MULTIPLE_CALLS" });
+  }
   if (executed.length !== 1 || !last?.raw.trim()) {
     if (processFailed) throw new Error(`Claude RemoteTrigger ${action} failed: ${diagnostic || `exit ${result.status}`}`);
-    throw new Error(`${executed.length > 1 ? unexpected : `RemoteTrigger ${action} returned no verified tool result`}${details}`);
+    throw new Error(`RemoteTrigger ${action} returned no verified tool result${details}`);
   }
   if (!last.input || Object.hasOwn(last.input, "__unparsedToolInput")) throw new Error(`${unexpected}${processFailed ? details : ""}`);
   const echoProblem = !isDeepStrictEqual(last.input, sent) ? unexpected : null;
@@ -1303,11 +1314,15 @@ export function validationWorkflowWarnings(request) {
   });
 }
 
-/** Check a validation-only request; Codex Cloud returns no task report to bind lane results to. */
+/** Check a validation-only request before either provider is contacted. */
 export function validateValidationRequest(request) {
   if (!request || typeof request !== "object") throw new Error("structured validation request is required");
-  if (request.provider === "codex") throw new Error("cloud validation refused: Codex Cloud returns no task report, so lane results cannot be bound to the commit; use provider claude");
-  if (request.provider !== "claude") throw new Error("provider must be claude or codex");
+  if (!["claude", "codex"].includes(request.provider)) throw new Error("provider must be claude or codex");
+  if (request.provider === "codex") {
+    codexEnvironment(request);
+    if (request.resultArtifact !== undefined || request.cloudProof !== undefined || request.mainSync !== undefined)
+      throw new Error("Codex cloud validation returns inline outcomes and cannot push result or proof branches");
+  }
   if (request.repository !== undefined) resolveRepository(request.repository, null);
   if (typeof request.branch !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(request.branch) || request.branch.includes("..") || request.branch.endsWith("/")) throw new Error("a pushed branch name is required");
   if (!/^[0-9a-f]{40}$/.test(request.commit ?? "")) throw new Error("a full 40-character commit SHA is required");
@@ -1338,13 +1353,18 @@ export function validateValidationRequest(request) {
 
 const ordinaryLane = lane => !lane.capabilityProbe && !lane.cloudFrozen && !lane.cloudE2E && !lane.prerequisite && !lane.mainSync;
 const usesPortableHost = (request, lanes, managedHost) => !request.laneSource && !managedHost &&
-  lanes.some(lane => ordinaryLane(lane) && !syntaxOnlyLane(lane.command));
+  lanes.some(lane => (request.provider === "codex" && lane.capabilityProbe) ||
+    (ordinaryLane(lane) && (lane.docker === true || !syntaxOnlyLane(lane.command))));
 
 /** The validation-only brief: exact checkout, install, lanes, no changes, one bound result line. */
 export function validationBrief(raw, managedHost = null, provedBranch = null, requestKey = sha256(JSON.stringify(raw)), laneSeconds, { portableHost, portableReporterCommit } = {}) {
   validateValidationRequest(raw);
   const request = withRepository(raw);
   const resolved = validationLanes(request);
+  if (request.provider === "codex") {
+    request.tree = git(request.worktree, ["rev-parse", `${request.commit}^{tree}`]);
+    requireOutcomeCapacity(resolved.lanes, null, [], inlineOutcomeLimit(request));
+  }
   if (resolved.lanes.some(isManagedWebLane) && (!managedHost || (request.resultArtifact && !outcomeArtifact(request)))) {
     throw new Error("CLOUD_E2E_UNAVAILABLE: containerized web E2E requires the managed lane runner and machine outcome evidence");
   }
@@ -1360,7 +1380,8 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     resolved.lanes.some(lane => lane.cloudE2E && !lane.containerPnpm) &&
     resolved.lanes.every(lane => lane.prerequisite || lane.cloudE2E && !lane.containerPnpm);
   const portable = usesPortableHost(request, resolved.lanes, managedHost);
-  if (portable && resolved.lanes.some(lane => !lane.prerequisite && !ordinaryLane(lane))) {
+  if (portable && resolved.lanes.some(lane => !lane.prerequisite && !ordinaryLane(lane)
+      && !(request.provider === "codex" && lane.capabilityProbe))) {
     throw new Error("Submit portable tests separately from cloud E2E, frozen and capability lanes.");
   }
   const host = portable && (portableHost ?? verifyPortableHost(subject, resolved.lanes,
@@ -1377,12 +1398,22 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
       `Run \`git add -- ${artifact.path}\`, commit only that file with subject \`chore(vibe): record cloud eval result\` and trailer \`Vibe-Publication: ${requestKey}\`, then push \`HEAD:refs/heads/${artifact.branch}\`. Record the result commit and \`shasum -a 256 ${artifact.path}\`.`,
       "After that commit, run `git status --porcelain`; it must be empty.",
     ]
-    : outcomeArtifact(request) ? [] : ["Change no files. Do not edit, create or delete a tracked file, commit or push. After the lanes, run `git status --porcelain` and keep its lines."];
+    : outcomeArtifact(request) ? [] : [request.provider === "codex"
+      ? "Use the checkout and temporary storage for dependency installation, Git metadata, and private lane output. Preserve tracked files. Do not commit or push. After the lanes, run `git status --porcelain` and keep its lines."
+      : "Change no files. Do not edit, create or delete a tracked file, commit or push. After the lanes, run `git status --porcelain` and keep its lines."];
   return [
     `Validation only. Repository: ${requireRepository(request)}. Branch: ${branch}. Commit: ${request.commit}.`,
+    ...(request.provider === "codex" ? [
+      CODEX_PROXY_INSTRUCTION,
+      "Leave the assigned checkout intact. Run the validation in a private scratch clone. Start from the assigned repository root and run the following command once:",
+      `scratch=$(mktemp -d) && git clone --quiet --no-hardlinks --no-checkout . "$scratch/checkout" && cd "$scratch/checkout" && git remote set-url origin https://github.com/${requireRepository(request)}.git && pwd`,
+      "Use the printed absolute directory as the working directory for all the commands below. If checkout setup is refused, return its actual error and leave the lanes unrun.",
+    ] : []),
     `Check out the exact commit: run \`git fetch origin refs/heads/${branch}\`, then \`git checkout --detach ${request.commit}\`, then confirm \`git rev-parse HEAD\` prints ${request.commit}. If it does not, run no lane and report the commit you have.`,
     ...(request.batch ? [`Fetch the named base commit using \`git fetch --no-tags origin ${request.batch.base.commit}\` before runner setup.`] : []),
-    `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
+    request.provider === "codex"
+      ? `Require git rev-parse HEAD^{tree} to print ${request.tree} before starting any lane. Return the reporter's complete outcome and diagnostic lines verbatim in your final answer, without code fences or a summary. If setup or the environment refuses, return its exact error instead.`
+      : `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
     ...(managedHost || compact || portable ? [] : [installInstruction(request)]),
     desktop ? null : (mainSync ? cloudMainSyncInstruction(mainSync) : null) ?? compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact || !attachedReporter ? null : hostReporter(subject, resolved.lanes, requestKey), key: requestKey, laneSeconds })
       : "Run each lane once, in order, from the repository root, and record its exit code. A failing lane does not stop the others:\n" + resolved.lanes.map((lane) => `- ${lane.name}: ${lane.cloudFrozen ?? lane.cloudE2E ?? lane.command}`).join("\n")),
@@ -1451,7 +1482,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       }) };
   };
   let machine;
-  try { machine=readOutcomeReport(text,request,{key:requestKey,commit:request.commit,repository:requireRepository(request),names:resolved.lanes.map(l=>l.name),combined:outcomeTransport===MACHINE_OUTCOMES && !managedHost?resolved.lanes.flatMap((l,i)=>l.containerPnpm?[i]:[]):[],probe:resolved.lanes.findIndex(l=>l.capabilityProbe),frozen:resolved.lanes.flatMap((l,i)=>l.cloudFrozen?[i]:[])},artifactReader); }
+  try { machine=readOutcomeReport(text,request,{key:requestKey,commit:request.commit,tree:request.provider === "codex" ? request.tree : undefined,repository:requireRepository(request),names:resolved.lanes.map(l=>l.name),combined:outcomeTransport===MACHINE_OUTCOMES && !managedHost?resolved.lanes.flatMap((l,i)=>l.containerPnpm?[i]:[]):[],probe:resolved.lanes.findIndex(l=>l.capabilityProbe),frozen:resolved.lanes.flatMap((l,i)=>l.cloudFrozen?[i]:[])},artifactReader); }
   catch (error) {
     if (error.code !== MISSING_RESULT_BRANCH) throw error;
     if (error.missingPublication) return withoutReport(error);
@@ -1506,9 +1537,14 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       result.stdoutTail=measuredProbeTranscript(raw.stdoutTail,request.commit);
     withCarriedFailures(result,{probe:lane.capabilityProbe===true,index,sources:lane.capabilityProbe?[raw?.stdoutTail,text]:[text],redact:redactSecrets});
     const diagnostic = machine?.diagnostics?.["lane" + index];
-    if (diagnostic && !result.passed) {
-      result.stdoutTail ||= diagnostic[0];
-      result.stderrTail ||= diagnostic[1];
+    if (diagnostic && (!result.passed || request.provider === "codex")) {
+      if (request.provider === "codex" && result.passed) {
+        result.stdoutTail = [result.stdoutTail, diagnostic[0]].filter(Boolean).join("\n");
+        result.stderrTail = diagnostic[1];
+      } else {
+        result.stdoutTail ||= diagnostic[0];
+        result.stderrTail ||= diagnostic[1];
+      }
     }
     const failures = machine?.testFailures?.["lane" + index];
     if (failures && !result.passed) result.testFailures = failures;
@@ -1526,7 +1562,9 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       const windowError = window?.flatMap(channel => channel.split("\n").slice(0, 1))
         .find(line => /(?:^|[\s|\]])error\s*:/iu.test(line));
       const reason = first?.error || windowError || cloudFailureDetail(output) || result.notRun || firstLine(output) || result.diagnosis;
-      if (reason) result.firstError = reason;
+      const dockerError = ordinaryLane(lane) && !lane.docker && !lane.ciRuntime?.services &&
+        missingDockerDaemon([output, ...(window ?? [])].join("\n")) ? dockerRequestDiagnostic(lane.name) : null;
+      if (dockerError || reason) result.firstError = dockerError ?? reason;
       const likelyCause = setupWarnings.map(warning => {
         const file = /^pnpm \S+ launcher (.+?) \(/.exec(warning)?.[1];
         return file && pnpmLauncherCause({ warning, file }, output + "\n" + result.diagnosis);
@@ -2087,14 +2125,14 @@ export function directLaneRouting(request, budgetMinutes) {
   });
 }
 
-/** Start (or resume) a Claude cloud session on the commit, poll it, and return results bound to that commit. */
+/** Return provider-specific execution results through the shared validation report and ledger. */
 export async function validateCommit(request, options = {}) {
   const { program } = options;
   const command = "cloud-worker.mjs validate";
   const commit = request.commit;
   try {
     let candidate = request;
-    if (options.rerun) {
+    if (options.rerun && request.provider !== "codex") {
       const validated = withRepository(request);
       const { lanes } = validationLanes(validated);
       const attempt = validationAttempt(request, lanes, readLedger(options.home ?? os.homedir()),
@@ -2109,7 +2147,8 @@ export async function validateCommit(request, options = {}) {
         options = { ...options, rerun: false, requestFile: undefined };
       }
     }
-    const result = await validateCommitResult(candidate, options);
+    const result = await (candidate.provider === "codex"
+      ? validateCodexCommit(candidate, options) : validateCommitResult(candidate, options));
     if (program) {
       const lanes = result.lanes ?? [];
       recordRun(program, { id: result.sessionId ? runIdentity("cloud", result.sessionId) : undefined,
@@ -2123,6 +2162,47 @@ export async function validateCommit(request, options = {}) {
       findings: redactedLine(error.message), report: { error: redactedLine(error.message), code: error.code } });
     throw error;
   }
+}
+
+/** The synchronous transport has no polling or routine reservation, but uses the same exact-request receipt. */
+async function validateCodexCommit(request, { launchCodex = startCodex, rerun = false } = {}) {
+  validateValidationRequest(request);
+  if (rerun) throw new Error("Codex cloud validation does not automatically retry a finished request");
+  const repository = verifyRepository(request.worktree, request.repository);
+  const tree = git(request.worktree, ["rev-parse", `${request.commit}^{tree}`]);
+  const subject = { ...request, repository, tree };
+  const digest = sha256(JSON.stringify(subject));
+  const file = validationReceiptPath(request, digest);
+  const { lanes } = validationLanes(subject);
+  const laneKeys = lanes.map(({ command }) => validationCommandKey(command));
+  const identities = { requestDigest: digest, commit: request.commit, tree, laneKeys, environmentId: codexEnvironment(request) };
+  const save = (receipt) => writeAtomic(file, { ...receipt, ...identities });
+  return withValidationReportLock(file, async () => {
+    let receipt = existsSync(file) ? regularJson(file) : null;
+    if (receipt && (receipt.requestDigest !== digest || receipt.provider !== "codex" || receipt.tree !== tree))
+      throw new Error("saved Codex cloud validation receipt differs from the exact request");
+    if (receipt?.validationReport) return receipt.validationReport;
+    if (!receipt) {
+      receipt = await launchCodex({ ...subject, baseCommit: request.commit },
+        validationBrief(subject, null, null, digest), { recordDispatch: save });
+      save(receipt);
+    }
+    if (!receipt.completionConfirmed || receipt.status !== "completed")
+      throw new Error(`Codex cloud validation ${receipt.status}: ${receipt.failureDetail ?? "no completed turn was recorded"}`);
+    let report;
+    try {
+      report = parseValidationResult(receipt.finalMessage, subject, { requestKey: digest, outcomeTransport: MACHINE_OUTCOMES,
+        sessionId: receipt.sessionId });
+      if (!report.provenance || report.verification === "unverified")
+        throw new Error("the final message contained no complete request-bound lane record");
+    } catch (error) {
+      throw new Error(`Codex cloud validation result refused: ${error.message}\n${redactedLine(receipt.finalMessage || "(empty)", true)}`);
+    }
+    const validationReport = { ...report, provider: "codex", environmentId: identities.environmentId, tree,
+      sessionId: receipt.sessionId, wallMs: receipt.wallMs, receipt: file };
+    save({ ...receipt, validationReport });
+    return validationReport;
+  });
 }
 
 async function validateCommitResult(request, options) {

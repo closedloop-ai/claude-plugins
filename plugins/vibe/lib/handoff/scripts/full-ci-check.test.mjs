@@ -146,7 +146,13 @@ test("a Bitbucket pipeline checks the unchanged PR head after main advances", (t
   const gitPath = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
   const bin = path.dirname(path.join(r.worktree, "bin", "bkt"));
   mkdirSync(bin);
-  writeFileSync(path.join(bin, "bkt"), "#!/bin/sh\nprintf '%s\\n' '{\"values\":[]}'\n", { mode: 0o755 });
+  writeFileSync(path.join(bin, "bkt"), `#!/bin/sh
+case "$1 $2" in
+  "auth status") printf '%s\\n' '{"hosts":[{"kind":"cloud","base_url":"https://api.bitbucket.org","key":"fixture"}],"contexts":[{"host":"fixture","name":"fixture","workspace":"example-workspace"}]}' ;;
+  api*) printf '%s\\n' '{"values":[]}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
   const run = spawnSync(process.execPath, [fileURLToPath(new URL("./full-ci-check.mjs", import.meta.url)), "report", "--worktree", r.worktree],
     { encoding: "utf8", env: { ...process.env, PATH: [bin, path.dirname(gitPath)].join(path.delimiter) } });
   assert.equal(run.status, 0, run.stderr);

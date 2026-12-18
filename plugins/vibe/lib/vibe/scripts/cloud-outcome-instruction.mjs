@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pluginInstall, pluginMarketplace } from "../../../shared/plugin-roots.mjs";
-import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
+import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, inlineOutcomeLimit, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
 import { cloudHostCommands, HOST_MODULE, hostToolUnavailable, supportsHostBatches, supportsInterruptedOutput, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
 import { cloudRecipe, e2eRecipe, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { e2eIdentityKeys } from "./cloud-e2e-identity.mjs";
@@ -15,7 +15,10 @@ import { cloudToolModules } from "./cloud-tool-modules.mjs";
 
 const SHA = /^[a-f0-9]{40}$/;
 const installedSource = name => readFileSync(new URL(name, import.meta.url), "utf8");
-const installedHost = () => cloudToolModules([HOST_MODULE], installedSource);
+// The resident probe runs as a separate executable and is staged only for Codex capability requests.
+const hostModules = (request, lanes, read = installedSource) => cloudToolModules(
+  request.provider === "codex" && lanes.some(lane => lane.capabilityProbe)
+    ? [HOST_MODULE, "cloud-resident-probe.mjs"] : [HOST_MODULE], read);
 
 export const REPORTER_MODULE = "cloud-outcome-writer.mjs";
 
@@ -37,6 +40,7 @@ export function outcomeSpec(request,lanes,key,managedHost) {
     probe: lanes.findIndex((l) => l.capabilityProbe),
     frozen: lanes.flatMap((l, i) => (l.cloudFrozen ? [i] : [])),
     artifact:outcomeArtifact(request) ? request.resultArtifact : null,
+    ...(request.provider === "codex" ? { provider: request.provider, tree: request.tree } : {}),
     ...(request.streamMarkers?.length ? { streamMarkers: request.streamMarkers } : {}),
     ...(entries.length ? { identity: Object.fromEntries(entries) } : {}),
   };
@@ -72,8 +76,8 @@ function recordedCommit(home = os.homedir()) {
 }
 
 /** Candidate fetches for portable plans. Callers can verify the exact bytes and choose the embedded copy on skew. */
-export function portableToolSources(request, _lanes, { home, legacyHost = false } = {}) {
-  const files = [...installedHost().keys()];
+export function portableToolSources(request, lanes, { home, legacyHost = false } = {}) {
+  const files = [...hostModules(request, lanes).keys()];
   const commit = request.runtimeTool?.commit ?? commitUnderTest(request, files) ?? recordedCommit(home);
   const host = request.runtimeTool ?? (commit && { commit, ref: commit });
   const reporter = reporterCommit(legacyHost ? { ...request, runtimeTool: undefined } : request, home);
@@ -92,10 +96,13 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
       const verified = inspect(candidate, read => {
         const source = name => read(`${toolingRoot}/lib/vibe/scripts/${name}`);
         const runner = source(HOST_MODULE);
+        if (lanes.some(lane => lane.docker === true) && !/^export const HOST_DOCKER_BOOTSTRAP_PROTOCOL = 1;$/m.test(runner)) {
+          throw new Error('the host cannot apply the validate lane "docker" field');
+        }
         const batch = supportsHostBatches(runner);
         // A split request verifies its own single-lane files before launching.
         if (pinned && requested > 1 && !batch) return { ...candidate, batch };
-        const sources = cloudToolModules([HOST_MODULE], name => name === HOST_MODULE ? runner : source(name));
+        const sources = hostModules(request, lanes, name => name === HOST_MODULE ? runner : source(name));
         if (!pinned && ![...sources].every(([name, bytes]) => bytes === installedSource(name))) return null;
         return { ...candidate, batch, recoverInterrupted: supportsInterruptedOutput(runner), files: [...sources.keys()], sha256: sourceHash(sources.values()) };
       });
@@ -104,7 +111,7 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
       if (pinned) hostToolUnavailable(candidate, `the portable host files could not be read (${redactSecrets(error.message).slice(0, 220)})`);
     }
   }
-  const sources = installedHost();
+  const sources = hostModules(request, lanes);
   const runner = sources.get(HOST_MODULE);
   return { commit: null, batch: supportsHostBatches(runner), recoverInterrupted: supportsInterruptedOutput(runner),
     files: [...sources.keys()], sha256: sourceHash(sources.values()) };
@@ -162,7 +169,7 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
   const recoverInterrupted = host?.recoverInterrupted ?? !host?.commit;
   const batched = batches.length > 1 || batches[0]?.length > 1 ||
     (batches.length > 0 && recoverInterrupted);
-  const files = host?.files ?? [...installedHost().keys()];
+  const files = host?.files ?? [...hostModules(request, lanes).keys()];
   const commit = host?.commit;
   const root = toolingRoot + "/lib/vibe/scripts";
   const dir = "/tmp/vibe-validation-host-" + (key ?? request.commit).slice(0, 16);
@@ -172,8 +179,11 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
   const prepare = commit
     ? `(umask 077 && mkdir -m 700 ${dir} && git fetch --no-tags ${TOOL_REPO} ${host.ref} && git merge-base --is-ancestor ${commit} FETCH_HEAD && git show ${commit}:${root}/${files[0]} > ${target} && ${reads}test "$(cat ${[target, ...modules.map(name => dir + "/" + name)].join(" ")} | sha256sum | cut -c1-64)" = ${host.sha256})`
     : null;
-  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup }) =>
-    ({ name, command, prerequisite, databaseSetup })), install, legacyPath,
+  const codex = request.provider === "codex";
+  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup, ciRuntime, capabilityProbe, docker }) =>
+    ({ name, command, prerequisite, databaseSetup, ...(docker === true ? { docker: true } : {}), ...(codex ? { ciRuntime, capabilityProbe } : {}) })),
+    install: codex && lanes.every(lane => lane.capabilityProbe) ? null : install, legacyPath,
+    ...(codex ? { provider: request.provider, tree: request.tree } : {}),
     ...(batched ? { batches, batchKey: key } : {}) };
   if (prepare) return cloudHostCommands(target, plan, [prepare], { hostSha: commit });
   const packed = packedTools(files, "vibe-validation-host", "/tmp");
@@ -186,14 +196,18 @@ const copyFinalFailures = (label) => `When the reporter's output has a ${label} 
 /** Install the shipped reporter into Git's private state, including application checkouts without Vibe source. */
 export function outcomeInstruction(request, lanes, key, managedHost, compact = null, portable = false, verifiedCommit, desktop = false) {
   const artifact = outcomeArtifact(request) ? request.resultArtifact : null;
-  requireOutcomeCapacity(lanes, artifact);
-  const failures = [
+  requireOutcomeCapacity(lanes, artifact, [], inlineOutcomeLimit(request));
+  const failures = request.provider === "codex" ? [
+    "Copy every reporter output line, including VIBE_OUTCOMES_SHA256 and any diagnostic lines, verbatim into your final answer. If the reporter cannot return a record, give the exact failure instead.",
+  ] : [
     `Copy the reporter's complete result line, including any ${DIAGNOSTIC_LABEL} or ${PUBLICATION_MARKER} suffix. This line is required in your final message and counts toward the 1,800 characters.`,
     "Copy any complete VIBE_TEST_FAILURES line after the result in your final message. It carries the failed test names, assertions and counts.",
   ];
   // The managed host's failed Chromium preflight reaches the lane result the same way (session cse_0197q288AogeAdHPSVDTnXAd had empty tails).
-  if (lanes.some((lane) => lane.capabilityProbe)) failures.push(copyFinalFailures(FAILURES_LABEL));
-  else if ((managedHost || portable) && !compact) failures.push(copyFinalFailures(LANE_FAILURES_LABEL));
+  if (request.provider !== "codex") {
+    if (lanes.some((lane) => lane.capabilityProbe)) failures.push(copyFinalFailures(FAILURES_LABEL));
+    else if ((managedHost || portable) && !compact) failures.push(copyFinalFailures(LANE_FAILURES_LABEL));
+  }
   if (managedHost && !compact) return [
     'The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Keep the private lane JSON fields "tail" and "diagnosis" with bounded redacted output for failures. The reporter alone selects and redacts diagnostic excerpts for the outcome.',
     artifact

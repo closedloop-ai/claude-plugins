@@ -8,6 +8,7 @@ const MARKER = "VIBE_OUTCOMES_V1 ";
 export const OUTCOMES_MARKER = MARKER.trim();
 const LIMIT = 400;
 export const OUTCOME_LOG_LIMIT = LIMIT;
+export const inlineOutcomeLimit = (request) => request.provider === "codex" ? 1200 : LIMIT;
 const HEX = /^[a-f0-9]{64}$/;
 const DIRECTORY = /^\/tmp\/vibe-lane-results-([a-zA-Z0-9]{6})$/;
 const REQUIRED_CHECKS = [
@@ -62,24 +63,24 @@ const fail = (reason) => {
   throw new Error("cloud validation outcome " + reason);
 };
 export const outcomeTransportBytes = (count) => MARKER.length + 4 * Math.ceil((HEADER + LANE * count) / 3);
-export const logLaneCapacity = () => Math.floor((3 * Math.floor((LIMIT - MARKER.length) / 4) - HEADER) / LANE);
+export const logLaneCapacity = (limit = LIMIT) => Math.floor((3 * Math.floor((limit - MARKER.length) / 4) - HEADER) / LANE);
 /**
  * Refuse before dispatch when the resolved lanes (an array of lane objects, or a count), including prerequisite lanes
  * validate adds itself, cannot fit the
  * log. The refusal names the resolved count and the caller lanes that would fit, so the advice matches the budget.
  */
-export function requireOutcomeCapacity(lanes, artifact, added = []) {
+export function requireOutcomeCapacity(lanes, artifact, added = [], limit = LIMIT) {
   // Resolved lane objects carry their own prerequisite flags; a bare count names none.
   const count = Array.isArray(lanes) ? lanes.length : lanes;
   if (Array.isArray(lanes)) added = lanes.filter((lane) => lane?.prerequisite === true).map((lane) => lane.name);
-  if (artifact || outcomeTransportBytes(count) <= LIMIT) return;
-  const capacity = logLaneCapacity(), room = capacity - added.length;
+  if (artifact || outcomeTransportBytes(count) <= limit) return;
+  const capacity = logLaneCapacity(limit), room = capacity - added.length;
   fail(
-    `would exceed the private log limit of ${LIMIT} characters before dispatch: the request resolves to ${count} lanes` +
+    `would exceed the private log limit of ${limit} characters before dispatch: the request resolves to ${count} lanes` +
       (added.length ? `, including ${added.length} prerequisite lane${added.length === 1 ? "" : "s"} validate adds (${added.join(", ")})` : "") +
       `, and the log holds at most ${capacity}; ` +
       (room > 0 ? `send at most ${room} caller lane${room === 1 ? "" : "s"} per request or ` : "") +
-      "authorize a validation-outcomes resultArtifact",
+      (limit === LIMIT ? "authorize a validation-outcomes resultArtifact" : "submit a smaller inline validation request"),
   );
 }
 function streamHash(receipt) {
@@ -619,7 +620,7 @@ export function encodeOutcomes({ key, commit, host, repository, directory, lanes
   return bytes.toString("base64");
 }
 /** Decode only fixed-width machine output. Per-session paths and lane names derive from the trusted request and a validated locator. */
-export function decodeOutcomes(encoded, { key, commit, repository, names, probe, frozen = [], combined = [] }) {
+export function decodeOutcomes(encoded, { key, commit, tree, repository, names, probe, frozen = [], combined = [] }) {
   if (
     typeof encoded !== "string" ||
     !names.length ||
@@ -718,12 +719,19 @@ export function decodeOutcomes(encoded, { key, commit, repository, names, probe,
   });
   return {
     commit,
-    provenance: { host: "sha256-" + host, remote: "true", origin: "https://github.com/" + repository, commit },
+    provenance: { host: "sha256-" + host, remote: "true", origin: "https://github.com/" + repository, commit,
+      ...(tree ? { gitTree: tree } : {}) },
     status: [],
     lanes,
   };
 }
 export const outcomeLine = (encoded) => MARKER + encoded;
+const CHECKSUM_MARKER = "VIBE_OUTCOMES_SHA256 ";
+
+/** Bind the transport's final message to the inline outcome bytes and their requested tree. */
+export function inlineOutcomeChecksum(encoded, tree) {
+  return CHECKSUM_MARKER + createHash("sha256").update(tree + "\n" + encoded).digest("hex");
+}
 
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -809,10 +817,10 @@ export function inlineOutcomeRecords(log, laneCount) {
   return outcomeRecords(log, OUTCOMES_MARKER).filter((record) => record.length === size);
 }
 
-function inlineOutcome(log, context) {
+function inlineOutcome(log, context, limit = LIMIT) {
   const records = inlineOutcomeRecords(log, context?.names?.length ?? 0);
   if (!records.length) return null;
-  if (records.length !== 1 || MARKER.length + records[0].length > LIMIT) fail("has conflicting or oversized inline evidence");
+  if (records.length !== 1 || MARKER.length + records[0].length > limit) fail("has conflicting or oversized inline evidence");
   return records[0];
 }
 
@@ -857,8 +865,13 @@ export function readOutcomeReport(log, request, context, artifactReader) {
     return { ...decodeOutcomes(encoded, context), diagnostics: boundedDiagnostics(stored.diagnostics), failureWindows: boundedFailureWindows(stored.diagnostics),
       testFailures: boundedTestFailures(stored.testFailures), playwrightReports: boundedPlaywrightReports(stored.playwrightReports), streams: stored.streams, stop: stored.stop, artifact };
   } else {
-    encoded = inlineOutcome(log, context);
+    encoded = inlineOutcome(log, context, inlineOutcomeLimit(request));
     if (!encoded) return null;
+    if (request.provider === "codex") {
+      const checksums = log.split(/\r?\n/).map(line => line.trim()).filter(line => line.startsWith(CHECKSUM_MARKER));
+      if (!/^[a-f0-9]{40}$/.test(context.tree ?? "") || checksums.length !== 1 ||
+          checksums[0] !== inlineOutcomeChecksum(encoded, context.tree)) fail("inline outcome checksum or tree differs");
+    }
   }
   return { ...decodeOutcomes(encoded, context), diagnostics: readDiagnosticLine(log, encoded),
     testFailures: readInlineTestFailures(log, encoded), failureWindows: readInlineFailureWindows(log, encoded) };

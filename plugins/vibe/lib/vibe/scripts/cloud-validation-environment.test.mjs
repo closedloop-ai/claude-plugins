@@ -5,11 +5,13 @@ import path from "node:path";
 import test from "node:test";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { admitCloudEnvironment, cloudHostArgvAdvisories, cloudHostInstruction, confirmCloudEnvironment, describeCloudLanes, verifyCloudHostProtocol } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-environment.mjs";
+import { directValidationLanes } from "./cloud-check-command.mjs";
 import { runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { validateCommit, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
 import { ledgerPath, NO_EXECUTOR, readLedger } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-routines.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
 import { encodeOutcomes, outcomeLine } from "./cloud-outcome-artifact.mjs";
+import { readHostPlan } from "./cloud-outcome-test-fixture.mjs";
 
 installPnpmHelpFixture();
 
@@ -59,11 +61,39 @@ test("declared host protocols admit current tooling and each missing marker has 
   }
 });
 
+test("an ordinary Docker request declares bootstrap and preserves the managed plan field", () => {
+  const lane = { name: "integration", command: "node integration-check.mjs", docker: true };
+  const options = { readCommitted: () => { throw new Error("missing fixture"); } };
+  const direct = directValidationLanes({ lanes: [lane] }, options);
+  assert.deepEqual(describeCloudLanes(direct)[0].prerequisites.capabilities, ["dockerBootstrap"]);
+  const brief = cloudHostInstruction({ tool: TOOL, affected: [] }, { lanes: direct, commit: TOOL.commit });
+  assert.equal(readHostPlan(brief).lanes[0].docker, true);
+  const classified = describeCloudLanes([
+    { name: "web", command: "pnpm e2e:containerized", cloudE2E: "web wrapper" },
+    { name: "container", command: "pnpm docker:ensure", containerPnpm: true },
+    { name: "desktop", command: "pnpm --dir apps/desktop test:e2e", cloudE2E: "desktop wrapper" },
+  ]);
+  assert.deepEqual(classified.map(item => item.prerequisites.capabilities.filter(name => ["dockerBootstrap", "display"].includes(name))),
+    [["dockerBootstrap"], ["dockerBootstrap"], ["display"]]);
+});
+
+test("an undeclared Docker command or committed script names the request field", () => {
+  const committed = {
+    "package.json": JSON.stringify({ scripts: { integration: "docker compose up -d" } }),
+    "scripts/integration.mjs": 'execFileSync("docker", ["compose", "up"])',
+  };
+  const options = { readCommitted: file => committed[file] };
+  for (const command of ["docker info", "pnpm integration", "node scripts/integration.mjs"]) {
+    assert.throws(() => directValidationLanes({ lanes: [{ name: "integration", command }] }, options),
+      { code: "CLOUD_DOCKER_REQUIRED", message: /"docker": true/ });
+  }
+});
+
 test("current managed tooling checkpoints a one-lane request", () => {
   const lane = { name: "unit", command: "node --test unit.mjs" };
   const brief = cloudHostInstruction({ tool: TOOL, affected: [], recoverInterrupted: true },
     { lanes: [lane], commit: TOOL.commit });
-  assert.match(brief, /"batches":\[\[0\]\]/);
+  assert.deepEqual(readHostPlan(brief).batches, [[0]]);
   assert.match(brief, /cloud-host-lifecycle\.mjs/);
   assert.match(brief, /file-tail\.mjs/);
   assert.match(brief, /report-interrupted/);
@@ -366,8 +396,10 @@ test("ISS-15038 the host runs an API test lane with the CI step's environment an
   const run = (command, args, options) => { calls.push({ command, args, env: options.env }); return { exitCode: 0, stdoutTail: "", stderrTail: "" }; };
   const lanes = describeCloudLanes([{ name: "api", command: API_COMMAND }, { name: "web", command: "pnpm --filter app test" }]);
   const instructions = cloudHostInstruction({ tool: TOOL, affected: lanes.map((l) => ({ name: l.name, ...l.prerequisites })) }, { lanes, commit: TOOL.commit });
-  assert.match(instructions, /"name":"api","command":"pnpm --filter api test",[^}]*"apiTest":true/);
-  assert.match(instructions, /"name":"web","command":"pnpm --filter app test",[^}]*"apiTest":false/);
+  assert.deepEqual(readHostPlan(instructions).lanes.map(({ name, command, apiTest }) => ({ name, command, apiTest })), [
+    { name: "api", command: API_COMMAND, apiTest: true },
+    { name: "web", command: "pnpm --filter app test", apiTest: false },
+  ]);
   const plan = { lanes: [{ name: "api", command: API_COMMAND, apiTest: true }, { name: "web", command: "pnpm --filter app test", apiTest: false }] };
   const work = path.join(f.root, "work");
   mkdirSync(work);
@@ -390,12 +422,12 @@ test("a pinned host without CI runtime support still receives the API test envir
     tool: TOOL, affected, ...verifyCloudHostProtocol(TOOL, lanes, { read: () => host }),
   }, { lanes, commit: TOOL.commit });
 
-  const legacy = brief("");
-  assert.match(legacy, /"apiTest":true/);
-  assert.doesNotMatch(legacy, /"ciRuntime":/);
-  const current = brief("export const HOST_CI_RUNTIME_PROTOCOL = 1;");
-  assert.match(current, /"apiTest":false/);
-  assert.match(current, /"ciRuntime":/);
+  const [legacy] = readHostPlan(brief("")).lanes;
+  assert.equal(legacy.apiTest, true);
+  assert.equal(Object.hasOwn(legacy, "ciRuntime"), false);
+  const [current] = readHostPlan(brief("export const HOST_CI_RUNTIME_PROTOCOL = 1;")).lanes;
+  assert.equal(current.apiTest, false);
+  assert.deepEqual(current.ciRuntime, lane.ciRuntime);
 });
 
 test("ISS-15038 only a setup lane receives the Claude cloud marker, so the repository bootstrap knows where it runs", (t) => {
@@ -442,7 +474,7 @@ test("both control filters and the pkgs-a group consume the measured namespace c
     assert.ok(lanes[0].prerequisites.capabilities.includes("controlNamespace"));
     assert.ok(lanes[0].prerequisites.capabilities.includes("controlPortPairs"));
     const instructions=cloudHostInstruction({tool:TOOL,affected:lanes.map(l=>({name:l.name,...l.prerequisites}))},{lanes,commit:TOOL.commit});
-    assert.match(instructions,/"isolateControlPorts":true/);
+    assert.equal(readHostPlan(instructions).isolateControlPorts, true);
   }
 });
 

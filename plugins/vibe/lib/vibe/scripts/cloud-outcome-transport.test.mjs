@@ -19,11 +19,10 @@ const subject = {
   lanes: specs,
 };
 test("an inline receipt preserves all five failed test names and their assertions", async () => {
-  const { encodeOutcomes, inlineTestFailureLine, outcomeLine } = await import("./cloud-outcome-artifact.mjs");
+  const { inlineTestFailureLine, outcomeLine } = await import("./cloud-outcome-artifact.mjs");
+  const { machineTestOutcomes } = await import("./cloud-outcome-test-fixture.mjs");
   const request = { ...subject, lanes: specs.slice(0, 1) };
-  const key = createHash("sha256").update(JSON.stringify(request)).digest("hex");
-  const encoded = encodeOutcomes({ key, commit, repository: request.repository, host: "worker",
-    directory: "/tmp/vibe-lane-results-abc123", lanes: [{ exitCode: 1 }] });
+  const encoded = machineTestOutcomes(request, [1]);
   const failures = Array.from({ length: 5 }, (_, index) => ({
     test: `workspace/checks/publish-evidence.test.mjs > publishing exact source evidence for fixture ${index}`,
     error: `AssertionError [ERR_ASSERTION]: expected the bound report to name fixture ${index} and retain the complete measured failure output`,

@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { git, gitEnv, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { actorNetworkEnvironment, canonicalGitTimestamp, cloudHostEnvironment, laneGroupSpawn, pinnedPnpmVersion, probeCloudHostRuntime, runLaneGroup, prepareHostChromium, reserveCloudPorts, runCloudHostPlan, hostFailureLine, hostLanesLine, hostPhaseLanes, hostResultLines, hostTimeLine, mergeHostPhases, runHostReporter, validationHostActor, writeHostRunFiles } from "./cloud-validation-host.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
+import { readHostPlan } from "./cloud-outcome-test-fixture.mjs";
 import { cloudToolModules } from "./cloud-tool-modules.mjs";
 
 installPnpmHelpFixture();
@@ -344,6 +345,35 @@ function fixture(t) {
   mkdirSync(directory);
   return { checkout, directory };
 }
+
+test("a Docker lane starts the shared daemon bootstrap before its command", (t) => {
+  const calls = [];
+  const results = runCloudHostPlan({ ...fixture(t), uid: 1000, gid: 1000,
+    lanes: [{ name: "compose", command: "node compose-check.mjs", docker: true },
+      { name: "plain", command: "node ordinary-check.mjs" }],
+    run(program, args, options) { calls.push({ program, args, uid: options.uid }); return PASS; },
+  });
+  assert.deepEqual(results.map(({ exitCode }) => exitCode), [0, 0]);
+  assert.deepEqual(calls.map(({ program }) => program), ["bash", "node", "node"]);
+  assert.match(calls[0].args[1], /for driver in default vfs/);
+  assert.equal(calls[1].uid, 1000);
+  assert.deepEqual(calls[1].args, ["compose-check.mjs"]);
+});
+
+test("a daemon connection failure names the validate lane Docker field", (t) => {
+  for (const stderrTail of [
+    "failed to connect to the docker API at unix:///var/run/docker.sock: no such file or directory",
+    "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+  ]) {
+    const [result] = runCloudHostPlan({ ...fixture(t), uid: 1000, gid: 1000,
+      lanes: [{ name: "integration", command: "node integration-check.mjs" }],
+      run() { return { ...FAIL, stderrTail }; },
+    });
+    assert.match(result.diagnosis, /CLOUD_DOCKER_REQUIRED: lane integration.*"docker": true/);
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.stderrTail, stderrTail);
+  }
+});
 
 test("ISS-14476 reserves ten disjoint cloud ranges, refuses exhaustion, and reuses exact released leases", async (t) => {
   const { directory } = fixture(t);
@@ -884,7 +914,7 @@ test("AC-101 a root pnpm fetch that does not report the pinned version stops set
 });
 
 const HOST_NETWORK_FIXTURE = { NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt", SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
-  NODE_USE_SYSTEM_CA: "1", HTTPS_PROXY: "http://user:token@proxy.internal:3128", NO_PROXY: "localhost,127.0.0.1" };
+  NODE_USE_SYSTEM_CA: "1", NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: "http://user:token@proxy.internal:3128", NO_PROXY: "localhost,127.0.0.1" };
 
 test("AC-101 ISS-14874 AC-10 root setup keeps the host's own CA and proxy settings for its registry fetches, and the actor gets them with proxy URLs stripped of credentials (r18)", (t) => {
   const f = fixture(t);
@@ -1141,12 +1171,8 @@ test("ISS-14799 the managed brief's reporter publishes one exact file from a sha
     const brief = cloudHostInstruction({ tool, affected: [] }, {
       lanes, commit, reporter: hostReporter(request, lanes, key),
     });
-    const command = brief.split("\n").find((line) => /^node \.git\/[^ ]+ '\{/.test(line));
-    assert.ok(command, "the managed brief has a shell-quoted reporter plan");
-    // Let the shell parse exactly the arguments the brief hands to Node, without running host provisioning.
-    const parsed = spawnSync("bash", ["-c", 'node() { printf "%s" "$2"; }; ' + command], { encoding: "utf8" });
-    assert.equal(parsed.status, 0, parsed.stderr);
-    const plan = JSON.parse(parsed.stdout);
+    const plan = readHostPlan(brief);
+    assert.ok(plan.reporter, "the readable host plan carries the pinned reporter");
     return runHostReporter(worktree, plan, directory, (binary, args, options) => spawnSync(binary, args, {
       ...options, env: { ...gitEnv(f.home), CLAUDE_CODE_REMOTE: "true", GIT_SSH_VARIANT: "simple",
         GIT_SSH_COMMAND: ".git/fixture-upload-pack" },

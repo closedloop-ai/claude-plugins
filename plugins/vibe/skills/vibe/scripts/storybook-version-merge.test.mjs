@@ -39,7 +39,8 @@ test("a Storybook release conflict preserves main's split history and inserts on
     session: { [VERSION_FILE]: pkg("20.1.0"), [HISTORY]: history(sessionEntry, baseEntry) },
     main: { [VERSION_FILE]: pkg("21.0.0"), [HISTORY]: importLine + currentHistory([mainEntry]), [older]: archived },
   });
-  assert.equal(merge.result().status, 0);
+  const result = merge.result();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(readFileSync(path.join(merge.checkout, HISTORY), "utf8"),
     importLine + currentHistory([entry("21.1.0", "session"), mainEntry]));
   assert.equal(readFileSync(path.join(merge.checkout, older), "utf8"), archived);

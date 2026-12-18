@@ -890,8 +890,8 @@ const result = withStableSource(worktree, (source) => {
     const excluded = [...localFixTickets.keys()].map((file) => `:(exclude)${file}`);
     return buildInventoryBundle({
       worktree,
-      diffText: git(["diff", "--no-color", "--unified=0", "-M", baseCommit, "--", ".",
-        ...(planPrefix ? [`:(exclude)${planPrefix.slice(0, -1)}`] : []), ...excluded]),
+      diffText: (timeoutMs) => git(["diff", "--no-color", "--unified=0", "-M", baseCommit, "--", ".",
+        ...(planPrefix ? [`:(exclude)${planPrefix.slice(0, -1)}`] : []), ...excluded], timeoutMs),
       backendFiles: backendFiles.map((file) => file.path),
       record,
       readHead: readWorktreeFile,

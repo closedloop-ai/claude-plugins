@@ -9,8 +9,8 @@ import test, { after } from 'node:test';
 import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, retryValidationLaunch, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
-import { machineTestReport, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
-import { encodeOutcomes, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
+import { machineTestReport, readHostPlan, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
+import { diagnosticLine, encodeOutcomes, inlineOutcomeChecksum, outcomeLine, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
 import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
 import { runCloudHostPlan } from './cloud-validation-host.mjs';
@@ -593,6 +593,7 @@ for (const batch of [true, false]) {
     assert.equal(result.passed, true);
     assert.equal(result.hostSha, tool.commit);
     assert.equal(started, batch ? 1 : 2);
+    const executed = [];
     for (const brief of briefs) {
       const install = brief.split('\n').find(line => line.startsWith('(umask') && line.includes('cloud-validation-host.mjs'));
       assert.ok(install.includes(`git fetch --no-tags https://github.com/closedloop-ai/claude-plugins.git ${tool.ref}`));
@@ -603,14 +604,16 @@ for (const batch of [true, false]) {
         'cloud-host-lifecycle.mjs', 'workflow-lane-definitions.mjs'];
       const hash = sha256(suppliedHost + modules.map(name => readFileSync(new URL(name, import.meta.url), 'utf8')).join(''));
       assert.ok(install.includes(hash), 'remote verifies the pinned bytes');
-      for (const lane of request.lanes) {
-        const inPlan = brief.split(JSON.stringify(lane.command)).length - 1;
-        const repeated = brief.includes(`- ${lane.name}: ${lane.command}`);
-        assert.ok(inPlan <= 1 && !repeated, 'the pinned plan is the only transport of each lane command');
+      const plan = readHostPlan(brief);
+      for (const { name, command } of plan.lanes) {
+        executed.push({ name, command });
+        assert.ok(brief.split('\n').includes(`- ${name}: ${command}`), 'the brief shows the command before running it');
       }
-      assert.equal(brief.includes('"batches":'), batch);
+      assert.equal(Object.hasOwn(plan, "batches"), batch);
       if (batch) assert.match(brief, new RegExp(`CLOUD_HOST_BATCH_UNAVAILABLE: hostSha=${tool.commit} exit=78`));
     }
+    assert.deepEqual(executed, request.lanes.map(({ name, command }) => ({ name, command })),
+      'each requested command is executed once from the pinned plans');
     for (const attempt of result.attempts ?? [result]) {
       assert.equal(JSON.parse(readFileSync(attempt.receipt, 'utf8')).hostSha, tool.commit);
     }
@@ -956,12 +959,85 @@ test('ISS-14355 result branch is a one-file direct child with the recorded full-
   assert.equal(read.commit, commit);
 });
 
-test('validate refuses Codex, a short commit and a lane with shell control before starting anything', () => {
-  assert.throws(() => validateValidationRequest({ ...validationRequest(), provider: 'codex' }), /Codex Cloud returns no task report/);
+test('validate refuses an unconfigured provider, a short commit and a lane with shell control before starting anything', () => {
+  assert.throws(() => validateValidationRequest({ ...validationRequest(), provider: 'codex' }), /Set "codexEnvironment" to the full/);
   assert.throws(() => validateValidationRequest({ ...validationRequest(), commit: COMMIT.slice(0, 12) }), /full 40-character commit/);
   assert.throws(() => validateValidationRequest({ ...validationRequest(), lanes: [{ name: 'node', command: 'node --test a.mjs; git push' }] }), /without shell control/);
   assert.throws(() => validateValidationRequest({ ...validationRequest(), lanes: [{ name: 'checkout', command: 'git checkout main' }] }), /documented check entry point/);
   assert.doesNotThrow(() => validationBrief(validationRequest()));
+});
+
+function codexValidation(t, lanes = [{ name: 'syntax', command: 'node --check fixture.mjs' }]) {
+  const worktree = checkout(t);
+  git(worktree, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--allow-empty', '-qm', 'validation subject'], homeOf(worktree));
+  const commit = git(worktree, ['rev-parse', 'HEAD'], homeOf(worktree));
+  const tree = git(worktree, ['rev-parse', 'HEAD^{tree}'], homeOf(worktree));
+  const codexEnvironment = '01234567-89ab-cdef-0123-456789abcdef~asenvcfg_fixture';
+  const request = { ...validationRequest(worktree), provider: 'codex', model: 'fixture', codexEnvironment, commit, lanes };
+  const stream = { bytes: 0, sha256: sha256('') };
+  const record = (identity = {}) => encodeOutcomes({
+    key: sha256(JSON.stringify({ ...request, tree })), commit, repository: request.repository, host: 'fixture',
+    directory: '/tmp/vibe-lane-results-abc123', lanes: lanes.map((_, index) => (
+      { exitCode: index === 0 ? 1 : 0, privateStreams: { stdout: stream, stderr: stream } }
+    )),
+    ...identity,
+  });
+  const receipt = finalMessage => ({ provider: 'codex', status: 'completed', completionConfirmed: true,
+    sessionId: 'codex-turn', wallMs: 1500, finalMessage });
+  return { request, commit, tree, codexEnvironment, record, receipt };
+}
+
+test('ISS-16118 Codex validation keeps verified lane results on the requested checkout', async (t) => {
+  const lanes = ['syntax', 'contracts', 'release'].map(name => ({ name, command: `node --check ${name}.mjs` }));
+  const { request, commit, tree, codexEnvironment, record, receipt } = codexValidation(t, lanes);
+  const encoded = record();
+  const detail = diagnosticLine({ lane0: ['', 'SyntaxError: unexpected end of input'] }, 1200, { attached: true });
+  const finalMessage = `${outcomeLine(encoded)} ${detail}\n${inlineOutcomeChecksum(encoded, tree)}`;
+  let launches = 0;
+  const validate = () => validateCommit(request, { launchCodex: async (launch, brief, { recordDispatch }) => {
+    launches++;
+    assert.equal(launch.codexEnvironment, codexEnvironment);
+    assert.equal(launch.baseCommit, commit);
+    assert.match(brief, /export NODE_USE_ENV_PROXY=1/);
+    assert.match(brief, /git clone --quiet --no-hardlinks --no-checkout/);
+    assert.match(brief, /temporary storage for dependency installation/);
+    assert.ok(brief.includes(`git rev-parse HEAD^{tree} to print ${tree}`));
+    assert.match(brief, /VIBE_OUTCOMES_SHA256/);
+    recordDispatch({ provider: 'codex', status: 'running', sessionId: 'codex-turn' });
+    return receipt(finalMessage);
+  } });
+  const report = await validate();
+  assert.equal(report.provenance.gitTree, tree);
+  assert.equal(report.commit, commit);
+  assert.equal(report.environmentId, codexEnvironment);
+  assert.equal(report.passed, false);
+  assert.equal(report.lanes[0].name, 'syntax');
+  assert.equal(report.lanes[0].exitCode, 1);
+  assert.equal(report.lanes[0].stderrTail, 'SyntaxError: unexpected end of input');
+  assert.deepEqual(report.lanes.map(lane => [lane.name, lane.exitCode]), [['syntax', 1], ['contracts', 0], ['release', 0]]);
+  assert.deepEqual(await validate(), report);
+  assert.equal(launches, 1);
+});
+
+test('ISS-16118 Codex validation refuses wrong or missing final evidence without retrying', async (t) => {
+  for (const scenario of ['wrong commit', 'wrong tree', 'bad checksum', 'environment refusal']) {
+    const { request, tree, record, receipt } = codexValidation(t);
+    const encoded = scenario === 'wrong commit' ? record({ commit: OTHER_COMMIT }) : record();
+    const checksum = inlineOutcomeChecksum(encoded, scenario === 'wrong tree' ? 'f'.repeat(40) : tree);
+    const finalMessage = scenario === 'environment refusal' ? 'error: fixture service refused port 5432'
+      : `${outcomeLine(encoded)}${scenario === 'bad checksum' ? '' : `\n${checksum}`}`;
+    const expected = scenario === 'environment refusal' ? /fixture service refused port 5432/
+      : scenario === 'wrong commit' ? /result refused/ : /checksum or tree differs/;
+    let launches = 0;
+    const validate = () => validateCommit(request, { launchCodex: async () => {
+      launches++;
+      return receipt(finalMessage);
+    } });
+    await assert.rejects(validate(), expected);
+    await assert.rejects(validate(), expected);
+    assert.equal(launches, 1, scenario);
+  }
 });
 
 test('ISS-14374 cloud validation resolves named CI lanes from the immutable workflow instead of accepting caller shell', (t) => {
@@ -1050,7 +1126,10 @@ test('implementation dispatch shares the resolved default branch between the bri
     repository: 'closedloop-ai/claude-plugins', codexEnvironment: '01234567-89ab-cdef-0123-456789abcdef~asenvcfg_fixture',
   };
   const record = { summary: 'x', branch: 'vibe/x', operator: { name: 'Test Operator', email: 'operator@example.test' } };
-  assert.match(generateBrief(request, record), /Base: master\./);
+  const claudeBrief = generateBrief(request, record);
+  assert.match(claudeBrief, /Base: master\./);
+  assert.doesNotMatch(claudeBrief, /NODE_USE_ENV_PROXY/);
+  assert.match(generateBrief({ ...request, provider: 'codex', model: 'gpt-6-sol' }, record), /export NODE_USE_ENV_PROXY=1/);
   const calls = [];
   let recorded;
   const home = mkdtempSync(path.join(tmpdir(), 'cloud-dispatch-home-'));
@@ -1903,6 +1982,76 @@ test('ISS-14116 a RemoteTrigger read that times out locally is retried with a lo
   assert.throws(() => remoteTrigger('get_run_log', { session_id: 'session_v' }, { run: () => { always += 1; return timedOut(); }, pause: () => {} }),
     (error) => error.code === CloudCallError.Timeout);
   assert.equal(always, 3, 'the retry is bounded');
+});
+
+const cleanHelperExit = () => ({ status: 0, stderr: '', stdout: JSON.stringify({
+  type: 'result', subtype: 'success', is_error: false, result: 'Finished',
+}) });
+
+test('a clean helper exit retries the update and keeps the failed stream', (t) => {
+  const home = fixtureHome(t);
+  const failed = cleanHelperExit();
+  const pauses = [];
+  const answers = [failed, toolStream('update', 'HTTP 200\n{"trigger":{"id":"routine_v"}}')()];
+  let result;
+  assert.doesNotThrow(() => {
+    result = remoteTrigger('update', {}, { home, retryTimeouts: false, run: () => answers.shift(), pause: ms => pauses.push(ms) });
+  });
+  assert.deepEqual(result, { trigger: { id: 'routine_v' } });
+  assert.deepEqual(pauses, [5000]);
+  const dir = path.join(home, '.codex', 'vibe', 'cloud', 'trigger-streams');
+  const [stream, ...rest] = readdirSync(dir);
+  assert.deepEqual(rest, []);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, stream), 'utf8')).lines, [failed.stdout]);
+});
+
+test('exhausted update retries name the last helper stream', (t) => {
+  const home = fixtureHome(t);
+  const pauses = [];
+  let calls = 0;
+  assert.throws(() => remoteTrigger('update', {}, {
+    home, pause: ms => pauses.push(ms), run: () => ({
+      ...cleanHelperExit(), stderr: `attempt ${++calls}`,
+    }),
+  }), error => {
+    assert.equal(error.code, 'CLOUD_REMOTE_TRIGGER_NO_TOOL_CALL');
+    assert.match(error.message, /never called the tool.*nothing reached the routine service/);
+    const saved = /\[stream kept at (.+)\]/.exec(error.message)?.[1];
+    assert.equal(JSON.parse(readFileSync(saved, 'utf8')).stderr, 'attempt 3');
+    return true;
+  });
+  assert.equal(calls, 3);
+  assert.deepEqual(pauses, [5000, 15000]);
+});
+
+test('a clean helper exit keeps the create stream without retrying', (t) => {
+  const home = fixtureHome(t);
+  const intent = 'recorded-intent';
+  const ledger = ledgerPath(home);
+  mkdirSync(path.dirname(ledger), { recursive: true });
+  writeFileSync(ledger, JSON.stringify({ ...readLedger(home), intents: [{ token: intent }] }));
+  const failed = cleanHelperExit();
+  let calls = 0;
+  assert.throws(() => remoteTrigger('create', {}, {
+    home, intent, run: () => { calls += 1; return failed; }, pause: () => assert.fail('retried create'),
+  }), error => {
+    assert.equal(error.code, 'CLOUD_REMOTE_TRIGGER_NO_TOOL_CALL');
+    const saved = /\[stream kept at (.+)\]/.exec(error.message)?.[1];
+    assert.deepEqual(JSON.parse(readFileSync(saved, 'utf8')).lines, [failed.stdout]);
+    return true;
+  });
+  assert.equal(calls, 1);
+});
+
+test('two executed routine calls are refused as an unexpected action', (t) => {
+  const first = toolStream('update', 'HTTP 200\n{}')();
+  const stream = [first.stdout, first.stdout.replaceAll('tool_1', 'tool_2'), cleanHelperExit().stdout].join('\n');
+  let calls = 0;
+  assert.throws(() => remoteTrigger('update', {}, {
+    home: fixtureHome(t), run: () => { calls += 1; return { ...first, stdout: stream }; },
+    pause: () => assert.fail('retried a helper with two executed calls'),
+  }), { code: 'CLOUD_REMOTE_TRIGGER_MULTIPLE_CALLS', message: /called an unexpected action/ });
+  assert.equal(calls, 1);
 });
 
 /** Capture the timeout and serialized tool input at the validation transport boundary. */

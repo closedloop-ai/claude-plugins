@@ -182,7 +182,7 @@ export function describeCloudLanes(lanes, { read, commit } = {}) {
     else if (lane.cloudE2E) capabilities.push("display");
     const needsEnv = ordinary && !lane.databaseSetup && commands.some((command) => API_TEST?.test(command));
     if (needsEnv || lane.ciRuntime) capabilities.push("nonRoot");
-    if (lane.ciRuntime?.services) capabilities.push("dockerBootstrap");
+    if (lane.docker === true || lane.ciRuntime?.services) capabilities.push("dockerBootstrap");
     return { ...lane, prerequisites: { packages: ordinary ? packages : [], capabilities: [...new Set(capabilities)],
       env: needsEnv ? { kind: "api-test" } : null } };
   });
@@ -287,7 +287,7 @@ export function cloudHostArgvAdvisories(lanes, { managed = false, bootstrap } = 
     if (lane.workflow || lane.cloudFrozen || lane.capabilityProbe || lane.mainSync ||
         (web && (isManagedWebLane(lane) || lane.containerPnpm))) return [];
     try {
-      routeArgv(lane.command, managed ? bootstrap : undefined, lane.name);
+      routeArgv(lane.command, managed ? bootstrap : undefined, lane.name, lane.docker === true);
       return [];
     } catch (error) {
       if (error.code !== "CLOUD_HOST_ARGV") throw error;
@@ -369,6 +369,9 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
   const modules = [...sources.keys()].slice(1);
   const host = sources.get(HOST_MODULE);
   const protocol = name => new RegExp(`^export const ${name} = 1;`, "m").test(host);
+  if (lanes.some(lane => lane.docker === true) && !protocol("HOST_DOCKER_BOOTSTRAP_PROTOCOL")) {
+    fail('the host cannot apply the validate lane "docker" field');
+  }
   const batch = supportsHostBatches(host);
   const recoverInterrupted = supportsInterruptedOutput(host);
   const managedReporter = protocol("HOST_MACHINE_OUTCOME_PROTOCOL");
@@ -429,6 +432,7 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRun
     commit,
     lanes: lanes.map((lane) => ({ name: lane.name, command: lane.command, prerequisite: lane.prerequisite === true,
       ...(lane.databaseSetup ? { databaseSetup: lane.databaseSetup } : {}),
+      ...(lane.docker === true ? { docker: true } : {}),
       ...(lane.ciRuntime && ciRuntime ? { ciRuntime: lane.ciRuntime } : {}),
       ...(managedWeb && (lane.containerPnpm || isManagedWebLane(lane)) ? { container: true } : {}),
       browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), apiTest: !(lane.ciRuntime && ciRuntime) && affected.some(({ name, env }) => name === lane.name && env?.kind === "api-test") })),

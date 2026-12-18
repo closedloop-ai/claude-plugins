@@ -35,7 +35,7 @@ export async function retryRemoteAdmission(execute, { sleep = delay, notify = ()
   for (const ms of backoff) {
     const run = await execute();
     if (run.status !== 75 || run.retryable === false) return run;
-    notify({ result: "not-started", reason: "busy fleet slot", retryInMs: ms });
+    await notify({ result: "not-started", reason: "busy fleet slot", retryInMs: ms });
     await sleep(ms);
   }
   return execute();
