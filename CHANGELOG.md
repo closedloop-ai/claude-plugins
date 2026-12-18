@@ -11,7 +11,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.195 is abou
 #### Fixed
 
 - ISS-16139: Run per-case mutation proofs in remote heavy slots or Claude cloud, including database cases. Resume batches and import verified runs into the lead's handoff receipt.
-- ISS-16140: Keep Storybook and Desktop process ownership stable across launcher exec while checking the process lifetime, role and working directory.
+- ISS-16140: Keep Storybook and Desktop process ownership stable across launcher exec while checking the process lifetime, role and working directory. Preserve the renamed stop test in the provider migration inventory.
 
 ### vibe v1.1.193
 
