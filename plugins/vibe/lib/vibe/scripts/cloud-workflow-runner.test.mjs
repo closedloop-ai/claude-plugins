@@ -194,7 +194,7 @@ test("AC-68 a refused grant runs no step, a lane refused after the grant still r
 
 // ADV-R11-3: sudo resets a command's environment, so the entry keeps the host's CA and proxy names through it.
 const ENTRY_65534 = "#65534 ALL=(ALL:ALL) NOPASSWD: ALL\nDefaults:#65534 env_keep += \"NODE_EXTRA_CA_CERTS SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE " +
-  "CURL_CA_BUNDLE GIT_SSL_CAINFO NODE_USE_SYSTEM_CA UV_NATIVE_TLS UV_SYSTEM_CERTS HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy\"\n";
+  "CURL_CA_BUNDLE GIT_SSL_CAINFO NODE_USE_SYSTEM_CA NODE_USE_ENV_PROXY UV_NATIVE_TLS UV_SYSTEM_CERTS HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy\"\n";
 
 test("AC-68 the grant: one checked 0440 entry per lane for the actor's uid, proved by the actor's own sudo -n true, removed by its release, and refused by name when anything fails", (t) => {
   const f = makeHome("sudoers-grant-");

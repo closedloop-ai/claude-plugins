@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Added
 
-- ISS-16118: Validate lanes with a second hosted provider. Return checksummed outcomes, capability measurements, and failure excerpts for the requested commit and tree. Use the configured proxy for Node network requests.
+- ISS-16118: Validate lanes with a second hosted provider. Return checksummed outcomes, capability measurements, and failure excerpts for the requested commit and tree. Use the configured proxy for Node network requests. Stage the resident probe only for the capability requests that run it.
 
 #### Fixed
 

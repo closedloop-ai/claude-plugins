@@ -15,7 +15,10 @@ import { cloudToolModules } from "./cloud-tool-modules.mjs";
 
 const SHA = /^[a-f0-9]{40}$/;
 const installedSource = name => readFileSync(new URL(name, import.meta.url), "utf8");
-const installedHost = () => cloudToolModules([HOST_MODULE], installedSource);
+// The resident probe runs as a separate executable and is staged only for Codex capability requests.
+const hostModules = (request, lanes, read = installedSource) => cloudToolModules(
+  request.provider === "codex" && lanes.some(lane => lane.capabilityProbe)
+    ? [HOST_MODULE, "cloud-resident-probe.mjs"] : [HOST_MODULE], read);
 
 export const REPORTER_MODULE = "cloud-outcome-writer.mjs";
 
@@ -73,8 +76,8 @@ function recordedCommit(home = os.homedir()) {
 }
 
 /** Candidate fetches for portable plans. Callers can verify the exact bytes and choose the embedded copy on skew. */
-export function portableToolSources(request, _lanes, { home, legacyHost = false } = {}) {
-  const files = [...installedHost().keys()];
+export function portableToolSources(request, lanes, { home, legacyHost = false } = {}) {
+  const files = [...hostModules(request, lanes).keys()];
   const commit = request.runtimeTool?.commit ?? commitUnderTest(request, files) ?? recordedCommit(home);
   const host = request.runtimeTool ?? (commit && { commit, ref: commit });
   const reporter = reporterCommit(legacyHost ? { ...request, runtimeTool: undefined } : request, home);
@@ -96,7 +99,7 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
         const batch = supportsHostBatches(runner);
         // A split request verifies its own single-lane files before launching.
         if (pinned && requested > 1 && !batch) return { ...candidate, batch };
-        const sources = cloudToolModules([HOST_MODULE], name => name === HOST_MODULE ? runner : source(name));
+        const sources = hostModules(request, lanes, name => name === HOST_MODULE ? runner : source(name));
         if (!pinned && ![...sources].every(([name, bytes]) => bytes === installedSource(name))) return null;
         return { ...candidate, batch, recoverInterrupted: supportsInterruptedOutput(runner), files: [...sources.keys()], sha256: sourceHash(sources.values()) };
       });
@@ -105,7 +108,7 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
       if (pinned) hostToolUnavailable(candidate, `the portable host files could not be read (${redactSecrets(error.message).slice(0, 220)})`);
     }
   }
-  const sources = installedHost();
+  const sources = hostModules(request, lanes);
   const runner = sources.get(HOST_MODULE);
   return { commit: null, batch: supportsHostBatches(runner), recoverInterrupted: supportsInterruptedOutput(runner),
     files: [...sources.keys()], sha256: sourceHash(sources.values()) };
@@ -163,7 +166,7 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
   const recoverInterrupted = host?.recoverInterrupted ?? !host?.commit;
   const batched = batches.length > 1 || batches[0]?.length > 1 ||
     (batches.length > 0 && recoverInterrupted);
-  const files = host?.files ?? [...installedHost().keys()];
+  const files = host?.files ?? [...hostModules(request, lanes).keys()];
   const commit = host?.commit;
   const root = toolingRoot + "/lib/vibe/scripts";
   const target = commit ? ".git/vibe-validation-host-" + commit + ".mjs" : null;

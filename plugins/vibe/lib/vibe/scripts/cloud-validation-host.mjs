@@ -9,7 +9,6 @@ import { ciSecretRedactor, declaredIdentityRedactor, redactSecrets, redactUserin
 import { e2eIdentityEnvironment, e2eIdentityKeys, missingE2eIdentity } from "./cloud-e2e-identity.mjs";
 import { isManagedWebLane } from "./cloud-validation-container.mjs";
 import { databaseIntegrationArgv } from "./cloud-database-integration.mjs";
-import { residentProbeScript } from "./cloud-resident-probe.mjs";
 export { redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
 
 const NO_INPUT = "ignore";
@@ -1696,7 +1695,7 @@ if (runsAsScript(import.meta.url)) {
       const ciContainer = ciRuntime ? await import("./cloud-validation-container.mjs") : null;
       const runRequested = (lanes, callbacks = {}) => runCloudHostPlan({ checkout: target, directory, lanes,
         leaseDirectory: ports, contract, provisioned: true, deadline, startServices: !phases, workflowSuiteSteps,
-        residentProbe: codex ? residentProbeScript : null,
+        residentProbe: codex ? fileURLToPath(new URL("./cloud-resident-probe.mjs", import.meta.url)) : null,
         startDocker: ciContainer ? () => ciContainer.dockerStartCommand(contract?.data?.recipes?.cloudValidation) : null,
         onLane, onWarning, containerCommand: container?.managedWebContainerCommand, containerResult: lifecycle?.containerLaneResult, ...callbacks });
       if (batchCall) {
