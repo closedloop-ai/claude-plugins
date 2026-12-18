@@ -212,16 +212,15 @@ a Handoff section with no Assumptions line.
 
 ## Audit rows
 
-Before the session is called done, each criterion gets one row in the audit
-table `criteria-audit.mjs` reads, which holds the verdict, its evidence type
-and its ref in one place: `| AC-n | MET | <type> | <ref> |`. There is no
-separate evidence file. `spec-card.mjs audit-skeleton <card>` prints one row per
-criterion, in card order, to fill in.
-`type` is `test`, `script`, `screenshot`, `api-read` or `source-trace`; `ref` names the test
-file, the script run, the capture, the read or the file and line the trace ends at; the verdict is `MET`, `PARTIAL`
-or `MISSED` (no other status words). A criterion without a `MET` row of a known
-type and a `ref`, or with a `PARTIAL` or `MISSED` row (whose last column says
-what is missing), blocks done. A criterion
+Fill the audit rows printed by `spec-card.mjs audit-skeleton <card>`.
+Each criterion needs `| AC-n | MET | <type> | <ref> |` before done.
+`type` is `test`, `script`, `screenshot`, `api-read` or `source-trace`.
+Put the test file, script run, capture, read or trace endpoint in `ref`.
+`PARTIAL` and `MISSED` rows name the gap in `ref` and block done.
+In the matrix, `"surface": "*"` needs `not surface-specific:` with
+`<file>::<test name>`. `"input": "*"` needs `not input-driven:`.
+Stack the surface prefix first. Accepted `No surface:` marks need no cells.
+A criterion
 that needs the product running on a surface (it names Web, Desktop, the browser
 or the running app) needs a `MET` screenshot row, or a test or script row whose
 ref is an e2e spec or a control run; typecheck, unit-test and source evidence
