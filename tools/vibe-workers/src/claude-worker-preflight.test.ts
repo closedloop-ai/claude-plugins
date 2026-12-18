@@ -109,7 +109,7 @@ describe("launcher agent root (operator ruling, 2026-10-15)", () => {
     expect(resumed.status, JSON.stringify(resumed.json)).toBe(0);
     expect(resumed.json.sessionId).not.toBe(first.json.sessionId);
     expect(resumed.json.writer).toMatchObject({ migrationCount: 1, lastMigration: { reason: "definition-missing" } });
-  }, 20000);
+  });
   it("resolves the same way for the Codex writer registration (writer-state)", () => {
     const value = setup();
     const registration = { worktree: value.worktree, runtime: "codex", workerId: "native-installed-root",

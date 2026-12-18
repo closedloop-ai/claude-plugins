@@ -375,9 +375,11 @@ export function createEnvCtl({
     const pushed = parseJson(child.stdout, {});
     if (pushed?.ok !== true || child.status !== 0) {
       const redact = ciSecretRedactor(env);
-      return { status: pushed?.status ?? Status.Blocked,
+      return failureStatus({
         error: redact(pushed?.error ?? "main-sync-push refused"),
-        exitCode: child.status, stderrTail: tailLines(redact(child.stderr), 8) };
+        exitCode: child.status, stderrTail: tailLines(redact(child.stderr), 8),
+        ...(pushed?.status == null ? {} : { status: pushed.status }),
+      });
     }
     const sync = pushed.mainSync ?? {};
     return { status: Status.Done, pushed: sync.pushed ?? null, alreadyPublished: sync.alreadyPublished ?? false, ...(sync.sha ? { sha: sync.sha } : {}) };
