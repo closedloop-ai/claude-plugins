@@ -13,10 +13,10 @@ export function runWhenMain(metaUrl: string, main: (argv: string[]) => number | 
   if (!entry) return;
   if (metaUrl !== pathToFileURL(entry).href) return;
   Promise.resolve(main(process.argv.slice(2))).then(
-    (code) => process.exit(code),
+    (code) => { process.exitCode = code; },
     (err: unknown) => {
       console.error(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      process.exitCode = 1;
     },
   );
 }

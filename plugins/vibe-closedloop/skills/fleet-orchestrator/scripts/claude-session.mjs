@@ -466,4 +466,4 @@ async function main(argv) {
   return code;
 }
 
-if (isEntryPoint(import.meta.url)) process.exit(await main(process.argv.slice(2)));
+if (isEntryPoint(import.meta.url)) process.exitCode = await main(process.argv.slice(2));

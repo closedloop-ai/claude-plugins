@@ -501,11 +501,11 @@ async function main() {
     console.log(reportLine(args[1], args[2]));
     const health = healthLine(args[1], args[2], { rssCapMb: positiveSetting(process.env, 'SUPERVISOR_RSS_CAP_MB', DEFAULT_RSS_CAP_MB) });
     if (health) console.log(health);
-    process.exit(0);
+    return;
   }
   const [stateDir, ...specs] = args;
   // A running supervisor owns recovery on this host, so a watcher's pass steps aside.
-  if (!stateDir || !specs.length || lockHolder(supervisorLockPath())) process.exit(0);
+  if (!stateDir || !specs.length || lockHolder(supervisorLockPath())) return;
   let events;
   try {
     const config = readConfig();
@@ -514,10 +514,10 @@ async function main() {
     events = await timedPass({ stateDir, specs, config, connect: connectDaemon, restart: restartDaemon });
   } catch (error) {
     console.log(`EVENT recovery pass-failed: ${oneLine(error.message)}`);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   for (const line of events ?? []) console.log(line);
-  process.exit(0);
 }
 
 if (isEntryPoint(import.meta.url)) await main();

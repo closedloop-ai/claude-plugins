@@ -439,6 +439,6 @@ if (isEntryPoint(import.meta.url)) {
   } catch (error) {
     process.stdout.write(`${JSON.stringify({ ok: false, ...(isSandboxRefusal(error) ? escalation(error, ESCALATION_JUSTIFICATION)
       : { error: error instanceof Error ? error.message : String(error) }) })}\n`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }

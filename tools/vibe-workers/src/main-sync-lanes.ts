@@ -23,6 +23,7 @@ const DISCOVERY_MODULES = ["scripts/lint/affected-test-lanes.ts", "scripts/lint/
 // recorded argv stays one commit id, and a main import the session merged is not rediscovered path by path.
 const DISCOVERY_SOURCE = String.raw`
 import {execFileSync} from 'node:child_process';
+import {writeFileSync} from 'node:fs';
 import {loadOutOfGraphLanes, lanesCoveringPaths, referencedLanes} from './${DISCOVERY_MODULES[0]}';
 import * as laneReport from './${DISCOVERY_MODULES[1]}';
 import {desktopE2eLane} from './${DISCOVERY_MODULES[2]}';
@@ -31,7 +32,7 @@ const since = process.argv[1];
 if (!/^[a-f0-9]{40}$/.test(since ?? '')) throw new Error('Lane discovery requires the captured main commit');
 const {laneCiCommand} = laneReport;
 if (typeof laneCiCommand !== 'function') {
-  console.log(JSON.stringify({missingLaneCiCommand: true}));
+  writeFileSync(1, JSON.stringify({missingLaneCiCommand: true}) + '\n');
   process.exit(0);
 }
 const paths = execFileSync('git', ['diff', '--name-only', since, 'HEAD'], {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,

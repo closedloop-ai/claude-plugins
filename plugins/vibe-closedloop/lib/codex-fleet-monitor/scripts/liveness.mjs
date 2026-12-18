@@ -388,18 +388,18 @@ async function main() {
     if (claude) console.log(claude);
     else specs.push(spec);
   }
-  if (!specs.length) process.exit(0);
+  if (!specs.length) return;
   const client = connectViaProxy(daemonSocket());
   try {
     await client.initialize();
   } catch {
     for (const spec of specs) console.log(`${spec.split('=')[0]} unreadable 0 READFAIL`);
-    process.exit(0);
+    client.close();
+    return;
   }
   const want = { model: process.env.CODEX_MODEL || undefined, effort: process.env.CODEX_EFFORT || undefined };
   for (const line of await readSessions(client, dir, specs, want)) console.log(line);
   client.close();
-  process.exit(0);
 }
 
 /** Bounds the whole run from inside node; macOS has no `timeout` or `gtimeout` command. */

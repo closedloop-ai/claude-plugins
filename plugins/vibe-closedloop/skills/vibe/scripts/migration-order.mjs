@@ -79,7 +79,8 @@ function main() {
   const { values } = parseArgs({ options: { worktree: { type: "string" }, main: { type: "string" } } });
   if (!values.worktree) {
     process.stdout.write(`${JSON.stringify({ ok: false, error: "--worktree is required." })}\n`);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   const result = migrationOrderProblems(path.resolve(values.worktree), values.main);
   process.stdout.write(`${JSON.stringify({ ok: result.checked && result.problems.length === 0, ...result }, null, 2)}\n`);

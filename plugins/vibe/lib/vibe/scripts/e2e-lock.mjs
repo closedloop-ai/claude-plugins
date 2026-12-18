@@ -678,12 +678,15 @@ export function e2eLockCli(argv, machineSlot = MACHINE_SLOT) {
         ? diskCommand(argv) : runE2e(argv, machineSlot);
   return task.then(
     (code) => {
-      if (typeof code === 'number') process.exit(code);
+      if (typeof code === 'number') {
+        process.exitCode = code;
+        return;
+      }
       process.stdout.write(JSON.stringify(code) + '\n');
     },
     (error) => {
       if (isSandboxRefusal(error)) process.stdout.write(`${JSON.stringify(escalation(error, ESCALATION_JUSTIFICATION))}\n`);
-      process.exit(failScript(error, 2));
+      process.exitCode = failScript(error, 2);
     }
   );
 }

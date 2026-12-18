@@ -4,6 +4,33 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### closedloop-core v1.6.6
+
+#### Fixed
+
+- Drain report output in the ERD, guided QA, and dependency graph CLIs.
+
+### code v2.0.3
+
+#### Fixed
+
+- Drain design inventory output before the CLI exits.
+
+### code-review v3.13.4
+
+#### Fixed
+
+- Drain the cost-report output before the CLI exits.
+
+### vibe v1.1.197
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.197 is about 0 words shorter than v1.1.196. The count excludes the generated edition.
+
+#### Fixed
+
+- Preserve managed visual critic explanations for uncaptured files so a head with every changed UI path explained can pass visual QA without capture rounds.
+- Show the criteria audit parse error, stdout byte count, and redacted first lines when handoff receives unreadable JSON. Let the audit, lane discovery, and other plugin report commands finish writing before exiting.
+
 ### vibe v1.1.196
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.196 is about 29 words shorter than v1.1.193. The count excludes the generated edition.

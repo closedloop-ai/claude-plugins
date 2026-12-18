@@ -255,6 +255,6 @@ if (isEntryPoint(import.meta.url)) {
     process.stdout.write(`${JSON.stringify({ ok: true, ...run(positionals[0], values) }, null, 2)}\n`);
   } catch (error) {
     process.stdout.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) })}\n`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }

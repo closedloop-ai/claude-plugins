@@ -105,7 +105,7 @@ async function main() {
   const workDir = values['work-dir'] ? resolveWorkDir(values['work-dir']).dir : defaultUsageWorkDir();
   recordUsageReading(workDir, reading);
   console.log(values.json ? JSON.stringify({ line: reading.line, reading }) : reading.line);
-  process.exit(0);
+  process.exitCode = 0;
 }
 
 if (isEntryPoint(import.meta.url)) await main();

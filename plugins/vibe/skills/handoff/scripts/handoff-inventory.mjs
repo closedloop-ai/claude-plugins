@@ -935,7 +935,8 @@ function readInputs() {
   };
 }
 
+// Stop the inventory after writing the complete error report.
 function fail(message) {
-  process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+  writeFileSync(1, `${JSON.stringify({ ok: false, error: message })}\n`);
   process.exit(1);
 }

@@ -101,7 +101,8 @@ async function main() {
   });
   if (!/^\d+$/.test(values.pr ?? "") || (!values.repo && !values.worktree) || (values.repo && !/^[\w.-]+\/[\w.-]+$/.test(values.repo))) {
     process.stdout.write(`${JSON.stringify({ event: "usage", error: "--pr <number> with --worktree <checkout> or --repo <owner/repo>" })}\n`);
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   const interval = Number(values["interval-seconds"] ?? 120);
   const result = await shepherd({
@@ -112,7 +113,7 @@ async function main() {
     maxPolls: values["max-polls"] ? Math.max(1, Number(values["max-polls"])) : Infinity,
   });
   process.stdout.write(`${JSON.stringify(result)}\n`);
-  process.exit(EXIT[result.event]);
+  process.exitCode = EXIT[result.event];
 }
 
 if (isEntryPoint(import.meta.url)) {

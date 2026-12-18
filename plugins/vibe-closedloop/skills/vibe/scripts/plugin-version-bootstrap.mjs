@@ -8,6 +8,7 @@
 // command; a bare `update` refuses. Nothing is recorded, because the record modules
 // are what is missing; the next check after the install records as usual.
 
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { Layout, pluginInstall } from "../../../shared/plugin-roots.mjs";
@@ -35,7 +36,7 @@ export async function runWithoutVibeCore(argv, problem, env = process.env) {
   const harness = harnessOf(values.runtime, env);
   const cli = values[harness] ?? findCli(harness, env);
   const fix = fixCommand(harness, cli, problem);
-  const print = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
+  const print = (value) => writeFileSync(1, `${JSON.stringify(value)}\n`);
   if (command === "check" || command === "status") {
     const connections = (values.connection ?? []).map((arg) => String(arg).split("="));
     if (connections.some(([name, state]) => !name || !Object.values(Connection).includes(state))) {

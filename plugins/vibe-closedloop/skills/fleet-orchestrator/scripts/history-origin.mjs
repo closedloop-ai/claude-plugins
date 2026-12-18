@@ -29,11 +29,12 @@ function main() {
   const { values } = parseArgs({ options: { repo: { type: "string" }, path: { type: "string" } } });
   if (!values.repo || !values.path) {
     process.stdout.write(`${JSON.stringify({ ok: false, reason: "--repo and --path are required." })}\n`);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   const origin = historyOrigin(values.repo, values.path);
   process.stdout.write(`${JSON.stringify({ ok: !origin.reason, ...origin })}\n`);
-  process.exit(origin.reason ? 1 : 0);
+  process.exitCode = origin.reason ? 1 : 0;
 }
 
 if (isEntryPoint(import.meta.url)) {

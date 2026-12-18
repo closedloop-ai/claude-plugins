@@ -584,6 +584,6 @@ if (isEntryPoint(import.meta.url)) {
     process.stdout.write(`${JSON.stringify({ ok: true, ...run(process.argv.slice(2)) })}\n`);
   } catch (error) {
     process.stdout.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) })}\n`);
-    process.exit(scriptExitCode(error, 1));
+    process.exitCode = scriptExitCode(error, 1);
   }
 }

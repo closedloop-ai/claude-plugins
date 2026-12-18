@@ -254,7 +254,7 @@ const { chromium } = require(PW);
   console.log(JSON.stringify({ ok, structure, expected, hover, pinned, cleared, zoom: { fit: fitLabel, original, enlarged, refreshZoom }, saved, served, errors }, null, 1));
   await browser.close();
   fs.rmSync(work, { recursive: true, force: true });
-  process.exit(ok ? 0 : 1);
+  process.exitCode = ok ? 0 : 1;
 })().catch((error) => { console.error(error); process.exit(1); });
 
 // What the helper does to a page after a refresh: record the outcome in the graph's embedded config.

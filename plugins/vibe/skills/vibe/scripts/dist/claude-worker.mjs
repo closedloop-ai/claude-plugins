@@ -4507,10 +4507,12 @@ function runWhenMain(metaUrl, main2) {
   if (!entry) return;
   if (metaUrl !== pathToFileURL2(entry).href) return;
   Promise.resolve(main2(process.argv.slice(2))).then(
-    (code) => process.exit(code),
+    (code) => {
+      process.exitCode = code;
+    },
     (err) => {
       console.error(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      process.exitCode = 1;
     }
   );
 }
