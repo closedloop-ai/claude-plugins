@@ -1145,11 +1145,11 @@ test('ordinary heavy checks have no Docker admission preflight', TIMEOUT, () => 
   assert.equal(f.argv(remote).some((arg) => arg.endsWith('e2e-lock.mjs')), false);
 });
 
-test('heavy and medium slots check the executing host memory before launch', { timeout: 60_000 }, (t) => {
+/** Share the Darwin probes between the admission tests and the old-gate revert proofs. */
+function memoryGateFixture(t, limits = '') {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
-  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root,
-    'MAX_DOCKER_VM_MEMORY_PERCENT=80\nREMOTE_MAX_DOCKER_VM_MEMORY_PERCENT=70\n'));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, limits));
   const bin = join(f.root, 'bin');
   const home = join(f.root, 'vm-settings-home');
   const settingsDir = join(home, 'Library', 'Group Containers', 'group.com.docker');
@@ -1162,7 +1162,8 @@ test('heavy and medium slots check the executing host memory before launch', { t
     sysctl: `case "$*" in
       '-n vm.loadavg') echo '{ 0 0 0 }';;
       '-n kern.memorystatus_vm_pressure_level') case "$TEST_PRESSURE" in unreadable) exit 1;; *) echo "$TEST_PRESSURE";; esac;;
-      '-n hw.memsize') echo 17179869184;;
+      '-n kern.memorystatus_level') case "$TEST_FREE" in unreadable) exit 1;; *) echo "$TEST_FREE";; esac;;
+      '-n hw.memsize') echo "$TEST_RAM";;
       *) echo "unexpected sysctl: $*" >&2; exit 1;;
     esac`,
     ps: `if [ "$*" = '-ww -ax -o pid= -o comm=' ]; then
@@ -1178,36 +1179,82 @@ test('heavy and medium slots check the executing host memory before launch', { t
       '-b -w -p 456 -Fn') echo 'n/disks/other.raw';;
       *) exit 1;;
     esac`,
-    top: `[ "$*" = '-l 1 -F -R -pid 123 -stats pid,rsize,cmprs' ] || exit 1
-    printf 'PID RSIZE CMPRS\n123 8G %s\n' "$TEST_COMPRESSED"`,
+    top: `case "$*" in
+      '-l 1 -F -R -pid 123 -stats pid,mem') printf 'PID MEM\n123 %s\n' "$TEST_FOOTPRINT";;
+      '-l 1 -F -R -pid 123 -stats pid,rsize,cmprs') printf 'PID RSIZE CMPRS\n123 %s %s\n' "$TEST_RESIDENT" "$TEST_COMPRESSED";;
+      *) exit 1;;
+    esac`,
+    vm_stat: `cat <<'VM_STAT'
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages stored in compressor: 1687444.
+Pages occupied by compressor: 1146880.
+VM_STAT`,
   })) writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-  const run = (where, slot, pressure, compressed) => f.run(
+  const run = (where, slot, { pressure = '1', free = '53', ram = '17179869184',
+    footprint = '8G', resident = '8G', compressed = '1G' } = {}) => f.run(
     [where, 'slot', slot, 'writer', f.root, 'echo', 'ran'],
-    { HOME: home, TEST_PRESSURE: pressure, TEST_COMPRESSED: compressed, TEST_VM: where },
+    { HOME: home, MAX_DOCKER_VM_MEMORY_PERCENT: '', REMOTE_MAX_DOCKER_VM_MEMORY_PERCENT: '',
+      TEST_PRESSURE: pressure, TEST_FREE: free, TEST_RAM: ram, TEST_FOOTPRINT: footprint,
+      TEST_RESIDENT: resident, TEST_COMPRESSED: compressed, TEST_VM: where },
   );
+  return { run, settings, vmLimit };
+}
+
+test('heavy and medium slots check the executing host memory before launch', { timeout: 60_000 }, (t) => {
+  const { run, settings, vmLimit } = memoryGateFixture(t,
+    'MAX_DOCKER_VM_MEMORY_PERCENT=80\nREMOTE_MAX_DOCKER_VM_MEMORY_PERCENT=70\n');
   for (const where of ['local', 'remote']) {
     for (const slot of ['heavy', 'medium']) {
-      const warning = run(where, slot, '2', '1G');
-      assert.equal(warning.status, 4, warning.stderr);
-      assert.match(warning.stderr, /host memory pressure is warning.*queueing/);
-      assert.doesNotMatch(warning.stdout, /^ran$/m);
-      const over = run(where, slot, '1', '6G');
+      for (const [pressure, level] of [['2', 'warning'], ['4', 'critical']]) {
+        const pressured = run(where, slot, { pressure });
+        assert.equal(pressured.status, 4, pressured.stderr);
+        assert.match(pressured.stderr, new RegExp(`host memory pressure is ${level}.*queueing`));
+        assert.doesNotMatch(pressured.stdout, /^ran$/m);
+      }
+      const over = run(where, slot, { footprint: '14G' });
       assert.equal(over.status, 4, over.stderr);
-      assert.match(over.stderr, /resident plus compressed memory is 87\.5%.*queueing/);
+      assert.match(over.stderr, /Docker VM footprint is 87\.5%.*queueing/);
       assert.doesNotMatch(over.stdout, /^ran$/m);
-      const normal = run(where, slot, '1', '2G');
+      const normal = run(where, slot);
       assert.equal(normal.status, 0, normal.stderr);
       assert.equal(normal.stdout, 'ran\n');
-      const unreadable = run(where, slot, 'unreadable', 'N/A');
+      const unreadable = run(where, slot, { pressure: 'unreadable', free: '9', footprint: 'N/A' });
       assert.equal(unreadable.status, 0, unreadable.stderr);
       assert.match(unreadable.stderr, /host memory pressure reading unavailable/);
       assert.match(unreadable.stderr, /Docker VM memory reading unavailable/);
       assert.equal(unreadable.stdout, 'ran\n');
     }
   }
-  assert.equal(run('local', 'medium', '1', '4G').status, 0);
-  assert.equal(run('remote', 'medium', '1', '4G').status, 4);
+  assert.equal(run('local', 'medium', { footprint: '12G' }).status, 0);
+  assert.equal(run('remote', 'medium', { footprint: '12G' }).status, 4);
   assert.equal(readFileSync(settings, 'utf8'), vmLimit);
+});
+
+test('admits the healthy host with an inflated Docker VM compressed reading', TIMEOUT, (t) => {
+  const { run } = memoryGateFixture(t);
+  const admitted = run('remote', 'heavy', { ram: '51539607552', footprint: '24G', resident: '24G', compressed: '32G' });
+  assert.equal(admitted.status, 0, admitted.stderr);
+  assert.equal(admitted.stdout, 'ran\n');
+  assert.doesNotMatch(admitted.stderr, /memory reading unavailable/);
+});
+
+test('queues below the host free-memory floor and admits incomplete host readings', TIMEOUT, (t) => {
+  const { run } = memoryGateFixture(t);
+  const queued = run('local', 'heavy', { free: '9' });
+  assert.equal(queued.status, 4, queued.stderr);
+  assert.match(queued.stderr, /host free memory is 9%.*below 10%.*queueing/);
+  assert.doesNotMatch(queued.stdout, /^ran$/m);
+
+  const boundary = run('local', 'heavy', { free: '10' });
+  assert.equal(boundary.status, 0, boundary.stderr);
+  assert.equal(boundary.stdout, 'ran\n');
+
+  for (const free of ['unreadable', '101']) {
+    const incomplete = run('local', 'heavy', { free });
+    assert.equal(incomplete.status, 0, incomplete.stderr);
+    assert.match(incomplete.stderr, /host free-memory reading unavailable/);
+    assert.equal(incomplete.stdout, 'ran\n');
+  }
 });
 
 test('heavy slots accept shell command strings and preserve explicit argv', TIMEOUT, (t) => {
