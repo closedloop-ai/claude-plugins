@@ -16,6 +16,32 @@ bindProviderInProcess(after);
 
 const SCRIPT = fileURLToPath(new URL("./criteria-audit.mjs", import.meta.url));
 
+test("the audit flushes a report larger than 64 KiB to a pipe", t => {
+  const root = mkdtempSync(path.join(tmpdir(), "criteria-audit-pipe-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", root]);
+  const ticket = path.join(root, "ticket.md");
+  const audit = path.join(root, "audit.md");
+  const matrix = path.join(root, "matrix.json");
+  const reason = "x".repeat(90_000);
+  writeFileSync(ticket, "- Acceptance criteria:\n  - [ ] Rows reorder\n");
+  writeFileSync(audit, `| AC-1 | PARTIAL | script | ${reason} |\n`);
+  writeFileSync(matrix, JSON.stringify({
+    surfaces: ["web"], inputs: ["*"], flags: [],
+    rows: [{ criterion: "AC-1", surface: "web", input: "*", evidence: "not input-driven: unit test" }],
+  }));
+  const run = spawnSync(process.execPath, [SCRIPT, "--worktree", root, "--ticket", ticket, "--audit", audit, "--matrix", matrix],
+    { encoding: "utf8", env: { ...process.env, FLEET_HOME: root } });
+  assert.equal(run.status, 0, run.error?.message ?? run.stderr.slice(0, 200));
+  assert.ok(Buffer.byteLength(run.stdout) > 65_536);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.criteria, ["AC-1"]);
+  assert.ok(report.problems.some(problem => problem.includes(reason)));
+  // A small pipe on Darwin exposes this at runtime. The source assertion also proves the revert on Linux.
+  assert.doesNotMatch(readFileSync(SCRIPT, "utf8"), /\bprocess\.exit\s*\(/);
+});
+
 test("criteria are the ticket's acceptance checklist, numbered in order", () => {
   assert.deepEqual(ticketCriteria(TICKET), [
     { id: "AC-1", text: "A row can be dragged with the pointer" },

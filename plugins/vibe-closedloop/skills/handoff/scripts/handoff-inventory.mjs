@@ -936,6 +936,7 @@ function readInputs() {
 }
 
 function fail(message) {
-  process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+  // Callers rely on this refusal stopping the inventory before any further work.
+  writeFileSync(1, `${JSON.stringify({ ok: false, error: message })}\n`);
   process.exit(1);
 }

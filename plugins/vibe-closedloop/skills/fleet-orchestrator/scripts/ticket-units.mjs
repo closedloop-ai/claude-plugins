@@ -389,6 +389,6 @@ if (isEntryPoint(import.meta.url)) {
   try {
     process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
-    process.exit(failScript(error, 2));
+    process.exitCode = failScript(error, 2);
   }
 }

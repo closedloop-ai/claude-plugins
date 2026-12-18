@@ -46,6 +46,6 @@ function main(file) {
 }
 
 if (isEntryPoint(import.meta.url)) {
-  try { process.exit(main(process.argv[2])); }
-  catch (error) { process.stderr.write(`${error.message}\n`); process.exit(2); }
+  try { process.exitCode = main(process.argv[2]); }
+  catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 2; }
 }

@@ -91,5 +91,5 @@ function main() {
 }
 
 if (isEntryPoint(import.meta.url)) {
-  process.exit(main());
+  process.exitCode = main();
 }

@@ -100,7 +100,8 @@ function main() {
     : null;
   if (error) {
     process.stdout.write(`${JSON.stringify({ ok: false, error })}\n`);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   const body = readFileSync(path.resolve(values.file), "utf8");
   const problems = values.kind === "ticket" ? ticketProblems(body, [values.slug, values.prd].filter(Boolean)) : [

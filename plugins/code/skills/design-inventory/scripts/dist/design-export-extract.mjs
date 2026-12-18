@@ -496,10 +496,12 @@ function runWhenMain(metaUrl, main2) {
   if (!entry) return;
   if (metaUrl !== pathToFileURL(entry).href) return;
   Promise.resolve(main2(process.argv.slice(2))).then(
-    (code) => process.exit(code),
+    (code) => {
+      process.exitCode = code;
+    },
     (err2) => {
       console.error(err2 instanceof Error ? err2.message : String(err2));
-      process.exit(1);
+      process.exitCode = 1;
     }
   );
 }

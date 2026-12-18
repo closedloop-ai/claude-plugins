@@ -1172,8 +1172,8 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
 
 if (isEntryPoint(import.meta.url)) {
   try {
-    process.exit(await main(process.argv.slice(2)));
+    process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
-    process.exit(failScript(error, 2));
+    process.exitCode = failScript(error, 2);
   }
 }

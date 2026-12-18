@@ -21,7 +21,7 @@
 // runs, each exit 4 with one `provider-broken: ...` line: a release carries its provider's text in its own files.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { isEntryPoint, isVibePlugin, ownPluginRoot, pluginManifest, siblingInstalls, VIBE_PLUGIN_NAMES } from "../../../shared/plugin-roots.mjs";
@@ -125,7 +125,7 @@ export function exitOnProviderBroken() {
       process.stderr.write(`${error?.stack ?? String(error)}\n`);
       process.exit(1);
     }
-    process.stdout.write(`provider-broken: ${error.message}\n`);
+    writeFileSync(1, `provider-broken: ${error.message}\n`);
     process.exit(EXIT_BROKEN);
   };
   process.on("uncaughtException", handle);

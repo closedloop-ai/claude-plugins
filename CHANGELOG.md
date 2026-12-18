@@ -11,7 +11,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.194 is abou
 #### Fixed
 
 - Preserve managed visual critic explanations for uncaptured files so a head with every changed UI path explained can pass visual QA without capture rounds.
-- Show the criteria audit parse error, stdout byte count, and redacted first lines when handoff receives unreadable JSON.
+- Show the criteria audit parse error, stdout byte count, and redacted first lines when handoff receives unreadable JSON. Let the audit and other plugin report commands finish writing before exiting.
 
 ### vibe v1.1.192
 

@@ -201,8 +201,8 @@ async function main(argv) {
 }
 
 if (isEntryPoint(import.meta.url)) {
-  main(process.argv.slice(2)).then((code) => process.exit(code), (error) => {
+  main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (error) => {
     process.stderr.write(`launch-check: ${error.message}\n`);
-    process.exit(2);
+    process.exitCode = 2;
   });
 }
