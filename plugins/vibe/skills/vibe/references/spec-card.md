@@ -214,6 +214,8 @@ a Handoff section with no Assumptions line.
 
 Fill the audit rows printed by `spec-card.mjs audit-skeleton <card>`.
 Each criterion needs `| AC-n | MET | <type> | <ref> |` before done.
+Use `MET`, `PARTIAL` or `MISSED` (no other status words).
+There is no separate evidence file.
 `type` is `test`, `script`, `screenshot`, `api-read` or `source-trace`.
 Put the test file, script run, capture, read or trace endpoint in `ref`.
 `PARTIAL` and `MISSED` rows name the gap in `ref` and block done.
