@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.196 is abou
 
 #### Fixed
 
-- ISS-16141: Exempt criteria with accepted no-surface marks, let named tests cover shared behavior across surfaces, and report missing matrix cells once per criterion. The ClosedLoop edition includes the same changes.
+- ISS-16141: Exempt criteria with accepted no-surface marks, let named tests cover shared behavior across surfaces, and report missing matrix cells once per criterion. The ClosedLoop edition includes the updated audit and writer guidance.
 
 ### vibe v1.1.193
 
