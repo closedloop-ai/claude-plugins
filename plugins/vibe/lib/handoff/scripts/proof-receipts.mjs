@@ -28,6 +28,8 @@
 //   proof-receipts.mjs mutation  --worktree <wt> --path <test file> --case <test name> --target <code file>
 //                                --mutation <name> --find <text> --replace <text> --command <test command>
 //                                --grant pull-request|tests-required|repair [--request <turn id>] [--timeout <seconds>]
+//   proof-receipts.mjs mutation  --worktree <proof wt> --proof-session <JSON> --cases <manifest> [--out <checkpoint>]
+//   proof-receipts.mjs import-mutation --worktree <lead wt> --cases <manifest> --from <checkpoint>
 
 // Usage, checking:
 //   proof-receipts.mjs refresh   --worktree <wt>   (reruns every recorded command and expired mutant on the current source)
@@ -37,13 +39,15 @@
 // Every command prints one JSON object; a refusal exits 1.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { absoluteGitDir, git, readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
+import { absoluteGitDir, exportProofSession, git, proofSession, readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
 import { acceptanceProblem, acceptanceRecord } from "./proof-acceptance.mjs";
-import { committedSourceIdentity, sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
+import { release, tryAcquire } from "../../vibe/scripts/e2e-lock.mjs";
+import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
+import { committedFile, committedSourceIdentity, sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { evidenceFingerprint } from "./handoff-evidence.mjs";
 import { addedLineNumbers, caseDependencies, caseFailed, caseText, changedTestCases, mutantInventoryRows, operatorCommands, unreadableTest, withMutantInventory } from "./proof-parsers.mjs";
 import { localPlanPaths, sessionDecisionTable } from "../../vibe/scripts/session-artifact-paths.mjs";
@@ -109,17 +113,22 @@ export function readProofReceipt(worktree) {
   return { version: 1, commands: [], mutations: [], mutationLog: [], ...receipt };
 }
 
-function writeProofReceipt(worktree, receipt) {
-  const file = receiptPath(worktree);
-  writeFileSync(`${file}.tmp`, `${JSON.stringify(receipt, null, 1)}\n`, { mode: 0o600 });
-  renameSync(`${file}.tmp`, file);
-  return receipt;
+function withProofLock(file, action) {
+  const lock = `${file}.lock`;
+  const owner = { pid: process.pid, token: randomUUID(), purpose: "mutation-proof" };
+  if (!tryAcquire(lock, owner).acquired) throw new Error("another proof operation is writing here; retry this operation");
+  try { return action(); }
+  finally { release(lock, owner); }
 }
 
 function update(worktree, change) {
-  const receipt = readProofReceipt(worktree);
-  change(receipt);
-  return writeProofReceipt(worktree, receipt);
+  const file = receiptPath(worktree);
+  return withProofLock(file, () => {
+    const receipt = readProofReceipt(worktree);
+    change(receipt);
+    writeAtomic(file, receipt);
+    return receipt;
+  });
 }
 
 function required(value, name) {
@@ -349,57 +358,64 @@ function editHashes({ find, replace, findSha256, replaceSha256 }) {
 }
 
 /** Test support can be the code under test when it is part of the session's own diff. */
-function changedTestSupport(worktree, target) {
-  const recordedBase = readSessionRecord(worktree)?.baseCommit;
+function changedTestSupport(worktree, target, recordedBase = readSessionRecord(worktree)?.baseCommit) {
   if (!recordedBase) return false;
   const base = git(worktree, ["merge-base", "--", "HEAD", recordedBase]);
   return changedFiles(worktree, base, null, target).files.includes(target);
 }
 
-/**
- * Run one named mutation of the code under test and restore it, appending the run to the mutation log with its outcome
- * (killed, survived, unattributed, or restore-failed when the test does not pass once restored) and everything needed to replay it. Returns the outcome and the proof entry it
- * would make; throws only on invalid input.
- */
-function runMutant(worktree, { path: testPath, case: caseName, target, mutation, find, replace, command, timeoutSeconds, request, grant, authoring: saved }) {
+/** Resolve the exact files, edit and command shared by local runs, detached runs and imports. */
+function mutationInputs(worktree, { path: testPath, case: caseName, target, mutation, find, replace, command }, detached) {
   const file = repoPath(testPath, "path");
   const code = repoPath(target, "target");
   if (!isTestFile(file) && !isCollectedTestFile(file)) throw new Error(`${file} is not a test file`);
   if (code === file || isCollectedTestFile(code) || isSnapshot(code)
-      || (isTestFile(code) && !changedTestSupport(worktree, code))) {
+      || (isTestFile(code) && !changedTestSupport(worktree, code, detached?.base))) {
     throw new Error("mutate the code under test, not the test; test support is eligible only when changed in this session");
   }
   const named = { case: required(caseName, "case"), mutation: required(mutation, "mutation"), command: required(command, "command") };
   if (typeof find !== "string" || !find || typeof replace !== "string" || find === replace) throw new Error("find and replace must be different, non-empty text");
-  const authoring = authoringRecord(worktree, { request, grant, authoring: saved });
-  const testSource = readFileSync(path.join(worktree, file), "utf8");
+  const read = (name) => detached ? committedFile(worktree, detached.head, name) : readFileSync(path.join(worktree, name));
+  const testSource = read(file).toString("utf8");
   const caseSha256 = caseHash(file, testSource, named.case);
   if (caseSha256 === null) throw new Error(`${file} has no case named "${named.case}"`);
-  const targetFile = path.join(worktree, code);
-  const original = readFileSync(targetFile);
+  const original = read(code);
   if (original.toString("utf8").split(find).length !== 2) throw new Error(`the find text must occur exactly once in ${code}`);
   const hashes = { caseSha256, testSha256: testHash(file, testSource, named.case), targetSha256: sha256(original) };
+  return { identity: { path: file, ...named, target: code, find, replace }, hashes, original };
+}
+
+/** Run and restore one named mutant. Both runners produce the same log and proof entries. */
+function runMutant(worktree, spec, detached) {
+  const { identity, hashes, original } = mutationInputs(worktree, spec, detached);
+  const { case: name, command, find, replace, target } = identity;
+  const authoring = authoringRecord(worktree, spec);
+  const targetFile = path.join(worktree, target);
   const source = sourceIdentity(worktree);
   let mutated;
   try {
     writeFileSync(targetFile, original.toString("utf8").replace(find, () => replace));
-    mutated = runShell(worktree, named.command, timeoutSeconds);
+    mutated = runShell(worktree, command, spec.timeoutSeconds);
   } finally { writeFileSync(targetFile, original); }
-  if (!readFileSync(targetFile).equals(original)) throw new Error(`${code} was not restored`);
-  const restored = runShell(worktree, named.command, timeoutSeconds);
+  if (!readFileSync(targetFile).equals(original)) throw new Error(`${target} was not restored`);
+  const restored = runShell(worktree, command, spec.timeoutSeconds);
   if (!sameSource(source, sourceIdentity(worktree))) throw new Error("the worktree source changed while the mutation ran");
-  const outcome = restored.exitCode !== 0 ? "restore-failed" : mutated.exitCode === 0 ? "survived" : caseFailed(mutated.output, named.case, named.command) ? "killed" : "unattributed";
-  const run = { path: file, case: named.case, target: code, mutation: named.mutation, find, replace, command: named.command, findSha256: sha256(find),
+  const outcome = restored.exitCode !== 0 ? "restore-failed" : mutated.exitCode === 0 ? "survived" : caseFailed(mutated.output, name, command) ? "killed" : "unattributed";
+  const run = { ...identity, findSha256: sha256(find),
     replaceSha256: sha256(replace), treeSha256: source.treeSha256, outcome, mutatedExit: mutated.exitCode, restoredExit: restored.exitCode,
     outputSha256: sha256(mutated.output), ...hashes, authoring, ranAt: new Date().toISOString() };
-  update(worktree, (receipt) => { receipt.mutationLog = [...receipt.mutationLog, run]; });
-  const entry = { path: file, ...named, target: code, find, replace, mutatedExit: mutated.exitCode, observedFailure: tail(mutated.output),
+  if (!detached) update(worktree, (receipt) => { receipt.mutationLog = [...receipt.mutationLog, run]; });
+  const entry = { ...identity, mutatedExit: mutated.exitCode, observedFailure: tail(mutated.output),
     outputSha256: run.outputSha256, restoredPass: restored.exitCode === 0, ...hashes, authoring, source, recordedAt: run.ranAt };
-  return { outcome, entry, restoredExit: restored.exitCode };
+  return { outcome, entry, run, restoredExit: restored.exitCode };
+}
+
+function replaceProof(receipt, entry) {
+  receipt.mutations = [...receipt.mutations.filter((saved) => saved.path !== entry.path || saved.case !== entry.case), entry];
 }
 
 function storeProof(worktree, entry) {
-  update(worktree, (receipt) => { receipt.mutations = [...receipt.mutations.filter((saved) => saved.path !== entry.path || saved.case !== entry.case), entry]; });
+  update(worktree, (receipt) => replaceProof(receipt, entry));
   return entry;
 }
 
@@ -413,6 +429,141 @@ export function recordMutationProof(worktree, spec) {
   if (outcome === "survived") throw new Error(`the test did not fail under the mutation "${entry.mutation}"; choose a mutation the test exists to catch`);
   if (outcome === "unattributed") throw new Error(`the failing run does not name the case "${entry.case}"; run a command that runs that test`);
   return storeProof(worktree, entry);
+}
+
+function mutationManifest(manifest) {
+  const { cases, base, offset = 0 } = manifest ?? {};
+  if (!Array.isArray(cases) || !cases.length || !Number.isSafeInteger(offset) || offset < 0
+      || !Number.isSafeInteger(offset + cases.length)) throw new Error("mutation manifest needs cases and a valid offset");
+  if (base !== undefined && !/^[a-f0-9]{40}$/.test(base)) throw new Error("mutation manifest base must be an exact commit");
+  return { base, offset, cases: cases.map((spec) => {
+    const { path, case: name, target, mutation, find, replace, command, grant, requestId, timeoutSeconds } = spec ?? {};
+    if (timeoutSeconds !== undefined && (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds <= 0)) {
+      throw new Error("mutation timeoutSeconds must be a positive integer");
+    }
+    return { path, case: name, target, mutation, find, replace, command, grant, request: required(requestId, "mutation requestId"), timeoutSeconds };
+  }) };
+}
+
+function checkFields(actual, expected, label) {
+  for (const [key, value] of Object.entries(expected)) {
+    if (!isDeepStrictEqual(actual?.[key], value)) throw new Error(`${label}: ${key} differs`);
+  }
+  if (Object.keys(actual).length !== Object.keys(expected).length) throw new Error(`${label}: unexpected fields`);
+}
+
+/** Check against independently supplied case inputs and the worktree's immutable files before accepting any entries. */
+function checkedMutationBatch(worktree, artifact, binding, manifest) {
+  const { sha256: checksum, ...batch } = artifact ?? {};
+  const { version, binding: recorded, offset, mutationLog, proofs } = batch;
+  checkFields(recorded, binding, "mutation proof binding mismatch");
+  if (version !== 1 || !Array.isArray(mutationLog) || !Array.isArray(proofs)
+      || !mutationLog.length || mutationLog.length !== proofs.length || !Number.isSafeInteger(offset)
+      || offset < manifest.offset || offset + mutationLog.length > manifest.offset + manifest.cases.length) {
+    throw new Error("mutation proof has an invalid version or case range");
+  }
+  const source = committedSourceIdentity(worktree, binding.head);
+  for (const [i, run] of mutationLog.entries()) {
+    const index = offset + i;
+    const spec = manifest.cases[index - manifest.offset];
+    const { identity, hashes } = mutationInputs(worktree, spec, { head: binding.head, base: manifest.base });
+    const label = `tampered mutation entry ${index + 1} (${identity.case})`;
+    const { mutatedExit, restoredExit, outcome, outputSha256, ranAt } = run ?? {};
+    if (![mutatedExit, restoredExit].every((exit) => Number.isInteger(exit) && exit >= 0 && exit <= 255)
+        || !/^[a-f0-9]{64}$/.test(outputSha256) || !Number.isFinite(Date.parse(ranAt))) {
+      throw new Error(`${label}: malformed result`);
+    }
+    const outcomes = restoredExit ? ["restore-failed"] : mutatedExit ? ["killed", "unattributed"] : ["survived"];
+    if (!outcomes.includes(outcome)) throw new Error(`${label}: outcome differs from exit codes`);
+    const at = run.authoring?.at;
+    if (!Number.isFinite(Date.parse(at))) throw new Error(`${label}: malformed authoring time`);
+    const authoring = { ...authoringRecord(worktree, spec), at };
+    checkFields(run, { ...identity, ...hashes, findSha256: sha256(identity.find), replaceSha256: sha256(identity.replace),
+      treeSha256: source.treeSha256, outcome, mutatedExit, restoredExit, outputSha256, authoring, ranAt }, label);
+    const proof = proofs[i];
+    if (outcome === "killed") {
+      const observedFailure = proof?.observedFailure;
+      if (typeof observedFailure !== "string" || !observedFailure || observedFailure.length > OUTPUT_TAIL) {
+        throw new Error(`${label}: malformed failure evidence`);
+      }
+      if (observedFailure.length < OUTPUT_TAIL
+          && (sha256(observedFailure) !== outputSha256 || !caseFailed(observedFailure, identity.case, identity.command))) {
+        throw new Error(`${label}: failure evidence differs`);
+      }
+      checkFields(proof, { ...identity, ...hashes, mutatedExit, observedFailure, outputSha256, restoredPass: true,
+        authoring, source, recordedAt: ranAt }, label);
+    } else if (proof !== null) throw new Error(`${label}: only killed runs can carry proofs`);
+  }
+  if (checksum !== sha256(JSON.stringify(batch))) throw new Error("tampered mutation artifact: checksum differs");
+  return batch;
+}
+
+function checkpointMutationBatch(file, batch) {
+  const artifact = { ...batch, sha256: sha256(JSON.stringify(batch)) };
+  if (file) writeAtomic(file, artifact, { createParent: false });
+  return artifact;
+}
+
+/** Run a shard in a clean proof worktree, checkpointing completed cases for a bounded slot's next invocation. */
+export function runDetachedMutations(worktree, binding, requested, out) {
+  return withProofLock(receiptPath(worktree), () => runDetachedShard(worktree, binding, requested, out));
+}
+
+function runDetachedShard(worktree, binding, requested, out) {
+  proofSession(worktree, binding);
+  const manifest = mutationManifest(requested);
+  const { offset, cases, base } = manifest;
+  let batch = { version: 1, binding, offset, mutationLog: [], proofs: [] };
+  if (out) {
+    const directory = realpathSync(path.dirname(out));
+    const relative = path.relative(realpathSync(worktree), directory);
+    if (relative === "" || (!path.isAbsolute(relative) && relative.split(path.sep)[0] !== "..")) {
+      throw new Error("the mutation checkpoint must be outside the proof worktree");
+    }
+    if (existsSync(out)) {
+      batch = checkedMutationBatch(worktree, JSON.parse(readFileSync(out, "utf8")), binding, manifest);
+      if (batch.offset !== offset) throw new Error("mutation checkpoint starts at a different case offset");
+    }
+  }
+  for (const spec of cases.slice(batch.mutationLog.length)) {
+    const { run, entry } = runMutant(worktree, spec, { head: binding.head, base });
+    proofSession(worktree, binding);
+    batch.mutationLog.push(run);
+    batch.proofs.push(run.outcome === "killed" ? entry : null);
+    if (out) checkpointMutationBatch(out, batch);
+  }
+  return checkpointMutationBatch(null, batch);
+}
+
+/** Import a verified shard atomically. A repeated import leaves both the log and current proofs as they were. */
+export function importMutationBatch(worktree, artifact, requested) {
+  const binding = exportProofSession(worktree);
+  const recorded = artifact?.binding;
+  if (recorded?.sessionId === binding.sessionId && recorded.head !== binding.head) {
+    throw new Error("stale mutation proof: lead commit differs");
+  }
+  const manifest = mutationManifest(requested);
+  if (manifest.base !== undefined && manifest.base !== readSessionRecord(worktree)?.baseCommit) {
+    throw new Error("mutation manifest base differs from the lead session's base");
+  }
+  const { mutationLog, proofs } = checkedMutationBatch(worktree, artifact, binding, manifest);
+  let imported = 0;
+  update(worktree, (receipt) => {
+    checkFields(exportProofSession(worktree), binding, "stale mutation proof: lead source changed during import");
+    const latest = new Map(receipt.mutationLog.map((run) => [mutantKey(run), run]));
+    for (const [i, run] of mutationLog.entries()) {
+      if (receipt.mutationLog.some(saved => isDeepStrictEqual(saved, run))) continue;
+      const key = mutantKey(run);
+      if (Date.parse(latest.get(key)?.ranAt) > Date.parse(run.ranAt)) {
+        throw new Error(`stale mutation entry: a newer run of "${run.mutation}" is already recorded`);
+      }
+      receipt.mutationLog.push(run);
+      if (proofs[i]) replaceProof(receipt, proofs[i]);
+      latest.set(key, run);
+      imported++;
+    }
+  });
+  return { imported };
 }
 
 /**
@@ -799,12 +950,17 @@ if (isEntryPoint(import.meta.url)) {
   const [action] = process.argv.slice(2);
   const { values } = parseArgs({ args: process.argv.slice(3), options: { ...Object.fromEntries(["worktree", "kind", "source", "parent", "surface", "data", "steps",
     "parent-evidence", "fix-evidence", "parent-command", "fix-command", "missing", "reason", "by", "run", "timeout", "path", "case", "target", "mutation",
-    "find", "replace", "command", "request", "grant", "base", "head", "body", "ticket", "runs", "ruling", "for", "in"].map((name) => [name, { type: "string" }])),
+    "find", "replace", "command", "request", "grant", "base", "head", "body", "ticket", "runs", "ruling", "for", "in",
+    "proof-session", "cases", "cases-json", "from", "out"].map((name) => [name, { type: "string" }])),
     member: { type: "string", multiple: true } } });
   try {
     const worktree = required(values.worktree, "--worktree");
     const timeoutSeconds = values.timeout ? Number(values.timeout) : undefined;
     const read = (file) => file ? readFileSync(file, "utf8") : "";
+    const manifest = () => {
+      if (Boolean(values.cases) === Boolean(values["cases-json"])) throw new Error("name exactly one of --cases or --cases-json");
+      return JSON.parse(values.cases ? read(values.cases) : Buffer.from(values["cases-json"], "base64url").toString("utf8"));
+    };
     const actions = {
       classify: () => classifyWork(worktree, values),
       repro: () => recordReproduction(worktree, { ...values, parentEvidence: values["parent-evidence"], fixEvidence: values["fix-evidence"],
@@ -815,7 +971,10 @@ if (isEntryPoint(import.meta.url)) {
         : (() => { throw new Error("--for must be cannot-reproduce or feature"); })(),
       quoted: () => recordQuotedCommand(worktree, values),
       command: () => recordCommandRun(worktree, { command: values.run, timeoutSeconds }),
-      mutation: () => recordMutationProof(worktree, { ...values, timeoutSeconds }),
+      mutation: () => (values["proof-session"] !== undefined
+        ? runDetachedMutations(worktree, JSON.parse(values["proof-session"]), manifest(), values.out)
+        : recordMutationProof(worktree, { ...values, timeoutSeconds })),
+      "import-mutation": () => importMutationBatch(worktree, JSON.parse(read(required(values.from, "--from"))), manifest()),
       refresh: () => refreshProofs(worktree),
       show: () => readProofReceipt(worktree),
       inventory: () => writeMutantInventory(worktree),

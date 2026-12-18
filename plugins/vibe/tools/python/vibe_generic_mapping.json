@@ -1,4 +1,5 @@
 {
+ "93592473459a75e47bb5": "The existing Storybook stop regression in plugins/vibe/skills/vibe/scripts/session-processes.test.mjs drops the ticket ID from its name. It still checks that the session's own process stops and the foreign process is left alone.",
  "6005c1d461f48670116f": "The member-ticket fixture in criteria-audit.test.mjs still requires the unaudited criterion, its missing matrix evidence, and the unit review. It now expects the grouped missing-cell diagnostic.",
  "a6eeb769d7d7e699d31a": "The missing-hook-plugin update fixture in plugins/vibe/skills/vibe/scripts/plugin-version.test.mjs now expects the execution capability probe before the same marketplace upgrade, required-plugin install, relist, and hook inspection. The provider's marketplace and plugin identities remain asserted in that call sequence.",
  "cb66fe9efb4519684cce": "The cloud dispatch fixture now uses a full environment config ID in plugins/vibe/skills/vibe/scripts/fixtures/vibe-triage-cloud.mjs. The synthetic repository identity and the environment-selection contract remain covered.",

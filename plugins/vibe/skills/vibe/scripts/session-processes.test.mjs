@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -27,18 +27,27 @@ test("desktop QA warns about an existing dev launch and recognizes the supported
  * A long-running node process whose command line names `marker`, started in `cwd` through a shell that exits at
  * once, so it is not this test's child, as a session's Storybook is not the stop command's.
  */
-function longRunning(t, dir, cwd, marker) {
+async function longRunning(t, dir, cwd, marker) {
   const file = path.join(dir, `${marker.replace(/\W+/g, "-")}.mjs`);
   writeFileSync(file, "setInterval(() => {}, 1000);\n");
   const started = spawnSync("/bin/sh", ["-c", `nohup "$0" "$1" ${marker} >/dev/null 2>&1 & echo $!`, process.execPath, file], { cwd, encoding: "utf8" });
   const pid = Number(started.stdout.trim());
   t.after(() => { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } });
+  await waitForIdentity(pid, cwd, `${process.execPath} ${file} ${marker}`);
   return pid;
 }
 
-const waitFor = async (check) => {
-  for (let i = 0; i < 40 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 50));
-};
+/** Poll the launch fields used to record the witness so a visible launcher is not mistaken for the ready child. */
+async function waitForIdentity(pid, cwd, command) {
+  const expectedCwd = realpathSync(cwd);
+  let info;
+  for (let i = 0; i < 40; i++) {
+    info = processInfo(pid);
+    if (info?.command === command && info.cwd && realpathSync(info.cwd) === expectedCwd && info.started) return info;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail(`Process ${pid} did not reach ${command} in ${expectedCwd} with a birth time. Observed ${JSON.stringify(info)}`);
+}
 
 test("only a live process of the right kind running in the session's worktree is the session's (ISS-13321)", (t) => {
   const { root, cleanup } = makeHome("vibe-session-processes-");
@@ -82,16 +91,15 @@ test("a process that survives SIGTERM prevents discard from treating the stop as
     /recorded process is still running/);
 });
 
-test("stop signals the session's own Storybook and leaves a reused or stale pid alone (ISS-13321)", async (t) => {
+test("stop signals the session's own Storybook and leaves a reused or stale pid alone", async (t) => {
   const { root, cleanup } = makeHome("vibe-session-stop-");
   t.after(cleanup);
   const worktree = path.join(root, "wt");
   const elsewhere = path.join(root, "elsewhere");
   mkdirSync(worktree);
   mkdirSync(elsewhere);
-  const ours = longRunning(t, root, worktree, "storybook dev");
-  const reused = longRunning(t, root, elsewhere, "storybook dev");
-  await waitFor(() => processInfo(ours) && processInfo(reused));
+  const ours = await longRunning(t, root, worktree, "storybook dev");
+  const reused = await longRunning(t, root, elsewhere, "storybook dev");
   const recorded = captureSessionProcessIdentities(worktree, { storybookPid: ours, storybookUrl: "http://localhost:6100", desktopPid: reused, other: 1 });
   const { results, stack } = await stopSessionProcesses(worktree, recorded, { waitMs: 5000 });
   assert.deepEqual(results.map(({ kind, result }) => [kind, result]), [["storybook", "stopped"], ["desktop", "left-alone"]]);
@@ -101,6 +109,27 @@ test("stop signals the session's own Storybook and leaves a reused or stale pid 
   const gone = await stopSessionProcesses(worktree, { storybookPid: ours }, { waitMs: 100 });
   assert.deepEqual(gone.results.map(({ result }) => result), ["not-running"]);
   assert.deepEqual(gone.stack, {});
+});
+
+test("stop follows a recorded Storybook launcher across exec", async (t) => {
+  const { root, cleanup } = makeHome("vibe-session-exec-");
+  t.after(cleanup);
+  const file = path.join(root, "storybook-dev.mjs");
+  writeFileSync(file, "setInterval(() => {}, 1000);\n");
+  const command = 'read -r launch && exec "$@"';
+  const args = ["-c", command, "storybook", process.execPath, file];
+  const launcher = spawn("/bin/sh", args, { cwd: root, stdio: ["pipe", "ignore", "ignore"] });
+  t.after(() => launcher.kill("SIGKILL"));
+  const pid = launcher.pid;
+  const before = await waitForIdentity(pid, root, ["/bin/sh", ...args].join(" "));
+  const recorded = captureSessionProcessIdentities(root, { storybookPid: pid });
+  assert.match(recorded.storybookIdentity, /^[a-f0-9]{64}$/);
+
+  launcher.stdin.end("launch\n");
+  const after = await waitForIdentity(pid, root, `${process.execPath} ${file}`);
+  assert.deepEqual(Object.keys(before).filter((field) => before[field] !== after[field]), ["command"]);
+  const stopped = await stopSessionProcesses(root, recorded, { waitMs: 5000 });
+  assert.deepEqual(stopped.results, [{ kind: "storybook", pid, result: "stopped" }]);
 });
 
 test("vibe-sessions stop and a confirmed discard stop the recorded Storybook (ISS-13321)", async (t) => {
@@ -113,9 +142,8 @@ test("vibe-sessions stop and a confirmed discard stop the recorded Storybook (IS
     "--operator-id", "user-operator", "--operator-email", "operator@example.com"], home);
   assert.equal(created.status, 0, created.stderr);
   const worktree = created.json.session.worktree;
-  const first = longRunning(t, root, worktree, "storybook dev");
-  const firstDesktop = longRunning(t, root, worktree, "vibe:profile launch");
-  await waitFor(() => processInfo(first) && processInfo(firstDesktop));
+  const first = await longRunning(t, root, worktree, "storybook dev");
+  const firstDesktop = await longRunning(t, root, worktree, "vibe:profile launch");
   runNode(SCRIPT, ["touch", "--worktree", worktree, "--stack", JSON.stringify({ storybookPid: first, storybookUrl: "http://localhost:6101",
     desktopPid: firstDesktop })], home);
   const stopped = runNode(SCRIPT, ["stop", "--worktree", worktree], home);
@@ -124,9 +152,8 @@ test("vibe-sessions stop and a confirmed discard stop the recorded Storybook (IS
   assert.equal(processInfo(first), null);
   assert.equal(processInfo(firstDesktop), null);
   assert.equal(runNode(SCRIPT, ["show", "--worktree", worktree], home).json.session.stack, null);
-  const second = longRunning(t, root, worktree, "storybook dev");
-  const secondDesktop = longRunning(t, root, worktree, "vibe:profile launch");
-  await waitFor(() => processInfo(second) && processInfo(secondDesktop));
+  const second = await longRunning(t, root, worktree, "storybook dev");
+  const secondDesktop = await longRunning(t, root, worktree, "vibe:profile launch");
   runNode(SCRIPT, ["touch", "--worktree", worktree, "--stack", JSON.stringify({ storybookPid: second, desktopPid: secondDesktop })], home);
   const discarded = runNode(SCRIPT, ["discard", "--worktree", worktree, "--confirm"], home);
   assert.equal(discarded.status, 0, discarded.stdout + discarded.stderr);
@@ -145,8 +172,7 @@ test("stop refuses a different branch before signalling its recorded process (IS
     "--operator-id", "user-operator", "--operator-email", "operator@example.com"], home);
   assert.equal(created.status, 0, created.stderr);
   const worktree = created.json.session.worktree;
-  const pid = longRunning(t, root, worktree, "storybook dev");
-  await waitFor(() => processInfo(pid));
+  const pid = await longRunning(t, root, worktree, "storybook dev");
   assert.equal(runNode(SCRIPT, ["touch", "--worktree", worktree, "--stack", JSON.stringify({ storybookPid: pid })], home).status, 0);
   git(worktree, ["checkout", "-q", "-b", "vibe/different-owner"], home);
   const stopped = runNode(SCRIPT, ["stop", "--worktree", worktree], home);
@@ -164,15 +190,12 @@ test("stop leaves a reused same-command same-worktree pid alive (ISS-13321)", as
     "--operator-id", "user-operator", "--operator-email", "operator@example.com"], home);
   assert.equal(created.status, 0, created.stderr);
   const worktree = created.json.session.worktree;
-  const first = longRunning(t, root, worktree, "storybook dev");
-  await waitFor(() => processInfo(first));
+  const first = await longRunning(t, root, worktree, "storybook dev");
   assert.equal(runNode(SCRIPT, ["touch", "--worktree", worktree, "--stack", JSON.stringify({ storybookPid: first })], home).status, 0);
   const recordPath = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"], home), "vibe-session.json");
   const record = JSON.parse(readFileSync(recordPath, "utf8"));
   assert.match(record.stack.storybookIdentity, /^[0-9a-f]{64}$/);
-  await new Promise((resolve) => setTimeout(resolve, 1100));
-  const reused = longRunning(t, root, worktree, "storybook dev");
-  await waitFor(() => processInfo(reused));
+  const reused = await longRunning(t, root, worktree, "storybook dev");
   record.stack.storybookPid = reused;
   writeFileSync(recordPath, JSON.stringify(record));
   const refreshed = runNode(SCRIPT, ["touch", "--worktree", worktree, "--stack",
@@ -197,8 +220,7 @@ test("stop can retire a legacy process only when the session kill ledger proves 
   const worktree = created.json.session.worktree;
   const launchCwd = path.join(worktree, "apps/storybook");
   mkdirSync(launchCwd, { recursive: true });
-  const pid = longRunning(t, root, launchCwd, "storybook dev");
-  await waitFor(() => processInfo(pid));
+  const pid = await longRunning(t, root, launchCwd, "storybook dev");
   assert.equal(runNode(SCRIPT, ["touch", "--worktree", worktree, "--stack", JSON.stringify({ storybookPid: pid })], home).status, 0);
   const recordPath = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"], home), "vibe-session.json");
   const record = JSON.parse(readFileSync(recordPath, "utf8"));
@@ -214,12 +236,10 @@ test("stop can retire a legacy process only when the session kill ledger proves 
   const stopped = runNode(SCRIPT, ["stop", "--worktree", worktree], home);
   assert.deepEqual(stopped.json.processes.map(({ result }) => result), ["stopped"]);
   assert.equal(processInfo(pid), null);
-  await new Promise((resolve) => setTimeout(resolve, 1100));
-  const reused = longRunning(t, root, launchCwd, "storybook dev");
-  await waitFor(() => processInfo(reused));
+  const reused = await longRunning(t, root, launchCwd, "storybook dev");
   record.stack = { storybookPid: reused };
   writeFileSync(recordPath, JSON.stringify(record));
-  writeFileSync(ledger, JSON.stringify({ [reused]: { cwd: launchCwd, started: firstStarted } }));
+  writeFileSync(ledger, JSON.stringify({ [reused]: { cwd: launchCwd, started: "Thu Jan  1 00:00:00 1970" } }));
   const stale = runNode(SCRIPT, ["stop", "--worktree", worktree], home);
   assert.deepEqual(stale.json.processes.map(({ result }) => result), ["left-alone"]);
   assert.notEqual(processInfo(reused), null);
@@ -234,8 +254,7 @@ test("repeating desktop-launched cannot promote a reused PID with an old log (IS
     "--operator-id", "user-operator", "--operator-email", "operator@example.com"], home);
   assert.equal(created.status, 0, created.stderr);
   const worktree = created.json.session.worktree;
-  const first = longRunning(t, root, worktree, "vibe:profile launch");
-  await waitFor(() => processInfo(first));
+  const first = await longRunning(t, root, worktree, "vibe:profile launch");
   const gitDir = git(worktree, ["rev-parse", "--absolute-git-dir"], home);
   const log = path.join(gitDir, "vibe-desktop.log");
   writeFileSync(log, "Desktop window visible\n");
@@ -243,9 +262,7 @@ test("repeating desktop-launched cannot promote a reused PID with an old log (IS
   assert.equal(launched.status, 0, launched.stderr);
   const firstIdentity = launched.json.session.stack.desktopIdentity;
   assert.match(firstIdentity, /^[0-9a-f]{64}$/);
-  await new Promise((resolve) => setTimeout(resolve, 1100));
-  const reused = longRunning(t, root, worktree, "vibe:profile launch");
-  await waitFor(() => processInfo(reused));
+  const reused = await longRunning(t, root, worktree, "vibe:profile launch");
   const recordPath = path.join(gitDir, "vibe-session.json");
   const record = JSON.parse(readFileSync(recordPath, "utf8"));
   record.stack.desktopPid = reused;

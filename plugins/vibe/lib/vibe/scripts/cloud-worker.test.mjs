@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test, { after } from 'node:test';
 import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, retryValidationLaunch, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
@@ -13,6 +14,8 @@ import { machineTestReport, readHostPlan, seedArchivedValidation } from './cloud
 import { diagnosticLine, encodeOutcomes, inlineOutcomeChecksum, outcomeLine, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
 import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
+import { MUTATION_CLOUD_SCRIPT, MUTATION_STREAM } from './cloud-mutation-proof.mjs';
+import { toolingRoot } from './cloud-validation-recipes.mjs';
 import { runCloudHostPlan } from './cloud-validation-host.mjs';
 import { cleanImportedResultBranch, cleanUnimportedResultBranch } from './cloud-import.mjs';
 import { sessionBinding } from './provider.mjs';
@@ -118,6 +121,85 @@ test('AC-6 runs selected integration files with the pinned setup and without the
   });
   assert.equal(result.exitCode, 0, result.stderrTail);
   assert.deepEqual(JSON.parse(result.stdoutTail), ['a.test.ts', 'b.test.ts']);
+});
+
+test('a cloud mutation lane runs both case results inside the pinned database lifecycle', (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  const script = 'integration-cloud.sh';
+  const run = 'node --experimental-sqlite --test';
+  const verdict = 'exit 94';
+  const entry = `${toolingRoot}/${MUTATION_CLOUD_SCRIPT}`;
+  const target = 'query.mjs';
+  const file = 'query.test.mjs';
+  const name = 'reads the database row';
+  const command = `${run} ${file}`;
+  const find = 'select label from entry';
+  const replace = 'select upper(label) as label from entry';
+  const postgres = process.getuid?.() !== 0 && spawnSync('sh', ['-c',
+    'command -v pg_virtualenv >/dev/null && for f in /usr/lib/postgresql/*/bin/initdb; do test -x "$f" && exit 0; done; exit 1']).status === 0;
+  t.diagnostic(postgres ? 'Database lifecycle: PostgreSQL via pg_virtualenv' : 'Database lifecycle: SQLite fixture');
+  mkdirSync(path.dirname(path.join(worktree, entry)), { recursive: true });
+  writeFileSync(path.join(worktree, entry), '// shipped runner entry\n');
+  const workflow = postgres ? [
+    "read -r -d '' lane_script <<'TEST_LANE' || true",
+    `psql -X -v ON_ERROR_STOP=1 -c "create table entry(label text); insert into entry values ('ready');"`,
+    run,
+    verdict,
+    'TEST_LANE',
+    'pg_virtualenv bash -euo pipefail -c "$lane_script"',
+  ] : [
+    'database=$(mktemp)',
+    'trap \'rm -f "$database"\' EXIT',
+    'export TEST_DATABASE_FILE="$database"',
+    'node --experimental-sqlite setup.mjs',
+    run,
+    verdict,
+  ];
+  writeFileSync(path.join(worktree, script), ['#!/usr/bin/env bash', 'set -e', ...workflow, ''].join('\n'));
+  if (!postgres) writeFileSync(path.join(worktree, 'setup.mjs'), [
+    "import { DatabaseSync } from 'node:sqlite';",
+    'const database = new DatabaseSync(process.env.TEST_DATABASE_FILE);',
+    "database.exec(\"create table entry(label text); insert into entry values ('ready');\");",
+  ].join('\n'));
+  writeFileSync(path.join(worktree, target), `export const query = '${find}';\n`);
+  writeFileSync(path.join(worktree, file), `import assert from 'node:assert/strict';
+${postgres ? "import { execFileSync } from 'node:child_process';" : "import { DatabaseSync } from 'node:sqlite';"}
+import test from 'node:test';
+import { query } from './query.mjs';
+test('${name}', () => {
+  ${postgres ? "assert.equal(execFileSync('psql', ['-XAtc', query], { encoding: 'utf8' }).trim(), 'ready');" : `const database = new DatabaseSync(process.env.TEST_DATABASE_FILE, { readOnly: true });
+  assert.equal(database.prepare(query).get().label, 'ready');`}
+});\n`);
+  git(worktree, ['add', '.'], home);
+  git(worktree, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'fixture'], home);
+  const head = git(worktree, ['rev-parse', 'HEAD'], home);
+  const binding = { sessionId: 'lead-session', head, tree: git(worktree, ['rev-parse', 'HEAD^{tree}'], home) };
+  const spec = { path: file, case: name, target, mutation: 'changes the query result', command, find, replace,
+    grant: 'pull-request', requestId: 'writer-turn' };
+  const request = { ...validationRequest(worktree), commit: head,
+    lanes: [{ name: 'database-proof', command, databaseSetup: { script, run, verdict },
+      mutationProof: { binding, case: spec, offset: 9 } }] };
+  const [lane] = validationLanes(request).lanes;
+  const [result] = runCloudHostPlan({ checkout: worktree, directory: path.dirname(worktree), lanes: [lane],
+    uid: 1000, gid: 1000, run(binary, args, options) {
+      assert.equal(args[0], entry);
+      const runner = fileURLToPath(new URL('./cloud-mutation-proof.mjs', import.meta.url));
+      const child = spawnSync(binary, [runner, ...args.slice(1)], { cwd: options.cwd, env: options.env, encoding: 'utf8' });
+      return { exitCode: child.status, stdoutTail: child.stdout, stderrTail: child.stderr };
+    },
+  });
+  assert.equal(result.exitCode, 0, result.stderrTail);
+  const [begin, entryJson, end] = result.stdoutTail.trimEnd().split('\n');
+  assert.equal(begin, MUTATION_STREAM.start);
+  assert.equal(end, MUTATION_STREAM.end);
+  const artifact = JSON.parse(entryJson);
+  assert.deepEqual(artifact.binding, binding);
+  assert.equal(artifact.offset, 9);
+  assert.equal(artifact.mutationLog[0].outcome, 'killed');
+  assert.equal(artifact.mutationLog[0].command, command);
+  assert.equal(artifact.proofs[0].case, name);
+  assert.equal(git(worktree, ['status', '--porcelain'], home), '');
 });
 
 test('AC-6 warns about missing database setup before dispatch and keeps the lane eligible', async (t) => {
