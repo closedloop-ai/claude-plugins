@@ -1,4 +1,3 @@
-import os from "node:os";
 import { fixtureGateOverride } from "../../../lib/handoff/scripts/gate-override-test-fixture.mjs";
 import { completeCapturePng } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
 import { encodePng } from "./png-diff.mjs";
@@ -18,7 +17,7 @@ import { passingReviewReceipts } from "./handoff-review-test-fixture.mjs";
 const { gatePath, handoffGateProblem } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 
 // The bound provider declares the repository's UI paths (recipes.areas.ui) the gate reads through the session.
-bindProviderInProcess(after);
+const bound = bindProviderInProcess(after);
 
 const runScript = () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" });
 
@@ -145,8 +144,8 @@ test("a quoted visual-only override covers missing captures but keeps review and
   writeFileSync(body, 'Delivers ISS-123.\nVibe gate override: ISS-123: visual QA: "Open PR, disclose the missing web capture."\n');
   assert.throws(() => gate(undefined), /visual QA is required/);
   writeFileSync(body, "## Summary\nAdjust the header.\n\n## Test plan\n- Header tests passed.\n");
-  const recorded = fixtureGateOverride(t, worktree, "visual QA", "Open PR with the missing web capture.", { ticket: "ISS-123" });
-  t.mock.method(os, "homedir", () => recorded.home);
+  const recorded = fixtureGateOverride(t, worktree, "visual QA", "Open PR with the missing web capture.", { ticket: "ISS-123", home: bound.home });
+  t.after(() => writeFileSync(recorded.transcript, ""));
   gate(undefined);
   const witness = JSON.parse(readFileSync(gatePath(worktree), "utf8"));
   assert.equal(witness.visualQa.required, true);

@@ -694,7 +694,7 @@ export function reviewUnit({ worktree, ticket, review, body, slug, members = [],
   const unitMarks = new Map([...surface.marks].map(([id, mark]) => [LOCAL_CRITERION_ID.test(id) ? `${anchor}:${id}` : id, mark]));
   const result = reviewGaps(criteria, parsed, { codeRef: codeRefChecker(worktree, at), capture: captureChecker(path.dirname(path.resolve(review))), anchor, marks: unitMarks, lookups: lookups ?? defaultLookups(worktree), advisoryCode });
   result.problems.unshift(...criteriaProblems, ...surface.problems);
-  const override = sessionGateOverride(worktree, execFileSync("git", ["-C", worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), "unit review");
+  const override = sessionGateOverride(worktree, undefined, "unit review");
   const overrideTickets = new Set(override ? [override.ticket] : []);
   const coveredGaps = [];
   const gapIds = shapeProblems(parsed).length > 0 ? null : result.gaps.map((gap) => `${gap.ticket}:${gap.criterion}`);

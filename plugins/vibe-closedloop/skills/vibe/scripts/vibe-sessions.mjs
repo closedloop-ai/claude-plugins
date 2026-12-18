@@ -252,8 +252,7 @@ async function run(command) {
     case "list":
       return { sessions: worktreeCommands.listSessions(worktreeCommands.resolveRepo()) };
     case "gate-override":
-      recordSessionGateOverride(requireOption("worktree"), values);
-      return {};
+      return { recorded: recordSessionGateOverride(requireOption("worktree"), values) };
     case "delivery-placement": {
       const worktree = requireOption("worktree");
       writeVibeSessionRecord(worktree, { ...requireRecord(worktree), deliveryPlacement: requireOption("delivery-placement") });

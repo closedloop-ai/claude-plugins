@@ -1,6 +1,7 @@
 import { git, readSessionRecord, sessionLiveTicket, writeSessionRecord } from "../../vibe/scripts/session-record.mjs";
 import { worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
 import { recordedOperatorReply } from "./operator-reply.mjs";
+import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
 import { readEvidence } from "./handoff-evidence.mjs";
 
 export class BodyFileError extends Error {}
@@ -32,11 +33,17 @@ const members = session => new Set([sessionLiveTicket(session), session.ticket, 
 /** Scope a verbatim operator reply to one bound ticket, check and committed head. */
 export function sessionGateOverride(worktree, head, check, { program, prefix, verifyReply = recordedOperatorReply } = {}) {
   const session = readSessionRecord(worktree);
-  if (!session || !CHECKS.has(check) || !/^[a-f0-9]{40}$/.test(head ?? "")) return null;
+  const rows = Array.isArray(session?.gateOverrides) ? session.gateOverrides : [];
+  if (!CHECKS.has(check) || !rows.some(row => row?.check === check)) return null;
+  if (head === undefined) {
+    try { head = git(worktree, ["rev-parse", "--verify", "HEAD"]); }
+    catch { return null; } // An unborn checkout has no commit an exception can cover.
+  }
+  if (!/^[a-f0-9]{40}$/.test(head ?? "")) return null;
   const programs = program ? [program] : worktreePrograms(worktree);
   if (programs.length > 1) return null;
   const start = Number(git(worktree, ["show", "-s", "--format=%ct", head])) * 1000 - 1;
-  for (const row of Array.isArray(session.gateOverrides) ? session.gateOverrides : []) {
+  for (const row of rows) {
     if (row?.head !== head || row.check !== check || !members(session).has(row.ticket) || !row.ticket) continue;
     const expected = prefix ?? `Approve ${row.ticket} ${check} ${head}:`;
     if (typeof row.quote === "string" && row.quote.startsWith(expected + " ") && row.quote.slice(expected.length).trim()
@@ -48,10 +55,14 @@ export function sessionGateOverride(worktree, head, check, { program, prefix, ve
 /** Store a candidate from the owning conversation. Publication re-verifies its native source. */
 export function recordSessionGateOverride(worktree, { ticket, check, quote }) {
   const session = readSessionRecord(worktree);
-  const head = git(worktree, ["rev-parse", "HEAD"]);
   if (!session || !ticket || !members(session).has(ticket) || !CHECKS.has(check) || !quote?.trim()) {
-    throw new Error("A gate override needs the session's ticket, a named check and the verbatim operator reply");
+    policyAdvisory({ worktree, code: "GATE_OVERRIDE_UNRECORDED",
+      found: "No gate override was recorded",
+      suggest: "supply the session's ticket, a named check and the verbatim operator reply" });
+    return false;
   }
+  const head = git(worktree, ["rev-parse", "HEAD"]);
   const gateOverrides = (session.gateOverrides ?? []).filter(row => row.head !== head || row.check !== check || row.ticket !== ticket);
   writeSessionRecord(worktree, { ...session, gateOverrides: [...gateOverrides, { ticket, check, head, quote }] });
+  return true;
 }

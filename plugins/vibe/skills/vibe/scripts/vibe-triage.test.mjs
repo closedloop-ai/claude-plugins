@@ -28,7 +28,6 @@ const { abandonDispatch, cloudPrProblem, codexStatus, completeFromCommit, follow
 const { readSessionRecord, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { captureReviewReceipt, REVIEW_ROLES } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
 const { sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
-const PLACEMENT = 'Delivery placement: unrelated: no in-flight unit owns this standalone fixture change.\n';
 
 // The in-process cloud dispatch cases name tracker tickets, which need a tracker bound.
 bindProviderInProcess(after);
@@ -806,7 +805,7 @@ test('AC-4: Codex polling and import leave the Vibe candidate free of CLI error.
   gitAt(worktree, 'add', 'existing.txt');
   gitAt(worktree, 'commit', '-m', 'local reviewed import');
   const bodyFile = path.join(gitDir, 'body.md');
-  writeFileSync(bodyFile, `PR body\n${PLACEMENT}`);
+  writeFileSync(bodyFile, `PR body\n`);
   const reviews = claudeReviewReceipts(worktree, gitDir);
   recordHandoffGate({ worktree, base: 'main', body: bodyFile, runs: reviews[0], receipts: reviews, ...ticketInputs(gitDir) }, { runScript: passingHandoffChecks });
   refreshImportWitness(worktree, { bodyFile });
@@ -823,7 +822,7 @@ test('ISS-14077 AC-2: a cloud import whose gate passes under a recorded targeted
   gitAt(worktree, 'add', 'existing.txt');
   gitAt(worktree, 'commit', '-m', 'local reviewed import');
   const bodyFile = path.join(gitDir, 'body.md');
-  writeFileSync(bodyFile, `PR body\n${PLACEMENT}`);
+  writeFileSync(bodyFile, `PR body\n`);
   const runsFile = path.join(gitDir, 'vibe-pr-evidence.json');
   writeFileSync(runsFile, JSON.stringify(ruledEvidence('rulings')));
   const rulingsFile = path.join(gitDir, 'rulings.md');
@@ -868,7 +867,7 @@ test('ISS-14077 AC-4: a cloud import whose session delivers member tickets refre
   gitAt(worktree, 'add', 'existing.txt');
   gitAt(worktree, 'commit', '-m', 'local reviewed import');
   const bodyFile = path.join(gitDir, 'body.md');
-  writeFileSync(bodyFile, `Delivers ISS-13804, ISS-13805 and ISS-13806.\n${PLACEMENT}`);
+  writeFileSync(bodyFile, `Delivers ISS-13804, ISS-13805 and ISS-13806.\n`);
   const title = 'ISS-13804, ISS-13805, ISS-13806: Cloud dispatch';
   const oneMember = 'ISS-13804, ISS-13805: Cloud dispatch';
   const reviews = claudeReviewReceipts(worktree, gitDir);

@@ -132,7 +132,7 @@ export function recordedExpectationLines(changes, ticket, criteria, rulings) {
 
 /** Derive expectation citations from the bound ticket and operator record. */
 function recordedExpectationReport(worktree, changes, rulings) {
-  const ticket = sessionLiveTicket(readSessionRecord(worktree) ?? {});
+  const ticket = worktree ? sessionLiveTicket(readSessionRecord(worktree) ?? {}) : null;
   let criteria = [];
   try { criteria = ticket ? currentLiveTicket(worktree, ticket, file => readFileSync(file, "utf8"))?.criteria ?? [] : []; }
   catch { /* A missing ticket snapshot supplies no authority. */ }

@@ -173,7 +173,7 @@ function waitingRowProblems(id, row, { passingOn, statuses, postMerge, worktree 
 const OPEN_TICKET = new Set(["TRIAGE", "BACKLOG", "TODO", "IN_PROGRESS", "IN_REVIEW", "BLOCKED"]);
 
 /** Verify each waiting criterion against the operator's words, the ticket and a live directed ticket edge. */
-export async function verifyPostMergeWaiting({ audit, body, lead, operator, worktree, tracker }) {
+export async function verifyPostMergeWaiting({ audit, body, ticketBodies, lead, operator, worktree, tracker }) {
   let program = "";
   if (worktree) {
     const programs = worktreePrograms(worktree);
@@ -183,7 +183,7 @@ export async function verifyPostMergeWaiting({ audit, body, lead, operator, work
     }
   }
   const approved = new Map();
-  if (!lead || !body) return approved;
+  if (!lead || (!ticketBodies && !body)) return approved;
   const memo = new Map();
   const ticket = slug => {
     if (!memo.has(slug)) memo.set(slug, tracker.ticket(slug));
@@ -193,8 +193,9 @@ export async function verifyPostMergeWaiting({ audit, body, lead, operator, work
     const slug = row.verdict === "PARTIAL" ? waitsRef(worktree).exec(row.ref)?.[1] : null;
     if (!slug) continue;
     const [owner, criterion] = row.criterion.includes(":") ? row.criterion.split(":", 2) : [lead, row.criterion];
-    const disclosure = new RegExp(`(?:^|[^\\w-])${escapeRegExp(row.criterion)}(?:\\s*[:(]\\s*|\\s+(?:is\\s+)?)(?:unmet|not met|partial)\\b`, "i");
-    if (!visibleMarkdownLines(body).some(line => disclosure.test(line))) continue;
+    const disclosureId = ticketBodies ? criterion : row.criterion;
+    const disclosure = new RegExp(`(?:^|[^\\w-])${escapeRegExp(disclosureId)}(?:\\s*[:(]\\s*|\\s+(?:is\\s+)?)(?:unmet|not met|partial)\\b`, "i");
+    if (!visibleMarkdownLines(ticketBodies?.get(owner) ?? body ?? "").some(line => disclosure.test(line))) continue;
     const source = await ticket(owner);
     if (source?.slug !== owner || !source.id) continue;
     const callsPostMerge = text => new RegExp(`\\b${escapeRegExp(criterion)}(?![\\w-])`).test(text) && /\bpost[ -]merge\b/i.test(text);
@@ -254,11 +255,20 @@ async function main(argv) {
   const audit = read(values.audit);
   let session;
   try { session = readSessionRecord(values.worktree); } catch { /* Standalone audits can use a ticket slug. */ }
-  const postMerge = values["passing-on"] ? new Map() : await verifyPostMergeWaiting({
-    audit, body: [values.ticket, ...(values.member ?? []).map(entry => entry.slice(entry.indexOf("=") + 1))].map(read).join("\n"),
-    lead: session?.liveTicket ?? session?.ticket ?? values.slug, operator: session?.operator?.name,
-    worktree: values.worktree, tracker: trackerArtifacts(values.worktree),
-  });
+  const lead = session?.liveTicket ?? session?.ticket ?? values.slug;
+  const postMerge = new Map();
+  if (!values["passing-on"] && lead && auditRows(audit).some(row => row.verdict === "PARTIAL")) {
+    // Each disclosure belongs to the ticket that owns the criterion.
+    const ticketBodies = new Map([[lead, read(values.ticket)]]);
+    for (const entry of values.member ?? []) {
+      const separator = entry.indexOf("=");
+      ticketBodies.set(entry.slice(0, separator), read(entry.slice(separator + 1)));
+    }
+    const approved = await verifyPostMergeWaiting({
+      audit, ticketBodies, lead, operator: session?.operator?.name, worktree: values.worktree, tracker: trackerArtifacts(values.worktree),
+    });
+    for (const [criterion, followUp] of approved) postMerge.set(criterion, followUp);
+  }
   const surface = noSurfaceMarks(audit, criteria, { worktree: values.worktree, at, rowsAudited: true });
   const problems = [
     ...(own.length === 0 ? ["the ticket has no acceptance criteria checklist"] : []),

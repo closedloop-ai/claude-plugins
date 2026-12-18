@@ -216,7 +216,7 @@ test("a sourced expectation passes an outside-Git merge using the registered rem
   const { dir, git, put, commit, base } = fixture(t);
   git("remote", "add", "origin", "https://github.com/org/example");
   put(file, after.join("\n") + "\n");
-  const head = commit("Change the reviewed expectations");
+  let head = commit("Change the reviewed expectations");
   const outside = mkdtempSync(path.join(tmpdir(), "expectation-remote-"));
   t.after(() => rmSync(outside, { recursive: true, force: true }));
   const program = path.join(outside, "programs", "example");
@@ -243,6 +243,9 @@ test("a sourced expectation passes an outside-Git merge using the registered rem
   const ruling = [1, 5, 7].map(line =>
     `Test expectation source: ${file}:${line} — Ruling 2026-12-16 "retain the gate"`).join("\n");
   assert.match(merge(ruling), /unsourced test-expectation changes/);
+  git("commit", "--amend", "-m", "Change the reviewed expectations", "-m", body);
+  head = git("rev-parse", "HEAD");
+  assert.equal(merge("## Summary\nUpdate the readiness behavior.\n"), null, "criterion 2: merge uses the recorded provenance");
 });
 
 test("a bound provider supplies its unqualified requirements-document key", t => {

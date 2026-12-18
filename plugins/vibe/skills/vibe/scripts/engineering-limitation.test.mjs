@@ -40,7 +40,7 @@ test("the lane record verifies credential limitations and a failed run still blo
   assert.ok(verifiedCredentialLimitation(row, record.source, [record], worktree));
   const facts = { overlap: [], assertionChanges: [], contractChanges: [], asks: [], refusals: [] };
   for (const key of ["runs", "testRuns"]) {
-    assert.deepEqual(bodyProblems("## Summary\nFix the check.\n", facts, [], "main", "", { [key]: [row] }), []);
+    assert.deepEqual(bodyProblems("## Summary\nFix the check.\n\n## Test plan\nWeb E2E was not run. No CI runs web E2E before merge.\n", facts, [], "main", "", { [key]: [row] }), []);
   }
   const evidence = { source: record.source, touchFlows: [], touchFlowsReason: "test only", runs: [row], testRuns: [row],
     testSelection: [], rerunCycles: [], targetedInventory: { actor: "read-only", source: "final-committed-diff", commit: record.head,

@@ -23,11 +23,12 @@ test("AC-14 records the inventory citation in the witness and rechecks its evide
   const { worktree, gitDir, receipts, body, ticket, member, audit, matrix, review } = fixture(t);
   const ids = ["AC-1", "ISS-124:AC-1"];
   const sessionFile = path.join(gitDir, "vibe-session.json");
-  const session = { ...JSON.parse(readFileSync(sessionFile)), liveTicket: "ISS-123", status: "active" };
+  const session = { ...JSON.parse(readFileSync(sessionFile)), liveTicket: "ISS-123", status: "active",
+    deliveryPlacement: "Delivery placement: unit ISS-123" };
   writeFileSync(sessionFile, JSON.stringify(session));
   const citation = { path: "package.json", ticket: session.liveTicket, criterion: "AC-1", version: 1,
     source: session.liveTicket, text: "Edit package.json.", disclosure: "Path authorization: `package.json` (ISS-123 AC-1)." };
-  writeFileSync(body, "Delivers ISS-123 and ISS-124.\nDelivery placement: unit ISS-123\n" + citation.disclosure + "\n");
+  writeFileSync(body, "Delivers ISS-123 and ISS-124.\n"); // Criteria 2 and 6: the witness must retain the citation.
   const snapshot = path.join(gitDir, "bound-read.json");
   writeFileSync(snapshot, JSON.stringify({ ticket: session.liveTicket, criterion: citation.text }));
   const inventory = { ...passingInventory, pathCitations: [citation], pathCitationEvidence: [evidenceFingerprint(snapshot)] };
