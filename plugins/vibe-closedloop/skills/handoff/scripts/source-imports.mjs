@@ -310,14 +310,15 @@ function sassModule(stem, specifier, from, files) {
 }
 
 /** An import specifier resolved to a file in `files` (relative, or a workspace alias the provider names), or undefined. */
-export function resolveImport(from, specifier, files) {
+export function resolveImport(from, specifier, files, readAliases = workspaceAliases) {
   const target = STYLESHEET.test(from) ? specifier.split(/[?#]/, 1)[0] : specifier;
   let stems;
+  let alias;
   if (target.startsWith(".")) {
     stems = [path.posix.join(path.posix.dirname(from), target)];
-  } else if (workspaceAlias(target)) {
+  } else if ((alias = readAliases().find((entry) => target.startsWith(entry.prefix)))) {
     const [, pkg, ...rest] = target.split("/");
-    stems = workspaceAlias(target).bases.map((base) => base.replace("{package}", pkg).replace("{rest}", rest.join("/") || "index").replace(/\/index$/, ""));
+    stems = alias.bases.map((base) => base.replace("{package}", pkg).replace("{rest}", rest.join("/") || "index").replace(/\/index$/, ""));
   } else if (target.startsWith("@/")) {
     const suffix = target.slice(2);
     const appRoot = /^(apps\/[^/]+)\//.exec(from)?.[1];
@@ -370,7 +371,13 @@ export function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** The workspace import alias (the provider's `recipes.prEvidence.workspaceAliases`) a specifier starts with, or undefined. */
-function workspaceAlias(specifier) {
-  return (providerDataOr(sessionBinding(), "recipes", "prEvidence", null)?.workspaceAliases ?? []).find((alias) => specifier.startsWith(alias.prefix));
+/** Resolve imports against one file set, reading the session's alias recipes once on first use. */
+export function createImportResolver(files) {
+  let aliases;
+  const readAliases = () => (aliases ??= workspaceAliases());
+  return (from, specifier) => resolveImport(from, specifier, files, readAliases);
+}
+
+function workspaceAliases() {
+  return providerDataOr(sessionBinding(), "recipes", "prEvidence", null)?.workspaceAliases ?? [];
 }

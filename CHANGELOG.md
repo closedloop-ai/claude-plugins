@@ -4,6 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.191
+
+Across all plugin Markdown, v1.1.191 is about 0 words longer than v1.1.188. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16133: Batch handoff inventory lookups and bound optional evidence collection. The inventory and its cache complete even when the bundle is partial or unavailable.
+
 ### vibe v1.1.188
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.188 is about 0 words longer than v1.1.187. The count excludes the generated edition.
