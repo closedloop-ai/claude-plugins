@@ -244,7 +244,7 @@ test('turn takes model and effort from config unless given; other commands get n
   assert.deepEqual(steer.slice(4), ['--prompt-file', f.prompt, '--plugin-root', PLUGIN_ROOT]);
 });
 
-test('a writer\'s first turn lists it once in the watcher\'s sessions.txt, after the lines already there', TIMEOUT, () => {
+test("a writer's first turn lists it once in the watcher's sessions.txt, after the lines already there", TIMEOUT, () => {
   const f = fixture();
   const sessions = join(f.orch, 'sessions.txt');
   writeFileSync(sessions, 'remote w1\nlocal w0 T0');

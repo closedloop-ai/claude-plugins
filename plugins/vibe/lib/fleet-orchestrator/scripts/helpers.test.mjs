@@ -590,7 +590,7 @@ exit 2
 const helperCli = (dir, docker, args) => spawnSync(process.execPath, [path.join(HERE, 'helpers.mjs'), dir, ...args],
   { encoding: 'utf8', env: { ...process.env, PATH: dir + path.delimiter + process.env.PATH, VIBE_E2E_DOCKER: docker } });
 
-test('a scratch volume whose engine time reads earlier than the lease start is still recorded as its stack\'s own', t => {
+test("a scratch volume whose engine time reads earlier than the lease start is still recorded as its stack's own", t => {
   const dir = tempDir(t);
   const ledger = path.join(dir, 'helpers.json');
   writeFileSync(ledger, JSON.stringify({ scratch: { name: 'scratch', kind: 'scratch', owner: 'writer', ticket: 'ticket-one',

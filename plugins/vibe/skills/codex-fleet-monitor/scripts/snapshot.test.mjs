@@ -64,7 +64,7 @@ test('AC-005 watcher snapshot reports exact stale writer line and clears it afte
   assert.doesNotMatch(f.run('ok'), /SKILL-STALE/, 'wrong-actor evidence is never attributed to this writer');
 });
 
-test('the watcher reports a Claude writer\'s finished, failed or interrupted turn as it does a Codex writer\'s, also through the Codex thread it took over', TIMEOUT, () => {
+test("the watcher reports a Claude writer's finished, failed or interrupted turn as it does a Codex writer's, also through the Codex thread it took over", TIMEOUT, () => {
   const f = fixture();
   const state = join(f.root, 'state');
   const turns = join(state, 'w1.claude', 'turns');

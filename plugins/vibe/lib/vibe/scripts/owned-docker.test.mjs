@@ -89,7 +89,7 @@ test('successful generated E2E removes exact local tag and stopped project resou
   assert.equal(f.calls.some((args) => args[0] === 'image' && args[1] === 'rm' && args.includes('--force')), false);
 });
 
-test('project resources whose engine time reads earlier than the reservation are still the launch\'s own and are removed', (t) => {
+test("project resources whose engine time reads earlier than the reservation are still the launch's own and are removed", (t) => {
   const f = fixture(t);
   const record = f.reserve();
   f.addResources();
