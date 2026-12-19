@@ -172,7 +172,7 @@ function onlyDiffRulesBlocked(inventory) {
  * UI files cannot be covered, because visual QA runs on a commit. `criteria` returns the ids an intended overflow may
  * cite from the ticket and member bodies.
  */
-export function visualQaGate(worktree, baseOid, head, findings, binding = sessionBinding(worktree), _body, criteria = () => new Set()) {
+export function visualQaGate(worktree, baseOid, head, findings, binding = sessionBinding(worktree), criteria = () => new Set()) {
   const git = (...args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim();
   const listed = (...args) => git(...args, "-z").split("\0").filter(Boolean);
   const uncommitted = [...listed("diff", "--name-only", "--no-renames", "HEAD"), ...readGitInventory(worktree, ["ls-files", "--others", "--exclude-standard", "-z"]).trim().split("\0").filter(Boolean)];
@@ -288,7 +288,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
     return text;
   });
   const bind = (file) => cited.get(path.resolve(file)) ?? evidenceFingerprint(file);
-  const visual = visualQaGate(worktree, targets.base.oid, source.head, visualQa, binding, undefined, criteria);
+  const visual = visualQaGate(worktree, targets.base.oid, source.head, visualQa, binding, criteria);
   if (visual.problems.length) throw new Error(`visual QA is required (${visual.reason}): ${visual.problems.join("; ")}`);
   if (ticket && (!audit || !matrix)) throw new Error("criteria audit and matrix are required with a ticket");
   const naming = memberNameProblems(memberTickets, title, bodyText);

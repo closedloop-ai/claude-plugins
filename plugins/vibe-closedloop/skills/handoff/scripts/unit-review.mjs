@@ -127,7 +127,7 @@ const { resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-
 const { unitReviewFile } = await vibeCore("lib/handoff/scripts/unit-review-record.mjs");
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
-const { sessionGateOverride } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
+const { sessionGateOverrides } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
 
 export const Part = Object.freeze({ Code: "code", Visual: "visual", Measured: "measured" });
 export const Origin = Object.freeze({ Ticket: "ticket", Prd: "prd" });
@@ -678,7 +678,7 @@ function defaultLookups(worktree) {
 
 
 /** Reviews a unit's completed work from files: the criteria, the gaps and the operator's lines. */
-export function reviewUnit({ worktree, ticket, review, body, slug, members = [], prds = [], plans = [], at, unitTickets, marks, audit, lookups, rulings, record, advisoryCode = false, read = file => readFileSync(file, "utf8") }) {
+export function reviewUnit({ worktree, ticket, review, slug, members = [], prds = [], plans = [], at, unitTickets, marks, audit, lookups, rulings, record, advisoryCode = false, read = file => readFileSync(file, "utf8") }) {
   const session = anchorSlug(worktree);
   const anchor = slug ?? session.slug;
   if (!anchor || !slugPattern(worktree).test(anchor)) throw new Error("name the ticket with --slug <slug>; the worktree has no session ticket");
@@ -694,8 +694,7 @@ export function reviewUnit({ worktree, ticket, review, body, slug, members = [],
   const unitMarks = new Map([...surface.marks].map(([id, mark]) => [LOCAL_CRITERION_ID.test(id) ? `${anchor}:${id}` : id, mark]));
   const result = reviewGaps(criteria, parsed, { codeRef: codeRefChecker(worktree, at), capture: captureChecker(path.dirname(path.resolve(review))), anchor, marks: unitMarks, lookups: lookups ?? defaultLookups(worktree), advisoryCode });
   result.problems.unshift(...criteriaProblems, ...surface.problems);
-  const override = sessionGateOverride(worktree, undefined, "unit review");
-  const overrideTickets = new Set(override ? [override.ticket] : []);
+  const overrideTickets = new Set(sessionGateOverrides(worktree, undefined, "unit review").map((override) => override.ticket));
   const coveredGaps = [];
   const gapIds = shapeProblems(parsed).length > 0 ? null : result.gaps.map((gap) => `${gap.ticket}:${gap.criterion}`);
   result.gaps = result.gaps.filter((gap) => {
@@ -749,11 +748,11 @@ function auditCriteria(criteria, anchor, tickets) {
 function main(argv) {
   const { values } = parseArgs({ args: argv, options: {
     worktree: { type: "string" }, ticket: { type: "string" }, review: { type: "string" }, slug: { type: "string" }, audit: { type: "string" },
-    member: { type: "string", multiple: true }, prd: { type: "string", multiple: true }, plan: { type: "string", multiple: true }, body: { type: "string" }, at: { type: "string" },
+    member: { type: "string", multiple: true }, prd: { type: "string", multiple: true }, plan: { type: "string", multiple: true }, at: { type: "string" },
     json: { type: "boolean" }, record: { type: "string" }, unit: { type: "string" },
   } });
   if (!values.worktree || !values.ticket || !values.review || Boolean(values.record) !== Boolean(values.unit)) {
-    throw new Error("Usage: unit-review.mjs --worktree <wt> --ticket <body> --review <review.json> [--body <PR body>] [--slug <ticket>] [--member <slug>=<body> ...] [--prd <slug>=<body> ...] [--plan <slug>=<body> ...] [--at head] [--json] [--record <orchDir> --unit <name>] [--audit <audit .md>]");
+    throw new Error("Usage: unit-review.mjs --worktree <wt> --ticket <body> --review <review.json> [--slug <ticket>] [--member <slug>=<body> ...] [--prd <slug>=<body> ...] [--plan <slug>=<body> ...] [--at head] [--json] [--record <orchDir> --unit <name>] [--audit <audit .md>]");
   }
   let unitTickets;
   if (values.record) {

@@ -34,6 +34,7 @@ import { settlementSources } from "./ruling-evidence.mjs";
 import { settlementProblems } from "./rulings-check.mjs";
 import { currentPrTreeFacts, prBodyClaimProblems } from "./pr-body-claims.mjs";
 import { surfaceFixProblems } from "./surface-fix-evidence.mjs";
+import { sessionChangeLog } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { readTemplate, templateHeadingProblems } from "./pr-template.mjs";
 import { GRAPH_CHANGE_SELECTOR, GRAPH_SELECTOR, prEvidenceShapeProblems, readTestSelection, TEST_SELECTORS, treeEquivalentCarryShapeProblems, laneReportShapeProblems } from "./pr-evidence-schema.mjs";
 import { bundleBuildEvidenceProblem, vibeWorkerBundleImpact } from "./vibe-worker-bundle-impact.mjs";
@@ -69,7 +70,6 @@ const ASK = /[^.!?\n]*\b(?:say|state|explain|decide|justify)\b[^.!?\n]*\bin\s+th
 const CITATION = /(?<![\w/.-])((?:[\w@.-]+\/)*[\w@.-]+\.[A-Za-z]{1,5}):(\d+)\b/g;
 const PR_NUMBER = /#(\d{3,6})\b/g;
 export { assertionChanges, parseDiff };
-export const KNOWN_MAIN_FAILURES = "Known main failures";
 const CI_CHECK_PATH = /^(?:\.github\/(?:workflows|actions)\/|scripts\/)|(?:^|\/)(?:package\.json|turbo\.json|biome\.jsonc?)$|(?:^|\/)(?:lint|checks?|gates?)\//;
 export const GENERIC_PR_RULES = Object.freeze({ e2eOwners: null, desktopSpecs: null, laneReport: null, refusalPaths: [], workspaceAliases: [] });
 
@@ -441,6 +441,12 @@ function githubSessionRepository(worktree) {
   return repository;
 }
 
+/** An open PR whose files could not be read allows no overlap conclusion, so the session change log records it. */
+export function overlapUnavailableProblems(unavailable, changeLog) {
+  return unavailable.filter(({ number, reason }) => !changeLog.includes(`Overlap unavailable: #${number} (${reason})`))
+    .map(({ number, reason }) => `record "Overlap unavailable: #${number} (${reason})" in the session change log; no overlap conclusion is possible`);
+}
+
 /** Every open PR of the session's repository with its complete file list. */
 export function loadOpenPrs(worktree) {
   const host = checkoutBitbucket(worktree);
@@ -519,6 +525,7 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
       ...(runs === undefined ? {} : { prEvidenceProblems: [
         ...bindingProblems,
         ...knownMainFailureProblems(runs),
+        ...overlapUnavailableProblems(facts.overlapUnavailable, existsSync(sessionChangeLog(worktree).file) ? readFileSync(sessionChangeLog(worktree).file, "utf8") : ""),
         ...(bundleProblem ? [bundleProblem] : []),
         ...prEvidenceValidationProblems(runs, testedCommit, { worktree, files, scopeBase: base, scopeInclude: include,
           scopeAuthority: SCOPED_CORPUS_AUTHORITY,

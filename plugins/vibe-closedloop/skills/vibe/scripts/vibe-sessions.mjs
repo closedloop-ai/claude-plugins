@@ -330,7 +330,7 @@ async function run(command) {
       return worktreeCommands.discardSession();
     default:
       throw new Error(
-        "Unknown command. Use one of: repo, list, show, new, new-prototype, prototype-result, touch, repair-mode, flag-snapshot, desktop-auth, desktop-launched, desktop-tab, stop, link, dispatch-inputs, main-sync-inputs, main-sync-validate, main-sync-record-remote, push-expectations, main-sync-push, main-sync-share, codex-sessions, claude-sessions, ticket-sections, environment-result, local-fix, story-replacement, frozen-story-move, discard."
+        "Unknown command. Use one of: repo, list, show, new, new-prototype, prototype-result, touch, repair-mode, flag-snapshot, desktop-auth, desktop-launched, desktop-tab, stop, link, dispatch-inputs, main-sync-inputs, main-sync-validate, main-sync-record-remote, push-expectations, main-sync-push, main-sync-share, codex-sessions, claude-sessions, ticket-sections, environment-result, local-fix, story-replacement, frozen-story-move, gate-override, delivery-placement, discard."
       );
   }
 }

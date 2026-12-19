@@ -198,11 +198,11 @@ var { detachedReviewStatus, launchDetachedReview, runDetachedReview } = module5;
 
 // src/codex-reviewer.ts
 var usage = [
-  "codex-reviewer.mjs team --orch-dir DIR --helper PREFIX --worktree DIR --base TARGET --body FILE --model MODEL --capabilities FILE --brief FILE [--approval REPLY]",
+  "codex-reviewer.mjs team --orch-dir DIR --helper PREFIX --worktree DIR --base TARGET --model MODEL --capabilities FILE --brief FILE [--approval REPLY]",
   "codex-reviewer.mjs run --orch-dir DIR --helper NAME --worktree DIR --role ROLE --model MODEL [--effort minimal|low|medium|high|xhigh (default high)] --capabilities FILE --brief FILE [--agent-definition FILE (visual-qa-critic)] [--target TICKET-OR-WRITER] [--pass FILE (code review team member)] [--detach]",
   "codex-reviewer.mjs status --orch-dir DIR --review-dir DIR",
   "codex-reviewer.mjs accept --orch-dir DIR --helper NAME --report FILE",
-  "codex-reviewer.mjs follow-up --orch-dir DIR --session-id ID --brief FILE --approval REPLY [--base TARGET --body FILE]",
+  "codex-reviewer.mjs follow-up --orch-dir DIR --session-id ID --brief FILE --approval REPLY [--base TARGET]",
   "codex-reviewer.mjs qa-guide --orch-dir DIR --helper NAME --worktree DIR --writer-thread ID --model MODEL --brief FILE",
   "Accept only after independently checking the final report.",
   "run consults current rulings before starting the review."
@@ -234,10 +234,10 @@ async function main(argv) {
   const keys = {
     accept: ["helper", "report", "pass"],
     "qa-guide": ["helper", "worktree", "writer-thread", "model", "brief"],
-    team: ["helper", "worktree", "base", "body", "model", "effort", "capabilities", "brief", "approval"],
+    team: ["helper", "worktree", "base", "model", "effort", "capabilities", "brief", "approval"],
     run: ["helper", "worktree", "role", "model", "effort", "capabilities", "brief", "agent-definition", "target", "pass", "approval"],
     status: ["review-dir"],
-    "follow-up": ["session-id", "brief", "approval", "base", "body"]
+    "follow-up": ["session-id", "brief", "approval", "base"]
   }[action];
   const options = Object.fromEntries(["orch-dir", ...keys].map((key) => [key, stringOption]));
   if (action === "run") options.detach = { type: "boolean" };
@@ -259,8 +259,7 @@ async function main(argv) {
       threadId: required("session-id"),
       brief: required("brief"),
       approval: values.approval,
-      base: values.base,
-      body: values.body
+      base: values.base
     })));
     return 0;
   }
@@ -291,7 +290,6 @@ async function main(argv) {
         helper,
         model,
         base: required("base"),
-        body: values.body,
         approval: values.approval,
         capabilities: required("capabilities"),
         brief: required("brief"),

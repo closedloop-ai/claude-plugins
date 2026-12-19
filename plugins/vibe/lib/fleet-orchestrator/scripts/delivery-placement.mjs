@@ -123,8 +123,8 @@ export function deliveryPlacementProblem({ content, repository, sourceRepository
 }
 
 /**
- * The placement-line half of `deliveryPlacementProblem`, which needs no board: the handoff gate checks it when it
- * records the body, so a line added afterwards never changes the gated body. The board half runs at PR creation.
+ * The placement-line half of `deliveryPlacementProblem`, which needs no board: the handoff gate checks the session's
+ * recorded placement before it records readiness. The board half runs at PR creation.
  */
 export function placementLineProblem(content) {
   return recordedPlacements(content).length === 1 ? null : HELP;

@@ -21,6 +21,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { PLAYS, ROUTE, TEST, SOURCES, SELECTED, selectionProblemsBound, siblingCarry, pairedMainFailure } from "./pr-facts-test-fixtures.mjs";
 import { sessionPlanEvidencePaths } from "../../vibe/scripts/session-plan.mjs";
 import { readSessionRecord, writeSessionRecord } from "../../../lib/vibe/scripts/session-record.mjs";
+import { sessionChangeLog } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { SETTLED_BY_ORCHESTRATOR } from "./settlement-test-fixture.mjs";
 
 // The repository the ClosedLoop provider serves, whose areas these cases name.
@@ -270,7 +271,7 @@ esac
   assert.equal(JSON.parse(capped.stdout).prs[0].unavailableReason, "GitHub file API exposes 3000 of 3205 changed files");
 });
 
-test("an API-capped overlap is retained in the inventory", (t) => {
+test("an API-capped overlap stays out of the body and is recorded in the session change log", (t) => {
   const s = session(t);
   const reason = "GitHub file API exposes 3000 of 3205 changed files";
   const prs = [{ number: 9191, title: "Very large PR", headRefName: "feature/large", files: [], unavailableReason: reason }];
@@ -278,6 +279,11 @@ test("an API-capped overlap is retained in the inventory", (t) => {
   assert.deepEqual(disclosed.prBodyProblems, []);
   assert.deepEqual(disclosed.overlap, []);
   assert.deepEqual(disclosed.overlapUnavailable, [{ number: 9191, title: "Very large PR", reason }]);
+  const commit = git(s.wt, ["rev-parse", "HEAD"], s.home);
+  const overlapProblems = () => facts(s, { runs: {}, commit, prs }).prEvidenceProblems.filter((problem) => problem.includes("#9191"));
+  assert.deepEqual(overlapProblems(), [`record "Overlap unavailable: #9191 (${reason})" in the session change log; no overlap conclusion is possible`]);
+  writeFileSync(sessionChangeLog(s.wt).file, `Overlap unavailable: #9191 (${reason})\n`);
+  assert.deepEqual(overlapProblems(), []);
 });
 
 test("the body gate refuses missing facts, uncited lines and a stacked base without its statement", (t) => {

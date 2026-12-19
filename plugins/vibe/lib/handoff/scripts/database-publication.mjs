@@ -149,7 +149,7 @@ function reviewReport(result, problems, action, values, receipt) {
 function runCli(argv) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: {
     worktree: { type: "string" }, base: { type: "string" }, head: { type: "string" },
-    body: { type: "string" }, receipt: { type: "string" },
+    receipt: { type: "string" },
   } });
   const [action] = positionals;
   if (positionals.length !== 1 || !["classify", "check", "review"].includes(action) ||

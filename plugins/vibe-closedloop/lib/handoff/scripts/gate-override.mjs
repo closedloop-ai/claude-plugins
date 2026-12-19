@@ -31,28 +31,32 @@ const CHECKS = new Set([...Object.values(OVERRIDE_CHECKS), "ci lanes", "e2e lane
 const members = session => new Set([sessionLiveTicket(session), session.ticket, ...(Array.isArray(session.memberTickets) ? session.memberTickets : [])]);
 
 /** Scope a verbatim operator reply to one bound ticket, check and committed head. */
-export function sessionGateOverride(worktree, head, check, { program, prefix, verifyReply = recordedOperatorReply } = {}) {
+export function sessionGateOverride(worktree, head, check, options) {
+  return sessionGateOverrides(worktree, head, check, options)[0] ?? null;
+}
+
+/** Every verified exception for the check and head, one per approved ticket. */
+export function sessionGateOverrides(worktree, head, check, { program, prefix, verifyReply = recordedOperatorReply } = {}) {
   let file;
   try { file = sessionRecordPath(worktree); }
-  catch { return null; } // Outside a git checkout there is no session record, so nothing is excepted.
+  catch { return []; } // Outside a git checkout there is no session record, so nothing is excepted.
   const session = readSessionRecordFile(file);
   const rows = Array.isArray(session?.gateOverrides) ? session.gateOverrides : [];
-  if (!CHECKS.has(check) || !rows.some(row => row?.check === check)) return null;
+  if (!CHECKS.has(check) || !rows.some(row => row?.check === check)) return [];
   if (head === undefined) {
     try { head = git(worktree, ["rev-parse", "--verify", "HEAD"]); }
-    catch { return null; } // An unborn checkout has no commit an exception can cover.
+    catch { return []; } // An unborn checkout has no commit an exception can cover.
   }
-  if (!/^[a-f0-9]{40}$/.test(head ?? "")) return null;
+  if (!/^[a-f0-9]{40}$/.test(head ?? "")) return [];
   const programs = program ? [program] : worktreePrograms(worktree);
-  if (programs.length > 1) return null;
+  if (programs.length > 1) return [];
   const start = Number(git(worktree, ["show", "-s", "--format=%ct", head])) * 1000 - 1;
-  for (const row of rows) {
-    if (row?.head !== head || row.check !== check || !members(session).has(row.ticket) || !row.ticket) continue;
+  return rows.filter(row => {
+    if (row?.head !== head || row.check !== check || !members(session).has(row.ticket) || !row.ticket) return false;
     const expected = prefix ?? `Approve ${row.ticket} ${check} ${head}:`;
-    if (typeof row.quote === "string" && row.quote.startsWith(expected + " ") && row.quote.slice(expected.length).trim()
-        && verifyReply(programs[0], row.quote, start, { worktree })) return row;
-  }
-  return null;
+    return typeof row.quote === "string" && row.quote.startsWith(expected + " ") && row.quote.slice(expected.length).trim()
+      && verifyReply(programs[0], row.quote, start, { worktree });
+  });
 }
 
 /** Store a candidate from the owning conversation. Publication re-verifies its native source. */

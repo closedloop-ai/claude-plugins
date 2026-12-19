@@ -894,8 +894,7 @@ test('the briefing gives verification outcomes and retains execution records in 
   const implementation = read('cl-execute/references/implementation-review-pr.md');
   const gates = read('cl-execute/references/planning-and-gates.md');
   assert.match(implementation, /Keep the template's structure and fill it\s+as a briefing/);
-  assert.match(implementation, /verification path with its outcome/);
-  assert.match(implementation, /Keep review and execution records\s+in the session and ticket/); // Criteria 1 and 2
+  assert.match(implementation, /verification path with its outcome\. Keep review and execution records\s+in the session and ticket/); // Criteria 1 and 2
   assert.match(implementation, /Record review outcomes and fixes in the session and ticket/);
   assert.match(gates, /Summarize the measurement result in the Test plan/);
 });

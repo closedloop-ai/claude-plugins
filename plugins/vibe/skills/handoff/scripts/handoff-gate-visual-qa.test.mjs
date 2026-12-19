@@ -22,10 +22,9 @@ const bound = bindProviderInProcess(after);
 const runScript = () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" });
 
 test("an isolated main documentation merge keeps the accepted visual QA evidence", (t) => {
-  const { worktree, git, heads, findings, body } = fixture(t, ["apps/app/header.tsx"]);
+  const { worktree, git, heads, findings } = fixture(t, ["apps/app/header.tsx"]);
   const old = heads[0];
   const captured = findings({ head: old, findings: [] });
-  const content = readFileSync(body, "utf8");
   git("switch", "-qc", "upstream-docs", "origin/main");
   writeFileSync(path.join(worktree, "CHANGELOG.md"), "Upstream release notes\n");
   git("add", "CHANGELOG.md");
@@ -33,7 +32,7 @@ test("an isolated main documentation merge keeps the accepted visual QA evidence
   const upstream = git("rev-parse", "HEAD");
   git("switch", "-q", "vibe/visual");
   git("merge", "--no-edit", upstream);
-  const verdict = visualQaGate(worktree, upstream, git("rev-parse", "HEAD"), captured, undefined, content);
+  const verdict = visualQaGate(worktree, upstream, git("rev-parse", "HEAD"), captured);
   assert.deepEqual(verdict.problems, []);
   assert.ok(verdict.fingerprint);
 });

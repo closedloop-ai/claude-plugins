@@ -246,6 +246,9 @@ test("a sourced expectation passes an outside-Git merge using the registered rem
   git("commit", "--amend", "-m", "Change the reviewed expectations", "-m", body);
   head = git("rev-parse", "HEAD");
   assert.equal(merge("## Summary\nUpdate the readiness behavior.\n"), null, "criterion 2: merge uses the recorded provenance");
+  git("commit", "--allow-empty", "-m", "Apply review fixes");
+  head = git("rev-parse", "HEAD");
+  assert.equal(merge("## Summary\n"), null, "a later commit keeps the provenance an earlier branch commit recorded");
 });
 
 test("a bound provider supplies its unqualified requirements-document key", t => {

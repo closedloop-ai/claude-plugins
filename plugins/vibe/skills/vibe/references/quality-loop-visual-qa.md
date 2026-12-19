@@ -101,7 +101,12 @@ nested clip still blocks when it reaches more than 1px past that. Never edit
   must show the same blocking entry at least as wide.
 
 The gate checks each citation and still blocks an entry when it cannot check
-it. Keep the accepted visual QA ledger in the session and ticket.
+it. Keep the accepted visual QA ledger in the session and ticket. Far-end
+coverage is measured only for entries the probe did not block, so list a
+designed scroller in `horizontalScrollers` first: a disposition clears only the
+overflow refusal, and a measured blank far end still fails. Write dispositions
+before the visual QA critic's findings are accepted; after that, any edit to
+the file is refused as changed evidence.
 
 - Default: one visual-qa reviewer reads the diff, plus the Storybook stories
   where they exist. That covers most UI changes: a new control, copy reuse,

@@ -6,7 +6,7 @@ Moved out of `../SKILL.md`, which says when to read it; later edits to that text
 
 <!-- block: requested-pull-request -->
 Keep protected-path citations and frozen story moves in the session and ticket.
-The gate binds their file, story and criterion evidence in the witness.
+The gate binds the path citations in its witness.
 
 For each review or verification turn, read the current ticket by slug. Append the output of `node <pluginRoot>/lib/handoff/scripts/review-context.mjs --ticket <slug> --read <full tracker response.json>` to the actual input, passing `--rulings <program rulings.md>` for program decisions. For a unit, repeat `--ticket` and `--read` for each member ticket, or pass `--worktree <wt>` to bind every ticket the session records. Report a conflict with a criterion or ruling as a QUESTION for the operator.
 

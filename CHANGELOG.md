@@ -6,11 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.201
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.201 is about 393 words shorter than v1.1.199. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.201 is about 331 words shorter than v1.1.199. The count excludes the generated edition.
 
 #### Fixed
 
 - ISS-16192: Keep pull request descriptions focused on the change and test results. Verify handoff evidence and operator exceptions from session and ticket records. A check run outside a git checkout finds no recorded exception and still reports.
+- Unit review honors the recorded exception of every approved ticket on the head, not only the first. The merge guard reads test expectation sources from every commit message on the branch. Handoff evidence asks for an unreadable overlap to be recorded in the session change log.
+
+#### Removed
+
+- The unused `--body` option of `unit-review`, `codex-reviewer` and `database-publication`.
 
 ### vibe-closedloop-provider v1.0.30
 

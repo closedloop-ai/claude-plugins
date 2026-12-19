@@ -231,10 +231,10 @@ export function mergeExpectationProblem(worktree, view, {
     const readers = { readBase: file => read(base, file), readHead: file => read(view.headRefOid, file) };
     const options = { readers, rulings, worktree };
     const changes = testExpectationEvidence(diff, "", options);
-    const report = changes.length ? [run("show", "-s", "--format=%B", view.headRefOid), recordedExpectationReport(worktree, changes, rulings)].join("\n") : "";
+    const report = changes.length ? [run("log", "--format=%B", `${base}..${view.headRefOid}`), recordedExpectationReport(worktree, changes, rulings)].join("\n") : "";
     const missing = testExpectationEvidence(diff, report, options).filter(row => row.source === "unsourced");
     return missing.length ? "unsourced test-expectation changes at " +
-      missing.map(row => row.path + ":" + row.line).join(", ") + ". Cite a ticket criterion, requirements document, or recorded human ruling." : null;
+      missing.map(row => row.path + ":" + row.line).join(", ") + ". Cite a ticket criterion, requirements document, or recorded human ruling in the head commit message, the session's ticket or the program rulings." : null;
   } catch {
     return `the pull request's test expectations could not be checked. Fetch base ${view.baseRefOid} and head ${view.headRefOid} in this checkout and retry`;
   }
