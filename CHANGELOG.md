@@ -17,6 +17,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.201 is abou
 #### Fixed
 
 - Record pre-push corrections in the session and ticket.
+- Keep failures that also occur on main and unreadable pull request overlaps out of pull request descriptions in the environment and verify worker instructions.
 
 ### vibe v1.1.199
 
