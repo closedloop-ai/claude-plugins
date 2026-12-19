@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { desktopHarnessFixture } from "../../vibe/scripts/test-fixtures.mjs";
@@ -69,12 +69,15 @@ export function writeRemoteCodexStub(bin, pluginRoot) {
   chmodSync(target, 0o755);
 }
 
-/** Run the SSH adapter's final shell argument locally and retain its argv for transport assertions. */
+/**
+ * Run the SSH adapter's final shell argument locally and retain its argv for transport assertions. Like ssh, the
+ * command starts in its own home (the receipt's directory), never the caller's, so a relative write stays there.
+ */
 export function writeLoopbackSsh(bin, receipt, { archive } = {}) {
   const target = join(bin, 'ssh');
-  const quoted = `'${receipt.replaceAll("'", "'\\''")}'`;
-  const capture = archive ? `cat > '${archive.replaceAll("'", "'\\''")}'\nexec < '${archive.replaceAll("'", "'\\''")}'\n` : '';
-  writeFileSync(target, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > ${quoted}\n${capture}exec bash -c "\${@: -1}"\n`);
+  const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+  const capture = archive ? `cat > ${quote(archive)}\nexec < ${quote(archive)}\n` : '';
+  writeFileSync(target, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > ${quote(receipt)}\n${capture}cd ${quote(dirname(receipt))} || exit 255\nexec bash -c "\${@: -1}"\n`);
   chmodSync(target, 0o755);
 }
 

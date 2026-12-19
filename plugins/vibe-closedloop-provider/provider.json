@@ -733,6 +733,7 @@
         "terminalStatuses": ["DONE", "CANCELED"]
       },
       "issueCreateTool": "mcp__closedloop__create-document",
+      "server": "closedloop",
       "requirementsKey": "PRD-\\d+",
       "statusLookup": {
         "url": "https://api.closedloop.ai/documents/{slug}",
@@ -868,6 +869,7 @@
       "planPattern": "^PLN-\\d+$"
     },
     "graph": {
+      "server": "closedloop-graph",
       "packCallsOwed": [
         "query_collisions",
         "code_symbols",

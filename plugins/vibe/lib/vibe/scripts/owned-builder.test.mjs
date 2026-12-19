@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -11,7 +11,7 @@ const STARTED = '2026-11-03T00:00:00Z';
 const CREATED = '2099-11-03T00:00:01Z';
 const CONTAINER = 'a'.repeat(64);
 
-function fixture(t) {
+function fixture(t, { created = CREATED } = {}) {
   const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vibe-owned-builder-')));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const token = 'c'.repeat(32);
@@ -30,9 +30,10 @@ function fixture(t) {
     if (args[0] === 'buildx' && args[1] === 'create') {
       if (instance) return { status: 1, stderr: 'ERROR: existing instance for "vibe-build" but no append mode' };
       instance = true;
-      docker.set('container:' + builderContainer, { Name: '/' + builderContainer, Id: CONTAINER, Created: CREATED,
-        Config: { Labels: {} } });
-      docker.set('volume:' + stateVolume, { Name: stateVolume, CreatedAt: CREATED, Labels: {} });
+      // A docker-container builder gets each `--driver-opt env.<key>=<value>` as an environment variable.
+      docker.set('container:' + builderContainer, { Name: '/' + builderContainer, Id: CONTAINER, Created: created,
+        Config: { Labels: {}, Env: args.filter((arg) => arg.startsWith('env.')).map((arg) => arg.slice('env.'.length)) } });
+      docker.set('volume:' + stateVolume, { Name: stateVolume, CreatedAt: created, Labels: {} });
       return { status: 0, stdout: builder };
     }
     if (args[0] === 'buildx' && args[1] === 'rm') { instance = false; return { status: 0, stdout: '' }; }
@@ -217,4 +218,24 @@ test('a reboot that renumbered the disk does not block cleanup, and nothing else
   removeOwnedRunState(record, rebooted);
   assert.equal(existsSync(root), false);
   assert.equal(record.runState, null);
+});
+
+test('a builder its own create made is kept and reused when the engine clock reads it as older than the creation record', (t) => {
+  // The engine's clock runs behind the host's: the parts it just created read as made before the record.
+  const f = fixture(t, { created: '2026-01-01T00:00:00Z' });
+  assert.doesNotThrow(() => prepareRunOwnedBuild(f.reserve(), { run: f.run, home: f.home }), 'its own new builder is not refused');
+  const builderFile = path.join(f.home, '.codex', 'vibe', 'cleanup', 'vibe-builder.json');
+  const saved = JSON.parse(readFileSync(builderFile, 'utf8'));
+  assert.equal(saved.state, 'ready');
+  const create = f.calls.find((args) => args[0] === 'buildx' && args[1] === 'create');
+  assert.ok(create.includes('env.VIBE_BUILDER_OWNER=' + saved.token), 'the create carries the record\'s owner token');
+  prepareRunOwnedBuild(f.reserve(path.join(f.home, 'next.json')), { run: f.run, home: f.home });
+  assert.equal(f.calls.filter((args) => args[0] === 'buildx' && args[1] === 'create').length, 1, 'the next run reuses it');
+  // A crash after the create: the parts carrying the record's token are adopted; another token's are not.
+  writeFileSync(builderFile, JSON.stringify({ ...saved, state: 'creating', container: undefined, volume: undefined }));
+  prepareRunOwnedBuild(f.reserve(path.join(f.home, 'resumed.json')), { run: f.run, home: f.home });
+  assert.equal(JSON.parse(readFileSync(builderFile, 'utf8')).state, 'ready');
+  writeFileSync(builderFile, JSON.stringify({ ...saved, state: 'creating', token: 'another-token', container: undefined, volume: undefined }));
+  assert.throws(() => prepareRunOwnedBuild(f.reserve(path.join(f.home, 'foreign.json')), { run: f.run, home: f.home }), /not owned/);
+  assert.equal(f.calls.filter((args) => args[0] === 'buildx' && args[1] === 'create').length, 1);
 });

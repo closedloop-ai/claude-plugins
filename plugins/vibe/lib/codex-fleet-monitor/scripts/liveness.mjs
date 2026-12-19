@@ -8,7 +8,7 @@
 // record (runtime "claude", fleet-orchestrator's claude-session.mjs) is read from its own logs by claude-turns.mjs
 // into the same line, before and without the daemon, so a host whose Codex is down still reports its Claude writers.
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
-import { claudeThreadState, isClaudeState, readState } from './claude-turns.mjs';
+import { claudeThreadState, isClaudeState, readState, retiredThread } from './claude-turns.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -345,11 +345,14 @@ export async function readThreadState(client, threadId, { progress = false } = {
   return { thread, turn, progress: loaded[0]?.id ?? '-', lastItem: loaded.find((item) => item?.type === 'agentMessage') };
 }
 
-/** A Claude writer's line, or null when `spec` names no Claude writer's record (`<name>=<id>` must name its session). */
+/**
+ * A Claude writer's line, or null when `spec` names no Claude writer's record (`<name>=<id>` must name its session or a
+ * thread it retired, such as the Codex thread a takeover moved it off).
+ */
 export function claudeSessionLine(dir, spec) {
   const [name, id] = spec.split('=');
   const state = readState(dir, name);
-  if (!isClaudeState(state) || (id !== undefined && id !== state.threadId)) return null;
+  if (!isClaudeState(state) || (id !== undefined && id !== state.threadId && !retiredThread(dir, name, id, state))) return null;
   try {
     const { thread, turn, progress, lastItem } = claudeThreadState(dir, name);
     return summarize(name, thread, turn, progress, lastItem);

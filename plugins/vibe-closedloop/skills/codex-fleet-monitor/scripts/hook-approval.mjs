@@ -68,11 +68,14 @@ export async function hookApprovalWatch(machine, stateDir, { versions, approval,
     const answer = versions["vibe-core"] ? await approval() : { state: HookApproval.Missing };
     state = answer.state;
     final = answer.final === true;
+    // An approved answer has no line (hookApprovalLine returns null), so it is labelled only when there is one.
     const text = hookApprovalLine(answer);
-    // When the target host's manifest names its vibe-core entry, the setup step uses that exact label.
-    const relabelled = targetLabel ? text.replace(APPROVE_HOOKS, approveHooksStep(targetLabel)) : text;
-    const labelled = displayName ? relabelled.replace(UNREAD_PLUGIN_NAME, displayName) : relabelled;
-    if (text) line = `HOOK-APPROVAL ${machine} vibe ${versions.vibe} vibe-core ${versions["vibe-core"] ?? "none"}: ${labelled}`;
+    if (text) {
+      // When the target host's manifest names its vibe-core entry, the setup step uses that exact label.
+      const relabelled = targetLabel ? text.replace(APPROVE_HOOKS, approveHooksStep(targetLabel)) : text;
+      const labelled = displayName ? relabelled.replace(UNREAD_PLUGIN_NAME, displayName) : relabelled;
+      line = `HOOK-APPROVAL ${machine} vibe ${versions.vibe} vibe-core ${versions["vibe-core"] ?? "none"}: ${labelled}`;
+    }
   }
   mkdirSync(stateDir, { recursive: true });
   const temporary = `${file}.${process.pid}.tmp`;

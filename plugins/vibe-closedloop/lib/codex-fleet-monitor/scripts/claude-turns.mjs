@@ -25,6 +25,21 @@ export function readState(stateDir, name) {
   return readJson(path.join(stateDir, `${name}.json`));
 }
 
+const ARCHIVED = /^[0-9a-f-]{36}\.json$/;
+
+/**
+ * True when `id` is a thread this writer left: the Codex thread a takeover moved it off, the thread a fresh replaced,
+ * or the thread of one of its archived records. A `<name>=<id>` watch line still naming one follows the current record.
+ */
+export function retiredThread(stateDir, name, id, state = readState(stateDir, name)) {
+  if (!id || !state || id === state.threadId) return false;
+  if (state.takeover?.fromThreadId === id || state.replaces?.threadId === id) return true;
+  let entries;
+  try { entries = readdirSync(path.join(stateDir, 'archive')); } catch { return false; }
+  return entries.some((entry) => entry.startsWith(`${name}.`) && ARCHIVED.test(entry.slice(name.length + 1))
+    && readJson(path.join(stateDir, 'archive', entry))?.threadId === id);
+}
+
 /** Each `claude -p` process log, oldest first: `{ id, at, file, exit }`. */
 export function turnLogs(stateDir, name) {
   const dir = path.join(claudeDir(stateDir, name), 'turns');

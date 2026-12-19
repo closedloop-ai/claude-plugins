@@ -56,7 +56,7 @@ REQUESTS_DIR=/path/to/requests   # optional: local dir where sessions drop deleg
 REMOTE_REQUESTS_DIR=/path/on/remote/requests  # optional: the same on REMOTE_HOST
 ```
 
-`sessions.txt`: one line per Codex session, in either form:
+`sessions.txt`: one line per session, in either form:
 
 - `local|remote <label> <threadId>`: the thread id directly.
 - `local|remote <name>`: reads `<stateDir>/<name>.json`, which must contain a `threadId` field (`LOCAL_STATE_DIR` or `REMOTE_STATE_DIR`). Use this when another tool already writes per-session state files.

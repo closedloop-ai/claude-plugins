@@ -244,6 +244,32 @@ test('turn takes model and effort from config unless given; other commands get n
   assert.deepEqual(steer.slice(4), ['--prompt-file', f.prompt, '--plugin-root', PLUGIN_ROOT]);
 });
 
+test("a writer's first turn lists it once in the watcher's sessions.txt, after the lines already there", TIMEOUT, () => {
+  const f = fixture();
+  const sessions = join(f.orch, 'sessions.txt');
+  writeFileSync(sessions, 'remote w1\nlocal w0 T0');
+  const first = f.run(['local', 'session', 'turn', 'w1', '--prompt-file', f.prompt, '--cwd', '/wt']);
+  assert.equal(f.argv(first)[1], 'turn', first.stderr);
+  assert.equal(readFileSync(sessions, 'utf8'), 'remote w1\nlocal w0 T0\nlocal w1\n');
+  writeFileSync(join(f.orch, 'sessions', 'w1.json'), JSON.stringify({ threadId: 'T1', cwd: '/wt', loadedSkill: loadEvidence('T1'), turns: [] }));
+  for (const command of ['turn', 'fresh']) assert.equal(f.argv(f.run(['local', 'session', command, 'w1', '--prompt-file', f.prompt]))[1], command);
+  assert.equal(readFileSync(sessions, 'utf8'), 'remote w1\nlocal w0 T0\nlocal w1\n', 'a later turn or fresh adds no second line');
+  rmSync(sessions);
+  assert.equal(f.argv(f.run(['local', 'session', 'fresh', 'w1', '--prompt-file', f.prompt]))[1], 'fresh');
+  assert.equal(readFileSync(sessions, 'utf8'), 'local w1\n', 'a fresh of a writer missing from the list adds it');
+});
+
+test('a local turn its session script refuses lists no writer for the watcher', TIMEOUT, () => {
+  const f = fixture();
+  const fake = join(f.root, 'bin', 'node');
+  writeFileSync(fake, readFileSync(fake, 'utf8').replace('#!/usr/bin/env bash\n',
+    '#!/usr/bin/env bash\n[[ "$1" == *codex-session.mjs && "$2" == turn ]] && { echo "codex-session: a new session needs --cwd" >&2; exit 2; }\n'));
+  const refused = f.run(['local', 'session', 'turn', 'w1', '--prompt-file', f.prompt, '--cwd', '/wt']);
+  assert.equal(refused.status, 2, refused.stderr);
+  assert.match(refused.stderr, /codex-session: a new session needs --cwd/);
+  assert.equal(existsSync(join(f.orch, 'sessions.txt')), false, 'a refused start lists nothing');
+});
+
 test('prompt preflight delegates stale turns to checked idle migration, admits ordinary and reload steers and warns on deleted scripts', TIMEOUT, () => {
   const f = fixture('CODEX_MODEL=m\nCODEX_EFFORT=high\n');
   mkdirSync(join(f.orch, 'sessions'), { recursive: true });

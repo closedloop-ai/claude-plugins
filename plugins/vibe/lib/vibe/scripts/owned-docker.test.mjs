@@ -89,6 +89,20 @@ test('successful generated E2E removes exact local tag and stopped project resou
   assert.equal(f.calls.some((args) => args[0] === 'image' && args[1] === 'rm' && args.includes('--force')), false);
 });
 
+test("project resources whose engine time reads earlier than the reservation are still the launch's own and are removed", (t) => {
+  const f = fixture(t);
+  const record = f.reserve();
+  f.addResources();
+  // The engine's clock runs 203 ms behind the host's: what the launch created reads as made before its reservation.
+  const early = '2026-11-02T23:59:59.797Z';
+  f.resources.get(`container:${CONTAINER}`).Created = early;
+  f.resources.get('volume:project-data').CreatedAt = early;
+  f.resources.get(`network:${NETWORK}`).Created = early;
+  assert.doesNotThrow(() => f.reconcile(record), 'the launch\'s own resources are not refused');
+  assert.deepEqual([...f.resources.keys()], [], 'the reserved random project label proves them its own');
+  assert.deepEqual([...f.images.keys()], []);
+});
+
 test('crash before exit recovers stopped containers, volumes, networks and built tags', (t) => {
   const f = fixture(t);
   const record = f.reserve();
@@ -166,7 +180,13 @@ test('changed ID, creation, project or tag witnesses and extra project members r
       f.resources.set(`container:${'e'.repeat(64)}`, { Id: 'e'.repeat(64), Image: f.imageId, Created: CREATED,
         State: { Running: false }, Config: { Labels: { 'com.docker.compose.project': f.project } } });
     }
-    if (change === 'created') f.resources.get(`container:${CONTAINER}`).Created = '2026-10-01T00:00:00Z';
+    if (change === 'created') {
+      // The recorded witness is the creation proof; the engine's Created is never compared with the host's startedAt.
+      record.resources = { project: f.project, containers: [{ id: CONTAINER, created: CREATED, project: f.project }],
+        volumes: [{ id: 'project-data', created: CREATED, project: f.project }],
+        networks: [{ id: NETWORK, created: CREATED, project: f.project }] };
+      f.resources.get(`container:${CONTAINER}`).Created = '2026-11-03T00:00:02Z';
+    }
     if (change === 'project') f.resources.get(`container:${CONTAINER}`).Config.Labels['com.docker.compose.project'] = 'foreign';
     if (change === 'tag') {
       record.images = [{ tag: f.tag, id: f.imageId, created: CREATED }];
