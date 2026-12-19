@@ -44,22 +44,26 @@
 //   identical         the play passes on every render and the pixels match
 //   unstable-on-base  the two base renders differ, so pixels are not compared
 //                     with the branch; the branch's play outcome (verdict and
-//                     error text) must still match a base one. Does not block;
+//                     error text) must still match a base one, and a branch
+//                     failure beside a passing base render must match a base
+//                     render exactly, pixels included. Does not block;
 //                     a cropped diff of the two base renders goes under --out.
 //   same-failure      the play fails on the base and fails the same way (same
 //                     verdict and error text) on the branch. Does not block.
 //   blocking          anything else: a stable base render that changed, a
-//                     play that passes on the base and fails on the branch, a
+//                     play that passes on the base and fails on the branch
+//                     with no base render reproducing that failure exactly, a
 //                     changed failure, or a play outcome the base never had.
 //                     Before it is reported the story is rendered twice more
 //                     on the base and judged again over every base render, so
 //                     a base that only matched itself by chance ends up
 //                     unstable-on-base. When the branch's play outcome is one
 //                     no base render had, the branch is rendered twice more
-//                     too, and the story blocks only if one of those
-//                     reproduces it; otherwise it is judged against a branch
-//                     render whose play a base render had. A cropped diff goes
-//                     under --out when the pixels differ.
+//                     too: a branch failure no base render had blocks, and a
+//                     branch pass blocks only if one of those reproduces it;
+//                     otherwise it is judged against a branch render whose
+//                     play a base render had. A cropped diff goes under --out
+//                     when the pixels differ.
 // Prints per-story outcomes and records unchanged frozen renders for handoff on a pass.
 // Artifacts stay under --out. Exit 1 blocks; exit 2 is a usage or setup error.
 

@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { classifyStory, FrozenOutcome, frozenRenders } from "./frozen-render.mjs";
+import { repeatedFailureLines, repeatedFailureState } from "./frozen-parallel-confirmation.mjs";
 import { BASE, BLUE, fakeBrowser, GREY, HEAD, passes, sandbox, shot, throws } from "./frozen-render-test-fixture.mjs";
 
 const NOW = "2026-11-19T12:00:00.000Z";
@@ -111,13 +112,13 @@ test("ISS-14476 keeps a provisional block on its assigned non-primary worker", a
   assert.deepEqual(assigned.visits.slice(-4).map(({ origin }) => origin), [BASE, HEAD, BASE, HEAD]);
 });
 
-test("ISS-14476 blocks mixed Focus repeats when base also passes despite the shared failure", async (t) => {
+test("ISS-14476 clears mixed Focus repeats as unstable on base once a base render reproduced the failure exactly", async (t) => {
   const { result, story } = await compare(t, {
     head: [focus, focus, base, focus, base, focus, base],
     baseline: [base, base, base, base, base, focus, base, focus, base],
   });
-  assert.equal(result.ok, false);
-  assert.equal(story.outcome, FrozenOutcome.Blocking);
+  assert.equal(result.ok, true);
+  assert.equal(story.outcome, FrozenOutcome.UnstableOnBase);
   assert.equal(story.parallelConfirmation.parallel.outcome, FrozenOutcome.Blocking);
   assert.ok(existsSync(story.parallelConfirmation.parallel.crop));
   assert.equal(story.parallelConfirmation.source.base, "a".repeat(40));
@@ -143,11 +144,12 @@ test("ISS-14476 retains BLOCK when only one ref repeats the exact Focus failure"
   }
 });
 
-test("ISS-14476 retains the block on a primary base pass even when fresh failed pairs match", async (t) => {
+test("ISS-14476 clears a primary base pass as unstable on base when fresh failed pairs reproduce the failure exactly", async (t) => {
   const { result, story } = await compare(t, { head: focus, baseline: [base, base, base, base, focus] });
-  assert.equal(result.ok, false);
-  assert.equal(story.outcome, FrozenOutcome.Blocking);
-  assert.match(story.reason, /play PASS on the base, FAIL on the branch/);
+  assert.equal(result.ok, true);
+  assert.equal(story.outcome, FrozenOutcome.UnstableOnBase);
+  assert.equal(story.reason, "a base render reproduced every observed head failure exactly, pixels included");
+  assert.match(story.parallelConfirmation.parallel.reason, /play PASS on the base, FAIL on the branch/);
   assert.equal(story.parallelConfirmation.controls.length, 2);
 });
 
@@ -168,14 +170,14 @@ test("ISS-14476 reports every distinct repeated error when all base attempts fai
   ]);
 });
 
-test("ISS-14476 blocks a failing head if one repeated base attempt passed", async (t) => {
+test("ISS-14476 clears a failing head as unstable on base when one repeated base attempt passed and another reproduced it exactly", async (t) => {
   const { result, story } = await compare(t, {
     baseline: [addSession, addSession, addSession, addSession, visibleView, base],
     head: visibleView,
   });
-  assert.equal(result.ok, false);
-  assert.equal(story.outcome, FrozenOutcome.Blocking);
-  assert.equal(story.parallelConfirmation.accepted, false);
+  assert.equal(result.ok, true);
+  assert.equal(story.outcome, FrozenOutcome.UnstableOnBase);
+  assert.equal(story.parallelConfirmation.accepted, true);
   assert.ok(story.parallelConfirmation.controls.some(({ comparison }) => comparison.renders.base.verdict === "PASS"));
 });
 
@@ -198,8 +200,48 @@ test("ISS-14476 applies the same failure rule to primary base repetitions", () =
   const view = render("Default view hidden");
   assert.equal(classifyStory([add], add).outcome, FrozenOutcome.SameFailure);
   assert.equal(classifyStory([add, view], add).outcome, FrozenOutcome.UnstableOnBase);
-  assert.equal(classifyStory([add, render(null)], add).outcome, FrozenOutcome.Blocking);
+  assert.equal(classifyStory([add, render(null)], add).outcome, FrozenOutcome.UnstableOnBase);
   assert.equal(classifyStory([add, view], render("new failure")).outcome, FrozenOutcome.Blocking);
+});
+
+// A real gate run's record for one popover story, kept to the fields the classifier reads: every base render passed
+// except base-confirm-1, which failed exactly as the branch did (same failure and pixels).
+const POPOVER = "composites-v1-0-inputs-filter-popover--default";
+const popoverPass = { verdict: "PASS", reason: "completed with no exception or error event", failure: null,
+  pixels: "796823fd9c2ebc5fe9fecc8dfdd34b403f84214b36e006113f044e1451e678c3" };
+const popoverFail = { verdict: "FAIL", reason: "playFunctionThrewException fired",
+  failure: { type: "playFunctionThrewException", message: "expect(element).toBeVisible()\n\nReceived element is not visible:" },
+  pixels: "05cb505d017c1ea49a73b7a884feb7182393fec0ee71b9cb169541d7f0658267" };
+const popover = { base: popoverPass, "base-again": popoverPass, head: popoverFail, "base-confirm-1": { ...popoverFail }, "base-confirm-2": popoverPass };
+const popoverBases = (confirm = popover["base-confirm-1"]) => [popover.base, popover["base-again"], confirm, popover["base-confirm-2"]];
+
+test("a branch failure a base render reproduced exactly is unstable on base even when other base renders passed", () => {
+  const verdict = classifyStory(popoverBases(), popover.head);
+  assert.equal(verdict.outcome, FrozenOutcome.UnstableOnBase);
+  assert.deepEqual(repeatedFailureLines({ storyId: POPOVER, ...verdict, renders: popover }), [
+    `## ${POPOVER} (unstable-on-base)`,
+    "- Base: completed with no exception or error event",
+    "- Base: playFunctionThrewException fired: expect(element).toBeVisible() Received element is not visible:",
+    "- Head: playFunctionThrewException fired: expect(element).toBeVisible() Received element is not visible:",
+  ]);
+});
+
+test("a branch failure no base render reproduced exactly blocks, when every base render passed or no pixels prove the match", () => {
+  const bases = popoverBases(popoverPass);
+  assert.deepEqual(repeatedFailureState(bases, [popover.head]), { basePassed: true });
+  assert.equal(classifyStory(bases, popover.head).outcome, FrozenOutcome.Blocking);
+  const unproven = { ...popoverFail, pixels: null };
+  const verdict = classifyStory(popoverBases(unproven), unproven);
+  assert.equal(verdict.outcome, FrozenOutcome.Blocking);
+  assert.equal(verdict.reason, "a base repetition passed and no base render reproduced the branch's failure exactly: "
+    + "playFunctionThrewException fired: expect(element).toBeVisible() Received element is not visible:");
+});
+
+test("a branch failure whose message a base failure matched with other pixels blocks", () => {
+  const verdict = classifyStory(popoverBases({ ...popoverFail, pixels: "a different screenshot" }), popover.head);
+  assert.equal(verdict.outcome, FrozenOutcome.Blocking);
+  assert.equal(verdict.reason, "a base repetition passed and no base render reproduced the branch's failure exactly: "
+    + "playFunctionThrewException fired: expect(element).toBeVisible() Received element is not visible:");
 });
 
 test("ISS-14476 reports primary variation without requiring a post-drain replay", async (t) => {

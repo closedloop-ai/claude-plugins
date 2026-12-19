@@ -6,7 +6,8 @@
 // A frozen story file the session moved or retired under an accepted ticket authorization (frozen-story-moves.mjs) is
 // not selected: before rendering, the gate appends one `Frozen story move:` line per such move to the change log, naming
 // its story IDs and the authorizing ticket and criterion.
-// It prints one verdict on stdout and any per-story repetition evidence on stderr:
+// It prints one verdict on stdout; on stderr, each blocking story's ID and reason under `# Blocking`, then any
+// unstable-on-base repetition evidence under its own heading:
 //   FROZEN PASS <files> files <stories> stories inputs <digest>   exit 0 (also when nothing is selected)
 //   FROZEN BLOCK <k> stories: <results.json>                     exit 1; read the diff or screenshots and play errors
 //   FROZEN ERROR <reason>                                        exit 2, a usage or setup error, including no bound
@@ -189,7 +190,9 @@ async function compareAndRecord({ repo, base, baseDir, out, changeLog, storyFile
   }
   const results = path.join(out, "results.json");
   const retryLines = (summary.lines ?? []).filter((line) => /(?:base|overlaid) Storybook play (?:PASS|FAIL) with \d+ ms/.test(line));
-  const repetitionReport = [...(summary.repetitionReport ?? []), ...retryLines];
+  const section = (heading, lines) => (lines.length ? [heading, ...lines] : []);
+  const blocked = section("# Blocking", (summary.blocking ?? []).map(({ storyId, reason }) => `- ${storyId}${reason ? `: ${reason}` : ""}`));
+  const repetitionReport = [...blocked, ...retryLines, ...section("# Unstable on base, not blocking", summary.repetitionReport ?? [])];
   const report = repetitionReport.length ? { repetitionReport } : {};
   if (summary.ok && summary.changeLogLine) {
     const existing = existsSync(changeLog) ? readFileSync(changeLog, "utf8") : "";
@@ -337,7 +340,7 @@ async function main(argv, onVerdict) {
   }
 }
 
-/** Write the verdict and each distinct repeated error to their established streams. */
+/** Write the verdict to stdout, and the blocking stories and repetition evidence to stderr. */
 export function emitFrozenVerdict(result, {stdout,stderr} = process) {
   stdout.write(`${result.line}\n`);
   if (result.remoteResult) stdout.write(`${REMOTE_RESULT_PREFIX} ${JSON.stringify(result.remoteResult)}\n`);

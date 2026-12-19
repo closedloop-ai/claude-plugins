@@ -8,7 +8,7 @@ import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runDiffRules, storyId } from "./diff-rules.mjs";
 import { frozenHeavySlots, frozenInputs, frozenRenders, frozenStoryFiles, rebuildStatics, selectFrozenStoryFiles } from "./frozen-render.mjs";
-import { acceptRemoteResult, frozenComparisonBase, frozenGate, GateExit } from "./frozen-render-gate.mjs";
+import { acceptRemoteResult, emitFrozenVerdict, frozenComparisonBase, frozenGate, GateExit } from "./frozen-render-gate.mjs";
 import { sessionBinding } from "../../../lib/vibe/scripts/provider.mjs";
 import { BASE, BLUE, fakeBrowser, GREY, HEAD, passes, sandbox, shot, throws } from "./frozen-render-test-fixture.mjs";
 import { isFrozenStory, run } from "./diff-rules-test-fixture.mjs";
@@ -83,8 +83,35 @@ test("the gate prints one BLOCK line naming results.json and writes no change-lo
   const result = await frozenGate({ repo: "/repo", base: "abc", baseDir: "/base", out, changeLog }, {
     record: () => null, select: () => [FIRST], launch: () => "launcher", compare: async () => summary,
   });
-  assert.deepEqual(result, { exitCode: GateExit.Block, line: `FROZEN BLOCK 1 stories: ${path.join(out, "results.json")}` });
+  assert.deepEqual(result, { exitCode: GateExit.Block, line: `FROZEN BLOCK 1 stories: ${path.join(out, "results.json")}`,
+    repetitionReport: ["# Blocking", "- first--default: the render changed"] });
   assert.throws(() => readFileSync(changeLog, "utf8"), /ENOENT/);
+});
+
+test("a blocked gate names each blocking story and its reason above the unstable-on-base report", async (t) => {
+  const { out } = sandbox(t);
+  const browser = fakeBrowser({
+    [BASE]: { "a--changed": passes(shot(GREY)), "b--flaky": [passes(shot(GREY)), passes(shot(GREY)), throws("dialog hidden", shot(BLUE)), passes(shot(GREY))] },
+    [HEAD]: { "a--changed": passes(shot(BLUE)), "b--flaky": throws("dialog hidden", shot(BLUE)) },
+  });
+  const summary = await frozenRenders({ ids: ["a--changed", "b--flaky"], fileCount: 1, baseUrl: BASE, headUrl: HEAD, browser, out, command: "frozen-render.mjs" });
+  const result = await frozenGate({ repo: "/repo", base: "abc", baseDir: "/base", out, changeLog: path.join(out, "changes.md") }, {
+    record: () => null, select: () => [FIRST], launch: () => "launcher", compare: async () => summary,
+  });
+  const written = { stdout: "", stderr: "" };
+  const stream = (name) => ({ write: (text) => { written[name] += text; } });
+  assert.equal(emitFrozenVerdict(result, { stdout: stream("stdout"), stderr: stream("stderr") }), GateExit.Block);
+  assert.equal(written.stdout, `FROZEN BLOCK 1 stories: ${path.join(out, "results.json")}\n`);
+  assert.equal(written.stderr, [
+    "# Blocking",
+    "- a--changed: the render changed",
+    "# Unstable on base, not blocking",
+    "## b--flaky (unstable-on-base)",
+    "- Base: completed with no exception or error event",
+    "- Base: storyThrewException fired: dialog hidden",
+    "- Head: storyThrewException fired: dialog hidden",
+    "",
+  ].join("\n"));
 });
 
 for (const [name, headMessage, exit, reason] of [
