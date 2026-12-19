@@ -130,18 +130,13 @@ export function recordedExpectationLines(changes, ticket, criteria, rulings) {
   });
 }
 
-/** Add verified citations before the handoff gate fingerprints the PR body. */
-export function withRecordedExpectationSources(worktree, { base, head, body }) {
-  const session = readSessionRecord(worktree);
-  if (session?.status !== "active") return body;
-  const ticket = sessionLiveTicket(session);
-  const rulings = expectationRulings(worktree);
+/** Derive expectation citations from the bound ticket and operator record. */
+function recordedExpectationReport(worktree, changes, rulings) {
+  const ticket = worktree ? sessionLiveTicket(readSessionRecord(worktree) ?? {}) : null;
   let criteria = [];
   try { criteria = ticket ? currentLiveTicket(worktree, ticket, file => readFileSync(file, "utf8"))?.criteria ?? [] : []; }
-  catch { /* A missing ticket snapshot does not supply authority. */ }
-  const { changes } = pushExpectationEvidence(worktree, { base, head, report: body, rulings });
-  const lines = recordedExpectationLines(changes, ticket, criteria, rulings);
-  return lines.length ? body.trimEnd() + "\n\n" + lines.join("\n") + "\n" : body;
+  catch { /* A missing ticket snapshot supplies no authority. */ }
+  return recordedExpectationLines(changes, ticket, criteria, rulings).join("\n");
 }
 
 /** Find the open PR for the branch that will receive the push, before its head changes. */
@@ -234,9 +229,12 @@ export function mergeExpectationProblem(worktree, view, {
     const base = run("merge-base", view.baseRefOid, view.headRefOid);
     const diff = run(...expectationDiffArgs(base, view.headRefOid));
     const readers = { readBase: file => read(base, file), readHead: file => read(view.headRefOid, file) };
-    const missing = testExpectationEvidence(diff, view.body ?? "", { readers, rulings, worktree }).filter(row => row.source === "unsourced");
+    const options = { readers, rulings, worktree };
+    const changes = testExpectationEvidence(diff, "", options);
+    const report = changes.length ? [run("log", "--format=%B", `${base}..${view.headRefOid}`), recordedExpectationReport(worktree, changes, rulings)].join("\n") : "";
+    const missing = testExpectationEvidence(diff, report, options).filter(row => row.source === "unsourced");
     return missing.length ? "unsourced test-expectation changes at " +
-      missing.map(row => row.path + ":" + row.line).join(", ") + ". Cite a ticket criterion, requirements document, or recorded human ruling." : null;
+      missing.map(row => row.path + ":" + row.line).join(", ") + ". Cite a ticket criterion, requirements document, or recorded human ruling in the head commit message, the session's ticket or the program rulings." : null;
   } catch {
     return `the pull request's test expectations could not be checked. Fetch base ${view.baseRefOid} and head ${view.headRefOid} in this checkout and retry`;
   }

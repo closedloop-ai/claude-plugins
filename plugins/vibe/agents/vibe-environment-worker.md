@@ -102,20 +102,12 @@ and the check results.
 3. Run `node ../skills/handoff/scripts/handoff-inventory.mjs --worktree "<wt>" --phase pull-request --overlap`.
    When the repository has a pull request template
    (`.github/pull_request_template.md`, or one under `.github/PULL_REQUEST_TEMPLATE/`),
-   keep its headings and fill each from the session's own record, never from
-   invention; with none, write Summary, Changes, Acceptance criteria, Tests
-   and Risks sections. Summary carries the confirmed summary and every
-   `overlap`, `assertionChanges`, `contractChanges` and answered `asks` entry;
-   copy each `assertionChanges` path and line exactly. For each
-   `overlapUnavailable`, add its exact `Overlap unavailable: #<number>
-   (<reason>)` line and do not claim no overlap. Tests: the tests written and
-   the checks run, with their results. When the record cannot support a
-   required answer, say so in that section for the reviewer instead of
-   inventing one. The body and every review reply name no path on the
-   operator's machine and no plan by path; `blocking.prBody` refuses a line
-   naming one. If `blocking.prBody` lists an omitted assertion or unavailable
-   overlap, repair the private body and rerun it with `--body-only` before
-   returning.
+   keep its required headings and Test plan limit. With no template, use Summary
+   and Test plan. Describe what changed and why, then the tests run and their
+   results. Keep findings, mutation proofs, overrides, rulings, lane keys,
+   receipts, frozen-render notes, credential limitations, tool failures, and
+   worker and host names in the session and ticket. Use recorded evidence for
+   every claim. Rerun the body check after edits.
 4. Title: a plain imperative summary of at most 72 characters, with no
    mention of AI tools; `node ../skills/vibe/scripts/pr-preflight.mjs --title "<title>" --body-file <file> --worktree "<wt>" --base <inventory.baseCommit>`
    must pass. Fetch the current PR base and run

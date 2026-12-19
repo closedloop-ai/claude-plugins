@@ -77,7 +77,7 @@ test("ready honors a recorded operator exception for the named visual gap and he
     "--head", head, "--ready", head, "--base", "b".repeat(40)];
   const body = path.join(dir, "body.md");
   const quote = "Open PR, disclose missing desktop capture.";
-  writeFileSync(body, `Vibe gate override: ISS-7: visual QA: "${quote}"\n`);
+  writeFileSync(body, "## Summary\nUpdate the desktop surface.\n");
   assert.equal(run("placement", "ISS-7", "--evidence", evidence("app", NEEDS_APP)).status, 0);
   assert.match(run(...args, "--body", body).stderr, /no visual QA findings file/);
   const rulings = path.join(dir, "rulings.md");

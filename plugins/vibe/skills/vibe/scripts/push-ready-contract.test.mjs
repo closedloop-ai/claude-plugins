@@ -104,7 +104,7 @@ test('review and verification precede publication, with explicit commit recovery
   assert.match(environment, /failed pre-push check[\s\S]*still local[\s\S]*After push[\s\S]*immutable[\s\S]*new commit[\s\S]*never an amend[\s\S]*force push/i);
   assert.match(recovery, /Once pushed[\s\S]*immutable[\s\S]*required source fix[\s\S]*new commit[\s\S]*never amend[\s\S]*never force/i);
   const ticketFill = handoff.slice(handoff.indexOf('## 8.'), handoff.indexOf('## 9.'));
-  assert.match(ticketFill, /source or\s+criterion mismatch[\s\S]*SAME writer[\s\S]*steps 3 through 7[\s\S]*new commit[\s\S]*never amend[\s\S]*(?:pull request|PR) body[\s\S]*retry/i);
+  assert.match(ticketFill, /source or\s+criterion mismatch[\s\S]*SAME writer[\s\S]*steps 3 through 7[\s\S]*new commit[\s\S]*never amend[\s\S]*session and ticket[\s\S]*retry/i);
 });
 
 test('AC-36 the writer definition carries each of the five ISS-14353 behavior and test-integrity rules', () => {

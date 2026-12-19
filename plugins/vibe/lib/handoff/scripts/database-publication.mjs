@@ -9,7 +9,7 @@ import { checkDatabaseChange, classifyDatabaseChange, DATABASE_REVIEW_ROLE, read
 import { reviewReceiptProblems } from "./review-receipts.mjs";
 import { reviewFollowUpRecorded, reviewPassFor } from "./code-review-pass.mjs";
 import { evidenceObject, readEvidence } from "./handoff-evidence.mjs";
-import { gateOverrideEntries, readPrBodyFile } from "./gate-override.mjs";
+import { sessionGateOverride } from "./gate-override.mjs";
 import { recordedOperatorReply } from "./operator-reply.mjs";
 import { worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
 import { providerGuardRule, sessionBinding } from "../../vibe/scripts/provider.mjs";
@@ -42,22 +42,18 @@ function programFor(worktree, supplied) {
   return programs[0];
 }
 
-function costOverride({ result, evidence, git, binding, program, bodyText, verifyReply, policy, worktree }) {
+function costOverride({ result, evidence, program, verifyReply, policy, worktree }) {
   const ids = evidence.workload.statements.filter(statement => result.costProblems.some(problem => problem.startsWith(`${statement.id}:`)))
     .map(statement => statement.id).sort().join(", ");
   const enforce = policy.receiptRequiredPrograms?.includes(path.basename(program ?? ""));
   if (enforce) return [`production-scale cost receipt is required for this program. Unmeasured statements: ${ids}`];
-  const start = +git("show", "-s", "--format=%ct", result.head).trim() * 1000 - 1;
   const prefix = `Approve database cost ${result.base} ${result.head} [${ids}]:`;
-  for (const entry of gateOverrideEntries(bodyText, binding)) {
-    const reason = /^database cost:\s*(\S.*)$/i.exec(entry.reason)?.[1];
-    if (reason && verifyReply(program, `${prefix} ${reason}`, start, { worktree })) return [];
-  }
-  return [`Unmeasured database statements: ${ids}. The PR body must record "Vibe gate override: <ticket>: database cost: <reason>". Ask the operator to reply in the bound program or owning session with "${prefix} <reason>".`];
+  if (sessionGateOverride(worktree, result.head, "database cost", { program, prefix, verifyReply })) return [];
+  return [`Unmeasured database statements: ${ids}. Record the operator's verbatim "${prefix} <reason>" reply in the session.`];
 }
 
 /** Check workload and cost evidence for the selected Git objects. */
-export function databasePublicationProblems({ worktree, git = localGit(worktree), base, head, program, bodyText = "", binding,
+export function databasePublicationProblems({ worktree, git = localGit(worktree), base, head, program, binding,
   read = readDatabaseEvidence, verifyReply = recordedOperatorReply, policy: policyOverride }) {
   const comparison = classifyDatabaseChange({ git, base: databaseComparisonBase(git, base, head), head });
   if (!comparison.changes.length) return { ...comparison, problems: [], evidence: null };
@@ -73,7 +69,7 @@ export function databasePublicationProblems({ worktree, git = localGit(worktree)
   const result = checkDatabaseChange({ comparison, git, workload: evidence.workload, cost: evidence.cost, requiredFlag: policy.flag });
   const advisories = result.advisories ?? [];
   const costProblems = result.costProblems.filter(problem => !advisories.includes(problem));
-  const problems = costProblems.length ? costOverride({ result: { ...result, costProblems }, evidence, git, binding, program, bodyText, verifyReply, policy, worktree })
+  const problems = costProblems.length ? costOverride({ result: { ...result, costProblems }, evidence, program, verifyReply, policy, worktree })
     : result.problems;
   if (costProblems.length) problems.push(...(problems.length ? costProblems : []), ...advisories);
   const reviewed = createHash("sha256").update(JSON.stringify([comparison.base, comparison.head, evidence.workload, evidence.cost])).digest("hex");
@@ -136,7 +132,6 @@ const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 function reviewReport(result, problems, action, values, receipt) {
   const command = ["node", fileURLToPath(import.meta.url), action,
     "--worktree", values.worktree, "--base", result.base ?? values.base, "--head", result.head ?? values.head,
-    ...(values.body ? ["--body", values.body] : []),
     ...(action === "review" ? ["--receipt", receipt ?? "database-review-receipt.json"] : []),
   ].map(shellQuote).join(" ");
   const findings = problems.map(problem => ({
@@ -154,12 +149,12 @@ function reviewReport(result, problems, action, values, receipt) {
 function runCli(argv) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: {
     worktree: { type: "string" }, base: { type: "string" }, head: { type: "string" },
-    body: { type: "string" }, receipt: { type: "string" },
+    receipt: { type: "string" },
   } });
   const [action] = positionals;
   if (positionals.length !== 1 || !["classify", "check", "review"].includes(action) ||
       !values.worktree || !values.base || !values.head || (values.receipt && action !== "review")) {
-    throw new Error("Use database-publication.mjs classify|check|review --worktree <path> --base <ref> --head <ref> [--body <PR body>] [--receipt <review receipt>]");
+    throw new Error("Use database-publication.mjs classify|check|review --worktree <path> --base <ref> --head <ref> [--receipt <review receipt>]");
   }
   try {
     const git = localGit(values.worktree);
@@ -170,7 +165,7 @@ function runCli(argv) {
       return { ...result, ...(result.changes.length ? { requiredReview: DATABASE_REVIEW_ROLE } : {}) };
     }
     const { evidence, program, problems, ...comparison } = databasePublicationProblems({
-      ...values, git, base, head, bodyText: values.body ? readPrBodyFile(values.body) : "",
+      ...values, git, base, head,
     });
     const result = { ...comparison, ...(comparison.changes.length ? { requiredReview: DATABASE_REVIEW_ROLE } : {}) };
     const review = action === "review" && comparison.changes.length

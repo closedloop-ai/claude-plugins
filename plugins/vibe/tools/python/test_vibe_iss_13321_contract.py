@@ -41,7 +41,8 @@ def test_a_requested_pull_request_says_which_e2e_lanes_ci_covers() -> None:
     worker = flat(skill_split.read(AGENTS / "vibe-environment-worker.md"))
     assert "records the Desktop e2e lane not run the same way" in worker
     assert "`MAIN-PREEXISTING-LANE`" in worker
-    assert "list each in the body under a `Known main failures` line" in worker
+    assert "also fails on the captured main and never blocks the pull request" in worker
+    assert "Known main failures" not in worker
 
 
 def test_a_tooling_stop_pushes_the_work_and_offers_to_pass_it_on() -> None:

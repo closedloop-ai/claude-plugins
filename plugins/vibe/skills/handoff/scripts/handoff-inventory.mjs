@@ -118,7 +118,6 @@ import { classifyHandoffPath, DEFAULT_PATH_POLICY, DEFAULT_POLICY_SOURCE, PathDi
 import { runDiffRules, sessionInternalIds } from "./diff-rules.mjs";
 import { fileRuleCache, hashParts, readInventoryCache, rulesVersion, writeInventoryCache } from "./inventory-cache.mjs";
 import { buildInventoryBundle } from "./inventory-bundle.mjs";
-import { visibleMarkdownLines } from "./criteria-list.mjs";
 import { isPortableSurfaceAllowlistEdit, portableSurfaceChecker } from "./prototype-allowlist.mjs";
 import { loadOpenPrs, proofCorpusBase, pullRequestFacts } from "./pr-facts.mjs";
 import {
@@ -457,9 +456,6 @@ const result = withStableSource(worktree, (source) => {
     }
     if (/\r|\n/.test(row.reason)) return problem("Frozen render needs a one-line reason");
     const disclosure = `Frozen render: not run under ${id} (${row.reason.trim()}).`;
-    if (inputs.body === undefined || !visibleMarkdownLines(inputs.body).some(line => line.replace(/^- /, "") === disclosure)) {
-      return problem(`PR body must include: ${disclosure}`);
-    }
     const pr = record?.pullRequest;
     try {
       if (pr && record.branch === branch && Number.isSafeInteger(pr.number) && pr.number > 0 &&

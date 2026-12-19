@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
-import { ciCheckProblems, evidenceProblems, laneCarryTestPlan, pullRequestFacts, readDiff, requiredLanes, selectionProblems, targetedEvidenceProblems } from "./pr-facts.mjs";
+import { ciCheckProblems, evidenceProblems, pullRequestFacts, readDiff, requiredLanes, selectionProblems, targetedEvidenceProblems } from "./pr-facts.mjs";
 import { NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY } from "../../vibe/scripts/pre-pr-lanes.mjs";
 import { git, makeHome, PROVIDER_BINDING, bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 import { repositoryAreas } from "../../vibe/scripts/area-paths.mjs";
@@ -432,7 +432,7 @@ function crossTreeFixture(t, file, lanes, tests = [], endToEnd = []) {
   };
 }
 
-test("ISS-14776 carries an unrelated lane across two trees and shows the proof in the test plan", t => {
+test("ISS-14776 carries an unrelated lane across two trees using the private proof", t => {
   const f = crossTreeFixture(t, "notes.md", ["pnpm lint"]);
   const delta = f.attach();
   assert.notEqual(delta.fromTree, delta.toTree);
@@ -440,8 +440,6 @@ test("ISS-14776 carries an unrelated lane across two trees and shows the proof i
   assert.match(f.problems().join(), /lint: selected by the carry diff and needs a result/);
   f.evidence.testRuns.push({ lane: "lint", command: "pnpm lint", status: "passed", exitCode: 0, commit: f.commit });
   assert.deepEqual(f.problems(), []);
-  const [row] = laneCarryTestPlan([{ lane: "test", ...delta }]);
-  for (const text of [delta.fromTree, delta.toTree, delta.digest, "notes.md", "lint"]) assert.ok(row.includes(text), row);
 });
 
 test("ISS-14776 handoff reads the selector proof written by pre-PR even when the evidence row omits it", t => {

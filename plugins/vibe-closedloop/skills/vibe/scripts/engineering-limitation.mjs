@@ -38,11 +38,3 @@ export function verifiedCredentialLimitation(row, source, records, worktree) {
     matching.some(record => record.result === "not-run" && record.engineeringCredential === expected.credential && record.reason === expected.reason) &&
     !matching.some(record => record.result === "fail");
 }
-
-/** Every engineer-owned outstanding check must be visible under the PR body's Engineering review heading. */
-export function engineeringBodyProblems(body, rows = []) {
-  if (!Array.isArray(rows)) return [];
-  const section = /^#{1,6}\s+Engineering review\s*\r?\n([\s\S]*?)(?=^#{1,6}\s|(?![\s\S]))/im.exec(body)?.[1] ?? "";
-  return rows.filter(row => row.engineeringCredential && (row.status !== "not-run" || !row.reason || !section.includes(row.reason)))
-    .map(row => `Engineering review must name the pending check and its credential limitation: ${row.command}`);
-}

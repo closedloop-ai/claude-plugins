@@ -406,7 +406,7 @@ export async function followUpManagedReviewer(input, openClient = managedReviewC
   const original = helper.role === DATABASE_REVIEW_ROLE ? evidenceObject(readEvidence(originalReceipt?.path, originalReceipt)) : null;
   const originalPass = original?.reviewPass && reviewPassFor(worktree, original.reviewPass);
   const location = resolveWorkDir(input.orchDir);
-  const candidate = reviewCandidate({ worktree, base: originalPass?.base ?? input.base ?? report.source.head, body: input.body });
+  const candidate = reviewCandidate({ worktree, base: originalPass?.base ?? input.base ?? report.source.head });
   const databaseWarnings = [];
   if (original) {
     if (!candidate.source || !sameSource(original.source, candidate.source) || original.role !== helper.role ||

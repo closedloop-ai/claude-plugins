@@ -3,7 +3,6 @@ import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:f
 import path from "node:path";
 import { git, readSessionRecord } from "../../vibe/scripts/session-record.mjs";
 import { sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
-import { readPrBodyFile } from "./gate-override.mjs";
 import { databasePublicationProblems } from "./database-publication.mjs";
 import { DATABASE_REVIEW_ROLE } from "./database-change-gate.mjs";
 import { REVIEW_ROLES } from "./code-review-roles.mjs";
@@ -63,7 +62,7 @@ function candidateApproval(value) {
 }
 
 /** Inspect the candidate without consuming an admission. All candidate diagnostics are advisory here. */
-export function reviewCandidate({ worktree, base, body }, { check = databasePublicationProblems } = {}) {
+export function reviewCandidate({ worktree, base }, { check = databasePublicationProblems } = {}) {
   const warnings = [];
   let source, target, database;
   try {
@@ -71,7 +70,7 @@ export function reviewCandidate({ worktree, base, body }, { check = databasePubl
     if (source.diffSha256 !== createHash("sha256").digest("hex")) warnings.push("The review candidate includes uncommitted changes");
     if (base) {
       target = git(worktree, ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`]);
-      database = check({ worktree, base: target, head: source.head, bodyText: body ? readPrBodyFile(body) : "" });
+      database = check({ worktree, base: target, head: source.head });
       warnings.push(...database.problems);
     }
   } catch (error) { warnings.push("Could not inspect review candidate: " + error.message); }
@@ -84,7 +83,7 @@ export function warnReview(message) {
 }
 
 /** Reserve the next pass on a branch. Only the absence of operator approval for an additional pass can deny admission. */
-export function beginReviewPass({ worktree, base, body, program, approval, followUp = false, team = false, legacyPrior = null, candidate },
+export function beginReviewPass({ worktree, base, program, approval, followUp = false, team = false, legacyPrior = null, candidate },
   { check, verifyReply = recordedOperatorReply, now = Date.now, warn = warnReview } = {}) {
   let store, recorded, ticket;
   try {
@@ -112,7 +111,7 @@ export function beginReviewPass({ worktree, base, body, program, approval, follo
     if (!decision || recorded.some(pass => pass.decision === decision)) throw new Error(question);
   }
 
-  const { source, target, database, warnings } = candidate ?? reviewCandidate({ worktree, base, body }, { check });
+  const { source, target, database, warnings } = candidate ?? reviewCandidate({ worktree, base }, { check });
   warnings.forEach(message => warn(message));
   const pass = reviewPass({ branch, number, source, target, startedAt: now(), database, decision, team, followUp, warnings });
   const file = recordPath(directory, number);
@@ -124,7 +123,7 @@ export function beginReviewPass({ worktree, base, body, program, approval, follo
   }
   // A competing launcher now owns this number. Re-read its reservation so the
   // same operator reply cannot authorize both attempts.
-  return beginReviewPass({ worktree, base, body, program, approval, followUp, team, legacyPrior, candidate },
+  return beginReviewPass({ worktree, base, program, approval, followUp, team, legacyPrior, candidate },
     { check, verifyReply, now, warn });
 }
 

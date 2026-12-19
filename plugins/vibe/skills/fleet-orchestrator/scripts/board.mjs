@@ -1096,7 +1096,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       const readRemote = !local && (values.where ?? row.where) === "remote"
         ? (args) => remoteWriterRead(readConfig(resolveWorkDir(orchDir)).REMOTE_HOST, args) : undefined;
       update.visualQa = readyVisualQa({ ...row, ...update, worktree: root }, full, values["visual-qa"], readHelpers(orchDir), {
-        readRemote, body: values.body ? readFileSync(values.body, "utf8") : "", rulings: programRulings(orchDir),
+        readRemote, rulings: programRulings(orchDir),
       });
     }
     if (values.ready) update.readyHeads = [...new Set([...(row.readyHeads ?? []), row.ready, values.ready].filter(Boolean))];
