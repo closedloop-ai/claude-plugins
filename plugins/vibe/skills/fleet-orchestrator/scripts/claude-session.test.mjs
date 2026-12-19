@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { fixture, PLUGIN_ROOT, remoteConfig, TIMEOUT, waitFor } from './fleet-test-support.mjs';
 import { MARKETPLACE, OWN_PLUGIN } from '../../vibe/scripts/plugin-cli.mjs';
 import { recordUsageReading } from '../../codex-fleet-monitor/scripts/usage-state.mjs';
-import { PROVIDER_BINDING, PROVIDER_ROOT } from '../../vibe/scripts/test-fixtures.mjs';
+import { PROVIDER_ROOT } from '../../vibe/scripts/test-fixtures.mjs';
 import { providerReadTools, runClaude } from './claude-session.mjs';
 
 const SCRIPTS = fileURLToPath(new URL('.', import.meta.url));
@@ -71,6 +71,20 @@ function claudeFixture(t, config) {
   return f;
 }
 
+/**
+ * A provider at `dir` under made-up names, tracker server `acme` and graph server `acme-graph`, with the bundled
+ * provider's graph operations and tracker reads and writes; returns its binding with the tickets and the graph.
+ */
+function acmeProvider(dir) {
+  const { vibeProvider, data } = JSON.parse(readFileSync(join(PROVIDER_ROOT, 'provider.json'), 'utf8'));
+  mkdirSync(join(dir, '.claude-plugin'), { recursive: true });
+  writeFileSync(join(dir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'acme-provider' }));
+  writeFileSync(join(dir, 'provider.json'), JSON.stringify({ vibeProvider, name: 'acme-provider', references: 'references',
+    capabilities: { tickets: { needs: [] }, graph: { needs: [] } },
+    data: { tickets: { ...data.tickets, server: 'acme' }, graph: { ...data.graph, server: 'acme-graph' } } }));
+  return { state: 'bound', name: 'acme-provider', root: dir, capabilities: ['tickets', 'graph'] };
+}
+
 const exitRecords = (stateDir, name) => {
   const dir = join(stateDir, `${name}.claude`, 'turns');
   return existsSync(dir) ? readdirSync(dir).filter((entry) => entry.endsWith('.exit.json')).length : 0;
@@ -116,22 +130,23 @@ test('a local Claude turn starts a headless writer in the worktree, returns whil
 test('a Claude writer started through fleet.sh is listed for the watcher, may read the bound graph and tracker without a prompt, and is told to end its turn to ask', LONG, async (t) => {
   const f = claudeFixture(t);
   const state = join(f.orch, 'sessions');
+  const provider = acmeProvider(join(f.root, 'acme-provider'));
   const ran = f.run(['local', 'session', 'turn', 'w1', '--runtime', 'claude', '--prompt-file', f.brief('w1-start.md', 'Invoke vibe first for ISS-1.\n'),
-    '--cwd', f.worktree, '--ticket', 'ISS-1', '--lead-provider', JSON.stringify(PROVIDER_BINDING)]);
+    '--cwd', f.worktree, '--ticket', 'ISS-1', '--lead-provider', JSON.stringify(provider)]);
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(readFileSync(join(f.orch, 'sessions.txt'), 'utf8'), 'local w1\n');
   await waitFor(() => f.claudeCalls().length === 1);
   const [call] = f.claudeCalls();
   const allowed = call.args[call.args.indexOf('--allowedTools') + 1].split(',');
-  for (const tool of ['Read', 'Bash', 'mcp__closedloop-graph__sync_status', 'mcp__closedloop-graph__code_tests_for_changes',
-    'mcp__closedloop__get-document', 'mcp__closedloop__get-document-comments', 'mcp__closedloop__search']) {
+  for (const tool of ['Read', 'Bash', 'mcp__acme-graph__sync_status', 'mcp__acme-graph__code_tests_for_changes',
+    'mcp__acme__get-document', 'mcp__acme__get-document-comments', 'mcp__acme__search']) {
     assert.ok(allowed.includes(tool), `${tool} is not in ${allowed.join(',')}`);
   }
   assert.deepEqual(allowed.filter((tool) => /create|update|upload/.test(tool)), [], 'no tracker write is granted');
   // Exactly the provider's tracker reads, in the underscore and hyphen spellings, and nothing else of the tracker's.
-  const { readOperations } = JSON.parse(readFileSync(join(PROVIDER_ROOT, 'provider.json'), 'utf8')).data.tickets;
-  assert.deepEqual(allowed.filter((tool) => tool.startsWith('mcp__closedloop__')).sort(),
-    [...new Set(readOperations.flatMap((operation) => [`mcp__closedloop__${operation}`, `mcp__closedloop__${operation.replaceAll('_', '-')}`]))].sort());
+  const { readOperations } = JSON.parse(readFileSync(join(provider.root, 'provider.json'), 'utf8')).data.tickets;
+  assert.deepEqual(allowed.filter((tool) => tool.startsWith('mcp__acme__')).sort(),
+    [...new Set(readOperations.flatMap((operation) => [`mcp__acme__${operation}`, `mcp__acme__${operation.replaceAll('_', '-')}`]))].sort());
   assert.match(call.input, /When you need an answer from the orchestrator, end your turn with the question as your last message/);
   writeFileSync(f.gate, '');
   await waitFor(() => exitRecords(state, 'w1') === 1);
@@ -139,10 +154,12 @@ test('a Claude writer started through fleet.sh is listed for the watcher, may re
   assert.equal(liveness(f, state, 'w1'), 'w1 completed 3 - NEEDS-REPLY "Pushed the fix. Should I open the PR?"');
 });
 
-test('a binding that claims only the graph grants its graph reads and no tracker tool', () => {
-  const tools = providerReadTools({ ...PROVIDER_BINDING, capabilities: ['graph'] });
-  assert.ok(tools.includes('mcp__closedloop-graph__sync_status'), tools.join(','));
-  assert.deepEqual(tools.filter((tool) => tool.startsWith('mcp__closedloop__')), []);
+test('a binding that claims only the graph grants its graph reads and no tracker tool', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'claude-provider-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tools = providerReadTools({ ...acmeProvider(dir), capabilities: ['graph'] });
+  assert.ok(tools.includes('mcp__acme-graph__sync_status'), tools.join(','));
+  assert.deepEqual(tools.filter((tool) => tool.startsWith('mcp__acme__')), []);
 });
 
 test('a fresh with no provider binding, as over ssh, keeps the read-only tools its record grants and warns', async (t) => {
@@ -153,7 +170,7 @@ test('a fresh with no provider binding, as over ssh, keeps the read-only tools i
   const env = Object.fromEntries(ids.map((key) => [key, process.env[key]]));
   for (const key of ids) Reflect.deleteProperty(process.env, key);
   t.after(() => { for (const key of ids) if (env[key] === undefined) Reflect.deleteProperty(process.env, key); else process.env[key] = env[key]; });
-  const granted = ['mcp__closedloop-graph__sync_status', 'mcp__closedloop__get_document'];
+  const granted = ['mcp__acme-graph__sync_status', 'mcp__acme__get_document'];
   writeFileSync(join(dir, 'w1.json'), JSON.stringify({ runtime: 'claude', threadId: 's1', cwd: dir, turns: [], readTools: granted }));
   const prompt = join(dir, 'fresh.md');
   writeFileSync(prompt, 'Start again from the plan.\n');
