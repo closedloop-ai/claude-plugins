@@ -49,7 +49,7 @@ import { release, tryAcquire } from "../../vibe/scripts/e2e-lock.mjs";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 import { committedFile, committedSourceIdentity, sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { evidenceFingerprint } from "./handoff-evidence.mjs";
-import { addedLineNumbers, caseDependencies, caseFailed, caseText, changedTestCases, mutantInventoryRows, operatorCommands, unreadableTest, withMutantInventory } from "./proof-parsers.mjs";
+import { addedLineNumbers, caseDependencies, caseFailed, caseText, changedTestCases, mutantInventoryRows, operatorCommands, parameterizedCase, unreadableTest, withMutantInventory } from "./proof-parsers.mjs";
 import { localPlanPaths, sessionDecisionTable } from "../../vibe/scripts/session-artifact-paths.mjs";
 import { isCollectedTestFile, isSnapshot, isTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
 import { flagKeyProblems } from "../../../skills/vibe/scripts/flag-keys.mjs";
@@ -381,7 +381,9 @@ function mutationInputs(worktree, { path: testPath, case: caseName, target, muta
   if (caseSha256 === null) throw new Error(`${file} has no case named "${named.case}"`);
   const original = read(code);
   if (original.toString("utf8").split(find).length !== 2) throw new Error(`the find text must occur exactly once in ${code}`);
-  const hashes = { caseSha256, testSha256: testHash(file, testSource, named.case), targetSha256: sha256(original) };
+  // A case run once per row is proven as a whole: its failing run cannot name the row the mutant broke.
+  const hashes = { caseSha256, testSha256: testHash(file, testSource, named.case), targetSha256: sha256(original),
+    ...(parameterizedCase(file, testSource, named.case) ? { parameterized: true } : {}) };
   return { identity: { path: file, ...named, target: code, find, replace }, hashes, original };
 }
 

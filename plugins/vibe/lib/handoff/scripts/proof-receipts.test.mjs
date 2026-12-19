@@ -65,15 +65,16 @@ const gate = (f, { inventory = true, ...options } = {}) => {
   return proofGateProblems(f.worktree, { base: f.parent, ticketText: TICKET, bodyText: "", ...options });
 };
 
-function detachedFixture(t) {
+function detachedFixture(t, { testSource = ADD_TEST, testCase = "adds two numbers" } = {}) {
   const f = fixture(t);
+  writeFileSync(path.join(f.worktree, "src", "add.test.mjs"), testSource);
   const sessionFile = path.join(f.gitDir, "vibe-session.json");
   writeFileSync(sessionFile, JSON.stringify({ ...JSON.parse(readFileSync(sessionFile)), slug: "fix" }));
   f.commit();
   const detached = path.join(f.root, "detached");
   f.git("worktree", "add", "--detach", detached, "HEAD");
   const binding = exportProofSession(f.worktree);
-  const spec = { path: "src/add.test.mjs", case: "adds two numbers", target: "src/add.mjs",
+  const spec = { path: "src/add.test.mjs", case: testCase, target: "src/add.mjs",
     mutation: "subtract instead", find: "a + b", replace: "a - b", command: "node --test src/add.test.mjs",
     grant: AUTHORING.grant, requestId: AUTHORING.request };
   const cli = (...args) => {
@@ -771,6 +772,49 @@ test("AC-6 a mutant is credited only to the case that failed, never to a passing
   assert.throws(() => recordMutationProof(f.worktree, { ...sibling, command: "node --test src/add.test.mjs" }), /the failing run does not name the case "label is a string"/);
   assert.deepEqual(readProofReceipt(f.worktree).mutationLog.map((run) => run.outcome), ["unattributed"]);
   assert.equal(recordMutationProof(f.worktree, { ...sibling, case: "adds two numbers", command: "node --test src/add.test.mjs" }).mutatedExit, 1);
+});
+
+// node:test has no each, so this one names its rows the way Vitest and Jest fill a placeholder title.
+const EACH_TEST = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { add } from './add.mjs';\n\n"
+  + "test.each = (rows) => (title, fn) => { for (const row of rows) test(row.reduce((text, value) => text.replace('%s', String(value)), title), () => fn(...row)); };\n\n"
+  + "test.each([[1, 2, 3], [2, 2, 4]])('adds %s and %s', (a, b, sum) => {\n  assert.equal(add(a, b), sum);\n});\n";
+const ROWS_TEST = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { add } from './add.mjs';\n\n"
+  + "for (const [a, b, sum] of [[1, 2, 3], [2, 2, 4]]) {\n  test('adds each row', () => {\n    assert.equal(add(a, b), sum);\n  });\n}\n";
+const EACH_MUTANT = { path: "src/add.test.mjs", case: "adds %s and %s", target: "src/add.mjs", mutation: "add subtracts", find: "a + b", replace: "a - b",
+  command: "node --test src/add.test.mjs", ...AUTHORING };
+
+test("a placeholder each case killed by a mutant is recorded as a proof of the whole parameterized case", (t) => {
+  const f = fixture(t);
+  writeFileSync(path.join(f.worktree, "src", "add.test.mjs"), EACH_TEST);
+  const proof = recordMutationProof(f.worktree, EACH_MUTANT);
+  assert.equal(proof.case, "adds %s and %s");
+  assert.equal(proof.parameterized, true);
+  assert.deepEqual(readProofReceipt(f.worktree).mutationLog.map(({ outcome, parameterized }) => ({ outcome, parameterized })), [{ outcome: "killed", parameterized: true }]);
+});
+
+test("a placeholder each case's detached proof is imported and credited", (t) => {
+  const f = detachedFixture(t, { testSource: EACH_TEST, testCase: "adds %s and %s" });
+  const ran = f.run();
+  assert.equal(ran.ok, true, ran.error);
+  assert.deepEqual(f.load().mutationLog.map(({ outcome }) => outcome), ["killed"]);
+  assert.deepEqual(f.importBatch(), { ok: true, result: { imported: 1 } });
+  assert.equal(readProofReceipt(f.worktree).mutations[0].parameterized, true);
+  assert.deepEqual(gate(f, { ticketText: "" }), []);
+});
+
+test("rows that share one literal title are attributed to that case, and its proof covers the case as a whole", (t) => {
+  const f = fixture(t);
+  writeFileSync(path.join(f.worktree, "src", "add.test.mjs"), ROWS_TEST);
+  const proof = recordMutationProof(f.worktree, { ...EACH_MUTANT, case: "adds each row" });
+  assert.equal(proof.case, "adds each row");
+  assert.equal(proof.parameterized, true);
+});
+
+test("a plain case's proof carries no parameterized mark", (t) => {
+  const f = fixture(t);
+  const proof = proveAddTest(f);
+  assert.equal(Object.hasOwn(proof, "parameterized"), false);
+  assert.equal(Object.hasOwn(readProofReceipt(f.worktree).mutationLog[0], "parameterized"), false);
 });
 
 test("ISS-15864 a changed test harness can supply its spec's mutation proof", (t) => {

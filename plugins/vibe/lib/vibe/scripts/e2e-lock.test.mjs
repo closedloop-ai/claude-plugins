@@ -501,7 +501,9 @@ if(kind==='context'){process.stdout.write('unix:///var/run/docker.sock');process
 if(kind==='buildx' && action==='version') { process.stdout.write('github.com/docker/buildx v0.14.1'); process.exit(0); }
 if(kind==='compose' && action==='build' && args.includes('--help')) { process.stdout.write('--builder'); process.exit(0); }
 if(kind==='buildx' && action==='create') {
-  const name=args[args.indexOf('--name')+1]; fs.writeFileSync(builderFile,name); process.stdout.write(name); process.exit(0);
+  const name=args[args.indexOf('--name')+1]; fs.writeFileSync(builderFile,name);
+  fs.writeFileSync(builderFile+'-opts',JSON.stringify(args.filter((arg)=>arg.startsWith('env.')).map((arg)=>arg.slice(4))));
+  process.stdout.write(name); process.exit(0);
 }
 if(kind==='buildx' && action==='prune') process.exit(0);
 if(kind==='compose' && args.includes('build') && !args.includes('--help')) {
@@ -521,7 +523,8 @@ if(['container','volume'].includes(kind) && action==='inspect') {
   const name=args.at(-1); const builder=fs.existsSync(builderFile)?fs.readFileSync(builderFile,'utf8'):null;
   const expected=builder?'buildx_buildkit_'+builder+'0':null;
   if(expected && name===(kind==='container'?expected:expected+'_state')) {
-    const value=kind==='container'?{Name:'/'+expected,Id:'e'.repeat(64),Created:'2099-11-03T00:00:00Z',Config:{Labels:{}}}:{Name:name,CreatedAt:'2099-11-03T00:00:00Z'};
+    const opts=fs.existsSync(builderFile+'-opts')?JSON.parse(fs.readFileSync(builderFile+'-opts','utf8')):[];
+    const value=kind==='container'?{Name:'/'+expected,Id:'e'.repeat(64),Created:'2099-11-03T00:00:00Z',Config:{Labels:{},Env:opts}}:{Name:name,CreatedAt:'2099-11-03T00:00:00Z'};
     process.stdout.write(JSON.stringify([value])); process.exit(0);
   }
   process.stderr.write(kind==='container'?'Error response from daemon: No such container: '+name+'\\n'

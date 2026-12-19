@@ -489,8 +489,9 @@ test('expired scratch PostgreSQL/perf/seed stacks reconcile only exact owner-lab
   }
 });
 
+// A resource without the stack's owner token keeps the creation-time check; one carrying it is the stack's own.
 for (const [created, accepted] of [['2026-12-11T18:49:26Z', true], ['2026-12-11T18:49:25Z', false]]) {
-  test(`scratch resource CreatedAt ${accepted ? 'in the registration second is accepted' : 'one second earlier is skipped with a warning and never claimed'}`, t => {
+  test(`scratch resource CreatedAt ${accepted ? 'in the registration second is accepted' : 'one second earlier without the owner token is skipped with a warning and never claimed'}`, t => {
     const dir = tempDir(t);
     const ledger = path.join(dir, 'helpers.json');
     const project = 'scratch-one';
@@ -499,7 +500,7 @@ for (const [created, accepted] of [['2026-12-11T18:49:26Z', true], ['2026-12-11T
       project, ownerToken, startedAt: '2026-12-11T18:49:26.209Z' } }));
     const docker = path.join(dir, 'docker');
     const volume = { Name: 'data', CreatedAt: created, Labels: {
-      'com.docker.compose.project': project, 'vibe.owner-token': ownerToken,
+      'com.docker.compose.project': project, ...(accepted ? { 'vibe.owner-token': ownerToken } : {}),
     } };
     writeFileSync(docker, `#!/bin/sh
 if [ "$1 $2" = 'volume inspect' ]; then printf '%s\n' '${JSON.stringify([volume])}'; else exit 0; fi
@@ -521,19 +522,19 @@ if [ "$1 $2" = 'volume inspect' ]; then printf '%s\n' '${JSON.stringify([volume]
   });
 }
 
-test('resources skips only the resource that predates the helper and records the rest', t => {
+test('resources skips only the unlabelled resource that predates the helper and records the rest', t => {
   const dir = tempDir(t);
   const ledger = path.join(dir, 'helpers.json');
   const project = 'scratch-one';
   const ownerToken = 'owner-one';
   writeFileSync(ledger, JSON.stringify({ scratch: { name: 'scratch', kind: 'scratch', owner: 'writer', ticket: 'ticket-one',
     project, ownerToken, startedAt: '2026-12-11T18:49:26.209Z' } }));
-  const volume = (name, created) => ({ Name: name, CreatedAt: created, Labels: {
-    'com.docker.compose.project': project, 'vibe.owner-token': ownerToken,
+  const volume = (name, created, token = ownerToken) => ({ Name: name, CreatedAt: created, Labels: {
+    'com.docker.compose.project': project, ...(token ? { 'vibe.owner-token': token } : {}),
   } });
   const docker = path.join(dir, 'docker');
   writeFileSync(docker, `#!/bin/sh
-if [ "$1 $2 $3" = 'volume inspect old' ]; then printf '%s\n' '${JSON.stringify([volume('old', '2026-12-11T18:00:00Z')])}'
+if [ "$1 $2 $3" = 'volume inspect old' ]; then printf '%s\n' '${JSON.stringify([volume('old', '2026-12-11T18:00:00Z', null)])}'
 elif [ "$1 $2" = 'volume inspect' ]; then printf '%s\n' '${JSON.stringify([volume('fresh', '2026-12-11T18:50:00Z')])}'; else exit 0; fi
 `, { mode: 0o755 });
   writeFileSync(path.join(dir, 'ps'), '#!/bin/sh\nprintf "fixture process %s\\n" "$4"\n', { mode: 0o755 });
@@ -559,6 +560,109 @@ test('first scratch resource capture still requires the recorded owner token lab
   assert.equal(removed, false);
   assert.equal(ledger.scratch.stoppedAt, undefined);
   assert.match(result.findings.join(' '), /owner and creation proof/);
+});
+
+// The engine's clock can run behind the host's: this stack's own volume reads 203 ms earlier than its lease started.
+const EARLY = { project: 'scratch-one', ownerToken: 'owner-one', startedAt: '2026-12-11T18:49:26.209Z', created: '2026-12-11T18:49:26.006Z' };
+const earlyVolume = { id: 'data', created: EARLY.created, project: EARLY.project, ownerToken: EARLY.ownerToken };
+const earlyStack = (overrides = {}) => ({ name: 'scratch', kind: 'scratch', owner: 'writer', ticket: 'ticket-one', ownerToken: EARLY.ownerToken,
+  project: EARLY.project, worktree: '/owned', startedAt: EARLY.startedAt, expiresAt: '2099-11-03T00:00:00Z',
+  writerLease: { kind: 'vibe', createdAt: '2026-12-11T18:49:00Z' }, pids: [],
+  dockerResources: { project: EARLY.project, containers: [], volumes: [earlyVolume], networks: [] }, ...overrides });
+
+/** A Docker that holds one labelled volume until it is removed. */
+function volumeDocker(dir, { created = EARLY.created, token = EARLY.ownerToken } = {}) {
+  const docker = path.join(dir, 'docker');
+  const gone = path.join(dir, 'volume-removed');
+  const inspect = JSON.stringify([{ Name: 'data', CreatedAt: created, Labels: { 'com.docker.compose.project': EARLY.project, 'vibe.owner-token': token } }]);
+  writeFileSync(docker, `#!/bin/sh
+case "$1 $2" in
+  'container ls'|'network ls') exit 0 ;;
+  'volume ls') [ -f '${gone}' ] || echo data; exit 0 ;;
+  'volume inspect') if [ -f '${gone}' ]; then echo 'Error response from daemon: get data: no such volume' >&2; exit 1; fi; printf '%s\\n' '${inspect}'; exit 0 ;;
+  'volume rm') touch '${gone}'; echo data; exit 0 ;;
+esac
+exit 2
+`, { mode: 0o755 });
+  return { docker, removed: () => existsSync(gone) };
+}
+
+const helperCli = (dir, docker, args) => spawnSync(process.execPath, [path.join(HERE, 'helpers.mjs'), dir, ...args],
+  { encoding: 'utf8', env: { ...process.env, PATH: dir + path.delimiter + process.env.PATH, VIBE_E2E_DOCKER: docker } });
+
+test('a scratch volume whose engine time reads earlier than the lease start is still recorded as its stack\'s own', t => {
+  const dir = tempDir(t);
+  const ledger = path.join(dir, 'helpers.json');
+  writeFileSync(ledger, JSON.stringify({ scratch: { name: 'scratch', kind: 'scratch', owner: 'writer', ticket: 'ticket-one',
+    project: EARLY.project, ownerToken: EARLY.ownerToken, startedAt: EARLY.startedAt } }));
+  const { docker } = volumeDocker(dir, { created: '2026-12-11T18:49:25Z' });
+  writeFileSync(path.join(dir, 'ps'), '#!/bin/sh\nprintf "fixture process %s\\n" "$4"\n', { mode: 0o755 });
+  const result = helperCli(dir, docker, ['resources', 'scratch', '--volume', 'data']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /DOCKER_RESOURCE_PREDATES_HELPER/);
+  assert.deepEqual(JSON.parse(readFileSync(ledger, 'utf8')).scratch.dockerResources.volumes,
+    [{ id: 'data', created: '2026-12-11T18:49:25Z', project: EARLY.project, ownerToken: EARLY.ownerToken }]);
+});
+
+test('the recorded owner with its matching token retires its own stack whose volume reads earlier than its lease', t => {
+  const dir = tempDir(t);
+  const ledger = path.join(dir, 'helpers.json');
+  writeFileSync(ledger, JSON.stringify({ scratch: earlyStack() }));
+  const { docker, removed } = volumeDocker(dir);
+  const result = helperCli(dir, docker, ['stopped', 'scratch', '--owner', 'writer', '--owner-token', EARLY.ownerToken]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(JSON.parse(readFileSync(ledger, 'utf8')).scratch.stoppedAt, 'the stack is retired');
+  assert.equal(removed(), true, 'its volume is removed');
+});
+
+test('the expired-lease sweep removes a stack whose volume reads earlier than its lease', async t => {
+  const dir = tempDir(t);
+  writeFileSync(path.join(dir, 'helpers.json'), JSON.stringify({ scratch: earlyStack({ expiresAt: '2026-12-11T19:49:26.209Z' }) }));
+  const cleaned = [];
+  const result = await sweepScratchHelpers(dir, { now: Date.parse('2026-12-11T20:00:00Z'), home: dir,
+    capture: () => ({ project: EARLY.project, containers: [], volumes: [earlyVolume], networks: [] }),
+    cleanup: (record) => cleaned.push(record), alive: () => false, lockHeld: () => false, leaseTerminal: () => true });
+  assert.deepEqual(result, { removed: ['scratch'], leftover: [], visited: 1 });
+  assert.deepEqual(cleaned.map((record) => record.volumes.map(({ id }) => id)), [['data']]);
+  assert.ok(JSON.parse(readFileSync(path.join(dir, 'helpers.json'), 'utf8')).scratch.stoppedAt);
+});
+
+test('a stack whose recorded owner was replaced or ended is retired with its owner token or by the sweep, never while its owner lives', t => {
+  const dir = tempDir(t);
+  const ledger = path.join(dir, 'helpers.json');
+  const worktree = path.join(dir, 'wt');
+  const stateDir = path.join(dir, 'sessions');
+  mkdirSync(stateDir);
+  const writerState = (record) => writeFileSync(path.join(stateDir, 'writer.json'), JSON.stringify(record));
+  const stack = (overrides) => earlyStack({ worktree, writerLease: { kind: 'fleet', stateDir, name: 'writer', threadId: 'thread-1' },
+    dockerResources: { project: EARLY.project, containers: [], volumes: [], networks: [] }, ...overrides });
+  const empty = path.join(dir, 'empty-docker');
+  writeFileSync(empty, "#!/bin/sh\ncase \"$1 $2\" in 'container ls'|'volume ls'|'network ls') exit 0 ;; esac\nexit 2\n", { mode: 0o755 });
+  const stop = (args) => helperCli(dir, empty, ['stopped', 'scratch', ...args]);
+  const retired = () => JSON.parse(readFileSync(ledger, 'utf8')).scratch;
+
+  writerState({ cwd: worktree, threadId: 'thread-1' });
+  writeFileSync(ledger, JSON.stringify({ scratch: stack() }));
+  const live = stop(['--owner', 'orchestrator', '--owner-token', EARLY.ownerToken]);
+  assert.notEqual(live.status, 0);
+  assert.match(live.stderr, /owner differs/, 'another caller never retires a stack whose owner lives');
+  assert.equal(retired().stoppedAt, undefined);
+
+  writerState({ cwd: worktree, threadId: 'thread-2' });
+  const wrongToken = stop(['--owner', 'orchestrator', '--owner-token', 'other-token']);
+  assert.equal(wrongToken.status, 0, wrongToken.stderr);
+  assert.match(wrongToken.stdout, /^KEPT scratch: /);
+  assert.equal(retired().stoppedAt, undefined, 'the owner token is still required');
+  const replaced = stop(['--owner', 'orchestrator', '--owner-token', EARLY.ownerToken]);
+  assert.equal(replaced.status, 0, replaced.stderr);
+  assert.ok(retired().stoppedAt);
+  assert.equal(retired().stoppedBy, 'orchestrator');
+
+  rmSync(path.join(stateDir, 'writer.json'));
+  writeFileSync(ledger, JSON.stringify({ scratch: stack({ expiresAt: '2026-11-03T00:10:00Z' }) }));
+  const swept = stop([]);
+  assert.equal(swept.status, 0, swept.stderr);
+  assert.ok(retired().stoppedAt, 'an expired stack whose owner record is gone is swept without a token');
 });
 
 test('a not-yet-due scratch program neither rewrites nor waits on the helper ledger', async (t) => {

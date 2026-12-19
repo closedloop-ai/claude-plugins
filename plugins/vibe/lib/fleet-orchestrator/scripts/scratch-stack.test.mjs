@@ -149,6 +149,74 @@ test('scratch launch keeps its owner record when post-start resource capture fai
   assert.equal(JSON.parse(readFileSync(path.join(dir, 'helpers.json'), 'utf8')).pg.ownerToken, 'owner-token');
 });
 
+/** runScratchStack against a Compose config of `services`; returns the launched snapshot, the resources call and the result or error. */
+function launchScratch(t, services) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'vibe-scratch-settings-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const composeFile = path.join(dir, 'compose.yml');
+  writeFileSync(composeFile, 'services: {}\n');
+  const seen = { snapshot: null, resources: null };
+  const run = (_bin, args) => {
+    if (args.includes('start')) {
+      writeFileSync(path.join(dir, 'helpers.json'), JSON.stringify({ [args[3]]: {
+        project: args[args.indexOf('--project') + 1], ownerToken: 'owner-token', expiresAt: '2026-11-04T00:00:00Z' } }));
+      return '';
+    }
+    if (args.includes('config')) return JSON.stringify({ services });
+    if (args.includes('up')) seen.snapshot = JSON.parse(readFileSync(args[args.indexOf('-f') + 1], 'utf8'));
+    if (args.includes('resources')) seen.resources = args;
+    return '';
+  };
+  try {
+    seen.result = runScratchStack({ orchDir: dir, name: 'pg', owner: 'writer', ticket: 'ticket-one', worktree: dir, ttlSeconds: 600, composeFile },
+      { run, docker: 'docker' });
+  } catch (error) { seen.error = error; }
+  return seen;
+}
+
+const GIB = 1024 ** 3;
+const recordedSettings = (seen) => JSON.parse(seen.resources[seen.resources.indexOf('--postgres-settings') + 1]);
+
+test('scratch Postgres keeps the memory settings its Compose command sets when they fit the limit and derives only the unset one', (t) => {
+  const seen = launchScratch(t, {
+    bench: { image: 'postgres:16', mem_limit: 4 * GIB, command: ['postgres', '-c', 'shared_buffers=242259', '-c', 'effective_cache_size=484519'] },
+    half: { image: 'postgres:16', mem_limit: '4g', command: ['postgres', '-cshared_buffers=1GB'] },
+  });
+  assert.equal(seen.error, undefined, seen.error?.message);
+  assert.deepEqual(seen.snapshot.services.bench.command, ['postgres', '-c', 'shared_buffers=242259', '-c', 'effective_cache_size=484519']);
+  assert.deepEqual(seen.snapshot.services.half.command, ['postgres', '-cshared_buffers=1GB', '-c', 'effective_cache_size=3145728kB']);
+  assert.deepEqual(seen.result.postgresSettings.bench, { memLimit: 4 * GIB,
+    shared_buffers: { value: '242259', bytes: 242259 * 8192, from: 'compose' },
+    effective_cache_size: { value: '484519', bytes: 484519 * 8192, from: 'compose' } });
+  assert.deepEqual(seen.result.postgresSettings.half.shared_buffers, { value: '1GB', bytes: GIB, from: 'compose' });
+  assert.equal(seen.result.postgresSettings.half.effective_cache_size.from, 'derived');
+});
+
+test('a scratch shared_buffers that does not fit under the memory limit is refused before the stack starts, naming the setting and the limit', (t) => {
+  for (const command of [['postgres', '-c', 'shared_buffers=4GB'], ['postgres', '--shared-buffers=524288'], ['postgres', '-c', 'shared_buffers=5GB'],
+    ['postgres', '-c', 'shared_buffers=1GB', '-c', 'shared_buffers=4096MB']]) {
+    const seen = launchScratch(t, { db: { image: 'postgres:16', mem_limit: 4 * GIB, command } });
+    assert.match(seen.error?.message ?? '', /^Scratch service db sets shared_buffers=\S+ \(\d+ bytes\), which does not fit its memory limit of 4294967296 bytes/, command.join(' '));
+    assert.equal(seen.snapshot, null, 'Compose never started the stack');
+  }
+  const unreadable = launchScratch(t, { db: { image: 'postgres:16', command: ['postgres', '-c', 'shared_buffers=lots'] } });
+  assert.match(unreadable.error?.message ?? '', /shared_buffers=lots, which PostgreSQL cannot read/);
+  assert.equal(unreadable.snapshot, null);
+  const under = launchScratch(t, { db: { image: 'postgres:16', mem_limit: 4 * GIB, command: ['postgres', '-c', 'shared_buffers=4194303kB'] } });
+  assert.equal(under.error, undefined, 'one kilobyte under the limit fits');
+  assert.deepEqual(under.snapshot.services.db.command, ['postgres', '-c', 'shared_buffers=4194303kB', '-c', 'effective_cache_size=3145728kB']);
+});
+
+test('with no memory settings, scratch Postgres derives both from the limit and records the settings it started with', (t) => {
+  const seen = launchScratch(t, { postgres: { image: 'postgres:16' }, client: { image: 'example:1', command: ['seed'] } });
+  assert.equal(seen.error, undefined, seen.error?.message);
+  assert.deepEqual(seen.snapshot.services.postgres.command, ['postgres', '-c', 'shared_buffers=1048576kB', '-c', 'effective_cache_size=3145728kB']);
+  const expected = { postgres: { memLimit: 4 * GIB, shared_buffers: { value: '1048576kB', bytes: GIB, from: 'derived' },
+    effective_cache_size: { value: '3145728kB', bytes: 3 * GIB, from: 'derived' } } };
+  assert.deepEqual(seen.result.postgresSettings, expected);
+  assert.deepEqual(recordedSettings(seen), expected, 'the helper ledger receives the same settings');
+});
+
 test('AC-17 AC-19: a heavy-host scratch start for a lease on another host succeeds with the carried lease at the exact commit and is refused without it', (t) => {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vibe-scratch-carried-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));

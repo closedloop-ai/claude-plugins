@@ -16,7 +16,7 @@
 // status stays the watcher's. `--worker-check` prints only that line, with no
 // age in it, for watch.sh's snapshot, so the armed watcher wakes on it.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -53,6 +53,24 @@ export function watcherState(workDir, now = Date.now()) {
 export function workerCheckState(workDir, now = Date.now()) {
   const resolved = resolveWorkDir(workDir);
   return resolved.home ? workerCheckHeartbeat(resolved.dir, now) : null;
+}
+
+/**
+ * Each live local or remote board writer (`{ name, where }`) the watcher reads nothing for: no `<where> <name>`
+ * sessions.txt line, and, for a writer with no session record (a pane writer), no prs.txt writer column either.
+ */
+export function unwatchedWriters(workDir, writers) {
+  const lines = (file) => {
+    try { return readFileSync(path.join(workDir, file), "utf8").split("\n").map((line) => line.trim().split(/\s+/)); } catch { return []; }
+  };
+  const sessions = new Set(lines("sessions.txt").map(([where, name]) => `${where} ${name}`));
+  const pulls = new Set(lines("prs.txt").map(([, , writer]) => writer));
+  const recorded = (name, where) => existsSync(path.join(workDir, "sessions", where === "local" ? `${name}.json` : `${name}.remote.json`));
+  return Object.entries(writers ?? {}).flatMap(([name, row]) => {
+    if (!["local", "remote"].includes(row?.where) || row.retiredAt || row.status?.trim().toUpperCase() === "DONE") return [];
+    const watched = sessions.has(`${row.where} ${name}`) || (pulls.has(name) && !recorded(name, row.where));
+    return watched ? [] : [{ name, where: row.where }];
+  });
 }
 
 function missing(why) {

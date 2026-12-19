@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { fixture, PLUGIN_ROOT, remoteConfig, TIMEOUT, waitFor } from './fleet-test-support.mjs';
 import { MARKETPLACE, OWN_PLUGIN } from '../../vibe/scripts/plugin-cli.mjs';
 import { recordUsageReading } from '../../codex-fleet-monitor/scripts/usage-state.mjs';
+import { PROVIDER_BINDING } from '../../vibe/scripts/test-fixtures.mjs';
 
 const SCRIPTS = fileURLToPath(new URL('.', import.meta.url));
 const LIVENESS = join(PLUGIN_ROOT, 'lib', 'codex-fleet-monitor', 'scripts', 'liveness.mjs');
@@ -110,6 +111,28 @@ test('a local Claude turn starts a headless writer in the worktree, returns whil
   assert.equal(final.stdout.trim(), `w1 completed 3 - NEEDS-REPLY "Pushed the fix. Should I open the PR?"\n--- turn ${turnId} completed\nPushed the fix. Should I open the PR?`);
 });
 
+test('a Claude writer started through fleet.sh is listed for the watcher, may read the bound graph and tracker without a prompt, and is told to end its turn to ask', LONG, async (t) => {
+  const f = claudeFixture(t);
+  const state = join(f.orch, 'sessions');
+  const ran = f.run(['local', 'session', 'turn', 'w1', '--runtime', 'claude', '--prompt-file', f.brief('w1-start.md', 'Invoke vibe first for ISS-1.\n'),
+    '--cwd', f.worktree, '--ticket', 'ISS-1', '--lead-provider', JSON.stringify(PROVIDER_BINDING)]);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(readFileSync(join(f.orch, 'sessions.txt'), 'utf8'), 'local w1\n');
+  await waitFor(() => f.claudeCalls().length === 1);
+  const [call] = f.claudeCalls();
+  const allowed = call.args[call.args.indexOf('--allowedTools') + 1].split(',');
+  for (const tool of ['Read', 'Bash', 'mcp__closedloop-graph__sync_status', 'mcp__closedloop-graph__code_tests_for_changes',
+    'mcp__closedloop__get-document', 'mcp__closedloop__get-document-comments', 'mcp__closedloop__search']) {
+    assert.ok(allowed.includes(tool), `${tool} is not in ${allowed.join(',')}`);
+  }
+  assert.deepEqual(allowed.filter((tool) => /create|update|upload/.test(tool)), [], 'no tracker write is granted');
+  assert.match(call.input, /When you need an answer from the orchestrator, end your turn with the question as your last message/);
+  writeFileSync(f.gate, '');
+  await waitFor(() => exitRecords(state, 'w1') === 1);
+  // The listed name is what the watcher reads: the finished turn's question is its line.
+  assert.equal(liveness(f, state, 'w1'), 'w1 completed 3 - NEEDS-REPLY "Pushed the fix. Should I open the PR?"');
+});
+
 test('a remote Claude turn runs on the remote host, is steered there and read back, and ends with the turn-end check', LONG, async (t) => {
   const f = claudeFixture(t, '');
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
@@ -122,6 +145,7 @@ test('a remote Claude turn runs on the remote host, is steered there and read ba
   // The same marker and record a Codex writer leaves, with the Claude session as its thread.
   assert.deepEqual(JSON.parse(readFileSync(join(f.orch, 'sessions', 'w1.remote.json'), 'utf8')), { host: 'box', stateDir: remoteState });
   assert.ok(!existsSync(join(f.orch, 'sessions', 'w1.remote.pending.json')));
+  assert.equal(readFileSync(join(f.orch, 'sessions.txt'), 'utf8'), 'remote w1\n', 'the watcher lists it as a remote writer');
   assert.equal(JSON.parse(readFileSync(join(remoteState, 'w1.json'), 'utf8')).threadId, sessionId);
   assert.ok(!readdirSync(remoteState).some((entry) => entry.includes('.preflight.')), 'the fleet claim was settled');
   // fleet.sh returned while the writer still runs.

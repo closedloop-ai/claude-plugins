@@ -72,21 +72,24 @@ function readScratchLease(orchDir, owner, worktree, sessionFile, ticket, carried
   throw new Error(`scratch start must run on the machine that holds the live writer lease: checked vibe session record ${sessionFile} and fleet state ${file}; neither contained an active lease for ${path.resolve(worktree)}; a heavy host takes the lead's lease through fleet.sh <orchDir> remote scratch-run`);
 }
 
-/** Whether the scratch stack's recorded writer lease has reached its terminal handoff. */
+/**
+ * Whether the scratch stack's recorded writer lease has ended: handed off or archived, or replaced by another session
+ * or thread, or its record removed. A record that cannot be read for another reason keeps the lease live.
+ */
 export function scratchLeaseTerminal(helper) {
   const lease = helper.writerLease;
   if (lease?.kind === 'vibe') {
     try {
       const current = readSessionRecord(helper.worktree);
-      return current?.createdAt === lease.createdAt && current.status === 'handed-off';
+      return !current || current.createdAt !== lease.createdAt || current.status === 'handed-off';
     } catch { return false; }
   }
   if (lease?.kind === 'fleet') {
     try {
       const current = JSON.parse(readFileSync(path.join(lease.stateDir, lease.name + '.json'), 'utf8'));
-      return current.cwd === helper.worktree && current.threadId === lease.threadId
-        && Boolean(current.ended && current.archivedAt);
-    } catch { return false; }
+      return current.cwd !== helper.worktree || current.threadId !== lease.threadId
+        || Boolean(current.ended && current.archivedAt);
+    } catch (error) { return error?.code === 'ENOENT'; }
   }
   // A lease carried from another fleet host cannot be read here; the stack's own TTL is the only bound this host
   // has, so it ends then and the registered program's sweep reclaims the stack.
@@ -117,8 +120,9 @@ export function reconcileExpiredScratchHelpers(ledger, now, { capture = captureO
       for (const kind of ["containers", "volumes", "networks"]) {
         const saved = new Map((helper.dockerResources?.[kind] ?? []).map((witness) => [witness.id, witness]));
         for (const witness of current[kind]) {
-          if (witness.project !== helper.project || witness.ownerToken !== helper.ownerToken
-            || Date.parse(witness.created) <= Date.parse(helper.startedAt)) throw new Error("scratch resource lacks exact owner and creation proof");
+          // The owner token is made at registration and labels only this stack's launch, so it proves creation; the
+          // engine's CreatedAt comes from another clock than startedAt and can read earlier than the stack's own start.
+          if (witness.project !== helper.project || witness.ownerToken !== helper.ownerToken) throw new Error("scratch resource lacks exact owner and creation proof");
           if (helper.dockerResources) {
             const previous = saved.get(witness.id);
             if (!previous || previous.created !== witness.created || previous.ownerToken !== witness.ownerToken) {
@@ -249,11 +253,40 @@ export function scratchOverlay(config, ownerToken, project) {
   };
 }
 
-/** Pair a scratch Postgres cgroup limit with the server's buffer and cache estimates. */
-function boundScratchPostgres(service) {
+const POSTGRES_MEMORY = ['shared_buffers', 'effective_cache_size'];
+const POSTGRES_UNITS = { B: 1, kB: 1024, MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4 };
+
+/** The bytes a Postgres memory setting names (a bare number counts 8 kB pages), or null when Postgres cannot read it. */
+function postgresBytes(value) {
+  const match = /^(\d+(?:\.\d+)?)\s*(B|kB|MB|GB|TB)?$/.exec(String(value).trim());
+  return match ? Math.round(Number(match[1]) * (match[2] ? POSTGRES_UNITS[match[2]] : 8192)) : null;
+}
+
+/** The memory settings a server command sets (`-c name=value`, `-cname=value`, `--name=value`, `-B`); the last one wins, as in Postgres. */
+function postgresCommandSettings(command) {
+  const args = command.map(String);
+  const settings = {};
+  for (let at = 0; at < args.length; at += 1) {
+    const arg = args[at];
+    if (arg === '-B' || /^-B\d/.test(arg)) { settings.shared_buffers = arg === '-B' ? args[++at] ?? '' : arg.slice(2); continue; }
+    const assignment = arg === '-c' ? args[++at] ?? '' : arg.startsWith('-c') ? arg.slice(2) : arg.startsWith('--') ? arg.slice(2) : null;
+    const equals = assignment?.indexOf('=') ?? -1;
+    if (equals < 0) continue;
+    const name = assignment.slice(0, equals).trim().toLowerCase().replaceAll('-', '_');
+    if (POSTGRES_MEMORY.includes(name)) settings[name] = assignment.slice(equals + 1).trim();
+  }
+  return settings;
+}
+
+/**
+ * Pair a scratch Postgres cgroup limit with the server's buffer and cache estimates: a value the service's command sets
+ * is kept, and only an unset one is derived from the limit. Refuses a shared_buffers that does not fit under the limit,
+ * or one Postgres cannot read. Returns the settings it starts with, or undefined for a service that is not Postgres.
+ */
+function boundScratchPostgres(service, serviceName) {
   const isPostgres = /(?:^|\/)(?:postgres(?:ql)?|postgis|pgvector|timescaledb)(?=[:@]|$)/i.test(service.image ?? '')
     || Object.keys(service.environment ?? {}).some((name) => /^POSTGRES_(USER|PASSWORD|DB|HOST_AUTH_METHOD)$/.test(name));
-  if (!isPostgres) return;
+  if (!isPostgres) return undefined;
 
   const limits = service.deploy?.resources?.limits;
   const mib = 1024 ** 2;
@@ -261,13 +294,23 @@ function boundScratchPostgres(service) {
   const size = /^(\d+(?:\.\d+)?)([kmgtp]?)i?b?$/i.exec(String(service.mem_limit ?? limits?.memory ?? ''));
   const bytes = size ? Number(size[1]) * 1024 ** ' kmgtp'.indexOf(size[2].toLowerCase() || ' ') : 0;
   const limit = Number.isSafeInteger(bytes) && bytes >= mib ? bytes : 4096 * mib;
+  const command = service.command?.length ? [...service.command] : ['postgres'];
+  const explicit = postgresCommandSettings(command);
+  const derived = { shared_buffers: `${Math.max(128, Math.floor(limit / 4096))}kB`, effective_cache_size: `${Math.floor(limit * 0.75 / 1024)}kB` };
+  const settings = { memLimit: limit };
+  for (const setting of POSTGRES_MEMORY) {
+    const value = explicit[setting] ?? derived[setting];
+    const valueBytes = postgresBytes(value);
+    if (valueBytes === null) throw new Error(`Scratch service ${serviceName} sets ${setting}=${value}, which PostgreSQL cannot read; give a number of 8kB pages or a size in B, kB, MB, GB or TB.`);
+    settings[setting] = { value, bytes: valueBytes, from: Object.hasOwn(explicit, setting) ? 'compose' : 'derived' };
+  }
+  if (settings.shared_buffers.bytes >= limit) {
+    throw new Error(`Scratch service ${serviceName} sets shared_buffers=${settings.shared_buffers.value} (${settings.shared_buffers.bytes} bytes), which does not fit its memory limit of ${limit} bytes; lower shared_buffers or raise mem_limit.`);
+  }
   service.mem_limit = limit;
   if (limits?.memory !== undefined) limits.memory = limit;
-  service.command = [
-    ...(service.command?.length ? service.command : ['postgres']),
-    '-c', `shared_buffers=${Math.max(128, Math.floor(limit / 4096))}kB`,
-    '-c', `effective_cache_size=${Math.floor(limit * 0.75 / 1024)}kB`,
-  ];
+  service.command = [...command, ...POSTGRES_MEMORY.filter((setting) => !Object.hasOwn(explicit, setting)).flatMap((setting) => ['-c', `${setting}=${derived[setting]}`])];
+  return settings;
 }
 
 /** Reserve, label, launch and capture one PostgreSQL/perf/seed scratch Compose project. */
@@ -287,7 +330,12 @@ export function runScratchStack({ orchDir, name, owner, ticket, worktree, ttlSec
   if (!ownerToken || ledger[name]?.project !== project) throw new Error('Scratch owner was not recorded before Docker launch.');
   const config = capturedJson(run(docker, ['compose', '--project-name', project, '-f', composeFile, 'config', '--format', 'json']));
   const overlay = scratchOverlay(config, ownerToken, project);
-  for (const service of Object.values(config.services)) boundScratchPostgres(service);
+  const postgresSettings = {};
+  for (const [service, spec] of Object.entries(config.services)) {
+    const settings = boundScratchPostgres(spec, service);
+    if (settings) postgresSettings[service] = settings;
+  }
+  const recorded = Object.keys(postgresSettings).length ? ['--postgres-settings', JSON.stringify(postgresSettings)] : [];
   const overlayDir = path.join(orchDir, 'scratch-overlays');
   mkdirSync(overlayDir, { recursive: true, mode: 0o700 });
   const overlayFile = path.join(overlayDir, `${token}.json`);
@@ -297,7 +345,7 @@ export function runScratchStack({ orchDir, name, owner, ticket, worktree, ttlSec
   writeFileSync(overlayFile, JSON.stringify(overlay), { mode: 0o600, flag: 'wx' });
   try {
     run(docker, ['compose', '--project-name', project, '-f', snapshotFile, '-f', overlayFile, 'up', '-d']);
-    run(process.execPath, [helper, orchDir, 'resources', name, '--project', project]);
+    run(process.execPath, [helper, orchDir, 'resources', name, '--project', project, ...recorded]);
   } finally { rmSync(overlayFile, { force: true }); rmSync(snapshotFile, { force: true }); }
-  return { name, project, ownerToken, expiresAt: ledger[name].expiresAt };
+  return { name, project, ownerToken, expiresAt: ledger[name].expiresAt, ...(recorded.length ? { postgresSettings } : {}) };
 }

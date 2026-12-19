@@ -129,7 +129,7 @@ Before assigning or folding a tracker ticket, refresh the program's `status-audi
 
 ## Monitoring
 
-Run [codex-fleet-monitor](../codex-fleet-monitor/SKILL.md) (`vibe-generic:codex-fleet-monitor`) on the same `<orchDir>` in the background for the whole program and act on its lines as its table says. It reads the session state files `fleet.sh` writes, listed as `local|remote <name>` in `sessions.txt`.
+Run [codex-fleet-monitor](../codex-fleet-monitor/SKILL.md) (`vibe-generic:codex-fleet-monitor`) on the same `<orchDir>` in the background for the whole program and act on its lines as its table says. It reads the session state files `fleet.sh` writes and lists in `sessions.txt`.
 
 - Follow `FLEETOPS-MISSING` and `FLEETOPS-LEGACY` to set up or migrate fleetops, and leave LaunchAgent loading to the operator.
 

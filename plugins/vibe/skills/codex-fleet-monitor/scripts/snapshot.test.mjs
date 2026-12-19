@@ -64,6 +64,32 @@ test('AC-005 watcher snapshot reports exact stale writer line and clears it afte
   assert.doesNotMatch(f.run('ok'), /SKILL-STALE/, 'wrong-actor evidence is never attributed to this writer');
 });
 
+test('the watcher reports a Claude writer\'s finished, failed or interrupted turn as it does a Codex writer\'s, also through the Codex thread it took over', TIMEOUT, () => {
+  const f = fixture();
+  const state = join(f.root, 'state');
+  const turns = join(state, 'w1.claude', 'turns');
+  mkdirSync(turns, { recursive: true });
+  writeFileSync(join(f.work, 'config.env'), `LOCAL_STATE_DIR=${state}\nCLAUDE_USAGE=0\n`);
+  writeFileSync(join(f.work, 'prs.txt'), '');
+  writeFileSync(join(state, 'w1.json'), JSON.stringify({ runtime: 'claude', threadId: 'c1', cwd: '/w', turns: [],
+    takeover: { fromRuntime: 'codex', fromThreadId: 'T1', archived: 'a', at: 't' } }));
+  const turn = (index, events, exit) => {
+    const base = join(turns, `${1_700_000_000_000 + index}-t${index}`);
+    writeFileSync(`${base}.jsonl`, `${events.map((event) => JSON.stringify(event)).join('\n')}\n`);
+    writeFileSync(`${base}.exit.json`, JSON.stringify(exit));
+  };
+  const said = (text) => ({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+  turn(1, [said('Pushed the fix. Should I open the PR?'), { type: 'result', subtype: 'success', is_error: false, result: 'Pushed the fix. Should I open the PR?' }], { exitCode: 0, status: 'exited' });
+  for (const line of ['local w1\n', 'local w1 T1\n']) {
+    writeFileSync(join(f.work, 'sessions.txt'), line);
+    assert.match(f.run('ok'), /^session local w1 IDLE NEEDS-REPLY "Pushed the fix\. Should I open the PR\?"$/m, line);
+  }
+  turn(2, [{ type: 'rate_limit_event', rate_limit_info: { status: 'rejected' } }, { type: 'result', subtype: 'error_during_execution', is_error: true }], { exitCode: 1, status: 'failed' });
+  assert.match(f.run('ok'), /^session local w1 FAILED\(LIMIT\)$/m);
+  turn(3, [said('Reading the code.')], { status: 'interrupted' });
+  assert.match(f.run('ok'), /^session local w1 STOPPED\(interrupted\)$/m);
+});
+
 test('AC-005 remote watcher ships its checker imports and compares the owning host installation', TIMEOUT, () => {
   const f = fixture();
   const state = join(f.root, 'remote');
