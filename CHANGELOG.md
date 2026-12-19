@@ -15,7 +15,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.202 is abou
 - ISS-16156: Record and import a mutation proof for an `it.each` or `test.each` case whose title uses placeholders, never crediting it with another case's own failure. A proof of a case run once per row is marked as covering the parameterized case as a whole, and a checkpoint written before that mark still resumes.
 - ISS-16152: An approved Codex hook answer with a display or target label no longer crashes the hook-approval watch; it prints no line and records the approved state.
 - Generated E2E cleanup proves its project resources by the reserved project label, and the persistent build builder proves its container by an owner token, so neither refuses its own resources when the Docker engine's clock reads behind the host's.
-- The fleet tests' loopback ssh fixture starts each remote command in the fixture's own directory, as ssh starts in the remote home, so a remote turn's skill-check advisory is written there instead of into the checkout. Four test titles that held an escaped apostrophe use double quotes, so a mutation proof names each case by its exact title.
+- The fleet tests' loopback ssh fixture starts each remote command in the fixture's own directory, as ssh starts in the remote home, so a remote turn's skill-check advisory is written there instead of into the checkout. Four test titles that held an escaped apostrophe use double quotes, so a mutation proof names each case by its exact title. The mixed GHCR overlay test's fake Docker returns the build builder's `env.` create options as its container's `Env`, as Docker does, so the builder's owner-token proof holds there.
 
 ### vibe-closedloop-provider v1.0.31
 

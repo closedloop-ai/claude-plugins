@@ -651,14 +651,17 @@ if(kind==='image' && action==='ls'){
  if(fs.existsSync(fallbackFile))process.stdout.write(fs.readFileSync(fallbackFile,'utf8')+':latest\\n');
  process.exit(0)
 }
-if(kind==='buildx' && action==='create'){const builder=args[args.indexOf('--name')+1];fs.writeFileSync(builderFile,builder);process.stdout.write(builder);process.exit(0)}
+if(kind==='buildx' && action==='create'){const builder=args[args.indexOf('--name')+1];fs.writeFileSync(builderFile,builder);
+ fs.writeFileSync(builderFile+'-opts',JSON.stringify(args.filter((arg)=>arg.startsWith('env.')).map((arg)=>arg.slice(4))));
+ process.stdout.write(builder);process.exit(0)}
 if(kind==='buildx' && action==='prune')process.exit(0)
 if(['container','volume','network'].includes(kind) && action==='ls')process.exit(0);
 if(['container','volume'].includes(kind) && action==='inspect'){
  const builder=fs.existsSync(builderFile)?fs.readFileSync(builderFile,'utf8'):null;
  const expected=builder?'buildx_buildkit_'+builder+'0':null;
  if(expected && name===(kind==='container'?expected:expected+'_state')){
-  process.stdout.write(JSON.stringify([kind==='container'?{Name:'/'+expected,Id:'e'.repeat(64),Created:'2099-11-03T00:00:00Z',Config:{Labels:{}}}:
+  const opts=fs.existsSync(builderFile+'-opts')?JSON.parse(fs.readFileSync(builderFile+'-opts','utf8')):[];
+  process.stdout.write(JSON.stringify([kind==='container'?{Name:'/'+expected,Id:'e'.repeat(64),Created:'2099-11-03T00:00:00Z',Config:{Labels:{},Env:opts}}:
    {Name:name,CreatedAt:'2099-11-03T00:00:00Z'}]));process.exit(0)
  }
  process.stderr.write(kind==='container'?'Error response from daemon: No such container: '+name+'\\n':
