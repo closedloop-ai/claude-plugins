@@ -88,13 +88,15 @@ test("the gate prints one BLOCK line naming results.json and writes no change-lo
   assert.throws(() => readFileSync(changeLog, "utf8"), /ENOENT/);
 });
 
-test("a blocked gate names each blocking story and its reason above the unstable-on-base report", async (t) => {
+test("a blocked gate names only the blocking stories under its blocking heading, apart from retries and the unstable-on-base report", async (t) => {
   const { out } = sandbox(t);
+  const failsUntilRetried = [...Array(4).fill(throws("dialog not visible yet", shot(GREY))), passes(shot(GREY))];
   const browser = fakeBrowser({
-    [BASE]: { "a--changed": passes(shot(GREY)), "b--flaky": [passes(shot(GREY)), passes(shot(GREY)), throws("dialog hidden", shot(BLUE)), passes(shot(GREY))] },
-    [HEAD]: { "a--changed": passes(shot(BLUE)), "b--flaky": throws("dialog hidden", shot(BLUE)) },
+    [BASE]: { "a--changed": passes(shot(GREY)), "b--flaky": [passes(shot(GREY)), passes(shot(GREY)), throws("dialog hidden", shot(BLUE)), passes(shot(GREY))],
+      "c--retried": failsUntilRetried },
+    [HEAD]: { "a--changed": passes(shot(BLUE)), "b--flaky": throws("dialog hidden", shot(BLUE)), "c--retried": passes(shot(GREY)) },
   });
-  const summary = await frozenRenders({ ids: ["a--changed", "b--flaky"], fileCount: 1, baseUrl: BASE, headUrl: HEAD, browser, out, command: "frozen-render.mjs" });
+  const summary = await frozenRenders({ ids: ["a--changed", "b--flaky", "c--retried"], fileCount: 1, baseUrl: BASE, headUrl: HEAD, browser, out, command: "frozen-render.mjs" });
   const result = await frozenGate({ repo: "/repo", base: "abc", baseDir: "/base", out, changeLog: path.join(out, "changes.md") }, {
     record: () => null, select: () => [FIRST], launch: () => "launcher", compare: async () => summary,
   });
@@ -105,6 +107,8 @@ test("a blocked gate names each blocking story and its reason above the unstable
   assert.equal(written.stderr, [
     "# Blocking",
     "- a--changed: the render changed",
+    "# Base retries",
+    "identical c--retried; base Storybook play PASS with 40000 ms",
     "# Unstable on base, not blocking",
     "## b--flaky (unstable-on-base)",
     "- Base: completed with no exception or error event",

@@ -40,11 +40,18 @@ function playSignatures(renders) {
   return new Map(renders.filter(Boolean).map((render) => [playOutcome(render), describePlay(render)]));
 }
 
-/** Whether a base render reproduced each head failure exactly: the same play outcome and the same pixels. */
+/** Whether a base render reproduced each failed head render exactly: the same play outcome and the same pixels. */
 function reproducedExactly(base, head) {
   const baseFailures = new Set(base.filter((render) => render?.verdict === "FAIL").map(fingerprint).filter(Boolean));
-  const failed = head.filter((render) => render?.verdict === "FAIL");
-  return failed.every((render) => failed.some((other) => playOutcome(other) === playOutcome(render) && baseFailures.has(fingerprint(other))));
+  return head.every((render) => render?.verdict !== "FAIL" || baseFailures.has(fingerprint(render)));
+}
+
+/** Whether an isolated pair whose base and head both passed shows a pixel change, the gate's own render-change signal. */
+function passedPairChanged(controls) {
+  return controls.some(({ comparison }) => {
+    const { base, head } = comparison?.renders ?? {};
+    return base?.verdict === "PASS" && head?.verdict === "PASS" && base.pixels !== head.pixels;
+  });
 }
 
 function originalRenders(original, side) {
@@ -98,7 +105,7 @@ function repeatedBaseOutcome(controls, original, originalFailure) {
   if ([...base, ...head].some((render) => !fingerprint(render) || !["PASS", "FAIL"].includes(render.verdict)
     || render.verdict === "FAIL" && (!render.failure?.type || !render.failure?.message))) return { contradictory: true };
   const proof = repeatedFailureState(combinedRenders(original, controls, "base"), combinedRenders(original, controls, "head"));
-  if (proof.basePassed) return { contradictory: true };
+  if (proof.basePassed || proof.reproduced && passedPairChanged(controls)) return { contradictory: true };
   if (proof.novelHead) return {};
   if (proof.unstable) {
     return { outcome: FrozenOutcome.UnstableOnBase, reason: proof.reproduced

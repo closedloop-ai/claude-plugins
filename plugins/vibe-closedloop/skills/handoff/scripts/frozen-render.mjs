@@ -613,8 +613,10 @@ async function frozenStory(browser, id, { baseUrl, headUrl, out, options, repair
         confirmingHead.length === CONFIRM_RENDERS && confirmingHead.every(([, frame]) => frame.verdict === "PASS" && frame.pixels === retried.pixels);
     }
   }
+  // Post-drain pairs hash decoded pixels, so a parallel block keeps its own renders in that domain too.
+  if (parallelPrimary && result.outcome === FrozenOutcome.Blocking) await resolvePixelHashes(Object.values(renders), { exact: true });
   const failedHead = parallelPrimary && result.outcome === FrozenOutcome.Blocking && renders[Side.Head].failure?.message;
-  const parallelFailurePixels = failedHead ? await renders[Side.Head].decodePixels() : null;
+  const parallelFailurePixels = failedHead ? renders[Side.Head].pixels : null;
   const evidence = diff || result.outcome === FrozenOutcome.Blocking ? frozenStoryEvidence(out, id, renders, diff) : {};
   const order = [Side.Base, Side.BaseAgain, Side.Head, ...Object.keys(renders).filter((side) =>
     side.startsWith(Side.BaseConfirm) || side.startsWith(Side.HeadConfirm) || side === Side.BaseExtended)];

@@ -112,7 +112,7 @@ test("ISS-14476 keeps a provisional block on its assigned non-primary worker", a
   assert.deepEqual(assigned.visits.slice(-4).map(({ origin }) => origin), [BASE, HEAD, BASE, HEAD]);
 });
 
-test("ISS-14476 clears mixed Focus repeats as unstable on base once a base render reproduced the failure exactly", async (t) => {
+test("clears mixed Focus repeats as unstable on base once a base render reproduced the failure exactly", async (t) => {
   const { result, story } = await compare(t, {
     head: [focus, focus, base, focus, base, focus, base],
     baseline: [base, base, base, base, base, focus, base, focus, base],
@@ -144,7 +144,7 @@ test("ISS-14476 retains BLOCK when only one ref repeats the exact Focus failure"
   }
 });
 
-test("ISS-14476 clears a primary base pass as unstable on base when fresh failed pairs reproduce the failure exactly", async (t) => {
+test("clears a primary base pass as unstable on base when fresh failed pairs reproduce the failure exactly", async (t) => {
   const { result, story } = await compare(t, { head: focus, baseline: [base, base, base, base, focus] });
   assert.equal(result.ok, true);
   assert.equal(story.outcome, FrozenOutcome.UnstableOnBase);
@@ -170,7 +170,7 @@ test("ISS-14476 reports every distinct repeated error when all base attempts fai
   ]);
 });
 
-test("ISS-14476 clears a failing head as unstable on base when one repeated base attempt passed and another reproduced it exactly", async (t) => {
+test("clears a failing head as unstable on base when one repeated base attempt passed and another reproduced it exactly", async (t) => {
   const { result, story } = await compare(t, {
     baseline: [addSession, addSession, addSession, addSession, visibleView, base],
     head: visibleView,
@@ -242,6 +242,32 @@ test("a branch failure whose message a base failure matched with other pixels bl
   assert.equal(verdict.outcome, FrozenOutcome.Blocking);
   assert.equal(verdict.reason, "a base repetition passed and no base render reproduced the branch's failure exactly: "
     + "playFunctionThrewException fired: expect(element).toBeVisible() Received element is not visible:");
+});
+
+test("a failed head render clears only with its own exact base match, not another render's with the same message", () => {
+  const bases = [popoverPass, popoverPass, { ...popoverFail }, popoverPass];
+  assert.deepEqual(repeatedFailureState(bases, [popoverFail, { ...popoverFail }]), { unstable: true, reproduced: true });
+  const otherPixels = { ...popoverFail, pixels: "pixels no base render had" };
+  assert.deepEqual(repeatedFailureState(bases, [popoverFail, otherPixels]), { basePassed: true });
+});
+
+test("a parallel block whose screenshots are byte-identical clears when an isolated base failure matches the head's exactly", async (t) => {
+  const greyFailure = throws("dialog did not open", shot(GREY));
+  const { result, story } = await compare(t, { head: [greyFailure, base, base, base, base], baseline: [base, base, base, base, greyFailure, base] });
+  assert.equal(story.outcome, FrozenOutcome.UnstableOnBase);
+  assert.equal(result.ok, true);
+  assert.equal(story.reason, "a base render reproduced every observed head failure exactly, pixels included");
+  const [pair] = story.parallelConfirmation.controls;
+  assert.deepEqual([pair.comparison.renders.base.verdict, pair.comparison.renders.head.verdict], ["FAIL", "PASS"]);
+});
+
+test("a reproduced head failure still blocks when an isolated pair where both sides passed shows a pixel change", async (t) => {
+  const run = (lastHead) => compare(t, { head: [focus, base, base, base, lastHead], baseline: [base, base, base, base, focus, base] });
+  assert.equal((await run(base)).story.outcome, FrozenOutcome.UnstableOnBase);
+  const { result, story } = await run(changed);
+  assert.equal(result.ok, false);
+  assert.equal(story.outcome, FrozenOutcome.Blocking);
+  assert.equal(story.parallelConfirmation.controls[1].comparison.reason, "the render changed");
 });
 
 test("ISS-14476 reports primary variation without requiring a post-drain replay", async (t) => {

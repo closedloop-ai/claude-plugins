@@ -7,7 +7,7 @@
 // not selected: before rendering, the gate appends one `Frozen story move:` line per such move to the change log, naming
 // its story IDs and the authorizing ticket and criterion.
 // It prints one verdict on stdout; on stderr, each blocking story's ID and reason under `# Blocking`, then any
-// unstable-on-base repetition evidence under its own heading:
+// longer base retries and unstable-on-base repetition evidence, each under its own heading:
 //   FROZEN PASS <files> files <stories> stories inputs <digest>   exit 0 (also when nothing is selected)
 //   FROZEN BLOCK <k> stories: <results.json>                     exit 1; read the diff or screenshots and play errors
 //   FROZEN ERROR <reason>                                        exit 2, a usage or setup error, including no bound
@@ -192,7 +192,7 @@ async function compareAndRecord({ repo, base, baseDir, out, changeLog, storyFile
   const retryLines = (summary.lines ?? []).filter((line) => /(?:base|overlaid) Storybook play (?:PASS|FAIL) with \d+ ms/.test(line));
   const section = (heading, lines) => (lines.length ? [heading, ...lines] : []);
   const blocked = section("# Blocking", (summary.blocking ?? []).map(({ storyId, reason }) => `- ${storyId}${reason ? `: ${reason}` : ""}`));
-  const repetitionReport = [...blocked, ...retryLines, ...section("# Unstable on base, not blocking", summary.repetitionReport ?? [])];
+  const repetitionReport = [...blocked, ...section("# Base retries", retryLines), ...section("# Unstable on base, not blocking", summary.repetitionReport ?? [])];
   const report = repetitionReport.length ? { repetitionReport } : {};
   if (summary.ok && summary.changeLogLine) {
     const existing = existsSync(changeLog) ? readFileSync(changeLog, "utf8") : "";
