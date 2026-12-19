@@ -163,6 +163,11 @@ export function changedTestCases(filePath, source, changedLines, deletions = [])
   return { cases, fileLevel };
 }
 
+/** The titles of a test file's cases, each once; empty when the source cannot be parsed. */
+export function caseTitles(filePath, source) {
+  return [...new Set((caseSpans(filePath, String(source)) ?? []).map((span) => span.name))];
+}
+
 /** The named case’s full lines, null when absent, or an error when the test source cannot be parsed. */
 export function caseText(filePath, source, name) {
   const text = String(source);
@@ -297,14 +302,18 @@ export function parameterizedCase(filePath, source, name) {
 /**
  * Whether a failing run is the named case's own failure: its failure line, or a name filter that selects it when no
  * other case reports failing. A title with placeholders matches the names its rows fill in, when the title has text of
- * its own: a title made only of placeholders would match every failure.
+ * its own: a title made only of placeholders would match every failure. A name that another of the file's cases
+ * (`siblings`) reports, by its own title or rows, is that case's failure, never a filled row of this one.
  */
-export function caseFailed(output, name, command) {
+export function caseFailed(output, name, command, siblings = []) {
   const evidence = vitestEvidence(output);
   const failed = failedCases(evidence);
-  if (failed.some((reported) => reported === name || reported.endsWith(` > ${name}`) || reported.endsWith(` › ${name}`))) return true;
+  const exact = (title, reported) => reported === title || reported.endsWith(` > ${title}`) || reported.endsWith(` › ${title}`);
+  if (failed.some((reported) => exact(name, reported))) return true;
   const template = titleTemplate(name);
-  if (template?.literal && failed.some((reported) => template.pattern.test(reported))) return true;
+  const sibling = (reported) => siblings.some((title) => title !== name
+    && (exact(title, reported) || Boolean(titleTemplate(title)?.literal && titleTemplate(title).pattern.test(reported))));
+  if (template?.literal && failed.some((reported) => template.pattern.test(reported) && !sibling(reported))) return true;
   const filter = NAME_FILTER.exec(String(command));
   if (!filter || failed.length || evidence.json || evidence.wrapped) return false;
   const pattern = filter[1] ?? filter[2] ?? filter[3];

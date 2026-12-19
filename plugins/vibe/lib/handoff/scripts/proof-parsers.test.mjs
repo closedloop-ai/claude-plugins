@@ -380,6 +380,15 @@ test("a filled name whose own text differs from the title stays unattributed", (
   }
 });
 
+test("an open placeholder at a title's start or end never takes a sibling case's own failure", () => {
+  const siblings = ["renders %s", "%s is saved", "renders the header", "the draft is saved", "renders %s twice"];
+  for (const [title, reported] of [["renders %s", "renders the header"], ["%s is saved", "the draft is saved"], ["renders %s", "renders a row twice"]]) {
+    assert.equal(caseFailed(`× ${reported} 4ms`, title, "vitest run", siblings), false, `${title} / ${reported}`);
+  }
+  assert.equal(caseFailed("× renders the footer 4ms", "renders %s", "vitest run", siblings), true, "a filled row of its own still counts");
+  assert.equal(caseFailed("× the form is saved 4ms", "%s is saved", "vitest run", siblings), true);
+});
+
 test("a plain title keeps exact attribution", () => {
   const title = "adds two numbers";
   assert.equal(caseFailed("× outer > adds two numbers 4ms", title, "vitest run"), true);

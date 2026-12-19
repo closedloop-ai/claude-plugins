@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -84,10 +84,10 @@ test('scratch wrapper registers before Docker up and captures exact resources af
   const result = runScratchStack({ orchDir: dir, name: 'pg', owner: 'writer', ticket: 'ticket-one',
     worktree: dir, ttlSeconds: 600, composeFile }, { run, docker: 'docker' });
   assert.equal(result.ownerToken, 'owner-token');
-  assert.equal(calls[0][1].includes('start'), true, 'ledger reservation precedes Docker');
+  const reserved = calls.findIndex(([, args]) => args.includes('start'));
   const up = calls.findIndex(([, args]) => args.includes('up'));
   const captured = calls.findIndex(([, args]) => args.includes('resources'));
-  assert.ok(up > 0 && captured > up, 'Docker starts after reservation and before exact capture');
+  assert.ok(reserved >= 0 && up > reserved && captured > up, 'Docker starts after reservation and before exact capture');
   assert.equal(calls[up][1][1], '--project-name', 'scratch Compose uses the long project option');
   assert.equal(readFileSync(composeFile, 'utf8').includes('postgres:16'), true);
 });
@@ -155,9 +155,10 @@ function launchScratch(t, services) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const composeFile = path.join(dir, 'compose.yml');
   writeFileSync(composeFile, 'services: {}\n');
-  const seen = { snapshot: null, resources: null };
+  const seen = { snapshot: null, resources: null, registered: false };
   const run = (_bin, args) => {
     if (args.includes('start')) {
+      seen.registered = true;
       writeFileSync(path.join(dir, 'helpers.json'), JSON.stringify({ [args[3]]: {
         project: args[args.indexOf('--project') + 1], ownerToken: 'owner-token', expiresAt: '2026-11-04T00:00:00Z' } }));
       return '';
@@ -198,13 +199,22 @@ test('a scratch shared_buffers that does not fit under the memory limit is refus
     const seen = launchScratch(t, { db: { image: 'postgres:16', mem_limit: 4 * GIB, command } });
     assert.match(seen.error?.message ?? '', /^Scratch service db sets shared_buffers=\S+ \(\d+ bytes\), which does not fit its memory limit of 4294967296 bytes/, command.join(' '));
     assert.equal(seen.snapshot, null, 'Compose never started the stack');
+    assert.equal(seen.registered, false, 'no scratch registration is left to block a retry under the same name');
   }
-  const unreadable = launchScratch(t, { db: { image: 'postgres:16', command: ['postgres', '-c', 'shared_buffers=lots'] } });
-  assert.match(unreadable.error?.message ?? '', /shared_buffers=lots, which PostgreSQL cannot read/);
-  assert.equal(unreadable.snapshot, null);
   const under = launchScratch(t, { db: { image: 'postgres:16', mem_limit: 4 * GIB, command: ['postgres', '-c', 'shared_buffers=4194303kB'] } });
   assert.equal(under.error, undefined, 'one kilobyte under the limit fits');
   assert.deepEqual(under.snapshot.services.db.command, ['postgres', '-c', 'shared_buffers=4194303kB', '-c', 'effective_cache_size=3145728kB']);
+});
+
+test('a scratch memory setting this check cannot read is kept as written, recorded with no size and a warning, and the stack starts', (t) => {
+  for (const value of ['0x8000', '010', 'lots']) {
+    const seen = launchScratch(t, { db: { image: 'postgres:16', mem_limit: 4 * GIB, command: ['postgres', '-c', `shared_buffers=${value}`] } });
+    assert.equal(seen.error, undefined, seen.error?.message);
+    assert.deepEqual(seen.snapshot.services.db.command, ['postgres', '-c', `shared_buffers=${value}`, '-c', 'effective_cache_size=3145728kB'], value);
+    const recorded = seen.result.postgresSettings.db.shared_buffers;
+    assert.deepEqual([recorded.value, recorded.bytes, recorded.from], [value, null, 'compose'], value);
+    assert.match(recorded.warning, /cannot read; it is kept as written and not checked against the memory limit/, value);
+  }
 });
 
 test('with no memory settings, scratch Postgres derives both from the limit and records the settings it started with', (t) => {
@@ -261,6 +271,29 @@ test('AC-17 AC-19: a heavy-host scratch start for a lease on another host succee
   assert.equal(scratchLeaseTerminal({ writerLease: { kind: 'carried' }, worktree: proof, expiresAt: earlier }), true,
     'after its TTL the heavy host sweep may reclaim the stack');
   assert.equal(scratchLeaseTerminal({ writerLease: { kind: 'carried' }, worktree: proof }), false, 'no TTL, never ended');
+});
+
+test('a fleet writer lease names its worktree by either spelling, and another directory or thread, an ended record or a removed one ends it', (t) => {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'vibe-scratch-lease-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const real = path.join(root, 'checkout');
+  mkdirSync(real);
+  const link = path.join(root, 'link');
+  symlinkSync(real, link);
+  const stateDir = path.join(root, 'sessions');
+  mkdirSync(stateDir);
+  const writer = (record) => writeFileSync(path.join(stateDir, 'w1.json'), JSON.stringify(record));
+  const helper = { worktree: real, writerLease: { kind: 'fleet', stateDir, name: 'w1', threadId: 'thread-1' } };
+  writer({ cwd: link, threadId: 'thread-1' });
+  assert.equal(scratchLeaseTerminal(helper), false, 'the same thread in the same directory, spelled through a symlink, is live');
+  writer({ cwd: path.join(root, 'other'), threadId: 'thread-1' });
+  assert.equal(scratchLeaseTerminal(helper), true, 'another directory');
+  writer({ cwd: link, threadId: 'thread-2' });
+  assert.equal(scratchLeaseTerminal(helper), true, 'another thread');
+  writer({ cwd: link, threadId: 'thread-1', ended: { reason: 'merged' }, archivedAt: '2026-12-01T00:00:00Z' });
+  assert.equal(scratchLeaseTerminal(helper), true, 'ended and archived');
+  rmSync(path.join(stateDir, 'w1.json'));
+  assert.equal(scratchLeaseTerminal(helper), true, 'its record removed');
 });
 
 test('a mid-build lead carries its last commit and tree to a remote scratch start; a lead with no session record is named plainly', (t) => {

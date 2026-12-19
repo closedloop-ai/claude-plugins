@@ -259,6 +259,17 @@ test('a writer\'s first turn lists it once in the watcher\'s sessions.txt, after
   assert.equal(readFileSync(sessions, 'utf8'), 'local w1\n', 'a fresh of a writer missing from the list adds it');
 });
 
+test('a local turn its session script refuses lists no writer for the watcher', TIMEOUT, () => {
+  const f = fixture();
+  const fake = join(f.root, 'bin', 'node');
+  writeFileSync(fake, readFileSync(fake, 'utf8').replace('#!/usr/bin/env bash\n',
+    '#!/usr/bin/env bash\n[[ "$1" == *codex-session.mjs && "$2" == turn ]] && { echo "codex-session: a new session needs --cwd" >&2; exit 2; }\n'));
+  const refused = f.run(['local', 'session', 'turn', 'w1', '--prompt-file', f.prompt, '--cwd', '/wt']);
+  assert.equal(refused.status, 2, refused.stderr);
+  assert.match(refused.stderr, /codex-session: a new session needs --cwd/);
+  assert.equal(existsSync(join(f.orch, 'sessions.txt')), false, 'a refused start lists nothing');
+});
+
 test('prompt preflight delegates stale turns to checked idle migration, admits ordinary and reload steers and warns on deleted scripts', TIMEOUT, () => {
   const f = fixture('CODEX_MODEL=m\nCODEX_EFFORT=high\n');
   mkdirSync(join(f.orch, 'sessions'), { recursive: true });

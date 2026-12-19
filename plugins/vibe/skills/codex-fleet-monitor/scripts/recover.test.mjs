@@ -487,7 +487,8 @@ test('ISS-15852 recovery skips a Claude writer: its record names a Claude sessio
   writeFileSync(join(dir, 'w2.json'), JSON.stringify({ threadId: 't2', cwd: '/w' }));
   assert.equal(claudeSession('w1', dir), true);
   assert.equal(claudeSession('w2', dir), false);
-  assert.equal(claudeSession('w1=c1', dir), false);
+  assert.equal(claudeSession('w1=c1', dir), true, 'a line naming its Claude session is that writer, as the watcher reads it');
+  assert.equal(claudeSession('w1=other', dir), false);
 });
 
 test('a writer switched from Codex to Claude is never resumed or woken on the Codex thread its watch line still names', async () => {

@@ -375,7 +375,14 @@ session() {
     fi
     if [ "${#experiment_args[@]}" -gt 0 ]; then args+=(--fleet-program "$orch"); fi
     case "$command" in turn|steer|reload|fresh) args+=(--plugin-root "$plugin_root") ;; esac
-    case "$command" in turn|fresh) watch_writer "$name" ;; esac
+    # A turn or fresh is listed for the watcher only once its session script took it.
+    case "$command" in
+      turn|fresh)
+        node "$here/$session_script" "$command" "$state" "$name" ${args[@]+"${args[@]}"} || return $?
+        watch_writer "$name"
+        return 0
+        ;;
+    esac
     exec node "$here/$session_script" "$command" "$state" "$name" ${args[@]+"${args[@]}"}
   fi
   if [ -n "$prompt" ]; then

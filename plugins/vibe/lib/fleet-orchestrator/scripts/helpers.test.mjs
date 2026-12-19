@@ -627,7 +627,7 @@ test('the expired-lease sweep removes a stack whose volume reads earlier than it
   assert.ok(JSON.parse(readFileSync(path.join(dir, 'helpers.json'), 'utf8')).scratch.stoppedAt);
 });
 
-test('a stack whose recorded owner was replaced or ended is retired with its owner token or by the sweep, never while its owner lives', t => {
+test('another caller with the owner token is refused while the recorded owner lives and the TTL has not passed, and retires the stack once the TTL passed, the owner was replaced, or by the sweep once its record is gone', t => {
   const dir = tempDir(t);
   const ledger = path.join(dir, 'helpers.json');
   const worktree = path.join(dir, 'wt');
@@ -645,8 +645,14 @@ test('a stack whose recorded owner was replaced or ended is retired with its own
   writeFileSync(ledger, JSON.stringify({ scratch: stack() }));
   const live = stop(['--owner', 'orchestrator', '--owner-token', EARLY.ownerToken]);
   assert.notEqual(live.status, 0);
-  assert.match(live.stderr, /owner differs/, 'another caller never retires a stack whose owner lives');
+  assert.match(live.stderr, /owner differs/, 'another caller never retires a stack whose owner lives before its TTL');
   assert.equal(retired().stoppedAt, undefined);
+
+  writeFileSync(ledger, JSON.stringify({ scratch: stack({ expiresAt: '2026-11-03T00:10:00Z' }) }));
+  const due = stop(['--owner', 'orchestrator', '--owner-token', EARLY.ownerToken]);
+  assert.equal(due.status, 0, due.stderr);
+  assert.ok(retired().stoppedAt, 'once its TTL passed, the owner token retires it while its owner still lives');
+  writeFileSync(ledger, JSON.stringify({ scratch: stack() }));
 
   writerState({ cwd: worktree, threadId: 'thread-2' });
   const wrongToken = stop(['--owner', 'orchestrator', '--owner-token', 'other-token']);

@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { fixture, PLUGIN_ROOT, remoteConfig, TIMEOUT, waitFor } from './fleet-test-support.mjs';
 import { MARKETPLACE, OWN_PLUGIN } from '../../vibe/scripts/plugin-cli.mjs';
 import { recordUsageReading } from '../../codex-fleet-monitor/scripts/usage-state.mjs';
-import { PROVIDER_BINDING } from '../../vibe/scripts/test-fixtures.mjs';
+import { PROVIDER_BINDING, PROVIDER_ROOT } from '../../vibe/scripts/test-fixtures.mjs';
+import { providerReadTools, runClaude } from './claude-session.mjs';
 
 const SCRIPTS = fileURLToPath(new URL('.', import.meta.url));
 const LIVENESS = join(PLUGIN_ROOT, 'lib', 'codex-fleet-monitor', 'scripts', 'liveness.mjs');
@@ -126,11 +128,42 @@ test('a Claude writer started through fleet.sh is listed for the watcher, may re
     assert.ok(allowed.includes(tool), `${tool} is not in ${allowed.join(',')}`);
   }
   assert.deepEqual(allowed.filter((tool) => /create|update|upload/.test(tool)), [], 'no tracker write is granted');
+  // Exactly the provider's tracker reads, in the underscore and hyphen spellings, and nothing else of the tracker's.
+  const { readOperations } = JSON.parse(readFileSync(join(PROVIDER_ROOT, 'provider.json'), 'utf8')).data.tickets;
+  assert.deepEqual(allowed.filter((tool) => tool.startsWith('mcp__closedloop__')).sort(),
+    [...new Set(readOperations.flatMap((operation) => [`mcp__closedloop__${operation}`, `mcp__closedloop__${operation.replaceAll('_', '-')}`]))].sort());
   assert.match(call.input, /When you need an answer from the orchestrator, end your turn with the question as your last message/);
   writeFileSync(f.gate, '');
   await waitFor(() => exitRecords(state, 'w1') === 1);
   // The listed name is what the watcher reads: the finished turn's question is its line.
   assert.equal(liveness(f, state, 'w1'), 'w1 completed 3 - NEEDS-REPLY "Pushed the fix. Should I open the PR?"');
+});
+
+test('a binding that claims only the graph grants its graph reads and no tracker tool', () => {
+  const tools = providerReadTools({ ...PROVIDER_BINDING, capabilities: ['graph'] });
+  assert.ok(tools.includes('mcp__closedloop-graph__sync_status'), tools.join(','));
+  assert.deepEqual(tools.filter((tool) => tool.startsWith('mcp__closedloop__')), []);
+});
+
+test('a fresh with no provider binding, as over ssh, keeps the read-only tools its record grants and warns', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'claude-fresh-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // No chat names a binding: the remote host runs the fresh without the lead's.
+  const ids = ['CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID'];
+  const env = Object.fromEntries(ids.map((key) => [key, process.env[key]]));
+  for (const key of ids) Reflect.deleteProperty(process.env, key);
+  t.after(() => { for (const key of ids) if (env[key] === undefined) Reflect.deleteProperty(process.env, key); else process.env[key] = env[key]; });
+  const granted = ['mcp__closedloop-graph__sync_status', 'mcp__closedloop__get_document'];
+  writeFileSync(join(dir, 'w1.json'), JSON.stringify({ runtime: 'claude', threadId: 's1', cwd: dir, turns: [], readTools: granted }));
+  const prompt = join(dir, 'fresh.md');
+  writeFileSync(prompt, 'Start again from the plan.\n');
+  const warnings = [];
+  await runClaude({ command: 'fresh', stateDir: dir, name: 'w1', promptFile: prompt },
+    { warn: (text) => warnings.push(text), start: () => {}, waitMs: 0 });
+  const record = JSON.parse(readFileSync(join(dir, 'w1.json'), 'utf8'));
+  assert.notEqual(record.threadId, 's1', 'the fresh started a new session');
+  assert.deepEqual(record.readTools, granted);
+  assert.ok(warnings.some((text) => /no provider binding could be read/.test(text)), warnings.join('\n'));
 });
 
 test('a remote Claude turn runs on the remote host, is steered there and read back, and ends with the turn-end check', LONG, async (t) => {

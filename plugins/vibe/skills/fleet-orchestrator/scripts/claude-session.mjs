@@ -34,7 +34,7 @@ import { vibeCore } from '../../../shared/vibe-core.mjs';
 import { isEntryPoint } from '../../../shared/plugin-roots.mjs';
 
 const { summarize } = await vibeCore('lib/codex-fleet-monitor/scripts/liveness.mjs');
-const { boundWith, sessionBinding, useLeadBinding } = await vibeCore('lib/vibe/scripts/provider.mjs');
+const { providerDataOr, sessionBinding, useLeadBinding } = await vibeCore('lib/vibe/scripts/provider.mjs');
 const { mcpToolAliases } = await vibeCore('lib/handoff/scripts/mcp-tool-names.mjs');
 const { writeAtomic } = await vibeCore('lib/vibe/scripts/owned-state.mjs');
 const { readProcessIdentity } = await vibeCore('shared/process-identity.mjs');
@@ -96,12 +96,13 @@ export function verifiedClaudePluginRoot(requested, { list = () => listPlugins(c
 /**
  * The bound provider's read-only MCP tools, which a headless writer could otherwise never be asked to approve: each
  * graph operation (`data.graph.operations`) and tracker read (`data.tickets.readOperations`) on its section's
- * `server`, in the underscore and hyphen spellings a server may use. Tracker writes are never listed.
+ * `server`, each read from the provider bound for that capability, in the underscore and hyphen spellings a server
+ * may use. Tracker writes are never listed.
  */
 export function providerReadTools(binding) {
-  const data = (boundWith(binding, 'tickets') ?? boundWith(binding, 'graph'))?.contract.data;
-  const tools = (section, key) => {
-    const { server, [key]: operations } = data?.[section] ?? {};
+  const tools = (capability, key) => {
+    const server = providerDataOr(binding, capability, 'server', null);
+    const operations = providerDataOr(binding, capability, key, null);
     if (typeof server !== 'string' || !Array.isArray(operations)) return [];
     return operations.flatMap((operation) => mcpToolAliases(`mcp__${server}__${operation}`).filter((name) => name.startsWith(`mcp__${server}__`)));
   };
@@ -365,8 +366,12 @@ function prepareBrief(options, saved, warn) {
   }
   if (command !== 'steer') {
     try {
-      const readTools = providerReadTools(options.leadBinding ?? sessionBinding());
+      const binding = options.leadBinding ?? sessionBinding();
+      // A fresh over ssh has no lead binding and no chat to read one from; it keeps the grant its record holds.
+      if (!binding) warn('no provider binding could be read for this session; the writer keeps only the read-only MCP tools its record already grants');
+      const readTools = providerReadTools(binding);
       if (readTools.length) state.readTools = readTools;
+      else if (saved?.readTools?.length) state.readTools = saved.readTools;
     } catch (error) {
       warn(`the provider's read-only MCP tools could not be read (${error.message}); the writer is not granted them`);
     }

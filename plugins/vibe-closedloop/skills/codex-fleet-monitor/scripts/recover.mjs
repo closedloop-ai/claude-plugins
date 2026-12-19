@@ -188,12 +188,12 @@ export function endedSession(spec, stateDir) {
 
 /**
  * A writer fleet-orchestrator runs with Claude Code (`claude-session.mjs`): the watcher reads it, recovery skips it,
- * also through a `<name>=<thread>` line that still names the Codex thread it moved off.
+ * also through a `<name>=<thread>` line that names its Claude session or still names the Codex thread it moved off.
  */
 export function claudeSession(spec, stateDir) {
   const [name, id] = spec.split('=');
   const state = readState(stateDir, name);
-  return isClaudeState(state) && (id === undefined || retiredThread(stateDir, name, id, state));
+  return isClaudeState(state) && (id === undefined || id === state.threadId || retiredThread(stateDir, name, id, state));
 }
 
 export function savedOptions(spec, stateDir) {

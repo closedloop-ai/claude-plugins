@@ -817,6 +817,20 @@ test("a plain case's proof carries no parameterized mark", (t) => {
   assert.equal(Object.hasOwn(readProofReceipt(f.worktree).mutationLog[0], "parameterized"), false);
 });
 
+test("a detached checkpoint written before proofs carried the parameterized mark still resumes", (t) => {
+  const f = detachedFixture(t, { testSource: EACH_TEST, testCase: "adds %s and %s" });
+  const first = f.run();
+  assert.equal(first.ok, true, first.error);
+  // An older release wrote the same entries without the mark, under its own checksum.
+  const batch = f.load();
+  Reflect.deleteProperty(batch, "sha256");
+  for (const entry of [...batch.mutationLog, ...batch.proofs]) if (entry) Reflect.deleteProperty(entry, "parameterized");
+  writeFileSync(f.out, JSON.stringify({ ...batch, sha256: createHash("sha256").update(JSON.stringify(batch)).digest("hex") }));
+  const resumed = f.run(f.manifest([f.spec, { ...f.spec, mutation: "multiply instead", replace: "a * b" }]));
+  assert.equal(resumed.ok, true, resumed.error);
+  assert.deepEqual(f.load().mutationLog.map(({ outcome }) => outcome), ["killed", "killed"]);
+});
+
 test("ISS-15864 a changed test harness can supply its spec's mutation proof", (t) => {
   const f = fixture(t);
   const target = "src/__tests__/support/harness.mjs";
