@@ -4,6 +4,13 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe-closedloop-provider v1.0.30
+
+#### Fixed
+
+- Record pre-push corrections in the session and ticket.
+- Keep failures that also occur on main and unreadable pull request overlaps out of pull request descriptions in the environment and verify worker instructions.
+
 ### vibe v1.1.201
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.201 is about 331 words shorter than v1.1.199. The count excludes the generated edition.
@@ -17,12 +24,13 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.201 is abou
 
 - The unused `--body` option of `unit-review`, `codex-reviewer` and `database-publication`.
 
-### vibe-closedloop-provider v1.0.30
+### vibe v1.1.200
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.200 is about 0 words shorter than v1.1.199. The count excludes the generated edition.
 
 #### Fixed
 
-- Record pre-push corrections in the session and ticket.
-- Keep failures that also occur on main and unreadable pull request overlaps out of pull request descriptions in the environment and verify worker instructions.
+- ISS-16151: Install the pinned mutation proof runner in the managed Claude checkout before test lanes start. Retain the setup output for the machine report. If Git cannot install the runner, report the Git error and leave the mutation lanes unrun.
 
 ### vibe v1.1.199
 

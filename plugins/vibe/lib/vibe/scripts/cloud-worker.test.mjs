@@ -16,12 +16,12 @@ import { validationReceiptName } from './cloud-receipts.mjs';
 import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
 import { MUTATION_CLOUD_SCRIPT, MUTATION_STREAM } from './cloud-mutation-proof.mjs';
 import { toolingRoot } from './cloud-validation-recipes.mjs';
-import { runCloudHostPlan } from './cloud-validation-host.mjs';
+import { hostPhaseLanes, runCloudHostPlan, TOOL_REPO, writeHostLaneFiles } from './cloud-validation-host.mjs';
 import { cleanImportedResultBranch, cleanUnimportedResultBranch } from './cloud-import.mjs';
 import { sessionBinding } from './provider.mjs';
 import { sourceIdentity } from './tested-head.mjs';
 import { pluginInstall, pluginMarketplace } from '../../../shared/plugin-roots.mjs';
-import { git, makeCheckout, makeHome, bindProviderInProcess } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
+import { git, gitEnv, makeCheckout, makeHome, bindProviderInProcess } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import "./test-slot-isolation.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
@@ -121,6 +121,48 @@ test('AC-6 runs selected integration files with the pinned setup and without the
   });
   assert.equal(result.exitCode, 0, result.stderrTail);
   assert.deepEqual(JSON.parse(result.stdoutTail), ['a.test.ts', 'b.test.ts']);
+});
+
+test('the managed setup phase installs the pinned application mutation runner before any requested lane', (t) => {
+  const fixture = makeHome('app-mutation-host-');
+  t.after(fixture.cleanup);
+  const { root, home } = fixture;
+  const repository = 'example/widgets';
+  const { checkout: worktree } = makeCheckout({ ...fixture, checkout: path.join(root, 'application'),
+    remoteUrl: `https://github.com/${repository}.git` });
+  const directory = path.join(root, 'host');
+  mkdirSync(directory);
+  const tools = path.join(root, 'tooling');
+  const entry = `${toolingRoot}/${MUTATION_CLOUD_SCRIPT}`;
+  const { origin } = makeCheckout({ ...fixture, checkout: tools, files: { [entry]: 'export {};\n' } });
+  const ref = 'refs/heads/main';
+  const runtimeTool = { ref, commit: git(tools, ['rev-parse', 'HEAD'], home) };
+  const request = { ...validationRequest(worktree), repository, runtimeTool, commit: git(worktree, ['rev-parse', 'HEAD'], home) };
+  const binding = { sessionId: 'app-proof', head: request.commit, tree: git(worktree, ['rev-parse', 'HEAD^{tree}'], home) };
+  const command = 'node --test widget.test.mjs';
+  request.lanes = [{ name: 'mutation', command, mutationProof: { binding, case: { command } } }];
+  const brief = validationBrief(request, { tool: runtimeTool, affected: [] });
+  assert.doesNotMatch(brief, /Install the exact shipped mutation proof runner once/);
+  const plan = readHostPlan(brief);
+  const target = path.join(directory, 'checkout');
+  git(worktree, ['clone', '--no-hardlinks', '--no-checkout', worktree, target], home);
+  git(target, ['checkout', '--detach', request.commit], home);
+
+  const requested = hostPhaseLanes(plan, 'lanes');
+  const runner = requested[0].command.split(' ')[1];
+  assert.equal(existsSync(path.join(target, runner)), false);
+  const setup = runCloudHostPlan({ checkout: target, directory, lanes: hostPhaseLanes(plan, 'setup'), uid: 1000, gid: 1000,
+    startServices: false, repair: () => null, environment: { ...gitEnv(home), GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: `url.${origin}.insteadOf`, GIT_CONFIG_VALUE_0: TOOL_REPO },
+  });
+  assert.deepEqual(setup.map(({ exitCode }) => exitCode), [0], JSON.stringify(setup));
+  assert.match(runner, /^\.git\/vibe-mutation-tool-/);
+  assert.equal(readFileSync(path.join(target, runner), 'utf8'), 'export {};\n');
+  assert.equal(existsSync(path.join(worktree, runner)), false);
+  const evidence = writeHostLaneFiles(directory, setup);
+  for (const channel of ['stdout', 'stderr']) {
+    assert.ok(existsSync(path.join(evidence, `0.${channel}`)), `the outcome writer requires a ${channel} file`);
+  }
 });
 
 test('a cloud mutation lane runs both case results inside the pinned database lifecycle', (t) => {

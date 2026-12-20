@@ -1241,6 +1241,30 @@ test("ISS-14476 every lane's port lease is released after the plan finishes and 
   assert.deepEqual(released.sort(), [0, 1], "a throwing lane still releases every reserved lease");
 });
 
+test("an install failure leaves every mutation lane unrun with Git's diagnostic", (t) => {
+  const install = { name: "setup:mutation-runner", command: "install pinned mutation runner", prerequisite: true,
+    mutationSetup: { commit: "a".repeat(40), ref: "refs/heads/missing" } };
+  const plan = { lanes: [install, ...["mutation-one", "mutation-two"].map(name => ({ name, command: "node missing-runner.mjs" }))] };
+  const stderrTail = "fatal: couldn't find remote ref refs/heads/missing";
+  const calls = [];
+  const setup = runCloudHostPlan({ ...fixture(t), lanes: hostPhaseLanes(plan, "setup"), uid: 1000, gid: 1000,
+    run(binary, args) {
+      assert.equal(binary, "git");
+      const action = args[0] === "-C" ? args[2] : args[0];
+      calls.push(action);
+      return action === "fetch" ? { ...FAIL, exitCode: 128, stderrTail } : PASS;
+    },
+  });
+  const lanes = mergeHostPhases(plan, setup, () => assert.fail("a mutation lane ran after failed setup"));
+  assert.deepEqual(calls, ["init", "fetch"]);
+  assert.equal(lanes[0].exitCode, 128);
+  for (const lane of lanes.slice(1)) {
+    assert.equal(lane.exitCode, null);
+    assert.match(lane.notRun, /prerequisite setup:mutation-runner failed: git .*fetch/);
+    assert.ok(lane.notRun.endsWith(stderrTail), lane.notRun);
+  }
+});
+
 test("ISS-14476 setup and the requested lanes run as two runner calls, and a failed setup leaves each requested lane not run", () => {
   const plan = { lanes: [{ name: "setup:repo-bootstrap", prerequisite: true }, { name: "setup:workspace:a", prerequisite: true }, { name: "api" }] };
   assert.deepEqual(hostPhaseLanes(plan, "setup").map(({ name }) => name), ["setup:repo-bootstrap", "setup:workspace:a"]);

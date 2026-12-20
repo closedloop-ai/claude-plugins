@@ -54,7 +54,7 @@ import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepTriggerStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
-import { HOST_SETUP_WARNING, HOST_TIMEOUT, pnpmLauncherCause, redactSecrets, routeArgv } from "./cloud-validation-host.mjs";
+import { mutationToolDirectory, HOST_SETUP_WARNING, HOST_TIMEOUT, pnpmLauncherCause, redactSecrets, routeArgv } from "./cloud-validation-host.mjs";
 import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
 import { hostReporter, outcomeInstruction, portableHostInstruction, portableToolSources, verifyPortableHost, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
 export { LANE_DISCIPLINE };
@@ -1239,9 +1239,10 @@ function mutationTool(request) {
   }
   const tool = request.runtimeTool;
   if (!validTool(tool)) throw new Error("mutationProof in an application repository needs a pinned runtimeTool commit and ref");
-  const directory = `.git/vibe-mutation-tool-${tool.commit.slice(0, 16)}`;
-  return { path: `${directory}/${toolingRoot}`, prepare:
-    `git init ${directory} && git -C ${directory} fetch --no-tags ${TOOL_REPO} ${tool.ref} && git -C ${directory} merge-base --is-ancestor ${tool.commit} FETCH_HEAD && git -C ${directory} checkout --detach ${tool.commit}` };
+  return { path: `${mutationToolDirectory(tool.commit)}/${toolingRoot}`, setup: {
+    name: "setup:mutation-runner", command: "install pinned mutation runner", prerequisite: true,
+    mutationSetup: { commit: tool.commit, ref: tool.ref },
+  } };
 }
 
 export function validationLanes(request) {
@@ -1260,6 +1261,7 @@ export function validationLanes(request) {
     const setup = validationPrerequisites(lanes.filter((lane) => !lane.capabilityProbe && !lane.cloudFrozen && !syntaxOnlyLane(lane.command) && !lane.command.startsWith("e2e/")), {
       read, files: () => readGitInventory(request.worktree, ["ls-tree", "-r", "--name-only", request.commit]).trim().split("\n"),
     });
+    if (tool?.setup) setup.unshift(tool.setup);
     if (setup.some(({ name }) => lanes.some((lane) => lane.name === name))) throw new Error("a lane name conflicts with a derived prerequisite");
     // A container wrapper writes its summary into its own stream file, so it needs its final position.
     const ordered = [...setup, ...lanes].map((lane, index) => lane.containerPnpm ? { ...lane, cloudE2E: lane.cloudE2E.replaceAll(LANE_INDEX, String(index)) } : lane);
@@ -1275,7 +1277,7 @@ export function validationLanes(request) {
       }
       return cloudMutationLane(lane, input.mutationProof,
         { commit: request.commit, tree, tools: tool.path, argv: routeArgv(input.command, undefined, lane.name) });
-    }), laneSource: null, ...(tool.prepare ? { mutationSetup: tool.prepare } : {}) };
+    }), laneSource: null };
   }
   if (request.frozenRender !== undefined) throw new Error("frozenRender cannot be combined with workflow lanes");
   const source = request.laneSource;
@@ -1412,6 +1414,9 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
   const desktop = !legacyArtifact && !managedHost && !compact &&
     resolved.lanes.some(lane => lane.cloudE2E && !lane.containerPnpm) &&
     resolved.lanes.every(lane => lane.prerequisite || lane.cloudE2E && !lane.containerPnpm);
+  if (!managedHost && resolved.lanes.some(lane => lane.mutationSetup)) {
+    throw new Error("application mutation proof requires the managed host for its pinned runtimeTool");
+  }
   const portable = usesPortableHost(request, resolved.lanes, managedHost);
   if (portable && resolved.lanes.some(lane => !lane.prerequisite && !ordinaryLane(lane)
       && !(request.provider === "codex" && lane.capabilityProbe))) {
@@ -1444,7 +1449,6 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     ] : []),
     `Check out the exact commit: run \`git fetch origin refs/heads/${branch}\`, then \`git checkout --detach ${request.commit}\`, then confirm \`git rev-parse HEAD\` prints ${request.commit}. If it does not, run no lane and report the commit you have.`,
     ...(request.batch ? [`Fetch the named base commit using \`git fetch --no-tags origin ${request.batch.base.commit}\` before runner setup.`] : []),
-    ...(resolved.mutationSetup ? [`Install the exact shipped mutation proof runner once before the lanes: \`${resolved.mutationSetup}\`. If this fails, run no mutation lane and report the failure.`] : []),
     ...[...new Set((request.lanes ?? []).map(lane => lane?.mutationProof?.base).filter(Boolean))]
       .map(base => `Fetch the named proof base using \`git fetch --no-tags origin ${base}\` before runner setup.`),
     request.provider === "codex"
