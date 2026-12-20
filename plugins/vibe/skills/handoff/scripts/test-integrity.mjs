@@ -10,6 +10,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { createImportClosure, escapeRegExp } from "./source-imports.mjs";
+import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { workspacePackages } from "../../../lib/vibe/scripts/workflow-lane-definitions.mjs";
 import { caseSpans, vitestEvidence } from "../../../lib/handoff/scripts/proof-parsers.mjs";
 import { assertedRenderedValues, expectArgumentSpan, moduleExportReturnsOnlyNull, moduleNamedImport, responsiveTestRanges, viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
@@ -769,7 +770,7 @@ export function valueProofStillHolds(worktree, before, after, test, target) {
   if (![before, after].every(sha => SHA.test(sha ?? "")) || !safeProofPath(test) || !safeProofPath(target)) return false;
   const git = args => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   const dependencies = revision => {
-    const files = new Set(git(["ls-tree", "-rz", "--name-only", revision]).split("\0"));
+    const files = new Set(readGitInventory(worktree, ["ls-tree", "-rz", "--name-only", revision]).split("\0"));
     return createImportClosure(files, names => new Map(names.map(name =>
       [name, git(["show", `${revision}:${name}`])])), undefined, { strictLocal: true })([test, target]);
   };

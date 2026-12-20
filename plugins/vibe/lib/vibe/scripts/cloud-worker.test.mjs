@@ -105,7 +105,7 @@ test('AC-6 runs selected integration files with the pinned setup and without the
   for (const lane of [{ name: 'free-form', command: unrestricted },
     { ...request.lanes[0], command: unrestricted }]) {
     assert.throws(() => validateValidationRequest({ ...request, lanes: [lane] }),
-      /each lane needs a name and a documented check entry point without shell control/);
+      /Lane free-form command is not a documented check entry point without shell control/);
   }
   assert.doesNotThrow(() => validateValidationRequest(request));
   writeFileSync(path.join(worktree, script), 'exit 96\n');

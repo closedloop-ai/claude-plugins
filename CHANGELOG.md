@@ -29,8 +29,8 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.206 has the
 #### Fixed
 
 - Report unrun cloud lanes and retain redacted setup, publication, and Playwright failure details.
-- Apply the owning CI installs to plugin manifest tests and count attributed cloud reverts toward mutation proof.
-- Match runtime titles containing quotes or backslashes and keep value receipts valid across unrelated edits.
+- Apply the owning CI installs to plugin manifest tests and count attributed cloud reverts toward mutation proof. Preserve web exclusions that do not filter the declared setup case.
+- Match runtime titles containing quotes or backslashes and keep value receipts valid across unrelated edits using the shared Git inventory.
 
 ### vibe-closedloop-provider v1.0.32
 

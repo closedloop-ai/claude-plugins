@@ -51,10 +51,10 @@ test("declared host protocols admit current tooling and each missing marker has 
     assert.equal(Boolean(reporterModules?.includes("cloud-outcome-writer.mjs")), protocol.reporter);
     return protocol;
   };
-  assert.deepEqual(inspect(web), { batch: true, reporter: true, recoverInterrupted: true });
-  assert.deepEqual(inspect(LANES, "HOST_BATCH_PROTOCOL"), { batch: false, reporter: true });
-  assert.deepEqual(inspect(LANES, "HOST_MACHINE_OUTCOME_PROTOCOL"), { batch: true, reporter: false, recoverInterrupted: true });
-  assert.deepEqual(inspect(LANES, "HOST_INTERRUPTED_OUTPUT_PROTOCOL"), { batch: true, reporter: true });
+  assert.deepEqual(inspect(web), { batch: true, planFile: true, reporter: true, recoverInterrupted: true });
+  assert.deepEqual(inspect(LANES, "HOST_BATCH_PROTOCOL"), { batch: false, planFile: true, reporter: true });
+  assert.deepEqual(inspect(LANES, "HOST_MACHINE_OUTCOME_PROTOCOL"), { batch: true, planFile: true, reporter: false, recoverInterrupted: true });
+  assert.deepEqual(inspect(LANES, "HOST_INTERRUPTED_OUTPUT_PROTOCOL"), { batch: true, planFile: true, reporter: true });
   for (const name of ["HOST_MANAGED_WEB_PROTOCOL", "HOST_CI_SELECTION_PROTOCOL", "HOST_PLAYWRIGHT_REPORT_PROTOCOL"]) {
     assert.throws(() => inspect(web, name), { code: "CLOUD_HOST_TOOL_UNAVAILABLE",
       message: new RegExp(name + ".*validate --request cloud-capabilities-request[.]json") });

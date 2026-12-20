@@ -99,9 +99,10 @@ export function dockerStartCommand(recipe) {
 }
 
 /** Collect committed spec paths and forward Playwright selection values unchanged. */
-function containerSpecPaths(args) {
-  if (args.length === 1 && args[0] === "--list") return [];
+function containerSelection(args) {
+  if (args.length === 1 && args[0] === "--list") return { specs: [] };
   const specs = [];
+  let grep, invert;
   const options = new Set();
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -115,10 +116,22 @@ function containerSpecPaths(args) {
       if ((options.has(key) && key !== "--project") || !value || value.startsWith("-") || /[\x00-\x1f]/.test(value)) return null;
       if (key === "--project" && !/^[\w*-]+$/.test(value)) return null;
       if (key === "--shard" && !/^[1-9]\d*\/[1-9]\d*$/.test(value)) return null;
+      if (key === "--grep") grep = value;
+      if (key === "--grep-invert") invert = value;
       options.add(key);
     }
   }
-  return args.length ? specs : null;
+  return args.length ? { specs, grep, invert } : null;
+}
+
+/** An exclusion for a tag absent from the declared setup case can keep the setup dependency. */
+function excludesWebSetup(pattern, setup) {
+  if (!pattern) return false;
+  try {
+    const literal = /^\/(.*)\/([a-z]*)$/.exec(pattern);
+    const expression = literal ? new RegExp(literal[1], literal[2]) : new RegExp(pattern);
+    return expression.test([setup.project ?? "setup", setup.file, setup.title].join(" "));
+  } catch { return true; }
 }
 
 /** Resolve a web lane to checked argv using the provider's workflow list for selection assignments. */
@@ -132,19 +145,19 @@ export function webContainerArgv(command, readCommitted, recipe) {
   const [script, ...args] = words?.slice(pnpm ? 1 : 0) ?? [];
   // Nightly CI can reuse its prebuilt images. That switch belongs to the runner, before its Playwright separator.
   const selection = args[0] === "--no-build" && script !== "docker:ensure" ? args.slice(1) : args;
-  const specPaths = !words ? null : selection.length === 0 ? []
-    : script !== "docker:ensure" && selection[0] === "--" ? containerSpecPaths(selection.slice(1)) : null;
-  if (!specPaths) throw new Error("Cloud E2E lanes require the committed web runner and a documented container argument");
+  const selected = !words ? null : selection.length === 0 ? { specs: [] }
+    : script !== "docker:ensure" && selection[0] === "--" ? containerSelection(selection.slice(1)) : null;
+  if (!selected) throw new Error("Cloud E2E lanes require the committed web runner and a documented container argument");
   try {
     if (pnpm) {
       const scripts = JSON.parse(readCommitted("package.json")).scripts;
       if (typeof scripts?.[script] !== "string" || !scripts[script].trim()) throw new Error("missing script");
     } else readCommitted(WEB_RUNNER);
-    for (const file of specPaths) readCommitted(file);
+    for (const file of selected.specs) readCommitted(file);
   } catch { throw new Error(`CLOUD_E2E_UNAVAILABLE: required ${pnpm ? "pnpm script or spec" : WEB_RUNNER + " or spec"} missing from the exact commit`); }
   // A title filter also applies to dependency projects in explicit setup selections.
   const setup = recipe?.webSetupTest;
-  if (setup && selection.slice(1).some(arg => /^(?:--grep(?:-invert)?|-g)(?:=|$)/.test(arg))) {
+  if (setup && (selected.grep || excludesWebSetup(selected.invert, setup))) {
     throw new Error(`CLOUD_E2E_UNAVAILABLE: the title filter can exclude the setup test "${setup.title}" in ${setup.file}. Use spec paths without a title filter so the setup test runs.`);
   }
   const assignments = Object.entries(env).map(([key, value]) => key + "=" + value);
