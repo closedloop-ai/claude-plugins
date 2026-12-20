@@ -1,3 +1,4 @@
+import { PLAYWRIGHT_FAILURE } from "./cloud-playwright-reporter.mjs";
 import { e2eIdentityMeasurement } from "./cloud-e2e-identity.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { createHash } from "node:crypto";
@@ -258,6 +259,16 @@ export function testFailureCollector() {
     add(line, clipped = false) {
       truncated ||= clipped;
       const text = line.trim().replace(/^(?:[\w@./-]+:){2,4}\s+/, "").replace(/^(?:ℹ|#)\s+/, "");
+      if (text.startsWith(PLAYWRIGHT_FAILURE)) {
+        const event = jsonValueAt(text, PLAYWRIGHT_FAILURE.length);
+        if (typeof event?.title === "string" && typeof event?.error === "string") {
+          const name = truncateDiagnostic(event.title, FAILURE_FIELD_BYTES);
+          if (!named.has(name) && named.size < FAILURE_ROWS) {
+            named.set(name, { test: name, error: truncateDiagnostic(event.error, FAILURE_FIELD_BYTES) });
+          } else if (!named.has(name)) truncated = true;
+        }
+        return;
+      }
       const vitest = /^Tests\s+(?:(\d+) failed\b.*)?\((\d+)\)\s*$/.exec(text);
       const node = /^(tests|fail)\s+(\d+)$/.exec(text);
       const pytest = /^=+\s+(.*)\s+in [\d.]+s\s+=+$/.exec(text);
@@ -835,8 +846,6 @@ export function readOutcomeReport(log, request, context, artifactReader) {
     } catch (error) {
       if (error.code !== MISSING_RESULT_BRANCH) throw error;
       encoded = outcomeTransportBytes(context.names.length) <= LIMIT ? inlineOutcome(log, context) : null;
-      if (encoded) return { ...decodeOutcomes(encoded, context), diagnostics: readDiagnosticLine(log, encoded),
-        testFailures: readInlineTestFailures(log, encoded), failureWindows: readInlineFailureWindows(log, encoded) };
       const publication = publicationFailure(log);
       const reason = {
         "push-denied": "the cloud session's Git push was denied",
@@ -845,6 +854,9 @@ export function readOutcomeReport(log, request, context, artifactReader) {
       }[publication] ?? (artifact.commit ? "the cloud session reported publication, but the result branch is now missing"
         : "the cloud session returned no publication record. The publication step may have been skipped or interrupted");
       const detail = publicationDetail(log, publication);
+      if (encoded) return { ...decodeOutcomes(encoded, context), diagnostics: readDiagnosticLine(log, encoded),
+        testFailures: readInlineTestFailures(log, encoded), failureWindows: readInlineFailureWindows(log, encoded),
+        publication: { code: publication ?? "publication-missing", detail: detail || reason, laneResults: "inline" } };
       throw Object.assign(new Error(`cloud validation result branch ${artifact.branch} is missing: ${detail || reason}. No complete inline outcome was returned.`),
         { code: MISSING_RESULT_BRANCH, missingPublication: !publication && !artifact.commit });
     }

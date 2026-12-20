@@ -8,9 +8,10 @@ import { isE2ePath, isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { escapeRegExp } from "./source-imports.mjs";
+import { execFileSync } from "node:child_process";
+import { createImportClosure, escapeRegExp } from "./source-imports.mjs";
 import { workspacePackages } from "../../../lib/vibe/scripts/workflow-lane-definitions.mjs";
-import { vitestEvidence } from "../../../lib/handoff/scripts/proof-parsers.mjs";
+import { caseSpans, vitestEvidence } from "../../../lib/handoff/scripts/proof-parsers.mjs";
 import { assertedRenderedValues, expectArgumentSpan, moduleExportReturnsOnlyNull, moduleNamedImport, responsiveTestRanges, viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 
 const STORY_FILE = /\.stories\.[cm]?[jt]sx?$/;
@@ -278,10 +279,10 @@ function absenceAssertions(source, changedLines) {
   return parsedAssertions(source, changedLines).filter((match) => match.absence);
 }
 
-function nearestCase(sourceLines, line) {
-  const before = sourceLines.slice(0, line).join("\n");
-  const matches = [...before.matchAll(/\b(?:it|test)(?:\.each\([\s\S]*?\))?\s*\(\s*["'`]([^"'`]+)["'`]/g)];
-  return matches.at(-1)?.[1] ?? `line ${line}`;
+/** Read the same runtime titles and case spans used by mutation receipts. */
+function nearestCase(spans, line) {
+  const before = spans.filter(span => span.start <= line);
+  return before.findLast(span => line <= span.end)?.name ?? before.at(-1)?.name ?? `line ${line}`;
 }
 
 function candidate(kind, path, line, caseName, claim, assertionLine, suffix = "", assertionLocation) {
@@ -318,6 +319,7 @@ export function testIntegrityCandidates(files, read) {
   for (const file of files.filter((entry) => entry.status !== "D" && (isTestFile(entry.path) || STORY_FILE.test(entry.path)))) {
     const source = read(file.path) ?? "";
     const sourceLines = source.split("\n");
+    const spans = caseSpans(file.path, source) ?? [];
     const changedLines = addedLines(file);
     const lineOf = lineIndex(source);
     found.push(...responsiveStoryCandidates(file, source, changedLines, lineOf));
@@ -340,7 +342,7 @@ export function testIntegrityCandidates(files, read) {
       const value = !match.absence || !isUi;
       const claim = !match.absence ? "changed assertion claims a value is present"
         : value ? "changed assertion claims a value is absent" : "changed assertion claims an element is absent";
-      found.push(candidate(value ? "value" : "absence", file.path, match.line, nearestCase(sourceLines, match.line),
+      found.push(candidate(value ? "value" : "absence", file.path, match.line, nearestCase(spans, match.line),
         claim, match.text,
         perLineCount.get(match.line) > 1 ? `:${ordinal}` : "",
         `${file.path}:${match.line}:${match.column}`));
@@ -349,7 +351,7 @@ export function testIntegrityCandidates(files, read) {
       const context = nearby(sourceLines, entry.line, 4);
       const executableEntry = codeOnly(entry.text);
       const executableContext = codeOnly(context);
-      const caseName = nearestCase(sourceLines, entry.line);
+      const caseName = nearestCase(spans, entry.line);
       const inParsedAssertion = allAbsenceMatches.some((match) => entry.line >= match.line && entry.line <= match.endLine)
         || onlyPositiveAssertionText(source, entry.line, parsedMatches);
       if (!inParsedAssertion && (ABSENCE_ASSERTION.test(executableEntry)
@@ -370,7 +372,7 @@ export function testIntegrityCandidates(files, read) {
       if (!changedLines.some(entry => entry.line >= start && entry.line <= end) || busyStateCount(count.text)
         || !LAYOUT_SURFACE.test(`${file.path}\n${nearby(sourceLines, line, 16)}`)) continue;
       const value = !count.rendered && !count.locatorCount;
-      found.push(candidate(value ? "value" : "layout", file.path, line, nearestCase(sourceLines, line),
+      found.push(candidate(value ? "value" : "layout", file.path, line, nearestCase(spans, line),
         value ? "changed assertion claims one value" : "card, metric, or summary coverage asserts only one element"));
     }
   }
@@ -762,7 +764,23 @@ export function testIntegrityProofShapeProblems(evidence, receiptDir, readSource
 }
 
 /** Missing, stale, or mismatched proof for candidates recomputed from the final diff. */
-export function testIntegrityProblems(evidence, files, read, commit, receiptDir, readCandidates = read) {
+/** A raw value proof survives only when both revisions resolve identical, unchanged dependency closures. */
+export function valueProofStillHolds(worktree, before, after, test, target) {
+  if (![before, after].every(sha => SHA.test(sha ?? "")) || !safeProofPath(test) || !safeProofPath(target)) return false;
+  const git = args => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  const dependencies = revision => {
+    const files = new Set(git(["ls-tree", "-rz", "--name-only", revision]).split("\0"));
+    return createImportClosure(files, names => new Map(names.map(name =>
+      [name, git(["show", `${revision}:${name}`])])), undefined, { strictLocal: true })([test, target]);
+  };
+  try {
+    const old = dependencies(before), current = dependencies(after);
+    if (!old.has(test) || !old.has(target) || old.size !== current.size || [...old].some(file => !current.has(file))) return false;
+    return !git(["diff", "--no-renames", "--name-only", "-z", before, after]).split("\0").some(file => old.has(file));
+  } catch { return false; }
+}
+
+export function testIntegrityProblems(evidence, files, read, commit, receiptDir, readCandidates = read, worktree) {
   const candidates = testIntegrityCandidates(files, readCandidates);
   if (candidates.length === 0) return [];
   const problems = [...testIntegrityProofShapeProblems(evidence, receiptDir, read)];
@@ -792,7 +810,12 @@ export function testIntegrityProblems(evidence, files, read, commit, receiptDir,
     if (item.kind === "responsive" && proof.viewportSetup !== item.viewportSetup) {
       problems.push(`${item.id}: proof viewportSetup must match the assertion's parsed setup statement`);
     }
-    if (commit && proof.commit !== commit) problems.push(`${item.id}: proof covers ${proof.commit ?? "no commit"}, not ${commit}`);
+    if (commit && proof.commit !== commit) {
+      const raw = worktree && item.kind === "value" ? rawProofReceipt(proof, receiptDir, read) : null;
+      if (!raw?.target || !valueProofStillHolds(worktree, proof.commit, commit, proof.path, raw.target)) {
+        problems.push(`${item.id}: stale proof covers ${proof.commit ?? "no commit"}, not ${commit}`);
+      }
+    }
   }
   return problems;
 }

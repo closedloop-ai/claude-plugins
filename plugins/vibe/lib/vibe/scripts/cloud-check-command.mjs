@@ -1,9 +1,10 @@
+import { redactSecrets } from "./cloud-redaction.mjs";
 import { cloudRecipe, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { looksLikeCloudE2E, pnpmContainerLane, resolveCloudE2ELane } from "./cloud-validation-e2e.mjs";
 import { resolveCloudFrozenLane } from "./cloud-validation-frozen.mjs";
 import { directCiWarning, directCiRuntime, committedCiJobs, isDirectCiCommand, serviceLaneAlias } from "./cloud-validation-ci.mjs";
 import { literalArgv } from "./cloud-validation-host.mjs";
-import { dockerRequestDiagnostic, DOCKER_REQUIRED } from "./cloud-validation-container.mjs";
+import { dockerRequestDiagnostic, DOCKER_REQUIRED, isManagedWebLane } from "./cloud-validation-container.mjs";
 import { databaseIntegrationSetup, databaseIntegrationWarning } from "./cloud-database-integration.mjs";
 
 export const CLOUD_CAPABILITIES_LANE = "cloud-capabilities";
@@ -64,11 +65,15 @@ function directDockerCommand(command, readCommitted) {
 /** Resolve the direct validation lane allowlist and exact-commit prerequisites before routine creation. */
 export function directValidationLanes(request, { readCommitted, currentHead, aliases = cloudRecipe.laneAliases }) {
   let jobs;
-  return request.lanes.map((lane) => {
+  const lanes = request.lanes.map((lane) => {
     const probe = lane && capabilityProbe(lane, request, readCommitted, currentHead);
     if (probe) return probe;
-    if (!/^[a-z0-9][a-z0-9:_-]*$/.test(lane?.name ?? "") || typeof lane.command !== "string" || lane.command.length > 1000) {
-      throw new Error("each lane needs a name and a documented check entry point without shell control");
+    if (!/^[a-z0-9][a-z0-9:_-]*$/.test(lane?.name ?? "")) {
+      throw new Error(`Invalid validation lane name ${JSON.stringify(lane?.name)}. Use lowercase letters, digits, colons, underscores or hyphens, starting with a letter or digit.`);
+    }
+    if (typeof lane.command !== "string") throw new Error(`Lane ${lane.name} needs a documented check entry point.`);
+    if (lane.command.length > 1000) {
+      throw new Error(`Lane ${lane.name} command is ${lane.command.length} characters. The limit is 1000.`);
     }
     if (lane.docker !== undefined && typeof lane.docker !== "boolean") throw new Error('validate lane "docker" must be true or false');
     const docker = lane.docker === true ? { docker: true } : {};
@@ -87,7 +92,7 @@ export function directValidationLanes(request, { readCommitted, currentHead, ali
       throw Object.assign(new Error(dockerRequestDiagnostic(lane.name)), { code: DOCKER_REQUIRED });
     }
     if (!isCheckCommand(lane.command) && !(lane.docker && /^docker(?:-compose)? [\w@./: +%=\[\]-]+$/.test(lane.command))) {
-      throw new Error("each lane needs a name and a documented check entry point without shell control");
+      throw new Error(`Lane ${lane.name} command is not a documented check entry point without shell control: ${redactSecrets(lane.command)}`);
     }
     // Preserve a provider's repository-owned equivalent before resolving a generic managed CI step.
     const cloudCommand = request.provider === "codex" ? null : serviceLaneAlias(lane.command, readCommitted, aliases);
@@ -104,4 +109,15 @@ export function directValidationLanes(request, { readCommitted, currentHead, ali
     return { name: lane.name, command: lane.command, ...docker, ...(warning ? { warning } : {}),
       ...(databaseSetup ? { databaseSetup } : runtime), ...(databaseWarning ? { databaseWarning } : {}) };
   });
+  checkDesktopLaneBudget(lanes);
+  return lanes;
+}
+
+/** Each separate displayless workflow includes its own build. Keep them within separate budgets. */
+export function checkDesktopLaneBudget(lanes) {
+  const desktop = lanes.filter(lane => lane.cloudE2E && !lane.containerPnpm &&
+    !isManagedWebLane(lane));
+  if (desktop.length > 1) {
+    throw new Error(`CLOUD_E2E_UNAVAILABLE: Desktop lanes ${desktop.map(lane => lane.name).join(", ")} each build Desktop and can exceed the execution budget. Send each lane in its own request or combine the spec paths in one Desktop lane.`);
+  }
 }

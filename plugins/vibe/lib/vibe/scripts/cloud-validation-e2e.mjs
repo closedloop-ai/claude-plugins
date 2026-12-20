@@ -1,3 +1,4 @@
+import { caseSpans } from "../../handoff/scripts/proof-parsers.mjs";
 import path from "node:path";
 import { dockerStartCommand as startDocker, e2eSelection, isManagedWebLane, webContainerArgv } from "./cloud-validation-container.mjs";
 import { literalArgv } from "./cloud-validation-host.mjs";
@@ -21,7 +22,7 @@ export const dockerStartCommand = (recipe = cloudRecipe) => startDocker(recipe);
  * so a D-Bus session and an unlocked keyring the suite step sets up are kept. A step the cloud cannot run as committed
  * is named on stderr and skipped. Nothing here is hard-coded from one repository: it all comes from the exact commit.
  */
-export function desktopSuiteCommand(workflow, directory, specs, selection = {}) {
+export function desktopSuiteCommand(workflow, directory, specs, selection = {}, caseTitle) {
   let plan;
   try { plan = workflowSuiteSteps(workflow, DESKTOP_SUITE); }
   catch (error) { throw new Error(`CLOUD_E2E_UNAVAILABLE: the exact commit's Desktop workflow cannot be read as CI runs it: ${error.message}`); }
@@ -33,7 +34,10 @@ export function desktopSuiteCommand(workflow, directory, specs, selection = {}) 
   const calls = plan.suite.run.match(/pnpm test:e2e\b[^\n'";&|)]*/g) ?? [];
   if (calls.length !== 1) throw new Error("CLOUD_E2E_UNAVAILABLE: the Desktop suite step does not run exactly one pnpm test:e2e");
   // The caller has already checked the repository-relative spec paths. Keep them in one displayless invocation.
-  const suite = plan.suite.run.replace(/pnpm test:e2e\b[^\n'";&|)]*/, specs ? `pnpm test:e2e ${specs}` : "pnpm test:e2e");
+  // Hex escapes keep all title characters literal inside the workflow's nested shell string.
+  const grep = caseTitle === undefined ? "" : ' --retries=0 --workers=1 --no-deps --grep "(?:^|\\s)' +
+    caseTitle.split("").map(char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0")).join("") + '$"';
+  const suite = plan.suite.run.replace(/pnpm test:e2e\b[^\n'";&|)]*/, specs ? `pnpm test:e2e ${specs}${grep}` : "pnpm test:e2e");
   if (/\$\{\{/.test(suite)) throw new Error("CLOUD_E2E_UNAVAILABLE: the Desktop suite step needs GitHub expressions or secrets beyond its test arguments");
   const step = ({ name, run, directory: dir, env }) => {
     const exports = Object.entries(env).filter(([key]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key)).map(([key, value]) => `${key}=${quoted(value)}`);
@@ -81,13 +85,13 @@ export function looksLikeCloudE2E(command) {
 }
 
 /** Prefer the dedicated workflow and fall back to the Desktop job in the main E2E workflow. */
-function committedDesktopSuite(readCommitted, directory, specs, selection) {
+function committedDesktopSuite(readCommitted, directory, specs, selection, caseTitle) {
   const problems = [];
   for (const file of [DESKTOP_WORKFLOW, e2eWorkflow].filter(Boolean)) {
     let workflow;
     try { workflow = readCommitted(file).toString("utf8"); }
     catch { problems.push(`${file} is missing`); continue; }
-    try { return desktopSuiteCommand(workflow, directory, specs, selection); }
+    try { return desktopSuiteCommand(workflow, directory, specs, selection, caseTitle); }
     catch (error) { problems.push(`${file}: ${error.message.replace(/^CLOUD_E2E_UNAVAILABLE: /, "")}`); }
   }
   throw new Error(`CLOUD_E2E_UNAVAILABLE: no supported Desktop suite in the exact checkout (${problems.join("; ")}). Commit a Desktop job in ${e2eWorkflow ?? DESKTOP_WORKFLOW} with its setup steps and a run step in ${directory} using ${DESKTOP_SUITE} inside the repository's D-Bus and keyring wrapper, then submit that commit.`);
@@ -97,7 +101,7 @@ function committedDesktopSuite(readCommitted, directory, specs, selection) {
  * Verify a documented E2E lane against exact committed files. Its generated command
  * probes the current cloud VM before any runner starts and never opens a display.
  */
-export function resolveCloudE2ELane(command, readCommitted) {
+export function resolveCloudE2ELane(command, readCommitted, mutation) {
   const committed = (file) => {
     try { return readCommitted(file); }
     catch { throw new Error(`CLOUD_E2E_UNAVAILABLE: required committed file ${file} is missing from the exact checkout`); }
@@ -116,8 +120,20 @@ export function resolveCloudE2ELane(command, readCommitted) {
   if (entryPoint !== suite && !entryPoint.startsWith(prefix)) return null;
   const specs = entryPoint === suite ? [] : entryPoint.slice(prefix.length).split(" ").map(word => specArgument(word, directory));
   if (specs.some(spec => spec === undefined)) return null;
+  if (mutation && (specs.length !== 1 || `${directory}/${specs[0]}` !== mutation.path ||
+      !mutation.case || Object.keys(env).length)) {
+    throw new Error("Desktop mutation proof needs its one committed spec and named case without suite selection overrides");
+  }
   for (const spec of specs) committed(`${directory}/${spec}`);
-  return `(test "$(uname -s)" = Linux && command -v Xvfb >/dev/null && command -v xvfb-run >/dev/null && command -v xauth >/dev/null || ${unavailable("Desktop E2E requires the repository-supported Linux Xvfb and xauth harness.")}; ${committedDesktopSuite(readCommitted, directory, specs.join(" "), env)})`;
+  let selected = specs.join(" ");
+  if (mutation) {
+    const spans = caseSpans(mutation.path, committed(mutation.path).toString())?.filter(span => span.name === mutation.case);
+    if (spans?.length !== 1 || spans[0].start === undefined) {
+      throw new Error("Desktop mutation proof could not resolve one committed case location.");
+    }
+    selected = `${specs[0]}:${spans[0].start}`;
+  }
+  return `(test "$(uname -s)" = Linux && command -v Xvfb >/dev/null && command -v xvfb-run >/dev/null && command -v xauth >/dev/null || ${unavailable("Desktop E2E requires the repository-supported Linux Xvfb and xauth harness.")}; ${committedDesktopSuite(readCommitted, directory, selected, env, mutation?.case)})`;
 }
 
 /** The one spec a Desktop lane argument names, relative to the Desktop root, or undefined when it names none. */

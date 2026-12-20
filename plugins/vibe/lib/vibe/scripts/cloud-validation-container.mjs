@@ -142,6 +142,11 @@ export function webContainerArgv(command, readCommitted, recipe) {
     } else readCommitted(WEB_RUNNER);
     for (const file of specPaths) readCommitted(file);
   } catch { throw new Error(`CLOUD_E2E_UNAVAILABLE: required ${pnpm ? "pnpm script or spec" : WEB_RUNNER + " or spec"} missing from the exact commit`); }
+  // A title filter also applies to dependency projects in explicit setup selections.
+  const setup = recipe?.webSetupTest;
+  if (setup && selection.slice(1).some(arg => /^(?:--grep(?:-invert)?|-g)(?:=|$)/.test(arg))) {
+    throw new Error(`CLOUD_E2E_UNAVAILABLE: the title filter can exclude the setup test "${setup.title}" in ${setup.file}. Use spec paths without a title filter so the setup test runs.`);
+  }
   const assignments = Object.entries(env).map(([key, value]) => key + "=" + value);
   return assignments.length ? ["env", ...assignments, ...words] : words;
 }

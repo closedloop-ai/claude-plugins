@@ -174,13 +174,13 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   assert.match(instructions, /git merge-base --is-ancestor a{40} FETCH_HEAD/);
   // The runner outlasts the Bash tool's 10-minute wait, so it leaves files to poll and the agent may not give up early.
   // Its output stays visible: r13 and r14 were refused as undermining oversight when a redirect hid it in .git.
-  const runnerLine = instructions.split("\n").find((line) => line.startsWith("if grep -q '^const HOST_PLAN_FILE"));
-  const host = /then (node \/tmp\/vibe-validation-host-[a-f0-9]{16}\/cloud-validation-host\.mjs)/.exec(runnerLine)?.[1];
+  const runnerLine = instructions.split("\n").find(line => /^node \/tmp\/.* --plan /.test(line));
+  const host = /^(node \/tmp\/vibe-validation-host-[a-f0-9]{16}\/cloud-validation-host\.mjs)/.exec(runnerLine)?.[1];
   assert.ok(host);
-  assert.match(runnerLine, /--plan \/tmp\/vibe-validation-host-[a-f0-9]{16}\/cloud-validation-host\.mjs\.input\.json;/);
+  assert.match(runnerLine, /--plan \/tmp\/vibe-validation-host-[a-f0-9]{16}\/cloud-validation-host\.mjs\.input\.json$/);
   assert.doesNotMatch(runnerLine, /[>|]/, "runner output stays visible");
   assert.doesNotMatch(instructions, />\s*\/tmp\/vibe-validation-host-[^\s]*\.(?:out|exit)/, "the agent never redirects the runner into its own files");
-  assert.deepEqual(instructions.split("\n").filter(line => line.startsWith(host)), [host + " lanes-0", host + " lanes-1", host + " report"]);
+  assert.deepEqual(instructions.split("\n").filter(line => line.startsWith(host)), [runnerLine, host + " lanes-0", host + " lanes-1", host + " report"]);
   assert.match(instructions, /each lanes-N call writes .*\.lanes-N\.exit/);
   assert.match(instructions, /wait for its exit file with a foreground `until` loop before starting the next call/);
   assert.match(instructions, /CLOUD_HOST_LANE_FINISHED lines from its .out file/);
@@ -614,4 +614,44 @@ test("falling back reports why the committed bootstrap cannot run before contact
     assert.ok(messages.some(line => line.includes(warning.found) && line.includes(warning.suggest)));
     return {};
   } }), /RemoteTrigger create returned no routine id/);
+});
+
+test("Desktop mutation admission refuses an environment without a pinned display measurement", async (t) => {
+  const { admitCloudEnvironment } = await import("./cloud-validation-environment.mjs");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const home = mkdtempSync(join(tmpdir(), "display-proof-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const lane = { name: "desktop-proof", command: "fixture", desktopMutation: true, cloudE2E: "fixture",
+    prerequisites: { capabilities: ["display"], packages: [], env: null } };
+  assert.throws(() => admitCloudEnvironment([lane], { home, environmentId: "env_fixture" }),
+    /Desktop mutation lane desktop-proof needs the displayless Electron capability/);
+});
+
+test("direct lane refusals distinguish the name, command length and undocumented entry point", async () => {
+  const { directValidationLanes } = await import("./cloud-check-command.mjs");
+  const resolve = lane => directValidationLanes({ lanes: [lane] }, {
+    readCommitted() { throw new Error("not tracked"); }, currentHead() { return "a".repeat(40); },
+  });
+  assert.throws(() => resolve({ name: "Wrong Name", command: "node --version" }), /Invalid validation lane name "Wrong Name"/);
+  assert.throws(() => resolve({ name: "check", command: "x".repeat(1001) }), /1001 characters.*limit is 1000/);
+  assert.throws(() => resolve({ name: "check", command: "unlisted check" }), /not a documented check entry point.*unlisted check/);
+});
+
+test("title-filtered web validation names the declared setup test and keeps spec selection available", async () => {
+  const { webContainerArgv } = await import("./cloud-validation-container.mjs");
+  const recipe = { webSetupTest: { title: "seed the shelf", file: "e2e/shelf.setup.ts" } };
+  const read = () => JSON.stringify({ scripts: { "e2e:containerized": "./run.sh" } });
+  assert.throws(() => webContainerArgv("pnpm e2e:containerized -- --grep draft", read, recipe), /seed the shelf.*e2e\/shelf\.setup\.ts/);
+  assert.deepEqual(webContainerArgv("pnpm e2e:containerized -- shelf.spec.ts", read, recipe),
+    ["pnpm", "e2e:containerized", "--", "shelf.spec.ts"]);
+});
+
+test("multiple Desktop workflows are refused before dispatch and one keeps its own budget", async () => {
+  const { checkDesktopLaneBudget } = await import("./cloud-check-command.mjs");
+  const desktop = { name: "shelf", command: "fixture shell", cloudE2E: "displayless workflow" };
+  assert.doesNotThrow(() => checkDesktopLaneBudget([desktop]));
+  assert.throws(() => checkDesktopLaneBudget([desktop, { ...desktop, name: "drawer" }]),
+    /Desktop lanes shelf, drawer .*each lane in its own request/);
 });

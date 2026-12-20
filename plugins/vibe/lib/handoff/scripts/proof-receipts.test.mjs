@@ -1605,3 +1605,63 @@ test("AC-6a a logged run backs a proof only with both texts or, in the old forma
     assert.deepEqual(proofProblems(f), [], JSON.stringify(texts));
   }
 });
+
+test("a verified cloud revert credits only its attributed case at the exact head", async (t) => {
+  const { recordCloudBatchProofs } = await import("./proof-receipts.mjs");
+  const f = detachedFixture(t, { testSource: ADD_TEST + "\ntest('keeps another case distinct', () => {});\n" });
+  classifyWork(f.worktree, { kind: "bug-fix", source: "fixture report" });
+  const steps = [
+    { kind: "test", file: f.spec.path, outcome: "pass" },
+    { kind: "revert", file: f.spec.target, test: f.spec.path, case: f.spec.case, outcome: "expected-failure", attributed: true },
+    { kind: "restoration", outcome: "pass" },
+  ];
+  const proofs = recordCloudBatchProofs(f.worktree, { commit: f.binding.head, tree: f.binding.tree, steps });
+  assert.equal(proofs.length, 1);
+  const problems = proofGateProblems(f.worktree, { base: f.parent, head: f.binding.head, ticketText: "" });
+  assert.ok(!problems.some(problem => problem.includes('case "adds two numbers" has no mutation proof')));
+  assert.ok(problems.some(problem => problem.includes('case "keeps another case distinct" has no mutation proof')));
+});
+
+test("proof worktree exports one bundle for raw value evidence and command runs", async (t) => {
+  const { exportRunnerEvidence, importRunnerEvidence, recordValueProof } = await import("./proof-receipts.mjs");
+  const f = detachedFixture(t);
+  const value = recordValueProof(f.detached, f.binding, { ...f.spec, request: f.spec.requestId, candidate: "value:src/add.test.mjs:6" });
+  const command = "node --version";
+  recordCommandRun(f.detached, { command });
+  const bundle = exportRunnerEvidence(f.detached, f.binding);
+  assert.throws(() => importRunnerEvidence(f.worktree, { ...bundle, binding: { ...f.binding, head: "a".repeat(40) } }), /binding mismatch/);
+  assert.throws(() => importRunnerEvidence(f.worktree, { ...bundle, binding: { ...f.binding, tree: "b".repeat(40) } }), /binding mismatch/);
+  assert.deepEqual(importRunnerEvidence(f.worktree, bundle), { commands: 1, values: 1 });
+  const raw = JSON.parse(readFileSync(path.join(f.gitDir, value.rawReceipt), "utf8"));
+  assert.equal(raw.mutationExit, 1);
+  assert.equal(raw.restoredExit, 0);
+  assert.equal(readProofReceipt(f.worktree).commands[0].command, command);
+});
+
+test("value evidence stays current after unrelated edits but expires when an imported dependency changes", async (t) => {
+  const { valueProofStillHolds } = await import("../../../skills/handoff/scripts/test-integrity.mjs");
+  const f = fixture(t);
+  const target = "src/add.mjs", testFile = "src/add.test.mjs";
+  writeFileSync(path.join(f.worktree, "src/value.mjs"), "export const value = 0;\n");
+  writeFileSync(path.join(f.worktree, target), "import { value } from './value.mjs';\nexport const add = (a, b) => a + b + value;\n");
+  const previous = f.commit();
+  writeFileSync(path.join(f.worktree, "src/nearby.test.mjs"), "export {};\n");
+  assert.equal(valueProofStillHolds(f.worktree, previous, f.commit(), testFile, target), true);
+  writeFileSync(path.join(f.worktree, "src/value.mjs"), "export const value = 1;\n");
+  assert.equal(valueProofStillHolds(f.worktree, previous, f.commit(), testFile, target), false);
+});
+
+test("a Desktop mutation records a killed mutant, a survivor and a failed restore", async (t) => {
+  const { runDetachedMutations } = await import("./proof-receipts.mjs");
+  const f = detachedFixture(t);
+  const output = "Running 1 test using 1 worker";
+  const failure = "✘  1 [electron] › test/e2e/shelf.spec.ts:6:2 › adds two numbers (1ms)";
+  const command = script => `printf '%s\\n' '${output}'; ${script}`;
+  const exercise = desktop => runDetachedMutations(f.detached, f.binding,
+    { cases: [f.spec], base: f.parent }, undefined, { desktop }).mutationLog[0];
+  const killed = exercise(command(`if grep -q 'a - b' src/add.mjs; then printf '%s\\n' '${failure}'; exit 1; fi; echo "1 passed"`));
+  assert.equal(killed.outcome, "killed");
+  assert.match(killed.restoredOutputSha256, /^[a-f0-9]{64}$/);
+  assert.equal(exercise(command('echo "1 passed"')).outcome, "survived");
+  assert.equal(exercise(command("exit 1")).outcome, "restore-failed");
+});

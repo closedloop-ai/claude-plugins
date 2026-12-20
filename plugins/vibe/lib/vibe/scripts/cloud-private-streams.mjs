@@ -1,3 +1,4 @@
+import { PLAYWRIGHT_FAILURE } from "./cloud-playwright-reporter.mjs";
 import { createHash } from "node:crypto";
 import { closeSync, constants, mkdirSync, openSync, readSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -35,7 +36,15 @@ export function retainPrivateStream(stream, { markers = [], secrets = [], count 
   const buffer = Buffer.alloc(64 * 1024);
   function consume(raw, ended) {
     const plain = raw.replace(/\r?\n$/, "");
-    const data = Buffer.from(redactSecrets(secrets.reduce((text, secret) => text.replaceAll(secret, "<redacted>"), raw)));
+    const clean = text => redactSecrets(secrets.reduce((value, secret) => value.replaceAll(secret, "<redacted>"), text));
+    let sanitized;
+    if (plain.startsWith(PLAYWRIGHT_FAILURE)) {
+      try {
+        const { title, error } = JSON.parse(plain.slice(PLAYWRIGHT_FAILURE.length));
+        sanitized = PLAYWRIGHT_FAILURE + JSON.stringify({ title: clean(String(title)), error: clean(String(error)) }) + "\n";
+      } catch { sanitized = "[incomplete Playwright diagnostic]\n"; }
+    } else sanitized = clean(raw);
+    const data = Buffer.from(sanitized);
     total += data.length;
     if (full && total <= allowance) full.push(data);
     else full = null;

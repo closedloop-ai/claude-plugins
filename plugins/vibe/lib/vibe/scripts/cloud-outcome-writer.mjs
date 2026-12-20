@@ -14,11 +14,14 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { stripVTControlCharacters } from "node:util";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { retainPrivateStream, streamMarkers } from "./cloud-private-streams.mjs";
+import { jsonValueAt } from "./captured-json.mjs";
+import { PLAYWRIGHT_FAILURE } from "./cloud-playwright-reporter.mjs";
 import { runDesktopOutcomes } from "./cloud-desktop-outcomes.mjs";
 import { githubRepository } from "./github-remote.mjs";
 import { e2eIdentityEnvironment } from "./cloud-e2e-identity.mjs";
@@ -74,14 +77,19 @@ function gitOutput(args, input, cwd) {
       timeout: 30000,
     });
   } catch (error) {
-    if (args[0] === "push") {
-      // Classify the push without returning Git output, which can contain credential-bearing URLs.
-      const denied = /permission.*denied|access denied|not (?:authorized|allowed)|authentication failed|write access.*not granted|error: (?:403|401)\b|returned error: (?:403|401)\b/i
-        .test(error.stderr ?? "");
-      throw Object.assign(new Error("cloud outcome writer: git push failed; inspect the provider session privately"),
-        { publication: denied ? "push-denied" : "push-failed" });
-    }
-    deny("git " + args.find((arg) => !arg.includes("=") && arg !== "-c") + " failed; inspect the provider session privately");
+    const command = args.find(arg => arg !== "-c" && !arg.includes("="));
+    const step = { push: "pushing the result reference", "commit-tree": "writing the outcome commit",
+      "hash-object": "writing the outcome blob", mktree: "writing the outcome tree", "ls-remote": "checking the result reference",
+      "ls-tree": "reading the outcome parent tree", init: "creating the publication repository",
+      "rev-parse": "checking checkout identity", "rev-list": "verifying the outcome parent", "diff-tree": "verifying the outcome tree",
+      status: "checking checkout status", remote: "resolving the publication remote" }[command] ?? "running Git";
+    const denied = /permission.*denied|access denied|not (?:authorized|allowed)|authentication failed|write access.*not granted|error: (?:403|401)\b|returned error: (?:403|401)\b/i
+      .test(error.stderr ?? "");
+    const category = denied ? "access denied" : error.code === "ETIMEDOUT" ? "timeout"
+      : Number.isInteger(error.status) ? `Git exit ${error.status}` : "Git process failed";
+    throw Object.assign(new Error(`cloud outcome writer: ${step} failed (${category})`),
+      command === "push" ? { publication: denied ? "push-denied" : "push-failed" } : {});
+
   }
 }
 // Keep runner failure names and pytest's count summary even when workflow steps print a postamble.
@@ -145,7 +153,25 @@ function streamDiagnostic(named, summary, tail) {
   return excerpt;
 }
 
-function checkedStream(file, probe, commit, frozenLane, secrets = null) {
+/** Summaries from runners that report collected cases, excluding suite and file totals. */
+export function reportedTestCounts(line) {
+  const text = stripVTControlCharacters(line).trim();
+  const vitest = /^Tests\s+(.*)$/.exec(text);
+  const pytest = /^=+\s+(.+?)\s+=+$/.exec(text);
+  const playwright = /^\d+ (?:passed|failed|skipped|did not run|flaky)(?:\s|$)/.test(text);
+  if (/^(?:no tests ran in |no tests collected\b)/i.test(text)) return { passed: 0, failed: 0, skipped: 0 };
+  if (!vitest && !pytest && !playwright) return null;
+  const summary = vitest?.[1] ?? pytest?.[1] ?? text;
+  const counts = { passed: 0, failed: 0, skipped: 0 };
+  let found = false;
+  for (const [, count, status] of summary.matchAll(/\b(\d+) (passed|failed|skipped|did not run|flaky|deselected)\b/g)) {
+    found = true;
+    counts[status === "flaky" ? "passed" : status === "did not run" || status === "deselected" ? "skipped" : status] += Number(count);
+  }
+  return found ? counts : null;
+}
+
+function checkedStream(file, probe, commit, frozenLane, secrets = null, countTests = false) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW),
     sum = createHash("sha256"),
     buffer = Buffer.alloc(65536);
@@ -159,12 +185,25 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null) {
   const tests = secrets ? testFailureCollector() : null;
   const window = secrets ? failureWindowCollector() : null;
   function consume(final) {
+    if (countTests && !discard) {
+      const counts = reportedTestCounts(Buffer.from(final, "latin1").toString("utf8"));
+      if (counts) {
+        evidence.counts ??= { passed: 0, failed: 0, skipped: 0 };
+        for (const key of Object.keys(counts)) evidence.counts[key] += counts[key];
+      }
+    }
     if (secrets) {
       const source = discard ? "[output line exceeded the diagnostic limit]" : Buffer.from(final, "latin1").toString("utf8");
-      const sanitized = boundedDiagnostic(source, secrets, FAILURE_WINDOW_BYTES).trimEnd();
+      const event = source.startsWith(PLAYWRIGHT_FAILURE) ? jsonValueAt(source, PLAYWRIGHT_FAILURE.length) : null;
+      const sanitized = event && typeof event.title === "string" && typeof event.error === "string"
+        ? PLAYWRIGHT_FAILURE + JSON.stringify({
+          title: boundedDiagnostic(event.title, secrets), error: boundedDiagnostic(event.error, secrets),
+        }) : source.startsWith(PLAYWRIGHT_FAILURE) ? "[incomplete Playwright diagnostic]"
+          : boundedDiagnostic(source, secrets, FAILURE_WINDOW_BYTES).trimEnd();
       if (!WORKFLOW_STATUS.test(sanitized)) window.add(sanitized, discard);
       const clean = boundedDiagnostic(sanitized).trim();
-      tests.add(clean, discard || Buffer.byteLength(source) > DIAGNOSTIC_BYTES);
+      tests.add(sanitized.startsWith(PLAYWRIGHT_FAILURE) ? sanitized : clean, discard ||
+        (!sanitized.startsWith(PLAYWRIGHT_FAILURE) && Buffer.byteLength(source) > DIAGNOSTIC_BYTES));
       if (PYTEST_SUMMARY.test(clean)) summary = clean;
       else if (clean && !WORKFLOW_STATUS.test(clean)) {
         const kept = NAMED_FAILURE.test(clean) ? named : tail;
@@ -204,7 +243,7 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null) {
       const data = buffer.subarray(0, n);
       sum.update(data);
       bytes += n;
-      if (probe || frozenLane || secrets)
+      if (probe || frozenLane || secrets || countTests)
         for (const part of data.toString("latin1").split(/(\n)/)) {
           if (part === "\n") {
             consume(line);
@@ -218,7 +257,7 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null) {
           }
         }
     }
-    if (probe || frozenLane || secrets) consume(line);
+    if (probe || frozenLane || secrets || countTests) consume(line);
   } finally {
     closeSync(fd);
   }
@@ -346,6 +385,7 @@ export function machineOutcomes(spec, directory) {
     const tails = {};
     const windows = {};
     const streamTests = {};
+    const runnerCounts = [];
     for (const ch of ["stdout", "stderr"]) {
       const read = checkedStream(
         path.join(directory, index + "." + ch),
@@ -353,7 +393,9 @@ export function machineOutcomes(spec, directory) {
         spec.commit,
         spec.frozen?.includes(index),
         capture,
+        rec.exitCode === 0 && !spec.frozen?.includes(index) && index !== spec.probe,
       );
+      if (read.counts) runnerCounts.push(read.counts);
       if (read.frozen) evidence.frozen = read.frozen;
       if (read.failures) failures = probeFailureLine(read.failures, { redact: (value) => boundedDiagnostic(value, secrets) });
       evidence.privateStreams[ch] = read.stream;
@@ -373,6 +415,13 @@ export function machineOutcomes(spec, directory) {
       streamTests.stdout = retained.tests;
     }
     const laneKey = "lane" + index;
+    if (runnerCounts.length && runnerCounts.every(({ passed, failed }) => passed === 0 && failed === 0)) {
+      const skipped = runnerCounts.reduce((sum, counts) => sum + counts.skipped, 0);
+      evidence.exitCode = null;
+      tails.stderr = `CLOUD_NO_TESTS: no tests ran (${skipped} skipped)`;
+    } else if (rec.exitCode === null && rec.notRun) {
+      tails.stderr = boundedDiagnostic(rec.notRun, capture ?? secrets);
+    }
     if (spec.artifact && spec.probe !== index) {
       streams[laneKey] = Object.fromEntries(Object.entries(evidence.privateStreams).map(([channel, stream]) => [
         channel, retainPrivateStream(stream, { markers, secrets: capture ?? secrets, count: spec.names.length }),
@@ -477,11 +526,13 @@ export function publishOutcomes(artifact, parent, encoded, diagnostics, failures
 }
 
 /** Keep authored errors within the outcome diagnostic budget and hide raw Git and filesystem errors. */
-function outcomeErrorMessage(error, limit) {
+export function outcomeErrorMessage(error, limit) {
   const message = String(error.message);
   return /^(cloud outcome writer:|cloud validation outcome )/.test(message)
     ? boundedDiagnostic(message, diagnosticSecrets(), limit)
-    : "cloud outcome writer: invalid private lane evidence; inspect the session privately";
+    : error.code && /^[A-Z][A-Z0-9_]+$/.test(error.code)
+      ? `cloud outcome writer: reading or retaining private lane evidence failed (${error.code})`
+      : "cloud outcome writer: invalid private lane evidence; inspect the session privately";
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -504,8 +555,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       catch (error) {
         publication = `${PUBLICATION_MARKER} ${error.publication ?? "publication-failed"}`;
         // Git's denial category is the diagnostic. Its raw output may contain credentials.
-        if (error.publication !== "push-denied")
-          publication += " " + JSON.stringify(outcomeErrorMessage(error, PUBLICATION_DETAIL_BYTES));
+        publication += " " + JSON.stringify(outcomeErrorMessage(error, PUBLICATION_DETAIL_BYTES - 60) +
+          (line.length > OUTCOME_LOG_LIMIT ? ". Lane outcomes were not published." : ". Lane outcomes are in the inline receipt."));
       }
     }
     if (publication && line.length > OUTCOME_LOG_LIMIT) {

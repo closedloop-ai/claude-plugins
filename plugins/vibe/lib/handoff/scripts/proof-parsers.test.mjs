@@ -432,3 +432,17 @@ test("a parameterized case's text and dependencies change only when its own rows
   assert.notEqual(caseText(file, source("[[1, 2, 3], [2, 2, 4]]", 1), name), caseText(file, base, name));
   assert.notEqual(caseDependencies(file, source("[[1, 2, 3], [2, 2, 4]]", 1), name), caseDependencies(file, base, name), "its own rows expire it");
 });
+
+test("quoted and escaped titles resolve by the runner's spelling", () => {
+  const source = String.raw`test('the program\'s record \\files', () => {});
+test("a writer's record", () => {});`;
+  assert.match(caseText("checks.test.mjs", source, "the program's record \\files"), /program/);
+  assert.match(caseText("checks.test.mjs", source, "a writer's record"), /writer/);
+});
+
+test("the Playwright list reporter attributes the named failure and excludes its sibling", () => {
+  const output = "  ✘  1 [electron] › test/e2e/shelf.spec.ts:12:4 › shelf › saves a draft (2.5s)";
+  assert.equal(caseFailed(output, "saves a draft", ""), true);
+  assert.equal(caseFailed(output, "opens a draft", "playwright test --grep 'opens a draft'"), false);
+  assert.equal(caseFailed("partial runner output", "saves a draft", "playwright test -g 'saves a draft'"), true);
+});

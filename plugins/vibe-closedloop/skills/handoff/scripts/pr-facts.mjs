@@ -682,7 +682,7 @@ export function prEvidenceValidationProblems(evidence, commit, options = {}) {
     ...sourceProblems,
     ...scopeProblems,
     ...candidateProblem,
-    ...testIntegrityProblems(evidence, files, readSource, commit, receiptDir, readCandidates),
+    ...testIntegrityProblems(evidence, files, readSource, commit, receiptDir, readCandidates, worktree),
     ...capabilityProbeProblems(evidence, worktree, commit, probeCapability, currentCommit),
   ];
 }

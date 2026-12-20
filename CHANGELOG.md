@@ -17,6 +17,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Record pre-push corrections in the session and ticket.
 - Keep failures that also occur on main and unreadable pull request overlaps out of pull request descriptions in the environment and verify worker instructions.
 
+### vibe v1.1.206
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.206 has the same word count as v1.1.203. The count excludes the generated edition.
+
+#### Added
+
+- Run an individual Desktop E2E mutation in the displayless cloud workflow and import the result into the lead worktree.
+- Collect finished cloud batch parts after the launcher stops. Import command runs and raw value receipts from proof worktrees.
+
+#### Fixed
+
+- Report unrun cloud lanes and retain redacted setup, publication, and Playwright failure details.
+- Apply the owning CI installs to plugin manifest tests and count attributed cloud reverts toward mutation proof.
+- Match runtime titles containing quotes or backslashes and keep value receipts valid across unrelated edits.
+
+### vibe-closedloop-provider v1.0.32
+
+#### Changed
+
+- Declare the web setup case and Playwright reporter configs for cloud E2E.
+
 ### vibe v1.1.203
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.203 has the same word count as v1.1.202. The count excludes the generated edition.

@@ -1,3 +1,4 @@
+import { cloudToolModules } from "./cloud-tool-modules.mjs";
 import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -722,11 +723,9 @@ for (const batch of [true, false]) {
       const install = brief.split('\n').find(line => line.startsWith('(umask') && line.includes('cloud-validation-host.mjs'));
       assert.ok(install.includes(`git fetch --no-tags https://github.com/closedloop-ai/claude-plugins.git ${tool.ref}`));
       assert.ok(install.includes(`git show ${tool.commit}:`));
-      // The host now ships the database setup helper as part of its pinned bytes.
-      const modules = ['file-tail.mjs', 'cloud-redaction.mjs', 'secret-redaction.mjs', 'cloud-e2e-identity.mjs',
-        'cloud-validation-container.mjs', 'cloud-docker-daemon.mjs', 'cloud-database-integration.mjs',
-        'cloud-host-lifecycle.mjs', 'workflow-lane-definitions.mjs'];
-      const hash = sha256(suppliedHost + modules.map(name => readFileSync(new URL(name, import.meta.url), 'utf8')).join(''));
+      const modules = cloudToolModules(["cloud-validation-host.mjs"], name =>
+        name === "cloud-validation-host.mjs" ? suppliedHost : readFileSync(new URL(name, import.meta.url), "utf8"));
+      const hash = sha256([...modules.values()].join(""));
       assert.ok(install.includes(hash), 'remote verifies the pinned bytes');
       const plan = readHostPlan(brief);
       for (const { name, command } of plan.lanes) {

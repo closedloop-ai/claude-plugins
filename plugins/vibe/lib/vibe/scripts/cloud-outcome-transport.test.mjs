@@ -119,7 +119,7 @@ esac
   const inline = run(2);
   assert.equal(inline.result.status, 0, inline.result.stderr);
   const [primary, supplemental] = inline.result.stdout.trim().split("\n");
-  assert.match(primary, /^VIBE_OUTCOMES_V1 .* VIBE_OUTCOME_PUBLICATION push-denied$/);
+  assert.match(primary, /^VIBE_OUTCOMES_V1 .* VIBE_OUTCOME_PUBLICATION push-denied ".*Lane outcomes are in the inline receipt\."$/);
   assert.match(supplemental, /^VIBE_TEST_FAILURES [a-f\d]{64} /);
   const lanes = inline.parse().lanes;
   assert.deepEqual(lanes.map(({ stdoutTail }) => stdoutTail), [
@@ -130,8 +130,8 @@ esac
   ]);
   const oversized = run(3);
   assert.equal(oversized.result.status, 1);
-  assert.equal(oversized.result.stdout, "VIBE_OUTCOME_PUBLICATION push-denied\n");
-  assert.throws(oversized.parse, /Git push was denied/);
+  assert.match(oversized.result.stdout, /^VIBE_OUTCOME_PUBLICATION push-denied ".*pushing the result reference failed \(access denied\).*Lane outcomes were not published/);
+  assert.throws(oversized.parse, /pushing the result reference failed \(access denied\)/);
 });
 test("a clipped one-of-eight provider log can import all approved artifact outcomes", async () => {
   const { encodeOutcomes, artifactPointer } = await import("./cloud-outcome-artifact.mjs");
@@ -1090,4 +1090,65 @@ test("the capability wire record carries identity presence without reserving any
   assert.match(decoded.stdoutTail, /"nodeMajor":24/);
   assert.ok(decoded.stdoutTail.includes(JSON.stringify(e2eIdentity)));
   assert.doesNotMatch(JSON.stringify(decoded), /fixture secret/);
+});
+
+test("the outcome receipt marks all-skipped tests unrun and records the skip count", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, writeFileSync, realpathSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const fixture = makeHome("outcome-counts-");
+  t.after(fixture.cleanup);
+  const worktree = join(fixture.root, "checkout");
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git" });
+  const rewrite = git(worktree, ["config", "--name-only", "--get-regexp", "^url\\..*\\.insteadof$"], fixture.home);
+  git(worktree, ["config", "--unset", rewrite], fixture.home);
+  const commit = git(worktree, ["rev-parse", "HEAD"], fixture.home);
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "vibe-lane-results-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const request = { ...subject, commit, worktree, lanes: specs.slice(0, 1) };
+  const key = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+  const name = request.lanes[0].name;
+  writeFileSync(join(dir, "0.json"), JSON.stringify({ name, exitCode: 0 }));
+  writeFileSync(join(dir, "0.stderr"), "");
+  const spec = Buffer.from(JSON.stringify({ key, commit, repository: request.repository, names: [name], probe: -1 })).toString("base64url");
+  const run = output => {
+    writeFileSync(join(dir, "0.stdout"), output);
+    const log = execFileSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), spec, dir], {
+      cwd: worktree, encoding: "utf8", env: { ...process.env, CLAUDE_CODE_REMOTE: "true" },
+    });
+    return parseValidationResult(log, request).lanes[0];
+  };
+  for (const output of ["      Tests 3 skipped (3)", "3 skipped", "=== 3 skipped in 0.12s ==="]) {
+    const result = run(output);
+    assert.equal(result.exitCode, null);
+    assert.match(result.notRun, /3 skipped/);
+  }
+  assert.equal(run("Tests 1 passed | 2 skipped (3)").passed, true);
+  assert.equal(run("Done compiling.").passed, true);
+});
+
+test("a refused managed setup records the reason and leaves its requested lane unrun", () => {
+  const request = { ...subject, lanes: specs.slice(0, 1) };
+  const reason = "Permission for this action was denied by the Claude Code auto mode classifier. Reason: fixture refused runner setup";
+  const report = parseValidationResult(reason, request, { managedHost: true, advise: () => {} });
+  assert.equal(report.passed, false);
+  assert.equal(report.lanes[0].exitCode, null);
+  assert.equal(report.lanes[0].notRun, reason);
+});
+
+test("a timed-out Playwright run retains the first error for every failed case", async () => {
+  const { mergeTestFailures, testFailureCollector } = await import("./cloud-outcome-artifact.mjs");
+  const collector = testFailureCollector();
+  for (const [title, error] of [["saves the draft", "expected 1 record"], ["opens the shelf", "expected a visible shelf"],
+    ["saves the draft", "later retry"]]) {
+    collector.add("VIBE_PLAYWRIGHT_FAILURE " + JSON.stringify({ title, error }));
+  }
+  const report = mergeTestFailures([collector.report()], true);
+  assert.equal(report.partial, true);
+  assert.deepEqual(report.failures, [
+    { test: "saves the draft", error: "expected 1 record" }, { test: "opens the shelf", error: "expected a visible shelf" },
+  ]);
 });
