@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.204 is abou
 
 #### Fixed
 
-- ISS-16199: Preserve incomplete review attempts without using the branch's first pass. Explain unusable review receipts and missing recipe bindings. Keep overlap evidence in the session and ticket. Type and helper checks distinguish real producers, method parameters, and test oracles.
+- ISS-16199: Preserve incomplete review attempts without using the branch's first pass. Explain unusable review receipts and missing recipe bindings. Record overlap in the session and ticket so PR summaries can focus on the change. Type and helper checks distinguish real producers, method parameters, and test oracles.
 - ISS-16163: Name invalid native FINAL fields, and normalize and publish receipts so interrupted captures can retry. Apply recorded read approvals using the live graph tool catalog.
 - ISS-16205: Check the writer's self-review instructions for known acceptance gaps, verified claims, existing behavior, retitled tests, and complete output sections.
 

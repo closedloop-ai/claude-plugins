@@ -938,7 +938,7 @@ test("collision facts list the open pull requests of the session's own repositor
   assert.match(readFileSync(asked, "utf8"), /^pr list --repo closedloop-ai\/claude-plugins --state open/m);
 });
 
-test("ISS-14077 AC-1: the inventory reads the cited targeted-tests ruling from --rulings or --ticket", (t) => {
+test("the inventory reads the cited targeted-tests ruling from the rulings file or ticket", (t) => {
   const s = session(t);
   git(s.wt, ["add", "-A"], s.home);
   git(s.wt, ["commit", "--quiet", "-m", "checked fixture"], s.home);
@@ -950,17 +950,16 @@ test("ISS-14077 AC-1: the inventory reads the cited targeted-tests ruling from -
     targetedInventory: { ...SELECTED.targetedInventory, commit },
     testRuns: [...SELECTED.testRuns.map(run => ({ ...run, commit })), ruled] });
   const prs = s.file("prs.json", PRS);
-  const ask = "Say why POST vs DELETE in the PR.\n";
   const run = (source, extra) => runNode(INVENTORY, ["--worktree", s.wt, "--phase", "pull-request", "--prs-json", prs,
     "--body", s.file("body.md", COMPLETE_BODY), "--runs", s.file("runs.json", { touchFlows: [], touchFlowsReason: "server only", runs: [], ...evidence(source) }),
     "--commit", commit, ...extra], s.home);
-  const unread = run("rulings", ["--ticket", s.file("ticket.md", ask)]);
+  const unread = run("rulings", ["--ticket", s.file("ticket.md", TICKET_TEXT)]);
   assert.equal(unread.json.blocking.prEvidence, false);
   assert.match(unread.json.prEvidenceProblems.join("\n"), /pass the rulings file with --rulings/);
   assert.match(unread.json.prEvidenceProblems.join("\n"), new RegExp(`${other}: selected but no passing`));
-  const fromRulings = run("rulings", ["--ticket", s.file("ticket.md", ask), "--rulings", s.file("rulings.md", RULINGS)]);
+  const fromRulings = run("rulings", ["--ticket", s.file("ticket.md", TICKET_TEXT), "--rulings", s.file("rulings.md", RULINGS)]);
   assert.equal(fromRulings.json.blocking.prEvidence, true, JSON.stringify(fromRulings.json.prEvidenceProblems));
-  const fromTicket = run("ticket", ["--ticket", s.file("ticket.md", `${ask}${TICKET}`)]);
+  const fromTicket = run("ticket", ["--ticket", s.file("ticket.md", `${TICKET_TEXT}${TICKET}`)]);
   assert.equal(fromTicket.json.blocking.prEvidence, true, JSON.stringify(fromTicket.json.prEvidenceProblems));
   const comment = (extra, source = "rulings") => spawnSync(process.execPath, [path.join(HERE, "pr-evidence-comment.mjs"), "--worktree", s.wt,
     "--evidence", s.file("comment-runs.json", { touchFlows: [], touchFlowsReason: "server only", runs: [], ...evidence(source) }),
@@ -969,7 +968,7 @@ test("ISS-14077 AC-1: the inventory reads the cited targeted-tests ruling from -
   const rendered = comment(["--rulings", s.file("rulings.md", RULINGS)]);
   assert.equal(rendered.status, 0, rendered.stderr);
   assert.match(readFileSync(path.join(s.root, "comment.md"), "utf8"), new RegExp(`Not run under targeted-tests ruling ${RULING_ID} \\(rulings\\): \`${other}\``));
-  const fromTicketComment = comment(["--ticket", s.file("ticket.md", `${ask}${TICKET}`)], "ticket");
+  const fromTicketComment = comment(["--ticket", s.file("ticket.md", `${TICKET_TEXT}${TICKET}`)], "ticket");
   assert.equal(fromTicketComment.status, 0, fromTicketComment.stderr);
   assert.match(readFileSync(path.join(s.root, "comment.md"), "utf8"), new RegExp(`Not run under targeted-tests ruling ${RULING_ID} \\(ticket\\): \`${other}\``));
 });
