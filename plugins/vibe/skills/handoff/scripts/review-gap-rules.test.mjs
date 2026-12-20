@@ -82,6 +82,20 @@ test("duplicate helpers are checked within production or test code", (t) => {
   const production = "pkg/src/derive.mjs";
   const peerProduction = "pkg/src/format.mjs";
   assert.deepEqual(duplicates(run(t, { base: { [oracle]: HELPER }, head: { [production]: HELPER } })), []);
+  const declaredRoot = "qa/spec-support/";
+  const declaredOracle = declaredRoot + "derive.mjs";
+  const repo = {
+    headFiles: [declaredOracle, production, peerTest],
+    head: () => HELPER,
+    base: () => null,
+    layout: { rootTests: [declaredRoot] },
+  };
+  const layoutFindings = [];
+  checkDuplicateHelpers([production, peerTest].map((path) => ({
+    path, status: "A", added: [{ line: 1, text: "export function capitalize(value) {" }],
+  })), repo, (...finding) => layoutFindings.push(finding));
+  assert.deepEqual(layoutFindings.map(([, file, , problem]) => [file, problem]),
+    [[peerTest, `new helper capitalize duplicates ${declaredOracle}`]]);
   const testCopy = duplicates(run(t, {
     base: { [production]: HELPER, [oracle]: HELPER },
     head: { [peerTest]: HELPER },

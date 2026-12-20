@@ -1144,16 +1144,38 @@ function hasParameterOfType(file, source, type) {
   }
   return Boolean(visit(tree));
 }
+var SQL_TOKEN = /--[^\r\n]*|\/\*[\s\S]*?\*\/|\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$|'(?:''|[^'])*'|"(?:""|[^"])*"|[A-Za-z_][\w$]*|[^\s]/g;
+var SQL_STATEMENT = /^(?:SELECT|INSERT|UPDATE|DELETE|MERGE)$/i;
+var SQL_AFTER_PROJECTION = /^(?:FROM|INTO|WHERE|GROUP|HAVING|WINDOW|ORDER|LIMIT|OFFSET|FETCH|FOR|UNION|INTERSECT|EXCEPT|;)$/i;
+function sqlProjectionHasAlias(text, member) {
+  if (!/\bselect\b/i.test(text)) return false;
+  const tokens = [];
+  let depth = 0;
+  for (const [token] of text.matchAll(SQL_TOKEN)) {
+    if (token.startsWith("--") || token.startsWith("/*")) continue;
+    if (token === ")") depth -= 1;
+    if (depth < 0) return false;
+    if (depth === 0) tokens.push(token);
+    if (token === "(") depth += 1;
+  }
+  if (depth !== 0 || !/^(?:WITH|SELECT)$/i.test(tokens[0] ?? "")) return false;
+  const select = tokens.findIndex((token) => SQL_STATEMENT.test(token));
+  if (tokens[select]?.toUpperCase() !== "SELECT") return false;
+  for (let index = select + 1; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (SQL_AFTER_PROJECTION.test(token)) break;
+    const alias = tokens[index + 1];
+    if (token.toUpperCase() !== "AS" || !alias) continue;
+    const name = alias.startsWith('"') ? alias.slice(1, -1).replaceAll('""', '"') : alias.toLowerCase();
+    const next = tokens[index + 2];
+    if (name === member && (next === void 0 || next === "," || SQL_AFTER_PROJECTION.test(next))) return true;
+  }
+  return false;
+}
 function hasTypeMemberProducer(file, source, member) {
-  if (!source.includes(member)) return false;
+  if (!source.toLowerCase().includes(member.toLowerCase())) return false;
   const tree = parsedSourceFile(file, source);
   if (!tree) return false;
-  const alias = new RegExp(`\\b[aA][sS]\\s+(?:"${member}"|${member})(?=\\s*(?:,|$))`);
-  const selectsAlias = (text) => {
-    if (!/\bselect\b/i.test(text)) return false;
-    const code = text.replace(/'(?:''|[^'])*'|--[^\n]*|\/\*[\s\S]*?\*\//g, " ");
-    return [...code.matchAll(/\bselect\b((?:(?!\bfrom\b)[^;])*)/gi)].some((match) => alias.test(match[1] ?? ""));
-  };
   function isAssignmentPattern(object) {
     let current = object;
     while (ts8.isParenthesizedExpression(current.parent) || ts8.isArrayLiteralExpression(current.parent) || ts8.isPropertyAssignment(current.parent) || ts8.isObjectLiteralExpression(current.parent) || ts8.isSpreadAssignment(current.parent) || ts8.isSpreadElement(current.parent)) current = current.parent;
@@ -1162,8 +1184,8 @@ function hasTypeMemberProducer(file, source, member) {
   }
   function visit(node) {
     if (ts8.isObjectLiteralExpression(node) && !isAssignmentPattern(node) && node.properties.some((property) => (ts8.isPropertyAssignment(property) || ts8.isShorthandPropertyAssignment(property)) && (ts8.isIdentifier(property.name) || ts8.isStringLiteral(property.name)) && property.name.text === member)) return true;
-    if (ts8.isStringLiteralLike(node) && selectsAlias(node.text)) return true;
-    if (ts8.isTemplateExpression(node) && selectsAlias([node.head.text, ...node.templateSpans.map(({ literal }) => literal.text)].join(" "))) return true;
+    if (ts8.isStringLiteralLike(node) && sqlProjectionHasAlias(node.text, member)) return true;
+    if (ts8.isTemplateExpression(node) && sqlProjectionHasAlias([node.head.text, ...node.templateSpans.map(({ literal }) => literal.text)].join(" "), member)) return true;
     return ts8.forEachChild(node, visit);
   }
   return Boolean(visit(tree));

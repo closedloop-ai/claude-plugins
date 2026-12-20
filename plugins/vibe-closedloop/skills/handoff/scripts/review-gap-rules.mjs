@@ -3,7 +3,7 @@
 // exports nothing uses (left behind by descoped work). diff-rules.mjs runs them.
 
 import path from "node:path";
-import { isE2ePath, isTestFile } from "../../vibe/scripts/test-files.mjs";
+import { isRootTest, isTestFile } from "../../vibe/scripts/test-files.mjs";
 import { createImportResolver, escapeRegExp, importSpecifiers, SOURCE_FILE } from "./source-imports.mjs";
 import { isGeneratedFile } from "./generated-files.mjs";
 import { awaitedLocalCompareLines, exportedTypeProperties, hasParameterOfType, hasTypeMemberProducer } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
@@ -21,8 +21,8 @@ const HELPER_DECL = /^(\s*)(?:export\s+)?(?:async\s+)?function\s+([a-z]\w*)\s*\(
 const TEST_SOURCE_DIRECTORY = /(?:^|\/)(?:test|tests|test-fixtures|test-support)\//;
 
 /** Test implementation paths include non-spec helpers under test and E2E roots. */
-function isTestSource(file) {
-  return isTestFile(file) || isE2ePath(file) || TEST_SOURCE_DIRECTORY.test(file);
+function isTestSource(file, layout = {}) {
+  return isTestFile(file) || TEST_SOURCE_DIRECTORY.test(file) || isRootTest(file, layout);
 }
 
 function sources(files, { includeTests = false } = {}) {
@@ -148,6 +148,7 @@ export function checkStoragePrefixCopies(files, repo, add) {
  */
 export function checkOrphanedTypeMembers(files, repo, add) {
   if (!repo.wordFiles) return;
+  const testSource = (file) => isTestSource(file, repo.layout);
   const headFiles = new Set(repo.headFiles);
   const resolveHead = createImportResolver(headFiles);
   const resolveBase = createImportResolver(repo.baseFiles ?? headFiles);
@@ -160,7 +161,7 @@ export function checkOrphanedTypeMembers(files, repo, add) {
   const typesByFile = new Map();
   const relatedByType = new Map();
   const acted = new Set();
-  for (const file of files.filter((entry) => /\.tsx?$/.test(entry.path) && !isTestSource(entry.path) && entry.removed.length)) {
+  for (const file of files.filter((entry) => /\.tsx?$/.test(entry.path) && !testSource(entry.path) && entry.removed.length)) {
     const removed = new Set(file.removed.flatMap(({ text }) => {
       const match = /^\s*([a-z]\w*)\s*:\s*(?!\{|[;,}]).+/.exec(text);
       return match ? [match[1]] : [];
@@ -169,14 +170,14 @@ export function checkOrphanedTypeMembers(files, repo, add) {
     const use = repo.base(file.oldPath ?? file.path) ?? "";
     const oldImports = imports(file.oldPath ?? file.path, use, resolveBase);
     for (const member of removed) {
-      const memberFiles = repo.wordFiles(member).filter((name) => SOURCE_FILE.test(name) && !isTestSource(name));
+      const memberFiles = repo.wordFiles(member).filter((name) => SOURCE_FILE.test(name) && !testSource(name));
       for (const owner of memberFiles.filter((name) => /\.tsx?$/.test(name) && path.dirname(name) === path.dirname(file.path))) {
         if (!typesByFile.has(owner)) typesByFile.set(owner, exportedTypeProperties(owner, repo.head(owner) ?? ""));
         for (const { type, properties, line } of typesByFile.get(owner)) {
           const identity = owner + ":" + type + "." + member;
           if (!properties.includes(member) || acted.has(identity)) continue;
           if (!relatedByType.has(type)) {
-            const related = repo.wordFiles(type).filter((name) => SOURCE_FILE.test(name) && !isTestSource(name));
+            const related = repo.wordFiles(type).filter((name) => SOURCE_FILE.test(name) && !testSource(name));
             const consumers = new Set(related.filter((name) => hasParameterOfType(name, repo.head(name) ?? "", type)));
             relatedByType.set(type, { related, consumers });
           }
@@ -185,8 +186,12 @@ export function checkOrphanedTypeMembers(files, repo, add) {
           if (!new RegExp("\\b" + escapeRegExp(type) + "\\b").test(use) && !oldImports.some(linked)) continue;
           const candidates = new Set([owner, file.path, ...related]);
           const produces = (name) => hasTypeMemberProducer(name, repo.head(name) ?? "", member);
-          if ([...candidates].some(produces) || memberFiles.some((name) =>
-            !candidates.has(name) && importsAtHead(name).some(linked) && produces(name))) continue;
+          if ([...candidates].some(produces)) continue;
+          // Unquoted SQL identifiers fold to lower case, so a producer may spell the member in upper case.
+          const linkedCandidates = member === member.toLowerCase()
+            ? repo.wordFiles(member, { ignoreCase: true }).filter((name) => SOURCE_FILE.test(name) && !testSource(name))
+            : memberFiles;
+          if (linkedCandidates.some((name) => !candidates.has(name) && importsAtHead(name).some(linked) && produces(name))) continue;
           acted.add(identity);
           add("orphaned-type-member", owner, line, type + "." + member + " lost its producer but is still part of the exported type",
             "delete the orphaned field or identify the remaining real producer and its consumers");
@@ -237,7 +242,7 @@ function helperBodies(source, names) {
 /** All simple named helpers, indexed once per current source file. */
 function helperIndex(repo, names, textOf, testKinds) {
   const index = new Map();
-  for (const file of [...repo.headFiles].filter((entry) => SOURCE_FILE.test(entry) && testKinds.has(isTestSource(entry)) && !/\.stories\.[jt]sx?$/.test(entry)
+  for (const file of [...repo.headFiles].filter((entry) => SOURCE_FILE.test(entry) && testKinds.has(isTestSource(entry, repo.layout)) && !/\.stories\.[jt]sx?$/.test(entry)
     && !isGeneratedFile(repo, entry, { header: false })).sort()) {
     const source = textOf(file);
     if (typeof source !== "string") continue;
@@ -306,7 +311,7 @@ export function checkDuplicateHelpers(files, repo, add) {
     return texts.get(file);
   };
   const indexed = helperIndex(repo, new Set(declarations.map(({ name }) => name)), textOf,
-    new Set(declarations.map(({ file }) => isTestSource(file))));
+    new Set(declarations.map(({ file }) => isTestSource(file, repo.layout))));
   const markerPaths = new Set([...repo.headFiles, ...(repo.baseFiles ?? [])]
     .filter((file) => file.endsWith(`/${BUILD_MARKER}`)));
   const mirrorSources = new Map();
@@ -319,10 +324,10 @@ export function checkDuplicateHelpers(files, repo, add) {
     const body = candidates.find((candidate) => candidate.file === file)?.body;
     if (!body || body.length < 16) continue;
     const ownSource = bundledFrom(textOf(file), name);
-    const test = isTestSource(file);
+    const test = isTestSource(file, repo.layout);
     const duplicate = candidates.find((candidate) => candidate.file !== file
       && (!changed.has(candidate.file) || candidate.file < file) && candidate.body === body
-      && isTestSource(candidate.file) === test
+      && isTestSource(candidate.file, repo.layout) === test
       && sourceOf(file) !== candidate.file && sourceOf(candidate.file) !== file
       && !oneBundledDefinition(name, file, ownSource, textOf(candidate.file), candidate.file, sourceOf))?.file;
     if (duplicate) add("duplicate-helper", file, line,

@@ -73,6 +73,7 @@ export function gitRepo(worktree, base, isFrozenStory, storyReplacements, rules,
     headFiles,
     baseFiles,
     baseObjects,
+    layout: frozenLayout.value ?? {},
     headRegularBlob: (file, oidLength) => {
       const absolute = path.join(worktree, file);
       try {
@@ -174,10 +175,11 @@ export function exactReplacedMoves(files, repo) {
  * Files naming each word, with `git grep -l -w -F --untracked` semantics. `prefetchWords` lists the candidate files of
  * every pure word-character word with one grep and reads each candidate's word tokens once: such a word is a whole-word
  * match exactly where it is a maximal ASCII word token, as `git grep -w` defines one. A word with another character
- * (`$`) can straddle tokens and is searched alone. One `-o -w` grep per batch took 8.5 s where this takes 0.5 s.
+ * (`$`) and a case-insensitive search use separately cached grep lookups.
  */
 export function wordSearch(worktree, run = (args) => git(worktree, args)) {
   const hits = new Map();
+  const insensitiveHits = new Map();
   const tokens = memoize((file) => {
     try { return new Set(readFileSync(path.join(worktree, file), "latin1").match(WORD_TOKENS) ?? []); }
     catch { return new Set(); }
@@ -197,7 +199,14 @@ export function wordSearch(worktree, run = (args) => git(worktree, args)) {
   };
   return {
     prefetchWords,
-    wordFiles: (word) => {
+    wordFiles: (word, { ignoreCase = false } = {}) => {
+      if (ignoreCase) {
+        const key = word.toLowerCase();
+        if (!insensitiveHits.has(key)) {
+          insensitiveHits.set(key, lines(() => run(["grep", "-i", "-l", "-w", "-F", "--untracked", "-e", key])));
+        }
+        return insensitiveHits.get(key);
+      }
       prefetchWords([word]);
       return hits.get(word);
     },

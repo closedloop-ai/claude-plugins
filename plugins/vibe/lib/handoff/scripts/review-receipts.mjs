@@ -236,6 +236,9 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
     }
     const runtimeEvidence = publishObject(runtimeFile, runtime, current.runtimeEvidence, created);
     const complete = { ...receipt, runtimeEvidence };
+    if (!current.runtimeEvidence && !current.reviewReceipt && Array.isArray(result.data?.findings)) {
+      repairLegacyReceipt(outFile, complete);
+    }
     const reviewReceipt = publishObject(outFile, complete, current.reviewReceipt, created);
     if (!current.runtimeEvidence || !current.reviewReceipt) {
       current.runtimeEvidence = runtimeEvidence;
@@ -248,6 +251,15 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
     for (const file of created) rmSync(file, { force: true });
     throw error;
   } finally { unlock(); }
+}
+
+/** Repair only the unlinked old serialization that dropped findings after the runtime file was written. */
+function repairLegacyReceipt(file, complete) {
+  if (!existsSync(file)) return;
+  const legacy = { ...complete };
+  delete legacy.findings;
+  const evidence = readEvidence(file);
+  if (isDeepStrictEqual(evidenceObject(evidence), legacy)) writeAtomic(file, complete);
 }
 
 /** A retry may finish interrupted publication only with the identical saved object. */

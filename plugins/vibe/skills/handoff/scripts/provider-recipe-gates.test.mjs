@@ -3,12 +3,14 @@ import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { copyVibe, git, makeCheckout, makeHome, writeCheckoutFile } from "../../vibe/scripts/test-fixtures.mjs";
+import { copyVibe, git, makeCheckout, makeHome, runNode, writeCheckoutFile } from "../../vibe/scripts/test-fixtures.mjs";
 
 const PROVIDER = "petal-provider";
 const OPT_IN = ".petal/vibe-recipes.json";
 const PREVIEW = "storybook/preview.ts";
+const ORDER = "storybook/group-order.ts";
 const STORY = "storybook/stories/petal.stories.tsx";
+const OLD_STORY = "storybook/stories/old.stories.tsx";
 const LANE = "pnpm test:lanes";
 
 test("frozen render and lane evidence recover the installed repository recipe and diagnose a missing binding", async (t) => {
@@ -24,9 +26,12 @@ test("frozen render and lane evidence recover the installed repository recipe an
   makeCheckout({ ...fixture, checkout, remoteUrl: "https://example.invalid/starling/petal.git", files: {
     [OPT_IN]: JSON.stringify({ schema: 1, provider: PROVIDER }),
     [PREVIEW]: "export const decorators = []",
-    [STORY]: 'export default { title: "Composites/Petal", tags: ["v1.0"] };\nexport const Default = {};\n',
+    [ORDER]: 'export const StorybookLifecycle = { Deprecated: "deprecated" };\nexport const storybookBaselineVersion = "v1.0";\n',
+    [STORY]: 'export default { title: "Composites v1.0/Petal", tags: ["deprecated"] };\nexport const Default = {};\n',
+    [OLD_STORY]: 'export default { title: "Composites/Old", tags: ["v1.0"] };\nexport const Default = {};\n',
   } });
   const base = git(checkout, ["rev-parse", "HEAD"], fixture.home);
+  git(checkout, ["switch", "--quiet", "-c", "vibe/petal"], fixture.home);
   const root = copyVibe(fixture.root);
   cpSync(new URL("../../vibe/scripts/dist", import.meta.url), path.join(root, "skills/vibe/scripts/dist"), { recursive: true });
   for (const file of [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"]) {
@@ -38,7 +43,7 @@ test("frozen render and lane evidence recover the installed repository recipe an
   const contract = {
     vibeProvider: 1, name: PROVIDER, references: "references",
     capabilities: { recipes: { needs: [`repo-file:${OPT_IN}`] }, graph: { needs: ["connection:graph"] } },
-    data: { recipes: { layout: { storybookPreviewEntry: "^storybook/preview\\.ts$" }, prEvidence: { laneReport: LANE } } },
+    data: { recipes: { layout: { storyGroupOrder: ORDER, storybookPreviewEntry: "^storybook/preview\\.ts$" }, prEvidence: { laneReport: LANE } } },
   };
   const saveContract = (value) => writeFileSync(path.join(providerDir, "provider.json"), JSON.stringify(value));
   saveContract(contract);
@@ -76,12 +81,19 @@ test("frozen render and lane evidence recover the installed repository recipe an
 
   writeCheckoutFile(checkout, PREVIEW, "export const decorators = [() => null]");
   assert.deepEqual(findings().map(({ file }) => file), [STORY], "a changed provider-defined global still affects frozen stories");
-
-  saveContract({ ...contract, capabilities: { recipes: { needs: ["repo-file:.petal/other.json"] } } });
-  writeCheckoutFile(checkout, ".petal/other.json", JSON.stringify({ schema: 1, provider: PROVIDER }));
-  expectMissing(/no provider for this repository/, /Commit the repository's valid opt-in/);
+  const inventory = () => runNode(path.join(root, "skills/handoff/scripts/handoff-inventory.mjs"),
+    ["--worktree", checkout, "--phase", "build"], fixture.home, sessionEnv).json;
+  const selected = inventory();
+  assert.equal(selected.storybookScheme.name, "lifecycle");
+  assert.deepEqual(selected.diffRules.deferredToHandoff.map(({ file }) => file), [STORY]);
 
   saveContract({ ...contract, data: { recipes: {} } });
   expectMissing(/provider petal-provider has no .* recipe/, /Install a provider release that declares the recipe/);
   assert.match((await gate()).line, /provider petal-provider has no layout recipe/);
+  assert.match(inventory().diffRules.deferredToHandoff[0].problem, /has no layout recipe/,
+    "a provider change invalidates cached frozen findings even with the same checkout");
+
+  saveContract({ ...contract, capabilities: { recipes: { needs: ["repo-file:.petal/other.json"] } } });
+  writeCheckoutFile(checkout, ".petal/other.json", JSON.stringify({ schema: 1, provider: PROVIDER }));
+  expectMissing(/no provider for this repository/, /Commit the repository's valid opt-in/);
 });

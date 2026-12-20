@@ -207,10 +207,21 @@ test("orphan detection finds a column alias in a linked SQL query", (t) => {
   const select = 'export const read = () => query(`SELECT COALESCE(SUM(cost), 0) AS amount FROM invoices`);\n';
   const linkage = "import { initial } from './totals.js';\n";
   assert.deepEqual(result(linkage + select), []);
+  const statement = (sql) => linkage + 'export const read = () => query(`' + sql + '`);';
+  assert.deepEqual(result(statement("SELECT EXTRACT(day FROM created_at) AS AMOUNT FROM invoices")), [],
+    "FROM inside an expression leaves the outer column list open and unquoted aliases fold to lower case");
+  assert.deepEqual(result(statement('SELECT cost AS "amount" FROM invoices')), [],
+    "a quoted column alias uses its exact spelling");
+  assert.deepEqual(result(statement('SELECT cost AS "AMOUNT" FROM invoices')), [["orphaned-type-member", module]],
+    "quoted names keep case");
+  assert.deepEqual(result(statement("WITH staging AS (SELECT cost AS amount FROM invoices) SELECT total FROM summaries")),
+    [["orphaned-type-member", module]], "a CTE-only alias supplies no output column");
+  assert.deepEqual(result(statement("WITH staging AS (SELECT cost FROM invoices) SELECT cost AS amount FROM staging")), [],
+    "a query with a CTE can still expose an outer alias");
   assert.deepEqual(result(select), [["orphaned-type-member", module]], "an unrelated query supplies no evidence");
   assert.deepEqual(result(linkage + select.replace("`SELECT", "`describe")),
     [["orphaned-type-member", module]], "prose containing an alias supplies no evidence");
-  assert.deepEqual(result(linkage + "export const read = () => query(`SELECT cost FROM invoices AS amount`);"),
+  assert.deepEqual(result(statement("SELECT cost FROM invoices AS amount")),
     [["orphaned-type-member", module]], "a table alias supplies no column");
 });
 

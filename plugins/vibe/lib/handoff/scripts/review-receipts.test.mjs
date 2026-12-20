@@ -77,6 +77,24 @@ test("failed receipt publication rolls back runtime evidence so the accepted tur
   rmSync(fixture.outFile);
   assert.equal((await fixture.accept()).receipt, fixture.outFile);
   assert.ok(fixture.readHelper().runtimeEvidence);
+
+  const finding = { id: "F1", blocking: false, evidence: "The oak list omits empty values." };
+  const legacy = await finalizedCapture(t, ({ findings, ...result }) => JSON.stringify({ ...result, data: { findings: [finding] } }));
+  const { receipt } = await legacy.accept();
+  const ledgerFile = path.join(legacy.input.orchDir, "helpers.json");
+  const ledger = JSON.parse(readFileSync(ledgerFile, "utf8"));
+  const owner = ledger[legacy.input.helper];
+  const { runtimeEvidence } = owner;
+  delete owner.runtimeEvidence;
+  delete owner.reviewReceipt;
+  writeFileSync(ledgerFile, JSON.stringify(ledger));
+  const stranded = JSON.parse(readFileSync(receipt, "utf8"));
+  delete stranded.findings;
+  writeFileSync(receipt, JSON.stringify(stranded));
+  assert.equal((await legacy.accept()).receipt, receipt);
+  assert.deepEqual(JSON.parse(readFileSync(receipt, "utf8")).findings, [finding]);
+  assert.deepEqual(legacy.readHelper().runtimeEvidence, runtimeEvidence);
+  assert.deepEqual(legacy.readHelper().reviewReceipt, evidenceFingerprint(receipt));
 });
 
 test("an identical on-disk receipt is linked and its published fingerprint stays immutable", async t => {
