@@ -636,7 +636,7 @@ test("a checkpoint and FINAL on the same line fail native receipt capture", asyn
 test("native receipt rejects trailing text and a checkpoint report missing its owner identity", async t => {
   for (const [finalBody, expected] of [
     [result => JSON.stringify(result) + "\ntrailing output", /Native FINAL requires one JSON review object/],
-    [() => withCheckpoint({ verdict: "CHANGES_REQUIRED", disposition: "changes requested", data: {} }), /identity or source differs/],
+    [({ workerId: _workerId, ...result }) => withCheckpoint(result), /Native FINAL workerId: expected the supplied string; got missing/],
   ]) {
     const { input, client, runtimeRead } = reviewFixture(t, { finalBody });
     const { report } = await runManagedReviewer(input, async () => client);

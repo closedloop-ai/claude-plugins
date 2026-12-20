@@ -11,7 +11,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.204 is abou
 #### Fixed
 
 - ISS-16199: Preserve incomplete review attempts without using the branch's first pass. Explain unusable review receipts, resolve repository handoff recipes, and keep overlap evidence in the session and ticket. Type and helper checks distinguish real producers, method parameters, and test oracles.
-- ISS-16163: Normalize and publish native review receipts so interrupted captures can retry. Apply recorded read approvals using the live graph tool catalog.
+- ISS-16163: Name invalid native FINAL fields, and normalize and publish receipts so interrupted captures can retry. Apply recorded read approvals using the live graph tool catalog.
 - ISS-16205: Check the writer's self-review instructions for known acceptance gaps, verified claims, existing behavior, retitled tests, and complete output sections.
 
 ### vibe-closedloop-provider v1.0.32

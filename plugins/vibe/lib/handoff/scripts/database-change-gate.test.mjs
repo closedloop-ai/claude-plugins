@@ -535,7 +535,7 @@ test("a same-session database follow-up proves only the original role, head and 
       source: pass.source, requiresFinal: true, finalToken: "test-token", startedAt: date, finalizedAt: date, acceptedAt: date,
       finalReportPath: report, loadedSkill: { runtime: "codex" }, agentDefinition: evidenceFingerprint(definition),
       capabilities: evidenceFingerprint(input.capabilities) };
-    const findings = role === input.role ? [{ id: "slow-query", blocking: true }] : undefined;
+    const findings = role === input.role ? [{ id: "slow-query", blocking: true }] : [];
     const result = { role, runtime: "codex", workerId: sessionId, source: pass.source, completion, observedToolCalls: [], findings };
     writeFileSync(trace, JSON.stringify(result) + "\n" + finalMarker(owner, completion) + "\n");
     writeFileSync(runtime, JSON.stringify({ ...completion, cwd: worktree, toolCalls: ["mcp__test_graph__code_symbols"] }));
