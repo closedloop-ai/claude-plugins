@@ -5,7 +5,9 @@ import { describePlay, FrozenOutcome, playChange, playFailureMessage, playOutcom
 
 /**
  * The outcome for one story from its base renders (two, or more after a confirmation) and its branch render. `diff`
- * names the two renders whose cropped diff is owed.
+ * names the two renders whose cropped diff is owed. A branch failure beside a passing base repetition is
+ * unstable-on-base only when a base render reproduced it exactly, pixels included; otherwise it blocks
+ * (repeatedFailureState).
  */
 export function classifyStory(bases, head) {
   const [base] = bases;
@@ -19,11 +21,11 @@ export function classifyStory(bases, head) {
     return { outcome: FrozenOutcome.Blocking, reason: playChange(bases, head, renders), diff: [base, head] };
   }
   if (repetition.basePassed) {
-    return { outcome: FrozenOutcome.Blocking, reason: `a base repetition passed and the branch failed: ${describePlay(head)}`,
+    return { outcome: FrozenOutcome.Blocking, reason: `a base repetition passed and no base render reproduced the branch's failure exactly: ${describePlay(head)}`,
       diff: [bases.find((render) => render.verdict === "PASS"), head] };
   }
   if (basePlays.size > 1) {
-    return { outcome: FrozenOutcome.UnstableOnBase, reason: `the play's outcome differs between ${renders}; the branch matches one of them`,
+    return { outcome: FrozenOutcome.UnstableOnBase, reason: `the play's outcome differs between ${renders}; the branch matches one of them${repetition.reproduced ? " exactly, pixels included" : ""}`,
       diff: [base, bases.find((render) => playOutcome(render) !== playOutcome(base))] };
   }
   if (base.verdict === "FAIL") {

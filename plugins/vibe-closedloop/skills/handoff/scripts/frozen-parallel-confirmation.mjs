@@ -33,10 +33,25 @@ function confirmedIdentity(controls) {
 }
 
 function failureSignatures(renders) {
-  return new Map(renders.filter((render) => render?.verdict === "FAIL").map((render) => [
-    playOutcome(render),
-    describePlay(render),
-  ]));
+  return playSignatures(renders.filter((render) => render?.verdict === "FAIL"));
+}
+
+function playSignatures(renders) {
+  return new Map(renders.filter(Boolean).map((render) => [playOutcome(render), describePlay(render)]));
+}
+
+/** Whether a base render reproduced each failed head render exactly: the same play outcome and the same pixels. */
+function reproducedExactly(base, head) {
+  const baseFailures = new Set(base.filter((render) => render?.verdict === "FAIL").map(fingerprint).filter(Boolean));
+  return head.every((render) => render?.verdict !== "FAIL" || baseFailures.has(fingerprint(render)));
+}
+
+/** Whether an isolated pair whose base and head both passed shows a pixel change, the gate's own render-change signal. */
+function passedPairChanged(controls) {
+  return controls.some(({ comparison }) => {
+    const { base, head } = comparison?.renders ?? {};
+    return base?.verdict === "PASS" && head?.verdict === "PASS" && base.pixels !== head.pixels;
+  });
 }
 
 function originalRenders(original, side) {
@@ -44,15 +59,19 @@ function originalRenders(original, side) {
 }
 
 /**
- * A failed head needs an always-failing repeated base that covers every head
- * signature. A passing base repetition or a novel head signature blocks.
- * Known varying failures remain visible as unstable-on-base.
+ * The repetition rule for a failed head, shared by the classifier and the parallel confirmation. A head failure
+ * clears only when the base had it: beside a passing base repetition, a base render must have reproduced each head
+ * failure exactly, pixels included (unstable-on-base); otherwise a passing base repetition blocks. With no passing
+ * base repetition, a head failure signature the base never had blocks, and varying base failures that cover the
+ * head are unstable-on-base.
  */
 export function repeatedFailureState(base, head) {
   if (base.length < MIN_REPEATS) return {};
   const headErrors = failureSignatures(head);
   const baseErrors = failureSignatures(base);
-  if (headErrors.size > 0 && base.some((render) => render.verdict === "PASS")) return { basePassed: true };
+  if (headErrors.size > 0 && base.some((render) => render.verdict === "PASS")) {
+    return reproducedExactly(base, head) ? { unstable: true, reproduced: true } : { basePassed: true };
+  }
   if ([...headErrors.keys()].some((signature) => !baseErrors.has(signature))) return { novelHead: true };
   const unstable = baseErrors.size > 1 && base.every((render) => render.verdict === "FAIL");
   return { unstable };
@@ -86,14 +105,18 @@ function repeatedBaseOutcome(controls, original, originalFailure) {
   if ([...base, ...head].some((render) => !fingerprint(render) || !["PASS", "FAIL"].includes(render.verdict)
     || render.verdict === "FAIL" && (!render.failure?.type || !render.failure?.message))) return { contradictory: true };
   const proof = repeatedFailureState(combinedRenders(original, controls, "base"), combinedRenders(original, controls, "head"));
-  if (proof.basePassed) return { contradictory: true };
+  if (proof.basePassed || proof.reproduced && passedPairChanged(controls)) return { contradictory: true };
   if (proof.novelHead) return {};
-  if (proof.unstable) return { outcome: FrozenOutcome.UnstableOnBase };
+  if (proof.unstable) {
+    return { outcome: FrozenOutcome.UnstableOnBase, reason: proof.reproduced
+      ? "a base render reproduced every observed head failure exactly, pixels included"
+      : "every repeated base play failed and the base reproduced every observed head failure" };
+  }
   const exact = [base, head].every((renders) => renders.filter((render) => fingerprint(render) === originalFailure).length >= MIN_REPEATS);
-  return exact ? { outcome: FrozenOutcome.SameFailure } : {};
+  return exact ? { outcome: FrozenOutcome.SameFailure, reason: "play failed the same way with identical pixels in repeated fresh base and head contexts" } : {};
 }
 
-/** Render distinct errors per side beneath their own story heading. */
+/** Render each side's distinct play outcomes beneath their own story heading. */
 export function repeatedFailureLines(story) {
   const { parallel = story, controls = [] } = story.parallelConfirmation ?? {};
   const base = combinedRenders(parallel, controls, "base");
@@ -102,8 +125,8 @@ export function repeatedFailureLines(story) {
   if (story.outcome !== FrozenOutcome.UnstableOnBase || !proof.unstable) return [];
   return [
     `## ${story.storyId} (${story.outcome})`,
-    ...[...failureSignatures(base).values()].map((error) => `- Base: ${error}`),
-    ...[...failureSignatures(head).values()].map((error) => `- Head: ${error}`),
+    ...[...playSignatures(base).values()].map((play) => `- Base: ${play}`),
+    ...[...playSignatures(head).values()].map((play) => `- Head: ${play}`),
   ];
 }
 
@@ -137,7 +160,7 @@ export async function confirmParallelFrozenBlocks(stories, out, compare, source)
       for (let count = 3; count <= MAX_FRESH_PAIRS + 1; count++) {
         const proof = repeatedBaseOutcome(controls, original, originalFailure);
         if (proof.outcome || proof.contradictory || count > MAX_FRESH_PAIRS) {
-          preexisting = proof.outcome;
+          preexisting = proof.outcome && proof;
           break;
         }
         if (!await capture(count)) break;
@@ -148,9 +171,7 @@ export async function confirmParallelFrozenBlocks(stories, out, compare, source)
     if (identical) {
       stories[index] = { ...controls[1].comparison, reason: "two isolated base/head pairs matched with one successful render identity", parallelConfirmation };
     } else if (preexisting) {
-      stories[index] = { ...original, outcome: preexisting, reason: preexisting === FrozenOutcome.SameFailure
-        ? "play failed the same way with identical pixels in repeated fresh base and head contexts"
-        : "every repeated base play failed and the base reproduced every observed head failure", parallelConfirmation };
+      stories[index] = { ...original, outcome: preexisting.outcome, reason: preexisting.reason, parallelConfirmation };
     } else {
       stories[index] = { ...original, parallelConfirmation };
     }

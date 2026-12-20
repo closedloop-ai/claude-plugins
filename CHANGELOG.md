@@ -17,6 +17,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Record pre-push corrections in the session and ticket.
 - Keep failures that also occur on main and unreadable pull request overlaps out of pull request descriptions in the environment and verify worker instructions.
 
+### vibe v1.1.203
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.203 has the same word count as v1.1.202. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16204: The frozen render gate classes a story unstable-on-base when base renders reproduced each of the branch's failed plays exactly (same verdict, failure type, message and pixels), even when other base renders passed, in both the classifier and the parallel confirmation, which now compares decoded pixels on both sides. A branch failure no base render reproduced exactly still blocks, and so does a reproduced failure when an isolated pair where both sides passed shows a pixel change. On a block, the gate prints each blocking story's ID and reason under `# Blocking`, longer base retries under their own heading, and the unstable-on-base repetition report, which now lists every base and branch play outcome, under its own heading.
+
 ### vibe v1.1.202
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.202 is about 4 words shorter than v1.1.199. The count excludes the generated edition.
