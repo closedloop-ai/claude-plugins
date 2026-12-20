@@ -23,7 +23,7 @@ const TEMPLATE_PART = /\$\{[^}]*\}/;
 export const DEEPEN_STEPS = ["--deepen=1000", "--deepen=10000", "--unshallow"];
 const DEEPEN_TIMEOUT_MS = 10 * 60 * 1000;
 
-export function gitRepo(worktree, base, isFrozenStory, storyReplacements, rules, sessionIds = [], storyOrderPath = null) {
+export function gitRepo(worktree, base, isFrozenStory, storyReplacements, rules, sessionIds, frozenLayout) {
   let deepened = 0;
   const headFiles = readGitInventory(worktree, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
   const baseObjects = new Map(readGitInventory(worktree, ["ls-tree", "-r", "-z", base]).split("\0").filter(Boolean).map((entry) => {
@@ -53,6 +53,7 @@ export function gitRepo(worktree, base, isFrozenStory, storyReplacements, rules,
       return null;
     }
   });
+  const storyOrderPath = frozenLayout.value?.storyGroupOrder;
   const scheme = storybookSchemeOf(storyOrderPath ? baseRead(storyOrderPath) : null);
   const frozenStory = isFrozenStory ?? ((source) => scheme.frozenTitle(source) || scheme.frozenTag(source));
   return {
@@ -117,7 +118,8 @@ export function gitRepo(worktree, base, isFrozenStory, storyReplacements, rules,
         return false;
       }
     },
-    frozenInputs: (ref, stories) => { try { return frozenInputs(worktree, ref, stories); } catch { return null; } },
+    frozenLayout,
+    frozenInputs: (ref, stories) => { try { return frozenInputs(worktree, ref, stories, frozenLayout.value); } catch { return null; } },
     filesNaming: (text) => lines(() => git(worktree, ["grep", "-l", "-F", text, "--", ...E2E_ROOT_PATHSPECS, ...rules.docs, "*.test.*", "*.spec.*", "*.stories.*"])),
     rules,
     isFrozenStory: frozenStory,

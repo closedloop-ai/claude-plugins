@@ -27,9 +27,10 @@ import { parseArgs } from "node:util";
 import { isEntryPoint, isVibePlugin, ownPluginRoot, pluginManifest, siblingInstalls, VIBE_PLUGIN_NAMES } from "../../../shared/plugin-roots.mjs";
 import { vibeRoot as installedVibeRoot } from "../../../shared/vibe-install.mjs";
 import { harnessActor } from "./harness-identity.mjs";
-import { proofSession, sessionRecordPath } from "./session-record.mjs";
+import { git, proofSession, readSessionRecordFile, sessionRecordPath } from "./session-record.mjs";
 import { assertIsolatedTestRead } from "./test-state-isolation.mjs";
 import { startupFile } from "./startup-record.mjs";
+import { committedFile } from "./tested-head.mjs";
 
 export const PROVIDER_PROTOCOL = 1;
 export const CONTRACT_FILE = "provider.json";
@@ -323,15 +324,20 @@ export function optInProblem(need, repo, providerName) {
   try {
     const stat = lstatSync(file);
     if (!stat.isFile() || stat.size > OPT_IN_LIMIT_BYTES) return `${value} is not a regular file under 64 KiB`;
-    const data = JSON.parse(readFileSync(file, "utf8"));
-    if (!data || typeof data !== "object" || Array.isArray(data)
-      || JSON.stringify(Object.keys(data).sort()) !== JSON.stringify(OPT_IN_KEYS)) return `${value} must hold exactly "schema" and "provider"`;
-    if (data.schema !== 1) return `${value} has schema ${JSON.stringify(data.schema)}, not 1`;
-    if (data.provider !== providerName) return `${value} opts in to ${JSON.stringify(data.provider)}, not ${providerName}`;
-    return null;
-  } catch (error) {
-    return error instanceof SyntaxError ? `${value} is not valid JSON` : `${value} could not be read`;
+    return optInDataProblem(readFileSync(file, "utf8"), value, providerName);
+  } catch {
+    return `${value} could not be read`;
   }
+}
+
+function optInDataProblem(text, file, providerName) {
+  let data;
+  try { data = JSON.parse(text); } catch { return `${file} is not valid JSON`; }
+  if (!data || typeof data !== "object" || Array.isArray(data)
+    || JSON.stringify(Object.keys(data).sort()) !== JSON.stringify(OPT_IN_KEYS)) return `${file} must hold exactly "schema" and "provider"`;
+  if (data.schema !== 1) return `${file} has schema ${JSON.stringify(data.schema)}, not 1`;
+  if (data.provider !== providerName) return `${file} opts in to ${JSON.stringify(data.provider)}, not ${providerName}`;
+  return null;
 }
 
 /**
@@ -416,8 +422,7 @@ export function providerCandidate({ cwd = process.cwd(), providers = installedPr
  */
 export function recordedBinding({ worktree = null, conversation = null, home } = {}) {
   if (worktree) {
-    let file = null;
-    try { file = sessionRecordPath(worktree); } catch { file = null; } // Not a git checkout: fall back to the conversation.
+    const file = sessionRecordFile(worktree);
     const binding = file ? recordBinding(file) : null;
     if (binding) return binding;
   }
@@ -449,6 +454,55 @@ export function sessionBinding(worktree = null, env = process.env) {
   const target = worktree ?? activeWorktree;
   if (proofBinding && target && existsSync(target) && realpathSync(target) === proofBinding.root) return proofBinding.binding;
   return recordedBinding({ worktree: target, conversation: harnessActor(env)?.id ?? null }) ?? leadBinding;
+}
+
+/**
+ * Resolve read-only recipe data for a session. When its binding is absent, an installed provider's committed
+ * repository opt-in can supply recipe data only. This leaves session state and connection capabilities untouched.
+ */
+export function repositoryRecipe(worktree, key, { binding = sessionBinding(worktree), commit, accepts = value => value != null } = {}) {
+  const [section, field] = key.split(".");
+  const select = data => field ? data?.[section]?.[field] : data?.[section];
+  const from = (provider) => {
+    const value = select(provider.contract.data?.recipes);
+    return accepts(value) ? { value } : { problem: `provider ${provider.name} has no ${key} recipe`,
+      fix: "Install a provider release that declares the recipe, then run plugin-version.mjs adopt --worktree." };
+  };
+  const bound = boundWith(binding, Capability.Recipes);
+  if (bound) return from(bound);
+  const sessionFile = worktree && sessionRecordFile(worktree);
+  if (!sessionFile || !readSessionRecordFile(sessionFile)?.slug) return { problem: "no session record for this worktree",
+    fix: "Register the worktree with vibe-sessions.mjs new --recover, or carry the lead binding with --lead-provider for a proof checkout." };
+
+  const provider = installedProviders({ cwd: worktree }).find(candidate => !binding?.name || binding.name === candidate.name);
+  const needs = provider?.contract.capabilities.recipes?.needs;
+  if (provider && !needs) return { problem: `provider ${provider.name} has no ${key} recipe capability`,
+    fix: "Install a provider release that declares the recipe, then run plugin-version.mjs adopt --worktree." };
+  const files = needs?.length && needs.every(need => need.startsWith("repo-file:"))
+    ? needs.map(need => need.slice("repo-file:".length)) : [];
+  if (!files.length) return { problem: "no provider for this repository can supply recipes",
+    fix: "Install and bind the repository's provider with plugin-version.mjs adopt --worktree." };
+  const head = commit ?? git(worktree, ["rev-parse", "HEAD"]);
+  for (const file of files) {
+    const reason = committedOptInProblem(worktree, head, file, provider.name);
+    if (reason) return { problem: `no provider for this repository (${reason})`,
+      fix: `Commit the repository's valid opt-in for ${provider.name}, then run plugin-version.mjs adopt --worktree.` };
+  }
+  return from(provider);
+}
+
+function sessionRecordFile(worktree) {
+  try { return sessionRecordPath(worktree); } catch { return null; }
+}
+
+function committedOptInProblem(worktree, commit, file, providerName) {
+  try {
+    const bytes = committedFile(worktree, commit, file);
+    if (bytes.length > OPT_IN_LIMIT_BYTES) return `${file} exceeds 64 KiB`;
+    return optInDataProblem(bytes.toString("utf8"), file, providerName);
+  } catch {
+    return `${file} is missing from the commit or is not a regular file`;
+  }
 }
 
 /** Bind a provider to a verified proof location for this process. Other worktrees retain their own binding. */

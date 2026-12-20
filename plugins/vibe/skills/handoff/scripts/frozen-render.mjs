@@ -93,9 +93,9 @@ import { baseRenderCache, defaultCacheDir, environmentDigest } from "./frozen-re
 import { confirmParallelFrozenBlocks, describePlay, FrozenOutcome, playOutcome, repeatedFailureLines, repeatedFailureState } from "./frozen-parallel-confirmation.mjs";
 import { classifyStory, frozenStoryEvidence, reportCleanBasePlays, saveScreenshot } from "./frozen-story-verdict.mjs";
 import { attachFrozenPlay, captureSettledFrozenScreenshot, frozenPixelBlock, recordFrozenPixelBlock } from "./frozen-render-settlement.mjs";
-import { isUnversionedStory, keepsStoryIdentity, storyExportNames, storyGroupOrderPath, storybookSchemeOf, storyMetaTitle } from "./storybook-taxonomy.mjs";
+import { isUnversionedStory, keepsStoryIdentity, storyExportNames, storybookSchemeOf, storyMetaTitle } from "./storybook-taxonomy.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
-import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
+import { frozenLayout, repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { withStableSource } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
@@ -147,15 +147,15 @@ const GIT_MAX_BUFFER = 16 * 1024 * 1024;
 export const FROZEN_CANDIDATE = String.raw`v1\.0|deprecated`;
 const STYLESHEET = /\.(?:css|scss|sass|less)$/i;
 // The repository's Storybook preview entry, globals and render manifests (the provider's layout recipe; none without one).
-const layoutPattern = (key, flags = "") => (repositoryLayout()[key] ? new RegExp(repositoryLayout()[key], flags) : null);
+const renderLayout = repo => frozenLayout(repo).value ?? {};
 const TOKEN_OR_THEME = /(?:^|\/)(?:tokens?|themes?)(?:\/|\.|-)/i;
 const TAILWIND_CONFIG = /(?:^|\/)tailwind\.config\.[cm]?[jt]s$/i;
 
 /** Preview dependencies from both revisions, with extension resolution confined to each revision's files. */
-export function storybookPreviewImportClosure(baseFiles, headFiles, baseTextAt, headTextAt) {
+export function storybookPreviewImportClosure(baseFiles, headFiles, baseTextAt, headTextAt, layout = repositoryLayout()) {
   const walk = (files, textAt) => {
     const closure = createImportClosure(files, (paths) => new Map(paths.map((file) => [file, textAt(file)])));
-    const preview = layoutPattern("storybookPreviewEntry", "i");
+    const preview = layout.storybookPreviewEntry ? new RegExp(layout.storybookPreviewEntry, "i") : null;
     return closure([...files].filter((file) => preview?.test(file)));
   };
   return new Set([...walk(baseFiles, baseTextAt), ...walk(headFiles, headTextAt)]);
@@ -185,9 +185,9 @@ export function frozenGlobalInputPredicate(previewClosure = new Set(), layout = 
  * frozen render: what those specifiers resolve to is the lockfile's, and a pnpm lockfile change counts only when it
  * changes what the render manifests' importers resolve.
  */
-export function frozenGlobalInputAffectsRender(file, previewClosure, before, after, warn = console.warn) {
-  if (!isFrozenGlobalInput(file, previewClosure)) return false;
-  const manifests = repositoryLayout().renderManifests ?? [];
+export function frozenGlobalInputAffectsRender(file, previewClosure, before, after, warn = console.warn, layout = repositoryLayout()) {
+  if (!frozenGlobalInputPredicate(previewClosure, layout)(file)) return false;
+  const manifests = layout.renderManifests ?? [];
   if (!manifests.includes(file) || before === null || after === null) return true;
   if (PNPM_LOCKFILE.test(file)) {
     return lockfileChangesImporterResolution(before, after, storybookImporters(file, manifests), { warn: message => warn(message, file) });
@@ -699,20 +699,20 @@ function baseCacheFor({ repo, base, cacheDir, compared, idsOf, render }) {
  * (so a version-only bump or an unrelated lockfile edit on the base keeps the digest), and the head text prepare-base
  * overlays on a compile-only repaired story file.
  */
-export function frozenBaseInputDigests(repo, base, storyFiles, overlays = new Map()) {
+export function frozenBaseInputDigests(repo, base, storyFiles, overlays = new Map(), layout = renderLayout(repo)) {
   const { baseFiles, baseBlobs, baseText } = gitBaseReader(repo, base);
   const blobIds = new Map(readGitInventory(repo, ["ls-tree", "-r", "-z", base], { maxBuffer: SELECTION_MAX_BUFFER }).split("\0").filter(Boolean).map((line) => {
     const [meta, file] = line.split("\t");
     return [file, meta.split(" ")[2]];
   }));
-  const manifests = repositoryLayout().renderManifests ?? [];
+  const manifests = layout.renderManifests ?? [];
   const token = (file) => {
     if (!manifests.includes(file)) return blobIds.get(file) ?? "absent";
     const relevant = renderRelevantManifest(file, baseText(file), manifests);
     return relevant === null ? blobIds.get(file) ?? "absent" : createHash("sha256").update(relevant).digest("hex");
   };
-  const previewClosure = storybookPreviewImportClosure(baseFiles, baseFiles, baseText, baseText);
-  const isGlobal = frozenGlobalInputPredicate(previewClosure);
+  const previewClosure = storybookPreviewImportClosure(baseFiles, baseFiles, baseText, baseText, layout);
+  const isGlobal = frozenGlobalInputPredicate(previewClosure, layout);
   const localInput = frozenLocalInputPredicate(manifests, baseText);
   const globals = [...baseFiles].filter((file) => isGlobal(file) || localInput(file)).sort().map((file) => `${file}\0${token(file)}`).join("\n");
   const closure = createImportClosure(baseFiles, baseBlobs);
@@ -729,7 +729,7 @@ export function frozenBaseInputDigests(repo, base, storyFiles, overlays = new Ma
  * closure. Comments and formatting are excluded because they cannot alter a
  * render. Unrelated commits therefore preserve this screen and state evidence.
  */
-export function frozenInputs(repo, base, storyFiles = []) {
+export function frozenInputs(repo, base, storyFiles = [], layout = renderLayout(repo)) {
   const run = (args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] });
   // Base files come through one `git cat-file --batch` per request, not a `git show` per file.
   const { baseFiles, baseBlobs, baseText } = gitBaseReader(repo, base);
@@ -746,11 +746,11 @@ export function frozenInputs(repo, base, storyFiles = []) {
     }
     return headTexts.get(file);
   };
-  const previewClosure = storybookPreviewImportClosure(baseFiles, headFiles, baseText, headText);
-  const isGlobal = frozenGlobalInputPredicate(previewClosure);
-  const localInput = frozenLocalInputPredicate(repositoryLayout().renderManifests ?? [], baseText, headText);
+  const previewClosure = storybookPreviewImportClosure(baseFiles, headFiles, baseText, headText, layout);
+  const isGlobal = frozenGlobalInputPredicate(previewClosure, layout);
+  const localInput = frozenLocalInputPredicate(layout.renderManifests ?? [], baseText, headText);
   const globalInput = (file) => localInput(file) ||
-    isGlobal(file) && frozenGlobalInputAffectsRender(file, previewClosure, baseText(file), headText(file));
+    isGlobal(file) && frozenGlobalInputAffectsRender(file, previewClosure, baseText(file), headText(file), undefined, layout);
   const roots = [...new Set([...(storyFiles.length ? storyFiles : changed), ...changed.filter(globalInput),
     ...[...baseFiles, ...headFiles].filter(localInput)])];
   const walk = (files, readMany) => createImportClosure(files, readMany, (file) => SOURCE_FILE.test(file) || globalInput(file))(roots);
@@ -773,7 +773,7 @@ export function frozenInputs(repo, base, storyFiles = []) {
  * `{ path, oldPath }` entries; `baseText` and `headText` read one file (null when absent); `baseBlobs` optionally reads
  * many base files at once.
  */
-export function frozenAffectedStoryFiles({ changed, stories, baseFiles, headFiles, baseText, headText, baseBlobs, warn }) {
+export function frozenAffectedStoryFiles({ changed, stories, baseFiles, headFiles, baseText, headText, baseBlobs, warn, layout = repositoryLayout() }) {
   if (stories.length === 0) return [];
   const paths = (entry) => [entry.path, entry.oldPath].filter(Boolean);
   const changedFiles = new Set(changed.flatMap(paths));
@@ -781,9 +781,9 @@ export function frozenAffectedStoryFiles({ changed, stories, baseFiles, headFile
   const valueOnly = { valueOnly: true };
   const baseClosure = createImportClosure(baseFiles, baseBlobs ?? readAll(baseText), undefined, valueOnly);
   const headClosure = createImportClosure(headFiles, readAll(headText), undefined, valueOnly);
-  const previewClosure = storybookPreviewImportClosure(baseFiles, headFiles, baseText, headText);
-  const globalInput = frozenGlobalInputPredicate(previewClosure);
-  const localInput = frozenLocalInputPredicate(repositoryLayout().renderManifests ?? [],
+  const previewClosure = storybookPreviewImportClosure(baseFiles, headFiles, baseText, headText, layout);
+  const globalInput = frozenGlobalInputPredicate(previewClosure, layout);
+  const localInput = frozenLocalInputPredicate(layout.renderManifests ?? [],
     (file) => baseFiles.has(file) ? baseText(file) : null, (file) => headFiles.has(file) ? headText(file) : null);
   if ([...changedFiles].some(localInput)) return [...stories];
   const globalChanged = changed.some((entry) => {
@@ -793,7 +793,7 @@ export function frozenAffectedStoryFiles({ changed, stories, baseFiles, headFile
     if (!candidates.length) return false;
     const before = baseText(entry.oldPath ?? entry.path);
     const after = headText(entry.path);
-    return candidates.some(candidate => frozenGlobalInputAffectsRender(candidate, previewClosure, before, after, warn));
+    return candidates.some(candidate => frozenGlobalInputAffectsRender(candidate, previewClosure, before, after, warn, layout));
   });
   if (globalChanged) return [...stories];
   return stories.filter((story) => [...baseClosure([story]), ...headClosure([story])].some((file) => file !== story && changedFiles.has(file)));
@@ -805,7 +805,7 @@ export function frozenAffectedStoryFiles({ changed, stories, baseFiles, headFile
  * working-tree diff, untracked files included, leaving out every path in `exclude` (the session's local fixes, as
  * the inventory leaves them out of the diff rules).
  */
-export function selectFrozenStoryFiles(repo, base, exclude = new Set()) {
+export function selectFrozenStoryFiles(repo, base, exclude = new Set(), layout = renderLayout(repo)) {
   const { run, list, baseFiles, baseBlobs, baseText } = gitBaseReader(repo, base);
   const headFiles = new Set(readGitInventory(repo, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { maxBuffer: SELECTION_MAX_BUFFER }).split("\0").filter(Boolean));
   const changed = parseNameStatus(list(["diff", "--name-status", "-M", "-z", base]));
@@ -815,7 +815,7 @@ export function selectFrozenStoryFiles(repo, base, exclude = new Set()) {
     const absolute = path.join(repo, file);
     return existsSync(absolute) ? readFileSync(absolute, "utf8") : null;
   };
-  const order = storyGroupOrderPath();
+  const order = layout.storyGroupOrder;
   const scheme = storybookSchemeOf(order ? baseText(order) : null);
   let candidates = [];
   try {
@@ -829,7 +829,7 @@ export function selectFrozenStoryFiles(repo, base, exclude = new Set()) {
     const text = texts.get(story) ?? "";
     return !isUnversionedStory(text) && (scheme.frozenTitle(text) || scheme.frozenTag(text));
   });
-  return frozenAffectedStoryFiles({ changed: session, stories, baseFiles, headFiles, baseText, headText, baseBlobs });
+  return frozenAffectedStoryFiles({ changed: session, stories, baseFiles, headFiles, baseText, headText, baseBlobs, layout });
 }
 
 /**

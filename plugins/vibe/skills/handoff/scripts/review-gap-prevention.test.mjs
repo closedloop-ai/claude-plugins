@@ -179,6 +179,61 @@ test("AC-11 AC-12 a member produced by a value ending at } or a shorthand proper
   for (const [layout, text] of Object.entries(readOnly)) assert.deepEqual(flagged(text), [orphan, orphan], layout);
 });
 
+test("orphan detection checks properties and skips method parameters", (t) => {
+  const module = "src/shipping.ts";
+  const contract = "src/shipping-contract.ts";
+  const result = run(t, {
+    base: {
+      [module]: "import type { Shipping } from './shipping-contract';\nexport const shipment = {\n  listener: 'dispatch',\n  tracking: '123',\n};\n",
+      [contract]: "export interface Shipping {\n  update(\n    listener: string,\n  ): void;\n  notify(listener: string): void;\n  tracking?: string;\n}\n",
+    },
+    head: { [module]: "export const shipment = {};\n" },
+  });
+  assert.deepEqual(result.blocking.filter(({ rule }) => rule === "orphaned-type-member")
+    .map(({ problem }) => problem), ["Shipping.tracking lost its producer but is still part of the exported type"]);
+});
+
+test("orphan detection finds a column alias in a linked SQL query", (t) => {
+  const module = "src/totals.ts";
+  const query = "src/read-totals.ts";
+  const contract = "export type Totals = {\n  amount?: number;\n};\n";
+  const result = (source) => run(t, {
+    base: {
+      [module]: contract + "export const initial = {\n  amount: 0,\n};\n",
+      [query]: source,
+    },
+    head: { [module]: contract + "export const initial = {};\n" },
+  }).found.filter(([rule]) => rule === "orphaned-type-member");
+  const select = 'export const read = () => query(`SELECT COALESCE(SUM(cost), 0) AS amount FROM invoices`);\n';
+  const linkage = "import { initial } from './totals.js';\n";
+  assert.deepEqual(result(linkage + select), []);
+  assert.deepEqual(result(select), [["orphaned-type-member", module]], "an unrelated query supplies no evidence");
+  assert.deepEqual(result(linkage + select.replace("`SELECT", "`describe")),
+    [["orphaned-type-member", module]], "prose containing an alias supplies no evidence");
+  assert.deepEqual(result(linkage + "export const read = () => query(`SELECT cost FROM invoices AS amount`);"),
+    [["orphaned-type-member", module]], "a table alias supplies no column");
+});
+
+test("orphan detection finds literals in callers that never name the type", (t) => {
+  const module = "src/parcel.ts";
+  const contract = "src/parcel-contract.ts";
+  const writer = "src/parcel-writer.ts";
+  const bulk = "src/bulk/write-parcels.ts";
+  const imports = "import type { Parcel } from './parcel-contract';\nimport { write } from './parcel-writer';\n";
+  const result = (source) => run(t, {
+    base: {
+      [module]: imports + "write({\n  destination: 'depot',\n} satisfies Parcel);\n",
+      [contract]: "export type Parcel = {\n  destination?: string;\n};\n",
+      [writer]: "import type { Parcel } from './parcel-contract';\nexport function write(input: Parcel) { return input; }\n",
+      [bulk]: source,
+    },
+    head: { [module]: imports + "write({} satisfies Parcel);\n" },
+  }).found.filter(([rule]) => rule === "orphaned-type-member");
+  assert.deepEqual(result("import { write as send } from '../parcel-writer.js';\nsend({ destination: 'bulk' });"), []);
+  assert.deepEqual(result("import * as contract from '../parcel-contract';\nexport const input = { destination: 'bulk' };"), []);
+  assert.deepEqual(result("export const input = { destination: 'unrelated' };"), [["orphaned-type-member", contract]]);
+});
+
 test("AC-48 ISS-14476 detects copied storage prefixes and query keys while allowing owner imports and unrelated copy", () => {
   const storage = "packages/app/remembered.ts";
   const query = "packages/app/remembered-policy.ts";

@@ -2,12 +2,11 @@
 // sort comparator with no tie fixture (it was not a total order), and new
 // exports nothing uses (left behind by descoped work). diff-rules.mjs runs them.
 
-import { lineIndex } from "./line-index.mjs";
 import path from "node:path";
-import { isTestFile } from "../../vibe/scripts/test-files.mjs";
-import { escapeRegExp, SOURCE_FILE } from "./source-imports.mjs";
+import { isE2ePath, isTestFile } from "../../vibe/scripts/test-files.mjs";
+import { createImportResolver, escapeRegExp, importSpecifiers, SOURCE_FILE } from "./source-imports.mjs";
 import { isGeneratedFile } from "./generated-files.mjs";
-import { awaitedLocalCompareLines, hasObjectLiteralMember } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
+import { awaitedLocalCompareLines, exportedTypeProperties, hasParameterOfType, hasTypeMemberProducer } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 
 const INLINE_COMPARATOR = /\.(?:sort|toSorted)\(/;
 const COMPARATOR = /\.(?:sort|toSorted)\(\s*(?:\(\s*[\w$]+\s*,\s*[\w$]+\s*\)\s*=>|function\b)|\bconst\s+compare[A-Z]?\w*\s*=\s*\(\s*[\w$]+\s*,\s*[\w$]+\s*\)|\bfunction\s+compare[A-Z]?\w*\s*\(\s*(?:[\w$]+\s*(?::[^,()]+)?\s*,\s*[\w$]+\s*(?::[^,()]+)?\s*,?\s*\)|(?:[\w$]+\s*(?::[^,()]+)?\s*,?\s*)?$)/;
@@ -19,9 +18,16 @@ const CONVENTION_EXPORTS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HE
 const GENERATED_BANNER = /^\/\/[^\n]*\bgenerated\b[^\n]*\bdo not edit\b/i;
 const MODULE_LABEL = /^\/\/ (?:\.{1,2}\/)*((?:[\w@.+-]+\/)*[\w@+-][\w@.+-]*\.[cm]?[jt]sx?)$/;
 const HELPER_DECL = /^(\s*)(?:export\s+)?(?:async\s+)?function\s+([a-z]\w*)\s*\([^)]*\)(?:\s*:\s*[^\n{]+)?\s*\{\s*$/;
+const TEST_SOURCE_DIRECTORY = /(?:^|\/)(?:test|tests|test-fixtures|test-support)\//;
 
-function sources(files) {
-  return files.filter((file) => file.status !== "D" && SOURCE_FILE.test(file.path) && !isTestFile(file.path) && !/\.stories\.[jt]sx?$/.test(file.path));
+/** Test implementation paths include non-spec helpers under test and E2E roots. */
+function isTestSource(file) {
+  return isTestFile(file) || isE2ePath(file) || TEST_SOURCE_DIRECTORY.test(file);
+}
+
+function sources(files, { includeTests = false } = {}) {
+  return files.filter((file) => file.status !== "D" && SOURCE_FILE.test(file.path)
+    && (includeTests || !isTestFile(file.path)) && !/\.stories\.[jt]sx?$/.test(file.path));
 }
 
 /**
@@ -137,40 +143,52 @@ export function checkStoragePrefixCopies(files, repo, add) {
 }
 
 /**
- * Prove a removed value belonged to a linked exported type before reporting an orphan.
- * Computed keys, complex types and assignments outside linked files stay review evidence.
+ * Report a removed value only when a linked exported type still declares the
+ * property and its production modules and callers no longer supply it.
  */
 export function checkOrphanedTypeMembers(files, repo, add) {
   if (!repo.wordFiles) return;
-  const removed = new Set(files.flatMap((file) => file.removed.flatMap(({ text }) => {
-    const match = /^\s*([a-z]\w*)\s*:\s*(?!\{|[;,}]).+/.exec(text);
-    return match ? [match[1]] : [];
-  })));
-  if (!removed.size) return;
+  const headFiles = new Set(repo.headFiles);
+  const resolveHead = createImportResolver(headFiles);
+  const resolveBase = createImportResolver(repo.baseFiles ?? headFiles);
+  const imports = (file, source, resolve) => importSpecifiers(file, source).map((specifier) => resolve(file, specifier));
+  const headImports = new Map();
+  const importsAtHead = (file) => {
+    if (!headImports.has(file)) headImports.set(file, imports(file, repo.head(file), resolveHead));
+    return headImports.get(file);
+  };
+  const typesByFile = new Map();
+  const relatedByType = new Map();
   const acted = new Set();
-  const indexes = new Map();
-  for (const file of files.filter((entry) => /\.tsx?$/.test(entry.path) && !isTestFile(entry.path) && entry.removed.length)) {
+  for (const file of files.filter((entry) => /\.tsx?$/.test(entry.path) && !isTestSource(entry.path) && entry.removed.length)) {
+    const removed = new Set(file.removed.flatMap(({ text }) => {
+      const match = /^\s*([a-z]\w*)\s*:\s*(?!\{|[;,}]).+/.exec(text);
+      return match ? [match[1]] : [];
+    }));
+    if (!removed.size) continue;
+    const use = repo.base(file.oldPath ?? file.path) ?? "";
+    const oldImports = imports(file.oldPath ?? file.path, use, resolveBase);
     for (const member of removed) {
-      if (!file.removed.some(({ text }) => new RegExp("^\\s*" + member + "\\s*:").test(text))) continue;
-      for (const owner of repo.wordFiles(member).filter((entry) => path.dirname(entry) === path.dirname(file.path) && !isTestFile(entry))) {
-        const source = repo.head(owner) ?? "";
-        const types = source.matchAll(/(?:^|\n)export\s+(?:type|interface)\s+([A-Z]\w+)(?:\s*=\s*|\s+)\{([^{}]*)\}/g);
-        for (const match of types) {
-          const declared = new RegExp("^\\s*" + member + "\\??\\s*:", "m").test(match[2]);
-          const use = repo.base(file.path) ?? "";
-          const ownerModule = "./" + path.basename(owner).replace(/\.tsx?$/, "");
-          const linked = new RegExp("\\b" + match[1] + "\\b").test(use) || use.includes(ownerModule);
-          if (!declared || !linked) continue;
-          const identity = owner + ":" + match[1] + "." + member;
-          if (acted.has(identity)) continue;
-          const linkedFiles = new Set([owner, file.path, ...repo.wordFiles(match[1])]);
-          const stillProduced = [...linkedFiles].filter((related) => !isTestFile(related))
-            .some((related) => hasObjectLiteralMember(related, repo.head(related) ?? "", member));
-          if (stillProduced) continue;
+      const memberFiles = repo.wordFiles(member).filter((name) => SOURCE_FILE.test(name) && !isTestSource(name));
+      for (const owner of memberFiles.filter((name) => /\.tsx?$/.test(name) && path.dirname(name) === path.dirname(file.path))) {
+        if (!typesByFile.has(owner)) typesByFile.set(owner, exportedTypeProperties(owner, repo.head(owner) ?? ""));
+        for (const { type, properties, line } of typesByFile.get(owner)) {
+          const identity = owner + ":" + type + "." + member;
+          if (!properties.includes(member) || acted.has(identity)) continue;
+          if (!relatedByType.has(type)) {
+            const related = repo.wordFiles(type).filter((name) => SOURCE_FILE.test(name) && !isTestSource(name));
+            const consumers = new Set(related.filter((name) => hasParameterOfType(name, repo.head(name) ?? "", type)));
+            relatedByType.set(type, { related, consumers });
+          }
+          const { related, consumers } = relatedByType.get(type);
+          const linked = (target) => target === owner || consumers.has(target);
+          if (!new RegExp("\\b" + escapeRegExp(type) + "\\b").test(use) && !oldImports.some(linked)) continue;
+          const candidates = new Set([owner, file.path, ...related]);
+          const produces = (name) => hasTypeMemberProducer(name, repo.head(name) ?? "", member);
+          if ([...candidates].some(produces) || memberFiles.some((name) =>
+            !candidates.has(name) && importsAtHead(name).some(linked) && produces(name))) continue;
           acted.add(identity);
-          if (!indexes.has(owner)) indexes.set(owner, lineIndex(source));
-          const line = indexes.get(owner)(match.index);
-          add("orphaned-type-member", owner, line, match[1] + "." + member + " lost its producer but is still part of the exported type",
+          add("orphaned-type-member", owner, line, type + "." + member + " lost its producer but is still part of the exported type",
             "delete the orphaned field or identify the remaining real producer and its consumers");
         }
       }
@@ -217,9 +235,9 @@ function helperBodies(source, names) {
 }
 
 /** All simple named helpers, indexed once per current source file. */
-function helperIndex(repo, names, textOf) {
+function helperIndex(repo, names, textOf, testKinds) {
   const index = new Map();
-  for (const file of [...repo.headFiles].filter((entry) => SOURCE_FILE.test(entry) && !isTestFile(entry) && !/\.stories\.[jt]sx?$/.test(entry)
+  for (const file of [...repo.headFiles].filter((entry) => SOURCE_FILE.test(entry) && testKinds.has(isTestSource(entry)) && !/\.stories\.[jt]sx?$/.test(entry)
     && !isGeneratedFile(repo, entry, { header: false })).sort()) {
     const source = textOf(file);
     if (typeof source !== "string") continue;
@@ -272,12 +290,11 @@ function oneBundledDefinition(name, file, ownSource, otherText, other, sourceOf)
 }
 
 /**
- * A newly added helper must not copy an identical existing or fellow-diff helper. A bundle and the
- * source it inlined are one definition, whichever of the two the diff adds, and so are two bundles that
- * inlined it from the same source.
+ * Match duplicate helpers within production or test code. A bundle and the source it inlined are
+ * one definition, whichever of the two the diff adds, as are bundles inlining the same source.
  */
 export function checkDuplicateHelpers(files, repo, add) {
-  const declarations = sources(files).flatMap((file) => file.added.flatMap((entry) => {
+  const declarations = sources(files, { includeTests: true }).flatMap((file) => file.added.flatMap((entry) => {
     const name = HELPER_DECL.exec(entry.text)?.[2];
     return name ? [{ name, file: file.path, line: entry.line }] : [];
   }));
@@ -288,7 +305,8 @@ export function checkDuplicateHelpers(files, repo, add) {
     if (!texts.has(file)) texts.set(file, repo.head(file));
     return texts.get(file);
   };
-  const indexed = helperIndex(repo, new Set(declarations.map(({ name }) => name)), textOf);
+  const indexed = helperIndex(repo, new Set(declarations.map(({ name }) => name)), textOf,
+    new Set(declarations.map(({ file }) => isTestSource(file))));
   const markerPaths = new Set([...repo.headFiles, ...(repo.baseFiles ?? [])]
     .filter((file) => file.endsWith(`/${BUILD_MARKER}`)));
   const mirrorSources = new Map();
@@ -301,8 +319,10 @@ export function checkDuplicateHelpers(files, repo, add) {
     const body = candidates.find((candidate) => candidate.file === file)?.body;
     if (!body || body.length < 16) continue;
     const ownSource = bundledFrom(textOf(file), name);
+    const test = isTestSource(file);
     const duplicate = candidates.find((candidate) => candidate.file !== file
       && (!changed.has(candidate.file) || candidate.file < file) && candidate.body === body
+      && isTestSource(candidate.file) === test
       && sourceOf(file) !== candidate.file && sourceOf(candidate.file) !== file
       && !oneBundledDefinition(name, file, ownSource, textOf(candidate.file), candidate.file, sourceOf))?.file;
     if (duplicate) add("duplicate-helper", file, line,

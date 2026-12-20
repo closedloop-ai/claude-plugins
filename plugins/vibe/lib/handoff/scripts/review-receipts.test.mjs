@@ -16,6 +16,87 @@ import { recordHandoffGate } from "../../../../vibe/skills/handoff/scripts/hando
 import { LoadBasis, loadedSkillEvidence } from "../../vibe/scripts/loaded-skill.mjs";
 import { vibeRoot } from "../../../shared/vibe-install.mjs";
 import { seedAlignedDecisionTable } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
+import { reviewFixture } from "./codex-reviewer-test-support.mjs";
+import { acceptManagedReviewer, runManagedReviewer } from "./codex-review-runtime.mjs";
+
+async function finalizedCapture(t, finalBody) {
+  const fixture = reviewFixture(t, { finalBody });
+  const { input, client, runtimeRead } = fixture;
+  const { report } = await runManagedReviewer(input, async () => client);
+  const outFile = path.join(path.dirname(report), "receipt.json");
+  return { ...fixture, outFile, accept: () => acceptManagedReviewer({ ...input, report }, runtimeRead) };
+}
+
+test("native capture normalizes nested findings before recording receipts", async t => {
+  const finding = { id: "F1", blocking: false, evidence: "The oak list omits empty values." };
+  const fixture = await finalizedCapture(t, ({ findings, ...result }) => JSON.stringify({ ...result, data: { findings: [finding] } }));
+  const board = ["board.md", "board.json"].map(name => path.join(fixture.input.orchDir, name));
+  const markers = board.map((file, index) => { writeFileSync(file, JSON.stringify({ marker: index })); return evidenceFingerprint(file); });
+  const { receipt } = await fixture.accept();
+  const saved = JSON.parse(readFileSync(receipt, "utf8"));
+  assert.deepEqual(saved.findings, [finding]);
+  assert.deepEqual(reviewReceiptProblems([saved], saved.source, { roles: [saved.role] }), {
+    problems: [], findings: [{ ...finding, role: saved.role }],
+  });
+  assert.deepEqual(board.map(file => evidenceFingerprint(file)), markers);
+});
+
+test("native capture names missing findings before writing evidence", async t => {
+  const fixture = await finalizedCapture(t, ({ findings, ...result }) => JSON.stringify(result));
+  await assert.rejects(fixture.accept(), /findings: expected an array of objects; got missing/);
+  assert.equal(existsSync(fixture.outFile), false);
+  assert.equal(existsSync(fixture.outFile + ".runtime.json"), false);
+});
+
+test("native capture reports the received shape of object-valued tool claims", async t => {
+  const fixture = await finalizedCapture(t, result => JSON.stringify({ ...result, observedToolCalls: {
+    graph: ["Inspected the tree."], repository: ["Read the orchard manifest."],
+  } }));
+  await assert.rejects(fixture.accept(), /observedToolCalls: expected an array of strings; got object/);
+  assert.equal(existsSync(fixture.outFile), false);
+  assert.equal(existsSync(fixture.outFile + ".runtime.json"), false);
+});
+
+test("native reviewer advertises string-array tool claims and accepts prose without trusting it", async t => {
+  const fixture = await finalizedCapture(t, result => JSON.stringify({ ...result,
+    observedToolCalls: ["Looked up an orchard symbol and read its call sites."],
+  }));
+  const prompt = fixture.calls.find(([method]) => method === "turn/start")[1].input[0].text;
+  assert.match(prompt, /findings as an array of finding objects and observedToolCalls as an array of strings/);
+  const { receipt } = await fixture.accept();
+  assert.deepEqual(JSON.parse(readFileSync(receipt, "utf8")).graphCalls, ["mcp__test_graph__code_symbols"]);
+});
+
+test("failed receipt publication rolls back runtime evidence so the accepted turn can retry", async t => {
+  const fixture = await finalizedCapture(t, JSON.stringify);
+  writeFileSync(fixture.outFile, "{}");
+  await assert.rejects(fixture.accept(), /existing native evidence differs/);
+  assert.equal(readFileSync(fixture.outFile, "utf8"), "{}");
+  assert.equal(existsSync(fixture.outFile + ".runtime.json"), false);
+  assert.equal(fixture.readHelper().runtimeEvidence, undefined);
+  rmSync(fixture.outFile);
+  assert.equal((await fixture.accept()).receipt, fixture.outFile);
+  assert.ok(fixture.readHelper().runtimeEvidence);
+});
+
+test("an identical on-disk receipt is linked and its published fingerprint stays immutable", async t => {
+  const fixture = await finalizedCapture(t, JSON.stringify);
+  const { receipt } = await fixture.accept();
+  const ledgerFile = path.join(fixture.input.orchDir, "helpers.json");
+  const ledger = JSON.parse(readFileSync(ledgerFile, "utf8"));
+  const owner = ledger[fixture.input.helper];
+  const fingerprint = owner.reviewReceipt;
+  delete owner.reviewReceipt;
+  delete owner.runtimeEvidence;
+  writeFileSync(ledgerFile, JSON.stringify(ledger));
+  await fixture.accept();
+  assert.deepEqual(fixture.readHelper().reviewReceipt, fingerprint);
+  const before = readFileSync(receipt, "utf8");
+  const reformatted = JSON.stringify(JSON.parse(before));
+  writeFileSync(receipt, reformatted);
+  await assert.rejects(fixture.accept(), /Evidence changed.*receipt\.json/);
+  assert.equal(readFileSync(receipt, "utf8"), reformatted);
+});
 
 /** A Claude launcher's result and graph-using trace for one review role, written into `dir`. */
 function writeLauncherOutput(dir, prefix, { worktree, source, role, index }) {
@@ -117,12 +198,16 @@ test("review receipts require launcher identity and keep missing graph evidence 
 });
 
 /** A committed worktree and a capture of each review role whose launcher output lives in `scratch`, outside it. */
-function scratchReceipts(prefix) {
+function scratchReceipts(prefix, { branchCommit = false } = {}) {
   const worktree = mkdtempSync(path.join(tmpdir(), prefix));
+  const git = (...args) => execFileSync("git", ["-C", worktree, "-c", "user.email=test@example.com",
+    "-c", "user.name=Test", ...args], { encoding: "utf8" }).trim();
   execFileSync("git", ["init", "-q", "-b", "vibe/example", worktree]);
   writeFileSync(path.join(worktree, "app.txt"), "source\n");
-  execFileSync("git", ["-C", worktree, "add", "."]);
-  execFileSync("git", ["-C", worktree, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qm", "base"]);
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  if (branchCommit) git("commit", "--allow-empty", "-qm", "branch change");
   const source = sourceIdentity(worktree);
   const gitDir = execFileSync("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim();
   const scratch = mkdtempSync(path.join(tmpdir(), `${prefix}scratch-`));
@@ -131,7 +216,21 @@ function scratchReceipts(prefix) {
     const outFile = path.join(gitDir, `${role}-receipt.json`);
     return { role, resultFile, outFile, output, receipt: captureReviewReceipt({ worktree, resultFile, outFile, role }) };
   });
-  return { worktree, source, gitDir, scratch, roles };
+  return { worktree, source, gitDir, scratch, roles, base, git };
+}
+
+/** Capture a team on a branch commit so tests can advance or rewrite it. */
+function teamReceipts(t, prefix) {
+  const { worktree, scratch, roles, source, base, git } = scratchReceipts(prefix, { branchCommit: true });
+  t.after(() => rmSync(worktree, { recursive: true, force: true }));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const pass = beginReviewPass({ worktree, base, team: true });
+  const receipts = roles.map(({ role, output, resultFile, outFile }) => {
+    claimReviewMember(worktree, pass.file, role, output.requestId);
+    writeFileSync(resultFile, JSON.stringify({ ...output, reviewPass: pass.file }));
+    return captureReviewReceipt({ worktree, resultFile, outFile, role });
+  });
+  return { worktree, base, source, receipts, git };
 }
 
 test("AC-1 AC-2 AC-3 an older launcher result without a worktree passes on matching identity; a present, different worktree is still refused", () => {
@@ -179,6 +278,26 @@ test("ISS-15864 captures a completed Claude reviewer on its launch tree after a 
   assert.deepEqual(publicationReviewProblems(worktree, receipts, current, { base: source.head }), []);
 });
 
+test("publication explains when the reviewed head left the branch history", t => {
+  const { worktree, base, source, receipts, git } = teamReceipts(t, "rewritten-review-");
+  git("commit", "--amend", "--allow-empty", "-qm", "rewritten change");
+  const current = sourceIdentity(worktree);
+  assert.notEqual(current.head, source.head);
+  assert.equal(current.treeSha256, source.treeSha256, "an identical tree does not restore the recorded ancestry");
+  assert.match(publicationReviewProblems(worktree, receipts, current, { base }).join("\n"),
+    new RegExp(`Review pass 1 .*reviewed head ${source.head} is outside the current branch history; recover the reviewed branch`));
+});
+
+test("publication names every missing or invalid member receipt and how to repair it", t => {
+  const { worktree, base, source, receipts } = teamReceipts(t, "missing-review-");
+  const [missing, damaged, ...others] = receipts;
+  writeFileSync(damaged.trace.path, "changed after capture\n");
+  const warnings = publicationReviewProblems(worktree, [damaged, ...others], source, { base }).join("\n");
+  assert.match(warnings, new RegExp(`Review pass 1 .* ${missing.role}: no usable receipt.*saved FINAL or launcher result`));
+  assert.match(warnings, new RegExp(`Review pass 1 .* ${damaged.role}: launcher output or trace changed.*supply the original verified receipt`));
+  assert.doesNotMatch(warnings, /complete one code review team pass/i);
+});
+
 test("AC-7 receipt capture keeps each launcher output in the session's git directory, so a deleted scratch output still verifies", () => {
   const { worktree, source, gitDir, scratch, roles } = scratchReceipts("review-receipts-kept-");
   for (const { receipt, outFile } of roles) {
@@ -217,7 +336,7 @@ test("member ticket names fit in the body without consuming the pull request tit
   ]);
 });
 
-test("ISS-15864 late Codex native FINAL artifacts reach the four-role handoff gate", async t => {
+test("late Codex native FINAL receipts qualify the team after a review fix commit", async t => {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "native-review-gate-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const worktree = path.join(dir, "source");
@@ -300,6 +419,7 @@ test("ISS-15864 late Codex native FINAL artifacts reach the four-role handoff ga
     receipts.push(outFile);
   }
   assert.deepEqual(reviewReceiptProblems(receipts.map(file => JSON.parse(readFileSync(file, "utf8"))), source), { problems: [], findings: [] });
+  execFileSync("git", ["-C", worktree, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qam", "fix review findings"]);
   const body = path.join(orchDir, "body.md");
   const runs = path.join(orchDir, "runs.json");
   writeFileSync(body, "PR body\n");
@@ -309,7 +429,8 @@ test("ISS-15864 late Codex native FINAL artifacts reach the four-role handoff ga
   recordHandoffGate({ worktree, base: "main", body, runs, fleet: orchDir }, { runScript: () => ({ status: 0,
     stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" }), warn: warning => gateWarnings.push(warning) });
   assert.equal(JSON.parse(readFileSync(gatePath(worktree), "utf8")).reviewPassed, true);
-  assert.equal(gateWarnings.filter(warning => warning.includes(`review covers tree ${source.treeSha256}; changes since`)).length, REVIEW_ROLES.length);
+  assert.equal(gateWarnings.filter(warning => warning.includes(`review covers tree ${source.treeSha256}; changes since`)
+    && warning.includes("later changes on this branch do not need another pass")).length, REVIEW_ROLES.length);
   assert.ok(gateWarnings.every(warning => !warning.includes("Complete one code review team pass")));
   assert.equal(handoffGateProblem(worktree, { base: "main", bodyFile: body }), null);
   const changed = JSON.parse(readFileSync(receipts[0], "utf8"));

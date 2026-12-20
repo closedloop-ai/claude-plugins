@@ -258,14 +258,15 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   let reusableRoles = new Set();
   try { reusableRoles = reusableReviewRoles(worktree, parsedReceipts, runsEvidence.qaImpactRequest); }
   catch (error) { reviewWarnings.push(`Could not check review receipt reuse: ${error.message}`); }
-  reviewWarnings.push(...publicationReviewWarnings(worktree, parsedReceipts, source, { reusableRoles, base: targets.base.oid }));
+  const publicationProblems = publicationReviewWarnings(worktree, parsedReceipts, source, { reusableRoles, base: targets.base.oid });
+  reviewWarnings.push(...publicationProblems);
   const reviewPassed = reviewWarnings.length === 0;
   // Bind independently valid receipts even when the complete review team could not be verified.
   const verifiedReviewReceipts = receiptEvidence.filter(({ receipt }) => {
     try {
       if (reviewReceiptProblems([receipt], receipt.source, { worktree, roles: [receipt.role], historical: true }).problems.length) return false;
       if (receipt.source.treeSha256 !== source.treeSha256 && !reusableRoles.has(receipt.role)) {
-        const coverage = reviewCoverageWarning(receipt);
+        const coverage = reviewCoverageWarning(receipt, { branchPass: publicationProblems.length === 0 && Boolean(receipt.reviewPass) });
         if (!reviewWarnings.includes(coverage)) reviewWarnings.push(coverage);
       }
       return true;

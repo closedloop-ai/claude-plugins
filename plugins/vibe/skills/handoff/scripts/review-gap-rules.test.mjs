@@ -76,6 +76,24 @@ const HELPER = "export function capitalize(value) {\n  return `${value[0]?.toUpp
 const marker = (builtFrom) => `${JSON.stringify({ builtFrom }, null, 2)}\n`;
 const duplicates = (result) => result.blocking.filter((finding) => finding.rule === "duplicate-helper");
 
+test("duplicate helpers are checked within production or test code", (t) => {
+  const oracle = "pkg/test/golden/derive.mjs";
+  const peerTest = "pkg/src/verify.test.mjs";
+  const production = "pkg/src/derive.mjs";
+  const peerProduction = "pkg/src/format.mjs";
+  assert.deepEqual(duplicates(run(t, { base: { [oracle]: HELPER }, head: { [production]: HELPER } })), []);
+  const testCopy = duplicates(run(t, {
+    base: { [production]: HELPER, [oracle]: HELPER },
+    head: { [peerTest]: HELPER },
+  }));
+  assert.deepEqual(testCopy.map(({ problem }) => problem), [`new helper capitalize duplicates ${oracle}`]);
+  const productionCopy = duplicates(run(t, {
+    base: { [production]: HELPER, [oracle]: HELPER },
+    head: { [peerProduction]: HELPER },
+  }));
+  assert.deepEqual(productionCopy.map(({ problem }) => problem), [`new helper capitalize duplicates ${production}`]);
+});
+
 test("ISS-14162 a built mirror under a valid build marker is the same definition as its source, not a duplicate", (t) => {
   const result = run(t, { head: { [SOURCE]: HELPER, [BUILT]: HELPER, [MARKER]: marker("plugins/tool") } });
   assert.deepEqual(duplicates(result), []);

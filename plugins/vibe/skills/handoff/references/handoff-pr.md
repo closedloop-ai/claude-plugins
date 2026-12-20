@@ -45,8 +45,9 @@ link, never a branch to merge.
 <!-- end: requested-pull-request -->
 
 Verified main failures carry `mainSha`, `failures` and `mainFailures`.
-Record the stable lane name in the session and ticket. A follow-up host or touch run can
-record `not-run` with the last proven published head and recomputed unaffected scope.
+Record the stable lane in the session and ticket. For a follow-up host or touch
+run, record `not-run` only with the last proven head and recomputed unaffected scope.
+Record each `Overlap: #<number>` in the change log and ticket.
 
 <!-- block: step-9-pull-request -->
 Complete one code review team pass before opening the PR, with the database reviewer as a sub-agent when the committed branch diff touches database code.

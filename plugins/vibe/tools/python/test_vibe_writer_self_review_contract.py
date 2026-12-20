@@ -33,6 +33,22 @@ def test_writer_sweeps_renames_sibling_commands_debt_lines_and_criterion_ids() -
     assert "cites a criterion ID only once the ticket lists it" in SELF_REVIEW
 
 
+def test_writer_verifies_docstrings_and_reported_reasons_against_execution() -> None:
+    assert "Verify docstrings and reported reasons against execution." in SELF_REVIEW
+
+
+def test_writer_compares_new_clearing_paths_with_existing_blocks() -> None:
+    assert "Compare with base to show new clearing paths preserve existing blocks." in SELF_REVIEW
+
+
+def test_writer_checks_added_and_retitled_test_names() -> None:
+    assert "Scan added and retitled test names for ticket IDs." in SELF_REVIEW
+
+
+def test_writer_checks_trailing_output_beneath_changed_headings() -> None:
+    assert "Inspect complete output beneath changed headings, including trailing lines." in SELF_REVIEW
+
+
 def test_parser_changes_start_with_a_layout_matrix_and_a_base_reference_fuzz() -> None:
     assert "every input layout it can meet" in SELF_REVIEW
     assert "`git show <base>:<file>`" in SELF_REVIEW

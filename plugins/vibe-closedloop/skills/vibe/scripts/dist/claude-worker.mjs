@@ -116,6 +116,7 @@ __export(code_review_pass_exports, {
   beginReviewPass: () => beginReviewPass,
   branchReviewPasses: () => branchReviewPasses,
   claimReviewMember: () => claimReviewMember,
+  finishReviewPass: () => finishReviewPass,
   recordReviewFollowUp: () => recordReviewFollowUp,
   recordReviewRegistration: () => recordReviewRegistration,
   reviewApprovalQuestion: () => reviewApprovalQuestion,
@@ -125,12 +126,12 @@ __export(code_review_pass_exports, {
   reviewPassFor: () => reviewPassFor,
   warnReview: () => warnReview
 });
-var module19, beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview;
+var module19, beginReviewPass, branchReviewPasses, claimReviewMember, finishReviewPass, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview;
 var init_code_review_pass = __esm({
   async "vibe-core:lib/handoff/scripts/code-review-pass.mjs"() {
     init_vibe_core();
     module19 = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
-    ({ beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview } = module19);
+    ({ beginReviewPass, branchReviewPasses, claimReviewMember, finishReviewPass, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview } = module19);
   }
 });
 
@@ -4197,7 +4198,7 @@ import { join } from "node:path";
 // vibe-core:lib/vibe/scripts/provider.mjs
 init_vibe_core();
 var module2 = await vibeCore("lib/vibe/scripts/provider.mjs");
-var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useProofBinding, useSessionWorktree } = module2;
+var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, repositoryRecipe, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useProofBinding, useSessionWorktree } = module2;
 
 // src/contracts.ts
 function capabilityOperations(binding = sessionBinding()) {
@@ -5681,7 +5682,7 @@ init_vibe_core();
 
 // ../../plugins/vibe/skills/vibe/scripts/area-paths.mjs
 init_vibe_core();
-var { providerDataOr: providerDataOr2, sessionBinding: sessionBinding2 } = await vibeCore("lib/vibe/scripts/provider.mjs");
+var { providerDataOr: providerDataOr2, repositoryRecipe: repositoryRecipe2, sessionBinding: sessionBinding2 } = await vibeCore("lib/vibe/scripts/provider.mjs");
 var GENERIC_BACKEND = /(?:^|\/)(?:prisma|migrations)\/|\.sql$|schema\.prisma$/;
 var GENERIC_AREAS = Object.freeze({ ui: [], desktopHost: [], desktopRelevant: [], prototype: null, backend: GENERIC_BACKEND });
 

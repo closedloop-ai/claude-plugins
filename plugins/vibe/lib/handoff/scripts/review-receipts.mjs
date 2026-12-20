@@ -161,8 +161,30 @@ export function nativeReviewResult(bodyLines, helper, completion) {
   try { result = capturedJson(body); } catch { /* Report invalid framing at the receipt boundary. */ }
   if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Native FINAL requires one JSON review object before its completion markers");
   if (helper.kind === "critic") return advisoryCriticQuestions(result, helper.reviewCriteria);
+  // Canonical agents previously used data.findings. Normalize before checking bound questions or publishing.
+  const field = Object.hasOwn(result, "findings") || !Object.hasOwn(result.data ?? {}, "findings") ? "findings" : "data.findings";
+  const findings = field === "findings" ? result.findings : result.data.findings;
+  requireNativeArray(field, findings, "object");
+  requireNativeArray("observedToolCalls", result.observedToolCalls, "string");
+  result = { ...result, findings };
   try { return reviewQuestions(result, helper.reviewCriteria); }
   catch { return result; }
+}
+
+const jsonShape = value => value === undefined ? "missing" : value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+
+function requireNativeArray(field, value, itemShape) {
+  if (!Array.isArray(value)) throw new Error(`Native FINAL ${field}: expected an array of ${itemShape}s; got ${jsonShape(value)}`);
+  const badIndex = value.findIndex(item => jsonShape(item) !== itemShape);
+  if (badIndex !== -1) throw new Error(`Native FINAL ${field}: expected an array of ${itemShape}s; got ${jsonShape(value[badIndex])} at index ${badIndex}`);
+}
+
+/** Compare the supplied fields with the exact identity the launcher gave the reviewer. */
+function requireNativeIdentity(result, fields) {
+  for (const [field, expected] of Object.entries(fields)) {
+    const actual = field.split(".").reduce((value, key) => value?.[key], result);
+    if (actual !== expected) throw new Error(`Native FINAL ${field}: expected the supplied ${typeof expected}; got ${jsonShape(actual)}${typeof actual === typeof expected ? " with a different value" : ""}`);
+  }
 }
 
 /** Capture a Codex-native helper's private FINAL artifact through its owning helper ledger. */
@@ -174,11 +196,9 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
   const evidence = verifiedFinalReport(helper, helper.report?.path);
   const { report } = evidence;
   const result = nativeReviewResult(evidence.lines, helper, report.completion);
-  if (result.runtime !== "codex" || result.role !== role || result.workerId !== helper.workerId
-    || result.completion?.status !== "completed" || result.completion?.sessionId !== report.completion.sessionId
-    || result.completion?.turnId !== report.completion.turnId || !validSourceIdentity(result.source)
-    || !sameSource(result.source, report.source)) throw new Error(`${role}: native FINAL identity or source differs from its owner`);
-  if (!Array.isArray(result.observedToolCalls) || result.observedToolCalls.some(name => typeof name !== "string")) throw new Error(`${role}: native observed tool calls are missing`);
+  requireNativeIdentity(result, { runtime: "codex", role, workerId: helper.workerId,
+    "completion.status": "completed", "completion.sessionId": report.completion.sessionId, "completion.turnId": report.completion.turnId,
+    "source.head": report.source.head, "source.diffSha256": report.source.diffSha256, "source.treeSha256": report.source.treeSha256 });
   if (helper.workerId !== report.completion.sessionId) throw new Error(`${role}: native owner is not the managed App Server thread`);
   const runtime = await runtimeRead(helper.workerId, report.completion.turnId);
   if (!runtime.cwd || realpathSync(runtime.cwd) !== realpathSync(helper.worktree)) throw new Error(`${role}: observed native turn belongs to another worktree`);
@@ -202,6 +222,7 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
     graphCalls: usedGraphCalls, ...(reviewPass ? { reviewPass } : {}), findings: result.findings,
     ...(result.questions ? { questions: result.questions } : {}), ...(reviewWarnings.length ? { reviewWarnings } : {}) };
   const unlock = await acquireLedgerLock(orchDir);
+  const created = [];
   try {
     const ledger = readHelpers(orchDir);
     const current = ledger[helperName];
@@ -213,23 +234,33 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
     if (current.runtimeEvidence && current.runtimeEvidence.path !== path.join(realpathSync(path.dirname(runtimeFile)), path.basename(runtimeFile))) {
       throw new Error(`${role}: native runtime evidence already belongs to another receipt`);
     }
-    const runtimeEvidence = publishObject(runtimeFile, runtime, current.runtimeEvidence);
+    const runtimeEvidence = publishObject(runtimeFile, runtime, current.runtimeEvidence, created);
     const complete = { ...receipt, runtimeEvidence };
-    const reviewReceipt = publishObject(outFile, complete);
+    const reviewReceipt = publishObject(outFile, complete, current.reviewReceipt, created);
     if (!current.runtimeEvidence || !current.reviewReceipt) {
       current.runtimeEvidence = runtimeEvidence;
       current.reviewReceipt = reviewReceipt;
       writeHelpers(orchDir, ledger);
     }
     return complete;
+  } catch (error) {
+    // Preserve prior immutable files and undo only this attempt's writes while holding the owner's lock.
+    for (const file of created) rmSync(file, { force: true });
+    throw error;
   } finally { unlock(); }
 }
 
 /** A retry may finish interrupted publication only with the identical saved object. */
-function publishObject(file, value, expected) {
-  if (!existsSync(file)) writeAtomic(file, value, { exclusive: true });
-  const evidence = readEvidence(file);
-  if (!isDeepStrictEqual(evidenceObject(evidence), value) || (expected && !isDeepStrictEqual(expected, evidence.fingerprint))) {
+function publishObject(file, value, expected, created) {
+  if (!isDeepStrictEqual(value, JSON.parse(JSON.stringify(value)))) {
+    throw new Error(`${file}: native evidence must round-trip through JSON`);
+  }
+  if (!expected && !existsSync(file)) {
+    writeAtomic(file, value, { exclusive: true });
+    created.push(file);
+  }
+  const evidence = readEvidence(file, expected);
+  if (!isDeepStrictEqual(evidenceObject(evidence), value)) {
     throw new Error(`${file}: existing native evidence differs`);
   }
   return evidence.fingerprint;
@@ -263,22 +294,63 @@ export function publicationReviewProblems(worktree, receipts, source, { base, re
   const admissions = branchReviewPasses(worktree);
   if (!admissions.length) {
     // Existing branch receipts remain valid while teams migrate to pass recording.
-    return reviewReceiptProblems(receipts, source, { reusableRoles, worktree }).problems;
+    const { problems } = reviewReceiptProblems(receipts, source, { reusableRoles, worktree });
+    return problems.length ? [...problems, "Supply receipts from the existing review, or complete the branch's first code review team pass"] : [];
   }
+  const problems = [];
   for (const pass of admissions.toReversed()) {
-    if (!pass.team || pass.followUp) continue;
+    const label = `Review pass ${pass.number} (attempt ${pass.attempt})`;
+    if (!pass.team || pass.followUp) {
+      problems.push(`${label}: ${pass.followUp ? "a reviewer follow-up" : "an individual review"} cannot supply team evidence; recover the original team record and receipts`);
+      continue;
+    }
     const members = receipts.filter(receipt => receipt.reviewPass === pass.file);
-    if (!members.length) continue;
+    const issues = [];
     try {
+      if (!reviewedHeadInHistory(worktree, pass.source.head, source.head)) {
+        issues.push(`reviewed head ${pass.source.head} is outside the current branch history; recover the reviewed branch or record why its history changed`);
+      }
       if (!pass.base || !base || git(worktree, ["merge-base", pass.base, base]) !== pass.base ||
-          git(worktree, ["merge-base", base, pass.source.head]) !== git(worktree, ["merge-base", pass.base, pass.source.head]) ||
-          git(worktree, ["merge-base", pass.source.head, source.head]) !== pass.source.head) continue;
-      if (members.some(member => !reviewMemberRecorded(pass, member.role, member.helperName ?? member.requestId))) continue;
-      const verified = reviewReceiptProblems(members, pass.source, { worktree, roles: pass.roles, historical: true });
-      if (!verified.problems.length) return [];
-    } catch { /* The next candidate pass may still prove the branch review. */ }
+          git(worktree, ["merge-base", base, pass.source.head]) !== git(worktree, ["merge-base", pass.base, pass.source.head])) {
+        issues.push("the recorded base is missing or the comparison changed; restore the reviewed comparison");
+      }
+    } catch (error) {
+      issues.push(`could not check the reviewed head and base: ${error.message}; restore the reviewed refs`);
+    }
+    const verified = reviewReceiptProblems(members, pass.source ?? {}, { worktree, roles: pass.roles, historical: true });
+    for (const detail of verified.problems) {
+      const role = pass.roles.find(name => detail.startsWith(`${name}:`));
+      if (!role || members.some(member => member.role === role)) {
+        issues.push(`${detail}; supply the original verified receipt for this pass`);
+      } else if (pass.completedRoles && !pass.completedRoles.includes(role)) {
+        issues.push(`${role}: reviewer did not complete; inspect the review launch result and record the gap`);
+      } else {
+        issues.push(`${role}: no usable receipt was supplied; capture it from the saved FINAL or launcher result`);
+      }
+    }
+    for (const member of members) {
+      try {
+        if (!reviewMemberRecorded(pass, member.role, member.helperName ?? member.requestId)) {
+          issues.push(`${member.role}: receipt owner does not match this launch; supply the original launcher's receipt`);
+        }
+      } catch (error) {
+        issues.push(`${member.role}: could not read the launch owner: ${error.message}; recover the original launch record`);
+      }
+    }
+    if (!issues.length) return [];
+    problems.push(...issues.map(issue => `${label}: ${issue}`));
   }
-  return ["Complete one code review team pass before opening the pull request"];
+  return problems;
+}
+
+function reviewedHeadInHistory(worktree, reviewedHead, currentHead) {
+  try {
+    git(worktree, ["merge-base", "--is-ancestor", reviewedHead, currentHead]);
+    return true;
+  } catch (error) {
+    if (error.status === 1) return false;
+    throw error;
+  }
 }
 
 /** Report missing or unreadable team evidence as a publication warning. */
@@ -355,8 +427,9 @@ export function reviewReceiptProblems(receipts, source, { reusableRoles = new Se
 }
 
 /** Describe the scope of a verified review after the worktree changes. */
-export function reviewCoverageWarning(receipt) {
-  return `${receipt.role}: review covers tree ${receipt.source.treeSha256}; changes since are outside this receipt`;
+export function reviewCoverageWarning(receipt, { branchPass = false } = {}) {
+  return `${receipt.role}: review covers tree ${receipt.source.treeSha256}; changes since are outside this receipt`
+    + (branchPass ? "; later changes on this branch do not need another pass" : "");
 }
 
 /**

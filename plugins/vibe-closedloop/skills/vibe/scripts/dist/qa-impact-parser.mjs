@@ -1108,12 +1108,52 @@ function commentlessEvaluatedAst(file, source) {
     result.dispose();
   }
 }
-function hasObjectLiteralMember(file, source, member) {
-  const kind = scriptKind(file);
-  if (kind === null || !source.includes(member)) return false;
-  const tree = ts8.createSourceFile(file, source, ts8.ScriptTarget.Latest, true, kind);
-  const diagnostics = tree.parseDiagnostics ?? [];
-  if (diagnostics.length > 0) return false;
+function exportedTypeProperties(file, source) {
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return [];
+  return tree.statements.flatMap((node) => {
+    if (!ts8.isInterfaceDeclaration(node) && !ts8.isTypeAliasDeclaration(node) || !node.modifiers?.some((modifier) => modifier.kind === ts8.SyntaxKind.ExportKeyword)) return [];
+    const members = ts8.isInterfaceDeclaration(node) ? node.members : ts8.isTypeLiteralNode(node.type) ? node.type.members : [];
+    const properties = members.filter(ts8.isPropertySignature).flatMap(({ name }) => ts8.isIdentifier(name) || ts8.isStringLiteral(name) ? [name.text] : []);
+    const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
+    return [{ type: node.name.text, properties, line }];
+  });
+}
+function hasParameterOfType(file, source, type) {
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return false;
+  const names = /* @__PURE__ */ new Set([type]);
+  for (const node of tree.statements) {
+    if (!ts8.isImportDeclaration(node)) continue;
+    const bindings = node.importClause?.namedBindings;
+    if (!bindings || !ts8.isNamedImports(bindings)) continue;
+    for (const specifier of bindings.elements) {
+      if (specifier.propertyName?.text === type) names.add(specifier.name.text);
+    }
+  }
+  function references(node) {
+    if (ts8.isTypeReferenceNode(node)) {
+      const name = ts8.isQualifiedName(node.typeName) ? node.typeName.right : node.typeName;
+      if (names.has(name.text)) return true;
+    }
+    return ts8.forEachChild(node, references);
+  }
+  function visit(node) {
+    if (ts8.isParameter(node) && node.type && ts8.isFunctionLike(node.parent) && references(node.type)) return true;
+    return ts8.forEachChild(node, visit);
+  }
+  return Boolean(visit(tree));
+}
+function hasTypeMemberProducer(file, source, member) {
+  if (!source.includes(member)) return false;
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return false;
+  const alias = new RegExp(`\\b[aA][sS]\\s+(?:"${member}"|${member})(?=\\s*(?:,|$))`);
+  const selectsAlias = (text) => {
+    if (!/\bselect\b/i.test(text)) return false;
+    const code = text.replace(/'(?:''|[^'])*'|--[^\n]*|\/\*[\s\S]*?\*\//g, " ");
+    return [...code.matchAll(/\bselect\b((?:(?!\bfrom\b)[^;])*)/gi)].some((match) => alias.test(match[1] ?? ""));
+  };
   function isAssignmentPattern(object) {
     let current = object;
     while (ts8.isParenthesizedExpression(current.parent) || ts8.isArrayLiteralExpression(current.parent) || ts8.isPropertyAssignment(current.parent) || ts8.isObjectLiteralExpression(current.parent) || ts8.isSpreadAssignment(current.parent) || ts8.isSpreadElement(current.parent)) current = current.parent;
@@ -1122,6 +1162,8 @@ function hasObjectLiteralMember(file, source, member) {
   }
   function visit(node) {
     if (ts8.isObjectLiteralExpression(node) && !isAssignmentPattern(node) && node.properties.some((property) => (ts8.isPropertyAssignment(property) || ts8.isShorthandPropertyAssignment(property)) && (ts8.isIdentifier(property.name) || ts8.isStringLiteral(property.name)) && property.name.text === member)) return true;
+    if (ts8.isStringLiteralLike(node) && selectsAlias(node.text)) return true;
+    if (ts8.isTemplateExpression(node) && selectsAlias([node.head.text, ...node.templateSpans.map(({ literal }) => literal.text)].join(" "))) return true;
     return ts8.forEachChild(node, visit);
   }
   return Boolean(visit(tree));
@@ -1720,8 +1762,10 @@ export {
   commentlessEvaluatedAst,
   expectArgumentSpan,
   exportedStoryRenderer,
+  exportedTypeProperties,
   fixedTestWaits,
-  hasObjectLiteralMember,
+  hasParameterOfType,
+  hasTypeMemberProducer,
   literalTextSpans,
   moduleExportReturnsOnlyNull,
   moduleNamedImport,

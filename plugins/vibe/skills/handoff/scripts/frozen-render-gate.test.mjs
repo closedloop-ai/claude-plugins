@@ -17,8 +17,6 @@ import { bindProviderInProcess, git, makeHome } from "../../vibe/scripts/test-fi
 const fixture = bindProviderInProcess(after);
 const GATE = path.join(path.dirname(fileURLToPath(import.meta.url)), "frozen-render-gate.mjs");
 
-const UNBOUND_REFUSAL = "no vibe provider layout is bound; selection cannot be computed; on a heavy host with no session record, "
-  + "pass the lead's binding with --lead-provider '<provider.mjs show JSON>'";
 const FIRST = "apps/storybook/stories/first.stories.tsx";
 const SECOND = "apps/storybook/stories/second.stories.tsx";
 const COMPONENT = "packages/design-system/components/first.tsx";
@@ -358,11 +356,11 @@ test("a story selected only through a session local fix is left out, as the inve
 
 test("with no provider layout bound the gate refuses with exit 2 instead of passing an empty selection", async () => {
   const result = await frozenGate({ repo: "/repo", base: "abc", out: "/out", changeLog: "/log" }, {
-    layout: () => ({}), record: () => null, select: () => { throw new Error("selection must not run"); },
+    layout: () => ({ problem: "no session record", fix: "Register the worktree." }),
+    record: () => null, select: () => { throw new Error("selection must not run"); },
   });
-  assert.deepEqual(result, { exitCode: GateExit.Error, line: `FROZEN ERROR ${UNBOUND_REFUSAL}` });
-  const unbound = await frozenGate({ repo: "/repo", base: "abc", out: "/out", changeLog: "/log" }, { layout: () => undefined, select: () => [] });
-  assert.equal(unbound.exitCode, GateExit.Error);
+  assert.equal(result.exitCode, GateExit.Error);
+  assert.match(result.line, /^FROZEN ERROR no vibe provider layout is bound; selection cannot be computed; no session record/);
 });
 
 test("standalone frozen rendering reads the slots of the current chat's bound program", t => {

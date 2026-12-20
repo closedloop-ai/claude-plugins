@@ -46,7 +46,7 @@ import { fileURLToPath } from "node:url";
 import { chromiumLauncher, frozenInputs, FrozenSlotBusy, prepareBase, renderOptions, runOwnedFrozenComparison, selectFrozenStoryFiles } from "./frozen-render.mjs";
 import { localFixPaths } from "./local-fix-paths.mjs";
 import { frozenStoryMoves } from "./frozen-story-moves.mjs";
-import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
+import { frozenLayout } from "../../vibe/scripts/area-paths.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { freshness } from "../../vibe/scripts/freshness.mjs";
@@ -57,7 +57,7 @@ const { parseLeadBinding, useLeadBinding, useProofBinding, useSessionWorktree } 
 export const GateExit = Object.freeze({ Pass: 0, Block: 1, Error: 2 });
 const USAGE = "Usage: frozen-render-gate.mjs --repo <worktree> [--base <pinned SHA>] [render options] [--base-broken <story ID> --base-broken-reason <evidence>] "
   + "[--export-remote-selection | --remote-selection <export JSON> --lead-provider <binding JSON> --emit-remote-result | --remote-result <file>]";
-const UNBOUND = "no vibe provider layout is bound; selection cannot be computed; on a heavy host with no session record, pass the lead's binding with --lead-provider '<provider.mjs show JSON>'";
+const layoutError = ({ problem, fix }) => gateError(`no vibe provider layout is bound; selection cannot be computed; ${problem}. ${fix}`);
 const REMOTE_RESULT_PREFIX = "FROZEN-REMOTE-RESULT";
 const WHITESPACE_RUN = /\s+/g;
 const SETUP_CTL = fileURLToPath(new URL("../../vibe/scripts/setup-ctl.mjs", import.meta.url));
@@ -71,11 +71,12 @@ const BOOTSTRAP_OK = "OK";
 export async function frozenGate({ repo, base, baseDir, out, changeLog, onVerdict = () => {}, emitRemoteResult = false,
   remoteSelection, host = os.hostname(), ...render }, {
   select = selectFrozenStoryFiles, moves = frozenStoryMoves, compare = runOwnedFrozenComparison, inputsOf = frozenInputs, launch = () => chromiumLauncher(repo),
-  prepare = prepareBase, bootstrap = bootstrapWorktree, removeWorktree = detachWorktree, record = readSessionRecord, layout = repositoryLayout,
+  prepare = prepareBase, bootstrap = bootstrapWorktree, removeWorktree = detachWorktree, record = readSessionRecord, layout = frozenLayout,
 } = {}) {
   // Without the provider's layout, import aliases, the Storybook preview and render manifests are unknown, so an
   // empty selection would be a false pass.
-  if (Object.keys(layout() ?? {}).length === 0) return gateError(UNBOUND);
+  const available = layout(repo);
+  if (!available.value) return layoutError(available);
   const dependencies = { select, moves, compare, inputsOf, launch, prepare, bootstrap, removeWorktree, record };
   const args = { repo, base, baseDir, out, changeLog, onVerdict, render, remoteSelection, keepLine: emitRemoteResult };
   if (!emitRemoteResult) return selectAndCompare(args, dependencies);
@@ -307,13 +308,16 @@ async function main(argv, onVerdict) {
   const request = values["remote-selection"] === undefined ? null : JSON.parse(values["remote-selection"]);
   if (values["export-remote-selection"]) {
     if (values["remote-result"] || values["emit-remote-result"] || request || values["lead-provider"]) throw new Error(USAGE);
-    if (Object.keys(repositoryLayout() ?? {}).length === 0) return gateError(UNBOUND);
+    const available = frozenLayout(repo);
+    if (!available.value) return layoutError(available);
     const identity = exportProofSession(repo);
     const base = frozenComparisonBase(repo, values.base);
     return { exitCode: GateExit.Pass, line: JSON.stringify({ identity, base, storyFiles: selectionFor(base).storyFiles }) };
   }
   if (values["remote-result"] !== undefined) {
     if (values["emit-remote-result"] || request || values["lead-provider"] !== undefined) throw new Error(USAGE);
+    const available = frozenLayout(repo);
+    if (!available.value) return layoutError(available);
     const base = frozenComparisonBase(repo, values.base);
     const expected = selectionFor(base);
     const result = acceptRemoteResult({ repo, changeLog, result: JSON.parse(readFileSync(values["remote-result"], "utf8")),

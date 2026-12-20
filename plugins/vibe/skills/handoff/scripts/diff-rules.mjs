@@ -29,11 +29,11 @@ import { checkRetiredTestDeletions } from "./retirement-evidence.mjs";
 import { checkFlagRetirement } from "./flag-retirement.mjs";
 import { routeSpecs } from "./route-specs.mjs";
 import { escapeRegExp, SOURCE_FILE } from "./source-imports.mjs";
-import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
+import { frozenLayout } from "../../vibe/scripts/area-paths.mjs";
 import { checkTouchLeadCoverage, surfaceFixProblems } from "./surface-fix-evidence.mjs";
 import { checkSourceLineCeiling } from "./source-line-ceiling.mjs";
 import { isGeneratedFile } from "./generated-files.mjs";
-import { frozenAffectedStoryFiles, frozenInputs } from "./frozen-render.mjs";
+import { frozenAffectedStoryFiles } from "./frozen-render.mjs";
 import { DEEPEN_STEPS, exactReplacedMoves, gitRepo, lines } from "./diff-rules-repo.mjs";
 import { checkStorybookRules, isStorySupportFile, readStorybookRules, storybookRuleTests } from "./storybook-rules.mjs";
 import { isUnversionedStory, storyExportNames, storyMetaTitle } from "./storybook-taxonomy.mjs";
@@ -601,12 +601,13 @@ function checkFrozenRenders(files, repo, logLines, add, warn) {
   if (stories.length === 0) {
     return;
   }
-  if (Object.keys(repositoryLayout() ?? {}).length === 0) {
-    add("frozen-render", stories[0], 1, "no vibe provider layout is bound; selection cannot be computed", "bind the session's vibe provider, then run the inventory again");
+  const { value: layout, problem, fix } = repo.frozenLayout;
+  if (!layout) {
+    add("frozen-render", null, null, `frozen selection cannot be computed: ${problem}`, fix);
     return;
   }
   const affected = frozenAffectedStoryFiles({ changed: [...files, ...(repo.frozenBinaryChanges ?? [])], stories, baseFiles: repo.baseFiles, headFiles: new Set(repo.headFiles),
-    baseText: repo.base, headText: repo.head, baseBlobs: repo.baseBlobs, warn });
+    baseText: repo.base, headText: repo.head, baseBlobs: repo.baseBlobs, warn, layout });
   // Only the shipped driver's line counts; a hand-rolled capture skipped real play completion.
   // It counts story files, as `affected` does; their stories follow in parentheses. It names the
   // rendered states and their dependency inputs. Unrelated branch changes do not invalidate that evidence.
@@ -896,7 +897,7 @@ export function runDiffRules({ worktree, base, changeLog, exclude = new Set(), i
   reportStep("read diff rule inputs");
   const repo = gitRepo(worktree, base, isFrozenStory, storyReplacements,
     compileDiffRules(providerDataOr(binding, "recipes", "diffRules", null), binding), sessionInternalIds(worktree, log),
-    repositoryLayout(binding).storyGroupOrder ?? null);
+    frozenLayout(worktree, { binding }));
   repo.frozenStoryMoves = frozenStoryMoves;
   // Binary patches have no ---/+++ lines. Read their paths from the same name-status format the render CLI uses.
   if (/^Binary files .* differ$/m.test(diff)) {

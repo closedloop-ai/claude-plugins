@@ -28,7 +28,6 @@ import { SETTLED_BY_ORCHESTRATOR } from "./settlement-test-fixture.mjs";
 const AREAS = repositoryAreas(PROVIDER_BINDING);
 
 const { sourceIdentity, committedSourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
-
 // The PR evidence rules of the repository the ClosedLoop provider serves.
 // In-process checks resolve the session's binding through this conversation, bound like the repository they model.
 bindProviderInProcess(after);
@@ -154,7 +153,7 @@ const PRS = [
   { number: 8999, title: "unrelated", headRefName: "d", files: ["x.ts"] },
 ];
 const COMPLETE_BODY = [
-  `Overlaps #8900 and #8938. New 409 at ${ROUTE}:2.`,
+  `New 409 at ${ROUTE}:2.`,
   `Flipped ${TEST}:2, removed ${TEST}:2, deleted packages/api/src/old.test.ts.`,
   "Changed LinkKind, removed LINK_LIMIT.",
   "Say why POST vs DELETE in the PR. POST carries the edge.",
@@ -290,13 +289,12 @@ test("the body gate refuses missing facts, uncited lines and a stacked base with
   const s = session(t);
   assert.deepEqual(facts(s, { body: COMPLETE_BODY }).prBodyProblems, []);
   const empty = facts(s, { body: "Summary only." }).prBodyProblems.join("\n");
-  for (const missing of ["#8900", "#8938", `${TEST}:2`, "old.test.ts", "LinkKind", "LINK_LIMIT", "409", "POST vs DELETE"]) {
+  for (const missing of [`${TEST}:2`, "old.test.ts", "LinkKind", "LINK_LIMIT", "409", "POST vs DELETE"]) {
     assert.ok(empty.includes(missing), missing);
   }
   assert.match(facts(s, { body: `${COMPLETE_BODY}\nSee ${ROUTE}:1.` }).prBodyProblems.join(), /route.ts:1 is not a changed line/);
   assert.match(facts(s, { body: COMPLETE_BODY, prBase: "vibe/dependency" }).prBodyProblems.join(), /add verbatim/);
   assert.deepEqual(facts(s, { body: `${COMPLETE_BODY}\n${STACKED_BASE_STATEMENT}`, prBase: "vibe/dependency" }).prBodyProblems, []);
-  assert.match(facts(s, { body: COMPLETE_BODY, prs: null }).prBodyProblems.join(), /could not be read/);
   const local = facts(s, { body: `${COMPLETE_BODY}\n![after](/Users/x/file.png)\nLog in ~/foo\nPlan: .closedloop-ai/vibe-plans/r1.md` }).prBodyProblems;
   assert.deepEqual(local.map((problem) => problem.replace(/:.*/, "")), ["body line 5", "body line 6", "body line 7"]);
   assert.ok(local.every((problem) => !problem.includes("/Users/x") && !problem.includes("~/foo")), "never echoes the path");
@@ -392,7 +390,9 @@ test("the inventory reports the facts and gates only the pull-request phase", (t
     targetedInventory: { ...SELECTED.targetedInventory, commit },
     testRuns: SELECTED.testRuns.map(run => ({ ...run, commit })) };
   const prs = s.file("prs.json", PRS);
-  const ticket = s.file("ticket.md", "Say why POST vs DELETE in the PR.\n");
+  const ticketText = "Say why POST vs DELETE in the PR.\nOverlap: #8900\nOverlap: #8938\n";
+  writeFileSync(sessionChangeLog(s.wt).file, ticketText);
+  const ticket = s.file("ticket.md", ticketText);
   const handoff = runNode(INVENTORY, ["--worktree", s.wt, "--phase", "handoff", "--ticket", ticket], s.home);
   assert.equal(handoff.json.serverOnly, true);
   assert.equal(handoff.json.overlap, null);
