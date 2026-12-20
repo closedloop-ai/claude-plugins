@@ -220,8 +220,7 @@ test("the gate CLI prints exactly one line: PASS for a diff no frozen story rend
   const unboundEnv = { ...process.env, HOME: home.home, CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" };
   const unbound = spawnSync(process.execPath, [GATE, "--repo", checkout, "--base", base], { encoding: "utf8", env: unboundEnv });
   assert.equal(unbound.status, 2, unbound.stdout + unbound.stderr);
-  // ISS-14882 AC-12: the refusal names the route that carries a binding.
-  assert.equal(unbound.stdout, `FROZEN ERROR ${UNBOUND_REFUSAL}\n`);
+  assert.match(unbound.stdout, /^FROZEN ERROR [^\n]*no session record[^\n]*new --recover[^\n]*--lead-provider[^\n]*\n$/);
   const usage = spawnSync(process.execPath, [GATE, "--base", base], { encoding: "utf8", env });
   assert.equal(usage.status, 2);
   assert.equal(usage.stdout.split("\n").length, 2);

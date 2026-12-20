@@ -158,6 +158,7 @@ const COMPLETE_BODY = [
   "Changed LinkKind, removed LINK_LIMIT.",
   "Say why POST vs DELETE in the PR. POST carries the edge.",
 ].join("\n");
+const TICKET_TEXT = "Say why POST vs DELETE in the PR.\nOverlap: #8900\nOverlap: #8938\n";
 
 function session(t) {
   const fixture = makeHome("pr-facts-");
@@ -170,6 +171,7 @@ function session(t) {
   assert.equal(created.status, 0, created.stderr);
   const wt = created.json.session.worktree;
   seedAlignedDecisionTable(wt);
+  writeFileSync(sessionChangeLog(wt).file, TICKET_TEXT);
   const write = (file, content) => writeFileSync(path.join(wt, file), content);
   write(ROUTE, "export async function POST() {\n  return Response.json({ error: \"managed\" }, { status: 409 });\n}\n");
   write("packages/api/src/types/links.ts", "export type LinkKind = \"a\" | \"b\";\n");
@@ -186,7 +188,7 @@ function session(t) {
 
 function facts({ wt, base }, extra = {}) {
   const include = new Set([ROUTE, "packages/api/src/types/links.ts", TEST, "packages/api/src/service.ts", "packages/api/src/old.test.ts"]);
-  return pullRequestFacts({ worktree: wt, base, include, prs: PRS, ownBranch: "vibe/links", ticketText: "Say why POST vs DELETE in the PR.", ...extra });
+  return pullRequestFacts({ worktree: wt, base, include, prs: PRS, ownBranch: "vibe/links", ticketText: TICKET_TEXT, ...extra });
 }
 
 test("ISS-16112 AC2 PR facts name an unreadable workflow and still check its readable sibling", (t) => {
@@ -390,9 +392,7 @@ test("the inventory reports the facts and gates only the pull-request phase", (t
     targetedInventory: { ...SELECTED.targetedInventory, commit },
     testRuns: SELECTED.testRuns.map(run => ({ ...run, commit })) };
   const prs = s.file("prs.json", PRS);
-  const ticketText = "Say why POST vs DELETE in the PR.\nOverlap: #8900\nOverlap: #8938\n";
-  writeFileSync(sessionChangeLog(s.wt).file, ticketText);
-  const ticket = s.file("ticket.md", ticketText);
+  const ticket = s.file("ticket.md", TICKET_TEXT);
   const handoff = runNode(INVENTORY, ["--worktree", s.wt, "--phase", "handoff", "--ticket", ticket], s.home);
   assert.equal(handoff.json.serverOnly, true);
   assert.equal(handoff.json.overlap, null);

@@ -34,6 +34,9 @@ test("frozen render and lane evidence recover the installed repository recipe an
   git(checkout, ["switch", "--quiet", "-c", "vibe/petal"], fixture.home);
   const root = copyVibe(fixture.root);
   cpSync(new URL("../../vibe/scripts/dist", import.meta.url), path.join(root, "skills/vibe/scripts/dist"), { recursive: true });
+  const modelPolicy = path.join(root, "evals/codex/model-policy.json");
+  mkdirSync(path.dirname(modelPolicy), { recursive: true });
+  cpSync(new URL("../../../evals/codex/model-policy.json", import.meta.url), modelPolicy);
   for (const file of [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"]) {
     const manifest = path.join(root, file);
     writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, "utf8")), name: "vibe" }));
