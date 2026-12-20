@@ -104,8 +104,9 @@ test('AC-6 runs selected integration files with the pinned setup and without the
   const unrestricted = `pg_virtualenv bash -c '${command}; ${verdict}'`;
   for (const lane of [{ name: 'free-form', command: unrestricted },
     { ...request.lanes[0], command: unrestricted }]) {
-    assert.throws(() => validateValidationRequest({ ...request, lanes: [lane] }),
-      /Lane free-form command is not a documented check entry point without shell control/);
+    assert.throws(() => validateValidationRequest({ ...request, lanes: [lane] }), {
+      message: `Lane ${lane.name} command is not a documented check entry point without shell control: ${lane.command}`,
+    });
   }
   assert.doesNotThrow(() => validateValidationRequest(request));
   writeFileSync(path.join(worktree, script), 'exit 96\n');
