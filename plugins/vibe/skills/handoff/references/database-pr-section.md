@@ -1,9 +1,9 @@
-# Database change PR body section
+# Database change record
 
 Copy this section into a database PR. Replace each placeholder with the
 reviewed evidence and use links or artifact IDs the intended reviewers can
 access. Include the current status of open findings and keep private paths
-and session records out of the PR body.
+in the session and ticket.
 
 ```markdown
 ## Database change

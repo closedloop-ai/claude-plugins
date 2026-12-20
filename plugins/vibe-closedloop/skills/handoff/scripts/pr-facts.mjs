@@ -25,7 +25,7 @@ import { pointerProblems } from "../../vibe/scripts/publishable-text.mjs";
 import { playVerdictProblems } from "../../vibe/scripts/story-play-verdict.mjs";
 import { GENERIC_AREAS, isUiFile, sessionAreas } from "../../vibe/scripts/area-paths.mjs";
 import { isDesktopE2eLane, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, readRecords } from "../../vibe/scripts/pre-pr-lanes.mjs";
-import { verifiedCredentialLimitation, engineeringBodyProblems } from "../../vibe/scripts/engineering-limitation.mjs";
+import { verifiedCredentialLimitation } from "../../vibe/scripts/engineering-limitation.mjs";
 import { readRetiredTests, wholeRetiredTestPaths } from "../../vibe/scripts/retired-tests.mjs";
 import { isE2ePath, isTestFile, TEST_SPEC_PATTERN } from "../../vibe/scripts/test-files.mjs";
 import { boundProbeCommit, requiredContainerIdentity, specExecutionLimitation, tierEvidenceProblems } from "./e2e-tier.mjs";
@@ -34,7 +34,7 @@ import { settlementSources } from "./ruling-evidence.mjs";
 import { settlementProblems } from "./rulings-check.mjs";
 import { currentPrTreeFacts, prBodyClaimProblems } from "./pr-body-claims.mjs";
 import { surfaceFixProblems } from "./surface-fix-evidence.mjs";
-import { visibleMarkdownLines } from "./criteria-list.mjs";
+import { sessionChangeLog } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { readTemplate, templateHeadingProblems } from "./pr-template.mjs";
 import { GRAPH_CHANGE_SELECTOR, GRAPH_SELECTOR, prEvidenceShapeProblems, readTestSelection, TEST_SELECTORS, treeEquivalentCarryShapeProblems, laneReportShapeProblems } from "./pr-evidence-schema.mjs";
 import { bundleBuildEvidenceProblem, vibeWorkerBundleImpact } from "./vibe-worker-bundle-impact.mjs";
@@ -70,7 +70,6 @@ const ASK = /[^.!?\n]*\b(?:say|state|explain|decide|justify)\b[^.!?\n]*\bin\s+th
 const CITATION = /(?<![\w/.-])((?:[\w@.-]+\/)*[\w@.-]+\.[A-Za-z]{1,5}):(\d+)\b/g;
 const PR_NUMBER = /#(\d{3,6})\b/g;
 export { assertionChanges, parseDiff };
-export const KNOWN_MAIN_FAILURES = "Known main failures";
 const CI_CHECK_PATH = /^(?:\.github\/(?:workflows|actions)\/|scripts\/)|(?:^|\/)(?:package\.json|turbo\.json|biome\.jsonc?)$|(?:^|\/)(?:lint|checks?|gates?)\//;
 export const GENERIC_PR_RULES = Object.freeze({ e2eOwners: null, desktopSpecs: null, laneReport: null, refusalPaths: [], workspaceAliases: [] });
 
@@ -378,12 +377,6 @@ function verifiedLaneCarry(run, commit, worktree, recomputed) {
   catch { return false; }
 }
 
-/** Copy-ready test-plan rows with the verified committed changes and selection. */
-export function laneCarryTestPlan(carried) {
-  return carried.map(({ lane, fromTree, toTree, files, digest, selection }) =>
-    `Carried ${lane} from tree ${fromTree} to ${toTree}. Diff ${digest} (${files.join(", ")}). Selected lanes: ${selection.lanes.join(", ") || "none"}. Selected tests and E2E specs: ${selection.tests.join(", ") || "none"}.`);
-}
-
 /** Require each selected lane or its explicitly verified follow-up disposition. */
 export function evidenceProblems(runsFile, changed, commit, worktree, rulingId = null, kinds) {
   if (!Array.isArray(runsFile?.touchFlows) || (runsFile.touchFlows.length === 0 && !runsFile.touchFlowsReason)) {
@@ -413,23 +406,15 @@ export function evidenceProblems(runsFile, changed, commit, worktree, rulingId =
 /** What a drafted body gets wrong against the facts. */
 export function bodyProblems(body, facts, files, prBase, template = "", runsFile = null, planPrefix = null, defaultBase = FALLBACK_BRANCH) {
   const flat = body.replace(/\s+/g, " ");
-  const moves = (facts.frozenStoryMoves ?? []).flatMap((move) => move.disclosures);
-  const disclosures = new Set(facts.pathCitations?.length || moves.length || facts.laneCarryTestPlan?.length ? visibleMarkdownLines(body).map(line => line.replace(/^- /, "")) : []);
   const byPath = new Map(files.map((file) => [file.path, file]));
   const changedLine = (file, line) => file.hunks.some((hunk) => hunk.added.some((entry) => entry.line === line)
     || (hunk.newCount === 0 && (line === hunk.newStart || line === hunk.newStart + 1)));
   const mentioned = new Set([...body.matchAll(PR_NUMBER)].map((match) => Number(match[1])));
   return [
-    ...(facts.pathCitations ?? []).filter(entry => !disclosures.has(entry.disclosure)).map(entry => "PR body must include: " + entry.disclosure),
-    // Each moved or retired frozen story ID, with the ticket criterion that authorized it (frozen-story-moves.mjs).
-    ...(facts.laneCarryTestPlan ?? []).filter(line => !disclosures.has(line)).map(line => "PR test plan should include: " + line),
-    ...moves.filter((line) => !disclosures.has(line)).map((line) => "PR body must include: " + line),
     ...[...body.matchAll(CITATION)].flatMap(([cited, file, line]) => (byPath.has(file) && byPath.get(file).status !== "D" && changedLine(byPath.get(file), Number(line))
       ? [] : [`${cited} is not a changed line of the diff`])),
     ...(facts.overlap === null ? ["open pull requests could not be read, so overlap is unchecked"] : facts.overlap
       .filter((pr) => !mentioned.has(pr.number)).map((pr) => `overlap with open #${pr.number} is not stated`)),
-    ...(facts.overlapUnavailable ?? []).filter(({ number, reason }) => !body.includes(`Overlap unavailable: #${number} (${reason})`))
-      .map(({ number, reason }) => `Overlap unavailable: #${number} (${reason}) must be stated; no overlap conclusion is possible`),
     ...facts.assertionChanges.map((change) => (change.line ? `${change.path}:${change.line}` : change.path))
       .filter((cite) => !body.includes(cite)).map((cite) => `assertion change ${cite} is not listed`),
     ...facts.contractChanges.filter((change) => !body.includes(change.name)).map((change) => `${change.kind} export ${change.name} is not listed`),
@@ -439,7 +424,6 @@ export function bodyProblems(body, facts, files, prBase, template = "", runsFile
     ...(prBase !== defaultBase && !flat.includes(STACKED_BASE_STATEMENT) ? [`base is ${prBase}; add verbatim: ${STACKED_BASE_STATEMENT}`] : []),
     ...pointerProblems(body, planPrefix).map(({ line, kind }) => `body line ${line}: ${kind}`),
     ...prBodyClaimProblems(body, runsFile, facts.tree),
-    ...engineeringBodyProblems(body, [runsFile?.runs, runsFile?.testRuns].flatMap(rows => Array.isArray(rows) ? rows : [])),
     ...templateHeadingProblems(body, template),
   ];
 }
@@ -455,6 +439,12 @@ function githubSessionRepository(worktree) {
   const repository = githubRepository(origin);
   if (!repository) throw new Error(`the worktree's origin remote (${origin ?? "none"}) is not a github.com repository, so its open pull requests cannot be listed`);
   return repository;
+}
+
+/** An open PR whose files could not be read allows no overlap conclusion, so the session change log records it. */
+export function overlapUnavailableProblems(unavailable, changeLog) {
+  return unavailable.filter(({ number, reason }) => !changeLog.includes(`Overlap unavailable: #${number} (${reason})`))
+    .map(({ number, reason }) => `record "Overlap unavailable: #${number} (${reason})" in the session change log; no overlap conclusion is possible`);
 }
 
 /** Every open PR of the session's repository with its complete file list. */
@@ -508,7 +498,7 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
       serverOnly: !changed.some((file) => isUiFile(file, areas)),
       requiredLanes: requiredLanes(changed, [], areas, kinds),
       bundleInputs,
-      ...(carry ? { laneCarry: carry.carried ?? [], laneCarryTestPlan: laneCarryTestPlan(carry.carried ?? []) } : {}),
+      ...(carry ? { laneCarry: carry.carried ?? [] } : {}),
       assertionChanges: assertionChanges(files, {
         readBase: (file) => committedFile(worktree, base, file).toString("utf8"),
         readHead: (file) => regularTestText(worktree, file),
@@ -527,7 +517,6 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
         ...settlementProblems(body, settlementSources(worktree)),
         ...bodyProblems(body, { ...facts, tree: currentPrTreeFacts(worktree, base, current.head) }, files, prBase, template ?? readTemplate(worktree, base), runs, sessionLocalPlanPrefix(worktree),
           defaultBranchName((...args) => git(worktree, args))),
-        ...(runs === undefined ? [] : knownMainFailureProblems(body, runs)),
         ...(/^\s*(?:[-*]\s+)?Fix surface:/m.test(body) ? surfaceFixProblems(body, files, {
           head: (file) => proofSourceAt(worktree, file), headFiles: readGitInventory(worktree, ["ls-files", "-z"]).trim().split("\0"),
           currentHead: () => current.head, receiptDir: git(worktree, ["rev-parse", "--absolute-git-dir"]), surfaceProofs: () => runs,
@@ -535,6 +524,8 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
       ] }),
       ...(runs === undefined ? {} : { prEvidenceProblems: [
         ...bindingProblems,
+        ...knownMainFailureProblems(runs),
+        ...overlapUnavailableProblems(facts.overlapUnavailable, existsSync(sessionChangeLog(worktree).file) ? readFileSync(sessionChangeLog(worktree).file, "utf8") : ""),
         ...(bundleProblem ? [bundleProblem] : []),
         ...prEvidenceValidationProblems(runs, testedCommit, { worktree, files, scopeBase: base, scopeInclude: include,
           scopeAuthority: SCOPED_CORPUS_AUTHORITY,
@@ -975,21 +966,11 @@ function acceptsEngineeringLimitation(run, evidence, worktree) {
     verifiedCredentialLimitation(run, evidence.source, readRecords(worktree), worktree));
 }
 
-/**
- * Every main-preexisting run is named in the body under Known main failures,
- * so the reviewer sees what the pull request did not cause.
- */
-export function knownMainFailureProblems(body, runsFile) {
-  const known = [...(runsFile?.runs ?? []), ...(runsFile?.testRuns ?? [])].filter((run) => run?.status === "main-preexisting");
-  if (known.length === 0) return [];
-  const section = /^(?:#{1,6}\s+|[-*]\s+)?(?:\*\*)?Known main failures(?:\*\*)?\s*:?[^\n]*\n?(?:[^]*?)(?=^#{1,6}\s|$(?![^]))/m.exec(body)?.[0] ?? "";
-  const names = (run) => [run.path, run.lane, run.command].filter((name) => typeof name === "string" && name.trim());
-  const listed = (name) => new RegExp(`(?:^|[^\\w.-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^\\w.-])`, "m").test(section);
-  return known.flatMap((run) => {
-    const name = run.path ?? run.lane ?? run.command;
-    if (!isMainPreexisting(run)) return [`${name}: record matching branch/main failure ids and assertions, then list the path or lane under "${KNOWN_MAIN_FAILURES}" with the main commit`];
-    return names(run).some(listed) ? [] : [`${name} fails on main too; list its path, lane, or command under "${KNOWN_MAIN_FAILURES}" with the main commit`];
-  });
+/** Main-preexisting results need matching failure evidence in the verifier record. */
+export function knownMainFailureProblems(runsFile) {
+  return [...(runsFile?.runs ?? []), ...(runsFile?.testRuns ?? [])]
+    .filter(run => run?.status === "main-preexisting" && !isMainPreexisting(run))
+    .map(run => `${run.path ?? run.lane ?? run.command}: record matching branch and main failure IDs and assertions`);
 }
 
 function finalFileHash(inventory, worktree, file) {

@@ -15,7 +15,7 @@ import { evidenceFingerprint, evidenceObject, readEvidence } from "./handoff-evi
 import { reviewReceiptProblems } from "./review-receipts.mjs";
 import { memberNameProblems } from "./ticket-names.mjs";
 import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
-import { BodyFileError, readPrBodyFile } from "./gate-override.mjs";
+import { BodyFileError, readPrBodyFile, sessionGateOverride, OVERRIDE_CHECKS } from "./gate-override.mjs";
 import { decisionTableProblems } from "./decision-table-gate.mjs";
 import { proofGateProblems, proofTicketText } from "./proof-receipts.mjs";
 import { currentLiveTicket, fingerprintedReader } from "../../../skills/handoff/scripts/path-citations.mjs";
@@ -115,6 +115,10 @@ export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPu
       return "handoff gate has no passing pull-request inventory for this branch";
     }
     if (!sameSource(record.source, sourceIdentity(worktree))) return "handoff gate is stale for the current source";
+    if ((record.inventoryOverride && !sessionGateOverride(worktree, record.source.head, OVERRIDE_CHECKS.HandoffGate)) ||
+        (record.visualQa?.override && sessionGateOverride(worktree, record.source.head, OVERRIDE_CHECKS.VisualQa)?.quote !== record.visualQa.override)) {
+      return "handoff operator exception changed or cannot be verified";
+    }
     const citationProblem = pathCitationProblem(worktree, record.pathCitations, record.pathCitationEvidence);
     if (citationProblem) return citationProblem;
     const tableProblems = decisionTableProblems(worktree);

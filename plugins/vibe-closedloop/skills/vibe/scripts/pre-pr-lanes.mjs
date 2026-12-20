@@ -75,7 +75,7 @@
 // not the session's to fix (the handoff's rule for failures already on main).
 // A captured-main rerun supplies the other side of the evidence. The record
 // command checks both lists of failure ids and assertions before `check` can
-// print `MAIN-PREEXISTING-LANE`. List that lane under Known main failures.
+// print `MAIN-PREEXISTING-LANE`. Keep its matching evidence in the session.
 //
 // A diff that changes a Storybook story whose package has no typecheck script
 // also selects the story-typecheck.mjs lane: the repository's lane
@@ -1107,7 +1107,7 @@ async function main(argv) {
         }
       }
       for (const record of witnessedRecords.filter((item) => lanes.includes(item.command) && sameSelection(item, selected) && item.result === "main-preexisting" && verifiedMainFailureEvidence(item))) {
-        process.stdout.write(`MAIN-PREEXISTING-LANE ${record.command} (fails on captured main ${record.mainSha} too; list it under Known main failures)\n`);
+        process.stdout.write(`MAIN-PREEXISTING-LANE ${record.command} (fails on captured main ${record.mainSha} too)\n`);
       }
       const covered = values["reuse-cache"] ? reuseCachedLanes(values, lanes, records, selected) : [];
       for (const { lane, from } of covered) process.stdout.write(`CACHED-LANE ${lane} (reused from ${from.slice(0, 12)}: same tree, base, config and scope; not a fresh run)\n`);
@@ -1116,7 +1116,7 @@ async function main(argv) {
       for (const { lane, from } of unaffected) process.stdout.write(`CACHED-LANE ${lane} (reused from ${from.slice(0, 12)}: nothing changed since touches this lane; not a fresh run)\n`);
       const knownFailures = reuse?.mainFailures ?? [];
       for (const { lane, record } of knownFailures) {
-        process.stdout.write(`MAIN-PREEXISTING-LANE ${lane} (reused from ${record.head.slice(0, 12)}; captured main ${record.mainSha}; list it under Known main failures)\n`);
+        process.stdout.write(`MAIN-PREEXISTING-LANE ${lane} (reused from ${record.head.slice(0, 12)}; captured main ${record.mainSha})\n`);
       }
       const missing = missingLanes(lanes, witnessedRecords, selected)
         .filter((lane) => ![...covered, ...unaffected, ...knownFailures].some((item) => item.lane === lane));

@@ -6,7 +6,6 @@ import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.
 const { fleetCriticFindings, remoteCriticFindings } = await vibeCore("lib/vibe/scripts/visual-critic-evidence.mjs");
 const { sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { evidenceFingerprint } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
-const { OVERRIDE_CHECKS, quotedGateOverride } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
 const { gatePath } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 const { changedPaths, declaresUiPaths, VISUAL_QA_STEP, readVisualQaFindings, visualQaRequired } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
 const { comparisonStoryReader } = await vibeCore("lib/vibe/scripts/validation-diff.mjs");
@@ -53,17 +52,13 @@ export function branchComparisonBase(git, trusted, head) {
   } catch { return trusted; }
 }
 
-/** Read an exact-head visual exception from the body and the program's operator rulings. */
-function readyVisualOverride(body, rulings, row, head) {
+/** Read an exact-head visual exception from the program's operator rulings. */
+function readyVisualOverride(rulings, row, head) {
   if (!/^[a-f0-9]{40}$/.test(head ?? "")) return null;
-  const binding = sessionBinding(row.worktree && row.where !== "remote" ? row.worktree : null);
-  const entry = quotedGateOverride(body, binding, OVERRIDE_CHECKS.VisualQa);
-  const tickets = entry?.tickets.filter(ticket => row.tickets?.includes(ticket)) ?? [];
-  if (!tickets.length) return null;
   for (const line of rulings.split(/\r?\n/)) {
     const ruling = readOperatorRuling(line).ruling;
-    if (ruling?.quote === entry.quote && ruling.decision.endsWith(`visual QA override: ${head}`)
-        && rulingNamesScope(ruling.decision.slice(ruling.quote.length + 2), tickets, { exact: true })) return line;
+    if (ruling?.decision.endsWith(`visual QA override: ${head}`) &&
+        row.tickets?.some(ticket => rulingNamesScope(ruling.decision.slice(ruling.quote.length + 2), [ticket], { exact: true }))) return line;
   }
   return null;
 }
@@ -72,7 +67,7 @@ function readyVisualOverride(body, rulings, row, head) {
  * naming the visual QA step. The diff is the ready head against the row's trusted base in its local worktree. A
  * remote or worktree-less row has no repository binding to read UI paths from, so an undeclared set counts as UI.
  */
-export function readyVisualQa(row, ready, findings, helpers = {}, { readRemote, body = "", rulings = "" } = {}) {
+export function readyVisualQa(row, ready, findings, helpers = {}, { readRemote, rulings = "" } = {}) {
   const local = row.worktree && row.where !== "remote";
   const binding = sessionBinding(local ? row.worktree : null);
   if (local && !declaresUiPaths(binding)) return { head: ready, ...visualQaRequired(binding, []), findings: null };
@@ -90,7 +85,7 @@ export function readyVisualQa(row, ready, findings, helpers = {}, { readRemote, 
   }
   verdict ??= { required: true, reason: "no local tree to diff, so the ready head is treated as user-visible", paths: [] };
   if (!verdict.required) return { head: ready, required: false, reason: verdict.reason, findings: null };
-  const override = !findings && readyVisualOverride(body, rulings, row, ready);
+  const override = !findings && readyVisualOverride(rulings, row, ready);
   if (override) return { head: ready, required: true, reason: verdict.reason, findings: null, override };
   const coverage = local ? { paths: verdict.paths.length ? verdict.paths : null, base, criteriaOnly: true, gateWitness: gatePath(row.worktree), gateBranch: git("branch", "--show-current") }
     : { paths: [], remoteHeadOnly: true };

@@ -23,7 +23,7 @@
 // A deleted file is a retirement. An accepted move lifts only the frozen blocks for that file's own story IDs: a version
 // bump and Version History entry stay the `storybook-release` rule's, and a reference to a lost story ID left in another
 // file stays a `lost-story-id` finding. The inventory lists each accepted move with its ticket and criterion
-// (`frozenStoryMoves`) on every run, with one disclosure line per story ID that the pull request body must include; the
+// (`frozenStoryMoves`) on every run, with one disclosure line per story ID for the session and ticket; the
 // frozen-render gate, when it runs, also writes each one to the change log.
 
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";

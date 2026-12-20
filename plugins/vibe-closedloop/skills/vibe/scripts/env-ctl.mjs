@@ -435,11 +435,11 @@ export function createEnvCtl({
     const checked = node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree, "--base", base]);
     const preflightProblem = findings(worktree, checked, "PR_PREFLIGHT", "review and address the pull request preflight findings");
     if (preflightProblem) return preflightProblem;
-    const placement = deliveryPlacementProblem({ content: read(bodyFile), repository: activeRepo, operation: "pull-request", chat: commandChat(env), env, worktree,
+    const placement = deliveryPlacementProblem({ content: parseJson(sessions(["show", "--worktree", worktree]).stdout, {}).session?.deliveryPlacement, repository: activeRepo, operation: "pull-request", chat: commandChat(env), env, worktree,
       ...(host ? { isOpenPullRequest: (_, number) => {
         try { return host.pullRequest(number).state === "OPEN"; } catch { return null; }
       } } : {}) });
-    if (placement) advise(worktree, "PR_DELIVERY_PLACEMENT", placement, "record the delivery placement in the pull request body");
+    if (placement) advise(worktree, "PR_DELIVERY_PLACEMENT", placement, "record delivery placement in the session");
     if (host) {
       const destination = defaultBranch(worktree);
       const currentBranch = stdoutOf(run("git", ["-C", worktree, "branch", "--show-current"]), "git branch").trim();

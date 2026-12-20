@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { makeCheckout, makeHome, PROVIDER_BINDING } from "../../vibe/scripts/test-fixtures.mjs";
+import { makeCheckout, makeHome } from "../../vibe/scripts/test-fixtures.mjs";
 import { lanesTouchedSince, sharedMainFailures, verifiedMainCommit } from "../../vibe/scripts/pre-pr-lanes.mjs";
-import { gateOverrideEntries, overriddenChecks, readPrBodyEvidence, readPrBodyFile } from "../../../lib/handoff/scripts/gate-override.mjs";
+import { readPrBodyEvidence, readPrBodyFile } from "../../../lib/handoff/scripts/gate-override.mjs";
 import { knownMainFailureProblems } from "./pr-facts.mjs";
 import { currentPrTreeFacts, prBodyClaimProblems } from "./pr-body-claims.mjs";
 
-test("ISS-14476 uses one exact ticketed override and refuses unsupported checks or a substituted body", (t) => {
+test("body fingerprints refuse a substituted path", (t) => {
   const { root, cleanup } = makeHome("vibe-override-exact-");
   t.after(cleanup);
   const approved = "Vibe gate override: ISS-14476: head ownership, visual QA: reviewed exact scope\n";
@@ -22,10 +22,6 @@ test("ISS-14476 uses one exact ticketed override and refuses unsupported checks 
   assert.equal(read.fingerprint.sha256, createHash("sha256").update(read.text).digest("hex"));
   assert.equal(readPrBodyFile(filename), approved);
   assert.throws(() => readPrBodyFile(alias), /is not|not a regular file/);
-  assert.deepEqual(gateOverrideEntries(approved, PROVIDER_BINDING).map(({ tickets }) => tickets), [["ISS-14476"]]);
-  assert.deepEqual([...overriddenChecks(approved, PROVIDER_BINDING)], ["head ownership", "visual QA"]);
-  assert.deepEqual([...overriddenChecks(approved.replace("visual QA", "base replay"), PROVIDER_BINDING)], []);
-  assert.deepEqual([...overriddenChecks(approved.replace("ISS-14476", "uncited"), PROVIDER_BINDING)], []);
 });
 
 test("ISS-14476 marks a lane reusable only when every changed input is accounted for", () => {
@@ -49,8 +45,8 @@ test("ISS-14476 compares both main failure records and lists the workflow lane b
   assert.throws(() => verifiedMainCommit(checkout, "a".repeat(40)), /exact fetched origin\/main/);
   assert.deepEqual(sharedMainFailures({ branch: [same], main: [same, { id: "other", assertion: "other" }] }), [same]);
   assert.throws(() => sharedMainFailures({ branch: [same], main: [{ ...same, assertion: "different" }] }), /same assertion/);
-  assert.equal(knownMainFailureProblems("## Known main failures\n- another lane", { runs: [run] }).length, 1);
-  assert.deepEqual(knownMainFailureProblems("## Known main failures\n- frontend smoke on " + result.head, { runs: [run] }), []);
+  assert.equal(knownMainFailureProblems({ runs: [{ ...run, mainFailures: [] }] }).length, 1);
+  assert.deepEqual(knownMainFailureProblems({ runs: [run] }), []);
 });
 
 test("AC-59 ISS-14476 binds body claims to Git's exact Storybook, count and head instead of dirty source or earlier receipts", (t) => {

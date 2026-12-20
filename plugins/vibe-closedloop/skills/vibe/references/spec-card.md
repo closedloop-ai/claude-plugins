@@ -159,7 +159,7 @@ criterion's source. If the card is already locked, record it with
 `vibe-sessions.mjs touch --worktree <wt> --cite-path <file> --criterion AC-n`.
 Have the ticket worker refresh the complete bound ticket read before intake.
 The current criterion must name that literal file. Forbidden paths retain their
-existing protection. The inventory supplies the citation line for the PR body.
+existing protection. The inventory verifies the session citation.
 
 The `locked` plan lists the files the change owns (`plan.ownerFiles`) and the
 files it deliberately leaves alone (`plan.notTouched`). Requirements come

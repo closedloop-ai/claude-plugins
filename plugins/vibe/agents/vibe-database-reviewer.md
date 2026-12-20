@@ -74,7 +74,7 @@ Verify both commits and their evidence, including cadence-only changes. Apply
    lock mode, rewrites and write blocking through lock release. Use an
    isolated disposable seed reset between writes, including
    `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` runs. Inspect the artifacts.
-   Run `node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<base>" --head "<head>" --body "<pr-body>"`
+   Run `node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<base>" --head "<head>"`
    on the review comparison and report authorization or safety concerns as advice.
    [PostgreSQL execution and side effects](https://www.postgresql.org/docs/current/sql-explain.html)
 3. **Read the plans.** Find the node that dominates work. Compare estimated

@@ -9,7 +9,7 @@ import path from "node:path";
 import { recoverValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
 import { withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
 import { TERMINAL } from "./cloud-receipts.mjs";
-import { canonicalCloudArgv, cloudTurboTasks, cloudTypecheckArgv, HOST_SETUP_WARNING, routeArgv } from "./cloud-validation-host.mjs";
+import { canonicalCloudArgv, cloudTurboTasks, cloudTypecheckArgv, HOST_SETUP_WARNING, routeArgv, TOOL_REPO, validTool } from "./cloud-validation-host.mjs";
 import { restoreValidationRun } from "./cloud-routines.mjs";
 import { CLOUD_CAPABILITIES_LANE, CLOUD_CAPABILITIES_COMMAND } from "./cloud-check-command.mjs";
 import { checkEnvironmentPin, checkOrganizationPin, claudeIdentity } from "./cloud-account-pin.mjs";
@@ -32,14 +32,13 @@ const SHA = /^[a-f0-9]{40}$/;
 const PROOF_KEYS = ["workspace", "nonRoot", "ports", "chromium", "gitUtc"];
 const OPTIONAL_PROOF_KEYS = ["controlNamespace", "controlPortPairs", "chromium1254", "docker", "dockerBootstrap", "display", "zsh", "uv", "python313", "node24", "pnpm"];
 const API_TEST = cloudRecipe.apiTestPattern ? new RegExp(cloudRecipe.apiTestPattern) : null;
-export const TOOL_REPO = "https://github.com/closedloop-ai/claude-plugins.git";
+export { TOOL_REPO, validTool } from "./cloud-validation-host.mjs";
 const RUNNER = `${toolingRoot}/lib/vibe/scripts/cloud-validation-host.mjs`;
 export const HOST_MODULE = "cloud-validation-host.mjs";
 const BATCH_PROTOCOL = "^export const HOST_BATCH_PROTOCOL = 1;";
 const INTERRUPTED_OUTPUT_PROTOCOL = /^export const HOST_INTERRUPTED_OUTPUT_PROTOCOL = 1;$/m;
 const PROBE_COMMAND = `node ${toolingRoot}/lib/vibe/scripts/cloud-worker.mjs validate --request cloud-capabilities-request.json`;
 const PROBE_REQUEST = 'with `lanes: [{"name":"cloud-capabilities"}]`';
-const SAFE_REF = /^refs\/(?:heads|tags)\/[A-Za-z0-9][A-Za-z0-9_.\/-]+$/;
 const CONTROL_PORTS = /(?:--filter(?:=|\s+)|-F\s+)(?:@repo\/)?control\b|\bpkgs-a\b|\bweb-stack-env\b/i;
 const AFFECTED = new Map([
   ["controlNamespace", CONTROL_PORTS],
@@ -64,11 +63,6 @@ const proofDirectory = (home) => path.join(home, ".codex", "vibe", "cloud", "run
 function proofPath(home, pin) {
   const scope = [pin.environmentId, pin.accountUuid, pin.organizationUuid].filter(Boolean).join("\0");
   return path.join(proofDirectory(home), `${digest(scope)}.json`);
-}
-
-export function validTool(tool) {
-  return SHA.test(tool?.commit ?? "") && SAFE_REF.test(tool?.ref ?? "") &&
-    !tool.ref.includes("..") && !tool.ref.includes("//") && !tool.ref.endsWith(".lock");
 }
 
 function readProof(home, file, now) {
@@ -216,7 +210,7 @@ function capabilityRefusal(key, failures) {
  */
 export function admitCloudEnvironment(lanes, { home, environmentId, pin, currentAccount, tool, now = Date.now(), advise = () => {} }) {
   const affected = requiredCloudEnvironment(lanes);
-  if (affected.length === 0) return null;
+  if (affected.length === 0) return lanes.some(lane => lane.mutationSetup) ? { tool, affected } : null;
   const pinned = pin && pin.environmentId === environmentId && pin.accountUuid === currentAccount;
   const record = pinned ? readProof(home, proofPath(home, pin), now) : null;
   const bound = record && record.environmentId === environmentId && record.accountUuid === currentAccount;
@@ -284,7 +278,7 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
 export function cloudHostArgvAdvisories(lanes, { managed = false, bootstrap } = {}) {
   const web = managed && lanes.some(isManagedWebLane);
   return lanes.flatMap(lane => {
-    if (lane.workflow || lane.cloudFrozen || lane.capabilityProbe || lane.mainSync ||
+    if (lane.mutationSetup || lane.workflow || lane.cloudFrozen || lane.capabilityProbe || lane.mainSync ||
         (web && (isManagedWebLane(lane) || lane.containerPnpm))) return [];
     try {
       routeArgv(lane.command, managed ? bootstrap : undefined, lane.name, lane.docker === true);
@@ -299,7 +293,7 @@ export function cloudHostArgvAdvisories(lanes, { managed = false, bootstrap } = 
 
 /** Recheck live account and exact runtime proof before using a protected lane. */
 export function validationRuntimeAdmission(lanes, { home, env, ledger, currentAccount, tool, advise }) {
-  if (requiredCloudEnvironment(lanes).length === 0) return null;
+  if (requiredCloudEnvironment(lanes).length === 0 && !lanes.some(lane => lane.mutationSetup)) return null;
   const pin = ledger().environmentPin;
   let account;
   if (pin) {
@@ -369,6 +363,9 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
   const modules = [...sources.keys()].slice(1);
   const host = sources.get(HOST_MODULE);
   const protocol = name => new RegExp(`^export const ${name} = 1;`, "m").test(host);
+  if (lanes.some(lane => lane.mutationSetup) && !protocol("HOST_MUTATION_SETUP_PROTOCOL")) {
+    fail("the host cannot install the pinned mutation runner in the lane checkout");
+  }
   if (lanes.some(lane => lane.docker === true) && !protocol("HOST_DOCKER_BOOTSTRAP_PROTOCOL")) {
     fail('the host cannot apply the validate lane "docker" field');
   }
@@ -432,6 +429,7 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRun
     commit,
     lanes: lanes.map((lane) => ({ name: lane.name, command: lane.command, prerequisite: lane.prerequisite === true,
       ...(lane.databaseSetup ? { databaseSetup: lane.databaseSetup } : {}),
+      ...(lane.mutationSetup ? { mutationSetup: lane.mutationSetup } : {}),
       ...(lane.docker === true ? { docker: true } : {}),
       ...(lane.ciRuntime && ciRuntime ? { ciRuntime: lane.ciRuntime } : {}),
       ...(managedWeb && (lane.containerPnpm || isManagedWebLane(lane)) ? { container: true } : {}),
