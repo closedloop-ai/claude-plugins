@@ -143,8 +143,8 @@ function fetchedReporter(spec, commit) {
   const sha = createHash("sha256").update(Buffer.concat(modules.map((name) => readFileSync(new URL(name, import.meta.url))))).digest("hex");
   const dir = ".git/vibe-outcomes-" + commit.slice(0, 16);
   const files = modules.join(" ");
-  const install = `(umask 077 && mkdir -p ${dir} && git fetch --no-tags ${TOOL_REPO} ${commit} && ` +
-    `for f in ${files}; do git show ${commit}:${root}/$f > ${dir}/$f || exit 1; done && test "$(cd ${dir} && cat ${files} | sha256sum | cut -c1-64)" = ${sha})`;
+  const install = `(umask 077 && mkdir -p ${dir} && git fetch --no-tags ${TOOL_REPO} ${commit} && set -- ${files} && ` +
+    `for f; do git show ${commit}:${root}/$f > ${dir}/$f || exit 1; done && test "$(cd ${dir} && cat "$@" | sha256sum | cut -c1-64)" = ${sha})`;
   const packed = Buffer.from(JSON.stringify(spec)).toString("base64url");
   return { install, reporter: "node " + dir + "/cloud-outcome-writer.mjs " + packed + ' "$d"' };
 }

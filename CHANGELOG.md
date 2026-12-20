@@ -28,7 +28,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.206 has the
 
 #### Fixed
 
-- Report unrun cloud lanes and retain redacted setup, publication, and Playwright failure details.
+- Report unrun cloud lanes and retain redacted setup, publication, and Playwright failure details. Keep the pinned reporter install command short enough for the cloud runner.
 - Apply the owning CI installs to plugin manifest tests and count attributed cloud reverts toward mutation proof. Preserve web exclusions that do not filter the declared setup case.
 - Match runtime titles containing quotes or backslashes and keep value receipts valid across unrelated edits using the shared Git inventory.
 
