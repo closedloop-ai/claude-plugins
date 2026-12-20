@@ -7,12 +7,8 @@ Lines that start `> Provider` stand for an optional provider's text. With no pro
 Moved out of `../SKILL.md`, which says when to read it; later edits to that text land here. Markdown links are relative to this file; other paths stay relative to the skill folder.
 
 <!-- block: requested-pull-request -->
-Copy each `pathCitations[].disclosure` from the pull-request inventory into
-the PR body on its own line. The gate checks the exact file and criterion
-against the session's current ticket evidence and records them in its witness.
-Copy each line of every `frozenStoryMoves[].disclosures` the same way: each
-moved or retired frozen story ID with the ticket and criterion that
-authorized it (`vibe-sessions.mjs frozen-story-move`).
+Keep protected-path citations and frozen story moves in the session and ticket.
+The gate binds the path citations in its witness.
 
 For each review or verification turn, read the current ticket by slug. Append the output of `node <pluginRoot>/lib/handoff/scripts/review-context.mjs --ticket <slug> --read <full tracker response.json>` to the actual input, passing `--rulings <program rulings.md>` for program decisions. For a unit, repeat `--ticket` and `--read` for each member ticket, or pass `--worktree <wt>` to bind every ticket the session records. Report a conflict with a criterion or ruling as a QUESTION for the operator.
 
@@ -49,7 +45,7 @@ link, never a branch to merge.
 <!-- end: requested-pull-request -->
 
 Verified main failures carry `mainSha`, `failures` and `mainFailures`.
-Use the stable lane name in the PR body. A follow-up host or touch run can
+Record the stable lane name in the session and ticket. A follow-up host or touch run can
 record `not-run` with the last proven published head and recomputed unaffected scope.
 
 <!-- block: step-9-pull-request -->
@@ -58,7 +54,7 @@ Findings are advisory, and the orchestrator decides which fixes to make on the s
 Only the operator's explicit approval for a specific additional review authorizes that run.
 
 For every PR, check database publication on the exact committed comparison:
-`node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<target-ref>" --head "<sha>" --body "<pr-body>"`.
+`node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<target-ref>" --head "<sha>"`.
 For database reviews, follow "Repository database gates" in
 `../../../agents/vibe-database-reviewer.md`. The coordinator runs discovered
 checks the reviewer sandbox cannot run and includes command, exact revision and
@@ -66,7 +62,7 @@ result in the existing review brief.
 Follow the disposable database rule and the fleet heavy-slot measurement route.
 Include the workload manifest, cost receipt and publication check report.
 
-After step 8, run `node ../vibe/scripts/dist/codex-reviewer.mjs team --orch-dir <dir> --helper <name-prefix> --worktree <wt> --base <target-ref> --body <pr-body> --model <model> --capabilities <parent-discovered-capabilities.json> --brief <file>`.
+After step 8, run `node ../vibe/scripts/dist/codex-reviewer.mjs team --orch-dir <dir> --helper <name-prefix> --worktree <wt> --base <target-ref> --model <model> --capabilities <parent-discovered-capabilities.json> --brief <file>`.
 The command checks the exact head and warns if database publication evidence is missing or unclear.
 It launches the read-only team and returns each member's native completion receipt.
 
@@ -74,9 +70,7 @@ For a database change, run the same `database-publication.mjs` command with
 `review` in place of `check` and add `--receipt "<database-review-receipt>"`
 to verify the database team member's receipt against the exact head and evidence.
 Report missing, stale or unclear evidence, incomplete workload coverage and
-unresolved findings as advisory warnings. Add the
-[Database change PR body section](database-pr-section.md) with the actual
-evidence and any warnings or dispositions. Follow the
+unresolved findings in the session and ticket using the
 [database evidence format](../../../lib/handoff/scripts/database-evidence.md).
 
 The receipt gate rechecks
@@ -92,7 +86,7 @@ decomposer, final verifier and the database specialist when applicable),
 criteria audit and matrix paths, and verifier evidence path to the PR worker.
 A hand-written empty findings list is never a receipt.
 
-In the PR body's **Engineering review**, name each engineer-only check, available evidence and the reviewer's next action (including any required service credential). Attribute proceeding to `(orchestrator)` and continue delivery.
+Record engineer-owned checks, evidence and next actions in the session and ticket.
 
 After composing the final PR body, the PR worker runs `handoff-gate.mjs`
 immediately before PR publication with the body, verifier evidence, receipts,
@@ -105,14 +99,12 @@ It records missing or incomplete review evidence and any review warnings in
 the witness and prints them for the orchestrator. In fleet, pass
 `--fleet-dir <program>` to recover recorded review receipts and
 accepted visual findings. Supply only the evidence that has to be collected
-now. If the operator approved publishing with a missing capture, disclose it
-in the PR body as `Vibe gate override: <ticket>: visual QA: "<operator words>"`.
+now. For an exception, ask the operator to reply `Approve <ticket> <check> <full head>: <reason>` and save the verbatim reply with `vibe-sessions.mjs gate-override --worktree <wt> --ticket <ticket> --check <check> --quote <reply>`. Copy it with attribution into the ticket.
 For a follow-up on the session's open PR, the dated operator entry cited by
 `targetedTestsRuling` can explicitly state `Frozen render: not run`. Record
 `frozenRender` in the verifier evidence with `status: "not-run"`, the current
 `commit`, the `ruling` ID, a one-line `reason`, and the inventory's exact
-`frozenRenderFiles` as `storyFiles`. Include
-`Frozen render: not run under <ruling ID> (<reason>).` in the PR body.
+`frozenRenderFiles` as `storyFiles` and record the disposition in the ticket.
 Evidence of unchanged frozen inputs still carries forward through the existing
 render digest.
 This exception covers absent captures. Supply any existing findings for normal
@@ -144,7 +136,7 @@ reason in the handoff summary as a verified human-only blocker does
 (`../vibe/references/guardrails.md`, "Plugins and tooling"), tell the
 person in one plain line what prevented the pull request and which paths
 were tried. Check for a safe retry or accepted alternative first. When it
-is a credential-limited check recorded by `pre-pr-lanes.mjs check`, copy its command, head, lane key, reason and `engineeringCredential` into a `not-run` verifier row. Include its note under Engineering review and open the PR. An actual failed test still blocks. When it remains a verified engineering-only block, offer to pass the pushed work to someone now. When they name
+is a credential-limited check recorded by `pre-pr-lanes.mjs check`, copy its command, head, lane key, reason and `engineeringCredential` into a `not-run` verifier row. Record the credential limitation in the ticket and open the PR. An actual failed test still blocks. When it remains a verified engineering-only block, offer to pass the pushed work to someone now. When they name
 <!-- generic: pr-dispatch-3 -->
 someone, pass it on as steps 8 and 9 say. Then mark the
 <!-- end generic: pr-dispatch-3 -->

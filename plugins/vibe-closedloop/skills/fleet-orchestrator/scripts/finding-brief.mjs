@@ -6,10 +6,10 @@
 //
 // Usage: finding-brief.mjs <orchDir> --findings <findings.json> --prompt <prompt .md> [--where local|remote]
 //        finding-brief.mjs <orchDir> --findings <findings.json> --require-disposition
-//        finding-brief.mjs <orchDir> --findings <findings.json> --pr-body-section [--worktree <session worktree> [--base <PR base>]]
+//        finding-brief.mjs <orchDir> --findings <findings.json> --session-section [--worktree <session worktree> [--base <PR base>]]
 //          [--ticket <body> [--member <slug>=<body> ...]]
 //
-// --pr-body-section renders the PR body's Visual QA section. It runs before the handoff gate, so an overflow
+// --session-section renders a private Visual QA report. It runs before the handoff gate, so an overflow
 // disposition verifies only against the session worktree's repository, PR base and decision table, and the ticket and
 // member bodies given.
 //
@@ -38,7 +38,7 @@ import { bodyCriteriaIds } from "../../handoff/scripts/criteria-list.mjs";
 const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 // The disposition rule lives with the visual QA gate that enforces it (lib/vibe/scripts/required-visual-qa.mjs).
-const { dispositionProblems, visualQaBodySection, readVisualQaFindings } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
+const { dispositionProblems, visualQaSessionSection, readVisualQaFindings } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
 export { dispositionProblems };
 
 /** What is missing from each finding, or an empty list when every finding can be acted on. */
@@ -88,13 +88,13 @@ function remoteDir(orchDir) {
 async function main(argv) {
   const [orchDir, ...rest] = argv;
   const { values } = parseArgs({ args: rest, options: {
-    findings: { type: "string" }, prompt: { type: "string" }, where: { type: "string" }, "require-disposition": { type: "boolean" }, "pr-body-section": { type: "boolean" },
+    findings: { type: "string" }, prompt: { type: "string" }, where: { type: "string" }, "require-disposition": { type: "boolean" }, "session-section": { type: "boolean" },
     worktree: { type: "string" }, base: { type: "string" }, ticket: { type: "string" }, member: { type: "string", multiple: true },
   } });
-  if (!orchDir || !values.findings || (!values.prompt && !values["require-disposition"] && !values["pr-body-section"])) {
-    throw new Error("Usage: finding-brief.mjs <orchDir> --findings <findings.json> (--prompt <prompt .md> [--where local|remote] | --require-disposition | --pr-body-section [--worktree <session worktree> [--base <PR base>]] [--ticket <body> [--member <slug>=<body> ...]])");
+  if (!orchDir || !values.findings || (!values.prompt && !values["require-disposition"] && !values["session-section"])) {
+    throw new Error("Usage: finding-brief.mjs <orchDir> --findings <findings.json> (--prompt <prompt .md> [--where local|remote] | --require-disposition | --session-section [--worktree <session worktree> [--base <PR base>]] [--ticket <body> [--member <slug>=<body> ...]])");
   }
-  if (values["pr-body-section"]) {
+  if (values["session-section"]) {
     const git = values.worktree ? (...args) => execFileSync("git", ["-C", values.worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim() : null;
     // Loaded here: the gate check's import chain reaches this module, so a top-level load would never settle.
     const { resolvePrBase, sessionMembers } = values.worktree ? await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs") : {};
@@ -102,7 +102,7 @@ async function main(argv) {
     const { problems, record } = readVisualQaFindings(values.findings, undefined, git, undefined, { paths: [], renderSection: true, ...session,
       criteria: () => bodyCriteriaIds(values.ticket, values.member ?? [], values.worktree ? sessionMembers(values.worktree) : [], (file) => readFileSync(file, "utf8")) });
     if (problems.length) throw new Error(problems.join("\n"));
-    process.stdout.write(`${visualQaBodySection(record)}\n`);
+    process.stdout.write(`${visualQaSessionSection(record)}\n`);
     return 0;
   }
   const { head, findings } = JSON.parse(readFileSync(values.findings, "utf8"));

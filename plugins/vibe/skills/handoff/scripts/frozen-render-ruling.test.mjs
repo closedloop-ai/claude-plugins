@@ -47,7 +47,7 @@ esac
     return file;
   };
   const reason = "Run targeted tests on the follow-up";
-  const body = evidenceFile("body.md", `Frozen render: not run under R-TARGETED-TESTS (${reason}).\n`);
+  const body = evidenceFile("body.md", "## Summary\nAdjust the cell.\n\n## Test plan\n- Component tests passed.\n");
   const ruling = evidenceFile("rulings.md", "## R-TARGETED-TESTS (Operator, 2026-12-11)\nUse targeted tests.\n\nFrozen render: not run.\n");
   const prs = evidenceFile("prs.json", "[]");
   const row = { status: "not-run", commit, ruling: "R-TARGETED-TESTS", reason, storyFiles: [story] };

@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { encodePng } from "./png-diff.mjs";
-import { visualQaBodySection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
+import { visualQaSessionSection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
 import { localPlanPaths } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { recordAcceptedCritic } from "../../../lib/vibe/scripts/visual-critic-evidence.mjs";
 import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
@@ -121,7 +121,7 @@ export function overflowSession(t, { gate: gated = false } = {}) {
     return file;
   };
   const body = path.join(root, "body.md");
-  const section = (file) => visualQaBodySection(JSON.parse(readFileSync(file, "utf8")));
+  const section = (file) => visualQaSessionSection(JSON.parse(readFileSync(file, "utf8")));
   let critic;
   let reportNumber = 0;
   /** Record fixture acceptance and expose the same fingerprint through the simulated fleet ledger. */
@@ -139,7 +139,7 @@ export function overflowSession(t, { gate: gated = false } = {}) {
     writeFileSync(file, ["| Row ID | Outcome |", "| --- | --- |", ...ids.map((id) => `| ${id} | designed |`), ""].join("\n"));
   };
   /** The finding brief's PR body section for `file`: { status, stdout, stderr }. */
-  const brief = (file, ...args) => spawnSync(process.execPath, [FINDING_BRIEF, root, "--findings", file, "--pr-body-section", ...args], { encoding: "utf8" });
+  const brief = (file, ...args) => spawnSync(process.execPath, [FINDING_BRIEF, root, "--findings", file, "--session-section", ...args], { encoding: "utf8" });
   if (gated) recordBaseline(worktree, base);
   /** Run the handoff gate on `file` with a PR body holding `bodySection`; its refusal text, or "" once it records its witness. */
   const gate = async (file, bodySection = section(file), { acceptCritic = true, ticketText = "Show the board.\n", members = [] } = {}) => {

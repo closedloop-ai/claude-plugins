@@ -21,6 +21,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { PLAYS, ROUTE, TEST, SOURCES, SELECTED, selectionProblemsBound, siblingCarry, pairedMainFailure } from "./pr-facts-test-fixtures.mjs";
 import { sessionPlanEvidencePaths } from "../../vibe/scripts/session-plan.mjs";
 import { readSessionRecord, writeSessionRecord } from "../../../lib/vibe/scripts/session-record.mjs";
+import { sessionChangeLog } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { SETTLED_BY_ORCHESTRATOR } from "./settlement-test-fixture.mjs";
 
 // The repository the ClosedLoop provider serves, whose areas these cases name.
@@ -270,16 +271,19 @@ esac
   assert.equal(JSON.parse(capped.stdout).prs[0].unavailableReason, "GitHub file API exposes 3000 of 3205 changed files");
 });
 
-test("an API-capped overlap is disclosed without claiming no overlap", (t) => {
+test("an API-capped overlap stays out of the body and is recorded in the session change log", (t) => {
   const s = session(t);
   const reason = "GitHub file API exposes 3000 of 3205 changed files";
   const prs = [{ number: 9191, title: "Very large PR", headRefName: "feature/large", files: [], unavailableReason: reason }];
-  const missing = facts(s, { body: COMPLETE_BODY, prs }).prBodyProblems.join("\n");
-  assert.match(missing, /Overlap unavailable: #9191/);
-  const disclosed = facts(s, { body: `${COMPLETE_BODY}\nOverlap unavailable: #9191 (${reason})`, prs });
+  const disclosed = facts(s, { body: COMPLETE_BODY, prs });
   assert.deepEqual(disclosed.prBodyProblems, []);
   assert.deepEqual(disclosed.overlap, []);
   assert.deepEqual(disclosed.overlapUnavailable, [{ number: 9191, title: "Very large PR", reason }]);
+  const commit = git(s.wt, ["rev-parse", "HEAD"], s.home);
+  const overlapProblems = () => facts(s, { runs: {}, commit, prs }).prEvidenceProblems.filter((problem) => problem.includes("#9191"));
+  assert.deepEqual(overlapProblems(), [`record "Overlap unavailable: #9191 (${reason})" in the session change log; no overlap conclusion is possible`]);
+  writeFileSync(sessionChangeLog(s.wt).file, `Overlap unavailable: #9191 (${reason})\n`);
+  assert.deepEqual(overlapProblems(), []);
 });
 
 test("the body gate refuses missing facts, uncited lines and a stacked base without its statement", (t) => {
@@ -678,7 +682,7 @@ test("the verifier's private shape check rejects path-only evidence and accepts 
   assert.deepEqual(accepted.json.problems, []);
 });
 
-test("a run that also fails on captured main does not block, and the body lists it under Known main failures (ISS-13321)", (t) => {
+test("matching failures on captured main are checked in the verifier record", (t) => {
   const commit = "a".repeat(40);
   const mainSha = "9".repeat(40);
   const red = (extra) => ({ status: "main-preexisting", mainSha, commit, ...pairedMainFailure, ...extra });
@@ -694,19 +698,8 @@ test("a run that also fails on captured main does not block, and the body lists 
   const runs = requiredLanes(changed, [], AREAS).map((name) => (name === "web-host" ? red({ lane: name, command: "control", outcome: "fails on main too" })
     : { lane: name, status: "passed", command: "control", outcome: "ok", commit }));
   assert.deepEqual(evidenceProblems({ touchFlows: [], touchFlowsReason: "none", runs }, changed, commit), []);
-  const runsFile = { testRuns: lanes.testRuns };
-  assert.deepEqual(knownMainFailureProblems("## Summary\nNothing.", runsFile), [`${lane.name} fails on main too; list its path, lane, or command under "Known main failures" with the main commit`]);
-  assert.deepEqual(knownMainFailureProblems(`## Known main failures\n- ${lane.command} fails on ${mainSha}`, runsFile), []);
-  const workflow = { status: "main-preexisting", mainSha, commit, ...pairedMainFailure, lane: "desktop-e2e",
-    command: JSON.stringify({ workflow: ".github/workflows/e2e.yml", job: "desktop-e2e", recipe: "x".repeat(1000) }) };
-  assert.deepEqual(knownMainFailureProblems(`## Known main failures\n- desktop-e2e fails on ${mainSha}`, { testRuns: [workflow] }), [],
-    "a readable lane name aliases its long workflow recipe");
-  assert.deepEqual(knownMainFailureProblems(`## Known main failures\n- ${workflow.command} fails on ${mainSha}`, { testRuns: [workflow] }), [],
-    "the previous command key remains compatible");
-  assert.match(knownMainFailureProblems("## Known main failures\n- unrelated", { testRuns: [workflow] }).join(), /desktop-e2e fails on main/);
-  const s = session(t);
-  const wired = facts(s, { body: COMPLETE_BODY, runs: { ...SELECTED, ...runsFile, testRuns: [...SELECTED.testRuns, ...runsFile.testRuns] }, commit });
-  assert.ok(wired.prBodyProblems.some((problem) => problem.includes("Known main failures")), "the body gate reads the runs");
+  assert.deepEqual(knownMainFailureProblems({ testRuns: lanes.testRuns }), []);
+  assert.match(knownMainFailureProblems({ testRuns: [red({ lane: lane.name, mainFailures: [] })] }).join(), /record matching/);
 });
 
 
@@ -1000,12 +993,10 @@ test("the session's own pull request is never its overlap when the branch pushes
   assert.deepEqual(overlap.map((pr) => pr.number), [437]);
 });
 
-test("ISS-14682 AC3: the body must list each moved or retired frozen story ID with its ticket and criterion", () => {
+test("the publication body does not repeat private frozen-story citations", () => {
   const disclosures = ["Frozen story moved: `composites-row--default` (ISS-1 AC-1).", "Frozen story retired: `composites-cell--default` (ISS-1 AC-2)."];
   const facts = { overlap: [], assertionChanges: [], contractChanges: [], refusals: [], asks: [],
     frozenStoryMoves: [{ disclosures: [disclosures[0]] }, { disclosures: [disclosures[1]] }] };
   const missing = (body) => bodyProblems(body, facts, [], "main").filter((problem) => problem.includes("Frozen story"));
-  assert.deepEqual(missing("Moves the Row story.\n"), disclosures.map((line) => `PR body must include: ${line}`));
-  assert.deepEqual(missing(`Moves the Row story.\n\n- ${disclosures[0]}\n`), [`PR body must include: ${disclosures[1]}`]);
-  assert.deepEqual(missing(`Moves the Row story.\n\n${disclosures.map((line) => `- ${line}`).join("\n")}\n`), []);
+  assert.deepEqual(missing("Moves the Row story.\n"), []);
 });

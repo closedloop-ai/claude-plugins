@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "
 import path from "node:path";
 import test, { after } from "node:test";
 import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
-import { visualQaBodySection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
+import { visualQaSessionSection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
 import { localPlanPaths } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { gatePath } from "../../../lib/handoff/scripts/handoff-gate-check.mjs";
 import { bindProviderInProcess, seedAlignedDecisionTable } from "../../vibe/scripts/test-fixtures.mjs";
@@ -152,7 +152,7 @@ test("ISS-14883 AC-7 the gate binds the ticket bytes a citation was read from, s
   session.accept(file);
   const [ticket, body] = ["cited-ticket.md", "cited-body.md"].map((name) => path.join(session.root, name));
   writeFileSync(ticket, TICKET);
-  writeFileSync(body, `Delivers ISS-123.\n\n${visualQaBodySection(JSON.parse(readFileSync(file, "utf8")))}\n`);
+  writeFileSync(body, `Delivers ISS-123.\n\n${visualQaSessionSection(JSON.parse(readFileSync(file, "utf8")))}\n`);
   const receipts = passingReviewReceipts(session.worktree);
   let bound;
   const runScript = (command, args, options) => {

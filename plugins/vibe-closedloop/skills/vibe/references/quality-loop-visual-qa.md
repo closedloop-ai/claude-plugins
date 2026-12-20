@@ -105,19 +105,12 @@ nested clip still blocks when it reaches more than 1px past that. Never edit
   must show the same blocking entry at least as wide.
 
 The gate checks each citation and still blocks an entry when it cannot check
-it. Render the PR body's Visual QA section with `finding-brief.mjs
---pr-body-section --worktree <session worktree>`, which checks dispositions
-the same way before the gate runs. When the gate passes, it records the
-dispositions it verified in `<findings file>.dispositions.json` and binds that
-record's bytes into its witness; a later gate run that does not pass removes
-both. The merge guard reads the witness of the checkout holding the PR head
-branch, including a matching fleet writer checkout when run outside Git. The
-remote board reads that witness from its configured writer host. Both require
-the witness to bind the head, findings and dispositions. Far-end coverage is measured only for entries the probe did
-not block, so list a designed scroller in `horizontalScrollers` first: a
-disposition clears only the overflow refusal, and a measured blank far end
-still fails. Write dispositions before the visual QA critic's findings are
-accepted; after that, any edit to the file is refused as changed evidence.
+it. Keep the accepted visual QA ledger in the session and ticket. Far-end
+coverage is measured only for entries the probe did not block, so list a
+designed scroller in `horizontalScrollers` first: a disposition clears only the
+overflow refusal, and a measured blank far end still fails. Write dispositions
+before the visual QA critic's findings are accepted; after that, any edit to
+the file is refused as changed evidence.
 
 - Default: one visual-qa reviewer reads the diff, plus the Storybook stories
   where they exist. That covers most UI changes: a new control, copy reuse,

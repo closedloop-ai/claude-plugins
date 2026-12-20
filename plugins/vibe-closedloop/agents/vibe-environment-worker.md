@@ -448,20 +448,14 @@ changes and gates fields.
    it reads the ticket the ticket worker saved and names the fix when that file is missing.
    Fetch the PR template from `<default>`
    (`gh api repos/<nameWithOwner>/contents/.github/pull_request_template.md --jq .content | base64 -d`;
-   with none, the generic Summary, Changes, Acceptance criteria, Tests and Risks sections)
-   and fill every section from the session's own record, never from
-   invention:
-   - Summary: the confirmed summary with the live ticket's slug and its
+   with none, Summary and Test plan) and fill every section from the
+   session's own record, never from invention:
+   - Summary: what changed and why, with the live ticket's slug and its
      "Keys to see this work", then every `overlap`, `assertionChanges`,
      `contractChanges` and answered `asks` entry, plus the change log's
      `Control:`, `Baseline inventory:` and `Baseline element:` ledger lines.
+     Copy each `assertionChanges` path and line exactly.
       Add each `Feature map:` line from the change log as a standalone line in Summary, verbatim. Add none when the log has none.
-     Copy each `assertionChanges` path and line exactly, not just a test-file
-     name or a count. For each `overlapUnavailable`, add its exact
-     `Overlap unavailable: #<number> (<reason>)` line and do not claim no
-     overlap. The checker accepts this disclosure only when GitHub's file
-     API returned its 3000-file cap against a larger reported total; other
-     overlap lookup failures still block.
    - Breaking changes: from Production impact and every `refusals` entry;
      "none" only when Production impact supports it and `refusals` is empty.
    - UI Feature Flag: the heading alone, unless the change adds a net-new
@@ -471,14 +465,15 @@ changes and gates fields.
      PostHog evaluation (Flag snapshot step 2) does not return.
    - Test plan: at most 20 lines: the tests written and the checks run, with
      their results.
-   When the record cannot support a required answer, say so in that section
-   for the reviewer instead of inventing one. The body and every review reply
-   follow the live ticket's hard rule (`../skills/vibe/references/ticket-template.md`):
-   no path on the operator's machine and no plan
-   pointed at by path; cite the ticket's embedded evidence or quote text
-   inline, briefly. `blocking.prBody` refuses a line naming one.
-   If `blocking.prBody` lists an omitted assertion or unavailable overlap,
-   repair the private body and rerun it with `--body-only` before returning;
+   Keep findings, mutation proofs, overrides, rulings, lane keys, receipts,
+   frozen-render notes, credential limitations, tool failures, and worker and
+   host names in the session and ticket. When the record cannot support a
+   required answer, say so in that section for the reviewer instead of
+   inventing one. The body
+   and every review reply follow the live ticket's hard rule
+   (`../skills/vibe/references/ticket-template.md`): no path on the operator's machine and no
+   plan pointed at by path. `blocking.prBody` refuses a line naming one.
+   If `blocking.prBody` lists an omitted assertion, repair the private body and rerun it with `--body-only` before returning;
    these are body edits, not source fixes or new permission requests.
 4. Title: `<live ticket slug>: <plain imperative summary>`, at most 72
    characters including the ` (#NNNN)` GitHub appends, with no mention of AI
@@ -499,9 +494,8 @@ changes and gates fields.
    runs in cloud validation or on the heavy host before the pull request
    opens, and the Test plan names that run. A lane printed as
    `MAIN-PREEXISTING-LANE`, and every `testRuns` or `runs` entry recorded
-   `main-preexisting`, also fails on the captured main: list each in the
-   body under a `Known main failures` line with the main commit it failed
-   on, which `blocking.prBody` checks; it never blocks the pull request. Fetch
+   `main-preexisting`, also fails on the captured main and never blocks the
+   pull request. Fetch
    the current PR base and run `node ../skills/handoff/scripts/handoff-gate.mjs
    --worktree "<wt>" --base "<fetched base ref>" --body <file> --runs
    <verifier evidence file> --receipt <team-member-receipt> --visual-qa <findings.json> --ticket

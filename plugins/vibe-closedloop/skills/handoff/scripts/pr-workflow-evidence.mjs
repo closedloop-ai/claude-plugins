@@ -6,7 +6,7 @@ import { verifiedMainFailureEvidence } from "../../vibe/scripts/pre-pr-lanes-fai
 /**
  * A run that failed the same way on the main the session captured: the
  * session did not cause it, so it never stops the pull request, and the body
- * lists it under Known main failures. `mainSha` is the captured
+ * records the matching failures. `mainSha` is the captured
  * main the same command also failed on.
  */
 export function isMainPreexisting(run) {

@@ -1,3 +1,4 @@
+import { fixtureGateOverride } from "../../../lib/handoff/scripts/gate-override-test-fixture.mjs";
 import { completeCapturePng } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
 import { encodePng } from "./png-diff.mjs";
 import assert from "node:assert/strict";
@@ -6,7 +7,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
-import { visualQaBodySection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
 import { recordAcceptedCritic } from "../../../lib/vibe/scripts/visual-critic-evidence.mjs";
 import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { recordHandoffGate, visualQaGate } from "./handoff-gate.mjs";
@@ -17,15 +17,14 @@ import { passingReviewReceipts } from "./handoff-review-test-fixture.mjs";
 const { gatePath, handoffGateProblem } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 
 // The bound provider declares the repository's UI paths (recipes.areas.ui) the gate reads through the session.
-bindProviderInProcess(after);
+const bound = bindProviderInProcess(after);
 
 const runScript = () => ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" });
 
 test("an isolated main documentation merge keeps the accepted visual QA evidence", (t) => {
-  const { worktree, git, heads, findings, body } = fixture(t, ["apps/app/header.tsx"]);
+  const { worktree, git, heads, findings } = fixture(t, ["apps/app/header.tsx"]);
   const old = heads[0];
   const captured = findings({ head: old, findings: [] });
-  const content = readFileSync(body, "utf8");
   git("switch", "-qc", "upstream-docs", "origin/main");
   writeFileSync(path.join(worktree, "CHANGELOG.md"), "Upstream release notes\n");
   git("add", "CHANGELOG.md");
@@ -33,7 +32,7 @@ test("an isolated main documentation merge keeps the accepted visual QA evidence
   const upstream = git("rev-parse", "HEAD");
   git("switch", "-q", "vibe/visual");
   git("merge", "--no-edit", upstream);
-  const verdict = visualQaGate(worktree, upstream, git("rev-parse", "HEAD"), captured, undefined, content);
+  const verdict = visualQaGate(worktree, upstream, git("rev-parse", "HEAD"), captured);
   assert.deepEqual(verdict.problems, []);
   assert.ok(verdict.fingerprint);
 });
@@ -77,8 +76,6 @@ function fixture(t, changed) {
       png, surface: "web", target: "/", viewport: "1280x800", theme: "light", paths: changed,
       overflow: { width: 1280, height: 800, checkedContainers: 1, entries: [] },
     }] }] };
-    const currentBody = readFileSync(body, "utf8").split("\n## Visual QA\n", 1)[0].trimEnd();
-    writeFileSync(body, currentBody + "\n\n" + visualQaBodySection(record) + "\n");
     const written = file("findings.json", JSON.stringify(record));
     // AC-10: the gate reads findings only as an accepted visual-qa-critic left them, as `helpers.mjs accepted` records it.
     const report = file("critic-report.json", JSON.stringify({ source: { head: value.head }, findings: evidenceFingerprint(written) }));
@@ -144,13 +141,17 @@ test("a visual capture has a complete raster", () => {
 test("a quoted visual-only override covers missing captures but keeps review and inventory requirements", (t) => {
   const { worktree, body, gate, findings, heads } = fixture(t, ["apps/app/header.tsx"]);
   writeFileSync(body, 'Delivers ISS-123.\nVibe gate override: ISS-123: visual QA: "Open PR, disclose the missing web capture."\n');
+  assert.throws(() => gate(undefined), /visual QA is required/);
+  writeFileSync(body, "## Summary\nAdjust the header.\n\n## Test plan\n- Header tests passed.\n");
+  const recorded = fixtureGateOverride(t, worktree, "visual QA", "Open PR with the missing web capture.", { ticket: "ISS-123", home: bound.home });
+  t.after(() => writeFileSync(recorded.transcript, ""));
   gate(undefined);
   const witness = JSON.parse(readFileSync(gatePath(worktree), "utf8"));
   assert.equal(witness.visualQa.required, true);
   assert.equal(witness.visualQa.findings, null);
   assert.match(witness.visualQa.override, /missing web capture/);
   assert.throws(() => gate(findings({ head: heads[0], findings: [{ id: "F1", summary: "The header clips.", touchedSurface: true }] })), /needs disposition/);
-  writeFileSync(body, 'Delivers ISS-123.\nVibe gate override: ISS-123: visual QA: unquoted reasoning\n');
+  writeFileSync(recorded.transcript, "");
   assert.throws(() => gate(undefined), /visual QA is required/);
 });
 
