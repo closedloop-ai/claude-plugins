@@ -34,13 +34,16 @@ import { vibeCore } from '../../../shared/vibe-core.mjs';
 import { isEntryPoint } from '../../../shared/plugin-roots.mjs';
 
 const { summarize } = await vibeCore('lib/codex-fleet-monitor/scripts/liveness.mjs');
-const { sessionBinding, useLeadBinding } = await vibeCore('lib/vibe/scripts/provider.mjs');
+const { providerDataOr, sessionBinding, useLeadBinding } = await vibeCore('lib/vibe/scripts/provider.mjs');
+const { mcpToolAliases } = await vibeCore('lib/handoff/scripts/mcp-tool-names.mjs');
 const { writeAtomic } = await vibeCore('lib/vibe/scripts/owned-state.mjs');
 const { readProcessIdentity } = await vibeCore('shared/process-identity.mjs');
 
 const SELF = fileURLToPath(import.meta.url);
 /** The persistent vibe writer's own tools (agents/vibe-change-worker.md), which claude-worker.ts also grants. */
 export const DEFAULT_ALLOWED_TOOLS = Object.freeze(['Read', 'Write', 'Edit', 'Grep', 'Glob', 'Bash', 'Skill', 'SendMessage', 'Agent', 'ToolSearch', 'TodoWrite']);
+/** A headless writer's messages are read, and answered, only when its turn ends. */
+export const ASK_BY_ENDING_TURN = 'When you need an answer from the orchestrator, end your turn with the question as your last message: it reads your messages only when a turn ends, and its answer reaches you as your next turn.';
 const PERMISSION_MODE = /^[A-Za-z]{1,32}$/;
 const TOOL = /^[A-Za-z0-9_:*().-]+$/;
 const INBOX_ENTRY = /^\d{13}-[A-Za-z0-9-]+\.json$/;
@@ -90,13 +93,29 @@ export function verifiedClaudePluginRoot(requested, { list = () => listPlugins(c
   return roots[0];
 }
 
+/**
+ * The bound provider's read-only MCP tools, which a headless writer could otherwise never be asked to approve: each
+ * graph operation (`data.graph.operations`) and tracker read (`data.tickets.readOperations`) on its section's
+ * `server`, each read from the provider bound for that capability, in the underscore and hyphen spellings a server
+ * may use. Tracker writes are never listed.
+ */
+export function providerReadTools(binding) {
+  const tools = (capability, key) => {
+    const server = providerDataOr(binding, capability, 'server', null);
+    const operations = providerDataOr(binding, capability, key, null);
+    if (typeof server !== 'string' || !Array.isArray(operations)) return [];
+    return operations.flatMap((operation) => mcpToolAliases(`mcp__${server}__${operation}`).filter((name) => name.startsWith(`mcp__${server}__`)));
+  };
+  return [...new Set([...tools('graph', 'operations'), ...tools('tickets', 'readOperations')])].filter((name) => TOOL.test(name));
+}
+
 /** The arguments of one `claude -p` process for this writer; the brief goes on stdin. */
 export function claudeArgs(state, name, resume) {
   return ['-p', '--verbose', '--output-format', 'stream-json',
     resume ? '--resume' : '--session-id', state.threadId,
     '--name', workerThreadName(name, state.ticket),
     '--permission-mode', state.permissionMode ?? 'default',
-    '--allowedTools', (state.allowedTools ?? DEFAULT_ALLOWED_TOOLS).join(','),
+    '--allowedTools', [...(state.allowedTools ?? DEFAULT_ALLOWED_TOOLS), ...(state.readTools ?? [])].join(','),
     ...(state.model ? ['--model', state.model] : []),
     ...(state.effort ? ['--effort', state.effort] : [])];
 }
@@ -344,6 +363,19 @@ function prepareBrief(options, saved, warn) {
     } catch (error) {
       warn(`the lead's provider binding could not be read (${error.message}); the brief goes without a Provider line`);
     }
+  }
+  if (command !== 'steer') {
+    try {
+      const binding = options.leadBinding ?? sessionBinding();
+      // A fresh over ssh has no lead binding and no chat to read one from; it keeps the grant its record holds.
+      if (!binding) warn('no provider binding could be read for this session; the writer keeps only the read-only MCP tools its record already grants');
+      const readTools = providerReadTools(binding);
+      if (readTools.length) state.readTools = readTools;
+      else if (saved?.readTools?.length) state.readTools = saved.readTools;
+    } catch (error) {
+      warn(`the provider's read-only MCP tools could not be read (${error.message}); the writer is not granted them`);
+    }
+    if (!prompt.includes(ASK_BY_ENDING_TURN)) prompt = `${prompt.trimEnd()}\n\n${ASK_BY_ENDING_TURN}`;
   }
   if (DONE_CLAIMS.test(prompt) && !REVERIFY.test(prompt)) {
     warn(`${options.promptFile} hands over "Done:" claims with no "Re-verify:" line; the writer should re-verify each with a test or a measurement before building on it`);

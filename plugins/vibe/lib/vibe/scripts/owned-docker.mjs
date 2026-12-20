@@ -274,9 +274,11 @@ export function reconcileGeneratedE2E(record, { run = dockerRun, ownerAlive = ()
   if (childAlive(record.child)) throw new Error('Live E2E command tree retains resources');
   const current = projectResources(record.project, run);
   projectHasRunningContainers(current, run);
+  // The full random project, absent at reservation, labels only this launch's resources; the engine's Created comes
+  // from another clock than startedAt and can read earlier than the launch that made the resource.
   for (const kind of ['containers', 'volumes', 'networks']) {
     for (const witness of current[kind]) {
-      if (Date.parse(witness.created) <= Date.parse(record.startedAt)) throw new Error('Docker resource predates the reserved project');
+      if (witness.project !== record.project) throw new Error('Docker resource lacks the reserved project label');
     }
   }
   if (record.resources) {

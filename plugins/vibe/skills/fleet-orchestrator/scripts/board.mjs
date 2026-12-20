@@ -110,7 +110,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { watcherState } from "../../codex-fleet-monitor/scripts/watcher.mjs";
+import { unwatchedWriters, watcherState } from "../../codex-fleet-monitor/scripts/watcher.mjs";
 import { configuredStaleSeconds, readUsageReadings, usageProblems, usageStatuses } from "../../codex-fleet-monitor/scripts/usage-state.mjs";
 import { abandonedWriter, remoteWriterRead, retirementExclusions, writerRetirement } from "./writer-retirement.mjs";
 import { runtimeMixLine } from "./fleet-capacity.mjs";
@@ -865,6 +865,9 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     const watched = ["sessions.txt", "prs.txt"].some((file) => existsSync(path.join(orchDir, file)));
     const watcher = watched ? watcherState(orchDir, now) : { ok: true };
     if (!watcher.ok) process.stdout.write(`WATCHER-MISSING ${watcher.line.replace("watcher MISSING", "")}: re-arm watch.sh now (run_in_background)\n`);
+    for (const { name: writer, where } of unwatchedWriters(orchDir, board.writers)) {
+      process.stdout.write(`UNWATCHED ${writer} ${where}: no sessions.txt line names it, so the watcher never reports its turns; add the line: ${where} ${writer}\n`);
+    }
     const home = watched || resolveWorkDir(workDir).home ? homeProblems(orchDir) : [];
     for (const line of home) process.stdout.write(`${line}\n`);
     process.stdout.write(`board: ${Object.keys(board.writers).length} writers, ${stale.length} stale, ${open.length} untold, ${slow.length} slow, ${duties.length + missing.length} unowned duties, ${unanswered.length} unanswered, ${unacked.length} unacked, ${scope.unacked.length} scope unacked, ${scope.notStarted.length} scope not started, ${usage.length} usage problems, ${cloud.length} cloud validation gaps, ${members.length} unit member problems, ${reviews.length} units unreviewed${watcher.ok ? "" : ", watcher missing"}${home.length > 0 ? `, ${home.length} outside the fleet home` : ""}\n`);

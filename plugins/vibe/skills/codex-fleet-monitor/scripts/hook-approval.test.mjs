@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -83,8 +83,8 @@ test("a missing vibe-core names its add command; an older vibe, an unreadable li
   assert.equal(old.line, "HOOK-APPROVAL local vibe 1.1.71 vibe-core 1.0.0: couldn't check whether vibe-core's hooks are approved in Codex (this Codex App Server has no hooks/list)");
 });
 
-test("the command reads the installed Codex plugins and the App Server's hooks/list", (t) => {
-  const dir = stateDir(t);
+/** The command run against a fake Codex whose plugin list has vibe 1.1.71 and vibe-core 1.0.0 and whose one hook has `trust`. */
+function hookCommand(dir, trust) {
   const bin = join(dir, "bin");
   spawnSync("mkdir", [bin]);
   writeFileSync(join(bin, "codex"), `#!${process.execPath}
@@ -98,12 +98,17 @@ if (a.join(" ") === "plugin list --json") {
     const message = JSON.parse(text);
     if (message.id === "initialize") process.stdout.write(JSON.stringify({ id: message.id, result: {} }) + "\\n");
     else if (message.id) process.stdout.write(JSON.stringify({ id: message.id, result: { data: [{ hooks: [
-      { key: ${JSON.stringify(KEY)}, pluginId: "vibe-core@market", trustStatus: "untrusted", enabled: true }] }] } }) + "\\n");
+      { key: ${JSON.stringify(KEY)}, pluginId: "vibe-core@market", trustStatus: ${JSON.stringify(trust)}, enabled: true }] }] } }) + "\\n");
   });
 }
 `);
   chmodSync(join(bin, "codex"), 0o755);
-  const run = () => spawnSync(process.execPath, [SCRIPT, "local", join(dir, "state")], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:/usr/bin:/bin` }, timeout: 30_000 });
+  return () => spawnSync(process.execPath, [SCRIPT, "local", join(dir, "state")], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:/usr/bin:/bin` }, timeout: 30_000 });
+}
+
+test("the command reads the installed Codex plugins and the App Server's hooks/list", (t) => {
+  const dir = stateDir(t);
+  const run = hookCommand(dir, "untrusted");
   const first = run();
   assert.equal(first.status, 0, first.stderr);
   assert.equal(first.stdout, `HOOK-APPROVAL local vibe 1.1.71 vibe-core 1.0.0: vibe-core's hooks are not approved in Codex (${KEY} is untrusted), so vibe's guards cannot run there: ${APPROVE_HOOKS}\n`);
@@ -165,4 +170,43 @@ test("the target label comes from the target host's installed vibe-core manifest
     "a manifest without a display name gives no exact label");
   writeFileSync(cli, "#!/bin/sh\nexit 1\n");
   assert.equal(codexHookInventory(cli), null, "an unreadable target listing yields no inventory, so the approval stays unchecked");
+});
+
+const LABELS = { displayName: "Vibe Core (fixture market)", targetLabel: "Vibe Core (fixture market)" };
+const saved = (dir) => JSON.parse(readFileSync(join(dir, "hook-approval.json"), "utf8"));
+
+test("an approved answer with a target label prints no line, records the versions and the approved state, and the command exits 0", async (t) => {
+  const dir = stateDir(t);
+  const versions = { vibe: "1.1.71", "vibe-core": "1.0.1" };
+  const trusted = approvals({ state: HookApproval.Approved });
+  assert.deepEqual(await hookApprovalWatch("remote", dir, { versions, approval: trusted.approval, ...LABELS }), { line: null, checked: true });
+  assert.deepEqual({ versions: saved(dir).versions, state: saved(dir).state, line: saved(dir).line }, { versions, state: HookApproval.Approved, line: null });
+  // The command always passes a display name (the entry's id when its manifest names none).
+  const command = hookCommand(dir, "trusted")();
+  assert.equal(command.status, 0, command.stderr);
+  assert.equal(command.stdout, "");
+  assert.equal(saved(join(dir, "state")).state, HookApproval.Approved);
+});
+
+test("a needed answer with a target label is labelled with it and recorded as needed", async (t) => {
+  const { UNREAD_PLUGIN_NAME, approveHooksStep } = await import("../../vibe/scripts/vibe-core-hooks.mjs");
+  const dir = stateDir(t);
+  const modified = approvals({ state: HookApproval.Needed, blocked: [`${KEY} is modified`] });
+  const alert = await hookApprovalWatch("remote", dir, { versions: { vibe: "1.1.71", "vibe-core": "1.0.1" }, approval: modified.approval, ...LABELS });
+  assert.equal(alert.line, `HOOK-APPROVAL remote vibe 1.1.71 vibe-core 1.0.1: vibe-core's hooks are not approved in Codex (${KEY} is modified), so vibe's guards cannot run there: ${approveHooksStep(LABELS.targetLabel)}`);
+  assert.ok(!alert.line.includes(UNREAD_PLUGIN_NAME));
+  assert.deepEqual({ state: saved(dir).state, line: saved(dir).line }, { state: HookApproval.Needed, line: alert.line });
+});
+
+test("an approved answer after a needed line saved for older versions clears that line for good", async (t) => {
+  const dir = stateDir(t);
+  const modified = approvals({ state: HookApproval.Needed, blocked: [`${KEY} is modified`] });
+  const alert = await hookApprovalWatch("local", dir, { versions: { vibe: "1.1.71", "vibe-core": "1.0.0" }, approval: modified.approval, ...LABELS });
+  assert.ok(alert.line);
+  const trusted = approvals({ state: HookApproval.Approved });
+  const approved = await hookApprovalWatch("local", dir, { versions: { vibe: "1.1.72", "vibe-core": "1.0.1" }, approval: trusted.approval, ...LABELS });
+  assert.deepEqual(approved, { line: null, checked: true });
+  assert.equal(saved(dir).line, null);
+  assert.deepEqual(await hookApprovalWatch("local", dir, { versions: null, approval: trusted.approval, ...LABELS }), { line: null, checked: false },
+    "a pass whose listing cannot be read repeats the saved state, which no longer holds the old line");
 });

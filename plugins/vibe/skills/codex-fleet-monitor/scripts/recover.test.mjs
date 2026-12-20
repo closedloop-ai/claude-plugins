@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -487,5 +487,29 @@ test('ISS-15852 recovery skips a Claude writer: its record names a Claude sessio
   writeFileSync(join(dir, 'w2.json'), JSON.stringify({ threadId: 't2', cwd: '/w' }));
   assert.equal(claudeSession('w1', dir), true);
   assert.equal(claudeSession('w2', dir), false);
-  assert.equal(claudeSession('w1=c1', dir), false);
+  assert.equal(claudeSession('w1=c1', dir), true, 'a line naming its Claude session is that writer, as the watcher reads it');
+  assert.equal(claudeSession('w1=other', dir), false);
+});
+
+test('a writer switched from Codex to Claude is never resumed or woken on the Codex thread its watch line still names', async () => {
+  const asked = { id: 'q-1', status: 'completed', error: null, items: [{ id: 'i-1', type: 'agentMessage', text: 'Sort the board by rank or by updated time?\nIf no answer by 2026-10-22T06:15:00.000Z: sort by rank' }] };
+  const threads = { T1: { status: { type: 'idle' }, turns: [failedTurn('t-1')] }, T2: { status: { type: 'idle' }, turns: [asked] } };
+  const h = await harness(threads, { RECOVERY_BACKOFF_SECONDS: '0' });
+  const late = Date.parse('2026-10-22T07:00:00Z');
+  try {
+    // t1 was taken over from Codex thread T1; t2 was taken over from T2 and then given a fresh Claude session.
+    writeFileSync(join(h.dir, 't1.json'), JSON.stringify({ runtime: 'claude', threadId: 'c1', cwd: '/wt', takeover: { fromRuntime: 'codex', fromThreadId: 'T1', archived: 'a', at: 't' } }));
+    mkdirSync(join(h.dir, 'archive'));
+    writeFileSync(join(h.dir, 'archive', 't2.00000000-0000-4000-8000-000000000000.json'), JSON.stringify({ threadId: 'T2', cwd: '/wt' }));
+    writeFileSync(join(h.dir, 't2.json'), JSON.stringify({ runtime: 'claude', threadId: 'c3', cwd: '/wt', replaces: { threadId: 'c2', archived: 'b' } }));
+    assert.deepEqual(await h.pass(late), []);
+    assert.deepEqual(await h.pass(late + MINUTE), []);
+    assert.equal(h.fake.calls.some((call) => ['T1', 'T2'].includes(call.params?.threadId)), false, 'neither retired thread is read or resumed');
+    rmSync(join(h.dir, 't1.json'));
+    rmSync(join(h.dir, 't2.json'));
+    await h.pass(late + 2 * MINUTE);
+    assert.deepEqual(turnStarts(h.fake.calls).map((call) => call.params.threadId).sort(), ['T1', 'T2'], 'the same threads with no Claude record are resumed and woken');
+  } finally {
+    h.close();
+  }
 });

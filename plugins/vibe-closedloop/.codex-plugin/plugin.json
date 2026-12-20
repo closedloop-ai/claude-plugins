@@ -1,6 +1,6 @@
 {
   "name": "vibe",
-  "version": "1.1.201",
+  "version": "1.1.202",
   "description": "Vibe sessions, handoff, seed refresh, and ClosedLoop ticket workflows",
   "author": {
     "name": "ClosedLoop",

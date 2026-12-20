@@ -4,12 +4,31 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe-closedloop-provider v1.0.31
+
+#### Changed
+
+- Name the graph and tracker MCP servers (`data.graph.server`, `data.tickets.server`) so a headless Claude fleet writer can be granted their read-only tools.
+
 ### vibe-closedloop-provider v1.0.30
 
 #### Fixed
 
 - Record pre-push corrections in the session and ticket.
 - Keep failures that also occur on main and unreadable pull request overlaps out of pull request descriptions in the environment and verify worker instructions.
+
+### vibe v1.1.202
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.202 is about 4 words shorter than v1.1.199. The count excludes the generated edition.
+
+#### Fixed
+
+- ISS-16201: `fleet.sh` lists each writer whose `session turn` or `fresh` its session script accepts in the watcher's `sessions.txt`, so a Claude or Codex writer is watched without a hand edit. A watch line that names a Claude writer's session, or still names the Codex thread it moved off, reads its Claude turns, and recovery never resumes or wakes that thread. `board.mjs status` prints `UNWATCHED` for a live writer that no watch line covers. A headless Claude writer may call the read-only graph and tracker tools of the providers bound for each, without a prompt, and keeps that grant across a `fresh` that has no binding to read; its brief tells it to end its turn with a question it needs answered.
+- ISS-16180: Scratch Postgres keeps the `shared_buffers` and `effective_cache_size` its Compose command sets, derives only the unset ones, refuses a `shared_buffers` that does not fit the memory limit before the stack is registered or started, keeps a value it cannot read as written with a warning, and records the settings it started with. A scratch resource is proven its stack's own by its project and owner token instead of the Docker engine's clock, so the recorded owner with its matching token can retire its own stack, including one started through `fleet.sh remote scratch-run` on a lease carried from the lead. A stack whose recorded owner ended or was replaced can be retired with its owner token or by the expired-lease sweep.
+- ISS-16156: Record and import a mutation proof for an `it.each` or `test.each` case whose title uses placeholders, never crediting it with another case's own failure. A proof of a case run once per row is marked as covering the parameterized case as a whole, and a checkpoint written before that mark still resumes.
+- ISS-16152: An approved Codex hook answer with a display or target label no longer crashes the hook-approval watch; it prints no line and records the approved state.
+- Generated E2E cleanup proves its project resources by the reserved project label, and the persistent build builder proves its container by an owner token, so neither refuses its own resources when the Docker engine's clock reads behind the host's.
+- The fleet tests' loopback ssh fixture starts each remote command in the fixture's own directory, as ssh starts in the remote home, so a remote turn's skill-check advisory is written there instead of into the checkout. Four test titles that held an escaped apostrophe use double quotes, so a mutation proof names each case by its exact title. The mixed GHCR overlay test's fake Docker returns the build builder's `env.` create options as its container's `Env`, as Docker does, so the builder's owner-token proof holds there. The headless Claude writer's tool-grant tests bind a provider with made-up tracker and graph server names, so the fleet-orchestrator skill holds no organization name and its generic-values test passes.
 
 ### vibe v1.1.201
 

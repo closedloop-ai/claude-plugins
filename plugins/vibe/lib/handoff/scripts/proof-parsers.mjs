@@ -1,7 +1,7 @@
 // Readers for the proof gate (proof-receipts.mjs): the commands a PR body,
 // ticket or runbook tells a person to run, and the test cases a diff adds or changes.
-// Both compare text exactly and never map placeholders; proof-parsers.test.mjs
-// covers each layout they accept.
+// Both compare text exactly and never map placeholders, except that a failure name may fill a case title's
+// placeholders (caseFailed); proof-parsers.test.mjs covers each layout they accept.
 
 import { lineIndex } from "../../../skills/handoff/scripts/line-index.mjs";
 import { jsonValueAt } from "../../vibe/scripts/captured-json.mjs";
@@ -163,6 +163,11 @@ export function changedTestCases(filePath, source, changedLines, deletions = [])
   return { cases, fileLevel };
 }
 
+/** The titles of a test file's cases, each once; empty when the source cannot be parsed. */
+export function caseTitles(filePath, source) {
+  return [...new Set((caseSpans(filePath, String(source)) ?? []).map((span) => span.name))];
+}
+
 /** The named case’s full lines, null when absent, or an error when the test source cannot be parsed. */
 export function caseText(filePath, source, name) {
   const text = String(source);
@@ -231,11 +236,84 @@ function failedCases({ text, cases, json }) {
     .filter(name => name !== "failing tests:");
 }
 
-/** Whether a failing run is the named case's own failure: its failure line, or a name filter that selects it when no other case reports failing. */
-export function caseFailed(output, name, command) {
+// The runner fills these per row: Vitest and Jest printf placeholders and `$field` names in an each title, and a
+// template literal's `${...}`. `%%` is a literal percent sign.
+const PRINTF = /^%[sdifjoOp#$%]/;
+const FIELD = /^\$[A-Za-z_]\w*(?:\.\w+)*/;
+
+/** A case title's runtime form: { pattern, literal } when it has a placeholder, else null. */
+function titleTemplate(name) {
+  let pattern = "";
+  let literal = false;
+  let placeholder = false;
+  for (let at = 0; at < name.length;) {
+    const rest = name.slice(at);
+    const printf = PRINTF.exec(rest)?.[0];
+    const field = FIELD.exec(rest)?.[0];
+    const close = rest.startsWith("${") ? closingBrace(rest) : -1;
+    if (printf === "%%") { pattern += "%"; literal = true; at += 2; continue; }
+    const filled = printf ?? field ?? (close > 0 ? rest.slice(0, close + 1) : null);
+    if (filled) { pattern += "[^\\n]*?"; placeholder = true; at += filled.length; continue; }
+    pattern += name[at].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (name[at].trim()) literal = true;
+    at += 1;
+  }
+  return placeholder ? { pattern: new RegExp(`^(?:[^\\n]* [>›] )?${pattern}$`), literal } : null;
+}
+
+/** The index of the `}` that closes the `${` the text starts with, or -1. */
+function closingBrace(text) {
+  let depth = 0;
+  for (let at = 1; at < text.length; at += 1) {
+    if (text[at] === "{") depth += 1;
+    else if (text[at] === "}" && --depth === 0) return at;
+  }
+  return -1;
+}
+
+// An each factory or a loop runs the case once per row under one source title.
+const ROWS = /\.each\b|\bfor\s*(?:await\s*)?\(|\bwhile\s*\(|\.(?:forEach|map|flatMap)\s*\(/;
+
+/**
+ * Whether the named JavaScript case runs once per row: its title has placeholders, several cases share it, or an each
+ * factory or a loop (found by the enclosing lines' indentation) runs it. A failing run cannot say which row failed, so
+ * a mutation proof of such a case covers the case as a whole.
+ */
+export function parameterizedCase(filePath, source, name) {
+  if (filePath.endsWith(".py")) return false;
+  const text = String(source);
+  const spans = caseSpans(filePath, text)?.filter((span) => span.name === name) ?? [];
+  if (spans.length > 1 || (spans.length === 1 && titleTemplate(name))) return true;
+  const lines = text.split("\n");
+  return spans.some((span) => {
+    const header = lines.slice(span.start - 1, span.end).join("\n");
+    if (ROWS.test(header.slice(0, Math.max(0, header.indexOf(name))))) return true;
+    let indent = lines[span.start - 1].search(/\S/);
+    for (let line = span.start - 1; line >= 1 && indent > 0; line -= 1) {
+      const at = lines[line - 1].search(/\S/);
+      if (at < 0 || at >= indent) continue;
+      indent = at;
+      if (ROWS.test(lines[line - 1])) return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * Whether a failing run is the named case's own failure: its failure line, or a name filter that selects it when no
+ * other case reports failing. A title with placeholders matches the names its rows fill in, when the title has text of
+ * its own: a title made only of placeholders would match every failure. A name that another of the file's cases
+ * (`siblings`) reports, by its own title or rows, is that case's failure, never a filled row of this one.
+ */
+export function caseFailed(output, name, command, siblings = []) {
   const evidence = vitestEvidence(output);
   const failed = failedCases(evidence);
-  if (failed.some((reported) => reported === name || reported.endsWith(` > ${name}`) || reported.endsWith(` › ${name}`))) return true;
+  const exact = (title, reported) => reported === title || reported.endsWith(` > ${title}`) || reported.endsWith(` › ${title}`);
+  if (failed.some((reported) => exact(name, reported))) return true;
+  const template = titleTemplate(name);
+  const sibling = (reported) => siblings.some((title) => title !== name
+    && (exact(title, reported) || Boolean(titleTemplate(title)?.literal && titleTemplate(title).pattern.test(reported))));
+  if (template?.literal && failed.some((reported) => template.pattern.test(reported) && !sibling(reported))) return true;
   const filter = NAME_FILTER.exec(String(command));
   if (!filter || failed.length || evidence.json || evidence.wrapped) return false;
   const pattern = filter[1] ?? filter[2] ?? filter[3];

@@ -1,4 +1,5 @@
 import { capturedJson } from "./captured-json.mjs";
+import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync,
   rmdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -8,6 +9,8 @@ import { cleanupDir, dockerResult, dockerRun, regularJson, writeAtomic } from '.
 
 const BUILDER_NAME = 'vibe-build';
 const BUILDER_VERSION = 1;
+// Set on the builder container by its own create; it proves that create made the container, whatever the engine clock says.
+const OWNER_ENV = 'VIBE_BUILDER_OWNER';
 export const BUILDER_CACHE_CAP = '28GB';
 
 function inspectBuilderPart(kind, name, run) {
@@ -26,7 +29,34 @@ function inspectBuilderPart(kind, name, run) {
   if ((kind === 'container' && (!/^[a-f0-9]{64}$/i.test(id ?? '') || value?.Name !== '/' + name))
     || kind === 'volume' && id !== name
     || !Number.isFinite(Date.parse(created ?? ''))) throw new Error('Builder part has no exact identity witness');
-  return { name, id, created };
+  const owner = kind === 'container' ? builderOwner(value) : null;
+  return { name, id, created, ...(owner ? { owner } : {}) };
+}
+
+/** The owner token a builder container was created with, or null. */
+function builderOwner(value) {
+  const entry = (Array.isArray(value?.Config?.Env) ? value.Config.Env : [])
+    .find((item) => typeof item === 'string' && item.startsWith(OWNER_ENV + '='));
+  return entry ? entry.slice(OWNER_ENV.length + 1) : null;
+}
+
+/** Creates the builder with `token` on its container. */
+function createBuilder(name, token, run) {
+  const created = dockerResult(['buildx', 'create', '--driver', 'docker-container', '--driver-opt',
+    'default-load=true', '--driver-opt', 'env.' + OWNER_ENV + '=' + token, '--name', name, '--bootstrap'], run);
+  if (created !== name) throw new Error('Buildx returned a different builder name');
+}
+
+/**
+ * Whether both parts came from the record's own create: the volume was absent before it and the container carries the
+ * record's token. The engine's Created comes from another clock than the host's createdAt, so only a record from
+ * before tokens falls back to comparing them.
+ */
+function createdHere(container, volume, owned) {
+  if (!container || !volume) return false;
+  if (owned.token) return container.owner === owned.token;
+  return Date.parse(container.created) + 1_000 >= Date.parse(owned.createdAt)
+    && Date.parse(volume.created) + 1_000 >= Date.parse(owned.createdAt);
 }
 
 function removeStaleBuilderInstance(name, run) {
@@ -75,15 +105,12 @@ export function prepareRunOwnedBuild(record, { run = dockerRun, home, buildInten
       throw new Error('Persistent builder exists without a vibe ownership record');
     }
     owned = { version: BUILDER_VERSION, kind: 'vibe-builder', state: 'creating', name, containerName, volumeName,
-      absentAtReservation: true, createdAt: new Date().toISOString() };
+      absentAtReservation: true, token: randomUUID(), createdAt: new Date().toISOString() };
     writeAtomic(builderFile, owned);
-    const created = dockerResult(['buildx', 'create', '--driver', 'docker-container', '--driver-opt',
-      'default-load=true', '--name', name, '--bootstrap'], run);
-    if (created !== name) throw new Error('Buildx returned a different builder name');
+    createBuilder(name, owned.token, run);
     const container = inspectBuilderPart('container', containerName, run);
     const volume = inspectBuilderPart('volume', volumeName, run);
-    if (!container || !volume || Date.parse(container.created) + 1_000 < Date.parse(owned.createdAt)
-      || Date.parse(volume.created) + 1_000 < Date.parse(owned.createdAt)) throw new Error('Builder did not create exact post-reservation state');
+    if (!createdHere(container, volume, owned)) throw new Error('Builder did not create exact post-reservation state');
     owned = { ...owned, state: 'ready', container, volume };
     writeAtomic(builderFile, owned);
   } else {
@@ -97,15 +124,13 @@ export function prepareRunOwnedBuild(record, { run = dockerRun, home, buildInten
       if (!container && !volume) {
         removeStaleBuilderInstance(name, run);
         owned.createdAt = new Date().toISOString();
+        owned.token = randomUUID();
         writeAtomic(builderFile, owned);
-        const created = dockerResult(['buildx', 'create', '--driver', 'docker-container', '--driver-opt',
-          'default-load=true', '--name', name, '--bootstrap'], run);
-        if (created !== name) throw new Error('Buildx returned a different builder name');
+        createBuilder(name, owned.token, run);
         container = inspectBuilderPart('container', containerName, run);
         volume = inspectBuilderPart('volume', volumeName, run);
       }
-      if (!container || !volume || Date.parse(container.created) + 1_000 < Date.parse(owned.createdAt)
-        || Date.parse(volume.created) + 1_000 < Date.parse(owned.createdAt)) throw new Error('Incomplete persistent builder creation is not owned');
+      if (!createdHere(container, volume, owned)) throw new Error('Incomplete persistent builder creation is not owned');
       owned = { ...owned, state: 'ready', container, volume };
       writeAtomic(builderFile, owned);
     }
@@ -114,15 +139,12 @@ export function prepareRunOwnedBuild(record, { run = dockerRun, home, buildInten
       let volume = inspectBuilderPart('volume', volumeName, run);
       if (!container && !volume) {
         removeStaleBuilderInstance(name, run);
-        owned = { ...owned, state: 'creating', createdAt: new Date().toISOString(), container: undefined, volume: undefined };
+        owned = { ...owned, state: 'creating', token: randomUUID(), createdAt: new Date().toISOString(), container: undefined, volume: undefined };
         writeAtomic(builderFile, owned);
-        const created = dockerResult(['buildx', 'create', '--driver', 'docker-container', '--driver-opt',
-          'default-load=true', '--name', name, '--bootstrap'], run);
-        if (created !== name) throw new Error('Buildx returned a different builder name');
+        createBuilder(name, owned.token, run);
         container = inspectBuilderPart('container', containerName, run);
         volume = inspectBuilderPart('volume', volumeName, run);
-        if (!container || !volume || Date.parse(container.created) + 1_000 < Date.parse(owned.createdAt)
-          || Date.parse(volume.created) + 1_000 < Date.parse(owned.createdAt)) throw new Error('Recreated builder lacks exact post-reservation state');
+        if (!createdHere(container, volume, owned)) throw new Error('Recreated builder lacks exact post-reservation state');
         owned = { ...owned, state: 'ready', container, volume };
         writeAtomic(builderFile, owned);
       } else if (!container || !volume || container.id !== owned.container?.id || container.created !== owned.container?.created

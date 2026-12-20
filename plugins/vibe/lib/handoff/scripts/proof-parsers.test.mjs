@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addedLineNumbers, caseDependencies, caseFailed, changedTestCases, operatorCommands } from "./proof-parsers.mjs";
+import { addedLineNumbers, caseDependencies, caseFailed, caseText, changedTestCases, operatorCommands, parameterizedCase } from "./proof-parsers.mjs";
 
 test("ISS-15864 associates colored and nested reporter failures with the named case", () => {
   const output = [
@@ -348,4 +348,87 @@ test("Vitest JSON supplies case status without falling back to a selecting comma
   assert.equal(caseFailed(output, "example fails", "vitest run"), true);
   assert.equal(caseFailed(output, "example passes", "vitest run -t 'example passes'"), false);
   assert.equal(caseFailed("Error: exit code: 1", "example fails", "vitest run -t 'example fails'"), false);
+});
+
+test("a failure name that fills a placeholder title's rows is that case's failure", () => {
+  for (const [title, reported] of [
+    ["adds %s and %d", "adds 1 and 2"],
+    ["adds %i to %j", 'adds 3 to {"a":1}'],
+    ["renders $label at $size.px", "renders Save at 12"],
+    ["scratch volume ${created ? 'kept' : 'removed'} at ${at}", "scratch volume kept at 18:49"],
+    ["costs 100%% of %s", "costs 100% of the limit"],
+  ]) {
+    for (const line of [`× ${reported} 4ms`, ` FAIL  src/rows.test.ts > rows > ${reported}`, `  ● rows › ${reported}`, `✖ ${reported} (0.4ms)`, `not ok 2 - ${reported}`]) {
+      assert.equal(caseFailed(line, title, "vitest run"), true, `${title} / ${line}`);
+    }
+  }
+});
+
+test("a filled name whose own text differs from the title stays unattributed", () => {
+  for (const [title, reported] of [
+    ["adds %s and %s", "subtracts 1 and 2"],
+    ["adds %s and %s", "adds 1 or 2"],
+    ["renders $label", "hides Save"],
+    ["volume ${state} at start", "volume kept at the end"],
+  ]) {
+    assert.equal(caseFailed(`× ${reported} 4ms`, title, "vitest run"), false, `${title} / ${reported}`);
+  }
+  // A title made only of placeholders would match every failure, so it matches only itself.
+  for (const title of ["%s", "$name", "${row.name}", "%s %s"]) {
+    assert.equal(caseFailed("× any other case 4ms", title, "vitest run"), false, title);
+    assert.equal(caseFailed(`× ${title} 4ms`, title, "vitest run"), true, title);
+  }
+});
+
+test("an open placeholder at a title's start or end never takes a sibling case's own failure", () => {
+  const siblings = ["renders %s", "%s is saved", "renders the header", "the draft is saved", "renders %s twice"];
+  for (const [title, reported] of [["renders %s", "renders the header"], ["%s is saved", "the draft is saved"], ["renders %s", "renders a row twice"]]) {
+    assert.equal(caseFailed(`× ${reported} 4ms`, title, "vitest run", siblings), false, `${title} / ${reported}`);
+  }
+  assert.equal(caseFailed("× renders the footer 4ms", "renders %s", "vitest run", siblings), true, "a filled row of its own still counts");
+  assert.equal(caseFailed("× the form is saved 4ms", "%s is saved", "vitest run", siblings), true);
+});
+
+test("a plain title keeps exact attribution", () => {
+  const title = "adds two numbers";
+  assert.equal(caseFailed("× outer > adds two numbers 4ms", title, "vitest run"), true);
+  for (const reported of ["adds two numbers twice", "adds 2 numbers", "subtracts two numbers"]) {
+    assert.equal(caseFailed(`× ${reported} 4ms`, title, "vitest run"), false, reported);
+  }
+  assert.equal(parameterizedCase("x.test.mjs", `test('${title}', () => { add(1, 2); });\n`, title), false);
+});
+
+test("a case run once per row is parameterized: placeholders, an each factory, a loop, or one title shared by several cases", () => {
+  const file = "rows.test.ts";
+  const cases = {
+    "test.each([[1, 2]])('adds %s and %s', (a, b) => {\n  expect(add(a, b)).toBe(3);\n});\n": "adds %s and %s",
+    "it.each([[1], [2]])('adds a row', (n) => {\n  expect(n).toBeTruthy();\n});\n": "adds a row",
+    "for (const [a, b] of rows) {\n  test('adds each row', () => {\n    expect(add(a, b)).toBe(3);\n  });\n}\n": "adds each row",
+    "describe('rows', () => {\n  rows.forEach((row) => {\n    it('adds the row', () => {\n      expect(row).toBeTruthy();\n    });\n  });\n});\n": "adds the row",
+    "describe.each([1, 2])('size %s', (size) => {\n  it('fits', () => {\n    expect(size).toBeTruthy();\n  });\n});\n": "fits",
+    "test('same', () => { one(); });\ntest('same', () => { two(); });\n": "same",
+  };
+  for (const [source, name] of Object.entries(cases)) assert.equal(parameterizedCase(file, source, name), true, source);
+  const plain = "describe('rows', () => {\n  const doubled = rows.map((row) => row * 2);\n  for (const row of rows) check(row);\n  it('adds once', () => {\n    expect(doubled).toBeTruthy();\n  });\n});\n";
+  assert.equal(parameterizedCase(file, plain, "adds once"), false, "a loop beside the case, not around it");
+  assert.equal(parameterizedCase(file, plain, "absent"), false);
+});
+
+test("a parameterized case's text and dependencies change only when its own rows or shared code change", () => {
+  const file = "rows.test.ts";
+  const source = (rows, sibling) => [
+    "import { expect, test } from 'vitest';",
+    `test.each(${rows})('adds %s and %s', (a, b, sum) => {`,
+    "  expect(a + b).toBe(sum);",
+    "});",
+    `test('sibling', () => { expect(${sibling}).toBe(1); });`,
+    "",
+  ].join("\n");
+  const base = source("[[1, 2, 3]]", 1);
+  const name = "adds %s and %s";
+  assert.ok(caseText(file, base, name));
+  assert.equal(caseText(file, source("[[1, 2, 3]]", 2), name), caseText(file, base, name));
+  assert.equal(caseDependencies(file, source("[[1, 2, 3]]", 2), name), caseDependencies(file, base, name), "a sibling's edit leaves the proof standing");
+  assert.notEqual(caseText(file, source("[[1, 2, 3], [2, 2, 4]]", 1), name), caseText(file, base, name));
+  assert.notEqual(caseDependencies(file, source("[[1, 2, 3], [2, 2, 4]]", 1), name), caseDependencies(file, base, name), "its own rows expire it");
 });

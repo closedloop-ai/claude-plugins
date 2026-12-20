@@ -14,13 +14,14 @@
 //        With --owner <writer> and --ticket <slug>, it also attests the live scratch lease for remote scratch-run.
 //        helpers.mjs <orchDir> pid <name> <pid...> [--group]
 //        helpers.mjs <orchDir> resources <name> [--project <compose>] [--container <id>]...
-//        [--volume <id>]... [--network <id>]...
+//        [--volume <id>]... [--network <id>]... [--postgres-settings <JSON scratch-run started with>]
 //        helpers.mjs <orchDir> final <name> --deliverable <file> --session-id <id> --turn-id <id> --out <file> [--findings <file>]
 //        [--completion-event <saved thread/read JSON>]; deliverable ends with
 //        FINAL <one-time token> <start tree> <worker ID> <session ID> <turn ID> completed
 //        helpers.mjs <orchDir> accepted <name> --report <helper-final.json>
 //        helpers.mjs <orchDir> abandoned <name> --reason <why this review was superseded or stopped> [--if-registration <fingerprint>]
 //        helpers.mjs <orchDir> stopped <name> [--grace-seconds <n, default 10>] [--owner <writer> --owner-token <token>]
+//        (another writer's scratch stack: once its writer lease ended or its TTL passed, still with its owner token)
 //        helpers.mjs <orchDir> hand <stack> --to <guide>
 //        helpers.mjs <orchDir> unhand <stack>
 //        helpers.mjs <orchDir> status [--idle-minutes <n, default 5>] [--now <iso>] [--e2e-lock-dir <dir>]
@@ -700,7 +701,7 @@ async function main(argv) {
       deliverable: { type: "string" }, out: { type: "string" }, "session-id": { type: "string" }, "turn-id": { type: "string" },
       "completion-event": { type: "string" }, findings: { type: "string" }, runtime: { type: "string" },
       reason: { type: "string" }, "if-registration": { type: "string" },
-      "carried-lease": { type: "string" },
+      "carried-lease": { type: "string" }, "postgres-settings": { type: "string" },
       container: { type: "string", multiple: true }, volume: { type: "string", multiple: true }, network: { type: "string", multiple: true },
     },
   });
@@ -835,6 +836,14 @@ async function main(argv) {
       throw new Error("Record Docker resources only for an active helper with owner and ticket.");
     }
     if (values.project && values.project !== entry.project) throw new Error("Docker project differs from the helper's start record.");
+    let postgresSettings;
+    if (values["postgres-settings"] !== undefined) {
+      if (entry.kind !== "scratch") throw new Error("--postgres-settings applies only to scratch helpers.");
+      try { postgresSettings = JSON.parse(values["postgres-settings"]); } catch { postgresSettings = null; }
+      if (!postgresSettings || typeof postgresSettings !== "object" || Array.isArray(postgresSettings)) {
+        throw new Error("--postgres-settings takes the JSON object of each Postgres service's settings that scratch-run started.");
+      }
+    }
     const captured = captureOwnedDockerResources({ project: entry.project ?? null,
       ...(values.container ? { containers: values.container } : {}),
       ...(values.volume ? { volumes: values.volume } : {}),
@@ -846,8 +855,12 @@ async function main(argv) {
       kept[kind] = [];
       for (const witness of captured[kind]) {
         const created = Date.parse(witness.created);
+        // A scratch stack's owner token, made at registration, labels only its own launch and proves the resource is its
+        // own; the engine's CreatedAt comes from another clock than startedAt and can read earlier.
+        const tokenProof = entry.kind === "scratch" && Boolean(entry.ownerToken) && witness.ownerToken === entry.ownerToken
+          && witness.project === entry.project;
         // Docker may return CreatedAt with second precision even when registration has milliseconds.
-        if (!Number.isFinite(created) || Math.floor(created / 1000) < Math.floor(started / 1000)) {
+        if (!tokenProof && (!Number.isFinite(created) || Math.floor(created / 1000) < Math.floor(started / 1000))) {
           // Operator ruling (2026-12-11): vibe never blocks work. A resource older than the helper is never claimed
           // (so its cleanup never removes it); it is skipped with a warning and the helper's own resources are recorded.
           deferredPolicyAdvisory({ code: "DOCKER_RESOURCE_PREDATES_HELPER", directory: orchDir,
@@ -862,6 +875,7 @@ async function main(argv) {
       }
     }
     entry.dockerResources = kept;
+    if (postgresSettings) entry.postgresSettings = postgresSettings;
   } else if (action === "pid") {
     const pids = parsePids(positionals.slice(1));
     const identities = Object.fromEntries(pids.map((pid) => [pid, readIdentity(pid)]));
@@ -915,8 +929,13 @@ async function main(argv) {
       if (!values.owner && (now < Date.parse(entry.expiresAt ?? '') || !scratchLeaseTerminal(entry))) {
         throw new Error('Scratch stop requires elapsed TTL and terminal writer lease');
       }
+      // Another caller retires a stack whose recorded owner ended or was replaced, or whose TTL passed, and still needs
+      // the recorded owner token below.
+      const orphaned = values.owner && values.owner !== entry.owner;
+      if (orphaned && !scratchLeaseTerminal(entry) && !(now >= Date.parse(entry.expiresAt ?? ''))) {
+        throw new Error('scratch stop owner differs from its recorded owner, whose writer lease is live and whose TTL has not passed');
+      }
       if (values.owner) {
-        if (values.owner !== entry.owner) throw new Error('scratch stop owner differs from its recorded owner');
         if (!values["owner-token"] || values["owner-token"] !== entry.ownerToken) {
           await deferredPolicyAdvisory({ code: "SCRATCH_OWNER_TOKEN_MISMATCH", directory: orchDir,
             found: `scratch stack ${name} was asked to retire with ${values["owner-token"] ? "an owner token that differs from" : "no owner token, not"} its recorded owner token; nothing was stopped or removed`,
@@ -936,6 +955,7 @@ async function main(argv) {
       const settled = reconcileExpiredScratchHelpers({ [name]: entry }, now,
         values.owner ? { explicit: true } : {});
       if (!entry.stoppedAt) throw new Error(settled.findings.join('; ') || 'Scratch ownership could not be reconciled');
+      if (orphaned) entry.stoppedBy = values.owner;
       write(orchDir, ledger);
       return 0;
     }

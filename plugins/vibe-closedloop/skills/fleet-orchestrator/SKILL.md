@@ -112,7 +112,7 @@ Related tickets go to one writer, one branch and one PR; each keeps its own crit
 
 ## Monitoring
 
-Run [codex-fleet-monitor](../codex-fleet-monitor/SKILL.md) (`vibe:codex-fleet-monitor`) on the same `<orchDir>` in the background for the whole program and act on its lines as its table says. It reads the session state files `fleet.sh` writes, listed as `local|remote <name>` in `sessions.txt`.
+Run [codex-fleet-monitor](../codex-fleet-monitor/SKILL.md) (`vibe:codex-fleet-monitor`) on the same `<orchDir>` in the background for the whole program and act on its lines as its table says. It reads the session state files `fleet.sh` writes and lists in `sessions.txt`.
 
 - Follow `FLEETOPS-MISSING` and `FLEETOPS-LEGACY` to set up or migrate fleetops, and leave LaunchAgent loading to the operator.
 
