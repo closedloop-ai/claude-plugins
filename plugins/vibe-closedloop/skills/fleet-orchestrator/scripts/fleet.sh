@@ -43,7 +43,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 skills=$(cd "$here/../.." && pwd)
 if [ "$where" = local ] && [ "$action" = stop-owned ]; then
   [ "$#" -eq 1 ] || usage
-  exec node "$skills/../hooks/kill-guard.mjs" stop "$1"
+  orch=$(cd "$orch" && pwd -P)
+  exec node "$skills/../hooks/kill-guard.mjs" stop "$1" "$orch"
 fi
 # The remote host runs the vibe of this one's own name (vibe or vibe-generic), as its Codex lists it.
 own_plugin=$(jq -er '.name' "$skills/../.codex-plugin/plugin.json") || exit 2
@@ -183,11 +184,11 @@ admit_writer_turn() {
 }
 
 # A Claude takeover or fresh keeps the writer's board row; only its runtime changes. A failed update warns.
-mark_claude_row() {
+mark_writer_runtime() {
   [ -f "$orch/board.json" ] || return 0
-  jq -e --arg name "$1" '.writers[$name] and .writers[$name].runtime != "claude"' "$orch/board.json" >/dev/null 2>&1 || return 0
-  node "$here/board.mjs" "$orch" writer "$1" --runtime claude >/dev/null ||
-    echo "fleet: WARN could not record $1 as a Claude writer on the board; run board.mjs $orch writer $1 --runtime claude" >&2
+  jq -e --arg name "$1" --arg runtime "$runtime" '.writers[$name] and (.writers[$name].runtime // "codex") != $runtime' "$orch/board.json" >/dev/null 2>&1 || return 0
+  node "$here/board.mjs" "$orch" writer "$1" --runtime "$runtime" >/dev/null ||
+    echo "fleet: WARN could not record $1 as a $runtime writer on the board; run board.mjs $orch writer $1 --runtime $runtime" >&2
 }
 
 # A started writer is listed in the watcher's sessions.txt once, as `<where> <name>`; a line naming it already stays.
@@ -357,7 +358,6 @@ session() {
     fi
     # Board admission refuses an overlapping writer before any installed-plugin check can mask that refusal.
     if [ "$command" = turn ] && [ ! -s "$state/$name.json" ]; then admit_writer_turn "$name" "$prompt" "$target_cwd" "$ticket" "$runtime"; fi
-    if [ "$runtime" = claude ] && { [ "$command" = turn ] || [ "$command" = fresh ]; }; then mark_claude_row "$name"; fi
     case "$command" in
       turn|steer|reload|fresh)
         if ! plugin_root=$(node "$here/$session_script" verified-plugin-root); then
@@ -373,12 +373,13 @@ session() {
       if [ "$command" = turn ]; then bootstrap=(--bootstrap); fi
       node "$here/skill-freshness.mjs" "$orch" "$prompt" --runtime "$runtime" --command "$command" --actor-state "$state/$name.json" --plugin-root "$plugin_root" --worktree "${target_cwd:-$orch}" ${bootstrap[@]+"${bootstrap[@]}"} ${experiment_args[@]+"${experiment_args[@]}"} >/dev/null
     fi
-    if [ "${#experiment_args[@]}" -gt 0 ]; then args+=(--fleet-program "$orch"); fi
+    if [ "${#experiment_args[@]}" -gt 0 ] || { [ "$runtime" = claude ] && [[ "$command" =~ ^(turn|steer|fresh)$ ]]; }; then args+=(--fleet-program "$(cd "$orch" && pwd -P)"); fi
     case "$command" in turn|steer|reload|fresh) args+=(--plugin-root "$plugin_root") ;; esac
     # A turn or fresh is listed for the watcher only once its session script took it.
     case "$command" in
       turn|fresh)
         node "$here/$session_script" "$command" "$state" "$name" ${args[@]+"${args[@]}"} || return $?
+        mark_writer_runtime "$name"
         watch_writer "$name"
         return 0
         ;;
@@ -478,7 +479,6 @@ session() {
     fi
     if [ ! -f "$marker" ]; then admit_writer_turn "$name" "$prompt" "$target_cwd" "$ticket" "$runtime"; fi
     if [ -f "$marker" ]; then resumed=1; fi
-    if [ "$runtime" = claude ]; then mark_claude_row "$name"; fi
     owner_started=$(ps -o lstart= -p "$$" 2>/dev/null) || owner_started=
     if [ -z "$owner_started" ]; then
       echo "fleet: local dispatch identity is unavailable; writer not started" >&2
@@ -537,7 +537,7 @@ session() {
         return 1
       fi
     fi
-    case "$command" in turn|fresh) watch_writer "$name" ;; esac
+    case "$command" in turn|fresh) mark_writer_runtime "$name"; watch_writer "$name" ;; esac
     if [ "$command" = turn ]; then
       # A new writer's first tool call must finish: a hook waiting on a GUI session once held one for 14 minutes.
       # launch-check.mjs reads an App Server thread; a Claude writer's first turn is read with session last.

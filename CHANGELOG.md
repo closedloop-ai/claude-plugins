@@ -4,6 +4,22 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.205
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.205 is about 83 words shorter than v1.1.203. The count excludes the generated edition.
+
+#### Fixed
+
+- Move idle fleet writers between Claude and Codex while keeping the board name, worktree, and archived evidence. Claude interrupts require operator approval for the active turn and stop the recorded runner and child.
+- Recover scratch resources omitted by old records when the reserved Compose project and owner token prove ownership.
+- Keep test filenames out of E2E lane claims, and record source-reading guard tests in the pre-PR batch selection.
+
+### vibe-closedloop-provider v1.0.32
+
+#### Changed
+
+- Include source-reading tests alongside graph-selected importers in fleet and writer instructions.
+
 ### vibe-closedloop-provider v1.0.31
 
 #### Changed

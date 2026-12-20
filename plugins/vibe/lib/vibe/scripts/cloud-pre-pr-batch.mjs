@@ -36,23 +36,28 @@ export function prePrRequest(request, { tree, tracked, baseExists }) {
   if (!batch || typeof batch !== "object" || Array.isArray(batch) || !SHA.test(request.commit ?? "") ||
       !SHA.test(batch.tree ?? "") || tree !== batch.tree) return unsupported("Name the candidate commit and its exact Git tree.");
   if (["account", "user", "laneUser", "uid", "gid", "install", "env", "envValues", "lanes", "laneSource", "cloudProof"]
-      .some(key => Object.hasOwn(request, key)) || Object.keys(batch).some(key => !["tree", "base", "tests", "reverts", "edition", "shard"].includes(key))) {
+      .some(key => Object.hasOwn(request, key)) || Object.keys(batch).some(key => !["tree", "base", "tests", "sourceReaders", "reverts", "edition", "pytestPlugins", "shard"].includes(key))) {
     return unsupported("Use the environment's probed validation account and the committed CI installs. Supply only batch fields.");
   }
   if (!batch.base || !/^[\w.-]{1,40}$/.test(batch.base.release ?? "") || !SHA.test(batch.base.commit ?? "") ||
       !baseExists || batch.base.commit === request.commit) return unsupported("Name a base release and its locally available commit.");
+  if (batch.pytestPlugins !== undefined && typeof batch.pytestPlugins !== "boolean") return unsupported("pytestPlugins must be a boolean.");
   if (![undefined, "verify", "prepare"].includes(batch.edition)) return unsupported("Edition must be verify or prepare.");
-  const { tests, reverts = [], shard } = batch;
+  const { tests, sourceReaders, reverts = [], shard } = batch;
   if (shard && (!Number.isInteger(shard.index) || !Number.isInteger(shard.total) ||
       shard.index < 0 || shard.index >= shard.total || shard.total < 2)) return unsupported("Invalid hosted shard identity.");
   if (!Array.isArray(tests) || tests.length > MAX_FILES || (!tests.length && batch.edition !== "prepare" && shard?.index !== 0) ||
       tests.some(file => !testFile(file) || !tracked.has(file) || !batchTestRoute(file))) {
     return unsupported("Supply supported, committed test files only, within the batch file limit.");
   }
+  if (sourceReaders !== undefined && (!Array.isArray(sourceReaders) || sourceReaders.length > MAX_FILES ||
+      sourceReaders.some(file => !tests.includes(file)))) return unsupported("Source readers must be selected test files.");
   if (!Array.isArray(reverts) || reverts.length > 40 || reverts.some(pair => !pair || !tracked.has(pair.file) ||
       !SAFE.test(pair.file) || pair.file === pair.test || !tests.includes(pair.test) ||
-      Object.keys(pair).some(key => !["file", "test"].includes(key)))) return unsupported("Each revert needs a tracked path and one selected test.");
-  return { plan: { commit: request.commit, tree, base: batch.base, tests: [...new Set(tests)].sort(), reverts, edition: batch.edition, ...(shard ? { shard } : {}) } };
+      (pair.case !== undefined && (typeof pair.case !== "string" || !pair.case.trim() || pair.case.length > 160 ||
+        /[\r\n]/.test(pair.case) || batchTestRoute(pair.test).key !== "node")) ||
+      Object.keys(pair).some(key => !["file", "test", "case"].includes(key)))) return unsupported("Each revert needs a tracked path and one selected test.");
+  return { plan: { commit: request.commit, tree, base: batch.base, tests: [...new Set(tests)].sort(), ...(sourceReaders ? { sourceReaders: [...new Set(sourceReaders)].sort() } : {}), reverts, edition: batch.edition, ...(batch.pytestPlugins ? { pytestPlugins: true } : {}), ...(shard ? { shard } : {}) } };
 }
 
 /**
@@ -85,7 +90,7 @@ export function partitionPrePrPlan(plan) {
   // Edition and size evidence do not compete with the test runs for their wall budget.
   parts.unshift({ tests: [], reverts: [] });
   return parts.map((part, index) => ({
-    ...plan, ...part, edition: index === 0 ? plan.edition : undefined,
+    ...plan, ...part, ...(plan.sourceReaders ? { sourceReaders: plan.sourceReaders.filter(file => part.tests.includes(file)) } : {}), edition: index === 0 ? plan.edition : undefined, pytestPlugins: index === 0 ? plan.pytestPlugins : undefined,
     shard: { index, total: parts.length },
   }));
 }
@@ -117,6 +122,7 @@ export async function runPrePrShards(plan, poolSize, execute, { timeoutMs = Infi
     passed: ordered.every(result => result.passed && result.batch),
     commit: plan.commit, shards: ordered,
     batch: { commit: plan.commit, tree: plan.tree, base: plan.base,
+      ...(plan.sourceReaders ? { sourceReaders: plan.sourceReaders } : {}),
       steps: ordered.flatMap((result, index) => result.batch?.steps.map(step => ({ shard: index + 1, ...step })) ??
         [{ shard: index + 1, kind: "shard", outcome: "unrun", firstError: result.firstError ?? result.advisory ?? "Hosted shard receipt unavailable." }]) },
   };
@@ -137,6 +143,7 @@ export function readPrePrReceipt(stream, plan) {
     const receipt = JSON.parse(rows[begin + 1]);
     return receipt.commit === plan.commit && receipt.tree === plan.tree &&
       receipt.base.commit === plan.base.commit && receipt.base.release === plan.base.release &&
+      JSON.stringify(receipt.sourceReaders) === JSON.stringify(plan.sourceReaders) &&
       receipt.shard?.index === plan.shard?.index && receipt.shard?.total === plan.shard?.total ? receipt : null;
   } catch { return null; }
 }
@@ -227,10 +234,10 @@ export function batchTestResult(key, result) {
 }
 
 /** Reverts operate on one path in the disposable checkout and always restore that path. */
-export function criterionRevert({ file, test }, base, candidate, git, execute) {
+export function criterionRevert({ file, test, case: name }, base, candidate, git, execute) {
   try {
     git(["restore", "--source=" + base, "--worktree", "--", file]);
-    const run = execute(test);
+    const run = execute(test, name);
     return { ...run, outcome: run.outcome === "fail" ? "expected-failure"
       : run.outcome === "pass" ? "unexpected-pass" : run.outcome };
   } finally {
@@ -239,12 +246,13 @@ export function criterionRevert({ file, test }, base, candidate, git, execute) {
 }
 
 /** Run only the exact requested test file and carry any requested Vitest report to the parser. */
-export function batchTestInvocation(route, file, read, execute, reportPath) {
+export function batchTestInvocation(route, file, read, execute, reportPath, testName) {
   const relative = path.posix.relative(route.directory, file);
   if (route.key === "python") return execute(["uv", "run", "--no-sync", "pytest", relative], route.directory);
   if (route.key !== "vitest") {
     const strip = route.key === "benchmark" ? ["--experimental-strip-types"] : [];
-    return execute(["node", ...strip, "--test", "--test-reporter=tap", "./" + relative], route.directory);
+    const exact = testName ? ["--test-name-pattern", "^" + RegExp.escape(testName) + "$"] : [];
+    return execute(["node", ...strip, "--test", "--test-reporter=tap", ...exact, "./" + relative], route.directory);
   }
   const manifest = JSON.parse(read(route.directory + "/package.json"));
   if (!/^vitest run(?: --config [\w./-]+)?$/.test(manifest.scripts?.test ?? "")) {
@@ -282,7 +290,7 @@ export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
     run: (binary, argv, { encoding, timeoutMs, maxBuffer }) =>
       execFileSync(binary, argv, { env, encoding, timeout: timeoutMs, maxBuffer }),
   }).split("\0").filter(Boolean);
-  const receipt = { commit: plan.commit, tree: plan.tree, base: plan.base, account: userInfo().username, ...(plan.shard ? { shard: plan.shard } : {}), steps: [] };
+  const receipt = { commit: plan.commit, tree: plan.tree, base: plan.base, account: userInfo().username, ...(plan.sourceReaders ? { sourceReaders: plan.sourceReaders } : {}), ...(plan.shard ? { shard: plan.shard } : {}), steps: [] };
   const section = (marker, data) => process.stdout.write(`${marker.start}\n${data}\n${marker.end}\n`);
   let patch;
   const record = (step, action) => {
@@ -354,12 +362,16 @@ export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
         if (generated.length) git(["clean", "-f", "--", ...generated]);
       }
     });
+    if (plan.pytestPlugins) record({ kind: "pytest", command: "uv run pytest plugins/" }, () => {
+      if (!install({ job: "test" })) return setupError("required Python CI installs did not finish");
+      return batchTestResult("python", run(["uv", "run", "pytest", "plugins/"], "."));
+    });
     const groups = Map.groupBy(plan.tests, file => JSON.stringify(batchTestRoute(file)));
     const results = new Map();
-    const execute = (file, until) => {
+    const execute = (file, until, testName) => {
       const route = batchTestRoute(file);
       const invoke = reportPath => batchTestResult(route.key,
-        batchTestInvocation(route, file, read, (argv, dir) => run(argv, dir, until), reportPath));
+        batchTestInvocation(route, file, read, (argv, dir) => run(argv, dir, until), reportPath, testName));
       if (route.key !== "vitest") return invoke();
       const directory = mkdtempSync(path.join(tmpdir(), "vibe-vitest-"));
       try { return invoke(path.join(directory, "report.json")); }
@@ -377,7 +389,7 @@ export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
     }
     for (const pair of plan.reverts) record({ kind: "revert", ...pair }, () => results.get(pair.test) !== "pass"
       ? { outcome: "unrun", firstError: "test must pass on the candidate before reverting its file" }
-      : criterionRevert(pair, plan.base.commit, plan.commit, git, file => execute(file, deadline)));
+      : criterionRevert(pair, plan.base.commit, plan.commit, git, (file, testName) => execute(file, deadline, testName)));
     if ((!plan.shard || plan.shard.index === 0) && (plan.edition !== "prepare" || plan.tests.length)) record({ kind: "instruction-words" }, () => {
       const report = run(["node", WORDS, "--base", plan.base.commit, "--head", plan.commit], ".");
       const match = /^added (\d+) removed (\d+) net (-?\d+)$/m.exec(report.stdoutTail ?? "");

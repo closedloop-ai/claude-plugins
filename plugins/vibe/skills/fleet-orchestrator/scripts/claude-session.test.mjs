@@ -9,7 +9,7 @@ import { fixture, PLUGIN_ROOT, remoteConfig, TIMEOUT, waitFor } from './fleet-te
 import { MARKETPLACE, OWN_PLUGIN } from '../../vibe/scripts/plugin-cli.mjs';
 import { recordUsageReading } from '../../codex-fleet-monitor/scripts/usage-state.mjs';
 import { PROVIDER_ROOT } from '../../vibe/scripts/test-fixtures.mjs';
-import { providerReadTools, runClaude } from './claude-session.mjs';
+import { parseClaudeCli, providerReadTools, runClaude } from './claude-session.mjs';
 
 const SCRIPTS = fileURLToPath(new URL('.', import.meta.url));
 const LIVENESS = join(PLUGIN_ROOT, 'lib', 'codex-fleet-monitor', 'scripts', 'liveness.mjs');
@@ -58,7 +58,7 @@ function claudeFixture(t, config) {
   assert.equal(spawnSync('git', ['init', '-q', '-b', 'vibe/iss-1', worktree]).status, 0);
   const calls = join(f.root, 'claude-calls.jsonl');
   const gate = join(f.root, 'claude-gate');
-  const env = { CLAUDE_BIN: join(bin, 'claude'), FAKE_CLAUDE_LOG: calls, FAKE_CLAUDE_GATE: gate };
+  const env = { HOME: join(f.root, 'home'), CLAUDE_BIN: join(bin, 'claude'), FAKE_CLAUDE_LOG: calls, FAKE_CLAUDE_GATE: gate };
   const fleet = f.run;
   const run = (args) => fleet(args, env);
   const brief = (name, text) => {
@@ -276,10 +276,64 @@ test('a failed Claude usage reading on the target machine warns and recommends a
   await waitFor(() => f.claudeCalls().length === 1);
 });
 
-test('the Claude launcher takes codex-session options and refuses only App Server commands', () => {
-  const result = spawnSync(process.execPath, [join(SCRIPTS, 'claude-session.mjs'), 'interrupt', '/tmp/none', 'w1', '--incident', 'i', '--reason', 'r'], { encoding: 'utf8' });
-  assert.equal(result.status, 2);
-  assert.match(result.stderr, /interrupt drives the Codex App Server; a Claude writer takes end/);
+test('Claude status guidance names commands that accept the advertised flags', async t => {
+  const f = claudeFixture(t);
+  const state = join(f.orch, 'sessions');
+  const cli = args => spawnSync(process.execPath, [join(SCRIPTS, 'claude-session.mjs'), ...args], { encoding: 'utf8' });
+  const shared = [state, 'w1'];
+  const reload = cli(['reload', ...shared]);
+  assert.match(reload.stderr, /end --runtime claude --reason stopped/);
+  assert.match(reload.stderr, /fresh --runtime claude --prompt-file <file>/);
+  mkdirSync(state);
+  writeFileSync(join(state, 'w1.json'), JSON.stringify({ runtime: 'claude', cwd: f.worktree, threadId: 'claude-thread' }));
+  const stopped = cli(['end', ...shared, '--reason', 'stopped']);
+  assert.equal(stopped.status, 0, stopped.stderr);
+  const interrupted = cli(['interrupt', ...shared, '--incident', 'incident-one', '--reason', 'Stop the fixture writer']);
+  assert.match(interrupted.stderr, /no recorded active Claude turn/);
+  assert.match(cli(['end', ...shared, '--reason', 'arbitrary']).stderr, /end needs --reason stopped\|merged/);
+  const fresh = parseClaudeCli(['fresh', ...shared, '--prompt-file', f.prompt]);
+  assert.match(await runClaude(fresh, { start() {}, waitMs: 0, warn() {} }), /^w1 turn /);
+
+});
+
+test('an authorized Claude interrupt stops the recorded child and runner and holds the queue', LONG, async t => {
+  const f = claudeFixture(t);
+  const stateDir = join(f.orch, 'sessions');
+  const started = f.run(['local', 'session', 'turn', 'w1', '--runtime', 'claude', '--prompt-file', f.prompt, '--cwd', f.worktree]);
+  assert.equal(started.status, 0, started.stderr);
+  await waitFor(() => f.claudeCalls().length === 1);
+  const stateFile = join(stateDir, 'w1.json');
+  const state = JSON.parse(readFileSync(stateFile, 'utf8'));
+  const runner = JSON.parse(readFileSync(join(stateDir, 'w1.claude', 'run.lock', 'owner.json'), 'utf8'));
+  const child = JSON.parse(readFileSync(join(stateDir, 'w1.claude', 'active-child.json'), 'utf8'));
+  const owned = join(f.env.HOME, '.claude', 'vibe', 'owned-pids.json.d');
+  for (const pid of [runner.pid, child.pid]) {
+    const record = JSON.parse(readFileSync(join(owned, String(pid)), 'utf8'));
+    assert.equal(record.cwd, f.orch);
+    assert.ok(record.started);
+  }
+  const guard = new URL('../../../hooks/kill-guard.mjs', import.meta.url).href;
+  const accepted = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { stopOwnedPid } from ${JSON.stringify(guard)};
+    const [program, ...pids] = process.argv.slice(1);
+    for (const pid of pids) stopOwnedPid(Number(pid), { program, signal: (target, signal) => console.log(target, signal) });
+  `, f.orch, String(runner.pid), String(child.pid)], { encoding: 'utf8', env: { ...process.env, HOME: f.env.HOME } });
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(accepted.stdout, `${runner.pid} SIGTERM\n${child.pid} SIGTERM\n`);
+  assert.match(f.run(['local', 'stop-owned', String(process.pid)]).stderr, /needs one live PID/);
+  const steered = f.run(['local', 'session', 'steer', 'w1', '--prompt-file', f.prompt]);
+  assert.equal(steered.status, 0, steered.stderr);
+  const options = parseClaudeCli(['interrupt', stateDir, 'w1', '--incident', 'incident-one', '--reason', 'Stop the fixture writer']);
+  const result = await runClaude(options, { authorizeStop: async input => {
+    assert.deepEqual(input, { program: f.orch, incident: 'incident-one', worker: 'w1', thread: state.threadId,
+      turn: child.turnId, reason: 'Stop the fixture writer' });
+  } });
+  assert.match(result, /^w1 interrupted /);
+  const stopped = JSON.parse(readFileSync(stateFile, 'utf8'));
+  assert.equal(stopped.ended.reason, 'stopped');
+  assert.ok(stopped.interrupt.completedAt);
+  assert.equal(f.claudeCalls().length, 1);
+  assert.match(f.run(['local', 'session', 'last', 'w1']).stdout, /^w1 interrupted /m);
 });
 
 test("Claude fleet dispatch gets real experiment counts and leaves incomplete searches advisory", LONG, async t => {

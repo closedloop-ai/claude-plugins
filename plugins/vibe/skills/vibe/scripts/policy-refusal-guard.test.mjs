@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/vibe/
 // Guard for the operator ruling (2026-12-11) that vibe never blocks work: a new policy refusal in vibe's
 // scripts fails here unless it warns, records and continues, or is one of the allowed classes.
 import assert from "node:assert/strict";

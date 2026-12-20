@@ -4,6 +4,7 @@
 //                                  [--permission-mode <mode>] [--allowed-tools <a,b>]
 //   node claude-session.mjs steer <stateDir> <name> --prompt-file <file>
 //   node claude-session.mjs last  <stateDir> <name> [--count <n>]
+//   node claude-session.mjs interrupt <stateDir> <name> --incident <id> --reason <operator-authorized reason>
 //   node claude-session.mjs end   <stateDir> <name> --reason stopped|merged
 //   node claude-session.mjs fresh <stateDir> <name> --prompt-file <file> [--ticket <slug>] [--permission-mode <mode>] [--allowed-tools <a,b>]
 //   node claude-session.mjs verified-plugin-root [<root>]
@@ -20,20 +21,23 @@
 // `warnings`), never a refusal: the turn goes ahead.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path, { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { claudeDir, claudeMessages, claudeThreadState, CLAUDE_RUNTIME, isClaudeState, readEvents, runnerState, turnLogs } from '../../../lib/codex-fleet-monitor/scripts/claude-turns.mjs';
-import { DONE_CLAIMS, fleetBrief, loadState, ORCHESTRATOR_PROVENANCE, parseCli, readAppendedFleetClaim, REVERIFY, saveState, settleFleetClaim, verifiedFleetClaim } from './codex-session.mjs';
-import { endRecord, workerThreadName } from '../../codex-fleet-monitor/scripts/thread-sidebar.mjs';
+import { activeClaudeProcess, archiveClaudeDirectory, claudeDir, claudeMessages, claudeThreadState, claudeWriterBusy, CLAUDE_RUNTIME, isClaudeState, readEvents, runnerState, turnLogs } from '../../../lib/codex-fleet-monitor/scripts/claude-turns.mjs';
+import { control, DONE_CLAIMS, fleetBrief, loadState, ORCHESTRATOR_PROVENANCE, parseCli, readAppendedFleetClaim, REVERIFY, saveState, settleFleetClaim, verifiedFleetClaim } from './codex-session.mjs';
+import { requireWorkerStop } from './incident.mjs';
+import { recordFleetPid } from '../../../hooks/kill-guard.mjs';
+import { endProcesses, pendingRecordedProcess } from '../../../lib/fleet-orchestrator/scripts/helpers.mjs';
+import { archiveEndedWorker, assertWorkerNotLive, endRecord, workerThreadName } from '../../codex-fleet-monitor/scripts/thread-sidebar.mjs';
 import { briefProviderProblem, briefWithProviderLine, threadCwd } from './writer-launch.mjs';
 import { findCli, listPlugins, MARKETPLACE, OWN_PLUGIN } from '../../vibe/scripts/plugin-cli.mjs';
 import { vibeCore } from '../../../shared/vibe-core.mjs';
 import { isEntryPoint } from '../../../shared/plugin-roots.mjs';
 
-const { summarize } = await vibeCore('lib/codex-fleet-monitor/scripts/liveness.mjs');
+const { connectViaProxy, daemonSocket, summarize } = await vibeCore('lib/codex-fleet-monitor/scripts/liveness.mjs');
 const { providerDataOr, sessionBinding, useLeadBinding } = await vibeCore('lib/vibe/scripts/provider.mjs');
 const { mcpToolAliases } = await vibeCore('lib/handoff/scripts/mcp-tool-names.mjs');
 const { writeAtomic } = await vibeCore('lib/vibe/scripts/owned-state.mjs');
@@ -65,9 +69,9 @@ export function parseClaudeCli(argv) {
     if (value === undefined || value === '') throw new Error(`--${match[1]} needs a value`);
     extra[match[1]] = value;
   }
-  const options = parseCli(rest);
-  if (['interrupt', 'reload'].includes(options.command)) {
-    throw new Error(`${options.command} drives the Codex App Server; a Claude writer takes end, then turn or fresh`);
+  const options = parseCli(rest, { claude: true });
+  if (options.command === 'reload') {
+    throw new Error('reload drives the Codex App Server; use session end --runtime claude --reason stopped, then session fresh --runtime claude --prompt-file <file>');
   }
   if (Object.keys(extra).length && !['turn', 'fresh'].includes(options.command)) throw new Error('--permission-mode and --allowed-tools apply to turn and fresh only');
   const permissionMode = extra['permission-mode'];
@@ -152,7 +156,7 @@ function takeInbox(stateDir, name) {
 }
 
 /** One runner owns a writer's queue: a lock directory holding its pid and process identity. */
-function acquireRunner(stateDir, name) {
+function acquireRunner(stateDir, name, program) {
   const lock = lockDir(stateDir, name);
   mkdirSync(path.dirname(lock), { recursive: true });
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -164,6 +168,7 @@ function acquireRunner(stateDir, name) {
       rmSync(lock, { recursive: true, force: true });
       continue;
     }
+    recordFleetPid(process.pid, program);
     writeAtomic(path.join(lock, 'owner.json'), { pid: process.pid, identity: readProcessIdentity(process.pid), startedAt: new Date().toISOString() });
     return true;
   }
@@ -184,8 +189,10 @@ function sessionStarted(stateDir, name, sessionId) {
   return started;
 }
 
+const childFile = (stateDir, name) => path.join(claudeDir(stateDir, name), 'active-child.json');
+
 /** Run one `claude -p` process for a batch of queued briefs, logging its stream and recording how it ended. */
-async function runProcess(stateDir, name, state, batch, bin) {
+async function runProcess(stateDir, name, state, batch, bin, program) {
   const dir = path.join(claudeDir(stateDir, name), 'turns');
   mkdirSync(dir, { recursive: true });
   const base = path.join(dir, `${Date.now()}-${batch[0].id}`);
@@ -202,30 +209,58 @@ async function runProcess(stateDir, name, state, batch, bin) {
       child.on('error', (error) => finish({ exitCode: null, signal: null, error: error.message }));
       child.on('exit', (exitCode, signal) => finish({ exitCode, signal }));
       child.stdin.on('error', () => {});
+      if (child.pid) {
+        const identity = readProcessIdentity(child.pid);
+        try {
+          if (!identity) throw new Error('Claude child identity is unreadable');
+          writeAtomic(childFile(stateDir, name), { pid: child.pid, identity, turnId: batch[0].id });
+          recordFleetPid(child.pid, program);
+        } catch (error) {
+          child.stdin.destroy();
+          finish({ exitCode: null, signal: null, error: error.message });
+          return;
+        }
+      }
       child.stdin.end(batch.map((entry) => entry.text).join('\n\n'));
     });
   } finally {
     closeSync(log);
     closeSync(errors);
   }
-  writeAtomic(`${base}.exit.json`, { ...ended, status: ended.exitCode === 0 ? 'exited' : 'failed', briefs: batch.map((entry) => entry.id), endedAt: new Date().toISOString() });
+  const stopped = loadState(stateDir, name)?.interrupt?.turnId === batch[0].id;
+  writeAtomic(`${base}.exit.json`, { ...ended, status: stopped ? 'interrupted' : ended.exitCode === 0 ? 'exited' : 'failed', briefs: batch.map((entry) => entry.id), endedAt: new Date().toISOString() });
+  if (!ended.error) rmSync(childFile(stateDir, name), { force: true });
 }
 
 /** The detached runner: deliver the queue until it is empty or the writer is ended, then give up the lock. */
-export async function runQueue(stateDir, name, { bin = claudeBin() } = {}) {
-  if (!acquireRunner(stateDir, name)) return 0;
+export async function runQueue(stateDir, name, { bin = claudeBin(), program = path.dirname(stateDir) } = {}) {
+  if (!acquireRunner(stateDir, name, program)) return 0;
   try {
     for (;;) {
-      const state = loadState(stateDir, name);
-      if (!isClaudeState(state) || state.ended) return 0;
-      const batch = takeInbox(stateDir, name);
-      if (batch.length) {
-        await runProcess(stateDir, name, state, batch, bin);
+      let next;
+      try {
+        next = control(stateDir, name, () => {
+          const state = loadState(stateDir, name);
+          if (!isClaudeState(state) || state.ended) return null;
+          const prior = activeClaudeProcess(stateDir, name);
+          if (prior && pendingRecordedProcess(prior)) throw new Error('the prior Claude process is still active');
+          const batch = takeInbox(stateDir, name);
+          return batch.length ? { exit: runProcess(stateDir, name, state, batch, bin, program) } : null;
+        });
+      } catch (error) {
+        if (!error.message.startsWith('session control busy:')) throw error;
+        if (loadState(stateDir, name)?.ended) return 0;
+        await delay(100);
         continue;
       }
-      // A brief queued while the lock is released starts its own runner; recheck so none is left behind.
+      if (next) {
+        await next.exit;
+        continue;
+      }
       releaseRunner(stateDir, name);
-      if (!inboxEntries(stateDir, name).length || !acquireRunner(stateDir, name)) return 0;
+      const state = loadState(stateDir, name);
+      if (!isClaudeState(state) || state.ended
+          || !inboxEntries(stateDir, name).length || !acquireRunner(stateDir, name, program)) return 0;
     }
   } finally {
     releaseRunner(stateDir, name);
@@ -233,9 +268,9 @@ export async function runQueue(stateDir, name, { bin = claudeBin() } = {}) {
 }
 
 /** Start the detached runner unless one already holds the queue, and wait until one does. */
-async function ensureRunner(stateDir, name, warn, { start = startRunner, waitMs = RUNNER_WAIT_MS } = {}) {
+async function ensureRunner(stateDir, name, warn, { start = startRunner, waitMs = RUNNER_WAIT_MS, program } = {}) {
   if (['live', 'unknown'].includes(runnerState(stateDir, name).status)) return;
-  start(stateDir, name);
+  start(stateDir, name, program);
   const end = Date.now() + waitMs;
   while (Date.now() < end) {
     if (runnerState(stateDir, name).status === 'live' || !inboxEntries(stateDir, name).length) return;
@@ -244,12 +279,12 @@ async function ensureRunner(stateDir, name, warn, { start = startRunner, waitMs 
   warn(`no runner took the queue within ${waitMs / 1000} s; read ${path.join(claudeDir(stateDir, name), 'runner.log')} and session last`);
 }
 
-function startRunner(stateDir, name) {
+function startRunner(stateDir, name, program = path.dirname(stateDir)) {
   const dir = claudeDir(stateDir, name);
   mkdirSync(dir, { recursive: true });
   const out = openSync(path.join(dir, 'runner.log'), 'a', 0o600);
   try {
-    spawn(process.execPath, [SELF, 'run', stateDir, name], { detached: true, stdio: ['ignore', out, out], cwd: stateDir, env: process.env }).unref();
+    spawn(process.execPath, [SELF, 'run', stateDir, name, program], { detached: true, stdio: ['ignore', out, out], cwd: stateDir, env: process.env }).unref();
   } finally {
     closeSync(out);
   }
@@ -299,6 +334,7 @@ function takeoverBrief(saved, stateDir, prompt, ticket, warn) {
 function archive(stateDir, name, saved) {
   const file = path.join(stateDir, 'archive', `${name}.${randomUUID()}.json`);
   writeAtomic(file, saved, { exclusive: true });
+  if (isClaudeState(saved)) archiveClaudeDirectory(stateDir, name, file);
   return file;
 }
 
@@ -338,7 +374,7 @@ function prepareBrief(options, saved, warn) {
     prompt = takeoverBrief(saved, stateDir, prompt, state.ticket, warn);
   } else if (command === 'fresh') {
     if (!saved) throw new Error(`no session ${name} in ${stateDir}`);
-    if (live) throw new Error(`${name} has a running turn in ${saved.cwd}; a second writer never runs in the same worktree. End it or wait for it, then fresh`);
+    if (claudeWriterBusy(stateDir, name)) throw new Error(`${name} has a running turn; wait or use session interrupt --runtime claude --incident <id> --reason <operator-authorized reason>`);
     state = { ...newState(saved, options), replaces: { threadId: saved.threadId, archived: archive(stateDir, name, saved) } };
   } else if (!saved) {
     if (command === 'steer') throw new Error(`no session ${name} in ${stateDir}`);
@@ -347,7 +383,7 @@ function prepareBrief(options, saved, warn) {
   } else {
     if (!isClaudeState(saved)) throw new Error(`${name} is a Codex writer; steer it without --runtime claude, or take it over with turn --runtime claude`);
     if (options.cwd && options.cwd !== saved.cwd) warn(`session is bound to ${saved.cwd}; --cwd ${options.cwd} is ignored (start a new session name to work there)`);
-    const { ended, ...open } = saved;
+    const { ended, archivedAt, ...open } = saved;
     if (ended) warn(`${name} was ended (${ended.reason}); this ${command} reopens it`);
     if (command === 'steer' && !live) warn('no turn is running; the steer starts the next turn');
     if (command === 'turn' && live) warn('a turn is running; this brief is queued and reaches the writer when that turn ends');
@@ -385,6 +421,17 @@ function prepareBrief(options, saved, warn) {
   return { state, prompt, note };
 }
 
+/** A fresh runtime move only replaces an idle or archived Codex thread. */
+async function retireCodexForFresh(saved) {
+  if (saved.ended && saved.archivedAt) return;
+  const client = connectViaProxy(daemonSocket());
+  try {
+    await client.initialize();
+    await assertWorkerNotLive(client, saved.threadId);
+    await archiveEndedWorker(client, saved.threadId, saved.ended ?? endRecord('stopped'));
+  } finally { client.close(); }
+}
+
 /** turn, steer and fresh: record the brief, queue it, and make sure a runner delivers it. */
 async function sendBrief(options, dependencies = {}) {
   const { command, stateDir, name } = options;
@@ -392,7 +439,15 @@ async function sendBrief(options, dependencies = {}) {
   const warn = dependencies.warn ?? ((text) => { warnings.push(text); process.stderr.write(`claude-session: WARN ${text}\n`); });
   let prepared;
   try {
-    prepared = prepareBrief(options, loadState(stateDir, name), warn);
+    const saved = loadState(stateDir, name);
+    if (existsSync(path.join(stateDir, name + '.launch.json'))) {
+      throw new Error('a Codex launch remains unconfirmed; reconcile it before starting a Claude turn');
+    }
+    if (saved?.interrupt && !saved.interrupt.completedAt && isClaudeState(saved)) {
+      throw new Error('Claude stop is unconfirmed; retry the same interrupt');
+    }
+    if (command === 'fresh' && saved && !isClaudeState(saved)) await retireCodexForFresh(saved);
+    prepared = prepareBrief(options, saved, warn);
   } catch (error) {
     throw Object.assign(error, { preStart: true });
   }
@@ -408,7 +463,7 @@ async function sendBrief(options, dependencies = {}) {
   // The record exists before any Claude process can, so launch evidence never sees a writer without it.
   saveState(stateDir, name, state);
   enqueue(stateDir, name, { id, kind, text: prompt, promptFile: resolve(options.promptFile), at });
-  await ensureRunner(stateDir, name, warn, dependencies);
+  await ensureRunner(stateDir, name, warn, { program: options.fleetProgram, ...dependencies });
   if (warnings.length > recorded) {
     const latest = loadState(stateDir, name);
     record(latest, warnings.slice(recorded));
@@ -452,10 +507,46 @@ export async function endClaude(options, { turnEnd } = {}) {
   return `${name} ended ${state.threadId} ${state.ended.reason}`;
 }
 
+/** Stop the authorized active turn and retire its runner without delivering the queued briefs. */
+async function interruptClaude(options, { authorizeStop = requireWorkerStop, end = endProcesses } = {}) {
+  const { stateDir, name, incident, reason } = options;
+  const state = loadState(stateDir, name);
+  if (!isClaudeState(state)) throw new Error('Claude interrupt needs a saved Claude writer');
+  const runner = runnerState(stateDir, name);
+  const child = activeClaudeProcess(stateDir, name);
+  const pending = state.interrupt && !state.interrupt.completedAt;
+  if (pending) {
+    if (state.interrupt.incident !== incident || state.interrupt.reason !== reason) throw new Error('retry with the recorded interrupt flags');
+  } else {
+    if (!child || runner.status !== 'live' || !pendingRecordedProcess(child)) {
+      throw new Error('no recorded active Claude turn; session end --runtime claude takes --reason stopped|merged');
+    }
+    await authorizeStop({ program: options.fleetProgram ?? path.dirname(stateDir), incident,
+      worker: name, thread: state.threadId, turn: child.turnId, reason });
+    state.interrupt = { incident, reason, turnId: child.turnId, requestedAt: new Date().toISOString(),
+      targets: [child, runner.owner] };
+    state.ended ??= endRecord('stopped');
+    saveState(stateDir, name, state);
+  }
+  for (const target of state.interrupt.targets) {
+    const remaining = await end([target], 2);
+    if (remaining.length || pendingRecordedProcess(target)) throw new Error('Claude stop is unconfirmed; retry the same interrupt');
+  }
+  const inbox = inboxDir(stateDir, name);
+  if (existsSync(inbox)) renameSync(inbox, inbox + '.stopped-' + state.interrupt.turnId);
+  state.interrupt.completedAt = new Date().toISOString();
+  state.archivedAt = state.interrupt.completedAt;
+  saveState(stateDir, name, state);
+  return `${name} interrupted ${state.threadId} ${state.interrupt.turnId}`;
+}
+
 export async function runClaude(options, dependencies = {}) {
   if (options.command === 'last') return lastClaude(options.stateDir, options.name, options.count);
-  if (options.command === 'end') return endClaude(options, dependencies);
-  return sendBrief(options, dependencies);
+  return control(options.stateDir, options.name, () => {
+    if (options.command === 'end') return endClaude(options, dependencies);
+    if (options.command === 'interrupt') return interruptClaude(options, dependencies);
+    return sendBrief(options, dependencies);
+  });
 }
 
 async function main(argv) {
@@ -465,7 +556,7 @@ async function main(argv) {
       return 2;
     }
   }
-  if (argv[0] === 'run' && argv.length === 3) return runQueue(argv[1], argv[2]);
+  if (argv[0] === 'run' && (argv.length === 3 || argv.length === 4)) return runQueue(argv[1], argv[2], { program: argv[3] });
   let options;
   let claim;
   try {

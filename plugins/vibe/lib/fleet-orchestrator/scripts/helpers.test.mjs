@@ -604,6 +604,33 @@ test("a scratch volume whose engine time reads earlier than the lease start is s
     [{ id: 'data', created: '2026-12-11T18:49:25Z', project: EARLY.project, ownerToken: EARLY.ownerToken }]);
 });
 
+test('the owner and the expired-lease sweep recover a legacy omitted volume by its project and token', async t => {
+  for (const mode of ['owner', 'sweep']) {
+    const dir = tempDir(t);
+    const ledger = path.join(dir, 'helpers.json');
+    const legacy = earlyStack({ expiresAt: '2026-12-11T19:49:26.209Z',
+      dockerResources: { project: EARLY.project, containers: [], volumes: [], networks: [] } });
+    writeFileSync(ledger, JSON.stringify({ scratch: legacy }));
+    const { docker, removed } = volumeDocker(dir, { created: '2026-12-11T18:49:25Z' });
+    if (mode === 'owner') {
+      const result = helperCli(dir, docker, ['stopped', 'scratch', '--owner', 'writer', '--owner-token', EARLY.ownerToken]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(removed());
+    } else {
+      const unrelated = { ...earlyVolume, id: 'elsewhere', project: 'other-project' };
+      const retained = new Set([earlyVolume.id, unrelated.id]);
+      const result = await sweepScratchHelpers(dir, {
+        now: Date.parse('2026-12-12T00:00:00Z'), home: dir, leaseTerminal: () => true, lockHeld: () => false,
+        capture: ({ project }) => ({ ...legacy.dockerResources, volumes: [earlyVolume, unrelated].filter(volume => volume.project === project) }),
+        cleanup: record => record.volumes.forEach(({ id }) => retained.delete(id)),
+      });
+      assert.deepEqual(result.removed, ['scratch']);
+      assert.deepEqual([...retained], [unrelated.id]);
+    }
+    assert.ok(JSON.parse(readFileSync(ledger, 'utf8')).scratch.stoppedAt);
+  }
+});
+
 test('the recorded owner with its matching token retires its own stack whose volume reads earlier than its lease', t => {
   const dir = tempDir(t);
   const ledger = path.join(dir, 'helpers.json');

@@ -169,6 +169,14 @@ test("a promised follow-up ticket needs its slug (PR #9732: 'A ticket for the sh
   assert.deepEqual(followUpTicketProblems("Follow-ups (advisory, not changed here):\n- The header comment is a design follow-up."), []);
 });
 
+test("filenames containing e2e leave passing lane claims intact", () => {
+  const none = { passed: new Set(), notRun: new Set() };
+  for (const file of ["e2e-lock.test.mjs", "e2e.test.mjs", "checks/e2e/smoke.test.mjs"]) {
+    assert.deepEqual(e2eClaimProblems(`- \`${file}\` passed.`, none), []);
+  }
+  assert.match(e2eClaimProblems("The e2e lane passed.", none).join(), /no passing lane receipt/);
+});
+
 test("E2E statements in the body must match the lane receipts at the source (ISS-13947 class 5)", () => {
   const none = { passed: new Set(), notRun: new Set() };
   const desktopNotRun = { passed: new Set([E2eKind.Web]), notRun: new Set([E2eKind.Desktop]) };
