@@ -49,7 +49,7 @@ import { release, tryAcquire } from "../../vibe/scripts/e2e-lock.mjs";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 import { committedFile, committedSourceIdentity, sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { evidenceFingerprint } from "./handoff-evidence.mjs";
-import { addedLineNumbers, caseDependencies, caseFailed, caseText, changedTestCases, mutantInventoryRows, operatorCommands, unreadableTest, withMutantInventory } from "./proof-parsers.mjs";
+import { addedLineNumbers, caseDependencies, caseFailed, caseText, caseTitles, changedTestCases, mutantInventoryRows, operatorCommands, parameterizedCase, unreadableTest, withMutantInventory } from "./proof-parsers.mjs";
 import { localPlanPaths, sessionDecisionTable } from "../../vibe/scripts/session-artifact-paths.mjs";
 import { isCollectedTestFile, isSnapshot, isTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
 import { flagKeyProblems } from "../../../skills/vibe/scripts/flag-keys.mjs";
@@ -381,13 +381,15 @@ function mutationInputs(worktree, { path: testPath, case: caseName, target, muta
   if (caseSha256 === null) throw new Error(`${file} has no case named "${named.case}"`);
   const original = read(code);
   if (original.toString("utf8").split(find).length !== 2) throw new Error(`the find text must occur exactly once in ${code}`);
-  const hashes = { caseSha256, testSha256: testHash(file, testSource, named.case), targetSha256: sha256(original) };
-  return { identity: { path: file, ...named, target: code, find, replace }, hashes, original };
+  // A case run once per row is proven as a whole: its failing run cannot name the row the mutant broke.
+  const hashes = { caseSha256, testSha256: testHash(file, testSource, named.case), targetSha256: sha256(original),
+    ...(parameterizedCase(file, testSource, named.case) ? { parameterized: true } : {}) };
+  return { identity: { path: file, ...named, target: code, find, replace }, hashes, original, titles: caseTitles(file, testSource) };
 }
 
 /** Run and restore one named mutant. Both runners produce the same log and proof entries. */
 function runMutant(worktree, spec, detached) {
-  const { identity, hashes, original } = mutationInputs(worktree, spec, detached);
+  const { identity, hashes, original, titles } = mutationInputs(worktree, spec, detached);
   const { case: name, command, find, replace, target } = identity;
   const authoring = authoringRecord(worktree, spec);
   const targetFile = path.join(worktree, target);
@@ -400,7 +402,7 @@ function runMutant(worktree, spec, detached) {
   if (!readFileSync(targetFile).equals(original)) throw new Error(`${target} was not restored`);
   const restored = runShell(worktree, command, spec.timeoutSeconds);
   if (!sameSource(source, sourceIdentity(worktree))) throw new Error("the worktree source changed while the mutation ran");
-  const outcome = restored.exitCode !== 0 ? "restore-failed" : mutated.exitCode === 0 ? "survived" : caseFailed(mutated.output, name, command) ? "killed" : "unattributed";
+  const outcome = restored.exitCode !== 0 ? "restore-failed" : mutated.exitCode === 0 ? "survived" : caseFailed(mutated.output, name, command, titles) ? "killed" : "unattributed";
   const run = { ...identity, findSha256: sha256(find),
     replaceSha256: sha256(replace), treeSha256: source.treeSha256, outcome, mutatedExit: mutated.exitCode, restoredExit: restored.exitCode,
     outputSha256: sha256(mutated.output), ...hashes, authoring, ranAt: new Date().toISOString() };
@@ -466,8 +468,11 @@ function checkedMutationBatch(worktree, artifact, binding, manifest) {
   for (const [i, run] of mutationLog.entries()) {
     const index = offset + i;
     const spec = manifest.cases[index - manifest.offset];
-    const { identity, hashes } = mutationInputs(worktree, spec, { head: binding.head, base: manifest.base });
+    const { identity, hashes: current, titles } = mutationInputs(worktree, spec, { head: binding.head, base: manifest.base });
     const label = `tampered mutation entry ${index + 1} (${identity.case})`;
+    // A checkpoint written before proofs carried the parameterized mark has none; one that has it must match.
+    const hashes = Object.hasOwn(run ?? {}, "parameterized") ? current
+      : Object.fromEntries(Object.entries(current).filter(([key]) => key !== "parameterized"));
     const { mutatedExit, restoredExit, outcome, outputSha256, ranAt } = run ?? {};
     if (![mutatedExit, restoredExit].every((exit) => Number.isInteger(exit) && exit >= 0 && exit <= 255)
         || !/^[a-f0-9]{64}$/.test(outputSha256) || !Number.isFinite(Date.parse(ranAt))) {
@@ -487,7 +492,7 @@ function checkedMutationBatch(worktree, artifact, binding, manifest) {
         throw new Error(`${label}: malformed failure evidence`);
       }
       if (observedFailure.length < OUTPUT_TAIL
-          && (sha256(observedFailure) !== outputSha256 || !caseFailed(observedFailure, identity.case, identity.command))) {
+          && (sha256(observedFailure) !== outputSha256 || !caseFailed(observedFailure, identity.case, identity.command, titles))) {
         throw new Error(`${label}: failure evidence differs`);
       }
       checkFields(proof, { ...identity, ...hashes, mutatedExit, observedFailure, outputSha256, restoredPass: true,

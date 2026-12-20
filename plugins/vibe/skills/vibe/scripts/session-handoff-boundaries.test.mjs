@@ -113,10 +113,13 @@ function fixture(t, defaultBranch) {
     "--operator-id", "test-operator", "--operator-email", "test@example.com"], home.home);
   assert.equal(created.status, 0, created.json.error);
   const { worktree, branch, baseCommit } = created.json.session;
+  const deliveryPlacement = "Delivery placement: unrelated: temporary branch lifecycle fixture";
+  const placement = runNode(cli, ["delivery-placement", "--worktree", worktree, "--delivery-placement", deliveryPlacement], home.home);
+  assert.equal(placement.status, 0, placement.json.error);
   const run = (...args) => git(worktree, args, home.home);
   const privateDir = run("rev-parse", "--absolute-git-dir");
   const body = join(privateDir, "body.md");
-  writeFileSync(body, "Delivery placement: unrelated: temporary branch lifecycle fixture\n");
+  writeFileSync(body, "## Summary\nContinue the session.\n");
   seedAlignedDecisionTable(worktree);
   const keysFile = join(privateDir, "flags.json");
   writeFileSync(keysFile, JSON.stringify({ surfaces: [] }));
@@ -138,7 +141,7 @@ function fixture(t, defaultBranch) {
     });
   };
   const witnessProblem = () => handoffGateProblem(worktree, { base: defaultBranch, bodyFile: body, creatingPullRequest: true });
-  return { worktree, branch, baseCommit, session: created.json.session, privateDir, body, run, handoff, witnessProblem };
+  return { worktree, branch, baseCommit, session: { ...created.json.session, deliveryPlacement }, privateDir, body, run, handoff, witnessProblem };
 }
 
 test("a merged cloud-backed session can record a handoff witness for a local follow-up", async t => {

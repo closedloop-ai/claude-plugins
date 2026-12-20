@@ -68,3 +68,22 @@ test('ISS-15852 liveness reads a Claude writer without touching the App Server',
   assert.deepEqual(await readSessions(client, dir, ['w1', 'w2']), ['w1 completed 1 - NEEDS-REPLY "Done?"', 'w2 unreadable 0 READFAIL']);
   assert.ok(calls.every((method) => method === 'thread/read'), 'only the Codex writer was asked of the App Server');
 });
+
+test('a watch line still naming the Codex thread a writer moved off reads the Claude turns that replaced it', async () => {
+  const dir = writer([{ events: [said('Opened the PR.'), success('Opened the PR.')], exit: { exitCode: 0 } }]);
+  const record = { runtime: 'claude', threadId: 's1', cwd: '/w', turns: [] };
+  writeFileSync(join(dir, 'w1.json'), JSON.stringify({ ...record, takeover: { fromRuntime: 'codex', fromThreadId: 'T1', archived: 'a', at: 't' } }));
+  const calls = [];
+  const client = { request: async (method) => { calls.push(method); throw new Error('no daemon'); } };
+  assert.deepEqual(await readSessions(client, dir, ['w1=T1']), ['w1 completed 2 - LAST "Opened the PR."']);
+  assert.deepEqual(calls, [], 'the retired thread is never read from the App Server');
+  // A later fresh session leaves the Codex thread only in an archived record.
+  mkdirSync(join(dir, 'archive'));
+  writeFileSync(join(dir, 'archive', 'w1.00000000-0000-4000-8000-000000000000.json'), JSON.stringify({ threadId: 'T1', cwd: '/w' }));
+  writeFileSync(join(dir, 'archive', 'w1.next.00000000-0000-4000-8000-000000000001.json'), JSON.stringify({ threadId: 'T9', cwd: '/w' }));
+  writeFileSync(join(dir, 'w1.json'), JSON.stringify({ ...record, replaces: { threadId: 's0', archived: 'b' } }));
+  assert.equal(claudeSessionLine(dir, 'w1=T1'), 'w1 completed 2 - LAST "Opened the PR."');
+  assert.equal(claudeSessionLine(dir, 'w1=s0'), 'w1 completed 2 - LAST "Opened the PR."', 'the session a fresh replaced');
+  assert.equal(claudeSessionLine(dir, 'w1=T9'), null, 'another writer\'s archived thread is not this writer');
+  assert.equal(claudeSessionLine(dir, 'w1=other'), null);
+});

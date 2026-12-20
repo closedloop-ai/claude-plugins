@@ -890,13 +890,13 @@ test('technical questions that running code can answer are settled before blocki
   assert.match(gates, /Product questions still go through Product Answer Discovery/);
 });
 
-test('the PR body is a briefing and links run records instead of pasting them', () => {
+test('the briefing gives verification outcomes and retains execution records in the session and ticket', () => {
   const implementation = read('cl-execute/references/implementation-review-pr.md');
   const gates = read('cl-execute/references/planning-and-gates.md');
   assert.match(implementation, /Keep the template's structure and fill it\s+as a briefing/);
-  assert.match(implementation, /Keep review-generation details, lane\s+recitals, full SHAs, sample tables, and step-by-step logs\s+in the plan or `CL Execute Result`/);
-  assert.match(implementation, /The PR body gets at\s+most one first-person line linking them/);
-  assert.match(gates, /The PR body carries a summary line/);
+  assert.match(implementation, /verification path with its outcome\. Keep review and execution records\s+in the session and ticket/); // Criteria 1 and 2
+  assert.match(implementation, /Record review outcomes and fixes in the session and ticket/);
+  assert.match(gates, /Summarize the measurement result in the Test plan/);
 });
 
 test('bug fixes need a confirmed repro, a named root cause, and a red run that fails for the bug', () => {

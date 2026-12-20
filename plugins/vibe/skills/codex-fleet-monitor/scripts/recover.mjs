@@ -25,6 +25,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { classifyTurnError, connectViaProxy, daemonSocket, Failure, parseSession, readThreadState } = await vibeCore("lib/codex-fleet-monitor/scripts/liveness.mjs");
+const { isClaudeState, readState, retiredThread } = await vibeCore("lib/codex-fleet-monitor/scripts/claude-turns.mjs");
 
 export const DEFAULT_BACKOFF_SECONDS = [120, 300, 600];
 export const DEFAULT_RESTART_COOLDOWN_SECONDS = 1800;
@@ -185,14 +186,14 @@ export function endedSession(spec, stateDir) {
   }
 }
 
-/** A writer fleet-orchestrator runs with Claude Code (`claude-session.mjs`): the watcher reads it, recovery skips it. */
+/**
+ * A writer fleet-orchestrator runs with Claude Code (`claude-session.mjs`): the watcher reads it, recovery skips it,
+ * also through a `<name>=<thread>` line that names its Claude session or still names the Codex thread it moved off.
+ */
 export function claudeSession(spec, stateDir) {
-  if (spec.includes('=')) return false;
-  try {
-    return JSON.parse(readFileSync(`${stateDir}/${spec}.json`, 'utf8')).runtime === 'claude';
-  } catch {
-    return false;
-  }
+  const [name, id] = spec.split('=');
+  const state = readState(stateDir, name);
+  return isClaudeState(state) && (id === undefined || id === state.threadId || retiredThread(stateDir, name, id, state));
 }
 
 export function savedOptions(spec, stateDir) {

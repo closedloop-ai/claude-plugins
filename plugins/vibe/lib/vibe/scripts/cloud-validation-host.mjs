@@ -31,6 +31,39 @@ export const HOST_MANAGED_WEB_PROTOCOL = 1;
 export const HOST_CI_SELECTION_PROTOCOL = 1;
 export const HOST_CI_RUNTIME_PROTOCOL = 1;
 export const HOST_DOCKER_BOOTSTRAP_PROTOCOL = 1;
+export const HOST_MUTATION_SETUP_PROTOCOL = 1;
+export const TOOL_REPO = "https://github.com/closedloop-ai/claude-plugins.git";
+const SAFE_TOOL_REF = /^refs\/(?:heads|tags)\/[A-Za-z0-9][A-Za-z0-9_.\/-]+$/;
+
+/** Check immutable tooling pins before passing them to Git. */
+export function validTool(tool) {
+  return /^[a-f0-9]{40}$/.test(tool?.commit ?? "") && SAFE_TOOL_REF.test(tool?.ref ?? "") &&
+    !tool.ref.includes("..") && !tool.ref.includes("//") && !tool.ref.endsWith(".lock");
+}
+
+/** Both the install and the mutation command address the tool within the lane checkout. */
+export const mutationToolDirectory = commit => `.git/vibe-mutation-tool-${commit.slice(0, 16)}`;
+
+/** Install only the pinned tooling revision in the checkout the mutation lanes will use. */
+function installMutationTool(tool, { cwd, env }, run) {
+  if (!validTool(tool)) return { exitCode: 1, diagnosis: "mutation runner setup requires a pinned tooling commit and ref" };
+  const directory = mutationToolDirectory(tool.commit);
+  const commands = [
+    ["init", "--quiet", directory],
+    ["-C", directory, "fetch", "--no-tags", TOOL_REPO, tool.ref],
+    ["-C", directory, "merge-base", "--is-ancestor", tool.commit, "FETCH_HEAD"],
+    ["-C", directory, "checkout", "--quiet", "--detach", tool.commit],
+  ];
+  let result;
+  for (const args of commands) {
+    result = run("git", args, { cwd, env });
+    if (result.exitCode !== 0) {
+      const error = result.stderrTail?.trim() || result.diagnosis || result.stdoutTail?.trim();
+      return { ...result, diagnosis: redactSecrets(`git ${args.join(" ")} (exit ${result.exitCode})${error ? ": " + error : ""}`) };
+    }
+  }
+  return result;
+}
 export const HOST_PLAYWRIGHT_REPORT_PROTOCOL = 1;
 const E2E_IDENTITY_MISSING = "CLOUD_E2E_IDENTITY_MISSING";
 const WEB_REPORT_FILES = ["playwright-results.json", "playwright-results-quarantine.json"];
@@ -1180,6 +1213,18 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
     const runOne = (lane, index, streamFiles) => {
       if (prerequisiteFailure) return skipped(lane.name, `prerequisite ${prerequisiteFailure} failed${prerequisiteDetail ? ": " + prerequisiteDetail : ""}`);
       if (now() >= deadline) return skipped(lane.name, "the cloud lane batch reached its execution budget");
+      if (lane.prerequisite && lane.mutationSetup) {
+        const result = installMutationTool(lane.mutationSetup, { cwd: root, env: environment }, boundedRun);
+        if (result.exitCode !== 0) prerequisiteFailure = lane.name;
+        else if (asRoot) provision(path.join(root, mutationToolDirectory(lane.mutationSetup.commit)), actor);
+        // The outcome writer verifies both files for every setup lane that ran.
+        if (streamFiles) {
+          for (const channel of ["stdout", "stderr"]) {
+            writeFileSync(streamFiles[channel], redactSecrets(result[channel + "Tail"] ?? ""), { flag: "wx", mode: 0o600 });
+          }
+        }
+        return { name: lane.name, ...result, ...(streamFiles ? { streamFiles } : {}) };
+      }
       if (residentProbe && lane.capabilityProbe) {
         const options = { cwd: root, env: environment };
         const result = streamFiles ? runLane(process.execPath, [residentProbe], options, streamFiles, limits(), process.execPath)
@@ -1598,8 +1643,10 @@ export function hostPhaseLanes(plan, phase) {
 /** Every lane's result in plan order; a failed setup lane leaves each requested lane not run, naming it. */
 export function mergeHostPhases(plan, setupResults, runRequested) {
   const failed = setupResults.find((lane) => lane.exitCode !== 0);
+  const detail = failed && plan.lanes.some(lane => lane.name === failed.name && lane.mutationSetup)
+    ? failed.diagnosis || failed.notRun : "";
   const requested = failed
-    ? hostPhaseLanes(plan, "lanes").map((lane) => skipped(lane.name, `prerequisite ${failed.name} failed`))
+    ? hostPhaseLanes(plan, "lanes").map((lane) => skipped(lane.name, `prerequisite ${failed.name} failed${detail ? ": " + detail : ""}`))
     : runRequested();
   const byName = new Map([...setupResults, ...requested].map((lane) => [lane.name, lane]));
   return plan.lanes.map((lane) => byName.get(lane.name) ?? skipped(lane.name, "the runner has no result for this lane"));

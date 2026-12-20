@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { sessionBinding } from "../../../lib/vibe/scripts/provider.mjs";
-import { visualQaBodySection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
+import { visualQaSessionSection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
 import { absoluteGitDir } from "../../../lib/vibe/scripts/session-record.mjs";
 import { mergeProblem } from "../../../hooks/merge-guard.mjs";
 import { readyVisualQa } from "../../fleet-orchestrator/scripts/board-release.mjs";
@@ -28,7 +28,7 @@ export function criteriaSession(t) {
     const record = JSON.parse(readFileSync(file, "utf8"));
     const gh = (args) => {
       if (args[0] === "api") return "operator\n";
-      if (args.includes("files,changedFiles,headRefOid,body")) return JSON.stringify({ files: [{ path: FILE }], changedFiles: 1, headRefOid: session.head, body: visualQaBodySection(record) });
+      if (args.includes("files,changedFiles,headRefOid,body")) return JSON.stringify({ files: [{ path: FILE }], changedFiles: 1, headRefOid: session.head, body: visualQaSessionSection(record) });
       return JSON.stringify({ author: { login: "operator" }, headRefName: "vibe/board" });
     };
     return mergeProblem(`VISUAL_QA_FINDINGS=${file} gh pr merge 7 --squash --auto`, gh, { cwd: session.worktree, environment: {}, binding: sessionBinding(session.worktree) }) ?? "";

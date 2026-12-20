@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
-import { changedPaths, dispositionProblems, readVisualQaFindings, visualQaBodySection, visualQaFindingsProblems, visualQaRequired } from "./required-visual-qa.mjs";
+import { changedPaths, dispositionProblems, readVisualQaFindings, visualQaSessionSection, visualQaFindingsProblems, visualQaRequired } from "./required-visual-qa.mjs";
 import { sessionBinding } from "./provider.mjs";
 import { comparisonStoryReader } from "./validation-diff.mjs";
 import { managedFindingsRecord, recordAcceptedCritic } from "./visual-critic-evidence.mjs";
@@ -158,7 +158,7 @@ function readLedger(t, { paths, captured = null, uncaptured, accepted = true, bo
     recordAcceptedCritic(worktree, accepted === true ? head : accepted, evidenceFingerprint(report));
   }
   if (changed) writeFileSync(file, JSON.stringify({ ...record, findings: [{ id: "F9", touchedSurface: false }] }));
-  const coverage = { paths, ...(body ? { body: visualQaBodySection(record) } : {}) };
+  const coverage = { paths, ...(body ? { body: visualQaSessionSection(record) } : {}) };
   return { ...readVisualQaFindings(file, head, null, sessionBinding(null), coverage, worktree), ledger: record };
 }
 
@@ -246,7 +246,7 @@ test("AC-7 V-07 V-08 V-11: a JSON fixture or type-only file passes with an accep
     "the capture decides a captured file, and an entry outside the required paths changes nothing");
   const { problems, ledger } = readLedger(t, { paths: [FIXTURE, TYPES], uncaptured: accepted, accepted: true, body: true });
   assert.deepEqual(problems, [], "a change whose every required file has an accepted reason needs no capture round");
-  assert.equal(visualQaBodySection(ledger), "## Visual QA\n\n\nFindings\n- None");
+  assert.equal(visualQaSessionSection(ledger), "## Visual QA\n\n\nFindings\n- None");
   assert.match(onlyProblem(problemsOf(t, { paths: [FIXTURE, TYPES], uncaptured: accepted, accepted: false }), "no receipt"), CRITIC_REFUSAL);
   assert.match(onlyProblem(problemsOf(t, { paths: [], uncaptured: accepted, accepted: true }), "no required path"), /visual QA needs captured rounds$/);
 });

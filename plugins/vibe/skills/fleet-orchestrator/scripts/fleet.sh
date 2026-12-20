@@ -190,6 +190,14 @@ mark_claude_row() {
     echo "fleet: WARN could not record $1 as a Claude writer on the board; run board.mjs $orch writer $1 --runtime claude" >&2
 }
 
+# A started writer is listed in the watcher's sessions.txt once, as `<where> <name>`; a line naming it already stays.
+watch_writer() {
+  local file=$orch/sessions.txt
+  if [ -f "$file" ] && awk -v w="$where" -v n="$1" '$1 == w && $2 == n { found = 1 } END { exit !found }' "$file"; then return 0; fi
+  { if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then echo; fi; echo "$where $1"; } >> "$file" ||
+    echo "fleet: WARN could not list $1 in $file for the watcher; add the line: $where $1" >&2
+}
+
 # Pass only the four knowledge documents and their sync snapshot over the configured fleet transport.
 remote_knowledge() {
   local action=$1 packet=${2:-} helper=$3 program=$4 home=$5 command
@@ -367,6 +375,14 @@ session() {
     fi
     if [ "${#experiment_args[@]}" -gt 0 ]; then args+=(--fleet-program "$orch"); fi
     case "$command" in turn|steer|reload|fresh) args+=(--plugin-root "$plugin_root") ;; esac
+    # A turn or fresh is listed for the watcher only once its session script took it.
+    case "$command" in
+      turn|fresh)
+        node "$here/$session_script" "$command" "$state" "$name" ${args[@]+"${args[@]}"} || return $?
+        watch_writer "$name"
+        return 0
+        ;;
+    esac
     exec node "$here/$session_script" "$command" "$state" "$name" ${args[@]+"${args[@]}"}
   fi
   if [ -n "$prompt" ]; then
@@ -520,6 +536,9 @@ session() {
         echo "fleet: remote writer started but local marker publication failed; run remote session recover-marker $name" >&2
         return 1
       fi
+    fi
+    case "$command" in turn|fresh) watch_writer "$name" ;; esac
+    if [ "$command" = turn ]; then
       # A new writer's first tool call must finish: a hook waiting on a GUI session once held one for 14 minutes.
       # launch-check.mjs reads an App Server thread; a Claude writer's first turn is read with session last.
       if [ -z "$resumed" ] && [ "$runtime" = codex ]; then

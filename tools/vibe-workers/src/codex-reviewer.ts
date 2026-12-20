@@ -9,11 +9,11 @@ import { runFromCanonicalEntry } from "./cli.js";
 import { detachedReviewStatus, launchDetachedReview, runDetachedReview } from "../../../plugins/vibe/lib/handoff/scripts/codex-review-liveness.mjs";
 
 const usage = [
-  "codex-reviewer.mjs team --orch-dir DIR --helper PREFIX --worktree DIR --base TARGET --body FILE --model MODEL --capabilities FILE --brief FILE [--approval REPLY]",
+  "codex-reviewer.mjs team --orch-dir DIR --helper PREFIX --worktree DIR --base TARGET --model MODEL --capabilities FILE --brief FILE [--approval REPLY]",
   "codex-reviewer.mjs run --orch-dir DIR --helper NAME --worktree DIR --role ROLE --model MODEL [--effort minimal|low|medium|high|xhigh (default high)] --capabilities FILE --brief FILE [--agent-definition FILE (visual-qa-critic)] [--target TICKET-OR-WRITER] [--pass FILE (code review team member)] [--detach]",
   "codex-reviewer.mjs status --orch-dir DIR --review-dir DIR",
   "codex-reviewer.mjs accept --orch-dir DIR --helper NAME --report FILE",
-  "codex-reviewer.mjs follow-up --orch-dir DIR --session-id ID --brief FILE --approval REPLY [--base TARGET --body FILE]",
+  "codex-reviewer.mjs follow-up --orch-dir DIR --session-id ID --brief FILE --approval REPLY [--base TARGET]",
   "codex-reviewer.mjs qa-guide --orch-dir DIR --helper NAME --worktree DIR --writer-thread ID --model MODEL --brief FILE",
   "Accept only after independently checking the final report.",
   "run consults current rulings before starting the review.",
@@ -40,10 +40,10 @@ export async function main(argv: string[]): Promise<number> {
   const keys = {
     accept: ["helper", "report", "pass"],
     "qa-guide": ["helper", "worktree", "writer-thread", "model", "brief"],
-    team: ["helper", "worktree", "base", "body", "model", "effort", "capabilities", "brief", "approval"],
+    team: ["helper", "worktree", "base", "model", "effort", "capabilities", "brief", "approval"],
     run: ["helper", "worktree", "role", "model", "effort", "capabilities", "brief", "agent-definition", "target", "pass", "approval"],
     status: ["review-dir"],
-    "follow-up": ["session-id", "brief", "approval", "base", "body"],
+    "follow-up": ["session-id", "brief", "approval", "base"],
   }[action];
   const options: Record<string, typeof stringOption | { type: "boolean" }> =
     Object.fromEntries(["orch-dir", ...keys].map(key => [key, stringOption]));
@@ -62,7 +62,7 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (action === "follow-up") {
     console.log(JSON.stringify(await followUpManagedReviewer({ orchDir, threadId: required("session-id"), brief: required("brief"),
-      approval: values.approval as string | undefined, base: values.base as string | undefined, body: values.body as string | undefined })));
+      approval: values.approval as string | undefined, base: values.base as string | undefined })));
     return 0;
   }
   const helper = required("helper");
@@ -81,7 +81,7 @@ export async function main(argv: string[]): Promise<number> {
     if (action === "team") {
       authorizeReview({ orchDir, worktree, helper });
       const team = await runManagedReviewTeam({ orchDir, worktree, helper, model,
-        base: required("base"), body: values.body as string | undefined, approval: values.approval as string | undefined,
+        base: required("base"), approval: values.approval as string | undefined,
         capabilities: required("capabilities"), brief: required("brief"), effort: values.effort as string | undefined });
       console.log(JSON.stringify(team));
       return team.members.some(member => "error" in member) ? 1 : 0;

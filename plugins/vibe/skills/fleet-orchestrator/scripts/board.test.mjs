@@ -871,6 +871,35 @@ test('a work dir that watches sessions or PRs fails status while its watcher is 
   assert.match(run([dir, 'status', '--now', '2026-10-22T13:00:00Z']).stdout, /^WATCHER-MISSING \(exited 421m ago\)/m);
 });
 
+test('status names each live board writer the watcher reads nothing for, and its exit status stays the same', (t) => {
+  const dir = tempDir(t);
+  writeFileSync(path.join(dir, 'board.json'), JSON.stringify({ writers: {
+    w1: { runtime: 'claude', where: 'local' },
+    w2: { runtime: 'codex', where: 'remote' },
+    w3: { runtime: 'codex', where: 'local' },
+    w4: { runtime: 'codex', where: 'local', retiredAt: '2026-10-22T05:00:00Z', retiredReason: 'merged' },
+    w5: { runtime: 'codex', where: 'cloud' },
+    w6: { runtime: 'claude', where: 'local' },
+    w7: { runtime: 'codex', where: 'local', status: 'DONE' },
+  } }));
+  mkdirSync(path.join(dir, 'sessions'));
+  writeFileSync(path.join(dir, 'sessions', 'w1.json'), JSON.stringify({ runtime: 'claude', threadId: 'c1' }));
+  // w3 is watched by its thread; w6 is a pane writer with no session record, watched through its pull request.
+  writeFileSync(path.join(dir, 'sessions.txt'), 'local w3 T3\n');
+  writeFileSync(path.join(dir, 'prs.txt'), 'acme/app 7 w1\nacme/app 9 w6\n');
+  writeFileSync(path.join(dir, 'watcher.json'), JSON.stringify({ pid: process.pid, startedAt: '2026-10-22T05:50:00Z', lastTickAt: '2026-10-22T05:59:00Z', intervalSeconds: 120 }));
+  const unwatched = (result) => result.stdout.split('\n').filter((line) => line.startsWith('UNWATCHED'));
+  const before = run([dir, 'status', '--now', '2026-10-22T06:00:00Z']);
+  assert.deepEqual(unwatched(before), [
+    'UNWATCHED w1 local: no sessions.txt line names it, so the watcher never reports its turns; add the line: local w1',
+    'UNWATCHED w2 remote: no sessions.txt line names it, so the watcher never reports its turns; add the line: remote w2',
+  ], before.stdout);
+  writeFileSync(path.join(dir, 'sessions.txt'), 'local w3 T3\nlocal w1\nremote w2\n');
+  const after = run([dir, 'status', '--now', '2026-10-22T06:00:00Z']);
+  assert.deepEqual(unwatched(after), [], after.stdout);
+  assert.equal(before.status, after.status, 'the line is advisory');
+});
+
 test('status flags stale usage and keeps the last good time visible after READFAIL', (t) => {
   const dir = tempDir(t);
   const good = (readAt) => ({ runtime: 'codex', machine: 'local', source: 'supervisor', status: 'ok', readAt, line: 'codex-usage local under80% ok' });

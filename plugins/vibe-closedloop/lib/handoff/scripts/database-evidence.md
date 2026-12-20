@@ -38,8 +38,6 @@ advisory review of that head and evidence.
 
 With an interim cost exception, a missing measurement names the statement
 and prints the scoped operator reply, given in the owning session or fleet
-lead chat. Carry the approved reason in the PR body's Database change section using
-`Vibe gate override: <ticket>: database cost: <reason>` and give both
-checks the PR body file via `--body`. The exception covers only the named
-measurements and comparison. Include the workload inventory and the
-specialist's receipt in the review.
+lead chat. Record the operator's verbatim reply in the session with
+`vibe-sessions.mjs gate-override --worktree <wt> --ticket <ticket> --check "database cost" --quote <reply>`
+and in the ticket. The approval covers only that base, head and statement set.

@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { git, makeCheckout, makeHome } from "../../vibe/scripts/test-fixtures.mjs";
 import { captureVisualQaViewport } from "../../../lib/vibe/scripts/viewport-overflow.mjs";
-import { visualQaBodySection, visualQaFindingsProblems } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
+import { visualQaFindingsProblems } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
 import { captureReviewReceipt, graphCalls, reviewTraceFacts } from "../../../lib/handoff/scripts/review-receipts.mjs";
 import { sourceIdentity } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { criteriaStates, unreadCriteriaProblems } from "./criteria-list.mjs";
@@ -108,15 +108,14 @@ test("ISS-14476 captures each scroll end and the findings gate rejects wrong run
 
   const record = { head, findings: [], rounds: [{ id: "round-1", head, runtime: "web", captures: [capture] }] };
   const evidence = path.join(root, "findings.json");
-  const validate = (body = visualQaBodySection(record)) => {
+  const validate = () => {
     writeFileSync(evidence, JSON.stringify(record));
-    return visualQaFindingsProblems(evidence, head, null, null, { paths: [file], body });
+    return visualQaFindingsProblems(evidence, head, null, null, { paths: [file] });
   };
   assert.deepEqual(validate(), []);
   record.rounds[0].runtime = "electron";
   assert.match(validate().join("\n"), /capture records web, round declares electron/);
   record.rounds[0].runtime = "web";
-  assert.match(validate("## Visual QA\nold round").join("\n"), /complete Visual QA section/);
   capture.surface = "Desktop";
   assert.match(validate().join("\n"), /Desktop needs Electron/);
   capture.surface = "web";

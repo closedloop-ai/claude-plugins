@@ -1,54 +1,14 @@
+import { fixtureGateOverride } from "./gate-override-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { E2E_LANE_OVERRIDE, e2eGateProblems, notRunE2eProblems, notRunE2eSurfaces } from "./e2e-gate-check.mjs";
+import { E2E_LANE_OVERRIDE, e2eGateProblems } from "./e2e-gate-check.mjs";
 import { LANE_RECORDS_FILE } from "../../../skills/vibe/scripts/lane-outcomes.mjs";
 import { NOT_RUN_NO_DESKTOP_HARNESS } from "../../../skills/vibe/scripts/pre-pr-lanes.mjs";
 import { PROVIDER_BINDING, SYMPHONY_REMOTE } from "../../../skills/vibe/scripts/test-fixtures.mjs";
-
-// The not-run line of a pull request that opened with its required browser lane unrun and turned main red.
-const NOT_RUN_LINE = "- Not run locally: the rest of the turbo packages the selector names, full web and Desktop e2e, api integration and compatibility, and test:ci (named by mention only).";
-const REQUIRED = [
-  { surface: "web", required: true, full: false, reasons: [], lane: "pnpm test:e2e" },
-  { surface: "desktop", required: true, full: false, reasons: [], lane: "pnpm test:e2e:desktop" },
-];
-
-test("9(b) a body that lists the full web and Desktop e2e lanes as not run is refused only where the full lane is required", () => {
-  assert.deepEqual([...notRunE2eSurfaces(NOT_RUN_LINE)].sort(), [["desktop", true], ["web", true]]);
-  assert.deepEqual(notRunE2eProblems(`## Testing\n${NOT_RUN_LINE}\n`, REQUIRED), [], "the targeted specs are the requirement; the full lane is not owed");
-  const full = REQUIRED.map((lane) => ({ ...lane, full: true, reasons: ["no graph result"] }));
-  const problems = notRunE2eProblems(`## Testing\n${NOT_RUN_LINE}\n`, full);
-  assert.equal(problems.length, 2);
-  assert.match(problems[0], /required web e2e lane \(pnpm test:e2e\) as not run; run it in full/);
-  assert.match(problems[1], /required desktop e2e lane \(pnpm test:e2e:desktop\) as not run; run it in full/);
-});
-
-test("9(b) a not-run line that does not say full says the required specs were not run", () => {
-  const problems = notRunE2eProblems("- Not run locally: web e2e (no stack here).", REQUIRED);
-  assert.equal(problems.length, 1);
-  assert.match(problems[0], /required web e2e lane/);
-});
-
-test("9(b) only a lane the change requires is refused, and only when the body says it was not run", () => {
-  const webOnly = REQUIRED.map((lane) => ({ ...lane, full: true, required: lane.surface === "web" }));
-  assert.equal(notRunE2eProblems(NOT_RUN_LINE, webOnly).length, 1);
-  assert.deepEqual(notRunE2eProblems(NOT_RUN_LINE, REQUIRED.map((lane) => ({ ...lane, full: true, required: false }))), []);
-  assert.deepEqual(notRunE2eProblems("- Not run locally: api integration and test:ci.\n- Pass: full web e2e.", REQUIRED), []);
-  assert.deepEqual([...notRunE2eSurfaces("- Not run: e2e")].sort(), [["desktop", false], ["web", false]], "e2e with no surface named covers every surface");
-});
-
-test("9(b) a ticketed gate override for the e2e lane covers the skip only when it quotes the ruling", () => {
-  const FULL = REQUIRED.map((lane) => ({ ...lane, full: true }));
-  const unquoted = `${NOT_RUN_LINE}\nVibe gate override: #12: ${E2E_LANE_OVERRIDE}: the operator said to skip it`;
-  assert.equal(notRunE2eProblems(unquoted, FULL).length, 2);
-  const quoted = `${NOT_RUN_LINE}\nVibe gate override: #12: ${E2E_LANE_OVERRIDE}: operator ruling 2026-12-02, "skip the Desktop e2e for this one"`;
-  assert.deepEqual(notRunE2eProblems(quoted, FULL), []);
-  const otherCheck = `${NOT_RUN_LINE}\nVibe gate override: #12: visual QA: "no UI change"`;
-  assert.equal(notRunE2eProblems(otherCheck, FULL).length, 2);
-});
 
 /** A repository served by the bound provider whose change cannot be narrowed: its e2e workflow is absent at head. */
 function unnarrowable(t, remote = SYMPHONY_REMOTE) {
@@ -68,14 +28,20 @@ function unnarrowable(t, remote = SYMPHONY_REMOTE) {
   return { worktree, base, head: run("rev-parse", "HEAD"), gitDir: run("rev-parse", "--absolute-git-dir") };
 }
 
-test("9(b) through the real requirement: a change that owes both whole e2e lanes is refused until a quoted skip ruling covers it", (t) => {
+test("required e2e lanes use the session operator reply", (t) => {
   const repo = unnarrowable(t);
   const problems = e2eGateProblems(repo.worktree, { base: repo.base, head: repo.head, binding: PROVIDER_BINDING });
   assert.equal(problems.length, 2, problems.join("\n"));
   assert.match(problems.join("\n"), /required web e2e lane, in full, has no local run receipt/);
   assert.match(problems.join("\n"), /required desktop e2e lane, in full, has no local run receipt/);
   const bodyText = `Vibe gate override: ISS-12: ${E2E_LANE_OVERRIDE}: operator ruling 2026-12-02, "skip the e2e lanes for this one"\n`;
-  assert.deepEqual(e2eGateProblems(repo.worktree, { base: repo.base, head: repo.head, bodyText, binding: PROVIDER_BINDING }), []);
+  const check = () => e2eGateProblems(repo.worktree, { base: repo.base, head: repo.head, bodyText, binding: PROVIDER_BINDING });
+  assert.equal(check().length, 2);
+  const recorded = fixtureGateOverride(t, repo.worktree, E2E_LANE_OVERRIDE, "Skip both e2e lanes.");
+  t.mock.method(os, "homedir", () => recorded.home);
+  assert.deepEqual(check(), []);
+  writeFileSync(recorded.transcript, "");
+  assert.equal(check().length, 2);
   const other = unnarrowable(t, "git@github.com:example/other.git");
   writeFileSync(path.join(other.gitDir, LANE_RECORDS_FILE), JSON.stringify({ schema: 1, lanes: [] }));
   assert.deepEqual(e2eGateProblems(other.worktree, { base: other.base, head: other.head, binding: PROVIDER_BINDING }), [],

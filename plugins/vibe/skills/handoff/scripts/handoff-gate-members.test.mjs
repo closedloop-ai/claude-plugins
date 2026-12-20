@@ -23,11 +23,12 @@ test("AC-14 records the inventory citation in the witness and rechecks its evide
   const { worktree, gitDir, receipts, body, ticket, member, audit, matrix, review } = fixture(t);
   const ids = ["AC-1", "ISS-124:AC-1"];
   const sessionFile = path.join(gitDir, "vibe-session.json");
-  const session = { ...JSON.parse(readFileSync(sessionFile)), liveTicket: "ISS-123", status: "active" };
+  const session = { ...JSON.parse(readFileSync(sessionFile)), liveTicket: "ISS-123", status: "active",
+    deliveryPlacement: "Delivery placement: unit ISS-123" };
   writeFileSync(sessionFile, JSON.stringify(session));
   const citation = { path: "package.json", ticket: session.liveTicket, criterion: "AC-1", version: 1,
     source: session.liveTicket, text: "Edit package.json.", disclosure: "Path authorization: `package.json` (ISS-123 AC-1)." };
-  writeFileSync(body, "Delivers ISS-123 and ISS-124.\nDelivery placement: unit ISS-123\n" + citation.disclosure + "\n");
+  writeFileSync(body, "Delivers ISS-123 and ISS-124.\n"); // Criteria 2 and 6: the witness must retain the citation.
   const snapshot = path.join(gitDir, "bound-read.json");
   writeFileSync(snapshot, JSON.stringify({ ticket: session.liveTicket, criterion: citation.text }));
   const inventory = { ...passingInventory, pathCitations: [citation], pathCitationEvidence: [evidenceFingerprint(snapshot)] };
@@ -299,7 +300,7 @@ test("with member tickets the gate needs a PR title while the body names every m
   assert.equal(handoffGateProblem(worktree, { base: "main", bodyFile: body, title: TITLE }), null);
 });
 
-test("an active session's gate refuses a body without one Delivery placement line before it records anything", (t) => {
+test("an active session's gate uses the delivery placement from its record", (t) => {
   const { gitDir, worktree, receipts, body, ticket, member, audit, matrix, review } = fixture(t);
   const record = JSON.parse(readFileSync(path.join(gitDir, "vibe-session.json"), "utf8"));
   writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ ...record, status: "active" }));
@@ -314,9 +315,10 @@ test("an active session's gate refuses a body without one Delivery placement lin
     members: [`ISS-124=${member}`], title: TITLE, review: review(ids) }, { runScript });
   assert.throws(gate, /record one Delivery placement line/);
   assert.deepEqual(inventoryArgs, [], "nothing runs before the body is final");
-  writeFileSync(body, "Delivers ISS-123 and ISS-124.\nDelivery placement: unit ISS-123\nDelivery placement: unrelated: twice\n");
+  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ ...record, status: "active", deliveryPlacement: "Delivery placement: unit ISS-123\nDelivery placement: unrelated: twice" }));
   assert.throws(gate, /record one Delivery placement line/, "two placement lines are not one");
-  writeFileSync(body, "Delivers ISS-123 and ISS-124.\nDelivery placement: unit ISS-123\n");
+  writeFileSync(path.join(gitDir, "vibe-session.json"), JSON.stringify({ ...record, status: "active", deliveryPlacement: "Delivery placement: unit ISS-123" }));
+  writeFileSync(body, "Delivers ISS-123 and ISS-124.\n");
   gate();
   assert.equal(inventoryArgs.length, 1);
 });

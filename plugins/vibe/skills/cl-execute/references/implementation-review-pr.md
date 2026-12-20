@@ -343,8 +343,7 @@ After implementation is complete and before opening or finalizing a PR:
 7. Prove later fixes with focused tests, normal validation, and further author-side review as needed.
 8. Never manually trigger or retrigger GitHub CI or automated review. The
    two-pass sequence is author-side review work, not a GitHub review trigger.
-9. Record both review outcomes and fixes in the plan or result. The PR body gets at
-   most one first-person line linking them.
+9. Record review outcomes and fixes in the session and ticket.
 
 ## Review Learning Persistence
 
@@ -462,10 +461,8 @@ Record the assumption and its evidence in the decision log and under
    Follow [writing.md](writing.md). Keep the template's structure and fill it
    as a briefing for a reviewer who has the diff: why the change exists, the
    scope boundary where it matters, the blast radius, and each real
-   verification path with its outcome. Keep review-generation details, lane
-   recitals, full SHAs, sample tables, and step-by-step logs
-   in the plan or `CL Execute Result`, and link them instead of pasting them
-   into the PR body. When the repository keeps a feature map that feature PRs
+   verification path with its outcome. Keep review and execution records
+   in the session and ticket. When the repository keeps a feature map that feature PRs
    must not edit (for example a `FEATURE_MAP.md` owned by a repo `control` skill),
    add one `Feature map: <entry id>: <what changed>` line per affected entry to
    the PR description, and one when your own `pnpm control` drive shows an

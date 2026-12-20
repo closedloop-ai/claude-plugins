@@ -104,6 +104,10 @@ test("criteria CLI reads the deployed tracker envelope and ignores arbitrary rul
   assert.equal(missing.ok, false);
   assert.match(missing.problems.join("\n"), /needs a sourced post-merge operator ruling/);
   assert.match(unverified.stderr, /^VIBE_POLICY_ADVISORY .*"code":"CRITERIA_UNVERIFIED".*"recorded":true/m);
+  const bodyOnly = run(original);
+  assert.equal(JSON.parse(bodyOnly.stdout).ok, false, "criterion 2: the PR body supplies no disclosure");
+  writeFileSync(ticket, "## Acceptance criteria\n\n- [ ] AC-3: Clear the sessions after deploy.\n\n- AC-3: not met until cleanup.\n");
+  writeFileSync(body, "## Summary\nPrepare session cleanup.\n");
   const accepted = run(original);
   assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
   assert.equal(JSON.parse(accepted.stdout).ok, true);

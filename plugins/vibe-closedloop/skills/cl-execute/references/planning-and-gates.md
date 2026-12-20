@@ -329,8 +329,7 @@ regression tickets, measurement evidence is part of acceptance.
 9. Include measurement summary, commands with credentials redacted, dataset,
    isolation evidence, samples, control, mechanism, product-surface relevance,
    telemetry evidence gap or values, verdict, remaining-bottleneck check, and
-   stop condition in the plan and result. The PR body carries a summary line
-   (verdict, median before and after, noise floor) and a link to that record.
+   stop condition in the session and ticket. Summarize the measurement result in the Test plan.
 10. If measurement cannot run, return a concrete blocker, `NO_WORK`, or an
     inconclusive or refuted result; never report terminal performance success
     without the measurement.

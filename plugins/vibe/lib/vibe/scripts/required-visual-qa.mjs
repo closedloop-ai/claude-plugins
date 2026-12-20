@@ -367,8 +367,8 @@ function captureProblems(record, root, current, changed, verification) {
   return defects;
 }
 
-/** Render the publishable record without local capture paths. */
-export function visualQaBodySection(record) {
+/** Render the private session report without local capture paths. */
+export function visualQaSessionSection(record) {
   const missing = record.findings.find(finding => typeof finding.summary !== "string" || !finding.summary.trim() || !/^[^\r\n]{1,250}$/u.test(finding.summary));
   if (missing) throw new Error("a published finding needs a single-line summary");
   const rounds = (record.rounds ?? []).map((round) =>
@@ -464,16 +464,13 @@ function parsedFindingsProblems(parsed, file, head, binding, coverage, verificat
   if (stale.length) return stale;
   const current = String(head ?? "").toLowerCase();
   const problems = dispositionProblems(parsed?.findings, binding);
-  const headOnly = coverage?.remoteHeadOnly === true && verification.git === null && parsed.rounds === undefined && coverage.body === undefined;
+  const headOnly = coverage?.remoteHeadOnly === true && verification.git === null && parsed.rounds === undefined;
   // A reasons-only ledger can be rendered before publication. The gate verifies the reasons against changed paths.
   const renderReasonsOnly = coverage?.renderSection
     && !parsed.rounds?.length && Array.isArray(parsed.uncaptured) && parsed.uncaptured.length > 0;
   if (coverage && !headOnly && !renderReasonsOnly) {
     problems.push(...captureProblems(parsed, path.dirname(file), current, coverage.paths ?? null, verification));
-    if (problems.length === 0 && coverage.body !== undefined) {
-      const section = /^## Visual QA[ \t]*\r?\n[\s\S]*?(?=^##\s|$(?![\s\S]))/m.exec(coverage.body)?.[0];
-      if (section?.trim() !== visualQaBodySection(parsed)) problems.push("the PR body needs the complete Visual QA section from the capture ledger");
-    }
+
   }
   return problems.map((problem) => `visual QA findings ${file}: ${problem}`);
 }
