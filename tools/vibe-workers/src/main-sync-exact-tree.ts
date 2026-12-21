@@ -86,7 +86,7 @@ export function prepareExactTreeCloudInputs(raw: unknown, dir: string) {
 }
 
 type Runner = (command: CheckCommand, cwd: string, env: NodeJS.ProcessEnv) => { exitCode: number; logText: string };
-type ProofInputs = ReturnType<typeof trackedInputs> & { producers?: readonly InputProducer[] };
+type ProofInputs = ReturnType<typeof trackedInputs> & { producers?: readonly InputProducer[]; missingRefreshable?: readonly string[] };
 type Options = { dir: string; git?: (dir: string, args: string[]) => string[]; run?: Runner; env?: NodeJS.ProcessEnv;
   measure?: (dir: string) => ProofInputs;
   select?: Parameters<typeof checkSelection>[4]; changed?: Parameters<typeof checkSelection>[5];
@@ -148,7 +148,7 @@ export function portableLeadProvider(raw: unknown) {
 function refreshProofInputs(dir: string, git: NonNullable<Options["git"]>, witness: ExactTreeRequest["witness"]) {
   const before = inspectInputInventory(dir);
   assertProofSource(before, witness);
-  const refreshed = before.producers.filter(producer => isRefreshable(producer) && producer.strategy !== "full-write");
+  const refreshed = before.producers.filter(isProofRefreshable);
   for (const producer of refreshed) {
     try {
       verifyReportProducerInputs(dir, dir, ReportExecutionOwner.Producer, producer.inputs);
@@ -174,7 +174,10 @@ function proofInputs(root: string, before = inspectInputInventory(root)): ProofI
     const owner = producerPackage(root, producer);
     return owner && producer.package ? [packPackageOwner(root, owner, producer.package.name, producerOwnerInputs(root, producer))] : [];
   });
-  return { headSha: before.headSha, treeSha: before.treeSha, producers: before.producers,
+  const missingRefreshable = inputProducers(root).filter(isProofRefreshable).flatMap(producer =>
+    producer.roots.filter(path => !lstatSync(join(root, path), { throwIfNoEntry: false }))
+      .map(path => `${producer.id} (${path})`));
+  return { headSha: before.headSha, treeSha: before.treeSha, producers: before.producers, missingRefreshable,
     inputSha256: originIdentity(before.inputSha256, files, [...new Map(packages.map(owner => [owner.path, owner])).values()]) };
 }
 
@@ -206,15 +209,20 @@ function assertProofInputs(inputs: ProofInputs, witness: ExactTreeRequest["witne
   assertProofSource(inputs, witness);
   if (inputs.inputSha256 === witness.inputSha256) return;
   const remaining = inputs.producers?.filter(producer => !refreshed.some(row => row.id === producer.id)) ?? [];
+  const missing = inputs.missingRefreshable ?? [];
   const describe = (producers: readonly InputProducer[]) => producers.map(producerLabel).join(", ") || "none";
-  const details = refreshed.length || remaining.length
-    ? ` Refreshed producers: ${describe(refreshed)}. Remaining present producers: ${describe(remaining)}. The combined witness cannot identify individual differences.`
+  const details = refreshed.length || remaining.length || missing.length
+    ? `. Refreshed producers: ${describe(refreshed)}. Remaining present producers: ${describe(remaining)}.${missing.length ? ` Missing refreshable outputs: ${missing.join(", ")}.` : ""} The combined witness cannot identify individual differences.`
     : "";
   throw new MainSyncError(`The proof worktree does not reproduce the witness's validation inputs. For an older receipt, capture inputs again with main-sync-inputs${details}`);
 }
 
 function producerLabel(producer: InputProducer) {
   return `${producer.id} (${producer.roots.join(", ")})`;
+}
+
+function isProofRefreshable(producer: InputProducer) {
+  return isRefreshable(producer) && producer.strategy !== "full-write";
 }
 
 export function gitLines(dir: string, args: string[]) {

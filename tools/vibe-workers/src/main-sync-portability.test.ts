@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -166,5 +166,12 @@ it("refreshes stale commit stamps after the proof checkout moves and refuses oth
   writeFileSync(output, tampered);
   expect(report).toThrow(/Refreshed producers: desktop-build .*desktop-docs .*Remaining present producers: husky .*combined witness/);
   expect(readFileSync(output, "utf8")).toBe(tampered);
+  expect(run).toHaveBeenCalledTimes(request.commands.length);
+
+  writeFileSync(output, husky.body);
+  const missing = join(proofRoot, staleStamps[0]!.path);
+  unlinkSync(missing);
+  expect(report).toThrow(/main-sync-inputs\. Refreshed producers: .*Missing refreshable outputs: desktop-build \(apps\/desktop\/src\/shared\/build-info\.ts\)/);
+  expect(existsSync(missing)).toBe(false);
   expect(run).toHaveBeenCalledTimes(request.commands.length);
 });

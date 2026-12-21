@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { readGitInventory } from "../../../plugins/vibe/lib/vibe/scripts/git-inventory.mjs";
 import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
 import { MainSyncError, commitSchema, originFileSchema, producerInputSchema, type OriginProof } from "./main-sync-contracts.js";
 import { digest, type syncContext } from "./main-sync-state.js";
@@ -210,7 +211,7 @@ export function refreshInputProducer(root: string, producer: InputProducer, head
   }
   if (producer.strategy === "pure") return refreshPureOutput(root, producer, head);
   if (!producer.argv) throw new MainSyncError(`Refreshable producer has no canonical command: ${producer.id}`, "NEEDS_CHANGE");
-  if (git(root, ["ls-files", "--", ...producer.roots.map(path => `:(literal)${path}`)])) {
+  if (readGitInventory(root, ["ls-files", "-z", "--", ...producer.roots.map(path => `:(literal)${path}`)])) {
     throw new MainSyncError(`A tracked output is never rewritten by producer ${producer.id}`, "NEEDS_CHANGE");
   }
   run(root, producer.argv);
