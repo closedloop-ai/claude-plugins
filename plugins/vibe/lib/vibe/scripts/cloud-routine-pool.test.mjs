@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -60,10 +60,10 @@ async function fixture(t, size = 2) {
   return { home, remoteRoutines, refusals, launches, start, remote, pool, providerRun };
 }
 
-test("ISS-14766 AC2 resolves the operator default 3 and config.env and environment overrides", async (t) => {
+test("resolves the fleet default 8 and config.env and environment overrides", async (t) => {
   const f = await fixture(t);
   const env = { HOME: f.home, FLEET_HOME: f.home };
-  assert.equal(environmentConfig.resolveClaudeRoutinePoolSize({ env }), 3);
+  assert.equal(environmentConfig.resolveClaudeRoutinePoolSize({ env }), 8);
   writeFileSync(path.join(f.home, "config.env"), "CLOUD_CLAUDE_ROUTINE_POOL_SIZE=2\n");
   assert.equal(environmentConfig.resolveClaudeRoutinePoolSize({ env }), 2);
   assert.equal(environmentConfig.resolveClaudeRoutinePoolSize({ env: { ...env, VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE: "1" } }), 1);
@@ -203,9 +203,9 @@ test("a mixed pool reports each blocked slot and launches once after a run ends"
     return f.remote(action, input);
   };
   const slots = [
-    { slot: 1, status: "occupied" },
+    { slot: 1, status: "occupied", runId: occupied.runId },
     { slot: 2, status: "cooling-down", retryAt: new Date(retryAt).toISOString() },
-    { slot: 3, status: "unresolved" },
+    { slot: 3, status: "unresolved", runId: unresolved.runId },
   ];
   const reports = [];
   const next = await retryValidationLaunch(() => f.start("next", { remote }), {
@@ -218,7 +218,7 @@ test("a mixed pool reports each blocked slot and launches once after a run ends"
   assert.deepEqual(f.launches, [occupied.routineId, cooling.routineId, unresolved.routineId, occupied.routineId]);
   assert.equal(next.launchRefusals.length, 1);
   assert.deepEqual(next.launchRefusals[0].slots, slots);
-  assert.match(reports[0], /^CLOUD_ROUTINE_POOL_BUSY .*slot 1 occupied, slot 2 cooling-down until .*slot 3 unresolved/);
+  assert.match(reports[0], /^CLOUD_ROUTINE_POOL_BUSY .*slot 1 occupied \(run [^)]+\), slot 2 cooling-down until .*slot 3 unresolved \(run [^)]+\)/);
 });
 
 test("an incomplete provider list holds the lost create slot until cleanup can reconcile it", async (t) => {
@@ -268,67 +268,93 @@ test("a validate sweep proves and hands an abandoned slot to the Chrome executor
   assert.equal(routines.readLedger(f.home).standing.id, standing.routineId);
 });
 
-test("ISS-16103 AC2 a waiting sweep takes the lock before validation retries", async (t) => {
+test("a waiting sweep takes its ledger turn before a later validation", async (t) => {
   const f = await fixture(t);
-  const abandoned = [await f.start("abandoned-a"), await f.start("abandoned-b")];
-  for (const run of abandoned) await routines.markRun(f.home, run.runId, "abandoned", 1000, run.routineId);
-  const ids = abandoned.map(({ routineId }) => routineId);
-  const events = [];
-  const waiters = [];
-  const resume = [];
-  let sweep;
-  for (const key of ["validation-a", "validation-b"]) {
-    const waiting = Promise.withResolvers();
-    const retry = Promise.withResolvers();
-    let resuming = false;
-    let waitedForSweep = false;
-    const done = retryValidationLaunch(() => f.start(key, {
-      waitMs: 5000,
-      account() {
-        if (resuming) events.push(key);
-        return identity.accountUuid;
-      },
-    }), {
-      timeoutMs: 15_000,
-      report(line) { assert.match(line, /CLOUD_ROUTINE_POOL_BUSY/); },
-      sleep() {
-        if (resuming) {
-          assert.equal(waitedForSweep, false, "the sweep should free both slots");
-          waitedForSweep = true;
-          return sweep;
-        }
-        waiting.resolve();
-        return retry.promise;
-      },
-    });
-    waiters.push(done);
-    resume.push(() => { resuming = true; retry.resolve(); });
-    await Promise.race([waiting.promise, done]);
-  }
+  const abandoned = await f.start("abandoned");
+  await routines.markRun(f.home, abandoned.runId, "abandoned", 1000, abandoned.routineId);
 
-  const lockDir = routines.routineLockDir(f.home);
-  const holder = { pid: process.pid, token: "launch-in-progress" };
-  assert.equal(tryAcquire(lockDir, holder).acquired, true);
-  const proved = new Set();
-  sweep = routines.sweepRemovals({ home: f.home, pool: f.pool, environment,
-    account: () => identity.accountUuid, stderr: () => {}, waitMs: 5000,
-    remote(action, input) {
-      if (action === "get") proved.add(input.trigger_id);
-      return f.remote(action, input);
-    },
+  const order = [];
+  const lock = routines.routineLockDir(f.home);
+  const owner = { pid: process.pid, token: "earlier-ledger-owner" };
+  assert.equal(tryAcquire(lock, owner).acquired, true);
+  t.after(() => release(lock, owner));
+  const sweep = routines.sweepRemovals({ home: f.home, pool: f.pool, environment,
+    account: () => identity.accountUuid, remote: f.remote, stderr: () => {},
     executor(entries) {
-      events.push("executor");
-      for (const { id } of entries) if (proved.has(id)) f.remoteRoutines.delete(id);
+      order.push("sweep");
+      for (const { id } of entries) f.remoteRoutines.delete(id);
     },
   });
-  await new Promise(setImmediate);
-  release(lockDir, holder);
-  for (const retry of resume) retry();
-  const outcome = await sweep;
-  const resumed = await Promise.all(waiters);
-  assert.equal(events[0], "executor", "the queued sweep must get the next routine lock turn");
-  assert.deepEqual(outcome, { pending: 0, proved: ids });
-  assert.deepEqual(resumed.map(({ routineId }) => routineId).sort(), ["routine-3", "routine-4"]);
+  // Let the sweep contend for the occupied lock before releasing it. Start the late
+  // validation in the same turn, while the earlier sweep is waiting to retry.
+  await Promise.resolve();
+  release(lock, owner);
+  const validation = f.start("later-validation", {
+    remote(action, input) {
+      if (action === "create") order.push("validation");
+      return f.remote(action, input);
+    },
+  });
+  const overtook = routines.readLedger(f.home).launchClaims.length > 0;
+  const [swept] = await Promise.all([sweep, validation]);
+  assert.equal(overtook, false, "a late validation overtook a waiting sweep for the ledger");
+  assert.deepEqual(order, ["sweep", "validation"]);
+  assert.deepEqual(swept, { pending: 0, proved: [abandoned.routineId] });
+});
+
+test("a waiting sweep frees slots while two validations write the ledger and retry", async (t) => {
+  const f = await fixture(t, 4);
+  const abandoned = [await f.start("abandoned-a"), await f.start("abandoned-b")];
+  await f.start("occupied-a");
+  await f.start("occupied-b");
+  for (const run of abandoned) await routines.markRun(f.home, run.runId, "abandoned", 1000, run.routineId);
+  const ids = abandoned.map(({ routineId }) => routineId);
+  const retry = Promise.withResolvers();
+  const waiting = Promise.withResolvers();
+  const peers = [];
+  const handed = [];
+  let waitingCount = 0;
+  const launch = key => {
+    let waits = 0;
+    return retryValidationLaunch(() => f.start(key), {
+      timeoutMs: 10_000,
+      report(line) { assert.match(line, /CLOUD_ROUTINE_POOL_BUSY/); },
+      async sleep() {
+        assert.equal(++waits, 1, "the sweep should free a slot before the next attempt");
+        if (++waitingCount === 2) waiting.resolve();
+        await retry.promise;
+      },
+    });
+  };
+  try {
+    const swept = await routines.sweepRemovals({ home: f.home, pool: f.pool, environment, waitMs: 0,
+      account: () => identity.accountUuid, stderr: () => {},
+      remote(action, input) {
+        assert.equal(existsSync(routines.routineLockDir(f.home)), false, "provider reads run outside the ledger lock");
+        if (action === "get" && peers.length === 0) {
+          // Each launch writes its claim synchronously before yielding to probe the occupied slot.
+          peers.push(launch("validation-a"), launch("validation-b"));
+          assert.deepEqual(routines.readLedger(f.home).launchClaims.map(claim => claim.slot.slot).sort(), [3, 4]);
+        }
+        return f.remote(action, input);
+      },
+      async executor(entries) {
+        handed.push(...entries.map(({ id }) => id));
+        await Promise.race([waiting.promise, ...peers]);
+        assert.equal(waitingCount, 2);
+        assert.equal(existsSync(routines.routineLockDir(f.home)), false, "the executor runs outside the ledger lock");
+        for (const { id } of entries) f.remoteRoutines.delete(id);
+      },
+    });
+    assert.deepEqual(handed, ids);
+    assert.deepEqual(swept, { pending: 0, proved: ids });
+    retry.resolve();
+    const resumed = await Promise.all(peers);
+    assert.deepEqual(resumed.map(({ routineId }) => routineId).sort(), ["routine-5", "routine-6"]);
+  } finally {
+    retry.resolve();
+    await Promise.allSettled(peers);
+  }
 });
 
 test("a failed validate sweep reports the first error line beside its pending count", async (t) => {
@@ -388,7 +414,7 @@ test("validate reports the reserved slot's active run or removal attempts while 
     },
   }), /observed both notices/);
   const deadline = new Date(Date.parse(held.startedAt) + held.maxWallMs).toISOString();
-  assert.ok(reports[0].includes(`slot 1 removal waiting for a run in flight until ${deadline}`));
+  assert.ok(reports[0].includes(`slot 1 removal waiting for a run in flight until ${deadline} (run ${run.runId})`));
   assert.match(reports[1], /slot 1 removal pending after 2 attempt\(s\): browser unavailable/);
 });
 

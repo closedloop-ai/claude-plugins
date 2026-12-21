@@ -57,11 +57,6 @@
    "reason": "The routine service did not attach the approved connector, so dispatch cannot use the requested connector set."
   },
   {
-   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:93391907704b",
-   "class": "ERROR",
-   "reason": "routine pool busy: resource unavailable, retried by the caller"
-  },
-  {
    "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:c839b9fed044",
    "class": "ALLOWED-SAFETY",
    "reason": "A failed clear could leave old connectors attached to the run."

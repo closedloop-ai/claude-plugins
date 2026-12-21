@@ -4,7 +4,7 @@
 // unhandled. watch.sh writes <workDir>/watcher.json at start, after every
 // tick and on exit; this reads it.
 //
-// Usage: watcher.mjs <workDir> [--now <iso>] [--worker-check]
+// Usage: watcher.mjs <workDir> [--now <iso>] [--worker-check|--cloud-lock]
 //
 // Prints `watcher ok pid=<p> tick=<n>s ago`, or `watcher MISSING(<why>)` and
 // exits 1. A watcher is live when watcher.json has no exitedAt, its pid is
@@ -24,6 +24,8 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 const { workerCheckHeartbeat } = await vibeCore("lib/fleet-orchestrator/scripts/worker-check-schedule.mjs");
+
+const { cloudRoutineLockAlert } = await vibeCore("lib/vibe/scripts/cloud-routines.mjs");
 
 const TICK_SLACK_SECONDS = 120;
 
@@ -90,19 +92,26 @@ function isAlive(pid) {
 }
 
 function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { now: { type: "string" }, "worker-check": { type: "boolean" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { now: { type: "string" }, "worker-check": { type: "boolean" }, "cloud-lock": { type: "boolean" } } });
   const [workDir] = positionals;
   if (!workDir) {
-    process.stderr.write("Usage: watcher.mjs <workDir: a fleet home, program dir or flat work dir> [--now <iso>] [--worker-check]\n");
+    process.stderr.write("Usage: watcher.mjs <workDir: a fleet home, program dir or flat work dir> [--now <iso>] [--worker-check|--cloud-lock]\n");
     return 2;
   }
   const now = values.now ? Date.parse(values.now) : Date.now();
+  if (values["cloud-lock"]) {
+    const alert = cloudRoutineLockAlert({ now });
+    if (alert) process.stdout.write(alert + "\n");
+    return 0;
+  }
   const workerCheck = workerCheckState(workDir, now);
   const flagged = workerCheck && !workerCheck.ok ? [workerCheck.line] : [];
   if (values["worker-check"]) {
     process.stdout.write(flagged.map((line) => `${line}\n`).join(""));
     return 0;
   }
+  const alert = cloudRoutineLockAlert({ now });
+  if (alert) flagged.push(alert);
   const { ok, line } = watcherState(resolveWorkDir(workDir).dir, now);
   process.stdout.write([line, ...flagged].map((entry) => `${entry}\n`).join(""));
   return ok ? 0 : 1;
