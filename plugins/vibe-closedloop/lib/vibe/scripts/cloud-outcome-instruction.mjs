@@ -168,6 +168,11 @@ function packedTools(files, prefix, root = ".git") {
   return {install:"node -e '"+install+"' "+dir+" "+sha+" "+encoded,dir};
 }
 
+/** Create scratch space in the checkout's private Git directory, naming the target on failure. */
+export function codexScratchCommand(variable, prefix) {
+  return `gitdir=$(git rev-parse --absolute-git-dir) && ${variable}=$(mktemp -d "$gitdir/${prefix}-XXXXXX") || { printf 'CLOUD_HOST_SETUP_UNAVAILABLE: cannot create %s/${prefix}-XXXXXX\\n' "$gitdir" >&2; exit 78; }`;
+}
+
 /** Install the same host runner for portable direct lanes that need no specialized capability proof. */
 export function portableHostInstruction(request, lanes, install, legacyPath, { key, laneSeconds, host } = {}) {
   const batches = hostLaneBatches(lanes, laneSeconds);
@@ -177,19 +182,20 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
   const files = host?.files ?? [...hostModules(request, lanes).keys()];
   const commit = host?.commit;
   const root = toolingRoot + "/lib/vibe/scripts";
-  const dir = "/tmp/vibe-validation-host-" + (key ?? request.commit).slice(0, 16);
+  const codex = request.provider === "codex";
+  const scratch = codex ? ".git" : "/tmp";
+  const dir = scratch + "/vibe-validation-host-" + (key ?? request.commit).slice(0, 16);
   const target = commit ? dir + "/" + files[0] : null;
   const prepare = commit
     ? pinnedToolSetup({ dir, commit, ref: host.ref, sha256: host.sha256, remote: TOOL_REPO, root, files })
     : null;
-  const codex = request.provider === "codex";
   const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup, ciRuntime, capabilityProbe, docker, proofBase }) =>
     ({ name, command, prerequisite, databaseSetup, proofBase, ...(docker === true ? { docker: true } : {}), ...(codex ? { ciRuntime, capabilityProbe } : {}) })),
     install: codex && lanes.every(lane => lane.capabilityProbe) ? null : install, legacyPath,
     ...(codex ? { provider: request.provider, tree: request.tree } : {}),
     ...(batched ? { batches, batchKey: key } : {}) };
   if (prepare) return cloudHostCommands(target, plan, [prepare], { hostSha: commit, planFile: host.planFile });
-  const packed = packedTools(files, "vibe-validation-host", "/tmp");
+  const packed = packedTools(files, "vibe-validation-host", scratch);
   return cloudHostCommands(packed.dir + "/" + files[0], plan, [packed.install]);
 }
 
@@ -251,7 +257,9 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
     'Preserve the runner’s "exitCode": null and "notRun" when it did not start a lane. The reporter selects and redacts any private "tail" and "diagnosis" fields.',
   ] : [
     'The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Keep the private lane JSON fields "tail" and "diagnosis" with bounded redacted output for failures. The reporter alone selects and redacts diagnostic excerpts for the outcome.',
-    "Save both full streams outside the checkout. Use the directory printed by the managed host, or create the direct lane directory with mktemp -d /tmp/vibe-lane-results-XXXXXX. Set d to its absolute path. Do not show its contents.",
+    request.provider === "codex"
+      ? `Keep both full streams private. Create the results directory with \`${codexScratchCommand("d", "vibe-lane-results")}\`.`
+      : "Save both full streams outside the checkout. Use the directory printed by the managed host, or create the direct lane directory with mktemp -d /tmp/vibe-lane-results-XXXXXX. Set d to its absolute path. Do not show its contents.",
     "For each direct lane, redirect stdout and stderr into $d/<zero-based-index>.stdout and .stderr. Record the actual foreground exit in $d/<index>.json as JSON with the exact lane name and numeric exitCode (or null and notRun when it never executed). The managed host already writes these. A preflight that ran no lane can have empty channel files only alongside its recorded nonzero preflight or notRun outcome.",
   ];
   const reportPath = cloudRecipe.desktopPlaywrightReport;

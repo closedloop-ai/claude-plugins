@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { devNull } from "node:os";
 import { createInterface } from "node:readline";
+import { cloudHostSetupFailure } from "./cloud-validation-log.mjs";
 
 const THREAD = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
@@ -17,7 +18,7 @@ export function codexCloudSurface(run, cwd) {
 
 /** A thread can be allocated before its first turn is submitted. Publish only an observed turn. */
 export function codexCloudEvents(onThread = () => {}) {
-  let threadId, started = false, completed = false, failure, finalMessage;
+  let threadId, started = false, completed = false, failure, finalMessage, setupFailure;
   return {
     read(line) {
       let parsed;
@@ -32,12 +33,15 @@ export function codexCloudEvents(onThread = () => {}) {
         if (parsed.type === "turn.completed") completed = true;
       } else if (parsed.type === "turn.failed") {
         failure = parsed.error?.message;
+      } else if (threadId && parsed.type === "item.completed" && parsed.item?.type === "command_execution" && parsed.item.exit_code !== 0) {
+        setupFailure ??= cloudHostSetupFailure(parsed.item.aggregated_output) ?? undefined;
       } else if (threadId && parsed.type === "item.completed" && parsed.item?.type === "agent_message" &&
         (parsed.item.phase === undefined || parsed.item.phase === "final_answer")) {
         finalMessage = parsed.item.text;
       }
     },
-    result(status) { return { taskId: started ? threadId : undefined, completed: status === 0 && completed && !failure, failure, finalMessage }; },
+    result(status) { return { taskId: started ? threadId : undefined, completed: status === 0 && completed && !failure,
+      failure, finalMessage, ...(setupFailure ? { setupFailure } : {}) }; },
   };
 }
 

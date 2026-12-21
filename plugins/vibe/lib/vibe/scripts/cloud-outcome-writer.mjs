@@ -407,9 +407,11 @@ export function machineOutcomes(spec, directory) {
   )
     deny("unverified cloud checkout");
   if (git("status", "--porcelain")) deny("checkout has tracked or untracked changes");
+  const parent = path.dirname(directory);
+  const gitPrivate = codex && parent === realpathSync(git("rev-parse", "--absolute-git-dir"));
   if (
     directory !== outcomeFileStep("resolving the private stream directory", () => realpathSync(directory)) ||
-    path.dirname(directory) !== realpathSync(tmpdir()) ||
+    (!gitPrivate && parent !== realpathSync(tmpdir())) ||
     !/^vibe-lane-results-[a-zA-Z0-9]{6}$/.test(path.basename(directory))
   )
     deny("invalid session-private stream directory");
@@ -516,7 +518,7 @@ export function machineOutcomes(spec, directory) {
       deny("missing successful frozen verdict");
     return evidence;
   });
-  return { encoded: encodeOutcomes({ ...spec, directory: "/tmp/" + path.basename(directory), host: hostname(), lanes }),
+  return { encoded: encodeOutcomes({ ...spec, directory: (gitPrivate ? ".git/" : "/tmp/") + path.basename(directory), host: hostname(), lanes }),
     failures: failures || laneFailureLine(records),
     diagnostics: { ...boundedDiagnostics(diagnostics), ...boundedFailureWindows(failureWindows) },
     testFailures: boundedTestFailures(testFailures), playwrightReports: boundedPlaywrightReports(playwrightReports), streams };

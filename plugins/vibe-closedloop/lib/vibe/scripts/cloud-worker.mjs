@@ -49,14 +49,14 @@
  * `check` reports the environment, the API and its fixes; exit 1 on a failure.
  */
 import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
-import { batchToolingFailure, cloudFailureDetail, CLOUD_PERMISSION_DENIED, HOST_BATCH_UNAVAILABLE, logText, permissionDenial } from "./cloud-validation-log.mjs";
+import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_PERMISSION_DENIED, HOST_BATCH_UNAVAILABLE, logText, permissionDenial } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepTriggerStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { mutationToolDirectory, HOST_SETUP_WARNING, HOST_TIMEOUT, pnpmLauncherCause, redactSecrets, routeArgv } from "./cloud-validation-host.mjs";
 import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
-import { hostReporter, outcomeInstruction, portableHostInstruction, portableToolSources, verifyPortableHost, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
+import { codexScratchCommand, hostReporter, outcomeInstruction, portableHostInstruction, portableToolSources, verifyPortableHost, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
 export { LANE_DISCIPLINE };
 import { readGitInventory } from "./git-inventory.mjs";
 import { spawnSync } from "node:child_process";
@@ -535,12 +535,13 @@ export async function startCodex(request, brief, { run = runCommand, stream = ru
     const timedOut = result.timedOut || result.error?.code === "ETIMEDOUT";
     const failure = timedOut
       ? `dispatch timed out at its ${timeout} ms deadline ${outcome.taskId ? "after" : "before"} a turn started`
-      : outcome.failure || result.stderr || result.error?.message;
+      : outcome.setupFailure || outcome.failure || result.stderr || result.error?.message;
     if (!outcome.taskId) throw new Error(`Codex cloud did not start a turn: ${redactedLine(firstLine(failure || "no turn.started or turn.completed event"))}`);
     const finalMessage = existsSync(output) && lstatSync(output).size <= 256 * 1024 ? readFileSync(output, "utf8") : outcome.finalMessage;
     return { ...receipt(outcome.taskId), status: outcome.completed ? "completed" : "failed", completionConfirmed: outcome.completed,
       finishedAt: new Date().toISOString(), wallMs: Date.now() - Date.parse(startedAt),
       ...(finalMessage ? { finalMessage: redactSecrets(finalMessage).slice(0, 256 * 1024) } : {}),
+      ...(outcome.setupFailure ? { setupFailure: outcome.setupFailure } : {}),
       ...(!outcome.completed ? { failureDetail: redactedLine(firstLine(failure || "CLI exited before turn.completed")) } : {}) };
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -1481,8 +1482,8 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     ...(request.provider === "codex" ? [
       CODEX_PROXY_INSTRUCTION,
       "Leave the assigned checkout intact. Run the validation in a private scratch clone. Start from the assigned repository root and run the following command once:",
-      `scratch=$(mktemp -d) && git clone --quiet --no-hardlinks --no-checkout . "$scratch/checkout" && cd "$scratch/checkout" && git remote set-url origin https://github.com/${requireRepository(request)}.git && pwd`,
-      "Use the printed absolute directory as the working directory for all the commands below. If checkout setup is refused, return its actual error and leave the lanes unrun.",
+      `${codexScratchCommand("scratch", "vibe-validation-checkout")}; git clone --quiet --no-hardlinks --no-checkout . "$scratch/checkout" && cd "$scratch/checkout" && git remote set-url origin https://github.com/${requireRepository(request)}.git && pwd`,
+      'Use the printed checkout for every following command. In each new shell run export TMPDIR="$(git rev-parse --absolute-git-dir)". If setup fails, return the actual error before running lanes.',
     ] : []),
     `Check out the exact commit: run \`git fetch origin refs/heads/${branch}\`, then \`git checkout --detach ${request.commit}\`, then confirm \`git rev-parse HEAD\` prints ${request.commit}. If it does not, run no lane and report the commit you have.`,
     request.provider === "codex"
@@ -1536,13 +1537,13 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     const problem = unpublishedResult(error, text);
     if (batchToolingFailure(text)) throw problem;
     const observed = readHostLaneProgress(text, requestKey, resolved.lanes);
-    const setupFailure = /^(?:CLOUD_HOST_UNAVAILABLE: )?CLOUD_HOST_SETUP_UNAVAILABLE: ([^\r\n]+)$/m.exec(text)?.[0];
+    const setupFailure = cloudHostSetupFailure(text);
     const refused = !observed.some(row => !row.name.startsWith("setup:")) && (managedHost || hostSha || setupFailure)
       ? setupFailure ?? PERMISSION_DENIAL.exec(text)?.[0] : null;
     const lastStep = [...String(text).matchAll(/\bCLOUD_E2E_STEP ([^\r\n]{1,150})/g)].at(-1)?.[1];
     const stop = desktopStop(text, requestKey) ??
       (lastStep ? { step: lastStep, reason: cloudFailureDetail(text) || "provider ended before publishing" } : null);
-    if (!observed.length && !finalHostLanes(text, resolved.lanes.length) && !stop) {
+    if (!observed.length && !finalHostLanes(text, resolved.lanes.length, request.provider) && !stop) {
       // Retain the existing recovery path for receipts that never reached a command.
       if (cloudFailureDetail(text) && !refused) throw problem;
     }
@@ -1815,11 +1816,12 @@ function hasResultRecord(log, laneCount, transport) {
 const hasValidationPublication = (log, laneCount, transport) => hasResultRecord(log, laneCount, transport) || Boolean(publicationFailure(log));
 
 /** A settled provider status can precede the result of a long Bash call. Require the runner's final lane marker. */
-function finalHostLanes(log, laneCount) {
+function finalHostLanes(log, laneCount, provider) {
   return [...log.matchAll(/\bCLOUD_HOST_LANES (\{[^\n}]+\})/g)].some(([, record]) => {
     try {
       const { directory, count } = JSON.parse(record);
-      return count === laneCount && /^\/tmp\/vibe-lane-results-[A-Za-z0-9]{6}$/.test(directory);
+      return count === laneCount && (/^\/tmp\/vibe-lane-results-[A-Za-z0-9]{6}$/.test(directory)
+        || provider === "codex" && path.isAbsolute(directory) && /^vibe-lane-results-[A-Za-z0-9]{6}$/.test(path.basename(directory)));
     } catch { return false; }
   });
 }
@@ -2280,13 +2282,19 @@ async function validateCodexCommit(request, { launchCodex = startCodex, rerun = 
     }
     if (!receipt.completionConfirmed || receipt.status !== "completed")
       throw new Error(`Codex cloud validation ${receipt.status}: ${receipt.failureDetail ?? "no completed turn was recorded"}`);
+    const setupFailure = receipt.setupFailure ?? cloudHostSetupFailure(receipt.finalMessage);
     let report;
     try {
       report = parseValidationResult(receipt.finalMessage, subject, { requestKey: digest, outcomeTransport: MACHINE_OUTCOMES,
         sessionId: receipt.sessionId });
       if (!report.provenance || report.verification === "unverified")
         throw new Error("the final message contained no complete request-bound lane record");
+      if (setupFailure && report.lanes.every(lane => lane.exitCode === null)) throw new Error(setupFailure);
     } catch (error) {
+      if (setupFailure) {
+        save({ ...receipt, failureDetail: setupFailure });
+        throw new Error(`Codex cloud validation setup failed: ${setupFailure}`);
+      }
       throw new Error(`Codex cloud validation result refused: ${error.message}\n${redactedLine(receipt.finalMessage || "(empty)", true)}`);
     }
     const validationReport = { ...report, provider: "codex", environmentId: identities.environmentId, tree,

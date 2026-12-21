@@ -12,12 +12,12 @@ import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, c
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
 import { machineTestReport, readHostPlan, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
-import { diagnosticLine, encodeOutcomes, inlineOutcomeChecksum, outcomeLine, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
+import { decodeOutcomes, diagnosticLine, encodeOutcomes, inlineOutcomeChecksum, outcomeLine, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
 import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
 import { cloudMutationLane, MUTATION_CLOUD_SCRIPT, MUTATION_STREAM } from './cloud-mutation-proof.mjs';
 import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER } from './cloud-pre-pr-batch.mjs';
-import { portableHostInstruction, verifyPortableHost } from './cloud-outcome-instruction.mjs';
+import { codexScratchCommand, portableHostInstruction, verifyPortableHost } from './cloud-outcome-instruction.mjs';
 import { verifyCloudHostProtocol } from './cloud-validation-environment.mjs';
 import { readProofReceipt } from '../../handoff/scripts/proof-receipts.mjs';
 import { toolingRoot } from './cloud-validation-recipes.mjs';
@@ -1210,6 +1210,60 @@ function codexValidation(t, lanes = [{ name: 'syntax', command: 'node --check fi
     sessionId: 'codex-turn', wallMs: 1500, finalMessage });
   return { request, commit, tree, codexEnvironment, record, receipt };
 }
+
+test("Codex stages the checkout, portable host and lane streams in Git state when the temp directory is unusable", t => {
+  const { request, commit, tree } = codexValidation(t);
+  const key = "b".repeat(64);
+  const blocked = path.join(path.dirname(request.worktree), "not-a-directory");
+  writeFileSync(blocked, "");
+  const env = { ...process.env, TMPDIR: blocked };
+  const shell = (command, cwd) => {
+    const run = spawnSync("bash", ["-c", command], { cwd, env, encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  };
+  const clone = validationBrief(request).split("\n").find(line => line.includes("git clone --quiet --no-hardlinks"));
+  const checkout = shell(clone, request.worktree);
+  assert.ok(checkout.startsWith(path.join(request.worktree, ".git", "vibe-validation-checkout-")));
+  git(checkout, ["checkout", "--detach", commit], homeOf(request.worktree));
+  const host = portableHostInstruction({ ...request, tree }, request.lanes, null, undefined, { key });
+  const pack = host.split("\n").find(line => line.includes("brotliDecompressSync"));
+  shell(pack, checkout);
+  assert.match(host, /TMPDIR="\$gitdir" node \.git\/vibe-validation-host-/);
+  const hostDirectory = readdirSync(path.join(checkout, ".git")).find(name => name.startsWith("vibe-validation-host-"));
+  assert.ok(hostDirectory);
+  const results = shell(codexScratchCommand("d", "vibe-lane-results") + '; printf "%s\\n" "$d"', checkout);
+  const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url).href;
+  const spec = { key, commit, repository: request.repository, tree, provider: "codex", names: ["syntax"] };
+  const lane = spawnSync(process.execPath, ["--check", path.join(checkout, ".git", hostDirectory, "cloud-validation-host.mjs")],
+    { cwd: checkout, env, encoding: "utf8" });
+  writeFileSync(path.join(results, "0.json"), JSON.stringify({ name: "syntax", exitCode: lane.status }));
+  writeFileSync(path.join(results, "0.stdout"), lane.stdout);
+  writeFileSync(path.join(results, "0.stderr"), lane.stderr);
+  const outcome = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `import { machineOutcomes } from ${JSON.stringify(writer)}; console.log(machineOutcomes(${JSON.stringify(spec)}, process.argv[1]).encoded);`,
+    results], { cwd: checkout, env, encoding: "utf8" });
+  assert.equal(outcome.status, 0, outcome.stderr);
+  const [record] = decodeOutcomes(outcome.stdout.trim(), spec).lanes;
+  assert.equal(record.exitCode, 0);
+  assert.equal(record.privateStreams.stdout.file, `.git/${path.basename(results)}/0.stdout`);
+});
+
+test("Codex validation reports the setup command's failed directory even when the final summary omits it", async t => {
+  const { request } = codexValidation(t);
+  const dir = ".git/vibe-validation-host-refused";
+  const toolFailure = `CLOUD_HOST_SETUP_UNAVAILABLE: cannot create ${dir} (EROFS)`;
+  const events = [
+    { type: "thread.started", thread_id: "01234567-89ab-cdef-0123-456789abcdef" },
+    { type: "item.completed", item: { type: "command_execution", exit_code: 78, aggregated_output: toolFailure } },
+    { type: "item.completed", item: { type: "agent_message", text: "All lanes unrun." } },
+    { type: "turn.completed" },
+  ].map(row => JSON.stringify(row)).join("\n");
+  const report = () => validateCommit(request, { launchCodex: (subject, brief, options) => startCodex(subject, brief, {
+    ...options, run: (_command, args) => ({ status: 0, stderr: "", stdout: args.includes("--help") ? "  --cloud" : events }),
+  }) });
+  await assert.rejects(report(), error => error.message.includes(`setup failed: ${toolFailure}`));
+});
 
 test('ISS-16118 Codex validation keeps verified lane results on the requested checkout', async (t) => {
   const lanes = ['syntax', 'contracts', 'release'].map(name => ({ name, command: `node --check ${name}.mjs` }));

@@ -3,6 +3,12 @@ import { redactSecrets } from "./cloud-redaction.mjs";
 export const HOST_BATCH_UNAVAILABLE = "CLOUD_HOST_BATCH_UNAVAILABLE";
 export const CLOUD_PERMISSION_DENIED = "CLOUD_PERMISSION_DENIED";
 
+/** Retain the explicit setup cause before the provider's summary drops its path. */
+export function cloudHostSetupFailure(text) {
+  const match = /(?:^|\n)(?:CLOUD_HOST_UNAVAILABLE: )?(CLOUD_HOST_SETUP_UNAVAILABLE: [^\r\n]+)/.exec(String(text ?? ""));
+  return match ? redactSecrets(match[1]).trim().slice(0, 400) : null;
+}
+
 const TOOL_EVENT = /^(?:\[[^\]\n]+\]\s+)?(tool_use(?: [\w.-]+)?|tool_result(?: ERROR)?|permission_denied [\w.-]+ \[classifier\]|assistant|user|result|env\[error\]):\s*/;
 const CLASSIFIER = /^(?:Permission for this action (?:has been denied|was denied by the Claude Code auto mode classifier)\. Reason:\s*|permission_denied\s+\S+\s+\[classifier\]:\s*|(?=\[Destructive or Unwanted Actions\]))/i;
 const TRUNCATED = /[…]|\[\+\d+ chars\]|\[truncated\]/i;

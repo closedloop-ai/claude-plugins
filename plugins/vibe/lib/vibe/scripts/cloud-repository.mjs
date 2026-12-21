@@ -98,7 +98,7 @@ function requestRepository(request) {
 
 function requireCodexEnvironment(environment, repository) {
   if (typeof environment === "string" && CODEX_ENV.test(environment)) return environment;
-  throw cloudSetupError(CloudRepoError.CodexEnvMissing, `Codex cloud needs a Codex environment configured for ${repository ?? "this repository"}. Copy the full <uuid>~asenvcfg_… ID from its environment settings URL. Run cloud-worker.mjs pin --request <json> with provider "codex", the repository or worktree, and codexEnvironment set to that ID.`);
+  throw cloudSetupError(CloudRepoError.CodexEnvMissing, `Codex cloud needs a Codex environment configured for ${repository ?? "this repository"}. Set "codexEnvironment" to the full <uuid>~asenvcfg_… ID from its environment settings URL. To save it for the repository, run cloud-worker.mjs pin --request <json> with provider "codex", the repository or worktree, and that codexEnvironment.`);
 }
 
 /** Save the explicitly selected Codex environment locally, keyed by GitHub repository. */
