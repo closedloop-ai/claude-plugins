@@ -263,6 +263,66 @@ test("ruling citations can use the date heading of a recorded human decision", (
   assert.equal(approvalClaimWarnings("The operator explicitly approved the gate change.", rulings).length, 1);
 });
 
+test("the merge guard accepts extracted fixture reads and still requires a source for a changed expected value", t => {
+  const { dir, put, commit } = fixture(t);
+  const spec = "orchard.test.mjs";
+  const imports = 'import test from "node:test";\nimport assert from "node:assert/strict";\n\n';
+  const original = `test("replays orchard requests", { timeout: 500 }, () => {
+  const calls = readRequests();
+  assert.equal(calls.find(call => call.method === 'thread/start')?.params.cwd, worktree);
+  assert.equal(calls.find(call => call.method === 'thread/name/set')?.params.name, 'cedar');
+  assert.ok(calls.every(call => !JSON.stringify(call.params ?? {}).includes(prior.threadId)));
+});
+`;
+  const separated = `test("reads orchard packets", () => {
+  const packets = readPackets();
+
+  expect(packets)
+    .toEqual(["fern"]);
+});
+`;
+  put(spec, imports + original + "\n" + separated);
+  const base = commit("Establish orchard fixture");
+  const extracted = `function orchardFixture() {
+  return () => readRequests();
+}
+
+` + original.replace("const calls = readRequests();", "const calls = orchardFixture();\n  const requests = calls();")
+    .replaceAll("assert.equal(calls.", "assert.equal(requests.").replace("assert.ok(calls.", "assert.ok(requests.")
+    .replace("});", "}); // extracted fixture");
+  // Git can put the appended test in the same zero-context hunk as the renamed reads.
+  const appended = `
+test("replays a second fixture", () => {
+  const receipts = readAllReceipts();
+  const cursor = receipts.length;
+  assert.equal(receipts.at(-1)?.kind, "received");
+  assert.equal(cursor, 2);
+});
+`;
+  const updated = imports + extracted + appended + "\n" + separated
+    .replace("const packets =", "const packetReads =").replace("expect(packets)", "expect(packetReads)");
+  put(spec, updated);
+  let head = commit("Extract orchard fixture");
+  const merge = body => mergeProblem("gh pr merge 7 --squash", args => args[0] === "api" ? "orchard-owner"
+    : JSON.stringify({ author: { login: "orchard-owner" }, number: 7, headRefName: "vibe/fixture",
+      baseRefOid: base, headRefOid: head, body }), { cwd: dir });
+  assert.equal(merge(""), null);
+
+  put(spec, updated.replace("'cedar'", "'birch'"));
+  head = commit("Alter a reviewed expectation");
+  const changedLine = updated.split("\n").findIndex(line => line.includes("'cedar'")) + 1;
+  const refusal = merge(`Test expectation source: ${spec}:${changedLine}: product requirements PRD-9`);
+  assert.ok(refusal.includes(`unsourced test-expectation changes at ${spec}:${changedLine}.`));
+  assert.match(refusal, /branch commit messages.*session's ticket criteria.*program rulings.*does not read the PR body/);
+  put(spec, updated.replace("packetReads = readPackets()", 'packetReads = readPackets("willow")'));
+  head = commit("Change the orchard packet producer");
+  assert.match(merge(""), /unsourced test-expectation changes at orchard\.test\.mjs:/);
+
+  put(spec, updated.replace('    .toEqual(["fern"]);', '    .not\n    .toEqual(["fern"]);'));
+  head = commit("Change the orchard packet matcher");
+  assert.match(merge(""), /unsourced test-expectation changes at orchard\.test\.mjs:/);
+});
+
 test("a sourced expectation passes an outside-Git merge using the registered remote checkout", t => {
   const { dir, git, put, commit, base } = fixture(t);
   git("remote", "add", "origin", "https://github.com/org/example");
