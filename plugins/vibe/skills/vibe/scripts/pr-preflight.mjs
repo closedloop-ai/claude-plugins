@@ -18,7 +18,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { currentPrTreeFacts, E2E_PROSE_TERM, prTreeClaimProblems } from "../../handoff/scripts/pr-body-claims.mjs";
+import { currentPrTreeFacts, prTreeClaimProblems } from "../../handoff/scripts/pr-body-claims.mjs";
 import { isVisualBaseline, visualBaselineLedgerProblems } from "../../handoff/scripts/visual-baseline-ledger.mjs";
 import { isDesktopE2eLane, isWebE2eLane, readRecords, witnessProblem } from "./pre-pr-lanes.mjs";
 import { sourceGatePreflight } from "./source-gates.mjs";
@@ -40,6 +40,7 @@ const CHECK_WORD = /\b(typecheck|type-check|lint|test|build)\b/gi;
 const PASS_WORD = /\b(?:pass(?:es|ed)?|ran|green|clean|succeed(?:s|ed)?)\b/i;
 const BACKTICKED = /`([^`\n]+)`/g;
 const FOLLOW_UP_PROMISE = /\b(?:(?:follow[- ]up|separate|new)\s+(?:ticket|issue)\b|(?:ticket|issue)\b[^.!?\n]*?\bfollows\b|(?:ticket|issue)\s+(?:will|is\s+to)\s+be\s+(?:filed|opened|created)\b|will\s+(?:file|open|create)\s+(?:a|an|the)\s+(?:\w+\s+){0,3}(?:ticket|issue)\b)/i;
+const E2E_TERM = /\be2e\b|\be-2-e\b|end[- ]to[- ]end/i;
 const NEGATED = /\b(?:not|never|no|without|skipp(?:ed|ing)|unrun)\b|n't\b|not[- ]run/i;
 const NOT_RUN_STATEMENT = /\bnot[- ]run\b|\b(?:has|have|was|were|did)\s+not\s+(?:been\s+)?run\b|\b(?:hasn't|haven't|wasn't|weren't|didn't)\s+(?:been\s+)?run\b/i;
 const DESKTOP_WORD = /\b(?:desktop|electron)\b/i;
@@ -172,7 +173,7 @@ export function e2eClaimProblems(body, { passed, notRun }) {
   const problems = [];
   const prose = body.split("\n").filter((line, index, all) => all.slice(0, index + 1).filter((item) => /^\s*```/.test(item)).length % 2 === 0 && !/^\s*```/.test(line));
   for (const clause of prose.flatMap((line) => line.split(/[;:.!?]\s+|,\s+(?=(?:and|but|while)\b)/))) {
-    if (!E2E_PROSE_TERM.test(clause) || !PASS_WORD.test(clause) || NEGATED.test(clause)) continue;
+    if (!E2E_TERM.test(clause) || !PASS_WORD.test(clause) || NEGATED.test(clause)) continue;
     const named = clauseKinds(clause);
     for (const kind of named.length ? named : [E2eKind.Web, E2eKind.Desktop].filter((item) => passed.has(item) || notRun.has(item))) {
       if (notRun.has(kind)) problems.push(`describes ${kind} E2E as passed, but its lane is recorded not run at this source: ${clause.trim().slice(0, 160)}`);
@@ -182,7 +183,7 @@ export function e2eClaimProblems(body, { passed, notRun }) {
   }
   const sentences = prose.flatMap((line) => line.split(/(?<=[.!?])\s+/));
   for (const kind of notRun) {
-    const stated = sentences.some((sentence) => E2E_PROSE_TERM.test(sentence) && NOT_RUN_STATEMENT.test(sentence)
+    const stated = sentences.some((sentence) => E2E_TERM.test(sentence) && NOT_RUN_STATEMENT.test(sentence)
       && (clauseKinds(sentence).includes(kind) || (notRun.size === 1 && clauseKinds(sentence).length === 0)));
     if (!stated) problems.push(`${kind} E2E is recorded not run at this source; say plainly in the body that it has not run`);
   }

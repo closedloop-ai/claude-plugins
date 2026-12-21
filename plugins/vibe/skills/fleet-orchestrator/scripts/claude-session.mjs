@@ -29,7 +29,6 @@ import { fileURLToPath } from 'node:url';
 import { activeClaudeProcess, archiveClaudeDirectory, claudeDir, claudeMessages, claudeThreadState, claudeWriterBusy, CLAUDE_RUNTIME, isClaudeState, readEvents, runnerState, turnLogs } from '../../../lib/codex-fleet-monitor/scripts/claude-turns.mjs';
 import { control, DONE_CLAIMS, fleetBrief, loadState, ORCHESTRATOR_PROVENANCE, parseCli, readAppendedFleetClaim, REVERIFY, saveState, settleFleetClaim, verifiedFleetClaim } from './codex-session.mjs';
 import { requireWorkerStop } from './incident.mjs';
-import { recordFleetPid } from '../../../hooks/kill-guard.mjs';
 import { endProcesses, pendingRecordedProcess } from '../../../lib/fleet-orchestrator/scripts/helpers.mjs';
 import { archiveEndedWorker, assertWorkerNotLive, endRecord, workerThreadName } from '../../codex-fleet-monitor/scripts/thread-sidebar.mjs';
 import { briefProviderProblem, briefWithProviderLine, threadCwd } from './writer-launch.mjs';
@@ -168,7 +167,6 @@ function acquireRunner(stateDir, name, program) {
       rmSync(lock, { recursive: true, force: true });
       continue;
     }
-    recordFleetPid(process.pid, program);
     writeAtomic(path.join(lock, 'owner.json'), { pid: process.pid, identity: readProcessIdentity(process.pid), startedAt: new Date().toISOString() });
     return true;
   }
@@ -214,7 +212,6 @@ async function runProcess(stateDir, name, state, batch, bin, program) {
         try {
           if (!identity) throw new Error('Claude child identity is unreadable');
           writeAtomic(childFile(stateDir, name), { pid: child.pid, identity, turnId: batch[0].id });
-          recordFleetPid(child.pid, program);
         } catch (error) {
           child.stdin.destroy();
           finish({ exitCode: null, signal: null, error: error.message });

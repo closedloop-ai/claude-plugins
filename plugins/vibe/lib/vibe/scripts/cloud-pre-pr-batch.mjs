@@ -37,21 +37,19 @@ export function prePrRequest(request, { tree, tracked, baseExists, ci }) {
   if (!batch || typeof batch !== "object" || Array.isArray(batch) || !SHA.test(request.commit ?? "") ||
       !SHA.test(batch.tree ?? "") || tree !== batch.tree) return unsupported("Name the candidate commit and its exact Git tree.");
   if (["account", "user", "laneUser", "uid", "gid", "install", "env", "envValues", "lanes", "laneSource", "cloudProof"]
-      .some(key => Object.hasOwn(request, key)) || Object.keys(batch).some(key => !["tree", "base", "tests", "sourceReaders", "reverts", "edition", "shard"].includes(key))) {
+      .some(key => Object.hasOwn(request, key)) || Object.keys(batch).some(key => !["tree", "base", "tests", "reverts", "edition", "shard"].includes(key))) {
     return unsupported("Use the environment's probed validation account and the committed CI installs. Supply only batch fields.");
   }
   if (!batch.base || !/^[\w.-]{1,40}$/.test(batch.base.release ?? "") || !SHA.test(batch.base.commit ?? "") ||
       !baseExists || batch.base.commit === request.commit) return unsupported("Name a base release and its locally available commit.");
   if (![undefined, "verify", "prepare"].includes(batch.edition)) return unsupported("Edition must be verify or prepare.");
-  const { tests, sourceReaders, reverts = [], shard } = batch;
+  const { tests, reverts = [], shard } = batch;
   if (shard && (!Number.isInteger(shard.index) || !Number.isInteger(shard.total) ||
       shard.index < 0 || shard.index >= shard.total || shard.total < 2)) return unsupported("Invalid hosted shard identity.");
   if (!Array.isArray(tests) || tests.length > MAX_FILES || (!tests.length && batch.edition !== "prepare" && shard?.index !== 0) ||
       tests.some(file => !testFile(file) || !tracked.has(file))) {
     return unsupported("Supply supported, committed test files only, within the batch file limit.");
   }
-  if (sourceReaders !== undefined && (!Array.isArray(sourceReaders) || sourceReaders.length > MAX_FILES ||
-      sourceReaders.some(file => !tests.includes(file)))) return unsupported("Source readers must be selected test files.");
   for (const file of tests) {
     const route = batchTestRoute(file);
     if (!route || (ci !== undefined && batchInstalls(ci, route) === null)) {
@@ -62,9 +60,7 @@ export function prePrRequest(request, { tree, tracked, baseExists, ci }) {
       !SAFE.test(pair.file) || pair.file === pair.test || !tests.includes(pair.test) ||
       (pair.case !== undefined && (typeof pair.case !== "string" || !pair.case.trim() || pair.case.length > 500)) ||
       Object.keys(pair).some(key => !["file", "test", "case"].includes(key)))) return unsupported("Each revert needs a tracked path and one selected test.");
-  return { plan: { commit: request.commit, tree, base: batch.base, tests: [...new Set(tests)].sort(),
-    ...(sourceReaders ? { sourceReaders: [...new Set(sourceReaders)].sort() } : {}), reverts, edition: batch.edition,
-    ...(shard ? { shard } : {}) } };
+  return { plan: { commit: request.commit, tree, base: batch.base, tests: [...new Set(tests)].sort(), reverts, edition: batch.edition, ...(shard ? { shard } : {}) } };
 }
 
 /**
@@ -97,7 +93,7 @@ export function partitionPrePrPlan(plan) {
   // Edition and size evidence do not compete with the test runs for their wall budget.
   parts.unshift({ tests: [], reverts: [] });
   return parts.map((part, index) => ({
-    ...plan, ...part, ...(plan.sourceReaders ? { sourceReaders: plan.sourceReaders.filter(file => part.tests.includes(file)) } : {}), edition: index === 0 ? plan.edition : undefined,
+    ...plan, ...part, edition: index === 0 ? plan.edition : undefined,
     shard: { index, total: parts.length },
   }));
 }
@@ -129,7 +125,6 @@ export async function runPrePrShards(plan, poolSize, execute, { timeoutMs = Infi
     passed: ordered.every(result => result.passed && result.batch),
     commit: plan.commit, shards: ordered,
     batch: { commit: plan.commit, tree: plan.tree, base: plan.base,
-      ...(plan.sourceReaders ? { sourceReaders: plan.sourceReaders } : {}),
       steps: ordered.flatMap((result, index) => result.batch?.steps.map(step => ({ shard: index + 1, ...step })) ??
         [{ shard: index + 1, kind: "shard", outcome: "unrun", firstError: result.firstError ?? result.advisory ?? "Hosted shard receipt unavailable." }]) },
   };
@@ -153,7 +148,6 @@ export function readPrePrReceipt(stream, plan) {
     const reverts = receipt.steps.filter(step => step.kind === "revert").map(identity);
     return receipt.commit === plan.commit && receipt.tree === plan.tree &&
       receipt.base.commit === plan.base.commit && receipt.base.release === plan.base.release &&
-      JSON.stringify(receipt.sourceReaders) === JSON.stringify(plan.sourceReaders) &&
       receipt.shard?.index === plan.shard?.index && receipt.shard?.total === plan.shard?.total &&
       new Set(reverts).size === reverts.length && reverts.every(key => allowed.has(key)) &&
       receipt.steps.filter(step => step.kind === "test").every(step => plan.tests.includes(step.file)) ? receipt : null;
@@ -312,7 +306,7 @@ export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
     run: (binary, argv, { encoding, timeoutMs, maxBuffer }) =>
       execFileSync(binary, argv, { env, encoding, timeout: timeoutMs, maxBuffer }),
   }).split("\0").filter(Boolean);
-  const receipt = { commit: plan.commit, tree: plan.tree, base: plan.base, account: userInfo().username, ...(plan.sourceReaders ? { sourceReaders: plan.sourceReaders } : {}), ...(plan.shard ? { shard: plan.shard } : {}), steps: [] };
+  const receipt = { commit: plan.commit, tree: plan.tree, base: plan.base, account: userInfo().username, ...(plan.shard ? { shard: plan.shard } : {}), steps: [] };
   const section = (marker, data) => process.stdout.write(`${marker.start}\n${data}\n${marker.end}\n`);
   let patch;
   const record = (step, action) => {

@@ -35,7 +35,6 @@ import {
 import { briefProviderProblem, briefTicket, briefWithProviderLine, launchCwd, recoveryTurnProblem, threadCwd, VIBE_PROMPT, vibeHookTrustProblem, worktreeOwnerCheckout } from './writer-launch.mjs';
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
-import { archiveClaudeDirectory, claudeWriterBusy, isClaudeState } from '../../../lib/codex-fleet-monitor/scripts/claude-turns.mjs';
 import { requireWorkerStop } from "./incident.mjs";
 import { leadWorkerBrief } from "./lead-worker-advisory.mjs";
 import { reloadBlockers } from "./codex-session-reload-blockers.mjs";
@@ -79,7 +78,7 @@ export function verifiedPluginRoot(requested, { list = () => capturedJson(listPl
   return root;
 }
 
-export function parseCli(argv, { claude = false } = {}) {
+export function parseCli(argv) {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -111,11 +110,10 @@ export function parseCli(argv, { claude = false } = {}) {
     if (!values['prompt-file']) throw new Error(`${command} needs --prompt-file`);
   } else if (values['prompt-file'] !== undefined) throw new Error(`--prompt-file applies to turn, steer and fresh only`);
   if (values.experiment !== undefined && !sendsBrief) throw new Error('--experiment needs a writer brief');
-  if (!['end', 'interrupt'].includes(command) && !(claude && sendsBrief) && values['fleet-program'] !== undefined && values.experiment === undefined) {
+  if (!['end', 'interrupt'].includes(command) && values['fleet-program'] !== undefined && values.experiment === undefined) {
     throw new Error('--fleet-program applies to end, interrupt or experiment dispatch only');
   }
-  if (command === 'interrupt' && !values.incident) throw new Error('interrupt requires --incident <id> --reason <operator-authorized reason>');
-  if (command !== 'interrupt' && values.incident !== undefined) throw new Error('--incident applies to interrupt only (end takes --reason stopped|merged)');
+  if ((command === 'interrupt') !== Boolean(values.incident)) throw new Error('interrupt requires --incident <id>');
   if (!sendsBrief && values['fleet-context'] !== undefined) throw new Error('--fleet-context applies to turn, steer and fresh only');
   if (command === 'end' && !END_REASONS.includes(values.reason)) throw new Error(`end needs --reason ${END_REASONS.join('|')}`);
   if (command === 'interrupt' && (!values.reason?.trim() || values.reason.length > 1000)) throw new Error('interrupt needs a nonempty --reason (at most 1000 characters)');
@@ -289,7 +287,7 @@ export function nextState(saved, options) {
 }
 
 /** Serialize control mutations against the actor's existing state; a live controller is never displaced. */
-export function control(stateDir, name, operation, { identityOf = readProcessIdentity, writeOwner = writeAtomic, clock = Date.now } = {}) {
+function control(stateDir, name, operation, { identityOf = readProcessIdentity, writeOwner = writeAtomic, clock = Date.now } = {}) {
   mkdirSync(stateDir, { recursive: true });
   const lock = `${statePath(stateDir, name)}.control`;
   const busy = () => new Error(`session control busy: ${name}; retry after its current command completes`);
@@ -903,19 +901,11 @@ async function prepareFreshThread(client, options, saved, prompt, pluginRoot, de
   assertVibeSession(saved.cwd);
   const binding = dependencies.binding?.() ?? sessionBinding(saved.cwd);
   const experiment = experimentBriefProblem(prompt, evidence);
-  const claude = isClaudeState(saved);
-  const problems = [briefProviderProblem(prompt, binding), ...(claude ? [] : promptProblems({ loadedSkill: loadedSkillEvidence(
+  const problems = [briefProviderProblem(prompt, binding), ...promptProblems({ loadedSkill: loadedSkillEvidence(
     saved.threadId, 'codex', pluginRoot, 'vibe', LoadBasis.InstalledAtSpawn) }, prompt,
-  { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, provider: binding, experiment: evidence }))].filter((problem) => problem && problem !== experiment);
+  { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, provider: binding, experiment: evidence })].filter((problem) => problem && problem !== experiment);
   if (problems.length) adviseBrief(options, dependencies, 'BRIEF_PROBLEMS', problems.join('; '));
-  if (claude) {
-    if (saved.interrupt && !saved.interrupt.completedAt) {
-      throw new Error('Claude stop is unconfirmed; retry the same interrupt');
-    }
-    if (claudeWriterBusy(options.stateDir, options.name)) {
-      throw new Error('Claude writer is still running; wait for it or use session interrupt --runtime claude --incident <id> --reason <operator-authorized reason>');
-    }
-  } else await assertWorkerNotLive(client, saved.threadId);
+  await assertWorkerNotLive(client, saved.threadId);
   const busy = reloadBlockers({ ...saved, name: options.name }, { ...dependencies, reloadFence: saved.reload?.fence });
   if (busy.length) {
     adviseBrief(options, dependencies, 'FRESH_NOT_AT_SAFE_POINT', `a fresh thread starts while ${busy.join(', ')} is held`,
@@ -923,21 +913,9 @@ async function prepareFreshThread(client, options, saved, prompt, pluginRoot, de
   }
   const directory = path.join(options.stateDir, 'archive');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const archived = path.join(directory, `${options.name}.${randomUUID()}.json`);
-  writeAtomic(archived, saved, { exclusive: true });
-  if (!claude && !saved.archivedAt) await archiveEndedWorker(client, saved.threadId, endRecord('stopped'));
-  return { cwd: saved.cwd, ...(claude ? {} : { model: saved.model, effort: saved.effort, sandbox: saved.sandbox }),
-    turns: [], ticket: options.ticket ?? saved.ticket, ...(claude ? { claudeArchive: path.basename(archived) } : {}) };
-}
-
-/** Finish the archived writer's evidence move before releasing the replacement journal. */
-function archiveReplacedClaude(options, journal) {
-  if (!journal.claudeArchive) return;
-  const prefix = options.name + '.';
-  if (!journal.claudeArchive.startsWith(prefix) || !/^[0-9a-f-]{36}\.json$/.test(journal.claudeArchive.slice(prefix.length))) {
-    throw new Error('replacement journal has an invalid Claude archive name');
-  }
-  archiveClaudeDirectory(options.stateDir, options.name, path.join(options.stateDir, 'archive', journal.claudeArchive));
+  writeAtomic(path.join(directory, `${options.name}.${randomUUID()}.json`), saved, { exclusive: true });
+  if (!saved.archivedAt) await archiveEndedWorker(client, saved.threadId, endRecord('stopped'));
+  return { cwd: saved.cwd, model: saved.model, effort: saved.effort, sandbox: saved.sandbox, turns: [], ticket: options.ticket ?? saved.ticket };
 }
 
 /** Preserve single ownership if a replacement was interrupted between the App Server calls and the state write. */
@@ -950,7 +928,6 @@ async function reconcileFreshThread(client, options, saved, dependencies) {
     return null;
   }
   if (journal.threadId && saved.threadId === journal.threadId) {
-    archiveReplacedClaude(options, journal);
     rmSync(file);
     return null;
   }
@@ -971,12 +948,11 @@ async function reconcileFreshThread(client, options, saved, dependencies) {
     rmSync(file);
     return null;
   }
-  const replacement = { cwd: saved.cwd, ...(!isClaudeState(saved) ? { model: saved.model, effort: saved.effort, sandbox: saved.sandbox } : {}),
+  const replacement = { cwd: saved.cwd, model: saved.model, effort: saved.effort, sandbox: saved.sandbox,
     ticket: saved.ticket, threadId: journal.threadId, loadedSkill: journal.loadedSkill,
     turns: [{ turnId: turn.id, kind: "turn", promptFile: journal.promptFile }],
     ...(journal.dispatchPlan !== undefined ? { dispatchPlan: journal.dispatchPlan } : {}) };
   saveState(options.stateDir, options.name, replacement);
-  archiveReplacedClaude(options, journal);
   if (saved.reload?.fence) releaseReloadFence(saved.reload.fence, dependencies);
   rmSync(file);
   return `${options.name} recovered ${journal.threadId} ${turn.id}`;
@@ -985,9 +961,6 @@ async function reconcileFreshThread(client, options, saved, dependencies) {
 async function runControlled(client, options, { warn = (text) => console.error(`codex-session: ${text}`), ...dependencies } = {}) {
   let saved = loadState(options.stateDir, options.name);
   const fresh = options.command === 'fresh';
-  if (isClaudeState(saved) && !fresh) {
-    throw new Error(`${options.name} is a Claude writer; use --runtime claude, or move it with session fresh --runtime codex --prompt-file <file>`);
-  }
   if (fresh && !saved) throw new Error(`no session ${options.name} in ${options.stateDir}`);
   if (saved && options.command !== "last") {
     const recovered = await reconcileFreshThread(client, options, saved, dependencies);
@@ -1138,7 +1111,7 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   if (journalPath && !launcherIdentity) throw new Error('remote launcher process identity is unavailable; writer not started');
   const launch = journalPath ? { phase: 'prepared', cwd: saved?.cwd ?? options.cwd, createdAt: new Date().toISOString(),
     launcher: { pid: process.pid, identity: launcherIdentity },
-    ...(fresh ? { replacesThreadId: saved.threadId, promptFile, dispatchPlan: plan !== undefined ? plan : saved.dispatchPlan, claudeArchive: freshState.claudeArchive } : {}) } : null;
+    ...(fresh ? { replacesThreadId: saved.threadId, promptFile, dispatchPlan: plan !== undefined ? plan : saved.dispatchPlan } : {}) } : null;
   if (journalPath) writeAtomic(journalPath, launch, { exclusive: true });
   let launchRecord = launch;
   let launchPhase = 'prepared';
@@ -1174,7 +1147,6 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   if (plan !== undefined) state.dispatchPlan = plan;
   if (mechanicalDispatch) state.reload.turnId = state.turns.at(-1).turnId;
   saveState(options.stateDir, options.name, state);
-  if (fresh) archiveReplacedClaude(options, launchRecord);
   if (fresh && saved.reload?.fence) releaseReloadFence(saved.reload.fence, dependencies);
   if (journalPath) rmSync(journalPath);
   const { turnId, kind } = state.turns.at(-1);
