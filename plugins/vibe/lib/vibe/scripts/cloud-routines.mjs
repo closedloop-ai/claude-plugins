@@ -3,8 +3,8 @@
  * create a new RemoteTrigger routine and leave it on the account for the
  * person to delete by hand. RemoteTrigger has no delete action, so
  * vibe reuses standing routines instead (operator ruling, 2026-11-13, q1 and q3).
- * Dispatch and validation take a free account and environment slot, update it
- * under the machine lock, and keep the run bound to its routine and session ids.
+ * Dispatch and validation take a free account and environment slot, update it under a slot claim,
+ * and keep the run bound to its routine and session ids.
  *
  * The ledger lives outside any worktree, in the home folder's .codex/vibe/cloud,
  * so it survives a crash and a worktree removal. An intent is written before
@@ -21,15 +21,15 @@
  * asks the person to delete a routine.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { acquire, readHolder, release, tryAcquire } from "./e2e-lock.mjs";
+import { readHolder, release, tryAcquire } from "./e2e-lock.mjs";
 import { claudeRunState, legacyRoutineName, RECEIPT_NAME, TERMINAL } from "./cloud-receipts.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
-import { CloudSetupError } from "./cloud-environment.mjs";
+import { CLAUDE_ROUTINE_POOL_CONFIG_KEY, CLAUDE_ROUTINE_POOL_VAR, CloudSetupError } from "./cloud-environment.mjs";
 import { checkEnvironmentPin, claudeIdentity, currentClaudeIdentity } from "./cloud-account-pin.mjs";
 import { findRun, LAUNCH_WINDOW_MS, recoverValidationReservation, routineRunActive, routineRuns, routineValidationReservations } from "./cloud-validation-admission.mjs";
 import { redactedLine, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
@@ -63,7 +63,9 @@ function noteLaunchRefusal(error) {
 }
 const ROUTINE_ID = /^[\w-]+$/;
 const RECEIPT_BYTES = 1024 * 1024;
-const LOCK_POLL_MS = 1000;
+const LOCK_POLL_MS = 50;
+/** Local ledger edits should finish quickly, even when the cloud run itself has an hours-long budget. */
+const LOCK_WAIT_MS = 15_000;
 /** An intent older than one RemoteTrigger command (90 s in cloud-worker.mjs), or whose process is gone, lost its create answer. */
 const STALE_INTENT_MS = 90 * 1000;
 /** Legacy intents have a bounded lookup count. A pooled slot needs a complete provider inventory before it can reopen. */
@@ -92,7 +94,7 @@ const REMOVAL_MS = 10 * 60 * 1000;
 /** After a failed removal the Chrome run waits 30 minutes, doubling per attempt up to a day; `get` still runs each sweep. */
 const BACKOFF_BASE_MS = 30 * 60 * 1000;
 const BACKOFF_MAX_MS = 24 * 60 * 60 * 1000;
-const ROUTINE_BUSY = "CLOUD_ROUTINE_BUSY: another cloud run on this machine is still starting; try again when it has started";
+const LOCK_ALERT_MS = 180_000;
 
 export function pendingLine(count) {
   return `CLOUD_ROUTINE_REMOVAL_PENDING: ${count} routine(s) vibe created are still recorded for removal; vibe retries on the next cloud run`;
@@ -106,7 +108,7 @@ function firstErrorLine(error) {
 export function ledgerPath(home = os.homedir()) { return path.join(home, ".codex", "vibe", "cloud", "routines.json"); }
 export function routineLockDir(home = os.homedir()) { return path.join(home, ".codex", "vibe", "locks", "cloud-routine"); }
 
-function emptyLedger() { return { schema: LEDGER_SCHEMA, standing: null, pool: [], intents: [], removal: [], removed: [], runs: [], connectorRefreshes: [], githubTokenMissingAt: null, environmentPin: null, environmentAccounts: {} }; }
+function emptyLedger() { return { schema: LEDGER_SCHEMA, standing: null, pool: [], launchClaims: [], intents: [], removal: [], removed: [], runs: [], connectorRefreshes: [], githubTokenMissingAt: null, environmentPin: null, environmentAccounts: {} }; }
 
 /** The ledger, or an empty one when none exists; an unreadable or unknown one is refused, never overwritten. */
 export function readLedger(home = os.homedir()) {
@@ -132,6 +134,10 @@ export async function recordEnvironmentPin({ home = os.homedir(), environmentId,
     const scopeKey = ({ accountUuid: account, organizationUuid: org }) => org ? `${account}/${org}` : account;
     const previous = scopeKey(ledger.environmentPin ?? ledger.pool[0] ?? ledger.intents.find(intent => intent.slot)?.slot ?? {});
     const current = scopeKey(identity);
+    const active = ledger.launchClaims.find(claimActive);
+    if (active && (previous !== current || ledger.environmentPin?.environmentId !== environmentId)) {
+      throw routineBusy(active, "cloud routine launch in progress");
+    }
     if (previous && previous !== current) {
       // Preserve the prior scope's routine for its owner. An unverified legacy scope cannot be adopted as a verified one.
       const { environmentAccounts, ...previousAccount } = ledger;
@@ -146,10 +152,10 @@ export async function recordEnvironmentPin({ home = os.homedir(), environmentId,
 }
 
 /** Fence account-owned routine operations under the same lock as a pin change. */
-function requireLedgerPin(ledger, environment, home, account) {
+function requireLedgerPin(ledger, environment, identity) {
   const pin = ledger.environmentPin;
   if (!pin) return;
-  const problem = checkEnvironmentPin(environment ?? { id: pin.environmentId }, pin, account({ home }));
+  const problem = checkEnvironmentPin(environment ?? { id: pin.environmentId }, pin, identity);
   if (problem) throw problem;
 }
 
@@ -162,37 +168,75 @@ export function hasIntent(home, token) {
 /** The routines vibe will retry removing: its queued removals. */
 export function pendingCount(ledger) { return ledger.removal.length; }
 
-/** Give a waiting sweep the next lock turn. Its priority ends as soon as it takes the routine lock. */
-async function withRoutineLock(home, waitMs, fn, { sweep = false } = {}) {
-  const lockDir = routineLockDir(home);
-  const priorityDir = `${lockDir}-sweep`;
-  const owner = { pid: process.pid, token: randomUUID(), purpose: "cloud-routine" };
-  const deadline = Date.now() + Math.max(0, waitMs);
-  const remaining = () => Math.max(0, deadline - Date.now());
-  const wait = (dir) => acquire(dir, owner, { waitSeconds: remaining() / 1000, pollMs: LOCK_POLL_MS });
+/** Format the same holder and elapsed time for a refusal and for the watcher. */
+function describeHolder(holder, now = Date.now()) {
+  if (!holder) return "holder unavailable";
+  const value = (key) => redactedLine(String(holder[key] ?? "unknown")).replace(/[^\w./-]/g, "_");
+  const since = Date.parse(holder.acquiredAt);
+  const held = Number.isFinite(since) ? `${Math.max(0, Math.floor((now - since) / 1000))}s` : "unknown";
+  return `program=${value("program")} writer=${value("writer")} ticket=${value("ticket")} pid=${holder.pid} acquiredAt=${Number.isFinite(since) ? holder.acquiredAt : "unknown"} held=${held}`;
+}
+
+/** One alert per watcher pass while the shared lock is held above the threshold. */
+export function cloudRoutineLockAlert({ home = os.homedir(), now = Date.now() } = {}) {
+  const holder = readRoutineLockHolder(routineLockDir(home));
+  if (!holder || processGone(holder.pid)) return null;
+  return now - Date.parse(holder.acquiredAt) >= LOCK_ALERT_MS
+    ? `CLOUD-LOCK-HELD ${describeHolder(holder, now)}`
+    : null;
+}
+
+/** An older launcher recorded a pid but no time. Its owner file still records when it took the lock. */
+function readRoutineLockHolder(lockDir) {
+  const holder = readHolder(lockDir);
+  if (!holder || holder.acquiredAt) return holder;
   try {
-    if (sweep) {
-      if ((await wait(priorityDir)).acquired) {
-        let acquired;
-        try {
-          ({ acquired } = await wait(lockDir));
-        } finally { release(priorityDir, owner); }
-        if (acquired) return await fn();
-      }
-    } else {
-      const sweepWaiting = () => !processGone(readHolder(priorityDir)?.pid);
-      for (;;) {
-        if (!sweepWaiting() && tryAcquire(lockDir, owner).acquired) {
-          // A sweep can register while this caller is taking the lock.
-          if (!sweepWaiting()) return await fn();
-          release(lockDir, owner);
-        }
-        if (!remaining()) break;
-        await delay(Math.min(LOCK_POLL_MS, remaining()));
-      }
+    const acquiredAt = statSync(path.join(lockDir, "owner.json")).mtime.toISOString();
+    return readHolder(lockDir)?.token === holder.token ? { ...holder, acquiredAt } : null;
+  } catch { return null; }
+}
+
+function routineBusy(holder, subject = "cloud routine ledger lock held") {
+  return Object.assign(new Error(`CLOUD_ROUTINE_BUSY: ${subject} by ${describeHolder(holder)}`),
+    { code: "CLOUD_ROUTINE_BUSY" });
+}
+
+function routineOwner({ program = null, writer = null, ticket = null } = {}) {
+  return { program, writer, ticket, pid: process.pid, token: randomUUID() };
+}
+
+/** Only synchronous local ledger work belongs here. Awaiting the lock happens outside it. */
+async function withRoutineLock(home, waitMs, fn, holder) {
+  const lockDir = routineLockDir(home);
+  const owner = { ...routineOwner(holder), purpose: "cloud-routine" };
+  const deadline = Date.now() + Math.max(0, Math.min(LOCK_WAIT_MS, waitMs));
+  for (;;) {
+    owner.acquiredAt = new Date().toISOString();
+    const attempt = tryAcquire(lockDir, owner);
+    if (attempt.acquired) {
+      try { return fn(); } finally { release(lockDir, owner); }
     }
-    throw Object.assign(new Error(ROUTINE_BUSY), { code: "CLOUD_ROUTINE_BUSY" });
-  } finally { release(lockDir, owner); }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw routineBusy(readRoutineLockHolder(lockDir) ?? attempt.holder);
+    await delay(Math.min(LOCK_POLL_MS, remaining));
+  }
+}
+
+/** Apply read-only provider evidence only if the local snapshot it describes is still current. */
+async function observeLedger(home, waitMs, holder, observe) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const ledger = readLedger(home);
+    const before = JSON.stringify(ledger);
+    const result = observe(ledger);
+    const applied = await withRoutineLock(home, Math.max(0, deadline - Date.now()), () => {
+      if (JSON.stringify(readLedger(home)) !== before) return false;
+      if (JSON.stringify(ledger) !== before) writeLedger(home, ledger);
+      return true;
+    }, holder);
+    if (applied) return result;
+    if (Date.now() >= deadline) throw new Error("Cloud routine ledger changed during reconciliation; retry the operation");
+  }
 }
 
 function userEvent(content) {
@@ -217,14 +261,13 @@ function retireStanding(ledger) {
  * Claude Code refused before running (TOOL_NOT_EXECUTED) made nothing either: its intent is dropped and one fresh
  * create, with a new intent, is sent; a second such refusal is thrown.
  */
-function createStanding(ledger, { home, remote, ccr, environment, refusal }, slot) {
+async function createStanding({ home, remote, ccr, environment, refusal, mutate }, slot) {
   let created;
   let token;
   const name = slot ? pooledName(slot) : ROUTINE_NAME;
   for (let attempt = 1; ; attempt += 1) {
     token = randomUUID();
-    ledger.intents.push({ token, name, ...(slot ? { slot } : {}), requestedAt: new Date().toISOString(), pid: process.pid });
-    writeLedger(home, ledger);
+    await mutate(ledger => ledger.intents.push({ token, name, ...(slot ? { slot } : {}), requestedAt: new Date().toISOString(), pid: process.pid }));
     try {
       created = remote("create", { body: {
         name, enabled: false, cron_expression: STANDING_CRON,
@@ -234,9 +277,10 @@ function createStanding(ledger, { home, remote, ccr, environment, refusal }, slo
     } catch (error) {
       const notSent = error?.code === TOOL_NOT_EXECUTED;
       if (notSent || (error?.httpStatus >= 400 && error.httpStatus < 500)) {
-        ledger.intents = ledger.intents.filter((intent) => intent.token !== token);
-        if (error?.code === CloudSetupError.GitHubTokenMissing) ledger.githubTokenMissingAt = new Date().toISOString();
-        writeLedger(home, ledger);
+        await mutate(ledger => {
+          ledger.intents = ledger.intents.filter((intent) => intent.token !== token);
+          if (error?.code === CloudSetupError.GitHubTokenMissing) ledger.githubTokenMissingAt = new Date().toISOString();
+        });
       }
       if (notSent && attempt < CREATE_ATTEMPTS) continue;
       if (error.httpStatus === RATE_LIMITED) throw noteLaunchRefusal(error);
@@ -245,16 +289,17 @@ function createStanding(ledger, { home, remote, ccr, environment, refusal }, slo
   }
   const id = created?.trigger?.id;
   if (!id) throw new Error("RemoteTrigger create returned no routine id");
-  ledger.intents = ledger.intents.filter((intent) => intent.token !== token);
-  ledger.githubTokenMissingAt = null;
   const routine = {
     id, name, environmentId: environment.id, ...(slot ?? {}), createdAt: new Date().toISOString(),
     // Connector descriptors exist only in a create answer; an allow-listed run attaches them by update.
     connectors: Array.isArray(created.trigger.mcp_connections) ? created.trigger.mcp_connections : null,
   };
-  if (slot) ledger.pool.push(routine);
-  else ledger.standing = routine;
-  writeLedger(home, ledger);
+  await mutate(ledger => {
+    ledger.intents = ledger.intents.filter(intent => intent.token !== token);
+    ledger.githubTokenMissingAt = null;
+    if (slot) ledger.pool.push(routine);
+    else ledger.standing = routine;
+  });
   return routine;
 }
 
@@ -263,12 +308,11 @@ function pooledName({ email, environmentId, slot }) {
 }
 
 /** Pool entries belong to the verified account and selected environment. */
-function poolScope(ledger, pool, environment, home, account) {
+function poolScope(ledger, pool, environment, identity) {
   if (!Number.isSafeInteger(pool.size) || pool.size < 1 || !/^[^\s@·]+@[^\s@·]+$/.test(pool.email ?? "")) {
     throw new Error("Claude routine pool needs a positive size and a verified account email");
   }
-  const identity = claudeIdentity(account({ home }));
-  const { accountUuid, organizationUuid } = identity ?? {};
+  const { accountUuid, organizationUuid } = claudeIdentity(identity) ?? {};
   const problem = checkEnvironmentPin(environment, ledger.environmentPin, identity);
   if (problem) throw problem;
   if (pool.accountUuid !== accountUuid || pool.organizationUuid !== organizationUuid ||
@@ -287,68 +331,91 @@ function providerRoutineStatus(remote, id) {
     let unresolved = false;
     for (const run of routineRuns(remote, id, { complete: true })) {
       const { status } = claudeRunState(run);
-      if (routineRunActive(status)) return "occupied";
+      if (routineRunActive(status)) return { status: "occupied", runId: run.id ?? run.run_id ?? run.session_id };
       if (!TERMINAL.has(status)) unresolved = true;
     }
-    return unresolved ? "unresolved" : "available";
-  } catch (error) { return error?.httpStatus === 404 ? "available" : "unresolved"; }
+    return { status: unresolved ? "unresolved" : "available" };
+  } catch (error) {
+    return { status: error?.httpStatus === 404 ? "available" : "unresolved" };
+  }
 }
 
 /** A routine is reusable only after its exact run ends or an unacknowledged launch is safe to reclaim. */
 function routineStatus(ledger, id, { home, remote }) {
   const pending = ledger.pool.find(row => row.id === id)?.unacknowledgedAt;
   if (pending) {
-    if (Date.now() - pending < LAUNCH_WINDOW_MS) return "unresolved";
-    const status = providerRoutineStatus(remote, id);
-    if (status !== "available") return status;
+    if (Date.now() - pending < LAUNCH_WINDOW_MS) return { status: "unresolved" };
+    const result = providerRoutineStatus(remote, id);
+    if (result.status !== "available") return result;
   }
-  let unresolved = false;
+  let unresolved = null;
   for (const { entry, alive } of routineValidationReservations(home, id)) {
-    if (alive) return "occupied";
+    const runId = entry.launch.runId ?? entry.launch.sessionId ?? entry.launch.launchToken;
+    if (alive) return { status: "occupied", runId };
     const disposition = recoverValidationReservation(entry, { ledger, remote });
     const reclaimable = !entry.launch.runId && !existsSync(entry.receipt) && disposition === "unknown"
       && Date.now() - Date.parse(entry.launch.startedAt) >= LAUNCH_WINDOW_MS;
-    if (disposition === "active") return "occupied";
-    if (!reclaimable && disposition !== "terminal") unresolved = true;
+    if (disposition === "active") return { status: "occupied", runId };
+    if (!reclaimable && disposition !== "terminal") unresolved = { status: "unresolved", runId };
   }
+  const ended = [];
   for (const run of ledger.runs.filter(row => row.routineId === id && row.status === "started")) {
     let observed;
     try { observed = findRun(remote, id, run.runId); } catch { /* The exact run's status is unresolved. */ }
     const { status } = claudeRunState(observed);
-    if (TERMINAL.has(status)) run.status = status;
-    else if (routineRunActive(status)) return "occupied";
-    else unresolved = true;
+    if (TERMINAL.has(status)) ended.push({ ...run, status });
+    else if (routineRunActive(status)) return { status: "occupied", runId: run.runId, ended };
+    else unresolved = { status: "unresolved", runId: run.runId };
   }
-  return unresolved ? "unresolved" : "available";
+  return { ...(unresolved ?? { status: "available" }), ended };
 }
 
-function firstFreeSlot(ledger, scope, size, options) {
+function claimActive(claim) {
+  return !processGone(claim.pid) || Date.now() - Date.parse(claim.acquiredAt) < LAUNCH_WINDOW_MS;
+}
+
+function slotClaim(ledger, slot) {
+  return ledger.launchClaims.find(claim => claimActive(claim) &&
+    (slot ? sameSlot(claim.slot ?? {}, slot) : !claim.slot));
+}
+
+function claimSlot(ledger, owner, slot) {
+  ledger.launchClaims = ledger.launchClaims.filter(claimActive);
+  ledger.launchClaims.push({ ...owner, slot, acquiredAt: new Date().toISOString() });
+}
+
+function firstFreeSlot(ledger, scope, size, blocked) {
   const rows = ledger.pool.filter(row => row.environmentId === scope.environmentId && row.slot <= size);
-  const blocked = [];
   for (const row of rows) {
-    const status = row.retryAfter > Date.now() ? "cooling-down" : routineStatus(ledger, row.id, options);
-    if (status === "available") return { routine: row, slot: { ...scope, slot: row.slot } };
-    blocked.push({ slot: row.slot, status, ...(status === "cooling-down" ? { retryAt: new Date(row.retryAfter).toISOString() } : {}) });
+    if (blocked.has(row.slot)) continue;
+    const slot = { ...scope, slot: row.slot };
+    const holder = slotClaim(ledger, slot);
+    if (holder) blocked.set(row.slot, { status: "launching", holder });
+    else if (row.retryAfter > Date.now()) blocked.set(row.slot, { status: "cooling-down", retryAt: new Date(row.retryAfter).toISOString() });
+    else return { routine: row, slot };
   }
   const slot = vacantSlot(ledger, scope, size);
   if (slot) return { routine: null, slot };
   for (let index = 1; index <= size; index += 1) {
-    if (rows.some(row => row.slot === index)) continue;
-    const removal = ledger.removal.find(row => sameSlot(row.slot ?? {}, { ...scope, slot: index })
-      || row.name === pooledName({ ...scope, slot: index }));
+    if (blocked.has(index)) continue;
+    const slot = { ...scope, slot: index };
+    const holder = slotClaim(ledger, slot);
+    const removal = ledger.removal.find(row => sameSlot(row.slot ?? {}, slot) || row.name === pooledName(slot));
     const retryAt = removal && inFlightUntil(ledger, removal.id, Date.now());
-    if (retryAt) blocked.push({ slot: index, status: "removal waiting for a run in flight", retryAt });
-    else if (removal) blocked.push({ slot: index, status: "removal pending", attempts: removal.attempts ?? 0,
+    if (holder) blocked.set(index, { status: "launching", holder });
+    else if (retryAt) blocked.set(index, { status: "removal waiting for a run in flight", retryAt,
+      runId: ledger.runs.find(run => run.routineId === removal.id && run.status === "started")?.runId });
+    else if (removal) blocked.set(index, { status: "removal pending", attempts: removal.attempts ?? 0,
       lastError: removal.lastError ? firstErrorLine(removal.lastError) : null });
-    else blocked.push({ slot: index, status: "unresolved" });
+    else blocked.set(index, { status: "unresolved" });
   }
-  return { blocked: blocked.sort((a, b) => a.slot - b.slot) };
+  return null;
 }
 
 function vacantSlot(ledger, scope, size) {
   const rows = ledger.pool.filter(row => row.environmentId === scope.environmentId);
   const occupied = new Set(rows.map(row => row.slot));
-  for (const { slot } of [...ledger.intents, ...ledger.removal]) {
+  for (const { slot } of [...ledger.intents, ...ledger.removal, ...ledger.launchClaims.filter(claimActive)]) {
     if (slot?.accountUuid === scope.accountUuid && slot.environmentId === scope.environmentId) occupied.add(slot.slot);
   }
   let slot = 1;
@@ -370,9 +437,14 @@ function retirePoolRoutine(ledger, routine, reason, source = "ledger") {
 }
 
 function poolBusy(slots = []) {
-  const detail = slots.length ? `Claude validation has no available routine slot (${slots.map(({ slot, status, retryAt, attempts, lastError }) =>
-    `slot ${slot} ${status}${retryAt ? " until " + retryAt : ""}${attempts === undefined ? "" : ` after ${attempts} attempt(s)${lastError ? `: ${lastError}` : ""}`}`).join(", ")})`
-    : "Claude validation has no available routine slot";
+  slots = slots.map(({ holder, ...slot }) => {
+    if (!holder) return slot;
+    const { program, writer, ticket, pid, acquiredAt } = holder;
+    return { ...slot, holder: { program, writer, ticket, pid, acquiredAt } };
+  });
+  const states = slots.map(({ slot, status, retryAt, attempts, lastError, holder, runId }) =>
+    `slot ${slot} ${status}${runId ? ` (run ${runId})` : ""}${holder ? ` (${describeHolder(holder)})` : ""}${retryAt ? " until " + retryAt : ""}${attempts === undefined ? "" : ` after ${attempts} attempt(s)${lastError ? `: ${lastError}` : ""}`}`).join(", ");
+  const detail = `Claude routine pool full: no available routine slot${states ? ` (${states})` : ""}. Increase ${CLAUDE_ROUTINE_POOL_CONFIG_KEY} in fleet config or set ${CLAUDE_ROUTINE_POOL_VAR} for this launch if more slots are needed.`;
   return Object.assign(new Error(`CLOUD_ROUTINE_POOL_BUSY: ${detail}`), {
     code: "CLOUD_ROUTINE_POOL_BUSY", validationLaunchRefusal: detail, slots,
   });
@@ -401,37 +473,75 @@ function confirmConnectors(updated, allowlist) {
 }
 
 /**
- * Run one brief on this machine's standing routine: create it once (intent first), update its job_config,
- * run it, and record the run's session id in the ledger before the lock is released. `afterRun` receives the
- * launch with the acknowledged run and session ids before the ledger is written.
+ * Claim one slot locally, then observe and launch through that slot outside the ledger lock.
+ * A peer can claim another slot while provider calls or receipt callbacks are in progress.
  */
 export async function runOnStanding({ remote, home = os.homedir(), environment, waitMs, account = currentClaudeIdentity,
-  pool, onRetry, ...options }) {
-  return withRoutineLock(home, waitMs, async () => {
+  pool, onRetry, holder, ...options }) {
+  const identity = pool || readLedger(home).environmentPin ? account({ home }) : null;
+  const owner = routineOwner(holder);
+  const blocked = new Map();
+  const mutate = (update) => withRoutineLock(home, waitMs, () => {
     const ledger = readLedger(home);
-    requireLedgerPin(ledger, environment, home, account);
-    const input = { ...options, home, remote, environment, waitMs };
-    if (!pool) return runOnRoutine(ledger, ledger.standing, input);
-    const scope = poolScope(ledger, pool, environment, home, account);
-    for (;;) {
-      const selection = firstFreeSlot(ledger, scope, pool.size, input);
-      if (selection.blocked) throw poolBusy(selection.blocked);
-      try {
-        return await runOnRoutine(ledger, selection.routine, input, selection.slot);
-      } catch (error) {
-        if (error.code !== "CLOUD_ROUTINE_HOURLY_LIMIT" || !error.routineId) throw error;
-        const routine = ledger.pool.find(row => row.id === error.routineId);
-        if (!routine) throw error;
-        routine.retryAfter = routineRetryAfter(error.cause);
-        writeLedger(home, ledger);
-        await onRetry?.();
+    if (!ledger.launchClaims.some(claim => claim.token === owner.token)) throw new Error("Cloud routine launch claim was lost");
+    const result = update(ledger);
+    writeLedger(home, ledger);
+    return result;
+  }, holder);
+  const input = { ...options, home, remote, environment, waitMs, mutate };
+  for (;;) {
+    const { ledger, selection } = await withRoutineLock(home, waitMs, () => {
+      const ledger = readLedger(home);
+      requireLedgerPin(ledger, environment, identity);
+      let selection;
+      if (pool) {
+        const scope = poolScope(ledger, pool, environment, identity);
+        selection = firstFreeSlot(ledger, scope, pool.size, blocked);
+      } else {
+        const held = slotClaim(ledger);
+        if (held) throw routineBusy(held, "standing routine launch in progress");
+        selection = { routine: ledger.standing };
       }
+      if (selection) {
+        claimSlot(ledger, owner, selection.slot);
+        writeLedger(home, ledger);
+      }
+      return { ledger, selection };
+    }, holder);
+    if (!selection) throw poolBusy([...blocked].sort(([a], [b]) => a - b).map(([slot, detail]) => ({ slot, ...detail })));
+    const { routine, slot } = selection;
+    try {
+      if (pool && routine) {
+        const { ended, ...observed } = routineStatus(ledger, routine.id, input);
+        if (ended?.length) await mutate(current => {
+          for (const run of ended) {
+            const saved = current.runs.find(row => row.routineId === run.routineId && row.runId === run.runId && row.status === "started");
+            if (saved) saved.status = run.status;
+          }
+        });
+        if (observed.status !== "available") {
+          blocked.set(slot.slot, observed);
+          continue;
+        }
+      }
+      return await runOnRoutine(ledger, routine, input, slot);
+    } catch (error) {
+      if (!slot || error.code !== "CLOUD_ROUTINE_HOURLY_LIMIT" || !error.routineId) throw error;
+      const retryAfter = routineRetryAfter(error.cause);
+      await mutate(ledger => {
+        const saved = ledger.pool.find(row => row.id === error.routineId);
+        if (saved) saved.retryAfter = retryAfter;
+      });
+      blocked.set(slot.slot, { status: "cooling-down", retryAt: new Date(retryAfter).toISOString() });
+    } finally {
+      await mutate(ledger => { ledger.launchClaims = ledger.launchClaims.filter(claim => claim.token !== owner.token); });
     }
-  });
+    await onRetry?.();
+  }
 }
 
 async function runOnRoutine(ledger, standing, options, slot) {
-  const { remote, home, environment, ccr, brief: originalBrief, allowlist = [], label, waitMs, requestKey, beforeRun, afterRun } = options;
+  const { remote, mutate, environment, ccr, brief: originalBrief, allowlist = [], label, waitMs, requestKey, beforeRun, afterRun } = options;
   let brief = originalBrief;
   const wanted = JSON.stringify([...allowlist].sort());
   const noDetails = standing && allowlist.length > 0 && !Array.isArray(standing.connectors);
@@ -439,16 +549,20 @@ async function runOnRoutine(ledger, standing, options, slot) {
   if (noDetails || staleDetails) {
     // Only a create answer carries the account's connector details: make one replacement with them attached and
     // queue the old routine. Recorded details that lack a connector are refreshed once per allow list.
-    if (staleDetails) ledger.connectorRefreshes.push(wanted);
-    if (slot) {
-      retirePoolRoutine(ledger, standing, "retired-standing");
-      writeLedger(home, ledger);
-      throw poolBusy([{ slot: slot.slot, status: "unresolved" }]);
-    } else retireStanding(ledger);
-    writeLedger(home, ledger);
-    standing = null;
+    const retired = await mutate(current => {
+      if (staleDetails && current.connectorRefreshes.includes(wanted)) return false;
+      if (staleDetails) current.connectorRefreshes.push(wanted);
+      if (slot) retirePoolRoutine(current, standing, "retired-standing");
+      else retireStanding(current);
+      return true;
+    });
+    if (retired) {
+      if (slot) throw poolBusy([{ slot: slot.slot, status: "unresolved" }]);
+      standing = null;
+    }
   }
-  standing ??= createStanding(ledger, options, slot);
+  standing ??= await createStanding(options, slot);
+  const changeRoutine = (change) => mutate(current => change(slot ? current.pool.find(row => row.id === standing.id) : current.standing));
   // An allow-listed connector is set on the same routine through update; one a fresh create did not attach is refused.
   const connectorsFor = (routine) => {
     if (allowlist.length === 0) return [];
@@ -475,9 +589,11 @@ async function runOnRoutine(ledger, standing, options, slot) {
   catch (error) {
     if (error?.httpStatus !== 404) throw error;
     // The standing routine is gone from the account: that is its proof of removal; make a new one.
-    ledger.removed.push({ id: standing.id, provedAt: new Date().toISOString() });
-    dropRoutine(ledger, standing, slot);
-    standing = createStanding(ledger, options, slot);
+    await mutate(current => {
+      current.removed.push({ id: standing.id, provedAt: new Date().toISOString() });
+      dropRoutine(current, standing, slot);
+    });
+    standing = await createStanding(options, slot);
     updated = updateStanding();
   }
   confirmConnectors(updated, allowlist);
@@ -486,15 +602,13 @@ async function runOnRoutine(ledger, standing, options, slot) {
   // to hold the slot if the provider accepts the run but its reply is lost.
   const trackDispatch = slot && !beforeRun;
   if (trackDispatch) {
-    standing.unacknowledgedAt = Date.now();
-    writeLedger(home, ledger);
+    await changeRoutine(row => { row.unacknowledgedAt = Date.now(); });
   }
   let started;
   try { started = remote("run", { trigger_id: standing.id }); }
   catch (error) {
     if (trackDispatch && ([400,401,403,404,429].includes(error.httpStatus) || isLaunchLimit(error))) {
-      delete standing.unacknowledgedAt;
-      writeLedger(home, ledger);
+      await changeRoutine(row => { delete row.unacknowledgedAt; });
     }
     if (error.httpStatus === RATE_LIMITED && (!slot || isRoutineLimit(error))) throw hourlyLimit(error, standing.id);
     if (slot && error.httpStatus === undefined && isLaunchLimit(error) && isRoutineLimit(error)) throw hourlyLimit(error, standing.id);
@@ -506,15 +620,20 @@ async function runOnRoutine(ledger, standing, options, slot) {
   }
   const runId = started?.run_id ?? started?.run?.id ?? started?.session_id;
   if (!runId) throw Object.assign(new Error("RemoteTrigger run returned no run or session id"),{code:"CLOUD_RUN_NOT_CREATED"});
-  delete standing.unacknowledgedAt;
-  delete standing.adopting;
   const sessionId = started?.session_id ?? null;
   // The acknowledged run goes on the caller's reservation first; a failure there still leaves the ledger row.
   let unrecorded;
   try { await afterRun?.({ ...launch, routineId: standing.id, runId, sessionId }); } catch (error) { unrecorded = error; }
-  ledger.runs.push({ runId, sessionId, routineId: standing.id, ...(slot ? { poolSlot: slot.slot } : {}),
-    ...binding, ...(launch ? {launchToken:launch.launchToken} : {}), label: label ?? null, startedAt: new Date().toISOString(), status: "started", maxWallMs: waitMs, ...(requestKey ? { requestKey } : {}) });
-  try { writeLedger(home, ledger); } catch (error) { error.launchUncertain = true; throw error; }
+  try {
+    await mutate(current => {
+      const row = slot ? current.pool.find(row => row.id === standing.id) : current.standing;
+      delete row.unacknowledgedAt;
+      delete row.adopting;
+      current.runs.push({ runId, sessionId, routineId: standing.id, ...(slot ? { poolSlot: slot.slot } : {}),
+        ...binding, ...(launch ? {launchToken:launch.launchToken} : {}), label: label ?? null,
+        startedAt: new Date().toISOString(), status: "started", maxWallMs: waitMs, ...(requestKey ? { requestKey } : {}) });
+    });
+  } catch (error) { error.launchUncertain = true; throw error; }
   if (unrecorded) { unrecorded.launchUncertain = true; throw unrecorded; }
   return { routineId: standing.id, runId, sessionId };
 }
@@ -535,21 +654,34 @@ export async function restoreValidationRun(home,entry,run,waitMs) {
 }
 
 /** Mark a recorded run imported, abandoned or finished; an unknown run id changes nothing. */
-export async function markRun(home, runId, status, waitMs, routineId) {
+export async function markRun(home, runId, status, waitMs, routineId, holder) {
   return withRoutineLock(home, waitMs, () => {
     const ledger = readLedger(home);
     const matches = ledger.runs.filter(entry => entry.runId === runId && (!routineId || entry.routineId === routineId));
     if (matches.length !== 1) return false;
     const [run] = matches;
+    const claim = abandonmentConflict(ledger, run, status);
+    if (claim) throw routineBusy(claim, "cloud routine launch in progress");
     finishRun(ledger, run, status, new Date().toISOString());
     writeLedger(home, ledger);
     return true;
-  });
+  }, holder);
+}
+
+/** An old receipt cannot retire the routine of a newer run or one being submitted. */
+function abandonedPoolRoutine(ledger, run, status) {
+  if (status !== "abandoned" || ledger.runs.findLast(row => row.routineId === run.routineId) !== run) return null;
+  return ledger.pool.find(row => row.id === run.routineId);
+}
+
+function abandonmentConflict(ledger, run, status) {
+  const routine = abandonedPoolRoutine(ledger, run, status);
+  return routine ? slotClaim(ledger, routine) : null;
 }
 
 function finishRun(ledger, run, status, updatedAt) {
   Object.assign(run, { status, updatedAt });
-  const pooled = status === "abandoned" && ledger.pool.find(row => row.id === run.routineId);
+  const pooled = abandonedPoolRoutine(ledger, run, status);
   // Abandon ends our ownership while the provider may still be running.
   if (pooled) retirePoolRoutine(ledger, pooled, "abandoned-run");
 }
@@ -601,7 +733,9 @@ function reconcileTerminalReceipts(ledger, receipts, at) {
     if (!id) continue;
     const matches = ledger.runs.filter(run => run.routineId === receipt.routineId && run.runId === id
       && (!run.sessionId || !receipt.sessionId || run.sessionId === receipt.sessionId));
-    if (matches.length === 1 && matches[0].status === "started") finishRun(ledger, matches[0], receipt.status, at);
+    if (matches.length === 1 && matches[0].status === "started" && !abandonmentConflict(ledger, matches[0], receipt.status)) {
+      finishRun(ledger, matches[0], receipt.status, at);
+    }
   }
 }
 
@@ -676,7 +810,8 @@ function processGone(pid) {
  */
 function resolveIntents(ledger, remote, now) {
   const age = (intent) => now - Date.parse(intent.requestedAt ?? "");
-  const stale = ledger.intents.filter((intent) => processGone(intent.pid) || age(intent) > STALE_INTENT_MS);
+  const stale = ledger.intents.filter(intent => !slotClaim(ledger, intent.slot) &&
+    (processGone(intent.pid) || age(intent) > STALE_INTENT_MS));
   if (stale.length === 0) return;
   let listed;
   try { listed = remote("list", {}); } catch { return; }
@@ -751,27 +886,27 @@ export const NO_EXECUTOR = null;
  * next run. Never throws: a removal problem never stops a cloud run.
  */
 export async function sweepRemovals({ home = os.homedir(), remote, worktree, executor = chromeRemoval(), waitMs = 60_000,
-  now = Date.now, stderr = (line) => process.stderr.write(`${line}\n`), account = currentClaudeIdentity, pool, environment } = {}) {
+  now = Date.now, stderr = (line) => process.stderr.write(`${line}\n`), account = currentClaudeIdentity, pool, environment, holder } = {}) {
   const outcome = { proved: [], pending: 0 };
   let failure = null;
   try {
-    let queued = [];
-    await withRoutineLock(home, waitMs, () => {
-      const ledger = readLedger(home);
-      requireLedgerPin(ledger, null, home, account);
+    const identity = pool || readLedger(home).environmentPin ? account({ home }) : null;
+    const receipts = terminalReceipts(worktree);
+    const initial = await observeLedger(home, waitMs, holder, ledger => {
+      requireLedgerPin(ledger, null, identity);
       resolveIntents(ledger, remote, now());
       // An older installed launcher may have interpreted a pooled receipt as
       // a disposable legacy routine. Active pool ownership wins that claim.
       const pooled = new Set(ledger.pool.map(row => row.id));
       ledger.removal = ledger.removal.filter(entry => !pooled.has(entry.id));
       const checkedAt = now();
-      const receipts = terminalReceipts(worktree);
       reconcileTerminalReceipts(ledger, receipts, new Date(checkedAt).toISOString());
       if (pool && environment) {
-        poolScope(ledger, pool, environment, home, account);
+        poolScope(ledger, pool, environment, identity);
         // Each caller's size limits its own launches. Cleanup cannot retire another caller's slots.
-        if (ledger.standing && routineStatus(ledger, ledger.standing.id, { home, remote }) === "available"
-            && providerRoutineStatus(remote, ledger.standing.id) === "available") {
+        if (ledger.standing && !slotClaim(ledger)
+            && routineStatus(ledger, ledger.standing.id, { home, remote }).status === "available"
+            && providerRoutineStatus(remote, ledger.standing.id).status === "available") {
           retireStanding(ledger);
         }
       }
@@ -781,23 +916,25 @@ export async function sweepRemovals({ home = os.homedir(), remote, worktree, exe
           id: receipt.routineId, name: legacyRoutineName(name), reason: "legacy-receipt", source: name,
         });
       }
-      outcome.proved.push(...prove(ledger, remote, { at: new Date(checkedAt) }));
-      queued = ledger.removal.filter((entry) => !inFlightUntil(ledger, entry.id, checkedAt) && !inBackoff(entry, checkedAt))
+      const proved = prove(ledger, remote, { at: new Date(checkedAt) });
+      const queued = ledger.removal.filter((entry) => !inFlightUntil(ledger, entry.id, checkedAt) && !inBackoff(entry, checkedAt))
         .map(({ id, name }) => ({ id, name, url: `https://claude.ai/code/routines/${id}` }));
-      writeLedger(home, ledger);
-      outcome.pending = pendingCount(ledger);
-    }, { sweep: true });
+      return { queued, proved, pending: pendingCount(ledger) };
+    });
+    const { queued } = initial;
+    outcome.proved.push(...initial.proved);
+    outcome.pending = initial.pending;
     if (queued.length > 0 && executor) {
       try { await executor(queued); } catch (error) { failure = firstErrorLine(error); }
       const handed = new Set(queued.map(({ id }) => id));
-      await withRoutineLock(home, waitMs, () => {
-        const ledger = readLedger(home);
-        requireLedgerPin(ledger, null, home, account);
-        outcome.proved.push(...prove(ledger, remote, { counted: (entry) => handed.has(entry.id), at: new Date(now()) }));
+      const checked = await observeLedger(home, waitMs, holder, ledger => {
+        requireLedgerPin(ledger, null, identity);
+        const proved = prove(ledger, remote, { counted: entry => handed.has(entry.id), at: new Date(now()) });
         if (failure) for (const entry of ledger.removal) if (handed.has(entry.id)) entry.lastError = failure;
-        writeLedger(home, ledger);
-        outcome.pending = pendingCount(ledger);
-      }, { sweep: true });
+        return { proved, pending: pendingCount(ledger) };
+      });
+      outcome.proved.push(...checked.proved);
+      outcome.pending = checked.pending;
     }
   } catch (error) {
     failure = firstErrorLine(error);
@@ -815,17 +952,20 @@ export async function sweepRemovals({ home = os.homedir(), remote, worktree, exe
  */
 export async function retireRoutine({ home = os.homedir(), remote, id, waitMs = 60_000 }) {
   if (!ROUTINE_ID.test(id ?? "")) throw new Error("a routine id is required");
+  let trigger;
+  try {
+    const answer = remote("get", { trigger_id: id });
+    trigger = answer?.trigger ?? answer;
+  } catch (error) {
+    if (error?.httpStatus === 404) return { id, gone: true };
+    throw error;
+  }
+  if (typeof trigger?.name !== "string" || !trigger.name.startsWith(ROUTINE_NAME)) throw new Error(`routine ${id} is not named ${ROUTINE_NAME}`);
   return withRoutineLock(home, waitMs, () => {
-    let trigger;
-    try {
-      const answer = remote("get", { trigger_id: id });
-      trigger = answer?.trigger ?? answer;
-    } catch (error) {
-      if (error?.httpStatus === 404) return { id, gone: true };
-      throw error;
-    }
-    if (typeof trigger?.name !== "string" || !trigger.name.startsWith(ROUTINE_NAME)) throw new Error(`routine ${id} is not named ${ROUTINE_NAME}`);
     const ledger = readLedger(home);
+    const target = ledger.pool.find(row => row.id === id);
+    const claim = target || ledger.standing?.id === id ? slotClaim(ledger, target) : null;
+    if (claim) throw routineBusy(claim, "cloud routine launch in progress");
     if (ledger.standing?.id === id) retireStanding(ledger);
     else {
       const pooled = ledger.pool.find(row => row.id === id);
@@ -840,44 +980,66 @@ export async function retireRoutine({ home = os.homedir(), remote, id, waitMs = 
 /** Record routine `id` as this machine's standing routine after `get` shows it is named "vibe cloud worker". */
 export async function adoptStanding({ home = os.homedir(), remote, id, waitMs = 60_000, pool, account = currentClaudeIdentity }) {
   if (!ROUTINE_ID.test(id ?? "")) throw new Error("a routine id is required");
-  return withRoutineLock(home, waitMs, () => {
-    const answer = remote("get", { trigger_id: id });
-    const trigger = answer?.trigger ?? answer;
+  const answer = remote("get", { trigger_id: id });
+  const trigger = answer?.trigger ?? answer;
+  if (!pool) return withRoutineLock(home, waitMs, () => {
     const ledger = readLedger(home);
-    if (pool) {
-      const environmentId = trigger?.job_config?.ccr?.environment_id;
-      const scope = poolScope(ledger, pool, { id: environmentId }, home, account);
-      if (!/^env_[A-Za-z0-9]+$/.test(environmentId ?? "") || archivedRoutineIds(ledger).has(id)) {
-        throw new Error("cannot adopt a routine with an unverified environment or another account's ownership");
-      }
-      const recorded = ledger.pool.find(row => row.id === id);
-      const slot = recorded ?? vacantSlot(ledger, scope, pool.size);
-      if (!slot || ledger.pool.some(row => sameSlot(row, slot) && row.id !== id)) throw poolBusy();
-      const name = pooledName(slot);
-      if (trigger.name !== ROUTINE_NAME && trigger.name !== name) throw new Error("routine name does not match this account, environment and slot");
-      if ((!recorded || trigger.name !== name) &&
-          (routineStatus(ledger, id, { home, remote }) !== "available" || providerRoutineStatus(remote, id) !== "available")) throw poolBusy();
-      if (ledger.standing?.id === id) ledger.standing = null;
-      const owned = recorded ?? { ...slot, id, name, createdAt: trigger.created_at ?? new Date().toISOString(), connectors: null };
-      if (!recorded) ledger.pool.push(owned);
-      ledger.removal = ledger.removal.filter(entry => entry.id !== id);
-      if (trigger.name !== name) {
-        owned.adopting = true;
-        writeLedger(home, ledger);
-        const updated = remote("update", { trigger_id: id, body: { name } });
-        if ((updated?.trigger ?? updated)?.name !== name) throw new Error("Claude routine rename could not be verified");
-      }
-      delete owned.adopting;
-      writeLedger(home, ledger);
-      return ledger;
-    }
     if (trigger?.name !== ROUTINE_NAME) throw new Error(`routine ${id} is not named ${ROUTINE_NAME}`);
+    const active = slotClaim(ledger, ledger.pool.find(row => row.id === id));
+    if (active) throw routineBusy(active, "cloud routine launch in progress");
+    if (ledger.pool.some(row => row.id === id)) throw new Error("Adopt this routine using the Claude routine pool.");
     if (ledger.standing?.id !== id) retireStanding(ledger);
     ledger.standing = { id, name: ROUTINE_NAME, environmentId: trigger.job_config?.ccr?.environment_id ?? null, createdAt: trigger.created_at ?? new Date().toISOString(), connectors: null };
     ledger.removal = ledger.removal.filter((entry) => entry.id !== id);
     writeLedger(home, ledger);
     return ledger;
   });
+
+  const identity = account({ home });
+  const owner = routineOwner();
+  const { ledger, rename } = await observeLedger(home, waitMs, owner, ledger => {
+    const environmentId = trigger?.job_config?.ccr?.environment_id;
+    const scope = poolScope(ledger, pool, { id: environmentId }, identity);
+    if (!/^env_[A-Za-z0-9]+$/.test(environmentId ?? "") || archivedRoutineIds(ledger).has(id)) {
+      throw new Error("cannot adopt a routine with an unverified environment or another account's ownership");
+    }
+    const recorded = ledger.pool.find(row => row.id === id);
+    const slot = recorded ?? vacantSlot(ledger, scope, pool.size);
+    if (!slot || slotClaim(ledger, slot) || (ledger.standing?.id === id && slotClaim(ledger))) throw poolBusy();
+    const name = pooledName(slot);
+    if (trigger.name !== ROUTINE_NAME && trigger.name !== name) throw new Error("routine name does not match this account, environment and slot");
+    if ((!recorded || trigger.name !== name) &&
+        (routineStatus(ledger, id, { home, remote }).status !== "available" || providerRoutineStatus(remote, id).status !== "available")) throw poolBusy();
+    if (ledger.standing?.id === id) ledger.standing = null;
+    const owned = recorded ?? { ...slot, id, name, createdAt: trigger.created_at ?? new Date().toISOString(), connectors: null };
+    if (!recorded) ledger.pool.push(owned);
+    ledger.removal = ledger.removal.filter(entry => entry.id !== id);
+    if (trigger.name === name) {
+      delete owned.adopting;
+      return { ledger, rename: null };
+    }
+    owned.adopting = true;
+    claimSlot(ledger, owner, slot);
+    return { ledger, rename: name };
+  });
+  if (!rename) return ledger;
+
+  let renamed = false;
+  let current;
+  try {
+    const updated = remote("update", { trigger_id: id, body: { name: rename } });
+    if ((updated?.trigger ?? updated)?.name !== rename) throw new Error("Claude routine rename could not be verified");
+    renamed = true;
+  } finally {
+    current = await withRoutineLock(home, waitMs, () => {
+      const ledger = readLedger(home);
+      if (renamed) delete ledger.pool.find(row => row.id === id).adopting;
+      ledger.launchClaims = ledger.launchClaims.filter(claim => claim.token !== owner.token);
+      writeLedger(home, ledger);
+      return ledger;
+    }, owner);
+  }
+  return current;
 }
 
 /** Claude refused the run as rate-limited, so no run started: name the documented cap and when to retry. */

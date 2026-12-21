@@ -23,6 +23,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.219 is abou
 - Verify value receipts against their recorded source before reporting exactly which receipts are stale at the current head.
 - Make each cloud lane checkout fetch and verify its named proof bases before running tests.
 - Test proof-base wiring and the Desktop admission, batch collection, and evidence CLI entry points.
+- Keep cloud admission waits and provider calls outside the shared routine ledger lock, report the lock holder and occupied slots, and default to eight reusable routines.
 
 ### vibe v1.1.218
 

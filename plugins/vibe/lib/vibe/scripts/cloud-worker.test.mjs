@@ -1700,14 +1700,17 @@ test('AC-6 (ISS-13998): a failed removal stays recorded and reports its first er
   for (const line of lines) assert.doesNotMatch(line, /delete|routines page|claude\.ai|operator|you /i);
 });
 
-test('runs on one machine never interleave: a run waits for the routine lock and sends nothing while it is held', async (t) => {
+test('a busy ledger refusal names the holder and elapsed time', async (t) => {
   const home = fixtureHome(t);
-  const holder = { pid: process.pid, token: 'held-by-test' };
+  const acquiredAt = new Date(Date.now() - 22 * 60_000).toISOString();
+  const holder = { pid: process.pid, token: 'held-by-test', program: 'fleet-a', writer: 'writer-a', ticket: 'ISS-16211', acquiredAt };
   assert.equal(tryAcquire(routineLockDir(home), holder).acquired, true);
   const service = routineService();
   await assert.rejects(startClaude(dispatchRequest({ maxWallMs: 1000 }), 'brief', { remote: service.remote, home }), (error) => {
     assert.equal(error.code, 'CLOUD_ROUTINE_BUSY');
-    assert.equal(error.message, 'CLOUD_ROUTINE_BUSY: another cloud run on this machine is still starting; try again when it has started');
+    assert.ok(error.message.startsWith(`CLOUD_ROUTINE_BUSY: cloud routine ledger lock held by program=fleet-a writer=writer-a ticket=ISS-16211 pid=${process.pid} acquiredAt=${acquiredAt} held=`));
+    const elapsed = Number(/held=(\d+)s$/.exec(error.message)?.[1]);
+    assert.ok(elapsed >= 1320 && elapsed <= Math.floor((Date.now() - Date.parse(acquiredAt)) / 1000));
     return true;
   });
   assert.deepEqual(service.calls, [], 'no update or run while another run holds the lock');
@@ -2299,7 +2302,7 @@ test('ISS-14116 a RemoteTrigger read that times out locally is retried with a lo
   let getCalls = 0;
   assert.throws(() => remoteTrigger('get', { trigger_id: 'trig_v' }, { run: (command, args, options) => { getCalls += 1; assert.equal(options.timeout, 90_000); return timedOut(); }, pause: () => {} }),
     (error) => error.code === CloudCallError.Timeout);
-  assert.equal(getCalls, 1, 'a removal-sweep get keeps one 90 s call while the routine lock is held');
+  assert.equal(getCalls, 1, 'a removal-sweep get keeps one 90 s call');
 
   let refused = 0;
   assert.throws(() => remoteTrigger('list_runs', {}, { run: () => { refused += 1; return toolStream('list_runs', 'HTTP 401\n{"error":"unauthorized"}')(); }, pause: () => {} }), /HTTP 401/);
@@ -2458,11 +2461,11 @@ test('a slow routine update records its failed submit while two peer validations
           return { trigger: { id: 'routine-' + ++created, mcp_connections: [] } };
         }
         if (action === 'update') {
-          assert.ok(existsSync(routineLockDir(home)), 'updates use the shared routine lock even with the pool');
+          assert.equal(existsSync(routineLockDir(home)), false, 'the provider update only holds its pool slot');
           if (subject === third && slow) {
             assert.equal(options?.timeout, 90_000);
             assert.equal(options?.retryTimeouts, false);
-            return remoteTrigger(action, payload, { ...options, pause: () => assert.fail('update retried under the routine lock'),
+            return remoteTrigger(action, payload, { ...options, pause: () => assert.fail('provider update retried'),
               run() {
                 slowCalls++;
                 const result = spawnSync(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { timeout: 100, encoding: 'utf8' });

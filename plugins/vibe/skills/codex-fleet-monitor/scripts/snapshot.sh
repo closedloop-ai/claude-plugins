@@ -90,6 +90,8 @@ record_usage_readfail() {
 # each machine's line appears once per installed version change and only when a hook needs approval.
 node $K/hook-approval.mjs local $W 2>/dev/null
 [ -n "${REMOTE_HOST:-}" ] && remote_node hook-approval.mjs remote $REMOTE_STATE_DIR/.fleet-monitor
+# A local ledger lock past its threshold stays visible on each snapshot.
+node "$K/watcher.mjs" "$W" --cloud-lock
 # Docker backing-disk free bytes per machine (docker-disk.mjs); a probe that answers nothing is still a line.
 out=$(node $K/docker-disk.mjs local 2>/dev/null); echo "${out:-docker-disk local UNREADABLE(probe failed)}"
 if [ -n "${REMOTE_HOST:-}" ]; then
