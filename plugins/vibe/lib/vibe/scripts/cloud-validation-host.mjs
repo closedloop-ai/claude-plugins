@@ -123,8 +123,6 @@ export function stageProofBases(source, target, bases) {
     const staged = git(source, ["update-ref", ref, sha, ""]);
     if (staged.exitCode !== 0) fail("staging the proof base", staged);
     try {
-      const transferred = git(target, ["fetch", "--no-tags", "--update-shallow", source, `${ref}:${ref}`]);
-      if (transferred.exitCode !== 0) fail("fetching the base into the lane checkout", transferred);
       if (!exists(target, sha)) fail("verifying the base in the lane checkout");
     } finally {
       const removed = git(source, ["update-ref", "-d", ref, sha]);
