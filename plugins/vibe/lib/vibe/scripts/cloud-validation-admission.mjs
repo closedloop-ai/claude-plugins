@@ -344,3 +344,22 @@ export function recoverValidationReservation(entry, { ledger, remote }) {
     return routineRunActive(status) ? "active" : "unreadable";
   } catch (error) { return unproven(error); }
 }
+
+/** Restore a missing receipt only from an interrupted launch of this exact request. Collection never reserves a run. */
+export async function recoverCollectionReceipt({ home, key, receipt, commit, laneKeys, env, ledger, remote }) {
+  const file = reservationFile(home, key, receipt);
+  if (!existsSync(file)) return null;
+  const entry = readQueue(file).active;
+  const pin = ledger.environmentPin;
+  if (entry?.key !== key || entry.receipt !== receipt || entry.phase !== "launching" ||
+      launcherAlive(entry, readProcessIdentity) || entry.metadata?.commit !== commit ||
+      JSON.stringify(entry.metadata.laneKeys) !== JSON.stringify(laneKeys) ||
+      entry.launch?.environmentId !== env.id || entry.launch?.accountUuid !== pin?.accountUuid ||
+      entry.launch?.organizationUuid !== pin?.organizationUuid) return null;
+  // The executor also locks the receipt before reserving a queue. Keep that lock order here.
+  return updateQueue(file, (state) => {
+    if (state.active?.token !== entry.token) return null;
+    if (!existsSync(receipt)) recoverValidationReservation(entry, { ledger, remote });
+    return existsSync(receipt) ? regularJson(receipt) : null;
+  });
+}

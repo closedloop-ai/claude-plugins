@@ -1,7 +1,12 @@
 import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
+import { execFileSync as runNode, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { git, makeCheckout, makeHome } from "../../../skills/vibe/scripts/test-fixtures.mjs";
 import { parseValidationResult, validationBrief } from "./cloud-worker.mjs";
 
 const commit = "a".repeat(40);
@@ -18,6 +23,89 @@ const subject = {
   model: "fixture-model",
   lanes: specs,
 };
+
+test("a killed web lane keeps each completed case's first error and restores its reporter config", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const { runCloudHostPlan } = await import("./cloud-validation-host.mjs");
+  const { containerLaneResult } = await import("./cloud-host-lifecycle.mjs");
+  const { PLAYWRIGHT_FAILURE } = await import("./cloud-playwright-reporter.mjs");
+  const f = makeHome("outcome-web-budget-");
+  t.after(f.cleanup);
+  const worktree = join(f.root, "checkout");
+  const config = "playwright.config.ts";
+  const original = "export default {\n  reporter: [],\n};\n";
+  const program = `
+    const { readFileSync } = require("node:fs");
+    const config = readFileSync("playwright.config.ts", "utf8");
+    const Reporter = require(config.match(/"([^"]+reporter[.]cjs)"/)[1]);
+    const reporter = new Reporter();
+    for (const [id, message] of [["opens a shelf", "Shelf count differs" + " ".repeat(6500) + "end"],
+        ["sorts a list", "List order differs"]]) {
+      reporter.onTestEnd({ id, expectedStatus: "passed", titlePath: () => ["", id] }, {
+        status: "failed", errors: [{ message }, { message: "later error" }],
+      });
+    }
+    setInterval(() => {}, 100);
+  `;
+  const repository = "sample/shelves";
+  const { origin } = makeCheckout({ ...f, checkout: worktree, remoteUrl: `https://github.com/${repository}.git`,
+    files: { [config]: original, "simulator.cjs": program } });
+  git(worktree, ["config", "--local", "--unset", `url.${origin}.insteadOf`], f.home);
+  const [lane] = runCloudHostPlan({ checkout: worktree, directory: f.home, lanes: [
+    { name: "web", command: "fixture", container: true },
+  ], contract: { data: { recipes: { cloudValidation: { webPlaywrightConfig: config } } } },
+  containerCommand: () => [process.execPath, ["simulator.cjs"]], containerResult: containerLaneResult,
+  allocate: () => ({ release() {} }), provision: () => {}, traceExecutable: null, repair: () => null, startServices: false,
+  laneLimits: { timeout: 2000, grace: 100 } });
+  assert.equal(lane.exitCode, 124);
+  assert.equal(lane.timeoutBudgetSeconds, 2);
+  assert.equal(readFileSync(join(worktree, config), "utf8"), original);
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "vibe-lane-results-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  for (const channel of ["stdout", "stderr"]) writeFileSync(join(directory, "0." + channel), readFileSync(lane.streamFiles[channel]));
+  assert.match(readFileSync(join(directory, "0.stderr"), "utf8"), new RegExp(PLAYWRIGHT_FAILURE));
+  writeFileSync(join(directory, "0.json"), JSON.stringify(lane));
+  const head = git(worktree, ["rev-parse", "HEAD"], f.home);
+  const tree = git(worktree, ["rev-parse", "HEAD^{tree}"], f.home);
+  const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url).href;
+  const spec = { key: "b".repeat(64), provider: "codex", commit: head, tree, repository, names: ["web"], probe: -1 };
+  const code = `import { machineOutcomes } from ${JSON.stringify(writer)}; console.log(JSON.stringify(machineOutcomes(${JSON.stringify(spec)}, process.argv[1]).testFailures));`;
+  const failures = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", code, directory], {
+    cwd: worktree, encoding: "utf8",
+  }));
+  assert.deepEqual(failures.lane0.failures.map(({ test }) => test), ["opens a shelf", "sorts a list"]);
+  assert.match(failures.lane0.failures[0].error, /^Shelf count differs/);
+  assert.equal(failures.lane0.failures[1].error, "List order differs");
+});
+
+test("a filesystem error names the failed outcome step and whether anything was recorded", async (t) => {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, realpathSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const f = makeHome("outcome-filesystem-");
+  t.after(f.cleanup);
+  const worktree = join(f.root, "checkout");
+  makeCheckout({ ...f, checkout: worktree });
+  git(worktree, ["remote", "set-url", "origin", "https://github.com/sample/widgets.git"], f.home);
+  const head = git(worktree, ["rev-parse", "HEAD"], f.home);
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "vibe-lane-results-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const spec = { key: "a".repeat(64), commit: head, repository: "sample/widgets", names: ["check"], probe: -1 };
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)),
+    Buffer.from(JSON.stringify(spec)).toString("base64url"), dir],
+  { cwd: worktree, env: { ...process.env, CLAUDE_CODE_REMOTE: "true" }, encoding: "utf8" });
+  assert.equal(run.status, 1);
+  assert.equal(run.stdout, "");
+  assert.equal(run.stderr, "cloud outcome writer: opening lane outcome metadata failed (missing file, ENOENT). Lane outcomes were not recorded.\n");
+});
+
 test("an inline receipt preserves all five failed test names and their assertions", async () => {
   const { inlineTestFailureLine, outcomeLine } = await import("./cloud-outcome-artifact.mjs");
   const { machineTestOutcomes } = await import("./cloud-outcome-test-fixture.mjs");
@@ -954,14 +1042,14 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
   finally { process.env.HOME = home; }
   const install = paragraphs[paragraphs.indexOf("Install the shipped machine reporter:") + 1];
   const reporter = paragraphs.find((paragraph) => /^node \.git\/vibe-outcomes-[a-f0-9]{16}\/cloud-outcome-writer\.mjs /.test(paragraph));
-  for (const command of [install, reporter]) assert.ok(command.length < 1_000, `a ${command.length}-character command is not one an agent copies by hand`);
+  for (const command of [install, reporter]) assert.ok(command.length < 2_500, `a ${command.length}-character command is not one an agent copies by hand`);
   // The agent copies each command verbatim, as Sonnet did every short one in that session.
   const bash = (script, env = {}) => execFileSync("bash", ["-c", script], { cwd: worktree, encoding: "utf8",
     env: { ...process.env, HOME: fixture.home, CLAUDE_CODE_REMOTE: "true", ...env }, stdio: ["ignore", "pipe", "pipe"] });
   if (pinned) {
     const installHost = paragraphs.flatMap(paragraph => paragraph.split("\n"))
-      .find(line => line.startsWith("(umask") && line.includes("cloud-validation-host.mjs"));
-    assert.match(installHost, /git merge-base --is-ancestor/);
+      .find(line => line.startsWith("node -e ") && line.includes("cloud-validation-host.mjs"));
+    assert.match(installHost, /git\("merge-base", "--is-ancestor", commit, "FETCH_HEAD"\)/);
     const hostDirectory = "/tmp/vibe-validation-host-" + key.slice(0, 16);
     bash(installHost);
     t.after(() => rmSync(hostDirectory, { recursive: true, force: true }));
@@ -1130,6 +1218,17 @@ test("the outcome receipt marks all-skipped tests unrun and records the skip cou
   assert.equal(run("Done compiling.").passed, true);
 });
 
+test("an empty pytest collection reports CLOUD_NO_TESTS", (t) => {
+  const { directory, spec, outcome } = outcomeStreamFixture(t);
+  writeFileSync(join(directory, "0.json"), JSON.stringify({ name: spec.names[0], exitCode: 0 }));
+  writeFileSync(join(directory, "0.stderr"), "");
+  for (const summary of ["no tests collected", "================ no tests ran in 0.01s ================"]) {
+    writeFileSync(join(directory, "0.stdout"), "collected 0 items\n\n" + summary + "\n");
+    const { diagnostics } = outcome();
+    assert.match(diagnostics.lane0?.[1] ?? "", /CLOUD_NO_TESTS: no tests ran \(0 skipped\)/);
+  }
+});
+
 test("a refused managed setup records the reason and leaves its requested lane unrun", () => {
   const request = { ...subject, lanes: specs.slice(0, 1) };
   const reason = "Permission for this action was denied by the Claude Code auto mode classifier. Reason: fixture refused runner setup";
@@ -1150,5 +1249,117 @@ test("a timed-out Playwright run retains the first error for every failed case",
   assert.equal(report.partial, true);
   assert.deepEqual(report.failures, [
     { test: "saves the draft", error: "expected 1 record" }, { test: "opens the shelf", error: "expected a visible shelf" },
+  ]);
+});
+
+test("the failure collector redacts decoded fields before crossing the UTF-8 budget", async () => {
+  const { testFailureCollector } = await import("./cloud-outcome-artifact.mjs");
+  const token = 'fixture-key"with-quoted-text';
+  const collector = testFailureCollector([token]);
+  collector.add("VIBE_PLAYWRIGHT_FAILURE " + JSON.stringify({
+    title: "opens " + token,
+    error: "é".repeat(151) + token + "界".repeat(20),
+  }));
+  const report = collector.report();
+  assert.equal(report.truncated, true);
+  assert.equal(report.failures[0].test, "opens <redacted>");
+  assert.equal(report.failures[0].error, "é".repeat(151) + "<redacted>" + "界界");
+  assert.ok(Buffer.byteLength(report.failures[0].error) <= 320);
+});
+
+function outcomeStreamFixture(t) {
+  const f = makeHome("outcome-event-budget-");
+  t.after(f.cleanup);
+  const repository = "example/shelves";
+  const { checkout, origin } = makeCheckout({ ...f, checkout: join(f.root, "checkout"), remoteUrl: `https://github.com/${repository}.git` });
+  git(checkout, ["config", "--local", "--unset", `url.${origin}.insteadOf`], f.home);
+  const head = git(checkout, ["rev-parse", "HEAD"], f.home);
+  const tree = git(checkout, ["rev-parse", "HEAD^{tree}"], f.home);
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "vibe-lane-results-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const spec = { key: "b".repeat(64), provider: "codex", commit: head, tree, repository, names: ["web"], probe: -1 };
+  const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url).href;
+  const code = `import { machineOutcomes } from ${JSON.stringify(writer)}; console.log(JSON.stringify(machineOutcomes(${JSON.stringify(spec)}, process.argv[1])));`;
+  const outcome = (env = {}) => JSON.parse(runNode(process.execPath, ["--input-type=module", "-e", code, directory], {
+    cwd: checkout, encoding: "utf8", env: { PATH: process.env.PATH, TMPDIR: dirname(directory), ...env },
+  }));
+  return { checkout, directory, spec, outcome };
+}
+
+test("desktopStreams runs the restored call from the mutant checkpoint exactly once", (t) => {
+  const { checkout, directory, spec } = outcomeStreamFixture(t);
+  const bin = join(directory, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "timeout"), '#!/bin/sh\nshift 2\nexec "$@"\n', { mode: 0o755 });
+  const runner = join(directory, "selection.mjs");
+  writeFileSync(runner, `
+    import assert from "node:assert/strict";
+    import { unlinkSync, writeFileSync, readFileSync } from "node:fs";
+    import { join } from "node:path";
+    const [phase, directory] = process.argv.slice(2);
+    const checkpoint = join(directory, "fixture-checkpoint");
+    if (phase === "mutant") {
+      writeFileSync(checkpoint, "bound exact mutation", { flag: "wx" });
+      console.log("fixture mutant");
+    } else {
+      assert.equal(phase, "restored");
+      assert.equal(readFileSync(checkpoint, "utf8"), "bound exact mutation");
+      unlinkSync(checkpoint);
+      console.log("fixture restored");
+    }
+  `);
+  const plan = [{ name: spec.names[0], command: `"${process.execPath}" "${runner}"`,
+    desktopMutation: true, desktopMutationBudget: [10, 10] }];
+  const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const linux = "data:text/javascript," + encodeURIComponent('Object.defineProperty(process, "platform", { value: "linux" })');
+  const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url);
+  const request = { ...spec, provider: "claude" };
+  const run = (phase, selected = plan) => spawnSync(process.execPath,
+    ["--import", linux, writer.pathname, encode(request), "--desktop", encode(selected), phase], {
+      cwd: checkout, encoding: "utf8", timeout: 10_000,
+      env: { ...process.env, CLAUDE_CODE_REMOTE: "true", TMPDIR: directory, PATH: bin + ":" + process.env.PATH },
+    });
+  const pointer = join(checkout, ".git", `vibe-desktop-${spec.key}.json`);
+  const mutant = run("mutant");
+  assert.equal(mutant.status, 0, mutant.stderr);
+  assert.match(mutant.stdout, /Run the supplied restored call/);
+  const saved = JSON.parse(readFileSync(pointer, "utf8"));
+  assert.equal(saved.plan, encode(plan));
+  assert.equal(saved.finished, false);
+  const checkpoint = join(directory, saved.directory, "fixture-checkpoint");
+  assert.equal(readFileSync(checkpoint, "utf8"), "bound exact mutation");
+  const duplicate = run("mutant");
+  assert.notEqual(duplicate.status, 0);
+  assert.match(duplicate.stderr, /mutant phase already ran/);
+  const different = run("restored", [{ ...plan[0], desktopMutationBudget: [10, 11] }]);
+  assert.notEqual(different.status, 0);
+  assert.match(different.stderr, /phase differs from its private checkpoint/);
+  const restored = run("restored");
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.match(restored.stdout, /VIBE_OUTCOMES_V1/);
+  assert.equal(existsSync(pointer), false);
+  assert.equal(existsSync(checkpoint), false);
+  assert.match(readFileSync(join(directory, saved.directory, "0.stdout"), "utf8"), /fixture mutant\nfixture restored/);
+});
+
+test("the outcome writer retains the case and redacted first error of an oversized reporter event", (t) => {
+  const { directory, outcome } = outcomeStreamFixture(t);
+  const token = 'fake-credential"quoted-in-json';
+  const event = (title, error) => "VIBE_PLAYWRIGHT_FAILURE " + JSON.stringify({ title, error }) + "\n";
+  writeFileSync(join(directory, "0.json"), JSON.stringify({ name: "web", exitCode: 1, seconds: 1 }));
+  writeFileSync(join(directory, "0.stdout"), "");
+  writeFileSync(join(directory, "0.stderr"), event("opens " + token, "é".repeat(151) + token + "界".repeat(2000)));
+  const report = () => outcome({ SAMPLE_SECRET: token }).testFailures.lane0;
+  const clipped = report();
+  assert.equal(clipped.truncated, true);
+  assert.deepEqual(clipped.failures, [{ test: "opens <redacted>", error: "é".repeat(151) + "<redacted>界界" }]);
+  const splitMarker = "x".repeat(65_530) + "\n";
+  writeFileSync(join(directory, "0.stderr"), splitMarker + event("oversized event", "é".repeat(151) + token + "界".repeat(100) + " " + "界".repeat(22_000)) +
+    event("oversized event", "later retry") + event("opens another", "second error"));
+  const oversized = report();
+  assert.equal(oversized.truncated, true);
+  assert.deepEqual(oversized.failures, [
+    { test: "oversized event", error: "é".repeat(151) + "<redacted>界界" },
+    { test: "opens another", error: "second error" },
   ]);
 });

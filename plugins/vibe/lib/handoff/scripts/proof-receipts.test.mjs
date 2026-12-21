@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -15,11 +15,22 @@ import { changedTestCases } from "./proof-parsers.mjs";
 import { reviewBrief } from "./review-context-test-support.mjs";
 import { localPlanPaths, sessionDecisionTable } from "../../vibe/scripts/session-artifact-paths.mjs";
 import { exportProofSession } from "../../vibe/scripts/session-record.mjs";
-import { testIntegrityProblems } from "../../../skills/handoff/scripts/test-integrity.mjs";
+import { testIntegrityCandidates, testIntegrityProblems, valueProofStillHolds } from "../../../skills/handoff/scripts/test-integrity.mjs";
 
 const TICKET = "## Bug report\nSteps to reproduce: open the Sessions list with two archived sessions; it shows none.\n";
 const AUTHORING = { request: "r1-build", grant: "tests-required" };
 const ADD_TEST = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { add } from './add.mjs';\n\ntest('adds two numbers', () => {\n  assert.equal(add(1, 2), 3);\n});\n";
+
+test("the usage header documents every available receipt action", () => {
+  const script = new URL("./proof-receipts.mjs", import.meta.url);
+  const usage = readFileSync(script, "utf8").split("\nimport ", 1)[0];
+  const documented = [...new Set([...usage.matchAll(/^\/\/\s+proof-receipts\.mjs\s+([\w-]+)/gm)].map(match => match[1]))];
+  const result = spawnSync(process.execPath, [fileURLToPath(script), "unknown", "--worktree", process.cwd()], { encoding: "utf8" });
+  assert.equal(result.status, 1);
+  const { error } = JSON.parse(result.stdout);
+  const actions = /^unknown action unknown; use (.+)$/.exec(error)[1].split(", ");
+  assert.deepEqual(documented.sort(), actions.sort());
+});
 
 /** A repository at the buggy parent with the fix and its new test uncommitted, as a writer leaves it. */
 function fixture(t, { flagKeys = { surfaces: [] }, summary = "Sessions list shows archived sessions", liveTicket = "ISS-1" } = {}) {
@@ -65,9 +76,10 @@ const gate = (f, { inventory = true, ...options } = {}) => {
   return proofGateProblems(f.worktree, { base: f.parent, ticketText: TICKET, bodyText: "", ...options });
 };
 
-function detachedFixture(t, { testSource = ADD_TEST, testCase = "adds two numbers" } = {}) {
-  const f = fixture(t);
+function detachedFixture(t, { testSource = ADD_TEST, testCase = "adds two numbers", files = {}, summary } = {}) {
+  const f = fixture(t, { summary });
   writeFileSync(path.join(f.worktree, "src", "add.test.mjs"), testSource);
+  for (const [file, source] of Object.entries(files)) writeFileSync(path.join(f.worktree, file), source);
   const sessionFile = path.join(f.gitDir, "vibe-session.json");
   writeFileSync(sessionFile, JSON.stringify({ ...JSON.parse(readFileSync(sessionFile)), slug: "fix" }));
   f.commit();
@@ -91,8 +103,58 @@ function detachedFixture(t, { testSource = ADD_TEST, testCase = "adds two number
     "--proof-session", JSON.stringify(identity), "--cases", cases, "--out", out);
   const load = () => JSON.parse(readFileSync(out, "utf8"));
   const importBatch = (cases = manifest()) => cli("import-mutation", "--worktree", f.worktree, "--cases", cases, "--from", out);
-  return { ...f, binding, detached, spec, manifest, out, run, load, importBatch };
+  return { ...f, binding, detached, spec, manifest, out, run, load, importBatch, cli };
 }
+
+test("the isolated Desktop phases produce one importable checkpoint", (t) => {
+  const f = detachedFixture(t, { testSource: "test('adds two numbers', () => {});\n" });
+  const root = realpathSync(f.root);
+  chmodSync(root, 0o755);
+  const bin = path.join(root, "bin");
+  mkdirSync(bin, { mode: 0o755 });
+  const git = (dir, ...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+  writeFileSync(path.join(bin, "pnpm"), "#!/bin/sh\n[ \"$*\" = 'install --frozen-lockfile' ]\n", { mode: 0o755 });
+  const simulator = path.join(root, "selection.mjs");
+  writeFileSync(simulator, `
+    import assert from "node:assert/strict";
+    import { execFileSync } from "node:child_process";
+    import { readFileSync } from "node:fs";
+    const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+    assert.equal(git("rev-parse", "HEAD"), ${JSON.stringify(f.binding.head)});
+    assert.match(process.cwd(), /vibe-lane-results-[a-zA-Z0-9]{6}\\/mutation\\/checkout$/);
+    console.log("Running 1 test using 1 worker");
+    if (readFileSync("src/add.mjs", "utf8").includes("a - b")) {
+      console.log("not ok 1 - adds two numbers");
+      process.exitCode = 1;
+    } else console.log("  1 passed");
+  `);
+  const runner = fileURLToPath(new URL("../../vibe/scripts/cloud-mutation-proof.mjs", import.meta.url));
+  const linux = "data:text/javascript," + encodeURIComponent('Object.defineProperty(process, "platform", {value: "linux"})');
+  const request = Buffer.from(JSON.stringify({ binding: f.binding, manifest: JSON.parse(readFileSync(f.manifest(), "utf8")),
+    desktop: `"${process.execPath}" "${simulator}"` })).toString("base64url");
+  const parent = mkdtempSync(path.join(root, "vibe-lane-results-"));
+  const run = phase => spawnSync(process.execPath, ["--import", linux, runner, request, phase, parent], {
+    cwd: f.detached, env: { ...process.env, CLAUDE_CODE_REMOTE: "true", PATH: bin + path.delimiter + process.env.PATH },
+    encoding: "utf8",
+  });
+  const mutant = run("mutant");
+  assert.equal(mutant.status, 0, mutant.stderr);
+  assert.equal(mutant.stdout, "");
+  const scratch = path.join(parent, "mutation", "checkout");
+  assert.equal(git(scratch, "rev-parse", "HEAD"), f.binding.head);
+  assert.equal(git(scratch, "status", "--porcelain"), "");
+  assert.equal(git(f.detached, "status", "--porcelain"), "");
+  const restored = run("restored");
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.equal(existsSync(scratch), false);
+  const matched = /^VIBE_MUTATION_PROOF_BEGIN\n(.*)\nVIBE_MUTATION_PROOF_END$/m.exec(restored.stdout);
+  assert.ok(matched, restored.stdout);
+  const checkpoint = JSON.parse(matched[1]);
+  assert.equal(checkpoint.mutationLog[0].outcome, "killed");
+  assert.match(checkpoint.proofs[0].observedRestore, /1 passed/);
+  writeFileSync(f.out, matched[1]);
+  assert.deepEqual(f.importBatch(), { ok: true, result: { imported: 1 } });
+});
 
 test("detached mutation checkpoints resume and the gate credits each imported run", (t) => {
   const f = detachedFixture(t);
@@ -1638,8 +1700,25 @@ test("proof worktree exports one bundle for raw value evidence and command runs"
   assert.equal(readProofReceipt(f.worktree).commands[0].command, command);
 });
 
+test("the proof CLI records, exports and imports raw value evidence", (t) => {
+  const f = detachedFixture(t);
+  const runner = ["--worktree", f.detached, "--proof-session", JSON.stringify(f.binding)];
+  const { spec } = f;
+  const value = f.cli("value", ...runner, "--candidate", "value:src/add.test.mjs:6", "--path", spec.path, "--case", spec.case,
+    "--target", spec.target, "--find", spec.find, "--replace", spec.replace, "--command", spec.command,
+    "--request", spec.requestId, "--grant", spec.grant);
+  assert.equal(value.ok, true, value.error);
+  const exported = f.cli("export-evidence", ...runner, "--out", f.out);
+  assert.equal(exported.ok, true, exported.error);
+  assert.deepEqual(exported.result, { commands: 0, values: 1 });
+  const imported = f.cli("import-evidence", "--worktree", f.worktree, "--from", f.out);
+  assert.equal(imported.ok, true, imported.error);
+  assert.deepEqual(imported.result, { commands: 0, values: 1 });
+  const raw = JSON.parse(readFileSync(path.join(f.gitDir, value.result.rawReceipt), "utf8"));
+  assert.deepEqual([raw.mutationExit, raw.restoredExit], [1, 0]);
+});
+
 test("value evidence stays current after unrelated edits but expires when an imported dependency changes", async (t) => {
-  const { valueProofStillHolds } = await import("../../../skills/handoff/scripts/test-integrity.mjs");
   const f = fixture(t);
   const target = "src/add.mjs", testFile = "src/add.test.mjs";
   writeFileSync(path.join(f.worktree, "src/value.mjs"), "export const value = 0;\n");
@@ -1651,17 +1730,97 @@ test("value evidence stays current after unrelated edits but expires when an imp
   assert.equal(valueProofStillHolds(f.worktree, previous, f.commit(), testFile, target), false);
 });
 
-test("a Desktop mutation records a killed mutant, a survivor and a failed restore", async (t) => {
+async function importedValueFixture(t) {
+  const { exportRunnerEvidence, importRunnerEvidence, recordValueProof } = await import("./proof-receipts.mjs");
+  const title = "returns no missing shelf";
+  const testSource = [
+    "import { expect, test } from 'vitest';",
+    "import { add } from './add.mjs';",
+    `test(${JSON.stringify(title)}, () => {`,
+    "  expect(add(1, 2) === 3 ? null : 'unexpected').toBeNull();",
+    "});",
+    "",
+  ].join("\n");
+  const f = detachedFixture(t, { testSource, testCase: title, summary: "Verify shelf arithmetic",
+    files: { "src/report.mjs": `import { add } from "./add.mjs";
+const passed = add(1, 2) === 3;
+console.log(JSON.stringify({ testResults: [{ name: "src/add.test.mjs",
+  assertionResults: [{ title: ${JSON.stringify(title)}, fullName: ${JSON.stringify(title)}, status: passed ? "passed" : "failed" }] }] }));
+process.exitCode = passed ? 0 : 1;
+` } });
+  const read = file => {
+    try { return readFileSync(path.join(f.worktree, file), "utf8"); }
+    catch { return null; }
+  };
+  const files = [{ path: f.spec.path, status: "M", added: [{ line: 4, text: testSource.split("\n")[3] }] }];
+  const [candidate] = testIntegrityCandidates(files, read);
+  assert.equal(candidate?.kind, "value");
+  const command = "node src/report.mjs";
+  const operatorCommand = "node --version";
+  const spec = { ...f.spec, command, request: f.spec.requestId };
+  const value = recordValueProof(f.detached, f.binding, { ...spec, candidate: candidate.id });
+  recordCommandRun(f.detached, { command: operatorCommand });
+  const bundle = exportRunnerEvidence(f.detached, f.binding);
+  assert.deepEqual(importRunnerEvidence(f.worktree, bundle), { commands: 1, values: 1 });
+  const output = JSON.parse(bundle.values[0].bytes).mutationOutput;
+  const proof = { ...value, candidate: candidate.id, path: spec.path, case: title, class: "value",
+    assertionLine: candidate.assertionLine, assertionLocation: candidate.assertionLocation,
+    mutation: spec.mutation, command, observedFailure: output, restoredPass: true, commit: f.binding.head,
+    mutationRun: { command, exitCode: value.mutationExit, assertionFailure: output } };
+  const check = head => testIntegrityProblems({ testIntegrityProofs: [proof] }, files, read, head, f.gitDir, read, f.worktree);
+  return { ...f, spec, operatorCommand, check, candidate };
+}
+
+test("imported runner evidence satisfies the value and command checks on the lead", async t => {
+  const f = await importedValueFixture(t);
+  assert.deepEqual(f.check(f.binding.head), []);
+  recordMutationProof(f.worktree, { ...f.spec, ...AUTHORING });
+  assert.deepEqual(gate(f, { head: f.binding.head, ticketText: "",
+    bodyText: "## Commands to run\n\n```sh\n" + f.operatorCommand + "\n```\n" }), []);
+});
+
+test("a direct target edit makes the gate name the stale value proof", async t => {
+  const f = await importedValueFixture(t);
+  writeFileSync(path.join(f.worktree, "notes.md"), "Unrelated shelf notes.\n");
+  assert.deepEqual(f.check(f.commit()), []);
+  writeFileSync(path.join(f.worktree, f.spec.target), "export const add = (a, b) => Number(a) + Number(b);\n");
+  const head = f.commit();
+  assert.equal(valueProofStillHolds(f.worktree, f.binding.head, head, f.spec.path, f.spec.target), false);
+  assert.deepEqual(f.check(head), [`${f.candidate.id}: stale proof covers ${f.binding.head}, not ${head}`]);
+});
+
+test("a direct test-file edit makes the gate name the stale value proof", async t => {
+  const f = await importedValueFixture(t);
+  writeFileSync(path.join(f.worktree, "notes.md"), "Unrelated shelf notes.\n");
+  assert.deepEqual(f.check(f.commit()), []);
+  const file = path.join(f.worktree, f.spec.path);
+  writeFileSync(file, readFileSync(file, "utf8") + "test('keeps another shelf', () => {});\n");
+  const head = f.commit();
+  assert.equal(valueProofStillHolds(f.worktree, f.binding.head, head, f.spec.path, f.spec.target), false);
+  assert.deepEqual(f.check(head), [`${f.candidate.id}: stale proof covers ${f.binding.head}, not ${head}`]);
+});
+
+async function desktopMutationFixture(t, script) {
   const { runDetachedMutations } = await import("./proof-receipts.mjs");
   const f = detachedFixture(t);
-  const output = "Running 1 test using 1 worker";
+  const desktop = `printf '%s\\n' 'Running 1 test using 1 worker'; ${script}`;
+  return runDetachedMutations(f.detached, f.binding, { cases: [f.spec], base: f.parent }, undefined, { desktop }).mutationLog[0];
+}
+
+test("a Desktop mutation records a killed mutant", async (t) => {
   const failure = "✘  1 [electron] › test/e2e/shelf.spec.ts:6:2 › adds two numbers (1ms)";
-  const command = script => `printf '%s\\n' '${output}'; ${script}`;
-  const exercise = desktop => runDetachedMutations(f.detached, f.binding,
-    { cases: [f.spec], base: f.parent }, undefined, { desktop }).mutationLog[0];
-  const killed = exercise(command(`if grep -q 'a - b' src/add.mjs; then printf '%s\\n' '${failure}'; exit 1; fi; echo "1 passed"`));
+  const killed = await desktopMutationFixture(t,
+    `if grep -q 'a - b' src/add.mjs; then printf '%s\\n' '${failure}'; exit 1; fi; echo "1 passed"`);
   assert.equal(killed.outcome, "killed");
   assert.match(killed.restoredOutputSha256, /^[a-f0-9]{64}$/);
-  assert.equal(exercise(command('echo "1 passed"')).outcome, "survived");
-  assert.equal(exercise(command("exit 1")).outcome, "restore-failed");
+});
+
+test("a Desktop mutation records a survived mutant", async (t) => {
+  const run = await desktopMutationFixture(t, 'echo "1 passed"');
+  assert.equal(run.outcome, "survived");
+});
+
+test("a Desktop mutation records a failed restore", async (t) => {
+  const run = await desktopMutationFixture(t, "exit 1");
+  assert.equal(run.outcome, "restore-failed");
 });

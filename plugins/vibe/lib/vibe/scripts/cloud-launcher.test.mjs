@@ -84,7 +84,10 @@ test("stages new transitive modules from the pinned host sources", { timeout: 5_
   const managed = cloudHostInstruction({ tool, affected: [], ...protocol }, { lanes, commit: request.commit });
   const portable = verifyPortableHost(request, lanes, tool, (_tool, inspect) => inspect(read));
   const brief = portableHostInstruction(request, lanes, null, null, { host: portable });
-  assert.match(managed, /for f in new-runtime\.mjs new-helper\.mjs/);
-  assert.match(brief, /new-runtime\.mjs > \/tmp\/vibe-validation-host-b{16}\/new-runtime\.mjs/);
-  assert.match(brief, /new-helper\.mjs > \/tmp\/vibe-validation-host-b{16}\/new-helper\.mjs/);
+  for (const instruction of [managed, brief]) {
+    const stage = instruction.split("\n").find(line => line.startsWith("node -e ") && line.includes("JSON.parse(mapping)"));
+    assert.ok(stage, "the verified modules are staged by the direct Node setup");
+    const files = JSON.parse(/ '(\[.*\])'$/.exec(stage)[1]);
+    assert.deepEqual(files, ["cloud-validation-host.mjs", "new-runtime.mjs", "new-helper.mjs"]);
+  }
 });
