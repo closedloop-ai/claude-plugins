@@ -49,7 +49,7 @@
  * `check` reports the environment, the API and its fixes; exit 1 on a failure.
  */
 import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
-import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_PERMISSION_DENIED, HOST_BATCH_UNAVAILABLE, logText, permissionDenial } from "./cloud-validation-log.mjs";
+import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_PERMISSION_DENIED, CODEX_ENV_STARTING, codexEnvironmentStarting, HOST_BATCH_UNAVAILABLE, logText, permissionDenial } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepTriggerStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
@@ -533,16 +533,19 @@ export async function startCodex(request, brief, { run = runCommand, stream = ru
     if (!stream) for (const line of result.stdout.split("\n")) events.read(line);
     const outcome = events.result(result.status);
     const timedOut = result.timedOut || result.error?.code === "ETIMEDOUT";
+    const finalMessage = existsSync(output) && lstatSync(output).size <= 256 * 1024 ? readFileSync(output, "utf8") : outcome.finalMessage;
+    const readiness = [finalMessage, outcome.failure, result.stderr, result.error?.message].some(codexEnvironmentStarting)
+      ? cloudSetupError(CODEX_ENV_STARTING, "The assigned Codex cloud environment is still starting.") : null;
     const failure = timedOut
       ? `dispatch timed out at its ${timeout} ms deadline ${outcome.taskId ? "after" : "before"} a turn started`
       : outcome.setupFailure || outcome.failure || result.stderr || result.error?.message;
-    if (!outcome.taskId) throw new Error(`Codex cloud did not start a turn: ${redactedLine(firstLine(failure || "no turn.started or turn.completed event"))}`);
-    const finalMessage = existsSync(output) && lstatSync(output).size <= 256 * 1024 ? readFileSync(output, "utf8") : outcome.finalMessage;
+    if (!outcome.taskId) throw readiness ?? new Error(`Codex cloud did not start a turn: ${redactedLine(firstLine(failure || "no turn.started or turn.completed event"))}`);
     return { ...receipt(outcome.taskId), status: outcome.completed ? "completed" : "failed", completionConfirmed: outcome.completed,
       finishedAt: new Date().toISOString(), wallMs: Date.now() - Date.parse(startedAt),
       ...(finalMessage ? { finalMessage: redactSecrets(finalMessage).slice(0, 256 * 1024) } : {}),
       ...(outcome.setupFailure ? { setupFailure: outcome.setupFailure } : {}),
-      ...(!outcome.completed ? { failureDetail: redactedLine(firstLine(failure || "CLI exited before turn.completed")) } : {}) };
+      ...(readiness ? { failureCode: readiness.code } : {}),
+      ...(!outcome.completed ? { failureDetail: readiness?.message ?? redactedLine(firstLine(failure || "CLI exited before turn.completed")) } : {}) };
   } finally {
     rmSync(directory, { recursive: true, force: true });
     cleanup();
@@ -1481,6 +1484,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     `Validation only. Repository: ${requireRepository(request)}. Branch: ${branch}. Commit: ${request.commit}.`,
     ...(request.provider === "codex" ? [
       CODEX_PROXY_INSTRUCTION,
+      "If the assigned environment is still starting, wait for it within the request deadline. If it never becomes ready, report that it is still starting and return no lane outcomes.",
       "Leave the assigned checkout intact. Run the validation in a private scratch clone. Start from the assigned repository root and run the following command once:",
       `${codexScratchCommand("scratch", "vibe-validation-checkout")}; git clone --quiet --no-hardlinks --no-checkout . "$scratch/checkout" && cd "$scratch/checkout" && git remote set-url origin https://github.com/${requireRepository(request)}.git && pwd`,
       'Use the printed checkout for every following command. In each new shell run export TMPDIR="$(git rev-parse --absolute-git-dir)". If setup fails, return the actual error before running lanes.',
@@ -2280,23 +2284,30 @@ async function validateCodexCommit(request, { launchCodex = startCodex, rerun = 
         validationBrief(subject, null, null, digest), { recordDispatch: save });
       save(receipt);
     }
+    const starting = receipt.failureCode === CODEX_ENV_STARTING ||
+      [receipt.finalMessage, receipt.failureDetail].some(codexEnvironmentStarting);
+    const setupFailure = receipt.setupFailure ?? cloudHostSetupFailure(receipt.finalMessage);
+    const refuseSetup = () => {
+      const problem = starting ? cloudSetupError(CODEX_ENV_STARTING, "The assigned Codex cloud environment is still starting.")
+        : new Error(`Codex cloud validation setup failed: ${setupFailure}`);
+      save({ ...receipt, ...(problem.code ? { failureCode: problem.code } : {}), failureDetail: problem.message });
+      throw problem;
+    };
+    if ((starting || setupFailure) && (!receipt.completionConfirmed ||
+      !hasResultRecord(receipt.finalMessage ?? "", lanes.length, MACHINE_OUTCOMES))) refuseSetup();
     if (!receipt.completionConfirmed || receipt.status !== "completed")
       throw new Error(`Codex cloud validation ${receipt.status}: ${receipt.failureDetail ?? "no completed turn was recorded"}`);
-    const setupFailure = receipt.setupFailure ?? cloudHostSetupFailure(receipt.finalMessage);
     let report;
     try {
       report = parseValidationResult(receipt.finalMessage, subject, { requestKey: digest, outcomeTransport: MACHINE_OUTCOMES,
         sessionId: receipt.sessionId });
       if (!report.provenance || report.verification === "unverified")
         throw new Error("the final message contained no complete request-bound lane record");
-      if (setupFailure && report.lanes.every(lane => lane.exitCode === null)) throw new Error(setupFailure);
     } catch (error) {
-      if (setupFailure) {
-        save({ ...receipt, failureDetail: setupFailure });
-        throw new Error(`Codex cloud validation setup failed: ${setupFailure}`);
-      }
+      if (starting || setupFailure) refuseSetup();
       throw new Error(`Codex cloud validation result refused: ${error.message}\n${redactedLine(receipt.finalMessage || "(empty)", true)}`);
     }
+    if ((starting || setupFailure) && report.lanes.every(lane => lane.exitCode === null)) refuseSetup();
     const validationReport = { ...report, provider: "codex", environmentId: identities.environmentId, tree,
       sessionId: receipt.sessionId, wallMs: receipt.wallMs, receipt: file };
     save({ ...receipt, validationReport });

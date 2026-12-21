@@ -2,6 +2,12 @@ import { redactSecrets } from "./cloud-redaction.mjs";
 
 export const HOST_BATCH_UNAVAILABLE = "CLOUD_HOST_BATCH_UNAVAILABLE";
 export const CLOUD_PERMISSION_DENIED = "CLOUD_PERMISSION_DENIED";
+export const CODEX_ENV_STARTING = "CLOUD_CODEX_ENV_STARTING";
+
+/** Recognize the provider's setup report even when it supplies no machine outcomes. */
+export function codexEnvironmentStarting(text) {
+  return /\bassigned (?:Codex cloud )?environment is still starting\b/i.test(String(text ?? ""));
+}
 
 /** Retain the explicit setup cause before the provider's summary drops its path. */
 export function cloudHostSetupFailure(text) {

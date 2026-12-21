@@ -1265,6 +1265,23 @@ test("Codex validation reports the setup command's failed directory even when th
   await assert.rejects(report(), error => error.message.includes(`setup failed: ${toolFailure}`));
 });
 
+test("Codex validation names a starting environment instead of reporting missing evidence", async t => {
+  const stderr = capturePolicyStderr(t);
+  const { request, receipt } = codexValidation(t);
+  const message = "Validation setup could not complete. The assigned environment is still starting.";
+  let launches = 0;
+  const validate = () => validateCommit(request, { launchCodex: async (_subject, brief) => {
+    launches++;
+    assert.match(brief, /wait for it within the request deadline/);
+    return receipt(message);
+  } });
+  const expected = { code: "CLOUD_CODEX_ENV_STARTING", message: /assigned Codex cloud environment is still starting/ };
+  await assert.rejects(validate(), expected);
+  await assert.rejects(validate(), expected);
+  assert.equal(launches, 1);
+  assert.doesNotMatch(stderr(), /CLOUD_VALIDATION_UNVERIFIED/);
+});
+
 test('ISS-16118 Codex validation keeps verified lane results on the requested checkout', async (t) => {
   const lanes = ['syntax', 'contracts', 'release'].map(name => ({ name, command: `node --check ${name}.mjs` }));
   const { request, commit, tree, codexEnvironment, record, receipt } = codexValidation(t, lanes);
