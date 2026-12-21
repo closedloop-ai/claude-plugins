@@ -2,6 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { prBodyClaimProblems } from "./pr-body-claims.mjs";
 
+test("the PR body check refuses internal cloud refusals, ruling keys and inventory headings", () => {
+  for (const line of ["- Cloud validation refused: environment_not_found", "- Verified via `targetedTestsRuling`.", "### Handoff inventory"]) {
+    assert.match(prBodyClaimProblems(line, null).join("\n"), /keep handoff procedure/);
+  }
+  assert.deepEqual(prBodyClaimProblems("## Test plan\n- Targeted Desktop tests passed.", null), []);
+});
+
 const pending = { testRuns: [
   { lane: "web-e2e", command: "pnpm test:e2e", status: "not-run" },
   { lane: "desktop-e2e", command: "pnpm --dir apps/desktop test:e2e", status: "not-run" },

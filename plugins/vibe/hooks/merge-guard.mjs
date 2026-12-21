@@ -35,6 +35,7 @@ import { comparisonStoryReader, STORY_MODULE } from "../lib/vibe/scripts/validat
 import { bitbucketCiDefinition, pipelineEvidenceProblem } from "../lib/vibe/scripts/bitbucket-ci.mjs";
 import { gatePath } from "../lib/handoff/scripts/handoff-gate-check.mjs";
 import { expectationRulings, mergeExpectationProblem } from "../lib/handoff/scripts/test-expectation-evidence.mjs";
+import { isProviderBroken } from "../lib/vibe/scripts/provider.mjs";
 import { fleetWriterRegistrations } from "../lib/vibe/scripts/capture-ledger.mjs";
 import { checkoutCodeHost } from "../lib/vibe/scripts/code-host.mjs";
 import { githubRepository } from "../lib/vibe/scripts/github-remote.mjs";
@@ -126,7 +127,8 @@ export function mergeProblem(command, gh, { cwd, environment = process.env, bind
           readFileSync(path.join(location.remote.program, "rulings.md"), "utf8"),
         ]);
         testProblem = mergeExpectationProblem(null, view, { remoteGit, rulings });
-      } catch {
+      } catch (error) {
+        if (isProviderBroken(error)) throw error;
         testProblem = "the registered remote checkout could not verify the pull request head for the test-expectation comparison";
       }
     } else testProblem = mergeExpectationProblem(location.checkout ?? call.cwd, view);
@@ -350,8 +352,13 @@ export function mergeGuard(event) {
   // Every GH_REPO the command would see is passed as -R, so the session's must not override a directory lookup.
   const { GH_REPO: _sessionRepo, ...env } = process.env;
   const gh = (args, options) => execFileSync(process.env.MERGE_GUARD_GH || "gh", args, { cwd: options.cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 20_000 });
-  const problem = mergeProblem(command, gh, { cwd, binding: recordedBinding({ worktree: cwd, conversation: event?.session_id ?? null }) });
-  return problem ? deny(problem) : null;
+  try {
+    const problem = mergeProblem(command, gh, { cwd, binding: recordedBinding({ worktree: cwd, conversation: event?.session_id ?? null }) });
+    return problem ? deny(problem) : null;
+  } catch (error) {
+    if (!isProviderBroken(error)) throw error;
+    return { ...deny(`gh pr merge refused: ${error.message}`), repairRequired: true };
+  }
 }
 
 /** Where gh takes the repository from for one call: `{ repo, byDirectory, unresolved }`. */

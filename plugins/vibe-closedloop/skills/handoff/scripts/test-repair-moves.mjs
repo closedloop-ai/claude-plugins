@@ -191,6 +191,38 @@ export function assertionChanges(files, readers = null) {
 const EXPECTATION = /\b(?:expect|assert)\b|\bassert(?:Equal|True|False|Raises|AlmostEqual)\s*\(|\bpytest\.(?:raises|approx|mark\.(?:skip|skipif|xfail))\b/;
 const DISABLED = /\b(?:x(?:it|test|describe)|(?:it|test|describe)\.(?:skip(?:If)?|fixme|todo|only))\s*\(|\b(?:skip|todo|only)\s*:\s*true\b|\b(?:pytest\.mark\.(?:skip(?:if)?|xfail)|unittest\.skip\w*)\b/;
 
+/** Vitest/Playwright expect(received, message) uses the second argument only for diagnostics. */
+function expectWithoutMessage(raw) {
+  const start = /^expect\s*\(/.exec(raw)?.[0].length;
+  if (start === undefined) return raw;
+  let quote;
+  let depth = 1;
+  const commas = [];
+  for (let at = start; at < raw.length; at++) {
+    const char = raw[at];
+    if (quote) {
+      if (char === "\\") at++;
+      else if (char === quote) quote = undefined;
+    } else if (char === '"' || char === "'" || char === "`") quote = char;
+    else if ("([{".includes(char)) depth++;
+    else if (")]}".includes(char)) {
+      if (--depth !== 0) continue;
+      if (char !== ")" || !/^\s*\./.test(raw.slice(at + 1))) return raw;
+      const [message, trailing] = commas;
+      const hasExtraArgument = commas.length > 2 || trailing !== undefined && raw.slice(trailing + 1, at).trim();
+      return message === undefined || hasExtraArgument ? raw : raw.slice(0, message) + raw.slice(at);
+    } else if (depth === 1 && char === ",") commas.push(at);
+    else if (char === "/" && REGEX_PREFIX.test(raw.slice(start, at))) at = (regexEnd(raw, at) ?? at + 1) - 1;
+  }
+  return raw;
+}
+
+/** Compare real expectations while allowing an edit to the optional diagnostic argument. */
+function sameExpectDiagnostic(before, after) {
+  return before?.raw !== after?.raw && Boolean(before && after) && /^expect\s*\(/.test(before.raw)
+    && expectWithoutMessage(before.raw) === expectWithoutMessage(after.raw);
+}
+
 /** Existing assertion edits, including changes on continuation lines and whole test renames. */
 export function expectationChanges(files, readers) {
   const changes = [];
@@ -224,9 +256,12 @@ export function expectationChanges(files, readers) {
         const copies = normalized.get(text) ?? 0;
         if (copies) { normalized.set(text, copies - 1); continue; }
         if (moves.some(move => line.line >= move.firstLine && line.line <= move.lastLine)) continue;
-        const span = previous.some(assertion => line.line >= assertion.line && line.line <= assertion.endLine);
+        const span = previous.find(assertion => line.line >= assertion.line && line.line <= assertion.endLine);
         if (span || EXPECTATION.test(line.text) || DISABLED.test(line.text) || file.path.endsWith('.snap')) {
           const replacement = hunk.added[index];
+          const newLine = replacement?.line ?? hunk.newStart;
+          const newSpan = next.find(assertion => newLine >= assertion.line && newLine <= assertion.endLine);
+          if (sameExpectDiagnostic(span, newSpan)) continue;
           changes.push({ path: file.path, line: replacement?.line ?? (hunk.newStart || 1), oldLine: line.line,
             kind: replacement ? "changed-expectation" : "removed-expectation" });
         }
@@ -237,7 +272,7 @@ export function expectationChanges(files, readers) {
       if (!hunk.removed.length) {
         const first = hunk.added[0]?.line;
         const extended = next.find(assertion => assertion.line < first && assertion.endLine >= first &&
-          !previous.some(old => old.norm === assertion.norm));
+          !previous.some(old => old.norm === assertion.norm || sameExpectDiagnostic(old, assertion)));
         if (extended) changes.push({ path: file.path, line: extended.line, kind: "changed-expectation" });
       }
     }

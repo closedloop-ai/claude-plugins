@@ -45,6 +45,23 @@ test("a branch whose failure does not reproduce still blocks when its passing re
   assert.match(story.reason, /^play PASS on the base, FAIL on the branch \(storyThrewException fired: .*\)$/);
 });
 
+test("a familiar flaky play retries the base until its failure matches the head pixels", async (t) => {
+  const { out } = sandbox(t);
+  const id = "menu--open";
+  const error = "The menu did not become visible";
+  const otherPixels = throws(error, shot(BLUE));
+  const matching = throws(error, shot(GREY));
+  const browser = fakeBrowser({
+    [BASE]: { [id]: [passes(shot(GREY)), ...Array(5).fill(otherPixels), matching] },
+    [HEAD]: { [id]: matching },
+  });
+  const summary = await frozenRenders({ ids: [id], fileCount: 1, baseUrl: BASE, headUrl: HEAD, browser, out });
+  assert.equal(summary.ok, true);
+  assert.deepEqual(summary.unstableOnBase.map(story => story.storyId), [id]);
+  assert.equal(browser.visits.filter(({ origin }) => origin === BASE).length, 7);
+  assert.equal(browser.visits.filter(({ origin }) => origin === HEAD).length, 1);
+});
+
 test("ISS-15825 a persistent pixel change blocks even when every play passes", async (t) => {
   const { summary, story, sides } = await judge(t, passes(shot(BLUE)));
   assert.equal(summary.ok, false);

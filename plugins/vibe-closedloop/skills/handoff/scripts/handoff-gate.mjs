@@ -23,6 +23,8 @@
 import { acceptedCriticFindings } from "../../../lib/vibe/scripts/visual-critic-evidence.mjs";
 import { read as readHelpers } from "../../../lib/fleet-orchestrator/scripts/helpers.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
+import { targetedTestsRuling } from "./targeted-tests-ruling.mjs";
+import { prRulesFor } from "./pr-facts.mjs";
 import { capturedJson, firstLine } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { redactSecrets } from "../../../lib/vibe/scripts/secret-redaction.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
@@ -309,7 +311,15 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   }
   for (const problem of proofs) warn(`PROOF-MISSING: ${problem}`);
   try {
-    for (const problem of e2eGateProblems(worktree, { base: targets.base.oid, binding })) warn(`E2E-NOT-RUN: ${problem}`);
+    const ruling = targetedTestsRuling(runsEvidence, {
+      ticketText: proofTicketText(ticket, members.map(member => member.slice(member.indexOf("=") + 1))),
+      rulingsText: rulings ? read(rulings) : undefined,
+    });
+    const desktopPrefix = ruling.id ? prRulesFor(binding).desktopSpecs : null;
+    const ruledDesktopSpecs = desktopPrefix && Array.isArray(runsEvidence.targetedInventory?.entries)
+      ? runsEvidence.targetedInventory.entries.filter(entry => entry?.kind === "e2e" && entry.path?.startsWith(desktopPrefix))
+        .map(entry => entry.path) : [];
+    for (const problem of e2eGateProblems(worktree, { base: targets.base.oid, binding, ruledDesktopSpecs })) warn(`E2E-NOT-RUN: ${problem}`);
   } catch (error) {
     warn(`E2E-NOT-RUN: could not check e2e evidence: ${error.message}`);
   }
@@ -404,15 +414,17 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   if (citationProblem) throw new Error(citationProblem);
   const frozenRenderDisposition = inventory.diffRules?.frozenRenderDisposition;
   const frozenRender = frozenRenderDisposition?.verdict ? { frozenRenderDisposition } : {};
+  const rejected = inventory.diffRules?.rejected;
+  const rejectedFindings = rejected?.length ? { rejectedFindings: rejected } : {};
   writeFileSync(witness, `${JSON.stringify({ branch, source, base: targets.base, main: targets.main, evidence, receipts: boundReceipts, verifiedReviewReceipts,
     ...(inventory.pathCitations?.length ? { pathCitations: inventory.pathCitations, pathCitationEvidence: inventory.pathCitationEvidence } : {}),
     reviewCarry: [...reusableRoles].sort(), memberTickets, unitReviewPassed: Boolean(review) && criteriaProblems.length === 0,
     ...(criteriaProblems.length ? { criteriaProblems } : {}),
     visualQa: { required: visual.required, reason: visual.reason, findings: visual.fingerprint ?? null, ...(visual.override ? { override: visual.override } : {}), ...(visual.dispositions ? { dispositions: visual.dispositions } : {}) }, inventoryPassed: true,
     prBodyPassed: true, prEvidencePassed: true, reviewPassed, ...(reviewWarnings.length ? { reviewWarnings } : {}),
-    ...frozenRender, proofAccepted, ...(overridden ? { inventoryOverride: "diffRulesClear" } : {}) })}\n`, { mode: 0o600 });
+    ...frozenRender, ...rejectedFindings, proofAccepted, ...(overridden ? { inventoryOverride: "diffRulesClear" } : {}) })}\n`, { mode: 0o600 });
   if (!proofs.length && !criteriaProblems.length) recordGatePass(worktree, source);
-  return { branch, source, ...frozenRender, ...(criteriaProblems.length ? { criteriaProblems } : {}) };
+  return { branch, source, ...frozenRender, ...rejectedFindings, ...(criteriaProblems.length ? { criteriaProblems } : {}) };
 }
 
 if (isEntryPoint(import.meta.url)) {

@@ -128,7 +128,7 @@ import {
   storyMetaTitle,
 } from "./storybook-taxonomy.mjs";
 import { localFixPaths } from "./local-fix-paths.mjs";
-import { acceptedFrozenRender } from "./frozen-render-acceptance.mjs";
+import { acceptedFrozenFlake, acceptedFrozenRender } from "./frozen-render-acceptance.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { frozenStoryMoves, storyRenames } from "./frozen-story-moves.mjs";
 import { leftByRuling, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
@@ -136,12 +136,13 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { pushExpectationEvidence } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
 
 const { boundEvidenceReader, readEvidence } = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
-const { withStableSource } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
+const { committedFile, withStableSource } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { assertVibeCreatedWorktree, readSessionRecord, sessionRecordPath } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { parseLeadBinding, sessionBinding, useProofBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { decisionTableProblems } = await vibeCore("lib/handoff/scripts/decision-table-gate.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
 const { codeHost } = await vibeCore("lib/vibe/scripts/code-host.mjs");
+const { applyInventoryRuleOverrides } = await vibeCore("lib/handoff/scripts/gate-override.mjs");
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const GIT_READ_TIMEOUT_MS = 30_000;
@@ -349,8 +350,20 @@ const result = withStableSource(worktree, (source) => {
   reportStep("record frozen render disposition");
   const frozenDisposition = frozenRenderDisposition(diffRules.frozenRenderFiles);
   const deferredToHandoff = values.phase === "build" ? diffRules.blocking.filter((finding) => HANDOFF_ONLY_RULES.has(finding.rule)) : [];
-  const diffRulesBlocking = diffRules.blocking.filter((finding) => !deferredToHandoff.includes(finding) &&
-    !((frozenDisposition?.disclosure || frozenDisposition?.verdict) && finding.rule === "frozen-render"));
+  const openFindings = diffRules.blocking.flatMap((finding) => {
+    if (deferredToHandoff.includes(finding)) return [];
+    if (finding.rule !== "frozen-render" || !(frozenDisposition?.disclosure || frozenDisposition?.verdict)) return [finding];
+    const remaining = frozenDisposition.remainingStories;
+    return remaining?.length ? [{ ...finding, remainingStories: remaining }] : [];
+  });
+  const rejected = [];
+  const unresolvedFindings = values.phase === "build" ? openFindings : openFindings.filter((finding) => {
+    const rejection = rejectedFinding(finding);
+    if (rejection) rejected.push({ ...finding, rejection });
+    return !rejection;
+  });
+  const { blocked: diffRulesBlocking, overridden } = values.phase === "build" ? { blocked: unresolvedFindings, overridden: [] }
+    : applyInventoryRuleOverrides(worktree, source, unresolvedFindings);
   reportStep("check decision tables");
   const decisionTables = decisionTableProblems(worktree);
   // Item 144 (AC-91): an undeclared git-ignored executable a run left in the recipe's run scope; main sync passes it.
@@ -416,6 +429,8 @@ const result = withStableSource(worktree, (source) => {
     frozenStoryMoves: frozenMoves.moves,
     ...(frozenMoves.problems.length ? { frozenStoryMoveProblems: frozenMoves.problems } : {}),
     diffRules: { blocking: diffRulesBlocking, deferredToHandoff, requiredTests: diffRules.requiredTests, requiredChecks: diffRules.requiredChecks,
+      ...(rejected.length ? { rejected } : {}),
+      ...(overridden.length ? { overridden } : {}),
       ...(diffRules.warnings?.length ? { warnings: diffRules.warnings } : {}),
       ...(diffRules.frozenRenderFiles ? { frozenRenderFiles: diffRules.frozenRenderFiles } : {}),
       ...(frozenDisposition ? { frozenRenderDisposition: frozenDisposition } : {}),
@@ -429,13 +444,30 @@ const result = withStableSource(worktree, (source) => {
   };
   return result;
 
+  /** Bind both citations to real lines at the same head as the specific rejected finding. */
+  function rejectedFinding(finding) {
+    const rows = record?.findingRejections;
+    const citationExists = (citation) => {
+      const { file, line } = citation ?? {};
+      if (!Number.isSafeInteger(line) || line < 1) return false;
+      try {
+        const content = committedFile(worktree, source.head, file).toString("utf8");
+        return Boolean(content.split(/\r?\n/)[line - 1]?.trim());
+      } catch { return false; }
+    };
+    return Array.isArray(rows) && rows.find(row => row?.head === source.head && row.rule === finding.rule &&
+      row.file === finding.file && row.line === finding.line && row.problem === finding.problem &&
+      citationExists(row.producer) && citationExists(row.consumer));
+  }
+
   // Read the ruling and live PR outside the inventory cache. Neither a stale
   // ruling nor an overlap fixture can authorize skipping work on a new head.
   function frozenRenderDisposition(storyFiles) {
     const row = inputs.runs?.frozenRender;
     if (values.phase !== "pull-request" || !storyFiles?.length || !row) return undefined;
-    if (row.status === "accepted-change") {
-      const acceptance = acceptedFrozenRender(row, { worktree, record, base: baseCommit, head: source.head, storyFiles });
+    if (["accepted-change", "accepted-base-flake"].includes(row.status)) {
+      const accept = row.status === "accepted-change" ? acceptedFrozenRender : acceptedFrozenFlake;
+      const acceptance = accept(row, { worktree, record, base: baseCommit, head: source.head, storyFiles });
       if (acceptance.problem) policyAdvisory({ worktree, code: "FROZEN_RENDER_ACCEPTANCE", found: acceptance.problem,
         suggest: "record the current ticket criterion, frozen render result and its changed stories and diffs" });
       return acceptance;
@@ -515,6 +547,7 @@ const result = withStableSource(worktree, (source) => {
       typeof binding.root === "string" ? read(path.join(binding.root, "provider.json")) : null];
     return {
       head: source.head,
+      sourceDiff: source.diffSha256,
       diffHash: hashParts([source.diffSha256, ...context]),
       contextHash: hashParts(context),
       rulesVersion: rulesVersion(),

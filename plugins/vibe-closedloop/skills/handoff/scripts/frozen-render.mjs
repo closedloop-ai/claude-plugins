@@ -140,6 +140,8 @@ const FINISH_EVENTS = Object.freeze(["storyFinished", "storyThrewException", "st
 const Side = Object.freeze({ Base: "base", BaseAgain: "base-again", Head: "head", BaseConfirm: "base-confirm", HeadConfirm: "head-confirm", BaseExtended: "base-extended" });
 /** Extra base renders a blocking story gets before its verdict is reported. */
 export const CONFIRM_RENDERS = 2;
+// Bound the fresh base repetitions after the initial comparison frame.
+export const FLAKY_PLAY_RENDER_LIMIT = 10;
 const MAX_DEFAULT_WORKERS = 8;
 export const StoryFileChange = Object.freeze({ Unchanged: "unchanged", Repaired: "repaired", Changed: "changed" });
 const GIT_MAX_BUFFER = 16 * 1024 * 1024;
@@ -174,10 +176,11 @@ export function frozenGlobalInputPredicate(previewClosure = new Set(), layout = 
   const pattern = (key, flags = "") => (layout[key] ? new RegExp(layout[key], flags) : null);
   const preview = pattern("storybookPreviewEntry", "i");
   const globals = pattern("storybookGlobals");
+  const designSources = pattern("storybookDesignSources", "i");
   const manifests = new Set(layout.renderManifests ?? []);
   // Storybook's static build has no manualChunks; one would load CSS outside its importer's graph.
-  return (file) => Boolean(preview?.test(file)) || TOKEN_OR_THEME.test(file) || TAILWIND_CONFIG.test(file)
-    || Boolean(globals?.test(file)) || manifests.has(file) || (STYLESHEET.test(file) && previewClosure.has(file));
+  return (file) => Boolean(preview?.test(file)) || Boolean(designSources?.test(file)) || TAILWIND_CONFIG.test(file)
+    || Boolean(globals?.test(file)) || manifests.has(file) || ((STYLESHEET.test(file) || TOKEN_OR_THEME.test(file)) && previewClosure.has(file));
 }
 
 /**
@@ -563,13 +566,31 @@ async function frozenStory(browser, id, { baseUrl, headUrl, out, options, repair
     }
   }
   const first = renders[Side.Head];
+  if (!pairOnly && result.outcome === FrozenOutcome.Blocking &&
+      repeatedFailureState(baseRenders(), [first]).basePassed &&
+      baseRenders().some((baseRender) => playOutcome(baseRender) === playOutcome(first))) {
+    for (let n = baseRenders().length; n <= FLAKY_PLAY_RENDER_LIMIT; n++) {
+      await render(`${Side.BaseConfirm}-flaky-${n}`, baseUrl);
+      await resolvePixelHashes(Object.values(renders));
+      ({ diff, ...result } = classifyStory(baseRenders(), first));
+      if (result.outcome === FrozenOutcome.UnstableOnBase) break;
+    }
+    result.confirmRenders = baseRenders().length - 2;
+    if (result.outcome === FrozenOutcome.Blocking) {
+      // Equal sample sizes let the operator assess a still-blocking failure at this exact head.
+      for (let n = 2; n <= FLAKY_PLAY_RENDER_LIMIT; n++) await render(`${Side.HeadConfirm}-flaky-${n}`, headUrl);
+      await resolvePixelHashes(Object.values(renders));
+      result.flakyPlayRenderLimit = FLAKY_PLAY_RENDER_LIMIT;
+      result.headConfirmRenders = FLAKY_PLAY_RENDER_LIMIT - 1;
+    }
+  }
   const confirmedBases = baseRenders();
   const basePlays = new Set(confirmedBases.map(playOutcome));
   const firstPlay = playOutcome(first);
   const changedPlay = !basePlays.has(firstPlay);
   // Keep parallel pixel differences provisional for the assigned worker's post-drain pairs.
   const confirmPixels = !parallelPrimary && first.verdict === "PASS" && basePlays.size === 1 && !changedPlay;
-  if (!pairOnly && result.outcome === FrozenOutcome.Blocking && (confirmPixels || changedPlay)) {
+  if (!pairOnly && !result.flakyPlayRenderLimit && result.outcome === FrozenOutcome.Blocking && (confirmPixels || changedPlay)) {
     for (let n = 1; n <= CONFIRM_RENDERS; n++) await render(`${Side.HeadConfirm}-${n}`, headUrl);
     await resolvePixelHashes(Object.values(renders));
     const confirms = Object.entries(renders).filter(([side]) => side.startsWith(Side.HeadConfirm)).map(([, rendered]) => rendered);

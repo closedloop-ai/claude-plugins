@@ -18,6 +18,36 @@ const { sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "pr-preflight.mjs");
 
+test("pull request preflight refuses an unsourced expectation on the branch", (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "pr-expectation-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "Fixture");
+  git("config", "user.email", "fixture@example.test");
+  const file = "color.test.ts";
+  writeFileSync(path.join(dir, file), 'expect(color).toBe("blue");\n');
+  git("add", file);
+  git("commit", "-qm", "Add example");
+  const base = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", base);
+  git("switch", "-qc", "vibe/change-color");
+  writeFileSync(path.join(dir, file), 'expect(color).toBe("green");\n');
+  git("commit", "-qam", "Change example");
+  const body = path.join(dir, ".git", "body.md");
+  const preflight = (content) => {
+    writeFileSync(body, content);
+    return spawnSync(process.execPath, [SCRIPT, "--title", "Update example", "--worktree", dir, "--base", base, "--body-file", body], { encoding: "utf8" });
+  };
+  const unsourced = preflight("## Summary\nUpdate the example.\n");
+  assert.equal(unsourced.status, 1);
+  assert.match(JSON.parse(unsourced.stdout).problems.join("\n"), /unsourced test-expectation changes at color\.test\.ts:1/);
+  const citation = "Test expectation source: color.test.ts:1 — product requirements PRD-8";
+  assert.equal(preflight(citation + "\n").status, 1);
+  git("commit", "--amend", "-m", "Change example", "-m", citation);
+  assert.equal(preflight(citation + "\n").status, 0);
+});
+
 test("a title over 72 characters with the ' (#n)' suffix fails, as the metadata gate does (#9188 at 73)", () => {
   const title = (length) => `ISS-12901: ${"x".repeat(length - 11)}`;
   assert.match(titleProblems(title(65), { pr: 9188 }).join(), /title is 73 characters/);

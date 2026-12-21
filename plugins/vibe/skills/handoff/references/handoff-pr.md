@@ -100,7 +100,7 @@ It records missing or incomplete review evidence and any review warnings in
 the witness and prints them for the orchestrator. In fleet, pass
 `--fleet-dir <program>` to recover recorded review receipts and
 accepted visual findings. Supply only the evidence that has to be collected
-now. For an exception, ask the operator to reply `Approve <ticket> <check> <full head>: <reason>` and save the verbatim reply with `vibe-sessions.mjs gate-override --worktree <wt> --ticket <ticket> --check <check> --quote <reply>`. Copy it with attribution into the ticket.
+now. For an exception, use the inventory rule name and record `Approve <ticket> <check> <full head>: <reason>` verbatim via `vibe-sessions.mjs gate-override --worktree <wt> --ticket <ticket> --check <check> --quote <reply>`. Copy it into the ticket with attribution.
 For a follow-up on the session's open PR, the dated operator entry cited by
 `targetedTestsRuling` can explicitly state `Frozen render: not run`. Record
 `frozenRender` in the verifier evidence with `status: "not-run"`, the current

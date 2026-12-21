@@ -24,6 +24,7 @@ import { isDesktopE2eLane, isWebE2eLane, readRecords, witnessProblem } from "./p
 import { sourceGatePreflight } from "./source-gates.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { mergeExpectationProblem } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
 
 const { sessionBinding, ticketReference } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
@@ -70,7 +71,12 @@ function main(argv) {
   if (!values.title?.trim() || (values.base && !values.worktree)) throw new Error("Usage: pr-preflight.mjs --title <title> [--body-file <file>] [--worktree <dir> [--base <sha>]] [--pr <number>] [--max <72>]");
   const body = values["body-file"] ? readFileSync(values["body-file"], "utf8") : "";
   const sourceGates = values.worktree ? sourceGatePreflight(values.worktree) : {};
+  const expectationProblem = values.base && mergeExpectationProblem(values.worktree, {
+    baseRefOid: git(values.worktree, ["rev-parse", "--verify", "--end-of-options", `${values.base}^{commit}`]),
+    headRefOid: git(values.worktree, ["rev-parse", "--verify", "HEAD^{commit}"]),
+  });
   const problems = [
+    ...(expectationProblem ? [expectationProblem] : []),
     ...(sourceGates.warning ? [sourceGates.warning] : []),
     ...titleProblems(values.title, { pr: values.pr ?? null, max: Number(values.max ?? 72) }),
     ...claimProblems(body),
@@ -80,10 +86,11 @@ function main(argv) {
       ...prTreeClaimProblems(body, currentPrTreeFacts(values.worktree, values.base)),
       ...e2eClaimProblems(body, laneReceipts(values.worktree))] : []),
   ];
-  process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems, ...(sourceGates.result ? { sourceGates: sourceGates.result } : {}) })}\n`);
+  process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems, ...(expectationProblem ? { error: expectationProblem } : {}),
+    ...(sourceGates.result ? { sourceGates: sourceGates.result } : {}) })}\n`);
   if (problems.length) policyAdvisory({ code: "PR_CLAIMS_UNVERIFIED", worktree: values.worktree, found: problems.join('; '),
     suggest: "correct the title or cite current evidence for the pull request claims" });
-  return 0;
+  return expectationProblem ? 1 : 0;
 }
 
 if (isEntryPoint(import.meta.url)) {

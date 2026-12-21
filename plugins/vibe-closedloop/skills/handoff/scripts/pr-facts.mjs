@@ -47,6 +47,7 @@ import { changedTestLanes } from "../../../lib/handoff/scripts/changed-test-lane
 import { validationChange, validationDiff, ValidationChange } from "../../../lib/vibe/scripts/validation-diff.mjs";
 import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
 import { approvalClaimWarnings, expectationRulings } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
+import { nativeDesktopSpecRuns } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 
 const { withStableSource, validSourceIdentity, sameSource, sourceIdentity, committedSourceIdentity, committedFile } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -822,7 +823,8 @@ function e2eCarriedForCi(evidence, selection, spec, commit, rules, worktree = nu
  * a diff-rule required test or a spec the branch edits (`mustRun`) is never
  * left this way.
  */
-export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir, rulingId = null, mustRun = new Set(), extraSelectors = [], retiredDeletions = new Set(), changedTests = null) {
+export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir, rulingId = null, mustRun = new Set(), extraSelectors = [], retiredDeletions = new Set(), changedTests = null,
+  readNativeDesktop = nativeDesktopSpecRuns) {
   const inventory = runsFile?.targetedInventory;
   if (!inventory || typeof inventory !== "object") return ["targeted inventory of the final committed diff is missing"];
   const { entries: selection } = readTestSelection(runsFile, extraSelectors);
@@ -844,9 +846,16 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
   }
   problems.push(...repositoryLaneReportProblems(inventory.laneReport, worktree, commit));
   const laneMatches = Array.isArray(inventory.laneReport?.matches) ? inventory.laneReport.matches : [];
+  const desktopPrefix = rulingId && worktree ? prRules(worktree).desktopSpecs : null;
+  const desktopSpecs = desktopPrefix && Array.isArray(inventory.entries) ? inventory.entries
+    .filter(entry => entry?.kind === "e2e" && entry.path?.startsWith(desktopPrefix) && !retiredDeletions.has(entry.path))
+    .map(({ path }) => path) : [];
+  const desktopRan = desktopSpecs.length > 0 ? readNativeDesktop(worktree, commit) : new Set();
+  const targetedDesktopPassed = desktopSpecs.length > 0 && desktopSpecs.every(spec => desktopRan.has(spec));
   for (const lane of changedTests ? [] : laneMatches) {
     if (!lane?.name || !lane?.command) problems.push("each matching post-merge lane needs its repository name and exact command");
     else if (!(lane.mentionOnly === true && hasEvidenceText(lane.notRunReason))
+      && !(targetedDesktopPassed && lane.name === "desktop-e2e" && isDesktopE2eLane(lane.command))
       && !runs.some((run) => run?.lane === lane.name && run.command === lane.command && leftByRuling(run, rulingId, commit))
       && !runs.some((run) => run?.lane === lane.name && run.command === lane.command
         && (!impactKey || atHead(run) || run.laneKey === impactKey || recomputed?.allowedRuns?.some(record => isDeepStrictEqual(record, run)))

@@ -9,7 +9,8 @@ import { bindProviderInProcess } from "../../../skills/vibe/scripts/test-fixture
 import { mergeProblem } from "../../../hooks/merge-guard.mjs";
 import { recordWriterApprovalClaims } from "../../../hooks/questions-desk-stop.mjs";
 import { pushExpectationAdvice } from "../../../hooks/pre-tool-use.mjs";
-import { advisePushExpectations, approvalClaimWarnings, expectationRulings, pushExpectationEvidence, pushPullRequest, pushReviewEvidence, recordedExpectationLines, testExpectationEvidence } from "./test-expectation-evidence.mjs";
+import { ProviderBroken } from "../../vibe/scripts/provider.mjs";
+import { advisePushExpectations, approvalClaimWarnings, expectationRulings, mergeExpectationProblem, pushExpectationEvidence, pushPullRequest, pushReviewEvidence, recordedExpectationLines, testExpectationEvidence } from "./test-expectation-evidence.mjs";
 
 const file = "restore.integration.test.ts";
 test("handoff formats recorded criterion and ruling sources only for the exact changed expectations", () => {
@@ -203,6 +204,37 @@ test("a matcher chain and a Python assertion can change on a continuation line",
   assert.deepEqual(pushExpectationEvidence(dir, { base, head }).changes.map(({ path, line }) => [path, line]), [
     ["chain.test.mjs", 2], ["test_chain.py", 3],
   ]);
+});
+
+test("an expect failure message leaves the value and matcher intact", t => {
+  const { dir, put, commit } = fixture(t);
+  const testFile = "connector.test.ts";
+  const plain = 'expect(result.json.code).toBe("MCP_STARTUP_TIMEOUT");\n';
+  const withMessage = plain.replace("result.json.code)", "result.json.code, String(result.json.summary))");
+  put(testFile, plain);
+  const base = commit("Add the expected code");
+  put(testFile, withMessage);
+  const diagnostic = commit("Improve the diagnostic");
+  assert.deepEqual(pushExpectationEvidence(dir, { base, head: diagnostic }).changes, []);
+  for (const changed of [withMessage.replace("MCP_STARTUP_TIMEOUT", "MCP_READY"), withMessage.replace(".toBe(", ".toEqual(")]) {
+    put(testFile, changed);
+    const head = commit("Change the expectation");
+    assert.deepEqual(pushExpectationEvidence(dir, { base, head }).changes.map(row => row.kind), ["changed-expectation"]);
+  }
+});
+
+test("merge expectation failures distinguish missing commits from provider repairs", t => {
+  const { dir, put, commit, git } = fixture(t);
+  const base = git("rev-parse", "HEAD");
+  put(file, 'expect(result).toBe("ready");\n');
+  const head = commit("Change the assertion");
+  assert.match(mergeExpectationProblem(dir, { baseRefOid: "0".repeat(40), headRefOid: head }), /Fetch base .* and head/);
+  assert.throws(() => mergeExpectationProblem(dir, { baseRefOid: base, headRefOid: head }, {
+    remoteGit: (...args) => {
+      if (args[0] === "log") throw new ProviderBroken("the plugin version check ran without connection states", "example");
+      return git(...args);
+    },
+  }), /without connection states.*plugin-version\.mjs check --connection/);
 });
 
 test("ruling citations can use the date heading of a recorded human decision", () => {

@@ -67,6 +67,26 @@ export function readInventoryCache(gitDir, key) {
   return isDeepStrictEqual(entry?.key, key) ? entry.value : null;
 }
 
+/** Rule names from recent handoff inventories of this exact source and rules version. */
+export function inventoryBlockingRuleNames(gitDir, { head, diffSha256 }) {
+  const dir = path.join(gitDir, CACHE_DIR);
+  let files;
+  try { files = readdirSync(dir); }
+  catch (error) { if (error.code === "ENOENT") return []; throw error; }
+  const version = rulesVersion();
+  const names = new Set();
+  for (const file of files.filter(name => /^[a-f0-9]{64}\.json$/.test(name))) {
+    let entry;
+    try { entry = JSON.parse(readFileSync(path.join(dir, file), "utf8")); }
+    catch { continue; } // A pruned or damaged cache entry cannot supply a rule name.
+    const { key, value } = entry ?? {};
+    if (key?.head !== head || key.sourceDiff !== diffSha256 || key.rulesVersion !== version
+        || !["handoff", "pull-request"].includes(key.phase) || !Array.isArray(value?.diffRules?.blocking)) continue;
+    for (const finding of value.diffRules.blocking) if (/^[a-z][a-z0-9-]*$/.test(finding?.rule ?? "")) names.add(finding.rule);
+  }
+  return [...names].sort();
+}
+
 /** Store `value` under `key`, keeping the newest CACHE_ENTRIES entries. */
 export function writeInventoryCache(gitDir, key, value) {
   const dir = path.join(gitDir, CACHE_DIR);

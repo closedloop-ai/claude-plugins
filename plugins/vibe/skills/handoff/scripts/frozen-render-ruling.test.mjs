@@ -6,6 +6,7 @@ import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-eviden
 import { frozenInputs, frozenStoryIds } from "./frozen-render.mjs";
 import { bindProviderInProcess, git, runNode } from "../../vibe/scripts/test-fixtures.mjs";
 import { HERE, INVENTORY, SESSIONS, setup } from "./handoff-inventory-test-support.mjs";
+import { fixtureGateOverride } from "../../../lib/handoff/scripts/gate-override-test-fixture.mjs";
 
 test("ISS-14387 frozen render can be left not run on a scoped, ruled follow-up to an open PR", (t) => {
   const component = "packages/design-system/components/cell.tsx";
@@ -135,4 +136,66 @@ test("ISS-13900 handoff records a first intended frozen pixel change against its
   }
   writeFileSync(crop, "different diff bytes");
   assert.match(inventory(row).json.diffRules.frozenRenderDisposition.problem, /diff changed/);
+});
+
+test("a base-flake ruling applies only to named stories at this head with no increased failure rate", (t) => {
+  const component = "packages/design-system/components/controls.tsx";
+  const storyFile = "apps/storybook/stories/controls.stories.tsx";
+  const { root, home, worktree } = setup(t, "ruled-base-flakes", {
+    [component]: "export const Controls = () => 'old';\n",
+    [storyFile]: `import { Controls } from "../../../${component}";
+export default { title: "Composites/Controls", tags: ["v1.0"], component: Controls };
+export const Menu = {};
+export const Dialog = {};
+`,
+  }, { repoName: "paper-kite", remoteUrl: "https://github.com/paper-kite/studio.git" });
+  const command = (...args) => git(worktree, args, home).trim();
+  const base = command("rev-parse", "HEAD");
+  writeFileSync(path.join(worktree, component), "export const Controls = () => 'new';\n");
+  command("commit", "-qam", "Update the controls");
+  const commit = command("rev-parse", "HEAD");
+  const ticket = "ISS-81";
+  const [dialog, menu] = frozenStoryIds(worktree, base, [storyFile]).sort();
+  assert.equal(runNode(SESSIONS, ["touch", "--worktree", worktree, "--live-ticket", ticket], home).status, 0);
+  const prefix = `Approve ${ticket} frozen base flake ${commit}:`;
+  const { quote, transcript } = fixtureGateOverride(t, worktree, "frozen base flake", `${dialog} ${menu}`, { home, ticket, prefix });
+  const dialogOnly = `${prefix} ${dialog}`;
+  writeFileSync(transcript, readFileSync(transcript, "utf8") + JSON.stringify({
+    type: "event_msg", timestamp: new Date(Date.now() + 1000).toISOString(), payload: { type: "user_message", message: dialogOnly },
+  }) + "\n");
+  const baseFailure = { verdict: "FAIL", reason: "storyThrewException fired", failure: { type: "Error", message: "Expected the control to be visible" }, pixels: "blue" };
+  const headFailure = { ...baseFailure, pixels: "grey" };
+  const pass = { verdict: "PASS", reason: "storyFinished fired", pixels: "white" };
+  const story = (storyId, baseFailures, headFailures) => ({
+    storyId, outcome: "blocking", flakyPlayRenderLimit: 10,
+    renders: Object.fromEntries([
+      ["base", pass], ["head", headFailure],
+      ...Array.from({ length: 10 }, (_, n) => [`base-confirm-${n}`, n < baseFailures ? baseFailure : pass]),
+      ...Array.from({ length: 9 }, (_, n) => [`head-confirm-${n}`, n < headFailures - 1 ? headFailure : pass]),
+    ]),
+  });
+  const results = path.join(root, "results.json");
+  const entries = [story(dialog, 10, 7), story(menu, 9, 9)];
+  const runs = path.join(root, "runs.json");
+  const compare = ({ stories = [{ id: dialog }, { id: menu }], ruling = quote, head = commit, details = entries } = {}) => {
+    writeFileSync(results, JSON.stringify({ ok: false, base, head, storyFiles: 1, inputs: frozenInputs(worktree, base, [storyFile]),
+      blocking: details.map(({ storyId }) => ({ storyId })), details }));
+    writeFileSync(runs, JSON.stringify({ frozenRender: { status: "accepted-base-flake", ticket, base, commit, stories, ruling,
+      results: evidenceFingerprint(results) } }));
+    return runNode(INVENTORY, ["--worktree", worktree, "--phase", "pull-request", "--runs", runs, "--commit", commit], home).json.diffRules;
+  };
+  const accepted = compare();
+  assert.equal(accepted.blocking.some(({ rule }) => rule === "frozen-render"), false);
+  assert.deepEqual(accepted.frozenRenderDisposition.stories.map(({ baseFailures, headFailures }) => [baseFailures, headFailures]), [[10, 7], [9, 9]]);
+  const partial = compare({ stories: [{ id: dialog }], ruling: dialogOnly });
+  assert.deepEqual(partial.blocking.find(({ rule }) => rule === "frozen-render")?.remainingStories, [menu]);
+  for (const [candidate, message] of [
+    [{ head: base }, /current comparison/],
+    [{ ruling: dialogOnly }, /operator ruling naming these stories/],
+    [{ details: [entries[0], story(menu, 9, 10)] }, /fails more often/],
+  ]) {
+    const refused = compare(candidate);
+    assert.equal(refused.blocking.some(({ rule }) => rule === "frozen-render"), true);
+    assert.match(refused.frozenRenderDisposition.problem, message);
+  }
 });

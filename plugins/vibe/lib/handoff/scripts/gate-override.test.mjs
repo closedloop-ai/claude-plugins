@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { sessionGateOverride, sessionGateOverrides } from "./gate-override.mjs";
+import { fixtureGateOverride } from "./gate-override-test-fixture.mjs";
+import * as override from "./gate-override.mjs";
+import { sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
+import { rulesVersion, writeInventoryCache } from "../../../skills/handoff/scripts/inventory-cache.mjs";
+import { runNode } from "../../../skills/vibe/scripts/test-fixtures.mjs";
+import { fileURLToPath } from "node:url";
+
+const { sessionGateOverride, sessionGateOverrides } = override;
 
 test("each approved ticket's exception for a check and head is returned, and only verified member tickets count", (t) => {
   const wt = mkdtempSync(path.join(tmpdir(), "gate-overrides-"));
@@ -29,4 +36,38 @@ test("a folder outside a git checkout has no session record, so nothing is excep
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   assert.deepEqual(sessionGateOverrides(dir, undefined, "unit review", { program: "program", verifyReply: () => true }), []);
   assert.equal(sessionGateOverride(dir, undefined, "unit review"), null);
+});
+
+test("the session command accepts a reported frozen rule without clearing a sibling or later head", (t) => {
+  const worktree = mkdtempSync(path.join(tmpdir(), "gate-rule-"));
+  t.after(() => rmSync(worktree, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q");
+  git("-c", "user.email=teal@example.test", "-c", "user.name=Teal", "commit", "--allow-empty", "-qm", "seed");
+  const source = sourceIdentity(worktree);
+  const { home, quote, file } = fixtureGateOverride(t, worktree, "frozen-render", "The menu play is already flaky.");
+  const { gateOverrides: _candidate, ...session } = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify(session));
+  const findings = [{ rule: "frozen-render" }, { rule: "shared-path" }];
+  writeInventoryCache(path.dirname(file), { head: source.head, sourceDiff: source.diffSha256, rulesVersion: rulesVersion(), phase: "handoff" },
+    { diffRules: { blocking: findings } });
+  const cli = fileURLToPath(new URL("../../../skills/vibe/scripts/vibe-sessions.mjs", import.meta.url));
+  const call = (check) => runNode(cli, ["gate-override", "--worktree", worktree, "--ticket", "#12", "--check", check, "--quote", quote], home);
+  const unknown = call("missing-rule");
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.json.error, /Accepted checks: .*handoff gate.*Rule-specific routes: frozen-render, shared-path/);
+  assert.deepEqual(call("frozen-render").json, { ok: true, recorded: true });
+  const savedHome = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    const { blocked, overridden } = override.applyInventoryRuleOverrides(worktree, source, findings);
+    assert.deepEqual(blocked, [findings[1]]);
+    assert.equal(overridden[0]?.rule, "frozen-render");
+    assert.equal(overridden[0]?.override.quote, quote);
+    git("-c", "user.email=teal@example.test", "-c", "user.name=Teal", "commit", "--allow-empty", "-qm", "later");
+    assert.deepEqual(override.applyInventoryRuleOverrides(worktree, sourceIdentity(worktree), findings).blocked, findings);
+  } finally {
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+  }
 });

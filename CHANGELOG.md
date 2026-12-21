@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.212
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.212 is about 8 words shorter than v1.1.210. The count excludes the generated edition.
+
+#### Fixed
+
+- Honor exact finding rejections and rule-specific approvals at handoff. Credit attested Desktop specs under a targeted-tests ruling.
+- Keep handoff procedure out of pull request bodies. Require expectation sources at PR preflight, ignore edits to assertion diagnostics, and identify provider repairs during merge.
+- Retry known flaky base plays for matching pixels, record accepted base flakes per story, and scope global token and theme inputs to the Storybook layout.
+
 ### vibe v1.1.210
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.210 has the same instruction word count as v1.1.208. The count excludes the generated edition.

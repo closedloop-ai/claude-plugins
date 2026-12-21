@@ -322,6 +322,21 @@ test("each explicit global input and a lockfile-only diff select every frozen st
   assert.equal(unrelated.blocking.some((entry) => entry.rule === "frozen-render"), false);
 });
 
+test("global token and theme inputs are selected by the Storybook layout", (t) => {
+  const server = "apps/api/auth/token-queries.ts";
+  const tokens = "packages/design-system/tokens/palette.json";
+  const base = {
+    "apps/storybook/stories/note.stories.tsx": 'export default { title: "Composites v1.0/Note" };\nexport const Default = {};\n',
+    "apps/storybook/stories/pad.stories.tsx": 'export default { title: "Composites v1.0/Pad" };\nexport const Default = {};\n',
+    [server]: "export const version = 1;\n",
+    [tokens]: '{"color":"red"}\n',
+  };
+  const affected = (file, content) => run(t, { base, head: { [file]: content } })
+    .blocking.filter((finding) => finding.rule === "frozen-render");
+  assert.deepEqual(affected(server, "export const version = 2;\n"), []);
+  assert.match(affected(tokens, '{"color":"blue"}\n')[0]?.problem, /2 frozen v1\.0 story files/);
+});
+
 test("AC-49 the writer quick gate finds frozen stories from the base scheme when no predicate is passed", (t) => {
   const first = "apps/storybook/stories/first.stories.tsx";
   const componentCss = "packages/design-system/components/first.css";

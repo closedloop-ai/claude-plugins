@@ -561,6 +561,32 @@ function tierACarry(commit) {
   return { web, desktop, specs, capability, runs, evidence, changed: specs.map((path) => ({ path, status: "M" })) };
 }
 
+test("a targeted-tests ruling credits attested Desktop specs without a second CI lane run", (t) => {
+  const fixture = makeHome("ruled-native-desktop-");
+  t.after(fixture.cleanup);
+  const worktree = sessionCheckout(fixture, "https://github.com/teal-loom/workbench.git");
+  git(worktree, ["commit", "--allow-empty", "-qm", "seed"], fixture.home);
+  const commit = git(worktree, ["rev-parse", "HEAD"], fixture.home);
+  const specs = ["apps/desktop/test/e2e/thread.spec.ts", "apps/desktop/test/e2e/shuttle.spec.ts"];
+  const command = "pnpm --dir apps/desktop test:e2e";
+  const entries = specs.map(path => ({ kind: "e2e", path, cases: ["loads the workspace"], command: `${command} ${path}` }));
+  const evidence = {
+    testSelection: [],
+    targetedInventory: { actor: "read-only", source: "final-committed-diff", commit, entries,
+      laneReport: { command: "pnpm test:lanes", matches: [{ name: "desktop-e2e", command }] } },
+    testRuns: entries.map(entry => ({ ...entry, status: "passed", commit })),
+    rerunCycles: [],
+  };
+  const check = (ruling, verifiedSpecs) => targetedEvidenceProblems(evidence, commit, worktree, undefined, ruling, undefined, undefined, undefined, null,
+    (_worktree, at) => {
+      assert.equal(at, commit);
+      return new Set(verifiedSpecs);
+    }).filter(problem => problem.startsWith("lane desktop-e2e:"));
+  assert.deepEqual(check("R-TARGETED-TESTS", specs), []);
+  assert.match(check(null, specs).join("\n"), /no passing run of its lane command/);
+  assert.match(check("R-TARGETED-TESTS", specs.slice(1)).join("\n"), /no passing run of its lane command/);
+});
+
 test("Tier A Docker can be ready while five selected specs lack required identity or displayless execution", () => {
   const commit = "f".repeat(40);
   const { web, desktop, specs, capability, runs, evidence, changed } = tierACarry(commit);
