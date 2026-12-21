@@ -22,8 +22,8 @@
 // every member is expected IN_PROGRESS, and one at IN_REVIEW or DONE prints
 // `UNIT-UNREVIEWED <slug> <status>`; move it back.
 //
-// `--at report` with FLEET_TRIM_STATUS_AUDIT=1 (off by default) prints
-// `status audit: skipped at report` and exits 0 without reading the snapshot, so the
+// `--at report` with FLEET_TRIM_STATUS_AUDIT=1 (off by default) still prints progress.
+// It skips the child audit without reading the audit snapshot, so the
 // audit runs at assignments and merges only. Without the variable, or at any other
 // point, it audits as before.
 //
@@ -61,11 +61,13 @@
 import { trackerArtifacts } from "../../../lib/vibe/scripts/tracker-artifacts.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { ticketProblems } from "../../handoff/scripts/executed-check.mjs";
 import { readOperatorRuling, rulingNamesScope, sequencingRequirements } from "../../handoff/scripts/rulings-check.mjs";
 import { readBoard } from "./ticket-units.mjs";
+import { commitCheckpoint, progressReport } from "./progress-report.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 const { writeAtomic } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
@@ -201,7 +203,7 @@ const identity = value => typeof value === "string" && /^[\w.-]+$/.test(value);
 const SCOPE_CACHE = "program-tracker-snapshot.json";
 
 export function programScope(input) {
-  const { namespace, operatorId, repositories, tickets, roots, zone = "UTC" } = input ?? {};
+  const { namespace, operatorId, repositories, tickets, roots, zone = "America/Chicago" } = input ?? {};
   if (!identity(namespace) || !identity(operatorId) || !Array.isArray(repositories) || !repositories.length
     || !repositories.every(repository) || !Array.isArray(tickets) || !tickets.every(identity)
     || !Array.isArray(roots) || !roots.every(identity) || (!roots.length && !tickets.length)) {
@@ -211,6 +213,15 @@ export function programScope(input) {
   const sorted = values => [...new Set(values)].sort();
   return { namespace, operatorId, repositories: sorted(repositories.map(repo => repo.toLowerCase())),
     tickets: sorted(tickets), roots: sorted(roots), zone };
+}
+
+/** Use the same history and checkpoint for worker passes and reports of this exact scope. */
+export function progressFiles(dir, scope) {
+  const version = createHash("sha256").update(JSON.stringify(programScope(scope))).digest("hex");
+  return {
+    snapshotFile: path.join(dir, `progress-snapshots-${version}.json`),
+    checkpointFile: path.join(dir, `progress-checkpoint-${version}.json`),
+  };
 }
 
 /** Read every page, including an explicit end, before trusting any membership or blocker. */
@@ -421,16 +432,31 @@ function sequencingFindings(snapshot) {
   ];
 }
 
-function main(argv) {
+async function main(argv) {
   const { values } = parseArgs({ args: argv, options: { snapshot: { type: "string" }, at: { type: "string" }, board: { type: "string" } } });
   if (!values.snapshot) {
     throw new Error("Usage: status-audit.mjs --snapshot <snapshot.json> [--at assignment|merge|report]");
   }
-  if (skipsAudit(values.at)) {
-    process.stdout.write("status audit: skipped at report\n");
-    return 0;
-  }
-  const board = values.board ? readBoard(resolveWorkDir(values.board).dir) : { units: {}, writers: {} };
+  const skipped = skipsAudit(values.at);
+  const dir = values.board ? resolveWorkDir(values.board).dir : null;
+  const board = dir ? readBoard(dir) : { units: {}, writers: {} };
+  const report = values.at === AuditPoint.Report;
+  const files = report && board.scope ? progressFiles(dir, board.scope) : null;
+  const progress = files ? progressReport({ ...files, now: Date.now(), timeZone: programScope(board.scope).zone }) : null;
+  const output = [];
+  if (report) output.push(progress?.line ?? "Progress unavailable: program scope is required (pass --board)");
+  if (skipped) output.push("status audit: skipped at report");
+  else output.push(...auditLines(values, board));
+  // The checkpoint covers an emitted report, including one with an unavailable progress line.
+  await new Promise((resolve, reject) => {
+    process.stdout.write(output.join("\n") + "\n", error => error ? reject(error) : resolve());
+  });
+  if (files) commitCheckpoint(files.checkpointFile, progress.candidate);
+  return 0;
+}
+
+function auditLines(values, board) {
+  const output = [];
   const reviewProblem = values.board ? (name, unit) => unitReviewProblem(values.board, name, unit) : () => null;
   const snapshot = readStatusSnapshot(values.snapshot);
   if (!snapshot) throw new Error("The tracker status snapshot is missing");
@@ -450,18 +476,18 @@ function main(argv) {
     "SEQUENCING-UNRESOLVED": (finding) => `SEQUENCING-UNRESOLVED ${finding.reference}: cannot resolve the recorded ruling "${finding.ruling.slice(0, 160)}" to ticket dependencies`,
     "SEQUENCING-BLOCKS-MISSING": (finding) => `SEQUENCING-BLOCKS-MISSING ${finding.blocker} blocks ${finding.blocked}: the recorded sequencing ruling has no matching BLOCKS link`,
   };
-  for (const finding of findings) process.stdout.write(`${lines[finding.kind](finding)}\n`);
-  for (const entry of outOfScope) process.stdout.write(`OUT-OF-SCOPE ${entry.slug}: ${entry.reason}\n`);
+  for (const finding of findings) output.push(lines[finding.kind](finding));
+  for (const entry of outOfScope) output.push(`OUT-OF-SCOPE ${entry.slug}: ${entry.reason}`);
   const count = (kind) => findings.filter((finding) => finding.kind === kind).length;
-  process.stdout.write(`status audit: ${children} children, ${count("MISMATCH")} mismatched, ${count("UNOWNED")} unowned, ${count("UNREAD") + count("UNCHECKED") + count("UNREAD-MEMBER") + count("UNIT-PR-UNREAD") + count("UNIT-UNREVIEWED")} unchecked, ${count("UNSCOPED")} unscoped, ${count("PLAN-OPEN")} open plans, ${count("ABSORBED-OPEN")} absorbed open\n`);
+  output.push(`status audit: ${children} children, ${count("MISMATCH")} mismatched, ${count("UNOWNED")} unowned, ${count("UNREAD") + count("UNCHECKED") + count("UNREAD-MEMBER") + count("UNIT-PR-UNREAD") + count("UNIT-UNREVIEWED")} unchecked, ${count("UNSCOPED")} unscoped, ${count("PLAN-OPEN")} open plans, ${count("ABSORBED-OPEN")} absorbed open`);
   if (findings.length) policyAdvisory({ code: "TICKET_STATUS_UNVERIFIED", found: findings.map(({ kind, slug }) => `${kind} ${slug}`).join(", "),
     suggest: "check the reported ticket status and evidence against the merged work" });
-  return 0;
+  return output;
 }
 
 if (isEntryPoint(import.meta.url)) {
   try {
-    process.exitCode = main(process.argv.slice(2));
+    process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
     process.exitCode = failScript(error, 2);
   }

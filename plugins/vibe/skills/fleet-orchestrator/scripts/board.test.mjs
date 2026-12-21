@@ -37,6 +37,34 @@ const tempDir = (t, { initializedRulings = false } = {}) => {
   return program;
 };
 const run = (args, env = {}) => spawnSync(process.execPath, [path.join(HERE, 'board.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
+test('PR decisions reach the worker check and clear on verified terminal state', t => {
+  const dir = tempDir(t);
+  const pull = ['--repo', 'flock/nest', '--pr', '42'];
+  const identity = [dir, 'park-pr', ...pull, '--now', '2026-12-01T09:00:00Z', '--id', 'ship'];
+  const attention = path.join(dir, 'attention.md');
+  writeFileSync(attention, 'Check the release notes.\n');
+  const parked = run([...identity, '--text', 'Ship today?', '--recommendation', 'Wait for the checks', '--blocked', 'Release']);
+  assert.equal(parked.status, 0, parked.stderr);
+  assert.match(readFileSync(attention, 'utf8'), /Ship today\?[\s\S]*Recommendation: Wait for the checks[\s\S]*Unverified legacy notes[\s\S]*Check the release notes/);
+  const check = () => spawnSync(process.execPath, [path.join(HERE, 'worker-check.mjs'), 'run', dir,
+    '--now', '2026-12-01T09:30:00Z'], { encoding: 'utf8' }).stdout;
+  assert.match(check(), /^PARKED-PR .* ship age=30m: Ship today\?$/m);
+  const gh = path.join(dir, 'gh-decision');
+  const verify = url => {
+    writeFileSync(gh, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ number: 42, url, state: 'CLOSED' })}'\n`, { mode: 0o700 });
+    return run([dir, 'close-pr-decisions', ...pull], { BOARD_GH: gh });
+  };
+  assert.notEqual(verify('https://github.com/flock/tree/pull/42').status, 0);
+  assert.match(check(), /PARKED-PR/);
+  const terminal = verify('https://github.com/flock/nest/pull/42');
+  assert.equal(terminal.status, 0, terminal.stderr);
+  assert.doesNotMatch(check(), /PARKED-PR/);
+  assert.doesNotMatch(readFileSync(attention, 'utf8'), /Ship today/);
+  assert.match(readFileSync(attention, 'utf8'), /Check the release notes/);
+  writeFileSync(path.join(dir, 'pr-decisions.json'), '{');
+  assert.match(check(), /^PARKED-PR-READ-FAILED /m);
+});
+
 test('lower-ranked assignments forward the warning and persist a reason under the board lock', t => {
   const dir = tempDir(t);
   const ruling = '- Ruling 2026-12-01 (operator message): "Work the assigned backlog before new work"';

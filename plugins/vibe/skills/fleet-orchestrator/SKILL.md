@@ -253,6 +253,7 @@ Use the same brief with `fleet.sh <program> cloud session turn <writer> --runtim
 - Cloud work goes through `cloud-worker.mjs` (Claude Code routines), never an `isolation: remote` Agent, which can run locally; every cloud report states the host, repository and commit it ran on.
 - For pre-PR batches use `cloud-worker.mjs validate --request <file>`: pushed commit, worktree, branch, provider, model, and `batch: {tree, base: {release, commit}, tests, sourceReaders, reverts: [{file, test}], edition: "verify"}`. Use `edition: "prepare"` to return a generated patch. Apply its checked bytes, commit, then validate the final tree. The receipt has per-file outcomes, reverts and instruction words.
 - `node scripts/dispatch-route.mjs --manifest <triage manifest>` defaults mechanical work to Codex and accepts fresh usage readings. Set `FLEET_CLASS_ROUTING=0` to choose manually. `dispatch-budget.mjs` (`FLEET_BUDGET_GUIDANCE=1`) reports the budget; `slot heavy` enforces capacity.
+- On `EXPERIMENT-BUDGET`, use `fleet-run-record.mjs` to record the attempt's `verdict` or a `replan` to park or continue with a tradeoff.
 
 ## Lessons loop
 
@@ -271,7 +272,7 @@ Hard rule: a ticket, PR body, comment, reply or other artifact for people never 
 - Surface each new problem once, immediately and briefly. Before approving a rerun, read the failed run's kept session or trace and current code; rerun only when they cannot answer it. Do not relay an idle or turn-end notification that adds no fact.
 - For a remaining-work answer, use the [Remaining work report](./references/templates.md#remaining-work-report). Give a duration or ETA only when you are at least 90% confident and can cite comparable earlier timed runs with timestamps, logs or receipts. Otherwise write "unknown" for the estimate. State how many runs are still queued or running and name their actual dependencies. Base any supported readiness estimate on the longest dependent path. Update a supported ETA when new evidence shows a delay of more than 30 minutes.
 - Before reporting a count or an "only" claim, require a complete zero-exit command; otherwise call it partial. Principle 2 covers your findings too.
-- When the operator steps away (vibe's `away-protocol` hook puts this checklist in context on "brb", "stepping away" and the like, and the return checklist on "I'm back"), keep `<orchDir>/attention.md` current (decision needed, recommendation, what is blocked), keep reading idle writers' last messages, and lead with that list on return.
+- While the operator is away, use `board.mjs <orchDir> park-pr --repo <repo> --pr <n> --id <decision> --text <question>` with `--recommendation` and `--blocked` to update `attention.md`. Record answers with `answer-pr`, the same key, `--text` and `--ruling-source`. Lead with the generated page on return.
 - Put every finding the operator reviews on one page using the stable `D`, `X`, `N`, `S` and `R` IDs in the [operator review template](./references/templates.md#operator-review-page); never restart numbering across audits.
 - The final report lists, per PRD, which flags must be on to see each change.
 - Before a PRD is marked executed, `node ../handoff/scripts/executed-check.mjs --kind prd --file <PRD text> --last-merge <time> --children <its PRODUCES children read now>` must pass; report open children instead.

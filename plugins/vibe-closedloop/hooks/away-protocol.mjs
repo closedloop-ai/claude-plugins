@@ -10,9 +10,9 @@ const BACK = /(?:^|[.!?]\s*)(?:i'?m back|i am back|back now|back again|ok(?:ay)?
 
 export const AWAY_CHECKLIST = [
   "The operator is stepping away. If you orchestrate a fleet (fleet-orchestrator), run the away protocol now, before anything else:",
-  "1. Write <orchDir>/attention.md: each decision needed with your recommendation, and what is blocked.",
+  "1. Record each PR decision with board.mjs <orchDir> park-pr and include the recommendation and what is blocked. The board updates attention.md.",
   "2. Keep the watcher armed (watcher.mjs prints `watcher ok`) and start a recurring schedule every 20 to 30 minutes (loop or cron) that reads every teammate message, answers or applies defaults, and runs `board.mjs <orchDir> status`.",
-  "3. Keep reading idle writers' last messages and keep attention.md current until they return.",
+  "3. Keep reading idle writers' last messages and record new decisions until the operator returns.",
 ].join("\n");
 
 export const BACK_CHECKLIST = [

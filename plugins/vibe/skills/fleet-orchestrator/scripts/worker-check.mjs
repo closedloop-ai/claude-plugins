@@ -58,7 +58,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { slotHolders, within } from "./turn-end-check.mjs";
 import { worktreeState } from "./board-view.mjs";
 import { readBoard } from "./board.mjs";
-import { refreshProgramQueue, trackerFixture } from "./status-audit.mjs";
+import { progressFiles, refreshProgramQueue, trackerFixture } from "./status-audit.mjs";
+import { recordSnapshot } from "./progress-report.mjs";
+import { parkedFindings } from "./pr-decisions.mjs";
+import { budgetFindings } from "../../../lib/fleet-orchestrator/scripts/run-ledger.mjs";
 import { observeStaffing } from "./board-staffing.mjs";
 import { leadWorkerFindings, liveLeadThreads } from "./lead-worker-advisory.mjs";
 import { remoteWriterRead } from "./writer-retirement.mjs";
@@ -75,7 +78,7 @@ const { processStartStatus, readProcessStart } = await vibeCore("shared/process-
 const { exclusiveReservation, EXCLUSIVE_RESERVATION, machineSlotLockDir } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
 const { acquire, release } = await vibeCore("lib/vibe/scripts/e2e-lock.mjs");
 const { uncheckedLaunches } = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
-const { read: readHelpers } = await vibeCore("lib/fleet-orchestrator/scripts/helpers.mjs");
+const { acquireLedgerLock, read: readHelpers } = await vibeCore("lib/fleet-orchestrator/scripts/helpers.mjs");
 
 export const ETA_DRIFT_MINUTES = 30;
 export const DEFAULT_FIX_CAP = 10;
@@ -387,6 +390,28 @@ function slotQueues(orchDir) {
   return { waiters, errors };
 }
 
+/** Serialize each observation and its snapshot so a direct run can overlap the worker loop. */
+async function observeProgram(orchDir, board, tracker, now) {
+  const release = await acquireLedgerLock(orchDir, { file: "progress-snapshots.lock" });
+  try {
+    const queue = await refreshProgramQueue(orchDir, board, { reader: tracker, now });
+    if (queue.complete) {
+      try {
+        // The queue has one entry per repository. Progress counts the tracker ticket once.
+        const bySlug = new Map(queue.tickets.filter(ticket => !ticket.excluded).map(ticket => [ticket.slug, {
+          slug: ticket.slug, status: ticket.status, assignedToOperator: ticket.assigneeId === board.scope.operatorId,
+        }]));
+        recordSnapshot(progressFiles(orchDir, board.scope).snapshotFile, { tickets: [...bySlug.values()], now });
+      } catch (failure) {
+        queue.diagnostics.push(`PROGRESS-SNAPSHOT-FAILED ${oneLine(failure)}`);
+      }
+    }
+    return queue;
+  } finally {
+    release();
+  }
+}
+
 /** One pass over `orchDir`: findings, heartbeat and event file. Returns the findings. */
 export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waiters, passes = 1, problem = null,
   tracker, readRemoteSlots = remoteHeavyHolders } = {}) {
@@ -412,10 +437,20 @@ export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waite
     holders ??= slotHolders();
     findings = workerCheckFindings({ board, state: sampledState, now, intervalSeconds, cap, days, holders,
       remoteHolders: remoteSlots?.holders, waiters: queues.waiters, remote: (row) => remoteWorktree(host, row) });
+    try {
+      findings.push(...parkedFindings(orchDir, { now, ageMinutes: board.parkedMinutes }));
+    } catch (failure) {
+      findings.push(`PARKED-PR-READ-FAILED ${oneLine(failure)}`);
+    }
+    try {
+      findings.push(...budgetFindings(orchDir, now));
+    } catch (failure) {
+      findings.push(`EXPERIMENT-BUDGET-READ-FAILED ${oneLine(failure)}`);
+    }
     if (board.scope || board.priority || existsSync(path.join(orchDir, "status-audit.json"))) {
       const rulingFile = path.join(orchDir, "rulings.md");
       const rulings = existsSync(rulingFile) ? readFileSync(rulingFile, "utf8") : "";
-      const queue = await refreshProgramQueue(orchDir, { ...board, rulings }, { reader: tracker, now });
+      const queue = await observeProgram(orchDir, { ...board, rulings }, tracker, now);
       findings.push(...queue.diagnostics);
       if (queue.complete) {
         const staffing = observeStaffing(orchDir, board, queue.tickets, { holders, remoteHolders: remoteSlots?.holders });
@@ -584,7 +619,7 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
       try {
         const result = await runWorkerCheck(programDir, { now: clock(), passes: count, problem });
         error = result.error;
-        for (const line of result.findings.filter(line => /^(?:IDLE-BACKLOG|TRACKER-READ-FAILED) /.test(line))) {
+        for (const line of result.findings.filter(line => /^(?:IDLE-BACKLOG|TRACKER-READ-FAILED|PROGRESS-SNAPSHOT-FAILED|PARKED-PR(?:-READ-FAILED)?|EXPERIMENT-BUDGET(?:-READ-FAILED)?) /.test(line))) {
           process.stdout.write(`${new Date(clock()).toISOString()} ${line}\n`);
         }
       } catch (failure) {

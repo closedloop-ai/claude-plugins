@@ -134,7 +134,7 @@ def test_program_rulings_attention_budget_and_stable_findings_are_wired() -> Non
     assert "Program rulings: read <orchDir>/rulings.md" in templates
     assert "D###" in templates and "R###" in templates
     assert "reports high Claude usage" in skill
-    assert "keep `<orchDir>/attention.md` current" in skill
+    assert "park-pr" in skill and "to update `attention.md`" in skill
     assert "review-page-check.mjs <orchDir>/review.md" in skill
     assert "rulings-check.mjs --program" in skill
 

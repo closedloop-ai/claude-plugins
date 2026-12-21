@@ -46,7 +46,7 @@ Related tickets go to one writer, one branch and one PR; each keeps its own crit
 <!-- end: units -->
 
 <!-- block: status-sweep -->
-- Refresh `status-audit.json` for assignments, merges and reports. Include scoped status, writer, PRs, merged or DONE bodies, plans and absorbing umbrella. Run `status-audit.mjs --snapshot <file> --at assignment|merge|report` and reconcile findings or record sourced exclusions. Configure the board scope with exact operator, repository, issue and requirements IDs. Worker checks page lineage and inbound blockers independently of the priority order.
+- Refresh `status-audit.json` for assignments, merges and reports. Include scoped status, writer, PRs, merged or DONE bodies, plans and absorbing umbrella. Run `status-audit.mjs --board <orchDir> --snapshot <file> --at assignment|merge|report` and reconcile findings or record sourced exclusions. Reports lead with progress observed by worker checks, including in trim mode. Configure exact operator, repository, issue and requirements IDs. Worker checks page lineage and inbound blockers independently of priority.
 <!-- end: status-sweep -->
 
 <!-- block: ruling-renderers -->
