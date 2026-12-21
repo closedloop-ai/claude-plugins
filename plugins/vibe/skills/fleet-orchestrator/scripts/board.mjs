@@ -9,6 +9,7 @@
 //        board.mjs <orchDir> writer <name> --tickets <a,b> --separate-reason='<quoted ruling line>'
 //        board.mjs <orchDir> writer <name> --retired --pr <its terminal PR>
 //        board.mjs <orchDir> writer <name> --scope-locked <operator words> --ruling-source <citation>
+//        board.mjs <orchDir> move <writer> [--worktree <path>] [--runtime codex|claude] [--where local|remote|cloud]
 //        board.mjs <orchDir> retire <writer> --reason <merged or otherwise terminal reason>
 //        board.mjs <orchDir> placement <ticket> --evidence <file> | --keep-local <the operator's reason>
 //        board.mjs <orchDir> deliver <item> --to <a,b> [--kind ruling|checkpoint|note|scope] [--reference <file>] [--text <change>] [--head <sha>]
@@ -182,6 +183,14 @@ function write(orchDir, board, line, at) {
 
 function list(text) {
   return (text ?? "").split(",").map((part) => part.trim()).filter(Boolean);
+}
+
+/** Normalize the board coordinates shared by writer registration and moves. */
+function writerLocation({ runtime, where, worktree }) {
+  if (runtime !== undefined && !RUNTIMES.has(runtime)) throw new Error("--runtime must be codex or claude.");
+  if (where !== undefined && !["local", "remote", "cloud"].includes(where)) throw new Error("--where must be local, remote or cloud.");
+  if (worktree !== undefined && !worktree.trim()) throw new Error("--worktree needs a nonempty value");
+  return { runtime, where, worktree: worktree === undefined ? undefined : path.resolve(worktree) };
 }
 
 /** Read the verified GitHub state for exactly the repository and PR on the writer row. */
@@ -383,7 +392,7 @@ function noHeadRows(board) {
     .map(([name]) => `NO-HEAD ${name}: remote worktree history is checked on its owning machine`);
 }
 
-const ACTIONS = ["writer", "retire", "placement", "deliver", "told", "duty", "unit", "question", "answered", "ack", "pending", "hold-pr", "merge-list-add", "status", "watch-lines", "watch-exclusions"];
+const ACTIONS = ["writer", "move", "retire", "placement", "deliver", "told", "duty", "unit", "question", "answered", "ack", "pending", "hold-pr", "merge-list-add", "status", "watch-lines", "watch-exclusions"];
 
 /** A scope delivery's acknowledgements and each recipient's worktree head when it was sent; refuses a recipient status cannot watch. */
 function scopeBase(board, to, values, previous) {
@@ -948,6 +957,29 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     process.stdout.write(`PLACEMENT ${name} ${decision.placement}: ${decision.reason}\n`);
     return 0;
   }
+  if (action === "move") {
+    const locationFields = ["runtime", "where", "worktree"];
+    if (recipient !== undefined || !locationFields.some(field => values[field] !== undefined)
+      || Object.keys(values).some(field => ![...locationFields, "now"].includes(field))) {
+      throw new Error("move needs a writer and at least one of --worktree, --runtime or --where");
+    }
+    if (!Object.hasOwn(board.writers, name)) throw new Error(`no board writer ${name} is recorded`);
+    const row = board.writers[name];
+    if (row.retiredAt) throw new Error(`writer ${name} is retired`);
+    const changes = Object.entries(writerLocation(values)).filter(([key, value]) => value !== undefined && value !== row[key]);
+    if (!changes.length) return 0;
+    const moved = { ...row, ...Object.fromEntries(changes), updatedAt: at };
+    // A different checkout needs new source evidence. The PR and its merge controls still belong to the assignment.
+    if (changes.some(([key]) => key === "worktree" || key === "where")) {
+      const repo = row.repo ?? localWriterRepository(row);
+      if (repo) moved.repo = repo;
+      for (const key of ["branch", "head", "headAt", "ready", "readyHeads", "visualQa", "trustedBase"]) delete moved[key];
+    }
+    board.writers[name] = moved;
+    const route = changes.map(([key, value]) => `${key} ${row[key] ?? "unset"} -> ${value}`).join(", ");
+    write(orchDir, board, `${name}: moved (${route})`, at);
+    return 0;
+  }
   if (action === "retire") {
     const row = board.writers[name];
     if (!row) throw new Error(`no board writer ${name} is recorded`);
@@ -971,7 +1003,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     return 0;
   }
   if (action === "writer") {
-    for (const field of ["pr", "repo", "branch", "worktree"]) {
+    for (const field of ["pr", "repo", "branch"]) {
       if (values[field] !== undefined && !values[field].trim()) throw new Error(`--${field} needs a nonempty value`);
     }
     if (values.retired) {
@@ -984,12 +1016,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       }
       return 0;
     }
-    if (values.runtime !== undefined && !RUNTIMES.has(values.runtime)) {
-      throw new Error("--runtime must be codex or claude.");
-    }
-    if (values.where !== undefined && !['local', 'remote', 'cloud'].includes(values.where)) {
-      throw new Error('--where must be local, remote or cloud.');
-    }
+    const { runtime, where, worktree } = writerLocation(values);
     const shapeProblem = board.writers[name] ? null : writerShapeProblem(programShape(orchDir), Object.keys(board.writers));
     if (shapeProblem) throw new Error(shapeProblem);
     const isNew = !board.writers[name];
@@ -1018,7 +1045,6 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       const problem = writerPlacementProblem(board.placements, name, needsPlacement, placementContext);
       if (problem) placementAdvisory(orchDir, problem);
     }
-    const worktree = values.worktree === undefined ? undefined : path.resolve(values.worktree);
     let branch = values.branch;
     const localTree = worktree ?? row.worktree;
     const repo = values.repo ?? row.repo ?? localWriterRepository({ where: values.where ?? row.where, worktree: localTree });
@@ -1054,7 +1080,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
       scopeTickets: [...(row.tickets ?? []), ...taking], repo, changes }, values, at);
     adviseAssignmentStatus(orchDir, [...new Set([...named, ...taking])]);
     const update = Object.fromEntries(Object.entries({ pr: values.pr, repo: values.repo, branch: branch === row.branch ? undefined : branch,
-      head: values.head, ready: values.ready, status: values.status, runtime: values.runtime, worktree, where: values.where })
+      head: values.head, ready: values.ready, status: values.status, runtime, worktree, where })
       .filter(([, value]) => value !== undefined));
     if (named.length > 0 || ticket) update.tickets = [...new Set([...(row.tickets ?? []), ...named, ...(ticket ? [ticket] : [])])];
     if (values["scope-locked"] !== undefined) {

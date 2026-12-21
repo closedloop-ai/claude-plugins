@@ -61,7 +61,7 @@ function reloadServer(f, { hasTurn = true } = {}) {
     'thread/turns/list': () => ({ data: turnId ? [{ id: turnId, status }] : [] }),
     'thread/items/list': params => {
       assert.equal(params.threadId, 'T1');
-      return { data: (items.get(params.turnId) ?? []).map(item => ({ item })) };
+      return { data: (items.get(params.turnId) ?? []).toReversed().map(item => ({ item })) };
     },
     'thread/resume': {},
     'thread/archive': {}, 'thread/unarchive': {},
@@ -247,7 +247,7 @@ function realShapedReload(server) {
     if (method === 'thread/turns/list') return { ...result, data: result.data.map(turn => ({ ...turn, items: [], itemsView: 'notLoaded' })), nextCursor: null, backwardsCursor: null };
     if (method !== 'thread/items/list') return result;
     assert.equal(params.sortDirection, 'desc');
-    return { data: [...result.data].reverse().map(row => ({ turnId: params.turnId, item: row.item, startedAtMs: null, completedAtMs: null })), nextCursor: null, backwardsCursor: null };
+    return { data: result.data.map(row => ({ turnId: params.turnId, item: row.item, startedAtMs: null, completedAtMs: null })), nextCursor: null, backwardsCursor: null };
   } };
 }
 
@@ -268,7 +268,10 @@ test('a page acknowledged with trailing whitespace advances every page and repla
   const second = await pump();
   assert.equal(loadState(f.dir, 'w1').reload.cursor, 160);
   assert.notEqual(second.turnId, 'U2', 'the next page starts a turn on the completed one');
-  server.reply(`\nVIBE_SKILL_RELOAD_ACK v1 ${loadState(f.dir, 'w1').reload.delivery.nonce}\n\n`); server.finish();
+  const secondAck = `VIBE_SKILL_RELOAD_ACK v1 ${loadState(f.dir, 'w1').reload.delivery.nonce}`;
+  server.reply(`\n${secondAck}\n\n`); server.finish();
+  assert.equal((await pump()).ackProblem, 'text before the acknowledgement line');
+  server.reply(`${secondAck}\n\n`);
   assert.equal((await pump()).complete, true);
   const saved = loadState(f.dir, 'w1');
   assert.equal(saved.reload, undefined);
@@ -418,6 +421,53 @@ test('an ACK-less reload reports a retry and keeps the whole brief for the same 
   server.ack(); server.finish();
   assert.equal(await sessions.launchWriter(server.client, f.options('turn'), deps), `w1 turn T1 ${server.turn()}`);
   assert.equal(server.sent().filter(text => text.startsWith('Make the retained change')).length, 1);
+});
+
+test('reload accepts a first-line acknowledgement and explains misplaced or wrong acknowledgements', async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  writeFileSync(join(f.pluginRoot, 'skills/vibe/SKILL.md'), 'Current installed guidance');
+  const deps = { ...f.lockDirs, control, identityOf: control.identityOf, wait: server.finish };
+  const turn = () => sessions.launchWriter(server.client, f.options('turn'), deps);
+  await assert.rejects(turn(), /ended without acknowledgement/);
+  const { nonce } = loadState(f.dir, 'w1').reload.delivery;
+  server.reply('VIBE_SKILL_RELOAD_ACK v1 different-nonce');
+  await assert.rejects(turn(), /wrong acknowledgement nonce/);
+  server.reply(`Status first.\nVIBE_SKILL_RELOAD_ACK v1 ${nonce}`);
+  await assert.rejects(turn(), /text before the acknowledgement line/);
+  assert.equal(server.sent().length, 1);
+  server.reply(`VIBE_SKILL_RELOAD_ACK v1 ${nonce}\n\nThe change is ready for review.`);
+  await turn();
+  assert.equal(loadState(f.dir, 'w1').loadedSkill.version, '1.1.48');
+  assert.equal(server.sent().length, 2);
+});
+
+test('a new turn replaces the retained brief during reload', async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  writeFileSync(join(f.pluginRoot, 'skills/vibe/SKILL.md'), 'Current installed guidance');
+  const deps = { ...f.lockDirs, control, identityOf: control.identityOf, wait: server.finish };
+  const turn = () => sessions.launchWriter(server.client, f.options('turn'), deps);
+  writeFileSync(f.promptFile, 'Review the draft');
+  await assert.rejects(turn(), /brief is retained/);
+  writeFileSync(f.promptFile, 'Summarize the merged change');
+  await assert.rejects(turn(), { briefRetained: true, message: /brief is retained/ });
+  assert.equal(loadState(f.dir, 'w1').reload.pendingPrompt, 'Summarize the merged change');
+  server.ack();
+  await server.pump();
+  assert.match(server.sent().at(-1), /^Summarize the merged change\nVIBE_RETAINED_BRIEF v1 /);
+  assert.equal(server.sent().some(text => text.startsWith('Review the draft')), false);
+});
+
+test('discarding a retained brief sends nothing and allows reload to finish', async (t) => {
+  const f = reloadFixture(t); const server = reloadServer(f);
+  writeFileSync(join(f.pluginRoot, 'skills/vibe/SKILL.md'), 'Current installed guidance');
+  const deps = { ...f.lockDirs, control, identityOf: control.identityOf, wait: server.finish };
+  await assert.rejects(sessions.launchWriter(server.client, f.options('turn'), deps), /brief is retained/);
+  const options = parseCli(['reload', f.dir, 'w1', '--discard-brief']);
+  assert.deepEqual(JSON.parse(await run(stubClient({}), options, deps)), { discarded: true });
+  server.ack();
+  assert.equal((await server.pump()).complete, true);
+  assert.equal(loadState(f.dir, 'w1').reload, undefined);
+  assert.equal(server.sent().length, 1);
 });
 
 test('retry after a lost page reply keeps the nonce and binds a whitespace-padded ACK without resending', async (t) => {

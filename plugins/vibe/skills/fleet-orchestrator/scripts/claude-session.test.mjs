@@ -264,26 +264,8 @@ test('a remote Codex-to-Claude takeover keeps the worktree in place and sends th
   assert.match(liveness(f, remoteState, 'w1'), /^w1 inProgress /);
 });
 
-test('remote fresh moves a Claude writer to Codex through the remote session route', LONG, (t) => {
-  const f = claudeFixture(t, '');
-  const { worktree, recordPath, record } = linkedVibeWorktreeFixture(t);
-  writeFileSync(recordPath, JSON.stringify(record));
-  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
-  const remoteState = join(f.root, 'remote', 'sessions');
-  const claudeDir = join(remoteState, 'w1.claude');
-  const remoteRecord = join(remoteState, 'w1.json');
-  mkdirSync(claudeDir, { recursive: true });
-  const prior = { runtime: 'claude', threadId: 'prior-claude-thread', cwd: worktree, ticket: 'ISS-1', turns: [] };
-  writeFileSync(remoteRecord, JSON.stringify(prior));
-  writeFileSync(join(claudeDir, 'runner.log'), 'fixture Claude evidence');
-  mkdirSync(join(f.orch, 'sessions'), { recursive: true });
-  const marker = join(f.orch, 'sessions', 'w1.remote.json');
-  const ownership = { host: 'box', stateDir: remoteState };
-  writeFileSync(marker, JSON.stringify(ownership));
-  writeFileSync(join(f.orch, 'board.json'), JSON.stringify({ writers: { w1: { runtime: 'claude', where: 'remote', worktree } } }));
-
-  // fleet.sh executes the shipped Codex session script over the loopback transport.
-  // The fake CLI answers its App Server proxy over stdio without opening a socket.
+// fleet.sh executes the shipped Codex session over loopback. The fake App Server answers over stdio.
+function remoteCodexAppServer(f, { replies = {}, errors = {} } = {}) {
   const rpcLog = join(f.root, 'codex-requests.jsonl');
   const frames = new URL('../../../lib/codex-fleet-monitor/scripts/liveness.mjs', import.meta.url).href;
   writeFileSync(join(f.root, 'bin', 'codex'), `#!${process.execPath}
@@ -296,12 +278,14 @@ if (args[0] === 'plugin' && args[1] === 'list') {
   console.log(JSON.stringify({ socketPath: '/fixture/app-server.sock' }));
 } else if (args[0] === 'app-server' && args[1] === 'proxy') {
   import(${JSON.stringify(frames)}).then(({ decodeFrames, encodeFrame }) => {
-    const replies = {
+    const responses = {
       initialize: {}, 'hooks/list': { data: [{ hooks: [{ pluginId: 'vibe-core@fixture-market', key: 'fixture-hook', trustStatus: 'trusted', enabled: true }] }] },
       'thread/start': { thread: { id: 'remote-codex-thread' } }, 'thread/name/set': {},
       'threadSection/list': { data: [], nextCursor: null }, 'threadSection/create': { section: { id: 'workers' } },
       'thread/section/move': {}, 'turn/start': { turn: { id: 'remote-turn' } },
+      ...${JSON.stringify(replies)},
     };
+    const failures = ${JSON.stringify(errors)};
     let buffer = Buffer.alloc(0);
     let upgraded = false;
     process.stdin.on('data', chunk => {
@@ -322,14 +306,37 @@ if (args[0] === 'plugin' && args[1] === 'list') {
         const { id, method, params } = JSON.parse(frame.payload.toString());
         if (id === undefined) continue;
         appendFileSync(${JSON.stringify(rpcLog)}, JSON.stringify({ method, params }) + '\\n');
-        const response = Object.hasOwn(replies, method) ? { id, result: replies[method] }
-          : { id, error: { code: -32602, message: 'unexpected fixture request: ' + method + ' ' + (params?.threadId ?? '') } };
+        const error = failures[method] ?? (Object.hasOwn(responses, method) ? null
+          : 'unexpected fixture request: ' + method + ' ' + (params?.threadId ?? ''));
+        const response = error ? { id, error: { code: -32602, message: error } } : { id, result: responses[method] };
         process.stdout.write(encodeFrame(JSON.stringify(response)));
       }
     });
   });
 } else process.exitCode = 2;
 `, { mode: 0o755 });
+  return () => readFileSync(rpcLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+}
+
+test('remote fresh moves a Claude writer to Codex through the remote session route', LONG, (t) => {
+  const f = claudeFixture(t, '');
+  const { worktree, recordPath, record } = linkedVibeWorktreeFixture(t);
+  writeFileSync(recordPath, JSON.stringify(record));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const remoteState = join(f.root, 'remote', 'sessions');
+  const claudeDir = join(remoteState, 'w1.claude');
+  const remoteRecord = join(remoteState, 'w1.json');
+  mkdirSync(claudeDir, { recursive: true });
+  const prior = { runtime: 'claude', threadId: 'prior-claude-thread', cwd: worktree, ticket: 'ISS-1', turns: [] };
+  writeFileSync(remoteRecord, JSON.stringify(prior));
+  writeFileSync(join(claudeDir, 'runner.log'), 'fixture Claude evidence');
+  mkdirSync(join(f.orch, 'sessions'), { recursive: true });
+  const marker = join(f.orch, 'sessions', 'w1.remote.json');
+  const ownership = { host: 'box', stateDir: remoteState };
+  writeFileSync(marker, JSON.stringify(ownership));
+  writeFileSync(join(f.orch, 'board.json'), JSON.stringify({ writers: { w1: { runtime: 'claude', where: 'remote', worktree } } }));
+
+  const calls = remoteCodexAppServer(f);
 
   const moved = f.run(['remote', 'session', 'fresh', 'w1', '--runtime', 'codex', '--prompt-file', f.prompt]);
   assert.equal(moved.status, 0, moved.stderr);
@@ -347,10 +354,65 @@ if (args[0] === 'plugin' && args[1] === 'list') {
   assert.deepEqual(JSON.parse(readFileSync(join(archiveDir, archived), 'utf8')), prior);
   assert.equal(readFileSync(join(archiveDir, archived.replace(/\.json$/, '.claude'), 'runner.log'), 'utf8'), 'fixture Claude evidence');
   assert.equal(existsSync(claudeDir), false);
-  const calls = readFileSync(rpcLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(calls.find(call => call.method === 'thread/start')?.params.cwd, worktree);
-  assert.equal(calls.find(call => call.method === 'thread/name/set')?.params.name, 'w1 · ISS-1');
-  assert.ok(calls.every(call => !JSON.stringify(call.params ?? {}).includes(prior.threadId)));
+  const requests = calls();
+  assert.equal(requests.find(call => call.method === 'thread/start')?.params.cwd, worktree);
+  assert.equal(requests.find(call => call.method === 'thread/name/set')?.params.name, 'w1 · ISS-1');
+  assert.ok(requests.every(call => !JSON.stringify(call.params ?? {}).includes(prior.threadId)));
+});
+
+test('a remote Codex writer with a missing rollout can start fresh in its saved worktree', LONG, (t) => {
+  const f = claudeFixture(t, '');
+  const { worktree, recordPath, record } = linkedVibeWorktreeFixture(t);
+  writeFileSync(recordPath, JSON.stringify(record));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const remoteState = join(f.root, 'remote', 'sessions');
+  const sessions = join(f.orch, 'sessions');
+  const name = 'aster';
+  const marker = join(sessions, name + '.remote.json');
+  const pending = join(sessions, name + '.remote.pending.json');
+  const remoteRecord = join(remoteState, name + '.json');
+  const ownership = { host: 'box', stateDir: remoteState };
+  const threadId = 'lost-aster-thread';
+  const prior = { cwd: worktree, threadId, ticket: record.ticket, turns: [] };
+  mkdirSync(remoteState, { recursive: true });
+  mkdirSync(sessions, { recursive: true });
+  writeFileSync(remoteRecord, JSON.stringify(prior));
+  writeFileSync(marker, JSON.stringify(ownership));
+
+  const errors = {
+    'thread/resume': 'no rollout found for thread id ' + threadId,
+    'thread/turns/list': 'thread not loaded: ' + threadId,
+    'thread/archive': 'thread not loaded: ' + threadId,
+  };
+  remoteCodexAppServer(f, { replies: { 'thread/read': { thread: { id: threadId, status: { type: 'active' } } } }, errors });
+  const run = (command) => f.run(['remote', 'session', command, name, '--prompt-file', f.prompt]);
+  const turn = run('turn');
+  assert.equal(turn.status, 2, turn.stderr);
+  assert.match(turn.stderr, /no rollout found.*remote session fresh aster --runtime codex --prompt-file <brief>/);
+  assert.equal(existsSync(pending), false);
+  assert.deepEqual(JSON.parse(readFileSync(marker, 'utf8')), ownership);
+  assert.deepEqual(JSON.parse(readFileSync(remoteRecord, 'utf8')), prior);
+
+  const unreadableActive = run('fresh');
+  assert.notEqual(unreadableActive.status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(remoteRecord, 'utf8')), prior);
+
+  const calls = remoteCodexAppServer(f, {
+    replies: { 'thread/read': { thread: { id: threadId, status: { type: 'notLoaded' } } } }, errors,
+  });
+  const fresh = run('fresh');
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.match(fresh.stdout, /^aster turn remote-codex-thread remote-turn$/m);
+  const next = JSON.parse(readFileSync(remoteRecord, 'utf8'));
+  assert.equal(next.threadId, 'remote-codex-thread');
+  assert.equal(next.cwd, worktree);
+  assert.equal(next.ticket, prior.ticket);
+  assert.deepEqual(JSON.parse(readFileSync(marker, 'utf8')), ownership);
+  assert.equal(existsSync(pending), false);
+  assert.equal(calls().find(call => call.method === 'thread/start')?.params.cwd, worktree);
+  const archiveDir = join(remoteState, 'archive');
+  const [archived] = readdirSync(archiveDir);
+  assert.deepEqual(JSON.parse(readFileSync(join(archiveDir, archived), 'utf8')), prior);
 });
 
 test('fresh switches an archived or idle Codex writer to Claude in place', LONG, async t => {
