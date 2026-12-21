@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { processStartStatus, readProcessStart } from '../../../shared/process-identity.mjs';
 import { copyRunReports, runCommit } from '../../../lib/fleet-orchestrator/scripts/run-ledger.mjs';
@@ -40,17 +41,70 @@ async function start(root, command, args, label, input, reports) {
   }
 }
 
-/** Wait on the same admission and payload as the attached run and publish their exit status. */
+/** Resolve one same-machine prerequisite before admission, without taking a slot while waiting. */
+async function waitForRun(root, value) {
+  const id = resolveRunId(root, value);
+  const dir = join(root, id);
+  for (;;) {
+    const result = readStatus(dir, 'result');
+    if (result?.exitCode === 0 && !result.beforePayload) return;
+    if (result) throw new Error(`prerequisite ${id}: ${result.reason ?? `exit ${result.exitCode ?? result.signal}`}`);
+    const owner = readStatus(dir, 'owner');
+    if (!owner || processStartStatus(owner.pid, owner.identity) !== 'live') {
+      if (readStatus(dir, 'result')) continue;
+      throw new Error(`prerequisite ${id} has no verifiable live runner or terminal result`);
+    }
+    await delay(1000);
+  }
+}
+
+/** Publish the failure before its terminal result can release any chained waiter. */
+function finishRun(dir, context, result) {
+  if (context && !readStatus(dir, 'payload')?.startedAt) {
+    result.beforePayload = true;
+    const { owner, ticket, machine, program } = context;
+    const id = basename(dir);
+    const detail = tail(join(dir, 'run.log')).split('\n').reverse().find(line =>
+      line.trim() && !line.startsWith('slot-lock: worker command failed immediately'))?.trim().slice(0, 400);
+    result.reason ??= `launcher ${result.signal ?? `exit ${result.exitCode}`}${detail ? `: ${detail}` : ''}`;
+    try {
+      writeAtomic(join(program, 'events', 'slots', `${id}.json`), { id, owner, ticket, machine, reason: result.reason });
+    } catch (error) {
+      result.eventError = `could not publish the slot event: ${error.code ?? 'write failed'}`;
+      console.error(result.eventError);
+    }
+  }
+  copySlotReports(dir);
+  writeAtomic(statusFile(dir, 'result'), result);
+}
+
+/** The detached coordinator owns both the prerequisite wait and the final outcome. */
 async function run(dir, command, args) {
+  const context = readStatus(dir, 'input')?.context;
+  let result;
   try {
-    const child = spawn(command, args, { stdio: 'inherit', env: { ...process.env, FLEET_SLOT_RUN_DIR: dir } });
+    if (context?.after) await waitForRun(dirname(dir), context.after);
+    const env = { ...process.env, FLEET_SLOT_RUN_DIR: dir };
+    const child = spawn(command, args, { stdio: 'inherit', env });
     const [exitCode, signal] = await once(child, 'exit');
-    copySlotReports(dir);
-    writeAtomic(statusFile(dir, 'result'), { status: 'finished', exitCode, signal });
+    result = { status: 'finished', exitCode, signal };
   } catch (error) {
     console.error(error.message);
-    copySlotReports(dir);
-    writeAtomic(statusFile(dir, 'result'), { status: 'failed', exitCode: 1 });
+    result = { status: 'failed', exitCode: 1, reason: error.message };
+  }
+  finishRun(dir, context, result);
+}
+
+/** Stable snapshot lines for all persistent pre-payload events in this program. */
+function events(program) {
+  const directory = join(program, 'events', 'slots');
+  let names;
+  try { names = readdirSync(directory); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  for (const name of names.sort()) {
+    if (!name.endsWith('.json') || !RUN_ID.test(name.slice(0, -5))) continue;
+    const { id, owner, ticket, machine, reason } = regularJson(join(directory, name));
+    console.log(`slot ${id} ${machine} owner=${owner} ticket=${ticket} before payload: ${reason}`.replace(/[\r\n\t]/g, ' '));
   }
 }
 
@@ -140,14 +194,18 @@ const [action, root, ...rest] = process.argv.slice(2);
 const labelled = action === 'start' && rest[0] === '--label';
 const label = labelled ? rest[1] : undefined;
 const argumentsAfterLabel = labelled ? rest.slice(2) : rest;
-const described = action === 'start' && argumentsAfterLabel[0] === '--describe';
-const afterDescription = described ? argumentsAfterLabel.slice(3) : argumentsAfterLabel;
+const hasContext = action === 'start' && argumentsAfterLabel[0] === '--context';
+const description = hasContext ? argumentsAfterLabel.slice(2) : argumentsAfterLabel;
+const described = action === 'start' && description[0] === '--describe';
+const afterDescription = described ? description.slice(3) : description;
 const requested = described && afterDescription[0] === '--reports';
 const [value, ...args] = requested ? afterDescription.slice(2) : afterDescription;
 try {
-  const input = described ? { command: argumentsAfterLabel[2], commit: runCommit(argumentsAfterLabel[1]) } : undefined;
-  const reports = requested ? { cwd: argumentsAfterLabel[1], files: JSON.parse(afterDescription[1]) } : undefined;
+  const context = hasContext ? JSON.parse(argumentsAfterLabel[1]) : undefined;
+  const input = described ? { command: description[2], commit: runCommit(description[1]), context } : undefined;
+  const reports = requested ? { cwd: description[1], files: JSON.parse(afterDescription[1]) } : undefined;
   if (action === 'start' && root && value && (!labelled || label)) await start(root, value, args, label, input, reports);
+  else if (action === 'events' && root && !value) events(root);
   else if (action === 'run' && root && value) await run(root, value, args);
   else if (action === 'status' && root && value && args.length === 0) status(root, value);
   else if (action === 'status' && root && value && args.length === 2 && args[0] === '--holders') status(root, value, args[1]);

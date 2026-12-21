@@ -4,8 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { runBoundedDetailed } from "../../vibe/scripts/run-bounded.mjs";
 import { codexHasPositionalPrompt } from "../../../lib/fleet-orchestrator/scripts/codex-argv.mjs";
-import { hasAdmittedHeavySlot, writeAtomic } from "../../../lib/vibe/scripts/owned-state.mjs";
+import { hasAdmittedHeavySlot } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { electronLaunchRisk, hasDisplaylessElectronHarness, hostPayloadLaunch, nativeElectronRefusal } from "../../vibe/scripts/displayless-electron.mjs";
+import { beginSlotPayload } from "../../../lib/fleet-orchestrator/scripts/slot-payload.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 
 // The display wrapper can be terminated while the payload handles the same
@@ -38,13 +39,11 @@ async function run(argv) {
   if (!hasAdmittedHeavySlot(process.cwd())) policyAdvisory({ code: "HEAVY_SLOT_UNADMITTED",
     found: "this heavy payload runs without a verified heavy-slot admission", suggest: "start it through fleet.sh <orchDir> <local|remote> slot heavy" });
   const directory = mkdtempSync(path.join(os.tmpdir(), "vibe-heavy-exit-"));
-  const startedAt = new Date().toISOString();
-  const runDirectory = process.env.FLEET_SLOT_RUN_DIR;
-  recordPayload(runDirectory, { startedAt });
+  let finish;
   try {
     const statusFile = path.join(directory, "status");
     const launch = hostPayloadLaunch("bash", ["-c", PAYLOAD, "vibe-heavy", statusFile, ...argv], { words: argv });
-    delete launch.env.FLEET_SLOT_RUN_DIR;
+    finish = beginSlotPayload(launch.env);
     const stdin = codexHasPositionalPrompt(argv) ? "ignore" : "inherit";
     const result = await runBoundedDetailed(launch.bin, launch.args, { env: launch.env,
       stdio: [stdin, "inherit", "inherit"], seconds: null, drainGroup: true, replaceEnv: true });
@@ -53,15 +52,8 @@ async function run(argv) {
     process.exitCode = finished !== null && finished <= 255 ? finished : result.code;
   } finally {
     rmSync(directory, { recursive: true, force: true });
-    recordPayload(runDirectory, { startedAt, endedAt: new Date().toISOString(), exitCode: process.exitCode ?? null });
+    finish?.(process.exitCode ?? null);
   }
-}
-
-/** A detached slot run's payload start and end, apart from the time its slot was granted (slot-run.mjs status reads it). */
-function recordPayload(runDirectory, payload) {
-  if (!runDirectory) return;
-  try { writeAtomic(path.join(runDirectory, "payload.json"), payload, { createParent: false }); }
-  catch (error) { process.stderr.write(`fleet: payload timing not recorded (${error?.code ?? "write failed"})\n`); }
 }
 
 try {

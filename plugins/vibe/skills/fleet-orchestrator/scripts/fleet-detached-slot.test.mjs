@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { SNAPSHOT, snapshotFixture } from '../../codex-fleet-monitor/scripts/snapshot-test-fixture.mjs';
 import { fixture, remoteConfig, TIMEOUT, waitFor } from './fleet-test-support.mjs';
 
 const SLOT_RUN = fileURLToPath(new URL('./slot-run.mjs', import.meta.url));
@@ -149,4 +150,79 @@ test('an ambiguous run-id prefix lists every candidate and resolves none', () =>
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+/** Run the watcher's real snapshot against the submitted fleet. Only its fixture SSH and host probes can run. */
+function snapshot(t, f) {
+  const monitor = snapshotFixture();
+  t.after(() => rmSync(monitor.root, { recursive: true, force: true }));
+  writeFileSync(join(monitor.bin, 'ssh'), `#!/usr/bin/env bash
+case "\${@: -1}" in
+  *slot-run.mjs*events*) exec bash -c "\${@: -1}";;
+  *) exit 1;;
+esac
+`, { mode: 0o755 });
+  const result = spawnSync('zsh', [SNAPSHOT, f.orch], { encoding: 'utf8', timeout: 20_000,
+    env: { ...monitor.env, HOME: monitor.root, CLAUDE_USAGE: '0' } });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+}
+
+test('a queued remote launcher uses the submitted program without a chat binding', TIMEOUT, async t => {
+  const f = setup(t);
+  const home = join(f.root, 'cabin');
+  const program = join(home, 'programs', 'juniper');
+  const state = join(program, 'sessions');
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, `REMOTE_FLEET_HOME="${home}"\nREMOTE_STATE_DIR="${state}"\n`));
+  const load = join(f.root, 'load');
+  writeFileSync(load, '80');
+  writeFileSync(join(f.root, 'bin', 'cut'), `#!/bin/sh\ncat "${load}"\n`);
+  writeFileSync(join(f.root, 'bin', 'sysctl'), `#!/bin/sh\nprintf '{ %s 0 0 }\\n' "$(cat "${load}")"\n`);
+  const resolver = fileURLToPath(new URL('../../codex-fleet-monitor/scripts/work-dir.mjs', import.meta.url));
+  const id = start(f, 'remote', 'sh', '-c', 'exec node "$1" sh "$FLEET_HOME"', 'launcher', resolver);
+  const run = join(state, '.fleet-orchestrator-runtime', 'slot-runs', id);
+  try {
+    await waitFor(() => readFileSync(join(run, 'run.log'), 'utf8').includes('hard ceiling'));
+    mkdirSync(join(home, 'programs', 'lichen'));
+    writeFileSync(join(home, 'current'), 'lichen\n');
+  } finally {
+    writeFileSync(load, '0');
+  }
+  await waitFor(() => existsSync(join(run, 'result.json')));
+  const result = poll(f, 'remote', id);
+  assert.equal(result.exitCode, 0, result.logTail);
+  assert.ok(result.logTail.split('\n').includes(`W='${program}'`), result.logTail);
+});
+
+test('a launcher refusal reaches the fleet watcher before anyone polls its run', TIMEOUT, async t => {
+  const f = setup(t);
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const missing = join(f.root, 'missing-checkout');
+  const launch = f.run(['remote', 'slot', 'heavy', 'heron', missing, '--detach', '--stack-ticket', 'WORK-17', 'printf', 'unexpected']);
+  assert.equal(launch.status, 0, launch.stderr);
+  const id = launch.stdout.trim();
+  const run = join(f.root, 'remote', 'sessions', '.fleet-orchestrator-runtime', 'slot-runs', id);
+  await waitFor(() => existsSync(join(run, 'result.json')));
+  assert.equal(existsSync(join(run, 'payload.json')), false);
+  const output = snapshot(t, f);
+  assert.match(output, new RegExp(`^slot ${id} remote owner=heron ticket=WORK-17 before payload: .*missing-checkout`, 'm'));
+});
+
+test('a registered waiter reports its prerequisite failure without starting a payload', TIMEOUT, async t => {
+  const f = setup(t);
+  writeFileSync(join(f.orch, 'config.env'), 'LOCAL_HEAVY_BARRED=1\n');
+  const first = start(f, 'local', '--stack-ticket', 'WORK-18', 'printf', 'first');
+  const marker = join(f.root, 'second-payload');
+  const launch = f.run(['local', 'slot', 'heavy', 'tern', f.work, '--detach', '--after-run', first,
+    '--stack-ticket', 'WORK-19', 'touch', marker]);
+  assert.equal(launch.status, 0, launch.stderr);
+  const second = launch.stdout.trim();
+  const record = join(f.orch, '.fleet-slot-runs', second, 'result.json');
+  await waitFor(() => existsSync(record));
+  const result = JSON.parse(readFileSync(record, 'utf8'));
+  assert.match(result.reason ?? '', new RegExp(`prerequisite ${first}: .*LOCAL_HEAVY_BARRED`));
+  assert.equal(existsSync(marker), false);
+  const output = snapshot(t, f);
+  assert.match(output, new RegExp(`slot ${second} local owner=tern ticket=WORK-19 before payload: prerequisite ${first}`));
 });
