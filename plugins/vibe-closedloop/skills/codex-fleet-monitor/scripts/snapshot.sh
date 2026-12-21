@@ -92,6 +92,19 @@ node $K/hook-approval.mjs local $W 2>/dev/null
 [ -n "${REMOTE_HOST:-}" ] && remote_node hook-approval.mjs remote $REMOTE_STATE_DIR/.fleet-monitor
 # A local ledger lock past its threshold stays visible on each snapshot.
 node "$K/watcher.mjs" "$W" --cloud-lock
+# Read only this program's slot failures. Remote runs publish on the execution host even after SSH disconnects.
+if [[ -d $W/events/slots || -d $W/.fleet-slot-runs/pending ]]; then
+  node "$K/../../fleet-orchestrator/scripts/slot-run.mjs" events "$W"
+fi
+if [[ -f $W/.fleet-slot-runs/remote-watch && -n ${REMOTE_HOST:-} && -n ${REMOTE_STATE_DIR:-} ]]; then
+  slot_script="$REMOTE_STATE_DIR/.fleet-orchestrator.current/plugins/vibe/skills/fleet-orchestrator/scripts/slot-run.mjs"
+  slot_program=${REMOTE_STATE_DIR:h}
+  slot_runs="$REMOTE_STATE_DIR/.fleet-orchestrator-runtime/slot-runs"
+  slot_command="node ${(q)slot_script} events ${(q)slot_program} ${(q)slot_runs}"
+  if ! ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 "$REMOTE_HOST" "$REMOTE_SHELL ${(q)slot_command}"; then
+    echo "slot remote events unreadable"
+  fi
+fi
 # Docker backing-disk free bytes per machine (docker-disk.mjs); a probe that answers nothing is still a line.
 out=$(node $K/docker-disk.mjs local 2>/dev/null); echo "${out:-docker-disk local UNREADABLE(probe failed)}"
 if [ -n "${REMOTE_HOST:-}" ]; then

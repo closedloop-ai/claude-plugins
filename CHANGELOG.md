@@ -4,6 +4,34 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.222
+
+#### Fixed
+
+- Keep cloud admission waits, capacity retries, and provider calls outside the shared routine ledger lock. Preserve standing-routine waits and recovery after a ledger write fails.
+- Report the lock holder and elapsed time, include run IDs when the pool is full, and alert in the watcher after a three-minute lock hold. Default to eight reusable routines.
+
+### vibe v1.1.221
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.221 is about 13 words shorter than v1.1.220. The count excludes the generated edition.
+
+#### Fixed
+
+- Resolve the submitted fleet program from its queued working directory, even if the current program changes before launch.
+- Surface failures before a detached payload starts, including display setup and failed prerequisites, in the fleet watcher with the run's owner, ticket, machine and reason. Retry temporary event delivery failures.
+- Report Docker VM resident memory and restart authority during memory-pressure admission, including active grants with an expiry.
+
+### vibe v1.1.220
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.220 has the same instruction word count as v1.1.219. The count excludes the generated edition.
+
+#### Fixed
+
+- Check every reviewer definition before launching the team and point a mismatched launcher to the bound provider's edition.
+- Record incomplete passes and keep retries attached to the selected pass, even after a newer attempt is recorded.
+- Compare complete assertions and their fixture sources across diff hunks, and explain which sources the merge guard reads.
+- Include the shipped model policy in the simulated Generic installation used by reviewer tests.
+
 ### vibe v1.1.219
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.219 is about 31 words longer than v1.1.218. The count excludes the generated edition.
@@ -23,7 +51,6 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.219 is abou
 - Verify value receipts against their recorded source before reporting exactly which receipts are stale at the current head.
 - Make each cloud lane checkout fetch and verify its named proof bases before running tests.
 - Test proof-base wiring and the Desktop admission, batch collection, and evidence CLI entry points.
-- Keep cloud admission waits and provider calls outside the shared routine ledger lock, report the lock holder and occupied slots, and default to eight reusable routines. Preserve standing-routine waits and recovery of acknowledged runs after a ledger write failure.
 
 ### vibe v1.1.218
 

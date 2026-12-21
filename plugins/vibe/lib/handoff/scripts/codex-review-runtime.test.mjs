@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { codexGraphSetupProblem, followUpManagedReviewer, graphReadConfig, managedReviewClient, observedCodexTurn, readCodexReviewTurn, readCodexTurnItems, reviewReadClient, runManagedReviewer, runManagedReviewTeam } from "./codex-review-runtime.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { acceptManagedReviewer, codexGraphSetupProblem, followUpManagedReviewer, graphReadConfig, managedReviewClient, observedCodexTurn, readCodexReviewTurn, readCodexTurnItems, reviewReadClient, runManagedReviewer, runManagedReviewTeam } from "./codex-review-runtime.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
-import { branchReviewPasses } from "./code-review-pass.mjs";
-import { PROVIDER_BINDING } from "../../../skills/vibe/scripts/test-fixtures.mjs";
-import { reviewFixture } from "./codex-reviewer-test-support.mjs";
+import { beginReviewPass, branchReviewPasses, finishReviewPass } from "./code-review-pass.mjs";
+import { copyVibe, PROVIDER_BINDING } from "../../../skills/vibe/scripts/test-fixtures.mjs";
+import { reviewClientFixture, reviewFixture } from "./codex-reviewer-test-support.mjs";
 
 test("launch and receipt clients use the bundled Codex executable for both daemon discovery and proxy", async t => {
   const codex = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
@@ -230,6 +231,92 @@ test("the first database reviewer reaches the launcher without recorded publicat
   assert.equal(branchReviewPasses(input.worktree).length, 1);
 });
 
+test("a source definition missing from the installed provider stops the whole team before launch", async t => {
+  const installedProvider = new URL("../../../../vibe-closedloop/provider/", import.meta.url);
+  const { input, calls } = reviewFixture(t, { provider: {
+    ...PROVIDER_BINDING, root: fileURLToPath(installedProvider), capabilities: ["graph"],
+  } });
+  const builtLauncher = fileURLToPath(new URL("../skills/vibe/scripts/dist/codex-reviewer.mjs", installedProvider));
+  const unexpectedLaunch = t.mock.fn(async () => { throw new Error("reviewer must not start"); });
+  const options = { openGraphClient: unexpectedLaunch, run: unexpectedLaunch };
+  const shipped = await runManagedReviewTeam({ ...input, base: "HEAD" }, options);
+  assert.equal(shipped.status, "incomplete");
+  assert.ok(shipped.members.every(member => member.status === "not-run" &&
+    member.error.includes("source checkout") && member.error.includes(builtLauncher)));
+  assert.ok(existsSync(builtLauncher));
+
+  const genericRoot = copyVibe(path.join(input.orchDir, "generic-install"));
+  const dist = "skills/vibe/scripts/dist";
+  cpSync(new URL(`../../../${dist}/`, import.meta.url), path.join(genericRoot, dist), { recursive: true });
+  const modelPolicy = "evals/codex/model-policy.json";
+  mkdirSync(path.dirname(path.join(genericRoot, modelPolicy)), { recursive: true });
+  cpSync(new URL(`../../../${modelPolicy}`, import.meta.url), path.join(genericRoot, modelPolicy));
+  const generic = await import(pathToFileURL(path.join(genericRoot, "lib/handoff/scripts/codex-review-runtime.mjs")).href);
+  const genericTeam = await generic.runManagedReviewTeam({ ...input, base: "HEAD" }, options);
+  assert.ok(genericTeam.members.every(member => member.status === "not-run" &&
+    member.error.includes("built release") && member.error.includes(`use the bound release's reviewer launcher at ${builtLauncher}`)));
+
+  // Give three roles enough provider text, leaving just one missing placement.
+  const { references } = JSON.parse(readFileSync(path.join(PROVIDER_BINDING.root, "provider.json"), "utf8"));
+  const sourceProvider = path.join(input.orchDir, "fixture-release", "provider");
+  cpSync(PROVIDER_BINDING.root, sourceProvider, { recursive: true });
+  const contractFile = path.join(sourceProvider, "provider.json");
+  const contract = JSON.parse(readFileSync(contractFile, "utf8"));
+  const placed = Object.fromEntries(["adversarial-reviewer", "guardrails-reviewer", "storybook-decomposer"]
+    .map(role => [`agents/vibe-${role}.md`, `agents/vibe-${role}.md`]));
+  writeFileSync(contractFile, JSON.stringify({ ...contract, references, placed }));
+  const sessionFile = path.join(input.worktree, ".git", "vibe-session.json");
+  const session = JSON.parse(readFileSync(sessionFile, "utf8"));
+  writeFileSync(sessionFile, JSON.stringify({ ...session, provider: { ...session.provider, root: sourceProvider } }));
+
+  const team = await runManagedReviewTeam({ ...input, base: "HEAD" }, options);
+  assert.equal(team.status, "incomplete");
+  const failed = team.members.find(member => member.role === "vibe-verify-worker");
+  assert.match(failed.error, /definition from a source checkout requires agents\/vibe-verify-worker\.md/);
+  assert.ok(failed.error.includes(path.join(path.dirname(sourceProvider), "skills/vibe/scripts/dist/codex-reviewer.mjs")));
+  assert.ok(team.members.every(member => member.status === "not-run"));
+  assert.equal(unexpectedLaunch.mock.callCount(), 0);
+  assert.equal(branchReviewPasses(input.worktree).find(pass => pass.file === team.pass)?.status, "incomplete");
+
+  writeFileSync(sessionFile, JSON.stringify(session));
+  const installed = await import("../../../../vibe-closedloop/lib/handoff/scripts/codex-review-runtime.mjs");
+  const built = reviewClientFixture(input.worktree);
+  const launched = await installed.runManagedReviewer({ ...input, pass: team.pass }, async () => built.client);
+  assert.equal(launched.threadId, "thread-1");
+  assert.ok(built.calls.some(([method]) => method === "turn/start"));
+  assert.deepEqual(calls, []);
+});
+
+test("a role relaunched in its pass after a pre-turn failure keeps accepted review evidence", async t => {
+  const { input } = reviewFixture(t);
+  const pass = beginReviewPass({ worktree: input.worktree, base: "HEAD", team: true });
+  const prior = reviewClientFixture(input.worktree, { threadId: "cedar-first" });
+  const priorDirectory = mkdtempSync(path.join(input.orchDir, "codex-review-"));
+  const refused = { ...prior.client, async request(method, params) {
+    if (method === "turn/start") throw new Error("fixture turn did not start");
+    return prior.client.request(method, params);
+  } };
+  await assert.rejects(runManagedReviewer({ ...input, pass: pass.file }, async () => refused, { directory: priorDirectory }),
+    /fixture turn did not start/);
+  const priorReceipt = path.join(priorDirectory, "receipt.json");
+  writeFileSync(priorReceipt, "{}\n");
+
+  finishReviewPass(pass, []);
+  const newer = beginReviewPass({ worktree: input.worktree, base: "HEAD", team: true });
+  assert.notEqual(newer.file, pass.file);
+
+  const retry = { ...input, helper: "cedar-retry", pass: pass.file };
+  const next = reviewClientFixture(input.worktree, { threadId: "cedar-second" });
+  const review = await runManagedReviewer(retry, async () => next.client);
+  const { receipt } = await acceptManagedReviewer({ ...retry, report: review.report },
+    (threadId, turnId) => readCodexReviewTurn(threadId, turnId, next.client));
+  const accepted = JSON.parse(readFileSync(receipt, "utf8"));
+  assert.equal(accepted.reviewPass, pass.file);
+  assert.equal(accepted.workerId, "cedar-second");
+  assert.deepEqual(accepted.graphCalls, ["mcp__test_graph__code_symbols"]);
+  assert.equal(readFileSync(priorReceipt, "utf8"), "{}\n");
+});
+
 test("an entirely incomplete team keeps its record and the next attempt keeps its pass number", async t => {
   const { input } = reviewFixture(t);
   const base = execFileSync("git", ["-C", input.worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
@@ -253,8 +340,14 @@ test("an entirely incomplete team keeps its record and the next attempt keeps it
   assert.notEqual(second.pass, first.pass);
   assert.deepEqual(branchReviewPasses(input.worktree).map(pass => [pass.number, pass.status, pass.completedRoles]), [
     [1, "incomplete", []],
-    [1, "completed", ["vibe-guardrails-reviewer"]],
+    [1, "incomplete", ["vibe-guardrails-reviewer"]],
   ]);
+  const complete = await runManagedReviewTeam(request, {
+    async run() { return { report: "report.json" }; },
+    async accept() { return { receipt: "receipt.json" }; },
+  });
+  assert.equal(complete.number, 1);
+  assert.equal(complete.status, "completed");
   await assert.rejects(runManagedReviewTeam(request), /approve code review pass 2/);
 });
 

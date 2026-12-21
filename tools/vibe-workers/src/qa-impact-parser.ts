@@ -536,11 +536,13 @@ function assertionSpans(tree: ts.SourceFile, body: ts.Node): SourceSpan[] {
 /**
  * Finds direct top-level cases under real test runner imports. Exact source spans
  * let the repair gate verify a moved declaration without normalizing assertions.
+ * The expectation comparison also opts into Node cases with an options argument.
  */
 export function topLevelTestCases(
   file: string,
   source: string,
   includeAssertions = false,
+  { includeNodeOptions = false } = {},
 ): Array<SourceSpan & { name: string; runner: string; assertions?: SourceSpan[] }> | null {
   const tree = parsedSourceFile(file, source);
   if (!tree) return null;
@@ -562,8 +564,10 @@ export function topLevelTestCases(
     const call = statement.expression;
     if (!ts.isIdentifier(call.expression) || call.questionDotToken) return [];
     const runner = bindings.get(call.expression.text);
-    const [title, callback] = call.arguments;
-    if (!runner || !title || !ts.isStringLiteral(title) || call.arguments.length !== 2
+    const withOptions = includeNodeOptions && runner?.startsWith("node:test:") && call.arguments.length === 3;
+    const title = call.arguments[0];
+    const callback = call.arguments[withOptions ? 2 : 1];
+    if (!runner || !title || !ts.isStringLiteral(title) || !withOptions && call.arguments.length !== 2
       || !callback || !(ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))) return [];
     return [{ name: title.text, runner, start: statement.getStart(tree), end: statement.end,
       ...(includeAssertions ? { assertions: assertionSpans(tree, callback.body) } : {}) }];
