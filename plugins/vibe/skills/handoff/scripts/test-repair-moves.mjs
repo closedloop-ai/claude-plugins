@@ -191,6 +191,40 @@ export function assertionChanges(files, readers = null) {
 const EXPECTATION = /\b(?:expect|assert)\b|\bassert(?:Equal|True|False|Raises|AlmostEqual)\s*\(|\bpytest\.(?:raises|approx|mark\.(?:skip|skipif|xfail))\b/;
 const DISABLED = /\b(?:x(?:it|test|describe)|(?:it|test|describe)\.(?:skip(?:If)?|fixme|todo|only))\s*\(|\b(?:skip|todo|only)\s*:\s*true\b|\b(?:pytest\.mark\.(?:skip(?:if)?|xfail)|unittest\.skip\w*)\b/;
 
+const FIXTURE_DECLARATION = /^\s*const ([A-Za-z_$][\w$]*)\s*=(?!=)/;
+const ACTUAL_ASSERTION = /^(\s*(?:assert(?:\.[A-Za-z_$][\w$]*)?|expect)\s*\(\s*)([A-Za-z_$][\w$]*)(?=[.(?,)\s])/;
+
+/** A leading fixture declaration and its contiguous actual-value assertions in one side of a diff hunk. */
+function fixtureAssertionRun(lines) {
+  let index = 0;
+  let fixture;
+  while (index < lines.length) {
+    const declaration = FIXTURE_DECLARATION.exec(lines[index].text);
+    if (!declaration) break;
+    fixture = declaration[1];
+    index += 1;
+  }
+  const assertions = [];
+  for (; fixture && index < lines.length; index += 1) {
+    const { line, text } = lines[index];
+    const actual = ACTUAL_ASSERTION.exec(text);
+    if (actual?.[2] !== fixture) break;
+    assertions.push({ line, expectation: actual[1] + text.slice(actual[0].length) });
+  }
+  return { fixture, assertions };
+}
+
+/** Locate paired fixture reads and ignore them only when the full remaining assertion text is identical. */
+function renamedFixtureAssertions(hunk) {
+  const old = fixtureAssertionRun(hunk.removed);
+  const next = fixtureAssertionRun(hunk.added);
+  if (old.fixture === next.fixture) return new Map();
+  return new Map(old.assertions.slice(0, next.assertions.length).map(({ line, expectation }, index) => {
+    const replacement = next.assertions[index];
+    return [line, { line: replacement.line, unchanged: expectation === replacement.expectation }];
+  }));
+}
+
 /** Existing assertion edits, including changes on continuation lines and whole test renames. */
 export function expectationChanges(files, readers) {
   const changes = [];
@@ -214,6 +248,7 @@ export function expectationChanges(files, readers) {
     const previous = typeof before === "string" ? assertionStatements(before) : [];
     const next = typeof after === "string" ? assertionStatements(after) : [];
     for (const hunk of file.hunks) {
+      const renamed = renamedFixtureAssertions(hunk);
       const normalized = new Map();
       for (const line of hunk.added) {
         const text = line.text;
@@ -224,9 +259,11 @@ export function expectationChanges(files, readers) {
         const copies = normalized.get(text) ?? 0;
         if (copies) { normalized.set(text, copies - 1); continue; }
         if (moves.some(move => line.line >= move.firstLine && line.line <= move.lastLine)) continue;
+        const fixtureRead = renamed.get(line.line);
+        if (fixtureRead?.unchanged && !DISABLED.test(text)) continue;
         const span = previous.some(assertion => line.line >= assertion.line && line.line <= assertion.endLine);
         if (span || EXPECTATION.test(line.text) || DISABLED.test(line.text) || file.path.endsWith('.snap')) {
-          const replacement = hunk.added[index];
+          const replacement = fixtureRead ?? hunk.added[index];
           changes.push({ path: file.path, line: replacement?.line ?? (hunk.newStart || 1), oldLine: line.line,
             kind: replacement ? "changed-expectation" : "removed-expectation" });
         }

@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.216
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.216 has the same instruction word count as v1.1.213. The count excludes the generated edition.
+
+#### Fixed
+
+- Check all reviewer definitions before launching the team, explain source and release mismatches, and record incomplete passes.
+- Preserve review evidence when a role starts again after an earlier launch failure.
+- Recognize renamed fixture reads without dropping test expectation checks, and explain where the merge guard looks for their sources.
+
 ### vibe v1.1.213
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.213 is about 42 words shorter than v1.1.210. The count excludes the generated edition.

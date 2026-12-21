@@ -46,12 +46,12 @@ function passes(directory) {
   }
 }
 
-/** Close a managed attempt after every launch finishes, independent of receipt capture. */
-export function finishReviewPass(pass, completedRoles) {
+/** Record whether every required reviewer finished with accepted evidence. */
+export function finishReviewPass(pass, completedRoles, acceptedRoles = completedRoles) {
   if (!pass.file) return;
   const completed = pass.roles.filter(role => completedRoles.includes(role));
   try {
-    writeOnce(outcomePath(pass.file), { status: completed.length ? "completed" : "incomplete", completedRoles: completed });
+    writeOnce(outcomePath(pass.file), { status: pass.roles.every(role => acceptedRoles.includes(role)) ? "completed" : "incomplete", completedRoles: completed });
   } catch (error) {
     warnReview("Could not record review pass outcome: " + error.message);
   }
@@ -150,13 +150,19 @@ function reviewPass({ branch, number, source, target, startedAt, database, decis
   ], databaseEvidence: database?.problems.length === 0 ? database.reviewFinding ?? null : null, decision, team, followUp, warnings };
 }
 
+/** Keep launch evidence per attempt so a pre-turn failure cannot occupy a role's receipt slot. */
+function memberPath(pass, role, owner) {
+  const key = createHash("sha256").update(role).digest("hex");
+  const attempt = owner === undefined ? "" : "." + createHash("sha256").update(owner).digest("hex");
+  return path.join(path.dirname(pass.file), key + attempt);
+}
+
 function writeReviewMember(pass, role, owner, stage, source, warn) {
   if (!pass.roles?.includes(role)) warn(`${role} is outside the recorded review team`);
   if (!pass.file) return;
   if (pass.source && source && !sameSource(pass.source, source)) warn("The review member source differs from the recorded pass");
-  const key = createHash("sha256").update(role).digest("hex");
-  const member = path.join(path.dirname(pass.file), key);
-  if (stage === "register" && readRecord(member + ".launch.json")?.owner !== owner) {
+  const member = memberPath(pass, role, owner);
+  if (stage === "register" && !reviewMemberRecorded(pass, role, owner)) {
     warn("No matching launcher owner was recorded for the review member");
   }
   if (!writeOnce(member + `.${stage}.json`, { owner })) warn(`${role} already has a ${stage} record for pass ${pass.number}`);
@@ -234,6 +240,7 @@ export function reviewFollowUpRecorded(worktree, passFile, fingerprint) {
 }
 
 export function reviewMemberRecorded(pass, role, owner) {
-  const key = createHash("sha256").update(role).digest("hex");
-  return readRecord(path.join(path.dirname(pass.file), key + ".launch.json"))?.owner === owner;
+  if (typeof owner !== "string") return false;
+  return readRecord(memberPath(pass, role, owner) + ".launch.json")?.owner === owner ||
+    readRecord(memberPath(pass, role) + ".launch.json")?.owner === owner;
 }
