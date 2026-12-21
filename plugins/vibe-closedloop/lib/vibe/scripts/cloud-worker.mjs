@@ -561,8 +561,9 @@ export async function startCodex(request, brief, { run = runCommand, stream = ru
   const receipt = (taskId) => ({ provider: "codex", taskId, sessionId: taskId, startedAt, baseCommit, status: "running" });
   const events = codexCloudEvents(taskId => recordDispatch(receipt(taskId)));
   try {
+    // Cloud resume requires the saved environment and model, even when the same model was requested.
     const mode = resume ? ["resume", "--cloud"] : ["--cloud", "--env", environment];
-    const args = ["exec", ...mode, "--json", "-o", output, "-m", request.model, ...(resume ? [resumeSessionId] : []), brief];
+    const args = ["exec", ...mode, "--json", "-o", output, ...(resume ? [resumeSessionId] : ["-m", request.model]), brief];
     const timeout = deadline - Date.now();
     if (timeout <= 0) throw new Error("Codex cloud dispatch deadline elapsed during CLI preflight");
     const result = stream ? await stream(args, { cwd, timeout, onLine: events.read }) : runCodex(args, { run, cwd, timeout });
@@ -2345,13 +2346,21 @@ async function launchCodexValidation(subject, digest, { launchCodex, save, sleep
     }
     const resumeSessionId = receipt?.sessionId;
     const retain = row => {
-      attempts[attempt - 1] = { sessionId: row.sessionId, status: row.status, wallMs: row.wallMs, failureCode: row.failureCode };
+      attempts[attempt - 1] = { sessionId: row.sessionId, status: row.status, wallMs: row.wallMs,
+        failureCode: row.failureCode, failureDetail: row.failureDetail };
       receipt = { ...row, attempts, waitedMs };
       save(receipt);
     };
     launchNotice(`Codex cloud validation attempt ${attempt}/${maxAttempts} (${waitedMs} ms waited).`);
-    retain(await launchCodex({ ...subject, baseCommit: subject.commit, maxWallMs: remaining }, brief, { resumeSessionId,
-      recordDispatch: retain }));
+    try {
+      retain(await launchCodex({ ...subject, baseCommit: subject.commit, maxWallMs: remaining }, brief, { resumeSessionId,
+        recordDispatch: retain }));
+    } catch (error) {
+      // Keep a refused continuation alongside the previous task. A first invocation that never dispatched stays reusable.
+      if (attempt > 1 && attempts.length < attempt) retain({ provider: "codex", status: "failed",
+        failureCode: error.code, failureDetail: redactedLine(error.message) });
+      throw error;
+    }
     if (!canRetryCodexStartup(receipt, subject, digest)) break;
     const pause = CODEX_STARTUP_PAUSES_MS[attempt - 1];
     if (pause === undefined || deadline - now() <= pause) break;

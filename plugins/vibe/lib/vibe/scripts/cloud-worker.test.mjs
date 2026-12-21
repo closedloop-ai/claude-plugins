@@ -1360,6 +1360,7 @@ test("Codex startup retry uses Cloud resume only when its help advertises it", a
     assert.equal(dispatches[0].includes('resume'), supported);
     assert.equal(dispatches[0].includes(id), supported);
     assert.equal(dispatches[0].includes('--env'), !supported);
+    assert.equal(dispatches[0].includes('-m'), !supported);
   }
 });
 
