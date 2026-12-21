@@ -14,6 +14,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.213 is abou
 - Move a board writer in place while preserving its name and unit membership.
 - Track local scratch stacks for cleanup when workers supply an explicit owner and ticket.
 - Accept a first-line reload acknowledgement with trailing status, explain malformed acknowledgements, and let operators replace or discard a retained brief.
+- Clear a remote launch's pending marker when reload retains its brief, so the next turn can replace the brief.
 
 ### vibe v1.1.210
 

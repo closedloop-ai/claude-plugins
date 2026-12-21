@@ -462,7 +462,7 @@ test('a retained remote brief leaves its writer confirmed for the next turn', TI
   const marker = join(f.orch, 'sessions', 'fern.remote.json');
   const pending = join(f.orch, 'sessions', 'fern.remote.pending.json');
   const args = ['remote', 'session', 'turn', 'fern', '--prompt-file', f.prompt, '--cwd', worktree,
-    '--ticket', 'GARDEN-12', '--model', 'm', '--effort', 'high'];
+    '--ticket', 'GARDEN-1', '--model', 'm', '--effort', 'high'];
   const first = f.run(args);
   assert.equal(first.status, 0, first.stderr);
   const confirmed = JSON.parse(readFileSync(marker, 'utf8'));
