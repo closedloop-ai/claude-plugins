@@ -4,6 +4,15 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.210
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.210 has the same instruction word count as v1.1.208. The count excludes the generated edition.
+
+#### Fixed
+
+- Report when `fleet.sh local stop-owned` refuses a live PID without an ownership record.
+- Cover fresh Claude-to-Codex writer moves from ended records and through the remote route, and verify owned runner and child PID stops through the fleet command.
+
 ### vibe v1.1.208
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.208 is about 10 words shorter than v1.1.207. The count excludes the generated edition.
