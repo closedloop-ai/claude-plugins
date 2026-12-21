@@ -1208,7 +1208,7 @@ function codexValidation(t, lanes = [{ name: 'syntax', command: 'node --check fi
   });
   const receipt = finalMessage => ({ provider: 'codex', status: 'completed', completionConfirmed: true,
     sessionId: 'codex-turn', wallMs: 1500, finalMessage });
-  return { request, commit, tree, codexEnvironment, record, receipt };
+  return { request, commit, tree, codexEnvironment, record, receipt, streams: { stdout: stream, stderr: stream } };
 }
 
 test("Codex stages the checkout, portable host and lane streams in Git state when the temp directory is unusable", t => {
@@ -1281,6 +1281,103 @@ test("Codex validation names a starting environment instead of reporting missing
   assert.equal(launches, 1);
   assert.doesNotMatch(stderr(), /CLOUD_VALIDATION_UNVERIFIED/);
 });
+
+test("Codex startup retry resumes after a pause, keeps both task IDs and returns the verified file result", async t => {
+  const { request, tree, record, receipt, streams } = codexValidation(t);
+  const encoded = record({ lanes: [{ exitCode: 0, privateStreams: streams }] });
+  const result = `${outcomeLine(encoded)}\n${inlineOutcomeChecksum(encoded, tree)}`;
+  const clock = codexStartupClock();
+  const launches = [];
+  const report = await validateCommit(request, { ...clock.options, launchCodex: async (subject, _brief, { resumeSessionId }) => {
+    launches.push({ resumeSessionId, budget: subject.maxWallMs });
+    if (launches.length === 1) return codexStarting(receipt, 'first-task');
+    return { ...receipt(result), sessionId: 'replacement-task' };
+  } });
+  assert.equal(report.passed, true);
+  assert.equal(report.lanes[0].exitCode, 0);
+  assert.deepEqual(launches, [{ resumeSessionId: undefined, budget: 6_000_000 }, { resumeSessionId: 'first-task', budget: 5_990_000 }]);
+  assert.deepEqual(clock.pauses, [10_000]);
+  assert.equal(clock.notices.length, 2);
+  const saved = JSON.parse(readFileSync(report.receipt, 'utf8'));
+  assert.deepEqual(saved.attempts.map(row => row.sessionId), ['first-task', 'replacement-task']);
+});
+
+test("Codex startup retry reports not ready within the attempt cap and request deadline", async t => {
+  for (const { budget, pauses } of [{ budget: 60_000, pauses: [10_000, 20_000] }, { budget: 25_000, pauses: [10_000] }]) {
+    const { request, receipt } = codexValidation(t);
+    const clock = codexStartupClock();
+    let launches = 0;
+    const validate = () => validateCommit({ ...request, maxWallMs: budget }, { ...clock.options,
+      launchCodex: async () => codexStarting(receipt, `task-${++launches}`) });
+    const count = pauses.length + 1;
+    const waited = pauses.reduce((sum, pause) => sum + pause, 0);
+    const expected = { code: 'CLOUD_CODEX_ENV_STARTING', message: new RegExp(`not ready after ${count} attempt\\(s\\), ${waited} ms waited`) };
+    await assert.rejects(validate(), expected);
+    await assert.rejects(validate(), expected);
+    assert.deepEqual(clock.pauses, pauses);
+    assert.equal(launches, count);
+    assert.equal(clock.notices.length, count);
+  }
+});
+
+test("Codex startup retry leaves a different setup failure and a run with a file outcome alone", async t => {
+  const clock = codexStartupClock();
+  const { request, tree, record, receipt, streams } = codexValidation(t, [
+    { name: 'first', command: 'node --check first.mjs' }, { name: 'second', command: 'node --check second.mjs' },
+  ]);
+  const encoded = record({ lanes: [{ exitCode: 0, privateStreams: streams }, { exitCode: null, privateStreams: streams }] });
+  let launches = 0;
+  const report = await validateCommit(request, { ...clock.options, launchCodex: async () => {
+    launches++;
+    return { ...codexStarting(receipt, 'finished-file'), finalMessage: `${outcomeLine(encoded)}\n${inlineOutcomeChecksum(encoded, tree)}` };
+  } });
+  assert.deepEqual(report.lanes.map(lane => lane.exitCode), [0, null]);
+  assert.equal(launches, 1);
+
+  const other = codexValidation(t);
+  await assert.rejects(validateCommit(other.request, { ...clock.options, launchCodex: async () => {
+    launches++;
+    return { ...codexStarting(other.receipt, 'host-error'), setupFailure: 'CLOUD_HOST_SETUP_UNAVAILABLE: EROFS' };
+  } }), /setup failed: CLOUD_HOST_SETUP_UNAVAILABLE: EROFS/);
+  assert.equal(launches, 2);
+  assert.deepEqual(clock.pauses, []);
+});
+
+test("Codex startup retry uses Cloud resume only when its help advertises it", async t => {
+  const { request } = codexValidation(t);
+  const id = '01234567-89ab-cdef-0123-456789abcdef';
+  for (const supported of [true, false]) {
+    const dispatches = [];
+    const events = [
+      { type: 'thread.started', thread_id: id }, { type: 'turn.completed' },
+    ].map(row => JSON.stringify(row)).join('\n');
+    await startCodex(request, 'validate', { resumeSessionId: id, run: (_command, args) => {
+      if (args.includes('--help')) return { status: 0, stdout: !args.includes('resume') || supported ? '  --cloud' : '  --last' };
+      dispatches.push(args);
+      return { status: 0, stdout: events, stderr: '' };
+    } });
+    assert.equal(dispatches.length, 1);
+    assert.equal(dispatches[0].includes('resume'), supported);
+    assert.equal(dispatches[0].includes(id), supported);
+    assert.equal(dispatches[0].includes('--env'), !supported);
+  }
+});
+
+function codexStartupClock() {
+  const pauses = [];
+  const notices = [];
+  let time = 0;
+  return { pauses, notices, options: {
+    now: () => time,
+    sleep: async pause => { pauses.push(pause); time += pause; },
+    launchNotice: line => notices.push(line),
+  } };
+}
+
+function codexStarting(receipt, sessionId) {
+  return { ...receipt('Validation could not start because the assigned environment is still starting.'), sessionId,
+    failureCode: 'CLOUD_CODEX_ENV_STARTING', commandExecutionObserved: false };
+}
 
 test('ISS-16118 Codex validation keeps verified lane results on the requested checkout', async (t) => {
   const lanes = ['syntax', 'contracts', 'release'].map(name => ({ name, command: `node --check ${name}.mjs` }));

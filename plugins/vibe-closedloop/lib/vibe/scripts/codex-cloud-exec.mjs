@@ -16,9 +16,16 @@ export function codexCloudSurface(run, cwd) {
   return { ok: false, detail: `${app} does not expose codex exec --cloud` };
 }
 
+/** Resume only when the installed resume subcommand explicitly advertises Cloud. */
+export function codexCloudCanResume(run, cwd) {
+  const help = run("codex", ["exec", "resume", "--help"], { cwd });
+  return help.status === 0 && /^\s+--cloud(?:\s|$)/m.test(help.stdout ?? "");
+}
+
 /** A thread can be allocated before its first turn is submitted. Publish only an observed turn. */
 export function codexCloudEvents(onThread = () => {}) {
-  let threadId, started = false, completed = false, failure, finalMessage, setupFailure;
+  let threadId, started = false, completed = false, failed = false, failure, finalMessage, setupFailure;
+  let commandExecutionObserved = false;
   return {
     read(line) {
       let parsed;
@@ -32,16 +39,20 @@ export function codexCloudEvents(onThread = () => {}) {
         }
         if (parsed.type === "turn.completed") completed = true;
       } else if (parsed.type === "turn.failed") {
+        failed = true;
         failure = parsed.error?.message;
-      } else if (threadId && parsed.type === "item.completed" && parsed.item?.type === "command_execution" && parsed.item.exit_code !== 0) {
-        setupFailure ??= cloudHostSetupFailure(parsed.item.aggregated_output) ?? undefined;
+      } else if (parsed.item?.type === "command_execution") {
+        commandExecutionObserved = true;
+        if (threadId && parsed.type === "item.completed" && parsed.item.exit_code !== 0) {
+          setupFailure ??= cloudHostSetupFailure(parsed.item.aggregated_output) ?? undefined;
+        }
       } else if (threadId && parsed.type === "item.completed" && parsed.item?.type === "agent_message" &&
         (parsed.item.phase === undefined || parsed.item.phase === "final_answer")) {
         finalMessage = parsed.item.text;
       }
     },
     result(status) { return { taskId: started ? threadId : undefined, completed: status === 0 && completed && !failure,
-      failure, finalMessage, ...(setupFailure ? { setupFailure } : {}) }; },
+      settled: completed || failed, failure, finalMessage, commandExecutionObserved, ...(setupFailure ? { setupFailure } : {}) }; },
   };
 }
 
