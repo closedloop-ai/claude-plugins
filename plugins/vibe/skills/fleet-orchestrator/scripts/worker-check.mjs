@@ -58,6 +58,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { slotHolders, within } from "./turn-end-check.mjs";
 import { worktreeState } from "./board-view.mjs";
 import { readBoard } from "./board.mjs";
+import { progressFiles, refreshProgramQueue, trackerFixture } from "./status-audit.mjs";
+import { recordSnapshot } from "./progress-report.mjs";
+import { parkedFindings } from "./pr-decisions.mjs";
+import { budgetFindings } from "../../../lib/fleet-orchestrator/scripts/run-ledger.mjs";
+import { observeStaffing } from "./board-staffing.mjs";
 import { leadWorkerFindings, liveLeadThreads } from "./lead-worker-advisory.mjs";
 import { remoteWriterRead } from "./writer-retirement.mjs";
 import { runCleanupPass } from "./cleanup-pass.mjs";
@@ -70,10 +75,10 @@ const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/s
 const { DEFAULT_WORKER_CHECK_SECONDS, positiveConfig, workerCheckSeconds, WORKER_CHECK_HEARTBEAT, WORKER_CHECK_LOCK, WORKER_CHECK_RELEASE, workerCheckHandoff, workerCheckLock } = await vibeCore("lib/fleet-orchestrator/scripts/worker-check-schedule.mjs");
 const { currentProgram, programChats, pruneChatBindings } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
 const { processStartStatus, readProcessStart } = await vibeCore("shared/process-identity.mjs");
-const { machineSlotLockDir } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
+const { exclusiveReservation, EXCLUSIVE_RESERVATION, machineSlotLockDir } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
 const { acquire, release } = await vibeCore("lib/vibe/scripts/e2e-lock.mjs");
 const { uncheckedLaunches } = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
-const { read: readHelpers } = await vibeCore("lib/fleet-orchestrator/scripts/helpers.mjs");
+const { acquireLedgerLock, read: readHelpers } = await vibeCore("lib/fleet-orchestrator/scripts/helpers.mjs");
 
 export const ETA_DRIFT_MINUTES = 30;
 export const DEFAULT_FIX_CAP = 10;
@@ -180,8 +185,9 @@ export function worktreeLaneWaste(worktree) {
 const REMOTE_REPLY = "VIBE-WORKER-CHECK ";
 const REMOTE_SLOTS = `
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
-const { readdirSync, readFileSync } = fs, SLOT_LOCK = /^(.+)-\\d+\\.lock$/;
-${[machineSlotLockDir, slotHolders].join("\n")}
+const { readdirSync, readFileSync, existsSync } = fs, SLOT_LOCK = /^(.+)-\\d+\\.lock$/;
+const EXCLUSIVE_RESERVATION = ${JSON.stringify(EXCLUSIVE_RESERVATION)};
+${[machineSlotLockDir, slotHolders, exclusiveReservation].join("\n")}
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code !== "ESRCH"; } };
 `;
 // Runs on a remote writer's host with this file's own readers; only lane reruns and refusal lines leave the host.
@@ -213,11 +219,14 @@ function remoteWorktree(host, row) {
 /** Read heavy-slot owners without interpreting remote paths as local worktree paths. */
 function remoteHeavyHolders(host) {
   const source = `${REMOTE_SLOTS}
-console.log("\\n${REMOTE_REPLY}" + JSON.stringify(slotHolders(machineSlotLockDir(), alive)
-  .filter(({ lock }) => /^heavy-\\d+\\.lock$/.test(lock)).map(({ owner }) => ({ owner }))));`;
-  const holders = remoteObservation(host, source);
-  if (!Array.isArray(holders) || !holders.every(holder => typeof holder?.owner === "string")) throw new Error("unreadable reply");
-  return holders;
+console.log("\\n${REMOTE_REPLY}" + JSON.stringify({
+  reserved: Boolean(exclusiveReservation()),
+  holders: slotHolders(machineSlotLockDir(), alive).filter(({ lock }) => /^heavy-\\d+\\.lock$/.test(lock)).map(({ owner }) => ({ owner }))
+}));`;
+  const observed = remoteObservation(host, source);
+  if (!Array.isArray(observed?.holders) || !observed.holders.every(holder => typeof holder?.owner === "string")
+    || typeof observed.reserved !== "boolean") throw new Error("unreadable reply");
+  return observed;
 }
 
 function remoteObservation(host, source, ...args) {
@@ -291,7 +300,8 @@ export function workerCheckFindings({ board, state, now, intervalSeconds, cap, d
       ...remoteHolders.map(({ owner }) => ({ owner, inside: false })), ...(away?.holders ?? [])]
       .filter((holder) => holder.inside || holder.owner.split(/\s+/)[0] === name);
     if (!waiting.has(name) && !row.ready && now - last > 2 * interval) lines.push(`WRITER-QUIET ${name}: no board update, head move or worktree change for over ${2 * intervalSeconds / 60}m; check the writer is alive`);
-    if (!waiting.has(name) && (local || away) && !row.ready && related.length === 0 && (touched === null || now - touched > interval)) {
+    const inactive = (local || away) && !row.ready && (touched === null || now - touched > interval);
+    if (!waiting.has(name) && inactive && related.length === 0) {
       lines.push(`NOTHING-RUNNING ${name}: no slot-held step and no worktree change for over ${intervalSeconds / 60}m; check work is running for it`);
     }
     if (related.some((holder) => holder.inside) && (away ?? tree(row.worktree))?.clean === false) {
@@ -380,8 +390,31 @@ function slotQueues(orchDir) {
   return { waiters, errors };
 }
 
+/** Serialize each observation and its snapshot so a direct run can overlap the worker loop. */
+async function observeProgram(orchDir, board, tracker, now) {
+  const release = await acquireLedgerLock(orchDir, { file: "progress-snapshots.lock" });
+  try {
+    const queue = await refreshProgramQueue(orchDir, board, { reader: tracker, now });
+    if (queue.complete) {
+      try {
+        // The queue has one entry per repository. Progress counts the tracker ticket once.
+        const bySlug = new Map(queue.tickets.filter(ticket => !ticket.excluded).map(ticket => [ticket.slug, {
+          slug: ticket.slug, status: ticket.status, assignedToOperator: ticket.assigneeId === board.scope.operatorId,
+        }]));
+        recordSnapshot(progressFiles(orchDir, board.scope).snapshotFile, { tickets: [...bySlug.values()], now });
+      } catch (failure) {
+        queue.diagnostics.push(`PROGRESS-SNAPSHOT-FAILED ${oneLine(failure)}`);
+      }
+    }
+    return queue;
+  } finally {
+    release();
+  }
+}
+
 /** One pass over `orchDir`: findings, heartbeat and event file. Returns the findings. */
-export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waiters, passes = 1, problem = null } = {}) {
+export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waiters, passes = 1, problem = null,
+  tracker, readRemoteSlots = remoteHeavyHolders } = {}) {
   let intervalSeconds = DEFAULT_WORKER_CHECK_SECONDS;
   let findings = [];
   let error = problem;
@@ -394,14 +427,50 @@ export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waite
     const host = config.REMOTE_HOST;
     const queues = waiters === undefined ? slotQueues(orchDir) : { waiters, errors: [] };
     const board = boardOf(orchDir);
-    let remoteHolders = [];
-    if (host && Object.values(board.writers).some(row => isLive(row) && row.where !== "remote" && row.worktree)) {
-      try { remoteHolders = remoteHeavyHolders(host); }
+    let remoteSlots = null;
+    if (host && (board.scope || Object.values(board.writers).some(row => isLive(row) && row.where !== "remote" && row.worktree))) {
+      try { remoteSlots = readRemoteSlots(host); }
       catch { queues.errors.push("could not read remote heavy-slot holders"); }
     }
     error = [problem, ...queues.errors].filter(Boolean).join(", ") || null;
     sampledState = readWorkerCheckState(orchDir);
-    findings = workerCheckFindings({ board, state: sampledState, now, intervalSeconds, cap, days, holders: holders ?? slotHolders(), remoteHolders, waiters: queues.waiters, remote: (row) => remoteWorktree(host, row) });
+    holders ??= slotHolders();
+    findings = workerCheckFindings({ board, state: sampledState, now, intervalSeconds, cap, days, holders,
+      remoteHolders: remoteSlots?.holders, waiters: queues.waiters, remote: (row) => remoteWorktree(host, row) });
+    try {
+      findings.push(...parkedFindings(orchDir, { now, ageMinutes: board.parkedMinutes }));
+    } catch (failure) {
+      findings.push(`PARKED-PR-READ-FAILED ${oneLine(failure)}`);
+    }
+    try {
+      findings.push(...budgetFindings(orchDir, now));
+    } catch (failure) {
+      findings.push(`EXPERIMENT-BUDGET-READ-FAILED ${oneLine(failure)}`);
+    }
+    if (board.scope || board.priority || existsSync(path.join(orchDir, "status-audit.json"))) {
+      const rulingFile = path.join(orchDir, "rulings.md");
+      const rulings = existsSync(rulingFile) ? readFileSync(rulingFile, "utf8") : "";
+      const queue = await observeProgram(orchDir, { ...board, rulings }, tracker, now);
+      findings.push(...queue.diagnostics);
+      if (queue.complete) {
+        const staffing = observeStaffing(orchDir, board, queue.tickets, { holders, remoteHolders: remoteSlots?.holders });
+        findings.push(...staffing.diagnostics);
+        const available = ["local", ...(host ? ["remote"] : [])].map(machine => {
+          try {
+            const outcome = execFileSync("bash", [FLEET_SCRIPT, orchDir, machine, "slot-capacity"],
+              { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 20_000 }).trim().split("\n").at(-1);
+            if (outcome === "available") return true;
+            if (outcome === "unavailable") return false;
+          } catch { /* An unreadable slot is unknown, never busy or free. */ }
+          findings.push(`SLOT-CAPACITY-UNKNOWN ${machine}`);
+          return false;
+        });
+        const unowned = queue.tickets.filter(ticket => ticket.assigned && !ticket.excluded && ticket.startable && staffing.ticket(ticket) === "unstaffed");
+        if (unowned.length && (staffing.idle || available.some(Boolean))) {
+          findings.push(`IDLE-BACKLOG ${unowned.map(({ repo, slug }) => `${repo}:${slug}`).join(", ")}`);
+        }
+      }
+    }
     const live = Object.entries(board.writers).filter(([, row]) => isLive(row));
     const local = live.filter(([, row]) => row.where !== "remote").map(([name]) => name);
     const localLeads = [...(resolved.home ? programChats(resolved.home, resolved.program) : []),
@@ -413,7 +482,7 @@ export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waite
     }
     findings.push(...uncheckedLaunches(orchDir, { board, helpers: readHelpers(orchDir), now }));
   } catch (failure) {
-    error = oneLine(failure);
+    error = [error, oneLine(failure)].filter(Boolean).join(", ");
   }
   // A program dir removed while this pass ran (closed and deleted) is never recreated.
   if (!existsSync(orchDir)) return { findings, error: error ?? `${orchDir} was removed` };
@@ -548,7 +617,11 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
       count += 1;
       let error;
       try {
-        ({ error } = await runWorkerCheck(programDir, { now: clock(), passes: count, problem }));
+        const result = await runWorkerCheck(programDir, { now: clock(), passes: count, problem });
+        error = result.error;
+        for (const line of result.findings.filter(line => /^(?:IDLE-BACKLOG|TRACKER-READ-FAILED|PROGRESS-SNAPSHOT-FAILED|PARKED-PR(?:-READ-FAILED)?|EXPERIMENT-BUDGET(?:-READ-FAILED)?) /.test(line))) {
+          process.stdout.write(`${new Date(clock()).toISOString()} ${line}\n`);
+        }
       } catch (failure) {
         if (!existsSync(programDir)) break;
         error = failure instanceof Error ? failure.message : String(failure);
@@ -619,13 +692,14 @@ async function main(argv) {
   const [command, target, name] = argv;
   const { values } = parseArgs({ args: argv.slice(1), allowPositionals: true, options: {
     now: { type: "string" }, passes: { type: "string" }, filed: { type: "boolean" }, start: { type: "string" }, fixes: { type: "string" },
-    predecessor: { type: "string" }, closed: { type: "boolean" }, eta: { type: "string" }, started: { type: "string" },
+    "tracker-fixture": { type: "string" }, predecessor: { type: "string" }, closed: { type: "boolean" }, eta: { type: "string" }, started: { type: "string" },
   } });
   if (!target) throw new Error("Usage: worker-check.mjs run|loop|ticket|writer|fold <orchDir> ...");
   if (command === "loop") return workerCheckLoop(path.resolve(target), { passes: countOption(values.passes, "--passes") ?? 0, cleanup: runCleanupPass, predecessor: values.predecessor });
   const { dir } = resolveWorkDir(target);
   if (command === "run") {
-    const { findings, error } = await runWorkerCheck(dir, { now: values.now ? Date.parse(values.now) : Date.now() });
+    const { findings, error } = await runWorkerCheck(dir, { now: values.now ? Date.parse(values.now) : Date.now(),
+      tracker: values["tracker-fixture"] ? trackerFixture(values["tracker-fixture"]) : undefined });
     if (error) throw new Error(error);
     process.stdout.write([...findings, `worker-check: ${findings.length} finding(s)`].map((line) => `${line}\n`).join(""));
     return findings.some((line) => !/^(?:WAITING|LEAD-WORKER-ADVISORY) /.test(line)) ? 1 : 0;

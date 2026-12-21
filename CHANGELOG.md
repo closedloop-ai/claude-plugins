@@ -4,6 +4,40 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.225
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.225 is about 52 words shorter than v1.1.222. The count excludes the generated edition.
+
+#### Fixed
+
+- Bind managed Codex code review receipts to the launcher's verified source and completed turn. Preserve accepted reviews through checkout edits and reject reports replaced during verification.
+- Report startable assigned tickets when the fleet has verified idle capacity. Honor blockers, staffing, cited holds and exclusions.
+- Use the last worker-check snapshot for assignment priority and report its age. Warn and record when assignments bypass higher-ranked unstaffed work, and send follow-up turns before checking priority.
+- Lead fleet status with ticket progress and save the checkpoint after output succeeds. Track parked decisions by pull request and generate the program attention page.
+- Count started heavy-slot measurements by attempt. Warn, record and continue when a budget is exceeded, and show budget findings in the fleet watcher.
+- Update the ClosedLoop provider to 1.0.36 for typed, paginated tracker links used in fleet scope and blocker checks.
+
+### vibe v1.1.222
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.222 is about 52 words longer than v1.1.221. The count excludes the generated edition.
+
+#### Fixed
+
+- Keep cloud admission waits, capacity retries, and provider calls outside the shared routine ledger lock. Preserve standing-routine waits and recovery after a ledger write fails.
+- Report the lock holder and elapsed time, include run IDs when the pool is full, and alert in the watcher after a three-minute lock hold. Default to eight reusable routines.
+- Give removal sweeps priority for short ledger updates so queued removals can free slots during validation retries. Migrate the ledger on the first write so older launchers refuse a schema that uses slot claims.
+- Verify that a sweep already waiting for the ledger gets its turn before a later validation.
+
+### vibe v1.1.221
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.221 is about 13 words shorter than v1.1.220. The count excludes the generated edition.
+
+#### Fixed
+
+- Resolve the submitted fleet program from its queued working directory, even if the current program changes before launch.
+- Surface failures before a detached payload starts, including display setup and failed prerequisites, in the fleet watcher with the run's owner, ticket, machine and reason. Retry temporary event delivery failures.
+- Report Docker VM resident memory and restart authority during memory-pressure admission, including active grants with an expiry.
+
 ### vibe v1.1.220
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.220 has the same instruction word count as v1.1.219. The count excludes the generated edition.

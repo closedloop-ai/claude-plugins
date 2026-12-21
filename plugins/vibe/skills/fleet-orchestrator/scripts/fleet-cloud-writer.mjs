@@ -22,8 +22,8 @@ function run(relative, args, { env = process.env } = {}) {
   const result = spawnSync(process.execPath, [fileURLToPath(new URL(relative, import.meta.url)), ...args],
     { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024 });
   if (result.error) throw result.error;
-  if (result.status !== 0) throw Object.assign(new Error(`${path.basename(relative)} exited ${result.status}`), { stderr: result.stderr });
   if (result.stderr) process.stderr.write(result.stderr);
+  if (result.status !== 0) throw Object.assign(new Error(`${path.basename(relative)} exited ${result.status}`), { stderr: result.stderr });
   return result.stdout;
 }
 
@@ -54,7 +54,7 @@ export async function fleetCloudWriter(dir, operation, name, provider, argv, opt
     }
     if (operation !== "turn") return launchAdvisory(dir, name, new Error("cloud session supports turn, last and import"), options);
     const { values } = parseArgs({ args: argv, options: { "prompt-file": { type: "string" }, cwd: { type: "string" }, ticket: { type: "string" },
-      model: { type: "string" }, experiment: { type: "string" }, effort: { type: "string" },
+      model: { type: "string" }, experiment: { type: "string" }, effort: { type: "string" }, "priority-reason": { type: "string" },
       sandbox: { type: "string" }, "permission-mode": { type: "string" }, "allowed-tools": { type: "string" } } });
     const board = readBoard(dir);
     const row = board.writers[name] ?? {};
@@ -89,8 +89,9 @@ export async function fleetCloudWriter(dir, operation, name, provider, argv, opt
     }
     const nodeArgs = [dir, "writer", name, "--launch-brief", values["prompt-file"], "--where", "cloud",
       "--runtime", provider, "--worktree", worktree, "--tickets", ticket];
+    if (values["priority-reason"] !== undefined) nodeArgs.push("--priority-reason", values["priority-reason"]);
     // Keep the existing board admission and record the placement for this launch before contacting the host.
-    invoke("./board.mjs", nodeArgs, { env });
+    if (!saved) invoke("./board.mjs", nodeArgs, { env });
     const placement = readBoard(dir).placements[ticket]?.evidence;
     const prepared = prepareExperimentBrief(brief, values.experiment, dir);
     const experiment = experimentBriefProblem(prepared.prompt, prepared.evidence);
@@ -132,7 +133,14 @@ export async function fleetCloudWriter(dir, operation, name, provider, argv, opt
       if (prepared.evidence) recordExperimentDispatch(dir, prepared,
         { command: "fleet.sh cloud session turn --experiment", role: "cloud", commit: runCommit(worktree) });
     }
-    return capturedJson(invoke(worker, ["dispatch", "--start-only", "--request", requestFile], { env }));
+    const result = capturedJson(invoke(worker, ["dispatch", "--start-only", "--request", requestFile], { env }));
+    if (saved && board.priority) {
+      const note = [dir, "priority-note", name, "--launch-brief", values["prompt-file"], "--tickets", ticket];
+      if (values["priority-reason"] !== undefined) note.push("--priority-reason", values["priority-reason"]);
+      try { invoke("./board.mjs", note, { env }); }
+      catch (error) { launchAdvisory(dir, name, error, options); }
+    }
+    return result;
   } catch (error) {
     return launchAdvisory(dir, name, error, options);
   } finally {

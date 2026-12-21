@@ -42,10 +42,7 @@ REMOTE_MAX_LOAD_PER_CORE=1.5
 REMOTE_MAX_DOCKER_VM_MEMORY_PERCENT=75       # defaults to the local threshold
 ```
 
-Heavy and medium slots queue on macOS memory pressure at warning or higher,
-or when Docker VM resident plus compressed memory exceeds the operator's
-threshold. Missing readings are advisory. Only the operator sets
-`FLEET_FORCE_HERE=1` and `FLEET_FORCE_REASON` per command, and only for CPU.
+Heavy and medium slots wait on macOS memory pressure, low free memory or excess Docker VM footprint. Refusals report resident memory. A standing ruling “Docker cleanup on remote: restart allowed.” (or “local”) identifies who can restart Docker. CPU overrides require operator-set `FLEET_FORCE_HERE=1` and `FLEET_FORCE_REASON`.
 
 Fleet setup derives state directories per program. `fleet.sh` reads these settings when launching. Configure both worker IDs for programs with delegating leads. Unset IDs produce a brief advisory. Compare `MOVE_AT_PERCENT` with `codex-usage`.
 
@@ -95,10 +92,14 @@ Then set the slot counts from this machine's core count, write the file, and run
 5. On each machine, check closedloop-graph answers (its `sync_status` tool) from Claude Code and from Codex.
 6. Check the transport with `fleet.sh <orchDir> local|remote session last <name>` on an existing session.
    For Claude cloud workers, set `CLOUD_CLAUDE_ENV=<env id>` in `config.env` then run `../vibe/scripts/cloud-worker.mjs pin` and `check --fleet-dir <orchDir>`.
-   Claude cloud validation keeps three reusable routines per account and environment by default. To change the
-   size, set `CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the fleet home's `config.env` or set
+   Claude cloud validation defaults to eight reusable routines per account and environment. That covers three
+   writers launching two shards each and leaves two slots for individual runs. Claude caps starts at
+   [30 per routine and 100 API starts per account per hour](https://code.claude.com/docs/en/routines#usage-and-limits).
+   To change the pool size, set `CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the fleet home's `config.env` or set
    `VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE` in the launcher's environment. The environment wins and both accept
-   positive integers. The launcher waits when all the configured routines are occupied or within their hourly cooldown.
+   positive integers. When the pool is full, the launcher reports the observed slot states while it waits within
+   the request's launch window. The watcher reports `CLOUD-LOCK-HELD` on every pass from three minutes until the
+   shared ledger lock is released.
    Check that vibe-core, which runs vibe's hooks, is installed beside vibe.
 7. On each Codex machine, have the person trust vibe-core's hooks by the steps
    the setup check's hook line names before relying on fleet's PreToolUse guards.

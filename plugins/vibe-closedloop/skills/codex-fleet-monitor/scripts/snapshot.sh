@@ -90,6 +90,21 @@ record_usage_readfail() {
 # each machine's line appears once per installed version change and only when a hook needs approval.
 node $K/hook-approval.mjs local $W 2>/dev/null
 [ -n "${REMOTE_HOST:-}" ] && remote_node hook-approval.mjs remote $REMOTE_STATE_DIR/.fleet-monitor
+# A local ledger lock past its threshold stays visible on each snapshot.
+node "$K/watcher.mjs" "$W" --cloud-lock
+# Read only this program's slot failures. Remote runs publish on the execution host even after SSH disconnects.
+if [[ -d $W/events/slots || -d $W/.fleet-slot-runs/pending ]]; then
+  node "$K/../../fleet-orchestrator/scripts/slot-run.mjs" events "$W"
+fi
+if [[ -f $W/.fleet-slot-runs/remote-watch && -n ${REMOTE_HOST:-} && -n ${REMOTE_STATE_DIR:-} ]]; then
+  slot_script="$REMOTE_STATE_DIR/.fleet-orchestrator.current/plugins/vibe/skills/fleet-orchestrator/scripts/slot-run.mjs"
+  slot_program=${REMOTE_STATE_DIR:h}
+  slot_runs="$REMOTE_STATE_DIR/.fleet-orchestrator-runtime/slot-runs"
+  slot_command="node ${(q)slot_script} events ${(q)slot_program} ${(q)slot_runs}"
+  if ! ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 "$REMOTE_HOST" "$REMOTE_SHELL ${(q)slot_command}"; then
+    echo "slot remote events unreadable"
+  fi
+fi
 # Docker backing-disk free bytes per machine (docker-disk.mjs); a probe that answers nothing is still a line.
 out=$(node $K/docker-disk.mjs local 2>/dev/null); echo "${out:-docker-disk local UNREADABLE(probe failed)}"
 if [ -n "${REMOTE_HOST:-}" ]; then
@@ -185,8 +200,14 @@ while read r n owner; do
      [[ ${t:-0} -gt 0 || $m == CONFLICTING || ${pu%% *} == true || $ck == *fail* ]]; then
     stale=" STALE-PR(no push for ${STALE_PR_SECONDS:-2700}s+${owner:+ owner=$owner})"
   fi
-  # A merged or closed PR is reported this once, then leaves the watch set.
-  [[ ${st%% *} == (MERGED|CLOSED) ]] && done_prs+=("$r $n")
+  # Reconcile PR decisions before dropping a terminal pull from the watch set.
+  if [[ ${st%% *} == (MERGED|CLOSED) ]]; then
+    if [ -f "$W/pr-decisions.json" ] && ! node "$K/../../fleet-orchestrator/scripts/board.mjs" "$W" close-pr-decisions --repo "$r" --pr "$n"; then
+      echo "PARKED-PR-TERMINAL-UNKNOWN $r#$n"
+    else
+      done_prs+=("$r $n")
+    fi
+  fi
   echo "pr $r#$n $st comments=$c reviews=$v inline=$i threads=$t checks=$ck$blocked$stale"
 done < $W/prs.txt
 for d in $done_prs; do

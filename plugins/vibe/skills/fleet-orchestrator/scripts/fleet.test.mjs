@@ -231,6 +231,26 @@ test('fleet session turn records missing overlap evidence and dispatches the new
   assert.deepEqual(f.argv(duplicate), []);
 });
 
+test('a follow-up reaches the session before the priority note, even if the board rejects it', TIMEOUT, t => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const shim = join(f.root, 'bin', 'node');
+  const text = readFileSync(shim, 'utf8');
+  const order = join(f.root, 'launch-order');
+  const orderFile = JSON.stringify(order);
+  writeFileSync(shim, text.replace('case "$1" in ', 'case "$1" in ' +
+    `*board.mjs) echo "board:$3" >> ${orderFile}; exit 2;; ` +
+    `*codex-session.mjs) if [ "$2" = turn ]; then echo turn >> ${orderFile}; fi;; `));
+  mkdirSync(join(f.orch, 'sessions'), { recursive: true });
+  writeFileSync(join(f.orch, 'sessions', 'w1.json'), '{"threadId":"fixture","cwd":"/wt"}');
+  writeFileSync(join(f.orch, 'board.json'), '{"priority":{"order":["first"]}}');
+  const run = f.run(['local', 'session', 'turn', 'w1', '--prompt-file', f.prompt]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(f.argv(run)[1], 'turn');
+  assert.equal(readFileSync(order, 'utf8'), 'turn\nboard:priority-note\n');
+  assert.match(run.stderr, /WARN could not check follow-up priority/);
+});
+
 test('turn takes model and effort from config unless given; other commands get neither', TIMEOUT, () => {
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), `LOCAL_STATE_DIR=${f.root}/state\nCODEX_MODEL=main-model\nCODEX_EFFORT=high\n`);
@@ -901,6 +921,49 @@ test('slot runs in the given dir with the machine\'s heavy slot count', TIMEOUT,
   assert.equal(single.stdout, 'heavy-1.lock\nheavy-2.lock\nheavy-3.free\nshared-1.lock\n');
 });
 
+test('heavy measurement payloads record starts and continue past the budget', TIMEOUT, t => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const shim = join(f.root, 'bin', 'node');
+  writeFileSync(shim, readFileSync(shim, 'utf8').replace('case "$1" in ',
+    'case "$1" in -e|*fleet-run-record.mjs) exec ' + JSON.stringify(process.execPath) + ' "$@";; '));
+  const setup = spawnSync(process.execPath, [join(SCRIPTS, 'fleet-run-record.mjs'), 'budget', f.orch, '--runs', '1', '--hours', '4'], { encoding: 'utf8' });
+  assert.equal(setup.status, 0, setup.stderr);
+  for (let n = 0; n < 3; n++) {
+    const result = f.run(['local', 'slot', 'heavy', 'finch', f.root, '--measurement', 'TASK-1', '1', 'echo', 'measured']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^measured$/m);
+    if (n > 0) assert.match(result.stderr, new RegExp(`^EXPERIMENT-BUDGET TASK-1 attempt=1 runs=${n + 1}/1`, 'm'));
+    else assert.doesNotMatch(result.stderr, /EXPERIMENT-BUDGET/);
+  }
+  const ledger = JSON.parse(readFileSync(join(f.orch, 'experiment-budget.json'), 'utf8'));
+  assert.equal(ledger.tickets['TASK-1']['1'].charged, 3);
+  assert.equal(Object.values(ledger.executions).filter(run => run.finding && run.status === 'started').length, 2);
+});
+
+test('remote measurements charge only witnessed starts in the submitting program', { timeout: 45_000 }, async t => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const shim = join(f.root, 'bin', 'node');
+  writeFileSync(shim, readFileSync(shim, 'utf8').replace('case "$1" in ',
+    'case "$1" in -e|*slot-run.mjs|*fleet-run-record.mjs) exec ' + JSON.stringify(process.execPath) + ' "$@";; '));
+  const slot = ['remote', 'slot', 'heavy', 'finch', f.root];
+  const args = ['--measurement', 'TASK-1', '1', 'echo', 'measured'];
+  const charged = () => JSON.parse(readFileSync(join(f.orch, 'experiment-budget.json'), 'utf8')).tickets['TASK-1']['1'].charged;
+  const attached = f.run([...slot, ...args]);
+  assert.equal(attached.status, 0, attached.stderr);
+  assert.equal(charged(), 1);
+  const detached = f.run([...slot, '--detach', ...args]);
+  assert.equal(detached.status, 0, detached.stderr);
+  const id = detached.stdout.trim().split('\n').at(-1);
+  assert.match(id, /^[0-9a-f-]{36}$/);
+  const poll = () => f.run(['remote', 'slot-status', id]);
+  await waitFor(() => poll().stdout.includes('"status":"finished"'));
+  assert.equal(poll().status, 0);
+  assert.equal(charged(), 2);
+});
+
 test('a remote slot uses REMOTE_HEAVY_SLOTS and the remote dir', TIMEOUT, () => {
   const f = fixture();
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root, 'HEAVY_SLOTS=1\nREMOTE_HEAVY_SLOTS=2\n'));
@@ -1199,6 +1262,7 @@ function memoryGateFixture(t, limits = '') {
       else
         echo '123 /Applications/Docker.app/Contents/MacOS/com.docker.virtualization'
       fi
+    elif [ "$*" = '-p 123 -o rss=' ]; then echo "$TEST_RSS_KIB"
     else exec /bin/ps "$@"; fi`,
     lsof: `case "$*" in
       '-b -w -p 123 -Fn') echo 'n/disks/Docker.raw';;
@@ -1219,11 +1283,11 @@ VM_STAT`,
   const run = (where, slot, { pressure = '1', free = '53', ram = '17179869184',
     footprint = '8G', resident = '8G', compressed = '1G' } = {}) => f.run(
     [where, 'slot', slot, 'writer', f.root, 'echo', 'ran'],
-    { HOME: home, MAX_DOCKER_VM_MEMORY_PERCENT: '', REMOTE_MAX_DOCKER_VM_MEMORY_PERCENT: '',
+    { HOME: home, TEST_RSS_KIB: '25165824', MAX_DOCKER_VM_MEMORY_PERCENT: '', REMOTE_MAX_DOCKER_VM_MEMORY_PERCENT: '',
       TEST_PRESSURE: pressure, TEST_FREE: free, TEST_RAM: ram, TEST_FOOTPRINT: footprint,
       TEST_RESIDENT: resident, TEST_COMPRESSED: compressed, TEST_VM: where },
   );
-  return { run, settings, vmLimit };
+  return { run, settings, vmLimit, orch: f.orch, bin };
 }
 
 test('heavy and medium slots check the executing host memory before launch', { timeout: 60_000 }, (t) => {
@@ -1254,6 +1318,35 @@ test('heavy and medium slots check the executing host memory before launch', { t
   assert.equal(run('local', 'medium', { footprint: '12G' }).status, 0);
   assert.equal(run('remote', 'medium', { footprint: '12G' }).status, 4);
   assert.equal(readFileSync(settings, 'utf8'), vmLimit);
+});
+
+test('a memory refusal reports Docker resident memory and the executing machine restart ruling', TIMEOUT, t => {
+  const { run, orch, bin } = memoryGateFixture(t);
+  const shim = join(bin, 'node');
+  writeFileSync(shim, readFileSync(shim, 'utf8').replace('#!/usr/bin/env bash\n',
+    `#!/usr/bin/env bash\nif [[ "$1" == *docker-restart-ruling.mjs ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\n`));
+  const ruling = join(orch, 'standing-rulings.md');
+  writeFileSync(ruling, [
+    '- Ruling (Operator, chat): "Docker cleanup on local: restart needs the operator."',
+    '<!-- scope: global; retire: manual -->',
+    '- Ruling (Operator, chat): "Docker cleanup on remote: restart allowed."',
+    '<!-- scope: global; retire: manual -->',
+  ].join('\n'));
+  for (const where of ['local', 'remote']) {
+    const held = run(where, 'heavy', { pressure: '2', footprint: '6G' });
+    assert.equal(held.status, 4, held.stderr);
+    assert.match(held.stderr, /Docker VM resident memory is 24\.00 GiB/);
+    assert.match(held.stderr, where === 'remote' ? /standing cleanup ruling allows restarting Docker/ : /restarting Docker.*needs the operator/);
+  }
+  for (const [date, expected] of [
+    ['2999-01-01T00:00:00Z', /standing cleanup ruling allows restarting Docker/],
+    ['2000-01-01T00:00:00Z', /restarting Docker.*needs the operator/],
+  ]) {
+    writeFileSync(ruling, `- Ruling (Operator, chat): "Docker cleanup on local: restart allowed."\n<!-- scope: global; retire: ${date} -->\n`);
+    const held = run('local', 'heavy', { pressure: '2' });
+    assert.equal(held.status, 4, held.stderr);
+    assert.match(held.stderr, expected);
+  }
 });
 
 test('admits the healthy host with an inflated Docker VM compressed reading', TIMEOUT, (t) => {

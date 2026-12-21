@@ -1,13 +1,15 @@
 import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { auditStatuses, childFinding, skipsAudit, sweepFindings } from './status-audit.mjs';
+import * as audit from './status-audit.mjs';
 import { bindProviderInProcess } from '../../vibe/scripts/test-fixtures.mjs';
+import { trackerArtifacts } from '../../../lib/vibe/scripts/tracker-artifacts.mjs';
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
@@ -16,6 +18,73 @@ const SCRIPT = fileURLToPath(new URL('./status-audit.mjs', import.meta.url));
 const merged = { url: 'https://example.test/pull/1', state: 'MERGED' };
 const open = { url: 'https://example.test/pull/2', state: 'OPEN' };
 const body = '- Acceptance criteria:\n  - [x] Rows reorder\n  - [ ] Keyboard reorder; Follow-up: ABC-1\n';
+
+test('a negative hold ruling cannot suppress the ticket', () => {
+  const ticket = { slug: 'TASK-2' };
+  const source = quote => `- Ruling 2026-11-30 (operator message): "${quote}"`;
+  const hold = source('Hold TASK-2 before continuing');
+  const negated = source('Do not hold TASK-2');
+  assert.equal(audit.eligibilityRuling({ action: 'hold', citation: negated }, ticket, negated), false);
+  assert.equal(audit.eligibilityRuling({ action: 'hold', citation: hold }, ticket, ''), false);
+  assert.equal(audit.eligibilityRuling({ action: 'hold', citation: hold }, ticket, hold), true);
+  assert.equal(audit.eligibilityRuling({ action: 'release', citation: negated }, ticket, negated), true);
+  assert.equal(audit.eligibilityRuling({ action: 'exclude', citation: hold }, ticket, hold), false);
+});
+
+test('an uncited exclusion does not remove a startable ticket', async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'scope-exclusion-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const scope = { namespace: 'orchard', operatorId: 'lark', repositories: ['flock/nest'], roots: [], tickets: ['TASK-2'] };
+  const board = { scope, eligibility: { 'flock/nest#pear-12': { scope: { action: 'exclude' } } } };
+  const reader = {
+    ticket: async () => ({ id: 'pear-12', slug: 'TASK-2', repo: 'flock/nest', status: 'TODO', assigneeId: 'lark' }),
+    blockersPage: async () => ({ offset: 0, total: 0, hasMore: false, items: [] }),
+  };
+  const report = await audit.refreshProgramQueue(dir, board, { reader });
+  assert.deepEqual(report.diagnostics, ['TRACKER-RULING-UNVERIFIED flock/nest TASK-2 scope']);
+  assert.equal(report.tickets[0].startable, true);
+  assert.equal(report.tickets[0].excluded, false);
+});
+
+test('typed scope links skip branches with any origin and report an unreadable document', async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'scope-link-types-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const scope = { namespace: 'orchard', operatorId: 'lark', repositories: ['flock/nest'], roots: ['PRD-1'], tickets: [] };
+  const source = { id: 'root', type: 'DOCUMENT' };
+  const edge = (target, metadata) => ({ linkType: 'PRODUCES', source, target, metadata });
+  const branches = ['github_branch_lineage', 'github_pull_request_reference', undefined].map((origin, index) =>
+    edge({ id: `branch-${index}`, type: 'BRANCH' }, origin ? { origin } : {}));
+  const child = { id: 'fruit', slug: 'TASK-2', repo: 'flock/nest', status: 'TODO', assigneeId: 'lark' };
+  const reads = [];
+  let childStatus = 200;
+  const reader = trackerArtifacts(dir, { env: new Proxy({}, { get: () => 'fixture' }), request: async value => {
+    const url = new URL(value);
+    if (url.pathname.startsWith('/documents/')) {
+      const key = url.pathname.split('/').at(-1);
+      reads.push(key);
+      if (key === 'PRD-1') return Response.json({ data: { id: 'root', slug: 'PRD-1' } });
+      return Response.json({ data: child }, { status: key === 'fruit' ? childStatus : 404 });
+    }
+    if (url.pathname !== '/artifact-links/resolved' || url.searchParams.get('paginated') !== 'true') {
+      return new Response(null, { status: 404 });
+    }
+    const items = url.searchParams.get('artifactId') === 'root' ? branches : [];
+    if (!items.length) return Response.json({ data: { items } });
+    const cursor = url.searchParams.get('cursor');
+    if (cursor === '0') return Response.json({ data: { items, nextCursor: '100' } });
+    if (cursor === '100') return Response.json({ data: { items: [edge({ id: child.id, type: 'DOCUMENT', subtype: 'FEATURE' }, {})] } });
+    return new Response(null, { status: 400 });
+  } });
+  const pass = () => audit.refreshProgramQueue(dir, { scope }, { reader });
+  const result = await pass();
+  assert.deepEqual(result.diagnostics, []);
+  assert.deepEqual(result.tickets.map(ticket => ticket.slug), ['TASK-2']);
+  assert.deepEqual(reads, ['PRD-1', 'fruit']);
+  childStatus = 404;
+  const failed = await pass();
+  assert.match(failed.diagnostics[0], /^TRACKER-READ-FAILED could not read tracker identity fruit$/);
+  assert.equal(failed.complete, false);
+});
 
 test('a merged pull request means DONE, an open one or a writer means in progress or review, and neither means unowned', () => {
   assert.deepEqual(childFinding({ slug: 'a', status: 'IN_REVIEW', pullRequests: [merged], body }), { kind: 'MISMATCH', expected: 'DONE', evidence: 'https://example.test/pull/1 merged' });
@@ -117,10 +186,31 @@ test('FLEET_TRIM_STATUS_AUDIT=1 skips only a report run; every other run audits 
   writeFileSync(file, JSON.stringify({ prds: [{ slug: 'P', children: [{ slug: 'c', status: 'BACKLOG', writer: 'w', pullRequests: [] }] }] }));
   const run = (at, env) => spawnSync(process.execPath, [SCRIPT, '--snapshot', file, '--at', at], { encoding: 'utf8', env: { ...process.env, FLEET_TRIM_STATUS_AUDIT: '', ...env } });
   const skipped = run('report', { FLEET_TRIM_STATUS_AUDIT: '1' });
-  assert.deepEqual([skipped.status, skipped.stdout], [0, 'status audit: skipped at report\n']);
+  assert.deepEqual([skipped.status, skipped.stdout], [0, 'Progress unavailable: program scope is required (pass --board)\nstatus audit: skipped at report\n']);
   assert.equal(run('merge', { FLEET_TRIM_STATUS_AUDIT: '1' }).status, 0, 'a merge still audits and warns on a mismatch');
   assert.equal(run('report', {}).status, 0, 'a report audits when the switch is off');
   rmSync(dir, { recursive: true });
+});
+
+test('trimmed reports publish progress before saving their checkpoint', t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'audit-progress-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const scope = { namespace: 'orchard', operatorId: 'lark', repositories: ['flock/nest'], roots: [], tickets: ['TASK-2'] };
+  writeFileSync(path.join(dir, 'board.json'), JSON.stringify({ scope }));
+  const { checkpointFile } = audit.progressFiles(dir, scope);
+  const args = [SCRIPT, '--snapshot', path.join(dir, 'absent.json'), '--at', 'report', '--board', dir];
+  const options = { encoding: 'utf8', env: { ...process.env, FLEET_TRIM_STATUS_AUDIT: '1' } };
+  const failWrite = 'data:text/javascript,' + encodeURIComponent(
+    'process.stdout.write = (_text, done) => { done(new Error("output failed")); return false; };',
+  );
+  const failed = spawnSync(process.execPath, ['--import', failWrite, ...args], options);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /output failed/);
+  assert.equal(existsSync(checkpointFile), false);
+  const done = spawnSync(process.execPath, args, options);
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, /^Progress unavailable: snapshot history is missing\nstatus audit: skipped at report\n$/);
+  assert.ok(JSON.parse(readFileSync(checkpointFile, 'utf8')).at);
 });
 
 test('the status sweep flags a recorded sequencing ruling whose BLOCKS link is missing', (t) => {
