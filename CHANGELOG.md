@@ -4,6 +4,17 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.226
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.226 has the same instruction word count as v1.1.225. The count excludes the generated edition.
+
+#### Fixed
+
+- Verify main-sync handoff inputs across checkouts using the decoded package names and the producer log in the checking checkout's private Git directory. Older generated-input receipts prompt for fresh capture.
+- Keep remote producer logs bounded by recording the measurement digest instead of its full file inventory. Report the measured size when a log exceeds the limit, and accept equivalent gzip encodings during recovery.
+- Keep new generated-input receipts readable by vibe 1.1.222 for fresh capture after downgrading. For receipts from earlier 1.1.223 drafts, run `main-sync-inputs` with the current release before downgrading.
+- Refresh stale commit-stamped generated inputs in the exact-tree proof checkout before measuring the witness. Report the refreshed and remaining producers when the combined identity still differs.
+
 ### vibe v1.1.225
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.225 is about 52 words shorter than v1.1.224. The count excludes the generated edition.

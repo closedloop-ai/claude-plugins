@@ -5718,6 +5718,8 @@ var packageOwnerSchema = external_exports.object({
 var originProofSchema = external_exports.object({
   headSha: commitSchema,
   treeSha: commitSchema,
+  // Read receipts from early 1.1.223 drafts. Writers omit this field so 1.1.222 can recapture.
+  identityVersion: external_exports.literal(2).optional(),
   trackedInputSha256: digestSchema,
   inputSha256: digestSchema,
   source: external_exports.object({

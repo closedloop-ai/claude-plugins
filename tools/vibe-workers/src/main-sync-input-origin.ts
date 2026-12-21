@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { readGitInventory } from "../../../plugins/vibe/lib/vibe/scripts/git-inventory.mjs";
 import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
 import { MainSyncError, commitSchema, originFileSchema, producerInputSchema, type OriginProof } from "./main-sync-contracts.js";
 import { digest, type syncContext } from "./main-sync-state.js";
@@ -12,7 +13,7 @@ import { inputProducers, producerFiles, producerPackage, producerOwnerInputs, ve
 import { bootstrapFor, mainSyncRecipe } from "./main-sync-recipe.js";
 import { originIdentity, sameOriginFiles, type OriginFile } from "./main-sync-input-files.js";
 import { isRefreshable, pureOriginFiles, refreshPureOutput } from "./main-sync-input-pure.js";
-import { packPackageOwner } from "./main-sync-package-owner.js";
+import { packPackageOwner, samePackageOwner } from "./main-sync-package-owner.js";
 import { verifyReportExecution, verifyReportProducerInputs } from "./main-sync-report-inputs.js";
 import { ReportExecutionOwner } from "./main-sync-report-execution.js";
 
@@ -110,7 +111,8 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
   const packages: OriginProof["packages"] = [];
   if (!producers.length) return proof();
   const commands: CommandRecord[] = [];
-  const log = join(value.place.dir, `vibe-input-origin-${attempt}.json`);
+  const logName = `vibe-input-origin-${attempt}.json`;
+  const log = join(value.place.dir, logName);
   const run = canonicalRun(root, commands, log);
   let measurement: Measured | undefined;
   try {
@@ -133,7 +135,9 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
       if (sourceOwner && producer.package) {
         const packed = packPackageOwner(root, sourceOwner, producer.package.name, ownerInputs);
         const previous = packages.find((owner) => owner.path === packed.path);
-        if (previous && JSON.stringify(previous) !== JSON.stringify(packed)) throw new MainSyncError("Canonical package owner conflicts within one origin operation", "NEEDS_CHANGE");
+        if (previous && !samePackageOwner(previous, packed)) {
+          throw new MainSyncError("Canonical package owner conflicts within one origin operation", "NEEDS_CHANGE");
+        }
         if (!previous) packages.push(packed);
         ownerPath = packed.path;
       }
@@ -153,8 +157,7 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
       const names = new Set(expected.map((file) => file.path));
       let actual = item.actual;
       if (item.stale) {
-        if (producer.strategy === "pure") refreshPureOutput(root, producer, before.headSha);
-        else run(root, producer.argv!);
+        refreshInputProducer(root, producer, before.headSha, run);
         assertTracked(root, before);
         actual = producerFiles(root, producer, names);
         if (!sameOriginFiles(actual, expected)) {
@@ -174,17 +177,16 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
         }
       }
       files.push(...actual);
-      evidence.push({ id: producer.id, ...(ownerPath ? { ownerPath } : {}), files: actual.map((file) => file.path), log, logSha256: "" });
+      evidence.push({ id: producer.id, ...(ownerPath ? { ownerPath } : {}), files: actual.map((file) => file.path), log: logName, logSha256: "" });
     }
     assertTracked(root, before);
     verifyProducerInputs(root, before.headSha, producers);
-    writeLog();
-    const logSha256 = digest(readFileSync(log));
-    for (const producer of evidence) producer.logSha256 = logSha256;
-    return proof();
   } finally {
     writeLog();
   }
+  const logSha256 = digest(readFileSync(log));
+  for (const producer of evidence) producer.logSha256 = logSha256;
+  return proof();
 
   function proof(): OriginProof {
     return { headSha: before.headSha, treeSha: before.treeSha, trackedInputSha256: before.inputSha256,
@@ -192,11 +194,28 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
       checkedAt: new Date().toISOString(), files, packages, producers: evidence };
   }
   function writeLog() {
-    writeFileSync(log, JSON.stringify({ headSha: before.headSha, treeSha: before.treeSha, ...(capture && measurement ? { remoteMeasurement: measurement } : {}), commands }), { mode: 0o600 });
+    // The admitted report can hold thousands of file tuples. Keep a verifiable fingerprint in the bounded log.
+    const remoteMeasurement = capture && measurement ? {
+      sha256: digest(JSON.stringify(measurement)), source: measurement.source, producers: measurement.producers,
+    } : undefined;
+    writeFileSync(log, JSON.stringify({ headSha: before.headSha, treeSha: before.treeSha, remoteMeasurement, commands }), { mode: 0o600 });
   }
 }
 
 type CommandRecord = { argv: string[]; exitCode: number | null; stdoutSha256: string; stderrSha256: string };
+
+/** Refresh one repository-declared derivative through its canonical writer. */
+export function refreshInputProducer(root: string, producer: InputProducer, head: string, run = canonicalRun(root)) {
+  if (!isRefreshable(producer) || producer.strategy === "full-write") {
+    throw new MainSyncError(`Producer is not eligible for refresh: ${producer.id}`, "NEEDS_CHANGE");
+  }
+  if (producer.strategy === "pure") return refreshPureOutput(root, producer, head);
+  if (!producer.argv) throw new MainSyncError(`Refreshable producer has no canonical command: ${producer.id}`, "NEEDS_CHANGE");
+  if (readGitInventory(root, ["ls-files", "-z", "--", ...producer.roots.map(path => `:(literal)${path}`)])) {
+    throw new MainSyncError(`A tracked output is never rewritten by producer ${producer.id}`, "NEEDS_CHANGE");
+  }
+  run(root, producer.argv);
+}
 
 function canonicalRun(root: string, commands: CommandRecord[] = [], log?: string): ProducerRun {
   return (cwd, argv) => {

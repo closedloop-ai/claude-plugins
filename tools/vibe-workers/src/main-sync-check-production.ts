@@ -6,6 +6,7 @@ import { MainSyncError, type MainSyncReceipt } from "./main-sync-contracts.js";
 import { inspectInputInventory, verifyOriginProof } from "./main-sync-checks.js";
 import { producerFiles } from "./main-sync-input-catalog.js";
 import { originIdentity, sameOriginFiles } from "./main-sync-input-files.js";
+import { samePackageOwner } from "./main-sync-package-owner.js";
 import { prepareInputOrigins } from "./main-sync-input-origin.js";
 import { requireSyncReceipt, saveSyncReceipt, syncContext } from "./main-sync-state.js";
 import { commandSelection } from "./main-sync-budget.js";
@@ -40,7 +41,7 @@ export function recheckSelectedProduction(value: ReturnType<typeof syncContext>,
   const packages = [...previous.packages];
   for (const owner of refreshed.packages) {
     const existing = packages.find((item) => item.path === owner.path);
-    if (existing && JSON.stringify(existing) !== JSON.stringify(owner)) throw new MainSyncError("Recovery canonical package owner conflicts", "NEEDS_CHANGE");
+    if (existing && !samePackageOwner(existing, owner)) throw new MainSyncError("Recovery canonical package owner conflicts", "NEEDS_CHANGE");
     if (!existing) packages.push(owner);
   }
   const inputs = { ...previous, checkedAt: refreshed.checkedAt, producers, files, packages,

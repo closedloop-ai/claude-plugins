@@ -72,7 +72,7 @@ test("the check prints only its own refusal or report line, also through a symli
     assert.deepEqual(run("main-sync", "--request-base64", request({ treeSha: other })),
       refused(`The proof worktree has another tree (${tree}) than the witness (${other})`));
     assert.deepEqual(run("main-sync", "--request-base64", request()),
-      refused("The proof worktree does not reproduce the witness's validation inputs"));
+      refused("The proof worktree does not reproduce the witness's validation inputs. For an older receipt, capture inputs again with main-sync-inputs"));
     const inputSha256 = sha256(`100644\0${git("rev-parse", "HEAD:a.txt")}\0a.txt\0`);
     const { status, stdout, stderr } = run("main-sync", "--request-base64", request({ inputSha256 }));
     assert.deepEqual({ status, stderr }, { status: 0, stderr: "" });
