@@ -65,7 +65,7 @@ test('PR decisions reach the worker check and clear on verified terminal state',
   assert.match(check(), /^PARKED-PR-READ-FAILED /m);
 });
 
-test('lower-ranked assignments forward the warning and persist a reason under the board lock', t => {
+test('lower-ranked assignments warn and proceed with or without a reason', t => {
   const dir = tempDir(t);
   const ruling = '- Ruling 2026-12-01 (operator message): "Work the assigned backlog before new work"';
   const classify = '- Ruling 2026-12-01 (operator message): "ISS-1 is new work"';
@@ -85,11 +85,14 @@ test('lower-ranked assignments forward the warning and persist a reason under th
     'ISS-1': document('pear-1', 'ISS-1', 'IN_PROGRESS'), 'ISS-2': document('pear-2', 'ISS-2', 'TODO'),
   }, blockers: { 'pear-1': done, 'pear-2': done } }));
   const args = [dir, 'writer', 'swan', '--tickets', 'ISS-1', '--repo', 'o/r', '--tracker-fixture', fixture];
-  const missing = run(args);
-  assert.notEqual(missing.status, 0, missing.stderr);
-  assert.match(missing.stderr, /^PRIORITY-OVERRIDE swan .*ISS-2/m);
   const boardFile = path.join(dir, 'board.json');
   const before = readFileSync(boardFile, 'utf8');
+  const missing = run(args);
+  assert.equal(missing.status, 0, missing.stderr);
+  assert.match(missing.stderr, /^PRIORITY-OVERRIDE swan .*ISS-2.*reason: missing/m);
+  const unreasoned = JSON.parse(readFileSync(boardFile, 'utf8'));
+  assert.equal(Object.values(unreasoned.priorityOverrides)[0].reason, null);
+  assert.deepEqual(unreasoned.writers.swan.tickets, ['ISS-1']);
   const staffedBoard = JSON.parse(before);
   const tree = path.join(dir, 'pear-checkout');
   staffedBoard.writers.finch = { repo: 'o/r', tickets: ['ISS-2'], worktree: tree, runtime: 'claude', where: 'local' };

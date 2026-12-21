@@ -415,7 +415,7 @@ function noHeadRows(board) {
     .map(([name]) => `NO-HEAD ${name}: remote worktree history is checked on its owning machine`);
 }
 
-const ACTIONS = ["writer", "move", "retire", "placement", "deliver", "told", "duty", "unit", "question", "answered", "ack", "pending", "hold-pr", "park-pr", "answer-pr", "close-pr-decisions", "merge-list-add", "program-scope", "eligibility", "priority", "priority-category", "status", "watch-lines", "watch-exclusions"];
+const ACTIONS = ["writer", "move", "retire", "placement", "deliver", "told", "duty", "unit", "question", "answered", "ack", "pending", "hold-pr", "park-pr", "answer-pr", "close-pr-decisions", "merge-list-add", "program-scope", "eligibility", "priority", "priority-category", "priority-note", "status", "watch-lines", "watch-exclusions"];
 
 /** A scope delivery's acknowledgements and each recipient's worktree head when it was sent; refuses a recipient status cannot watch. */
 function scopeBase(board, to, values, previous) {
@@ -445,8 +445,25 @@ function namesWriterPr(value, row) {
   return Boolean(short) && short[2] === pr && (!short[1] || !row.repo || short[1] === row.repo);
 }
 
-/** Recover a missing board binding from a merged PR and current tracker states. */
-function deliveredTickets(ref, row, unit, orchDir) {
+function deliveryInputs(board, action, name, values, orchDir) {
+  if (action === "retire" && values.pr && !values.reason && board.writers[name]) {
+    const row = board.writers[name];
+    return { row, tickets: writerTickets(board, name, row) };
+  }
+  if (action === "unit" && values.closed && !values.tickets && values["fold-reason"] === undefined) {
+    const unit = board.units[name];
+    if (!unit) return null;
+    const row = board.writers[unit.writer] ?? {};
+    if (row.pr && (!namesWriterPr(values.closed.trim(), row) || !unitReviewProblem(orchDir, name, unit))) return null;
+    return { row, tickets: unit.tickets };
+  }
+  return null;
+}
+
+const deliveryKey = (row, tickets) => JSON.stringify([row.worktree, [...tickets].sort()]);
+
+/** Recover a missing board binding using the merged PR and tracker observations taken before the board lock. */
+function deliveredTickets(ref, row, unit, orchDir, observed) {
   const url = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/i.exec(ref);
   const short = /^(?:([\w.-]+\/[\w.-]+)#|#)?([1-9]\d*)$/.exec(ref);
   const [, namedRepo, pr] = url ?? short ?? [];
@@ -455,10 +472,10 @@ function deliveredTickets(ref, row, unit, orchDir) {
       (namedRepo && namedRepo.toLowerCase() !== repo.toLowerCase()) ||
       (row.pr && String(row.pr) !== pr)) throw new Error("delivery needs the exact repository and merged PR");
   if (!unit.tickets.length) throw new Error("delivery needs at least one member ticket");
-  const lookup = ticketStatusLookup(providerDataOr(sessionBinding(row.worktree), "tickets", "statusLookup", null));
   const unverified = [];
   const states = unit.tickets.map(ticket => {
-    const result = lookup(ticket);
+    const result = (observed?.key === deliveryKey(row, unit.tickets) && observed.states.get(ticket))
+      || { problem: "tracker evidence unavailable or assignment changed" };
     if (!result.done) unverified.push(`${ticket} is ${result.status ?? result.problem}, not DONE`);
     return { ticket, status: result.status };
   });
@@ -580,7 +597,7 @@ function adviseAssignmentStatus(orchDir, tickets) {
 }
 
 /** Compare new work with the highest-ranked startable tickets before saving its assignment. */
-function recordPriorityAssignment(board, writer, repo, tickets, reason, at, context) {
+function recordPriorityAssignment(board, writer, repo, tickets, reason, at, context, { record = true } = {}) {
   if (!board.priority || !writer || !tickets.length) return;
   if (!context?.queue.complete) {
     process.stderr.write(`PRIORITY-UNVERIFIED ${writer}: the current tracker scope is unavailable\n`);
@@ -604,16 +621,14 @@ function recordPriorityAssignment(board, writer, repo, tickets, reason, at, cont
   if (!higher.length) return;
   const format = list => list.map(ticket => `${ticket.repo} ${ticket.slug}`).join(", ");
   const line = `PRIORITY-OVERRIDE ${writer} ${format(assigned)}: higher-ranked unstaffed work ${format(higher)}`;
-  if (!reason?.trim() || /[\r\n]/.test(reason)) {
-    process.stderr.write(line + "\n");
-    throw new Error("Usage: record why with --priority-reason <one line>.");
-  }
+  const detail = reason?.trim() && !/[\r\n]/.test(reason) ? reason.trim() : null;
+  process.stderr.write(`${line}; reason: ${detail ?? "missing (supply --priority-reason)"}\n`);
+  if (!record) return;
   const decision = { writer, tickets: assigned.map(ticketKey), higher: higher.map(ticketKey),
-    reason: reason.trim(), rankVersion: board.priority.version, scopeVersion: queue.scopeVersion };
+    reason: detail, rankVersion: board.priority.version, scopeVersion: queue.scopeVersion };
   const id = createHash("sha256").update(JSON.stringify(decision)).digest("hex");
   if (!board.priorityOverrides || Array.isArray(board.priorityOverrides)) board.priorityOverrides = {};
   board.priorityOverrides[id] ??= { id, at, ...decision };
-  process.stderr.write(`${line}; reason: ${decision.reason}\n`);
 }
 
 /** Authorize only concrete conflicts covered by an operator decision and return the repository used to compare them. */
@@ -756,7 +771,7 @@ function recordUnit(orchDir, board, name, values, at) {
     const review = row.pr ? unitReviewProblem(orchDir, name, unit) : null;
     if (row.pr && !review) unit.closed = { pr: `${row.repo ?? ""}#${row.pr}`, at };
     else {
-      try { unit.closed = closedDelivery(deliveredTickets(ref, row, unit, orchDir), at); }
+      try { unit.closed = closedDelivery(deliveredTickets(ref, row, unit, orchDir, values.deliveryEvidence), at); }
       catch (error) {
         const original = row.pr ? `${review}; a unit closes only after every member and PRD criterion passed code review and visual QA` : mismatch;
         throw new Error(`${original}; delivery reconciliation: ${error.message}`);
@@ -836,17 +851,49 @@ async function main(argv) {
     throw new Error(`Usage: board.mjs <orchDir> ${ACTIONS.join("|")} ...`);
   }
   const { dir: orchDir, home } = resolveWorkDir(workDir);
+  if ((action === "retire" && values.pr) || (action === "unit" && values.closed)) {
+    const inputs = deliveryInputs(readBoard(orchDir), action, positionals[0], values, orchDir);
+    if (inputs) {
+      const { row, tickets } = inputs;
+      const lookup = ticketStatusLookup(providerDataOr(sessionBinding(row.worktree), "tickets", "statusLookup", null));
+      values.deliveryEvidence = { key: deliveryKey(row, tickets), states: new Map(tickets.map(ticket => [ticket, lookup(ticket)])) };
+    }
+  }
+  const needsPriority = ["placement", "unit", "priority-note"].includes(action)
+    || (action === "writer" && (values.tickets || values["launch-brief"]));
+  const priorityInputs = ({ priority, scope, eligibility, categories, trackerProvider, writers, units }, rulings) =>
+    JSON.stringify([priority, scope, eligibility, categories, trackerProvider, writers, units, rulings]);
+  let observedInputs;
+  let priorityContext;
+  if (needsPriority) {
+    const board = readBoard(orchDir);
+    if (board.priority) {
+      const rulings = programRulings(orchDir);
+      observedInputs = priorityInputs(board, rulings);
+      try {
+        const queue = await refreshProgramQueue(orchDir, { ...board, rulings },
+          { reader: values["tracker-fixture"] ? trackerFixture(values["tracker-fixture"]) : undefined });
+        for (const line of queue.diagnostics) process.stderr.write(line + "\n");
+        priorityContext = { queue, staffing: observeStaffing(orchDir, board, queue.tickets) };
+      } catch (error) {
+        process.stderr.write(`PRIORITY-UNVERIFIED ${error.message}\n`);
+      }
+    }
+  }
   // In a fleet home, status and watch-lines record writer retirements, so they write too.
-  const readOnly = ["pending", "watch-exclusions"].includes(action) || (!home && ["status", "watch-lines"].includes(action));
+  const readOnly = ["pending", "watch-exclusions", "priority-note"].includes(action) || (!home && ["status", "watch-lines"].includes(action));
   const release = readOnly ? null : await acquireLedgerLock(orchDir, { file: "board.lock" });
   try {
     const board = readBoard(orchDir);
-    if (board.priority && ["placement", "unit", "writer"].includes(action)
-      && (action !== "writer" || values.tickets || values["launch-brief"])) {
-      const queue = await refreshProgramQueue(orchDir, { ...board, rulings: programRulings(orchDir) },
-        { reader: values["tracker-fixture"] ? trackerFixture(values["tracker-fixture"]) : undefined });
-      for (const line of queue.diagnostics) process.stderr.write(line + "\n");
-      values.priorityContext = { queue, staffing: observeStaffing(orchDir, board, queue.tickets) };
+    if (priorityContext && observedInputs === priorityInputs(board, programRulings(orchDir))) values.priorityContext = priorityContext;
+    if (action === "priority-note") {
+      if (!board.priority) return 0;
+      const [writer] = positionals;
+      const row = board.writers[writer];
+      const brief = values["launch-brief"] ? briefTickets(readFileSync(values["launch-brief"], "utf8")) : [];
+      const tickets = brief.length ? brief : values.tickets ? list(values.tickets) : row?.tickets ?? [];
+      recordPriorityAssignment(board, writer, row?.repo, tickets, values["priority-reason"], null, values.priorityContext, { record: false });
+      return 0;
     }
     return await boardAction({ workDir, action, values, positionals, orchDir, home, board });
   }
@@ -1160,7 +1207,7 @@ async function boardAction({ workDir, action, values, positionals, orchDir, home
       if (values.reason) throw new Error("retire takes either verified --pr or --reason");
       const units = Object.values(board.units).filter(unit => unit.writer === name && !unit.closed);
       const tickets = [...new Set([...writerTickets(board, name, row), ...units.flatMap(unit => unit.tickets)])];
-      const delivery = deliveredTickets(values.pr.trim(), row, { tickets }, orchDir);
+      const delivery = deliveredTickets(values.pr.trim(), row, { tickets }, orchDir, values.deliveryEvidence);
       await closeRecordedDecisions(orchDir, { repo: delivery.repo, pr: delivery.number, state: "MERGED" }, now);
       releaseTerminalHold(orchDir, row);
       for (const unit of units) unit.closed = closedDelivery(delivery, at);

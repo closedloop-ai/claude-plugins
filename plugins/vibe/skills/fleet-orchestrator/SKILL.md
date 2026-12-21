@@ -183,7 +183,7 @@ Run [codex-fleet-monitor](../codex-fleet-monitor/SKILL.md) (`vibe-generic:codex-
 `scripts/board.mjs` keeps `<orchDir>/board.md`, the page every writer reads:
 
 > Provider `tickets` (block `status-sweep` of `fleet-skill.md`)
-- Record writer assignments and push reports on the board and `<owner/repo> <n> <writer>` in `prs.txt`. Save tracker scope with `board.mjs <program> program-scope --text <scope JSON>`. Record the operator's order and existing ticket baseline with `priority --order <ranks> --tickets <repo#issue IDs> --ruling-source <ruling>`. Record bypass reasons with `--priority-reason`.
+- Record writer assignments, heads and `prs.txt` PRs. Set scope with `board.mjs <program> program-scope --text <scope JSON>`. Set `priority --order <ranks> --tickets <repo#issue IDs> --ruling-source <ruling>`. Bypasses warn and proceed. Supply `--priority-reason`.
 - Lock operator-scoped work with `board.mjs <orchDir> writer <name> --scope-locked "<operator words>" --ruling-source <citation>` and route refused scope to the lessons destination it names.
 <!-- generic: ruling-renderers -->
 - A settled UX ruling is saved once as a reference file with its screenshots in a shared evidence location. Find every renderer of the behavior with `rg` across each open PR's diff and main, then `board.mjs <orchDir> deliver <ruling> --kind ruling --reference <file> --to <every owning writer and QA guide>`. Every QA plan for that behavior cites it; one shared component beats each PR building its own.
@@ -253,7 +253,7 @@ Use the same brief with `fleet.sh <program> cloud session turn <writer> --runtim
 - Cloud work goes through `cloud-worker.mjs` (Claude Code routines), never an `isolation: remote` Agent, which can run locally; every cloud report states the host, repository and commit it ran on.
 - For pre-PR batches use `cloud-worker.mjs validate --request <file>`: pushed commit, worktree, branch, provider, model, and `batch: {tree, base: {release, commit}, tests, sourceReaders, reverts: [{file, test}], edition: "verify"}`. Use `edition: "prepare"` to return a generated patch. Apply its checked bytes, commit, then validate the final tree. The receipt has per-file outcomes, reverts and instruction words.
 - `node scripts/dispatch-route.mjs --manifest <triage manifest>` defaults mechanical work to Codex and accepts fresh usage readings. Set `FLEET_CLASS_ROUTING=0` to choose manually. `dispatch-budget.mjs` (`FLEET_BUDGET_GUIDANCE=1`) reports the budget; `slot heavy` enforces capacity.
-- On `EXPERIMENT-BUDGET`, use `fleet-run-record.mjs` to record the attempt's `verdict` or a `replan` to park or continue with a tradeoff.
+- Run measurements through `slot heavy --measurement <ticket> <attempt>` after the worktree. Started runs count. On `EXPERIMENT-BUDGET`, work continues. Record a `verdict` or `replan` with `fleet-run-record.mjs`.
 
 ## Lessons loop
 

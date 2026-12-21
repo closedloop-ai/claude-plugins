@@ -1,14 +1,31 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { prepareExperimentBrief, recordExperimentDispatch } from "../../../lib/fleet-orchestrator/scripts/experiment-brief.mjs";
-import { budgetFindings, recordReplan, recordRun, recordVerdict, runCommit, runIdentity, setMeasurementBudget,
+import { admitMeasurement, budgetFindings, recordMeasurementStart, recordReplan, recordRun, recordVerdict, releaseMeasurement, runCommit, runIdentity, setMeasurementBudget,
   slotResultNumbers } from "../../../lib/fleet-orchestrator/scripts/run-ledger.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 
 const [action, program, role, ...args] = process.argv.slice(2);
 const MEASUREMENT_ACTIONS = { budget: measurementBudget, verdict: measurementVerdict, replan: measurementReplan, findings: measurementFindings };
 try {
-  if (action === "attached") {
+  if (action === "measurement-reserve") {
+    const measurement = JSON.parse(role);
+    const { finding } = await admitMeasurement(program, { ...measurement, warnAndContinue: true });
+    if (finding) console.error(finding);
+  } else if (action === "measurement-attached") {
+    const [status, stderr] = args;
+    const prefix = `FLEET_MEASUREMENT_STARTED ${role} `;
+    const started = readFileSync(stderr, "utf8").split(/\r?\n/).find(line => line.startsWith(prefix));
+    if (started) await recordMeasurementStart(program, { executionId: role, now: Date.parse(started.slice(prefix.length)) });
+    else if (["4", "78", "79"].includes(status)) await releaseMeasurement(program, { executionId: role });
+    else console.error(`fleet: measurement start unverified for ${role}; reservation retained`);
+  } else if (action === "measurement-detached") {
+    const run = JSON.parse(role);
+    const executionId = run.input?.context?.measurement?.executionId;
+    if (executionId && run.payload?.executionId === executionId && run.payload.startedAt) {
+      await recordMeasurementStart(program, { executionId, now: Date.parse(run.payload.startedAt) });
+    } else if (executionId && run.beforePayload) await releaseMeasurement(program, { executionId });
+  } else if (action === "attached") {
     const [status, commit, stdout, stderr, command, reportFile] = args;
     const logs = { stdout: readFileSync(stdout, "utf8"), stderr: readFileSync(stderr, "utf8") };
     const reports = readReports(reportFile, true);

@@ -91,7 +91,7 @@ export async function fleetCloudWriter(dir, operation, name, provider, argv, opt
       "--runtime", provider, "--worktree", worktree, "--tickets", ticket];
     if (values["priority-reason"] !== undefined) nodeArgs.push("--priority-reason", values["priority-reason"]);
     // Keep the existing board admission and record the placement for this launch before contacting the host.
-    invoke("./board.mjs", nodeArgs, { env });
+    if (!saved) invoke("./board.mjs", nodeArgs, { env });
     const placement = readBoard(dir).placements[ticket]?.evidence;
     const prepared = prepareExperimentBrief(brief, values.experiment, dir);
     const experiment = experimentBriefProblem(prepared.prompt, prepared.evidence);
@@ -133,7 +133,14 @@ export async function fleetCloudWriter(dir, operation, name, provider, argv, opt
       if (prepared.evidence) recordExperimentDispatch(dir, prepared,
         { command: "fleet.sh cloud session turn --experiment", role: "cloud", commit: runCommit(worktree) });
     }
-    return capturedJson(invoke(worker, ["dispatch", "--start-only", "--request", requestFile], { env }));
+    const result = capturedJson(invoke(worker, ["dispatch", "--start-only", "--request", requestFile], { env }));
+    if (saved && board.priority) {
+      const note = [dir, "priority-note", name, "--launch-brief", values["prompt-file"], "--tickets", ticket];
+      if (values["priority-reason"] !== undefined) note.push("--priority-reason", values["priority-reason"]);
+      try { invoke("./board.mjs", note, { env }); }
+      catch (error) { launchAdvisory(dir, name, error, options); }
+    }
+    return result;
   } catch (error) {
     return launchAdvisory(dir, name, error, options);
   } finally {

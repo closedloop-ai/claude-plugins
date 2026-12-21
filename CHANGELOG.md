@@ -6,21 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.223
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.223 is about 20 words shorter than v1.1.222. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.223 is about 30 words shorter than v1.1.222. The count excludes the generated edition.
 
 #### Fixed
 
 - Report startable assigned tickets when the fleet has verified idle capacity. Refresh tracker scope and blockers independently of priority, and apply cited holds and exclusions to exact tickets.
-- Explain and record assignments that bypass higher-ranked unstaffed work. Accept full Markdown ruling citations.
+- Warn and record when assignments bypass higher-ranked unstaffed work, even if the reason is missing. Send follow-up turns before checking priority.
 - Lead status reports with observed ticket progress and save the next checkpoint after the report is written.
 - Report parked decisions by exact pull request and generate the program attention page.
-- Record per-attempt measurement budgets, verdicts, and replans, and show budget findings in the fleet watcher.
+- Count started heavy-slot measurements by attempt. Warn, record, and continue when a budget is exceeded. Report findings in the fleet watcher.
 
 ### vibe-closedloop-provider v1.0.36
 
 #### Fixed
 
-- Read paginated ticket descendants and blockers for fleet status checks.
+- Read complete ClosedLoop link arrays and paginated provider responses for fleet scope and blocker checks.
 
 ### vibe v1.1.222
 

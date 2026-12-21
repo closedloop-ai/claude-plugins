@@ -19,7 +19,9 @@ export function trackerArtifacts(worktree, { binding = sessionBinding(worktree),
       if (page) {
         const body = data[status.envelope] ?? data;
         if (!Array.isArray(body)) return body;
-        return { ...(data.pagination ?? data.meta), items: body };
+        const pagination = data.pagination ?? data.meta;
+        const links = body.map(link => normalizeLink(link, endpoints?.nonDocumentLinkOrigins));
+        return pagination ? { ...pagination, items: links } : links;
       }
       return status.envelope ? data[status.envelope] : data;
     } catch { return null; }
@@ -34,4 +36,11 @@ export function trackerArtifacts(worktree, { binding = sessionBinding(worktree),
     linkedBranches: id => read(endpoints?.linkedBranches, { id }),
     branch: id => read(endpoints?.branch, { id }),
   };
+}
+
+function normalizeLink(link, nonDocumentOrigins) {
+  if (!link?.sourceId || !link?.targetId) return link;
+  const nonDocument = nonDocumentOrigins?.includes(link.metadata?.origin);
+  return { ...link, source: link.source ?? { id: link.sourceId },
+    target: link.target ?? { id: link.targetId, ...(nonDocument ? { type: "EXTERNAL" } : {}) } };
 }

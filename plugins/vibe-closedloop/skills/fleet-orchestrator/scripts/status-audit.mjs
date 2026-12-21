@@ -231,6 +231,7 @@ async function readPages(read, id) {
   let total;
   for (;;) {
     const page = await read(id, offset);
+    if (offset === 0 && Array.isArray(page)) return page;
     if (!Array.isArray(page?.items) || typeof page.hasMore !== "boolean" || page.offset !== offset
       || !Number.isSafeInteger(page.total) || page.total < 0 || (total !== undefined && total !== page.total)) {
       throw new Error(`incomplete tracker page for ${id} at ${offset}`);
@@ -248,10 +249,11 @@ async function readPages(read, id) {
 /** The same adapter shape serves live reads and deterministic public-command fixtures. */
 export function trackerFixture(file) {
   const data = readStatusSnapshot(file);
+  const page = (rows, id, offset) => Array.isArray(rows?.[id]) ? rows[id] : rows?.[id]?.[offset];
   return {
     ticket: async id => data?.documents?.[id],
-    childrenPage: async (id, offset) => data?.children?.[id]?.[offset],
-    blockersPage: async (id, offset) => data?.blockers?.[id]?.[offset],
+    childrenPage: async (id, offset) => page(data?.children, id, offset),
+    blockersPage: async (id, offset) => page(data?.blockers, id, offset),
   };
 }
 
@@ -280,12 +282,13 @@ async function collectProgramTickets(scope, reader) {
     if (seen.has(root.id)) continue;
     seen.add(root.id);
     for (const edge of await readPages(reader.childrenPage, root.id)) {
-      if (edge.linkType !== "PRODUCES" || edge.source?.id !== root.id || !identity(edge.target?.id)) {
+      const target = edge.target?.id ?? edge.targetId;
+      if (edge.linkType !== "PRODUCES" || (edge.source?.id ?? edge.sourceId) !== root.id || !identity(target)) {
         throw new Error(`invalid tracker lineage from ${root.slug}`);
       }
-      if (edge.target.type !== "DOCUMENT") continue;
-      const child = await document(edge.target.id);
-      if (["FEATURE", "ISSUE", "TICKET"].includes(edge.target.subtype ?? child.type)) issues.set(child.id, child);
+      if (edge.target?.type && edge.target.type !== "DOCUMENT") continue;
+      const child = await document(target);
+      if (["FEATURE", "ISSUE", "TICKET"].includes(edge.target?.subtype ?? child.type)) issues.set(child.id, child);
       // An issue may produce an intermediate plan with further delivery issues.
       queue.push(child.id);
     }
@@ -301,10 +304,11 @@ async function collectProgramTickets(scope, reader) {
     let blocked = false;
     if (!FINISHED.has(row.status)) {
       for (const edge of await readPages(reader.blockersPage, row.id)) {
-        if (edge.linkType !== "BLOCKS" || edge.target?.id !== row.id || !identity(edge.source?.id)) {
+        const source = edge.source?.id ?? edge.sourceId;
+        if (edge.linkType !== "BLOCKS" || (edge.target?.id ?? edge.targetId) !== row.id || !identity(source)) {
           throw new Error(`invalid incoming blocker for ${row.slug}`);
         }
-        const blocker = await document(edge.source.id);
+        const blocker = await document(source);
         if (!identity(blocker.status)) throw new Error(`missing blocker status for ${blocker.slug}`);
         if (!FINISHED.has(blocker.status)) blocked = true;
       }

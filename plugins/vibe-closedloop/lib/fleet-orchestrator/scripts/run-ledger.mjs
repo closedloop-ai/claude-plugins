@@ -140,7 +140,7 @@ export async function setMeasurementBudget(dir, { runs, hours }) {
   return withMeasurementState(dir, state => { state.budget = { runs, hours }; return { ...state.budget }; });
 }
 
-export async function admitMeasurement(dir, { ticket, attempt, executionId, now = Date.now() }) {
+export async function admitMeasurement(dir, { ticket, attempt, executionId, now = Date.now(), warnAndContinue = false }) {
   measurementSubject(ticket, attempt);
   measurementExecution(executionId);
   measurementTime(now);
@@ -153,20 +153,21 @@ export async function admitMeasurement(dir, { ticket, attempt, executionId, now 
     const limits = measurementLimits(state);
     const attempts = owned(state.tickets, ticket) ?? {};
     const current = owned(attempts, String(attempt));
-    if (current?.verdict) return { admitted: false, finding: `EXPERIMENT-CLOSED ${ticket} attempt=${attempt}` };
+    let finding = current?.verdict ? `EXPERIMENT-CLOSED ${ticket} attempt=${attempt}` : null;
     for (const [number, record] of sortedAttempts(attempts)) {
+      if (finding) break;
       if (record.verdict) continue;
       const use = attemptUse(record, limits, now);
-      if (record.parked) return { admitted: false, finding: budgetLine("EXPERIMENT-PARKED", ticket, number, use, limits) };
-      const projected = { ...use, runs: use.runs + reservations(state, ticket, Number(number)) };
-      if (projected.runs > limits.runs || use.hours > limits.hours) {
-        return { admitted: false, finding: budgetLine("EXPERIMENT-BUDGET", ticket, number, projected, limits) };
-      }
+      const starting = warnAndContinue && Number(number) === attempt ? 1 : 0;
+      const projected = { ...use, runs: use.runs + reservations(state, ticket, Number(number)) + starting };
+      if (record.parked) finding = budgetLine("EXPERIMENT-PARKED", ticket, number, use, limits);
+      else if (projected.runs > limits.runs || use.hours > limits.hours) finding = budgetLine("EXPERIMENT-BUDGET", ticket, number, projected, limits);
     }
+    if (finding && !warnAndContinue) return { admitted: false, finding };
     state.tickets[ticket] = attempts;
     if (!current) attempts[attempt] = { charged: 0, windowBase: 0, windowStartedAt: null, parked: null, verdict: null, replans: [] };
-    state.executions[executionId] = { ticket, attempt, status: "reserved", reservedAt: now };
-    return { admitted: true };
+    state.executions[executionId] = { ticket, attempt, status: "reserved", reservedAt: now, ...(finding ? { finding } : {}) };
+    return { admitted: true, ...(finding ? { finding } : {}) };
   });
 }
 

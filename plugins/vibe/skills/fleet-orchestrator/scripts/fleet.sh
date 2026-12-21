@@ -17,6 +17,7 @@
 # row as a Codex one; before its turn the target machine's Claude usage reading is checked, and a failed or stale one
 # only warns with a recommended route (usage-state.mjs route).
 # --exclusive (heavy only) fences both tiers for a timing run, as --capture does.
+# --measurement <ticket> <attempt> (heavy only) records the start and warns on budget findings.
 # slot-status records the other heavy-slot holders it sees while the run holds its slot (coTenants in its JSON).
 # A --capture slot warns and records repeat baselines and budget findings in <orchDir>/captures, then continues.
 # An unresolvable ref exits 79. The ledger records the capture's outcome when it ends.
@@ -183,6 +184,19 @@ admit_writer_turn() {
     admission+=(--cloud-command "${cloud_command% }")
   fi
   node "$here/board.mjs" "$orch" writer "$name" "${admission[@]}" >/dev/null
+}
+
+# Follow-ups are sent before any board lookup. The note never changes the assignment.
+note_writer_priority() {
+  local name=$1 prompt=$2 ticket=$3 reason=$4
+  local note=()
+  [ -f "$orch/board.json" ] || return 0
+  jq -e '.priority != null' "$orch/board.json" >/dev/null 2>&1 || return 0
+  [ -z "$prompt" ] || note+=(--launch-brief "$prompt")
+  [ -z "$ticket" ] || note+=(--tickets "$ticket")
+  [ -z "$reason" ] || note+=(--priority-reason "$reason")
+  node "$here/board.mjs" "$orch" priority-note "$name" ${note[@]+"${note[@]}"} >/dev/null ||
+    echo "fleet: WARN could not check follow-up priority for $name" >&2
 }
 
 # A Claude takeover or fresh keeps the writer's board row; only its runtime changes. A failed update warns.
@@ -362,8 +376,11 @@ session() {
       exec node "$here/codex-disjoint-helper.mjs" "$orch" last "$name"
     fi
     # Board admission refuses an overlapping writer before any installed-plugin check can mask that refusal.
-    if { [ "$command" = turn ] && [ ! -s "$state/$name.json" ]; } || { [ -n "$prompt" ] && [[ "$command" =~ ^(turn|fresh)$ ]]; }; then
+    local followup=
+    if [ "$command" = turn ] && [ ! -s "$state/$name.json" ]; then
       admit_writer_turn "$name" "$prompt" "$target_cwd" "$ticket" "$runtime" "$priority_reason" || return
+    elif [ -s "$state/$name.json" ]; then
+      followup=1
     fi
     case "$command" in
       turn|steer|reload|fresh)
@@ -386,6 +403,7 @@ session() {
     case "$command" in
       turn|fresh)
         node "$here/$session_script" "$command" "$state" "$name" ${args[@]+"${args[@]}"} || return $?
+        if [ -n "$followup" ]; then note_writer_priority "$name" "$prompt" "$ticket" "$priority_reason"; fi
         mark_writer_runtime "$name"
         watch_writer "$name"
         return 0
@@ -484,7 +502,7 @@ session() {
       echo "fleet: prepared remote marker already exists or cannot be created; run remote session recover-marker $name" >&2
       return 2
     fi
-    if [ ! -f "$marker" ] || { [ -n "$prompt" ] && [[ "$command" =~ ^(turn|fresh)$ ]]; }; then
+    if [ ! -f "$marker" ]; then
       admit_writer_turn "$name" "$prompt" "$target_cwd" "$ticket" "$runtime" "$priority_reason" || return
     fi
     if [ -f "$marker" ]; then resumed=1; fi
@@ -547,6 +565,7 @@ session() {
       fi
     fi
     case "$command" in turn|fresh) mark_writer_runtime "$name"; watch_writer "$name" ;; esac
+    if [ -n "$resumed" ]; then note_writer_priority "$name" "$prompt" "$ticket" "$priority_reason"; fi
     if [ "$command" = turn ]; then
       # A new writer's first tool call must finish: a hook waiting on a GUI session once held one for 14 minutes.
       # launch-check.mjs reads an App Server thread; a Claude writer's first turn is read with session last.
@@ -729,6 +748,7 @@ slot() {
   [ $# -ge 4 ] || usage
   local name=$1 owner=$2 dir=$3 slots=1 check= typed= preflight= stack= stack_ticket= lock_option= plugin_entry= installed_entry= capture= admitted= full_corpus= expected_head= lane_recipe=
   local detached= after_run= slot_context= wait_load= exclusive= wait_args=() declared_reports=() report_json='[]'
+  local measurement_ticket= measurement_attempt= measurement_execution= measurement=
   shift 3
   if [ "${1:-}" = --detach ]; then detached=1; shift; fi
   if [ "${1:-}" = --fleet-admitted ]; then admitted=1; shift; fi
@@ -768,6 +788,10 @@ slot() {
         fi
         ;;
       --run-report) [ -n "${2:-}" ] || usage; declared_reports+=("$2"); shift 2 ;;
+      --measurement)
+        [ "$name" = heavy ] && [[ "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ "${3:-}" =~ ^[1-9][0-9]*$ ]] || usage
+        measurement_ticket=$2; measurement_attempt=$3; shift 3
+        ;;
       --capture) { [ -n "${2:-}" ] && [ -f "$2" ]; } || usage; capture=$2; shift 2 ;;
       --exclusive) [ "$name" = heavy ] || usage; exclusive=1; shift ;;
       *) break ;;
@@ -808,6 +832,10 @@ slot() {
     set -- "$lane_recipe"
   fi
   [ $# -ge 1 ] || usage
+  if [ -n "$measurement_ticket" ] && [ -n "$capture$lane_recipe" ]; then
+    echo "fleet: --measurement takes an ordinary heavy payload" >&2
+    return 2
+  fi
   if [ "$name" = heavy ]; then
     local admission_kind=ordinary tree lane_key joined=" $* "
     if [ -n "$full_corpus" ] \
@@ -842,6 +870,22 @@ slot() {
     if ! IFS= read -r lock_pid <"$orch/.fleet-admission/work-$admission_key.lock/pid" || [ "$lock_pid" != "$PPID" ]; then
       echo "fleet: heavy-slot re-entry requires the live coordinator admission" >&2
       return 78
+    fi
+    if [ -z "$measurement_ticket" ] && [ -z "$capture$lane_recipe" ] &&
+        { [ -n "$full_corpus" ] || [[ "$joined" == *"plugins/vibe/evals/codex/run.py"* ]]; }; then
+      measurement_ticket=$stack_ticket
+      if [ -z "$measurement_ticket" ] && [ -f "$orch/board.json" ]; then
+        measurement_ticket=$(jq -r --arg owner "$owner" '(.writers[$owner].tickets // []) | select(length == 1) | first' "$orch/board.json") || measurement_ticket=
+      fi
+      measurement_attempt=1
+      if [ -z "$measurement_ticket" ]; then echo "fleet: WARN no measurement ticket; use --measurement <ticket> <attempt>" >&2; fi
+    fi
+    if [ -n "$measurement_ticket" ]; then
+      measurement_execution=$(node -e 'process.stdout.write(crypto.randomUUID())') || return
+      local ledger_dir=
+      if [ "$where" = local ]; then ledger_dir=$orch; fi
+      measurement=$(jq -nc --arg ticket "$measurement_ticket" --argjson attempt "$measurement_attempt" \
+        --arg id "$measurement_execution" --arg program "$ledger_dir" '{ticket:$ticket,attempt:$attempt,executionId:$id,program:$program}')
     fi
   fi
   local command_args=("$@")
@@ -930,6 +974,7 @@ slot() {
     if [ -n "$admission_note" ]; then slot_args+=(--admission-note "$admission_note"); fi
     if [ -n "$lock_option" ]; then slot_args+=("$lock_option" "$skills/vibe/scripts/e2e-lock.mjs"); fi
     if [ "$name" = heavy ] && [ -z "$lane_recipe" ]; then
+      if [ -n "$measurement" ]; then command_args=(--measurement "$measurement" "${command_args[@]}"); fi
       command_args=(node "$here/heavy-payload.mjs" "${command_args[@]}")
     fi
     if [ -n "$expected_head" ]; then
@@ -1011,6 +1056,7 @@ slot() {
     ship+=("skills/fleet-orchestrator/scripts/heavy-payload.mjs")
     present+="test -f $(printf %q "$remote_scripts/heavy-payload.mjs") || { printf 'fleet: remote display boundary is missing; lane not started\n' >&2; $refusal_action 78; }; "
     present+="node $(printf '%q ' "$remote_scripts/heavy-payload.mjs" --preflight --cwd "$dir" "${remote_command_args[@]}")|| $refusal_action 78; "
+    if [ -n "$measurement" ]; then remote_command_args=(--measurement "$measurement" "${remote_command_args[@]}"); fi
     remote_command_args=(node "$remote_scripts/heavy-payload.mjs" "${remote_command_args[@]}")
   fi
   if [ -n "$expected_head" ]; then
@@ -1031,6 +1077,12 @@ slot() {
       remote_line="${cloud_prepare}${present}cd $(printf %q "$dir") || exit \$?; $gate$(printf '%q ' bash "$remote_scripts/slot-lock.sh" ${slot_args[@]+"${slot_args[@]}"} "$slot_name" "$owner" "${remote_command_args[@]}")"
     else
       remote_line="${remote_pid_first}${present}cd $(printf %q "$dir") && $gate${remote_pid_part}$(printf '%q ' bash "$remote_scripts/slot-lock.sh" ${slot_args[@]+"${slot_args[@]}"} "$slot_name" "$owner" "${remote_command_args[@]}")"
+    fi
+  fi
+  if [ -n "$measurement" ]; then
+    node "$here/fleet-run-record.mjs" measurement-reserve "$orch" "$measurement"
+    if [ -n "$detached" ]; then
+      slot_context=$(jq -c --argjson value "$measurement" '.measurement = $value' <<< "$slot_context")
     fi
   fi
   if [ -n "$detached" ]; then
@@ -1109,6 +1161,9 @@ record_attached_slot() {
   if [ "$reports" != '[]' ]; then
     collect_slot_reports "$directory" "$reports" >"$logs/reports" || true
   fi
+  if [ "$where" = remote ] && [ -n "${measurement_execution:-}" ]; then
+    node "$here/fleet-run-record.mjs" measurement-attached "$orch" "$measurement_execution" "$status" "$logs/stderr"
+  fi
   node "$here/fleet-run-record.mjs" attached "$orch" "$where" "$status" "$commit" "$logs/stdout" "$logs/stderr" "$description" "$logs/reports" >/dev/null || true
   rm -rf "$logs"
   return "$status"
@@ -1129,6 +1184,9 @@ record_detached_slot() {
   local state=$1
   shift
   local id proof
+  if printf '%s\n' "$state" | jq -e '.input.context.measurement != null' >/dev/null 2>&1; then
+    node "$here/fleet-run-record.mjs" measurement-detached "$orch" "$state"
+  fi
   id=$(printf '%s\n' "$state" | jq -er 'select(.status == "finished" or .status == "failed" or .status == "orphaned") | .id' 2>/dev/null) || return 0
   proof=$(mktemp "${TMPDIR:-/tmp}/vibe-slot-evidence.XXXXXX") || proof=
   if [ -n "$proof" ] && ! "$@" "$id" >"$proof"; then
