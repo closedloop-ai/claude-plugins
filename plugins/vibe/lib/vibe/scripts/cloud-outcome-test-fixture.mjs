@@ -20,8 +20,10 @@ export function machineTestOutcomes(request, codes, repository = request.reposit
 /** Read the JSON bytes the brief writes before invoking the pinned host. */
 export function readHostPlan(brief) {
   const match = /<<'VIBE_HOST_PLAN'\n([\s\S]+?)\nVIBE_HOST_PLAN(?:\n|$)/.exec(brief);
-  if (!match) throw new Error("The brief must write a readable host plan");
-  return JSON.parse(match[1]);
+  if (match) return JSON.parse(match[1]);
+  const legacy = /^node \S+ '(.+)'$/m.exec(brief);
+  if (!legacy) throw new Error("The brief must write a readable host plan");
+  return JSON.parse(legacy[1].replaceAll("'\"'\"'", "'"));
 }
 
 /** Replay a real archived provider transcript through its original, pre-machine receipt. */

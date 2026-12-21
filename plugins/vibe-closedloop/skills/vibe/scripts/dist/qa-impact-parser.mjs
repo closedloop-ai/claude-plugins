@@ -1237,18 +1237,19 @@ function qualifiedCaseUse(call) {
   const parent = subject.parent;
   return ts8.isExpressionStatement(parent) || ts8.isAwaitExpression(parent) || ts8.isVoidExpression(parent) || ts8.isReturnStatement(parent) || ts8.isArrowFunction(parent) && parent.body === subject;
 }
-function proofCaseTitle(node, tree) {
+function proofCaseTitle(node, tree, raw = false) {
   if (!ts8.isCallExpression(node)) return void 0;
   const callee = baseCaseCallee(node.expression);
   const recognized = callee && (ts8.isIdentifier(callee) ? CASE_FUNCTIONS.has(callee.text) : ts8.isPropertyAccessExpression(callee) && (ts8.isIdentifier(callee.expression) || callee.expression.kind === ts8.SyntaxKind.ThisKeyword || callee.expression.kind === ts8.SyntaxKind.SuperKeyword) && CASE_FUNCTIONS.has(callee.name.text) && qualifiedCaseUse(node));
   const argument = node.arguments[0];
-  return recognized && argument ? quotedCaseTitle(argument, tree) : void 0;
+  return recognized && argument ? quotedCaseTitle(argument, tree, raw) : void 0;
 }
-function quotedCaseTitle(argument, tree) {
+function quotedCaseTitle(argument, tree, raw) {
   while (ts8.isBinaryExpression(argument) && argument.operatorToken.kind === ts8.SyntaxKind.PlusToken) {
     argument = argument.left;
   }
-  if (ts8.isStringLiteralLike(argument) || ts8.isTemplateExpression(argument)) return argument.getText(tree).slice(1, -1);
+  if (ts8.isStringLiteralLike(argument)) return raw ? argument.getText(tree).slice(1, -1) : argument.text;
+  if (ts8.isTemplateExpression(argument)) return argument.getText(tree).slice(1, -1);
 }
 function proofTestCaseSpans(file, source) {
   const tree = parsedSourceFile(file, source);
@@ -1259,8 +1260,10 @@ function proofTestCaseSpans(file, source) {
     const title = proofCaseTitle(node, tree);
     if (title !== void 0) {
       const header = ts8.isAwaitExpression(node.parent) || ts8.isVoidExpression(node.parent) ? node.parent : node;
+      const sourceName = proofCaseTitle(node, tree, true);
       spans.push({
         name: title,
+        ...sourceName !== title ? { sourceName } : {},
         start: lineNumber(header.getStart(tree)),
         end: lineNumber(node.end - 1),
         endOffset: node.end

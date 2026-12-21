@@ -261,9 +261,12 @@ export function importSpecifiers(file, source, options = {}) {
       let end = index + 1;
       while (IDENTIFIER.test(source[end] ?? "")) end += 1;
       const word = source.slice(index, end);
-      if (word === "import" || word === "from") {
+      if (word === "import" || word === "from" || (word === "require" && options.strictLocal && previous !== ".")) {
         let valueAt = trivia(source, end);
-        if (word === "import" && source[valueAt] === "(") valueAt = trivia(source, valueAt + 1);
+        if ((word === "import" || word === "require") && source[valueAt] === "(") {
+          valueAt = trivia(source, valueAt + 1);
+          if (options.strictLocal && !["'", '"'].includes(source[valueAt])) throw new Error("unresolved dynamic import");
+        }
         if (source[valueAt] === '"' || source[valueAt] === "'") {
           const imported = quoted(source, valueAt);
           if (imported) {
@@ -354,7 +357,11 @@ export function createImportClosure(files, readMany, include = () => true, optio
       const texts = readMany(unread);
       for (const file of unread) {
         imports.set(file, importSpecifiers(file, texts.get(file), options)
-          .map((specifier) => resolveImport(file, specifier, files)).filter(Boolean));
+          .map(specifier => {
+            const target = resolveImport(file, specifier, files);
+            if (!target && options.strictLocal && specifier.startsWith(".")) throw new Error("unresolved local import");
+            return target;
+          }).filter(Boolean));
       }
       const next = new Set();
       for (const file of fresh) {

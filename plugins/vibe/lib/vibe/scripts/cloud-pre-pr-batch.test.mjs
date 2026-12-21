@@ -283,3 +283,27 @@ test("the batch uses normal fixture permissions, scopes Git trust and returns co
     assert.equal(process.umask(), 0o077);
   } finally { process.umask(previous); }
 });
+
+test("manifest tests use their own committed installs and unknown CI routes name the file", () => {
+  const ci = readFileSync(workflow, "utf8");
+  const testFiles = ["tools/plugin-manifests/src/demo.test.ts", "tools/unlisted/src/demo.test.ts"];
+  const resolve = file => prePrRequest({ ...request, batch: { ...request.batch, tests: [file] } },
+    { ...inputs, ci, tracked: new Set(testFiles) });
+  assert.ok(resolve(testFiles[0]).plan);
+  assert.match(resolve(testFiles[1]).problem, /tools\/unlisted\/src\/demo\.test\.ts/);
+});
+
+test("a failed fixture release fetch is reported as unrun with its Git error", () => {
+  const result = batchTestResult("vitest", { exitCode: 1, stderrTail: `Error: test-release-fetch-failed:${commit}:fatal: could not read from remote repository` });
+  assert.equal(result.outcome, "unrun");
+  assert.match(result.firstError, /fatal: could not read from remote repository/);
+});
+
+test("collecting shards also reads finished parts after an unfinished part", async () => {
+  const tests = Array.from({ length: 26 }, (_, index) => `plugins/sample/${index}.test.mjs`);
+  const plan = { commit, tree, base, tests, reverts: [] };
+  const result = await runPrePrShards(plan, 2, async shard => shard.shard.index === 1
+    ? { passed: false, firstError: "launcher stopped before dispatch" }
+    : { passed: true, batch: { steps: [{ kind: "fixture", outcome: "pass" }] } }, { collect: true });
+  assert.deepEqual(result.batch.steps.map(step => step.outcome), ["pass", "unrun", "pass", "pass"]);
+});

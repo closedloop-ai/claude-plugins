@@ -7116,8 +7116,8 @@ async function launchProcessOnce(args, granted, cwd, input, timeoutMs, startupTi
     };
     const stop = (reason) => {
       failed ??= reason;
-      const timer = escalateOwnedStop(sendStop, (escalate) => killTimer ?? setTimeout(escalate, 1e3));
-      if (timer) killTimer = timer;
+      if (killTimer || cleanupRefused) return;
+      killTimer = escalateOwnedStop(sendStop, (escalate) => setTimeout(escalate, 1e3)) ?? void 0;
     };
     const onSignal = () => stop(new Error("Owned worker turn canceled"));
     let awaitingRetryInit = startupTimeoutMs !== null;

@@ -118,3 +118,29 @@ test("a proof record owned by another request refuses, a malformed ls-remote rep
     assert.throws(malformed(reply), /origin did not return one full SHA/, JSON.stringify(reply));
   }
 });
+
+test("the proof push gives a repository hook more than the ordinary command budget", (t) => {
+  const f = fixture(t);
+  f.prepare({ git: (_, argv, options) => {
+    if (argv[0] === "rev-parse") return SHA;
+    if (argv[0] === "ls-remote") return f.refs.has(f.ref()) ? `${SHA}\t${f.ref()}` : "";
+    assert.ok(options?.timeout > 90_000);
+    assert.deepEqual(argv, ["push", "origin", `${SHA}:${f.ref()}`]);
+    f.refs.set(f.ref(), SHA);
+    return "";
+  } });
+});
+
+test("a timed-out proof push keeps the trailing hook output", async (t) => {
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { git: push } = await import("./cloud-worker.mjs");
+  const home = makeHome("proof-push-budget-");
+  t.after(home.cleanup);
+  const bin = path.join(home.root, "bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "git"), "#!/bin/sh\nprintf 'hook began\\nhook still running\\n' >&2\nexec sleep 5\n", { mode: 0o700 });
+  const original = process.env.PATH;
+  t.after(() => { process.env.PATH = original; });
+  process.env.PATH = bin + path.delimiter + original;
+  assert.throws(() => push(home.root, ["push", "origin", "fixture"], { timeout: 100 }), /timed out[\s\S]+hook still running/);
+});

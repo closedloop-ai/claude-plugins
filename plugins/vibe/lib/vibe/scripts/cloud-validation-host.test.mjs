@@ -29,7 +29,8 @@ test("the portable bootstrap identifies its verified host and writes the lane pl
   assert.ok(brief.includes(`| sha256sum | cut -c1-64)" = ${hash}`));
   assert.ok(brief.includes("- check: node --test example.test.mjs"));
   assert.ok(brief.includes(`cat > ${host}.input.json <<'VIBE_HOST_PLAN'`));
-  assert.ok(brief.includes(`node ${host} --plan ${host}.input.json`));
+  assert.ok(brief.split("\n").includes(`node ${host} --plan ${host}.input.json`));
+  assert.doesNotMatch(brief, /if grep -q|\$\(cat [^\n]*input\.json/);
   assert.doesNotMatch(brief, /\.git\/vibe-validation-host|node[^\n]+\s'\{"commit"/);
 });
 

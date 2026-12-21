@@ -318,3 +318,12 @@ describe("launcher sign-in and connection prechecks (operator ruling, 2026-10-15
     expect(granted.status, JSON.stringify(granted.json)).toBe(0);
   }, 20000);
 });
+
+it("reads completed proof lines and ignores only the interrupted suffix", () => {
+  const value = setup();
+  const file = join(value.metadata, "fake-proof.jsonl");
+  writeFileSync(file, '{"pid": 123}\n{"pid":');
+  expect(readProof(value.metadata).map(row => row.pid)).toEqual([123]);
+  writeFileSync(file, '{"pid":\n{"pid": 123}\n');
+  expect(() => readProof(value.metadata)).toThrow(SyntaxError);
+});

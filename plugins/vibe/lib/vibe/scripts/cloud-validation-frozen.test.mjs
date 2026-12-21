@@ -12,7 +12,7 @@ import { validationBrief, validationLanes } from "../../../../vibe-closedloop/li
 const TOOL = "a".repeat(40);
 const BASE = "b".repeat(40);
 const HEAD = "c".repeat(40);
-const APPLICATION = { repository: "closedloop-ai/symphony-alpha", baseRef: "refs/tags/test-base", base: BASE, headRef: "refs/heads/frozen-proof", head: HEAD };
+const APPLICATION = { repository: "example/widgets", baseRef: "refs/tags/test-base", base: BASE, headRef: "refs/heads/frozen-proof", head: HEAD };
 const COMMAND = `node scripts/frozen-render-gate.mjs --repo . --base ${BASE} --workers 2`;
 const REPO = "closedloop-ai/claude-plugins";
 const PROVIDER = "plugins/vibe-closedloop/provider/provider.json";
@@ -46,7 +46,7 @@ test("ISS-14476 admits only the committed frozen gate through the public exact-t
     /exact tooling commit does not contain/);
 });
 
-function runnerFixture(t, { dirty = false, moved = false, noRecipe = false, noBrowser = false } = {}) {
+function runnerFixture(t, { dirty = false, moved = false, noRecipe = false, noBrowser = false, fetchFailure = false } = {}) {
   const fixture = makeHome("vibe-cloud-frozen-runner-");
   t.after(fixture.cleanup);
   const root = fixture.root;
@@ -64,6 +64,9 @@ function runnerFixture(t, { dirty = false, moved = false, noRecipe = false, noBr
     if (joined === "status --porcelain --untracked-files=no") return dirty ? " M launcher" : "";
     if (joined === "rev-parse refs/vibe-cloud/base^{commit}") return BASE;
     if (joined === "rev-parse refs/vibe-cloud/head^{commit}") return moved ? BASE : HEAD;
+    if (args[0] === "fetch" && fetchFailure) throw Object.assign(new Error("fetch failed"), {
+      stderr: "fatal: access denied by the fixture upstream",
+    });
     if (args[0] === "worktree") mkdirSync(args[4], { recursive: true });
     if (args[0] === "show") {
       if (noRecipe) throw new Error("missing");
@@ -117,4 +120,10 @@ test("frozen CLI verdict emitter preserves repetition evidence on both entry pat
   assert.equal(emitFrozenVerdict({line:"unstable",exitCode:0,repetitionReport:["story","base","head"]},
     {stdout:{write:s=>{out+=s;}},stderr:{write:s=>{err+=s;}}}),0);
   assert.equal(out,"unstable\n");assert.equal(err,"story\nbase\nhead\n");
+});
+
+test("a frozen fetch failure retains Git's reason and stops before a browser launch", async (t) => {
+  const f = runnerFixture(t, { fetchFailure: true });
+  await assert.rejects(f.invoke, /could not fetch the pinned application refs.*fatal: access denied by the fixture upstream/);
+  assert.ok(!f.calls.some(([command]) => command === "chromium" || command === "pnpm"));
 });
