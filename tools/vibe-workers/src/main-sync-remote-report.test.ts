@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -17,7 +17,7 @@ const scratch: string[] = [];
 afterAll(() => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 // A flat fleet work dir whose config.env holds `config`; FLEET_HOME pointing here keeps the ambient chat's program out.
 function fleetHome(config: string) {
-  const dir = mkdtempSync(join(tmpdir(), "fleet-home-"));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "fleet-home-")));
   scratch.push(dir);
   writeFileSync(join(dir, "config.env"), config);
   return dir;

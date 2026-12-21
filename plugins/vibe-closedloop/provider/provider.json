@@ -752,11 +752,17 @@
           }
         ],
         "desktopRoot": "apps/desktop",
+        "desktopPlaywrightConfig": "apps/desktop/playwright.config.ts",
         "desktopPlaywrightReport": "apps/desktop/playwright-report-e2e/results.json",
         "desktopSelectionEnv": [
           "DESKTOP_E2E_SMOKE_TAG",
           "DESKTOP_E2E_CHANGED_SPECS"
         ],
+        "webPlaywrightConfig": "playwright.config.ts",
+        "webSetupTest": {
+          "file": "e2e/auth.setup.ts",
+          "title": "authenticate"
+        },
         "webWorkflows": [
           ".github/workflows/e2e-test.yml",
           ".github/workflows/e2e-nightly.yml"

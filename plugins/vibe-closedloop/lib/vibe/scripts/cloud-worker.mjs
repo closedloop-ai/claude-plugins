@@ -85,6 +85,8 @@ import { boundProbeReceipt, cloudHostArgvAdvisories, cloudHostInstruction, descr
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
 import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary, withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
+import { recordCloudBatchProofs } from "../../handoff/scripts/proof-receipts.mjs";
+import { resolveCloudE2ELane } from "./cloud-validation-e2e.mjs";
 import { githubRepository } from "./github-remote.mjs";
 import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, provenanceProblem, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
 import { findRun, releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
@@ -135,8 +137,8 @@ const TAIL_CHARS = 300;
 const DIAGNOSIS_CHARS = 150;
 
 /** Run one argv command without a shell, preserving pending exit codes for the caller. */
-export function runCommand(command, args, { cwd, timeout = COMMAND_MS } = {}) {
-  const result = spawnSync(command, args, { cwd, encoding: "utf8", timeout, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+export function runCommand(command, args, { cwd, env, timeout = COMMAND_MS } = {}) {
+  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
   return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "", error: result.error };
 }
 
@@ -148,7 +150,18 @@ function checked(command, args, options) {
 
 export function sha256(value) { return createHash("sha256").update(value).digest("hex"); }
 
-export function git(worktree, args) { return checked("git", ["-C", worktree, ...args]); }
+export function git(worktree, args, options) {
+  const argv = ["-C", worktree, ...args];
+  if (!options) return checked("git", argv);
+  const result = runCommand("git", argv, options);
+  if (result.status !== 0) {
+    const status = result.error?.code === "ETIMEDOUT" ? `timed out after ${options.timeout / 1000} seconds`
+      : result.status === null ? (result.error?.code ?? "terminated") : `exited ${result.status}`;
+    const tail = redactSecrets(result.stderr).trim().slice(-2000);
+    throw new Error(`git ${args[0]} ${status}${tail ? ": " + tail : ""}`);
+  }
+  return result.stdout.trim();
+}
 
 function committedFile(worktree, commit, file) {
   const result = runCommand("git", ["-C", worktree, "show", `${commit}:${file}`], { cwd: worktree });
@@ -1103,7 +1116,9 @@ async function main(argv) {
   if (!values.request) throw new Error("--request <json> is required");
   const raw = JSON.parse(readFileSync(values.request, "utf8"));
   if (action === "publish-workflow-receipt") return publishCompletedWorkflow(raw);
-  if (action === "validate") {
+  if (action === "validate" || action === "collect") {
+    const collect = action === "collect";
+    if (collect && raw.batch === undefined) throw new Error("collect needs the saved pre-PR batch request.");
     if (raw.provider === "claude") requireOrganizationPin(raw);
     let program = boundProgramDir();
     const selectedProgram = values["fleet-dir"] ?? (!program ? process.env.FLEET_HOME : null);
@@ -1116,19 +1131,20 @@ async function main(argv) {
     }
     if (raw.batch !== undefined) {
       if (raw.batch?.shard !== undefined) return { passed: false, advisory: "Validation assigns its own shard identities." };
-      const checked = inspectPrePrRequest(raw);
+      const checked = inspectPrePrRequest(raw, { requirePushed: !collect });
       if (checked.problem) return { passed: false, advisory: checked.problem };
       const run = async (plan, { launchDeadline } = {}) => {
         const { tests, sourceReaders, reverts, edition, pytestPlugins, shard } = plan;
         const result = await validateCommit({ ...raw, batch: { ...raw.batch, tests, sourceReaders, reverts, edition, pytestPlugins, shard },
           streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER] },
-          { rerun: false, accountIdentity: currentClaudeAccountIdentity, program, retainStreams: true, launchDeadline });
+          { rerun: false, accountIdentity: currentClaudeAccountIdentity, program, retainStreams: true, launchDeadline, collect });
         const stdout = result.lanes?.find(({ name }) => name === BATCH_LANE)?.streamAttachments?.stdout;
         const batch = readPrePrReceipt(stdout, plan);
+        if (result.artifact && result.verification !== "unverified" && batch) recordCloudBatchProofs(raw.worktree, batch);
         return batch ? { ...result, batch } : { ...result, passed: false, advisory: "A complete receipt for this batch was not available." };
       };
       if (raw.batch.edition === "prepare" && checked.plan.tests.length === 0) return run(checked.plan);
-      return runPrePrShards(checked.plan, resolveClaudeRoutinePoolSize(), run, { timeoutMs: raw.maxWallMs ?? DEFAULT_WALL_MS });
+      return runPrePrShards(checked.plan, resolveClaudeRoutinePoolSize(), run, { timeoutMs: raw.maxWallMs ?? DEFAULT_WALL_MS, collect });
     }
     return validateCommit(raw, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity,
       requestFile: values.request, program, retainStreams: true });
@@ -1208,6 +1224,7 @@ function inspectPrePrRequest(request, { requirePushed = true } = {}) {
     const { worktree, commit } = request;
     const plan = prePrRequest(request, {
       tree: git(worktree, ["rev-parse", `${commit}^{tree}`]),
+      ci: committedFile(worktree, commit, ".github/workflows/ci.yml"),
       tracked: new Set(readGitInventory(worktree, ["ls-tree", "-rz", "--name-only", commit]).split("\0")),
       baseExists: /^[a-f0-9]{40}$/.test(request.batch?.base?.commit ?? "") &&
         git(worktree, ["rev-parse", "--verify", `${request.batch.base.commit}^{commit}`]) === request.batch.base.commit,
@@ -1261,7 +1278,10 @@ export function validationLanes(request) {
     const setup = validationPrerequisites(lanes.filter((lane) => !lane.capabilityProbe && !lane.cloudFrozen && !syntaxOnlyLane(lane.command) && !lane.command.startsWith("e2e/")), {
       read, files: () => readGitInventory(request.worktree, ["ls-tree", "-r", "--name-only", request.commit]).trim().split("\n"),
     });
-    if (tool?.setup) setup.unshift(tool.setup);
+    const desktopProof = lanes.some(lane => lane.cloudE2E && !lane.containerPnpm && !isManagedWebLane(lane) &&
+      request.lanes.some(input => input.name === lane.name && input.mutationProof !== undefined));
+    if (desktopProof && lanes.length !== 1) throw new Error("Submit the Desktop mutation proof in its own request.");
+    if (tool?.setup && !desktopProof) setup.unshift(tool.setup);
     if (setup.some(({ name }) => lanes.some((lane) => lane.name === name))) throw new Error("a lane name conflicts with a derived prerequisite");
     // A container wrapper writes its summary into its own stream file, so it needs its final position.
     const ordered = [...setup, ...lanes].map((lane, index) => lane.containerPnpm ? { ...lane, cloudE2E: lane.cloudE2E.replaceAll(LANE_INDEX, String(index)) } : lane);
@@ -1275,8 +1295,12 @@ export function validationLanes(request) {
       if (lane.command !== input.command || (input.databaseSetup && !lane.databaseSetup)) {
         throw new Error(`mutation proof lane ${lane.name} needs its exact test command and a verified database setup`);
       }
-      return cloudMutationLane(lane, input.mutationProof,
-        { commit: request.commit, tree, tools: tool.path, argv: routeArgv(input.command, undefined, lane.name) });
+      const desktop = desktopProof ? resolveCloudE2ELane(lane.command, read, input.mutationProof?.case) : undefined;
+      return cloudMutationLane(lane, input.mutationProof, {
+        commit: request.commit, tree, tools: tool.path, desktop,
+        desktopMutationSetup: desktop ? tool.setup?.mutationSetup : undefined,
+        argv: desktop ? undefined : routeArgv(input.command, undefined, lane.name),
+      });
     }), laneSource: null };
   }
   if (request.frozenRender !== undefined) throw new Error("frozenRender cannot be combined with workflow lanes");
@@ -1454,7 +1478,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     request.provider === "codex"
       ? `Require git rev-parse HEAD^{tree} to print ${request.tree} before starting any lane. Return the reporter's complete outcome and diagnostic lines verbatim in your final answer, without code fences or a summary. If setup or the environment refuses, return its exact error instead.`
       : `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
-    ...(managedHost || compact || portable ? [] : [installInstruction(request)]),
+    ...(managedHost || compact || portable || resolved.lanes.some(lane => lane.desktopMutation) ? [] : [installInstruction(request)]),
     desktop ? null : (mainSync ? cloudMainSyncInstruction(mainSync) : null) ?? compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact || !attachedReporter ? null : hostReporter(subject, resolved.lanes, requestKey), key: requestKey, laneSeconds })
       : "Run each lane once, in order, from the repository root, and record its exit code. A failing lane does not stop the others:\n" + resolved.lanes.map((lane) => `- ${lane.name}: ${lane.cloudFrozen ?? lane.cloudE2E ?? lane.command}`).join("\n")),
     ...(resolved.lanes.some((lane) => lane.capabilityProbe || lane.cloudFrozen) ? [
@@ -1500,25 +1524,28 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     suggest: "recover the outcome from the same cloud session or rerun the missing validation at the requested commit" });
   const withoutReport = (error) => {
     const problem = unpublishedResult(error, text);
-    if (PERMISSION_DENIAL.test(text) || batchToolingFailure(text)) throw problem;
+    if (batchToolingFailure(text)) throw problem;
     const observed = readHostLaneProgress(text, requestKey, resolved.lanes);
+    const setupFailure = /^(?:CLOUD_HOST_UNAVAILABLE: )?CLOUD_HOST_SETUP_UNAVAILABLE: ([^\r\n]+)$/m.exec(text)?.[0];
+    const refused = !observed.some(row => !row.name.startsWith("setup:")) && (managedHost || hostSha || setupFailure)
+      ? setupFailure ?? PERMISSION_DENIAL.exec(text)?.[0] : null;
     const lastStep = [...String(text).matchAll(/\bCLOUD_E2E_STEP ([^\r\n]{1,150})/g)].at(-1)?.[1];
     const stop = desktopStop(text, requestKey) ??
       (lastStep ? { step: lastStep, reason: cloudFailureDetail(text) || "provider ended before publishing" } : null);
     if (!observed.length && !finalHostLanes(text, resolved.lanes.length) && !stop) {
       // Retain the existing recovery path for receipts that never reached a command.
-      if (cloudFailureDetail(text)) throw problem;
+      if (cloudFailureDetail(text) && !refused) throw problem;
     }
     advise(problem.message);
     const status = observed.length || stop ? unfinishedValidation(request, resolved.lanes, observed, stop) : null;
     const exits = new Map(observed.filter(row => Number.isInteger(row.exitCode)).map(row => [row.name, row]));
     return { commit: request.commit, branch: request.branch, repository: request.repository, hostSha,
-      verification: "unverified", missingPublication: true, partial: true, passed: false, ...status,
+      verification: "unverified", ...(refused ? { setupRefused: true } : { missingPublication: true }), partial: true, passed: false, ...status,
       lanes: resolved.lanes.map(({ name, command }) => {
         const exit = exits.get(name);
         return exit
           ? { name, command, exitCode: exit.exitCode, seconds: exit.seconds, passed: false, verification: "unverified" }
-          : { name, command, exitCode: null, passed: false, notRun: stop?.lane === name ? stop.reason : error.message };
+          : { name, command, exitCode: null, passed: false, notRun: refused ? redactedLine(refused, true) : stop?.lane === name ? stop.reason : error.message };
       }) };
   };
   let machine;
@@ -1584,6 +1611,9 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       } else {
         result.stdoutTail ||= diagnostic[0];
         result.stderrTail ||= diagnostic[1];
+        if (result.exitCode === null && result.notRun === "machine recorded no process exit" && diagnostic[1]) {
+          result.notRun = diagnostic[1];
+        }
       }
     }
     const failures = machine?.testFailures?.["lane" + index];
@@ -1651,7 +1681,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     ...(interrupted ? { partial: true, ...unfinishedValidation(request, resolved.lanes, lanes, stop) } : {}),
     ...(resolved.laneSource ? { laneSource: resolved.laneSource } : {}), hostSha,
     passed: reportGaps.length === 0 && !report.incomplete && lanes.every((lane) => lane.passed),
-    ...(artifact ? { artifact } : {}) };
+    ...(artifact ? { artifact } : {}), ...(machine?.publication ? { publication: machine.publication } : {}) };
 }
 
 /**
@@ -2256,9 +2286,28 @@ async function validateCodexCommit(request, { launchCodex = startCodex, rerun = 
   });
 }
 
+/** Prove that a second repository can be fetched without borrowing local credentials. */
+export function checkSecondaryRepository(repository, refs, run = runCommand) {
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  const cwd = mkdtempSync(path.join(os.tmpdir(), "vibe-git-access-"));
+  let result;
+  try {
+    result = run("git", ["-c", "credential.helper=", "-c", "credential.interactive=false",
+      "-c", "core.askPass=/usr/bin/false", "-c", "http.extraHeader=", "ls-remote", "--exit-code",
+      "--refs", `https://github.com/${repository}.git`, ...refs], {
+      cwd, env: { ...clean, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" },
+    });
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+  const available = new Set(result.stdout.split("\n").map(line => line.split("\t")[1]));
+  if (result.status !== 0 || refs.some(ref => !available.has(ref))) {
+    const detail = redactSecrets(result.stderr || result.error?.code || "one or more pinned refs are unavailable").trim().slice(-600);
+    throw new Error(`CLOUD_GIT_ACCESS_UNAVAILABLE: this cloud route cannot establish access to ${repository}: ${detail}`);
+  }
+}
+
 async function validateCommitResult(request, options) {
   const { remote = cliRemote(request.worktree), sleep, now = Date.now, home = os.homedir(), executor = chromeRemoval(), stderr,
-    artifactReader = readValidationArtifact, signal, proofGit = git, currentAccount = currentClaudeIdentity,
+    artifactReader = readValidationArtifact, signal, proofGit = git, collect = false, currentAccount = currentClaudeIdentity,
     freshProbe = false, rerun = false, accountIdentity, requestFile, retainStreams = false, toolInspector = inspectPinnedTool, launchDeadline,
     launchNotice = (line) => process.stderr.write(line + "\n") } = options;
   validateValidationRequest(request);
@@ -2269,7 +2318,9 @@ async function validateCommitResult(request, options) {
   const ledger = () => readLedger(home);
   const original = sha256(JSON.stringify(request));
   const first = rerun ? await validationRerunKey(request, { home, remote, currentAccount }) : original;
-  const { key: digest, file, selected, receipt } = validationAttempt(request, lanes, ledger(), env, first);
+  const attempt = validationAttempt(request, lanes, ledger(), env, first);
+  const { key: digest, file, selected, receipt } = collect && !attempt.receipt && attempt.previous ? attempt.previous : attempt;
+  if (collect && !receipt) return { passed: false, firstError: "This shard has no saved dispatch receipt." };
   // The CLI returns local attachments. Preserve inline transport for callers
   // that only request lane outcomes, except where an artifact is already needed.
   const playwright = lanes.some(lane => isManagedWebLane(lane) || (lane.cloudE2E && !lane.containerPnpm));
@@ -2379,10 +2430,19 @@ async function validateCommitResult(request, options) {
   const result = executeCloudValidation({ file, digest, originalRequestDigest: digest !== original ? original : undefined,
     request: routed, env, lanes, laneKeys, home, ledger, currentAccount, pool, remote, signal, warnings, alert: report, freshProbe, resumeCommand, timeoutMs: DEFAULT_WALL_MS,
     async start(launching, launchRefused) {
+      if (collect) throw new Error("Collection cannot dispatch a new cloud run.");
       if (!routed.resultArtifact || outcomeArtifact(routed)) requireOutcomeCapacity(lanes,outcomeArtifact(routed));
       if ((outcomeArtifact(routed) || routed.mainSync) &&
           proofGit(request.worktree, ["ls-remote", "--refs", "origin", "refs/heads/" + routed.resultArtifact.branch])) {
         throw new Error("outcome proof branch already exists; supply a fresh resultArtifact branch before dispatch");
+      }
+      if (request.frozenRender) {
+        const { repository, baseRef, headRef } = request.frozenRender;
+        checkSecondaryRepository(repository, [baseRef, headRef]);
+      }
+      if (lanes.some(lane => lane.mutationSetup || lane.desktopMutationSetup)) {
+        const toolRepository = githubRepository(TOOL_REPO);
+        checkSecondaryRepository(toolRepository, [request.runtimeTool.ref]);
       }
       const managedHost = admission();
       const revisions = verifyPortable(managedHost);
@@ -2506,11 +2566,11 @@ async function validateCommitResult(request, options) {
     endedDetail: (receipt) => receipt.status === "overdue" ? `${endedDetail(receipt)} at the poll wall budget. To resume, ${resume}.` : endedDetail(receipt),
     artifactReader,
   });
-  return result.then(parsed => refreshed && parsed.retryLanes === undefined && (parsed.missingPublication || parsed.retryIncomplete)
+  return result.then(parsed => !collect && refreshed && parsed.retryLanes === undefined && (parsed.missingPublication || parsed.retryIncomplete)
     ? validateCommit(request, { ...options, rerun: false }) : parsed, error => {
     // Older receipts could record completion but drop the missing-publication flag. Read that log once to
     // establish absence, then continue to the replacement through the same admission path.
-    if (error.code !== HOST_BATCH_UNAVAILABLE && error.missingPublication && receipt?.status === "completed" && !receipt.validationReport &&
+    if (!collect && error.code !== HOST_BATCH_UNAVAILABLE && error.missingPublication && receipt?.status === "completed" && !receipt.validationReport &&
         regularJson(selected)?.missingPublication) {
       return validateCommit(request, options);
     }

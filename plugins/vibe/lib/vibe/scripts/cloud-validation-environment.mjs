@@ -228,6 +228,11 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
     advise({ code: CLOUD_PORT_RANGE_UNAVAILABLE, found: `isolated control port pairs unavailable. ${refusedControl.map(({ name }) => name).join(", ")}: ${detail}`,
       suggest: `run in the remote heavy slot (${HEAVY_SLOT}); the cloud lane still runs and fails if the host cannot bind the pair` });
   }
+  const desktopMutation = lanes.find(lane => lane.desktopMutation);
+  if (desktopMutation && proof?.checks?.display !== true) {
+    const detail = proof ? capabilityRefusal("display", failures) : "no current display proof for the pinned account, environment and tooling";
+    throw new Error(`CLOUD_E2E_UNAVAILABLE: Desktop mutation lane ${desktopMutation.name} needs the displayless Electron capability: ${detail}. Run the cloud-capabilities lane with the pinned tooling.`);
+  }
   const noDetails = new Set();
   const problems = affected.flatMap(({ name, capabilities }) => {
     const missing = capabilities.filter((key) => proof?.checks?.[key] !== true).map((key) => {
@@ -398,7 +403,7 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
   }
   const reporterModules = reporter && managedReporter
     ? [...cloudToolModules(["cloud-outcome-writer.mjs"], source).keys()] : undefined;
-  return { batch, modules, reporter: managedReporter, reporterModules, ...(bootstrap ? { bootstrap } : {}),
+  return { batch, modules, planFile: /^const HOST_PLAN_FILE = /m.test(host), reporter: managedReporter, reporterModules, ...(bootstrap ? { bootstrap } : {}),
     ...(ciRuntime ? { ciRuntime } : {}), ...(recoverInterrupted ? { recoverInterrupted } : {}) };
 }
 
@@ -419,7 +424,7 @@ export function recordRuntimeFromValidation({ lanes, ledger, currentAccount, hom
 }
 
 /** Render the fixed immutable runtime plan with no caller-supplied shell commands. */
-export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRuntime, reporterModules,
+export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRuntime, reporterModules, planFile = true,
   modules = [...cloudToolModules([HOST_MODULE], name => readFileSync(new URL(name, import.meta.url), "utf8")).keys()].slice(1) },
 { lanes, commit, reporter = null, key = reporter?.key ?? digest(JSON.stringify({ commit, lanes })), laneSeconds }) {
   const capability = (name, kind) => affected.some((entry) => entry.name === name && entry.capabilities.includes(kind));
@@ -445,11 +450,11 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRun
     `${fetch}${stage} && git show ${tool.commit}:${RUNNER} > ${target}`,
     ...(recipeProvider ? [`git show ${tool.commit}:${toolingRoot}/provider/provider.json > ${target}.provider.json`] : []),
   ];
-  return cloudHostCommands(target, plan, prepare, { managedWeb, hostSha: tool.commit });
+  return cloudHostCommands(target, plan, prepare, { managedWeb, hostSha: tool.commit, planFile });
 }
 
 /** Run the phases of the same non-root host plan regardless of how the runner was installed. */
-export function cloudHostCommands(target, plan, prepare, { managedWeb = false, hostSha = null } = {}) {
+export function cloudHostCommands(target, plan, prepare, { managedWeb = false, hostSha = null, planFile = true } = {}) {
   const batches = plan.batches?.map((_, index) => `lanes-${index}`);
   const phases = batches ? [...batches, "report"] : ["lanes"];
   const input = target + ".input.json";
@@ -462,8 +467,10 @@ export function cloudHostCommands(target, plan, prepare, { managedWeb = false, h
     ...(batches ? [`grep -q '${BATCH_PROTOCOL}' ${target} || { printf '%s\\n' '${HOST_BATCH_UNAVAILABLE}: hostSha=${hostSha ?? "unknown"} exit=78; the tool lacks HOST_BATCH_PROTOCOL = 1. Refresh the capability proof with tooling that supports batches.' >&2; exit 78; }`] : []),
     // Run as its own call with its output visible. It writes its own output and exit files, since it usually outlasts the
     // Bash tool's 10-minute wait, and a shell redirect that hid a fetched runner's output was refused as undermining oversight.
-    `(umask 077; cat > ${input} <<'VIBE_HOST_PLAN'\n${JSON.stringify(plan, null, 2)}\nVIBE_HOST_PLAN\n)`,
-    `if grep -q '^const HOST_PLAN_FILE = ' ${target}; then node ${target} --plan ${input}; else node ${target} "$(cat ${input})"; fi`,
+    ...(planFile ? [
+      `(umask 077; cat > ${input} <<'VIBE_HOST_PLAN'\n${JSON.stringify(plan, null, 2)}\nVIBE_HOST_PLAN\n)`,
+      `node ${target} --plan ${input}`,
+    ] : [`node ${target} '${JSON.stringify(plan).replaceAll("'", "'\"'\"'")}'`]),
     ...phases.map(phase => `node ${target} ${phase}`),
     `Keep setup warnings in the run log. If the runner output mentions ${HOST_SETUP_WARNING}, read the matching lines alone from its .out files.`,
     ...(batches ? [

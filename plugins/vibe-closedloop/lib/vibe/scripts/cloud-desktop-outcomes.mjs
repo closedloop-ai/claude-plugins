@@ -1,4 +1,7 @@
-import { closeSync, constants, copyFileSync, lstatSync, openSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, copyFileSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { installMutationTool } from "./cloud-mutation-install.mjs";
+import { stagePlaywrightReporter } from "./cloud-playwright-reporter.mjs";
+import { redactSecrets } from "./cloud-redaction.mjs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { hostLaneProgress, INTERRUPTED_LANE, UNSTARTED_LANE } from "./cloud-host-lifecycle.mjs";
@@ -34,23 +37,40 @@ function copyPlaywrightReport(relative, target) {
 export function runDesktopOutcomes(spec, plan, directory, { run = spawnSync, now = Date.now, emit = console.error, budgetMs = DESKTOP_WORK_MS } = {}) {
   if (plan.length !== spec.names.length || plan.some((lane, index) =>
     typeof lane.command !== "string" || lane.name !== spec.names[index])) throw new Error("Desktop lanes differ from the outcome specification");
-  const deadline = now() + budgetMs;
+  const deadline = now() + (plan.some(lane => lane.desktopMutation) && budgetMs === DESKTOP_WORK_MS ? 24 * 60_000 : budgetMs);
   let stopped, stop;
   for (const [index, lane] of plan.entries()) {
     const base = path.join(directory, String(index));
     const stdout = openSync(base + ".stdout", "wx", 0o600);
     const stderr = openSync(base + ".stderr", "wx", 0o600);
     const started = now();
-    let result;
+    let result, setupError;
     try {
       const remaining = deadline - started;
-      if (!stopped && remaining > 0) {
-        result = run("timeout", ["--kill-after=10s", `${remaining / 1000}s`, "bash", "-c", lane.command],
-          { stdio: ["ignore", stdout, stderr] });
+      if (!stopped && remaining > 0 && lane.desktopMutationSetup) {
+        const setup = installMutationTool(lane.desktopMutationSetup, { cwd: process.cwd(), env: process.env }, (binary, argv, options) => {
+          const result = run(binary, argv, { ...options, encoding: "utf8", timeout: Math.max(1, deadline - now()) });
+          return { exitCode: result.status ?? 1, stderrTail: result.stderr, diagnosis: result.error?.code };
+        });
+        if (setup.exitCode !== 0) setupError = redactSecrets(setup.diagnosis).slice(0, 600);
+      }
+      if (!stopped && !setupError && deadline > now()) {
+        let restore;
+        try {
+          restore = stagePlaywrightReporter(realpathSync(process.cwd()), lane.playwrightConfig);
+          result = run("timeout", ["--kill-after=10s", `${(deadline - now()) / 1000}s`, "bash", "-c", lane.command],
+            { stdio: ["ignore", stdout, stderr] });
+        } catch (error) {
+          setupError = `Desktop runner setup failed: ${redactSecrets(error.message)}`;
+        } finally { restore?.(); }
       }
     } finally {
       closeSync(stdout);
       closeSync(stderr);
+    }
+    if (lane.desktopMutation && result?.status !== 0) {
+      const detail = /^CLOUD_DESKTOP_PREPARATION: [^\r\n]+$/m.exec(readFileSync(base + ".stderr", "utf8"))?.[0];
+      if (detail) { setupError = detail; result = undefined; }
     }
     let diagnosis;
     if (result && (result.error || result.signal || [124, 137, 143].includes(result.status))) {
@@ -61,7 +81,7 @@ export function runDesktopOutcomes(spec, plan, directory, { run = spawnSync, now
       stop = { lane: lane.name, step, reason };
       emit(`${DESKTOP_STOP} ${spec.key} ${JSON.stringify(stop)}`);
     } else if (!result) {
-      diagnosis = UNSTARTED_LANE;
+      diagnosis = setupError ?? UNSTARTED_LANE;
     } else if (lane.prerequisite && result.status !== 0) {
       stopped = `prerequisite ${lane.name} failed`;
     }

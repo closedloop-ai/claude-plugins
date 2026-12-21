@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { redactSecrets } from "./cloud-redaction.mjs";
 import { capturedJson } from "./captured-json.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
@@ -39,8 +40,9 @@ export function frozenCloudCheckouts({ request, root, script, run = exec }) {
   try {
     git("fetch", "--no-tags", `https://github.com/${application.repository}.git`,
       `${application.baseRef}:refs/vibe-cloud/base`, `${application.headRef}:refs/vibe-cloud/head`);
-  } catch {
-    throw fail("could not fetch the pinned application refs with this cloud checkout's Git access");
+  } catch (error) {
+    const reason = redactSecrets(String(error.stderr || error.code || error.message)).trim().slice(-700);
+    throw fail(`could not fetch the pinned application refs with this cloud checkout's Git access: ${reason}`);
   }
   if (git("rev-parse", "refs/vibe-cloud/base^{commit}") !== application.base
     || git("rev-parse", "refs/vibe-cloud/head^{commit}") !== application.head) {
