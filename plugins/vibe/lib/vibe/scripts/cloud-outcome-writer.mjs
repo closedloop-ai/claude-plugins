@@ -208,9 +208,10 @@ function clippedPlaywrightEvent(source, secrets) {
   // lookahead for literal secrets before emitting any prefix of the redacted error.
   let safeEnd = error.length;
   while (safeEnd && !/\s/.test(error[safeEnd - 1])) safeEnd--;
-  const longestSecret = secrets.reduce((max, secret) => Math.max(max, secret.length), 0);
-  const safe = safeEnd <= longestSecret ? "" :
-    boundedDiagnostic(error.slice(0, safeEnd), secrets, safeEnd - longestSecret);
+  const complete = error.slice(0, safeEnd);
+  const longestSecret = secrets.reduce((max, secret) => Math.max(max, Buffer.byteLength(secret)), 0);
+  const available = Buffer.byteLength(complete) - longestSecret;
+  const safe = available > 0 ? boundedDiagnostic(complete, secrets, Math.min(available, DIAGNOSTIC_BYTES)) : "";
   return {
     title: JSON.parse('"' + source.slice(prefix.length, titleEnd) + '"'),
     error: safe || "[first error exceeded the diagnostic limit]",
@@ -305,7 +306,9 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null, countTes
           } else if (!discard) {
             // A structured reporter error can include the assertion's full diff. Decode and redact it
             // before truncating its fields, while keeping a fixed bound on retained raw output.
-            const structured = secrets && (line || part).startsWith(PLAYWRIGHT_FAILURE);
+            const prefix = line.slice(0, PLAYWRIGHT_FAILURE.length) +
+              part.slice(0, Math.max(0, PLAYWRIGHT_FAILURE.length - line.length));
+            const structured = secrets && prefix.startsWith(PLAYWRIGHT_FAILURE);
             const limit = structured ? STRUCTURED_LINE_BYTES : 4096;
             if (line.length + part.length > limit) {
               discard = true;

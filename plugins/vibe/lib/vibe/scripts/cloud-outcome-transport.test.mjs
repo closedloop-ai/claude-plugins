@@ -4,7 +4,7 @@ import { execFileSync as runNode, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { git, makeCheckout, makeHome } from "../../../skills/vibe/scripts/test-fixtures.mjs";
 import { parseValidationResult, validationBrief } from "./cloud-worker.mjs";
@@ -1218,14 +1218,13 @@ test("the outcome receipt marks all-skipped tests unrun and records the skip cou
   assert.equal(run("Done compiling.").passed, true);
 });
 
-test("an empty pytest collection reports CLOUD_NO_TESTS", async (t) => {
-  const { machineOutcomes } = await import("./cloud-outcome-writer.mjs");
-  const { directory, spec } = outcomeStreamFixture(t);
+test("an empty pytest collection reports CLOUD_NO_TESTS", (t) => {
+  const { directory, spec, outcome } = outcomeStreamFixture(t);
   writeFileSync(join(directory, "0.json"), JSON.stringify({ name: spec.names[0], exitCode: 0 }));
   writeFileSync(join(directory, "0.stderr"), "");
   for (const summary of ["no tests collected", "================ no tests ran in 0.01s ================"]) {
     writeFileSync(join(directory, "0.stdout"), "collected 0 items\n\n" + summary + "\n");
-    const { diagnostics } = machineOutcomes(spec, directory);
+    const { diagnostics } = outcome();
     assert.match(diagnostics.lane0?.[1] ?? "", /CLOUD_NO_TESTS: no tests ran \(0 skipped\)/);
   }
 });
@@ -1278,8 +1277,13 @@ function outcomeStreamFixture(t) {
   const tree = git(checkout, ["rev-parse", "HEAD^{tree}"], f.home);
   const directory = mkdtempSync(join(realpathSync(tmpdir()), "vibe-lane-results-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  return { checkout, directory, spec: { key: "b".repeat(64), provider: "codex", commit: head, tree,
-    repository, names: ["web"], probe: -1 } };
+  const spec = { key: "b".repeat(64), provider: "codex", commit: head, tree, repository, names: ["web"], probe: -1 };
+  const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url).href;
+  const code = `import { machineOutcomes } from ${JSON.stringify(writer)}; console.log(JSON.stringify(machineOutcomes(${JSON.stringify(spec)}, process.argv[1])));`;
+  const outcome = (env = {}) => JSON.parse(runNode(process.execPath, ["--input-type=module", "-e", code, directory], {
+    cwd: checkout, encoding: "utf8", env: { PATH: process.env.PATH, TMPDIR: dirname(directory), ...env },
+  }));
+  return { checkout, directory, spec, outcome };
 }
 
 test("desktopStreams runs the restored call from the mutant checkpoint exactly once", (t) => {
@@ -1339,21 +1343,18 @@ test("desktopStreams runs the restored call from the mutant checkpoint exactly o
 });
 
 test("the outcome writer retains the case and redacted first error of an oversized reporter event", (t) => {
-  const { checkout, directory, spec } = outcomeStreamFixture(t);
+  const { directory, outcome } = outcomeStreamFixture(t);
   const token = 'fake-credential"quoted-in-json';
   const event = (title, error) => "VIBE_PLAYWRIGHT_FAILURE " + JSON.stringify({ title, error }) + "\n";
   writeFileSync(join(directory, "0.json"), JSON.stringify({ name: "web", exitCode: 1, seconds: 1 }));
   writeFileSync(join(directory, "0.stdout"), "");
   writeFileSync(join(directory, "0.stderr"), event("opens " + token, "é".repeat(151) + token + "界".repeat(2000)));
-  const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url).href;
-  const code = `import { machineOutcomes } from ${JSON.stringify(writer)}; console.log(JSON.stringify(machineOutcomes(${JSON.stringify(spec)}, process.argv[1]).testFailures));`;
-  const report = () => JSON.parse(runNode(process.execPath, ["--input-type=module", "-e", code, directory], {
-    cwd: checkout, encoding: "utf8", env: { PATH: process.env.PATH, SAMPLE_SECRET: token },
-  })).lane0;
+  const report = () => outcome({ SAMPLE_SECRET: token }).testFailures.lane0;
   const clipped = report();
   assert.equal(clipped.truncated, true);
   assert.deepEqual(clipped.failures, [{ test: "opens <redacted>", error: "é".repeat(151) + "<redacted>界界" }]);
-  writeFileSync(join(directory, "0.stderr"), event("oversized event", "é".repeat(151) + token + "界".repeat(100) + " " + "界".repeat(22_000)) +
+  const splitMarker = "x".repeat(65_530) + "\n";
+  writeFileSync(join(directory, "0.stderr"), splitMarker + event("oversized event", "é".repeat(151) + token + "界".repeat(100) + " " + "界".repeat(22_000)) +
     event("oversized event", "later retry") + event("opens another", "second error"));
   const oversized = report();
   assert.equal(oversized.truncated, true);
