@@ -23,7 +23,7 @@ export function readHostPlan(brief) {
   if (match) return JSON.parse(match[1].replaceAll("'\"'\"'", "'"));
   const heredoc = /<<'VIBE_HOST_PLAN'\n([\s\S]+?)\nVIBE_HOST_PLAN(?:\n|$)/.exec(brief);
   if (heredoc) return JSON.parse(heredoc[1]);
-  const legacy = /^node \S+ '(.+)'$/m.exec(brief);
+  const legacy = /^node (?!-)\S+ '(\{.+\})'$/m.exec(brief);
   if (!legacy) throw new Error("The brief must write a readable host plan");
   return JSON.parse(legacy[1].replaceAll("'\"'\"'", "'"));
 }

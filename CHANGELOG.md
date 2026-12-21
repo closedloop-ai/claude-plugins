@@ -16,7 +16,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.211 is abou
 
 - Keep cloud batch Git trust scoped to the checkout and the lane user's staged release mirror.
 - Use pinned Claude checkout evidence for secondary Git sources and recover acknowledged batch launches whose receipts were interrupted.
-- Stage pinned cloud tools and lane plans with direct Node commands, name filesystem failures, and retain bounded, redacted first errors from web cases that finished before the lane timed out.
+- Load verified cloud tools and stage lane plans with direct Node commands, name filesystem failures, and retain bounded, redacted first errors from web cases that finished before the lane timed out.
 - Budget Desktop mutation proofs from the declared selection time and run the two executions in separate calls when they exceed one call's budget.
 - Use the runtime test title for integrity findings within a case.
 
