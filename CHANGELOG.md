@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.215
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.215 is about 31 words longer than v1.1.213. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.215 is about 31 words longer than v1.1.214. The count excludes the generated edition.
 
 #### Changed
 
@@ -21,6 +21,17 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.215 is abou
 - Budget Desktop mutation proofs from the declared selection time and run the two executions in separate calls when they exceed one call's budget.
 - Use the runtime test title for integrity findings within a case.
 - Verify value receipts against their recorded source before reporting exactly which receipts are stale at the current head.
+- Make each cloud lane checkout fetch and verify its named proof bases before running tests.
+
+### vibe v1.1.214
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.214 is about 11 words shorter than v1.1.213. The count excludes the generated edition.
+
+#### Fixed
+
+- Honor exact finding rejections and approvals for rules still blocking handoff while preserving phase-specific inventory reuse. Credit attested Desktop specs and their selected support changes under a targeted-tests ruling.
+- Keep handoff procedure out of pull request bodies. On GitHub and Bitbucket, check expectation sources against the verified destination and publication commits, and ignore edits limited to assertion diagnostics. When a merge refusal requires provider repair, give the repair steps and omit the override code. Reserve fetch advice for missing commits.
+- Retry known flaky base plays for matching pixels and record accepted base flakes per story. Keep pixel changes observed in passing pairs blocked. Select all frozen stories for shared Storybook inputs, including preview value bindings and stylesheets reached through side-effect imports.
 
 ### vibe v1.1.213
 

@@ -6,7 +6,7 @@ import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runDiffRules } from "./diff-rules.mjs";
 import { renderStory } from "./frozen-render.mjs";
-import { CONFIRM_RENDERS, DEFAULT_NOW, FrozenOutcome, PINNED_CONTEXT, StoryFileChange, classifyStory, frozenGlobalInputAffectsRender, frozenInputs, frozenRenders, frozenStoryFiles, frozenStoryIds, isFrozenGlobalInput, prepareBase, rebuildStatic, runOwnedFrozenComparison, storybookPreviewImportClosure, storyFileChanges } from "./frozen-render.mjs";
+import { CONFIRM_RENDERS, DEFAULT_NOW, FrozenOutcome, PINNED_CONTEXT, StoryFileChange, classifyStory, frozenAffectedStoryFiles, frozenGlobalInputAffectsRender, frozenInputs, frozenRenders, frozenStoryFiles, frozenStoryIds, isFrozenGlobalInput, prepareBase, rebuildStatic, runOwnedFrozenComparison, storybookPreviewImportClosure, storyFileChanges } from "./frozen-render.mjs";
 import { CROP_MAX_WIDTH, decodePng } from "./png-diff.mjs";
 import { git, makeHome, mutateSourceRead, PROVIDER_BINDING } from "../../vibe/scripts/test-fixtures.mjs";
 import { BASE, BLUE, fakeBrowser, GREY, HEAD, passes, sandbox, shot, throws } from "./frozen-render-test-fixture.mjs";
@@ -634,6 +634,37 @@ test("preview reachability includes imports added or removed across the comparis
   assert.equal(isFrozenGlobalInput(oldCss, closure), true);
   assert.equal(isFrozenGlobalInput(newCss, closure), true);
   assert.equal(isFrozenGlobalInput("apps/storybook/.storybook/unrelated.css", closure), false);
+});
+
+test("the declared Storybook preview selects frozen stories through value imports", () => {
+  const stories = ["catalog/button.stories.ts", "catalog/card.stories.ts"];
+  const palette = "design/palette.ts";
+  const query = "service/token-queries.ts";
+  const unused = "service/theme-routes.ts";
+  const layout = { storybookPreviewEntry: "^catalog/\\.storybook/preview\\.ts$" };
+  const inputs = new Map([
+    ["catalog/.storybook/preview.ts", [
+      'import { palette } from "../../design/palette";',
+      'import type { Query } from "../../service/token-queries";',
+      "export const parameters: Query = { colors: palette };",
+    ].join("\n")],
+    [palette, 'export const palette = ["#333"];'],
+    [query, "export type Query = { colors: string[] };"],
+    [unused, 'export const route = "/colors";'],
+    ...stories.map(file => [file, "export const Example = {};"]),
+  ]);
+  const files = new Set(inputs.keys());
+  const affected = (file, after, layoutOverride = layout) => frozenAffectedStoryFiles({
+    changed: [{ path: file }], stories, baseFiles: files, headFiles: files,
+    baseText: path => inputs.get(path) ?? null,
+    headText: path => path === file ? after : inputs.get(path) ?? null,
+    layout: layoutOverride,
+  });
+
+  assert.deepEqual(affected(palette, 'export const palette = ["#444"];'), stories);
+  assert.deepEqual(affected(query, "export type Query = { colors: readonly string[] };"), []);
+  assert.deepEqual(affected(unused, 'export const route = "/tones";'), []);
+  assert.deepEqual(affected(unused, 'export const route = "/tones";', {}), []);
 });
 
 test("ISS-14171 version-only and ISS-14395 specifier-only render manifest changes preserve frozen inputs while other fields invalidate them", (t) => {

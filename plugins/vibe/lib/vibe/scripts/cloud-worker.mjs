@@ -1268,7 +1268,7 @@ export function validationLanes(request) {
   if (request.batch !== undefined) {
     const { plan, problem } = inspectPrePrRequest(request, { requirePushed: false });
     if (problem) throw new Error(problem);
-    return { lanes: [{ name: BATCH_LANE, command: `node ${BATCH_SCRIPT} ${encodePrePrPlan(plan)}` }], laneSource: null };
+    return { lanes: [{ name: BATCH_LANE, command: `node ${BATCH_SCRIPT} ${encodePrePrPlan(plan)}`, proofBase: plan.base.commit }], laneSource: null };
   }
   const mainSync = cloudMainSyncLane(request);
   if (mainSync) return { lanes: [mainSync], laneSource: null };
@@ -1483,9 +1483,6 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
       "Use the printed absolute directory as the working directory for all the commands below. If checkout setup is refused, return its actual error and leave the lanes unrun.",
     ] : []),
     `Check out the exact commit: run \`git fetch origin refs/heads/${branch}\`, then \`git checkout --detach ${request.commit}\`, then confirm \`git rev-parse HEAD\` prints ${request.commit}. If it does not, run no lane and report the commit you have.`,
-    ...(request.batch ? [`Fetch the named base commit using \`git fetch --no-tags origin ${request.batch.base.commit}\` before runner setup.`] : []),
-    ...[...new Set((request.lanes ?? []).map(lane => lane?.mutationProof?.base).filter(Boolean))]
-      .map(base => `Fetch the named proof base using \`git fetch --no-tags origin ${base}\` before runner setup.`),
     request.provider === "codex"
       ? `Require git rev-parse HEAD^{tree} to print ${request.tree} before starting any lane. Return the reporter's complete outcome and diagnostic lines verbatim in your final answer, without code fences or a summary. If setup or the environment refuses, return its exact error instead.`
       : `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,

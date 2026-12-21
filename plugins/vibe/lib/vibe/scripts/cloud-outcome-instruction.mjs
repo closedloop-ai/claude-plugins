@@ -103,6 +103,9 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
         if (lanes.some(lane => lane.docker === true) && !/^export const HOST_DOCKER_BOOTSTRAP_PROTOCOL = 1;$/m.test(runner)) {
           throw new Error('the host cannot apply the validate lane "docker" field');
         }
+        if (lanes.some(lane => lane.proofBase !== undefined) && !/^export const HOST_PROOF_BASE_PROTOCOL = 1;$/m.test(runner)) {
+          throw new Error("the host cannot stage proof bases in the lane checkout");
+        }
         const batch = supportsHostBatches(runner);
         // A split request verifies its own single-lane files before launching.
         if (pinned && requested > 1 && !batch) return { ...candidate, batch };
@@ -180,8 +183,8 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
     ? pinnedToolSetup({ dir, commit, ref: host.ref, sha256: host.sha256, remote: TOOL_REPO, root, files })
     : null;
   const codex = request.provider === "codex";
-  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup, ciRuntime, capabilityProbe, docker }) =>
-    ({ name, command, prerequisite, databaseSetup, ...(docker === true ? { docker: true } : {}), ...(codex ? { ciRuntime, capabilityProbe } : {}) })),
+  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup, ciRuntime, capabilityProbe, docker, proofBase }) =>
+    ({ name, command, prerequisite, databaseSetup, proofBase, ...(docker === true ? { docker: true } : {}), ...(codex ? { ciRuntime, capabilityProbe } : {}) })),
     install: codex && lanes.every(lane => lane.capabilityProbe) ? null : install, legacyPath,
     ...(codex ? { provider: request.provider, tree: request.tree } : {}),
     ...(batched ? { batches, batchKey: key } : {}) };

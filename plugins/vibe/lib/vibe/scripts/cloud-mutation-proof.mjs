@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runDetachedMutations } from "../../handoff/scripts/proof-receipts.mjs";
-import { cloudHostEnvironment, ownTree, rootSetupGitEnvironment, validationHostActor } from "./cloud-validation-host.mjs";
+import { cloudHostEnvironment, ownTree, rootSetupGitEnvironment, stageProofBases, validationHostActor } from "./cloud-validation-host.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { databaseIntegrationArgv } from "./cloud-database-integration.mjs";
 import { desktopMutationBudget } from "./cloud-desktop-outcomes.mjs";
@@ -41,7 +41,7 @@ export function cloudMutationLane(lane, input, { commit, tree, tools, argv, desk
   if (desktop) return { ...lane, cloudE2E: command, desktopMutationSetup, desktopMutation: true,
     desktopMutationBudget: desktopMutationBudget(expectedMinutes, spec.timeoutSeconds) };
   return {
-    ...lane, command,
+    ...lane, command, ...(base ? { proofBase: base } : {}),
     // The wrapper starts the pinned setup around both executions of the shared mutant runner.
     databaseSetup: undefined, ciRuntime: undefined,
   };
@@ -78,6 +78,7 @@ export function runCloudMutationProof({ binding, manifest, argv, setup, desktop 
         }
         git(["clone", "--quiet", "--no-hardlinks", "--no-checkout", worktree, checkout]);
         git(["-C", checkout, "checkout", "--quiet", "--detach", binding.head]);
+        if (manifest.base !== undefined) stageProofBases(worktree, checkout, [manifest.base]);
         mkdirSync(home, { mode: 0o700 });
         if (process.getuid() === 0) {
           chmodSync(directory, 0o711);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -175,6 +175,60 @@ test("the hook denies through the PreToolUse contract and stays silent when gh c
   assert.equal(broken.stdout, "");
   assert.match(broken.stderr, /^merge-guard: /);
   assert.ok(PRE_TOOL_USE_ROUTES.Bash.some((guard) => guard.run === mergeGuard), "the Bash guard is routed");
+});
+
+test("the merge hook issues an override code only for the ordinary expectation refusal", (t) => {
+  const chat = activatedChat(t);
+  const checkout = path.join(chat.home, "checkout");
+  mkdirSync(checkout);
+  const git = (...args) => execFileSync("git", args, { cwd: checkout, env: chat.env, encoding: "utf8" }).trim();
+  git("init", "--quiet", "--initial-branch=main");
+  git("config", "user.name", "Fixture");
+  git("config", "user.email", "fixture@example.invalid");
+  git("remote", "add", "origin", "https://github.com/paper-kite/seedbox.git");
+  const spec = path.join(checkout, "sample.test.js");
+  writeFileSync(spec, 'expect(answer).toBe("oak");\n');
+  git("add", "sample.test.js");
+  git("commit", "--quiet", "-m", "Set the initial expectation");
+  const baseRefOid = git("rev-parse", "HEAD");
+  git("switch", "-qc", "feature");
+  writeFileSync(spec, 'expect(answer).toBe("elm");\n');
+  // The citation exercises the provider's source lookup but does not cover the assertion on line one.
+  git("commit", "--quiet", "-am", "Change the expected answer", "-m", "Test expectation source: sample.test.js:2 — product requirements #7");
+  const headRefOid = git("rev-parse", "HEAD");
+  const gh = path.join(chat.home, "gh");
+  const pr = { author: { login: "owner" }, headRefName: "feature", baseRefOid, headRefOid, number: 7, body: "" };
+  writeFileSync(gh, `#!${process.execPath}
+const [command, action] = process.argv.slice(2);
+if (command === "api" && action === "user") console.log("owner");
+else if (command === "pr" && action === "view") console.log(${JSON.stringify(JSON.stringify(pr))});
+else process.exitCode = 1;
+`, { mode: 0o755 });
+
+  const run = (provider) => {
+    writeFileSync(path.join(checkout, ".git", "vibe-session.json"), JSON.stringify({ provider }));
+    const payload = chat.payload({
+      hook_event_name: "PreToolUse", turn_id: "fixture-turn", tool_name: "Bash", cwd: checkout,
+      tool_input: { command: "gh pr merge 7 -R paper-kite/seedbox" },
+    });
+    const result = spawnSync(process.execPath, [GUARD], {
+      input: JSON.stringify(payload), encoding: "utf8", env: { ...chat.env, MERGE_GUARD_GH: gh },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout, result.stderr || "the hook did not emit a result");
+    return JSON.parse(result.stdout).hookSpecificOutput;
+  };
+
+  const repair = run({ state: "unprobed", name: "paper-provider" });
+  assert.equal(repair?.permissionDecision, "deny", "the production hook must refuse the merge when provider repair is required");
+  assert.match(repair.permissionDecisionReason, /without connection states/);
+  assert.match(repair.permissionDecisionReason, /plugin-version\.mjs check --connection/);
+  assert.doesNotMatch(repair.permissionDecisionReason, /Fetch base|Override code:/i);
+
+  const ordinary = run({ state: "none" });
+  assert.equal(ordinary?.permissionDecision, "deny");
+  assert.match(ordinary.permissionDecisionReason, /unsourced test-expectation changes at sample\.test\.js:1/);
+  assert.match(ordinary.permissionDecisionReason, /Override code: [a-f0-9]{12}\b/);
 });
 
 test("the hook looks the pull request up in the directory the command runs in, without the session's GH_REPO", (t) => {

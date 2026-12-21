@@ -90,7 +90,7 @@ function plantMarker(gitDir) {
   const dir = path.join(gitDir, "vibe-inventory-cache");
   for (const name of readdirSync(dir).filter((entry) => entry.endsWith(".json"))) {
     const entry = JSON.parse(readFileSync(path.join(dir, name), "utf8"));
-    if (entry.key.kind === "file-local-rules") continue;
+    if (!Array.isArray(entry.value?.diffRules?.blocking)) continue;
     entry.value.diffRules.blocking.push({ rule: "planted", file: "apps/app/page.tsx", line: 1, problem: "planted", fix: "planted" });
     writeFileSync(path.join(dir, name), JSON.stringify(entry));
   }

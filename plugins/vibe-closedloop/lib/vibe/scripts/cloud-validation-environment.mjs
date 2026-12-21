@@ -404,6 +404,9 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
   if (lanes.some(lane => lane.mutationSetup) && !protocol("HOST_MUTATION_SETUP_PROTOCOL")) {
     fail("the host cannot install the pinned mutation runner in the lane checkout");
   }
+  if (lanes.some(lane => lane.proofBase !== undefined) && !protocol("HOST_PROOF_BASE_PROTOCOL")) {
+    fail("the host cannot stage proof bases in the lane checkout");
+  }
   if (lanes.some(lane => lane.docker === true) && !protocol("HOST_DOCKER_BOOTSTRAP_PROTOCOL")) {
     fail('the host cannot apply the validate lane "docker" field');
   }
@@ -468,6 +471,7 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRun
     lanes: lanes.map((lane) => ({ name: lane.name, command: lane.command, prerequisite: lane.prerequisite === true,
       ...(lane.databaseSetup ? { databaseSetup: lane.databaseSetup } : {}),
       ...(lane.mutationSetup ? { mutationSetup: lane.mutationSetup } : {}),
+      ...(lane.proofBase !== undefined ? { proofBase: lane.proofBase } : {}),
       ...(lane.docker === true ? { docker: true } : {}),
       ...(lane.ciRuntime && ciRuntime ? { ciRuntime: lane.ciRuntime } : {}),
       ...(managedWeb && (lane.containerPnpm || isManagedWebLane(lane)) ? { container: true } : {}),

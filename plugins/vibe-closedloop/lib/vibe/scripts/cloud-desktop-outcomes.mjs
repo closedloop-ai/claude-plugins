@@ -100,7 +100,7 @@ export function runDesktopOutcomes(spec, plan, directory, {
       closeSync(stderr);
     }
     if (lane.desktopMutation && result?.status !== 0) {
-      const detail = /^CLOUD_DESKTOP_PREPARATION: [^\r\n]+$/m.exec(readFileSync(base + ".stderr", "utf8"))?.[0];
+      const detail = /^CLOUD_(?:DESKTOP_PREPARATION|PROOF_BASE_UNAVAILABLE): [^\r\n]+$/m.exec(readFileSync(base + ".stderr", "utf8"))?.[0];
       if (detail) { setupError = detail; result = undefined; }
     }
     let diagnosis;

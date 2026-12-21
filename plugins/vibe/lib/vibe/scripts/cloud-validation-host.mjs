@@ -35,6 +35,7 @@ export const HOST_CI_SELECTION_PROTOCOL = 1;
 export const HOST_CI_RUNTIME_PROTOCOL = 1;
 export const HOST_DOCKER_BOOTSTRAP_PROTOCOL = 1;
 export const HOST_MUTATION_SETUP_PROTOCOL = 1;
+export const HOST_PROOF_BASE_PROTOCOL = 1;
 export const HOST_PLAYWRIGHT_REPORT_PROTOCOL = 1;
 const E2E_IDENTITY_MISSING = "CLOUD_E2E_IDENTITY_MISSING";
 const WEB_REPORT_FILES = ["playwright-results.json", "playwright-results-quarantine.json"];
@@ -100,6 +101,45 @@ export function rootSetupGitEnvironment(env, checkout) {
 /** Apply the same checkout-only Git trust to child commands. */
 export function stepGitEnvironment(env, trusted) {
   return trusted.reduce((settings, directory) => rootSetupGitEnvironment(settings, directory), env);
+}
+
+/** Transfer exact proof commits even when the parent fetched them into FETCH_HEAD only. */
+export function stageProofBases(source, target, bases) {
+  const env = stepGitEnvironment(process.env, [source, path.join(source, ".git"), target, path.join(target, ".git")]);
+  const git = (cwd, args) => execFile("git", args, { cwd, env, timeout: 30_000 });
+  const exists = (checkout, sha) => git(checkout, ["cat-file", "-e", sha + "^{commit}"]).exitCode === 0;
+  for (const sha of new Set(bases)) {
+    if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error("CLOUD_PROOF_BASE_UNAVAILABLE: invalid proof base commit");
+    const fail = (step, result) => {
+      const stderr = redactSecrets(result?.stderrTail ?? "").trim().slice(-240);
+      throw new Error(`CLOUD_PROOF_BASE_UNAVAILABLE: ${sha}: ${step}${stderr ? ": " + stderr : ""}`);
+    };
+    if (exists(target, sha)) continue;
+    if (!exists(source, sha)) {
+      const fetched = git(source, ["fetch", "--no-tags", "origin", sha]);
+      if (fetched.exitCode !== 0 || !exists(source, sha)) fail("fetching the base in the parent checkout", fetched);
+    }
+    const ref = "refs/vibe/proof-base/" + randomUUID();
+    const staged = git(source, ["update-ref", ref, sha, ""]);
+    if (staged.exitCode !== 0) fail("staging the proof base", staged);
+    try {
+      const transferred = git(target, ["fetch", "--no-tags", "--update-shallow", source, `${ref}:${ref}`]);
+      if (transferred.exitCode !== 0) fail("fetching the base into the lane checkout", transferred);
+      if (!exists(target, sha)) fail("verifying the base in the lane checkout");
+    } finally {
+      const removed = git(source, ["update-ref", "-d", ref, sha]);
+      if (removed.exitCode !== 0) fail("removing the temporary parent ref", removed);
+    }
+  }
+}
+
+/** Prepare an isolated lane checkout before any prerequisite or requested lane can run. */
+export function prepareValidationCheckout(checkout, target, commit, proofBases = []) {
+  const clone = execFile("git", ["clone", "--quiet", "--no-hardlinks", "--no-checkout", checkout, target], { cwd: checkout });
+  if (clone.exitCode !== 0) throw new Error(`CLOUD_HOST_SETUP_UNAVAILABLE: git clone exited ${clone.exitCode}: ${redactSecrets(clone.stderrTail || clone.diagnosis)}`);
+  const detached = execFile("git", ["checkout", "--quiet", "--detach", commit], { cwd: target });
+  if (detached.exitCode !== 0) throw new Error(`CLOUD_HOST_SETUP_UNAVAILABLE: git checkout exited ${detached.exitCode}: ${redactSecrets(detached.stderrTail || detached.diagnosis)}`);
+  stageProofBases(checkout, target, proofBases);
 }
 
 /** Persist exact trust in the private actor home because Git clears command env for local upload-pack. */
@@ -1747,10 +1787,7 @@ if (runsAsScript(import.meta.url)) {
       rmSync(directory, { recursive: true, force: true });
       mkdirSync(directory, { mode: 0o711 });
       try {
-        const clone = execFile("git", ["clone", "--quiet", "--no-hardlinks", "--no-checkout", checkout, target], { cwd: checkout });
-        if (clone.exitCode !== 0) throw new Error(`CLOUD_HOST_SETUP_UNAVAILABLE: git clone exited ${clone.exitCode}: ${redactSecrets(clone.stderrTail || clone.diagnosis)}`);
-        const checkoutHead = execFile("git", ["checkout", "--quiet", "--detach", plan.commit], { cwd: target });
-        if (checkoutHead.exitCode !== 0) throw new Error(`CLOUD_HOST_SETUP_UNAVAILABLE: git checkout exited ${checkoutHead.exitCode}: ${redactSecrets(checkoutHead.stderrTail || checkoutHead.diagnosis)}`);
+        prepareValidationCheckout(checkout, target, plan.commit, plan.lanes.flatMap(lane => lane.proofBase === undefined ? [] : [lane.proofBase]));
         chmodSync(directory, 0o711);
         if (plan.lanes.some(lane => lane.name === "pre-pr-batch")) {
           const home = path.join(directory, "home");
