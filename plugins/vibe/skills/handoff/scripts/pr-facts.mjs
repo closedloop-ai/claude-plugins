@@ -604,17 +604,16 @@ export function sessionChangeEvidence({ worktree, base, head, changed, evidence,
   for (const { test, reasons } of selected) {
     if (!ran.has(test)) problems.push(`${test}: missing passing importer or source-reader run on ${testedCommit} (${reasons.join(", ")})`);
   }
-  return { repositoryInstructions, problems };
+  return { repositoryInstructions, problems, requiresEvidence: selected.length > 0
+    || repositoryInstructions.some(entry => entry.instructionFiles.length > 0) };
 }
 
 /** Bind the private evidence to the outgoing tree, including a commit that only records evidence. */
 export function publishedChangeEvidenceProblems(worktree, base, head, changed, evidence) {
-  const current = committedSourceIdentity(worktree, head);
-  const binding = authenticatedSourceCarry(worktree, evidence?.source, current, head);
-  return [
-    ...sessionChangeEvidence({ worktree, base, head, changed, evidence, testedCommit: binding.testedCommit }).problems,
-    ...binding.problems,
-  ];
+  const facts = sessionChangeEvidence({ worktree, base, head, changed, evidence, testedCommit: evidence?.source?.head ?? head });
+  if (!facts.requiresEvidence) return facts.problems;
+  const binding = authenticatedSourceCarry(worktree, evidence?.source, committedSourceIdentity(worktree, head), head);
+  return [...facts.problems, ...binding.problems];
 }
 
 /** Authenticate the same clean ancestor/equal-tree carry for inventory and PR comment. */

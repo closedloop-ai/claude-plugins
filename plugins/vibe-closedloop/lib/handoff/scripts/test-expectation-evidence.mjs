@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { expectationChanges, parseDiff } from "../../../skills/handoff/scripts/test-repair-moves.mjs";
+import { assertionStatements, expectationChanges, parseDiff } from "../../../skills/handoff/scripts/test-repair-moves.mjs";
 import { isCollectedTestFile, isTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
 import { requirementsKey, workItemKey } from "../../../skills/vibe/scripts/tracker-key.mjs";
 import { comparisonRef } from "../../vibe/scripts/fetched-default.mjs";
@@ -92,6 +92,77 @@ export function mergeResolutionHunks(diff) {
 
 function expectationDiffArgs(base, head) {
   return ["-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames", base, head];
+}
+
+/** Carry a line and its assertion span across one parent edge. Editing the span invalidates its authority. */
+function carryCitation(citation, file) {
+  if (!file) return citation;
+  if (file.status === "D" || file.status === "A") return null;
+  let shift = 0;
+  let stale = citation.stale;
+  for (const hunk of file.hunks) {
+    const removed = hunk.removed.length;
+    const added = hunk.added.length;
+    const first = hunk.oldStart + (removed === 0 ? 1 : 0);
+    if (first > citation.end) break;
+    if (first + removed <= citation.start) {
+      shift += added - removed;
+      continue;
+    }
+    stale = true;
+    if (removed && citation.line >= first && citation.line < first + removed) {
+      if (removed !== added) return null;
+      shift = hunk.newStart - first;
+      break;
+    }
+    if (first + removed <= citation.line) shift += added - removed;
+  }
+  const line = citation.line + shift;
+  return { ...citation, path: file.path, line, stale,
+    start: stale ? line : citation.start + shift, end: stale ? line : citation.end + shift };
+}
+
+/** Resolve branch citations in commit order so a reused line number cannot inherit stale authority. */
+function historicalCitations(run, read, base, head, options, files) {
+  const fields = run("log", "--reverse", "--topo-order", "-z", "--format=%H%x00%P%x00%B", `${base}..${head}`).split("\0");
+  const at = new Map();
+  const pattern = sourcePattern(options.worktree);
+  for (let index = 0; index + 2 < fields.length; index += 3) {
+    const [commit, parents, body] = fields.slice(index, index + 3);
+    const rows = new Map();
+    for (const parent of parents.split(" ")) {
+      const inherited = at.get(parent);
+      if (!inherited?.size) continue;
+      const patches = parseDiff(run(...expectationDiffArgs(parent, commit), "--",
+        ...new Set([...inherited.values()].map(row => `:(literal)${row.path}`))));
+      const byPath = new Map(patches.map(file => [file.oldPath ?? file.path, file]));
+      for (const row of inherited.values()) {
+        const carried = carryCitation(row, byPath.get(row.path));
+        if (carried) rows.set(`${carried.originalCommit}:${carried.originalPath}:${carried.originalLine}:${carried.path}:${carried.line}:${carried.stale}`, carried);
+      }
+    }
+    const statements = new Map();
+    for (const [, line] of proseLines(body)) {
+      const match = CHANGE_SOURCE.exec(line);
+      if (!match) continue;
+      const target = /^(.*):([1-9]\d*)$/.exec(match[1] ?? match[2]);
+      if (!target || !files.has(target[1]) || !citedSource(match[3], options.rulings, pattern)) continue;
+      const file = target[1], number = Number(target[2]);
+      if (!statements.has(file)) {
+        let assertions = [];
+        try { assertions = assertionStatements(read(commit, file), { preserveSource: true }); }
+        catch { /* A removed assertion or file can still have an exact-head citation. */ }
+        statements.set(file, assertions);
+      }
+      const assertion = statements.get(file).find(entry => entry.line <= number && number <= entry.endLine);
+      rows.set(`${commit}:${file}:${number}`, {
+        path: file, line: number, start: assertion?.line ?? number, end: assertion?.endLine ?? number,
+        originalPath: file, originalLine: number, originalCommit: commit, reference: match[3],
+      });
+    }
+    at.set(commit, rows);
+  }
+  return [...(at.get(head)?.values() ?? [])];
 }
 
 /** Compare committed trees and report merge-only hunks even if later commits removed them. */
@@ -232,10 +303,28 @@ export function mergeExpectationProblem(worktree, view, {
     const readers = { readBase: file => read(base, file), readHead: file => read(view.headRefOid, file) };
     const options = { readers, rulings, worktree };
     const changes = testExpectationEvidence(diff, "", options);
-    const report = changes.length ? [run("log", "--format=%B", `${base}..${view.headRefOid}`), recordedExpectationReport(worktree, changes, rulings)].join("\n") : "";
+    if (!changes.length) return null;
+    const citations = historicalCitations(run, read, base, view.headRefOid, options, new Set(changes.map(row => row.path)));
+    const report = [recordedExpectationReport(worktree, changes, rulings), ...citations.filter(row => !row.stale)
+      .map(row => `Test expectation source: \`${row.path}:${row.line}\` — ${row.reference}`)].join("\n");
     const missing = testExpectationEvidence(diff, report, options).filter(row => row.source === "unsourced");
-    return missing.length ? "unsourced test-expectation changes at " +
-      missing.map(row => row.path + ":" + row.line).join(", ") + ". The merge guard reads Test expectation source: lines from branch commit messages and checks the session's ticket criteria and program rulings. It does not read the PR body." : null;
+    if (!missing.length) return null;
+    const currentAssertions = new Map();
+    const repairs = missing.map(row => {
+      const target = `${row.path}:${row.line}`;
+      const prior = citations.filter(entry => entry.stale && entry.path === row.path);
+      let stale = prior.find(entry => entry.line === row.line);
+      if (!stale && prior.length && row.kind === "changed-expectation") {
+        if (!currentAssertions.has(row.path)) {
+          currentAssertions.set(row.path, assertionStatements(read(view.headRefOid, row.path), { preserveSource: true }));
+        }
+        const span = currentAssertions.get(row.path).find(entry => entry.line <= row.line && row.line <= entry.endLine);
+        if (span) stale = prior.find(entry => span.line <= entry.line && entry.line <= span.endLine);
+      }
+      return stale ? `Stale citation ${stale.originalPath}:${stale.originalLine} in ${stale.originalCommit.slice(0, 10)}. Re-cite the updated assertion with Test expectation source: \`${target}\` — <current authority> in a branch commit.` : null;
+    }).filter(Boolean);
+    return [`unsourced test-expectation changes at ${missing.map(row => row.path + ":" + row.line).join(", ")}.`,
+      ...repairs, "The merge guard reads Test expectation source: lines from branch commit messages and checks the session's ticket criteria and program rulings. It does not read the PR body."].join(" ");
   } catch (error) {
     if (isProviderBroken(error)) {
       if (/\bconnections?\b/i.test(error.message) && !error.message.includes("plugin-version.mjs check --connection")) {

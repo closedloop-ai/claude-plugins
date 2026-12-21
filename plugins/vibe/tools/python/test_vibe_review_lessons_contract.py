@@ -312,7 +312,7 @@ def test_pr_body_files_are_read_back_before_gh() -> None:
     environment = section(agent("vibe-environment-worker"), "## Pull-request mode")
     assert_all(environment, (
         "the body must name every member while the title may name the lead",
-        "Read the returned `prBody` file back right before the `gh` command",
+        "Read `prBody` back right before `env-ctl.mjs pr`",
         "the file named and re-read as step 4 says",
     ))
     cl_execute = flat(skill_split.read(CL_EXECUTE_PR))

@@ -27,6 +27,7 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { mergeExpectationProblem } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
 import { publishedChangeEvidenceProblems } from "../../handoff/scripts/pr-facts.mjs";
 import { readSessionRecord } from "../../../lib/vibe/scripts/session-record.mjs";
+import { evidenceObject, readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 
 const { sessionBinding, ticketReference } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
@@ -128,8 +129,13 @@ export function pullRequestChangeProblems(worktree, target, head) {
   const base = git(worktree, ["merge-base", target, head]);
   const changed = execFileSync("git", ["-C", worktree, "diff", "--name-only", "-z", "--no-renames", base, head, "--"],
     { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).split("\0").filter(Boolean);
-  const runs = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), "vibe-pr-evidence.json");
-  const evidence = existsSync(runs) ? JSON.parse(readFileSync(runs, "utf8")) : {};
+  const gitDir = git(worktree, ["rev-parse", "--absolute-git-dir"]);
+  const witness = path.join(gitDir, "vibe-handoff-gate.json");
+  const record = existsSync(witness) ? JSON.parse(readFileSync(witness, "utf8")) : null;
+  const saved = record?.source?.head === head ? record.evidence?.runs : null;
+  const runs = path.join(gitDir, "vibe-pr-evidence.json");
+  const evidence = saved ? evidenceObject(readEvidence(saved.path, saved))
+    : existsSync(runs) ? JSON.parse(readFileSync(runs, "utf8")) : {};
   return publishedChangeEvidenceProblems(worktree, base, head, changed, evidence);
 }
 

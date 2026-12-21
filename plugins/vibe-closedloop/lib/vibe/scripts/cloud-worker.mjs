@@ -88,7 +88,7 @@ import { checkStreamDirectories, privateStreamEvidence, validationReportInstruct
 import { recordCloudBatchProofs } from "../../handoff/scripts/proof-receipts.mjs";
 import { resolveCloudE2ELane } from "./cloud-validation-e2e.mjs";
 import { githubRepository } from "./github-remote.mjs";
-import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, provenanceProblem, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
+import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, provenanceProblem, recordCodexEnvironmentPin, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
 import { findRun, recoverCollectionReceipt, releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
 import { dockerRequestDiagnostic, missingDockerDaemon, isManagedWebLane } from "./cloud-validation-container.mjs";
@@ -262,7 +262,7 @@ export function validateRequest(request, rules = requestRules(request)) {
   if (!/^\d+\.\d+\.\d+$/.test(request.reservedVersion ?? "")) throw new Error("a reserved semantic version is required");
   if (!/^(?:cloud|codex-cloud)\/[a-z0-9][a-z0-9-]*$/.test(request.branch ?? "")) throw new Error("a named cloud branch is required");
   if (request.repository !== undefined) resolveRepository(request.repository, null);
-  if (request.provider === "codex") codexEnvironment(request);
+  const environment = request.provider === "codex" ? codexEnvironment(request) : undefined;
   if (!Array.isArray(request.criteria) || request.criteria.length === 0 || request.criteria.some((item) => !item?.id || !item?.text || !item?.source)) throw new Error("sourced ticket acceptance criteria are required");
   for (const field of GRAPH_FIELDS) {
     const research = request.graph?.[field];
@@ -278,7 +278,8 @@ export function validateRequest(request, rules = requestRules(request)) {
   const placement = decideCloudPlacement(request.placement);
   if (placement.placement !== "cloud") policyAdvisory({ code: "CLOUD_PLACEMENT_UNVERIFIED", worktree: request.worktree,
     found: placement.reason, suggest: "use a local writer for app or local evidence the cloud cannot collect" });
-  return request.model === model ? request : { ...request, model };
+  return request.model === model && request.codexEnvironment === environment ? request
+    : { ...request, model, ...(environment === undefined ? {} : { codexEnvironment: environment }) };
 }
 
 function checkPollingBounds(request) {
@@ -1079,6 +1080,7 @@ async function main(argv) {
   if (values.rerun && action !== "validate") throw new Error("--rerun requires validate");
   if (action === "pin") {
     const request = values.request ? JSON.parse(readFileSync(values.request, "utf8")) : {};
+    if (request.provider === "codex") return recordCodexEnvironmentPin(request);
     const identity = currentClaudeIdentity();
     if (!identity.organizationUuid) throw new Error(`CLOUD_ACCOUNT_UNVERIFIED: the current Claude organization is unavailable. ${REPIN_CLAUDE_ENV}`);
     return recordEnvironmentPin({ environmentId: resolveClaudeEnvironment(request).id, ...identity });
@@ -1389,7 +1391,7 @@ export function validateValidationRequest(request) {
   if (!request || typeof request !== "object") throw new Error("structured validation request is required");
   if (!["claude", "codex"].includes(request.provider)) throw new Error("provider must be claude or codex");
   if (request.provider === "codex") {
-    codexEnvironment(request);
+    request = { ...request, codexEnvironment: codexEnvironment(request) };
     if (request.resultArtifact !== undefined || request.cloudProof !== undefined || request.mainSync !== undefined)
       throw new Error("Codex cloud validation returns inline outcomes and cannot push result or proof branches");
   }
@@ -2255,7 +2257,7 @@ export async function validateCommit(request, options = {}) {
 
 /** The synchronous transport has no polling or routine reservation, but uses the same exact-request receipt. */
 async function validateCodexCommit(request, { launchCodex = startCodex, rerun = false } = {}) {
-  validateValidationRequest(request);
+  request = validateValidationRequest(request);
   if (rerun) throw new Error("Codex cloud validation does not automatically retry a finished request");
   const repository = verifyRepository(request.worktree, request.repository);
   const tree = git(request.worktree, ["rev-parse", `${request.commit}^{tree}`]);
