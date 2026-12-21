@@ -508,9 +508,10 @@ changes and gates fields.
    when there is no ticket, omit the ticket/audit/matrix arguments. A gate
    that fails on `blocking.prBody` or `blocking.prEvidence` creates nothing
    and returns `NEEDS_CHANGE` with those problems; any other failed gate is
-   `BLOCKED`. Publish with
+   `BLOCKED`. Read the returned `prBody` file back right before the `gh` command
+   and confirm its ticket and summary. Use the gated wrapper for
+   `gh pr create --repo <nameWithOwner> --base <default>`:
    `node ../skills/vibe/scripts/env-ctl.mjs pr --worktree <wt> --branch <branch> --commit <pushed-sha> --title "<title>" --body-file "<prBody>"`.
-   Read `prBody` back right before `env-ctl.mjs pr` and confirm the ticket and summary.
    Rerun step 3 with `--body "<prBody>" --runs "<prEvidence>" --commit <published commit>`:
    `blocking.prBody` or `blocking.prEvidence` false creates nothing (`NEEDS_CHANGE`).
    Capture the new URL, render the validated evidence with

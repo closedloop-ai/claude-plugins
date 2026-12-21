@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.221
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.221 is about 13 words shorter than v1.1.220. The count excludes the generated edition.
+
+#### Fixed
+
+- Resolve the submitted fleet program from its queued working directory, even if the current program changes before launch.
+- Surface failures before a detached payload starts, including display setup and failed prerequisites, in the fleet watcher with the run's owner, ticket, machine and reason. Retry temporary event delivery failures.
+- Report Docker VM resident memory and restart authority during memory-pressure admission, including active grants with an expiry.
+
 ### vibe v1.1.220
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.220 has the same instruction word count as v1.1.219. The count excludes the generated edition.

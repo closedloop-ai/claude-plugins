@@ -163,7 +163,7 @@ def test_the_environment_worker_opens_the_pull_request_from_the_template_and_nev
     worker = agent("vibe-environment-worker")
     mode = section(worker, "## Pull-request mode")
     assert "closedloop-ai/symphony-alpha" not in mode, "pull-request mode uses the session's own repository"
-    for required in ("no push, no commit", "env-ctl.mjs pr --worktree", "gh repo view --json nameWithOwner",
+    for required in ("no push, no commit", "gh pr create --repo <nameWithOwner> --base <default>", "gh repo view --json nameWithOwner",
                      ".github/pull_request_template.md", "never from invention",
                      "only when Production impact supports it", "`[ui-flag:gated] <key>` or `[ui-flag:N/A] <reason>`",
                      "at most 20 lines", "at most 72 characters including the ` (#NNNN)`",
