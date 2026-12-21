@@ -147,19 +147,26 @@ export const StoryFileChange = Object.freeze({ Unchanged: "unchanged", Repaired:
 const GIT_MAX_BUFFER = 16 * 1024 * 1024;
 // The base story files worth reading for a frozen title or tag.
 export const FROZEN_CANDIDATE = String.raw`v1\.0|deprecated`;
+const STYLESHEET = /\.(?:css|scss|sass|less)$/i;
 // The repository's Storybook preview entry, globals and render manifests (the provider's layout recipe; none without one).
 const renderLayout = repo => frozenLayout(repo).value ?? {};
 const TOKEN_OR_THEME = /(?:^|\/)(?:tokens?|themes?)(?:\/|\.|-)/i;
 const TAILWIND_CONFIG = /(?:^|\/)tailwind\.config\.[cm]?[jt]s$/i;
 
-/** Preview runtime dependencies and token/theme runtime imports of the main configuration, resolved within each revision. */
+/** Shared preview inputs and token/theme runtime imports of the main configuration, resolved within each revision. */
 export function storybookPreviewImportClosure(baseFiles, headFiles, baseTextAt, headTextAt, layout = repositoryLayout()) {
   const preview = layout.storybookPreviewEntry ? new RegExp(layout.storybookPreviewEntry, "i") : null;
   const main = layout.storybookMainEntry ? new RegExp(layout.storybookMainEntry, "i") : null;
   const walk = (files, textAt) => {
-    const closure = createImportClosure(files, (paths) => new Map(paths.map((file) => [file, textAt(file)])), undefined, { valueOnly: true });
-    return [...closure([...files].filter(file => preview?.test(file))),
-      ...[...closure([...files].filter(file => main?.test(file)))].filter(file => TOKEN_OR_THEME.test(file))];
+    const readMany = (paths) => new Map(paths.map((file) => [file, textAt(file)]));
+    const runtime = createImportClosure(files, readMany, undefined, { valueOnly: true });
+    const bindings = createImportClosure(files, readMany, undefined, { bindingsOnly: true });
+    const previewEntries = [...files].filter(file => preview?.test(file));
+    const mainEntries = [...files].filter(file => main?.test(file));
+    // Bare imports can lead to shared CSS and named design sources. A neutral module needs a value binding.
+    return [...bindings(previewEntries),
+      ...[...runtime(previewEntries)].filter(file => STYLESHEET.test(file) || TOKEN_OR_THEME.test(file)),
+      ...[...runtime(mainEntries)].filter(file => TOKEN_OR_THEME.test(file))];
   };
   return new Set([...walk(baseFiles, baseTextAt), ...walk(headFiles, headTextAt)]);
 }
