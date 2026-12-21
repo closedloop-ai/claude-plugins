@@ -111,11 +111,8 @@ async function run(dir, command, args) {
   let result;
   try {
     if (context?.after) await waitForRun(dirname(dir), context.after);
-    const env = { ...process.env, FLEET_SLOT_RUN_DIR: dir };
-    if (context) {
-      env.W = context.program;
-      env.FLEET_PROGRAM = basename(context.program);
-    }
+    const programEnv = context ? { W: context.program, FLEET_PROGRAM: basename(context.program) } : {};
+    const env = { ...process.env, ...programEnv, FLEET_SLOT_RUN_DIR: dir };
     const child = spawn(command, args, { stdio: 'inherit', env });
     const [exitCode, signal] = await once(child, 'exit');
     result = { status: 'finished', exitCode, signal };
