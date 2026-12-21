@@ -10,7 +10,6 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, wri
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { vibeCorePath } from "../../../shared/vibe-core.mjs";
 
 const VIBE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const CACHE_DIR = "vibe-inventory-cache";
@@ -22,7 +21,7 @@ export function ruleSourceRoots() {
     path.join(VIBE_ROOT, "skills", "handoff", "scripts"),
     path.join(VIBE_ROOT, "skills", "vibe", "scripts"),
     path.join(VIBE_ROOT, "shared"),
-    vibeCorePath("lib"),
+    path.join(VIBE_ROOT, "lib"),
   ];
 }
 
@@ -67,24 +66,20 @@ export function readInventoryCache(gitDir, key) {
   return isDeepStrictEqual(entry?.key, key) ? entry.value : null;
 }
 
-/** Rule names from recent handoff inventories of this exact source and rules version. */
+function blockingRulesKey({ head, sourceDiff, rulesVersion }) {
+  return { kind: "reported-blocking-rules", head, sourceDiff, rulesVersion };
+}
+
+/** Rule names from the latest full handoff inventory of this exact source and rules version. */
 export function inventoryBlockingRuleNames(gitDir, { head, diffSha256 }) {
-  const dir = path.join(gitDir, CACHE_DIR);
-  let files;
-  try { files = readdirSync(dir); }
-  catch (error) { if (error.code === "ENOENT") return []; throw error; }
-  const version = rulesVersion();
-  const names = new Set();
-  for (const file of files.filter(name => /^[a-f0-9]{64}\.json$/.test(name))) {
-    let entry;
-    try { entry = JSON.parse(readFileSync(path.join(dir, file), "utf8")); }
-    catch { continue; } // A pruned or damaged cache entry cannot supply a rule name.
-    const { key, value } = entry ?? {};
-    if (key?.head !== head || key.sourceDiff !== diffSha256 || key.rulesVersion !== version
-        || !["handoff", "pull-request"].includes(key.phase) || !Array.isArray(value?.diffRules?.blocking)) continue;
-    for (const finding of value.diffRules.blocking) if (/^[a-z][a-z0-9-]*$/.test(finding?.rule ?? "")) names.add(finding.rule);
-  }
-  return [...names].sort();
+  const names = readInventoryCache(gitDir, blockingRulesKey({ head, sourceDiff: diffSha256, rulesVersion: rulesVersion() }));
+  return Array.isArray(names) ? names.filter(name => typeof name === "string" && /^[a-z][a-z0-9-]*$/.test(name)) : [];
+}
+
+/** Replace the reported rule list, including when dispositions have cleared every finding. */
+export function writeInventoryBlockingRules(gitDir, key, findings) {
+  const names = [...new Set(findings.map(({ rule }) => rule))].sort();
+  writeInventoryCache(gitDir, blockingRulesKey(key), names);
 }
 
 /** Store `value` under `key`, keeping the newest CACHE_ENTRIES entries. */

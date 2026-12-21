@@ -1,9 +1,9 @@
 import { evidenceFingerprint, readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { sessionLiveTicket } from "../../../lib/vibe/scripts/session-record.mjs";
 import { gateReplyVerifier } from "../../../lib/handoff/scripts/gate-override.mjs";
-import { frozenInputs, frozenStoryIds } from "./frozen-render.mjs";
+import { FLAKY_PLAY_RENDER_LIMIT, frozenInputs, frozenStoryIds } from "./frozen-render.mjs";
 import { currentLiveTicket, fingerprintedReader } from "./path-citations.mjs";
-import { FrozenOutcome, playFailureMessage, playOutcome, repeatedFailureState } from "./frozen-parallel-confirmation.mjs";
+import { FrozenOutcome, passedPairChange, playFailureMessage, playOutcome, repeatedFailureState } from "./frozen-parallel-confirmation.mjs";
 
 /** Check the saved comparison against the current base, head and selected inputs. */
 function readBlockedResult(row, { worktree, base, head, storyFiles }) {
@@ -77,42 +77,58 @@ export function acceptedFrozenFlake(row, { worktree, record, base, head, storyFi
     const { result, results } = blocked;
     const ids = Array.isArray(row.stories) ? row.stories.map(({ id }) => id) : [];
     const selected = new Set(frozenStoryIds(worktree, base, storyFiles));
+    const details = new Map(result.details.map((story) => [story.storyId, story]));
     const pending = new Set(result.blocking.map(({ storyId }) => storyId));
+    const detailedBlocks = [...details.values()].filter(story => story.outcome === FrozenOutcome.Blocking);
+    if (details.size !== selected.size || details.size !== result.details.length ||
+        ![...selected].every(id => Object.values(FrozenOutcome).includes(details.get(id)?.outcome)) ||
+        pending.size !== result.blocking.length || pending.size !== detailedBlocks.length ||
+        !detailedBlocks.every(({ storyId }) => pending.has(storyId))) {
+      return problem("Use a complete render result whose blocking summary matches all selected story details");
+    }
     if (!ids.length || new Set(ids).size !== ids.length || !ids.every(id => selected.has(id) && pending.has(id))) {
       return problem("Name each selected blocking story exactly once");
     }
     if (row.ruling !== `Approve ${ticket} frozen base flake ${head}: ${[...ids].sort().join(" ")}` ||
         !verify(worktree, head)(row.ruling)) return problem("Save the verbatim operator ruling naming these stories and this head");
-    const details = new Map(result.details.map((story) => [story.storyId, story]));
     const stories = [];
     for (const id of ids) {
       const story = details.get(id);
-      if (story?.outcome !== FrozenOutcome.Blocking || !Number.isSafeInteger(story.flakyPlayRenderLimit) || story.flakyPlayRenderLimit < 2) {
+      if (story?.outcome !== FrozenOutcome.Blocking || story.flakyPlayRenderLimit !== FLAKY_PLAY_RENDER_LIMIT) {
         return problem(`${id} has no blocking result after the bounded flaky-play retry`);
       }
       const renders = Object.entries(story.renders);
       const side = (name) => renders.filter(([key]) => key.startsWith(name)).map(([, render]) => render);
       const baseRenders = side("base");
       const headRenders = side("head");
-      const primary = [baseRenders.slice(1), headRenders];
+      const primary = [baseRenders.length - 1, headRenders.length];
       const controls = story.parallelConfirmation?.controls ?? [];
-      const samples = primary.map((frames, index) => [
-        ...frames, ...controls.map(({ comparison }) => comparison?.renders?.[index === 0 ? "base" : "head"]),
-      ]);
-      if (!primary.every((frames) => frames.length === story.flakyPlayRenderLimit) ||
-          !samples.every((frames) => frames.every((render) => ["PASS", "FAIL"].includes(render?.verdict) && render.pixels))) {
+      const samples = [baseRenders, headRenders].map((frames, index) => {
+        const side = index === 0 ? "base" : "head";
+        return [...frames, ...controls.map(({ comparison }) => comparison?.renders?.[side])];
+      });
+      if (!primary.every(count => count === story.flakyPlayRenderLimit) ||
+          !samples.every(frames => frames.every(render => ["PASS", "FAIL"].includes(render?.verdict) && render.pixels))) {
         return problem(`${id} needs complete base and head repetition evidence`);
       }
-      const [baseFailures, headFailures] = samples.map((frames) => frames.filter(({ verdict }) => verdict === "FAIL"));
+      if (passedPairChange(controls)) return problem(`${id} has a pixel difference in a passing base/head pair`);
+      const fresh = [samples[0].slice(baseRenders[0].cached === true ? 1 : 0), samples[1]];
+      if (fresh.some(frames => frames.some(render => render.cached === true))) {
+        return problem(`${id} needs fresh repetitions after the initial base frame`);
+      }
+      const [baseRepetitions, headRepetitions] = fresh.map(frames => frames.length);
+      const [baseFailures, headFailures] = fresh.map(frames => frames.filter(({ verdict }) => verdict === "FAIL"));
       const basePlays = new Set(baseFailures.map(playOutcome));
       const errors = [...new Set(headFailures.map(playFailureMessage))];
       if (!errors.length || errors.some((error) => !error) || !headFailures.every((failure) => basePlays.has(playOutcome(failure)))
           || !repeatedFailureState(baseRenders, [story.renders.head]).basePassed) {
         return problem(`${id} needs a matching base play failure for every head failure after the bounded retry`);
       }
-      if (headFailures.length > baseFailures.length) return problem(`${id} fails more often on the head than on the base`);
+      if (headFailures.length * baseRepetitions > baseFailures.length * headRepetitions) {
+        return problem(`${id} fails more often on the head than on the base`);
+      }
       stories.push({ id, baseFailures: baseFailures.length, headFailures: headFailures.length,
-        repetitions: samples[0].length, errors });
+        baseRepetitions, headRepetitions, errors });
       pending.delete(id);
     }
     return { status: row.status, verdict: "FROZEN BLOCK", commit: head, base, ticket, storyFiles, stories, results,

@@ -166,10 +166,10 @@ export const Dialog = {};
   const baseFailure = { verdict: "FAIL", reason: "storyThrewException fired", failure: { type: "Error", message: "Expected the control to be visible" }, pixels: "blue" };
   const headFailure = { ...baseFailure, pixels: "grey" };
   const pass = { verdict: "PASS", reason: "storyFinished fired", pixels: "white" };
-  const story = (storyId, baseFailures, headFailures) => ({
+  const story = (storyId, baseFailures, headFailures, cached = true) => ({
     storyId, outcome: "blocking", flakyPlayRenderLimit: 10,
     renders: Object.fromEntries([
-      ["base", pass], ["head", headFailure],
+      ["base", { ...pass, cached }], ["head", headFailure],
       ...Array.from({ length: 10 }, (_, n) => [`base-confirm-${n}`, n < baseFailures ? baseFailure : pass]),
       ...Array.from({ length: 9 }, (_, n) => [`head-confirm-${n}`, n < headFailures - 1 ? headFailure : pass]),
     ]),
@@ -177,9 +177,10 @@ export const Dialog = {};
   const results = path.join(root, "results.json");
   const entries = [story(dialog, 10, 7), story(menu, 9, 9)];
   const runs = path.join(root, "runs.json");
-  const compare = ({ stories = [{ id: dialog }, { id: menu }], ruling = quote, head = commit, details = entries } = {}) => {
+  const compare = ({ stories = [{ id: dialog }, { id: menu }], ruling = quote, head = commit, details = entries,
+    blocking = details.map(({ storyId }) => ({ storyId })) } = {}) => {
     writeFileSync(results, JSON.stringify({ ok: false, base, head, storyFiles: 1, inputs: frozenInputs(worktree, base, [storyFile]),
-      blocking: details.map(({ storyId }) => ({ storyId })), details }));
+      blocking, details }));
     writeFileSync(runs, JSON.stringify({ frozenRender: { status: "accepted-base-flake", ticket, base, commit, stories, ruling,
       results: evidenceFingerprint(results) } }));
     return runNode(INVENTORY, ["--worktree", worktree, "--phase", "pull-request", "--runs", runs, "--commit", commit], home).json.diffRules;
@@ -189,12 +190,19 @@ export const Dialog = {};
   assert.deepEqual(accepted.frozenRenderDisposition.stories.map(({ baseFailures, headFailures }) => [baseFailures, headFailures]), [[10, 7], [9, 9]]);
   const partial = compare({ stories: [{ id: dialog }], ruling: dialogOnly });
   assert.deepEqual(partial.blocking.find(({ rule }) => rule === "frozen-render")?.remainingStories, [menu]);
+  const incomplete = compare({ stories: [{ id: dialog }], ruling: dialogOnly, blocking: [{ storyId: dialog }] });
+  assert.match(incomplete.frozenRenderDisposition.problem, /blocking summary matches all selected story details/);
+  const fresh = compare({ details: [entries[0], story(menu, 9, 9, false)] });
+  assert.match(fresh.frozenRenderDisposition.problem, /fails more often/);
+  const freshAccepted = compare({ details: [entries[0], story(menu, 10, 9, false)] });
+  const freshMenu = freshAccepted.frozenRenderDisposition.stories.find(({ id }) => id === menu);
+  assert.deepEqual([freshMenu.baseRepetitions, freshMenu.headRepetitions], [11, 10]);
   const withControls = (entry, pairs) => ({ ...entry, parallelConfirmation: {
     accepted: false, controls: pairs.map(([base, head]) => ({ comparison: { renders: { base, head } } })),
   } });
   const confirmed = compare({ details: [entries[0], withControls(entries[1], [[baseFailure, headFailure], [pass, pass]])] });
   const confirmedMenu = confirmed.frozenRenderDisposition.stories.find(({ id }) => id === menu);
-  assert.deepEqual([confirmedMenu.baseFailures, confirmedMenu.headFailures, confirmedMenu.repetitions], [10, 10, 12]);
+  assert.deepEqual([confirmedMenu.baseFailures, confirmedMenu.headFailures, confirmedMenu.baseRepetitions, confirmedMenu.headRepetitions], [10, 10, 12, 12]);
   const novelFailure = { ...headFailure, failure: { ...headFailure.failure, message: "The window closed" } };
   for (const [candidate, message] of [
     [{ head: base }, /current comparison/],
@@ -202,6 +210,7 @@ export const Dialog = {};
     [{ details: [entries[0], story(menu, 9, 10)] }, /fails more often/],
     [{ details: [entries[0], withControls(story(menu, 5, 5), [[pass, headFailure], [pass, headFailure]])] }, /fails more often/],
     [{ details: [entries[0], withControls(entries[1], [[baseFailure, novelFailure]])] }, /matching base play failure/],
+    [{ details: [entries[0], withControls(entries[1], [[pass, { ...pass, pixels: "blue" }]])] }, /pixel difference in a passing base\/head pair/],
   ]) {
     const refused = compare(candidate);
     assert.equal(refused.blocking.some(({ rule }) => rule === "frozen-render"), true);

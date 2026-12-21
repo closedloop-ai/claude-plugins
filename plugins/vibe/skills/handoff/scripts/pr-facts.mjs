@@ -397,6 +397,14 @@ function targetedNativeDesktopCoverage(evidence, worktree, commit, rulingId, rea
   return { specs: desktop.map(({ path }) => path), covered: new Set(covered.map(({ path }) => path)) };
 }
 
+/** Resolve a changed Desktop support file through the verifier's recorded E2E-by-reference selection. */
+function nativeDesktopCoversPath(file, covered, selection, desktopPrefix) {
+  if (covered.has(file)) return true;
+  if (!desktopPrefix || !file.startsWith(desktopPrefix) || TEST_SPEC_PATTERN.test(file)) return false;
+  const specs = selection.filter(row => row.file === file && row.selector === "e2e-reference").flatMap(row => row.tests);
+  return specs.length > 0 && specs.every(spec => covered.has(spec));
+}
+
 /** Require each selected lane or its explicitly verified follow-up disposition. */
 export function evidenceProblems(runsFile, changed, commit, worktree, rulingId = null, kinds, readNativeDesktop = nativeDesktopSpecRuns) {
   if (!Array.isArray(runsFile?.touchFlows) || (runsFile.touchFlows.length === 0 && !runsFile.touchFlowsReason)) {
@@ -411,9 +419,14 @@ export function evidenceProblems(runsFile, changed, commit, worktree, rulingId =
   const impactKey = recomputed?.impact?.laneKey;
   return [...(recomputed?.carryProblems ?? []), ...requiredLanes(changed, runsFile.touchFlows, sessionAreas(worktree), kinds).flatMap((lane) => {
     if (lane === "e2e") {
+      const rules = prRules(worktree);
       const { covered } = targetedNativeDesktopCoverage(runsFile, worktree, commit, rulingId, readNativeDesktop);
-      const uncovered = changed.filter(file => isE2ePath(file) && !covered.has(file));
-      if (!uncovered.length || e2eLeftForCi(runsFile, uncovered, commit, prRules(worktree), worktree)) return [];
+      const selection = covered.size ? readTestSelection(runsFile, [rules.graphSelector].filter(Boolean)) : null;
+      const byReference = selection?.problems.length === 0 ? selection.entries : [];
+      const uncovered = changed.filter(file => isE2ePath(file) && !nativeDesktopCoversPath(file, covered, byReference, rules.desktopSpecs));
+      const unresolvedDesktopSupport = rulingId && rules.desktopSpecs &&
+        uncovered.some(file => file.startsWith(rules.desktopSpecs) && !TEST_SPEC_PATTERN.test(file));
+      if (!uncovered.length || !unresolvedDesktopSupport && e2eLeftForCi(runsFile, uncovered, commit, rules, worktree)) return [];
     }
     const runs = allRuns.filter((run) => run?.lane === lane && !carriedProof(run));
     if (runs.length === 0) return [`${lane}: no run recorded`];

@@ -60,6 +60,21 @@ test("a familiar flaky play retries the base until its failure matches the head 
   assert.deepEqual(summary.unstableOnBase.map(story => story.storyId), [id]);
   assert.equal(browser.visits.filter(({ origin }) => origin === BASE).length, 7);
   assert.equal(browser.visits.filter(({ origin }) => origin === HEAD).length, 1);
+  const parallel = async (isolatedHead) => {
+    const { out } = sandbox(t);
+    const primary = fakeBrowser({
+      [BASE]: { [id]: [passes(shot(GREY)), ...Array(5).fill(otherPixels), matching, passes(shot(GREY))] },
+      [HEAD]: { [id]: [matching, isolatedHead, passes(shot(GREY))] },
+    });
+    const otherWorker = fakeBrowser({});
+    return frozenRenders({ ids: [id], fileCount: 1, baseUrl: BASE, headUrl: HEAD, browsers: [primary, otherWorker], out,
+      base: "a".repeat(40), head: "b".repeat(40) });
+  };
+  const varied = await parallel(passes(shot(BLUE)));
+  assert.equal(varied.ok, false, "an independently passing pair with changed pixels still blocks");
+  assert.equal(varied.blocking[0]?.reason, "the render changed");
+  const unchanged = await parallel(passes(shot(GREY)));
+  assert.deepEqual(unchanged.unstableOnBase.map(story => story.storyId), [id]);
 });
 
 test("ISS-15825 a persistent pixel change blocks even when every play passes", async (t) => {

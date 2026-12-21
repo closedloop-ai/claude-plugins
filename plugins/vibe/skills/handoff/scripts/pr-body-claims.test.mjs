@@ -5,6 +5,7 @@ import { prBodyClaimProblems } from "./pr-body-claims.mjs";
 test("the PR body check refuses internal cloud refusals, ruling keys and inventory headings", () => {
   for (const line of ["- Cloud validation refused: environment_not_found", "- Verified via `targetedTestsRuling`.", "### Handoff inventory"]) {
     assert.match(prBodyClaimProblems(line, null).join("\n"), /keep handoff procedure/);
+    assert.match(prBodyClaimProblems(["```text", line, "```"].join("\n"), null).join("\n"), /keep handoff procedure/);
   }
   assert.deepEqual(prBodyClaimProblems("## Test plan\n- Targeted Desktop tests passed.", null), []);
 });

@@ -307,6 +307,7 @@
       },
       "layout": {
         "storybookPreviewEntry": "^apps/storybook/\\.storybook/preview\\.[cm]?[jt]sx?$",
+        "storybookMainEntry": "^apps/storybook/\\.storybook/main\\.[cm]?[jt]sx?$",
         "storybookGlobals": "^apps/storybook/(?:\\.storybook/(?:preview-head\\.html|main\\.ts)$|public/)",
         "storybookDesignSources": "^packages/design-system/(?:[^/]+/)*(?:tokens?/|themes?/|themes?(?:[-.][^/]+)?\\.(?:css|scss|sass|less)$)",
         "renderManifests": [

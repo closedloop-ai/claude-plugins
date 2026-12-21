@@ -48,8 +48,8 @@ export function prBodyClaimProblems(body, runs, tree = null) {
   let fenced = false;
   for (const [index, line] of body.split("\n").entries()) {
     if (/^```/.test(line.trim())) fenced = !fenced;
-    if (fenced) continue;
     if (INTERNAL_HANDOFF.test(line)) problems.push(`body line ${index + 1}: keep handoff procedure in the session record; describe the change and test results in the PR`);
+    if (fenced) continue;
     if (/^##\s+Summary\s*$/i.test(line.trim())) {
       inSummary = true;
       continue;

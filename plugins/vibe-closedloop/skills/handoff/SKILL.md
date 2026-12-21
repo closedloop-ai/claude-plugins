@@ -283,13 +283,13 @@ use the backend checks from then on and update the internal checklist.
 Its `serverOnly` true skips step 4, Desktop runs and visual QA (record why).
 A repository-protected path can enter the inventory when the ticket worker's latest native tracker read names the exact file in a bound ticket criterion and `session-questions.mjs record-ruling` verified the operator's reply `Authorize path: <ticket> <criterion ID> <repository-relative file>`. The ticket worker reads the full current document and saves the version and body. Record the path citation in the session or locked card and ticket.
 
-Stop on forbidden paths. Give unresolved diff findings to the writer. In `findingRejections`, record the finding's rule, file, line, problem, head and `producer` and `consumer` citations ({file, line}).
-Run `node scripts/frozen-render-gate.mjs --repo <worktree>` outside heavy slots. `FROZEN PASS` records the unchanged line.
+Stop when `blocking.forbiddenPaths` is false. When `blocking.diffRulesClear` is false, send findings to the writer. `findingRejections` requires rule, file, line, problem, head, `producer` and `consumer` citations ({file, line}).
+Run `node scripts/frozen-render-gate.mjs --repo <worktree>` on its own. `FROZEN PASS` records the unchanged line.
 Use `results.json` for `FROZEN BLOCK`. For required pixel changes, record
 `runs.frozenRender` with `status: accepted-change`, `base`, `commit`, `ticket`, `ticketVersion`, `criterion`,
 `reason`, `results` ({path, sha256}) and `stories` ([{id, diff: {path, sha256}}]). Use canonical paths.
 Report the recorded acceptance alongside `FROZEN BLOCK`.
-For reproduced base flakes after the ten-render retry, record `accepted-base-flake`, base, commit, ticket, results and story IDs in `runs.frozenRender`. Include the verbatim ruling `Approve <ticket> frozen base flake <head>: <space-separated sorted story IDs>`.
+For base flakes after ten retries, record `accepted-base-flake`, base, commit, ticket, results and story IDs in `runs.frozenRender`. Use the verbatim ruling `Approve <ticket> frozen base flake <head>: <space-separated sorted story IDs>`.
 For `baseBrokenCandidate`, use `--base-broken <story-id> --base-broken-reason "<evidence>"`. Record the base failure in the session and ticket.
 Retry `FROZEN BUSY` with capacity. Fix `FROZEN ERROR` setup. Reuse the verdict on matching inputs when `qa-impact.mjs` leaves the stories alone.
 To run remotely, pin the merge base and run

@@ -229,6 +229,17 @@ test("an expect failure message leaves the value and matcher intact", t => {
   put(testFile, 'expect(a, "first check").toBe(1); expect(b).toBe(3);\n');
   const sharedLineChanged = commit("Change the second expectation and the first diagnostic");
   assert.deepEqual(pushExpectationEvidence(dir, { base: sharedLineBase, head: sharedLineChanged }).changes.map(row => row.kind), ["changed-expectation"]);
+  put(testFile, 'expect(value).toBe("a  b");\n');
+  const literalBase = commit("Set a space-sensitive value");
+  put(testFile, 'expect(value, "details").toBe("a b");\n');
+  const literalChanged = commit("Change the literal and add a diagnostic");
+  assert.deepEqual(pushExpectationEvidence(dir, { base: literalBase, head: literalChanged }).changes.map(row => row.kind), ["changed-expectation"]);
+  const continuation = 'expect(status, "first")\n  .toBe(200);\n\nexpect(status, "second")\n  .not\n  .toBe(200);\n';
+  put(testFile, continuation);
+  const continuationBase = commit("Assert distinct responses");
+  put(testFile, continuation.replace('.toBe(200);', '.not\n  .toBe(200);'));
+  const continuationChanged = commit("Negate the first response expectation");
+  assert.deepEqual(pushExpectationEvidence(dir, { base: continuationBase, head: continuationChanged }).changes.map(row => row.kind), ["changed-expectation"]);
 });
 
 test("merge expectation failures distinguish missing commits from provider repairs", t => {

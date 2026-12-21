@@ -432,7 +432,13 @@ export function createEnvCtl({
     if (existing.length > 0) return { status: Status.Done, created: false, url: existing[0].url, number: existing[0].number };
     const gatedBody = gatedBodyMismatch(worktree, bodyFile);
     if (gatedBody) advise(worktree, "PR_BODY_EVIDENCE", "The submitted body differs from the one checked at handoff", "verify the submitted body before publication");
-    const checked = node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree, "--base", base, "--head", commit]);
+    const destination = defaultBranch(worktree);
+    const targetRef = `refs/heads/${destination}`;
+    const target = host ? host.branchHead(destination)
+      : stdoutOf(run("git", ["-C", worktree, "ls-remote", "origin", targetRef]), "git ls-remote").split(/\s+/)[0];
+    if (!/^[a-f0-9]{40}$/.test(target ?? "")) return { status: Status.Blocked, error: `Could not verify the commit at destination branch ${destination}.` };
+    const checked = node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree,
+      ...(base ? ["--base", base] : []), "--target-ref", targetRef, "--head", commit, "--target-base", target]);
     const preflightProblem = findings(worktree, checked, "PR_PREFLIGHT", "review and address the pull request preflight findings");
     if (preflightProblem) return preflightProblem;
     const placement = deliveryPlacementProblem({ content: parseJson(sessions(["show", "--worktree", worktree]).stdout, {}).session?.deliveryPlacement, repository: activeRepo, operation: "pull-request", chat: commandChat(env), env, worktree,
@@ -441,7 +447,6 @@ export function createEnvCtl({
       } } : {}) });
     if (placement) advise(worktree, "PR_DELIVERY_PLACEMENT", placement, "record delivery placement in the session");
     if (host) {
-      const destination = defaultBranch(worktree);
       const currentBranch = stdoutOf(run("git", ["-C", worktree, "branch", "--show-current"]), "git branch").trim();
       const currentHead = stdoutOf(run("git", ["-C", worktree, "rev-parse", "--verify", "HEAD^{commit}"]), "git rev-parse HEAD").trim();
       if (currentBranch !== branch || currentHead !== commit) {
@@ -449,7 +454,7 @@ export function createEnvCtl({
       }
       return { status: Status.Done, created: true, url: host.openPullRequest({ title, bodyFile, source: branch, destination, expectedHead: commit, draft }) };
     }
-    const created = gh(["pr", "create", "--repo", activeRepo, "--head", branch, "--base", defaultBranch(worktree), "--title", title, "--body-file", bodyFile, ...(draft ? ["--draft"] : [])]);
+    const created = gh(["pr", "create", "--repo", activeRepo, "--head", branch, "--base", destination, "--title", title, "--body-file", bodyFile, ...(draft ? ["--draft"] : [])]);
     if (created.status !== 0) return { status: Status.Blocked, error: tailLines(created.stderr, 3) };
     return { status: Status.Done, created: true, url: created.stdout.trim().split("\n").pop() };
   }

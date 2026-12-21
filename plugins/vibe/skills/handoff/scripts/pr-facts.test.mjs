@@ -592,6 +592,12 @@ test("a targeted-tests ruling credits attested Desktop specs without a second CI
   assert.match(gate(specs, null).join("\n"), /e2e: no run recorded/);
   assert.match(gate([...specs, "e2e/workbench.spec.ts"]).join("\n"), /e2e: no run recorded/);
   assert.match(gate(specs, "R-TARGETED-TESTS", { ...evidence, testRuns: evidence.testRuns.slice(1) }).join("\n"), /e2e: no run recorded/);
+  const helper = "apps/desktop/test/e2e/helpers/session.ts";
+  const referenced = { ...evidence, testSelection: [{ file: helper, selector: "e2e-reference", tests: specs }] };
+  assert.deepEqual(gate([helper], "R-TARGETED-TESTS", referenced), []);
+  assert.deepEqual(gate([helper, specs[0]], "R-TARGETED-TESTS", referenced), []);
+  assert.match(gate([helper]).join("\n"), /e2e: no run recorded/);
+  assert.match(gate([helper], "R-TARGETED-TESTS", { ...referenced, testRuns: evidence.testRuns.slice(1) }).join("\n"), /e2e: no run recorded/);
 });
 
 test("Tier A Docker can be ready while five selected specs lack required identity or displayless execution", () => {

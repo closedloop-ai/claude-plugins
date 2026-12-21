@@ -116,7 +116,7 @@ import { isShrinkOnlyAllowlistEdit, SHRINK_ONLY_ALLOWLISTS } from "./allowlist-s
 import { unexplainedLockfileEntries } from "./lockfile-manifest.mjs";
 import { classifyHandoffPath, DEFAULT_PATH_POLICY, DEFAULT_POLICY_SOURCE, PathDisposition } from "./path-classifier.mjs";
 import { runDiffRules, sessionInternalIds } from "./diff-rules.mjs";
-import { fileRuleCache, hashParts, readInventoryCache, rulesVersion, writeInventoryCache } from "./inventory-cache.mjs";
+import { fileRuleCache, hashParts, readInventoryCache, rulesVersion, writeInventoryBlockingRules, writeInventoryCache } from "./inventory-cache.mjs";
 import { buildInventoryBundle } from "./inventory-bundle.mjs";
 import { isPortableSurfaceAllowlistEdit, portableSurfaceChecker } from "./prototype-allowlist.mjs";
 import { loadOpenPrs, proofCorpusBase, pullRequestFacts } from "./pr-facts.mjs";
@@ -442,6 +442,10 @@ const result = withStableSource(worktree, (source) => {
     ...(inventoryCacheProblem ? { inventoryCacheProblem } : {}),
     ...prFacts,
   };
+  if (values.phase !== "build" && !values["body-only"]) {
+    try { writeInventoryBlockingRules(gitDir, cacheKey, diffRulesBlocking); }
+    catch (error) { result.inventoryCacheProblem ??= `blocking rules could not be recorded: ${error.code ?? error.message}`; }
+  }
   return result;
 
   /** Bind both citations to real lines at the same head as the specific rejected finding. */

@@ -49,10 +49,17 @@ test("the session command accepts a reported frozen rule without clearing a sibl
   const { gateOverrides: _candidate, ...session } = JSON.parse(readFileSync(file, "utf8"));
   writeFileSync(file, JSON.stringify(session));
   const findings = [{ rule: "frozen-render" }, { rule: "shared-path" }];
-  writeInventoryCache(path.dirname(file), { head: source.head, sourceDiff: source.diffSha256, rulesVersion: rulesVersion(), phase: "handoff" },
+  const inventoryKey = { head: source.head, sourceDiff: source.diffSha256, rulesVersion: rulesVersion() };
+  writeInventoryCache(path.dirname(file), { ...inventoryKey, phase: "handoff" },
     { diffRules: { blocking: findings } });
   const cli = fileURLToPath(new URL("../../../skills/vibe/scripts/vibe-sessions.mjs", import.meta.url));
   const call = (check, reply = quote) => runNode(cli, ["gate-override", "--worktree", worktree, "--ticket", "#12", "--check", check, "--quote", reply], home);
+  const reportedKey = { kind: "reported-blocking-rules", ...inventoryKey };
+  writeInventoryCache(path.dirname(file), reportedKey, ["shared-path"]);
+  const cleared = call("frozen-render");
+  assert.notEqual(cleared.status, 0);
+  assert.match(cleared.json.error, /Rule-specific routes: shared-path\./);
+  writeInventoryCache(path.dirname(file), reportedKey, findings.map(({ rule }) => rule));
   const unknown = call("missing-rule");
   assert.notEqual(unknown.status, 0);
   assert.match(unknown.json.error, /Accepted checks: .*handoff gate.*Rule-specific routes: frozen-render, shared-path/);

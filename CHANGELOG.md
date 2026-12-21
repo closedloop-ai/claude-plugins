@@ -6,13 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.212
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.212 is about 8 words shorter than v1.1.210. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.212 is about 11 words shorter than v1.1.210. The count excludes the generated edition.
 
 #### Fixed
 
-- Honor exact finding rejections and rule-specific approvals at handoff. Credit attested Desktop specs under a targeted-tests ruling.
-- Keep handoff procedure out of pull request bodies. Check expectation sources for the verified publication commit during preflight and ignore edits limited to assertion diagnostics. At merge, report provider errors with their repair steps and reserve fetch advice for missing commits.
-- Retry known flaky base plays for matching pixels, record accepted base flakes per story, and scope global token and theme inputs to the Storybook layout.
+- Honor exact finding rejections and approvals for rules still blocking handoff. Credit attested Desktop specs and their selected support changes under a targeted-tests ruling.
+- Keep handoff procedure out of pull request bodies. Check expectation sources against the intended destination and verified publication commit, and ignore edits limited to assertion diagnostics. At merge, report provider errors with their repair steps and reserve fetch advice for missing commits.
+- Retry known flaky base plays for matching pixels and record accepted base flakes per story. Keep pixel changes observed in passing pairs blocked and limit global token and theme inputs to the Storybook build's layout and imports.
+- Keep directories out of remote fleet shipment manifests when the handoff rules are staged.
 
 ### vibe v1.1.210
 

@@ -153,12 +153,14 @@ const renderLayout = repo => frozenLayout(repo).value ?? {};
 const TOKEN_OR_THEME = /(?:^|\/)(?:tokens?|themes?)(?:\/|\.|-)/i;
 const TAILWIND_CONFIG = /(?:^|\/)tailwind\.config\.[cm]?[jt]s$/i;
 
-/** Preview dependencies from both revisions, with extension resolution confined to each revision's files. */
+/** Preview dependencies and token/theme imports of the main configuration, resolved within each revision. */
 export function storybookPreviewImportClosure(baseFiles, headFiles, baseTextAt, headTextAt, layout = repositoryLayout()) {
+  const preview = layout.storybookPreviewEntry ? new RegExp(layout.storybookPreviewEntry, "i") : null;
+  const main = layout.storybookMainEntry ? new RegExp(layout.storybookMainEntry, "i") : null;
   const walk = (files, textAt) => {
     const closure = createImportClosure(files, (paths) => new Map(paths.map((file) => [file, textAt(file)])));
-    const preview = layout.storybookPreviewEntry ? new RegExp(layout.storybookPreviewEntry, "i") : null;
-    return closure([...files].filter((file) => preview?.test(file)));
+    return [...closure([...files].filter(file => preview?.test(file))),
+      ...[...closure([...files].filter(file => main?.test(file)))].filter(file => TOKEN_OR_THEME.test(file))];
   };
   return new Set([...walk(baseFiles, baseTextAt), ...walk(headFiles, headTextAt)]);
 }
@@ -569,6 +571,7 @@ async function frozenStory(browser, id, { baseUrl, headUrl, out, options, repair
   if (!pairOnly && result.outcome === FrozenOutcome.Blocking &&
       repeatedFailureState(baseRenders(), [first]).basePassed &&
       baseRenders().some((baseRender) => playOutcome(baseRender) === playOutcome(first))) {
+    const initialBlock = { ...result, diff };
     for (let n = baseRenders().length; n <= FLAKY_PLAY_RENDER_LIMIT; n++) {
       await render(`${Side.BaseConfirm}-flaky-${n}`, baseUrl);
       await resolvePixelHashes(Object.values(renders));
@@ -576,8 +579,12 @@ async function frozenStory(browser, id, { baseUrl, headUrl, out, options, repair
       if (result.outcome === FrozenOutcome.UnstableOnBase) break;
     }
     result.confirmRenders = baseRenders().length - 2;
-    if (result.outcome === FrozenOutcome.Blocking) {
-      // Equal sample sizes let the operator assess a still-blocking failure at this exact head.
+    if (parallelPrimary && result.outcome === FrozenOutcome.UnstableOnBase) {
+      // A reproduced failure settles the play, but post-drain passing pairs can still expose a pixel change.
+      const { confirmRenders } = result;
+      ({ diff, ...result } = { ...initialBlock, confirmRenders, baseRetryMatched: true });
+    } else if (result.outcome === FrozenOutcome.Blocking) {
+      // An independent head sample lets the operator compare the observed failure rates.
       for (let n = 2; n <= FLAKY_PLAY_RENDER_LIMIT; n++) await render(`${Side.HeadConfirm}-flaky-${n}`, headUrl);
       await resolvePixelHashes(Object.values(renders));
       result.flakyPlayRenderLimit = FLAKY_PLAY_RENDER_LIMIT;
