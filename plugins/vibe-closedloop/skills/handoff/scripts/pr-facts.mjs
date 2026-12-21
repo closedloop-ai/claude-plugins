@@ -376,8 +376,29 @@ function verifiedLaneCarry(run, commit, worktree, recomputed) {
   catch { return false; }
 }
 
+/** Compare a targeted inventory entry with the exact cases its run recorded at the given source. */
+function matchingTargetedRun(runs, entry, commit, passed = passedOrMainPreexisting) {
+  return runs.some((run) => run?.path === entry.path && passed(run) && run.commit === commit
+    && run.command === entry.command && Array.isArray(run.cases) && entry.cases.every((name) => run.cases.includes(name)));
+}
+
+/** The ruled Desktop specs with both a passing per-spec row and an attested native execution at this head. */
+function targetedNativeDesktopCoverage(evidence, worktree, commit, rulingId, readNativeDesktop, retired = new Set()) {
+  const desktopPrefix = rulingId && worktree && /^[a-f0-9]{40}$/.test(commit ?? "") ? prRules(worktree).desktopSpecs : null;
+  const entries = evidence?.targetedInventory?.entries;
+  if (!desktopPrefix || !Array.isArray(entries)) return { specs: [], covered: new Set() };
+  const desktop = entries.filter(entry => entry?.kind === "e2e" && typeof entry.path === "string"
+    && entry.path.startsWith(desktopPrefix) && !retired.has(entry.path));
+  const runs = Array.isArray(evidence.testRuns) ? evidence.testRuns : [];
+  const receipts = desktop.length ? readNativeDesktop(worktree, commit) : new Set();
+  const covered = desktop.filter(entry => receipts.has(entry.path) && (!entry.resultCommit || entry.resultCommit === commit)
+    && hasEvidenceText(entry.command) && Array.isArray(entry.cases) && entry.cases.length > 0
+    && matchingTargetedRun(runs, entry, commit, run => run.status === "passed"));
+  return { specs: desktop.map(({ path }) => path), covered: new Set(covered.map(({ path }) => path)) };
+}
+
 /** Require each selected lane or its explicitly verified follow-up disposition. */
-export function evidenceProblems(runsFile, changed, commit, worktree, rulingId = null, kinds) {
+export function evidenceProblems(runsFile, changed, commit, worktree, rulingId = null, kinds, readNativeDesktop = nativeDesktopSpecRuns) {
   if (!Array.isArray(runsFile?.touchFlows) || (runsFile.touchFlows.length === 0 && !runsFile.touchFlowsReason)) {
     return ["list every touched card, narrow or touch flow in touchFlows, or [] with a touchFlowsReason"];
   }
@@ -388,7 +409,12 @@ export function evidenceProblems(runsFile, changed, commit, worktree, rulingId =
   const recomputed = older || runsFile?.treeEquivalentCarry !== undefined ? recomputedImpact(runsFile, worktree, commit) : null;
   if (recomputed?.problem) return [recomputed.problem];
   const impactKey = recomputed?.impact?.laneKey;
-  return [...(recomputed?.carryProblems ?? []), ...requiredLanes(changed, runsFile.touchFlows, sessionAreas(worktree), kinds).filter((lane) => !(lane === "e2e" && e2eLeftForCi(runsFile, changed, commit, prRules(worktree), worktree))).flatMap((lane) => {
+  return [...(recomputed?.carryProblems ?? []), ...requiredLanes(changed, runsFile.touchFlows, sessionAreas(worktree), kinds).flatMap((lane) => {
+    if (lane === "e2e") {
+      const { covered } = targetedNativeDesktopCoverage(runsFile, worktree, commit, rulingId, readNativeDesktop);
+      const uncovered = changed.filter(file => isE2ePath(file) && !covered.has(file));
+      if (!uncovered.length || e2eLeftForCi(runsFile, uncovered, commit, prRules(worktree), worktree)) return [];
+    }
     const runs = allRuns.filter((run) => run?.lane === lane && !carriedProof(run));
     if (runs.length === 0) return [`${lane}: no run recorded`];
     return runs.flatMap((run) => acceptsEngineeringLimitation(run, runsFile, worktree) ? [] : follows.has(run) || RULING_HOST_LANES.includes(lane) && leftByRuling(run, rulingId, commit)
@@ -661,13 +687,15 @@ export function prEvidenceValidationProblems(evidence, commit, options = {}) {
   const retired = retiredDeletionPaths(files, worktree);
   const specs = (Array.isArray(evidence?.targetedInventory?.entries) ? evidence.targetedInventory.entries : [])
     .filter(entry => entry?.kind === "e2e" && !retired.has(entry.path)).map(entry => entry.path);
+  let nativeDesktopSpecs;
+  const readNativeDesktop = (wt, head) => nativeDesktopSpecs ??= nativeDesktopSpecRuns(wt, head);
   return [
     ...ruling.problems,
     ...(ruling.id && inventoryTests === 0 ? [`targeted-tests ruling ${ruling.id} needs at least one targeted inventory test that passed on the published commit`] : []),
-    ...evidenceProblems(evidence, files.map(file => file.path), commit, worktree, ruling.id, kinds),
+    ...evidenceProblems(evidence, files.map(file => file.path), commit, worktree, ruling.id, kinds, readNativeDesktop),
     ...selectionProblems(evidence, files, options.requiredTests ?? [], commit, rules, ruling.id, worktree, retired, kinds, changedTests),
     ...targetedEvidenceProblems(evidence, commit, worktree, receiptDir, ruling.id,
-      mustRunTests(options.requiredTests ?? [], files), [rules.graphSelector].filter(Boolean), retired, changedTests),
+      mustRunTests(options.requiredTests ?? [], files), [rules.graphSelector].filter(Boolean), retired, changedTests, readNativeDesktop),
     ...tierEvidenceProblems(evidence?.e2eCapability, specs),
     ...sourceProblems,
     ...scopeProblems,
@@ -846,12 +874,9 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
   }
   problems.push(...repositoryLaneReportProblems(inventory.laneReport, worktree, commit));
   const laneMatches = Array.isArray(inventory.laneReport?.matches) ? inventory.laneReport.matches : [];
-  const desktopPrefix = rulingId && worktree ? prRules(worktree).desktopSpecs : null;
-  const desktopSpecs = desktopPrefix && Array.isArray(inventory.entries) ? inventory.entries
-    .filter(entry => entry?.kind === "e2e" && entry.path?.startsWith(desktopPrefix) && !retiredDeletions.has(entry.path))
-    .map(({ path }) => path) : [];
-  const desktopRan = desktopSpecs.length > 0 ? readNativeDesktop(worktree, commit) : new Set();
-  const targetedDesktopPassed = desktopSpecs.length > 0 && desktopSpecs.every(spec => desktopRan.has(spec));
+  const { specs: desktopSpecs, covered } = changedTests ? { specs: [], covered: new Set() }
+    : targetedNativeDesktopCoverage(runsFile, worktree, commit, rulingId, readNativeDesktop, retiredDeletions);
+  const targetedDesktopPassed = desktopSpecs.length > 0 && desktopSpecs.every(spec => covered.has(spec));
   for (const lane of changedTests ? [] : laneMatches) {
     if (!lane?.name || !lane?.command) problems.push("each matching post-merge lane needs its repository name and exact command");
     else if (!(lane.mentionOnly === true && hasEvidenceText(lane.notRunReason))
@@ -903,8 +928,7 @@ export function targetedEvidenceProblems(runsFile, commit, worktree, receiptDir,
         else if (current !== covered.sha256) problems.push(`${covered.path}: covered file hash changed before ${commit}`);
       }
     }
-    const passed = runs.some((run) => run?.path === entry.path && passedOrMainPreexisting(run) && run.commit === resultCommit
-      && run.command === entry.command && Array.isArray(run.cases) && entry.cases.every((name) => run.cases.includes(name)));
+    const passed = matchingTargetedRun(runs, entry, resultCommit);
     if (!passed) problems.push(`${entry.path}: no passing targeted run with its exact cases and command on ${resultCommit}`);
   }
   const selected = new Set(changedTests ? changedTests.map(item => item.name)

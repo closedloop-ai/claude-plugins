@@ -432,7 +432,7 @@ export function createEnvCtl({
     if (existing.length > 0) return { status: Status.Done, created: false, url: existing[0].url, number: existing[0].number };
     const gatedBody = gatedBodyMismatch(worktree, bodyFile);
     if (gatedBody) advise(worktree, "PR_BODY_EVIDENCE", "The submitted body differs from the one checked at handoff", "verify the submitted body before publication");
-    const checked = node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree, "--base", base]);
+    const checked = node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree, "--base", base, "--head", commit]);
     const preflightProblem = findings(worktree, checked, "PR_PREFLIGHT", "review and address the pull request preflight findings");
     if (preflightProblem) return preflightProblem;
     const placement = deliveryPlacementProblem({ content: parseJson(sessions(["show", "--worktree", worktree]).stdout, {}).session?.deliveryPlacement, repository: activeRepo, operation: "pull-request", chat: commandChat(env), env, worktree,

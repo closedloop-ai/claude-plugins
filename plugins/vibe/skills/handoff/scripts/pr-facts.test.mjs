@@ -571,6 +571,7 @@ test("a targeted-tests ruling credits attested Desktop specs without a second CI
   const command = "pnpm --dir apps/desktop test:e2e";
   const entries = specs.map(path => ({ kind: "e2e", path, cases: ["loads the workspace"], command: `${command} ${path}` }));
   const evidence = {
+    touchFlows: [], touchFlowsReason: "No touch changes", runs: [],
     testSelection: [],
     targetedInventory: { actor: "read-only", source: "final-committed-diff", commit, entries,
       laneReport: { command: "pnpm test:lanes", matches: [{ name: "desktop-e2e", command }] } },
@@ -585,6 +586,12 @@ test("a targeted-tests ruling credits attested Desktop specs without a second CI
   assert.deepEqual(check("R-TARGETED-TESTS", specs), []);
   assert.match(check(null, specs).join("\n"), /no passing run of its lane command/);
   assert.match(check("R-TARGETED-TESTS", specs.slice(1)).join("\n"), /no passing run of its lane command/);
+  const gate = (changed, ruling = "R-TARGETED-TESTS", candidate = evidence) =>
+    evidenceProblems(candidate, changed, commit, worktree, ruling, undefined, () => new Set(specs));
+  assert.deepEqual(gate(specs), []);
+  assert.match(gate(specs, null).join("\n"), /e2e: no run recorded/);
+  assert.match(gate([...specs, "e2e/workbench.spec.ts"]).join("\n"), /e2e: no run recorded/);
+  assert.match(gate(specs, "R-TARGETED-TESTS", { ...evidence, testRuns: evidence.testRuns.slice(1) }).join("\n"), /e2e: no run recorded/);
 });
 
 test("Tier A Docker can be ready while five selected specs lack required identity or displayless execution", () => {

@@ -71,10 +71,11 @@ export function gateReplyVerifier(worktree, head, { program, verifyReply = recor
 
 /** Store a candidate from the owning conversation. Publication re-verifies its native source. */
 export function recordSessionGateOverride(worktree, { ticket, check, quote }) {
-  const source = sourceIdentity(worktree);
-  const ruleNames = CHECKS.has(check) ? [] : inventoryBlockingRuleNames(path.dirname(sessionRecordPath(worktree)), source);
+  const legacy = CHECKS.has(check);
+  const source = legacy ? null : sourceIdentity(worktree);
+  const ruleNames = legacy ? [] : inventoryBlockingRuleNames(path.dirname(sessionRecordPath(worktree)), source);
   const ruleSpecific = ruleNames.includes(check);
-  if (!CHECKS.has(check) && !ruleSpecific) {
+  if (!legacy && !ruleSpecific) {
     throw new Error(`Unknown gate check ${JSON.stringify(check)}. Accepted checks: ${[...CHECKS].join(", ")}. `
       + `Rule-specific routes: ${ruleNames.join(", ") || "none reported for this source; run handoff-inventory --phase handoff first"}.`);
   }
@@ -85,7 +86,7 @@ export function recordSessionGateOverride(worktree, { ticket, check, quote }) {
       suggest: "supply the session's ticket, a named check and the verbatim operator reply" });
     return false;
   }
-  const { head } = source;
+  const head = source?.head ?? git(worktree, ["rev-parse", "HEAD"]);
   const gateOverrides = (session.gateOverrides ?? []).filter(row => row.head !== head || row.check !== check || row.ticket !== ticket);
   writeSessionRecord(worktree, { ...session, gateOverrides: [...gateOverrides,
     { ticket, check, head, quote, ...(ruleSpecific ? { sourceDiff: source.diffSha256 } : {}) }] });

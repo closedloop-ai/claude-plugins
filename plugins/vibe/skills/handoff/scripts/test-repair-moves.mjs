@@ -223,6 +223,12 @@ function sameExpectDiagnostic(before, after) {
     && expectWithoutMessage(before.raw) === expectWithoutMessage(after.raw);
 }
 
+/** A line can contain several assertions; removing a message excuses only its own assertion. */
+function onlyDiagnosticEdits(before, after) {
+  return before.length === after.length && before.some((assertion, index) => sameExpectDiagnostic(assertion, after[index]))
+    && before.every((assertion, index) => assertion.raw === after[index].raw || sameExpectDiagnostic(assertion, after[index]));
+}
+
 /** Existing assertion edits, including changes on continuation lines and whole test renames. */
 export function expectationChanges(files, readers) {
   const changes = [];
@@ -256,12 +262,12 @@ export function expectationChanges(files, readers) {
         const copies = normalized.get(text) ?? 0;
         if (copies) { normalized.set(text, copies - 1); continue; }
         if (moves.some(move => line.line >= move.firstLine && line.line <= move.lastLine)) continue;
-        const span = previous.find(assertion => line.line >= assertion.line && line.line <= assertion.endLine);
-        if (span || EXPECTATION.test(line.text) || DISABLED.test(line.text) || file.path.endsWith('.snap')) {
+        const spans = previous.filter(assertion => line.line >= assertion.line && line.line <= assertion.endLine);
+        if (spans.length || EXPECTATION.test(line.text) || DISABLED.test(line.text) || file.path.endsWith('.snap')) {
           const replacement = hunk.added[index];
           const newLine = replacement?.line ?? hunk.newStart;
-          const newSpan = next.find(assertion => newLine >= assertion.line && newLine <= assertion.endLine);
-          if (sameExpectDiagnostic(span, newSpan)) continue;
+          const newSpans = next.filter(assertion => newLine >= assertion.line && newLine <= assertion.endLine);
+          if (onlyDiagnosticEdits(spans, newSpans)) continue;
           changes.push({ path: file.path, line: replacement?.line ?? (hunk.newStart || 1), oldLine: line.line,
             kind: replacement ? "changed-expectation" : "removed-expectation" });
         }

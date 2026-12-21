@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fixtureGateOverride } from "./gate-override-test-fixture.mjs";
@@ -52,7 +52,7 @@ test("the session command accepts a reported frozen rule without clearing a sibl
   writeInventoryCache(path.dirname(file), { head: source.head, sourceDiff: source.diffSha256, rulesVersion: rulesVersion(), phase: "handoff" },
     { diffRules: { blocking: findings } });
   const cli = fileURLToPath(new URL("../../../skills/vibe/scripts/vibe-sessions.mjs", import.meta.url));
-  const call = (check) => runNode(cli, ["gate-override", "--worktree", worktree, "--ticket", "#12", "--check", check, "--quote", quote], home);
+  const call = (check, reply = quote) => runNode(cli, ["gate-override", "--worktree", worktree, "--ticket", "#12", "--check", check, "--quote", reply], home);
   const unknown = call("missing-rule");
   assert.notEqual(unknown.status, 0);
   assert.match(unknown.json.error, /Accepted checks: .*handoff gate.*Rule-specific routes: frozen-render, shared-path/);
@@ -66,6 +66,12 @@ test("the session command accepts a reported frozen rule without clearing a sibl
     assert.equal(overridden[0]?.override.quote, quote);
     git("-c", "user.email=teal@example.test", "-c", "user.name=Teal", "commit", "--allow-empty", "-qm", "later");
     assert.deepEqual(override.applyInventoryRuleOverrides(worktree, sourceIdentity(worktree), findings).blocked, findings);
+    git("update-index", "--add", "--cacheinfo", `160000,${source.head},vendor/fixture`);
+    git("-c", "user.email=teal@example.test", "-c", "user.name=Teal", "commit", "-qm", "Record dependency");
+    mkdirSync(path.join(worktree, "vendor", "fixture"), { recursive: true });
+    assert.throws(() => sourceIdentity(worktree), /SOURCE-DIRECTORY-UNSUPPORTED/);
+    const legacyQuote = `Approve #12 database cost ${git("rev-parse", "HEAD")}: Keep the already-reviewed query.`;
+    assert.deepEqual(call("database cost", legacyQuote).json, { ok: true, recorded: true });
   } finally {
     if (savedHome === undefined) delete process.env.HOME;
     else process.env.HOME = savedHome;

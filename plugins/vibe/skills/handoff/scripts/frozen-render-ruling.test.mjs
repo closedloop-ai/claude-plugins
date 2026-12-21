@@ -189,10 +189,19 @@ export const Dialog = {};
   assert.deepEqual(accepted.frozenRenderDisposition.stories.map(({ baseFailures, headFailures }) => [baseFailures, headFailures]), [[10, 7], [9, 9]]);
   const partial = compare({ stories: [{ id: dialog }], ruling: dialogOnly });
   assert.deepEqual(partial.blocking.find(({ rule }) => rule === "frozen-render")?.remainingStories, [menu]);
+  const withControls = (entry, pairs) => ({ ...entry, parallelConfirmation: {
+    accepted: false, controls: pairs.map(([base, head]) => ({ comparison: { renders: { base, head } } })),
+  } });
+  const confirmed = compare({ details: [entries[0], withControls(entries[1], [[baseFailure, headFailure], [pass, pass]])] });
+  const confirmedMenu = confirmed.frozenRenderDisposition.stories.find(({ id }) => id === menu);
+  assert.deepEqual([confirmedMenu.baseFailures, confirmedMenu.headFailures, confirmedMenu.repetitions], [10, 10, 12]);
+  const novelFailure = { ...headFailure, failure: { ...headFailure.failure, message: "The window closed" } };
   for (const [candidate, message] of [
     [{ head: base }, /current comparison/],
     [{ ruling: dialogOnly }, /operator ruling naming these stories/],
     [{ details: [entries[0], story(menu, 9, 10)] }, /fails more often/],
+    [{ details: [entries[0], withControls(story(menu, 5, 5), [[pass, headFailure], [pass, headFailure]])] }, /fails more often/],
+    [{ details: [entries[0], withControls(entries[1], [[baseFailure, novelFailure]])] }, /matching base play failure/],
   ]) {
     const refused = compare(candidate);
     assert.equal(refused.blocking.some(({ rule }) => rule === "frozen-render"), true);

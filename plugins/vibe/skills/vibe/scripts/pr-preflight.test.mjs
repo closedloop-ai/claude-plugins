@@ -35,17 +35,22 @@ test("pull request preflight refuses an unsourced expectation on the branch", (t
   writeFileSync(path.join(dir, file), 'expect(color).toBe("green");\n');
   git("commit", "-qam", "Change example");
   const body = path.join(dir, ".git", "body.md");
-  const preflight = (content) => {
+  const preflight = (content, head) => {
     writeFileSync(body, content);
-    return spawnSync(process.execPath, [SCRIPT, "--title", "Update example", "--worktree", dir, "--base", base, "--body-file", body], { encoding: "utf8" });
+    return spawnSync(process.execPath, [SCRIPT, "--title", "Update example", "--worktree", dir, "--base", base, "--body-file", body,
+      ...(head ? ["--head", head] : [])], { encoding: "utf8" });
   };
   const unsourced = preflight("## Summary\nUpdate the example.\n");
   assert.equal(unsourced.status, 1);
   assert.match(JSON.parse(unsourced.stdout).problems.join("\n"), /unsourced test-expectation changes at color\.test\.ts:1/);
   const citation = "Test expectation source: color.test.ts:1 — product requirements PRD-8";
   assert.equal(preflight(citation + "\n").status, 1);
+  const pushedWithoutSource = git("rev-parse", "HEAD");
   git("commit", "--amend", "-m", "Change example", "-m", citation);
-  assert.equal(preflight(citation + "\n").status, 0);
+  const sourced = git("rev-parse", "HEAD");
+  git("switch", "-q", "main");
+  assert.equal(preflight(citation + "\n", pushedWithoutSource).status, 1);
+  assert.equal(preflight(citation + "\n", sourced).status, 0);
 });
 
 test("a title over 72 characters with the ' (#n)' suffix fails, as the metadata gate does (#9188 at 73)", () => {

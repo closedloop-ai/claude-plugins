@@ -94,9 +94,13 @@ export function acceptedFrozenFlake(row, { worktree, record, base, head, storyFi
       const side = (name) => renders.filter(([key]) => key.startsWith(name)).map(([, render]) => render);
       const baseRenders = side("base");
       const headRenders = side("head");
-      const samples = [baseRenders.slice(1), headRenders];
-      if (!samples.every((frames) => frames.length === story.flakyPlayRenderLimit &&
-          frames.every((render) => ["PASS", "FAIL"].includes(render.verdict) && render.pixels))) {
+      const primary = [baseRenders.slice(1), headRenders];
+      const controls = story.parallelConfirmation?.controls ?? [];
+      const samples = primary.map((frames, index) => [
+        ...frames, ...controls.map(({ comparison }) => comparison?.renders?.[index === 0 ? "base" : "head"]),
+      ]);
+      if (!primary.every((frames) => frames.length === story.flakyPlayRenderLimit) ||
+          !samples.every((frames) => frames.every((render) => ["PASS", "FAIL"].includes(render?.verdict) && render.pixels))) {
         return problem(`${id} needs complete base and head repetition evidence`);
       }
       const [baseFailures, headFailures] = samples.map((frames) => frames.filter(({ verdict }) => verdict === "FAIL"));
@@ -108,7 +112,7 @@ export function acceptedFrozenFlake(row, { worktree, record, base, head, storyFi
       }
       if (headFailures.length > baseFailures.length) return problem(`${id} fails more often on the head than on the base`);
       stories.push({ id, baseFailures: baseFailures.length, headFailures: headFailures.length,
-        repetitions: story.flakyPlayRenderLimit, errors });
+        repetitions: samples[0].length, errors });
       pending.delete(id);
     }
     return { status: row.status, verdict: "FROZEN BLOCK", commit: head, base, ticket, storyFiles, stories, results,

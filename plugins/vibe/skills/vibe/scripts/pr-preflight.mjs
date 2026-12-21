@@ -7,7 +7,7 @@
 // compare; it differed by about 3,900 pixels. So a line claiming a result is
 // identical, matches or shows no difference carries the measured count.
 //
-// Usage: pr-preflight.mjs --title "<title>" [--body-file <file>] [--worktree <dir> --base <sha>] [--pr <number>] [--max <72>]
+// Usage: pr-preflight.mjs --title "<title>" [--body-file <file>] [--worktree <dir> --base <sha> [--head <sha>]] [--pr <number>] [--max <72>]
 //
 // Without --pr the suffix is counted at five digits. Prints {"ok","problems"}
 // and records title and evidence findings.
@@ -67,13 +67,13 @@ export function changedVisualBaselines(worktree, base) {
 }
 
 function main(argv) {
-  const { values } = parseArgs({ args: argv, options: { title: { type: "string" }, "body-file": { type: "string" }, worktree: { type: "string" }, base: { type: "string" }, pr: { type: "string" }, max: { type: "string" } } });
-  if (!values.title?.trim() || (values.base && !values.worktree)) throw new Error("Usage: pr-preflight.mjs --title <title> [--body-file <file>] [--worktree <dir> [--base <sha>]] [--pr <number>] [--max <72>]");
+  const { values } = parseArgs({ args: argv, options: { title: { type: "string" }, "body-file": { type: "string" }, worktree: { type: "string" }, base: { type: "string" }, head: { type: "string" }, pr: { type: "string" }, max: { type: "string" } } });
+  if (!values.title?.trim() || (values.base && !values.worktree) || (values.head && !values.base)) throw new Error("Usage: pr-preflight.mjs --title <title> [--body-file <file>] [--worktree <dir> [--base <sha> [--head <sha>]]] [--pr <number>] [--max <72>]");
   const body = values["body-file"] ? readFileSync(values["body-file"], "utf8") : "";
   const sourceGates = values.worktree ? sourceGatePreflight(values.worktree) : {};
   const expectationProblem = values.base && mergeExpectationProblem(values.worktree, {
     baseRefOid: git(values.worktree, ["rev-parse", "--verify", "--end-of-options", `${values.base}^{commit}`]),
-    headRefOid: git(values.worktree, ["rev-parse", "--verify", "HEAD^{commit}"]),
+    headRefOid: git(values.worktree, ["rev-parse", "--verify", "--end-of-options", `${values.head ?? "HEAD"}^{commit}`]),
   });
   const problems = [
     ...(expectationProblem ? [expectationProblem] : []),

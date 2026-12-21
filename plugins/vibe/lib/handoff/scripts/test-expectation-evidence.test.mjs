@@ -221,6 +221,14 @@ test("an expect failure message leaves the value and matcher intact", t => {
     const head = commit("Change the expectation");
     assert.deepEqual(pushExpectationEvidence(dir, { base, head }).changes.map(row => row.kind), ["changed-expectation"]);
   }
+  put(testFile, 'expect(a).toBe(1); expect(b).toBe(2);\n');
+  const sharedLineBase = commit("Put two assertions on the same line");
+  put(testFile, 'expect(a, "first check").toBe(1); expect(b).toBe(2);\n');
+  const sharedLineDiagnostic = commit("Add a diagnostic on the shared line");
+  assert.deepEqual(pushExpectationEvidence(dir, { base: sharedLineBase, head: sharedLineDiagnostic }).changes, []);
+  put(testFile, 'expect(a, "first check").toBe(1); expect(b).toBe(3);\n');
+  const sharedLineChanged = commit("Change the second expectation and the first diagnostic");
+  assert.deepEqual(pushExpectationEvidence(dir, { base: sharedLineBase, head: sharedLineChanged }).changes.map(row => row.kind), ["changed-expectation"]);
 });
 
 test("merge expectation failures distinguish missing commits from provider repairs", t => {
