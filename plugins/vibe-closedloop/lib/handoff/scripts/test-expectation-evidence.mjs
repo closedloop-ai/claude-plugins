@@ -235,7 +235,7 @@ export function mergeExpectationProblem(worktree, view, {
     const report = changes.length ? [run("log", "--format=%B", `${base}..${view.headRefOid}`), recordedExpectationReport(worktree, changes, rulings)].join("\n") : "";
     const missing = testExpectationEvidence(diff, report, options).filter(row => row.source === "unsourced");
     return missing.length ? "unsourced test-expectation changes at " +
-      missing.map(row => row.path + ":" + row.line).join(", ") + ". Cite a ticket criterion, requirements document, or recorded human ruling in the head commit message, the session's ticket or the program rulings." : null;
+      missing.map(row => row.path + ":" + row.line).join(", ") + ". The merge guard reads Test expectation source: lines from branch commit messages and checks the session's ticket criteria and program rulings. It does not read the PR body." : null;
   } catch (error) {
     if (isProviderBroken(error)) {
       if (/\bconnections?\b/i.test(error.message) && !error.message.includes("plugin-version.mjs check --connection")) {

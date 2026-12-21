@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   lstatSync,
   linkSync,
@@ -12,6 +13,7 @@ import {
   readSync,
   realpathSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
@@ -63,6 +65,16 @@ import {
 const deny = (message) => {
   throw new Error("cloud outcome writer: " + message);
 };
+
+/** Give filesystem failures a fixed step without relaying the path or raw OS message. */
+function outcomeFileStep(step, operation) {
+  try { return operation(); }
+  catch (error) {
+    if (!/^[A-Z][A-Z0-9_]+$/.test(error?.code ?? "")) throw error;
+    const category = { EACCES: "access denied", EPERM: "access denied", ENOSPC: "disk full", ENOENT: "missing file" }[error.code] ?? "filesystem error";
+    deny(`${step} failed (${category}, ${error.code})`);
+  }
+}
 function git(...args) {
   return gitOutput(args).trim();
 }
@@ -159,7 +171,9 @@ export function reportedTestCounts(line) {
   const vitest = /^Tests\s+(.*)$/.exec(text);
   const pytest = /^=+\s+(.+?)\s+=+$/.exec(text);
   const playwright = /^\d+ (?:passed|failed|skipped|did not run|flaky)(?:\s|$)/.test(text);
-  if (/^(?:no tests ran in |no tests collected\b)/i.test(text)) return { passed: 0, failed: 0, skipped: 0 };
+  if (/^(?:no tests ran|no tests collected)\b/i.test(pytest?.[1] ?? text)) {
+    return { passed: 0, failed: 0, skipped: 0 };
+  }
   if (!vitest && !pytest && !playwright) return null;
   const summary = vitest?.[1] ?? pytest?.[1] ?? text;
   const counts = { passed: 0, failed: 0, skipped: 0 };
@@ -171,8 +185,41 @@ export function reportedTestCounts(line) {
   return found ? counts : null;
 }
 
+const STRUCTURED_LINE_BYTES = 64 * 1024;
+function jsonStringEnd(source, start) {
+  const token = /[^"\\\x00-\x1f]+|\\(?:["\\/bfnrt]|u[\da-fA-F]{4})/y;
+  let end = start;
+  token.lastIndex = start;
+  while (token.test(source)) end = token.lastIndex;
+  return end;
+}
+
+/** Recover the case and the complete portion of the first error from an oversized reporter row. */
+function clippedPlaywrightEvent(source, secrets) {
+  const prefix = PLAYWRIGHT_FAILURE + '{"title":"';
+  if (!source.startsWith(prefix)) return null;
+  const titleEnd = jsonStringEnd(source, prefix.length);
+  const separator = '","error":"';
+  if (!source.startsWith(separator, titleEnd)) return null;
+  const errorStart = titleEnd + separator.length;
+  const errorEnd = jsonStringEnd(source, errorStart);
+  const error = JSON.parse('"' + source.slice(errorStart, errorEnd) + '"');
+  // The final token might have been cut inside a URL or a known secret. Keep enough
+  // lookahead for literal secrets before emitting any prefix of the redacted error.
+  let safeEnd = error.length;
+  while (safeEnd && !/\s/.test(error[safeEnd - 1])) safeEnd--;
+  const complete = error.slice(0, safeEnd);
+  const longestSecret = secrets.reduce((max, secret) => Math.max(max, Buffer.byteLength(secret)), 0);
+  const available = Buffer.byteLength(complete) - longestSecret;
+  const safe = available > 0 ? boundedDiagnostic(complete, secrets, Math.min(available, DIAGNOSTIC_BYTES)) : "";
+  return {
+    title: JSON.parse('"' + source.slice(prefix.length, titleEnd) + '"'),
+    error: safe || "[first error exceeded the diagnostic limit]",
+  };
+}
+
 function checkedStream(file, probe, commit, frozenLane, secrets = null, countTests = false) {
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW),
+  const fd = outcomeFileStep("opening a private lane stream", () => openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW)),
     sum = createHash("sha256"),
     buffer = Buffer.alloc(65536);
   let bytes = 0,
@@ -193,17 +240,24 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null, countTes
       }
     }
     if (secrets) {
-      const source = discard ? "[output line exceeded the diagnostic limit]" : Buffer.from(final, "latin1").toString("utf8");
-      const event = source.startsWith(PLAYWRIGHT_FAILURE) ? jsonValueAt(source, PLAYWRIGHT_FAILURE.length) : null;
-      const sanitized = event && typeof event.title === "string" && typeof event.error === "string"
-        ? PLAYWRIGHT_FAILURE + JSON.stringify({
-          title: boundedDiagnostic(event.title, secrets), error: boundedDiagnostic(event.error, secrets),
-        }) : source.startsWith(PLAYWRIGHT_FAILURE) ? "[incomplete Playwright diagnostic]"
+      const source = discard && !final ? "[output line exceeded the diagnostic limit]" : Buffer.from(final, "latin1").toString("utf8");
+      const event = !source.startsWith(PLAYWRIGHT_FAILURE) ? null : discard
+        ? clippedPlaywrightEvent(source, secrets)
+        : jsonValueAt(source, PLAYWRIGHT_FAILURE.length);
+      const eventFields = event && typeof event.title === "string" && typeof event.error === "string"
+        ? Object.fromEntries(["title", "error"].map(key => [key, boundedDiagnostic(event[key], secrets, 64 * 1024)]))
+        : null;
+      const boundedFields = eventFields && Object.fromEntries(Object.entries(eventFields)
+        .map(([key, value]) => [key, boundedDiagnostic(value)]));
+      const sanitized = boundedFields ? PLAYWRIGHT_FAILURE + JSON.stringify(boundedFields)
+        : source.startsWith(PLAYWRIGHT_FAILURE) ? "[incomplete Playwright diagnostic]"
           : boundedDiagnostic(source, secrets, FAILURE_WINDOW_BYTES).trimEnd();
+      const clipped = discard || (boundedFields
+        ? Object.keys(boundedFields).some(key => boundedFields[key] !== eventFields[key])
+        : Buffer.byteLength(source) > DIAGNOSTIC_BYTES);
       if (!WORKFLOW_STATUS.test(sanitized)) window.add(sanitized, discard);
       const clean = boundedDiagnostic(sanitized).trim();
-      tests.add(sanitized.startsWith(PLAYWRIGHT_FAILURE) ? sanitized : clean, discard ||
-        (!sanitized.startsWith(PLAYWRIGHT_FAILURE) && Buffer.byteLength(source) > DIAGNOSTIC_BYTES));
+      tests.add(boundedFields ? sanitized : clean, clipped);
       if (PYTEST_SUMMARY.test(clean)) summary = clean;
       else if (clean && !WORKFLOW_STATUS.test(clean)) {
         const kept = NAMED_FAILURE.test(clean) ? named : tail;
@@ -239,7 +293,7 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null, countTes
   }
   try {
     if (!fstatSync(fd).isFile()) deny("expected regular stream");
-    for (let n; (n = readSync(fd, buffer, 0, buffer.length, null)) !== 0; ) {
+    for (let n; (n = outcomeFileStep("reading a private lane stream", () => readSync(fd, buffer, 0, buffer.length, null))) !== 0; ) {
       const data = buffer.subarray(0, n);
       sum.update(data);
       bytes += n;
@@ -250,9 +304,15 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null, countTes
             line = "";
             discard = false;
           } else if (!discard) {
-            if (line.length + part.length > 4096) {
+            // A structured reporter error can include the assertion's full diff. Decode and redact it
+            // before truncating its fields, while keeping a fixed bound on retained raw output.
+            const prefix = line.slice(0, PLAYWRIGHT_FAILURE.length) +
+              part.slice(0, Math.max(0, PLAYWRIGHT_FAILURE.length - line.length));
+            const structured = secrets && prefix.startsWith(PLAYWRIGHT_FAILURE);
+            const limit = structured ? STRUCTURED_LINE_BYTES : 4096;
+            if (line.length + part.length > limit) {
               discard = true;
-              line = "";
+              line = structured ? line + part.slice(0, limit - line.length) : "";
             } else line += part;
           }
         }
@@ -280,16 +340,19 @@ function retainedContainerOutput(directory,index,status,secrets) {
   try{
     const st=fstatSync(fd);
     if(!st.isFile() || st.size>400) deny("invalid pnpm wrapper summary");
-    summary=readFileSync(fd,"utf8");
+    summary=outcomeFileStep("reading the combined lane summary", () => readFileSync(fd,"utf8"));
   }finally{closeSync(fd)}
   // The wrapper names its log and exit file before the lane runs, so a backgrounded lane can be polled; both name one directory.
   const match=/^(?:started log=(\/tmp\/vibe-lane\.[A-Za-z0-9]{8})\/output\.log exit-file=(\/tmp\/vibe-lane\.[A-Za-z0-9]{8})\/exit\n)?exit=(\d+) log=(\/tmp\/vibe-lane\.[A-Za-z0-9]{8}\/output\.log)\n?$/.exec(summary);
   if(!match || String(status)!==match[3] || (match[1] && (match[1]!==match[2] || match[1]+"/output.log"!==match[4]))) deny("pnpm wrapper exit or private locator differs");
-  const file=match[4],sourceDir=path.dirname(file),parent=lstatSync(sourceDir),source=lstatSync(file);
+  const file=match[4],sourceDir=path.dirname(file);
+  const [parent, source] = outcomeFileStep("checking the combined lane stream", () => [lstatSync(sourceDir), lstatSync(file)]);
   if(!parent.isDirectory() || !source.isFile() || [parent,source].some(st=>st.uid!==process.getuid() || (st.mode&0o077)!==0)) deny("pnpm output is not an owned private file");
   const target=path.join(directory,index+".combined");
-  try{linkSync(file,target)}catch(error){if(error.code!=="EEXIST")throw error}
-  const linked=lstatSync(target);
+  outcomeFileStep("retaining the combined lane stream", () => {
+    try { linkSync(file, target); } catch (error) { if (error.code !== "EEXIST") throw error; }
+  });
+  const linked = outcomeFileStep("checking the retained lane stream", () => lstatSync(target));
   if(!linked.isFile() || linked.dev!==source.dev || linked.ino!==source.ino) deny("combined output identity changed");
   return checkedStream(target,false,undefined,false,secrets);
 }
@@ -345,12 +408,12 @@ export function machineOutcomes(spec, directory) {
     deny("unverified cloud checkout");
   if (git("status", "--porcelain")) deny("checkout has tracked or untracked changes");
   if (
-    directory !== realpathSync(directory) ||
+    directory !== outcomeFileStep("resolving the private stream directory", () => realpathSync(directory)) ||
     path.dirname(directory) !== realpathSync(tmpdir()) ||
     !/^vibe-lane-results-[a-zA-Z0-9]{6}$/.test(path.basename(directory))
   )
     deny("invalid session-private stream directory");
-  const dir = lstatSync(directory);
+  const dir = outcomeFileStep("checking the private stream directory", () => lstatSync(directory));
   if (!dir.isDirectory() || (dir.mode & 0o077) !== 0 || dir.uid !== process.getuid())
     deny("stream directory permissions or owner differ");
   requireOutcomeCapacity(spec.names.length, spec.artifact, [], inlineOutcomeLimit(spec));
@@ -364,12 +427,12 @@ export function machineOutcomes(spec, directory) {
   const secrets = diagnosticSecrets();
   const lanes = spec.names.map((name, index) => {
     const file = path.join(directory, index + ".json"),
-      fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+      fd = outcomeFileStep("opening lane outcome metadata", () => openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW));
     let rec;
     try {
       const st = fstatSync(fd);
       if (!st.isFile() || st.size > 1024 * 1024) deny("invalid outcome metadata size");
-      rec = JSON.parse(readFileSync(fd, "utf8"));
+      rec = JSON.parse(outcomeFileStep("reading lane outcome metadata", () => readFileSync(fd, "utf8")));
     } finally {
       closeSync(fd);
     }
@@ -468,11 +531,14 @@ export function machineOutcomes(spec, directory) {
  */
 function hookFreeRepository() {
   const common = path.resolve(git("rev-parse", "--git-common-dir"));
-  const directory = mkdtempSync(path.join(realpathSync(tmpdir()), "vibe-outcomes-publish-"));
+  const directory = outcomeFileStep("creating the private publication directory", () =>
+    mkdtempSync(path.join(realpathSync(tmpdir()), "vibe-outcomes-publish-")));
   try {
     git("init", "--quiet", "--bare", "--template=", directory);
-    mkdirSync(path.join(directory, "objects", "info"), { recursive: true });
-    writeFileSync(path.join(directory, "objects", "info", "alternates"), path.join(common, "objects") + "\n");
+    outcomeFileStep("configuring the private publication object store", () => {
+      mkdirSync(path.join(directory, "objects", "info"), { recursive: true });
+      writeFileSync(path.join(directory, "objects", "info", "alternates"), path.join(common, "objects") + "\n");
+    });
     return directory;
   } catch (error) {
     rmSync(directory, { recursive: true, force: true });
@@ -535,17 +601,42 @@ export function outcomeErrorMessage(error, limit) {
       : "cloud outcome writer: invalid private lane evidence; inspect the session privately";
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function desktopStreams(spec, encoded, phase) {
+  if (process.env.CLAUDE_CODE_REMOTE !== "true" || process.platform !== "linux" ||
+      git("rev-parse", "HEAD") !== spec.commit ||
+      githubRepository(git("remote", "get-url", "origin"))?.toLowerCase() !== spec.repository.toLowerCase() ||
+      git("status", "--porcelain")) deny("unverified Desktop cloud checkout");
+  const plan = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+  if (phase && (!["mutant", "restored"].includes(phase) || !/^[a-f0-9]{64}$/.test(spec.key) ||
+      plan.length !== 1 || !plan[0]?.desktopMutation || plan[0].desktopMutationBudget?.length !== 2)) deny("invalid Desktop mutation phase");
+  const root = realpathSync(tmpdir());
+  const pointer = phase && path.join(git("rev-parse", "--absolute-git-dir"), `vibe-desktop-${spec.key}.json`);
+  const saved = phase === "restored" && JSON.parse(readFileSync(pointer, "utf8"));
+  if (phase === "mutant" && existsSync(pointer)) deny("the Desktop mutant phase already ran");
+  if (phase === "restored" && (!/^vibe-lane-results-[a-zA-Z0-9]{6}$/.test(saved?.directory) || saved.plan !== encoded)) {
+    deny("Desktop phase differs from its private checkpoint");
+  }
+  const directory = saved ? path.join(root, saved.directory)
+    : outcomeFileStep("creating the private Desktop stream directory", () => mkdtempSync(path.join(root, "vibe-lane-results-")));
+  const stop = saved?.finished ? saved.stop : runDesktopOutcomes(spec, plan, directory, { phase });
+  if (phase === "mutant") {
+    const finished = existsSync(path.join(directory, "0.json"));
+    writeFileSync(pointer, JSON.stringify({ directory: path.basename(directory), plan: encoded, finished, stop }), { mode: 0o600, flag: "wx" });
+    console.log("Desktop mutant call finished. Run the supplied restored call to publish the combined outcome.");
+    return null;
+  }
+  if (pointer) unlinkSync(pointer);
+  return { directory, stop };
+}
+
+function main() {
   try {
     const spec = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
     let directory = process.argv[3], stop;
     if (directory === "--desktop") {
-      if (process.env.CLAUDE_CODE_REMOTE !== "true" || process.platform !== "linux" ||
-          git("rev-parse", "HEAD") !== spec.commit ||
-          githubRepository(git("remote", "get-url", "origin"))?.toLowerCase() !== spec.repository.toLowerCase() ||
-          git("status", "--porcelain")) deny("unverified Desktop cloud checkout");
-      directory = mkdtempSync(path.join(realpathSync(tmpdir()), "vibe-lane-results-"));
-      stop = runDesktopOutcomes(spec, JSON.parse(Buffer.from(process.argv[4], "base64url").toString("utf8")), directory);
+      const desktop = desktopStreams(spec, process.argv[4], process.argv[5]);
+      if (!desktop) return;
+      ({ directory, stop } = desktop);
     }
     const { encoded, failures, diagnostics, testFailures, playwrightReports, streams } = machineOutcomes(spec, directory);
     let line = outcomeLine(encoded);
@@ -577,7 +668,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.stdout.write([record, checksum, tests, failures, window].filter(Boolean).join("\n") + "\n");
     }
   } catch (e) {
-    process.stderr.write(outcomeErrorMessage(e) + "\n");
+    process.stderr.write(outcomeErrorMessage(e) + ". Lane outcomes were not recorded.\n");
     process.exitCode = 1;
   }
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

@@ -163,7 +163,10 @@ function acquireRunner(stateDir, name, program) {
     try { mkdirSync(lock); } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       const { status } = runnerState(stateDir, name);
-      const unowned = status === 'none' && Date.now() - statSync(lock).mtimeMs > UNOWNED_LOCK_GRACE_MS;
+      const observed = status === 'none' ? statSync(lock, { throwIfNoEntry: false }) : null;
+      // A previous runner may have released its lock after mkdir reported contention.
+      if (status === 'none' && !observed) continue;
+      const unowned = observed && Date.now() - observed.mtimeMs > UNOWNED_LOCK_GRACE_MS;
       if (status !== 'dead' && !unowned) return false;
       rmSync(lock, { recursive: true, force: true });
       continue;
@@ -233,7 +236,7 @@ async function runProcess(stateDir, name, state, batch, bin, program) {
 }
 
 /** The detached runner: deliver the queue until it is empty or the writer is ended, then give up the lock. */
-export async function runQueue(stateDir, name, { bin = claudeBin(), program = path.dirname(stateDir) } = {}) {
+export async function runQueue(stateDir, name, { bin = claudeBin(), program = path.dirname(stateDir), controlOptions } = {}) {
   if (!acquireRunner(stateDir, name, program)) return 0;
   try {
     for (;;) {
@@ -246,7 +249,7 @@ export async function runQueue(stateDir, name, { bin = claudeBin(), program = pa
           if (prior && pendingRecordedProcess(prior)) throw new Error('the prior Claude process is still active');
           const batch = takeInbox(stateDir, name);
           return batch.length ? { exit: runProcess(stateDir, name, state, batch, bin, program) } : null;
-        });
+        }, controlOptions);
       } catch (error) {
         if (!error.message.startsWith('session control busy:')) throw error;
         if (loadState(stateDir, name)?.ended) return 0;

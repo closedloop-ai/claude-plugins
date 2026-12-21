@@ -171,7 +171,8 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
     assert.deepEqual(check({ now: NOW + age }), ready, "the same probe supports later validations without another measurement");
   }
   const instructions = cloudHostInstruction(ready, { lanes: LANES, commit: "c".repeat(40) });
-  assert.match(instructions, /git merge-base --is-ancestor a{40} FETCH_HEAD/);
+  assert.match(instructions, /git\("merge-base", "--is-ancestor", commit, "FETCH_HEAD"\)/);
+  assert.match(instructions, /verified tooling commit a{40}/);
   // The runner outlasts the Bash tool's 10-minute wait, so it leaves files to poll and the agent may not give up early.
   // Its output stays visible: r13 and r14 were refused as undermining oversight when a redirect hid it in .git.
   const runnerLine = instructions.split("\n").find(line => /^node \/tmp\/.* --plan /.test(line));

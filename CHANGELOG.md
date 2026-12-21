@@ -4,15 +4,56 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.217
+### vibe v1.1.221
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.217 is about 13 words shorter than v1.1.214. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.221 is about 13 words shorter than v1.1.220. The count excludes the generated edition.
 
 #### Fixed
 
 - Resolve the submitted fleet program from its queued working directory, even if the current program changes before launch.
 - Surface failures before a detached payload starts, including display setup and failed prerequisites, in the fleet watcher with the run's owner, ticket, machine and reason. Retry temporary event delivery failures.
 - Report Docker VM resident memory and restart authority during memory-pressure admission, including active grants with an expiry.
+
+### vibe v1.1.220
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.220 has the same instruction word count as v1.1.219. The count excludes the generated edition.
+
+#### Fixed
+
+- Check every reviewer definition before launching the team and point a mismatched launcher to the bound provider's edition.
+- Record incomplete passes and keep retries attached to the selected pass, even after a newer attempt is recorded.
+- Compare complete assertions and their fixture sources across diff hunks, and explain which sources the merge guard reads.
+- Include the shipped model policy in the simulated Generic installation used by reviewer tests.
+
+### vibe v1.1.219
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.219 is about 31 words longer than v1.1.218. The count excludes the generated edition.
+
+#### Changed
+
+- Document how to record, export, and import raw proof receipts and command runs.
+
+#### Fixed
+
+- Keep cloud batch Git trust scoped to the checkout and the lane user's staged release mirror.
+- Use pinned Claude checkout evidence for secondary Git sources and recover acknowledged batch launches whose receipts were interrupted.
+- Load verified cloud tools and stage lane plans with direct Node commands, name filesystem failures, and report empty pytest collections as not run.
+- Retain bounded, redacted first errors from Playwright cases, including oversized events and events whose marker crosses a stream read boundary.
+- Budget Desktop mutation proofs from the declared selection time and run the two executions in separate calls when they exceed one call's budget.
+- Use the runtime test title for integrity findings within a case.
+- Verify value receipts against their recorded source before reporting exactly which receipts are stale at the current head.
+- Make each cloud lane checkout fetch and verify its named proof bases before running tests.
+- Test proof-base wiring and the Desktop admission, batch collection, and evidence CLI entry points.
+
+### vibe v1.1.218
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.218 is about 0 words shorter than v1.1.214. The count excludes the generated edition.
+
+#### Fixed
+
+- Keep Claude writer turns queued when a dispatcher or an earlier runner releases its lock during inspection.
+- Stabilize fleet subprocess tests by waiting for Claude fixture events and consuming the remote knowledge stream.
+- Exercise lock disappearance and competing acquisition at each runner and controller lock boundary.
 
 ### vibe v1.1.214
 

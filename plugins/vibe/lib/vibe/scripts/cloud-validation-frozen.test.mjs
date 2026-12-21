@@ -127,3 +127,45 @@ test("a frozen fetch failure retains Git's reason and stops before a browser lau
   await assert.rejects(f.invoke, /could not fetch the pinned application refs.*fatal: access denied by the fixture upstream/);
   assert.ok(!f.calls.some(([command]) => command === "chromium" || command === "pnpm"));
 });
+
+test("validation gates a secondary fetch and gives the provider only the verified source set", async (t) => {
+  const { validateCommit } = await import("../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs");
+  const { recordCloudRepository } = await import("../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-environment.mjs");
+  const { recordEnvironmentPin, NO_EXECUTOR } = await import("../../../../vibe-closedloop/lib/vibe/scripts/cloud-routines.mjs");
+  const f = makeHome("frozen-dispatch-sources-");
+  t.after(f.cleanup);
+  const worktree = path.join(f.root, "checkout");
+  makeCheckout({ ...f, checkout: worktree, remoteUrl: `https://github.com/${REPO}.git`,
+    files: { [CLOUD_FROZEN_LAUNCHER]: "fixture launcher\n", [CLOUD_FROZEN_GATE]: "fixture gate\n", [PROVIDER]: "{}\n" } });
+  const commit = git(worktree, ["rev-parse", "HEAD"], f.home);
+  const environment = { id: "env_01FrozenSourceFixture" };
+  const account = { accountUuid: "12345678-1234-4234-8234-123456789012",
+    organizationUuid: "87654321-4321-4321-8321-210987654321" };
+  const pin = { ...account, environmentId: environment.id };
+  await recordEnvironmentPin({ home: f.home, ...pin });
+  const request = { worktree, repository: REPO, commit, branch: "main", provider: "claude",
+    model: "fixture-model", claudeEnvironment: environment.id,
+    lanes: [{ name: "frozen", command: COMMAND }], frozenRender: APPLICATION };
+  const sources = [];
+  const launch = Object.assign(new Error("recorded provider request"), { status: 400 });
+  const options = { home: f.home, currentAccount: () => account, executor: NO_EXECUTOR, stderr() {},
+    remote(action, payload) {
+      if (["create", "update"].includes(action)) sources.push(payload.body.job_config.ccr.session_context.sources);
+      if (action === "create") return { trigger: { id: "fixture-routine", mcp_connections: [] } };
+      if (action === "update") return { trigger: { id: "fixture-routine", mcp_connections: [] } };
+      if (action === "run") throw launch;
+      throw new Error(`unexpected provider action ${action}`);
+    } };
+  await assert.rejects(validateCommit(request, options), { code: "CLOUD_GIT_ACCESS_UNAVAILABLE",
+    message: /no verified Claude cloud checkout of example\/widgets/ });
+  assert.deepEqual(sources, []);
+  const result = { repository: APPLICATION.repository, provenance: { remote: "true", commit: HEAD, gitTree: BASE } };
+  recordCloudRepository({ home: f.home, pin, account }, result, { ...account, environment, commit: HEAD,
+    sessionId: "fixture-admission", status: "completed", startedAt: new Date().toISOString() });
+  await assert.rejects(validateCommit(request, options), /recorded provider request/);
+  const sourceUrls = () => sources.at(-1).map(({ git_repository }) => git_repository.url);
+  assert.deepEqual(sourceUrls(), [REPO, APPLICATION.repository].map(name => `https://github.com/${name}`));
+  const self = { ...request, frozenRender: { ...APPLICATION, repository: REPO } };
+  await assert.rejects(validateCommit(self, options), /recorded provider request/);
+  assert.deepEqual(sourceUrls(), [`https://github.com/${REPO}`]);
+});
