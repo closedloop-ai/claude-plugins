@@ -14,7 +14,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.207 is abou
 - Recover scratch resources omitted by old records when the reserved Compose project and owner token prove ownership.
 - Keep test filenames out of E2E lane claims, and record source-reading guard tests in the pre-PR batch selection.
 
-### vibe-closedloop-provider v1.0.32
+### vibe-closedloop-provider v1.0.33
 
 #### Changed
 
