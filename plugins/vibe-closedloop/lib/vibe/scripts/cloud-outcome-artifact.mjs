@@ -252,9 +252,15 @@ const FAILURE_REPORT_BYTES = 64 * 1024;
 const FAILURE_COUNT = Number.isSafeInteger;
 
 /** Accumulate named failures and summary counts without retaining a test runner's raw stream. */
-export function testFailureCollector() {
+export function testFailureCollector(secrets = []) {
   const named = new Map();
   let truncated = false, detail, detailLines = 0, failed = null, total = null;
+  const field = value => {
+    const clean = cleanDiagnostic(value, secrets).replaceAll("\r", "");
+    const bounded = truncateDiagnostic(clean, FAILURE_FIELD_BYTES);
+    truncated ||= bounded !== clean;
+    return bounded;
+  };
   return {
     add(line, clipped = false) {
       truncated ||= clipped;
@@ -262,9 +268,9 @@ export function testFailureCollector() {
       if (text.startsWith(PLAYWRIGHT_FAILURE)) {
         const event = jsonValueAt(text, PLAYWRIGHT_FAILURE.length);
         if (typeof event?.title === "string" && typeof event?.error === "string") {
-          const name = truncateDiagnostic(event.title, FAILURE_FIELD_BYTES);
+          const name = field(event.title);
           if (!named.has(name) && named.size < FAILURE_ROWS) {
-            named.set(name, { test: name, error: truncateDiagnostic(event.error, FAILURE_FIELD_BYTES) });
+            named.set(name, { test: name, error: field(event.error) });
           } else if (!named.has(name)) truncated = true;
         }
         return;
@@ -285,16 +291,14 @@ export function testFailureCollector() {
         /^(?:FAIL\s+|✖\s+(?!failing tests:|\d+\b)|not ok \d+ - |\d+\) (?=\[))(.+?)(?: \([\d.]+m?s\))?$/.exec(text) ??
         /^×\s+(.+?)(?:\s+[\d.]+m?s)?$/.exec(text);
       if (match) {
-        const test = truncateDiagnostic(match[1], FAILURE_FIELD_BYTES);
-        truncated ||= test !== match[1];
+        const test = field(match[1]);
         detail = named.get(test);
         detailLines = 0;
         if (!detail && named.size === FAILURE_ROWS) { truncated = true; return; }
         if (!detail) { detail = { test }; named.set(test, detail); }
-        if (match[2]) detail.error = truncateDiagnostic(match[2], FAILURE_FIELD_BYTES);
+        if (match[2]) detail.error = field(match[2]);
       } else if (detail && !detail.error && detailLines++ < 24 && /^(?:[\w.]*Error\b|AssertionError\b|E\s{2,}\S|error:|message:)/i.test(text)) {
-        detail.error = truncateDiagnostic(text, FAILURE_FIELD_BYTES);
-        truncated ||= detail.error !== text;
+        detail.error = field(text);
       }
     },
     report() { return { failed, total, truncated, failures: [...named.values()] }; },

@@ -27,10 +27,9 @@ function fixture(t) {
 }
 
 /** A validation request for a fresh fixture checkout, with the routine service the tests drive. */
-function adoptionFixture(t, files = {}) {
+function adoptionFixture(t, files = {}, repository = "closedloop-ai/claude-plugins") {
   const f = makeHome("vibe-cloud-validation-adopt-");
   t.after(f.cleanup);
-  const repository = "closedloop-ai/claude-plugins";
   const worktree = path.join(f.root, "checkout");
   makeCheckout({ ...f, checkout: worktree, remoteUrl: `https://github.com/${repository}.git`, files });
   const commit = git(worktree, ["rev-parse", "HEAD"], f.home);
@@ -643,6 +642,46 @@ test("ISS-14476 DT-155R a timeout after one tool result stays CLOUD_CALL_TIMEOUT
 const gitDirReceipt = (request, key) => path.join(request.worktree, ".git", `cloud-validate-${request.commit.slice(0, 12)}-${key.slice(0, 12)}.json`);
 /** A file path with its directory resolved, so a temporary directory's symlinked and real forms compare equal. */
 const resolved = (file) => path.join(realpathSync(path.dirname(file)), path.basename(file));
+
+test("collection reads an acknowledged shard with or without its saved receipt and never dispatches", async (t) => {
+  for (const condition of ["no launch", "lost receipt", "saved receipt"]) {
+    const f = adoptionFixture(t, {}, "sample/collection-kit");
+    const { request } = f;
+    const key = sha256(JSON.stringify(request));
+    const receipt = resolved(gitDirReceipt(request, key));
+    const environment = { id: request.claudeEnvironment };
+    const launch = { routineId: "standing", runId: "observed-run", sessionId: "observed-session",
+      environmentId: environment.id, startedAt: new Date().toISOString() };
+    const metadata = { commit: request.commit, environment, laneKeys: [sha256(request.lanes[0].command)] };
+    if (condition === "lost receipt") await assert.rejects(withCloudValidationAdmission({
+      home: f.home, key, receipt, metadata, timeoutMs: 3000, recover: () => "unknown",
+    }, async ({ launching }) => {
+      await launching(launch);
+      throw Object.assign(new Error("the receipt could not be written"), { launchUncertain: true });
+    }), /receipt could not be written/);
+    if (condition === "saved receipt") writeAtomic(receipt, {
+      ...metadata, ...launch, taskId: launch.runId, requestDigest: key, status: "running",
+    });
+    const calls = [];
+    const remote = (action) => {
+      calls.push(action);
+      if (action === "list_runs") return { data: [{ id: launch.runId, session_id: launch.sessionId, status: "completed" }] };
+      if (action === "get_run_log") return { log: machineTestReport(request, [0]) };
+      assert.fail(`unexpected provider action ${action}`);
+    };
+    const result = await validateCommit(request, { collect: true, remote, home: f.home, executor: NO_EXECUTOR, stderr: () => {} });
+    if (condition === "no launch") {
+      assert.match(result.firstError, /no saved dispatch receipt/);
+      assert.deepEqual(calls, []);
+      assert.ok(!existsSync(receipt));
+    } else {
+      assert.equal(result.passed, true, condition);
+      assert.equal(result.sessionId, launch.sessionId);
+      assert.ok(calls.includes("get_run_log"));
+      assert.equal(regularJson(receipt).runId, launch.runId);
+    }
+  }
+});
 
 test("ISS-14476 DT-152R DT-159R abandon releases the queue reservation of a request whose launch wrote no receipt, by its request key, and writes no receipt", async (t) => {
   const f = adoptionFixture(t);

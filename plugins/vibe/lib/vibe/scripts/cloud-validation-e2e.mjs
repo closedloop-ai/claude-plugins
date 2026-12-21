@@ -23,6 +23,9 @@ export const dockerStartCommand = (recipe = cloudRecipe) => startDocker(recipe);
  * is named on stderr and skipped. Nothing here is hard-coded from one repository: it all comes from the exact commit.
  */
 export function desktopSuiteCommand(workflow, directory, specs, selection = {}, caseTitle) {
+  if (caseTitle !== undefined && (!specs || specs.includes(" "))) {
+    throw new Error("Desktop mutation requires exactly one spec for the case filter");
+  }
   let plan;
   try { plan = workflowSuiteSteps(workflow, DESKTOP_SUITE); }
   catch (error) { throw new Error(`CLOUD_E2E_UNAVAILABLE: the exact commit's Desktop workflow cannot be read as CI runs it: ${error.message}`); }

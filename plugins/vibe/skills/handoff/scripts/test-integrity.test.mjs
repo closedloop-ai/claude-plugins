@@ -18,6 +18,22 @@ import { workspaceRead, changedLines, COMMIT, RECEIPT_DIR, runnerOutput, withRec
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
 
+test("the integrity scan uses runtime titles and does not assign an outside assertion to the previous case", () => {
+  const path = "widgets.test.ts";
+  const source = [
+    "test('the shelf\\'s count', () => {",
+    "  expect(value).not.toBeNull();",
+    "});",
+    'test("the drawer\'s count", () => {',
+    "  expect(total).not.toBeNull();",
+    "});",
+    "expect(other).not.toBeNull();",
+  ];
+  const file = { path, status: "M", added: [2, 5, 7].map(line => ({ line, text: source[line - 1] })) };
+  assert.deepEqual(testIntegrityCandidates([file], () => source.join("\n")).map(entry => entry.case),
+    ["the shelf's count", "the drawer's count", "line 7"]);
+});
+
 let receiptNumber = 0;
 
 test("ISS-13846 proof source reads stay inside regular worktree files", t => {
