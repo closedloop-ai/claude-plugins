@@ -8,6 +8,19 @@ import test from "node:test";
 import { prePrRequest } from "../../../lib/vibe/scripts/cloud-pre-pr-batch.mjs";
 import { selectTargetedTests } from "./targeted-test-selection.mjs";
 
+test("checks an indirect import through a cycle, a barrel and a CommonJS reader", () => {
+  const sources = {
+    "src/changed.ts": "export const value = 1;",
+    "src/first.ts": "export * from './changed.js'; export * from './second.js';",
+    "src/second.ts": "export * from './first.js';",
+    "test/indirect.test.cjs": "const value = require('../src/second.js');",
+    "test/unrelated.test.ts": "export {};",
+  };
+  assert.deepEqual(selectTargetedTests({
+    files: Object.keys(sources), changed: ["src/changed.ts"], read: file => sources[file], transitive: true,
+  }), [{ test: "test/indirect.test.cjs", reasons: ["imports src/changed.ts"] }]);
+});
+
 test("replays #522 by selecting the skill-contract test when the Vibe skill changes", () => {
   const changed = "plugins/vibe/skills/vibe/SKILL.md";
   const reader = "plugins/vibe/skills/cl-sweep/scripts/skill-contract.test.mjs";

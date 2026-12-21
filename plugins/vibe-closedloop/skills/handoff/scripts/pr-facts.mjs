@@ -26,7 +26,7 @@ import { GENERIC_AREAS, isUiFile, sessionAreas } from "../../vibe/scripts/area-p
 import { isDesktopE2eLane, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, readRecords } from "../../vibe/scripts/pre-pr-lanes.mjs";
 import { verifiedCredentialLimitation } from "../../vibe/scripts/engineering-limitation.mjs";
 import { readRetiredTests, wholeRetiredTestPaths } from "../../vibe/scripts/retired-tests.mjs";
-import { isE2ePath, isTestFile, TEST_SPEC_PATTERN } from "../../vibe/scripts/test-files.mjs";
+import { isCollectedTestFile, isE2ePath, isTestFile, TEST_SPEC_PATTERN } from "../../vibe/scripts/test-files.mjs";
 import { boundProbeCommit, requiredContainerIdentity, specExecutionLimitation, tierEvidenceProblems } from "./e2e-tier.mjs";
 import { probeE2eCapability, remoteCapabilityProbe } from "./e2e-capability-probe.mjs";
 import { settlementSources } from "./ruling-evidence.mjs";
@@ -48,6 +48,9 @@ import { validationChange, validationDiff, ValidationChange } from "../../../lib
 import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
 import { approvalClaimWarnings, expectationRulings } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
 import { nativeDesktopSpecRuns } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
+import { selectTargetedTests } from "../../vibe/scripts/targeted-test-selection.mjs";
+import { gitBaseReader } from "./frozen-render-base.mjs";
+import { repositoryInstructionInventory, repositoryInstructionProblems } from "./path-citations.mjs";
 
 const { withStableSource, validSourceIdentity, sameSource, sourceIdentity, committedSourceIdentity, committedFile } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -507,6 +510,8 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
     const bindingProblems = binding.problems;
     const files = readDiff(worktree, base).filter((file) => include.has(file.path));
     const changed = files.map((file) => file.path);
+    const changeEvidence = readSessionRecord(worktree)
+      ? sessionChangeEvidence({ worktree, base, head: current.head, changed, evidence: runs, testedCommit }) : null;
     const bundleInputs = vibeWorkerBundleImpact(worktree, base);
     const carry = runs?.treeEquivalentCarry ? recomputedImpact(runs, worktree, testedCommit) : null;
     const carriedBundleRuns = carry?.allowedRuns ?? [];
@@ -524,6 +529,7 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
     const facts = {
       pathCitations,
       frozenStoryMoves,
+      ...(changeEvidence ? { repositoryInstructions: changeEvidence.repositoryInstructions } : {}),
       serverOnly: !changed.some((file) => isUiFile(file, areas)),
       requiredLanes: requiredLanes(changed, [], areas, kinds),
       bundleInputs,
@@ -553,6 +559,7 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
       ] }),
       ...(runs === undefined ? {} : { prEvidenceProblems: [
         ...bindingProblems,
+        ...(changeEvidence?.problems ?? []),
         ...knownMainFailureProblems(runs),
         ...overlapEvidenceProblems(worktree, facts, ticketText, body !== undefined),
         ...(bundleProblem ? [bundleProblem] : []),
@@ -567,6 +574,47 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
       ] }),
     };
   });
+}
+
+/** Recompute the importer and owner-rule evidence from the candidate and its comparison base. */
+export function sessionChangeEvidence({ worktree, base, head, changed, evidence, testedCommit = head }) {
+  const baseline = gitBaseReader(worktree, base);
+  const candidate = gitBaseReader(worktree, head);
+  const rules = prRules(worktree);
+  // A change to instructions cannot remove its existing obligations.
+  const instructionFiles = new Set([...baseline.baseFiles, ...candidate.baseFiles]);
+  const instructionText = file => baseline.baseText(file) ?? candidate.baseText(file);
+  const repositoryInstructions = repositoryInstructionInventory(changed, instructionFiles, instructionText, rules.repositoryRules);
+  if (evidence === undefined) return { repositoryInstructions, problems: [] };
+  const graph = new Map();
+  const graphSelectors = new Set([GRAPH_SELECTOR, GRAPH_CHANGE_SELECTOR, rules.graphSelector]);
+  const { entries } = readTestSelection(evidence, [rules.graphSelector].filter(Boolean));
+  for (const entry of entries) {
+    if (!graphSelectors.has(entry.selector) || !entry.tests) continue;
+    graph.set(entry.file, [...(graph.get(entry.file) ?? []), ...entry.tests]);
+  }
+  const changedSources = changed.filter(file => !isCollectedTestFile(file));
+  const selected = changedSources.length ? selectTargetedTests({
+    files: [...candidate.baseFiles], changed: changedSources, read: candidate.baseText, readMany: candidate.baseBlobs,
+    transitive: true, aliases: rules.workspaceAliases, importers: Object.fromEntries(graph),
+  }) : [];
+  const runs = Array.isArray(evidence?.testRuns) ? evidence.testRuns : [];
+  const ran = new Set(runs.filter(run => run?.commit === testedCommit && passedOrMainPreexisting(run)).map(run => run.path));
+  const problems = repositoryInstructionProblems(repositoryInstructions, evidence, instructionText);
+  for (const { test, reasons } of selected) {
+    if (!ran.has(test)) problems.push(`${test}: missing passing importer or source-reader run on ${testedCommit} (${reasons.join(", ")})`);
+  }
+  return { repositoryInstructions, problems };
+}
+
+/** Bind the private evidence to the outgoing tree, including a commit that only records evidence. */
+export function publishedChangeEvidenceProblems(worktree, base, head, changed, evidence) {
+  const current = committedSourceIdentity(worktree, head);
+  const binding = authenticatedSourceCarry(worktree, evidence?.source, current, head);
+  return [
+    ...sessionChangeEvidence({ worktree, base, head, changed, evidence, testedCommit: binding.testedCommit }).problems,
+    ...binding.problems,
+  ];
 }
 
 /** Authenticate the same clean ancestor/equal-tree carry for inventory and PR comment. */

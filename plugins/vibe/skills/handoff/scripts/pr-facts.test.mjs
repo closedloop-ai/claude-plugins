@@ -23,6 +23,7 @@ import { sessionPlanEvidencePaths } from "../../vibe/scripts/session-plan.mjs";
 import { readSessionRecord, writeSessionRecord } from "../../../lib/vibe/scripts/session-record.mjs";
 import { sessionChangeLog } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { SETTLED_BY_ORCHESTRATOR } from "./settlement-test-fixture.mjs";
+import { pullRequestChangeProblems } from "../../vibe/scripts/pr-preflight.mjs";
 
 // The repository the ClosedLoop provider serves, whose areas these cases name.
 const AREAS = repositoryAreas(PROVIDER_BINDING);
@@ -31,6 +32,67 @@ const { sourceIdentity, committedSourceIdentity } = await vibeCore("lib/vibe/scr
 // The PR evidence rules of the repository the ClosedLoop provider serves.
 // In-process checks resolve the session's binding through this conversation, bound like the repository they model.
 bindProviderInProcess(after);
+
+test("the PR check names missed transitive tests and requires the parent collector rule answer", t => {
+  const { root, home, cleanup } = makeHome("vibe-collector-evidence-");
+  t.after(cleanup);
+  const worktree = path.join(root, "checkout");
+  const collector = "apps/desktop/src/main/collectors";
+  const scanner = `${collector}/parsing/subagent-scanner.ts`;
+  const instruction = "apps/desktop/AGENTS.md";
+  const owner = `${collector}/AGENTS.md`;
+  const revision = `${collector}/engine/data-revision.ts`;
+  const history = "docs/desktop-data-revision-history.md";
+  const quote = "Bump when parser/import semantics should re-derive already-imported sessions";
+  const tests = ["golden", "import-session", "utility-worker", "graph-only", "path-reader"]
+    .map(name => `apps/desktop/test/${name}.test.ts`);
+  makeCheckout({ root, home, checkout: worktree, files: {
+    [instruction]: `# Revision constants\n- ${quote}.\n`,
+    [owner]: "# Collector invariants\n- Keep imports idempotent.\n",
+    [scanner]: "export const result = 'before';\n",
+    [revision]: "export const DATA_REVISION = 1;\n",
+    [history]: "# History\n",
+    [`${collector}/pipeline/parse.ts`]: "export * from '../parsing/subagent-scanner.js';\n",
+    [`${collector}/engine/import.ts`]: "export * from '../pipeline/parse.js';\n",
+    [tests[0]]: "import '../src/main/collectors/parsing/subagent-scanner.js';\n",
+    [tests[1]]: "import '../src/main/collectors/engine/import.js';\n",
+    [tests[2]]: "import '../src/main/collectors/pipeline/parse.js';\n",
+    [tests[3]]: "export {};\n",
+    [tests[4]]: "readFileSync('../src/main/collectors/parsing/subagent-scanner.ts');\n",
+  } });
+  writeSessionRecord(worktree, { status: "active", provider: PROVIDER_BINDING });
+  const commit = () => {
+    git(worktree, ["add", "-A"], home);
+    git(worktree, ["commit", "-qm", "fix"], home);
+    return git(worktree, ["rev-parse", "HEAD"], home);
+  };
+  const base = git(worktree, ["rev-parse", "HEAD"], home);
+  writeFileSync(path.join(worktree, scanner), "export const result = 'fixed';\n");
+  let head = commit();
+  const testSelection = [{ file: scanner, selector: "code_tests_for_changes", tests: [tests[0], tests[3]] }];
+  const reviews = [{ paths: [scanner], instruction: owner, reason: "Existing import keys and ordering are unchanged" }];
+  const evidence = (paths, answers = [], repositoryInstructionReviews = reviews) => {
+    writeFileSync(path.join(worktree, ".git/vibe-pr-evidence.json"), JSON.stringify({
+      source: committedSourceIdentity(worktree, head), testSelection, repositoryInstructionReviews, repositoryRuleAnswers: answers,
+      testRuns: paths.map(file => ({ path: file, command: "node --test", commit: head, status: "passed" })),
+    }));
+    return pullRequestChangeProblems(worktree, base, head);
+  };
+  const missed = evidence([tests[0]]);
+  for (const testFile of tests.slice(1)) assert.ok(missed.some(problem => problem.startsWith(testFile)), testFile);
+  assert.ok(missed.some(problem => problem.includes(`answer collector data revision at ${instruction}:2`)));
+  const answer = { paths: [scanner], instruction, line: 2, quote, status: "done", evidence: "Revision and history changed" };
+  assert.ok(evidence(tests, [answer]).some(problem => problem.includes("answer collector data revision")));
+  writeFileSync(path.join(worktree, revision), "export const DATA_REVISION = 2;\n");
+  writeFileSync(path.join(worktree, history), "# History\n- Revision 2 reprocesses tool results.\n");
+  head = commit();
+  const additionalReviews = [
+    ...reviews,
+    { paths: [revision], instruction: owner, reason: "Revision increment leaves import identity and ordering intact" },
+  ];
+  assert.deepEqual(evidence(tests, [{ ...answer, paths: [scanner, revision] }], additionalReviews), []);
+});
+
 test('a path-filtered pull_request workflow needs a receipt for every step of its jobs on the tested commit: a passing run, or a reasoned not-run row for a step that cannot run locally as written', () => {
   const commit = 'c'.repeat(40);
   const pass = (command, at = commit) => ({ lane: 'l', command, status: 'passed', commit: at });

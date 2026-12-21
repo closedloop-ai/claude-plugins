@@ -4,6 +4,13 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe draft (ISS-16226)
+
+#### Fixed
+
+- Check PR evidence for transitive test importers and source readers missed by a targeted run.
+- Surface the owning instruction chain and require a cited answer to path-matched rules, including the collector data revision rule.
+
 ### vibe v1.1.219
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.219 is about 31 words longer than v1.1.218. The count excludes the generated edition.

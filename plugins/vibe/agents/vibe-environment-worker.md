@@ -70,14 +70,14 @@ request opens from.
    `git -C "<wt>" status --porcelain` must list nothing except `localFixes`
    paths and the files the commit script always leaves out; anything else
    returns `NEEDS_COMMIT`.
-2. Push the current commit to the session's branch through the repo's
-   normal pre-push checks:
+2. Before a review-fix push, run
+   `node ../skills/vibe/scripts/pr-preflight.mjs --check-change-evidence --worktree <wt> --base <fetched-pr-base-sha>`.
+   Return `NEEDS_CHANGE` with any findings. Otherwise push through repository checks:
 <!-- generic: handover-2 -->
    `git -C "<wt>" push -u origin HEAD:refs/heads/<branch>`. Never
    `--no-verify`, a variable that skips the repository's checks, or a force
    push. Let a slow hook finish.
-3. Return `DONE` with the SHA. When the checks refuse the push, push nothing
-   else and return `BLOCKED` with the failing check's first line.
+3. Return `DONE` with the SHA or `BLOCKED` with the first failure.
 <!-- end generic: handover-2 -->
 > Provider `tickets` (block `handover-2` of `agents/vibe-environment-worker.md`)
 ## Pull-request mode
@@ -118,9 +118,8 @@ and the check results.
    nothing and return `BLOCKED`: run the repository's visual QA skill first. A
    gate that fails on `blocking.prBody` or `blocking.prEvidence` creates
    nothing and returns `NEEDS_CHANGE` with those problems; any other failed
-   gate is `BLOCKED`. Neither is a reason to bypass the hook. Create it with
-   `gh pr create --base <the repository's default branch> --head <branch> --title "<title>" --body-file <file>`
-   in a GitHub worktree.
+   gate is `BLOCKED`. Create it with
+   `node ../skills/vibe/scripts/env-ctl.mjs pr --worktree <wt> --branch <branch> --commit <pushed-sha> --title "<title>" --body-file <file>`.
    `<file>` is the one body file the gate checked (handoff's, or
    `pr-body-<session slug>.md` written once in the session's private git
    directory); `env-ctl pr` refuses a copy. Rerun the gate after any edit. Read the file back right before the publication
