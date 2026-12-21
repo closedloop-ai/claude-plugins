@@ -35,7 +35,6 @@ import { comparisonStoryReader, STORY_MODULE } from "../lib/vibe/scripts/validat
 import { bitbucketCiDefinition, pipelineEvidenceProblem } from "../lib/vibe/scripts/bitbucket-ci.mjs";
 import { gatePath } from "../lib/handoff/scripts/handoff-gate-check.mjs";
 import { expectationRulings, mergeExpectationProblem } from "../lib/handoff/scripts/test-expectation-evidence.mjs";
-import { isProviderBroken } from "../lib/vibe/scripts/provider.mjs";
 import { fleetWriterRegistrations } from "../lib/vibe/scripts/capture-ledger.mjs";
 import { checkoutCodeHost } from "../lib/vibe/scripts/code-host.mjs";
 import { githubRepository } from "../lib/vibe/scripts/github-remote.mjs";
