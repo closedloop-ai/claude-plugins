@@ -4,6 +4,29 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.223
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.223 is about 20 words shorter than v1.1.222. The count excludes the generated edition.
+
+#### Fixed
+
+- Report startable assigned tickets when the fleet has verified idle capacity. Refresh tracker scope and blockers independently of priority, and apply cited holds and exclusions to exact tickets.
+- Explain and record assignments that bypass higher-ranked unstaffed work. Accept full Markdown ruling citations.
+- Lead status reports with observed ticket progress and save the next checkpoint after the report is written.
+- Report parked decisions by exact pull request and generate the program attention page.
+- Record per-attempt measurement budgets, verdicts, and replans, and show budget findings in the fleet watcher.
+
+### vibe v1.1.222
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.222 is about 52 words longer than v1.1.221. The count excludes the generated edition.
+
+#### Fixed
+
+- Keep cloud admission waits, capacity retries, and provider calls outside the shared routine ledger lock. Preserve standing-routine waits and recovery after a ledger write fails.
+- Report the lock holder and elapsed time, include run IDs when the pool is full, and alert in the watcher after a three-minute lock hold. Default to eight reusable routines.
+- Give removal sweeps priority for short ledger updates so queued removals can free slots during validation retries. Migrate the ledger on the first write so older launchers refuse a schema that uses slot claims.
+- Verify that a sweep already waiting for the ledger gets its turn before a later validation.
+
 ### vibe v1.1.221
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.221 is about 13 words shorter than v1.1.220. The count excludes the generated edition.
