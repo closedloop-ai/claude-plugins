@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { parseValidationResult, validateValidationRequest, validationBrief, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
-import { outcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-outcome-instruction.mjs";
+import { outcomeInstruction, outcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-outcome-instruction.mjs";
 import { hostOutcomeSpec, runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { cloudRecipe } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-recipes.mjs";
 import { resolveCloudE2ELane } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-e2e.mjs";
@@ -888,4 +888,36 @@ test("ISS-14476 a managed host plan carries the shipped reporter, and the brief 
     assert.doesNotMatch(brief, /Install the shipped machine reporter|vibe-outcomes-[a-f0-9]{16}\/cloud-outcome-writer\.mjs/, "the agent installs and runs no reporter");
     assert.match(brief, /The managed runner runs the shipped reporter itself after its lanes[.,].*Do not run a reporter yourself/);
   }
+});
+
+function desktopMutationRequest(t) {
+  const f = fixture(t);
+  const request = f.request(desktop);
+  const title = "opens the shelf";
+  writeFileSync(path.join(request.worktree, desktopPath), `test(${JSON.stringify(title)}, () => {});\n`);
+  git(request.worktree, ["commit", "-am", "add selected fixture case"], f.home);
+  const commit = git(request.worktree, ["rev-parse", "HEAD"], f.home);
+  const tree = git(request.worktree, ["rev-parse", "HEAD^{tree}"], f.home);
+  return { ...request, repository: "example/pottery", commit, maxWallMs: 3_500_000,
+    runtimeTool: webHost.tool,
+    lanes: [{ name: "desktop-case", command: desktop, expectedMinutes: 50,
+      mutationProof: { binding: { sessionId: "fixture-lead", head: commit, tree },
+        case: { path: desktopPath, case: title, command: desktop, timeoutSeconds: 1100 } } }] };
+}
+
+test("the Desktop brief publishes from the second of two budgeted tool calls", (t) => {
+  const request = desktopMutationRequest(t);
+  const { lanes } = validationLanes(request);
+  assert.deepEqual(lanes.map(lane => lane.desktopMutationBudget), [[1900, 1100]]);
+  const compact = { install: "node setup.mjs", reporter: 'node report.mjs "$d"' };
+  const brief = outcomeInstruction(request, lanes, "a".repeat(64), null, compact, false, undefined, true);
+  assert.match(brief, /separate Bash tool calls.*Wait for the mutant call to finish.*second call publishes/);
+  assert.deepEqual(brief.split("\n").filter(line => line.startsWith("node report.mjs ")).map(line => line.split(" ").at(-1)),
+    ["mutant", "restored"]);
+});
+
+test("a Desktop mutation whose executions fill the request wall time is refused", (t) => {
+  const request = desktopMutationRequest(t);
+  assert.throws(() => validationLanes({ ...request, maxWallMs: 3_000_000 }),
+    /Desktop mutation declares 3000 seconds; the request wall time is 3000 seconds.*launch and publish/);
 });

@@ -1412,6 +1412,80 @@ test("a second Git source requires a verified checkout on the same pin and is de
     [repository, secondary].map(name => ({ git_repository: { url: `https://github.com/${name}` } })));
 });
 
+test("the mutation tool needs its exact fresh commit and ref even if the repository was checked out", async (t) => {
+  const { confirmCloudEnvironment, recordCloudRepository, requireCloudRepository } = await import("./cloud-validation-environment.mjs");
+  const home = fixtureHome(t);
+  const repo = "example/toolbox";
+  const env = { id: "env_01ToolEvidenceFixture" };
+  const pin = { environmentId: env.id, accountUuid: "12345678-1234-4234-8234-123456789012",
+    organizationUuid: "87654321-4321-4321-8321-210987654321" };
+  const tool = { commit: "a".repeat(40), ref: "refs/heads/main" };
+  const now = Date.now();
+  const options = { home, pin, env, account: pin, tool, now };
+  assert.equal(confirmCloudEnvironment({ home, pin, environmentId: env.id, tool, sessionId: "tool-measurement",
+    completed: true, now, outcome: { name: "cloud-capabilities", exitCode: 0,
+      stdoutTail: "CLOUD_HOST_RUNTIME " + JSON.stringify({ commit: tool.commit,
+        checks: { workspace: true, nonRoot: true, ports: true, chromium: true, gitUtc: true } }) } }), true);
+  assert.doesNotThrow(() => requireCloudRepository(repo, options));
+  recordCloudRepository(options, { repository: repo,
+    provenance: { remote: "true", commit: tool.commit, gitTree: "b".repeat(40) } },
+  { ...pin, environment: env, commit: tool.commit, sessionId: "repository-checkout", status: "completed",
+    startedAt: new Date(now + 60_000).toISOString() });
+  const missing = { code: "CLOUD_GIT_ACCESS_UNAVAILABLE", message: /example\/toolbox/ };
+  const later = now + 60_000;
+  assert.doesNotThrow(() => requireCloudRepository(repo, { ...options, tool: undefined, now: later }));
+  assert.throws(() => requireCloudRepository(repo, { ...options, now: later, tool: { ...tool, commit: "c".repeat(40) } }), missing);
+  assert.throws(() => requireCloudRepository(repo, { ...options, now: later, tool: { ...tool, ref: "refs/heads/other" } }), missing);
+  assert.throws(() => requireCloudRepository(repo, { ...options, now: now + 8 * 60 * 60_000 + 1 }), missing);
+});
+
+test("validation gates a mutation setup fetch on pinned tool access", async (t) => {
+  const { confirmCloudEnvironment } = await import("./cloud-validation-environment.mjs");
+  const f = makeHome("app-mutation-source-");
+  t.after(f.cleanup);
+  const repository = "example/pottery";
+  const { checkout: worktree } = makeCheckout({ ...f, checkout: path.join(f.root, "application"),
+    remoteUrl: `https://github.com/${repository}.git` });
+  const commit = git(worktree, ["rev-parse", "HEAD"], f.home);
+  const tree = git(worktree, ["rev-parse", "HEAD^{tree}"], f.home);
+  const command = "node --test widget.test.mjs";
+  const runtimeTool = { commit: "a".repeat(40), ref: "refs/heads/main" };
+  const request = { ...validationRequest(worktree), repository, runtimeTool, commit, branch: "main",
+    lanes: [{ name: "mutation", command,
+      mutationProof: { binding: { sessionId: "proof-session", head: commit, tree }, case: { command } } }] };
+  assert.deepEqual(validationLanes(request).lanes[0].mutationSetup, runtimeTool);
+  const account = { accountUuid: "12345678-1234-4234-8234-123456789012",
+    organizationUuid: "87654321-4321-4321-8321-210987654321" };
+  const environmentId = request.claudeEnvironment;
+  const pin = { ...account, environmentId };
+  await recordEnvironmentPin({ home: f.home, ...pin });
+  const calls = [];
+  const sources = [];
+  const service = routineService({ onCreate: data => sources.push(data.body.job_config.ccr.session_context.sources) });
+  const reachedProvider = Object.assign(new Error("recorded the fixture dispatch"), { status: 400 });
+  const options = { home: f.home, currentAccount: () => account, executor: NO_EXECUTOR,
+    stderr() {}, toolInspector: (_worktree, _tool, inspect) => inspect(file => {
+      const relative = file.endsWith("/provider/provider.json")
+        ? "../../../../vibe-closedloop/provider/provider.json" : "./" + path.basename(file);
+      return readFileSync(new URL(relative, import.meta.url), "utf8");
+    }),
+    remote(action, ...args) {
+      calls.push(action);
+      if (action === "run") throw reachedProvider;
+      return service.remote(action, ...args);
+    } };
+  await assert.rejects(validateCommit(request, options),
+    { code: "CLOUD_GIT_ACCESS_UNAVAILABLE", message: /no verified Claude cloud checkout/ });
+  assert.ok(!calls.some(action => ["create", "update", "run"].includes(action)));
+  assert.equal(confirmCloudEnvironment({ home: f.home, pin, environmentId, tool: runtimeTool, sessionId: "tool-measurement",
+    completed: true, outcome: { name: "cloud-capabilities", exitCode: 0,
+      stdoutTail: "CLOUD_HOST_RUNTIME " + JSON.stringify({ commit: runtimeTool.commit,
+        checks: { workspace: true, nonRoot: true, ports: true, chromium: true, gitUtc: true } }) } }), true);
+  await assert.rejects(validateCommit(request, options), /recorded the fixture dispatch/);
+  assert.deepEqual(sources.at(-1).map(source => source.git_repository.url),
+    [`https://github.com/${repository}`, TOOL_REPO.replace(/\.git$/, "")]);
+});
+
 test('AC-2 (ISS-13998): repeated dispatch and validate runs reuse one standing routine instead of creating one each', async (t) => {
   const worktree = checkout(t);
   const home = homeOf(worktree);

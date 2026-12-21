@@ -454,7 +454,8 @@ this preparation before independent review.
 
 ## 6. Independent integrated review
 
-Review needs a flag-keys record. `lib/handoff/scripts/proof-receipts.mjs check` reads body, ticket and runs.
+Reviewer launches refuse a session with no flag-keys record; the handoff gate
+checks the proof receipts (vibe's `lib/handoff/scripts/proof-receipts.mjs check` with the body, live ticket and runs).
 In proof worktrees, record with `value`, bundle with `export-evidence`, and apply with `import-evidence` on the lead.
 
 <!-- generic: alignment -->

@@ -75,11 +75,12 @@ export function requireCloudRepository(repository, { home, pin, env, account, to
       const proof = readProof(home, proofPath(home, pin), now);
       if (proof?.checks?.workspace && now - proof.at <= PROOF_MAX_MS &&
           proof.tool.commit === tool.commit && proof.tool.ref === tool.ref) return;
+    } else {
+      let prior;
+      try { prior = regularJson(repositoryProofPath(home, pin, repository)); } catch { /* No verified checkout. */ }
+      if (prior?.sessionId && prior.repository === repository && Number.isFinite(prior.at) &&
+          now >= prior.at && now - prior.at <= PROOF_MAX_MS) return;
     }
-    let prior;
-    try { prior = regularJson(repositoryProofPath(home, pin, repository)); } catch { /* No verified checkout. */ }
-    if (prior?.sessionId && prior.repository === repository && Number.isFinite(prior.at) &&
-        now >= prior.at && now - prior.at <= PROOF_MAX_MS) return;
   }
   const error = new Error(`CLOUD_GIT_ACCESS_UNAVAILABLE: no verified Claude cloud checkout of ${repository} in the pinned environment. Validate that repository directly on the same pin before requesting a second-repository fetch.`);
   error.code = "CLOUD_GIT_ACCESS_UNAVAILABLE";

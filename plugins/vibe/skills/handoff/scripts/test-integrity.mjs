@@ -696,7 +696,7 @@ function verifiedDesktopWidthMutation(receipt, proof) {
 }
 
 /** Structural problems in the verifier's optional test-integrity proof list. */
-export function testIntegrityProofShapeProblems(evidence, receiptDir, readSource) {
+export function testIntegrityProofShapeProblems(evidence, receiptDir, readCurrent, readRecorded = (_proof) => readCurrent) {
   if (evidence?.testIntegrityProofs === undefined) return [];
   if (!Array.isArray(evidence.testIntegrityProofs)) return ["testIntegrityProofs must be an array"];
   const problems = [];
@@ -717,6 +717,7 @@ export function testIntegrityProofShapeProblems(evidence, receiptDir, readSource
       problems.push(`${label} responsive proof needs viewportSource: "registered" and desktopWidthMutation`);
     }
     if (assertionProof) {
+      const readSource = readRecorded(proof);
       const receipt = rawProofReceipt(proof, receiptDir, pathSafe ? readSource : undefined);
       problems.push(...receipt.problems);
       if (!text(proof.assertionLine)) problems.push(`${label} assertion proof needs assertionLine`);
@@ -783,7 +784,18 @@ export function valueProofStillHolds(worktree, before, after, test, target) {
 export function testIntegrityProblems(evidence, files, read, commit, receiptDir, readCandidates = read, worktree) {
   const candidates = testIntegrityCandidates(files, readCandidates);
   if (candidates.length === 0) return [];
-  const problems = [...testIntegrityProofShapeProblems(evidence, receiptDir, read)];
+  // Verify the raw runner output against the bytes that actually ran. Check
+  // the current dependency closure separately, so a stale receipt stays
+  // distinguishable from one whose evidence was invalid when recorded.
+  const readRecorded = proof => worktree && proof?.class === "value" &&
+    SHA.test(proof.commit ?? "") && proof.commit !== commit ? file => {
+      if (!safeProofPath(file)) return null;
+      try {
+        return execFileSync("git", ["-C", worktree, "show", `${proof.commit}:${file}`],
+          { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+      } catch { return null; }
+    } : read;
+  const problems = [...testIntegrityProofShapeProblems(evidence, receiptDir, read, readRecorded)];
   const proofs = Array.isArray(evidence?.testIntegrityProofs) ? evidence.testIntegrityProofs : [];
   if (!Array.isArray(evidence?.testIntegrityProofs)) {
     problems.push("changed responsive, absence, card-layout, or value tests need testIntegrityProofs failing-mutation evidence");
@@ -811,7 +823,7 @@ export function testIntegrityProblems(evidence, files, read, commit, receiptDir,
       problems.push(`${item.id}: proof viewportSetup must match the assertion's parsed setup statement`);
     }
     if (commit && proof.commit !== commit) {
-      const raw = worktree && item.kind === "value" ? rawProofReceipt(proof, receiptDir, read) : null;
+      const raw = worktree && item.kind === "value" ? rawProofReceipt(proof, receiptDir, readRecorded(proof)) : null;
       if (!raw?.target || !valueProofStillHolds(worktree, proof.commit, commit, proof.path, raw.target)) {
         problems.push(`${item.id}: stale proof covers ${proof.commit ?? "no commit"}, not ${commit}`);
       }

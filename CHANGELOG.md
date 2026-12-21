@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.215
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.215 is about 8 words shorter than v1.1.213. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.215 is about 31 words longer than v1.1.213. The count excludes the generated edition.
 
 #### Changed
 
@@ -16,9 +16,10 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.215 is abou
 
 - Keep cloud batch Git trust scoped to the checkout and the lane user's staged release mirror.
 - Use pinned Claude checkout evidence for secondary Git sources and recover acknowledged batch launches whose receipts were interrupted.
-- Load verified cloud tools and stage lane plans with direct Node commands, name filesystem failures, and retain bounded, redacted first errors from web cases that finished before the lane timed out.
+- Load verified cloud tools and stage lane plans with direct Node commands, name filesystem failures, report empty pytest collections as not run, and retain bounded, redacted first errors from web cases even when a single diagnostic exceeds the stream limit.
 - Budget Desktop mutation proofs from the declared selection time and run the two executions in separate calls when they exceed one call's budget.
 - Use the runtime test title for integrity findings within a case.
+- Verify value receipts against their recorded source before reporting exactly which receipts are stale at the current head.
 
 ### vibe v1.1.213
 

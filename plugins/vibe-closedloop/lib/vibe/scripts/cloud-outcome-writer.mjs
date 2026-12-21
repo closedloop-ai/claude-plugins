@@ -171,7 +171,9 @@ export function reportedTestCounts(line) {
   const vitest = /^Tests\s+(.*)$/.exec(text);
   const pytest = /^=+\s+(.+?)\s+=+$/.exec(text);
   const playwright = /^\d+ (?:passed|failed|skipped|did not run|flaky)(?:\s|$)/.test(text);
-  if (/^(?:no tests ran in |no tests collected\b)/i.test(text)) return { passed: 0, failed: 0, skipped: 0 };
+  if (/^(?:no tests ran|no tests collected)\b/i.test(pytest?.[1] ?? text)) {
+    return { passed: 0, failed: 0, skipped: 0 };
+  }
   if (!vitest && !pytest && !playwright) return null;
   const summary = vitest?.[1] ?? pytest?.[1] ?? text;
   const counts = { passed: 0, failed: 0, skipped: 0 };
@@ -181,6 +183,38 @@ export function reportedTestCounts(line) {
     counts[status === "flaky" ? "passed" : status === "did not run" || status === "deselected" ? "skipped" : status] += Number(count);
   }
   return found ? counts : null;
+}
+
+const STRUCTURED_LINE_BYTES = 64 * 1024;
+function jsonStringEnd(source, start) {
+  const token = /[^"\\\x00-\x1f]+|\\(?:["\\/bfnrt]|u[\da-fA-F]{4})/y;
+  let end = start;
+  token.lastIndex = start;
+  while (token.test(source)) end = token.lastIndex;
+  return end;
+}
+
+/** Recover the case and the complete portion of the first error from an oversized reporter row. */
+function clippedPlaywrightEvent(source, secrets) {
+  const prefix = PLAYWRIGHT_FAILURE + '{"title":"';
+  if (!source.startsWith(prefix)) return null;
+  const titleEnd = jsonStringEnd(source, prefix.length);
+  const separator = '","error":"';
+  if (!source.startsWith(separator, titleEnd)) return null;
+  const errorStart = titleEnd + separator.length;
+  const errorEnd = jsonStringEnd(source, errorStart);
+  const error = JSON.parse('"' + source.slice(errorStart, errorEnd) + '"');
+  // The final token might have been cut inside a URL or a known secret. Keep enough
+  // lookahead for literal secrets before emitting any prefix of the redacted error.
+  let safeEnd = error.length;
+  while (safeEnd && !/\s/.test(error[safeEnd - 1])) safeEnd--;
+  const longestSecret = secrets.reduce((max, secret) => Math.max(max, secret.length), 0);
+  const safe = safeEnd <= longestSecret ? "" :
+    boundedDiagnostic(error.slice(0, safeEnd), secrets, safeEnd - longestSecret);
+  return {
+    title: JSON.parse('"' + source.slice(prefix.length, titleEnd) + '"'),
+    error: safe || "[first error exceeded the diagnostic limit]",
+  };
 }
 
 function checkedStream(file, probe, commit, frozenLane, secrets = null, countTests = false) {
@@ -205,8 +239,10 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null, countTes
       }
     }
     if (secrets) {
-      const source = discard ? "[output line exceeded the diagnostic limit]" : Buffer.from(final, "latin1").toString("utf8");
-      const event = source.startsWith(PLAYWRIGHT_FAILURE) ? jsonValueAt(source, PLAYWRIGHT_FAILURE.length) : null;
+      const source = discard && !final ? "[output line exceeded the diagnostic limit]" : Buffer.from(final, "latin1").toString("utf8");
+      const event = !source.startsWith(PLAYWRIGHT_FAILURE) ? null : discard
+        ? clippedPlaywrightEvent(source, secrets)
+        : jsonValueAt(source, PLAYWRIGHT_FAILURE.length);
       const eventFields = event && typeof event.title === "string" && typeof event.error === "string"
         ? Object.fromEntries(["title", "error"].map(key => [key, boundedDiagnostic(event[key], secrets, 64 * 1024)]))
         : null;
@@ -270,9 +306,10 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null, countTes
             // A structured reporter error can include the assertion's full diff. Decode and redact it
             // before truncating its fields, while keeping a fixed bound on retained raw output.
             const structured = secrets && (line || part).startsWith(PLAYWRIGHT_FAILURE);
-            if (line.length + part.length > (structured ? 64 * 1024 : 4096)) {
+            const limit = structured ? STRUCTURED_LINE_BYTES : 4096;
+            if (line.length + part.length > limit) {
               discard = true;
-              line = "";
+              line = structured ? line + part.slice(0, limit - line.length) : "";
             } else line += part;
           }
         }
