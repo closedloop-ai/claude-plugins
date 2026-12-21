@@ -49,10 +49,7 @@ REMOTE_MAX_LOAD_PER_CORE=1.5
 REMOTE_MAX_DOCKER_VM_MEMORY_PERCENT=75       # defaults to the local threshold
 ```
 
-Heavy and medium slots queue on macOS memory pressure at warning or higher,
-or when Docker VM resident plus compressed memory exceeds the operator's
-threshold. Missing readings are advisory. Only the operator sets
-`FLEET_FORCE_HERE=1` and `FLEET_FORCE_REASON` per command, and only for CPU.
+Heavy and medium slots wait on macOS memory pressure, low free memory or excess Docker VM footprint. Refusals report resident memory. A standing ruling “Docker cleanup on remote: restart allowed.” (or “local”) identifies who can restart Docker. CPU overrides require operator-set `FLEET_FORCE_HERE=1` and `FLEET_FORCE_REASON`.
 
 Fleet setup derives state directories per program. `fleet.sh` reads these settings when launching. Configure both worker IDs for programs with delegating leads. Unset IDs produce a brief advisory. Compare `MOVE_AT_PERCENT` with `codex-usage`.
 

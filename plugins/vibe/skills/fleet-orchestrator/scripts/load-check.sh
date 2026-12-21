@@ -7,7 +7,7 @@ set -euo pipefail
 
 check_memory() {
   local pressure free_percent ram processes vm share max_share pid executable pid_count=0
-  local pids=()
+  local pids=() vm_pids=() refused=0
   if [ "$(uname -s)" != Darwin ]; then
     echo "load-check: host memory pressure and Docker VM memory readings unavailable on $(hostname)" >&2
     return 0
@@ -20,13 +20,13 @@ check_memory() {
         echo "load-check: host free-memory reading unavailable on $(hostname)" >&2
       elif [ "$free_percent" -lt 10 ]; then
         echo "load-check: host free memory is ${free_percent}% on $(hostname), below 10%; queueing this check until memory is available" >&2
-        return 4
+        refused=4
       fi ;;
     2|4)
       local level=warning
       [ "$pressure" = 2 ] || level=critical
       echo "load-check: host memory pressure is $level on $(hostname); queueing this check until pressure subsides" >&2
-      return 4 ;;
+      refused=4 ;;
     *) echo "load-check: host memory pressure reading unavailable on $(hostname)" >&2 ;;
   esac
 
@@ -42,8 +42,13 @@ check_memory() {
         *) continue ;;
       esac
       pids+=(-pid "$pid")
+      vm_pids+=("$pid")
       pid_count=$((pid_count + 1))
     done <<<"$processes"
+  fi
+  if [ "$refused" -eq 4 ]; then
+    report_docker_restart ${vm_pids[@]+"${vm_pids[@]}"}
+    return 4
   fi
   ram=$(sysctl -n hw.memsize 2>/dev/null) || ram=
   if [ "$pid_count" -eq 0 ] || ! [[ "$ram" =~ ^[1-9][0-9]*$ ]] ||
@@ -80,10 +85,36 @@ check_memory() {
   }
   if [ -n "$share" ]; then
     echo "load-check: Docker VM footprint is ${share}% of host RAM on $(hostname), over ${max_share}%; queueing this check until memory is available" >&2
+    report_docker_restart "${vm_pids[@]}"
     return 4
   fi
 }
 
+# RSS is resident KiB. The admission threshold still uses footprint; compressed memory is not added to either.
+report_docker_restart() {
+  [ "$#" -gt 0 ] || { echo "load-check: Docker VM resident memory unavailable" >&2; return 0; }
+  local pid rss total=0 valid=1
+  for pid in "$@"; do
+    rss=$(LC_ALL=C ps -p "$pid" -o rss= 2>/dev/null) || rss=
+    if [[ "$rss" =~ ^[[:space:]]*([0-9]+)[[:space:]]*$ ]]; then
+      total=$((total + 10#${BASH_REMATCH[1]}))
+    else valid=0; fi
+  done
+  if [ "$valid" = 1 ]; then
+    LC_ALL=C awk -v kb="$total" 'BEGIN { printf "load-check: Docker VM resident memory is %.2f GiB (%d KiB)\n", kb / 1048576, kb }' >&2
+  else echo "load-check: Docker VM resident memory unavailable" >&2; fi
+  if [ "$restart" = allowed ]; then
+    echo "load-check: the standing cleanup ruling allows restarting Docker here to release its VM memory" >&2
+  else echo "load-check: restarting Docker to release its VM memory needs the operator" >&2; fi
+}
+
+restart=operator
+restart_args=()
+if [ "${1:-}" = --docker-restart-allowed ]; then
+  restart=allowed
+  restart_args=(--docker-restart-allowed)
+  shift
+fi
 if [ "${1:-}" = --wait-seconds ]; then
   [ "$#" -eq 2 ] && [[ "$2" =~ ^[1-9][0-9]*$ ]] || exit 2
   deadline=$((SECONDS + $2))
@@ -91,7 +122,7 @@ if [ "${1:-}" = --wait-seconds ]; then
   [[ "$cadence" =~ ^[1-9][0-9]*$ ]] || cadence=20
   while :; do
     reason=0
-    bash "$0" || reason=$?
+    bash "$0" ${restart_args[@]+"${restart_args[@]}"} || reason=$?
     [ "$reason" -eq 4 ] || exit "$reason"
     left=$((deadline - SECONDS))
     [ "$left" -gt 0 ] || exit 4
