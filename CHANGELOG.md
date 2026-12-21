@@ -15,6 +15,13 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.225 is abou
 - Retain cloud dispatch diagnostics and let repositories pin their Codex cloud environment.
 - Use writable Git storage for Codex validation, preserve readable host plans, and report when the assigned environment is still starting.
 
+### vibe-closedloop-provider v1.0.37
+
+#### Fixed
+
+- Surface the collector data revision rule and its required companion files before publication.
+- Require the pull request creation gate and recheck evidence before publishing review fixes.
+
 ### vibe v1.1.222
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.222 is about 52 words longer than v1.1.221. The count excludes the generated edition.
