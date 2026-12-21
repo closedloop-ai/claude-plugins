@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.222
 
+Across all plugin Markdown, including eval prompts and graders, v1.1.222 is about 52 words longer than v1.1.221. The count excludes the generated edition.
+
 #### Fixed
 
 - Keep cloud admission waits, capacity retries, and provider calls outside the shared routine ledger lock. Preserve standing-routine waits and recovery after a ledger write fails.
