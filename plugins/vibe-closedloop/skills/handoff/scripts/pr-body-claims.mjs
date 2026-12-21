@@ -8,6 +8,8 @@ const CI_CLAIM = /\b(?:CI\s+(?:covers?|runs?)|covered\s+by\s+CI)\b/i;
 const CI_NEGATION = /\b(?:no\s+CI\s+runs?|CI\s+(?:does\s+not|doesn't|will\s+not|won't)\s+run|not\s+covered\s+by\s+CI)\b/i;
 const OTHER_TEST_FAMILY = /\b(?:unit|integration|contract|component|storybook|lint|typecheck|build|api)\s+(?:tests?|checks?|suites?|lanes?)\b/i;
 const E2E_TERM = /e2e|e-2-e|end.to.end/i;
+// A prose lane name may be punctuated. Filename extensions and path or slug separators are part of the token.
+export const E2E_PROSE_TERM = /(?<![\w/\\.-])(?:e2e|e-2-e|end[- ]to[- ]end)(?![\w/\\-]|\.[\w])/i;
 const PENDING_HOST = /\b(?:web|browser|desktop|electron)\b/i;
 const UNRESOLVED_PRONOUN = /\b(?:it|them|these|those)\b/i;
 const UNIVERSAL = /\b(?:every|all|each)\b/i;
@@ -58,11 +60,12 @@ export function prBodyClaimProblems(body, runs, tree = null) {
       problems.push("body line " + (index + 1) + ": says all tests passed with a failed test receipt on the same source");
     }
     if (!pending.size) continue;
-    const lineHosts = laneKinds(line, [...pending]);
-    for (const clause of line.split(/[,;.!?]\s*|\s+\b(?:but|while|and)\s+(?=(?:no\s+)?CI\b)/i)) {
+    const prose = line.replace(/(?<![\w/.-])[\w./-]+\.(?:[cm]?[jt]sx?|py|sh)\b/g, "");
+    const lineHosts = laneKinds(prose, [...pending]);
+    for (const clause of prose.split(/[,;]\s*|[.!?](?=\s|$)\s*|\s+\b(?:but|while|and)\s+(?=(?:no\s+)?CI\b)/i)) {
       if (!CI_CLAIM.test(clause) || CI_NEGATION.test(clause)) continue;
-      if (!E2E_TERM.test(clause) && OTHER_TEST_FAMILY.test(clause)) continue;
-      if (![E2E_TERM, PENDING_HOST, UNRESOLVED_PRONOUN].some((signal) => signal.test(clause))) continue;
+      if (!E2E_PROSE_TERM.test(clause) && OTHER_TEST_FAMILY.test(clause)) continue;
+      if (![E2E_PROSE_TERM, PENDING_HOST, UNRESOLVED_PRONOUN].some((signal) => signal.test(clause))) continue;
       const named = laneKinds(clause, lineHosts);
       const affected = named.filter((kind) => pending.has(kind));
       if (affected.length) {

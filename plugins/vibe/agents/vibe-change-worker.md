@@ -650,7 +650,7 @@ exercise separate users and organizations, and perform the action named by each 
 
 ## Tests: repair, don't author
 
-Select tests with `pre-pr-lanes.mjs select-tests`; submit one cloud validation batch (fleet skill, Cloud workers).
+Use `pre-pr-lanes.mjs select-tests` with graph importers. Include its text readers and directory scans in the batch and record them in `batch.sourceReaders`.
 
 Never author tests, fixtures or snapshots while building or at handoff without an explicit top-level test-authoring grant
 (`guardrails.md`, "Tests"): no new test file, case or assertion and no

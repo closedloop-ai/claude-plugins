@@ -745,7 +745,11 @@ async function main(argv) {
     const files = [...new Set(readGitInventory(values.worktree, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean))];
     const importers = values["test-importers"] ? JSON.parse(readFileSync(values["test-importers"], "utf8")) : {};
     const tests = worktreeTargetedTests(values.worktree, files, changedFiles, importers);
-    process.stdout.write(`${JSON.stringify({ changedFiles, tests }, null, 2)}\n`);
+    // The cloud batch records readers separately from graph importers and changed tests.
+    const sourceReaders = tests
+      .filter(({ reasons }) => reasons.some(reason => /^(?:reads path |scans directory |test guard )/.test(reason)))
+      .map(({ test }) => test);
+    process.stdout.write(`${JSON.stringify({ changedFiles, tests, sourceReaders }, null, 2)}\n`);
     return 0;
   }
   if (["run", "queue", "record", "witness", "native-import"].includes(command)) {

@@ -250,7 +250,7 @@ function removeWitnessedTag(image, run, checkContainers) {
   return true;
 }
 
-/** Reconcile only post-reservation project witnesses and exact built tags; partial retries stay idempotent. */
+/** Reconcile reserved project resources and exact built tags; partial retries stay idempotent. */
 export function reconcileGeneratedE2E(record, { run = dockerRun, ownerAlive = () => false, childAlive = defaultChildAlive,
   lockHeld = () => false,
   allowCurrentOwner = false, pruneBuilder = true, home, deadline = Infinity, clock = Date.now } = {}) {
@@ -305,7 +305,6 @@ export function reconcileGeneratedE2E(record, { run = dockerRun, ownerAlive = ()
     // The full random project and pre-launch absence are the capability;
     // successful explicit build waves still add stronger ID/Created witnesses.
     if (!isPrivateTag(tag)) throw new Error('Image tag is outside the reserved private project');
-    if (Date.parse(currentImage.created) <= Date.parse(record.startedAt)) throw new Error('Image tag predates the reservation');
     const previous = record.images?.find((image) => image.tag === tag);
     if (previous && (previous.id !== currentImage.id || previous.created !== currentImage.created)) {
       throw new Error('Image tag changed ID or creation witness');
@@ -313,6 +312,11 @@ export function reconcileGeneratedE2E(record, { run = dockerRun, ownerAlive = ()
     const built = record.observedImages?.find((image) => image.tag === tag);
     if (built && (built.id !== currentImage.id || built.created !== currentImage.created)) {
       throw new Error('Built image tag changed its wave witness');
+    }
+    // BuildKit can keep the cached image's creation time. Only a matching
+    // successful build witness can establish ownership of an older image.
+    if (built?.success !== true && Date.parse(currentImage.created) <= Date.parse(record.startedAt)) {
+      throw new Error('Image tag predates the reservation');
     }
     for (const other of currentImage.tags) {
       const owned = candidateTags.find((candidate) => sameImageTag(candidate, other));

@@ -4,7 +4,7 @@
 // stream-json log per `claude -p` process (turns/<epoch ms>-<turn id>.jsonl) with that process's exit record beside it.
 // This module reads them into the thread and turn shape liveness.mjs summarizes, so the watcher, `session last` and
 // the turn-end checks read a Claude writer the same way they read a Codex one. It needs no Claude process.
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { processIdentityStatus } from '../../../shared/process-identity.mjs';
 
@@ -14,6 +14,12 @@ const TURN_LOG = /^(\d{13})-([A-Za-z0-9-]+)\.jsonl$/;
 /** The writer's private Claude directory. */
 export function claudeDir(stateDir, name) {
   return path.join(stateDir, `${name}.claude`);
+}
+
+/** Retain queued briefs, logs and runner evidence beside the archived session record. */
+export function archiveClaudeDirectory(stateDir, name, recordFile) {
+  const source = claudeDir(stateDir, name);
+  if (existsSync(source)) renameSync(source, recordFile.replace(/\.json$/, '.claude'));
 }
 
 export function isClaudeState(state) {
@@ -31,13 +37,16 @@ const ARCHIVED = /^[0-9a-f-]{36}\.json$/;
  * True when `id` is a thread this writer left: the Codex thread a takeover moved it off, the thread a fresh replaced,
  * or the thread of one of its archived records. A `<name>=<id>` watch line still naming one follows the current record.
  */
-export function retiredThread(stateDir, name, id, state = readState(stateDir, name)) {
+export function retiredThread(stateDir, name, id, state = readState(stateDir, name), runtime) {
   if (!id || !state || id === state.threadId) return false;
-  if (state.takeover?.fromThreadId === id || state.replaces?.threadId === id) return true;
+  if (!runtime && (state.takeover?.fromThreadId === id || state.replaces?.threadId === id)) return true;
   let entries;
   try { entries = readdirSync(path.join(stateDir, 'archive')); } catch { return false; }
-  return entries.some((entry) => entry.startsWith(`${name}.`) && ARCHIVED.test(entry.slice(name.length + 1))
-    && readJson(path.join(stateDir, 'archive', entry))?.threadId === id);
+  return entries.some((entry) => {
+    if (!entry.startsWith(`${name}.`) || !ARCHIVED.test(entry.slice(name.length + 1))) return false;
+    const saved = readJson(path.join(stateDir, 'archive', entry));
+    return saved?.threadId === id && (!runtime || saved.runtime === runtime);
+  });
 }
 
 /** Each `claude -p` process log, oldest first: `{ id, at, file, exit }`. */
@@ -59,6 +68,18 @@ export function runnerState(stateDir, name, identityStatus = processIdentityStat
   const owner = readJson(path.join(claudeDir(stateDir, name), 'run.lock', 'owner.json'));
   if (!owner) return { owner: null, status: 'none' };
   return { owner, status: identityStatus(owner.pid, owner.identity) };
+}
+
+/** Read the process recorded before a turn received its brief, even when the runner has exited. */
+export function activeClaudeProcess(stateDir, name) {
+  return readJson(path.join(claudeDir(stateDir, name), 'active-child.json'));
+}
+
+/** Refuse a runtime move while either process still owns the previous writer. */
+export function claudeWriterBusy(stateDir, name) {
+  const child = activeClaudeProcess(stateDir, name);
+  return ['live', 'unknown'].includes(runnerState(stateDir, name).status)
+    || Boolean(child && processIdentityStatus(child.pid, child.identity) !== 'dead');
 }
 
 /** Every parsable stream-json event in a log; a torn last line is skipped. */
@@ -85,7 +106,7 @@ export function assistantTexts(events) {
  * has no exit record, `completed` on a successful final result, `interrupted` when the runner recorded a stop, else
  * `failed` with an error message classifyTurnError reads (a rejected rate limit reads as a usage limit).
  */
-export function claudeTurn(log, runner) {
+export function claudeTurn(log, runner, interrupt) {
   const events = readEvents(log.file);
   const exit = readJson(log.exit);
   const result = events.filter((event) => event?.type === 'result').at(-1);
@@ -93,8 +114,8 @@ export function claudeTurn(log, runner) {
   const limited = events.some((event) => event?.type === 'rate_limit_event' && event.rate_limit_info?.status === 'rejected');
   let status;
   let error;
-  if (!exit && ['live', 'unknown'].includes(runner)) status = 'inProgress';
-  else if (exit?.status === 'interrupted') status = 'interrupted';
+  if (exit?.status === 'interrupted' || interrupt?.completedAt && interrupt.turnId === log.id) status = 'interrupted';
+  else if (!exit && ['live', 'unknown'].includes(runner)) status = 'inProgress';
   else if (result && result.subtype === 'success' && !result.is_error && (exit?.exitCode ?? 0) === 0) status = 'completed';
   else {
     status = 'failed';
@@ -123,7 +144,7 @@ export function claudeThreadState(stateDir, name, identityStatus = processIdenti
   if (!logs.length) {
     return { thread: { status: { type: queued ? 'active' : 'idle' } }, turn: queued ? { id: 'queued', status: 'inProgress' } : null, progress: '-', lastItem: null };
   }
-  const newest = claudeTurn(logs.at(-1), runner);
+  const newest = claudeTurn(logs.at(-1), runner, readState(stateDir, name)?.interrupt);
   return { thread: { status: { type: newest.turn.status === 'inProgress' ? 'active' : 'idle' } }, ...newest };
 }
 
@@ -131,9 +152,10 @@ export function claudeThreadState(stateDir, name, identityStatus = processIdenti
 export function claudeMessages(stateDir, name, count, identityStatus = processIdentityStatus) {
   const logs = turnLogs(stateDir, name);
   const runner = runnerState(stateDir, name, identityStatus).status;
+  const interrupt = readState(stateDir, name)?.interrupt;
   const found = [];
   for (let index = logs.length - 1; index >= 0 && found.length < count; index -= 1) {
-    const read = claudeTurn(logs[index], index === logs.length - 1 ? runner : 'dead');
+    const read = claudeTurn(logs[index], index === logs.length - 1 ? runner : 'dead', interrupt);
     for (let message = read.messages.length - 1; message >= 0 && found.length < count; message -= 1) {
       found.push({ turn: read.turn, item: { type: 'agentMessage', text: read.messages[message] } });
     }

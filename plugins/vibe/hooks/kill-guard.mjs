@@ -180,9 +180,28 @@ function recordOwn(pids, cwd, file = ledgerFile()) {
   writeFileSync(file, `${JSON.stringify(ledger, null, 2)}\n`);
 }
 
+/** Record a fleet launcher or its child independently of other concurrent launches. */
+export function recordFleetPid(pid, cwd, file = ledgerFile()) {
+  const started = startTimeOf(pid);
+  if (!Number.isSafeInteger(pid) || pid <= 1 || !started) throw new Error('fleet process identity is unreadable');
+  const dir = file + ".d";
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const dest = path.join(dir, String(pid));
+  const stage = dest + "." + process.pid + ".tmp";
+  writeFileSync(stage, JSON.stringify({ cwd, started }), { mode: 0o600 });
+  renameSync(stage, dest);
+}
+
+function stopLedger(pid, file = ledgerFile(), program) {
+  const ledger = readLedger(file);
+  const fleet = readLedger(path.join(file + ".d", String(pid)));
+  if (program && fleet.cwd === program) return { ...ledger, [pid]: fleet };
+  return ledger;
+}
+
 /** Stop one previously recorded PID without importing or requiring any installed plugin version. */
-export function stopOwnedPid(pid, { cwd = process.cwd(), ledger = readLedger(ledgerFile()), startOf = startTimeOf, signal = process.kill } = {}) {
-  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid || !recordedOwn(ledger, pid, cwd, startOf)) {
+export function stopOwnedPid(pid, { cwd = process.cwd(), program, ledger = stopLedger(pid, ledgerFile(), program), startOf = startTimeOf, signal = process.kill } = {}) {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid || !(recordedOwn(ledger, pid, cwd, startOf) || program && ledger[pid]?.cwd === program && recordedOwn(ledger, pid, program, startOf))) {
     throw new Error("stop needs one live PID this session started and recorded");
   }
   signal(pid, "SIGTERM");
@@ -269,7 +288,7 @@ if (isEntryPoint(import.meta.url)) {
   try {
     const [action, ...args] = process.argv.slice(2);
     if (action === "own" && args.length) recordOwn(args, process.cwd());
-    else if (action === "stop" && args.length === 1 && /^\d+$/.test(args[0])) stopOwnedPid(Number(args[0]));
+    else if (action === "stop" && [1, 2].includes(args.length) && /^\d+$/.test(args[0])) stopOwnedPid(Number(args[0]), { program: args[1] });
     else if (action === "tree" && args.length === 1 && /^\d+$/.test(args[0])) process.stdout.write(`${ownTree(Number(args[0])).join("\n")}\n`);
     else if (action === "apply-approved" && args.length === 3) applyApproved(...args);
     else throw new Error("usage: kill-guard.mjs own <pid>... | stop <pid> | tree <pid> | apply-approved <program> <receipt.json> <literal original command>");
