@@ -298,12 +298,15 @@ export function control(stateDir, name, operation, { identityOf = readProcessIde
   const busy = () => new Error(`session control busy: ${name}; retry after its current command completes`);
   const ownerOf = dir => { try { return regularJson(path.join(dir, 'owner.json')); } catch { return null; } };
   const orphan = dir => {
-    const stat = statSync(dir); const saved = ownerOf(dir);
+    // The current controller can release the directory while a contender inspects it.
+    const stat = statSync(dir, { throwIfNoEntry: false });
+    if (!stat) throw busy();
+    const saved = ownerOf(dir);
     if (!saved && clock() - stat.mtimeMs < 60_000) throw busy(); // bounded grace for creation/legacy PID-only records
     if (saved && Number.isSafeInteger(saved.pid) && saved.pid > 1 && saved.identity && identityOf(saved.pid) === saved.identity) throw busy();
-    const current = statSync(dir);
-    if (current.ino !== stat.ino || current.mtimeMs !== stat.mtimeMs || JSON.stringify(ownerOf(dir)) !== JSON.stringify(saved)) throw busy();
-    rmSync(dir, { recursive: true }); // only the proven orphan; never signal any PID
+    const current = statSync(dir, { throwIfNoEntry: false });
+    if (!current || current.ino !== stat.ino || current.mtimeMs !== stat.mtimeMs || JSON.stringify(ownerOf(dir)) !== JSON.stringify(saved)) throw busy();
+    rmSync(dir, { recursive: true, force: true }); // only the proven orphan; never signal any PID
   };
   const owner = { pid: process.pid, identity: identityOf(process.pid), token: randomUUID() };
   if (!owner.identity) throw new Error('session control process identity is unreadable');
@@ -312,6 +315,11 @@ export function control(stateDir, name, operation, { identityOf = readProcessIde
     try { writeOwner(path.join(dir, 'owner.json'), owner); }
     catch (error) { rmSync(dir, { recursive: true }); throw error; }
   };
+  const retake = dir => {
+    orphan(dir);
+    try { take(dir); }
+    catch (error) { if (error.code === 'EEXIST') throw busy(); throw error; }
+  };
   try { take(lock); }
   catch (error) {
     if (error.code !== 'EEXIST') throw error;
@@ -319,9 +327,9 @@ export function control(stateDir, name, operation, { identityOf = readProcessIde
     try { take(reclaim); }
     catch (failure) {
       if (failure.code !== 'EEXIST') throw failure;
-      orphan(reclaim); take(reclaim);
+      retake(reclaim);
     }
-    try { orphan(lock); take(lock); }
+    try { retake(lock); }
     finally { if (ownerOf(reclaim)?.token === owner.token) rmSync(reclaim, { recursive: true }); }
   }
   const release = () => { if (ownerOf(lock)?.token === owner.token) rmSync(lock, { recursive: true }); };
