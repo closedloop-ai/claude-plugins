@@ -18640,7 +18640,7 @@ function assertCleanProof(git5, dir, measure, expectedInputs) {
     throw new MainSyncError("The proof worktree has changes outside the witness's committed tree");
   }
   if (measure(dir).inputSha256 !== expectedInputs) {
-    throw new MainSyncError("The proof worktree does not reproduce the witness's validation inputs");
+    throw new MainSyncError("The proof worktree does not reproduce the witness's validation inputs. For an older receipt, capture inputs again with main-sync-inputs");
   }
 }
 function gitLines(dir, args) {
