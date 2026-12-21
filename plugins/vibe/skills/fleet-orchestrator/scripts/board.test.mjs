@@ -84,11 +84,23 @@ test('lower-ranked assignments warn and proceed with or without a reason', t => 
   writeFileSync(fixture, JSON.stringify({ documents: {
     'ISS-1': document('pear-1', 'ISS-1', 'IN_PROGRESS'), 'ISS-2': document('pear-2', 'ISS-2', 'TODO'),
   }, blockers: { 'pear-1': done, 'pear-2': done } }));
-  const args = [dir, 'writer', 'swan', '--tickets', 'ISS-1', '--repo', 'o/r', '--tracker-fixture', fixture];
+  const args = [dir, 'writer', 'swan', '--tickets', 'ISS-1', '--repo', 'o/r'];
   const boardFile = path.join(dir, 'board.json');
   const before = readFileSync(boardFile, 'utf8');
+  const unverified = run(args, { CLOSEDLOOP_API_KEY: '' });
+  assert.equal(unverified.status, 0, unverified.stderr);
+  assert.match(unverified.stderr, /^PRIORITY-UNVERIFIED swan: no readable worker-check snapshot/m);
+  assert.doesNotMatch(unverified.stderr, /TRACKER-READ-FAILED/);
+  writeFileSync(boardFile, before);
+  const observedAt = new Date(Date.now() - 120_000).toISOString();
+  const sweep = spawnSync(process.execPath, [path.join(HERE, 'worker-check.mjs'), 'run', dir,
+    '--tracker-fixture', fixture, '--now', observedAt], { encoding: 'utf8' });
+  assert.doesNotMatch(sweep.stdout, /TRACKER-READ-FAILED/);
+  rmSync(fixture);
   const missing = run(args);
   assert.equal(missing.status, 0, missing.stderr);
+  assert.ok(missing.stderr.includes(`(observed ${observedAt})`), missing.stderr);
+  assert.match(missing.stderr, /^PRIORITY-SNAPSHOT swan: tracker snapshot age=\d+s/m);
   assert.match(missing.stderr, /^PRIORITY-OVERRIDE swan .*ISS-2.*reason: missing/m);
   const unreasoned = JSON.parse(readFileSync(boardFile, 'utf8'));
   assert.equal(Object.values(unreasoned.priorityOverrides)[0].reason, null);
@@ -114,6 +126,10 @@ test('lower-ranked assignments warn and proceed with or without a reason', t => 
   const [override] = Object.values(board.priorityOverrides);
   assert.deepEqual(override.higher, ['o/r#pear-2']);
   assert.equal(override.reason, 'Restore the release builder');
+  const note = run([dir, 'priority-note', 'swan'], { CLOSEDLOOP_API_KEY: '' });
+  assert.equal(note.status, 0, note.stderr);
+  assert.match(note.stderr, /^PRIORITY-OVERRIDE swan .*ISS-2/m);
+  assert.deepEqual(JSON.parse(readFileSync(boardFile, 'utf8')), board);
 });
 // Every new board writer needs its ticket's recorded placement (writer-placement.mjs); these cases start writers on ISS-1, placed local.
 const placeLocal = (t, dir, ticket) => {

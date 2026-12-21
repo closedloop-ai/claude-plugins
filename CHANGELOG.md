@@ -12,6 +12,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.223 is abou
 
 - Report startable assigned tickets when the fleet has verified idle capacity. Refresh tracker scope and blockers independently of priority, and apply cited holds and exclusions to exact tickets.
 - Warn and record when assignments bypass higher-ranked unstaffed work, even if the reason is missing. Send follow-up turns before checking priority.
+- Use the last worker-check snapshot for assignment priority, show its age, and continue with a warning when the snapshot is unavailable.
 - Lead status reports with observed ticket progress and save the next checkpoint after the report is written.
 - Report parked decisions by exact pull request and generate the program attention page.
 - Count started heavy-slot measurements by attempt. Warn, record, and continue when a budget is exceeded. Report findings in the fleet watcher.
@@ -20,7 +21,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.223 is abou
 
 #### Fixed
 
-- Read complete ClosedLoop link arrays and paginated provider responses for fleet scope and blocker checks.
+- Read typed, paginated ClosedLoop links for fleet scope and blocker checks, so branch origin cannot break scope discovery.
 
 ### vibe v1.1.222
 

@@ -845,11 +845,8 @@
       },
       "artifactLookups": {
         "blocks": "https://api.closedloop.ai/artifact-links?artifactId={slug}&direction=target&linkType=BLOCKS",
-        "childrenPage": "https://api.closedloop.ai/artifact-links?artifactId={id}&direction=target&linkType=PRODUCES",
-        "blockersPage": "https://api.closedloop.ai/artifact-links?artifactId={id}&direction=source&linkType=BLOCKS",
-        "nonDocumentLinkOrigins": [
-          "github_branch_lineage"
-        ],
+        "childrenPage": "https://api.closedloop.ai/artifact-links/resolved?artifactId={id}&direction=target&linkType=PRODUCES&paginated=true&cursor={cursor}",
+        "blockersPage": "https://api.closedloop.ai/artifact-links/resolved?artifactId={id}&direction=source&linkType=BLOCKS&paginated=true&cursor={cursor}",
         "linkedBranches": "https://api.closedloop.ai/artifact-links/linked-branches?artifactIds={id}",
         "branch": "https://api.closedloop.ai/branches/{id}?checks=lazy"
       },

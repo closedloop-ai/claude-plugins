@@ -128,7 +128,7 @@ import { adviseScopeDelivery, writerScopeLock } from "./writer-scope-lock.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { trackerBound, workItem } from "../../vibe/scripts/tracker-key.mjs";
 import { createHash } from "node:crypto";
-import { assignmentStatusProblems, eligibilityRuling, liveTicketStatusFindings, programScope, readStatusSnapshot, refreshProgramQueue, ticketKey, ticketStatusLine, trackerFixture } from "./status-audit.mjs";
+import { assignmentStatusProblems, eligibilityRuling, liveTicketStatusFindings, programScope, readProgramQueueSnapshot, readStatusSnapshot, ticketKey, ticketStatusLine } from "./status-audit.mjs";
 import { observeStaffing } from "./board-staffing.mjs";
 import { answerDecision, closeDecisionsForPr, recordDecision, renderAttention } from "./pr-decisions.mjs";
 import { incidentAlerts } from "./incident.mjs";
@@ -600,10 +600,12 @@ function adviseAssignmentStatus(orchDir, tickets) {
 function recordPriorityAssignment(board, writer, repo, tickets, reason, at, context, { record = true } = {}) {
   if (!board.priority || !writer || !tickets.length) return;
   if (!context?.queue.complete) {
-    process.stderr.write(`PRIORITY-UNVERIFIED ${writer}: the current tracker scope is unavailable\n`);
+    process.stderr.write(`PRIORITY-UNVERIFIED ${writer}: no readable worker-check snapshot for the current tracker scope\n`);
     return;
   }
   const { queue, staffing } = context;
+  const ageSeconds = Math.max(0, Math.floor((Date.now() - Date.parse(queue.observedAt)) / 1000));
+  process.stderr.write(`PRIORITY-SNAPSHOT ${writer}: tracker snapshot age=${ageSeconds}s (observed ${queue.observedAt})\n`);
   const assigned = queue.tickets.filter(ticket => ticket.repo === repo && tickets.includes(ticket.slug));
   if (assigned.length !== tickets.length || assigned.some(ticket => ticket.rank === undefined)) {
     process.stderr.write(`PRIORITY-UNVERIFIED ${writer}: an assigned ticket has no verified scope or rank\n`);
@@ -844,7 +846,7 @@ async function main(argv) {
       "operator-id": { type: "string" }, order: { type: "string" }, "priority-reason": { type: "string" },
       "parked-minutes": { type: "string" },
       recommendation: { type: "string" }, blocked: { type: "string" },
-      "tracker-fixture": { type: "string" }, "issue-id": { type: "string" }, "decision-action": { type: "string" },
+      "issue-id": { type: "string" }, "decision-action": { type: "string" },
     },
   });
   if (!workDir || !ACTIONS.includes(action)) {
@@ -871,10 +873,11 @@ async function main(argv) {
       const rulings = programRulings(orchDir);
       observedInputs = priorityInputs(board, rulings);
       try {
-        const queue = await refreshProgramQueue(orchDir, { ...board, rulings },
-          { reader: values["tracker-fixture"] ? trackerFixture(values["tracker-fixture"]) : undefined });
-        for (const line of queue.diagnostics) process.stderr.write(line + "\n");
-        priorityContext = { queue, staffing: observeStaffing(orchDir, board, queue.tickets) };
+        const queue = readProgramQueueSnapshot(orchDir, { ...board, rulings });
+        if (queue) {
+          for (const line of queue.diagnostics) process.stderr.write(line + "\n");
+          priorityContext = { queue, staffing: observeStaffing(orchDir, board, queue.tickets) };
+        }
       } catch (error) {
         process.stderr.write(`PRIORITY-UNVERIFIED ${error.message}\n`);
       }

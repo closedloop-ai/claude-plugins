@@ -18,10 +18,13 @@ export function trackerArtifacts(worktree, { binding = sessionBinding(worktree),
       const data = await response.json();
       if (page) {
         const body = data[status.envelope] ?? data;
-        if (!Array.isArray(body)) return body;
+        if (!Array.isArray(body)) {
+          if (!template.includes("{cursor}") || !Array.isArray(body?.items)) return body;
+          if (body.items.some(link => !link?.source?.type || !link?.target?.type)) return null;
+          return { items: body.items, nextCursor: body.nextCursor ?? null };
+        }
         const pagination = data.pagination ?? data.meta;
-        const links = body.map(link => normalizeLink(link, endpoints?.nonDocumentLinkOrigins));
-        return pagination ? { ...pagination, items: links } : links;
+        return pagination ? { ...pagination, items: body } : body;
       }
       return status.envelope ? data[status.envelope] : data;
     } catch { return null; }
@@ -31,16 +34,9 @@ export function trackerArtifacts(worktree, { binding = sessionBinding(worktree),
     ticket: slug => read(status?.url, { slug }),
     blockers: slug => read(endpoints?.blocks, { slug }),
     // The caller checks every continuation and rejects partial or ambiguous snapshots.
-    childrenPage: (id, offset) => read(endpoints?.childrenPage, { id, offset }, { page: true }),
-    blockersPage: (id, offset) => read(endpoints?.blockersPage, { id, offset }, { page: true }),
+    childrenPage: (id, offset) => read(endpoints?.childrenPage, { id, offset, cursor: offset }, { page: true }),
+    blockersPage: (id, offset) => read(endpoints?.blockersPage, { id, offset, cursor: offset }, { page: true }),
     linkedBranches: id => read(endpoints?.linkedBranches, { id }),
     branch: id => read(endpoints?.branch, { id }),
   };
-}
-
-function normalizeLink(link, nonDocumentOrigins) {
-  if (!link?.sourceId || !link?.targetId) return link;
-  const nonDocument = nonDocumentOrigins?.includes(link.metadata?.origin);
-  return { ...link, source: link.source ?? { id: link.sourceId },
-    target: link.target ?? { id: link.targetId, ...(nonDocument ? { type: "EXTERNAL" } : {}) } };
 }

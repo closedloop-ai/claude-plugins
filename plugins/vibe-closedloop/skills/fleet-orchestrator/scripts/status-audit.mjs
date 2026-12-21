@@ -229,10 +229,22 @@ async function readPages(read, id) {
   const result = [];
   let offset = 0;
   let total;
+  let cursorPaged = false;
   for (;;) {
     const page = await read(id, offset);
     if (offset === 0 && Array.isArray(page)) return page;
-    if (!Array.isArray(page?.items) || typeof page.hasMore !== "boolean" || page.offset !== offset
+    if ((offset === 0 || cursorPaged) && Array.isArray(page?.items) && Object.hasOwn(page, "nextCursor")) {
+      result.push(...page.items);
+      if (page.nextCursor === null) return result;
+      const next = Number(page.nextCursor);
+      if (!page.items.length || !Number.isSafeInteger(next) || next <= offset) {
+        throw new Error(`inconsistent tracker cursor for ${id} at ${offset}`);
+      }
+      cursorPaged = true;
+      offset = next;
+      continue;
+    }
+    if (cursorPaged || !Array.isArray(page?.items) || typeof page.hasMore !== "boolean" || page.offset !== offset
       || !Number.isSafeInteger(page.total) || page.total < 0 || (total !== undefined && total !== page.total)) {
       throw new Error(`incomplete tracker page for ${id} at ${offset}`);
     }
@@ -337,6 +349,22 @@ export async function refreshProgramQueue(dir, board, { reader, now = Date.now()
     } catch { diagnostics.push("TRACKER-CACHED unreadable"); }
     return { diagnostics, tickets: [], complete: false };
   }
+  return classifyProgramQueue(tickets, board, scope, scopeVersion);
+}
+
+/** Use the worker check's last successful tracker read for the current scope only. */
+export function readProgramQueueSnapshot(dir, board) {
+  if (!board.scope) return null;
+  const scope = programScope(board.scope);
+  const scopeVersion = JSON.stringify(scope);
+  const saved = readStatusSnapshot(path.join(dir, SCOPE_CACHE));
+  if (saved?.scopeVersion !== scopeVersion || !Array.isArray(saved.tickets) || !Number.isFinite(Date.parse(saved.observedAt))
+    || !saved.tickets.every(row => identity(row?.id) && identity(row.slug) && identity(row.status)
+      && scope.repositories.includes(row.repo) && Object.hasOwn(row, "assigneeId") && typeof row.blocked === "boolean")) return null;
+  return { ...classifyProgramQueue(saved.tickets, board, scope, scopeVersion), observedAt: saved.observedAt };
+}
+
+function classifyProgramQueue(tickets, board, scope, scopeVersion) {
   const diagnostics = [];
   const ranks = new Map((board.priority?.order ?? []).map((rank, index) => [rank, index]));
   return { complete: true, scopeVersion, diagnostics, tickets: tickets.map(ticket => {
