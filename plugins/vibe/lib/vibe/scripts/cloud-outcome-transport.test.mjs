@@ -47,8 +47,9 @@ test("a killed web lane keeps each completed case's first error and restores its
     setInterval(() => {}, 100);
   `;
   const repository = "sample/shelves";
-  makeCheckout({ ...f, checkout: worktree, remoteUrl: `https://github.com/${repository}.git`,
+  const { origin } = makeCheckout({ ...f, checkout: worktree, remoteUrl: `https://github.com/${repository}.git`,
     files: { [config]: original, "simulator.cjs": program } });
+  git(worktree, ["config", "--local", "--unset", `url.${origin}.insteadOf`], f.home);
   const [lane] = runCloudHostPlan({ checkout: worktree, directory: f.home, lanes: [
     { name: "web", command: "fixture", container: true },
   ], contract: { data: { recipes: { cloudValidation: { webPlaywrightConfig: config } } } },

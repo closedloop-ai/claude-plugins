@@ -14,7 +14,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.207 is abou
 
 #### Fixed
 
-- Limit cloud batch Git trust to its checkout and staged release mirror.
+- Keep cloud batch Git trust scoped to the checkout and the lane user's staged release mirror.
 - Use pinned Claude checkout evidence for secondary Git sources and recover acknowledged batch launches whose receipts were interrupted.
 - Preserve readable plan staging, name filesystem failures, and retain first errors from web cases that finished before the lane timed out.
 - Use the runtime test title for integrity findings within a case.

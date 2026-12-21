@@ -297,8 +297,7 @@ export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
   const initialMask = process.umask(0o022);
   // A nested Node suite must report as its own test run, including when the batch is itself under test.
   const { NODE_TEST_CONTEXT: _parentTest, ...standalone } = process.env;
-  // Clear inherited wildcards before passing checkout-scoped trust to installations and test processes.
-  const env = rootSetupGitEnvironment(rootSetupGitEnvironment(standalone, ""), root);
+  const env = rootSetupGitEnvironment(standalone, root);
   const gitBytes = args => execFileSync("git", ["--literal-pathspecs", ...args],
     { cwd: root, env, encoding: "utf8", timeout: 30_000, maxBuffer: 8 * 1024 * 1024 });
   const git = args => gitBytes(args).trimEnd();
