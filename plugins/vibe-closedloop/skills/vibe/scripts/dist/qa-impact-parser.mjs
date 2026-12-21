@@ -1430,7 +1430,7 @@ function assertionSpans(tree, body) {
   visit(body);
   return spans;
 }
-function topLevelTestCases(file, source, includeAssertions = false) {
+function topLevelTestCases(file, source, includeAssertions = false, { includeNodeOptions = false } = {}) {
   const tree = parsedSourceFile(file, source);
   if (!tree) return null;
   const bindings = /* @__PURE__ */ new Map();
@@ -1451,8 +1451,10 @@ function topLevelTestCases(file, source, includeAssertions = false) {
     const call = statement.expression;
     if (!ts8.isIdentifier(call.expression) || call.questionDotToken) return [];
     const runner = bindings.get(call.expression.text);
-    const [title, callback] = call.arguments;
-    if (!runner || !title || !ts8.isStringLiteral(title) || call.arguments.length !== 2 || !callback || !(ts8.isArrowFunction(callback) || ts8.isFunctionExpression(callback))) return [];
+    const withOptions = includeNodeOptions && runner?.startsWith("node:test:") && call.arguments.length === 3;
+    const title = call.arguments[0];
+    const callback = call.arguments[withOptions ? 2 : 1];
+    if (!runner || !title || !ts8.isStringLiteral(title) || !withOptions && call.arguments.length !== 2 || !callback || !(ts8.isArrowFunction(callback) || ts8.isFunctionExpression(callback))) return [];
     return [{
       name: title.text,
       runner,

@@ -3,7 +3,7 @@
 // https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/thread_history.rs
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -218,9 +218,24 @@ export async function launchQaGuide(input, openClient = managedReviewClient, res
 
 function previousManagedReview(orchDir, worktree) {
   const times = Object.values(readHelpers(orchDir))
-    .filter(helper => helper.worktree === worktree && helper.acceptedAt && helper.role !== "visual-qa-critic" && helper.requiresFinal)
+    .filter(helper => helper.worktree === worktree && helper.acceptedAt && !helper.reviewPass && helper.role !== "visual-qa-critic" && helper.requiresFinal)
     .map(helper => Date.parse(helper.acceptedAt)).filter(Number.isFinite);
   return times.length ? { startedAt: Math.max(...times) } : null;
+}
+
+/** Read and assemble the exact definition that will be registered, before opening a reviewer. */
+function reviewerDefinition(role, binding, worktree, agentDefinition) {
+  const critic = role === "visual-qa-critic";
+  const definitionPath = critic ? realpathSync(path.resolve(worktree, agentDefinition))
+    : fileURLToPath(new URL(`../../../agents/${role}.md`, import.meta.url));
+  if (critic && !definitionPath.startsWith(worktree + path.sep)) throw new Error("The critic definition must belong to the source repository");
+  if (realpathSync(definitionPath) !== definitionPath) throw new Error("Canonical reviewer definition must be inside its owning plugin");
+  const definition = readHelperInput(definitionPath);
+  if (critic && agentFrontmatterName(definition.text) !== role) throw new Error("Canonical repository agent definition does not name visual-qa-critic");
+  const origin = critic || (!existsSync(new URL("../../../provider/provider.json", import.meta.url)) &&
+    existsSync(new URL("../../../../../.git", import.meta.url))) ? "source checkout" : "built release";
+  const launcher = fileURLToPath(new URL("../../../skills/vibe/scripts/dist/codex-reviewer.mjs", import.meta.url));
+  return { definitionPath, definition, assembled: assembleProviderText(definition.text, binding, { origin, launcher }) };
 }
 
 /** Start one pass and dispatch its independent read-only reviewers as a team. */
@@ -234,8 +249,6 @@ export async function runManagedReviewTeam(input, { run = runManagedReviewer, ac
   const capabilityEvidence = readHelperInput(input.capabilities);
   const capability = evidenceArray(capabilityEvidence);
   if (capability.some(item => item.access !== "read")) throw new Error("Reviewers require read-only capabilities");
-  const config = openGraphClient && await discoverTeamGraph(input.worktree, capability, openGraphClient);
-  const graph = { config, capabilities: capabilityEvidence.fingerprint };
   const legacyPrior = previousManagedReview(orchDir, realpathSync(input.worktree));
   const candidate = reviewCandidate(input);
   const diagnostics = [...new Set(candidate.warnings)];
@@ -248,20 +261,41 @@ export async function runManagedReviewTeam(input, { run = runManagedReviewer, ac
       if (!diagnostics.includes(message)) warnReview(message);
     },
   });
+  const result = members => ({ pass: pass.file, number: pass.number, head: pass.source.head,
+    status: members.every(member => "receipt" in member) ? "completed" : "incomplete", members });
+  const definitions = new Map();
+  const failures = new Map();
+  const worktree = realpathSync(input.worktree);
+  const binding = sessionBinding(worktree);
+  for (const role of pass.roles) {
+    try { definitions.set(role, reviewerDefinition(role, binding, worktree)); }
+    catch (error) { failures.set(role, error.message); }
+  }
+  if (failures.size) {
+    finishReviewPass(pass, []);
+    return result(pass.roles.map(role => ({ role, status: "not-run",
+      error: failures.get(role) ?? `Team launch stopped before any reviewer started: ${failures.keys().next().value} could not assemble its definition` })));
+  }
+
+  const config = openGraphClient && await discoverTeamGraph(worktree, capability, openGraphClient);
+  const graph = { config, capabilities: capabilityEvidence.fingerprint };
   const completed = [];
+  const accepted = [];
   const results = await Promise.allSettled(pass.roles.map(async role => {
     const member = { ...input, orchDir, role, helper: `${input.helper}-${pass.attempt}-${role.slice(5)}`, pass: pass.file };
-    const review = await run(member, undefined, { graph });
+    const review = await run(member, undefined, { graph, preparedDefinition: definitions.get(role) });
     completed.push(role);
-    return { role, ...review, ...await accept({ ...member, report: review.report }) };
+    const receipt = await accept({ ...member, report: review.report });
+    accepted.push(role);
+    return { role, ...review, ...receipt };
   }));
-  finishReviewPass(pass, completed);
-  return { pass: pass.file, number: pass.number, head: pass.source.head, members: results.map((result, index) =>
-    result.status === "fulfilled" ? result.value : { role: pass.roles[index], error: result.reason?.message ?? String(result.reason) }) };
+  finishReviewPass(pass, completed, accepted);
+  return result(results.map((member, index) => member.status === "fulfilled" ? member.value
+    : { role: pass.roles[index], error: member.reason?.message ?? String(member.reason) }));
 }
 
 /** Run a read-only managed turn and save the actual final answer. Acceptance is a separate coordinator action. */
-export async function runManagedReviewer(input, openClient = managedReviewClient, { directory: ownedDirectory, graph } = {}) {
+export async function runManagedReviewer(input, openClient = managedReviewClient, { directory: ownedDirectory, graph, preparedDefinition } = {}) {
   const { nativeReviewResult, resolveReviewRole, reviewGraphAdvisory } = await import("./review-receipts.mjs");
   const { REASONING_EFFORTS } = await import("../../../skills/cl-sweep/scripts/model-policy.mjs");
   if (input.effort !== undefined && !REASONING_EFFORTS.includes(input.effort)) {
@@ -285,12 +319,8 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
   if (reads.some(capability => capability.access !== "read")) throw new Error("Reviewers require read-only capabilities");
   const brief = readHelperInput(resolveHelperBrief(orchDir, input.brief));
   const criteria = boundReviewContext(brief.text, worktree, orchDir, undefined, { ticketless: critic });
-  const definitionPath = critic ? realpathSync(path.resolve(worktree, input.agentDefinition))
-    : fileURLToPath(new URL(`../../../agents/${input.role}.md`, import.meta.url));
-  if (critic && !definitionPath.startsWith(worktree + path.sep)) throw new Error("The critic definition must belong to the source repository");
-  if (realpathSync(definitionPath) !== definitionPath) throw new Error("Canonical reviewer definition must be inside its owning plugin");
-  const definition = readHelperInput(definitionPath);
-  if (critic && agentFrontmatterName(definition.text) !== input.role) throw new Error("Canonical repository agent definition does not name visual-qa-critic");
+  const { definitionPath, definition, assembled } = preparedDefinition ??
+    reviewerDefinition(input.role, binding, worktree, input.agentDefinition);
   const pass = critic ? null : claimReviewMember(worktree, input.pass, input.role, input.helper, "launch",
     { approval: input.approval, program: resolveWorkDir(input.orchDir).program ? orchDir : undefined,
       legacyPrior: previousManagedReview(orchDir, worktree) });
@@ -322,7 +352,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
         !isDeepStrictEqual(helper.briefEvidence, brief.fingerprint) || !isDeepStrictEqual(helper.reviewCriteria, criteria)) throw new Error("Reviewer inputs changed before registration");
     const instruction = [
       "You are a read-only reviewer. Follow the canonical agent definition at " + definitionPath + ". Resolve its relative paths from that file.",
-      assembleProviderText(definition.text, binding), brief.text, reviewDoctrine,
+      assembled, brief.text, reviewDoctrine,
       input.role === DATABASE_REVIEW_ROLE && pass.databaseEvidence ? `You are the database sub-agent in this code review team. Review head ${pass.source.head} against ${pass.base} using the workload and cost evidence for ${pass.databaseEvidence}.` : "",
       critic ? "" : "The orchestrator decides what to do with advisory code findings.",
       reads.length ? "Use only these MCP reads: " + reads.map(read => read.name).join(", ") : "Do not call MCP tools.",

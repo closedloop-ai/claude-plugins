@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
+import { git, gitEnv, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-proof.mjs";
 import { NO_EXECUTOR } from "./cloud-routines.mjs";
 import { validateCommit } from "./cloud-worker.mjs";
@@ -129,6 +130,28 @@ test("the proof push gives a repository hook more than the ordinary command budg
     f.refs.set(f.ref(), SHA);
     return "";
   } });
+});
+
+test("a real proof push waits for the repository pre-push hook beyond the ordinary budget", (t) => {
+  const f = makeHome("proof-push-real-hook-");
+  t.after(f.cleanup);
+  const { checkout } = makeCheckout({ ...f, checkout: path.join(f.root, "checkout"),
+    remoteUrl: "https://github.com/example/ceramics.git" });
+  const commit = git(checkout, ["rev-parse", "HEAD"], f.home);
+  const gitDir = git(checkout, ["rev-parse", "--absolute-git-dir"], f.home);
+  const marker = path.join(gitDir, "hook-completed");
+  writeFileSync(path.join(gitDir, "hooks", "pre-push"), '#!/bin/sh\nsleep 2\ntouch "$(git rev-parse --absolute-git-dir)/hook-completed"\n', { mode: 0o755 });
+  const proof = prepareCloudcheckProof({ worktree: checkout, commit, key: DIGEST, gitDir, git: (cwd, args, options) => {
+    if (args[0] !== "push") return git(cwd, args, f.home);
+    // Model 90 seconds as 1.5 seconds while exercising Git and the hook for real.
+    const timeout = (options?.timeout ?? 90_000) / 60;
+    const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", env: gitEnv(f.home), timeout });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  } });
+  assert.equal(git(checkout, ["ls-remote", "--refs", "origin", proof.ref], f.home), `${commit}\t${proof.ref}`);
+  assert.ok(existsSync(marker), "the proof push ran the checkout's pre-push hook");
 });
 
 test("a timed-out proof push keeps the trailing hook output", async (t) => {

@@ -28,4 +28,4 @@ export function launchQaGuide(input: ReviewOwner & {
 
 export function runManagedReviewTeam(input: Omit<LaunchReview, "role" | "agentDefinition" | "pass"> & {
   base: string; approval?: string;
-}): Promise<{ pass?: string; head?: string; members: ({ role: string; receipt: string } | { role?: string; error: string })[] }>;
+}): Promise<{ pass?: string; head?: string; status: "completed" | "incomplete"; members: ({ role: string; receipt: string } | { role?: string; error: string })[] }>;
