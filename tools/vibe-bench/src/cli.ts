@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compareResults } from "./comparison.ts";
@@ -14,8 +15,9 @@ import { evalCaseIds, requireCleanT2Snapshot, runLocalEvalComparison, runLocalEv
   runT2Evals } from "./eval-driver.ts";
 import { CLOUD_NIGHTLY_SCHEDULE, cloudNightlyDate, combineCloudNightlyHalves, readCloudNightlyHalf,
   writeCloudNightlyResult } from "./eval-cloud-nightly.ts";
-import { stageNightlyStoreMigration } from "./eval-nightly-store.ts";
-import { cloudNightlyCommand, cloudNightlySuite } from "./eval-cloud-coordinator.ts";
+import { publishNightlyStore, stageNightlyStoreMigration } from "./eval-nightly-store.ts";
+import { claudeNightlyRequest, cloudNightlyCommand, cloudNightlyHalfCommand,
+  cloudNightlySuite } from "./eval-cloud-coordinator.ts";
 import { requireDeveloperMachine } from "./eval-policy.ts";
 import { evalCaseCatalog, evalChangedFiles } from "./eval-selection.ts";
 import { classifyVibeWorkingTreeScope } from "./vibe-change-scope.ts";
@@ -59,7 +61,8 @@ export function upgradeResumeCaseIds(vibeDir: string, targetRef: string,
 /** Local-only CLI; a repository root argument lets tests exercise baseline selection in isolation. */
 export async function main(args: string[], baselineRepo = fileURLToPath(new URL("../../../", import.meta.url))): Promise<string> {
   const [command, ...rest] = args;
-  if (["run-local", "baseline", "eval-local", "eval-t2", "eval-upgrade-resume", "eval-cloud-run"].includes(command ?? "")) {
+  if (["run-local", "baseline", "eval-local", "eval-t2", "eval-upgrade-resume", "eval-cloud-run",
+    "eval-cloud-half"].includes(command ?? "")) {
     requireDeveloperMachine();
   }
   if (command === "collect" && (rest.length >= 3 && rest.length <= 5)) {
@@ -165,8 +168,34 @@ export async function main(args: string[], baselineRepo = fileURLToPath(new URL(
   if (command === "eval-cloud-schedule" && rest.length === 0) {
     return JSON.stringify(CLOUD_NIGHTLY_SCHEDULE);
   }
+  if (command === "eval-cloud-claude-request" && rest.length >= 5) {
+    const [worktree, branch, sha, resultBranch, ...cases] = rest;
+    return JSON.stringify(claudeNightlyRequest(realpathSync(worktree), branch, sha, resultBranch, cases));
+  }
+  if (command === "eval-cloud-codex-command" && rest.length >= 3) {
+    const [sha, artifact, ...cases] = rest;
+    return cloudNightlyHalfCommand("codex", sha, artifact, cases);
+  }
+  if (command === "eval-cloud-half" && rest.length >= 4) {
+    const [runtime, pluginSha, resultFile, ...selectedCases] = rest;
+    if (runtime !== "claude" && runtime !== "codex") throw new Error("eval-runtime-invalid");
+    if (!/^[a-f0-9]{40}$/.test(pluginSha) || !/^vibe-nightly-half-[a-z0-9-]+\.json$/.test(resultFile)) {
+      throw new Error("eval-cloud-half-input-invalid");
+    }
+    const repo = realpathSync(process.cwd());
+    const scratch = mkdtempSync(join(tmpdir(), "vibe-nightly-half-"));
+    const { result } = await runLocalEvals({ repo, pluginSha, runRoot: join(scratch, "run"),
+      outputDir: join(scratch, "result"), claudeExecutable: "claude", codexExecutable: "codex",
+      uvExecutable: "uv", runtimes: [runtime], selectedCases: selectedCases.join(" ") === "--all"
+        ? undefined : selectedCases });
+    writeCloudNightlyResult(join(repo, resultFile), result);
+    return `VIBE_CLOUD_NIGHTLY_HALF ${runtime} ${result.wallMs}ms ${resultFile}`;
+  }
   if (command === "eval-cloud-stage-store" && rest.length === 2) {
     return JSON.stringify(stageNightlyStoreMigration(rest[0], rest[1]));
+  }
+  if (command === "eval-cloud-publish-store" && rest.length === 2) {
+    return publishNightlyStore(rest[0], rest[1]);
   }
   if (command === "eval-cloud-combine" && rest.length === 7) {
     const [repo, pluginSha, createdAt, wallMs, claude, codex, store] = rest;
@@ -216,8 +245,12 @@ export async function main(args: string[], baselineRepo = fileURLToPath(new URL(
   }
   throw new Error("usage: cli.ts collect <phase0-result> <plugin-dir> <claude> [otel-jsonl] [transcript-manifest] | run-local <symphony-checkout> <sandbox> <plugin-dir> <claude> [otel-jsonl] [transcript-manifest] | compare <local-eval-run> [--baseline latest|<version>] | compare <baseline-results-or-batch-json> <candidate-results-or-batch-json> <base-words> <candidate-words> <output-dir> <vibe-or-fleet-one-writer> [explanations-json] | baseline <symphony-checkout> <claude-plugins-repo> <pinned-plugin-sha> <empty-run-root> <output-dir> <claude> <gh> <nightly-results-store> | eval-scope <claude-plugins-repo> <base-ref> | eval-local <claude-plugins-repo> <full-branch-sha> <empty-run-root> <output-dir> <claude> <codex> <uv> <full-or-deterministic> [--runtime=claude|codex|both] [--result-file=<repo-relative.json>] [--baseline-checkout=<clean-checkout>] [--repeats=N] [case ...] | eval-t2 <clean-main-repo> <sha> <empty-run-root> <results-store> <claude> <codex> <uv> <gh> | eval-upgrade-resume <claude-plugins-checkout> <worktree-head-sha> <empty-run-root> <output-dir> <claude> <codex> <target-ref> [claude|codex|both] [upgrade-resume-changed-definition|upgrade-resume-unchanged-definition]" +
     " | eval-cloud-schedule | eval-cloud-stage-store <legacy-export> <results-checkout>" +
+    " | eval-cloud-publish-store <results-checkout> <results-branch>" +
     " | eval-cloud-combine <clean-main-checkout> <sha> <scheduled-at-utc> <wall-ms> <claude-result> <codex-result> <results-checkout>" +
-    " | eval-cloud-run <clean-main-checkout> <sha> <run-root> <results-checkout> <scheduled-at-utc> <claude-dispatch> <codex-dispatch> <claude> <gh>");
+    " | eval-cloud-run <clean-main-checkout> <sha> <run-root> <results-checkout> <scheduled-at-utc> <claude-dispatch> <codex-dispatch> <claude> <gh>" +
+    " | eval-cloud-half <claude|codex> <sha> <vibe-nightly-half-name.json> <case> [case ...]" +
+    " | eval-cloud-claude-request <tooling-checkout> <branch> <sha> <result-branch> <case> [case ...]" +
+    " | eval-cloud-codex-command <sha> <vibe-nightly-half-name.json> <case> [case ...]");
 }
 
 function nightlyOutput(output: Awaited<ReturnType<typeof runT2Evals>>): string {

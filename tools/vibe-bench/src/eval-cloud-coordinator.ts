@@ -6,6 +6,7 @@ import { cloudNightlyDate, collectCloudNightlyWave, readCloudNightlyHalf,
 import type { CloudNightlyHalf } from "./eval-cloud-nightly.ts";
 import type { NightlySuiteRunner } from "./eval-driver.ts";
 import type { EvalRuntime } from "./eval-policy.ts";
+import { EVAL_POLICY } from "./eval-policy.ts";
 import { runOwnedProcess } from "./owned-process.ts";
 
 const DISPATCH_DEADLINE_MS = 100 * 60_000;
@@ -25,6 +26,30 @@ export interface CloudNightlyDispatch {
 }
 
 type Dispatch = (request: CloudNightlyDispatch) => Promise<CloudNightlyHalf | undefined>;
+
+/** The same pinned, single-runtime command is used by either provider adapter. */
+export function cloudNightlyHalfCommand(runtime: EvalRuntime, commit: string,
+  artifact: string, cases: readonly string[]): string {
+  if (!/^[a-f0-9]{40}$/.test(commit) || !/^vibe-nightly-half-[a-z0-9-]+\.json$/.test(artifact) ||
+      !cases.length || new Set(cases).size !== cases.length ||
+      (cases.join(" ") !== "--all" && cases.some((id) => !/^[a-z0-9][a-z0-9-]+$/.test(id)))) {
+    throw new Error("eval-cloud-half-input-invalid");
+  }
+  const command = ["node", "--experimental-strip-types", "tools/vibe-bench/src/cli.ts", "eval-cloud-half",
+    runtime, commit, artifact, ...cases].join(" ");
+  if (command.length > 1000) throw new Error("eval-cloud-half-arguments-too-long");
+  return command;
+}
+
+/** Claude validation can return the exact result as a verified result-only commit. */
+export function claudeNightlyRequest(worktree: string, branch: string, commit: string,
+  resultBranch: string, cases: readonly string[]) {
+  const path = "vibe-nightly-half-claude.json";
+  return { repository: "closedloop-ai/claude-plugins", worktree, branch, commit,
+    provider: "claude" as const, model: EVAL_POLICY.claudeModel, maxWallMs: DISPATCH_DEADLINE_MS,
+    lanes: [{ name: "nightly-claude", command: cloudNightlyHalfCommand("claude", commit, path, cases) }],
+    resultArtifact: { path, branch: resultBranch } };
+}
 
 /** Call only the requested provider for each runtime and retain every combined wave. */
 export function cloudNightlySuite(scheduledAt: string,

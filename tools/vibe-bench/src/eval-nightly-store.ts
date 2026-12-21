@@ -1,4 +1,5 @@
-import { linkSync, lstatSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { linkSync, lstatSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { EVAL_BASELINE_INDEX_FILE, evalBaselineFileName, resolveEvalBaselineHistory,
   resolveLastGreenEvalBaseline, verifyEvalBaseline } from "./eval-baseline.ts";
@@ -12,13 +13,7 @@ function regularFile(path: string): boolean {
   return stat !== undefined;
 }
 
-/** Seed a durable checkout with the verified accepted history, installing the pointer last.
- * A retry can complete a partial copy, but cannot replace a different accepted pointer.
- */
-export function stageNightlyStoreMigration(legacy: string, destination: string): string[] {
-  if (!lstatSync(legacy).isDirectory() || !lstatSync(destination).isDirectory()) {
-    throw new Error("eval-store-directory-invalid");
-  }
+function checkedBaselineFiles(legacy: string): Map<string, Buffer> {
   const names = readdirSync(legacy).filter((name) => BASELINE_FILE.test(name)).sort();
   const files = new Map(names.map((name) => {
     const path = join(legacy, name);
@@ -38,6 +33,15 @@ export function stageNightlyStoreMigration(legacy: string, destination: string):
     throw new Error("eval-store-baseline-missing");
   }
   files.set(EVAL_BASELINE_INDEX_FILE, pointerBytes);
+  return files;
+}
+
+/** Seed a durable checkout with the verified accepted history, installing the pointer last. */
+export function stageNightlyStoreMigration(legacy: string, destination: string): string[] {
+  if (!lstatSync(legacy).isDirectory() || !lstatSync(destination).isDirectory()) {
+    throw new Error("eval-store-directory-invalid");
+  }
+  const files = checkedBaselineFiles(legacy);
   for (const [name, bytes] of files) {
     const path = join(destination, name);
     if (regularFile(path) && !readFileSync(path).equals(bytes)) {
@@ -59,4 +63,26 @@ export function stageNightlyStoreMigration(legacy: string, destination: string):
     } else writeFileSync(path, bytes, { flag: "wx", mode: 0o600 });
   }
   return [...files.keys()];
+}
+/** Put only verified baseline history and its pointer on the designated results ref. */
+export function publishNightlyStore(checkout: string, branch: string): string {
+  const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9/._-]+$/.test(branch) || branch === "main" || branch === "master" ||
+      git("check-ref-format", "--branch", branch) !== branch || git("branch", "--show-current") !== branch ||
+      realpathSync(git("rev-parse", "--show-toplevel")) !== realpathSync(checkout)) {
+    throw new Error("eval-store-results-branch-invalid");
+  }
+  if (git("diff", "--cached", "--name-only")) throw new Error("eval-store-results-index-dirty");
+  const files = [...checkedBaselineFiles(checkout).keys()];
+  git("add", "--", ...files);
+  const staged = git("diff", "--cached", "--name-only");
+  if (staged) {
+    if (staged.split("\n").some((file) => !files.includes(file))) {
+      throw new Error("eval-store-results-index-dirty");
+    }
+    git("commit", "-m", "chore(vibe): publish nightly baseline");
+  }
+  git("push", "origin", `HEAD:refs/heads/${branch}`);
+  return git("rev-parse", "HEAD");
 }

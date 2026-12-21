@@ -1,23 +1,81 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildEvalBaseline, evalBaselineFileName } from "./eval-baseline.ts";
+import { buildEvalBaseline, evalBaselineFileName, publishEvalBaseline } from "./eval-baseline.ts";
 import type { EvalBaselineArtifact } from "./eval-baseline.ts";
 import type { LocalEvalResult } from "./eval-collector.ts";
 import { EVAL_POLICY } from "./eval-policy.ts";
 import { publishCompletedNightly, reportNightlyInfrastructureFailure } from "./eval-nightly.ts";
 import { comparePublicEvalResults, projectPublicEvalResult,
-  localRunForCompare, validatePublicEvalResult } from "./eval-public-result.ts";
+  localRunForCompare, readPublicSourceResults, validatePublicEvalResult } from "./eval-public-result.ts";
 import type { PublicEvalResult } from "./eval-public-result.ts";
 import { projectForRun, publishNightlyEval, SystemEvalPublishAdapter,
   waitForPassingCi } from "./eval-publish.ts";
 import type { EvalPublishAdapter } from "./eval-publish.ts";
 import { main as benchMain } from "./cli.ts";
 import { queueCompletedNightlyResult, recoverPublicNightlyResults } from "./eval-publication-journal.ts";
+import { publishNightlyStore } from "./eval-nightly-store.ts";
+
+test("provider inputs bind the same commit and case to the chosen runtime", async () => {
+  const sha = "a".repeat(40);
+  const claude = JSON.parse(await benchMain(["eval-cloud-claude-request", ROOT, "main", sha,
+    "fixture-results/claude", "pm-example"]));
+  assert.equal(claude.commit, sha);
+  assert.equal(claude.provider, "claude");
+  assert.equal(claude.model, EVAL_POLICY.claudeModel);
+  assert.equal(claude.lanes[0].command,
+    `node --experimental-strip-types tools/vibe-bench/src/cli.ts eval-cloud-half claude ${sha} vibe-nightly-half-claude.json pm-example`);
+  assert.equal(await benchMain(["eval-cloud-codex-command", sha, "vibe-nightly-half-codex.json", "pm-example"]),
+    `node --experimental-strip-types tools/vibe-bench/src/cli.ts eval-cloud-half codex ${sha} vibe-nightly-half-codex.json pm-example`);
+  await assert.rejects(benchMain(["eval-cloud-codex-command", sha, "vibe-nightly-half-codex.json", "--runtime=claude"]),
+    /eval-cloud-half-input-invalid/);
+});
+
+test("the public nightly projection finds a verified source wave from the cloud coordinator", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-cloud-publish-"));
+  try {
+    const initial = localResult([suite("claude", [{ id: "case-a", passed: true }]),
+      suite("codex", [{ id: "case-a", passed: true }])], ["case-a"]);
+    const baseline = buildEvalBaseline({ results: [initial], pluginVersion: "1.1.39",
+      catalog: [{ id: "case-a", skill: "vibe", contentHash: "c".repeat(64) }] });
+    const file = join(root, `eval-cloud-2026-12-01-${SHA.slice(0, 12)}-run-1.json`);
+    writeFileSync(file, JSON.stringify(initial));
+    assert.deepEqual(readPublicSourceResults(root, baseline), [initial]);
+    writeFileSync(file, JSON.stringify({ ...initial, success: false }));
+    assert.throws(() => readPublicSourceResults(root, baseline), /eval-result-hash-mismatch/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("publishing the results ref sends baseline history and the pointer without private scratch files", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-nightly-results-git-"));
+  try {
+    const remote = join(root, "remote.git");
+    const store = join(root, "store");
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    git(root, "init", "--bare", remote);
+    git(root, "init", "-b", "nightly-results", store);
+    git(store, "config", "user.email", "fixture@example.invalid");
+    git(store, "config", "user.name", "Fixture Writer");
+    git(store, "remote", "add", "origin", remote);
+    const initial = localResult([suite("claude", [{ id: "case-a", passed: true }]),
+      suite("codex", [{ id: "case-a", passed: true }])], ["case-a"]);
+    const baseline = buildEvalBaseline({ results: [initial], pluginVersion: "1.1.39",
+      catalog: [{ id: "case-a", skill: "vibe", contentHash: "c".repeat(64) }] });
+    publishEvalBaseline(store, baseline);
+    writeFileSync(join(store, "trace.jsonl"), "fixture trace");
+    const head = publishNightlyStore(store, "nightly-results");
+    assert.equal(git(remote, "rev-parse", "refs/heads/nightly-results"), head);
+    assert.deepEqual(git(remote, "ls-tree", "--name-only", head).split("\n").sort(),
+      [evalBaselineFileName(baseline), "eval-t2-latest.json"].sort());
+    assert.equal(publishNightlyStore(store, "nightly-results"), head);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 const ROOT = join(import.meta.dirname, "../../..");
 const PUBLIC = JSON.parse(readFileSync(join(ROOT,
