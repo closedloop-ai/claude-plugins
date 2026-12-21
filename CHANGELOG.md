@@ -4,6 +4,17 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.213
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.213 is about 42 words shorter than v1.1.210. The count excludes the generated edition.
+
+#### Fixed
+
+- Give remote Codex writers a recovery command when a rollout is unavailable and let them start a fresh thread in the same worktree.
+- Move a board writer in place while preserving its name and unit membership.
+- Track local scratch stacks for cleanup when workers supply an explicit owner and ticket.
+- Accept a first-line reload acknowledgement with trailing status, explain malformed acknowledgements, and let operators replace or discard a retained brief.
+
 ### vibe v1.1.210
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.210 has the same instruction word count as v1.1.208. The count excludes the generated edition.

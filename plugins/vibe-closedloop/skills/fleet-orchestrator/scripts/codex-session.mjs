@@ -97,6 +97,7 @@ export function parseCli(argv, { claude = false } = {}) {
       'fleet-claim': { type: 'string' },
       'lead-provider': { type: 'string' },
       retry: { type: 'boolean' },
+      'discard-brief': { type: 'boolean' },
       'fleet-program': { type: 'string' },
       'fleet-context': { type: 'string' },
       experiment: { type: 'string' },
@@ -130,6 +131,7 @@ export function parseCli(argv, { claude = false } = {}) {
   if (command !== 'turn' && values['fleet-claim'] !== undefined) throw new Error('--fleet-claim applies to turn only');
   if (command !== 'turn' && values['lead-provider'] !== undefined) throw new Error('--lead-provider applies to turn only');
   if (values.retry && command !== 'reload') throw new Error('--retry applies to reload only');
+  if (values['discard-brief'] && (command !== 'reload' || values.retry)) throw new Error('--discard-brief applies to reload without --retry');
   if (command !== 'last' && values.count !== undefined) throw new Error('--count applies to last only');
   if (values.effort !== undefined && !EFFORT_PATTERN.test(values.effort)) throw new Error('effort must be an identifier such as high');
   if (values.sandbox !== undefined && !SANDBOXES.has(values.sandbox)) throw new Error(`sandbox must be one of: ${[...SANDBOXES].join(', ')}`);
@@ -155,6 +157,7 @@ export function parseCli(argv, { claude = false } = {}) {
     ...(values['fleet-claim'] === undefined ? {} : { fleetClaim: resolve(values['fleet-claim']) }),
     ...(values['lead-provider'] === undefined ? {} : { leadBinding: parseLeadBinding(values['lead-provider']) }),
     ...(values.retry ? { retry: true } : {}),
+    ...(values['discard-brief'] ? { discardBrief: true } : {}),
   };
 }
 
@@ -360,13 +363,19 @@ async function reloadItems(client, threadId, turnId, matches, scan, checkpoint) 
   return { items, more: true };
 }
 
-/**
- * The actor's exact page acknowledgement. A model reply may end with whitespace (a real ACK arrived as
- * `VIBE_SKILL_RELOAD_ACK v1 <nonce>\n\n` on 2026-11-06), so only surrounding whitespace is ignored; any other
- * text or another nonce is not an acknowledgement.
- */
+/** Identify an invalid ACK without quoting the reply or its nonce in a diagnostic. */
+function reloadAckProblem(item, nonce) {
+  if (item?.type !== 'agentMessage' || typeof item.text !== 'string') return undefined;
+  const [first, ...rest] = item.text.split(/\r?\n/);
+  if (first === `VIBE_SKILL_RELOAD_ACK v1 ${nonce}`) return null;
+  if (rest.some(line => line.startsWith('VIBE_SKILL_RELOAD_ACK v1 '))) return 'text before the acknowledgement line';
+  if (first.startsWith('VIBE_SKILL_RELOAD_ACK v1 ')) return 'wrong acknowledgement nonce';
+  return undefined;
+}
+
+/** Only the first line acknowledges the page. The actor can add status below it. */
 export function isReloadAck(item, nonce) {
-  return item?.type === 'agentMessage' && typeof item.text === 'string' && item.text.trim() === `VIBE_SKILL_RELOAD_ACK v1 ${nonce}`;
+  return reloadAckProblem(item, nonce) === null;
 }
 
 function userText(item) {
@@ -386,10 +395,11 @@ async function reloadBeforeBrief(client, options, dependencies) {
     const result = await deliverReloadControlled(client, options, dependencies);
     if (result.complete) return result;
     if (result.waitingFor === 'manual retry') {
-      throw new Error(`reload turn ended without acknowledgement; the brief is retained, retry with session reload ${options.name} --retry`);
+      const reason = result.ackProblem ? ` (${result.ackProblem})` : '';
+      throw Object.assign(new Error(`reload turn ended without acknowledgement${reason}; the brief is retained, retry with session reload ${options.name} --retry`), { briefRetained: true });
     }
     if (performance.now() >= end) {
-      throw new Error(`skill reload is waiting for ${result.waitingFor}; the brief is retained in writer state`);
+      throw Object.assign(new Error(`skill reload is waiting for ${result.waitingFor}; the brief is retained in writer state`), { briefRetained: true });
     }
     await (dependencies.wait ?? delay)(500);
   }
@@ -478,6 +488,16 @@ function skipUnverifiedReload(options, queued, { thread, turn }, dependencies) {
   return { complete: true, skipped: true, threadId: queued.threadId, ...(retained ? { retained } : {}) };
 }
 
+/** Replace undelivered work while preserving any delivery that may already have reached the actor. */
+function setRetainedBrief(reload, brief = {}) {
+  const { prompt, promptFile, ticket } = brief;
+  if (reload.delivery?.kind === 'brief'
+      && (reload.pendingPrompt !== prompt || reload.pendingPromptFile !== promptFile || reload.pendingTicket !== ticket)) {
+    reload.delivery.superseded = true;
+  }
+  Object.assign(reload, { pendingPrompt: prompt, pendingPromptFile: promptFile, pendingTicket: ticket });
+}
+
 async function deliverReloadFenced(client, options, dependencies) {
   let state = loadState(options.stateDir, options.name);
   if (!state?.reload) throw new Error('no queued skill reload');
@@ -517,17 +537,23 @@ async function deliverReloadFenced(client, options, dependencies) {
     }
     const { items } = receipt;
     let acknowledged = items.some(item => isReloadAck(item, pending.nonce));
+    let ackProblem = pending.kind === 'page' ? items.map(item => reloadAckProblem(item, pending.nonce)).find(Boolean) : undefined;
     let ackTurn = turnId;
     // The writer may answer the page on a later turn of the same thread; its nonce is unique to this delivery.
     if (!acknowledged && pending.kind === 'page' && pending.sent && liveTurnId && liveTurnId !== turnId) {
       const later = await reloadItems(client, state.threadId, liveTurnId, item => isReloadAck(item, pending.nonce), undefined, () => {});
       if (later.items.some(item => isReloadAck(item, pending.nonce))) { acknowledged = true; ackTurn = liveTurnId; }
+      ackProblem = later.items.map(item => reloadAckProblem(item, pending.nonce)).find(Boolean) ?? ackProblem;
     }
     const replayed = items.some(item => userText(item) === pending.text);
     if (!pending.turnId && (acknowledged || replayed)) {
       pending.turnId = turnId;
       pending.sent = true;
       state.reload.turnId = turnId;
+      persist();
+    }
+    if (ackProblem && ackProblem !== pending.ackProblem) {
+      pending.ackProblem = ackProblem;
       persist();
     }
     if (receipt.more) return { complete: false, waitingFor: 'receipt scan', threadId: state.threadId, turnId };
@@ -539,6 +565,13 @@ async function deliverReloadFenced(client, options, dependencies) {
       state.reload.turnId = ackTurn;
       delete state.reload.delivery;
       persist();
+    } else if (pending.kind === 'brief' && pending.superseded) {
+      if (!replayed && liveTurnId !== pending.baselineTurnId) {
+        throw new Error('previous brief delivery is unverified; retained for reconciliation');
+      }
+      if (replayed) state.reloadReceipt = { target, turnId, replayNonce: pending.nonce };
+      delete state.reload.delivery;
+      persist();
     } else if (pending.kind === 'brief' && replayed) {
       state.reloadReceipt = { target, turnId, replayNonce: pending.nonce };
       delete state.reload; persist();
@@ -548,7 +581,8 @@ async function deliverReloadFenced(client, options, dependencies) {
         && !(options.retry && liveTurnId === state.reload.turnId)) throw new Error('reload delivery turn changed without acknowledgement; retained for reconciliation');
       if (pending.sent && !options.retry) {
         const stoppedWithoutAck = state.reload.briefOnNewTurn && pending.kind === 'page' && live.turn?.status !== 'inProgress';
-        return { complete: false, waitingFor: stoppedWithoutAck ? 'manual retry' : pending.kind === 'page' ? 'actor acknowledgement' : 'brief delivery', threadId: state.threadId, turnId, ...reloadProgress(pending) };
+        return { complete: false, waitingFor: stoppedWithoutAck ? 'manual retry' : pending.kind === 'page' ? 'actor acknowledgement' : 'brief delivery',
+          threadId: state.threadId, turnId, ...reloadProgress(pending), ...(pending.ackProblem ? { ackProblem: pending.ackProblem } : {}) };
       }
     }
   }
@@ -605,6 +639,7 @@ async function deliverReloadFenced(client, options, dependencies) {
   } else throw new Error('App Server reload turn status is unverified');
   state.reload.turnId = delivery.turnId;
   delivery.sent = true;
+  delete delivery.ackProblem;
   if (delivery.kind === 'brief') {
     state.reloadReceipt = { target, turnId: delivery.turnId, replayNonce: delivery.nonce };
     delete state.reload; persist();
@@ -864,7 +899,41 @@ export async function launchWriter(client, options, dependencies = {}) {
 }
 
 export function run(client, options, dependencies = {}) {
-  return control(options.stateDir, options.name, () => runControlled(client, options, dependencies), dependencies.control);
+  return control(options.stateDir, options.name, () => {
+    const saved = options.command === 'turn' && loadState(options.stateDir, options.name);
+    if (saved && !isClaudeState(saved)) return resumeSavedWriter(client, options, saved, dependencies);
+    return runControlled(client, options, dependencies);
+  }, dependencies.control);
+}
+
+/** Release a fleet attempt only when its saved thread rejects the request before any work may have started. */
+async function resumeSavedWriter(client, options, saved, dependencies) {
+  let mayHaveStarted = false;
+  const rejections = new WeakSet();
+  const tracked = {
+    async request(method, params) {
+      const startsWork = ['thread/start', 'turn/start', 'turn/steer'].includes(method);
+      try {
+        const result = await client.request(method, params);
+        mayHaveStarted ||= startsWork;
+        return result;
+      } catch (error) {
+        if (params?.threadId === saved.threadId && unavailableCodexThread(error)) rejections.add(error);
+        else mayHaveStarted ||= startsWork;
+        throw error;
+      }
+    },
+  };
+  try {
+    return await runControlled(tracked, options, dependencies);
+  } catch (error) {
+    if (!rejections.has(error) && !rejections.has(error?.cause)) throw error;
+    const target = options.fleetClaim ? 'remote' : 'local';
+    const recover = `fleet.sh <program> ${target} session fresh ${options.name} --runtime codex --prompt-file <brief>`;
+    const action = options.fleetClaim && mayHaveStarted
+      ? `fleet.sh <program> remote session recover-marker ${options.name}, then ${recover}` : recover;
+    throw Object.assign(new Error(`saved Codex thread is unavailable (${error.message}); use ${action}`, { cause: error }), { preStart: !mayHaveStarted });
+  }
 }
 
 /** Reclaim only a dead, unchanged pre-request journal while no saved writer state exists. */
@@ -898,6 +967,28 @@ function adviseBrief(options, dependencies, code, found, suggest = 'fix the brie
   (dependencies.advisory ?? policyAdvisory)({ code, directory: options.stateDir, found: `${options.name}: ${found}`, suggest });
 }
 
+/** The App Server lost the rollout or unloaded the thread. Transport and other RPC failures remain uncertain. */
+function unavailableCodexThread(error) {
+  return /\b(?:no rollout found|thread not loaded)\b/i.test(error?.message);
+}
+
+/** Check thread status separately if missing rollout data prevented the running-turn check. */
+async function checkFreshCodexThread(client, threadId) {
+  try {
+    await assertWorkerNotLive(client, threadId);
+  } catch (error) {
+    if (!unavailableCodexThread(error)) throw error;
+    let result;
+    try {
+      result = await client.request('thread/read', { threadId, includeTurns: false });
+    } catch (readError) {
+      if (!unavailableCodexThread(readError)) throw readError;
+      return;
+    }
+    if (result?.thread?.id !== threadId || !['idle', 'notLoaded'].includes(result.thread.status?.type)) throw error;
+  }
+}
+
 /** Preserve the old writer's evidence before creating a successor under the same board name. */
 async function prepareFreshThread(client, options, saved, prompt, pluginRoot, dependencies, evidence) {
   assertVibeSession(saved.cwd);
@@ -915,7 +1006,7 @@ async function prepareFreshThread(client, options, saved, prompt, pluginRoot, de
     if (claudeWriterBusy(options.stateDir, options.name)) {
       throw new Error('Claude writer is still running; wait for it or use session interrupt --runtime claude --incident <id> --reason <operator-authorized reason>');
     }
-  } else await assertWorkerNotLive(client, saved.threadId);
+  } else await checkFreshCodexThread(client, saved.threadId);
   const busy = reloadBlockers({ ...saved, name: options.name }, { ...dependencies, reloadFence: saved.reload?.fence });
   if (busy.length) {
     adviseBrief(options, dependencies, 'FRESH_NOT_AT_SAFE_POINT', `a fresh thread starts while ${busy.join(', ')} is held`,
@@ -925,7 +1016,13 @@ async function prepareFreshThread(client, options, saved, prompt, pluginRoot, de
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const archived = path.join(directory, `${options.name}.${randomUUID()}.json`);
   writeAtomic(archived, saved, { exclusive: true });
-  if (!claude && !saved.archivedAt) await archiveEndedWorker(client, saved.threadId, endRecord('stopped'));
+  if (!claude && !saved.archivedAt) {
+    try {
+      await archiveEndedWorker(client, saved.threadId, endRecord('stopped'));
+    } catch (error) {
+      if (!unavailableCodexThread(error)) throw error;
+    }
+  }
   return { cwd: saved.cwd, ...(claude ? {} : { model: saved.model, effort: saved.effort, sandbox: saved.sandbox }),
     turns: [], ticket: options.ticket ?? saved.ticket, ...(claude ? { claudeArchive: path.basename(archived) } : {}) };
 }
@@ -989,6 +1086,14 @@ async function runControlled(client, options, { warn = (text) => console.error(`
     throw new Error(`${options.name} is a Claude writer; use --runtime claude, or move it with session fresh --runtime codex --prompt-file <file>`);
   }
   if (fresh && !saved) throw new Error(`no session ${options.name} in ${options.stateDir}`);
+  if (options.discardBrief) {
+    const discarded = Boolean(saved?.reload?.pendingPrompt);
+    if (discarded) {
+      setRetainedBrief(saved.reload);
+      saveState(options.stateDir, options.name, saved);
+    }
+    return JSON.stringify({ discarded });
+  }
   if (saved && options.command !== "last") {
     const recovered = await reconcileFreshThread(client, options, saved, dependencies);
     if (recovered) return recovered;
@@ -1060,25 +1165,20 @@ async function runControlled(client, options, { warn = (text) => console.error(`
   }
   const pluginRoot = options.pluginRoot ?? PLUGIN_ROOT;
   if (options.command === 'turn' && saved?.reload && !isSkillReload(prompt)) {
-    if (dependencies.dispatchBriefAfterReload && !saved.ended) {
-      if (!saved.reload.pendingPrompt) {
-        const problems = promptProblems({ loadedSkill: reloadTarget(saved, pluginRoot) }, prompt,
-          { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, experiment: evidence }).filter((problem) => problem !== experiment);
-        if (problems.length) adviseBrief(options, dependencies, 'BRIEF_PROBLEMS', problems.join('; '));
-        Object.assign(saved.reload, { pendingPrompt: prompt, pendingPromptFile: promptFile, pendingTicket: options.ticket });
-      }
-      saved.reload.briefOnNewTurn = true;
+    if (!saved.ended) {
+      const problems = promptProblems({ loadedSkill: reloadTarget(saved, pluginRoot) }, prompt,
+        { actorId: saved.threadId, pluginRoot, worktree: saved.cwd, experiment: evidence }).filter((problem) => problem !== experiment);
+      if (problems.length) adviseBrief(options, dependencies, 'BRIEF_PROBLEMS', problems.join('; '));
+      setRetainedBrief(saved.reload, { prompt, promptFile, ticket: options.ticket });
+      if (dependencies.dispatchBriefAfterReload) saved.reload.briefOnNewTurn = true;
       saveState(options.stateDir, options.name, saved);
     }
-    const retained = saved.reload.pendingPrompt;
     const reload = dependencies.dispatchBriefAfterReload ? await reloadBeforeBrief(client, options, dependencies)
       : await deliverReloadControlled(client, options, dependencies);
-    if (!reload.complete) throw new Error(`skill reload is waiting for ${reload.waitingFor}; the new brief was not sent`);
+    if (!reload.complete) throw new Error(`skill reload is waiting for ${reload.waitingFor}; the brief is retained`);
     if (reload.skipped) {
       reloadSkipped = true;
-      if (retained && retained !== prompt) warn(`an earlier brief was retained for the skipped reload (${reload.retained?.promptFile ?? 'no file'}); send it again after this one`);
     } else if (reload.replayed) {
-      if (retained !== prompt) throw new Error('the previously queued brief resumed; send the new brief after that turn ends');
       return `${options.name} turn ${reload.threadId} ${reload.turnId}`;
     }
     saved = loadState(options.stateDir, options.name);
@@ -1208,12 +1308,12 @@ export function readAppendedFleetClaim(argv) {
   return { stateDir: argv[1], name: argv[2], fleetClaim: resolve(argv.at(-1)) };
 }
 
-/** Publish a completed pre-start refusal or release a successful handoff. */
-export function settleFleetClaim(options, claim, code) {
+/** Publish a known remote outcome for this attempt, keeping ambiguous launches recoverable. */
+export function settleFleetClaim(options, claim, code, { briefRetained = false } = {}) {
   if (!claim) return;
-  if (code === 2) writeAtomic(path.join(options.stateDir, `${options.name}.preflight-rejected.json`),
-    { attempt: claim.attempt, stage: 'preflight-rejected' });
-  if (code === 0) rmSync(options.fleetClaim);
+  if (code === 2 || briefRetained) writeAtomic(path.join(options.stateDir, `${options.name}.preflight-rejected.json`),
+    { attempt: claim.attempt, stage: briefRetained ? 'brief-retained' : 'preflight-rejected' });
+  if (code === 0 || briefRetained) rmSync(options.fleetClaim);
 }
 
 async function main() {
@@ -1241,7 +1341,7 @@ async function main() {
       requireNewSessionWorktree(saved, options.cwd);
       launchCwd(saved?.cwd ?? options.cwd);
     }
-    if (['turn', 'steer', 'reload', 'fresh'].includes(options.command)) options.pluginRoot = verifiedPluginRoot(options.pluginRoot);
+    if (!options.discardBrief && ['turn', 'steer', 'reload', 'fresh'].includes(options.command)) options.pluginRoot = verifiedPluginRoot(options.pluginRoot);
   } catch (error) {
     console.error(`codex-session: ${error.message}`);
     try { settleFleetClaim(options, fleetClaim, 2); } catch (receiptError) {
@@ -1250,17 +1350,24 @@ async function main() {
     }
     process.exit(2);
   }
+  if (options.discardBrief) {
+    try { console.log(await run(null, options)); }
+    catch (error) { console.error(`codex-session: ${error.message}`); process.exitCode = 1; }
+    return;
+  }
   const client = connectViaProxy(daemonSocket());
   let code = 0;
+  let briefRetained = false;
   try {
     await client.initialize();
     console.log(await launchWriter(client, options));
   } catch (error) {
     console.error(`codex-session: ${error.message}`);
     code = error.preStart ? 2 : 1;
+    briefRetained = error.briefRetained === true;
   }
   client.close();
-  try { settleFleetClaim(options, fleetClaim, code); } catch (error) {
+  try { settleFleetClaim(options, fleetClaim, code, { briefRetained }); } catch (error) {
     console.error(`codex-session: fleet handoff settlement failed: ${error.message}`);
     code = 1;
   }

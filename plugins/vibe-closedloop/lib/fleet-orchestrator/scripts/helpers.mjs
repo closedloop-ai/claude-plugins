@@ -720,7 +720,7 @@ async function main(argv) {
   if (action === 'scratch-run') {
     const name = positionals[0];
     if (!name || !values.owner || !values.ticket || !values.worktree || !values["compose-file"]) {
-      throw new Error('scratch-run needs name, owner, ticket, worktree, TTL and Compose file');
+      throw new Error('Usage: helpers.mjs <orchDir> scratch-run <name> --owner <writer> --ticket <slug> --worktree <dir> --ttl-seconds <60..86400> --compose-file <file>');
     }
     const result = runScratchStack({ orchDir, name, owner: values.owner, ticket: values.ticket,
       worktree: values.worktree, ttlSeconds: Number(values["ttl-seconds"]), composeFile: values["compose-file"],

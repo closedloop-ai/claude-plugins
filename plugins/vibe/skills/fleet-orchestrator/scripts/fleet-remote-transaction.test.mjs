@@ -454,6 +454,35 @@ test('a failed remote turn names recover-marker only while its prepared marker e
   }
 });
 
+test('a retained remote brief leaves its writer confirmed for the next turn', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const worktree = successfulRemoteWriter(f);
+  const node = join(f.root, 'bin', 'node');
+  const marker = join(f.orch, 'sessions', 'fern.remote.json');
+  const pending = join(f.orch, 'sessions', 'fern.remote.pending.json');
+  const args = ['remote', 'session', 'turn', 'fern', '--prompt-file', f.prompt, '--cwd', worktree,
+    '--ticket', 'GARDEN-12', '--model', 'm', '--effort', 'high'];
+  const first = f.run(args);
+  assert.equal(first.status, 0, first.stderr);
+  const confirmed = JSON.parse(readFileSync(marker, 'utf8'));
+  const stub = readFileSync(node, 'utf8').replace('exit 0;;', [
+    'attempt=$(jq -er .attempt "${@: -1}") || exit 2',
+    'jq -nc --arg attempt "$attempt" \'{attempt:$attempt,stage:"brief-retained"}\' > "$3/$4.preflight-rejected.json"',
+    'printf "%s\\n" "the brief is retained" >&2',
+    'exit 1;;',
+  ].join('; '));
+  writeFileSync(node, stub);
+  for (const prompt of ['Review the draft', 'Summarize the merge']) {
+    writeFileSync(f.prompt, prompt);
+    const result = f.run(args);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /the brief is retained/);
+    assert.equal(existsSync(pending), false);
+    assert.deepEqual(JSON.parse(readFileSync(marker, 'utf8')), confirmed);
+  }
+});
+
 test('a remote writer option rejected before thread creation clears only its own pending marker', TIMEOUT, t => {
   const f = fixture(remoteConfig('unused'));
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
