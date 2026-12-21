@@ -209,7 +209,7 @@ function orphanedRun(f) {
   mkdirSync(join(root, 'pending'), { recursive: true });
   writeFileSync(join(root, 'pending', id), JSON.stringify({ id }));
   writeFileSync(join(dir, 'owner.json'), JSON.stringify({ pid: child.pid, identity: 'departed fixture runner' }));
-  const context = { program: f.orch, owner: 'finch', ticket: 'WORK-22', machine: 'local' };
+  const context = { program: f.orch, owner: 'finch', ticket: 'fixture-22', machine: 'local' };
   writeFileSync(join(dir, 'input.json'), JSON.stringify({ context }));
   writeFileSync(join(dir, 'run.log'), '');
   return id;
@@ -219,7 +219,7 @@ test('a launcher refusal reaches the fleet watcher before anyone polls its run',
   const f = setup(t);
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
   const missing = join(f.root, 'missing-checkout');
-  const launch = f.run(['remote', 'slot', 'heavy', 'heron', missing, '--detach', '--stack-ticket', 'WORK-17', 'printf', 'unexpected']);
+  const launch = f.run(['remote', 'slot', 'heavy', 'heron', missing, '--detach', '--stack-ticket', 'fixture-17', 'printf', 'unexpected']);
   assert.equal(launch.status, 0, launch.stderr);
   const id = launch.stdout.trim();
   const run = join(f.root, 'remote', 'sessions', '.fleet-orchestrator-runtime', 'slot-runs', id);
@@ -229,29 +229,29 @@ test('a launcher refusal reaches the fleet watcher before anyone polls its run',
   const xvfb = join(f.root, 'fixture-desktop-harness', 'xvfb-run');
   writeFileSync(xvfb, '#!/bin/sh\necho "fixture display failed" >&2; exit 73\n');
   const marker = join(f.root, 'should-stay-absent');
-  const held = start(f, 'local', '--stack-ticket', 'WORK-23', 'touch', marker);
+  const held = start(f, 'local', '--stack-ticket', 'fixture-23', 'touch', marker);
   const heldDir = join(f.orch, '.fleet-slot-runs', held);
   await waitFor(() => existsSync(join(heldDir, 'result.json')));
   assert.equal(existsSync(join(heldDir, 'payload.json')), false, 'display startup failed before the child command');
   assert.equal(existsSync(marker), false);
   const orphan = orphanedRun(f);
   const output = snapshot(t, f);
-  assert.match(output, new RegExp(`slot ${held} local owner=writer ticket=WORK-23 before payload: .*fixture display failed`));
-  assert.match(output, new RegExp(`slot ${orphan} local owner=finch ticket=WORK-22 before payload: runner exited`));
+  assert.match(output, new RegExp(`slot ${held} local owner=writer ticket=fixture-23 before payload: .*fixture display failed`));
+  assert.match(output, new RegExp(`slot ${orphan} local owner=finch ticket=fixture-22 before payload: runner exited`));
   const firstArm = gapFixture(t, { flat: true });
   writeFileSync(join(firstArm.home, 'captured-snapshot'), output);
   writeFileSync(join(firstArm.home, 'snapshot.sh'), 'cat "$HOME/captured-snapshot"\n');
   assert.match(firstArm.watch(1000, 1120), new RegExp(`^> slot ${held} local owner=writer`, 'm'));
-  assert.match(output, new RegExp(`^slot ${id} remote owner=heron ticket=WORK-17 before payload: .*missing-checkout`, 'm'));
+  assert.match(output, new RegExp(`^slot ${id} remote owner=heron ticket=fixture-17 before payload: .*missing-checkout`, 'm'));
 });
 
 test('a registered waiter reports its prerequisite failure without starting a payload', TIMEOUT, async t => {
   const f = setup(t);
   writeFileSync(join(f.orch, 'config.env'), 'LOCAL_HEAVY_BARRED=1\n');
-  const first = start(f, 'local', '--stack-ticket', 'WORK-18', 'printf', 'first');
+  const first = start(f, 'local', '--stack-ticket', 'fixture-18', 'printf', 'first');
   const marker = join(f.root, 'second-payload');
   const launch = f.run(['local', 'slot', 'heavy', 'tern', f.work, '--detach', '--after-run', first,
-    '--stack-ticket', 'WORK-19', 'touch', marker]);
+    '--stack-ticket', 'fixture-19', 'touch', marker]);
   assert.equal(launch.status, 0, launch.stderr);
   const second = launch.stdout.trim();
   const record = join(f.orch, '.fleet-slot-runs', second, 'result.json');
@@ -260,9 +260,9 @@ test('a registered waiter reports its prerequisite failure without starting a pa
   assert.match(result.reason ?? '', new RegExp(`prerequisite ${first}: .*LOCAL_HEAVY_BARRED`));
   assert.equal(existsSync(marker), false);
   const output = snapshot(t, f);
-  assert.match(output, new RegExp(`slot ${second} local owner=tern ticket=WORK-19 before payload: prerequisite ${first}`));
+  assert.match(output, new RegExp(`slot ${second} local owner=tern ticket=fixture-19 before payload: prerequisite ${first}`));
   const orphan = orphanedRun(f);
-  const dependent = start(f, 'local', '--after-run', orphan, '--stack-ticket', 'WORK-24', 'touch', marker);
+  const dependent = start(f, 'local', '--after-run', orphan, '--stack-ticket', 'fixture-24', 'touch', marker);
   const terminal = join(f.orch, '.fleet-slot-runs', dependent, 'result.json');
   await waitFor(() => existsSync(terminal));
   assert.equal(JSON.parse(readFileSync(terminal, 'utf8')).reason, `prerequisite ${orphan}: runner exited before starting the payload`);
