@@ -215,15 +215,15 @@ test("a mixed pool reports each blocked slot and launches once after a run ends"
   };
   const next = await retryValidationLaunch(inspection => f.start("next", { remote: transport, inspection }), {
     timeoutMs: 60_000, report: line => reports.push(line), sleep: async () => {
+      assert.equal(reports.length, 1, "the next round sees the completed run");
       assert.equal(f.launches.length, 3, "the refusal launched no new run");
       f.providerRun(occupied).worker_status = "idle";
-      await routines.markRun(f.home, occupied.runId, "completed", 1000, occupied.routineId);
     },
   });
   assert.equal(next.routineId, occupied.routineId);
   assert.deepEqual(f.launches, [occupied.routineId, cooling.routineId, unresolved.routineId, occupied.routineId]);
   assert.equal(next.launchRefusals.length, 1);
-  assert.deepEqual(lists, [occupied.routineId, unresolved.routineId]);
+  assert.deepEqual(lists, [occupied.routineId, unresolved.routineId, occupied.routineId]);
   assert.deepEqual(next.launchRefusals[0].slots, slots);
   assert.match(reports[0], /^CLOUD_ROUTINE_POOL_BUSY .*slot 1 occupied \(run [^)]+\), slot 2 cooling-down until .*slot 3 unresolved \(run [^)]+\)/);
 });
@@ -510,7 +510,7 @@ test("ISS-16211 checks a routine once and remembers proven terminal reservations
   const first = await f.start("first", { remote });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].action, "list_runs");
-  assert.ok(calls[0].options.timeout > 0 && calls[0].options.timeout <= 25_000);
+  assert.ok(calls[0].options.timeout > 0 && calls[0].options.timeout <= 35_000);
   await routines.markRun(f.home, first.runId, "completed", 1000, first.routineId);
   const trimmed = routines.readLedger(f.home);
   trimmed.runs = [];
@@ -543,14 +543,13 @@ test("ISS-16211 a failed listing is shared and an absent run on a partial page h
   const lists = [];
   const remote = (action, { trigger_id, cursor }, options) => {
     assert.equal(action, "list_runs");
-    assert.equal(cursor, undefined);
     assert.equal(options.singleAttempt, true);
-    lists.push(trigger_id);
+    lists.push([trigger_id, cursor]);
     if (trigger_id === "routine-1") throw new Error("provider unavailable");
     return { data: [], next_cursor: "later-page", has_more: true };
   };
   await assert.rejects(f.start("unproven", { remote }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
-  assert.deepEqual(lists, ["routine-1", "routine-2"]);
+  assert.deepEqual(lists, [["routine-1", undefined], ["routine-2", undefined], ["routine-2", "later-page"]]);
   assert.deepEqual(f.launches, []);
 });
 
@@ -569,7 +568,7 @@ test("ISS-16211 a stalled probe cannot consume the second slot’s provider budg
       run(command, args, transport) {
         listed.push(payload.trigger_id);
         assert.equal(args[args.indexOf("--max-turns") + 1], "1");
-        assert.equal(transport.timeout, 25_000);
+        assert.equal(transport.timeout, 35_000);
         assert.equal(transport.killSignal, "SIGKILL");
         now += transport.timeout;
         return { status: null, stdout: "", stderr: "", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) };
@@ -599,4 +598,194 @@ test("ISS-16211 a terminal receipt without a nonce and a terminal nonce-bound le
   assert.deepEqual(calls, []);
   assert.equal(routines.readLedger(f.home).runs.find(run => run.runId === "run-0").status, "completed");
   assert.equal(JSON.parse(readFileSync(queue, "utf8")).active.poolTerminal.runId, "run-1");
+});
+
+function expiredReservation(f, ledger, slot, index) {
+  reserve(f, ledger, slot, index, { acknowledged: false });
+  const file = path.join(f.home, ".codex", "vibe", "cloud", "validation-queues", `validation-${index}`, "queue.json");
+  const state = JSON.parse(readFileSync(file, "utf8"));
+  state.active.launch.startedAt = new Date(Date.now() - 20 * 60_000).toISOString();
+  writeFileSync(file, JSON.stringify(state));
+  return () => JSON.parse(readFileSync(file, "utf8")).active;
+}
+
+test("ISS-16211 retry rounds recover after a timeout and start with the first unserved routine", async t => {
+  const f = await fixture(t, 3);
+  const ledger = seededPool(f);
+  for (let slot = 1; slot <= 3; slot++) reserve(f, ledger, slot, slot, { status: "started" });
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  let clock = Date.now();
+  t.mock.method(Date, "now", () => clock);
+  const calls = [];
+  const remote = (action, payload, options) => {
+    if (action !== "list_runs") return f.remote(action, payload);
+    calls.push(payload.trigger_id);
+    if (calls.length <= 2) { clock += options.timeout; throw new Error("timeout"); }
+    return f.remote(action, payload);
+  };
+  const inspection = routines.poolInspection();
+  await assert.rejects(f.start("first", { remote, inspection }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  assert.equal((await f.start("after", { remote, inspection })).routineId, "routine-3");
+  assert.deepEqual(calls, ["routine-1", "routine-2", "routine-3"]);
+
+  const one = await fixture(t, 1);
+  const single = seededPool(one);
+  reserve(one, single, 1, 1, { status: "started" });
+  writeFileSync(routines.ledgerPath(one.home), JSON.stringify(single));
+  const retry = routines.poolInspection();
+  let listings = 0;
+  const flaky = (action, payload) => {
+    if (action === "list_runs" && ++listings === 1) throw new Error("first call timed out");
+    return one.remote(action, payload);
+  };
+  await assert.rejects(one.start("failed", { remote: flaky, inspection: retry }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  assert.equal((await one.start("healthy", { remote: flaky, inspection: retry })).routineId, "routine-1");
+  assert.equal(listings, 2);
+});
+
+test("ISS-16211 finds a known run on page two and never guesses a different receipt's run", async t => {
+  const f = await fixture(t, 1);
+  const ledger = seededPool(f);
+  reserve(f, ledger, 1, 1, { status: "started" });
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const file = path.join(f.home, "validation-1.json");
+  const receipt = JSON.parse(readFileSync(file, "utf8"));
+  const cursors = [];
+  const remote = (action, payload) => {
+    if (action !== "list_runs") return f.remote(action, payload);
+    cursors.push(payload.cursor);
+    return payload.cursor ? f.remote(action, payload) : { data: [], next_cursor: "two" };
+  };
+  for (const wrong of [{ routineId: "other" }, { runId: "other" }]) {
+    writeFileSync(file, JSON.stringify({ ...receipt, ...wrong, status: "completed" }));
+    await assert.rejects(f.start("mismatch", { remote }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  }
+  writeFileSync(file, JSON.stringify(receipt));
+  assert.equal((await f.start("page-two", { remote })).routineId, "routine-1");
+  assert.deepEqual(cursors, [undefined, "two"]);
+});
+
+test("ISS-16211 only a complete token search across pages and rounds releases a dead reservation", async t => {
+  const f = await fixture(t, 1);
+  const ledger = seededPool(f);
+  const active = expiredReservation(f, ledger, 1, 0);
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  let clock = Date.now();
+  t.mock.method(Date, "now", () => clock);
+  const calls = [];
+  const remote = (action, payload) => {
+    if (!["get_run_log", "list_runs"].includes(action)) return f.remote(action, payload);
+    assert.equal(existsSync(routines.routineLockDir(f.home)), false);
+    clock += 30_000;
+    if (action === "get_run_log") { calls.push(payload.session_id); return { log: "unrelated completed job", session_id: payload.session_id }; }
+    const page = Number(payload.cursor ?? 1);
+    calls.push(page);
+    return { data: [{ id: `r-${page}`, session_id: `s-${page}`, status: "completed" }], ...(page < 3 ? { next_cursor: String(page+1) } : {}) };
+  };
+  const inspection = routines.poolInspection();
+  // Two list pages, then the third and one log, then two logs, then three boundary checks.
+  for (let round = 0; round < 4; round++) {
+    await assert.rejects(f.start("pending", { remote, inspection }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+    assert.ok(active());
+  }
+  assert.equal((await f.start("proven", { remote, inspection })).routineId, "routine-1");
+  assert.deepEqual(calls, [1, 2, 3, "s-1", "s-2", "s-3", 3, 2, 1]);
+  assert.equal(active(), null);
+});
+
+test("ISS-16211 partial or mismatched log evidence and an incomplete dispatch inventory hold the slot", async t => {
+  const f = await fixture(t, 1);
+  const ledger = seededPool(f);
+  const active = expiredReservation(f, ledger, 1, 0);
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  for (const log of [null, { truncated: true }, { next_cursor: "more" }, { has_more: true },
+    { events_fetched: 2, events_shown: 1 }, { session_id: "other" }, { run_id: "other" }]) {
+    const calls = [];
+    const remote = (action, payload) => {
+      calls.push(action);
+      if (action === "list_runs") return { data: [{ id: "r", session_id: "s", status: "completed" }] };
+      if (action === "get_run_log") return log && { log: "only the beginning", ...log };
+      return f.remote(action, payload);
+    };
+    await assert.rejects(f.start("partial", { remote }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+    assert.ok(active());
+    assert.deepEqual(calls, ["list_runs", "get_run_log"]);
+  }
+  const dispatch = await fixture(t, 1);
+  const other = seededPool(dispatch);
+  other.pool[0].unacknowledgedAt = Date.now() - 20 * 60_000;
+  writeFileSync(routines.ledgerPath(dispatch.home), JSON.stringify(other));
+  await assert.rejects(dispatch.start("partial", { remote: () => ({ data: [], has_more: true }) }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  assert.deepEqual(dispatch.launches, []);
+});
+
+test("ISS-16211 an intervening selector discards the prior claimant's cursor", async t => {
+  const f = await fixture(t, 1);
+  const ledger = seededPool(f);
+  reserve(f, ledger, 1, 0, { status: "started" });
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const first = routines.poolInspection();
+  const other = routines.poolInspection();
+  const cursors = [];
+  const remote = (action, payload) => {
+    if (action !== "list_runs") return f.remote(action, payload);
+    cursors.push(payload.cursor ?? "head");
+    if (payload.cursor) throw new Error("page unavailable");
+    return { data: [], next_cursor: "tail" };
+  };
+  for (const inspection of [first, other, first]) {
+    await assert.rejects(f.start("pending", { remote, inspection }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  }
+  assert.deepEqual(cursors, ["head", "tail", "head", "tail", "head", "tail"]);
+
+  const round = first.round(1);
+  const cached = round.read({ slot: 1, id: "r" }, "claim-a", "binding", [], true, [], () => ({ data: [] }));
+  assert.equal(cached.complete, true);
+  assert.equal(round.read({ slot: 1, id: "r" }, "claim-b", "binding", [], true, [], () => assert.fail("stale claim")), null);
+});
+
+test("ISS-16211 a changed intermediate page invalidates the dead reservation's absence proof", async t => {
+  const f = await fixture(t, 1);
+  const ledger = seededPool(f);
+  const active = expiredReservation(f, ledger, 1, 0);
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const cursors = [];
+  let firstLog = true;
+  const remote = (action, payload) => {
+    if (action === "get_run_log") {
+      if (firstLog) { firstLog = false; throw new Error("retry log"); }
+      return { log: "completed an unrelated run" };
+    }
+    if (action !== "list_runs") return f.remote(action, payload);
+    const page = Number(payload.cursor ?? 1);
+    const changed = page === 2 && cursors.includes(2);
+    cursors.push(page);
+    return { data: [{ id: changed ? "changed" : "r" + page, session_id: "s" + page, status: "completed" }],
+      ...(page < 3 ? { next_cursor: String(page + 1) } : {}) };
+  };
+  const inspection = routines.poolInspection();
+  for (let round = 0; round < 2; round++) await assert.rejects(f.start("partial", { remote, inspection }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  assert.deepEqual(cursors, [1, 2, 3, 3, 2]);
+  assert.ok(active());
+  assert.deepEqual(f.launches, []);
+});
+
+test("ISS-16211 an active run's log cannot prove absence after it completes", async t => {
+  const f = await fixture(t, 1);
+  const ledger = seededPool(f);
+  const active = expiredReservation(f, ledger, 1, 0);
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const calls = [];
+  let ended = false;
+  const remote = (action, payload) => {
+    if (action === "list_runs") { calls.push(action); return { data: [{ id: "r", session_id: "s", status: ended ? "completed" : "running" }] }; }
+    if (action === "get_run_log") { calls.push(action); return { log: ended ? "VIBE_VALIDATION_LAUNCH launch-0" : "starting" }; }
+    return f.remote(action, payload);
+  };
+  const inspection = routines.poolInspection();
+  await assert.rejects(f.start("pending", { remote, inspection }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  ended = true;
+  await f.start("settled", { remote, inspection });
+  assert.deepEqual(calls, ["list_runs", "list_runs", "get_run_log"]);
+  assert.equal(active().poolTerminal.runId, "r");
 });

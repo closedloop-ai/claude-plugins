@@ -90,7 +90,7 @@ import { recordCloudBatchProofs } from "../../handoff/scripts/proof-receipts.mjs
 import { resolveCloudE2ELane } from "./cloud-validation-e2e.mjs";
 import { githubRepository } from "./github-remote.mjs";
 import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, provenanceProblem, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
-import { findRun, recoverCollectionReceipt, releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
+import { completeRunLog, findRun, recoverCollectionReceipt, releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
 import { dockerRequestDiagnostic, missingDockerDaemon, isManagedWebLane } from "./cloud-validation-container.mjs";
 import { workflowLaneDefinitions, workflowServiceJobs } from "./workflow-lane-definitions.mjs";
@@ -477,7 +477,8 @@ function triggerAnswer(action, sent, result, timeout, singleTurn = false) {
   const verifiedRun = action === "run" && !echoProblem && /^[\w-]+$/.test(parsed?.run_id ?? parsed?.run?.id ?? parsed?.session_id ?? "");
   // A one-turn lookup can exhaust the turn budget after returning its complete inventory.
   const verifiedList = (action === "list" || action === "list_runs") && singleTurn && Array.isArray(parsed?.data);
-  const completedAtTurnLimit = (verifiedCreate || verifiedList) && terminal?.subtype === "error_max_turns";
+  const verifiedLog = action === "get_run_log" && singleTurn && body.split("\n").slice(2).join("\n").trim().length > 0;
+  const completedAtTurnLimit = (verifiedCreate || verifiedList || verifiedLog) && terminal?.subtype === "error_max_turns";
   if (processFailed && !verifiedRun && !completedAtTurnLimit) {
     throw new Error(`Claude RemoteTrigger ${action} failed: ${diagnostic || `exit ${result.status}`}`);
   }
@@ -2161,9 +2162,7 @@ export async function validationRerunKey(request, { home, remote, currentAccount
   }
   if (partial) return key; // The executor reads the confirmed session under its receipt lock.
   const result = remote("get_run_log", { session_id: receipt.sessionId });
-  if (result?.next_cursor || result?.truncated === true ||
-      (!missing && Number.isInteger(result?.events_fetched) && result.events_fetched > result.events_shown) ||
-      (result?.session_id !== undefined && result.session_id !== receipt.sessionId)) {
+  if (!completeRunLog(result, receipt.sessionId, missing)) {
     throw new Error("--rerun cannot use an incomplete run log or a log for another session");
   }
   const log = typeof result?.log === "string" ? result.log.trim() : "";
@@ -2182,7 +2181,7 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, l
   sleep = (ms) => delay(ms, undefined, { signal }), report = (line) => process.stderr.write(line + "\n") }) {
   const deadline = Math.min(now() + timeoutMs, launchDeadline ?? Infinity);
   const refusals = [];
-  const inspection = poolInspection();
+  const inspection = poolInspection({ now, deadline });
   let backoffMs = 30_000;
   let lastError;
   for (;;) {

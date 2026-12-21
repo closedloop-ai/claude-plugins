@@ -95,7 +95,8 @@ export function poolReservationRun(entry, runs) {
   const [row] = matches;
   if (matches.length > 1 || (row && (row.launchToken !== launch.launchToken || row.requestKey && row.requestKey !== entry.key))) return {};
   const runId = launch.runId ?? row?.runId;
-  if (!runId) return {};
+  if (!runId) return { inspectToken: !row && entry.phase === "launching" && launch.launchToken &&
+    !existsSync(entry.receipt) && Date.now() - Date.parse(launch.startedAt) >= LAUNCH_WINDOW_MS ? launch.launchToken : null };
   if (row && terminalPoolEvidence(row.status)) return { runId, status: row.status };
   if (!launch.runId) return {};
   let receipt;
@@ -112,10 +113,15 @@ export function poolReservationRun(entry, runs) {
 export async function rememberPoolTerminal({ file, entry }, runId, status) {
   return updateQueue(file, state => {
     const active = state.active;
-    if (active?.token !== entry.token || active?.key !== entry.key || !active?.launch) return false;
+    if (!entry.token || active?.token !== entry.token || active?.key !== entry.key || active.receipt !== entry.receipt || !active.launch) return false;
     const { routineId, launchToken } = entry.launch;
     if (active.launch.routineId !== routineId || active.launch.runId !== entry.launch.runId || active.launch.launchToken !== launchToken) return false;
-    active.poolTerminal = { routineId, runId, launchToken, status, owner: entry.token, requestKey: entry.key };
+    if (status === "absent") {
+      if (active.phase !== "launching" || active.launch.runId || existsSync(active.receipt) ||
+          active.launch.startedAt !== entry.launch.startedAt) return false;
+      state.abandoned = [...state.abandoned, abandonedRecord(active, "complete provider inventory excluded the expired launch token")].slice(-200);
+      state.active = null;
+    } else active.poolTerminal = { routineId, runId, launchToken, status, owner: entry.token, requestKey: entry.key };
     return true;
   }, 0, { nonblocking: true });
 }
@@ -341,14 +347,27 @@ export async function visibleRun(remote, receipt, {waitForVisibility, deadline, 
   }
 }
 
+/** Provider metadata must bind the session and account for the events included in a log. */
+export function completeRunLog(result, sessionId, allowCondensed = false) {
+  return result && !result.next_cursor && !result.has_more && !result.truncated &&
+    (allowCondensed || result.events_fetched === undefined ||
+      Number.isInteger(result.events_shown) && result.events_shown >= result.events_fetched) &&
+    (result.session_id === undefined || result.session_id === sessionId);
+}
+
+/** Only complete marker lines identify a launch in a provider log. */
+export function launchLogTokens(log) {
+  return log.split(/\r?\n/).map(line => line.replace(/^\[[^\]\n]+\] assistant:\s*/, "").trim())
+    .filter(line => line.startsWith("VIBE_VALIDATION_LAUNCH ")).map(line => line.slice("VIBE_VALIDATION_LAUNCH ".length));
+}
+
 /** Recover a lost acknowledgement only when a provider log proves the pre-dispatch nonce. */
 function locateLaunch(launch, remote) {
   if (!launch?.routineId || !launch.launchToken) return null;
-  const marker = "VIBE_VALIDATION_LAUNCH " + launch.launchToken;
   for (const run of routineRuns(remote,launch.routineId)) {
     if (!run.id || !run.session_id) continue;
     const evidence = remote("get_run_log",{session_id:run.session_id});
-    if (typeof evidence?.log === "string" && evidence.log.split(/\r?\n/).some(line => line.replace(/^\[[^\]\n]+\] assistant:\s*/, "").trim() === marker)) {
+    if (typeof evidence?.log === "string" && launchLogTokens(evidence.log).includes(launch.launchToken)) {
       return {...launch,routineId:launch.routineId,runId:run.id,sessionId:run.session_id,startedAt:launch.startedAt,launchToken:launch.launchToken};
     }
   }
