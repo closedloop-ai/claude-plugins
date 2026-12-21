@@ -4,9 +4,9 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.215
+### vibe v1.1.219
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.215 is about 31 words longer than v1.1.214. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.219 is about 31 words longer than v1.1.218. The count excludes the generated edition.
 
 #### Changed
 
@@ -23,6 +23,16 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.215 is abou
 - Verify value receipts against their recorded source before reporting exactly which receipts are stale at the current head.
 - Make each cloud lane checkout fetch and verify its named proof bases before running tests.
 - Test proof-base wiring and the Desktop admission, batch collection, and evidence CLI entry points.
+
+### vibe v1.1.218
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.218 is about 0 words shorter than v1.1.214. The count excludes the generated edition.
+
+#### Fixed
+
+- Keep Claude writer turns queued when a dispatcher or an earlier runner releases its lock during inspection.
+- Stabilize fleet subprocess tests by waiting for Claude fixture events and consuming the remote knowledge stream.
+- Exercise lock disappearance and competing acquisition at each runner and controller lock boundary.
 
 ### vibe v1.1.214
 
