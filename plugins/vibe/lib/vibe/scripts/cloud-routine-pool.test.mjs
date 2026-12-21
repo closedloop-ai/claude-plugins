@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import * as routines from "./cloud-routines.mjs";
 import * as environmentConfig from "./cloud-environment.mjs";
 import { findRun, recoverValidationReservation, releaseValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
-import { retryValidationLaunch } from "./cloud-worker.mjs";
+import { remoteTrigger, retryValidationLaunch } from "./cloud-worker.mjs";
 import { release, tryAcquire } from "./e2e-lock.mjs";
 
 const identity = { accountUuid: "8df1cce1-cdf0-4055-a4a3-6bf28f9ba361", email: "operator@example.invalid" };
@@ -208,15 +208,22 @@ test("a mixed pool reports each blocked slot and launches once after a run ends"
     { slot: 3, status: "unresolved", runId: unresolved.runId },
   ];
   const reports = [];
-  const next = await retryValidationLaunch(() => f.start("next", { remote }), {
+  const lists = [];
+  const transport = (action, input, options) => {
+    if (action === "list_runs") lists.push(input.trigger_id);
+    return remote(action, input, options);
+  };
+  const next = await retryValidationLaunch(inspection => f.start("next", { remote: transport, inspection }), {
     timeoutMs: 60_000, report: line => reports.push(line), sleep: async () => {
       assert.equal(f.launches.length, 3, "the refusal launched no new run");
       f.providerRun(occupied).worker_status = "idle";
+      await routines.markRun(f.home, occupied.runId, "completed", 1000, occupied.routineId);
     },
   });
   assert.equal(next.routineId, occupied.routineId);
   assert.deepEqual(f.launches, [occupied.routineId, cooling.routineId, unresolved.routineId, occupied.routineId]);
   assert.equal(next.launchRefusals.length, 1);
+  assert.deepEqual(lists, [occupied.routineId, unresolved.routineId]);
   assert.deepEqual(next.launchRefusals[0].slots, slots);
   assert.match(reports[0], /^CLOUD_ROUTINE_POOL_BUSY .*slot 1 occupied \(run [^)]+\), slot 2 cooling-down until .*slot 3 unresolved \(run [^)]+\)/);
 });
@@ -432,4 +439,164 @@ test("a size-three caller cannot retire a size-four caller's idle fourth slot", 
   assert.ok(routines.readLedger(f.home).pool.some(({ id, slot }) => id === fourth.routineId && slot === 4));
   await assert.rejects(f.start("small", { pool: smallPool }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
   assert.equal((await f.start("large")).routineId, fourth.routineId);
+});
+
+// Model abandoned launchers without relying on a real account, clock delay or queue process.
+function reserve(f, ledger, slot, index, { status = "completed", acknowledged = true, receipt = true } = {}) {
+  const key = `validation-${index}`;
+  const routineId = `routine-${slot}`;
+  const runId = `run-${index}`;
+  const launch = { routineId, launchToken: `launch-${index}`, startedAt: new Date().toISOString(),
+    ...(acknowledged ? { runId, sessionId: `session-${index}` } : {}) };
+  const file = path.join(f.home, key + ".json");
+  const entry = { key, token: key, phase: "launching", receipt: file, launch };
+  const dir = path.join(f.home, ".codex", "vibe", "cloud", "validation-queues", key);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "queue.json"), JSON.stringify({ version: 1, active: entry, queued: [], abandoned: [] }));
+  if (acknowledged) {
+    if (receipt) writeFileSync(file, JSON.stringify({ ...launch, status: "running", requestDigest: key }));
+    ledger.runs.push({ ...launch, requestKey: key, status });
+    f.remoteRoutines.get(routineId).runs.push({ id: runId, session_id: launch.sessionId, status: "completed" });
+  }
+}
+
+function seededPool(f) {
+  const ledger = routines.readLedger(f.home);
+  for (let slot = 1; slot <= f.pool.size; slot++) {
+    const id = `routine-${slot}`;
+    ledger.pool.push({ ...identity, environmentId: environment.id, id, slot, connectors: [] });
+    f.remoteRoutines.set(id, { id, name: routineName(slot), runs: [], mcp_connections: [] });
+  }
+  return ledger;
+}
+
+function countRecovery(f) {
+  const calls = [];
+  const remote = (action, input, options) => {
+    if (["list_runs", "get_run_log"].includes(action)) {
+      assert.equal(existsSync(routines.routineLockDir(f.home)), false);
+      calls.push({ action, id: input.trigger_id ?? input.session_id, options });
+    }
+    return f.remote(action, input);
+  };
+  return { remote, calls };
+}
+
+test("ISS-16211 starts on a clean slot without provider recovery for fourteen dead reservations", async t => {
+  const f = await fixture(t, 6);
+  const ledger = seededPool(f);
+  for (let n = 0; n < 14; n++) {
+    reserve(f, ledger, n < 7 ? 1 : 2, n, { acknowledged: n !== 6, receipt: n % 2 === 0 });
+  }
+  ledger.runs.push({ routineId: "routine-2", runId: "not-visible", status: "started" });
+  ledger.pool[2].retryAfter = Date.now() + 60_000;
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const { remote, calls } = countRecovery(f);
+  const lines = [];
+  const run = await f.start("clean", { remote, report: line => lines.push(line) });
+  assert.equal(run.routineId, "routine-4");
+  t.diagnostic(`list_runs=${calls.filter(c => c.action === "list_runs").length} get_run_log=${calls.filter(c => c.action === "get_run_log").length}`);
+  assert.deepEqual(calls, []);
+  assert.equal(lines.length, 4);
+  for (const slot of [1,2,3]) assert.equal(lines.filter(line => line.includes(`slot ${slot} `)).length, 1);
+});
+
+test("ISS-16211 checks a routine once and remembers proven terminal reservations", async t => {
+  const f = await fixture(t, 1);
+  const ledger = seededPool(f);
+  for (let n = 0; n < 4; n++) reserve(f, ledger, 1, n, { status: "started", receipt: n % 2 === 0 });
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const { remote, calls } = countRecovery(f);
+  const first = await f.start("first", { remote });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, "list_runs");
+  assert.ok(calls[0].options.timeout > 0 && calls[0].options.timeout <= 25_000);
+  await routines.markRun(f.home, first.runId, "completed", 1000, first.routineId);
+  const trimmed = routines.readLedger(f.home);
+  trimmed.runs = [];
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(trimmed));
+  await f.start("again", { remote });
+  assert.equal(calls.length, 1);
+});
+
+test("ISS-16211 a missing id and a different launch token hold slots despite old terminal rows", async t => {
+  const f = await fixture(t, 2);
+  const ledger = seededPool(f);
+  reserve(f, ledger, 1, 0, { acknowledged: false });
+  reserve(f, ledger, 2, 1);
+  ledger.runs[0].launchToken = "other-launch";
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const { remote, calls } = countRecovery(f);
+  await assert.rejects(f.start("ambiguous", { remote }), error => {
+    assert.deepEqual(error.slots.map(({ status }) => status), ["unresolved", "unresolved"]);
+    return true;
+  });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(f.launches, []);
+});
+
+test("ISS-16211 a failed listing is shared and an absent run on a partial page holds its slot", async t => {
+  const f = await fixture(t, 2);
+  const ledger = seededPool(f);
+  for (let n = 0; n < 4; n++) reserve(f, ledger, n < 2 ? 1 : 2, n, { status: "started" });
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const lists = [];
+  const remote = (action, { trigger_id, cursor }, options) => {
+    assert.equal(action, "list_runs");
+    assert.equal(cursor, undefined);
+    assert.equal(options.singleAttempt, true);
+    lists.push(trigger_id);
+    if (trigger_id === "routine-1") throw new Error("provider unavailable");
+    return { data: [], next_cursor: "later-page", has_more: true };
+  };
+  await assert.rejects(f.start("unproven", { remote }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  assert.deepEqual(lists, ["routine-1", "routine-2"]);
+  assert.deepEqual(f.launches, []);
+});
+
+test("ISS-16211 a stalled probe cannot consume the second slot’s provider budget or retry the helper", async t => {
+  const f = await fixture(t, 3);
+  const ledger = seededPool(f);
+  for (let index = 0; index < 3; index++) reserve(f, ledger, index + 1, index, { status: "started" });
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const listed = [];
+  const remote = (action, payload, options) => {
+    assert.equal(action, "list_runs");
+    return remoteTrigger(action, payload, { ...options, home: f.home,
+      pause() { assert.fail("a slot check must not back off and retry"); },
+      run(command, args, transport) {
+        listed.push(payload.trigger_id);
+        assert.equal(args[args.indexOf("--max-turns") + 1], "1");
+        assert.equal(transport.timeout, 25_000);
+        assert.equal(transport.killSignal, "SIGKILL");
+        now += transport.timeout;
+        return { status: null, stdout: "", stderr: "", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) };
+      } });
+  };
+  await assert.rejects(f.start("stalled", { remote }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  assert.deepEqual(listed, ["routine-1", "routine-2"]);
+  assert.deepEqual(f.launches, []);
+});
+
+test("ISS-16211 a terminal receipt without a nonce and a terminal nonce-bound ledger row settle locally", async t => {
+  const f = await fixture(t, 1);
+  const ledger = seededPool(f);
+  reserve(f, ledger, 1, 0, { status: "started" });
+  reserve(f, ledger, 1, 1, { receipt: false });
+  const receipt = path.join(f.home, "validation-0.json");
+  const { launchToken, ...saved } = JSON.parse(readFileSync(receipt, "utf8"));
+  assert.ok(launchToken);
+  writeFileSync(receipt, JSON.stringify({ ...saved, status: "completed" }));
+  const queue = path.join(f.home, ".codex", "vibe", "cloud", "validation-queues", "validation-1", "queue.json");
+  const reservation = JSON.parse(readFileSync(queue, "utf8"));
+  delete reservation.active.launch.runId;
+  writeFileSync(queue, JSON.stringify(reservation));
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const { remote, calls } = countRecovery(f);
+  await f.start("exact", { remote });
+  assert.deepEqual(calls, []);
+  assert.equal(routines.readLedger(f.home).runs.find(run => run.runId === "run-0").status, "completed");
+  assert.equal(JSON.parse(readFileSync(queue, "utf8")).active.poolTerminal.runId, "run-1");
 });

@@ -50,11 +50,12 @@ function readQueue(file) {
  * left before its own deadline: a fixed 5-second wait failed queued requests under contention while their deadlines
  * had minutes left (two queued requests failed after 591 s and 32 s).
  */
-async function updateQueue(file, change, waitMs = LOCK_WAIT_FLOOR_MS) {
+async function updateQueue(file, change, waitMs = LOCK_WAIT_FLOOR_MS, { nonblocking = false } = {}) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const lock = path.join(path.dirname(file), "queue.lock");
   const holder = { pid: process.pid, token: randomUUID(), purpose: "cloud-validation-queue" };
-  const locked = await acquire(lock, holder, { waitSeconds: Math.max(LOCK_WAIT_FLOOR_MS, waitMs) / 1000, pollMs: 10 });
+  const locked = await acquire(lock, holder, { waitSeconds: nonblocking ? 0 : Math.max(LOCK_WAIT_FLOOR_MS, waitMs) / 1000, pollMs: 10 });
+  if (!locked.acquired && nonblocking) return false;
   if (!locked.acquired) throw new Error("cloud validation queue state is busy; retry the exact request");
   try {
     const current = readQueue(file);
@@ -69,12 +70,54 @@ function launcherAlive(entry, identityOf) {
   return Boolean(entry?.pid) && processIdentityStatus(entry.pid, entry.identity, { identityOf }) !== "dead";
 }
 
+function terminalPoolEvidence(status) {
+  return TERMINAL.has(status) || status === "imported" || status === "denied";
+}
+
 /** Atomic snapshots of launches that reserved a particular provider routine. */
 export function routineValidationReservations(home, routineId, identityOf = readProcessIdentity) {
   return reservationFiles(home).flatMap(file => {
     const entry = readQueue(file).active;
-    return entry?.launch?.routineId === routineId ? [{ entry, alive: launcherAlive(entry, identityOf) }] : [];
+    if (entry?.launch?.routineId !== routineId) return [];
+    const { launch, poolTerminal } = entry;
+    const recorded = poolTerminal?.runId && terminalPoolEvidence(poolTerminal.status) && poolTerminal.routineId === routineId &&
+      poolTerminal.requestKey === entry.key && poolTerminal.owner === entry.token &&
+      poolTerminal.launchToken === launch.launchToken && (!launch.runId || launch.runId === poolTerminal.runId);
+    return [{ file, entry, recorded: recorded ? poolTerminal : null, alive: !recorded && launcherAlive(entry, identityOf) }];
   });
+}
+
+/** Bind local evidence to the launch, including older receipts that did not carry its nonce. */
+export function poolReservationRun(entry, runs) {
+  const { launch } = entry;
+  const matches = runs.filter(row => row.routineId === launch.routineId && (launch.runId ?
+    row.runId === launch.runId : launch.launchToken && row.launchToken === launch.launchToken && row.requestKey === entry.key));
+  const [row] = matches;
+  if (matches.length > 1 || (row && (row.launchToken !== launch.launchToken || row.requestKey && row.requestKey !== entry.key))) return {};
+  const runId = launch.runId ?? row?.runId;
+  if (!runId) return {};
+  if (row && terminalPoolEvidence(row.status)) return { runId, status: row.status };
+  if (!launch.runId) return {};
+  let receipt;
+  try { receipt = existsSync(entry.receipt) ? regularJson(entry.receipt) : null; } catch { return {}; }
+  if (receipt && (receipt.routineId !== launch.routineId || (receipt.runId ?? receipt.taskId) !== runId ||
+      (receipt.requestDigest && receipt.requestDigest !== entry.key) ||
+      (receipt.sessionId && launch.sessionId && receipt.sessionId !== launch.sessionId) ||
+      (receipt.launchToken && receipt.launchToken !== launch.launchToken))) return {};
+  if (receipt?.requestDigest === entry.key && TERMINAL.has(receipt.status)) return { runId, status: receipt.status };
+  return { runId };
+}
+
+/** Preserve collection metadata and attach terminal proof only to the observed queue owner and launch. */
+export async function rememberPoolTerminal({ file, entry }, runId, status) {
+  return updateQueue(file, state => {
+    const active = state.active;
+    if (active?.token !== entry.token || active?.key !== entry.key || !active?.launch) return false;
+    const { routineId, launchToken } = entry.launch;
+    if (active.launch.routineId !== routineId || active.launch.runId !== entry.launch.runId || active.launch.launchToken !== launchToken) return false;
+    active.poolTerminal = { routineId, runId, launchToken, status, owner: entry.token, requestKey: entry.key };
+    return true;
+  }, 0, { nonblocking: true });
 }
 
 function abandonedRecord(entry, reason) {
