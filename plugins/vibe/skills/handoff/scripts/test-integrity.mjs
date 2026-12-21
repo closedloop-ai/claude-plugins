@@ -282,8 +282,7 @@ function absenceAssertions(source, changedLines) {
 
 /** Read the same runtime titles and case spans used by mutation receipts. */
 function nearestCase(spans, line) {
-  const before = spans.filter(span => span.start <= line);
-  return before.findLast(span => line <= span.end)?.name ?? before.at(-1)?.name ?? `line ${line}`;
+  return spans.findLast(span => span.start <= line && line <= span.end)?.name ?? `line ${line}`;
 }
 
 function candidate(kind, path, line, caseName, claim, assertionLine, suffix = "", assertionLocation) {

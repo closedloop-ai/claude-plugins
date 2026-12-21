@@ -30,6 +30,12 @@
 //                                --grant pull-request|tests-required|repair [--request <turn id>] [--timeout <seconds>]
 //   proof-receipts.mjs mutation  --worktree <proof wt> --proof-session <JSON> --cases <manifest> [--out <checkpoint>]
 //   proof-receipts.mjs import-mutation --worktree <lead wt> --cases <manifest> --from <checkpoint>
+//   proof-receipts.mjs value --worktree <proof wt> --proof-session <JSON> --candidate <value id>
+//                            --path <test file> --case <test name> --target <code file> --find <text> --replace <text>
+//                            --command <test command> --grant pull-request|tests-required|repair
+//                            [--mutation <name>] [--request <turn id>] [--timeout <seconds>]
+//   proof-receipts.mjs export-evidence --worktree <proof wt> --proof-session <JSON> --out <bundle>
+//   proof-receipts.mjs import-evidence --worktree <lead wt> --from <bundle>
 
 // Usage, checking:
 //   proof-receipts.mjs refresh   --worktree <wt>   (reruns every recorded command and expired mutant on the current source)

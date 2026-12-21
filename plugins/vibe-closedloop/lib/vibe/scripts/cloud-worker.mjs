@@ -81,7 +81,7 @@ import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, pendingC
 import { claudeRunState, dispatchReceiptName, RECEIPT_NAME, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, CLOUD_CAPABILITIES_LANE, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
-import { boundProbeReceipt, cloudHostArgvAdvisories, cloudHostInstruction, describeCloudLanes, executeCloudValidation, recordRuntimeFromValidation, syntaxOnlyLane, TOOL_REPO, validationRuntimeAdmission, validTool, verifyCloudHostProtocol } from "./cloud-validation-environment.mjs";
+import { boundProbeReceipt, cloudHostArgvAdvisories, cloudHostInstruction, describeCloudLanes, executeCloudValidation, recordCloudRepository, recordRuntimeFromValidation, requireCloudRepository, syntaxOnlyLane, TOOL_REPO, validationRuntimeAdmission, validTool, verifyCloudHostProtocol } from "./cloud-validation-environment.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
 import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary, withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
@@ -89,7 +89,7 @@ import { recordCloudBatchProofs } from "../../handoff/scripts/proof-receipts.mjs
 import { resolveCloudE2ELane } from "./cloud-validation-e2e.mjs";
 import { githubRepository } from "./github-remote.mjs";
 import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, provenanceProblem, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
-import { findRun, releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
+import { findRun, recoverCollectionReceipt, releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
 import { dockerRequestDiagnostic, missingDockerDaemon, isManagedWebLane } from "./cloud-validation-container.mjs";
 import { workflowLaneDefinitions, workflowServiceJobs } from "./workflow-lane-definitions.mjs";
@@ -494,11 +494,13 @@ function triggerAnswer(action, sent, result, timeout, singleTurn = false) {
  * then for each run its job_config is updated (connectors cleared, or set to the allow list) and it is run under
  * the machine lock. The run is bound by the id the run call returns.
  */
-export async function startClaude(request, brief, { remote = remoteTrigger, env = process.env, home = os.homedir(), label = request.ticket ?? null, account = currentClaudeIdentity, requestKey, beforeRun, afterRun, recordDispatch, pool, onRetry } = {}) {
+export async function startClaude(request, brief, { remote = remoteTrigger, env = process.env, home = os.homedir(), label = request.ticket ?? null, account = currentClaudeIdentity, requestKey, beforeRun, afterRun, recordDispatch, pool, onRetry, secondaryRepositories = [] } = {}) {
   const environment = resolveClaudeEnvironment(request, { env });
+  const sources = [requireRepository(request), ...secondaryRepositories].map(repository =>
+    ({ git_repository: { url: `https://github.com/${repository}` } }));
   const ccr = {
     environment_id: environment.id,
-    session_context: { model: request.model, sources: [{ git_repository: { url: `https://github.com/${requireRepository(request)}` } }], allowed_tools: ["Bash", "Read", "Write", "Edit", "Glob", "Grep"] },
+    session_context: { model: request.model, sources, allowed_tools: ["Bash", "Read", "Write", "Edit", "Glob", "Grep"] },
   };
   const receipt = ({ routineId, runId, sessionId }) =>
     ({ provider: "claude", taskId: runId, runId, sessionId, routineId, environment, startedAt: new Date().toISOString() });
@@ -2286,25 +2288,6 @@ async function validateCodexCommit(request, { launchCodex = startCodex, rerun = 
   });
 }
 
-/** Prove that a second repository can be fetched without borrowing local credentials. */
-export function checkSecondaryRepository(repository, refs, run = runCommand) {
-  const clean = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-  const cwd = mkdtempSync(path.join(os.tmpdir(), "vibe-git-access-"));
-  let result;
-  try {
-    result = run("git", ["-c", "credential.helper=", "-c", "credential.interactive=false",
-      "-c", "core.askPass=/usr/bin/false", "-c", "http.extraHeader=", "ls-remote", "--exit-code",
-      "--refs", `https://github.com/${repository}.git`, ...refs], {
-      cwd, env: { ...clean, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" },
-    });
-  } finally { rmSync(cwd, { recursive: true, force: true }); }
-  const available = new Set(result.stdout.split("\n").map(line => line.split("\t")[1]));
-  if (result.status !== 0 || refs.some(ref => !available.has(ref))) {
-    const detail = redactSecrets(result.stderr || result.error?.code || "one or more pinned refs are unavailable").trim().slice(-600);
-    throw new Error(`CLOUD_GIT_ACCESS_UNAVAILABLE: this cloud route cannot establish access to ${repository}: ${detail}`);
-  }
-}
-
 async function validateCommitResult(request, options) {
   const { remote = cliRemote(request.worktree), sleep, now = Date.now, home = os.homedir(), executor = chromeRemoval(), stderr,
     artifactReader = readValidationArtifact, signal, proofGit = git, collect = false, currentAccount = currentClaudeIdentity,
@@ -2318,8 +2301,21 @@ async function validateCommitResult(request, options) {
   const ledger = () => readLedger(home);
   const original = sha256(JSON.stringify(request));
   const first = rerun ? await validationRerunKey(request, { home, remote, currentAccount }) : original;
-  const attempt = validationAttempt(request, lanes, ledger(), env, first);
-  const { key: digest, file, selected, receipt } = collect && !attempt.receipt && attempt.previous ? attempt.previous : attempt;
+  let attempt = validationAttempt(request, lanes, ledger(), env, first);
+  const laneKeys = lanes.map(({ command }) => validationCommandKey(command));
+  if (collect && !attempt.receipt) {
+    const state = ledger();
+    if (state.environmentPin) {
+      const problem = checkEnvironmentPin(env, state.environmentPin, currentAccount({ home }));
+      if (problem) throw problem;
+    }
+    const { key, selected } = attempt;
+    const recovered = await withValidationReportLock(selected, () =>
+      recoverCollectionReceipt({ home, key, receipt: selected, commit: request.commit, laneKeys, env, ledger: state, remote }));
+    if (recovered) attempt = { ...attempt, receipt: recovered };
+    else if (attempt.previous) attempt = attempt.previous;
+  }
+  const { key: digest, file, selected, receipt } = attempt;
   if (collect && !receipt) return { passed: false, firstError: "This shard has no saved dispatch receipt." };
   // The CLI returns local attachments. Preserve inline transport for callers
   // that only request lane outcomes, except where an artifact is already needed.
@@ -2332,7 +2328,6 @@ async function validateCommitResult(request, options) {
   const warnings = validationWorkflowWarnings(routed);
   const report = stderr ?? ((line) => process.stderr.write(line + "\n"));
   for (const warning of warnings) report(warning);
-  const laneKeys = lanes.map(({ command }) => validationCommandKey(command));
   const pool = accountIdentity && { ...accountIdentity({ home }), size: resolveClaudeRoutinePoolSize() };
   const progress = new Map();
   const keysByLane = new Map(lanes.map(({ name }, index) => [name, laneKeys[index]]));
@@ -2436,13 +2431,18 @@ async function validateCommitResult(request, options) {
           proofGit(request.worktree, ["ls-remote", "--refs", "origin", "refs/heads/" + routed.resultArtifact.branch])) {
         throw new Error("outcome proof branch already exists; supply a fresh resultArtifact branch before dispatch");
       }
-      if (request.frozenRender) {
-        const { repository, baseRef, headRef } = request.frozenRender;
-        checkSecondaryRepository(repository, [baseRef, headRef]);
-      }
+      const secondary = new Map();
+      if (request.frozenRender) secondary.set(request.frozenRender.repository, null);
       if (lanes.some(lane => lane.mutationSetup || lane.desktopMutationSetup)) {
-        const toolRepository = githubRepository(TOOL_REPO);
-        checkSecondaryRepository(toolRepository, [request.runtimeTool.ref]);
+        secondary.set(githubRepository(TOOL_REPO), request.runtimeTool);
+      }
+      for (const [repository, tool] of secondary) {
+        if (repository.toLowerCase() === verified.repository.toLowerCase()) {
+          secondary.delete(repository);
+          continue;
+        }
+        const pin = ledger().environmentPin;
+        requireCloudRepository(repository, { home, pin, env, account: pin && currentAccount({ home }), tool, now: now() });
       }
       const managedHost = admission();
       const revisions = verifyPortable(managedHost);
@@ -2468,7 +2468,7 @@ async function validateCommitResult(request, options) {
       const started = await retryValidationLaunch(async () => {
         await sweepRemovals({ home, remote, worktree: request.worktree, executor, account: currentAccount,
           pool, environment: env, ...(stderr ? { stderr } : {}) });
-        return startClaude({ ...subject, connectorAllowlist: [] }, brief, { remote: launchRemote, home,
+        return startClaude({ ...subject, connectorAllowlist: [] }, brief, { remote: launchRemote, home, secondaryRepositories: [...secondary.keys()],
           account: currentAccount, pool, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport,...hostIdentity,...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {})}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
       },
       { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, launchDeadline, report });
@@ -2562,6 +2562,8 @@ async function validateCommitResult(request, options) {
     },
     onReport: (result, finished) => {
       if (result.verification !== "unverified") recordRuntimeFromValidation({ lanes, ledger, currentAccount, home, branch: request.branch }, result, finished);
+      const pin = ledger().environmentPin;
+      if (pin && result.provenance) recordCloudRepository({ home, pin, account: currentAccount({ home }) }, result, finished);
     },
     endedDetail: (receipt) => receipt.status === "overdue" ? `${endedDetail(receipt)} at the poll wall budget. To resume, ${resume}.` : endedDetail(receipt),
     artifactReader,

@@ -4,6 +4,21 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.207
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.207 is about 8 words shorter than v1.1.206. The count excludes the generated edition.
+
+#### Changed
+
+- Document how to record, export, and import raw proof receipts and command runs.
+
+#### Fixed
+
+- Limit cloud batch Git trust to its checkout and staged release mirror.
+- Use pinned Claude checkout evidence for secondary Git sources and recover acknowledged batch launches whose receipts were interrupted.
+- Preserve readable plan staging, name filesystem failures, and retain first errors from web cases that finished before the lane timed out.
+- Use the runtime test title for integrity findings within a case.
+
 ### vibe-closedloop-provider v1.0.31
 
 #### Changed

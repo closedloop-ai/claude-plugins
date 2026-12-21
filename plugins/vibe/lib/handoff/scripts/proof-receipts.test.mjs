@@ -21,6 +21,17 @@ const TICKET = "## Bug report\nSteps to reproduce: open the Sessions list with t
 const AUTHORING = { request: "r1-build", grant: "tests-required" };
 const ADD_TEST = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { add } from './add.mjs';\n\ntest('adds two numbers', () => {\n  assert.equal(add(1, 2), 3);\n});\n";
 
+test("the usage header documents every available receipt action", () => {
+  const script = new URL("./proof-receipts.mjs", import.meta.url);
+  const usage = readFileSync(script, "utf8").split("\nimport ", 1)[0];
+  const documented = [...new Set([...usage.matchAll(/^\/\/\s+proof-receipts\.mjs\s+([\w-]+)/gm)].map(match => match[1]))];
+  const result = spawnSync(process.execPath, [fileURLToPath(script), "unknown", "--worktree", process.cwd()], { encoding: "utf8" });
+  assert.equal(result.status, 1);
+  const { error } = JSON.parse(result.stdout);
+  const actions = /^unknown action unknown; use (.+)$/.exec(error)[1].split(", ");
+  assert.deepEqual(documented.sort(), actions.sort());
+});
+
 /** A repository at the buggy parent with the fix and its new test uncommitted, as a writer leaves it. */
 function fixture(t, { flagKeys = { surfaces: [] }, summary = "Sessions list shows archived sessions", liveTicket = "ISS-1" } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "vibe-proof-"));

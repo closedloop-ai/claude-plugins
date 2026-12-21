@@ -1380,6 +1380,36 @@ function routineService({ gone = new Set(), report = resultLine(), onCreate } = 
   return { calls, remote, actions: () => calls.map((call) => call.action) };
 }
 
+test("a second Git source requires a verified checkout on the same pin and is declared to Claude", async (t) => {
+  const { recordCloudRepository, requireCloudRepository } = await import("./cloud-validation-environment.mjs");
+  const home = fixtureHome(t);
+  const repository = "sample/library";
+  const secondary = "sample/shelves";
+  const env = { id: "env_01CloudSourceFixture" };
+  const pin = { environmentId: env.id, accountUuid: "12345678-1234-4234-8234-123456789012",
+    organizationUuid: "87654321-4321-4321-8321-210987654321" };
+  const options = { home, pin, env, account: pin };
+  const missing = { code: "CLOUD_GIT_ACCESS_UNAVAILABLE", message: /no verified Claude cloud checkout of sample\/shelves/ };
+  assert.throws(() => requireCloudRepository(secondary, options), missing);
+  const commit = "a".repeat(40);
+  const result = { repository: secondary, provenance: { remote: "true", commit, gitTree: "b".repeat(40) } };
+  const receipt = { ...pin, environment: env, commit, sessionId: "session-source", status: "completed",
+    startedAt: new Date().toISOString() };
+  recordCloudRepository(options, { ...result, verification: "unverified" }, receipt);
+  assert.throws(() => requireCloudRepository(secondary, options), missing);
+  recordCloudRepository(options, result, receipt);
+  assert.doesNotThrow(() => requireCloudRepository(secondary, options));
+  assert.throws(() => requireCloudRepository(secondary, { ...options, env: { id: "env_01OtherSourceFixture" } }), missing);
+  assert.throws(() => requireCloudRepository(secondary, { ...options, now: Date.now() + 9 * 60 * 60_000 }), missing);
+
+  const service = routineService();
+  await startClaude(dispatchRequest({ repository, claudeEnvironment: env.id }), "fixture brief", {
+    home, remote: service.remote, secondaryRepositories: [secondary],
+  });
+  assert.deepEqual(service.calls[0].payload.body.job_config.ccr.session_context.sources,
+    [repository, secondary].map(name => ({ git_repository: { url: `https://github.com/${name}` } })));
+});
+
 test('AC-2 (ISS-13998): repeated dispatch and validate runs reuse one standing routine instead of creating one each', async (t) => {
   const worktree = checkout(t);
   const home = homeOf(worktree);

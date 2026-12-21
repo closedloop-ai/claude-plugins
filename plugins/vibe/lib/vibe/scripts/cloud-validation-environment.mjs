@@ -60,9 +60,42 @@ function probeRecovery(tool) {
 }
 
 const proofDirectory = (home) => path.join(home, ".codex", "vibe", "cloud", "runtime-proof");
+const pinScopes = ({ environmentId, accountUuid, organizationUuid }) => [environmentId, accountUuid, organizationUuid ?? ""];
 function proofPath(home, pin) {
   const scope = [pin.environmentId, pin.accountUuid, pin.organizationUuid].filter(Boolean).join("\0");
   return path.join(proofDirectory(home), `${digest(scope)}.json`);
+}
+
+const repositoryProofPath = (home, pin, repository) => path.join(path.dirname(proofDirectory(home)), "repository-proof",
+  digest([...pinScopes(pin), repository].join("\0")) + ".json");
+
+/** Require evidence from the pinned Claude environment before asking it to fetch a second repository. */
+export function requireCloudRepository(repository, { home, pin, env, account, tool, now = Date.now() }) {
+  if (pin && !checkEnvironmentPin(env, pin, account)) {
+    if (tool) {
+      const proof = readProof(home, proofPath(home, pin), now);
+      if (proof?.checks?.workspace && now - proof.at <= PROOF_MAX_MS &&
+          proof.tool.commit === tool.commit && proof.tool.ref === tool.ref) return;
+    }
+    let prior;
+    try { prior = regularJson(repositoryProofPath(home, pin, repository)); } catch { /* No verified checkout. */ }
+    if (prior?.sessionId && prior.repository === repository && Number.isFinite(prior.at) &&
+        now >= prior.at && now - prior.at <= PROOF_MAX_MS) return;
+  }
+  const error = new Error(`CLOUD_GIT_ACCESS_UNAVAILABLE: no verified Claude cloud checkout of ${repository} in the pinned environment. Validate that repository directly on the same pin before requesting a second-repository fetch.`);
+  error.code = "CLOUD_GIT_ACCESS_UNAVAILABLE";
+  throw error;
+}
+
+/** Remember a provider-bound, verified primary checkout for a later secondary Git fetch. */
+export function recordCloudRepository({ home, pin, account }, result, receipt) {
+  const at = Date.parse(receipt.startedAt);
+  if (!pin || result.verification === "unverified" || result.provenance?.remote !== "true" ||
+      result.provenance.commit !== receipt.commit || !result.provenance.gitTree || !result.repository ||
+      receipt.status !== "completed" || !receipt.sessionId || receipt.accountUuid !== pin.accountUuid ||
+      receipt.organizationUuid !== pin.organizationUuid || !Number.isFinite(at) ||
+      !receipt.environment || checkEnvironmentPin(receipt.environment, pin, account)) return;
+  writeAtomic(repositoryProofPath(home, pin, result.repository), { repository: result.repository, sessionId: receipt.sessionId, at });
 }
 
 function readProof(home, file, now) {
@@ -468,7 +501,7 @@ export function cloudHostCommands(target, plan, prepare, { managedWeb = false, h
     // Run as its own call with its output visible. It writes its own output and exit files, since it usually outlasts the
     // Bash tool's 10-minute wait, and a shell redirect that hid a fetched runner's output was refused as undermining oversight.
     ...(planFile ? [
-      `(umask 077; cat > ${input} <<'VIBE_HOST_PLAN'\n${JSON.stringify(plan, null, 2)}\nVIBE_HOST_PLAN\n)`,
+      `node -e 'require("node:fs").writeFileSync(process.argv[1],process.argv[2],{flag:"wx",mode:0o600})' ${input} '${JSON.stringify(plan, null, 2).replaceAll("'", "'\"'\"'")}'`,
       `node ${target} --plan ${input}`,
     ] : [`node ${target} '${JSON.stringify(plan).replaceAll("'", "'\"'\"'")}'`]),
     ...phases.map(phase => `node ${target} ${phase}`),

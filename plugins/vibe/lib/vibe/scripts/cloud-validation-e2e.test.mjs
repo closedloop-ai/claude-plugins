@@ -14,6 +14,7 @@ import { desktopSuiteCommand, dockerStartCommand } from "./cloud-validation-e2e.
 import { managedWebContainerCommand, webContainerArgv } from "./cloud-validation-container.mjs";
 import { claimInterruptedReport, claimManagedPhase, containerLaneResult, interruptedManagedLanes, recordManagedLaneEnd, recordManagedLaneStart } from "./cloud-host-lifecycle.mjs";
 import { encodeOutcomes, MACHINE_OUTCOMES, outcomeLine } from "./cloud-outcome-artifact.mjs";
+import { readHostPlan } from "./cloud-outcome-test-fixture.mjs";
 
 const desktopPath = "apps/desktop/test/e2e/approved.spec.ts";
 const desktop = "pnpm --dir apps/desktop test:e2e test/e2e/approved.spec.ts";
@@ -704,7 +705,7 @@ test("containerized web validation supplies only the managed runner and forbids 
     const request = f.request(command);
     assert.throws(() => validationBrief(request), /requires the managed lane runner/);
     const brief = validationBrief(request, webHost);
-    const plan = JSON.parse(/<<'VIBE_HOST_PLAN'\n([\s\S]+?)\nVIBE_HOST_PLAN/.exec(brief)[1]);
+    const plan = readHostPlan(brief);
     assert.deepEqual(plan.lanes.map((lane) => [lane.container, lane.command]), [[true, command]]);
     assert.match(brief, /Never write a lane script or run a lane by hand/);
     assert.match(brief, /Never kill, signal, stop or restart a started lane or runner/);
@@ -861,7 +862,7 @@ test("ISS-14476 a managed host plan carries the shipped reporter, and the brief 
   const artifact = { kind: "validation-outcomes", branch: "vibe-validation-results/fixture-run", path: ".vibe-validation-outcomes-0123456789abcdef.json" };
   for (const request of [f.request("pnpm docker:ensure"), { ...f.request("pnpm docker:ensure"), resultArtifact: artifact }]) {
     const brief = validationBrief(request, managed);
-    const plan = JSON.parse(/<<'VIBE_HOST_PLAN'\n([\s\S]+?)\nVIBE_HOST_PLAN/.exec(brief)[1]);
+    const plan = readHostPlan(brief);
     assert.equal(plan.reporter.tool, tool.commit);
     assert.match(plan.reporter.root, /^plugins\/vibe/);
     assert.ok(plan.reporter.files.includes("cloud-outcome-writer.mjs"));

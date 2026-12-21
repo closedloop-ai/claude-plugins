@@ -127,9 +127,20 @@ export function laneOrigin(checkout) {
 
 /** Let a batch fetch fixture commits beyond the host's shallow checkout. */
 export function stageBatchGit(home, checkout, target) {
-  const configured = execFile("git", ["remote", "set-url", "origin", laneOrigin(checkout)], { cwd: target });
+  const origin = laneOrigin(checkout);
+  const source = origin.startsWith("file://") ? fileURLToPath(origin) : path.isAbsolute(origin) ? origin : null;
+  // A local upload-pack does its own ownership check. Give it an actor-owned mirror inside the batch checkout.
+  const mirror = source ? path.join(target, ".git", "vibe-release-origin") : null;
+  if (mirror) {
+    const copied = execFile("git", ["clone", "--quiet", "--mirror", "--no-hardlinks", source, mirror],
+      { cwd: checkout, env: stepGitEnvironment(process.env, [source, path.join(source, ".git")]) });
+    if (copied.exitCode !== 0) {
+      throw new Error(`could not stage the batch release remote: ${redactSecrets(copied.stderrTail || copied.diagnosis)}`);
+    }
+  }
+  const configured = execFile("git", ["remote", "set-url", "origin", mirror ?? origin], { cwd: target });
   if (configured.exitCode !== 0) throw new Error("could not set the pre-PR batch clone's origin");
-  stageLaneGitTrust(home, checkout, target);
+  stageLaneGitTrust(home, target, ...(mirror ? [mirror] : []));
 }
 
 /**
