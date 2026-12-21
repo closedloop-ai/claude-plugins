@@ -4,6 +4,12 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.226
+
+#### Fixed
+
+- Verify main-sync handoff inputs across checkouts using the decoded package names and the producer log in the checking checkout's private Git directory. Older generated-input receipts prompt for fresh capture.
+
 ### vibe v1.1.222
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.222 is about 52 words longer than v1.1.221. The count excludes the generated edition.

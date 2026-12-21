@@ -5365,6 +5365,7 @@ var packageOwnerSchema = external_exports.object({
 var originProofSchema = external_exports.object({
   headSha: commitSchema,
   treeSha: commitSchema,
+  identityVersion: external_exports.literal(2).optional(),
   trackedInputSha256: digestSchema,
   inputSha256: digestSchema,
   source: external_exports.object({

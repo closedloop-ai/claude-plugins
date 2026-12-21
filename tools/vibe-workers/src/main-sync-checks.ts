@@ -208,6 +208,9 @@ function offendersMessage(offenders: readonly Offender[]) {
 /** Recovery may replace authenticated changed output bodies, never untouched bytes, package refs or evidence. */
 export function verifyOriginProof(root: string, metadata: string, before: ReturnType<typeof inspectInputInventory>, proof: OriginProof,
   changed: ReadonlySet<string> = new Set()) {
+  if (!proof.identityVersion) {
+    throw new MainSyncError("Generated input receipt uses an older format; capture inputs again with main-sync-inputs", "NEEDS_CHANGE");
+  }
   const writer = readWriterSummary(root);
   if (proof.headSha !== before.headSha || proof.treeSha !== before.treeSha || proof.trackedInputSha256 !== before.inputSha256
     || writer?.workerId !== proof.source.workerId || writer.runtime !== proof.source.runtime) {
@@ -237,11 +240,12 @@ export function verifyOriginProof(root: string, metadata: string, before: Return
     } else if (producer.ownerPath) {
       throw new MainSyncError("Pure owner cannot borrow an installed package reference", "NEEDS_CHANGE");
     }
-    const stat = lstatSync(producer.log);
-    const name = producer.log.slice(metadata.length + 1);
-    if (!producer.log.startsWith(`${metadata}/`) || !/^vibe-input-origin-[a-f0-9-]{36}\.json$/.test(name)
-      || !stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024
-      || digest(readFileSync(producer.log)) !== producer.logSha256) {
+    // A captured basename is resolved only inside this checkout's private Git directory.
+    const canonicalName = /^vibe-input-origin-[a-f0-9-]{36}\.json$/.test(producer.log);
+    const log = join(metadata, producer.log);
+    const stat = canonicalName ? lstatSync(log, { throwIfNoEntry: false }) : undefined;
+    if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024
+      || digest(readFileSync(log)) !== producer.logSha256) {
       throw new MainSyncError("Actual generated-origin execution evidence changed", "NEEDS_CHANGE");
     }
   }

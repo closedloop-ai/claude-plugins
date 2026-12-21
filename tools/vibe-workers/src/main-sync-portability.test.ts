@@ -1,0 +1,114 @@
+import { chmodSync, cpSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { gzipSync, gunzipSync } from "node:zlib";
+import { afterEach, expect, it, vi } from "vitest";
+import { committedInputs } from "./main-sync-checks.js";
+import { mainSyncStateSchema } from "./main-sync-contracts.js";
+import { exactTreeReport, exactTreeRequest } from "./main-sync-exact-tree.js";
+import { originIdentity } from "./main-sync-input-files.js";
+import { huskyInputFixture } from "./main-sync-input-test-fixtures.js";
+import { MAIN_SYNC_FILE } from "./main-sync-state.js";
+import { invokeSync, syncFixture } from "./main-sync-test-fixtures.js";
+import { prepareMainSyncInputs } from "./main-sync.js";
+
+vi.mock("node:zlib", async (importOriginal) => {
+  const zlib = await importOriginal<typeof import("node:zlib")>();
+  return { ...zlib, gzipSync: vi.fn(zlib.gzipSync) };
+});
+
+const fixtures: ReturnType<typeof syncFixture>[] = [];
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.unstubAllEnvs();
+  for (const fixture of fixtures.splice(0)) fixture.cleanup();
+});
+
+/** Run source readiness, then copy the same committed tree and fixture state to another checkout root. */
+function capture() {
+  const value = syncFixture();
+  fixtures.push(value);
+  huskyInputFixture(value);
+  const publisher = value.start("redeploy", "handoff");
+  try {
+    const result = invokeSync(value, "prepare", publisher.context);
+    expect(result.status, result.stdout).toBe(0);
+  }
+  finally { publisher.finish(); }
+
+  const source = value.sourceTurn("handoff");
+  const path = process.env.PATH;
+  process.env.PATH = `${value.bin}:${path ?? ""}`;
+  let captured;
+  try { captured = prepareMainSyncInputs({ context: source.context }); }
+  finally {
+    if (path === undefined) delete process.env.PATH;
+    else process.env.PATH = path;
+    source.finish();
+  }
+  const state = mainSyncStateSchema.parse(JSON.parse(readFileSync(join(value.metadata, MAIN_SYNC_FILE), "utf8")));
+  if (!captured.validationWitness || !state.inputs) throw new Error("Missing generated handoff readiness");
+  // Keep both metadata paths the same length so the old basename slice still yields the correct name.
+  const proofRoot = join(value.base, "replica");
+  cpSync(value.worktree, proofRoot, { recursive: true });
+  const metadata = join(proofRoot, ".git");
+  // Model the destination's own session/writer bindings without altering captured input evidence.
+  for (const name of ["vibe-session.json", "vibe-writer.json", MAIN_SYNC_FILE]) {
+    const file = join(metadata, name);
+    const binding = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...binding, worktree: proofRoot }));
+  }
+  return { value, proofRoot, metadata, inputs: state.inputs, witness: captured.validationWitness };
+}
+
+it("preserves byte-identical producer execution evidence in a different Git directory", () => {
+  const { value, proofRoot, metadata, inputs } = capture();
+  const log = inputs.producers[0]!.log;
+  const copiedLog = join(metadata, basename(log));
+  const body = readFileSync(copiedLog);
+  expect(body).toEqual(readFileSync(resolve(value.metadata, log)));
+  expect(committedInputs(proofRoot)).toEqual(committedInputs(value.worktree));
+  const changed = Buffer.from(body);
+  changed[0] = 0x20;
+  writeFileSync(copiedLog, changed);
+  expect(() => committedInputs(proofRoot)).toThrow("Actual generated-origin execution evidence changed");
+  writeFileSync(copiedLog, body);
+
+  const file = join(metadata, MAIN_SYNC_FILE);
+  const state = JSON.parse(readFileSync(file, "utf8"));
+  delete state.inputs.identityVersion;
+  state.inputs.producers[0].log = resolve(value.metadata, log);
+  writeFileSync(file, JSON.stringify(state));
+  expect(() => committedInputs(proofRoot)).toThrow(/capture inputs again with main-sync-inputs/);
+}, 30000);
+
+it("runs the exact-tree handoff with a different gzip encoding of identical installed package names", async () => {
+  const zlib = await vi.importActual<typeof import("node:zlib")>("node:zlib");
+  vi.mocked(gzipSync).mockImplementationOnce((raw) => zlib.gzipSync(raw, { level: 0 }));
+  const { value, proofRoot, inputs, witness } = capture();
+  const owner = inputs.packages[0]!;
+  const packed = Buffer.from(owner.names, "base64");
+  const raw = gunzipSync(packed);
+  const repacked = zlib.gzipSync(raw);
+  expect(repacked).not.toEqual(packed);
+  const identity = (next: typeof owner) => originIdentity(inputs.trackedInputSha256, inputs.files, [next]);
+  expect(identity({ ...owner, names: repacked.toString("base64") })).toBe(inputs.inputSha256);
+  const names: string[] = JSON.parse(raw.toString("utf8"));
+  for (const changed of [[...names, "z-added.js"], names.slice(1), [...names.slice(1), "z-renamed.js"]]) {
+    expect(identity({ ...owner, files: changed.length, names: zlib.gzipSync(JSON.stringify(changed)).toString("base64") }))
+      .not.toBe(inputs.inputSha256);
+  }
+  const request = exactTreeRequest(value.metadata, witness);
+  const run = vi.fn(() => ({ exitCode: 0, logText: "checked exact inputs" }));
+  vi.stubEnv("PATH", `${value.bin}:${process.env.PATH ?? ""}`);
+  const report = exactTreeReport(request, { dir: proofRoot, run });
+  expect(report.validation).toMatchObject({ headSha: witness.headSha, treeSha: witness.treeSha, inputSha256: witness.inputSha256 });
+  expect(run).toHaveBeenCalledTimes(request.commands.length);
+  const target = join(proofRoot, owner.path, "index.js");
+  const body = readFileSync(target);
+  writeFileSync(target, Buffer.concat([body, Buffer.from("\n")]));
+  expect(() => exactTreeReport(request, { dir: proofRoot, run })).toThrow(/does not reproduce the witness/);
+  writeFileSync(target, body);
+  chmodSync(target, 0o755);
+  expect(() => exactTreeReport(request, { dir: proofRoot, run })).toThrow(/does not reproduce the witness/);
+  expect(run).toHaveBeenCalledTimes(request.commands.length);
+}, 30000);

@@ -12,7 +12,7 @@ import { inputProducers, producerFiles, producerPackage, producerOwnerInputs, ve
 import { bootstrapFor, mainSyncRecipe } from "./main-sync-recipe.js";
 import { originIdentity, sameOriginFiles, type OriginFile } from "./main-sync-input-files.js";
 import { isRefreshable, pureOriginFiles, refreshPureOutput } from "./main-sync-input-pure.js";
-import { packPackageOwner } from "./main-sync-package-owner.js";
+import { packPackageOwner, packageOwnerIdentity } from "./main-sync-package-owner.js";
 import { verifyReportExecution, verifyReportProducerInputs } from "./main-sync-report-inputs.js";
 import { ReportExecutionOwner } from "./main-sync-report-execution.js";
 
@@ -110,7 +110,8 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
   const packages: OriginProof["packages"] = [];
   if (!producers.length) return proof();
   const commands: CommandRecord[] = [];
-  const log = join(value.place.dir, `vibe-input-origin-${attempt}.json`);
+  const logName = `vibe-input-origin-${attempt}.json`;
+  const log = join(value.place.dir, logName);
   const run = canonicalRun(root, commands, log);
   let measurement: Measured | undefined;
   try {
@@ -133,7 +134,9 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
       if (sourceOwner && producer.package) {
         const packed = packPackageOwner(root, sourceOwner, producer.package.name, ownerInputs);
         const previous = packages.find((owner) => owner.path === packed.path);
-        if (previous && JSON.stringify(previous) !== JSON.stringify(packed)) throw new MainSyncError("Canonical package owner conflicts within one origin operation", "NEEDS_CHANGE");
+        if (previous && JSON.stringify(packageOwnerIdentity(previous)) !== JSON.stringify(packageOwnerIdentity(packed))) {
+          throw new MainSyncError("Canonical package owner conflicts within one origin operation", "NEEDS_CHANGE");
+        }
         if (!previous) packages.push(packed);
         ownerPath = packed.path;
       }
@@ -174,7 +177,7 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
         }
       }
       files.push(...actual);
-      evidence.push({ id: producer.id, ...(ownerPath ? { ownerPath } : {}), files: actual.map((file) => file.path), log, logSha256: "" });
+      evidence.push({ id: producer.id, ...(ownerPath ? { ownerPath } : {}), files: actual.map((file) => file.path), log: logName, logSha256: "" });
     }
     assertTracked(root, before);
     verifyProducerInputs(root, before.headSha, producers);
@@ -187,7 +190,7 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
   }
 
   function proof(): OriginProof {
-    return { headSha: before.headSha, treeSha: before.treeSha, trackedInputSha256: before.inputSha256,
+    return { identityVersion: 2, headSha: before.headSha, treeSha: before.treeSha, trackedInputSha256: before.inputSha256,
       inputSha256: originIdentity(before.inputSha256, files, packages), source: { runtime: value.context.runtime, workerId: value.context.workerId },
       checkedAt: new Date().toISOString(), files, packages, producers: evidence };
   }

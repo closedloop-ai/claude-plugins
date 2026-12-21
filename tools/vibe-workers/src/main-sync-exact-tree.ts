@@ -46,6 +46,9 @@ type ExactTreeRequest = z.infer<typeof requestSchema>;
  */
 export function exactTreeRequest(gitDir: string, witness: unknown, { cloud = false } = {}): ExactTreeRequest {
   const state = mainSyncStateSchema.parse(readPrivateJson(join(gitDir, MAIN_SYNC_FILE)));
+  if (state.inputs?.producers.length && !state.inputs.identityVersion) {
+    throw new MainSyncError("Generated input receipt uses an older format; capture inputs again with main-sync-inputs", "NEEDS_CHANGE");
+  }
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   if (!receipt?.recipe) throw new MainSyncError("The main-sync receipt holds no stored recipe; run main-sync-inputs first", "NEEDS_CHANGE");
   const checked = validationWitnessSchema.parse(witness);
@@ -165,7 +168,7 @@ function assertCleanProof(git: NonNullable<Options["git"]>, dir: string, measure
     throw new MainSyncError("The proof worktree has changes outside the witness's committed tree");
   }
   if (measure(dir).inputSha256 !== expectedInputs) {
-    throw new MainSyncError("The proof worktree does not reproduce the witness's validation inputs");
+    throw new MainSyncError("The proof worktree does not reproduce the witness's validation inputs. For an older receipt, capture inputs again with main-sync-inputs");
   }
 }
 

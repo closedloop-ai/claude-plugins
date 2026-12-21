@@ -13925,6 +13925,7 @@ var packageOwnerSchema = external_exports.object({
 var originProofSchema = external_exports.object({
   headSha: commitSchema,
   treeSha: commitSchema,
+  identityVersion: external_exports.literal(2).optional(),
   trackedInputSha256: digestSchema,
   inputSha256: digestSchema,
   source: external_exports.object({
@@ -17332,19 +17333,74 @@ function referencesPrivateInputs(root, privatePaths, bounds) {
 // src/main-sync-input-catalog.ts
 import { existsSync as existsSync10, lstatSync as lstatSync6, readFileSync as readFileSync15, readdirSync as readdirSync4 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname as dirname9, join as join15, relative as relative5, sep as sep3 } from "node:path";
+import { dirname as dirname9, join as join15, relative as relative6, sep as sep4 } from "node:path";
 import { realpathSync as realpathSync11 } from "node:fs";
 var import_yaml4 = __toESM(require_dist(), 1);
 
 // src/main-sync-input-files.ts
 import { lstatSync as lstatSync5, readFileSync as readFileSync14, readdirSync as readdirSync3, realpathSync as realpathSync10 } from "node:fs";
-import { dirname as dirname8, join as join14, sep as sep2 } from "node:path";
+import { dirname as dirname8, join as join14, sep as sep3 } from "node:path";
+
+// src/main-sync-package-owner.ts
+import { relative as relative5, resolve as resolve7, sep as sep2 } from "node:path";
+import { gzipSync, gunzipSync } from "node:zlib";
+var namesSchema = external_exports.array(canonicalRelativeSchema).min(1).max(1e4);
+var MAX_DECODED_NAMES = 2 * 1024 * 1024;
+function packageTupleIdentity(inputs) {
+  const ordered = [...inputs].sort((left, right) => comparePath(left.path, right.path));
+  if (new Set(ordered.map((file) => file.path)).size !== ordered.length) throw new MainSyncError("Duplicate selected-package tuple path", "NEEDS_CHANGE");
+  return digest(JSON.stringify(ordered.map((file) => [file.path, file.bytes, file.sha256, file.mode])));
+}
+function packPackageOwner(root, owner, name, inputs) {
+  const path5 = canonicalRelativeSchema.parse(relative5(root, owner.directory));
+  const names = namesSchema.parse(inputs.map((file) => relative5(owner.directory, resolve7(root, file.path))).sort(comparePath));
+  if (new Set(names).size !== names.length) throw new MainSyncError("Duplicate selected-package filename", "NEEDS_CHANGE");
+  const raw = Buffer.from(JSON.stringify(names));
+  if (raw.length > MAX_DECODED_NAMES) throw new MainSyncError("Selected-package names exceed the finite decoded bound", "NEEDS_CHANGE");
+  return packageOwnerSchema.parse({
+    path: path5,
+    name,
+    version: owner.version,
+    files: names.length,
+    names: gzipSync(raw).toString("base64"),
+    sha256: packageTupleIdentity(inputs)
+  });
+}
+function packageOwnerIdentity(owner) {
+  let names;
+  try {
+    const data = Buffer.from(owner.names, "base64");
+    if (data.toString("base64") !== owner.names) throw new Error("Noncanonical base64");
+    const raw = gunzipSync(data, { maxOutputLength: MAX_DECODED_NAMES });
+    names = namesSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw)));
+  } catch {
+    throw new MainSyncError("Selected-package name data is malformed or exceeds its finite bound", "NEEDS_CHANGE");
+  }
+  if (names.length !== owner.files || names.some((name, index) => index > 0 && comparePath(names[index - 1], name) >= 0)) {
+    throw new MainSyncError("Selected-package names are duplicated, unsorted or incomplete", "NEEDS_CHANGE");
+  }
+  return { path: owner.path, name: owner.name, version: owner.version, files: owner.files, names, sha256: owner.sha256 };
+}
+function packageOwnerPaths(root, owner) {
+  const { names } = packageOwnerIdentity(owner);
+  const directory = resolve7(root, owner.path);
+  return new Set(names.map((name) => {
+    const path5 = resolve7(directory, name);
+    if (!path5.startsWith(`${directory}${sep2}`)) throw new MainSyncError("Selected-package name escapes its canonical owner", "NEEDS_CHANGE");
+    return relative5(root, path5);
+  }));
+}
+function comparePath(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+// src/main-sync-input-files.ts
 function originFile(root, file) {
   const target = join14(root, file);
   const stat = lstatSync5(target);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.mode & 73 || stat.size > MAX_INPUT_BYTES || realpathSync10(target) !== target) throw new MainSyncError(`Generated input must be a bounded canonical non-executable regular file: ${file}`, "NEEDS_CHANGE");
   for (let parent = dirname8(target); parent !== root; parent = dirname8(parent)) {
-    if (!parent.startsWith(`${root}${sep2}`) || lstatSync5(parent).isSymbolicLink() || realpathSync10(parent) !== parent) {
+    if (!parent.startsWith(`${root}${sep3}`) || lstatSync5(parent).isSymbolicLink() || realpathSync10(parent) !== parent) {
       throw new MainSyncError(`Generated input parent is not canonical: ${file}`, "NEEDS_CHANGE");
     }
   }
@@ -17376,11 +17432,11 @@ function originIdentity(trackedSha, files, packages = []) {
   return files.length || packages.length ? digest(JSON.stringify({
     trackedSha,
     files: [...files].sort(byPath),
-    packages: [...packages].sort((left, right) => byPath(left, right))
+    packages: [...packages].sort(byPath).map(packageOwnerIdentity)
   })) : trackedSha;
 }
 function byPath(left, right) {
-  return left.path.localeCompare(right.path);
+  return left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
 }
 
 // src/main-sync-producer-read.ts
@@ -17529,14 +17585,14 @@ function producerPackage(root, producer) {
   const file = lookup.map((directory) => join15(directory, owner.name, "package.json")).find((candidate) => existsSync10(candidate));
   if (!file) throw new MainSyncError(`Canonical installed producer is not installed: ${producer.id}`, "NEEDS_CHANGE");
   const canonical = realpathSync11(file);
-  if (!canonical.startsWith(`${root}${sep3}`) || !lstatSync6(canonical).isFile()) {
+  if (!canonical.startsWith(`${root}${sep4}`) || !lstatSync6(canonical).isFile()) {
     throw new MainSyncError(`Canonical installed producer resolves outside the owned validation checkout: ${producer.id}`, "NEEDS_CHANGE");
   }
   const data = packageSchema3.parse(JSON.parse(readFileSync15(canonical, "utf8")));
   if (data.name !== owner.name || data.version !== targetPackageVersion(root, owner, data.version)) {
     throw new MainSyncError(`Installed producer contract changed: ${producer.id}`, "NEEDS_CHANGE");
   }
-  return { path: relative5(root, canonical), directory: dirname9(canonical), version: data.version };
+  return { path: relative6(root, canonical), directory: dirname9(canonical), version: data.version };
 }
 function targetPackageVersion(root, owner, installed) {
   const manifest = manifestSchema2.parse(JSON.parse(readFileSync15(join15(root, owner.dir, "package.json"), "utf8")));
@@ -17559,11 +17615,11 @@ function producerOwnerInputs(root, producer, allowed) {
     for (const name of readdirSync4(directory).sort()) {
       const path5 = join15(directory, name);
       if (path5 === shims) continue;
-      const file = relative5(root, path5);
+      const file = relative6(root, path5);
       const stat = lstatSync6(path5);
       if (stat.isSymbolicLink() || realpathSync11(path5) !== path5) throw new MainSyncError(`Selected producer package contains a noncanonical node: ${producer.id}`, "NEEDS_CHANGE");
       if (stat.isDirectory()) {
-        if (allowed && !shims.startsWith(`${path5}${sep3}`) && ![...allowed].some((item) => item.startsWith(`${file}/`))) throw new MainSyncError("Selected producer contains an unknown directory; preserve it without reading contents", "NEEDS_CHANGE");
+        if (allowed && !shims.startsWith(`${path5}${sep4}`) && ![...allowed].some((item) => item.startsWith(`${file}/`))) throw new MainSyncError("Selected producer contains an unknown directory; preserve it without reading contents", "NEEDS_CHANGE");
         walk(path5);
       } else {
         if (allowed && !allowed.has(file)) throw new MainSyncError("Selected producer contains an unknown file; preserve it without reading its body", "NEEDS_CHANGE");
@@ -17703,7 +17759,7 @@ import { join as join18 } from "node:path";
 var import_typescript5 = __toESM(require_typescript(), 1);
 import { spawnSync as spawnSync6 } from "node:child_process";
 import { readFileSync as readFileSync16, writeFileSync as writeFileSync5 } from "node:fs";
-import { join as join17, relative as relative6 } from "node:path";
+import { join as join17, relative as relative7 } from "node:path";
 var PURE_OWNER_PROBE = String.raw`
 import {readFileSync,lstatSync,realpathSync} from 'node:fs';
 import {join} from 'node:path';
@@ -17775,7 +17831,7 @@ function huskyBody(root, producer) {
   const owner = producerPackage(root, producer);
   if (!owner) throw new MainSyncError("Locked Husky owner is unavailable", "NEEDS_CHANGE");
   const file = join17(owner.directory, "index.js");
-  const source = import_typescript5.default.createSourceFile(relative6(root, file), readFileSync16(file, "utf8"), import_typescript5.default.ScriptTarget.Latest, true);
+  const source = import_typescript5.default.createSourceFile(relative7(root, file), readFileSync16(file, "utf8"), import_typescript5.default.ScriptTarget.Latest, true);
   const candidates = [];
   const inspect = (node) => {
     if (import_typescript5.default.isVariableDeclaration(node) && import_typescript5.default.isIdentifier(node.name) && node.name.text === "msg" && node.initializer && import_typescript5.default.isStringLiteralLike(node.initializer)) candidates.push(node.initializer.text);
@@ -17785,55 +17841,6 @@ function huskyBody(root, producer) {
   if (candidates.length !== 1) throw new MainSyncError("Locked Husky support literal has no recognized read-only interface", "NEEDS_CHANGE");
   const body = candidates[0];
   return pureResultSchema.parse([{ path: producer.roots[0], bytes: Buffer.byteLength(body), sha256: digest(body), mode: "100644" }]);
-}
-
-// src/main-sync-package-owner.ts
-import { relative as relative7, resolve as resolve7, sep as sep4 } from "node:path";
-import { gzipSync, gunzipSync } from "node:zlib";
-var namesSchema = external_exports.array(canonicalRelativeSchema).min(1).max(1e4);
-var MAX_DECODED_NAMES = 2 * 1024 * 1024;
-function packageTupleIdentity(inputs) {
-  const ordered = [...inputs].sort((left, right) => comparePath(left.path, right.path));
-  if (new Set(ordered.map((file) => file.path)).size !== ordered.length) throw new MainSyncError("Duplicate selected-package tuple path", "NEEDS_CHANGE");
-  return digest(JSON.stringify(ordered.map((file) => [file.path, file.bytes, file.sha256, file.mode])));
-}
-function packPackageOwner(root, owner, name, inputs) {
-  const path5 = canonicalRelativeSchema.parse(relative7(root, owner.directory));
-  const names = namesSchema.parse(inputs.map((file) => relative7(owner.directory, resolve7(root, file.path))).sort(comparePath));
-  if (new Set(names).size !== names.length) throw new MainSyncError("Duplicate selected-package filename", "NEEDS_CHANGE");
-  const raw = Buffer.from(JSON.stringify(names));
-  if (raw.length > MAX_DECODED_NAMES) throw new MainSyncError("Selected-package names exceed the finite decoded bound", "NEEDS_CHANGE");
-  return packageOwnerSchema.parse({
-    path: path5,
-    name,
-    version: owner.version,
-    files: names.length,
-    names: gzipSync(raw).toString("base64"),
-    sha256: packageTupleIdentity(inputs)
-  });
-}
-function packageOwnerPaths(root, owner) {
-  let names;
-  try {
-    const data = Buffer.from(owner.names, "base64");
-    if (data.toString("base64") !== owner.names) throw new Error("Noncanonical base64");
-    const raw = gunzipSync(data, { maxOutputLength: MAX_DECODED_NAMES });
-    names = namesSchema.parse(JSON.parse(raw.toString("utf8")));
-  } catch {
-    throw new MainSyncError("Selected-package name data is malformed or exceeds its finite bound", "NEEDS_CHANGE");
-  }
-  if (names.length !== owner.files || names.some((name, index) => index > 0 && comparePath(names[index - 1], name) >= 0)) {
-    throw new MainSyncError("Selected-package names are duplicated, unsorted or incomplete", "NEEDS_CHANGE");
-  }
-  const directory = resolve7(root, owner.path);
-  return new Set(names.map((name) => {
-    const path5 = resolve7(directory, name);
-    if (!path5.startsWith(`${directory}${sep4}`)) throw new MainSyncError("Selected-package name escapes its canonical owner", "NEEDS_CHANGE");
-    return relative7(root, path5);
-  }));
-}
-function comparePath(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 // src/main-sync-input-origin.ts
@@ -17918,7 +17925,8 @@ function prepareInputOrigins(value, before, producers, capture) {
   const packages = [];
   if (!producers.length) return proof();
   const commands = [];
-  const log = join18(value.place.dir, `vibe-input-origin-${attempt}.json`);
+  const logName = `vibe-input-origin-${attempt}.json`;
+  const log = join18(value.place.dir, logName);
   const run = canonicalRun(root, commands, log);
   let measurement;
   try {
@@ -17938,7 +17946,9 @@ function prepareInputOrigins(value, before, producers, capture) {
       if (sourceOwner && producer.package) {
         const packed = packPackageOwner(root, sourceOwner, producer.package.name, ownerInputs);
         const previous = packages.find((owner) => owner.path === packed.path);
-        if (previous && JSON.stringify(previous) !== JSON.stringify(packed)) throw new MainSyncError("Canonical package owner conflicts within one origin operation", "NEEDS_CHANGE");
+        if (previous && JSON.stringify(packageOwnerIdentity(previous)) !== JSON.stringify(packageOwnerIdentity(packed))) {
+          throw new MainSyncError("Canonical package owner conflicts within one origin operation", "NEEDS_CHANGE");
+        }
         if (!previous) packages.push(packed);
         ownerPath = packed.path;
       }
@@ -17976,7 +17986,7 @@ function prepareInputOrigins(value, before, producers, capture) {
         }
       }
       files.push(...actual);
-      evidence.push({ id: producer.id, ...ownerPath ? { ownerPath } : {}, files: actual.map((file) => file.path), log, logSha256: "" });
+      evidence.push({ id: producer.id, ...ownerPath ? { ownerPath } : {}, files: actual.map((file) => file.path), log: logName, logSha256: "" });
     }
     assertTracked(root, before);
     verifyProducerInputs(root, before.headSha, producers);
@@ -17989,6 +17999,7 @@ function prepareInputOrigins(value, before, producers, capture) {
   }
   function proof() {
     return {
+      identityVersion: 2,
       headSha: before.headSha,
       treeSha: before.treeSha,
       trackedInputSha256: before.inputSha256,
@@ -18252,6 +18263,9 @@ function offendersMessage(offenders) {
   return [...messages, ...inputs.length ? [`Committed validation inputs differ from HEAD: ${inputs.join("; ")}`] : []].join("; ");
 }
 function verifyOriginProof(root, metadata, before, proof, changed = /* @__PURE__ */ new Set()) {
+  if (!proof.identityVersion) {
+    throw new MainSyncError("Generated input receipt uses an older format; capture inputs again with main-sync-inputs", "NEEDS_CHANGE");
+  }
   const writer = readWriterSummary(root);
   if (proof.headSha !== before.headSha || proof.treeSha !== before.treeSha || proof.trackedInputSha256 !== before.inputSha256 || writer?.workerId !== proof.source.workerId || writer.runtime !== proof.source.runtime) {
     throw new MainSyncError("Canonical generated input origin is stale or belongs to another source actor", "NEEDS_CHANGE");
@@ -18275,9 +18289,10 @@ function verifyOriginProof(root, metadata, before, proof, changed = /* @__PURE__
     } else if (producer.ownerPath) {
       throw new MainSyncError("Pure owner cannot borrow an installed package reference", "NEEDS_CHANGE");
     }
-    const stat = lstatSync8(producer.log);
-    const name = producer.log.slice(metadata.length + 1);
-    if (!producer.log.startsWith(`${metadata}/`) || !/^vibe-input-origin-[a-f0-9-]{36}\.json$/.test(name) || !stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024 || digest(readFileSync19(producer.log)) !== producer.logSha256) {
+    const canonicalName = /^vibe-input-origin-[a-f0-9-]{36}\.json$/.test(producer.log);
+    const log = join20(metadata, producer.log);
+    const stat = canonicalName ? lstatSync8(log, { throwIfNoEntry: false }) : void 0;
+    if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024 || digest(readFileSync19(log)) !== producer.logSha256) {
       throw new MainSyncError("Actual generated-origin execution evidence changed", "NEEDS_CHANGE");
     }
   }
@@ -18492,6 +18507,9 @@ var requestSchema2 = external_exports.object({
 }).strict();
 function exactTreeRequest(gitDir, witness, { cloud = false } = {}) {
   const state = mainSyncStateSchema.parse(readPrivateJson(join21(gitDir, MAIN_SYNC_FILE)));
+  if (state.inputs?.producers.length && !state.inputs.identityVersion) {
+    throw new MainSyncError("Generated input receipt uses an older format; capture inputs again with main-sync-inputs", "NEEDS_CHANGE");
+  }
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   if (!receipt?.recipe) throw new MainSyncError("The main-sync receipt holds no stored recipe; run main-sync-inputs first", "NEEDS_CHANGE");
   const checked = validationWitnessSchema.parse(witness);
@@ -18606,7 +18624,7 @@ function assertCleanProof(git5, dir, measure, expectedInputs) {
     throw new MainSyncError("The proof worktree has changes outside the witness's committed tree");
   }
   if (measure(dir).inputSha256 !== expectedInputs) {
-    throw new MainSyncError("The proof worktree does not reproduce the witness's validation inputs");
+    throw new MainSyncError("The proof worktree does not reproduce the witness's validation inputs. For an older receipt, capture inputs again with main-sync-inputs");
   }
 }
 function gitLines(dir, args) {

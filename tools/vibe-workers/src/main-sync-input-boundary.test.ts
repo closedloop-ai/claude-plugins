@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { bundleDirectory } from "./test-fixtures.js";
 import { chmodSync, mkdirSync, existsSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { advanceMain, finalMerge, invokeSync, syncFixture, validateFixture, currentSyncDefinitions, selectedReportFixture } from "./main-sync-test-fixtures.js";
 import { prismaInputFixture, fumadocsInputFixture, buildInfoInputFixture, largeProducerInputFixture, nextInputFixture, pureInputFixture,
@@ -513,7 +513,9 @@ describe("production committed-input privacy and origin boundaries", () => {
     if (failure === "extra") value.write("node_modules/prisma/unknown-auth-state.json", "never open an unknown extra body\n");
     if (failure === "mode") chmodSync(join(value.worktree, "node_modules/prisma/index.js"), 0o755);
     if (failure === "link") { rmSync(join(value.worktree, "node_modules/prisma/index.js")); symlinkSync(value.worktree, join(value.worktree, "node_modules/prisma/index.js")); }
-    state.inputs.inputSha256 = originIdentity(state.inputs.trackedInputSha256, state.inputs.files, state.inputs.packages);
+    if (!["base64", "bomb", "path", "duplicate-name", "count"].includes(failure)) {
+      state.inputs.inputSha256 = originIdentity(state.inputs.trackedInputSha256, state.inputs.files, state.inputs.packages);
+    }
     writeFileSync(file, JSON.stringify(state));
     const before = readFileSync(file);
     // Only a branch behind main is scanned at preparation (ISS-14689 AC1).
@@ -580,7 +582,7 @@ describe("production committed-input privacy and origin boundaries", () => {
       state.inputs.source.workerId = "different-source";
       writeFileSync(stateFile, JSON.stringify(state));
     }
-    if (failure === "execution-log") writeFileSync(state.inputs.producers[0].log, "unverified execution\n");
+    if (failure === "execution-log") writeFileSync(resolve(value.metadata, state.inputs.producers[0].log), "unverified execution\n");
     const retained = readFileSync(join(value.worktree, generated.output));
     // Only a branch behind main is scanned at preparation (ISS-14689 AC1).
     advanceMain(value);

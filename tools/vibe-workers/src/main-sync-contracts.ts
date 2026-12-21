@@ -19,6 +19,7 @@ export const packageOwnerSchema = z.object({ path: canonicalRelativeSchema, name
   sha256: digestSchema }).strict();
 export type PackageOwner = z.infer<typeof packageOwnerSchema>;
 export const originProofSchema = z.object({ headSha: commitSchema, treeSha: commitSchema,
+  identityVersion: z.literal(2).optional(),
   trackedInputSha256: digestSchema, inputSha256: digestSchema, source: z.object({ runtime: z.enum(["codex", "claude"]),
     workerId: workerIdSchema }).strict(), checkedAt: z.string().datetime(),
   files: z.array(originFileSchema).max(10000),
