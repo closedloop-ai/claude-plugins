@@ -202,9 +202,9 @@ test("a mixed pool reports each blocked slot and launches once after a run ends"
     return f.remote(action, input);
   };
   const slots = [
-    { slot: 1, status: "occupied" },
+    { slot: 1, status: "occupied", runId: occupied.runId },
     { slot: 2, status: "cooling-down", retryAt: new Date(retryAt).toISOString() },
-    { slot: 3, status: "unresolved" },
+    { slot: 3, status: "unresolved", runId: unresolved.runId },
   ];
   const reports = [];
   const next = await retryValidationLaunch(() => f.start("next", { remote }), {
@@ -217,7 +217,7 @@ test("a mixed pool reports each blocked slot and launches once after a run ends"
   assert.deepEqual(f.launches, [occupied.routineId, cooling.routineId, unresolved.routineId, occupied.routineId]);
   assert.equal(next.launchRefusals.length, 1);
   assert.deepEqual(next.launchRefusals[0].slots, slots);
-  assert.match(reports[0], /^CLOUD_ROUTINE_POOL_BUSY .*slot 1 occupied, slot 2 cooling-down until .*slot 3 unresolved/);
+  assert.match(reports[0], /^CLOUD_ROUTINE_POOL_BUSY .*slot 1 occupied \(run [^)]+\), slot 2 cooling-down until .*slot 3 unresolved \(run [^)]+\)/);
 });
 
 test("an incomplete provider list holds the lost create slot until cleanup can reconcile it", async (t) => {
@@ -350,7 +350,7 @@ test("validate reports the reserved slot's active run or removal attempts while 
     },
   }), /observed both notices/);
   const deadline = new Date(Date.parse(held.startedAt) + held.maxWallMs).toISOString();
-  assert.ok(reports[0].includes(`slot 1 removal waiting for a run in flight until ${deadline}`));
+  assert.ok(reports[0].includes(`slot 1 removal waiting for a run in flight until ${deadline} (run ${run.runId})`));
   assert.match(reports[1], /slot 1 removal pending after 2 attempt\(s\): browser unavailable/);
 });
 

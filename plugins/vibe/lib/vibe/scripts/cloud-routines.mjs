@@ -231,7 +231,7 @@ async function observeLedger(home, waitMs, holder, observe) {
     const result = observe(ledger);
     const applied = await withRoutineLock(home, Math.max(0, deadline - Date.now()), () => {
       if (JSON.stringify(readLedger(home)) !== before) return false;
-      if (JSON.stringify(ledger) !== before) writeLedger(home, ledger);
+      if (!existsSync(ledgerPath(home)) || JSON.stringify(ledger) !== before) writeLedger(home, ledger);
       return true;
     }, holder);
     if (applied) return result;
@@ -443,7 +443,7 @@ function poolBusy(slots = []) {
     return { ...slot, holder: { program, writer, ticket, pid, acquiredAt } };
   });
   const states = slots.map(({ slot, status, retryAt, attempts, lastError, holder, runId }) =>
-    `slot ${slot} ${status}${runId ? ` (run ${runId})` : ""}${holder ? ` (${describeHolder(holder)})` : ""}${retryAt ? " until " + retryAt : ""}${attempts === undefined ? "" : ` after ${attempts} attempt(s)${lastError ? `: ${lastError}` : ""}`}`).join(", ");
+    `slot ${slot} ${status}${retryAt ? " until " + retryAt : ""}${runId ? ` (run ${runId})` : ""}${holder ? ` (${describeHolder(holder)})` : ""}${attempts === undefined ? "" : ` after ${attempts} attempt(s)${lastError ? `: ${lastError}` : ""}`}`).join(", ");
   const detail = `Claude routine pool full: no available routine slot${states ? ` (${states})` : ""}. Increase ${CLAUDE_ROUTINE_POOL_CONFIG_KEY} in fleet config or set ${CLAUDE_ROUTINE_POOL_VAR} for this launch if more slots are needed.`;
   return Object.assign(new Error(`CLOUD_ROUTINE_POOL_BUSY: ${detail}`), {
     code: "CLOUD_ROUTINE_POOL_BUSY", validationLaunchRefusal: detail, slots,
@@ -481,6 +481,7 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
   const identity = pool || readLedger(home).environmentPin ? account({ home }) : null;
   const owner = routineOwner(holder);
   const blocked = new Map();
+  const deadline = Date.now() + Math.max(0, waitMs);
   const mutate = (update) => withRoutineLock(home, waitMs, () => {
     const ledger = readLedger(home);
     if (!ledger.launchClaims.some(claim => claim.token === owner.token)) throw new Error("Cloud routine launch claim was lost");
@@ -490,16 +491,16 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
   }, holder);
   const input = { ...options, home, remote, environment, waitMs, mutate };
   for (;;) {
-    const { ledger, selection } = await withRoutineLock(home, waitMs, () => {
+    const { ledger, selection, standingClaim } = await withRoutineLock(home, pool ? waitMs : Math.max(0, deadline - Date.now()), () => {
       const ledger = readLedger(home);
       requireLedgerPin(ledger, environment, identity);
+      const standingClaim = pool ? null : slotClaim(ledger);
+      if (standingClaim) return { standingClaim };
       let selection;
       if (pool) {
         const scope = poolScope(ledger, pool, environment, identity);
         selection = firstFreeSlot(ledger, scope, pool.size, blocked);
       } else {
-        const held = slotClaim(ledger);
-        if (held) throw routineBusy(held, "standing routine launch in progress");
         selection = { routine: ledger.standing };
       }
       if (selection) {
@@ -508,8 +509,18 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
       }
       return { ledger, selection };
     }, holder);
-    if (!selection) throw poolBusy([...blocked].sort(([a], [b]) => a - b).map(([slot, detail]) => ({ slot, ...detail })));
+    if (standingClaim) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw routineBusy(standingClaim, "standing routine launch in progress");
+      await delay(Math.min(LOCK_POLL_MS, remaining));
+      continue;
+    }
+    if (!selection) {
+      const slots = [...blocked].sort(([a], [b]) => a - b).map(([slot, detail]) => ({ slot, ...detail }));
+      throw poolBusy(slots);
+    }
     const { routine, slot } = selection;
+    let failure;
     try {
       if (pool && routine) {
         const { ended, ...observed } = routineStatus(ledger, routine.id, input);
@@ -526,7 +537,10 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
       }
       return await runOnRoutine(ledger, routine, input, slot);
     } catch (error) {
-      if (!slot || error.code !== "CLOUD_ROUTINE_HOURLY_LIMIT" || !error.routineId) throw error;
+      if (!slot || error.code !== "CLOUD_ROUTINE_HOURLY_LIMIT" || !error.routineId) {
+        failure = error;
+        throw error;
+      }
       const retryAfter = routineRetryAfter(error.cause);
       await mutate(ledger => {
         const saved = ledger.pool.find(row => row.id === error.routineId);
@@ -534,7 +548,15 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
       });
       blocked.set(slot.slot, { status: "cooling-down", retryAt: new Date(retryAfter).toISOString() });
     } finally {
-      await mutate(ledger => { ledger.launchClaims = ledger.launchClaims.filter(claim => claim.token !== owner.token); });
+      try {
+        await mutate(ledger => { ledger.launchClaims = ledger.launchClaims.filter(claim => claim.token !== owner.token); });
+      } catch (error) {
+        // A failed ledger write can also prevent claim cleanup. Keep the original error's recovery metadata.
+        if (!failure) {
+          error.launchUncertain = true;
+          throw error;
+        }
+      }
     }
     await onRetry?.();
   }

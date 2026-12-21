@@ -60,7 +60,7 @@ test("a second process launches while a provider slot check is blocked", async (
   const child = `
     import { runOnStanding } from ${JSON.stringify(new URL("./cloud-routines.mjs", import.meta.url).href)};
     const result = await runOnStanding({
-      ...${JSON.stringify(settings)}, account: () => ${JSON.stringify(identity)},
+      ...${JSON.stringify(settings)}, account: () => (${JSON.stringify(identity)}),
       remote(action) {
         if (action === "create" || action === "update") return { trigger: { id: "routine-2", mcp_connections: [] } };
         if (action === "run") return { run_id: "run-peer" };
@@ -86,8 +86,11 @@ test("a second process launches while a provider slot check is blocked", async (
       throw new Error("unexpected first action: " + action);
     },
   };
-  await assert.rejects(runOnStanding(options), { code: "CLOUD_ROUTINE_POOL_BUSY" });
-  assert.ifError(peerError);
+  await assert.rejects(runOnStanding(options), error => {
+    assert.ifError(peerError);
+    assert.equal(error.code, "CLOUD_ROUTINE_POOL_BUSY");
+    return true;
+  });
   assert.equal(peer?.routineId, "routine-2");
   assert.deepEqual(readLedger(home).runs.map(run => run.runId), ["run-long", "run-peer"]);
   assert.deepEqual(readLedger(home).launchClaims, []);
