@@ -2409,8 +2409,9 @@ async function validateCodexCommit(request, { launchCodex = startCodex, rerun = 
     const setupRefused = readOnly || setupFailure || codexStillStarting(receipt);
     const refuseSetup = () => {
       const count = receipt.attempts?.length ?? 1;
-      const problem = readOnly ? cloudSetupError(CODEX_ENV_READ_ONLY,
-        `The Codex cloud environment is read-only. No test ran. Use Claude cloud.${setupFailure ? `\n${setupFailure}` : ""}`)
+      const problem = readOnly ? Object.assign(new Error(
+        `The Codex cloud environment is read-only. No test ran. Use Claude cloud.${setupFailure ? `\n${setupFailure}` : ""}`),
+      { code: CODEX_ENV_READ_ONLY })
         : setupFailure ? new Error(`Codex cloud validation setup failed: ${setupFailure}`)
         : cloudSetupError(CODEX_ENV_STARTING, `The assigned Codex cloud environment is still starting. Environment not ready after ${count} attempt(s), ${receipt.waitedMs ?? 0} ms waited.`);
       const retryable = canRetryCodexStartup(receipt, subject, digest);

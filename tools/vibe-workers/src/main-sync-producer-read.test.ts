@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
 import { readProducerMetadata, fallbackProducerMetadata, type FirstProducerHead } from "./main-sync-producer-read.js";
@@ -148,7 +148,7 @@ describe("same-assessment producer metadata completion", () => {
     expect(() => committedInputs(value.worktree)).toThrow("Generated dependency bytes");
     value.write(generated.output, generated.body);
     const state = JSON.parse(readFileSync(join(value.metadata, "vibe-main-sync.json"), "utf8"));
-    writeFileSync(state.inputs.producers[0].log, "changed execution receipt\n");
+    writeFileSync(resolve(value.metadata, state.inputs.producers[0].log), "changed execution receipt\n");
     expect(() => committedInputs(value.worktree)).toThrow("Actual generated-origin execution evidence changed");
   }, 30000);
 

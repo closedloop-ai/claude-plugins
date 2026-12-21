@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { identifierSchema, workerIdSchema } from "./contracts.js";
 import { ciRunLocatorSchema, recordActionSchema, requestContinuationSchema } from "./record-context.js";
@@ -19,6 +20,8 @@ export const packageOwnerSchema = z.object({ path: canonicalRelativeSchema, name
   sha256: digestSchema }).strict();
 export type PackageOwner = z.infer<typeof packageOwnerSchema>;
 export const originProofSchema = z.object({ headSha: commitSchema, treeSha: commitSchema,
+  // Read receipts from early 1.1.223 drafts. Writers omit this field so 1.1.222 can recapture.
+  identityVersion: z.literal(2).optional(),
   trackedInputSha256: digestSchema, inputSha256: digestSchema, source: z.object({ runtime: z.enum(["codex", "claude"]),
     workerId: workerIdSchema }).strict(), checkedAt: z.string().datetime(),
   files: z.array(originFileSchema).max(10000),
@@ -27,6 +30,13 @@ export const originProofSchema = z.object({ headSha: commitSchema, treeSha: comm
     files: z.array(z.string().min(1).max(2048)).max(10000), log: z.string().min(1), logSha256: digestSchema }).strict()).max(16),
 }).strict();
 export type OriginProof = z.infer<typeof originProofSchema>;
+
+/** Legacy absolute log references identify receipts captured before portable input identities. */
+export function requirePortableOrigin(proof: OriginProof | undefined) {
+  if (proof?.producers.some(producer => isAbsolute(producer.log))) {
+    throw new MainSyncError("Generated input receipt uses an older format; capture inputs again with main-sync-inputs", "NEEDS_CHANGE");
+  }
+}
 export const operationContextSchema = z.object({
   runtime: z.enum(["codex", "claude"]), worktree: z.string().min(1), agentName: identifierSchema,
   mode: z.literal("record"), recordAction: recordActionSchema, workerId: workerIdSchema,
