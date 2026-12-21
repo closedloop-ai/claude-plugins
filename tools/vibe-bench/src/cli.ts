@@ -10,7 +10,11 @@ import { requireLatestNightlyBenchmarkBaseline, runPhase2Baseline } from "./phas
 import type { BaselineArtifact } from "./baseline.ts";
 import type { ClaudeBenchmarkResult } from "./result-schema.ts";
 import type { BenchmarkShape } from "./result-schema.ts";
-import { runLocalEvalComparison, runLocalEvals, runT2Evals } from "./eval-driver.ts";
+import { evalCaseIds, requireCleanT2Snapshot, runLocalEvalComparison, runLocalEvals,
+  runT2Evals } from "./eval-driver.ts";
+import { CLOUD_NIGHTLY_SCHEDULE, cloudNightlyDate, combineCloudNightlyHalves, readCloudNightlyHalf,
+  writeCloudNightlyResult } from "./eval-cloud-nightly.ts";
+import { stageNightlyStoreMigration } from "./eval-nightly-store.ts";
 import { requireDeveloperMachine } from "./eval-policy.ts";
 import { evalCaseCatalog, evalChangedFiles } from "./eval-selection.ts";
 import { classifyVibeWorkingTreeScope } from "./vibe-change-scope.ts";
@@ -157,6 +161,22 @@ export async function main(args: string[], baselineRepo = fileURLToPath(new URL(
     return JSON.stringify(classifyVibeWorkingTreeScope(rest[0], rest[1],
       evalChangedFiles(rest[0], rest[1])), null, 2);
   }
+  if (command === "eval-cloud-schedule" && rest.length === 0) {
+    return JSON.stringify(CLOUD_NIGHTLY_SCHEDULE);
+  }
+  if (command === "eval-cloud-stage-store" && rest.length === 2) {
+    return JSON.stringify(stageNightlyStoreMigration(rest[0], rest[1]));
+  }
+  if (command === "eval-cloud-combine" && rest.length === 7) {
+    const [repo, pluginSha, createdAt, wallMs, claude, codex, store] = rest;
+    const date = cloudNightlyDate(createdAt);
+    requireCleanT2Snapshot(repo, pluginSha);
+    const selectedCases = evalCaseIds(join(repo, "plugins/vibe"));
+    const result = combineCloudNightlyHalves({ pluginSha, createdAt, wallMs: Number(wallMs),
+      selectedCases, halves: { claude: readCloudNightlyHalf(claude), codex: readCloudNightlyHalf(codex) } });
+    const file = join(store, `eval-cloud-${date}-${pluginSha.slice(0, 12)}.json`);
+    return `${writeCloudNightlyResult(file, result)}\n${file}`;
+  }
   if (command === "eval-publish" && rest.length === 7) {
     const [repo, runRootParent, outputDir, resultPath, runAt, uv, gh] = rest;
     if (resultPath !== "RECOVER") queueCompletedNightlyResult(outputDir, resultPath, runAt);
@@ -185,7 +205,9 @@ export async function main(args: string[], baselineRepo = fileURLToPath(new URL(
       statefulTargetRef: rest[6] === rest[1] ? undefined : rest[6], runtimes: [...runtimes] });
     return `${output.jsonFile}\n${output.reportFile}`;
   }
-  throw new Error("usage: cli.ts collect <phase0-result> <plugin-dir> <claude> [otel-jsonl] [transcript-manifest] | run-local <symphony-checkout> <sandbox> <plugin-dir> <claude> [otel-jsonl] [transcript-manifest] | compare <local-eval-run> [--baseline latest|<version>] | compare <baseline-results-or-batch-json> <candidate-results-or-batch-json> <base-words> <candidate-words> <output-dir> <vibe-or-fleet-one-writer> [explanations-json] | baseline <symphony-checkout> <claude-plugins-repo> <pinned-plugin-sha> <empty-run-root> <output-dir> <claude> <gh> <nightly-results-store> | eval-scope <claude-plugins-repo> <base-ref> | eval-local <claude-plugins-repo> <full-branch-sha> <empty-run-root> <output-dir> <claude> <codex> <uv> <full-or-deterministic> [--runtime=claude|codex|both] [--result-file=<repo-relative.json>] [--baseline-checkout=<clean-checkout>] [--repeats=N] [case ...] | eval-t2 <clean-main-repo> <sha> <empty-run-root> <results-store> <claude> <codex> <uv> <gh> | eval-upgrade-resume <claude-plugins-checkout> <worktree-head-sha> <empty-run-root> <output-dir> <claude> <codex> <target-ref> [claude|codex|both] [upgrade-resume-changed-definition|upgrade-resume-unchanged-definition]");
+  throw new Error("usage: cli.ts collect <phase0-result> <plugin-dir> <claude> [otel-jsonl] [transcript-manifest] | run-local <symphony-checkout> <sandbox> <plugin-dir> <claude> [otel-jsonl] [transcript-manifest] | compare <local-eval-run> [--baseline latest|<version>] | compare <baseline-results-or-batch-json> <candidate-results-or-batch-json> <base-words> <candidate-words> <output-dir> <vibe-or-fleet-one-writer> [explanations-json] | baseline <symphony-checkout> <claude-plugins-repo> <pinned-plugin-sha> <empty-run-root> <output-dir> <claude> <gh> <nightly-results-store> | eval-scope <claude-plugins-repo> <base-ref> | eval-local <claude-plugins-repo> <full-branch-sha> <empty-run-root> <output-dir> <claude> <codex> <uv> <full-or-deterministic> [--runtime=claude|codex|both] [--result-file=<repo-relative.json>] [--baseline-checkout=<clean-checkout>] [--repeats=N] [case ...] | eval-t2 <clean-main-repo> <sha> <empty-run-root> <results-store> <claude> <codex> <uv> <gh> | eval-upgrade-resume <claude-plugins-checkout> <worktree-head-sha> <empty-run-root> <output-dir> <claude> <codex> <target-ref> [claude|codex|both] [upgrade-resume-changed-definition|upgrade-resume-unchanged-definition]" +
+    " | eval-cloud-schedule | eval-cloud-stage-store <legacy-export> <results-checkout>" +
+    " | eval-cloud-combine <clean-main-checkout> <sha> <scheduled-at-utc> <wall-ms> <claude-result> <codex-result> <results-checkout>");
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
