@@ -2363,7 +2363,7 @@ async function launchCodexValidation(subject, digest, { launchCodex, save, sleep
     try {
       // Every validation stages a private host and writes lane results, even for read-only lane commands.
       retain(await launchCodex({ ...subject, baseCommit: subject.commit, maxWallMs: remaining }, brief, { resumeSessionId, deadline,
-        sandbox: "workspace-write", recordDispatch: retain }));
+        recordDispatch: retain }));
     } catch (error) {
       // Keep a refused continuation alongside the previous task. A first invocation that never dispatched stays reusable.
       if (attempt > 1 && attempts.length < attempt) retain({ provider: "codex", status: "failed",
