@@ -147,18 +147,17 @@ export const StoryFileChange = Object.freeze({ Unchanged: "unchanged", Repaired:
 const GIT_MAX_BUFFER = 16 * 1024 * 1024;
 // The base story files worth reading for a frozen title or tag.
 export const FROZEN_CANDIDATE = String.raw`v1\.0|deprecated`;
-const STYLESHEET = /\.(?:css|scss|sass|less)$/i;
 // The repository's Storybook preview entry, globals and render manifests (the provider's layout recipe; none without one).
 const renderLayout = repo => frozenLayout(repo).value ?? {};
 const TOKEN_OR_THEME = /(?:^|\/)(?:tokens?|themes?)(?:\/|\.|-)/i;
 const TAILWIND_CONFIG = /(?:^|\/)tailwind\.config\.[cm]?[jt]s$/i;
 
-/** Preview dependencies and token/theme imports of the main configuration, resolved within each revision. */
+/** Preview runtime dependencies and token/theme runtime imports of the main configuration, resolved within each revision. */
 export function storybookPreviewImportClosure(baseFiles, headFiles, baseTextAt, headTextAt, layout = repositoryLayout()) {
   const preview = layout.storybookPreviewEntry ? new RegExp(layout.storybookPreviewEntry, "i") : null;
   const main = layout.storybookMainEntry ? new RegExp(layout.storybookMainEntry, "i") : null;
   const walk = (files, textAt) => {
-    const closure = createImportClosure(files, (paths) => new Map(paths.map((file) => [file, textAt(file)])));
+    const closure = createImportClosure(files, (paths) => new Map(paths.map((file) => [file, textAt(file)])), undefined, { valueOnly: true });
     return [...closure([...files].filter(file => preview?.test(file))),
       ...[...closure([...files].filter(file => main?.test(file)))].filter(file => TOKEN_OR_THEME.test(file))];
   };
@@ -182,7 +181,7 @@ export function frozenGlobalInputPredicate(previewClosure = new Set(), layout = 
   const manifests = new Set(layout.renderManifests ?? []);
   // Storybook's static build has no manualChunks; one would load CSS outside its importer's graph.
   return (file) => Boolean(preview?.test(file)) || Boolean(designSources?.test(file)) || TAILWIND_CONFIG.test(file)
-    || Boolean(globals?.test(file)) || manifests.has(file) || ((STYLESHEET.test(file) || TOKEN_OR_THEME.test(file)) && previewClosure.has(file));
+    || Boolean(globals?.test(file)) || manifests.has(file) || previewClosure.has(file);
 }
 
 /**
