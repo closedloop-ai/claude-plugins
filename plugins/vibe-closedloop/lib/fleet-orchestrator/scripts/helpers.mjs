@@ -17,6 +17,7 @@
 //        [--volume <id>]... [--network <id>]... [--postgres-settings <JSON scratch-run started with>]
 //        helpers.mjs <orchDir> final <name> --deliverable <file> --session-id <id> --turn-id <id> --out <file> [--findings <file>]
 //        [--completion-event <saved thread/read JSON>]; deliverable ends with
+//        FINAL <one-time token> for a managed Codex code review, otherwise
 //        FINAL <one-time token> <start tree> <worker ID> <session ID> <turn ID> completed
 //        helpers.mjs <orchDir> accepted <name> --report <helper-final.json>
 //        helpers.mjs <orchDir> abandoned <name> --reason <why this review was superseded or stopped> [--if-registration <fingerprint>]
@@ -107,6 +108,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 /** The helper writes this exact last line only after its deliverable is complete. */
 export function finalMarker(helper, completion) {
+  if (helper.managedFinal) return `FINAL ${helper.finalToken}`;
   return `FINAL ${helper.finalToken} ${helper.source.treeSha256} ${helper.workerId} ${completion.sessionId} ${completion.turnId} completed`;
 }
 
@@ -630,7 +632,7 @@ function preparationRecord(action, entry) {
 }
 
 /** After real contention, release the grant and reread all inputs within the original wait budget. */
-async function lockWithFreshSource(orchDir, prepare) {
+export async function lockWithFreshSource(orchDir, prepare) {
   if (!prepare) return { releaseLedger: await acquireLedgerLock(orchDir) };
   const processOwner = ledgerProcess();
   let waitMs = LEDGER_WAIT_MS;
@@ -698,6 +700,7 @@ async function main(argv) {
       kind: { type: "string" }, research: { type: "boolean" },
       "worker-id": { type: "string" }, capabilities: { type: "string" },
       role: { type: "string" }, "agent-definition": { type: "string" }, "review-pass": { type: "string" },
+      "managed-final": { type: "boolean" },
       deliverable: { type: "string" }, out: { type: "string" }, "session-id": { type: "string" }, "turn-id": { type: "string" },
       "completion-event": { type: "string" }, findings: { type: "string" }, runtime: { type: "string" },
       reason: { type: "string" }, "if-registration": { type: "string" },
@@ -815,6 +818,9 @@ async function main(argv) {
       if (!values.worktree) requireEmptyProject(values.project);
     }
     const prepared = checkedInput();
+    if (values["managed-final"] && (prepared.loadedSkill?.runtime !== "codex" || !codeReviewHelper({ ...prepared, kind }))) {
+      throw new Error("--managed-final is for a managed Codex code review");
+    }
     // Consult current rulings before registering the helper.
     const lookup = requireLaunchRulings({ orchDir, action: FINAL_KINDS.has(kind) ? "review" : "worker", launch: "helper", cwd: values.worktree,
       names: [name, values.owner, values.ticket, values.worktree && path.basename(values.worktree)] });
@@ -825,6 +831,7 @@ async function main(argv) {
     ledger[name] = { name, kind, ...(values.research ? { research: true } : {}), requiresFinal: FINAL_KINDS.has(kind), finalToken: randomUUID(), startedAt: lookup?.createdAt ?? at,
       ...(kind === "scratch" ? { ownerToken: randomUUID(), expiresAt: new Date(now + ttlSeconds * 1000).toISOString() } : {}),
       ...prepared,
+      ...(values["managed-final"] ? { managedFinal: true } : {}),
       ...(reviewPass ? { reviewPass } : {}),
       ...(values.brief ? { brief: values.brief } : {}), ...(values.stack ? { stack: values.stack } : {}),
       ...(values.owner ? { owner: values.owner } : {}), ...(values.ticket ? { ticket: values.ticket } : {}),
