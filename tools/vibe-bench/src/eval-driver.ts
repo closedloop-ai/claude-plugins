@@ -64,6 +64,8 @@ export interface LocalEvalOptions {
   checkpointRoot?: string;
   /** Told what became of the Claude process's kept sandboxes, also when the run then throws. */
   onClaudeKeptFolders?: (kept: ClaudeKeptFolders) => void;
+  /** Observe the temp directory before cleanup can change its access mode. */
+  onClaudeTempBeforeCleanup?: (stat: Stats | undefined) => void;
   /** Log the retained pair for a rejected native result before the nightly can fail. */
   onClaudeFailureEvidence?: (line: string) => void;
 }
@@ -828,6 +830,7 @@ export async function runLocalEvals(options: LocalEvalOptions,
     // parent independently removes it so an interrupt cannot retain a credential file.
     for (const group of codexGroups) rmSync(join(group.output, "home/auth.json"), { force: true });
     const claudeErrors = claudeGroups.map((group) => group.process?.stderr ?? "").join("\n");
+    options.onClaudeTempBeforeCleanup?.(lstatSync(claudeTemp, { throwIfNoEntry: false }));
     if (checkpointWriteFailed) {
       const remaining = provenClaudeKeptRoots(claudeErrors, claudeSandboxFloorMs, sandboxOwnerUid);
       claudeKeptFolders = { reported: remaining.length, removed: 0, remaining };

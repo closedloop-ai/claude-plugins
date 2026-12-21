@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import type { Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { cloudNightlyDate, collectCloudNightlyWave, readCloudNightlyHalf,
@@ -62,16 +63,50 @@ run: (options: LocalEvalOptions) => Promise<{ result: LocalEvalResult }> = runLo
   const destination = join(input.repo, input.artifact);
   if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error("eval-cloud-half-result-exists");
   const scratch = mkdtempSync(join(tmpdir(), "vibe-nightly-half-"));
-  const { result } = await run({ repo: input.repo, pluginSha: input.pluginSha,
-    runRoot: join(scratch, "run"), outputDir: join(scratch, "result"),
-    claudeExecutable: "claude", codexExecutable: "codex", uvExecutable: "uv",
-    runtimes: [input.runtime], selectedCases: input.cases.join(" ") === "--all" ? undefined : input.cases });
-  writeCloudNightlyResult(destination, result);
-  const record = result.runtimes[0];
-  if (!record?.result || record.invalidReason || (record.result.unavailable ?? 0) > 0) {
-    throw new Error(`eval-cloud-half-incomplete:${record?.invalidReason ?? "case-results-unavailable"}`);
+  const runRoot = join(scratch, "run");
+  let temp: Stats | undefined;
+  try {
+    const { result } = await run({ repo: input.repo, pluginSha: input.pluginSha,
+      runRoot, outputDir: join(scratch, "result"),
+      claudeExecutable: "claude", codexExecutable: "codex", uvExecutable: "uv",
+      runtimes: [input.runtime], selectedCases: input.cases.join(" ") === "--all" ? undefined : input.cases,
+      onClaudeTempBeforeCleanup: (stat) => { temp = stat; } });
+    writeCloudNightlyResult(destination, result);
+    const record = result.runtimes[0];
+    if (!record?.result || record.invalidReason || (record.result.unavailable ?? 0) > 0) {
+      throw new Error(`eval-cloud-half-incomplete:${record?.invalidReason ?? "case-results-unavailable"}`);
+    }
+    const summary = `VIBE_CLOUD_NIGHTLY_HALF ${input.runtime} ${result.wallMs}ms ${input.artifact}`;
+    if (input.runtime !== "claude" || input.cases.length !== 1 || input.cases[0] === "--all") return summary;
+    const item = record.result.cases[0]!;
+    return `${summary}\nVIBE_CLOUD_NIGHTLY_CASE ${JSON.stringify({
+      id: item.id, passed: item.passed, judgeModel: EVAL_POLICY.claudeJudgeModel, nativeGraders: nativeClaudeGraders(runRoot, item.id),
+    })}`;
+  } catch (error) {
+    if (input.runtime !== "claude") throw error;
+    if (!temp) {
+      try { temp = lstatSync(join(runRoot, "claude-temp"), { throwIfNoEntry: false }); }
+      catch { /* Keep the original error if the directory cannot be inspected. */ }
+    }
+    const uid = process.getuid?.() ?? "unknown";
+    const mode = temp ? (temp.mode & 0o7777).toString(8).padStart(4, "0") : "unavailable";
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${message}\nVIBE_CLAUDE_TEMP owner_uid=${temp?.uid ?? "unavailable"} mode=${mode} lane_uid=${uid}`);
   }
-  return `VIBE_CLOUD_NIGHTLY_HALF ${input.runtime} ${result.wallMs}ms ${input.artifact}`;
+}
+
+/** Include only native grader names and booleans in a single-case cloud receipt. */
+function nativeClaudeGraders(runRoot: string, id: string): Array<{ name: string; passed: boolean }> {
+  try {
+    const result = JSON.parse(readFileSync(join(runRoot, "claude", "result.json"), "utf8")) as {
+      cases: Array<{ name: string; arms: { with: Array<{ graders: Array<{
+        name: string; passed: boolean; scored?: boolean;
+      }> }> } }>;
+    };
+    const graders = result.cases.find((item) => item.name === id)?.arms.with[0]?.graders ?? [];
+    return graders.filter(({ name, passed, scored }) => typeof name === "string" && /^[a-z0-9-]{1,64}$/.test(name) &&
+      typeof passed === "boolean" && scored !== false).map(({ name, passed }) => ({ name, passed }));
+  } catch { return []; }
 }
 
 /** Call only the requested provider for each runtime and retain every combined wave. */
