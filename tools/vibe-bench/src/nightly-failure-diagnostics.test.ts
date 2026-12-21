@@ -86,6 +86,29 @@ test("AC-086 failed summary keeps exactly the owning evidence pair and both fail
 const ANSWERED = { passed: true, error: null, skippedPaidGraders: false, costUsd: 0, judgeCostUsd: 0,
   graders: [{ name: "answers", passed: true }] };
 
+test("a pending Slack error cannot replace the last terminal failure in the log or summary", async () => {
+  const logs: string[] = [];
+  const terminal = "eval-baseline-runtime-incomplete:claude:eval-claude-artifact-invalid";
+  const stderr = `${slackFailure}\nError: ${terminal}\n`;
+  const command = new SystemNightlyCommands((line) => logs.push(line));
+  const child = `process.stderr.write(${JSON.stringify(stderr)}); process.exitCode = 1;`;
+  await assert.rejects(async () => {
+    try { await command.node(["-e", child]); }
+    catch (error) {
+      await reportNightlyInfrastructureFailure((error as Error).message, {
+        reportInfrastructure: async () => { throw new Error("eval-slack-post-failed"); },
+      }, (line) => logs.push(line));
+      throw error;
+    }
+  }, { message: terminal });
+  assert.deepEqual(logs.map((line) => line.trim()), [slackFailure,
+    "VIBE_NIGHTLY_SLACK_FAILURE eval-slack-post-failed", `VIBE_NIGHTLY_INFRA_FAILURE ${terminal}`]);
+  const summary = nightlyTaskSummary(1, logs.join(""), "/fixture/schedule.log");
+  assert.equal(summary.result, "FAILED");
+  assert.equal(summary.failure, `VIBE_NIGHTLY_INFRA_FAILURE ${terminal}`);
+  assert.equal(Object.keys(summary).at(-1), "failure");
+});
+
 /** One native eval result with one run per case, as the Claude plugin eval writes it. */
 function nativeEval(runs: Record<string, object>) {
   return { schemaVersion: 1, partial: false, claudeVersion: expected.cliVersion, costUsd: 0, durationSeconds: 1,

@@ -71,9 +71,9 @@ export function nightlyTaskSummary(exitCode: number, output: string, logPath: st
   }
   if (failure) result = "FAILED";
   const evidence = result === "FAILED" ? lines.map(readClaudeFailureEvidence).filter((row) => row !== null) : [];
-  return { result, ...counts, posted, path: artifact ?? logPath, failure,
+  return { result, ...counts, posted, path: artifact ?? logPath,
     ...(slackFailure ? { slackFailure } : {}),
-    ...(evidence.length ? { claudeFailureEvidence: evidence } : {}) };
+    ...(evidence.length ? { claudeFailureEvidence: evidence } : {}), failure };
 }
 
 /** Render exactly one line for robust extraction from a scheduled-task transcript. */
