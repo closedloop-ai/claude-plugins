@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { historyOrigin } from '../../../../vibe/skills/fleet-orchestrator/scripts/history-origin.mjs';
-import { removeOwnedDockerResources } from '../../vibe/scripts/owned-docker.mjs';
+import { captureOwnedDockerResources, removeOwnedDockerResources } from '../../vibe/scripts/owned-docker.mjs';
 import { sourceIdentity } from '../../vibe/scripts/tested-head.mjs';
 import { evidenceFingerprint } from '../../handoff/scripts/handoff-evidence.mjs';
 import { LoadBasis, loadedSkillEvidence } from '../../vibe/scripts/loaded-skill.mjs';
@@ -617,18 +617,59 @@ test('the owner and the expired-lease sweep recover a legacy omitted volume by i
       assert.equal(result.status, 0, result.stderr);
       assert.ok(removed());
     } else {
-      const unrelated = { ...earlyVolume, id: 'elsewhere', project: 'other-project' };
-      const retained = new Set([earlyVolume.id, unrelated.id]);
-      const result = await sweepScratchHelpers(dir, {
+      const filter = `label=com.docker.compose.project=${EARLY.project}`;
+      const data = { Name: 'data', CreatedAt: '2026-12-11T18:49:25Z',
+        Labels: { 'com.docker.compose.project': EARLY.project, 'vibe.owner-token': EARLY.ownerToken } };
+      const outside = { Name: 'elsewhere', CreatedAt: data.CreatedAt, Labels: {} };
+      const retained = new Map([[data.Name, data], [outside.Name, outside]]);
+      let exposeUnlabeled = true;
+      const runDocker = ([kind, action, ...args]) => {
+        if (action === 'ls' && kind !== 'volume') return { status: 0, stdout: '' };
+        assert.equal(kind, 'volume');
+        if (action === 'ls') {
+          assert.deepEqual(args, ['-q', '--filter', filter]);
+          return { status: 0, stdout: [...retained.keys()].filter(id => exposeUnlabeled || id === data.Name).join('\n') };
+        }
+        const [id] = args;
+        if (action === 'rm') {
+          assert.equal(id, data.Name);
+          retained.delete(id);
+          return { status: 0, stdout: id };
+        }
+        assert.equal(action, 'inspect');
+        return retained.has(id) ? { status: 0, stdout: JSON.stringify([retained.get(id)]) }
+          : { status: 1, stderr: `Error response from daemon: get ${id}: no such volume` };
+      };
+      const sweep = () => sweepScratchHelpers(dir, {
         now: Date.parse('2026-12-12T00:00:00Z'), home: dir, leaseTerminal: () => true, lockHeld: () => false,
-        capture: ({ project }) => ({ ...legacy.dockerResources, volumes: [earlyVolume, unrelated].filter(volume => volume.project === project) }),
-        cleanup: record => record.volumes.forEach(({ id }) => retained.delete(id)),
+        capture: options => captureOwnedDockerResources(options, { run: runDocker }),
+        cleanup: record => removeOwnedDockerResources(record, { run: runDocker }),
       });
+      const refused = await sweep();
+      assert.deepEqual(refused.removed, []);
+      assert.match(refused.leftover.join('\n'), /elsewhere has no project ownership label/);
+      assert.deepEqual([...retained.keys()], [data.Name, outside.Name]);
+      exposeUnlabeled = false;
+      const result = await sweep();
       assert.deepEqual(result.removed, ['scratch']);
-      assert.deepEqual([...retained], [unrelated.id]);
+      assert.deepEqual([...retained.keys()], [outside.Name]);
     }
     assert.ok(JSON.parse(readFileSync(ledger, 'utf8')).scratch.stoppedAt);
   }
+
+  // Docker reports only whole seconds for some resources, even when startedAt has milliseconds.
+  const dir = tempDir(t);
+  const ledger = path.join(dir, 'helpers.json');
+  const sameSecond = '2026-12-11T18:49:26Z';
+  writeFileSync(ledger, JSON.stringify({ scratch: earlyStack({ dockerResources: undefined }) }));
+  const { docker, removed } = volumeDocker(dir, { created: sameSecond });
+  const resources = helperCli(dir, docker, ['resources', 'scratch', '--volume', 'data']);
+  assert.equal(resources.status, 0, resources.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(ledger, 'utf8')).scratch.dockerResources.volumes,
+    [{ ...earlyVolume, created: sameSecond }]);
+  const stopped = helperCli(dir, docker, ['stopped', 'scratch', '--owner', 'writer', '--owner-token', EARLY.ownerToken]);
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.ok(removed());
 });
 
 test('the recorded owner with its matching token retires its own stack whose volume reads earlier than its lease', t => {

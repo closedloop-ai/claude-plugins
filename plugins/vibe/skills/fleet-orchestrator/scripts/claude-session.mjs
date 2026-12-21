@@ -422,9 +422,9 @@ function prepareBrief(options, saved, warn) {
 }
 
 /** A fresh runtime move only replaces an idle or archived Codex thread. */
-async function retireCodexForFresh(saved) {
+async function retireCodexForFresh(saved, connect = () => connectViaProxy(daemonSocket())) {
   if (saved.ended && saved.archivedAt) return;
-  const client = connectViaProxy(daemonSocket());
+  const client = connect();
   try {
     await client.initialize();
     await assertWorkerNotLive(client, saved.threadId);
@@ -446,7 +446,7 @@ async function sendBrief(options, dependencies = {}) {
     if (saved?.interrupt && !saved.interrupt.completedAt && isClaudeState(saved)) {
       throw new Error('Claude stop is unconfirmed; retry the same interrupt');
     }
-    if (command === 'fresh' && saved && !isClaudeState(saved)) await retireCodexForFresh(saved);
+    if (command === 'fresh' && saved && !isClaudeState(saved)) await retireCodexForFresh(saved, dependencies.connectCodex);
     prepared = prepareBrief(options, saved, warn);
   } catch (error) {
     throw Object.assign(error, { preStart: true });
