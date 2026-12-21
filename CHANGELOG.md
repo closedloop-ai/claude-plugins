@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, the word count i
 
 #### Fixed
 
-- Check local run records before contacting the provider for a cloud routine slot. Remember confirmed completions, share one bounded run listing per routine, and report why a slot was skipped.
+- Check local run records first and report why a cloud routine slot was skipped. After a timeout, retry from the next unserved slot and resume paginated provider checks. An expired reservation without a run ID is released only when a complete check of the provider’s runs and logs rules out its launch token.
 
 ### vibe v1.1.222
 
