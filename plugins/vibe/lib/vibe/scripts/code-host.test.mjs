@@ -535,22 +535,26 @@ test("the Bitbucket shepherd inspects repository-scoped checks and stops for a r
 test("env-ctl publishes one Bitbucket PR from an active session, finds it on retry, and refreshes its body", (t) => {
   const f = deliveryFixture(t);
   const script = fileURLToPath(new URL("../../../skills/vibe/scripts/env-ctl.mjs", import.meta.url));
+  const base = git(f.repo, "rev-parse", "refs/remotes/origin/main");
+  git(f.repo, "commit", "--allow-empty", "-qm", "Prepare the feature branch");
   const commit = git(f.repo, "rev-parse", "HEAD");
   const body = "Delivery placement: unrelated: this is a standalone change.\n";
   const bodyFile = path.join(f.root, "pr-body.md");
   writeFileSync(bodyFile, body);
   const args = ["--worktree", f.repo, "--title", "Update example", "--body-file", bodyFile];
   const published = [api(`${repositoryPath}/refs/branches/feature`), { target: { hash: commit } }];
+  const destination = [api(`${repositoryPath}/refs/branches/main`), { target: { hash: base } }];
   const list = api(`${repositoryPath}/pullrequests?${new URLSearchParams({ q: 'state = "OPEN" AND source.branch.name = "feature"' })}`);
   const create = prRead("create", "--title", "Update example", "--description", body, "--source", "feature", "--target", "main");
   const publish = () => f.call(script, ["pr", ...args, "--branch", "feature", "--commit", commit, "--base", "origin/main"]);
   const sessionFile = path.join(f.repo, ".git", "vibe-session.json");
   writeFileSync(sessionFile, JSON.stringify({ branch: "feature", status: "active", provider: { state: "none" } }));
-  f.configure(published, [list, { values: [] }], [create, { id: 7, url: BB_WEB }]);
+  f.configure(published, [list, { values: [] }], destination, [create, { id: 7, url: BB_WEB }]);
   const result = publish();
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.deepEqual(JSON.parse(result.stdout), { status: "DONE", created: true, url: BB_WEB });
   assert.deepEqual(f.calls().filter(argv => argv[1] === "create"), [create]);
+  assert.deepEqual(f.calls().slice(1), [published[0], list, destination[0], published[0], create]);
 
   const pr = prFixture(commit);
   f.configure(published, [list, { values: [pr] }], [viewPr, { pull_request: pr }]);

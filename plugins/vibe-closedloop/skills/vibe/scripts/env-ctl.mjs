@@ -436,7 +436,7 @@ export function createEnvCtl({
     const targetRef = `refs/heads/${destination}`;
     const target = host ? host.branchHead(destination)
       : stdoutOf(run("git", ["-C", worktree, "ls-remote", "origin", targetRef]), "git ls-remote").split(/\s+/)[0];
-    if (!/^[a-f0-9]{40}$/.test(target ?? "")) return { status: Status.Blocked, error: `Could not verify the commit at destination branch ${destination}.` };
+    if (!/^[a-f0-9]{40}$/.test(target ?? "")) return failureStatus({ error: `Could not verify the commit at destination branch ${destination}.` });
     const checked = node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree,
       ...(base ? ["--base", base] : []), "--target-ref", targetRef, "--head", commit, "--target-base", target]);
     const preflightProblem = findings(worktree, checked, "PR_PREFLIGHT", "review and address the pull request preflight findings");
