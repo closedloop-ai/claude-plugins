@@ -124,21 +124,20 @@ export function reconcileExpiredScratchHelpers(ledger, now, { capture = captureO
       if ((helper.pids ?? []).some((pid) => pendingRecordedProcess({ pid, identity: helper.identities?.[pid] }, alive, identityOf))
         || lockHeld(helper.worktree)) throw new Error("scratch process or lock remains active");
       const current = capture({ project: helper.project });
+      const target = { ...current };
       for (const kind of ["containers", "volumes", "networks"]) {
         const saved = new Map((helper.dockerResources?.[kind] ?? []).map((witness) => [witness.id, witness]));
         for (const witness of current[kind]) {
-          // The owner token is made at registration and labels only this stack's launch, so it proves creation; the
-          // engine's CreatedAt comes from another clock than startedAt and can read earlier than the stack's own start.
+          // A legacy record could omit a resource because its engine clock was behind.
+          // The reserved project and its launch token prove ownership even for that resource.
           if (witness.project !== helper.project || witness.ownerToken !== helper.ownerToken) throw new Error("scratch resource lacks exact owner and creation proof");
-          if (helper.dockerResources) {
-            const previous = saved.get(witness.id);
-            if (!previous || previous.created !== witness.created || previous.ownerToken !== witness.ownerToken) {
-              throw new Error("scratch resource changed or was not recorded");
-            }
-          }
+          const previous = saved.get(witness.id);
+          if (previous && (previous.created !== witness.created || previous.ownerToken !== witness.ownerToken
+              || previous.project !== witness.project)) throw new Error("scratch resource changed identity");
+          saved.set(witness.id, witness);
         }
+        target[kind] = [...saved.values()];
       }
-      const target = helper.dockerResources ?? current;
       cleanup(target);
       helper.dockerResources = target;
       helper.stoppedAt = new Date(now).toISOString();

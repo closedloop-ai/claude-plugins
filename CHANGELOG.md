@@ -4,9 +4,9 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.207
+### vibe v1.1.209
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.207 is about 8 words shorter than v1.1.206. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.209 is about 8 words shorter than v1.1.207. The count excludes the generated edition.
 
 #### Changed
 
@@ -18,6 +18,24 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.207 is abou
 - Use pinned Claude checkout evidence for secondary Git sources and recover acknowledged batch launches whose receipts were interrupted.
 - Preserve readable plan staging, name filesystem failures, and retain first errors from web cases that finished before the lane timed out.
 - Use the runtime test title for integrity findings within a case.
+
+### vibe v1.1.207
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.207 is 90 words shorter than v1.1.206. The count excludes the generated edition.
+
+#### Fixed
+
+- Move idle fleet writers between Claude and Codex while keeping the board name, worktree, and archived evidence. Claude interrupts require operator approval for the active turn and stop the recorded runner and child.
+- Recover scratch resources omitted by old records when the reserved Compose project and owner token prove ownership.
+- Cover whole-second resource registration and retirement for Compose helpers that have no owner-token proof.
+- Clean up cached private Docker image tags when their successful build recorded the exact image witness. Refuse replaced tags.
+- Keep test filenames out of E2E lane claims. Export source readers from the existing test selector and preserve their identities in cloud batch requests and receipts.
+
+### vibe-closedloop-provider v1.0.33
+
+#### Changed
+
+- Include source-reading tests alongside graph-selected importers in fleet and writer instructions.
 
 ### vibe-closedloop-provider v1.0.31
 

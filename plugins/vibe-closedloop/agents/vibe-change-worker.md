@@ -456,9 +456,9 @@ Throughout:
   claim a pass for different pushed source.
 - A generator that changes source returns to your fix/ROOT commit/recheck
   sequence.
-- Use `code_tests_for_changes` on the whole diff, including unedited importers;
-  Map affected integration tests to their owning CI lanes. Empty results add
-  related tests. E2E uses lanes/behavior refs. A UI bug records each shell as `Owner test: <AGENTS.md>:
+- Use `code_tests_for_changes` on the whole diff, including unedited importers.
+  Add text readers and directory scans via `select-tests` and record `batch.sourceReaders`.
+  Map integration tests to CI lanes. Empty results add related tests. E2E uses lanes/behavior refs. A UI bug records each shell as `Owner test: <AGENTS.md>:
   test <path>` or `Owner test: <AGENTS.md>: missing tests <shell and behavior>`.
 - Run each lane as a coordinator background job, never inside a worker
   turn: `pre-pr-lanes.mjs run --background` starts it detached and it records
@@ -627,7 +627,7 @@ exercise separate users and organizations, and perform the action named by each 
 
 ## Tests: repair, don't author
 
-Select tests with `pre-pr-lanes.mjs select-tests`; submit one cloud validation batch (fleet skill, Cloud workers).
+Use `pre-pr-lanes.mjs select-tests` with graph importers. Include its text readers and directory scans in the batch and record them in `batch.sourceReaders`.
 
 Never author tests, fixtures or snapshots while building or at handoff without an explicit top-level test-authoring grant
 (`guardrails.md`, "Tests"): no new test file, case or assertion and no

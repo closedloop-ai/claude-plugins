@@ -73,7 +73,6 @@
     "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:CHECK_WORD": "classifies prose by bare words; listed, with no ruling on it yet, when the bare-word guard was added (orchestrator answer, 2026-11-14)",
     "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:CLAIM": "classifies prose by bare words; listed, with no ruling on it yet, when the bare-word guard was added (orchestrator answer, 2026-11-14)",
     "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:DESKTOP_WORD": "classifies prose by bare words; listed, with no ruling on it yet, when the bare-word guard was added (orchestrator answer, 2026-11-14)",
-    "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:E2E_TERM": "classifies prose by bare words; listed, with no ruling on it yet, when the bare-word guard was added (orchestrator answer, 2026-11-14)",
     "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:PASS_WORD": "classifies prose by bare words; listed, with no ruling on it yet, when the bare-word guard was added (orchestrator answer, 2026-11-14)",
     "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:WEB_WORD": "classifies prose by bare words; listed, with no ruling on it yet, when the bare-word guard was added (orchestrator answer, 2026-11-14)",
     "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:DESKTOP": "classifies prose by bare words; listed, with no ruling on it yet, when the bare-word guard was added (orchestrator answer, 2026-11-14)",

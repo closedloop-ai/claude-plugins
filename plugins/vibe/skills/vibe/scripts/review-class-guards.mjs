@@ -60,7 +60,6 @@ const INITIAL_BARE_WORD_BASELINE = Object.freeze([
   "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:CHECK_WORD",
   "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:CLAIM",
   "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:DESKTOP_WORD",
-  "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:E2E_TERM",
   "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:PASS_WORD",
   "plugins/vibe/skills/vibe/scripts/pr-preflight.mjs:WEB_WORD",
   "plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs:DESKTOP",

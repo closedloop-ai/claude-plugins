@@ -260,7 +260,14 @@ export function daemonSocket(codex = 'codex') {
 
 export function parseSession(spec, dir) {
   const eq = spec.indexOf('=');
-  if (eq > 0) return { label: spec.slice(0, eq), threadId: spec.slice(eq + 1) };
+  if (eq > 0) {
+    const label = spec.slice(0, eq);
+    const id = spec.slice(eq + 1);
+    const saved = readState(dir, label);
+    const moved = !isClaudeState(saved) && retiredThread(dir, label, id, saved, 'claude');
+    if (moved && saved.ended) throw new Error('the replacement writer has ended');
+    return { label, threadId: moved ? saved.threadId : id };
+  }
   return { label: spec, threadId: JSON.parse(readFileSync(`${dir}/${spec}.json`, 'utf8')).threadId };
 }
 
