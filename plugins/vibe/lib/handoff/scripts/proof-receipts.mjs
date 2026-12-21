@@ -418,12 +418,19 @@ function runMutant(worktree, spec, detached) {
   const targetFile = path.join(worktree, target);
   const source = sourceIdentity(worktree);
   const execution = detached?.desktop ?? command;
-  let mutated;
-  try {
-    writeFileSync(targetFile, original.toString("utf8").replace(find, () => replace));
-    mutated = runShell(worktree, execution, spec.timeoutSeconds, detached?.actor);
-  } finally { writeFileSync(targetFile, original); }
+  let mutated = detached?.previous;
+  if (!mutated) {
+    try {
+      writeFileSync(targetFile, original.toString("utf8").replace(find, () => replace));
+      mutated = runShell(worktree, execution, spec.timeoutSeconds, detached?.actor);
+    } finally { writeFileSync(targetFile, original); }
+  }
   if (!readFileSync(targetFile).equals(original)) throw new Error(`${target} was not restored`);
+  if (detached?.save) {
+    if (!sameSource(source, sourceIdentity(worktree))) throw new Error("the worktree source changed while the mutation ran");
+    detached.save(mutated);
+    return null;
+  }
   const restored = runShell(worktree, execution, spec.timeoutSeconds, detached?.actor);
   if (!sameSource(source, sourceIdentity(worktree))) throw new Error("the worktree source changed while the mutation ran");
   const onlyOne = output => /(?:^|\n)Running 1 test using /m.test(output);
@@ -623,14 +630,15 @@ function checkpointMutationBatch(file, batch) {
 }
 
 /** Run a shard in a clean proof worktree, checkpointing completed cases for a bounded slot's next invocation. */
-export function runDetachedMutations(worktree, binding, requested, out, { desktop, actor } = {}) {
-  return withProofLock(receiptPath(worktree), () => runDetachedShard(worktree, binding, requested, out, desktop, actor));
+export function runDetachedMutations(worktree, binding, requested, out, { desktop, actor, phase } = {}) {
+  return withProofLock(receiptPath(worktree), () => runDetachedShard(worktree, binding, requested, out, desktop, actor, phase));
 }
 
-function runDetachedShard(worktree, binding, requested, out, desktop, actor) {
+function runDetachedShard(worktree, binding, requested, out, desktop, actor, phase) {
   proofSession(worktree, binding);
   const manifest = mutationManifest(requested);
   const { offset, cases, base } = manifest;
+  if (phase && (!desktop || cases.length !== 1 || !out)) throw new Error("a Desktop phase requires one exact case and a private checkpoint");
   let batch = { version: 1, binding, offset, mutationLog: [], proofs: [] };
   if (out) {
     const directory = realpathSync(path.dirname(out));
@@ -644,8 +652,14 @@ function runDetachedShard(worktree, binding, requested, out, desktop, actor) {
     }
   }
   for (const spec of cases.slice(batch.mutationLog.length)) {
-    const { run, entry } = runMutant(worktree, spec, { head: binding.head, base, desktop, actor });
+    const previous = phase?.previous;
+    if (previous && (!Number.isInteger(previous.exitCode) || typeof previous.output !== "string")) {
+      throw new Error("invalid private Desktop mutant result");
+    }
+    const result = runMutant(worktree, spec, { head: binding.head, base, desktop, actor, previous, save: phase?.save });
     proofSession(worktree, binding);
+    if (phase?.save) return null;
+    const { run, entry } = result;
     batch.mutationLog.push(run);
     batch.proofs.push(run.outcome === "killed" ? entry : null);
     if (out) checkpointMutationBatch(out, batch);

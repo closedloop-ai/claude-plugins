@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   lstatSync,
   linkSync,
@@ -12,6 +13,7 @@ import {
   readSync,
   realpathSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
@@ -205,15 +207,20 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null, countTes
     if (secrets) {
       const source = discard ? "[output line exceeded the diagnostic limit]" : Buffer.from(final, "latin1").toString("utf8");
       const event = source.startsWith(PLAYWRIGHT_FAILURE) ? jsonValueAt(source, PLAYWRIGHT_FAILURE.length) : null;
-      const sanitized = event && typeof event.title === "string" && typeof event.error === "string"
-        ? PLAYWRIGHT_FAILURE + JSON.stringify({
-          title: boundedDiagnostic(event.title, secrets), error: boundedDiagnostic(event.error, secrets),
-        }) : source.startsWith(PLAYWRIGHT_FAILURE) ? "[incomplete Playwright diagnostic]"
+      const eventFields = event && typeof event.title === "string" && typeof event.error === "string"
+        ? Object.fromEntries(["title", "error"].map(key => [key, boundedDiagnostic(event[key], secrets, 64 * 1024)]))
+        : null;
+      const boundedFields = eventFields && Object.fromEntries(Object.entries(eventFields)
+        .map(([key, value]) => [key, boundedDiagnostic(value)]));
+      const sanitized = boundedFields ? PLAYWRIGHT_FAILURE + JSON.stringify(boundedFields)
+        : source.startsWith(PLAYWRIGHT_FAILURE) ? "[incomplete Playwright diagnostic]"
           : boundedDiagnostic(source, secrets, FAILURE_WINDOW_BYTES).trimEnd();
+      const clipped = discard || (boundedFields
+        ? Object.keys(boundedFields).some(key => boundedFields[key] !== eventFields[key])
+        : Buffer.byteLength(source) > DIAGNOSTIC_BYTES);
       if (!WORKFLOW_STATUS.test(sanitized)) window.add(sanitized, discard);
       const clean = boundedDiagnostic(sanitized).trim();
-      tests.add(sanitized.startsWith(PLAYWRIGHT_FAILURE) ? sanitized : clean, discard ||
-        (!sanitized.startsWith(PLAYWRIGHT_FAILURE) && Buffer.byteLength(source) > DIAGNOSTIC_BYTES));
+      tests.add(boundedFields ? sanitized : clean, clipped);
       if (PYTEST_SUMMARY.test(clean)) summary = clean;
       else if (clean && !WORKFLOW_STATUS.test(clean)) {
         const kept = NAMED_FAILURE.test(clean) ? named : tail;
@@ -554,18 +561,42 @@ export function outcomeErrorMessage(error, limit) {
       : "cloud outcome writer: invalid private lane evidence; inspect the session privately";
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function desktopStreams(spec, encoded, phase) {
+  if (process.env.CLAUDE_CODE_REMOTE !== "true" || process.platform !== "linux" ||
+      git("rev-parse", "HEAD") !== spec.commit ||
+      githubRepository(git("remote", "get-url", "origin"))?.toLowerCase() !== spec.repository.toLowerCase() ||
+      git("status", "--porcelain")) deny("unverified Desktop cloud checkout");
+  const plan = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+  if (phase && (!["mutant", "restored"].includes(phase) || !/^[a-f0-9]{64}$/.test(spec.key) ||
+      plan.length !== 1 || !plan[0]?.desktopMutation || plan[0].desktopMutationBudget?.length !== 2)) deny("invalid Desktop mutation phase");
+  const root = realpathSync(tmpdir());
+  const pointer = phase && path.join(git("rev-parse", "--absolute-git-dir"), `vibe-desktop-${spec.key}.json`);
+  const saved = phase === "restored" && JSON.parse(readFileSync(pointer, "utf8"));
+  if (phase === "mutant" && existsSync(pointer)) deny("the Desktop mutant phase already ran");
+  if (phase === "restored" && (!/^vibe-lane-results-[a-zA-Z0-9]{6}$/.test(saved?.directory) || saved.plan !== encoded)) {
+    deny("Desktop phase differs from its private checkpoint");
+  }
+  const directory = saved ? path.join(root, saved.directory)
+    : outcomeFileStep("creating the private Desktop stream directory", () => mkdtempSync(path.join(root, "vibe-lane-results-")));
+  const stop = saved?.finished ? saved.stop : runDesktopOutcomes(spec, plan, directory, { phase });
+  if (phase === "mutant") {
+    const finished = existsSync(path.join(directory, "0.json"));
+    writeFileSync(pointer, JSON.stringify({ directory: path.basename(directory), plan: encoded, finished, stop }), { mode: 0o600, flag: "wx" });
+    console.log("Desktop mutant call finished. Run the supplied restored call to publish the combined outcome.");
+    return null;
+  }
+  if (pointer) unlinkSync(pointer);
+  return { directory, stop };
+}
+
+function main() {
   try {
     const spec = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
     let directory = process.argv[3], stop;
     if (directory === "--desktop") {
-      if (process.env.CLAUDE_CODE_REMOTE !== "true" || process.platform !== "linux" ||
-          git("rev-parse", "HEAD") !== spec.commit ||
-          githubRepository(git("remote", "get-url", "origin"))?.toLowerCase() !== spec.repository.toLowerCase() ||
-          git("status", "--porcelain")) deny("unverified Desktop cloud checkout");
-      directory = outcomeFileStep("creating the private Desktop stream directory", () =>
-        mkdtempSync(path.join(realpathSync(tmpdir()), "vibe-lane-results-")));
-      stop = runDesktopOutcomes(spec, JSON.parse(Buffer.from(process.argv[4], "base64url").toString("utf8")), directory);
+      const desktop = desktopStreams(spec, process.argv[4], process.argv[5]);
+      if (!desktop) return;
+      ({ directory, stop } = desktop);
     }
     const { encoded, failures, diagnostics, testFailures, playwrightReports, streams } = machineOutcomes(spec, directory);
     let line = outcomeLine(encoded);
@@ -601,3 +632,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exitCode = 1;
   }
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

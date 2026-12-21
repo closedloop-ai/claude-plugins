@@ -8,6 +8,7 @@ import { parseValidationResult, validateValidationRequest, validationBrief, vali
 import { outcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-outcome-instruction.mjs";
 import { hostOutcomeSpec, runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { cloudRecipe } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-recipes.mjs";
+import { resolveCloudE2ELane } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-e2e.mjs";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { dockerBootstrapMeasured, probeCloudCapabilities } from "./cloud-capability-probe.mjs";
 import { desktopSuiteCommand, dockerStartCommand } from "./cloud-validation-e2e.mjs";
@@ -352,6 +353,19 @@ test("Desktop passes a CI-style group of committed specs through one displayless
   const testInvocations = run.stdout.split("\n").filter(line => line.includes("test:e2e"));
   assert.deepEqual(testInvocations, ["SAFE-DESKTOP-RUNNER test:e2e test/e2e/approved.spec.ts test/e2e/second.spec.ts BUILD_MODE= DIR=desktop"]);
   assert.throws(() => validationLanes(f.request(command.replace("second", "missing"))), /committed file.*missing/);
+});
+
+test("Desktop mutation selects one case with retries disabled and one worker", (t) => {
+  const f = fixture(t);
+  const title = "opens the shelf (once)";
+  const { worktree } = f.request(desktop);
+  const read = name => name === desktopPath ? Buffer.from(`test(${JSON.stringify(title)}, () => {});\n`)
+    : readFileSync(path.join(worktree, name));
+  const command = resolveCloudE2ELane(desktop, read, { path: desktopPath, case: title });
+  assert.match(command, /test\/e2e\/approved\.spec\.ts:1 --retries=0 --workers=1 --no-deps --grep /);
+  assert.ok(command.includes([...title].map(ch => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0")).join("")));
+  assert.doesNotMatch(command, /--shard|--headed/);
+  assert.throws(() => desktopSuiteCommand(DESKTOP_WORKFLOW, "apps/desktop", "", {}, title), /exactly one spec/);
 });
 
 test("ISS-15038 the bare Desktop suite command runs CI's whole suite step, unnarrowed, after the same pre-suite steps", (t) => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -104,6 +104,56 @@ function detachedFixture(t, { testSource = ADD_TEST, testCase = "adds two number
   const importBatch = (cases = manifest()) => cli("import-mutation", "--worktree", f.worktree, "--cases", cases, "--from", out);
   return { ...f, binding, detached, spec, manifest, out, run, load, importBatch };
 }
+
+test("the isolated Desktop phases produce one importable checkpoint", (t) => {
+  const f = detachedFixture(t, { testSource: "test('adds two numbers', () => {});\n" });
+  const root = realpathSync(f.root);
+  chmodSync(root, 0o755);
+  const bin = path.join(root, "bin");
+  mkdirSync(bin, { mode: 0o755 });
+  const git = (dir, ...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+  writeFileSync(path.join(bin, "pnpm"), "#!/bin/sh\n[ \"$*\" = 'install --frozen-lockfile' ]\n", { mode: 0o755 });
+  const simulator = path.join(root, "selection.mjs");
+  writeFileSync(simulator, `
+    import assert from "node:assert/strict";
+    import { execFileSync } from "node:child_process";
+    import { readFileSync } from "node:fs";
+    const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+    assert.equal(git("rev-parse", "HEAD"), ${JSON.stringify(f.binding.head)});
+    assert.match(process.cwd(), /vibe-lane-results-[a-zA-Z0-9]{6}\\/mutation\\/checkout$/);
+    console.log("Running 1 test using 1 worker");
+    if (readFileSync("src/add.mjs", "utf8").includes("a - b")) {
+      console.log("not ok 1 - adds two numbers");
+      process.exitCode = 1;
+    } else console.log("  1 passed");
+  `);
+  const runner = fileURLToPath(new URL("../../vibe/scripts/cloud-mutation-proof.mjs", import.meta.url));
+  const linux = "data:text/javascript," + encodeURIComponent('Object.defineProperty(process, "platform", {value: "linux"})');
+  const request = Buffer.from(JSON.stringify({ binding: f.binding, manifest: JSON.parse(readFileSync(f.manifest(), "utf8")),
+    desktop: `"${process.execPath}" "${simulator}"` })).toString("base64url");
+  const parent = mkdtempSync(path.join(root, "vibe-lane-results-"));
+  const run = phase => spawnSync(process.execPath, ["--import", linux, runner, request, phase, parent], {
+    cwd: f.detached, env: { ...process.env, CLAUDE_CODE_REMOTE: "true", PATH: bin + path.delimiter + process.env.PATH },
+    encoding: "utf8",
+  });
+  const mutant = run("mutant");
+  assert.equal(mutant.status, 0, mutant.stderr);
+  assert.equal(mutant.stdout, "");
+  const scratch = path.join(parent, "mutation", "checkout");
+  assert.equal(git(scratch, "rev-parse", "HEAD"), f.binding.head);
+  assert.equal(git(scratch, "status", "--porcelain"), "");
+  assert.equal(git(f.detached, "status", "--porcelain"), "");
+  const restored = run("restored");
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.equal(existsSync(scratch), false);
+  const matched = /^VIBE_MUTATION_PROOF_BEGIN\n(.*)\nVIBE_MUTATION_PROOF_END$/m.exec(restored.stdout);
+  assert.ok(matched, restored.stdout);
+  const checkpoint = JSON.parse(matched[1]);
+  assert.equal(checkpoint.mutationLog[0].outcome, "killed");
+  assert.match(checkpoint.proofs[0].observedRestore, /1 passed/);
+  writeFileSync(f.out, matched[1]);
+  assert.deepEqual(f.importBatch(), { ok: true, result: { imported: 1 } });
+});
 
 test("detached mutation checkpoints resume and the gate credits each imported run", (t) => {
   const f = detachedFixture(t);

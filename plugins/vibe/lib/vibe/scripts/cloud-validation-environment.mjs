@@ -19,7 +19,7 @@ import { isManagedWebLane } from "./cloud-validation-container.mjs";
 import { HOST_LANE_PROGRESS, hostLaneBatches } from "./cloud-host-lifecycle.mjs";
 import { policyAdvisory } from "./policy-advisory.mjs";
 import { CLOUD_PERMISSION_DENIED, HOST_BATCH_UNAVAILABLE } from "./cloud-validation-log.mjs";
-import { cloudToolModules } from "./cloud-tool-modules.mjs";
+import { cloudToolModules, pinnedToolSetup } from "./cloud-tool-modules.mjs";
 
 export const CLOUD_PORT_RANGE_UNAVAILABLE = "CLOUD_PORT_RANGE_UNAVAILABLE";
 export const CLOUD_LANES_UNAVAILABLE = "CLOUD_LANES_UNAVAILABLE";
@@ -33,7 +33,6 @@ const PROOF_KEYS = ["workspace", "nonRoot", "ports", "chromium", "gitUtc"];
 const OPTIONAL_PROOF_KEYS = ["controlNamespace", "controlPortPairs", "chromium1254", "docker", "dockerBootstrap", "display", "zsh", "uv", "python313", "node24", "pnpm"];
 const API_TEST = cloudRecipe.apiTestPattern ? new RegExp(cloudRecipe.apiTestPattern) : null;
 export { TOOL_REPO, validTool } from "./cloud-validation-host.mjs";
-const RUNNER = `${toolingRoot}/lib/vibe/scripts/cloud-validation-host.mjs`;
 export const HOST_MODULE = "cloud-validation-host.mjs";
 const BATCH_PROTOCOL = "^export const HOST_BATCH_PROTOCOL = 1;";
 const INTERRUPTED_OUTPUT_PROTOCOL = /^export const HOST_INTERRUPTED_OUTPUT_PROTOCOL = 1;$/m;
@@ -371,7 +370,7 @@ function canonicalProbe(lanes) {
     lane.name === CLOUD_CAPABILITIES_LANE && lane.command === CLOUD_CAPABILITIES_COMMAND);
 }
 
-/** Test the declaration shared with the in-session batch guard. */
+/** Admit batches from the verified runner source before dispatch. */
 export function supportsHostBatches(source) {
   return new RegExp(BATCH_PROTOCOL, "m").test(source);
 }
@@ -477,12 +476,9 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRun
   };
   const dir = `/tmp/vibe-validation-host-${key.slice(0, 16)}`;
   const target = `${dir}/${HOST_MODULE}`;
-  const fetch = `umask 077; mkdir -m 700 ${dir} && git fetch --no-tags ${TOOL_REPO} ${tool.ref} && git merge-base --is-ancestor ${tool.commit} FETCH_HEAD`;
-  const stage = modules.length ? ` && for f in ${modules.join(" ")}; do git show ${tool.commit}:${toolingRoot}/lib/vibe/scripts/$f > ${dir}/$f || exit 1; done` : "";
-  const prepare = [
-    `${fetch}${stage} && git show ${tool.commit}:${RUNNER} > ${target}`,
-    ...(recipeProvider ? [`git show ${tool.commit}:${toolingRoot}/provider/provider.json > ${target}.provider.json`] : []),
-  ];
+  const files = [HOST_MODULE, ...modules];
+  if (recipeProvider) files.push([HOST_MODULE + ".provider.json", `${toolingRoot}/provider/provider.json`]);
+  const prepare = [pinnedToolSetup({ dir, ...tool, remote: TOOL_REPO, root: `${toolingRoot}/lib/vibe/scripts`, files })];
   return cloudHostCommands(target, plan, prepare, { managedWeb, hostSha: tool.commit, planFile });
 }
 
@@ -497,7 +493,6 @@ export function cloudHostCommands(target, plan, prepare, { managedWeb = false, h
     `Host script: ${target}, from ${hostSha ? `verified tooling commit ${hostSha}` : "the verified bundled tooling"}. It runs these commands:`,
     ...plan.lanes.map(({ name, command }) => `- ${name}: ${command}`),
     ...prepare,
-    ...(batches ? [`grep -q '${BATCH_PROTOCOL}' ${target} || { printf '%s\\n' '${HOST_BATCH_UNAVAILABLE}: hostSha=${hostSha ?? "unknown"} exit=78; the tool lacks HOST_BATCH_PROTOCOL = 1. Refresh the capability proof with tooling that supports batches.' >&2; exit 78; }`] : []),
     // Run as its own call with its output visible. It writes its own output and exit files, since it usually outlasts the
     // Bash tool's 10-minute wait, and a shell redirect that hid a fetched runner's output was refused as undermining oversight.
     ...(planFile ? [

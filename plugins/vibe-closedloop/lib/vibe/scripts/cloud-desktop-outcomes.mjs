@@ -10,6 +10,29 @@ export const DESKTOP_STOP = "CLOUD_DESKTOP_STOP";
 // The provider moves a tool call to the background at 600 s. Reserve time to
 // kill the child group, retain streams, and push and verify the result ref.
 export const DESKTOP_WORK_MS = 510_000;
+// Observed on the pinned cloud route: 600 seconds foreground and another
+// 1,800 seconds after auto-backgrounding. Keep 90 seconds for cleanup/publication.
+const DESKTOP_CALL_SECONDS = 600 + 1800 - 90;
+const MUTATION_DEFAULT_SECONDS = 600;
+
+/** Budget each execution separately and keep cold preparation in the first call. */
+export function desktopMutationBudget(expectedMinutes, timeoutSeconds = MUTATION_DEFAULT_SECONDS) {
+  const total = Math.ceil(expectedMinutes * 60);
+  const available = 2 * DESKTOP_CALL_SECONDS;
+  if (!Number.isFinite(expectedMinutes) || !Number.isSafeInteger(total) || total < 1 ||
+      !Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < 1) {
+    throw new Error("Desktop mutation requires a positive expectedMinutes and a positive case timeoutSeconds");
+  }
+  const setup = total - 2 * timeoutSeconds;
+  if (setup < 1) {
+    throw new Error(`Desktop mutation declares ${total} seconds but two case invocations need ${2 * timeoutSeconds} seconds before setup`);
+  }
+  const split = [setup + timeoutSeconds, timeoutSeconds];
+  if (total > available || split.some(seconds => seconds > DESKTOP_CALL_SECONDS)) {
+    throw new Error(`Desktop mutation declares ${total} seconds; the cloud route allows ${available} seconds total and ${DESKTOP_CALL_SECONDS} seconds per call (needs ${split.join(" and ")} seconds)`);
+  }
+  return total > DESKTOP_CALL_SECONDS ? split : [total];
+}
 
 function lastStep(file) {
   const end = statSync(file).size;
@@ -34,20 +57,27 @@ function copyPlaywrightReport(relative, target) {
  * Run the already-resolved Desktop workflow and its prerequisites in the reporter's own process lifetime.
  * A shared deadline leaves time for Git publication before the provider ends its background task.
  */
-export function runDesktopOutcomes(spec, plan, directory, { run = spawnSync, now = Date.now, emit = console.error, budgetMs = DESKTOP_WORK_MS } = {}) {
+export function runDesktopOutcomes(spec, plan, directory, {
+  run = spawnSync, now = Date.now, emit = console.error, budgetMs = DESKTOP_WORK_MS, phase,
+} = {}) {
   if (plan.length !== spec.names.length || plan.some((lane, index) =>
     typeof lane.command !== "string" || lane.name !== spec.names[index])) throw new Error("Desktop lanes differ from the outcome specification");
-  const deadline = now() + (plan.some(lane => lane.desktopMutation) && budgetMs === DESKTOP_WORK_MS ? 24 * 60_000 : budgetMs);
+  const mutation = plan.find(lane => lane.desktopMutation);
+  const budgets = mutation?.desktopMutationBudget;
+  if (mutation && (!Array.isArray(budgets) || budgets.some(seconds => !Number.isSafeInteger(seconds) || seconds < 1 || seconds > DESKTOP_CALL_SECONDS) ||
+      budgets.length !== (phase ? 2 : 1))) throw new Error("Desktop mutation plan has no valid execution budget");
+  const deadline = now() + (mutation ? budgets[phase === "restored" ? 1 : 0] * 1000 : budgetMs);
   let stopped, stop;
   for (const [index, lane] of plan.entries()) {
     const base = path.join(directory, String(index));
-    const stdout = openSync(base + ".stdout", "wx", 0o600);
-    const stderr = openSync(base + ".stderr", "wx", 0o600);
+    const mode = phase === "restored" ? "a" : "wx";
+    const stdout = openSync(base + ".stdout", mode, 0o600);
+    const stderr = openSync(base + ".stderr", mode, 0o600);
     const started = now();
     let result, setupError;
     try {
       const remaining = deadline - started;
-      if (!stopped && remaining > 0 && lane.desktopMutationSetup) {
+      if (!stopped && remaining > 0 && lane.desktopMutationSetup && phase !== "restored") {
         const setup = installMutationTool(lane.desktopMutationSetup, { cwd: process.cwd(), env: process.env }, (binary, argv, options) => {
           const result = run(binary, argv, { ...options, encoding: "utf8", timeout: Math.max(1, deadline - now()) });
           return { exitCode: result.status ?? 1, stderrTail: result.stderr, diagnosis: result.error?.code };
@@ -58,7 +88,8 @@ export function runDesktopOutcomes(spec, plan, directory, { run = spawnSync, now
         let restore;
         try {
           restore = stagePlaywrightReporter(realpathSync(process.cwd()), lane.playwrightConfig);
-          result = run("timeout", ["--kill-after=10s", `${(deadline - now()) / 1000}s`, "bash", "-c", lane.command],
+          const command = phase ? `${lane.command} ${phase} '${directory.replaceAll("'", "'\"'\"'")}'` : lane.command;
+          result = run("timeout", ["--kill-after=10s", `${(deadline - now()) / 1000}s`, "bash", "-c", command],
             { stdio: ["ignore", stdout, stderr] });
         } catch (error) {
           setupError = `Desktop runner setup failed: ${redactSecrets(error.message)}`;
@@ -86,7 +117,12 @@ export function runDesktopOutcomes(spec, plan, directory, { run = spawnSync, now
       stopped = `prerequisite ${lane.name} failed`;
     }
     const exitCode = diagnosis ? null : result.status;
-    const seconds = Math.ceil((now() - started) / 1000);
+    let seconds = Math.ceil((now() - started) / 1000);
+    if (phase === "mutant" && exitCode === 0) {
+      writeFileSync(base + ".mutant-seconds", String(seconds), { mode: 0o600, flag: "wx" });
+      return null;
+    }
+    if (phase === "restored") seconds += Number(readFileSync(base + ".mutant-seconds", "utf8"));
     if (result && exitCode !== 0) copyPlaywrightReport(lane.playwrightReport, base + ".playwright-0.json");
     writeFileSync(base + ".json", JSON.stringify({ name: lane.name, exitCode, seconds,
       ...(diagnosis ? { diagnosis, notRun: stopped ?? diagnosis } : {}) }), { mode: 0o600, flag: "wx" });

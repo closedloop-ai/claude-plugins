@@ -17,22 +17,34 @@ installPnpmHelpFixture();
 const PASS = { exitCode: 0, stdoutTail: "ok", stderrTail: "", diagnosis: "" };
 const FAIL = { exitCode: 1, stdoutTail: "", stderrTail: "fixture failure", diagnosis: "fixture failure" };
 
-test("the portable bootstrap identifies its verified host and writes the lane plan before invoking it", async () => {
-  const { portableHostInstruction } = await import("./cloud-outcome-instruction.mjs");
+test("pinned cloud setup uses direct commands without shell control operators", async () => {
+  const { portableHostInstruction, outcomeInstruction } = await import("./cloud-outcome-instruction.mjs");
+  const { cloudHostInstruction } = await import("./cloud-validation-environment.mjs");
   const commit = "a".repeat(40);
-  const hash = "f".repeat(64);
-  const brief = portableHostInstruction({ commit }, [{ name: "check", command: "node --test example.test.mjs" }],
-    undefined, undefined, { key: "b".repeat(64), host: { commit, sha256: hash, ref: "refs/heads/main",
-      files: ["cloud-validation-host.mjs"] } });
-  const host = "/tmp/vibe-validation-host-" + "b".repeat(16) + "/cloud-validation-host.mjs";
-  assert.ok(brief.includes(`Host script: ${host}, from verified tooling commit ${commit}`));
-  assert.ok(brief.includes(`| sha256sum | cut -c1-64)" = ${hash}`));
-  assert.ok(brief.includes("- check: node --test example.test.mjs"));
-  assert.ok(brief.split("\n").some(line => line.startsWith("node -e ") && line.includes(`${host}.input.json '{`)));
-  assert.doesNotMatch(brief, /cat > .*\.input\.json|VIBE_HOST_PLAN/);
-  assert.ok(brief.split("\n").includes(`node ${host} --plan ${host}.input.json`));
-  assert.doesNotMatch(brief, /if grep -q|\$\(cat [^\n]*input\.json/);
-  assert.doesNotMatch(brief, /\.git\/vibe-validation-host|node[^\n]+\s'\{"commit"/);
+  const digest = "f".repeat(64);
+  const key = "b".repeat(64);
+  const tool = { commit, ref: "refs/heads/main" };
+  const request = { commit, repository: "example/widgets", provider: "claude" };
+  const lanes = ["check", "lint"].map(name => ({ name, command: "node --version" }));
+  const brief = portableHostInstruction(request, lanes, undefined, undefined, { key,
+    host: { ...tool, sha256: digest, files: ["cloud-validation-host.mjs"], recoverInterrupted: true } });
+  const managed = cloudHostInstruction({ tool, affected: [], recoverInterrupted: true }, { key, commit, lanes });
+  const reporter = outcomeInstruction(request, lanes, key, null, null, false, commit);
+  const host = "/tmp/vibe-validation-host-" + key.slice(0, 16) + "/cloud-validation-host.mjs";
+  assert.match(brief, new RegExp(`from verified tooling commit ${commit}`));
+  for (const plan of [brief, managed]) {
+    assert.deepEqual(readHostPlan(plan).lanes.map(({ name }) => name), ["check", "lint"]);
+    const setup = plan.slice(plan.indexOf("- lint: node --version\n") + "- lint: node --version\n".length,
+      plan.indexOf(`node ${host} --plan`)).trim();
+    const commands = setup.replace(/'[^']*'/g, "''").split("\n");
+    assert.equal(commands.length, 2, setup);
+    for (const command of commands) assert.match(command, /^node -e ''(?: [^\s|&;<>()`$]+)+$/, command);
+    assert.match(setup, /fetch.*merge-base.*writeFileSync/);
+  }
+  const install = reporter.split("\n\n").find((_, i, parts) => parts[i - 1] === "Install the shipped machine reporter:");
+  assert.match(install?.replace(/'[^']*'/g, "''"), /^node -e ''(?: [^\s|&;<>()`$]+)+$/);
+  assert.ok(brief.includes(digest));
+  assert.match(install, /SHA-256 differs/);
 });
 
 test("durations split a lane set over the background limit into ordered bounded calls", async () => {

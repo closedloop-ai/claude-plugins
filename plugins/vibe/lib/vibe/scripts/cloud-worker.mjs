@@ -1298,11 +1298,20 @@ export function validationLanes(request) {
         throw new Error(`mutation proof lane ${lane.name} needs its exact test command and a verified database setup`);
       }
       const desktop = desktopProof ? resolveCloudE2ELane(lane.command, read, input.mutationProof?.case) : undefined;
-      return cloudMutationLane(lane, input.mutationProof, {
+      const mutation = cloudMutationLane(lane, input.mutationProof, {
         commit: request.commit, tree, tools: tool.path, desktop,
         desktopMutationSetup: desktop ? tool.setup?.mutationSetup : undefined,
+        expectedMinutes: input.expectedMinutes,
         argv: desktop ? undefined : routeArgv(input.command, undefined, lane.name),
       });
+      if (desktop) {
+        const budget = mutation.desktopMutationBudget.reduce((total, seconds) => total + seconds, 0);
+        const available = Math.floor((request.maxWallMs ?? DEFAULT_WALL_MS) / 1000);
+        if (budget >= available) {
+          throw new Error(`Desktop mutation declares ${budget} seconds; the request wall time is ${available} seconds and must leave time to launch and publish`);
+        }
+      }
+      return mutation;
     }), laneSource: null };
   }
   if (request.frozenRender !== undefined) throw new Error("frozenRender cannot be combined with workflow lanes");

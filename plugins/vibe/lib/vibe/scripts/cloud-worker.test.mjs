@@ -721,9 +721,11 @@ for (const batch of [true, false]) {
     assert.equal(started, batch ? 1 : 2);
     const executed = [];
     for (const brief of briefs) {
-      const install = brief.split('\n').find(line => line.startsWith('(umask') && line.includes('cloud-validation-host.mjs'));
-      assert.ok(install.includes(`git fetch --no-tags https://github.com/closedloop-ai/claude-plugins.git ${tool.ref}`));
-      assert.ok(install.includes(`git show ${tool.commit}:`));
+      const install = brief.split('\n').find(line => line.startsWith('node -e ') && line.includes('cloud-validation-host.mjs'));
+      assert.match(install, /git\("fetch", "--no-tags", remote, ref\)/);
+      assert.ok(install.includes(tool.ref));
+      assert.match(install, /git\("show", commit \+ ":" \+ source\)/);
+      assert.ok(install.includes(tool.commit));
       const modules = cloudToolModules(["cloud-validation-host.mjs"], name =>
         name === "cloud-validation-host.mjs" ? suppliedHost : readFileSync(new URL(name, import.meta.url), "utf8"));
       const hash = sha256([...modules.values()].join(""));
@@ -734,7 +736,7 @@ for (const batch of [true, false]) {
         assert.ok(brief.split('\n').includes(`- ${name}: ${command}`), 'the brief shows the command before running it');
       }
       assert.equal(Object.hasOwn(plan, "batches"), batch);
-      if (batch) assert.match(brief, new RegExp(`CLOUD_HOST_BATCH_UNAVAILABLE: hostSha=${tool.commit} exit=78`));
+      if (batch) assert.doesNotMatch(brief, /grep -q.*HOST_BATCH_PROTOCOL/);
     }
     assert.deepEqual(executed, request.lanes.map(({ name, command }) => ({ name, command })),
       'each requested command is executed once from the pinned plans');

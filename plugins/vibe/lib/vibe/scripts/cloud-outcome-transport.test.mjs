@@ -1037,14 +1037,14 @@ async function fetchedReporterRun(t, { pinned, underTest = false }) {
   finally { process.env.HOME = home; }
   const install = paragraphs[paragraphs.indexOf("Install the shipped machine reporter:") + 1];
   const reporter = paragraphs.find((paragraph) => /^node \.git\/vibe-outcomes-[a-f0-9]{16}\/cloud-outcome-writer\.mjs /.test(paragraph));
-  for (const command of [install, reporter]) assert.ok(command.length < 1_000, `a ${command.length}-character command is not one an agent copies by hand`);
+  for (const command of [install, reporter]) assert.ok(command.length < 2_500, `a ${command.length}-character command is not one an agent copies by hand`);
   // The agent copies each command verbatim, as Sonnet did every short one in that session.
   const bash = (script, env = {}) => execFileSync("bash", ["-c", script], { cwd: worktree, encoding: "utf8",
     env: { ...process.env, HOME: fixture.home, CLAUDE_CODE_REMOTE: "true", ...env }, stdio: ["ignore", "pipe", "pipe"] });
   if (pinned) {
     const installHost = paragraphs.flatMap(paragraph => paragraph.split("\n"))
-      .find(line => line.startsWith("(umask") && line.includes("cloud-validation-host.mjs"));
-    assert.match(installHost, /git merge-base --is-ancestor/);
+      .find(line => line.startsWith("node -e ") && line.includes("cloud-validation-host.mjs"));
+    assert.match(installHost, /git\("merge-base", "--is-ancestor", commit, "FETCH_HEAD"\)/);
     const hostDirectory = "/tmp/vibe-validation-host-" + key.slice(0, 16);
     bash(installHost);
     t.after(() => rmSync(hostDirectory, { recursive: true, force: true }));
@@ -1234,4 +1234,52 @@ test("a timed-out Playwright run retains the first error for every failed case",
   assert.deepEqual(report.failures, [
     { test: "saves the draft", error: "expected 1 record" }, { test: "opens the shelf", error: "expected a visible shelf" },
   ]);
+});
+
+test("the failure collector redacts decoded fields before crossing the UTF-8 budget", async () => {
+  const { testFailureCollector } = await import("./cloud-outcome-artifact.mjs");
+  const token = 'fixture-key"with-quoted-text';
+  const collector = testFailureCollector([token]);
+  collector.add("VIBE_PLAYWRIGHT_FAILURE " + JSON.stringify({
+    title: "opens " + token,
+    error: "é".repeat(151) + token + "界".repeat(20),
+  }));
+  const report = collector.report();
+  assert.equal(report.truncated, true);
+  assert.equal(report.failures[0].test, "opens <redacted>");
+  assert.equal(report.failures[0].error, "é".repeat(151) + "<redacted>" + "界界");
+  assert.ok(Buffer.byteLength(report.failures[0].error) <= 320);
+});
+
+test("the outcome writer reports redacted structured clipping and discards oversized raw events", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { git, makeCheckout, makeHome } = await import("../../../skills/vibe/scripts/test-fixtures.mjs");
+  const f = makeHome("outcome-event-budget-");
+  t.after(f.cleanup);
+  const repository = "example/shelves";
+  const { checkout, origin } = makeCheckout({ ...f, checkout: join(f.root, "checkout"), remoteUrl: `https://github.com/${repository}.git` });
+  git(checkout, ["config", "--local", "--unset", `url.${origin}.insteadOf`], f.home);
+  const head = git(checkout, ["rev-parse", "HEAD"], f.home);
+  const tree = git(checkout, ["rev-parse", "HEAD^{tree}"], f.home);
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "vibe-lane-results-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const token = 'fake-credential"quoted-in-json';
+  const event = (title, error) => "VIBE_PLAYWRIGHT_FAILURE " + JSON.stringify({ title, error }) + "\n";
+  writeFileSync(join(directory, "0.json"), JSON.stringify({ name: "web", exitCode: 1, seconds: 1 }));
+  writeFileSync(join(directory, "0.stdout"), "");
+  writeFileSync(join(directory, "0.stderr"), event("opens " + token, "é".repeat(151) + token + "界".repeat(2000)));
+  const spec = { key: "b".repeat(64), provider: "codex", commit: head, tree, repository, names: ["web"], probe: -1 };
+  const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url).href;
+  const code = `import { machineOutcomes } from ${JSON.stringify(writer)}; console.log(JSON.stringify(machineOutcomes(${JSON.stringify(spec)}, process.argv[1]).testFailures));`;
+  const report = () => JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", code, directory], {
+    cwd: checkout, encoding: "utf8", env: { ...process.env, SAMPLE_SECRET: token },
+  })).lane0;
+  const clipped = report();
+  assert.equal(clipped.truncated, true);
+  assert.deepEqual(clipped.failures, [{ test: "opens <redacted>", error: "é".repeat(151) + "<redacted>界界" }]);
+  writeFileSync(join(directory, "0.stderr"), event("oversized event", "x".repeat(66_000)) + event("opens another", "second error"));
+  assert.deepEqual(report().failures, [{ test: "opens another", error: "second error" }]);
 });
