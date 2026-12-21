@@ -25,7 +25,6 @@ log_failure() {
 fail_with_slack() {
   reason=$1
   code=$2
-  log_failure "$reason"
   if [ -x "$node_executable" ] && [ -f "$nightly_script" ]; then
     if ! "$node_executable" --experimental-strip-types "$nightly_script" \
       --notify-infra "$claude_executable" "$reason"; then
@@ -34,6 +33,7 @@ fail_with_slack() {
   else
     echo "VIBE_NIGHTLY_SLACK_FAILURE node or nightly entrypoint unavailable" >&2
   fi
+  log_failure "$reason"
   exit "$code"
 }
 
