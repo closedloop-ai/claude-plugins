@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -706,6 +707,62 @@ test('a live exact process witness and a fresh ownerless creation remain protect
   } })), /session control busy/);
   assert.equal(JSON.parse(readFileSync(join(lock, 'owner.json'))).token, 'live');
 });
+
+test('control reports contention when the previous owner releases its directory before inspection', t => {
+  const { dir } = reloadFixture(t);
+  const lock = join(dir, 'w1.json.control');
+  mkdirSync(lock);
+
+  assert.throws(() => sessions.control(dir, 'w1', () => assert.fail('contender ran without its lock'), {
+    identityOf: () => 'contender',
+    writeOwner(file, owner) {
+      writeFileSync(file, JSON.stringify(owner));
+      // The reclaim witness is written after the first mkdir fails and before the first stat.
+      rmSync(lock, { recursive: true });
+    },
+  }), { message: /^session control busy:/ });
+  assert.equal(existsSync(lock), false);
+  assert.equal(existsSync(lock + '.reclaim'), false);
+});
+
+for (const [description, reclaiming] of [
+  ['control reports contention when a peer wins the primary retake', false],
+  ['control reports contention when a peer wins the reclaim retake', true],
+]) {
+  test(description, t => {
+    const { dir } = reloadFixture(t);
+    const lock = join(dir, 'w1.json.control');
+    const reclaim = lock + '.reclaim';
+    const contested = reclaiming ? reclaim : lock;
+    const peer = { pid: 987654, identity: 'peer controller', token: 'peer' };
+    mkdirSync(lock);
+    if (reclaiming) mkdirSync(reclaim);
+    utimesSync(contested, new Date(0), new Date(0));
+    const remove = fs.rmSync;
+    let peerWon = false;
+    const mock = t.mock.method(fs, 'rmSync', (directory, ...args) => {
+      remove(directory, ...args);
+      if (directory !== contested || peerWon) return;
+      // A peer claims the same name after orphan removes it and before retake calls mkdir.
+      mkdirSync(contested);
+      writeFileSync(join(contested, 'owner.json'), JSON.stringify(peer));
+      peerWon = true;
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => sessions.control(dir, 'w1', () => assert.fail('contender displaced the peer'), {
+        identityOf: () => 'contender',
+        clock: () => 60_001,
+      }), { message: /^session control busy:/ });
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(peerWon, true);
+    assert.deepEqual(JSON.parse(readFileSync(join(contested, 'owner.json'), 'utf8')), peer);
+    assert.equal(existsSync(reclaim), reclaiming);
+  });
+}
 
 test('retained work survives rejected delivery and a lost successful reply reconciles without duplicate replay', async (t) => {
   const f = reloadFixture(t); const server = reloadServer(f);

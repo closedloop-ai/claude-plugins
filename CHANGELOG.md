@@ -12,6 +12,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.218 is abou
 
 - Keep Claude writer turns queued when a dispatcher or an earlier runner releases its lock during inspection.
 - Stabilize fleet subprocess tests by waiting for Claude fixture events and consuming the remote knowledge stream.
+- Exercise lock disappearance and competing acquisition at each runner and controller lock boundary.
 
 ### vibe v1.1.214
 

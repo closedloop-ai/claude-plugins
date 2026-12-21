@@ -333,6 +333,48 @@ test('a Claude runner delivers a queued brief after the controller releases its 
   assert.equal(exitRecords(stateDir, name), 1);
 });
 
+test('a Claude runner delivers a queued brief when the previous runner releases its lock before inspection', LONG, t => {
+  const f = claudeFixture(t);
+  const stateDir = join(f.orch, 'sessions');
+  const name = 'aster';
+  const lock = join(stateDir, name + '.claude', 'run.lock');
+  mkdirSync(lock, { recursive: true });
+  writeFileSync(join(stateDir, name + '.json'), JSON.stringify({
+    runtime: 'claude', threadId: 'aster-session', cwd: f.worktree, turns: [],
+  }));
+  writeFileSync(f.gate, '');
+
+  const worker = `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { enqueue, runQueue } from ${JSON.stringify(new URL('./claude-session.mjs', import.meta.url).href)};
+    const [stateDir, name, lock] = process.argv.slice(1);
+    enqueue(stateDir, name, { id: 'queued-brief', text: 'Deliver this brief.' });
+    const mkdir = fs.mkdirSync;
+    let released = false;
+    fs.mkdirSync = (directory, ...args) => {
+      try { return mkdir(directory, ...args); }
+      catch (error) {
+        if (directory === lock && error.code === 'EEXIST') {
+          fs.rmSync(lock, { recursive: true });
+          released = true;
+        }
+        throw error;
+      }
+    };
+    syncBuiltinESMExports();
+    process.exitCode = await runQueue(stateDir, name);
+    assert.equal(released, true, 'the previous runner released its lock after mkdir reported contention');
+  `;
+  const ran = spawnSync(process.execPath, ['--input-type=module', '-e', worker, stateDir, name, lock], {
+    env: { ...process.env, ...f.env }, encoding: 'utf8', timeout: LONG.timeout,
+  });
+  assert.equal(ran.status, 0, ran.stderr || ran.error?.message);
+  assert.deepEqual(f.claudeCalls().map(call => call.input), ['Deliver this brief.']);
+  assert.equal(exitRecords(stateDir, name), 1);
+});
+
 test('a remote Codex-to-Claude takeover keeps the worktree in place and sends the preamble plus the saved brief', LONG, async (t) => {
   const f = claudeFixture(t, '');
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
