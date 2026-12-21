@@ -805,6 +805,12 @@ function recordUnit(orchDir, board, name, values, at) {
 
 async function main(argv) {
   const [workDir, action, ...rest] = argv;
+  // A complete citation from rulings.md begins with a Markdown list dash.
+  const source = rest.indexOf("--ruling-source");
+  const endOfOptions = rest.indexOf("--");
+  if (source >= 0 && (endOfOptions < 0 || source < endOfOptions) && rest[source + 1]?.startsWith("- ")) {
+    rest.splice(source, 2, `--ruling-source=${rest[source + 1]}`);
+  }
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,

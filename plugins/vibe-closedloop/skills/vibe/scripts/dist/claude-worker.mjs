@@ -6184,7 +6184,7 @@ var { deferredPolicyAdvisory } = module15;
 // vibe-core:lib/fleet-orchestrator/scripts/run-ledger.mjs
 init_vibe_core();
 var module16 = await vibeCore("lib/fleet-orchestrator/scripts/run-ledger.mjs");
-var { RESEARCH_INDEX, RUN_LEDGER, copyRunReports, missingRunFiles, programRunMatches, recordRun, runCommit, runIdentity, slotResultNumbers } = module16;
+var { DEFAULT_MEASUREMENT_BUDGET, MEASUREMENT_BUDGET, RESEARCH_INDEX, RUN_LEDGER, admitMeasurement, budgetFindings, copyRunReports, missingRunFiles, programRunMatches, recordMeasurementStart, recordReplan, recordRun, recordVerdict, releaseMeasurement, runCommit, runIdentity, setMeasurementBudget, slotResultNumbers } = module16;
 
 // vibe-core:lib/fleet-orchestrator/scripts/experiment-brief.mjs
 init_vibe_core();

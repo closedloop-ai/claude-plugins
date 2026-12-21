@@ -54,10 +54,10 @@ test("review then done counts the ticket once per window and again in the next r
 
 test("a ticket not assigned to the operator when it moves, or first seen already done, is not counted", () => {
   const paths = files();
-  record(paths, "2026-12-20T22:00:00-06:00", [ticket("ISS-8", "IN_PROGRESS", false), ticket("ISS-9", "IN_PROGRESS")]);
+  record(paths, "2026-12-20T22:00:00-06:00", [ticket("sample-8", "IN_PROGRESS", false), ticket("sample-9", "IN_PROGRESS")]);
   commitCheckpoint(paths.checkpointFile, { at: "2026-12-21T08:00:00-06:00" });
-  record(paths, "2026-12-21T09:00:00-06:00", [ticket("ISS-8", "DONE", false), ticket("ISS-9", "IN_REVIEW"), ticket("ISS-10", "DONE")]);
-  assert.equal(report(paths, "2026-12-21T09:05:00-06:00").line, "Progress: 1 since last report (ISS-9); 1 today (ISS-9)");
+  record(paths, "2026-12-21T09:00:00-06:00", [ticket("sample-8", "DONE", false), ticket("sample-9", "IN_REVIEW"), ticket("sample-10", "DONE")]);
+  assert.equal(report(paths, "2026-12-21T09:05:00-06:00").line, "Progress: 1 since last report (sample-9); 1 today (sample-9)");
 });
 
 test("a move at 23:30 -06:00 belongs to that Chicago day and not the next", () => {
@@ -116,11 +116,11 @@ test("missing, unreadable or uncovering snapshots give the unavailable line, nev
 
 test("the report line format is pinned with sorted ticket lists", () => {
   const paths = files();
-  record(paths, "2026-12-20T22:00:00-06:00", [ticket("ISS-12", "TODO"), ticket("ISS-5", "IN_PROGRESS"), ticket("ISS-7", "IN_PROGRESS")]);
-  record(paths, "2026-12-21T07:00:00-06:00", [ticket("ISS-12", "TODO"), ticket("ISS-5", "DONE"), ticket("ISS-7", "IN_PROGRESS")]);
+  record(paths, "2026-12-20T22:00:00-06:00", [ticket("sample-12", "TODO"), ticket("sample-5", "IN_PROGRESS"), ticket("sample-7", "IN_PROGRESS")]);
+  record(paths, "2026-12-21T07:00:00-06:00", [ticket("sample-12", "TODO"), ticket("sample-5", "DONE"), ticket("sample-7", "IN_PROGRESS")]);
   commitCheckpoint(paths.checkpointFile, { at: "2026-12-21T08:00:00-06:00" });
-  record(paths, "2026-12-21T09:00:00-06:00", [ticket("ISS-12", "IN_REVIEW"), ticket("ISS-5", "DONE"), ticket("ISS-7", "DONE")]);
-  assert.equal(report(paths, "2026-12-21T09:05:00-06:00").line, "Progress: 2 since last report (ISS-7, ISS-12); 3 today (ISS-5, ISS-7, ISS-12)");
+  record(paths, "2026-12-21T09:00:00-06:00", [ticket("sample-12", "IN_REVIEW"), ticket("sample-5", "DONE"), ticket("sample-7", "DONE")]);
+  assert.equal(report(paths, "2026-12-21T09:05:00-06:00").line, "Progress: 2 since last report (sample-7, sample-12); 3 today (sample-5, sample-7, sample-12)");
 });
 
 test("snapshots are written atomically and keep at least 48 hours, one older baseline and the edges of unchanged runs", () => {
