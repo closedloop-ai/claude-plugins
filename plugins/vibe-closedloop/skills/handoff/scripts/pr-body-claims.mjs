@@ -16,6 +16,7 @@ const UNIVERSAL = /\b(?:every|all|each)\b/i;
 const ALL_TESTS_PASSED = /\b(?:all|every)\s+(?:affected\s+)?tests?\s+(?:pass(?:ed)?|succeeded|green)\b/i;
 const SUMMARY_BULLET = /^\s*[-*]\s+/;
 const FILE_LINE = /\b(?:[\w@.-]+\/)*[\w@.-]+\.[A-Za-z0-9]{1,12}:\d+\b/;
+const INTERNAL_HANDOFF = /\btargetedTestsRuling\b|^\s{0,3}#{1,6}\s+handoff inventory\b|\b(?:cloud(?: validation| dispatch| run)? (?:was )?refused|cloud refusal(?: reason)?|environment_not_found|CLOUD_RUN_NOT_CREATED)\b/i;
 
 /** Return the E2E host kinds a lane record or prose line names. */
 function laneKinds(value, unnamed = []) {
@@ -47,6 +48,7 @@ export function prBodyClaimProblems(body, runs, tree = null) {
   let fenced = false;
   for (const [index, line] of body.split("\n").entries()) {
     if (/^```/.test(line.trim())) fenced = !fenced;
+    if (INTERNAL_HANDOFF.test(line)) problems.push(`body line ${index + 1}: keep handoff procedure in the session record; describe the change and test results in the PR`);
     if (fenced) continue;
     if (/^##\s+Summary\s*$/i.test(line.trim())) {
       inSummary = true;

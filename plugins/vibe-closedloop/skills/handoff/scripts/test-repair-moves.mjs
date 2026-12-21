@@ -28,7 +28,7 @@ export function parseDiff(text) {
     else if (file && !hunk && line.startsWith("rename to ")) { file.path = line.slice(10); file.status = "R"; }
     else if (file && HUNK.test(line)) {
       const [, oldStart, , newStart, newCount] = HUNK.exec(line);
-      hunk = { newStart: Number(newStart), newCount: newCount === undefined ? 1 : Number(newCount), removed: [], added: [] };
+      hunk = { oldStart: Number(oldStart), newStart: Number(newStart), newCount: newCount === undefined ? 1 : Number(newCount), removed: [], added: [] };
       file.hunks.push(hunk);
       oldLine = Number(oldStart);
       newLine = hunk.newStart;
@@ -72,7 +72,7 @@ function statementEnd(source, start, literals) {
 }
 
 /** The assertion statements of `source` (`expect(...)...;` across lines), each with its starting line and whitespace-free form. */
-export function assertionStatements(source, { exact = false } = {}) {
+export function assertionStatements(source, { preserveSource = false } = {}) {
   const found = [];
   let resume = 0;
   const lineOf = lineIndex(source);
@@ -83,7 +83,8 @@ export function assertionStatements(source, { exact = false } = {}) {
     const plain = statementEnd(source, match.index, false);
     if (plain < end && source.slice(plain, end).search(ASSERTION_START) >= 0) end = plain;
     const raw = source.slice(match.index, end);
-    found.push({ line: lineOf(match.index), endLine: lineOf(end), raw: exact ? raw : raw.replace(/\s+/g, " ").trim(), norm: squash(raw) });
+    found.push({ line: lineOf(match.index), endLine: lineOf(end), raw: raw.replace(/\s+/g, " ").trim(), norm: squash(raw),
+      ...(preserveSource ? { text: raw.trim() } : {}) });
     resume = end;
   }
   return found;
@@ -254,13 +255,13 @@ function renamedFixtureAssertions(file, before, after) {
     const nextBody = after.slice(nextCase.start, nextCase.end);
     const oldLines = oldBody.split("\n");
     const nextLines = nextBody.split("\n");
-    const previous = assertionStatements(oldBody, { exact: true });
-    const current = assertionStatements(nextBody, { exact: true });
+    const previous = assertionStatements(oldBody, { preserveSource: true });
+    const current = assertionStatements(nextBody, { preserveSource: true });
     if (previous.length !== current.length) continue;
     for (const [index, old] of previous.entries()) {
       const next = current[index];
-      const oldActual = ACTUAL_ASSERTION.exec(old.raw);
-      const nextActual = ACTUAL_ASSERTION.exec(next.raw);
+      const oldActual = ACTUAL_ASSERTION.exec(old.text);
+      const nextActual = ACTUAL_ASSERTION.exec(next.text);
       if (!oldActual || !nextActual || oldActual[2] === nextActual[2]) continue;
       const oldIndent = /^[ \t]*/.exec(oldLines[old.line - 1])[0];
       const nextIndent = /^[ \t]*/.exec(nextLines[next.line - 1])[0];
@@ -272,12 +273,71 @@ function renamedFixtureAssertions(file, before, after) {
         (nextValue === value && !nextFixtures.has(oldActual[2]) ||
          nextValue === `${oldActual[2]}()` && extractedFixture(value, oldActual[2], oldFixtures, nextFixtures, after));
       if (!sameFixture) continue;
-      const unchanged = oldActual[1] === nextActual[1] &&
-        old.raw.slice(oldActual[0].length) === next.raw.slice(nextActual[0].length);
-      found.set(oldLine(oldCase.start) + old.line - 1, { line: nextLine(nextCase.start) + next.line - 1, unchanged });
+      const renamedText = oldActual[1] + nextActual[2] + old.text.slice(oldActual[0].length);
+      const unchanged = renamedText === next.text || sameExpectDiagnostic({ text: renamedText }, next);
+      const oldStart = oldLine(oldCase.start) + old.line - 1;
+      const matched = found.get(oldStart) ?? [];
+      matched.push({ line: nextLine(nextCase.start) + next.line - 1, before: old.text, after: next.text, unchanged });
+      found.set(oldStart, matched);
     }
   }
   return found;
+}
+
+/** Vitest/Playwright expect(received, message) uses the second argument only for diagnostics. */
+function expectWithoutMessage(raw) {
+  const start = /^expect\s*\(/.exec(raw)?.[0].length;
+  if (start === undefined) return raw;
+  let quote;
+  let depth = 1;
+  const commas = [];
+  for (let at = start; at < raw.length; at++) {
+    const char = raw[at];
+    if (quote) {
+      if (char === "\\") at++;
+      else if (char === quote) quote = undefined;
+    } else if (char === '"' || char === "'" || char === "`") quote = char;
+    else if ("([{".includes(char)) depth++;
+    else if (")]}".includes(char)) {
+      if (--depth !== 0) continue;
+      if (char !== ")" || !/^\s*\./.test(raw.slice(at + 1))) return raw;
+      const [message, trailing] = commas;
+      const hasExtraArgument = commas.length > 2 || trailing !== undefined && raw.slice(trailing + 1, at).trim();
+      return message === undefined || hasExtraArgument ? raw : raw.slice(0, message) + raw.slice(at);
+    } else if (depth === 1 && char === ",") commas.push(at);
+    else if (char === "/" && REGEX_PREFIX.test(raw.slice(start, at))) at = (regexEnd(raw, at) ?? at + 1) - 1;
+  }
+  return raw;
+}
+
+/** Compare real expectations while allowing an edit to the optional diagnostic argument. */
+function sameExpectDiagnostic(before, after) {
+  return before?.text !== after?.text && Boolean(before && after) && /^expect\s*\(/.test(before.text)
+    && expectWithoutMessage(before.text) === expectWithoutMessage(after.text);
+}
+
+/** A diagnostic or fixture edit can excuse only the complete assertion it left intact. */
+function sameAssertionMetadata(before, after, fixtures) {
+  return sameExpectDiagnostic(before, after) || fixtures.some(fixture =>
+    fixture.unchanged && fixture.before === before?.text && fixture.after === after?.text);
+}
+
+/** When several assertions share a line, each assertion must keep its expectation. */
+function onlyAssertionMetadataEdits(before, after, fixtures) {
+  return before.length === after.length && before.some((assertion, index) => sameAssertionMetadata(assertion, after[index], fixtures))
+    && before.every((assertion, index) => assertion.text === after[index].text || sameAssertionMetadata(assertion, after[index], fixtures));
+}
+
+/** An insertion within a multiline assertion pairs with the same assertion on the old hunk's starting line. */
+function changedContinuations(hunk, previous, next, renamed) {
+  const first = hunk.added[0]?.line;
+  const shift = first - hunk.oldStart - 1;
+  return next.filter(assertion => {
+    if (!(assertion.line < first && assertion.endLine >= first)) return false;
+    const index = next.filter(candidate => candidate.line === assertion.line).indexOf(assertion);
+    const before = previous.filter(candidate => candidate.line === assertion.line - shift)[index];
+    return before?.text !== assertion.text && !sameAssertionMetadata(before, assertion, renamed.get(before?.line) ?? []);
+  });
 }
 
 /** Existing assertion edits, including changes on continuation lines and whole test renames. */
@@ -300,8 +360,8 @@ export function expectationChanges(files, readers) {
     const before = readers?.readBase(file.oldPath ?? file.path);
     const after = readers?.readHead(file.path);
     const moves = readers ? movedDiffCases(file, files, readers) : [];
-    const previous = typeof before === "string" ? assertionStatements(before) : [];
-    const next = typeof after === "string" ? assertionStatements(after) : [];
+    const previous = typeof before === "string" ? assertionStatements(before, { preserveSource: true }) : [];
+    const next = typeof after === "string" ? assertionStatements(after, { preserveSource: true }) : [];
     const renamed = renamedFixtureAssertions(file, before, after);
     for (const hunk of file.hunks) {
       const normalized = new Map();
@@ -314,11 +374,14 @@ export function expectationChanges(files, readers) {
         const copies = normalized.get(text) ?? 0;
         if (copies) { normalized.set(text, copies - 1); continue; }
         if (moves.some(move => line.line >= move.firstLine && line.line <= move.lastLine)) continue;
-        const fixtureRead = renamed.get(line.line);
-        if (fixtureRead?.unchanged && !DISABLED.test(text)) continue;
-        const span = previous.some(assertion => line.line >= assertion.line && line.line <= assertion.endLine);
-        if (span || EXPECTATION.test(line.text) || DISABLED.test(line.text) || file.path.endsWith('.snap')) {
-          const replacement = fixtureRead ?? hunk.added[index];
+        const fixtureReads = renamed.get(line.line) ?? [];
+        const mapped = fixtureReads[0];
+        const spans = previous.filter(assertion => line.line >= assertion.line && line.line <= assertion.endLine);
+        if (spans.length || EXPECTATION.test(text) || DISABLED.test(text) || file.path.endsWith(".snap")) {
+          const replacement = mapped && fixtureReads.every(fixture => fixture.line === mapped.line) ? mapped : hunk.added[index];
+          const newLine = replacement?.line ?? hunk.newStart;
+          const newSpans = next.filter(assertion => newLine >= assertion.line && newLine <= assertion.endLine);
+          if (!DISABLED.test(text) && onlyAssertionMetadataEdits(spans, newSpans, fixtureReads)) continue;
           changes.push({ path: file.path, line: replacement?.line ?? (hunk.newStart || 1), oldLine: line.line,
             kind: replacement ? "changed-expectation" : "removed-expectation" });
         }
@@ -327,10 +390,9 @@ export function expectationChanges(files, readers) {
         changes.push({ path: file.path, line: line.line, kind: "disabled-test" });
       }
       if (!hunk.removed.length) {
-        const first = hunk.added[0]?.line;
-        const extended = next.find(assertion => assertion.line < first && assertion.endLine >= first &&
-          !previous.some(old => old.norm === assertion.norm));
-        if (extended) changes.push({ path: file.path, line: extended.line, kind: "changed-expectation" });
+        for (const extended of changedContinuations(hunk, previous, next, renamed)) {
+          changes.push({ path: file.path, line: extended.line, kind: "changed-expectation" });
+        }
       }
     }
   }

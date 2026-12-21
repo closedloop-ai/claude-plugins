@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.216
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.216 has the same instruction word count as v1.1.213. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.216 has the same instruction word count as 1.1.214. The count excludes the generated edition.
 
 #### Fixed
 
@@ -14,6 +14,16 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.216 has the
 - Record incomplete passes and keep retries attached to the selected pass, even after a newer attempt is recorded.
 - Compare complete assertions and their fixture sources across diff hunks, and explain which sources the merge guard reads.
 - Include the shipped model policy in the simulated Generic installation used by reviewer tests.
+
+### vibe v1.1.214
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.214 is about 11 words shorter than v1.1.213. The count excludes the generated edition.
+
+#### Fixed
+
+- Honor exact finding rejections and approvals for rules still blocking handoff while preserving phase-specific inventory reuse. Credit attested Desktop specs and their selected support changes under a targeted-tests ruling.
+- Keep handoff procedure out of pull request bodies. On GitHub and Bitbucket, check expectation sources against the verified destination and publication commits, and ignore edits limited to assertion diagnostics. When a merge refusal requires provider repair, give the repair steps and omit the override code. Reserve fetch advice for missing commits.
+- Retry known flaky base plays for matching pixels and record accepted base flakes per story. Keep pixel changes observed in passing pairs blocked. Select all frozen stories for shared Storybook inputs, including preview value bindings and stylesheets reached through side-effect imports.
 
 ### vibe v1.1.213
 

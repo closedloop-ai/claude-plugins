@@ -324,6 +324,13 @@ export function verifiedExecutedLegs(receipt) {
   });
 }
 
+/** Unsharded, successfully executed Desktop E2E spec selections attested for this exact head. */
+export function nativeDesktopSpecRuns(worktree, head) {
+  return new Set(verifiedNativeReceipts(worktree, head).flatMap(receipt => verifiedExecutedLegs(receipt)
+    .filter(({ surface, selection }) => surface === "desktop" && selection.mode !== "full" && selection.shard === null)
+    .flatMap(({ selection }) => selection.specs)));
+}
+
 function coversCompleteLegs(planned, passed) {
   if (!planned.length || !planned.every(leg => passed.has(leg.id) && leg.selection.mode === "full")) return false;
   const shards = planned.map(leg => leg.selection.shard);

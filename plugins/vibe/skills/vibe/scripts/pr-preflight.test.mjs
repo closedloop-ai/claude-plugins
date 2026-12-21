@@ -18,6 +18,55 @@ const { sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "pr-preflight.mjs");
 
+test("pull request preflight refuses an unsourced expectation on the branch", (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "pr-expectation-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "Fixture");
+  git("config", "user.email", "fixture@example.test");
+  const file = "color.test.ts";
+  writeFileSync(path.join(dir, file), 'expect(color).toBe("blue");\n');
+  git("add", file);
+  git("commit", "-qm", "Add example");
+  const base = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", base);
+  git("switch", "-qc", "vibe/change-color");
+  writeFileSync(path.join(dir, file), 'expect(color).toBe("green");\n');
+  git("commit", "-qam", "Change example");
+  const body = path.join(dir, ".git", "body.md");
+  const preflight = (content, head, comparison = base, targetBase, targetRef) => {
+    writeFileSync(body, content);
+    return spawnSync(process.execPath, [SCRIPT, "--title", "Update example", "--worktree", dir, "--base", comparison, "--body-file", body,
+      ...(head ? ["--head", head] : []), ...(targetBase ? ["--target-base", targetBase] : []), ...(targetRef ? ["--target-ref", targetRef] : [])], { encoding: "utf8" });
+  };
+  const unsourced = preflight("## Summary\nUpdate the example.\n");
+  assert.equal(unsourced.status, 1);
+  assert.match(JSON.parse(unsourced.stdout).problems.join("\n"), /unsourced test-expectation changes at color\.test\.ts:1/);
+  const citation = "Test expectation source: color.test.ts:1 — product requirements PRD-8";
+  assert.equal(preflight(citation + "\n").status, 1);
+  const pushedWithoutSource = git("rev-parse", "HEAD");
+  git("commit", "--amend", "-m", "Change example", "-m", citation);
+  const sourced = git("rev-parse", "HEAD");
+  git("switch", "-q", "main");
+  assert.equal(preflight(citation + "\n", pushedWithoutSource).status, 1);
+  const hiddenByCallerBase = preflight(citation + "\n", pushedWithoutSource, pushedWithoutSource, base);
+  assert.equal(hiddenByCallerBase.status, 1);
+  assert.match(JSON.parse(hiddenByCallerBase.stdout).error, /unsourced test-expectation changes at color\.test\.ts:1/);
+  const origin = path.join(dir, ".git", "origin.git");
+  git("clone", "--bare", "-q", dir, origin);
+  const newerTarget = git("--git-dir", origin, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+    "commit-tree", git("rev-parse", "main^{tree}"), "-p", base, "-m", "Advance destination");
+  git("--git-dir", origin, "update-ref", "refs/heads/main", newerTarget);
+  git("remote", "add", "origin", origin);
+  const advanced = preflight(citation + "\n", pushedWithoutSource, pushedWithoutSource, newerTarget, "refs/heads/main");
+  assert.equal(advanced.status, 1);
+  assert.match(JSON.parse(advanced.stdout).error, /unsourced test-expectation changes at color\.test\.ts:1/);
+  assert.equal(git("rev-parse", "HEAD"), base);
+  assert.equal(git("rev-parse", "refs/remotes/origin/main"), base);
+  assert.equal(preflight(citation + "\n", sourced).status, 0);
+});
+
 test("a title over 72 characters with the ' (#n)' suffix fails, as the metadata gate does (#9188 at 73)", () => {
   const title = (length) => `ISS-12901: ${"x".repeat(length - 11)}`;
   assert.match(titleProblems(title(65), { pr: 9188 }).join(), /title is 73 characters/);

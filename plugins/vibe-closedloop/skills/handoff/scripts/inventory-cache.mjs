@@ -10,7 +10,6 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, wri
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { vibeCorePath } from "../../../shared/vibe-core.mjs";
 
 const VIBE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const CACHE_DIR = "vibe-inventory-cache";
@@ -22,7 +21,7 @@ export function ruleSourceRoots() {
     path.join(VIBE_ROOT, "skills", "handoff", "scripts"),
     path.join(VIBE_ROOT, "skills", "vibe", "scripts"),
     path.join(VIBE_ROOT, "shared"),
-    vibeCorePath("lib"),
+    path.join(VIBE_ROOT, "lib"),
   ];
 }
 
@@ -65,6 +64,22 @@ export function readInventoryCache(gitDir, key) {
   try { entry = JSON.parse(readFileSync(entryPath(gitDir, key), "utf8")); }
   catch { return null; }
   return isDeepStrictEqual(entry?.key, key) ? entry.value : null;
+}
+
+function blockingRulesKey({ head, sourceDiff, rulesVersion }) {
+  return { kind: "reported-blocking-rules", head, sourceDiff, rulesVersion };
+}
+
+/** Rule names from the latest full handoff inventory of this exact source and rules version. */
+export function inventoryBlockingRuleNames(gitDir, { head, diffSha256 }) {
+  const names = readInventoryCache(gitDir, blockingRulesKey({ head, sourceDiff: diffSha256, rulesVersion: rulesVersion() }));
+  return Array.isArray(names) ? names.filter(name => typeof name === "string" && /^[a-z][a-z0-9-]*$/.test(name)) : [];
+}
+
+/** Replace the reported rule list, including when dispositions have cleared every finding. */
+export function writeInventoryBlockingRules(gitDir, key, findings) {
+  const names = [...new Set(findings.map(({ rule }) => rule))].sort();
+  writeInventoryCache(gitDir, blockingRulesKey(key), names);
 }
 
 /** Store `value` under `key`, keeping the newest CACHE_ENTRIES entries. */

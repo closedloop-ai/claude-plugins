@@ -1,6 +1,7 @@
 import { assertPolicyAdvisory } from "../../vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, renameSync, writeFileSync, chmodSync, symlinkSync, unlinkSync } from "node:fs";
+
+import { mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync, symlinkSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { git, runNode } from "../../vibe/scripts/test-fixtures.mjs";
@@ -11,6 +12,36 @@ import { storybookSchemeOf } from "./storybook-taxonomy.mjs";
 
 import { CLAUDE_PLUGIN_POLICY, HERE, INVENTORY, PATH_POLICY, SESSIONS, setup } from "./handoff-inventory-test-support.mjs";
 
+test("only a matching finding rejection with valid producer and consumer citations clears handoff", (t) => {
+  const producer = "apps/app/ship.ts";
+  const consumer = "apps/app/read-shipment.ts";
+  const retainedProducer = "packages/shipping/remote-producer.ts";
+  const contract = "apps/app/shipment-contract.ts";
+  const { worktree, home } = setup(t, "rejected-finding", {
+    [producer]: "import type { Shipment } from './shipment-contract';\nexport const shipment = {\n  destination: 'North',\n  tracking: '309',\n};\n",
+    [consumer]: "import type { Shipment } from './shipment-contract';\nexport const read = (shipment: Shipment) => shipment.tracking;\n",
+    [contract]: "export interface Shipment {\n  tracking?: string;\n  destination?: string;\n}\n",
+    [retainedProducer]: "export const restoredShipment = () => ({ tracking: '309' });\n",
+  }, { repoName: "maple-bird", remoteUrl: "https://github.com/maple-bird/cargo.git" });
+  const command = (...args) => git(worktree, args, home);
+  writeFileSync(path.join(worktree, producer), "export const shipment = {};\n");
+  command("commit", "-qam", "Update shipment producer");
+  const head = command("rev-parse", "HEAD");
+  const inventory = () => runNode(INVENTORY, ["--worktree", worktree, "--phase", "handoff"], home).json;
+  const before = inventory().diffRules.blocking.filter(({ rule }) => rule === "orphaned-type-member");
+  assert.equal(before.length, 2);
+  const accepted = before.find(({ problem }) => problem.includes(".tracking "));
+  const unrelated = before.find(({ problem }) => problem.includes(".destination "));
+  const recordPath = path.join(command("rev-parse", "--absolute-git-dir"), "vibe-session.json");
+  const record = JSON.parse(readFileSync(recordPath, "utf8"));
+  const rejection = { ...accepted, head, producer: { file: retainedProducer, line: 1 }, consumer: { file: consumer, line: 2 } };
+  writeFileSync(recordPath, JSON.stringify({ ...record, findingRejections: [rejection] }));
+  const ruled = inventory().diffRules;
+  assert.deepEqual(ruled.rejected, [{ ...accepted, rejection }]);
+  assert.deepEqual(ruled.blocking.filter(({ rule }) => rule === "orphaned-type-member"), [unrelated]);
+  writeFileSync(recordPath, JSON.stringify({ ...record, findingRejections: [{ ...rejection, consumer: { file: consumer, line: 99 } }] }));
+  assert.deepEqual(inventory().diffRules.blocking.filter(({ rule }) => rule === "orphaned-type-member"), before);
+});
 test("frontend-only work reports no backend change", (t) => {
   const { home, worktree } = setup(t, "frontend-only");
   write(worktree, "apps/app/page.tsx", "export const page = 2;\n");
