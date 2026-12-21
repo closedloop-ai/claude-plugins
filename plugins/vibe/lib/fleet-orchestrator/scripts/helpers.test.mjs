@@ -574,7 +574,7 @@ const earlyStack = (overrides = {}) => ({ name: 'scratch', kind: 'scratch', owne
 function volumeDocker(dir, { created = EARLY.created, token = EARLY.ownerToken } = {}) {
   const docker = path.join(dir, 'docker');
   const gone = path.join(dir, 'volume-removed');
-  const inspect = JSON.stringify([{ Name: 'data', CreatedAt: created, Labels: { 'com.docker.compose.project': EARLY.project, 'vibe.owner-token': token } }]);
+  const inspect = JSON.stringify([{ Name: 'data', CreatedAt: created, Labels: { 'com.docker.compose.project': EARLY.project, 'vibe.owner-token': token ?? undefined } }]);
   writeFileSync(docker, `#!/bin/sh
 case "$1 $2" in
   'container ls'|'network ls') exit 0 ;;
@@ -656,20 +656,24 @@ test('the owner and the expired-lease sweep recover a legacy omitted volume by i
     }
     assert.ok(JSON.parse(readFileSync(ledger, 'utf8')).scratch.stoppedAt);
   }
+});
 
-  // Docker reports only whole seconds for some resources, even when startedAt has milliseconds.
+test('a Compose helper records and retires a volume created in the same second', t => {
   const dir = tempDir(t);
   const ledger = path.join(dir, 'helpers.json');
   const sameSecond = '2026-12-11T18:49:26Z';
-  writeFileSync(ledger, JSON.stringify({ scratch: earlyStack({ dockerResources: undefined }) }));
-  const { docker, removed } = volumeDocker(dir, { created: sameSecond });
-  const resources = helperCli(dir, docker, ['resources', 'scratch', '--volume', 'data']);
+  const startedAt = '2026-12-11T18:49:26.209Z';
+  writeFileSync(ledger, JSON.stringify({ compose: { name: 'compose', kind: 'other', owner: 'writer',
+    ticket: 'ticket-one', project: EARLY.project, startedAt } }));
+  const { docker, removed } = volumeDocker(dir, { created: sameSecond, token: null });
+  const readHelper = () => JSON.parse(readFileSync(ledger, 'utf8')).compose;
+  const resources = helperCli(dir, docker, ['resources', 'compose', '--volume', 'data']);
   assert.equal(resources.status, 0, resources.stderr);
-  assert.deepEqual(JSON.parse(readFileSync(ledger, 'utf8')).scratch.dockerResources.volumes,
-    [{ ...earlyVolume, created: sameSecond }]);
-  const stopped = helperCli(dir, docker, ['stopped', 'scratch', '--owner', 'writer', '--owner-token', EARLY.ownerToken]);
+  assert.deepEqual(readHelper().dockerResources.volumes, [{ id: 'data', created: sameSecond, project: EARLY.project }]);
+  const stopped = helperCli(dir, docker, ['stopped', 'compose']);
   assert.equal(stopped.status, 0, stopped.stderr);
   assert.ok(removed());
+  assert.ok(readHelper().stoppedAt);
 });
 
 test('the recorded owner with its matching token retires its own stack whose volume reads earlier than its lease', t => {

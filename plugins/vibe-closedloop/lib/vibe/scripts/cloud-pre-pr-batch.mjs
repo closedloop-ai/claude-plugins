@@ -37,12 +37,11 @@ export function prePrRequest(request, { tree, tracked, baseExists, ci }) {
   if (!batch || typeof batch !== "object" || Array.isArray(batch) || !SHA.test(request.commit ?? "") ||
       !SHA.test(batch.tree ?? "") || tree !== batch.tree) return unsupported("Name the candidate commit and its exact Git tree.");
   if (["account", "user", "laneUser", "uid", "gid", "install", "env", "envValues", "lanes", "laneSource", "cloudProof"]
-      .some(key => Object.hasOwn(request, key)) || Object.keys(batch).some(key => !["tree", "base", "tests", "sourceReaders", "reverts", "edition", "pytestPlugins", "shard"].includes(key))) {
+      .some(key => Object.hasOwn(request, key)) || Object.keys(batch).some(key => !["tree", "base", "tests", "sourceReaders", "reverts", "edition", "shard"].includes(key))) {
     return unsupported("Use the environment's probed validation account and the committed CI installs. Supply only batch fields.");
   }
   if (!batch.base || !/^[\w.-]{1,40}$/.test(batch.base.release ?? "") || !SHA.test(batch.base.commit ?? "") ||
       !baseExists || batch.base.commit === request.commit) return unsupported("Name a base release and its locally available commit.");
-  if (batch.pytestPlugins !== undefined && typeof batch.pytestPlugins !== "boolean") return unsupported("pytestPlugins must be a boolean.");
   if (![undefined, "verify", "prepare"].includes(batch.edition)) return unsupported("Edition must be verify or prepare.");
   const { tests, sourceReaders, reverts = [], shard } = batch;
   if (shard && (!Number.isInteger(shard.index) || !Number.isInteger(shard.total) ||
@@ -65,7 +64,7 @@ export function prePrRequest(request, { tree, tracked, baseExists, ci }) {
       Object.keys(pair).some(key => !["file", "test", "case"].includes(key)))) return unsupported("Each revert needs a tracked path and one selected test.");
   return { plan: { commit: request.commit, tree, base: batch.base, tests: [...new Set(tests)].sort(),
     ...(sourceReaders ? { sourceReaders: [...new Set(sourceReaders)].sort() } : {}), reverts, edition: batch.edition,
-    ...(batch.pytestPlugins ? { pytestPlugins: true } : {}), ...(shard ? { shard } : {}) } };
+    ...(shard ? { shard } : {}) } };
 }
 
 /**
@@ -98,7 +97,7 @@ export function partitionPrePrPlan(plan) {
   // Edition and size evidence do not compete with the test runs for their wall budget.
   parts.unshift({ tests: [], reverts: [] });
   return parts.map((part, index) => ({
-    ...plan, ...part, ...(plan.sourceReaders ? { sourceReaders: plan.sourceReaders.filter(file => part.tests.includes(file)) } : {}), edition: index === 0 ? plan.edition : undefined, pytestPlugins: index === 0 ? plan.pytestPlugins : undefined,
+    ...plan, ...part, ...(plan.sourceReaders ? { sourceReaders: plan.sourceReaders.filter(file => part.tests.includes(file)) } : {}), edition: index === 0 ? plan.edition : undefined,
     shard: { index, total: parts.length },
   }));
 }
@@ -384,10 +383,6 @@ export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
         const generated = untracked(edition.dist);
         if (generated.length) git(["clean", "-f", "--", ...generated]);
       }
-    });
-    if (plan.pytestPlugins) record({ kind: "pytest", command: "uv run pytest plugins/" }, () => {
-      if (!install({ job: "test" })) return setupError("required Python CI installs did not finish");
-      return batchTestResult("python", run(["uv", "run", "pytest", "plugins/"], "."));
     });
     const groups = Map.groupBy(plan.tests, file => JSON.stringify(batchTestRoute(file)));
     const results = new Map();

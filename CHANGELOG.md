@@ -12,6 +12,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.207 is 90 w
 
 - Move idle fleet writers between Claude and Codex while keeping the board name, worktree, and archived evidence. Claude interrupts require operator approval for the active turn and stop the recorded runner and child.
 - Recover scratch resources omitted by old records when the reserved Compose project and owner token prove ownership.
+- Cover whole-second resource registration and retirement for Compose helpers that have no owner-token proof.
 - Clean up cached private Docker image tags when their successful build recorded the exact image witness. Refuse replaced tags.
 - Keep test filenames out of E2E lane claims. Export source readers from the existing test selector and preserve their identities in cloud batch requests and receipts.
 

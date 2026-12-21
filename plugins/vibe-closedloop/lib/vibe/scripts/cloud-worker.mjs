@@ -1134,8 +1134,8 @@ async function main(argv) {
       const checked = inspectPrePrRequest(raw, { requirePushed: !collect });
       if (checked.problem) return { passed: false, advisory: checked.problem };
       const run = async (plan, { launchDeadline } = {}) => {
-        const { tests, sourceReaders, reverts, edition, pytestPlugins, shard } = plan;
-        const result = await validateCommit({ ...raw, batch: { ...raw.batch, tests, sourceReaders, reverts, edition, pytestPlugins, shard },
+        const { tests, sourceReaders, reverts, edition, shard } = plan;
+        const result = await validateCommit({ ...raw, batch: { ...raw.batch, tests, sourceReaders, reverts, edition, shard },
           streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER] },
           { rerun: false, accountIdentity: currentClaudeAccountIdentity, program, retainStreams: true, launchDeadline, collect });
         const stdout = result.lanes?.find(({ name }) => name === BATCH_LANE)?.streamAttachments?.stdout;

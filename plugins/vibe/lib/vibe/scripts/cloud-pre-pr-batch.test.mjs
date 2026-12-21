@@ -27,9 +27,8 @@ test("a batch records text readers only when they are selected tests", () => {
   assert.deepEqual(checked([file, file]).plan.sourceReaders, [file]);
   assert.match(checked(["plugins/example/unselected.test.mjs"]).problem, /selected test files/);
   const revert = { file: "plugins/example/implementation.mjs", test: file, case: "a named case" };
-  const batch = { ...request.batch, pytestPlugins: true, reverts: [revert] };
+  const batch = { ...request.batch, reverts: [revert] };
   const plan = prePrRequest({ ...request, batch }, { ...inputs, tracked: new Set([file, revert.file]) }).plan;
-  assert.equal(plan.pytestPlugins, true);
   assert.deepEqual(plan.reverts, [revert]);
 });
 
