@@ -1250,6 +1250,27 @@ test("Codex stages the checkout, portable host and lane streams in Git state whe
   assert.equal(record.privateStreams.stdout.file, `.git/${path.basename(results)}/0.stdout`);
 });
 
+test("ISS-16226 Codex stages its scratch clone in private home when the assigned checkout is read-only", () => {
+  const command = codexScratchCommand("scratch", "vibe-validation-checkout", { homeFallback: true });
+  const fixture = home => [
+    'git() { printf "%s\\n" /workspace/example/.git; }',
+    'cd() { test "$2" = "$HOME"; }',
+    'pwd() { printf "%s\\n" "$HOME"; }',
+    'mktemp() { case "$2" in /workspace/*) echo "Read-only file system" >&2; return 1 ;; /home/fixture/vibe-validation-checkout-XXXXXX) printf "%s\\n" /home/fixture/vibe-validation-checkout-abc123 ;; *) return 2 ;; esac; }',
+    `HOME=${home}`,
+    command,
+    'printf "%s\\n" "$scratch"',
+  ].join("\n");
+  const ready = spawnSync("bash", ["-c", fixture("/home/fixture")], { encoding: "utf8" });
+  assert.equal(ready.status, 0, ready.stderr);
+  assert.equal(ready.stderr, "");
+  assert.equal(ready.stdout.trim(), "/home/fixture/vibe-validation-checkout-abc123");
+  const blocked = spawnSync("bash", ["-c", fixture("/tmp")], { encoding: "utf8" });
+  assert.equal(blocked.status, 78);
+  assert.match(blocked.stderr, /Read-only file system/);
+  assert.match(blocked.stderr, /CLOUD_HOST_SETUP_UNAVAILABLE/);
+});
+
 test("Codex validation reports the setup command's failed directory even when the final summary omits it", async t => {
   const { request } = codexValidation(t);
   const dir = ".git/vibe-validation-host-refused";

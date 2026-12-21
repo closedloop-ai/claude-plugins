@@ -168,9 +168,13 @@ function packedTools(files, prefix, root = ".git") {
   return {install:"node -e '"+install+"' "+dir+" "+sha+" "+encoded,dir};
 }
 
-/** Create scratch space in the checkout's private Git directory, naming the target on failure. */
-export function codexScratchCommand(variable, prefix) {
-  return `gitdir=$(git rev-parse --absolute-git-dir) && ${variable}=$(mktemp -d "$gitdir/${prefix}-XXXXXX") || { printf 'CLOUD_HOST_SETUP_UNAVAILABLE: cannot create %s/${prefix}-XXXXXX\\n' "$gitdir" >&2; exit 78; }`;
+/** Create Git-private scratch. Only the initial clone may fall back to a private directory in the cloud home. */
+export function codexScratchCommand(variable, prefix, { homeFallback = false } = {}) {
+  const template = `${prefix}-XXXXXX`;
+  const allocate = `${variable}=$(mktemp -d "$gitdir/${template}"${homeFallback ? " 2>&1" : ""})`;
+  const fallback = homeFallback ? ` || { gitScratchError="$${variable}"; { scratchHome=$(cd -- "\${HOME:-}" && pwd -P) && case "$scratchHome" in /tmp|/tmp/*|/private/tmp|/private/tmp/*|/var/tmp|/var/tmp/*) false ;; /*) ${variable}=$(mktemp -d "$scratchHome/${template}") ;; *) false ;; esac; } || { printf '%s\\n' "$gitScratchError" >&2; false; }; }` : "";
+  const locations = homeFallback ? ` and could not create a private ${prefix} directory under HOME` : "";
+  return `gitdir=$(git rev-parse --absolute-git-dir) && { ${allocate}${fallback}; } || { printf 'CLOUD_HOST_SETUP_UNAVAILABLE: cannot create %s/${template}${locations}\\n' "$gitdir" >&2; exit 78; }`;
 }
 
 /** Install the same host runner for portable direct lanes that need no specialized capability proof. */

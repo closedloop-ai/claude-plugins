@@ -1526,7 +1526,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
       CODEX_PROXY_INSTRUCTION,
       "If the assigned environment is still starting, wait for it within the request deadline. If it never becomes ready, report that it is still starting and return no lane outcomes.",
       "Leave the assigned checkout intact. Run the validation in a private scratch clone. Start from the assigned repository root and run the following command once:",
-      `${codexScratchCommand("scratch", "vibe-validation-checkout")}; git clone --quiet --no-hardlinks --no-checkout . "$scratch/checkout" && cd "$scratch/checkout" && git remote set-url origin https://github.com/${requireRepository(request)}.git && pwd`,
+      `${codexScratchCommand("scratch", "vibe-validation-checkout", { homeFallback: true })}; git clone --quiet --no-hardlinks --no-checkout . "$scratch/checkout" && cd "$scratch/checkout" && git remote set-url origin https://github.com/${requireRepository(request)}.git && pwd`,
       'Use the printed checkout for every following command. In each new shell run export TMPDIR="$(git rev-parse --absolute-git-dir)". If setup fails, return the actual error before running lanes.',
     ] : []),
     `Check out the exact commit: run \`git fetch origin refs/heads/${branch}\`, then \`git checkout --detach ${request.commit}\`, then confirm \`git rev-parse HEAD\` prints ${request.commit}. If it does not, run no lane and report the commit you have.`,
