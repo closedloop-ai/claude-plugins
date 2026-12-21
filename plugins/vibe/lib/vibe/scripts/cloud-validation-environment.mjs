@@ -75,12 +75,11 @@ export function requireCloudRepository(repository, { home, pin, env, account, to
       const proof = readProof(home, proofPath(home, pin), now);
       if (proof?.checks?.workspace && now - proof.at <= PROOF_MAX_MS &&
           proof.tool.commit === tool.commit && proof.tool.ref === tool.ref) return;
-    } else {
-      let prior;
-      try { prior = regularJson(repositoryProofPath(home, pin, repository)); } catch { /* No verified checkout. */ }
-      if (prior?.sessionId && prior.repository === repository && Number.isFinite(prior.at) &&
-          now >= prior.at && now - prior.at <= PROOF_MAX_MS) return;
     }
+    let prior;
+    try { prior = regularJson(repositoryProofPath(home, pin, repository)); } catch { /* No verified checkout. */ }
+    if (prior?.sessionId && prior.repository === repository && Number.isFinite(prior.at) &&
+        now >= prior.at && now - prior.at <= PROOF_MAX_MS) return;
   }
   const error = new Error(`CLOUD_GIT_ACCESS_UNAVAILABLE: no verified Claude cloud checkout of ${repository} in the pinned environment. Validate that repository directly on the same pin before requesting a second-repository fetch.`);
   error.code = "CLOUD_GIT_ACCESS_UNAVAILABLE";
@@ -404,9 +403,6 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
   if (lanes.some(lane => lane.mutationSetup) && !protocol("HOST_MUTATION_SETUP_PROTOCOL")) {
     fail("the host cannot install the pinned mutation runner in the lane checkout");
   }
-  if (lanes.some(lane => lane.proofBase !== undefined) && !protocol("HOST_PROOF_BASE_PROTOCOL")) {
-    fail("the host cannot stage proof bases in the lane checkout");
-  }
   if (lanes.some(lane => lane.docker === true) && !protocol("HOST_DOCKER_BOOTSTRAP_PROTOCOL")) {
     fail('the host cannot apply the validate lane "docker" field');
   }
@@ -471,7 +467,6 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRun
     lanes: lanes.map((lane) => ({ name: lane.name, command: lane.command, prerequisite: lane.prerequisite === true,
       ...(lane.databaseSetup ? { databaseSetup: lane.databaseSetup } : {}),
       ...(lane.mutationSetup ? { mutationSetup: lane.mutationSetup } : {}),
-      ...(lane.proofBase !== undefined ? { proofBase: lane.proofBase } : {}),
       ...(lane.docker === true ? { docker: true } : {}),
       ...(lane.ciRuntime && ciRuntime ? { ciRuntime: lane.ciRuntime } : {}),
       ...(managedWeb && (lane.containerPnpm || isManagedWebLane(lane)) ? { container: true } : {}),

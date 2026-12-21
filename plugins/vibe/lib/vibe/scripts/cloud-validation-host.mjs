@@ -139,7 +139,6 @@ export function prepareValidationCheckout(checkout, target, commit, proofBases =
   if (clone.exitCode !== 0) throw new Error(`CLOUD_HOST_SETUP_UNAVAILABLE: git clone exited ${clone.exitCode}: ${redactSecrets(clone.stderrTail || clone.diagnosis)}`);
   const detached = execFile("git", ["checkout", "--quiet", "--detach", commit], { cwd: target });
   if (detached.exitCode !== 0) throw new Error(`CLOUD_HOST_SETUP_UNAVAILABLE: git checkout exited ${detached.exitCode}: ${redactSecrets(detached.stderrTail || detached.diagnosis)}`);
-  stageProofBases(checkout, target, proofBases);
 }
 
 /** Persist exact trust in the private actor home because Git clears command env for local upload-pack. */
@@ -1672,8 +1671,7 @@ export function hostPhaseLanes(plan, phase) {
 /** Every lane's result in plan order; a failed setup lane leaves each requested lane not run, naming it. */
 export function mergeHostPhases(plan, setupResults, runRequested) {
   const failed = setupResults.find((lane) => lane.exitCode !== 0);
-  const detail = failed && plan.lanes.some(lane => lane.name === failed.name && lane.mutationSetup)
-    ? failed.diagnosis || failed.notRun : "";
+  const detail = "";
   const requested = failed
     ? hostPhaseLanes(plan, "lanes").map((lane) => skipped(lane.name, `prerequisite ${failed.name} failed${detail ? ": " + detail : ""}`))
     : runRequested();

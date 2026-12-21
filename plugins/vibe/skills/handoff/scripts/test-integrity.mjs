@@ -822,12 +822,7 @@ export function testIntegrityProblems(evidence, files, read, commit, receiptDir,
     if (item.kind === "responsive" && proof.viewportSetup !== item.viewportSetup) {
       problems.push(`${item.id}: proof viewportSetup must match the assertion's parsed setup statement`);
     }
-    if (commit && proof.commit !== commit) {
-      const raw = worktree && item.kind === "value" ? rawProofReceipt(proof, receiptDir, readRecorded(proof)) : null;
-      if (!raw?.target || !valueProofStillHolds(worktree, proof.commit, commit, proof.path, raw.target)) {
-        problems.push(`${item.id}: stale proof covers ${proof.commit ?? "no commit"}, not ${commit}`);
-      }
-    }
+    if (commit && proof.commit !== commit) problems.push(`${item.id}: proof covers ${proof.commit ?? "no commit"}, not ${commit}`);
   }
   return problems;
 }

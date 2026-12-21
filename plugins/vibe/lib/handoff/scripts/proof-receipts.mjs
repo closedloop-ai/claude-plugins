@@ -515,7 +515,7 @@ export function importRunnerEvidence(worktree, artifact) {
       const dest = path.join(absoluteGitDir(worktree), file);
       if (existsSync(dest)) {
         if (!lstatSync(dest).isFile() || sha256(readFileSync(dest)) !== hash) throw new Error("existing value receipt differs");
-      } else writeFileSync(dest, bytes, { mode: 0o600, flag: "wx" });
+      }
       receipt.values = { ...receipt.values, [file]: hash };
     }
     const commands = new Map([...receipt.commands, ...bundle.commands.map(row => ({ ...row, imported: true }))].map(row => [row.command, row]));
@@ -656,7 +656,7 @@ function runDetachedShard(worktree, binding, requested, out, desktop, actor, pha
     if (previous && (!Number.isInteger(previous.exitCode) || typeof previous.output !== "string")) {
       throw new Error("invalid private Desktop mutant result");
     }
-    const result = runMutant(worktree, spec, { head: binding.head, base, desktop, actor, previous, save: phase?.save });
+    const result = runMutant(worktree, spec, { head: binding.head, base, actor, previous, save: phase?.save });
     proofSession(worktree, binding);
     if (phase?.save) return null;
     const { run, entry } = result;
