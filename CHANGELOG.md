@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.225
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.225 is about 52 words shorter than v1.1.222. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.225 is about 52 words shorter than v1.1.224. The count excludes the generated edition.
 
 #### Fixed
 
@@ -16,6 +16,14 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.225 is abou
 - Lead fleet status with ticket progress and save the checkpoint after output succeeds. Track parked decisions by pull request and generate the program attention page.
 - Count started heavy-slot measurements by attempt. Warn, record and continue when a budget is exceeded, and show budget findings in the fleet watcher.
 - Update the ClosedLoop provider to 1.0.36 for typed, paginated tracker links used in fleet scope and blocker checks.
+
+### vibe v1.1.224
+
+Across all plugin Markdown, including eval prompts and graders, the word count is unchanged from v1.1.222 (about 0 words longer). The count excludes the generated edition.
+
+#### Fixed
+
+- Check local run records first and report why a cloud routine slot was skipped. After a timeout, retry from the next unserved slot and resume paginated provider checks. An expired reservation without a run ID is released only when a complete check of the provider’s runs and logs rules out its launch token.
 
 ### vibe v1.1.222
 

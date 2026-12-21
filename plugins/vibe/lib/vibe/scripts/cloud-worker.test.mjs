@@ -2286,6 +2286,15 @@ test('ISS-14116 a result line the run log cut off is named as cut off', (t) => {
 
 const timedOut = () => ({ status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync claude ETIMEDOUT'), { code: 'ETIMEDOUT' }) });
 
+test("ISS-16211 accepts a verified run inventory at the single-turn limit", () => {
+  const invoke = body => remoteTrigger("list_runs", {}, { singleAttempt: true, run() {
+    const stream = toolStream("list_runs", "HTTP 200\n" + JSON.stringify(body))();
+    return { ...stream, status: 1, stdout: stream.stdout + "\n" + JSON.stringify({ type: "result", subtype: "error_max_turns", is_error: true }) };
+  } });
+  assert.deepEqual(invoke({ data: [] }), { data: [] });
+  assert.throws(() => invoke({}), /RemoteTrigger list_runs failed/);
+});
+
 test('ISS-14116 a RemoteTrigger read that times out locally is retried with a longer bound and backoff; run and HTTP refusals are not', () => {
   const calls = [];
   const pauses = [];
