@@ -46,12 +46,12 @@ function reproducedExactly(base, head) {
   return head.every((render) => render?.verdict !== "FAIL" || baseFailures.has(fingerprint(render)));
 }
 
-/** Whether an isolated pair whose base and head both passed shows a pixel change, the gate's own render-change signal. */
-function passedPairChanged(controls) {
-  return controls.some(({ comparison }) => {
+/** The first isolated comparison showing changed pixels even though both plays passed. */
+export function passedPairChange(controls) {
+  return controls.find(({ comparison }) => {
     const { base, head } = comparison?.renders ?? {};
     return base?.verdict === "PASS" && head?.verdict === "PASS" && base.pixels !== head.pixels;
-  });
+  })?.comparison;
 }
 
 function originalRenders(original, side) {
@@ -105,7 +105,7 @@ function repeatedBaseOutcome(controls, original, originalFailure) {
   if ([...base, ...head].some((render) => !fingerprint(render) || !["PASS", "FAIL"].includes(render.verdict)
     || render.verdict === "FAIL" && (!render.failure?.type || !render.failure?.message))) return { contradictory: true };
   const proof = repeatedFailureState(combinedRenders(original, controls, "base"), combinedRenders(original, controls, "head"));
-  if (proof.basePassed || proof.reproduced && passedPairChanged(controls)) return { contradictory: true };
+  if (proof.basePassed || proof.reproduced && passedPairChange(controls)) return { contradictory: true };
   if (proof.novelHead) return {};
   if (proof.unstable) {
     return { outcome: FrozenOutcome.UnstableOnBase, reason: proof.reproduced
@@ -151,7 +151,7 @@ export async function confirmParallelFrozenBlocks(stories, out, compare, source)
     };
     if (await capture(1)) await capture(2);
     const proof = repeatedFailureState(combinedRenders(original, controls, "base"), combinedRenders(original, controls, "head"));
-    const identical = !proof.basePassed && !proof.novelHead && confirmedIdentity(controls);
+    const identical = !original.baseRetryMatched && !proof.basePassed && !proof.novelHead && confirmedIdentity(controls);
     const head = original.renders?.head;
     const originalFailure = head?.verdict === "FAIL" && head.failure?.type && head.failure?.message
       && fingerprint({ ...head, pixels: original.parallelFailurePixels });
@@ -173,7 +173,8 @@ export async function confirmParallelFrozenBlocks(stories, out, compare, source)
     } else if (preexisting) {
       stories[index] = { ...original, outcome: preexisting.outcome, reason: preexisting.reason, parallelConfirmation };
     } else {
-      stories[index] = { ...original, parallelConfirmation };
+      const changed = proof.reproduced && passedPairChange(controls);
+      stories[index] = { ...original, ...(changed ? { reason: "the render changed", crop: changed.crop } : {}), parallelConfirmation };
     }
   }
 }

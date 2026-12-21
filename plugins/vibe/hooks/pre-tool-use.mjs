@@ -66,7 +66,9 @@ export function preToolUse(event, report, _afterOutput, options) {
   const routed = tool === "Skill" && options?.runtime ? guards.map(guard => ({
     ...guard, run: input => guard.run(input, undefined, options.runtime),
   })) : guards;
-  return applyHookOverride(event, mergeResults("PreToolUse", runGuards(routed, event, report)), options);
+  const results = runGuards(routed, event, report);
+  const output = mergeResults("PreToolUse", results);
+  return results.some(result => result.repairRequired) ? output : applyHookOverride(event, output, options);
 }
 
 /** Recognize a raw per-ticket PostgreSQL/perf/seed launch, never a Docker read. */

@@ -7,7 +7,7 @@
 // compare; it differed by about 3,900 pixels. So a line claiming a result is
 // identical, matches or shows no difference carries the measured count.
 //
-// Usage: pr-preflight.mjs --title "<title>" [--body-file <file>] [--worktree <dir> --base <sha>] [--pr <number>] [--max <72>]
+// Usage: pr-preflight.mjs --title "<title>" [--body-file <file>] [--worktree <dir> [--base <sha>] [--head <sha>] [--target-base <sha> [--target-ref <ref>]]] [--pr <number>] [--max <72>]
 //
 // Without --pr the suffix is counted at five digits. Prints {"ok","problems"}
 // and records title and evidence findings.
@@ -24,6 +24,7 @@ import { isDesktopE2eLane, isWebE2eLane, readRecords, witnessProblem } from "./p
 import { sourceGatePreflight } from "./source-gates.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { mergeExpectationProblem } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
 
 const { sessionBinding, ticketReference } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
@@ -65,12 +66,35 @@ export function changedVisualBaselines(worktree, base) {
     .split("\n").filter(isVisualBaseline);
 }
 
+/** Resolve the checked target object, fetching the destination if needed without updating branch refs. */
+function expectationBaseCommit(worktree, base, targetRef) {
+  const args = ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`];
+  const present = tryGit(worktree, args);
+  if (present) return present;
+  if (targetRef?.startsWith("refs/heads/") && /^[a-f0-9]{40}$/.test(base) &&
+      tryGit(worktree, ["check-ref-format", "--normalize", targetRef]) === targetRef) {
+    tryGit(worktree, ["fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", targetRef], 30_000);
+    const fetched = tryGit(worktree, args);
+    if (fetched === base) return fetched;
+  }
+  throw new Error(`Could not read expectation comparison base ${base}.`);
+}
+
 function main(argv) {
-  const { values } = parseArgs({ args: argv, options: { title: { type: "string" }, "body-file": { type: "string" }, worktree: { type: "string" }, base: { type: "string" }, pr: { type: "string" }, max: { type: "string" } } });
-  if (!values.title?.trim() || (values.base && !values.worktree)) throw new Error("Usage: pr-preflight.mjs --title <title> [--body-file <file>] [--worktree <dir> [--base <sha>]] [--pr <number>] [--max <72>]");
+  const { values } = parseArgs({ args: argv, options: { title: { type: "string" }, "body-file": { type: "string" }, worktree: { type: "string" }, base: { type: "string" }, head: { type: "string" },
+    "target-base": { type: "string" }, "target-ref": { type: "string" }, pr: { type: "string" }, max: { type: "string" } } });
+  const expectationBase = values["target-base"] ?? values.base;
+  if (!values.title?.trim() || (expectationBase && !values.worktree) || (values.head && !expectationBase) || (values["target-ref"] && !values["target-base"])) {
+    throw new Error("Usage: pr-preflight.mjs --title <title> [--body-file <file>] [--worktree <dir> [--base <sha>] [--head <sha>] [--target-base <sha> [--target-ref <ref>]]] [--pr <number>] [--max <72>]");
+  }
   const body = values["body-file"] ? readFileSync(values["body-file"], "utf8") : "";
   const sourceGates = values.worktree ? sourceGatePreflight(values.worktree) : {};
+  const expectationProblem = expectationBase && mergeExpectationProblem(values.worktree, {
+    baseRefOid: expectationBaseCommit(values.worktree, expectationBase, values["target-ref"]),
+    headRefOid: git(values.worktree, ["rev-parse", "--verify", "--end-of-options", `${values.head ?? "HEAD"}^{commit}`]),
+  });
   const problems = [
+    ...(expectationProblem ? [expectationProblem] : []),
     ...(sourceGates.warning ? [sourceGates.warning] : []),
     ...titleProblems(values.title, { pr: values.pr ?? null, max: Number(values.max ?? 72) }),
     ...claimProblems(body),
@@ -80,10 +104,11 @@ function main(argv) {
       ...prTreeClaimProblems(body, currentPrTreeFacts(values.worktree, values.base)),
       ...e2eClaimProblems(body, laneReceipts(values.worktree))] : []),
   ];
-  process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems, ...(sourceGates.result ? { sourceGates: sourceGates.result } : {}) })}\n`);
+  process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems, ...(expectationProblem ? { error: expectationProblem } : {}),
+    ...(sourceGates.result ? { sourceGates: sourceGates.result } : {}) })}\n`);
   if (problems.length) policyAdvisory({ code: "PR_CLAIMS_UNVERIFIED", worktree: values.worktree, found: problems.join('; '),
     suggest: "correct the title or cite current evidence for the pull request claims" });
-  return 0;
+  return expectationProblem ? 1 : 0;
 }
 
 if (isEntryPoint(import.meta.url)) {
@@ -244,8 +269,8 @@ function git(worktree, args) {
   return execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim();
 }
 
-function tryGit(worktree, args) {
-  const result = spawnSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+function tryGit(worktree, args, timeout) {
+  const result = spawnSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout });
   return result.status === 0 ? result.stdout.trim() || null : null;
 }
 

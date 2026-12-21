@@ -12,6 +12,7 @@ import { settlementSources } from "../../../skills/handoff/scripts/ruling-eviden
 import { currentLiveTicket, namesFile } from "../../../skills/handoff/scripts/path-citations.mjs";
 import { readSessionRecord, sessionLiveTicket } from "../../vibe/scripts/session-record.mjs";
 import { readFileSync } from "node:fs";
+import { isProviderBroken } from "../../vibe/scripts/provider.mjs";
 
 /** Match the bound tracker's keys or a labeled requirements document in a portable report. */
 function sourcePattern(worktree) {
@@ -215,7 +216,7 @@ export function advisePushExpectations(worktree, options = {}, {
   return notes;
 }
 
-/** Only the existing merge guard uses this refusal. An inaccessible committed comparison is distinct from a clean one. */
+/** Check the committed comparison for expectation changes with authority at the exact affected lines. */
 export function mergeExpectationProblem(worktree, view, {
   rulings = expectationRulings(worktree), remoteGit,
 } = {}) {
@@ -235,7 +236,17 @@ export function mergeExpectationProblem(worktree, view, {
     const missing = testExpectationEvidence(diff, report, options).filter(row => row.source === "unsourced");
     return missing.length ? "unsourced test-expectation changes at " +
       missing.map(row => row.path + ":" + row.line).join(", ") + ". Cite a ticket criterion, requirements document, or recorded human ruling in the head commit message, the session's ticket or the program rulings." : null;
-  } catch {
-    return `the pull request's test expectations could not be checked. Fetch base ${view.baseRefOid} and head ${view.headRefOid} in this checkout and retry`;
+  } catch (error) {
+    if (isProviderBroken(error)) {
+      if (/\bconnections?\b/i.test(error.message) && !error.message.includes("plugin-version.mjs check --connection")) {
+        error.message += " Record the required connections with plugin-version.mjs check --connection, then retry.";
+      }
+      throw error;
+    }
+    const detail = String(error.stderr || error.message || error).trim();
+    const missing = detail.split("\n").find(line => /(?:not a valid commit name|bad object|bad revision|unknown revision|invalid object name)\b/i.test(line)
+      && [view.baseRefOid, view.headRefOid].some(ref => line.includes(ref)));
+    if (missing) return `the pull request's test expectations could not be checked. Fetch base ${view.baseRefOid} and head ${view.headRefOid} in this checkout and retry`;
+    return `the pull request's test expectations could not be checked: ${detail.split("\n")[0]}`;
   }
 }
