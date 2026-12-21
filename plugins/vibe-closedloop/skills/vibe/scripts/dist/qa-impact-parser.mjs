@@ -1114,7 +1114,10 @@ function exportedTypeProperties(file, source) {
   return tree.statements.flatMap((node) => {
     if (!ts8.isInterfaceDeclaration(node) && !ts8.isTypeAliasDeclaration(node) || !node.modifiers?.some((modifier) => modifier.kind === ts8.SyntaxKind.ExportKeyword)) return [];
     const members = ts8.isInterfaceDeclaration(node) ? node.members : ts8.isTypeLiteralNode(node.type) ? node.type.members : [];
-    const properties = members.filter(ts8.isPropertySignature).flatMap(({ name }) => ts8.isIdentifier(name) || ts8.isStringLiteral(name) ? [name.text] : []);
+    const properties = members.filter(ts8.isPropertySignature).flatMap(({ name }) => {
+      if (!name) return [];
+      return ts8.isIdentifier(name) || ts8.isStringLiteral(name) ? [name.text] : [];
+    });
     const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
     return [{ type: node.name.text, properties, line }];
   });

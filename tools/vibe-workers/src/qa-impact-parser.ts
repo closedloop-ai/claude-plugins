@@ -131,8 +131,10 @@ export function exportedTypeProperties(file: string, source: string): Array<{ ty
     if ((!ts.isInterfaceDeclaration(node) && !ts.isTypeAliasDeclaration(node))
       || !node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) return [];
     const members = ts.isInterfaceDeclaration(node) ? node.members : ts.isTypeLiteralNode(node.type) ? node.type.members : [];
-    const properties = members.filter(ts.isPropertySignature).flatMap(({ name }) =>
-      ts.isIdentifier(name) || ts.isStringLiteral(name) ? [name.text] : []);
+    const properties = members.filter(ts.isPropertySignature).flatMap(({ name }) => {
+      if (!name) return [];
+      return ts.isIdentifier(name) || ts.isStringLiteral(name) ? [name.text] : [];
+    });
     const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
     return [{ type: node.name.text, properties, line }];
   });

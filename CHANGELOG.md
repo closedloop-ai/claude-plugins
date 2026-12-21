@@ -6,13 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.208
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.208 is about 1 words shorter than v1.1.206. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.208 is about 10 words shorter than v1.1.206. The count excludes the generated edition.
 
 #### Fixed
 
 - ISS-16199: Preserve incomplete review attempts without using the branch's first pass. Explain unusable review receipts and missing recipe bindings. Record overlap in the session and ticket so PR summaries can focus on the change. Type and helper checks distinguish real producers, method parameters, and test oracles.
 - ISS-16163: Name invalid native FINAL fields, and normalize and publish receipts so interrupted captures can retry. Apply recorded read approvals using the live graph tool catalog.
-- ISS-16205: Check the writer's self-review instructions for known acceptance gaps, verified claims, existing behavior, retitled tests, and complete output sections.
+- ISS-16205: Refuse new or retitled test names containing a ticket ID, and refuse a known criterion limitation reported as met without a cited human ruling. Cover the frozen-render verdict and output boundaries with regression tests.
 
 ### vibe-closedloop-provider v1.0.33
 

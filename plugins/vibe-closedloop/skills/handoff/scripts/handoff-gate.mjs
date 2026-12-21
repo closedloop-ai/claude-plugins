@@ -355,6 +355,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
       throw new Error("acceptance criteria audit returned an invalid report");
     }
     if (!auditResult.ok) {
+      if (auditResult.knownGapProblems?.length) throw new Error(auditResult.knownGapProblems.join("; "));
       criteriaProblems = auditResult.problems;
       policyAdvisory({ code: "CRITERIA_UNVERIFIED", worktree, found: criteriaProblems.join("; "),
         suggest: "update the criteria audit with the evidence or reason for each gap" }, { emit: warn });

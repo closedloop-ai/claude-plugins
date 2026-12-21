@@ -116,6 +116,22 @@ test("a blocked gate names only the blocking stories under its blocking heading,
   ].join("\n"));
 });
 
+test("a clearing gate prints retry and unstable output under their own headings", async (t) => {
+  const { out } = sandbox(t);
+  mkdirSync(out, { recursive: true });
+  const retry = "identical c--retried; base Storybook play PASS with 40000 ms";
+  const unstable = ["## b--flaky (unstable-on-base)", "- Base: dialog hidden", "- Head: dialog hidden"];
+  const result = await frozenGate({ repo: "/repo", base: "abc", baseDir: "/base", out, changeLog: path.join(out, "changes.md") }, {
+    record: () => null, select: () => [FIRST], launch: () => "launcher",
+    compare: async () => ({ ok: true, storyFiles: 1, stories: 2, inputs: "fixture", changeLogLine: "covered",
+      lines: [retry, "summary: 2 stories"], repetitionReport: unstable }),
+  });
+  let stderr = "";
+  const exit = emitFrozenVerdict(result, { stdout: { write: () => {} }, stderr: { write: (text) => { stderr += text; } } });
+  assert.equal(exit, GateExit.Pass);
+  assert.equal(stderr, ["# Base retries", retry, "# Unstable on base, not blocking", ...unstable, ""].join("\n"));
+});
+
 for (const [name, headMessage, exit, reason] of [
   ["clears color-only play differences", "\x1b[2mExpected\x1b[0m \x1b[31ma dialog\x1b[39m", GateExit.Pass,
     "fails the same way on the base: storyThrewException fired: Expected a dialog"],

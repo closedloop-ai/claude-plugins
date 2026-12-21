@@ -225,6 +225,36 @@ test("orphan detection finds a column alias in a linked SQL query", (t) => {
     [["orphaned-type-member", module]], "a table alias supplies no column");
 });
 
+test("removing a producer with a name used only by a single-line method parameter passes", (t) => {
+  const module = "src/shipments.ts";
+  const contract = "src/shipment-store.ts";
+  const result = run(t, {
+    base: {
+      [module]: "import type { Store } from './shipment-store';\nexport const value = {\n  recipient: 'box',\n};\n",
+      [contract]: "export interface Store { send(recipient: string): void; }\n",
+    },
+    head: { [module]: "export const value = {};\n" },
+  });
+  assert.deepEqual(result.found.filter(([rule]) => rule === "orphaned-type-member"), []);
+});
+
+test("the diff rejects added and retitled ticket names without rechecking existing titles", (t) => {
+  const file = "test/shipping.test.mjs";
+  const added = "test/tracking.test.mjs";
+  const existing = 'test("SHIP-17 tracks the parcel", () => {\n  assert.equal(state(), "sent");\n});\n';
+  const original = 'test(\n  "SHIP-18 registers the parcel",\n  () => {}\n);\n';
+  const retitle = original.replace("registers", "registers again for");
+  const result = run(t, {
+    base: { [file]: existing + original },
+    head: {
+      [file]: existing.replace('"sent"', '"returned"') + retitle,
+      [added]: 'test("SHIP-19 tracks a new parcel", () => {});\n',
+    },
+  });
+  const findings = result.blocking.filter(({ rule }) => rule === "test-title-ticket-id");
+  assert.deepEqual(findings.map(({ file, line }) => [file, line]).sort(), [[file, 4], [added, 1]]);
+});
+
 test("orphan detection finds literals in callers that never name the type", (t) => {
   const module = "src/parcel.ts";
   const contract = "src/parcel-contract.ts";
