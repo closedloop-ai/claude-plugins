@@ -33,7 +33,7 @@ function preflight([flag, directory, ...argv]) {
   if (risk) throw new Error(nativeElectronRefusal(risk));
 }
 
-async function run(argv) {
+async function run(argv, measurement) {
   if (!argv.length) throw new Error("heavy payload needs a command to run");
   // Operator ruling (2026-12-11): vibe never blocks work; it warns, records and continues.
   if (!hasAdmittedHeavySlot(process.cwd())) policyAdvisory({ code: "HEAVY_SLOT_UNADMITTED",
@@ -41,7 +41,7 @@ async function run(argv) {
   const directory = mkdtempSync(path.join(os.tmpdir(), "vibe-heavy-exit-"));
   try {
     const statusFile = path.join(directory, "status");
-    const launch = hostPayloadLaunch("bash", ["-c", PAYLOAD, "vibe-heavy", statusFile, ...slotPayloadArgv(argv)], { words: argv });
+    const launch = hostPayloadLaunch("bash", ["-c", PAYLOAD, "vibe-heavy", statusFile, ...slotPayloadArgv(argv, undefined, measurement)], { words: argv });
     delete launch.env.FLEET_SLOT_RUN_DIR;
     const stdin = codexHasPositionalPrompt(argv) ? "ignore" : "inherit";
     const result = await runBoundedDetailed(launch.bin, launch.args, { env: launch.env,
@@ -58,7 +58,10 @@ async function run(argv) {
 try {
   const argv = process.argv.slice(2);
   if (argv[0] === "--preflight") preflight(argv.slice(1));
-  else await run(payloadArgv(argv, process.cwd()));
+  else {
+    const measured = argv[0] === "--measurement";
+    await run(payloadArgv(measured ? argv.slice(2) : argv, process.cwd()), measured ? JSON.parse(argv[1]) : undefined);
+  }
 } catch (error) {
   process.stderr.write(`fleet: ${error.message}\n`);
   process.exitCode = 78;

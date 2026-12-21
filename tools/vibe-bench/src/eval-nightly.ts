@@ -38,8 +38,13 @@ export class SystemNightlyCommands implements EvalNightlyCommands {
           this.writeOutput(`${line}\n`);
         }
       }
-      const reason = result.stderr.match(/(?:eval|benchmark)-[a-z0-9_:-]+/)?.[0] ??
-        "eval-nightly-child-failed";
+      const errors = result.stderr.split(/\r?\n/);
+      for (const line of errors) {
+        const slack = /^VIBE_NIGHTLY_SLACK_FAILURE (eval-slack-[a-z0-9-]+)/.exec(line);
+        if (slack) this.writeOutput(`VIBE_NIGHTLY_SLACK_FAILURE ${slack[1]}\n`);
+      }
+      const terminal = errors.findLast((line) => /^(?:(?:Error|TypeError): )?(?:eval|benchmark)-[a-z0-9_:-]+(?:\s|$)/.test(line));
+      const reason = terminal?.match(/(?:eval|benchmark)-[a-z0-9_:-]+/)?.[0] ?? "eval-nightly-child-failed";
       throw new Error(reason);
     }
     return result.stdout.trim();
@@ -59,12 +64,13 @@ export async function reportNightlyInfrastructureFailure(reason: string,
   writeError: (message: string) => unknown = (message) => process.stderr.write(message),
   writeOutput: (message: string) => unknown = (message) => process.stdout.write(message),
 ): Promise<void> {
-  writeError(`VIBE_NIGHTLY_INFRA_FAILURE ${reason}\n`);
   try {
     await reporter.reportInfrastructure({ reason, occurredAt: new Date().toISOString() });
     writeOutput("VIBE_NIGHTLY_SLACK_POSTED\n");
   } catch (error) {
     writeError(`VIBE_NIGHTLY_SLACK_FAILURE ${errorReason(error)}\n`);
+  } finally {
+    writeError(`VIBE_NIGHTLY_INFRA_FAILURE ${reason}\n`);
   }
 }
 

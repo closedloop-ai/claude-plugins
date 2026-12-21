@@ -51,8 +51,9 @@ export function reviewClientFixture(worktree, { threadId = "thread-1", finalBody
         case "thread/read": return { thread: { id: threadId, cwd: worktree, turns: [], status: { type: "idle" } } };
         case "turn/start": return { turn: { id: turnId } };
         case "turn/steer": {
-          const [fields, marker] = params.input[0].text.split("\nLast line: ");
-          const result = { ...JSON.parse(fields.slice("Use these fields: ".length)), observedToolCalls: [], findings: [] };
+          const [prefix, marker] = params.input[0].text.split("Last line: ");
+          const fields = prefix ? JSON.parse(prefix.slice("Use these fields: ".length)) : {};
+          const result = { ...fields, observedToolCalls: [], findings: [] };
           const final = { type: "agentMessage", phase: "final_answer",
             text: finalBody(result) + markerSeparator + marker };
           items.push(final);

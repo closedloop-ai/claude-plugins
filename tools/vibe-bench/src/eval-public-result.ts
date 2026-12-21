@@ -185,7 +185,9 @@ export function readPublicSourceResults(store: string, baseline: EvalBaselineArt
   }
   const found = new Map<string, LocalEvalResult>();
   for (const name of readdirSync(store)) {
-    if (!/^eval-\d{4}-\d{2}-\d{2}T.*\.json$/.test(name)) continue;
+    const local = /^eval-\d{4}-\d{2}-\d{2}T.*\.json$/.test(name);
+    const cloud = /^eval-cloud-\d{4}-\d{2}-\d{2}-[a-f0-9]{12}-(?:run-1|retry-[12]-(?:claude|codex))(?:-[a-f0-9-]{36})?\.json$/.test(name);
+    if (!local && !cloud) continue;
     let result: LocalEvalResult;
     try { result = JSON.parse(readFileSync(join(store, name), "utf8")) as LocalEvalResult; }
     catch { continue; }

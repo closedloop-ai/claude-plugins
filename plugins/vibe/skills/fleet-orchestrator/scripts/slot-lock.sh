@@ -164,6 +164,53 @@ waiters() {
   return 0
 }
 
+# Yield to a live critical waiter only for slots within its requested capacity.
+critical_precedes() {
+  local mark pid count started scope since cadence label
+  if [ -n "$wait_dir" ] && [ -f "$wait_dir/critical" ]; then return 1; fi
+  for mark in "$lock_root"/heavy-*.wait/critical; do
+    [ -f "$mark" ] && read_waiter "${mark%/critical}/queue" && [ "$1" -le "$count" ] && return 0
+  done
+  return 1
+}
+
+# This observation uses the same cap and admission fences as a regular heavy lane.
+# It never creates a lock or treats incomplete holder metadata as a free slot.
+if [ "${1:-}" = "--capacity" ]; then
+  shift
+  [ "$#" -le 1 ] || usage
+  slots=${1:-$(host_heavy_slots || observed_heavy_slots)}
+  [[ "$slots" =~ ^[1-9][0-9]*$ ]] || usage
+  wait_dir=
+  capacity() {
+    local n candidate pid born actual free=0 unknown=0
+    if [ -e "$lock_root" ] && { [ ! -r "$lock_root" ] || [ ! -x "$lock_root" ]; }; then
+      echo unknown; return
+    fi
+    if [ -d "$lock_root/heavy-capture.fence" ]; then
+      if [ -s "$lock_root/heavy-capture.fence/pid" ]; then echo unavailable; else echo unknown; fi
+      return
+    fi
+    for n in $(seq 1 "$slots"); do
+      critical_precedes "$n" && continue
+      candidate="$lock_root/heavy-$n.lock"
+      if [ ! -e "$candidate" ]; then free=1; continue; fi
+      if ! IFS= read -r pid <"$candidate/pid" || ! IFS= read -r born <"$candidate/process-start" ||
+         ! [[ "$pid" =~ ^[1-9][0-9]*$ ]] || [ -z "$born" ]; then
+        unknown=1; continue
+      fi
+      actual=$(start_of "$pid")
+      if [ -z "$actual" ] || [ "$actual" != "$born" ]; then unknown=1; fi
+    done
+    if [ -d "$lock_root/heavy-capture.fence" ]; then echo unknown
+    elif [ "$free" = 1 ]; then echo available
+    elif [ "$unknown" = 1 ]; then echo unknown
+    else echo unavailable; fi
+  }
+  capacity
+  exit
+fi
+
 if [ "${1:-}" = "--status" ]; then
   case $# in
     1) printf 'heavy: %s\nmedium: %s\n' "$(holders heavy)" "$(holders medium)" ;;
@@ -269,16 +316,6 @@ heavy_wait_busy() {
 # Ordinary lanes check again after taking their slot so concurrent arrivals cannot cross the fence.
 prune_dead_holder() {
   if [ -f "$1/pid" ] && ! kill -0 "$(cat "$1/pid")" 2>/dev/null; then rm -rf "$1"; fi
-}
-
-# Yield to a live critical waiter only for slots within its requested capacity.
-critical_precedes() {
-  local mark pid count started scope since cadence label
-  if [ -n "$wait_dir" ] && [ -f "$wait_dir/critical" ]; then return 1; fi
-  for mark in "$lock_root"/heavy-*.wait/critical; do
-    [ -f "$mark" ] && read_waiter "${mark%/critical}/queue" && [ "$1" -le "$count" ] && return 0
-  done
-  return 1
 }
 
 clear_waiter() {

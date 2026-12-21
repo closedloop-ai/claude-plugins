@@ -81,11 +81,12 @@ const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const slugPattern = workItem;
 const requirementsPattern = () => new RegExp(`^${requirementsKey()}$`);
 
-/** The board's open units (closed ones are finished), its writer rows, and every unit name already used. */
+/** The board's scope, writer rows, open units and every unit name already used. */
 export function readBoard(orchDir) {
   const file = path.join(resolveWorkDir(orchDir).dir, "board.json");
   const board = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-  return { units: openUnits(board.units ?? {}), writers: board.writers ?? {}, names: Object.keys(board.units ?? {}) };
+  return { units: openUnits(board.units ?? {}), writers: board.writers ?? {}, names: Object.keys(board.units ?? {}),
+    ...(board.scope ? { scope: board.scope } : {}) };
 }
 
 /** `base`, or `base#2`, `base#3`, ... when a closed unit already has the name. */

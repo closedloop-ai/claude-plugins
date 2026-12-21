@@ -22,8 +22,8 @@
 // every member is expected IN_PROGRESS, and one at IN_REVIEW or DONE prints
 // `UNIT-UNREVIEWED <slug> <status>`; move it back.
 //
-// `--at report` with FLEET_TRIM_STATUS_AUDIT=1 (off by default) prints
-// `status audit: skipped at report` and exits 0 without reading the snapshot, so the
+// `--at report` with FLEET_TRIM_STATUS_AUDIT=1 (off by default) still prints progress.
+// It skips the child audit without reading the audit snapshot, so the
 // audit runs at assignments and merges only. Without the variable, or at any other
 // point, it audits as before.
 //
@@ -58,14 +58,19 @@
 // It also prints SEQUENCING-UNRESOLVED or SEQUENCING-BLOCKS-MISSING when a
 // sourced human sequencing ruling cannot be resolved or lacks its graph edge.
 
+import { trackerArtifacts } from "../../../lib/vibe/scripts/tracker-artifacts.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import path from "node:path";
 import { parseArgs } from "node:util";
 import { ticketProblems } from "../../handoff/scripts/executed-check.mjs";
-import { rulingNamesScope, sequencingRequirements } from "../../handoff/scripts/rulings-check.mjs";
+import { readOperatorRuling, rulingNamesScope, sequencingRequirements } from "../../handoff/scripts/rulings-check.mjs";
 import { readBoard } from "./ticket-units.mjs";
+import { commitCheckpoint, progressReport } from "./progress-report.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+const { writeAtomic } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
 
 const { resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 const { unitReviewProblem } = await vibeCore("lib/handoff/scripts/unit-review-record.mjs");
@@ -191,6 +196,202 @@ function snapshotChildren(snapshot) {
     .flatMap((prd) => (Array.isArray(prd?.children) ? prd.children : []).map((child) => ({ child, prdSlug: prd?.slug })));
 }
 
+/** Pair repository and immutable tracker identity before checking scope or staffing. */
+export const ticketKey = ({ repo, id }) => `${repo.toLowerCase()}#${id}`;
+const repository = name => typeof name === "string" && /^[\w.-]+\/[\w.-]+$/.test(name);
+const identity = value => typeof value === "string" && /^[\w.-]+$/.test(value);
+const SCOPE_CACHE = "program-tracker-snapshot.json";
+
+export function programScope(input) {
+  const { namespace, operatorId, repositories, tickets, roots, zone = "America/Chicago" } = input ?? {};
+  if (!identity(namespace) || !identity(operatorId) || !Array.isArray(repositories) || !repositories.length
+    || !repositories.every(repository) || !Array.isArray(tickets) || !tickets.every(identity)
+    || !Array.isArray(roots) || !roots.every(identity) || (!roots.length && !tickets.length)) {
+    throw new Error("Usage: program scope needs namespace, operatorId, repositories, and ticket or requirements roots");
+  }
+  new Intl.DateTimeFormat("en", { timeZone: zone });
+  const sorted = values => [...new Set(values)].sort();
+  return { namespace, operatorId, repositories: sorted(repositories.map(repo => repo.toLowerCase())),
+    tickets: sorted(tickets), roots: sorted(roots), zone };
+}
+
+/** Use the same history and checkpoint for worker passes and reports of this exact scope. */
+export function progressFiles(dir, scope) {
+  const version = createHash("sha256").update(JSON.stringify(programScope(scope))).digest("hex");
+  return {
+    snapshotFile: path.join(dir, `progress-snapshots-${version}.json`),
+    checkpointFile: path.join(dir, `progress-checkpoint-${version}.json`),
+  };
+}
+
+/** Read every page, including an explicit end, before trusting any membership or blocker. */
+async function readPages(read, id) {
+  const result = [];
+  let offset = 0;
+  let total;
+  let cursorPaged = false;
+  for (;;) {
+    const page = await read(id, offset);
+    if (offset === 0 && Array.isArray(page)) return page;
+    if ((offset === 0 || cursorPaged) && Array.isArray(page?.items) && Object.hasOwn(page, "nextCursor")) {
+      result.push(...page.items);
+      if (page.nextCursor === null) return result;
+      const next = Number(page.nextCursor);
+      if (!page.items.length || !Number.isSafeInteger(next) || next <= offset) {
+        throw new Error(`inconsistent tracker cursor for ${id} at ${offset}`);
+      }
+      cursorPaged = true;
+      offset = next;
+      continue;
+    }
+    if (cursorPaged || !Array.isArray(page?.items) || typeof page.hasMore !== "boolean" || page.offset !== offset
+      || !Number.isSafeInteger(page.total) || page.total < 0 || (total !== undefined && total !== page.total)) {
+      throw new Error(`incomplete tracker page for ${id} at ${offset}`);
+    }
+    total = page.total;
+    result.push(...page.items);
+    if (!page.hasMore && result.length === total) return result;
+    if (!page.hasMore || !page.items.length || page.nextOffset !== offset + page.items.length || result.length >= total) {
+      throw new Error(`inconsistent tracker pagination for ${id} at ${offset}`);
+    }
+    offset = page.nextOffset;
+  }
+}
+
+/** The same adapter shape serves live reads and deterministic public-command fixtures. */
+export function trackerFixture(file) {
+  const data = readStatusSnapshot(file);
+  const page = (rows, id, offset) => Array.isArray(rows?.[id]) ? rows[id] : rows?.[id]?.[offset];
+  return {
+    ticket: async id => data?.documents?.[id],
+    childrenPage: async (id, offset) => page(data?.children, id, offset),
+    blockersPage: async (id, offset) => page(data?.blockers, id, offset),
+  };
+}
+
+async function collectProgramTickets(scope, reader) {
+  const documents = new Map();
+  const document = async key => {
+    if (!documents.has(key)) {
+      const value = await reader.ticket(key);
+      if (!identity(value?.id) || !identity(value.slug) || (value.id !== key && value.slug !== key)) {
+        throw new Error(`could not read tracker identity ${key}`);
+      }
+      documents.set(value.id, value);
+      documents.set(value.slug, value);
+    }
+    return documents.get(key);
+  };
+  const queue = [...scope.roots];
+  const seen = new Set();
+  const issues = new Map();
+  for (const key of scope.tickets) {
+    const row = await document(key);
+    issues.set(row.id, row);
+  }
+  for (const key of queue) {
+    const root = await document(key);
+    if (seen.has(root.id)) continue;
+    seen.add(root.id);
+    for (const edge of await readPages(reader.childrenPage, root.id)) {
+      const target = edge.target?.id ?? edge.targetId;
+      if (edge.linkType !== "PRODUCES" || (edge.source?.id ?? edge.sourceId) !== root.id || !identity(target)) {
+        throw new Error(`invalid tracker lineage from ${root.slug}`);
+      }
+      if (edge.target?.type && edge.target.type !== "DOCUMENT") continue;
+      const child = await document(target);
+      if (["FEATURE", "ISSUE", "TICKET"].includes(edge.target?.subtype ?? child.type)) issues.set(child.id, child);
+      // An issue may produce an intermediate plan with further delivery issues.
+      queue.push(child.id);
+    }
+  }
+  const tickets = [];
+  for (const row of issues.values()) {
+    const repos = row.repositorySnapshot?.repositories?.map(entry => entry.fullName ?? entry.name)
+      ?? row.repositories ?? (row.repo ? [row.repo] : null);
+    if (!Array.isArray(repos) || !repos.length || !repos.every(repository) || !identity(row.status)
+      || !Object.hasOwn(row, "assigneeId")) throw new Error(`incomplete scoped ticket ${row.slug}`);
+    const scoped = [...new Set(repos.map(repo => repo.toLowerCase()))].filter(repo => scope.repositories.includes(repo));
+    if (!scoped.length) continue;
+    let blocked = false;
+    if (!FINISHED.has(row.status)) {
+      for (const edge of await readPages(reader.blockersPage, row.id)) {
+        const source = edge.source?.id ?? edge.sourceId;
+        if (edge.linkType !== "BLOCKS" || (edge.target?.id ?? edge.targetId) !== row.id || !identity(source)) {
+          throw new Error(`invalid incoming blocker for ${row.slug}`);
+        }
+        const blocker = await document(source);
+        if (!identity(blocker.status)) throw new Error(`missing blocker status for ${blocker.slug}`);
+        if (!FINISHED.has(blocker.status)) blocked = true;
+      }
+    }
+    for (const repo of scoped) tickets.push({ id: row.id, slug: row.slug, status: row.status, repo,
+      assigneeId: row.assigneeId, blocked });
+  }
+  return tickets;
+}
+
+/** Refresh from the tracker on each pass. Failed reads may display a cache as historical evidence. */
+export async function refreshProgramQueue(dir, board, { reader, now = Date.now() } = {}) {
+  if (!board.scope) return { diagnostics: ["TRACKER-SCOPE-UNCONFIGURED"], tickets: [] };
+  const scope = programScope(board.scope);
+  const file = path.join(dir, SCOPE_CACHE);
+  const scopeVersion = JSON.stringify(scope);
+  let tickets;
+  try {
+    tickets = await collectProgramTickets(scope, reader ?? trackerArtifacts(dir, board.trackerProvider ? { binding: board.trackerProvider } : undefined));
+    writeAtomic(file, { scopeVersion, observedAt: new Date(now).toISOString(), tickets });
+  } catch (error) {
+    const diagnostics = [`TRACKER-READ-FAILED ${String(error.message).replace(/[\r\n]+/g, " ")}`];
+    try {
+      const cached = readStatusSnapshot(file);
+      if (cached?.scopeVersion === scopeVersion) diagnostics.push(`TRACKER-CACHED ${cached.observedAt}: ${cached.tickets.length} repository entries`);
+    } catch { diagnostics.push("TRACKER-CACHED unreadable"); }
+    return { diagnostics, tickets: [], complete: false };
+  }
+  return classifyProgramQueue(tickets, board, scope, scopeVersion);
+}
+
+/** Use the worker check's last successful tracker read for the current scope only. */
+export function readProgramQueueSnapshot(dir, board) {
+  if (!board.scope) return null;
+  const scope = programScope(board.scope);
+  const scopeVersion = JSON.stringify(scope);
+  const saved = readStatusSnapshot(path.join(dir, SCOPE_CACHE));
+  if (saved?.scopeVersion !== scopeVersion || !Array.isArray(saved.tickets) || !Number.isFinite(Date.parse(saved.observedAt))
+    || !saved.tickets.every(row => identity(row?.id) && identity(row.slug) && identity(row.status)
+      && scope.repositories.includes(row.repo) && Object.hasOwn(row, "assigneeId") && typeof row.blocked === "boolean")) return null;
+  return { ...classifyProgramQueue(saved.tickets, board, scope, scopeVersion), observedAt: saved.observedAt };
+}
+
+function classifyProgramQueue(tickets, board, scope, scopeVersion) {
+  const diagnostics = [];
+  const ranks = new Map((board.priority?.order ?? []).map((rank, index) => [rank, index]));
+  return { complete: true, scopeVersion, diagnostics, tickets: tickets.map(ticket => {
+    const key = ticketKey(ticket);
+    const category = board.priority?.baseline?.includes(key) ? "assigned-existing" : board.categories?.[key]?.category;
+    const decisions = board.eligibility?.[key] ?? {};
+    for (const [pair, decision] of Object.entries(decisions)) {
+      if (!eligibilityRuling(decision, ticket, board.rulings)) diagnostics.push(`TRACKER-RULING-UNVERIFIED ${ticket.repo} ${ticket.slug} ${pair}`);
+    }
+    return { ...ticket, rank: ranks.get(category), assigned: ticket.assigneeId === scope.operatorId,
+      excluded: decisions.scope?.action === "exclude" && eligibilityRuling(decisions.scope, ticket, board.rulings),
+      startable: !FINISHED.has(ticket.status) && !ticket.blocked
+        && !(decisions.hold?.action === "hold" && eligibilityRuling(decisions.hold, ticket, board.rulings)) };
+  }).sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.repo.localeCompare(b.repo) || a.slug.localeCompare(b.slug)) };
+}
+
+/** An explicit action must be supported by the exact current operator quote. */
+export function eligibilityRuling(decision, ticket, rulings) {
+  if (!decision?.citation || !(rulings ?? "").split(/\r?\n/).includes(decision.citation)) return false;
+  const { ruling } = readOperatorRuling(decision.citation);
+  if (!ruling || !rulingNamesScope(ruling.quote, [ticket.slug], { exact: true })) return false;
+  const actions = { hold: "(?:hold|park|pause)", release: "(?:release|resume|unhold|do not hold)", exclude: "exclude", include: "(?:include|reinstate)" };
+  const slug = ticket.slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return Boolean(actions[decision.action] && new RegExp(
+    `^(?:please\\s+)?${actions[decision.action]}\\s+${slug}(?![A-Za-z0-9-]|\\.[A-Za-z0-9])`, "i").test(ruling.quote.trim()));
+}
+
 /** Admission uses current tracker status and can recognize any open linked delivery. */
 export function assignmentStatusProblems(snapshot, tickets) {
   const children = snapshotChildren(snapshot);
@@ -263,16 +464,31 @@ function sequencingFindings(snapshot) {
   ];
 }
 
-function main(argv) {
+async function main(argv) {
   const { values } = parseArgs({ args: argv, options: { snapshot: { type: "string" }, at: { type: "string" }, board: { type: "string" } } });
   if (!values.snapshot) {
     throw new Error("Usage: status-audit.mjs --snapshot <snapshot.json> [--at assignment|merge|report]");
   }
-  if (skipsAudit(values.at)) {
-    process.stdout.write("status audit: skipped at report\n");
-    return 0;
-  }
-  const board = values.board ? readBoard(resolveWorkDir(values.board).dir) : { units: {}, writers: {} };
+  const skipped = skipsAudit(values.at);
+  const dir = values.board ? resolveWorkDir(values.board).dir : null;
+  const board = dir ? readBoard(dir) : { units: {}, writers: {} };
+  const report = values.at === AuditPoint.Report;
+  const files = report && board.scope ? progressFiles(dir, board.scope) : null;
+  const progress = files ? progressReport({ ...files, now: Date.now(), timeZone: programScope(board.scope).zone }) : null;
+  const output = [];
+  if (report) output.push(progress?.line ?? "Progress unavailable: program scope is required (pass --board)");
+  if (skipped) output.push("status audit: skipped at report");
+  else output.push(...auditLines(values, board));
+  // The checkpoint covers an emitted report, including one with an unavailable progress line.
+  await new Promise((resolve, reject) => {
+    process.stdout.write(output.join("\n") + "\n", error => error ? reject(error) : resolve());
+  });
+  if (files) commitCheckpoint(files.checkpointFile, progress.candidate);
+  return 0;
+}
+
+function auditLines(values, board) {
+  const output = [];
   const reviewProblem = values.board ? (name, unit) => unitReviewProblem(values.board, name, unit) : () => null;
   const snapshot = readStatusSnapshot(values.snapshot);
   if (!snapshot) throw new Error("The tracker status snapshot is missing");
@@ -292,18 +508,18 @@ function main(argv) {
     "SEQUENCING-UNRESOLVED": (finding) => `SEQUENCING-UNRESOLVED ${finding.reference}: cannot resolve the recorded ruling "${finding.ruling.slice(0, 160)}" to ticket dependencies`,
     "SEQUENCING-BLOCKS-MISSING": (finding) => `SEQUENCING-BLOCKS-MISSING ${finding.blocker} blocks ${finding.blocked}: the recorded sequencing ruling has no matching BLOCKS link`,
   };
-  for (const finding of findings) process.stdout.write(`${lines[finding.kind](finding)}\n`);
-  for (const entry of outOfScope) process.stdout.write(`OUT-OF-SCOPE ${entry.slug}: ${entry.reason}\n`);
+  for (const finding of findings) output.push(lines[finding.kind](finding));
+  for (const entry of outOfScope) output.push(`OUT-OF-SCOPE ${entry.slug}: ${entry.reason}`);
   const count = (kind) => findings.filter((finding) => finding.kind === kind).length;
-  process.stdout.write(`status audit: ${children} children, ${count("MISMATCH")} mismatched, ${count("UNOWNED")} unowned, ${count("UNREAD") + count("UNCHECKED") + count("UNREAD-MEMBER") + count("UNIT-PR-UNREAD") + count("UNIT-UNREVIEWED")} unchecked, ${count("UNSCOPED")} unscoped, ${count("PLAN-OPEN")} open plans, ${count("ABSORBED-OPEN")} absorbed open\n`);
+  output.push(`status audit: ${children} children, ${count("MISMATCH")} mismatched, ${count("UNOWNED")} unowned, ${count("UNREAD") + count("UNCHECKED") + count("UNREAD-MEMBER") + count("UNIT-PR-UNREAD") + count("UNIT-UNREVIEWED")} unchecked, ${count("UNSCOPED")} unscoped, ${count("PLAN-OPEN")} open plans, ${count("ABSORBED-OPEN")} absorbed open`);
   if (findings.length) policyAdvisory({ code: "TICKET_STATUS_UNVERIFIED", found: findings.map(({ kind, slug }) => `${kind} ${slug}`).join(", "),
     suggest: "check the reported ticket status and evidence against the merged work" });
-  return 0;
+  return output;
 }
 
 if (isEntryPoint(import.meta.url)) {
   try {
-    process.exitCode = main(process.argv.slice(2));
+    process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
     process.exitCode = failScript(error, 2);
   }
