@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -248,6 +248,9 @@ test("a source definition missing from the installed provider stops the whole te
   const genericRoot = copyVibe(path.join(input.orchDir, "generic-install"));
   const dist = "skills/vibe/scripts/dist";
   cpSync(new URL(`../../../${dist}/`, import.meta.url), path.join(genericRoot, dist), { recursive: true });
+  const modelPolicy = "evals/codex/model-policy.json";
+  mkdirSync(path.dirname(path.join(genericRoot, modelPolicy)), { recursive: true });
+  cpSync(new URL(`../../../${modelPolicy}`, import.meta.url), path.join(genericRoot, modelPolicy));
   const generic = await import(pathToFileURL(path.join(genericRoot, "lib/handoff/scripts/codex-review-runtime.mjs")).href);
   const genericTeam = await generic.runManagedReviewTeam({ ...input, base: "HEAD" }, options);
   assert.ok(genericTeam.members.every(member => member.status === "not-run" &&

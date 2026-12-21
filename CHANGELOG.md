@@ -13,6 +13,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.216 has the
 - Check every reviewer definition before launching the team and point a mismatched launcher to the bound provider's edition.
 - Record incomplete passes and keep retries attached to the selected pass, even after a newer attempt is recorded.
 - Compare complete assertions and their fixture sources across diff hunks, and explain which sources the merge guard reads.
+- Include the shipped model policy in the simulated Generic installation used by reviewer tests.
 
 ### vibe v1.1.213
 
