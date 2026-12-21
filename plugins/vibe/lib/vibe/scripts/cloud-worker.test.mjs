@@ -1817,7 +1817,7 @@ test('C7: a removal sweep that cannot read its ledger never stops the run', asyn
   const outcome = await sweepRemovals({ home, remote: routineService().remote, worktree, executor: NO_EXECUTOR, stderr: (line) => lines.push(line) });
   assert.deepEqual(outcome, { proved: [], pending: 0 });
   assert.equal(lines.length, 1);
-  assert.match(lines[0], /^CLOUD_ROUTINE_REMOVAL_PENDING: 0 .* is not a vibe\.cloud-routines\/1 ledger$/);
+  assert.match(lines[0], /^CLOUD_ROUTINE_REMOVAL_PENDING: 0 .* is not a vibe\.cloud-routines\/2 ledger$/);
   assert.equal(JSON.parse(readFileSync(ledgerPath(home), 'utf8')).schema, 'something-else/9', 'an unknown ledger is never overwritten');
 });
 

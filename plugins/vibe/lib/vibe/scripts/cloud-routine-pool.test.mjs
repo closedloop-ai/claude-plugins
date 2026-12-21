@@ -8,6 +8,7 @@ import * as routines from "./cloud-routines.mjs";
 import * as environmentConfig from "./cloud-environment.mjs";
 import { findRun, recoverValidationReservation, releaseValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
 import { retryValidationLaunch } from "./cloud-worker.mjs";
+import { release, tryAcquire } from "./e2e-lock.mjs";
 
 const identity = { accountUuid: "8df1cce1-cdf0-4055-a4a3-6bf28f9ba361", email: "operator@example.invalid" };
 const environment = { id: "env_Test" };
@@ -265,6 +266,40 @@ test("a validate sweep proves and hands an abandoned slot to the Chrome executor
   assert.deepEqual(handed.map(({ id }) => id), [abandoned.routineId]);
   assert.deepEqual(swept, { pending: 0, proved: [abandoned.routineId] });
   assert.equal(routines.readLedger(f.home).standing.id, standing.routineId);
+});
+
+test("a waiting sweep takes its ledger turn before a later validation", async (t) => {
+  const f = await fixture(t);
+  const abandoned = await f.start("abandoned");
+  await routines.markRun(f.home, abandoned.runId, "abandoned", 1000, abandoned.routineId);
+
+  const order = [];
+  const lock = routines.routineLockDir(f.home);
+  const owner = { pid: process.pid, token: "earlier-ledger-owner" };
+  assert.equal(tryAcquire(lock, owner).acquired, true);
+  t.after(() => release(lock, owner));
+  const sweep = routines.sweepRemovals({ home: f.home, pool: f.pool, environment,
+    account: () => identity.accountUuid, remote: f.remote, stderr: () => {},
+    executor(entries) {
+      order.push("sweep");
+      for (const { id } of entries) f.remoteRoutines.delete(id);
+    },
+  });
+  // Let the sweep contend for the occupied lock before releasing it. Start the late
+  // validation in the same turn, while the earlier sweep is waiting to retry.
+  await Promise.resolve();
+  release(lock, owner);
+  const validation = f.start("later-validation", {
+    remote(action, input) {
+      if (action === "create") order.push("validation");
+      return f.remote(action, input);
+    },
+  });
+  const overtook = routines.readLedger(f.home).launchClaims.length > 0;
+  const [swept] = await Promise.all([sweep, validation]);
+  assert.equal(overtook, false, "a late validation overtook a waiting sweep for the ledger");
+  assert.deepEqual(order, ["sweep", "validation"]);
+  assert.deepEqual(swept, { pending: 0, proved: [abandoned.routineId] });
 });
 
 test("a waiting sweep frees slots while two validations write the ledger and retry", async (t) => {
