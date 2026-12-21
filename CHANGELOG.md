@@ -4,6 +4,15 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.218
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.218 is about 0 words shorter than v1.1.214. The count excludes the generated edition.
+
+#### Fixed
+
+- Keep Claude writer turns queued when a dispatcher releases its control lock during inspection.
+- Stabilize fleet subprocess tests by waiting for Claude fixture events and consuming the remote knowledge stream.
+
 ### vibe v1.1.214
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.214 is about 11 words shorter than v1.1.213. The count excludes the generated edition.

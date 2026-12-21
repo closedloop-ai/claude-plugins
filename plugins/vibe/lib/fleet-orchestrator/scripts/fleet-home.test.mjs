@@ -149,6 +149,18 @@ test('fleet.sh in a home keeps local sessions and remote session markers in the 
   assert.ok(existsSync(path.join(home, 'programs', 'iss-1', 'sessions', 'w2.remote.json')));
 });
 
+test('a remote turn consumes a program-knowledge payload larger than a pipe buffer', t => {
+  const { root, home, prompt, fleet } = remoteHomeFixture(t, PLUGIN_ROOT);
+  const knowledge = 'Fictional experiment notes.\n'.repeat(40_000);
+  writeFileSync(path.join(home, 'programs', 'iss-1', 'experiments.md'), knowledge);
+
+  const remote = fleet('remote', 'session', 'turn', 'aster', '--prompt-file', prompt);
+  assert.equal(remote.status, 0, remote.stderr);
+  const copied = readFileSync(path.join(root, 'remote', 'programs', 'iss-1', 'experiments.md'), 'utf8');
+  assert.equal(copied.length, knowledge.length);
+  assert.ok(copied === knowledge, 'the remote fixture consumed the complete payload');
+});
+
 test('migrate turns a flat work dir into a home in place and repoints links beside it', (t) => {
   const root = tempRoot(t);
   const flat = path.join(root, 'orch');

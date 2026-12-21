@@ -233,7 +233,7 @@ async function runProcess(stateDir, name, state, batch, bin, program) {
 }
 
 /** The detached runner: deliver the queue until it is empty or the writer is ended, then give up the lock. */
-export async function runQueue(stateDir, name, { bin = claudeBin(), program = path.dirname(stateDir) } = {}) {
+export async function runQueue(stateDir, name, { bin = claudeBin(), program = path.dirname(stateDir), controlOptions } = {}) {
   if (!acquireRunner(stateDir, name, program)) return 0;
   try {
     for (;;) {
@@ -246,7 +246,7 @@ export async function runQueue(stateDir, name, { bin = claudeBin(), program = pa
           if (prior && pendingRecordedProcess(prior)) throw new Error('the prior Claude process is still active');
           const batch = takeInbox(stateDir, name);
           return batch.length ? { exit: runProcess(stateDir, name, state, batch, bin, program) } : null;
-        });
+        }, controlOptions);
       } catch (error) {
         if (!error.message.startsWith('session control busy:')) throw error;
         if (loadState(stateDir, name)?.ended) return 0;
