@@ -201,7 +201,7 @@ test("the merge hook issues an override code only for the ordinary expectation r
   writeFileSync(gh, `#!${process.execPath}
 const [command, action] = process.argv.slice(2);
 if (command === "api" && action === "user") console.log("owner");
-else if (command === "pr" && action === "view") console.log(${JSON.stringify(pr)});
+else if (command === "pr" && action === "view") console.log(${JSON.stringify(JSON.stringify(pr))});
 else process.exitCode = 1;
 `, { mode: 0o755 });
 
@@ -215,7 +215,8 @@ else process.exitCode = 1;
       input: JSON.stringify(payload), encoding: "utf8", env: { ...chat.env, MERGE_GUARD_GH: gh },
     });
     assert.equal(result.status, 0, result.stderr);
-    return result.stdout ? JSON.parse(result.stdout).hookSpecificOutput : undefined;
+    assert.ok(result.stdout, result.stderr || "the hook did not emit a result");
+    return JSON.parse(result.stdout).hookSpecificOutput;
   };
 
   const repair = run({ state: "unprobed", name: "paper-provider" });

@@ -11,7 +11,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.214 is abou
 #### Fixed
 
 - Honor exact finding rejections and approvals for rules still blocking handoff while preserving phase-specific inventory reuse. Credit attested Desktop specs and their selected support changes under a targeted-tests ruling.
-- Keep handoff procedure out of pull request bodies. On GitHub and Bitbucket, check expectation sources against the verified destination and publication commits, and ignore edits limited to assertion diagnostics. At merge, report provider errors with their repair steps and reserve fetch advice for missing commits.
+- Keep handoff procedure out of pull request bodies. On GitHub and Bitbucket, check expectation sources against the verified destination and publication commits, and ignore edits limited to assertion diagnostics. When a merge refusal requires provider repair, give the repair steps and omit the override code. Reserve fetch advice for missing commits.
 - Retry known flaky base plays for matching pixels and record accepted base flakes per story. Keep pixel changes observed in passing pairs blocked and limit global token and theme inputs to the Storybook build's layout and imports.
 
 ### vibe v1.1.213
