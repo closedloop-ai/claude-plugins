@@ -12,7 +12,8 @@ import { recordUsageReading } from '../../codex-fleet-monitor/scripts/usage-stat
 import { PROVIDER_ROOT } from '../../vibe/scripts/test-fixtures.mjs';
 import { parseClaudeCli, providerReadTools, runClaude } from './claude-session.mjs';
 import { parseCli as parseCodexCli, run as runCodex } from './codex-session.mjs';
-import { runnerState } from '../../../lib/codex-fleet-monitor/scripts/claude-turns.mjs';
+import { processInfo } from '../../vibe/scripts/session-processes.mjs';
+import { activeClaudeProcess, runnerState } from '../../../lib/codex-fleet-monitor/scripts/claude-turns.mjs';
 import { endClient, linkedVibeWorktreeFixture } from './codex-session-test-support.mjs';
 
 const SCRIPTS = fileURLToPath(new URL('.', import.meta.url));
@@ -40,9 +41,15 @@ process.stdin.on('end', () => {
     process.exit(0);
   };
   const gate = process.env.FAKE_CLAUDE_GATE;
-  const watcher = fs.watch(require('node:path').dirname(gate), () => release());
+  const parent = require('node:path').dirname(gate);
+  // Record child completion independently of the runner. Its lock can outlive it.
+  process.once('exit', () => {
+    if (fs.existsSync(parent)) fs.writeFileSync(gate + '.' + process.pid + '.released', '');
+  });
+  process.once('SIGTERM', () => process.exit(143));
+  const watcher = fs.watch(parent, () => release());
   function release() {
-    if (!fs.existsSync(gate)) return;
+    if (!fs.existsSync(gate) && fs.existsSync(parent)) return;
     watcher.close();
     finish();
   }
@@ -56,12 +63,16 @@ function waitForFixture(directory, ready, description) {
   return new Promise((resolve, reject) => {
     let watcher;
     let watched;
+    let settled = false;
     const done = (error) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(deadline);
       watcher?.close();
       if (error) reject(error); else resolve();
     };
     const check = () => {
+      if (settled) return;
       try {
         let parent = directory;
         while (!existsSync(parent)) parent = dirname(parent);
@@ -109,17 +120,19 @@ function claudeFixture(t, config) {
   const waitForCalls = count => waitForFixture(f.root, () => claudeCalls().length === count, count + ' Claude calls');
   t.after(async () => {
     writeFileSync(gate, '');
-    try {
-      for (const stateDir of [join(f.orch, 'sessions'), join(f.root, 'remote', 'sessions')]) {
-        if (!existsSync(stateDir)) continue;
-        for (const entry of readdirSync(stateDir).filter(name => name.endsWith('.claude'))) {
-          const name = entry.slice(0, -'.claude'.length);
-          await waitForFixture(join(stateDir, entry), () => !['live', 'unknown'].includes(runnerState(stateDir, name).status), name + ' runner release');
-        }
-      }
-    } finally {
-      rmSync(f.root, { recursive: true, force: true });
-    }
+    const runners = [join(f.orch, 'sessions'), join(f.root, 'remote', 'sessions')]
+      .flatMap(stateDir => existsSync(stateDir) ? readdirSync(stateDir)
+        .filter(entry => entry.endsWith('.claude'))
+        .map(entry => ({ stateDir, entry, name: entry.slice(0, -'.claude'.length) })) : []);
+    await Promise.all(runners.map(({ stateDir, entry, name }) =>
+      waitForFixture(join(stateDir, entry), () => !['live', 'unknown'].includes(runnerState(stateDir, name).status), name + ' runner release')));
+    const children = new Set([
+      ...claudeCalls().map(call => call.pid),
+      ...runners.map(({ stateDir, name }) => activeClaudeProcess(stateDir, name)?.pid).filter(Boolean),
+    ]);
+    await Promise.all([...children].map(pid => waitForFixture(f.root,
+      () => existsSync(gate + '.' + pid + '.released') || !processInfo(pid), 'Claude child release')));
+    rmSync(f.root, { recursive: true, force: true });
   });
   Object.assign(f, { worktree, gate, run, brief, claudeCalls, waitForCalls, env });
   return f;
@@ -294,24 +307,28 @@ test('a Claude runner delivers a queued brief after the controller releases its 
   writeFileSync(f.gate, '');
 
   const worker = `
+    import assert from 'node:assert/strict';
     import { rmSync } from 'node:fs';
     import { enqueue, runQueue } from ${JSON.stringify(new URL('./claude-session.mjs', import.meta.url).href)};
     const [stateDir, name, lock] = process.argv.slice(1);
     enqueue(stateDir, name, { id: 'queued-brief', text: 'Deliver this brief.' });
+    let released = false;
     process.exitCode = await runQueue(stateDir, name, {
       controlOptions: {
         identityOf(pid) {
           if (pid === process.pid) return 'current controller';
           rmSync(lock, { recursive: true });
+          released = true;
           return null;
         },
       },
     });
+    assert.equal(released, true, 'the previous controller released its lock during inspection');
   `;
   const ran = spawnSync(process.execPath, ['--input-type=module', '-e', worker, stateDir, name, lock], {
-    env: { ...process.env, ...f.env }, encoding: 'utf8',
+    env: { ...process.env, ...f.env }, encoding: 'utf8', timeout: LONG.timeout,
   });
-  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(ran.status, 0, ran.stderr || ran.error?.message);
   assert.deepEqual(f.claudeCalls().map(call => call.input), ['Deliver this brief.']);
   assert.equal(exitRecords(stateDir, name), 1);
 });

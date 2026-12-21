@@ -163,7 +163,10 @@ function acquireRunner(stateDir, name, program) {
     try { mkdirSync(lock); } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       const { status } = runnerState(stateDir, name);
-      const unowned = status === 'none' && Date.now() - statSync(lock).mtimeMs > UNOWNED_LOCK_GRACE_MS;
+      const observed = status === 'none' ? statSync(lock, { throwIfNoEntry: false }) : null;
+      // A previous runner may have released its lock after mkdir reported contention.
+      if (status === 'none' && !observed) continue;
+      const unowned = observed && Date.now() - observed.mtimeMs > UNOWNED_LOCK_GRACE_MS;
       if (status !== 'dead' && !unowned) return false;
       rmSync(lock, { recursive: true, force: true });
       continue;
