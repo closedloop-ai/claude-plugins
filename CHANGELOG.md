@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.217 is abou
 
 #### Fixed
 
-- Preserve the submitted fleet program when a queued heavy command launches.
+- Resolve the submitted fleet program from its queued working directory, even if the current program changes before launch.
 - Surface failures before a detached payload starts, including display setup and failed prerequisites, in the fleet watcher with the run's owner, ticket, machine and reason. Retry temporary event delivery failures.
 - Report Docker VM resident memory and restart authority during memory-pressure admission, including active grants with an expiry.
 
