@@ -1407,6 +1407,47 @@ class FakeCommands implements EvalCommands {
   }
 }
 
+test("a nightly resumes after Claude finished without rerunning its saved cases", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-nightly-resume-"));
+  try {
+    const { repo, sha } = createEvalFixtureRepo(root);
+    const outputDir = join(root, "store");
+    const checkpointDir = join(outputDir, ".nightly-checkpoints", sha, "first", "run-1");
+    const input = { repo, pluginSha: sha, runRoot: join(root, "run"), outputDir,
+      claudeExecutable: "fixture-claude", codexExecutable: "fixture-codex",
+      uvExecutable: "fixture-uv", ghExecutable: "fixture-gh", statefulRunner: new FakeStatefulRunner() };
+    const reporter = { report: async () => {} };
+    const interrupted = new class extends FakeCommands {
+      override async run(...args: Parameters<FakeCommands["run"]>) {
+        if (args[0] === "fixture-uv") {
+          // The Claude fixture settles before the next event-loop iteration.
+          await nextEventLoopTurn();
+          const files = readdirSync(checkpointDir);
+          assert.equal(files.length, 1);
+          const saved = JSON.parse(readFileSync(join(checkpointDir, files[0]!), "utf8")) as LocalEvalResult;
+          assert.deepEqual(saved.runtimes.flatMap((runtime) => runtime.result?.cases.map((item) => item.id) ?? []),
+            [CASE]);
+          assert.equal(existsSync(join(input.runRoot, "run-1", "claude-temp")), true);
+          throw new Error("fixture nightly interrupted");
+        }
+        return super.run(...args);
+      }
+    }();
+    await assert.rejects(() => runT2Evals(input, interrupted, reporter), /fixture nightly interrupted/);
+    assert.equal(existsSync(join(outputDir, "eval-t2-latest.json")), false);
+
+    const resumed = new FakeCommands();
+    const finished = await runT2Evals(input, resumed, reporter);
+    assert.equal(resumed.calls.filter(({ args }) => args.includes("--eval-dir")).length, 0);
+    assert.equal(resumed.calls.filter(({ command }) => command === "fixture-uv").length, 1);
+    const completedCase = finished.result.cases.find((item) => item.id === CASE);
+    assert.equal(completedCase?.outcomes.claude?.passes, 1);
+    assert.equal(completedCase?.outcomes.codex?.passes, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 class RejectingSiblingCommands extends FakeCommands {
   constructor() { super(true); }
   override async run(command: string, args: string[], cwd: string, options: {
