@@ -39,6 +39,13 @@ export function claudeFailureClass(text: string): ClaudeFailureClass {
   return "other";
 }
 
+/** A native max-turns terminal result is a case failure, independent of provider health. */
+export function claudeRunHitTurnLimit(run: Record<string, unknown>, maxTurns: unknown): boolean {
+  if (run.passed !== false || !Number.isSafeInteger(maxTurns) || typeof run.error !== "string") return false;
+  const reached = /\bReached maximum number of turns \((\d+)\)/i.exec(run.error);
+  return !!reached && Number(reached[1]) === maxTurns;
+}
+
 /** Why one Claude eval run has no usable verdict, or null: which of the three causes, its class and its case. */
 export function claudeRunIncomplete(run: Record<string, unknown>, caseName: unknown): string | null {
   const cause = run.error != null
