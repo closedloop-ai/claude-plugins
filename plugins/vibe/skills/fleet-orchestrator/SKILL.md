@@ -183,7 +183,7 @@ Run [codex-fleet-monitor](../codex-fleet-monitor/SKILL.md) (`vibe-generic:codex-
 `scripts/board.mjs` keeps `<orchDir>/board.md`, the page every writer reads:
 
 > Provider `tickets` (block `status-sweep` of `fleet-skill.md`)
-- Record writer assignments, heads and `prs.txt` PRs. Set scope with `board.mjs <program> program-scope --text <scope JSON>`. Set `priority --order <ranks> --tickets <repo#issue IDs> --ruling-source <ruling>`. Bypasses warn and proceed. Supply `--priority-reason`.
+- Record writer assignments and heads. Add `<owner/repo> <n> <writer>` to `prs.txt`. Set scope with `board.mjs <program> program-scope --text <scope JSON>`. Set `priority --order <ranks> --tickets <repo#issue IDs> --ruling-source <ruling>`. Bypasses warn and proceed. Supply `--priority-reason`.
 - Lock operator-scoped work with `board.mjs <orchDir> writer <name> --scope-locked "<operator words>" --ruling-source <citation>` and route refused scope to the lessons destination it names.
 <!-- generic: ruling-renderers -->
 - A settled UX ruling is saved once as a reference file with its screenshots in a shared evidence location. Find every renderer of the behavior with `rg` across each open PR's diff and main, then `board.mjs <orchDir> deliver <ruling> --kind ruling --reference <file> --to <every owning writer and QA guide>`. Every QA plan for that behavior cites it; one shared component beats each PR building its own.
