@@ -11,7 +11,7 @@ scripts/fleet.sh <orchDir> local|remote session steer <name> --prompt-file <file
 scripts/fleet.sh <orchDir> local|remote session last  <name> [--count <n>]
 scripts/fleet.sh <orchDir> local|remote session end   <name> --reason stopped|merged
 scripts/fleet.sh <orchDir> local|remote session interrupt <name> --incident <id> --reason <operator-authorized-reason>
-scripts/fleet.sh <orchDir> local|remote session reload <name> [--retry]
+scripts/fleet.sh <orchDir> local|remote session reload <name> [--retry|--discard-brief]
 ```
 
 - `turn` starts/resumes one thread bound to its original worktree. New sessions require `$vibe`, a model and effort (defaults: `CODEX_MODEL`, `CODEX_EFFORT`). A new remote writer then runs `scripts/launch-check.mjs codex` on its host; exit 3 with a `LAUNCH` line means its first tool call did not finish within 60 seconds, and the line names the GUI-session hooks. The writer is started: fix the hook there, then steer it. After any remote Claude or Codex tmux launch, run `fleet.sh <orchDir> remote launch-check <%pane-id>`. They join "Fleet workers" as `<name> · <ticket>` with `threadSource: "chatgpt_hidden"`; older servers still show them. A `MODEL(...)` watcher line requires the configured model.
@@ -20,8 +20,8 @@ scripts/fleet.sh <orchDir> local|remote session reload <name> [--retry]
   Remote `last` reports the reason when the status read is unreachable and
   gives the remote read up to 25 seconds.
 - `turn` and `fresh` attach the writer's session identity and configured remote host to briefs from the same operator's fleet program.
-- On `SKILL-STALE <writer> <loaded> -> <installed>`, queue that writer's reload at its next milestone. Send `steer --prompt-file <file>` containing exactly `VIBE_SKILL_RELOAD v1` (one final newline allowed). No other instruction fits this envelope. Ordinary steers can continue while reload is pending, including during staggered updates across hosts. An idle writer's next `turn` completes the reload on the same thread, then returns the turn ID of the retained brief. If the reload needs recovery, the brief stays in writer state.
-- `reload` can start on an idle writer even before a reload turn is bound. It fences the canonical worktree in existing machine slot locks through evidence completion. Jobs register before checking that fence; admitted jobs block reload. Heavy admission waits at most 60 seconds; E2E keeps its wait budget. Receipt scans resume; `--retry` preserves nonce/text. Retained work stays durable until confirmed delivery. Thread, worktree, branch, session record and board row survive.
+- On `SKILL-STALE <writer> <loaded> -> <installed>`, send `steer --prompt-file <file>` at the next milestone with exactly `VIBE_SKILL_RELOAD v1` (optional final newline). Ordinary steers can continue. A new `turn` replaces the retained brief and returns its turn ID after reload. `reload --discard-brief` clears the retained brief without sending it.
+- `reload` fences the canonical worktree through evidence completion. Jobs register before checking the fence; admitted jobs block reload. Heavy admission waits up to 60 seconds; E2E keeps its wait budget. Acknowledgements go on the first reply line. Receipt scans resume and `--retry` preserves nonce/text. Thread, worktree, branch, session record and board row survive.
 - Start the next turn in the same owned worktree. Its record follows the checked-out branch and the ticket in the brief, keeping both histories.
 - Use `interrupt` after the exact turn has the [operator authorization](incidents.md). It records the reason, sends `turn/interrupt` and confirms the turn stopped; unconfirmed stops remain visible failures. Resume with `turn`; never archive or replace the writer for reload.
 - `end` records stopped/merged and archives only an idle thread; `turn` reopens it. Recovery skips ended sessions.

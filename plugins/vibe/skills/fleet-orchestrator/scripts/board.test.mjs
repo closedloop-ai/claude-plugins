@@ -1440,6 +1440,31 @@ test('a live writer moves to a same-ticket follow-up after GitHub verifies the o
   assert.deepEqual(read().writers.live.mergedPulls, live.mergedPulls);
 });
 
+test('a board move keeps the writer and unit while replacing its checkout coordinates', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'board.json');
+  const previous = path.join(dir, 'old-checkout');
+  const destination = path.join(dir, 'new-checkout');
+  const ticketFields = { tickets: ['MOCK-1'], repo: 'example/garden', pr: '12', mergeHold: { reason: 'waiting for QA' } };
+  const unit = { writer: 'fern', tickets: ['MOCK-1', 'MOCK-2'], repo: 'example/garden' };
+  const checkoutEvidence = { branch: 'old-branch', head: 'a'.repeat(40), headAt: 'then', ready: 'a'.repeat(40),
+    readyHeads: ['a'.repeat(40)], visualQa: { required: false }, trustedBase: { oid: 'b'.repeat(40) } };
+  writeFileSync(file, JSON.stringify({
+    writers: { fern: { ...ticketFields, ...checkoutEvidence, worktree: previous, runtime: 'codex', where: 'local' } },
+    units: { seedlings: unit },
+  }));
+
+  const result = run([dir, 'move', 'fern', '--worktree', destination, '--runtime', 'claude', '--where', 'remote']);
+  assert.equal(result.status, 0, result.stderr);
+  const { writers, units, log } = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(Object.keys(writers), ['fern']);
+  assert.deepEqual(units, { seedlings: unit });
+  const { updatedAt, ...writer } = writers.fern;
+  assert.deepEqual(writer, { ...ticketFields, worktree: destination, runtime: 'claude', where: 'remote' });
+  assert.equal(log.at(-1), `${updatedAt} fern: moved (runtime codex -> claude, where local -> remote, worktree ${previous} -> ${destination})`);
+  assert.ok(readFileSync(path.join(dir, 'board.md'), 'utf8').includes(log.at(-1)));
+});
+
 test("a replacement pull request needs its own operator list admission",t=>{
   const dir=tempDir(t),file=path.join(dir,"board.json");
   assert.equal(run([dir,"writer","w1","--tickets","ISS-1","--pr","41","--repo","example/widgets"]).status,0);

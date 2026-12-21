@@ -348,9 +348,8 @@ test('a mid-build lead carries its last commit and tree to a remote scratch star
   assert.ok(Date.parse(registered.expiresAt) > Date.now(), 'its TTL is recorded, so the cleanup sweep reclaims it');
 });
 
-test('a stack started with a carried lease is retired by its recorded owner with the matching token, though the engine clock reads its volume as older than its start', (t) => {
-  const { root, lead, proof, orchDir } = carriedLeaseRepo(t, 'vibe-scratch-retire-');
-  const carried = exportScratchProof(orchDir, { owner: 'iss-1', ticket: 'ISS-1', worktree: lead }, { host: os.hostname(), machineId: OTHER_MACHINE });
+/** A fake Docker engine creates one volume with the launch overlay's labels and records its removal. */
+function scratchVolumeFixture(root) {
   const composeFile = path.join(root, 'lane-db.yml');
   writeFileSync(composeFile, 'services:\n  db:\n    image: postgres:16\n');
   // The Docker engine's clock reads a second behind this host's, so the stack's own volume looks older than its lease.
@@ -369,7 +368,7 @@ case "$1 $2" in
 esac
 exit 2
 `, { mode: 0o755 });
-  const env = { ...process.env, HOME: root, VIBE_E2E_DOCKER: dockerCli };
+  const env = { ...process.env, HOME: root, LOCAL_STATE_DIR: path.join(root, 'state'), VIBE_E2E_DOCKER: dockerCli };
   const run = (bin, args) => {
     if (bin === process.execPath) return execFileSync(bin, args, { encoding: 'utf8', env });
     if (args.includes('up')) {
@@ -382,6 +381,13 @@ exit 2
     return args.includes('config') ? JSON.stringify({ services: { db: { image: 'postgres:16',
       volumes: [{ type: 'volume', source: 'data', target: '/var/lib/postgresql/data' }] } }, volumes: { data: {} } }) : '';
   };
+  return { composeFile, engineCreated, volumeRemoved, env, run };
+}
+
+test('a stack started with a carried lease is retired by its recorded owner with the matching token, though the engine clock reads its volume as older than its start', (t) => {
+  const { root, lead, proof, orchDir } = carriedLeaseRepo(t, 'vibe-scratch-retire-');
+  const carried = exportScratchProof(orchDir, { owner: 'iss-1', ticket: 'ISS-1', worktree: lead }, { host: os.hostname(), machineId: OTHER_MACHINE });
+  const { composeFile, engineCreated, volumeRemoved, env, run } = scratchVolumeFixture(root);
   const stack = runScratchStack({ orchDir, name: 'lane-db', owner: 'iss-1', ticket: 'ISS-1', worktree: proof, ttlSeconds: 3600,
     composeFile, carriedLease: JSON.stringify(carried) }, { run, docker: 'docker' });
   const record = () => JSON.parse(readFileSync(path.join(orchDir, 'helpers.json'), 'utf8'))['lane-db'];
@@ -394,4 +400,38 @@ exit 2
   assert.equal(retired.status, 0, retired.stdout + retired.stderr);
   assert.ok(record().stoppedAt, 'the recorded owner retired its stack');
   assert.equal(existsSync(volumeRemoved), true, 'its volume was removed');
+});
+
+test('a recordless local scratch owner records labeled resources until expiry', (t) => {
+  const { root, proof: worktree, orchDir } = carriedLeaseRepo(t, 'vibe-scratch-recordless-');
+  const { composeFile, engineCreated, volumeRemoved, env, run } = scratchVolumeFixture(root);
+  const name = 'migration-db';
+  const owner = 'birch-worker';
+  const ticket = 'GARDEN-12';
+  const stack = runScratchStack({ orchDir, name, owner, ticket, worktree, ttlSeconds: 600, composeFile }, { run, docker: 'fixture-docker' });
+  const ledgerFile = path.join(orchDir, 'helpers.json');
+  const ledger = JSON.parse(readFileSync(ledgerFile, 'utf8'));
+  const record = ledger[name];
+  assert.equal(record.owner, owner);
+  assert.equal(record.ticket, ticket);
+  assert.deepEqual(record.writerLease, { kind: 'explicit' });
+  assert.deepEqual(record.dockerResources.volumes, [
+    { id: 'data', created: engineCreated, project: stack.project, ownerToken: stack.ownerToken },
+  ]);
+
+  const stopped = () => spawnSync(process.execPath, [HELPERS, orchDir, 'stopped', name], { encoding: 'utf8', env });
+  const beforeExpiry = stopped();
+  assert.notEqual(beforeExpiry.status, 0);
+  assert.match(beforeExpiry.stderr, /elapsed TTL/);
+  assert.equal(existsSync(volumeRemoved), false);
+  record.expiresAt = engineCreated;
+  writeFileSync(ledgerFile, JSON.stringify(ledger));
+  const afterExpiry = stopped();
+  assert.equal(afterExpiry.status, 0, afterExpiry.stderr);
+  assert.equal(existsSync(volumeRemoved), true);
+
+  const missingTicket = spawnSync(process.execPath, [HELPERS, orchDir, 'scratch-run', name,
+    '--owner', owner, '--worktree', worktree, '--ttl-seconds', '600', '--compose-file', composeFile], { encoding: 'utf8', env });
+  assert.notEqual(missingTicket.status, 0);
+  assert.match(missingTicket.stderr, /scratch-run <name> --owner <writer> --ticket <slug>/);
 });
