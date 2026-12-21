@@ -127,7 +127,7 @@ import { cloudPlacementCandidates, cloudPlacementLines, foldedTickets, placement
 import { adviseScopeDelivery, writerScopeLock } from "./writer-scope-lock.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { trackerBound, workItem } from "../../vibe/scripts/tracker-key.mjs";
-import { assignmentStatusProblems, liveTicketStatusFindings, readStatusSnapshot, ticketStatusLine } from "./status-audit.mjs";
+import { assignmentStatusProblems, liveTicketStatusFindings, programTickets, readStatusSnapshot, startableTickets, ticketStatusLine } from "./status-audit.mjs";
 import { incidentAlerts } from "./incident.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { LOG_LINES, lateQuestions, missingDuties, pendingFor, render, scopeProblems, slowRows, staleRows, unownedDuties, untold, worktreeState, writerShapeProblem } from "./board-view.mjs";
@@ -392,7 +392,7 @@ function noHeadRows(board) {
     .map(([name]) => `NO-HEAD ${name}: remote worktree history is checked on its owning machine`);
 }
 
-const ACTIONS = ["writer", "move", "retire", "placement", "deliver", "told", "duty", "unit", "question", "answered", "ack", "pending", "hold-pr", "merge-list-add", "status", "watch-lines", "watch-exclusions"];
+const ACTIONS = ["writer", "move", "retire", "placement", "deliver", "told", "duty", "unit", "question", "answered", "ack", "pending", "hold-pr", "merge-list-add", "priority", "status", "watch-lines", "watch-exclusions"];
 
 /** A scope delivery's acknowledgements and each recipient's worktree head when it was sent; refuses a recipient status cannot watch. */
 function scopeBase(board, to, values, previous) {
@@ -556,8 +556,24 @@ function adviseAssignmentStatus(orchDir, tickets) {
     found: problems.join("; "), suggest: "verify the assigned tickets in the tracker and refresh the status snapshot" });
 }
 
+/** Compare new work with the highest-ranked startable tickets before saving its assignment. */
+function recordPriorityAssignment(orchDir, board, writer, tickets, reason, at) {
+  if (!board.priority || !writer || !tickets.length) return;
+  const snapshot = readStatusSnapshot(path.join(orchDir, "status-audit.json"));
+  const queue = programTickets(snapshot, board.priority);
+  const startable = startableTickets(queue, programRulings(orchDir));
+  const rank = Math.max(...tickets.map(slug => queue.find(ticket => ticket.slug === slug)?.rank ?? board.priority.order.length));
+  const higher = startable.filter(ticket => ticket.rank < rank && !tickets.includes(ticket.slug)).map(ticket => ticket.slug);
+  if (!higher.length) return;
+  const line = `PRIORITY-OVERRIDE ${writer} ${tickets.join(", ")}: higher-ranked startable work ${higher.join(", ")}`;
+  process.stdout.write(line + "\n");
+  if (!reason?.trim() || /[\r\n]/.test(reason)) throw new Error("Record why with --priority-reason <one line>.");
+  (board.priorityOverrides ??= []).push({ at, writer, tickets, higher, reason: reason.trim() });
+}
+
 /** Authorize only concrete conflicts covered by an operator decision and return the repository used to compare them. */
 function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, repo, placementOnly = false, changes = [] }, values, at) {
+  if (!placementOnly) recordPriorityAssignment(orchDir, board, writer, tickets, values["priority-reason"], at);
   const conflicts = [...changes];
   const overlaps = [];
   const unreadOverlap = [];
@@ -757,6 +773,8 @@ async function main(argv) {
       candidates: { type: "string" }, branch: { type: "string" }, "separate-reason": { type: "string" }, "fold-reason": { type: "string" },
       "launch-brief": { type: "string" }, "cloud-command": { type: "string" }, experiment: { type: "string" }, "writer-kind": { type: "string" },
       reason: { type: "string" }, "visual-qa": { type: "string" }, retired: { type: "boolean" }, body: { type: "string" },
+      "operator-id": { type: "string" }, order: { type: "string" }, "priority-reason": { type: "string" },
+      "parked-minutes": { type: "string" },
     },
   });
   if (!workDir || !ACTIONS.includes(action)) {
@@ -775,6 +793,22 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
   if (values.candidates && ["placement", "unit", "writer"].includes(action)) recordCandidates(board, values.candidates);
   const now = values.now ? Date.parse(values.now) : Date.now();
   const at = new Date(now).toISOString();
+  if (action === "priority") {
+    const order = list(values.order);
+    const ruling = values["ruling-source"];
+    const operatorId = values["operator-id"]?.trim();
+    if (!operatorId || !order.length || order.some(rank => !/^[a-z][a-z0-9-]*$/.test(rank))
+      || new Set(order).size !== order.length || !readOperatorRuling(ruling).ruling
+      || !programRulings(orchDir).split(/\r?\n/).includes(ruling)) {
+      throw new Error("Usage: priority --operator-id <id> --order <comma-separated ranks> --ruling-source <exact line from rulings.md>");
+    }
+    const parkedMinutes = Number(values["parked-minutes"] ?? board.parkedMinutes ?? 60);
+    if (!Number.isSafeInteger(parkedMinutes) || parkedMinutes < 1) throw new Error("--parked-minutes needs a positive integer");
+    board.priority = { operatorId, order, ruling };
+    board.parkedMinutes = parkedMinutes;
+    write(orchDir, board, `priority order: ${order.join(", ")}`, at);
+    return 0;
+  }
   const automatic = ["status", "watch-lines", "watch-exclusions"].includes(action);
   const retire = (name, pr) => {
     const { REMOTE_HOST: remoteHost, REMOTE_STATE_DIR: remoteStateDir } = readConfig(resolveWorkDir(workDir));
@@ -906,8 +940,12 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     const change = board.deliveries[values.id];
     if (action === "question") {
       if (!values.text?.trim()) throw new Error("question needs --text <the question and the default you proceed on>.");
-      board.questions[key] = { writer: name, id: values.id, text: values.text.trim(), at,
-        ...(values["waiting-on-operator"] ? { waitingOnOperator: true } : {}) };
+      const row = board.writers[name];
+      const pull = row?.repo && row.pr ? `${row.repo}#${row.pr}` : null;
+      const existing = board.questions[key];
+      board.questions[key] = { writer: name, id: values.id, text: values.text.trim(),
+        at: !existing?.answeredAt && existing?.pull === pull ? existing?.at ?? at : at,
+        ...(values["waiting-on-operator"] ? { waitingOnOperator: true, ...(pull && { pull }) } : {}) };
     } else if (action === "ack" && !board.questions[key] && change?.kind === "scope" && change.to.includes(name)) {
       change.acked = { ...change.acked, [name]: at };
     } else if (!board.questions[key]) {

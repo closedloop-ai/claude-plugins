@@ -60,12 +60,15 @@
 
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import { parseArgs } from "node:util";
 import { ticketProblems } from "../../handoff/scripts/executed-check.mjs";
-import { rulingNamesScope, sequencingRequirements } from "../../handoff/scripts/rulings-check.mjs";
+import { readOperatorRuling, rulingNamesScope, sequencingRequirements } from "../../handoff/scripts/rulings-check.mjs";
 import { readBoard } from "./ticket-units.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+const { writeAtomic } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
+const { acquireLedgerLock } = await vibeCore("lib/fleet-orchestrator/scripts/helpers.mjs");
 
 const { resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 const { unitReviewProblem } = await vibeCore("lib/handoff/scripts/unit-review-record.mjs");
@@ -191,6 +194,71 @@ function snapshotChildren(snapshot) {
     .flatMap((prd) => (Array.isArray(prd?.children) ? prd.children : []).map((child) => ({ child, prdSlug: prd?.slug })));
 }
 
+/** Read the scoped tracker sweep used for backlog, dispatch and progress. Incomplete reads fail closed. */
+export function programTickets(snapshot, priority) {
+  if (!Array.isArray(snapshot?.prds) || !Array.isArray(snapshot.artifactLinks)
+    || !Array.isArray(snapshot.trackerErrors) || snapshot.trackerErrors.length) {
+    throw new Error(snapshot?.trackerErrors?.join?.(", ") || "status-audit.json lacks the scoped tracker and blocker reads");
+  }
+  const outOfScope = new Set((snapshot.outOfScope ?? []).map(({ slug }) => slug));
+  const scoped = snapshotChildren(snapshot).filter(({ child }) => !outOfScope.has(child.slug));
+  const tickets = new Map();
+  for (const { child } of scoped) {
+    if (!child.slug || !child.status || !Object.hasOwn(child, "assigneeId")) {
+      throw new Error(`incomplete tracker ticket ${child.slug ?? "(unknown)"}`);
+    }
+    const previous = tickets.get(child.slug);
+    if (previous && (previous.status !== child.status || previous.assigneeId !== child.assigneeId)) {
+      throw new Error(`conflicting tracker reads for ${child.slug}`);
+    }
+    tickets.set(child.slug, child);
+  }
+  const terminals = new Set(["DONE", "CANCELED"]);
+  const blocked = new Set();
+  for (const edge of snapshot.artifactLinks) {
+    if (edge.linkType !== "BLOCKS" || !tickets.has(edge.target)) continue;
+    const status = edge.sourceStatus ?? tickets.get(edge.source)?.status;
+    if (!status) throw new Error(`missing blocker status for ${edge.source} blocking ${edge.target}`);
+    if (!terminals.has(status)) blocked.add(edge.target);
+  }
+  const ranks = new Map(priority.order.map((category, index) => [category, index]));
+  return [...tickets.values()].map(ticket => {
+    const assigned = ticket.assigneeId === priority.operatorId;
+    const rank = ranks.get(ticket.priorityClass ?? (assigned ? "assigned-existing" : "new-work")) ?? ranks.size;
+    return { ...ticket, assigned, rank, open: !terminals.has(ticket.status) && !blocked.has(ticket.slug) };
+  }).sort((a, b) => a.rank - b.rank || a.slug.localeCompare(b.slug));
+}
+
+/** Holds cite a current, verbatim operator ruling that names the ticket and asks to hold it. */
+export function startableTickets(tickets, rulings) {
+  const holds = new Set(rulings.split(/\r?\n/).filter(line => {
+    const { ruling } = readOperatorRuling(line);
+    return ruling && /\b(?:hold|park|defer|pause|wait)\b/i.test(ruling.quote);
+  }));
+  return tickets.filter(ticket => ticket.open && !(holds.has(ticket.holdRuling)
+    && rulingNamesScope(ticket.holdRuling, [ticket.slug], { exact: true })));
+}
+
+/** Count assigned tickets that newly reached either delivery status in the reporting windows. */
+export function reportProgress(tickets, previous, now) {
+  const day = new Date(now).toISOString().slice(0, 10);
+  const delivery = new Set(["IN_REVIEW", "DONE"]);
+  const assigned = tickets.filter(({ assigned }) => assigned);
+  const statuses = Object.fromEntries(assigned.map(({ slug, status }) => [slug, status]));
+  const sinceLast = assigned.filter(({ slug, status, statusChangedAt }) => delivery.has(status)
+    && (previous?.statuses[slug] !== undefined ? previous.statuses[slug] !== status
+      : previous && Date.parse(statusChangedAt) > Date.parse(previous.at))).map(({ slug }) => slug).sort();
+  const today = [...new Set([
+    ...(previous?.day === day ? previous.today : []),
+    ...sinceLast.filter(slug => previous?.day === day || !assigned.find(ticket => ticket.slug === slug)?.statusChangedAt),
+    ...assigned.filter(({ status, statusChangedAt }) => delivery.has(status) && statusChangedAt?.slice(0, 10) === day
+      && Date.parse(statusChangedAt) <= now).map(({ slug }) => slug),
+  ])].sort();
+  const list = slugs => `${slugs.length} (${slugs.join(", ") || "none"})`;
+  return { line: `Progress to In Review or Done: since previous report ${list(sinceLast)}; today UTC ${list(today)}`,
+    state: { day, at: new Date(now).toISOString(), statuses, today } };
+}
+
 /** Admission uses current tracker status and can recognize any open linked delivery. */
 export function assignmentStatusProblems(snapshot, tickets) {
   const children = snapshotChildren(snapshot);
@@ -263,16 +331,27 @@ function sequencingFindings(snapshot) {
   ];
 }
 
-function main(argv) {
+async function main(argv) {
   const { values } = parseArgs({ args: argv, options: { snapshot: { type: "string" }, at: { type: "string" }, board: { type: "string" } } });
   if (!values.snapshot) {
     throw new Error("Usage: status-audit.mjs --snapshot <snapshot.json> [--at assignment|merge|report]");
+  }
+  const program = values.board ? resolveWorkDir(values.board).dir : path.dirname(path.resolve(values.snapshot));
+  const board = values.board ? readBoard(program) : { units: {}, writers: {} };
+  const priority = values.at === "report" ? readStatusSnapshot(path.join(program, "board.json"))?.priority : null;
+  if (priority) {
+    const release = await acquireLedgerLock(program, { file: "status-progress.lock" });
+    try {
+      const file = path.join(program, "status-progress.json");
+      const result = reportProgress(programTickets(readStatusSnapshot(values.snapshot), priority), readStatusSnapshot(file), Date.now());
+      writeAtomic(file, result.state);
+      process.stdout.write(result.line + "\n");
+    } finally { release(); }
   }
   if (skipsAudit(values.at)) {
     process.stdout.write("status audit: skipped at report\n");
     return 0;
   }
-  const board = values.board ? readBoard(resolveWorkDir(values.board).dir) : { units: {}, writers: {} };
   const reviewProblem = values.board ? (name, unit) => unitReviewProblem(values.board, name, unit) : () => null;
   const snapshot = readStatusSnapshot(values.snapshot);
   if (!snapshot) throw new Error("The tracker status snapshot is missing");
@@ -303,7 +382,7 @@ function main(argv) {
 
 if (isEntryPoint(import.meta.url)) {
   try {
-    process.exitCode = main(process.argv.slice(2));
+    process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
     process.exitCode = failScript(error, 2);
   }

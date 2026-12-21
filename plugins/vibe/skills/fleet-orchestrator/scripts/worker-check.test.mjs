@@ -43,6 +43,47 @@ const findings = (input) => workerCheckFindings({ now: NOW, intervalSeconds: INT
 /** A local writer working right now, started an hour ago. */
 const working = (extra = {}) => ({ tickets: ['ISS-1'], worktree: '/work/w1', updatedAt: ago(1), startedAt: ago(60), ...extra });
 
+test('the pass reports unowned assigned backlog in priority order while capacity is idle', async t => {
+  const { dir } = program(t, { config: 'LOCAL_HEAVY_BARRED=1\n' });
+  const hold = '- Ruling 2026-11-30 (operator message): "Hold TASK-11 for the next release"';
+  writeFileSync(path.join(dir, 'rulings.md'), hold + '\n');
+  const child = (slug, extra) => ({ slug, status: 'TODO', assigneeId: 'lark', ...extra });
+  const children = [
+    child('TASK-10', { priorityClass: 'new-work' }),
+    child('TASK-11', { holdRuling: hold }),
+    child('TASK-12'),
+    child('TASK-13'),
+    child('TASK-14', { assigneeId: 'finch' }),
+  ];
+  writeFileSync(path.join(dir, 'status-audit.json'), JSON.stringify({ prds: [{ children }], trackerErrors: [],
+    artifactLinks: [{ linkType: 'BLOCKS', source: 'TASK-19', target: 'TASK-12', sourceStatus: 'TODO' }] }));
+  const priority = { operatorId: 'lark', order: ['assigned-existing', 'new-work'] };
+  const pass = () => runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] });
+  const idleBacklog = result => result.findings.filter(line => line.startsWith('IDLE-BACKLOG'));
+  writeBoard(dir, { priority, writers: { swan: { status: 'IDLE', tickets: [] } } });
+  for (let index = 0; index < 2; index++) assert.deepEqual(idleBacklog(await pass()), ['IDLE-BACKLOG TASK-13, TASK-10']);
+  writeBoard(dir, { priority, writers: { swan: { status: 'IDLE', tickets: ['TASK-10', 'TASK-13'] } } });
+  assert.deepEqual(idleBacklog(await pass()), []);
+  writeBoard(dir, { priority, writers: { swan: { status: 'working', tickets: ['TASK-10'] } } });
+  assert.deepEqual(idleBacklog(await pass()), []);
+  writeFileSync(path.join(dir, 'config.env'), 'LOCAL_HEAVY_BARRED=0\nHEAVY_SLOTS=2\n');
+  assert.deepEqual(idleBacklog(await pass()), ['IDLE-BACKLOG TASK-13']);
+  rmSync(path.join(dir, 'status-audit.json'));
+  const failed = await pass();
+  assert.match(failed.error, /TRACKER-READ-FAILED status-audit\.json/);
+  assert.match(readFileSync(path.join(dir, 'events', 'worker-check-error.md'), 'utf8'), /TRACKER-READ-FAILED/);
+});
+
+test('a parked pull request reports the pending decision once aged and until answered', () => {
+  const question = { writer: 'swan', pull: 'flock/nest#42', text: 'Approve the nesting layout?', waitingOnOperator: true, at: ago(29) };
+  const row = { repo: 'flock/nest', pr: '42', ready: 'a'.repeat(40) };
+  const parked = entry => findings({ board: board({ parkedMinutes: 30, writers: { swan: row },
+    questions: { 'swan/layout': entry } }) }).filter(line => line.startsWith('PARKED-PR'));
+  assert.deepEqual(parked(question), []);
+  assert.deepEqual(parked({ ...question, at: ago(30) }), ['PARKED-PR flock/nest#42: Approve the nesting layout?']);
+  assert.deepEqual(parked({ ...question, at: ago(31), answeredAt: ago(1), answer: 'Approved' }), []);
+});
+
 test('AC 18 a live writer with fresh activity, a running step and an ETA ahead has no finding', () => {
   const result = findings({
     board: board({ writers: { w1: working() } }),

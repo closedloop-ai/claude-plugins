@@ -10,6 +10,59 @@ import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
 export const RUN_LEDGER = "experiments.md";
 export const RESEARCH_INDEX = "research.md";
 const ID = /^[a-z0-9][a-z0-9-]{0,80}$/i;
+const EXPERIMENT_STATE = "experiment-budget.json";
+const DEFAULT_BUDGET = { runs: 8, hours: 4 };
+
+function readExperimentState(dir) {
+  try { return JSON.parse(readFileSync(path.join(dir, EXPERIMENT_STATE), "utf8")); }
+  catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return { budget: DEFAULT_BUDGET, tickets: {} };
+  }
+}
+
+function overBudget(ticket, budget, now) {
+  return ticket.startedAt && !ticket.verdict && (ticket.runs > budget.runs || now - ticket.startedAt > budget.hours * 3_600_000);
+}
+
+/** Report every active experiment whose current attempt has exhausted its run or elapsed-hour budget. */
+export function experimentFindings(dir, now = Date.now()) {
+  const { tickets, budget } = readExperimentState(dir);
+  return Object.entries(tickets).sort(([a], [b]) => a.localeCompare(b)).flatMap(([slug, ticket]) => {
+    if (!overBudget(ticket, budget, now)) return [];
+    const hours = ((now - ticket.startedAt) / 3_600_000).toFixed(1);
+    return [`EXPERIMENT-BUDGET ${slug}: ${ticket.runs}/${budget.runs} runs, ${hours}/${budget.hours} hours; record a re-plan against the queue before continuing`];
+  });
+}
+
+/** Serialize admission and queue decisions so simultaneous launches share the same budget. */
+export async function updateExperimentBudget(dir, action, { slug, reason, runs, hours, now = Date.now() }) {
+  const { acquireLedgerLock } = await import("./helpers.mjs");
+  const release = await acquireLedgerLock(dir, { file: "experiment-budget.lock" });
+  try {
+    const state = readExperimentState(dir);
+    if (action === "experiment-budget") {
+      if (!Number.isSafeInteger(runs) || runs < 1 || !Number.isFinite(hours) || hours <= 0) {
+        throw new Error("experiment-budget needs positive runs and hours");
+      }
+      state.budget = { runs, hours };
+    } else {
+      if (!/^[A-Z][A-Z0-9]*-\d+$/.test(slug ?? "")) throw new Error("Experiment needs its ticket slug");
+      const ticket = state.tickets[slug] ?? { runs: 0 };
+      if (action === "experiment-run") {
+        if (overBudget(ticket, state.budget, now)) throw new Error(`EXPERIMENT-BUDGET ${slug}: record an experiment-replan before more runs`);
+        state.tickets[slug] = { ...ticket, runs: ticket.runs + 1, startedAt: ticket.startedAt ?? now };
+      } else if (action === "experiment-verdict" || action === "experiment-replan") {
+        if (!reason?.trim() || /[\r\n]/.test(reason)) throw new Error(`${action} needs a one-line decision`);
+        state.tickets[slug] = action === "experiment-verdict" ? { ...ticket, verdict: reason.trim() }
+          : { runs: 0, replan: reason.trim() };
+      } else throw new Error(`Unknown experiment operation ${action}`);
+      recordRun(dir, { kind: action, date: new Date(now).toISOString(), role: "orchestrator",
+        findings: `${slug} ${action === "experiment-run" ? "admitted" : reason}`, report: { slug, ...state.tickets[slug] } });
+    }
+    writeAtomic(path.join(dir, EXPERIMENT_STATE), state);
+  } finally { release(); }
+}
 
 /** Keep private host paths and secret-looking values out of the searchable summaries. */
 function summary(value) {

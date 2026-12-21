@@ -7,6 +7,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { auditStatuses, childFinding, skipsAudit, sweepFindings } from './status-audit.mjs';
+import * as audit from './status-audit.mjs';
 import { bindProviderInProcess } from '../../vibe/scripts/test-fixtures.mjs';
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
@@ -16,6 +17,25 @@ const SCRIPT = fileURLToPath(new URL('./status-audit.mjs', import.meta.url));
 const merged = { url: 'https://example.test/pull/1', state: 'MERGED' };
 const open = { url: 'https://example.test/pull/2', state: 'OPEN' };
 const body = '- Acceptance criteria:\n  - [x] Rows reorder\n  - [ ] Keyboard reorder; Follow-up: ABC-1\n';
+
+test('the progress report leads with assigned delivery transitions and an explicit zero', () => {
+  const before = Date.parse('2026-11-30T10:00:00Z');
+  const after = Date.parse('2026-11-30T11:00:00Z');
+  const tickets = [
+    { slug: 'TASK-1', assigned: true, status: 'IN_PROGRESS' },
+    { slug: 'TASK-2', assigned: true, status: 'IN_REVIEW', statusChangedAt: '2026-11-30T09:00:00Z' },
+    { slug: 'TASK-3', assigned: false, status: 'TODO' },
+  ];
+  const first = audit.reportProgress(tickets, null, before);
+  assert.equal(first.line, 'Progress to In Review or Done: since previous report 0 (none); today UTC 1 (TASK-2)');
+  tickets[0].status = 'IN_REVIEW';
+  tickets[1].status = 'DONE';
+  tickets[2].status = 'DONE';
+  const next = audit.reportProgress(tickets, first.state, after);
+  assert.equal(next.line, 'Progress to In Review or Done: since previous report 2 (TASK-1, TASK-2); today UTC 2 (TASK-1, TASK-2)');
+  assert.equal(audit.reportProgress(tickets, next.state, after).line,
+    'Progress to In Review or Done: since previous report 0 (none); today UTC 2 (TASK-1, TASK-2)');
+});
 
 test('a merged pull request means DONE, an open one or a writer means in progress or review, and neither means unowned', () => {
   assert.deepEqual(childFinding({ slug: 'a', status: 'IN_REVIEW', pullRequests: [merged], body }), { kind: 'MISMATCH', expected: 'DONE', evidence: 'https://example.test/pull/1 merged' });
