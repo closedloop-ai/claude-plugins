@@ -58,7 +58,7 @@ export function prepareCloudcheckProof({ worktree, commit, key, gitDir, git, now
   }
   if (!record) writeAtomic(file, { ...identity, plannedAt: new Date(now()).toISOString() }, { exclusive: true });
   if (!observed) {
-    git(worktree, ["push", "origin", `${commit}:${ref}`], { timeout: 20 * 60_000 });
+    read(["push", "origin", `${commit}:${ref}`]);
     observed = remoteSha(read, ref);
   }
   if (observed !== commit) throw new Error(`CLOUDCHECK_UNVERIFIED: ${ref} did not verify at the full requested SHA ${commit}; refusing cloud dispatch`);

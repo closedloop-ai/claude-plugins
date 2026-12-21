@@ -6565,3 +6565,7 @@ Evidence-based audit of every backward-compat / legacy surface in the plugin. Ea
 
 #### Added
 - Initial release
+
+## Proof-only fixture
+
+- Undo the named fixes in a disposable Git tree for PR #548 regression evidence. This tree is not a release.
