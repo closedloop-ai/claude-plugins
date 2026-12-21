@@ -860,7 +860,7 @@ async function main(argv) {
         const tokenProof = entry.kind === "scratch" && Boolean(entry.ownerToken) && witness.ownerToken === entry.ownerToken
           && witness.project === entry.project;
         // Docker may return CreatedAt with second precision even when registration has milliseconds.
-        if (!tokenProof && (!Number.isFinite(created) || Math.floor(created / 1000) < Math.floor(started / 1000))) {
+        if (!tokenProof && (!Number.isFinite(created) || created < started)) {
           // Operator ruling (2026-12-11): vibe never blocks work. A resource older than the helper is never claimed
           // (so its cleanup never removes it); it is skipped with a warning and the helper's own resources are recorded.
           deferredPolicyAdvisory({ code: "DOCKER_RESOURCE_PREDATES_HELPER", directory: orchDir,
