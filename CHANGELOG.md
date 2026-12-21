@@ -4,6 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.224
+
+Across all plugin Markdown, including eval prompts and graders, the word count is unchanged from v1.1.222 (about 0 words longer). The count excludes the generated edition.
+
+#### Fixed
+
+- Check local run records first and report why a cloud routine slot was skipped. After a timeout, retry from the next unserved slot and resume paginated provider checks. An expired reservation without a run ID is released only when a complete check of the provider’s runs and logs rules out its launch token.
+
 ### vibe v1.1.222
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.222 is about 52 words longer than v1.1.221. The count excludes the generated edition.
