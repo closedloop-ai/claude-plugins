@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,7 +31,7 @@ let input = '';
 process.stdin.on('data', (chunk) => { input += chunk; });
 process.stdin.on('end', () => {
   const session = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];
-  fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ args, input, cwd: process.cwd() }) + '\\n');
+  fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ args, input, cwd: process.cwd(), pid: process.pid }) + '\\n');
   const out = (event) => process.stdout.write(JSON.stringify(event) + '\\n');
   out({ type: 'system', subtype: 'init', session_id: session });
   const finish = () => {
@@ -263,6 +264,95 @@ test('a remote Codex-to-Claude takeover keeps the worktree in place and sends th
   assert.match(liveness(f, remoteState, 'w1'), /^w1 inProgress /);
 });
 
+test('remote fresh moves a Claude writer to Codex through the remote session route', LONG, (t) => {
+  const f = claudeFixture(t, '');
+  const { worktree, recordPath, record } = linkedVibeWorktreeFixture(t);
+  writeFileSync(recordPath, JSON.stringify(record));
+  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+  const remoteState = join(f.root, 'remote', 'sessions');
+  const claudeDir = join(remoteState, 'w1.claude');
+  const remoteRecord = join(remoteState, 'w1.json');
+  mkdirSync(claudeDir, { recursive: true });
+  const prior = { runtime: 'claude', threadId: 'prior-claude-thread', cwd: worktree, ticket: 'ISS-1', turns: [] };
+  writeFileSync(remoteRecord, JSON.stringify(prior));
+  writeFileSync(join(claudeDir, 'runner.log'), 'fixture Claude evidence');
+  mkdirSync(join(f.orch, 'sessions'), { recursive: true });
+  const marker = join(f.orch, 'sessions', 'w1.remote.json');
+  const ownership = { host: 'box', stateDir: remoteState };
+  writeFileSync(marker, JSON.stringify(ownership));
+  writeFileSync(join(f.orch, 'board.json'), JSON.stringify({ writers: { w1: { runtime: 'claude', where: 'remote', worktree } } }));
+
+  // fleet.sh executes the shipped Codex session script over the loopback transport.
+  // The fake CLI answers its App Server proxy over stdio without opening a socket.
+  const rpcLog = join(f.root, 'codex-requests.jsonl');
+  const frames = new URL('../../../lib/codex-fleet-monitor/scripts/liveness.mjs', import.meta.url).href;
+  writeFileSync(join(f.root, 'bin', 'codex'), `#!${process.execPath}
+const { appendFileSync } = require('node:fs');
+const { createHash } = require('node:crypto');
+const args = process.argv.slice(2);
+if (args[0] === 'plugin' && args[1] === 'list') {
+  console.log(JSON.stringify({ installed: [{ name: ${JSON.stringify(OWN_PLUGIN)}, installed: true, enabled: true, source: { path: ${JSON.stringify(PLUGIN_ROOT)} } }] }));
+} else if (args[0] === 'app-server' && args[1] === 'daemon') {
+  console.log(JSON.stringify({ socketPath: '/fixture/app-server.sock' }));
+} else if (args[0] === 'app-server' && args[1] === 'proxy') {
+  import(${JSON.stringify(frames)}).then(({ decodeFrames, encodeFrame }) => {
+    const replies = {
+      initialize: {}, 'hooks/list': { data: [{ hooks: [{ pluginId: 'vibe-core@fixture-market', key: 'fixture-hook', trustStatus: 'trusted', enabled: true }] }] },
+      'thread/start': { thread: { id: 'remote-codex-thread' } }, 'thread/name/set': {},
+      'threadSection/list': { data: [], nextCursor: null }, 'threadSection/create': { section: { id: 'workers' } },
+      'thread/section/move': {}, 'turn/start': { turn: { id: 'remote-turn' } },
+    };
+    let buffer = Buffer.alloc(0);
+    let upgraded = false;
+    process.stdin.on('data', chunk => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (!upgraded) {
+        const end = buffer.indexOf('\\r\\n\\r\\n');
+        if (end < 0) return;
+        const key = /Sec-WebSocket-Key: ([^\\r\\n]+)/i.exec(buffer.subarray(0, end).toString())[1];
+        const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+        process.stdout.write('HTTP/1.1 101 Switching Protocols\\r\\nSec-WebSocket-Accept: ' + accept + '\\r\\n\\r\\n');
+        buffer = buffer.subarray(end + 4);
+        upgraded = true;
+      }
+      const decoded = decodeFrames(buffer);
+      buffer = decoded.remainder;
+      for (const frame of decoded.frames) {
+        if (frame.opcode !== 1) continue;
+        const { id, method, params } = JSON.parse(frame.payload.toString());
+        if (id === undefined) continue;
+        appendFileSync(${JSON.stringify(rpcLog)}, JSON.stringify({ method, params }) + '\\n');
+        const response = Object.hasOwn(replies, method) ? { id, result: replies[method] }
+          : { id, error: { code: -32602, message: 'unexpected fixture request: ' + method + ' ' + (params?.threadId ?? '') } };
+        process.stdout.write(encodeFrame(JSON.stringify(response)));
+      }
+    });
+  });
+} else process.exitCode = 2;
+`, { mode: 0o755 });
+
+  const moved = f.run(['remote', 'session', 'fresh', 'w1', '--runtime', 'codex', '--prompt-file', f.prompt]);
+  assert.equal(moved.status, 0, moved.stderr);
+  assert.match(moved.stdout, /^w1 turn remote-codex-thread remote-turn$/m);
+  assert.match(moved.stderr, /arg:writer\narg:w1\narg:--runtime\narg:codex/);
+  const next = JSON.parse(readFileSync(remoteRecord, 'utf8'));
+  assert.equal(next.threadId, 'remote-codex-thread');
+  assert.equal(next.cwd, worktree);
+  assert.equal(next.ticket, prior.ticket);
+  assert.deepEqual(JSON.parse(readFileSync(marker, 'utf8')), ownership);
+  assert.equal(readFileSync(join(f.orch, 'sessions.txt'), 'utf8'), 'remote w1\n');
+  assert.equal(existsSync(join(f.orch, 'sessions', 'w1.json')), false);
+  const archiveDir = join(remoteState, 'archive');
+  const [archived] = readdirSync(archiveDir).filter(entry => entry.endsWith('.json'));
+  assert.deepEqual(JSON.parse(readFileSync(join(archiveDir, archived), 'utf8')), prior);
+  assert.equal(readFileSync(join(archiveDir, archived.replace(/\.json$/, '.claude'), 'runner.log'), 'utf8'), 'fixture Claude evidence');
+  assert.equal(existsSync(claudeDir), false);
+  const calls = readFileSync(rpcLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(calls.find(call => call.method === 'thread/start')?.params.cwd, worktree);
+  assert.equal(calls.find(call => call.method === 'thread/name/set')?.params.name, 'w1 · ISS-1');
+  assert.ok(calls.every(call => !JSON.stringify(call.params ?? {}).includes(prior.threadId)));
+});
+
 test('fresh switches an archived or idle Codex writer to Claude in place', LONG, async t => {
   const f = claudeFixture(t);
   const stateDir = join(f.orch, 'sessions');
@@ -349,23 +439,7 @@ test('an authorized Claude interrupt stops the recorded child and runner and hol
   await assert.rejects(runCodex(app, parseCodexCli(fresh)), interruptUsage);
   const stateFile = join(stateDir, 'w1.json');
   const state = JSON.parse(readFileSync(stateFile, 'utf8'));
-  const runner = JSON.parse(readFileSync(join(stateDir, 'w1.claude', 'run.lock', 'owner.json'), 'utf8'));
   const child = JSON.parse(readFileSync(join(stateDir, 'w1.claude', 'active-child.json'), 'utf8'));
-  const owned = join(f.env.HOME, '.claude', 'vibe', 'owned-pids.json.d');
-  for (const pid of [runner.pid, child.pid]) {
-    const record = JSON.parse(readFileSync(join(owned, String(pid)), 'utf8'));
-    assert.equal(record.cwd, f.orch);
-    assert.ok(record.started);
-  }
-  const guard = new URL('../../../hooks/kill-guard.mjs', import.meta.url).href;
-  const accepted = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import { stopOwnedPid } from ${JSON.stringify(guard)};
-    const [program, ...pids] = process.argv.slice(1);
-    for (const pid of pids) stopOwnedPid(Number(pid), { program, signal: (target, signal) => console.log(target, signal) });
-  `, f.orch, String(runner.pid), String(child.pid)], { encoding: 'utf8', env: { ...process.env, HOME: f.env.HOME } });
-  assert.equal(accepted.status, 0, accepted.stderr);
-  assert.equal(accepted.stdout, `${runner.pid} SIGTERM\n${child.pid} SIGTERM\n`);
-  assert.match(f.run(['local', 'stop-owned', String(process.pid)]).stderr, /needs one live PID/);
   const steered = f.run(['local', 'session', 'steer', 'w1', '--prompt-file', f.prompt]);
   assert.equal(steered.status, 0, steered.stderr);
   const options = parseClaudeCli(['interrupt', stateDir, 'w1', '--incident', 'incident-one', '--reason', 'Stop the fixture writer']);
@@ -379,6 +453,51 @@ test('an authorized Claude interrupt stops the recorded child and runner and hol
   assert.ok(stopped.interrupt.completedAt);
   assert.equal(f.claudeCalls().length, 1);
   assert.match(f.run(['local', 'session', 'last', 'w1']).stdout, /^w1 interrupted /m);
+});
+
+test('fleet stop-owned accepts the recorded Claude runner and child', LONG, async t => {
+  const f = claudeFixture(t);
+  const { worktree, recordPath, record } = linkedVibeWorktreeFixture(t);
+  writeFileSync(recordPath, JSON.stringify(record));
+  const started = f.run(['local', 'session', 'turn', 'w1', '--runtime', 'claude', '--prompt-file', f.prompt, '--cwd', worktree]);
+  assert.equal(started.status, 0, started.stderr);
+  await waitFor(() => f.claudeCalls().length === 1);
+  const runnerFile = join(f.orch, 'sessions', 'w1.claude', 'run.lock', 'owner.json');
+  const runner = JSON.parse(readFileSync(runnerFile, 'utf8')).pid;
+  const child = f.claudeCalls()[0].pid;
+  const owned = join(f.env.HOME, '.claude', 'vibe', 'owned-pids.json.d');
+  const stillRunning = (pid) => {
+    const state = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+    return state.status === 0 && /^(?!Z)\S/.test(state.stdout.trim());
+  };
+  try {
+    // Stop the runner first so that a stopped child cannot make the runner exit normally.
+    for (const pid of [runner, child]) {
+      assert.ok(Number.isSafeInteger(pid) && pid > 1 && stillRunning(pid));
+      const stopped = f.run(['local', 'stop-owned', String(pid)]);
+      assert.equal(stopped.status, 0, stopped.stderr);
+      const witness = JSON.parse(readFileSync(join(owned, String(pid)), 'utf8'));
+      assert.equal(witness.cwd, f.orch);
+      assert.ok(witness.started);
+      await waitFor(() => !stillRunning(pid));
+    }
+  } finally {
+    writeFileSync(f.gate, '');
+    await waitFor(() => !stillRunning(child) && !stillRunning(runner));
+  }
+});
+
+test('fleet stop-owned refuses a live PID missing from the ownership record', LONG, async t => {
+  const f = claudeFixture(t);
+  const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
+  const exited = once(child, 'exit');
+  t.after(async () => { child.stdin.end(); await exited; });
+  await once(child, 'spawn');
+  assert.ok(Number.isSafeInteger(child.pid) && child.pid > 1 && child.kill(0));
+  const refused = f.run(['local', 'stop-owned', String(child.pid)]);
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, new RegExp(`pid ${child.pid} is not recorded as this session's own`));
+  assert.ok(child.kill(0), 'the live, unrecorded process was left alone');
 });
 
 test("Claude fleet dispatch gets real experiment counts and leaves incomplete searches advisory", LONG, async t => {
