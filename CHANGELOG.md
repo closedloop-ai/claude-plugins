@@ -4,7 +4,9 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.226
+### vibe v1.1.223
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.223 has the same instruction word count as v1.1.222. The count excludes the generated edition.
 
 #### Fixed
 

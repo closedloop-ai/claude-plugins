@@ -1,7 +1,7 @@
 import { chmodSync, cpSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { committedInputs } from "./main-sync-checks.js";
 import { mainSyncStateSchema } from "./main-sync-contracts.js";
 import { exactTreeReport, exactTreeRequest } from "./main-sync-exact-tree.js";
@@ -17,13 +17,21 @@ vi.mock("node:zlib", async (importOriginal) => {
 });
 
 const fixtures: ReturnType<typeof syncFixture>[] = [];
+let captured: ReturnType<typeof capture>;
+beforeAll(async () => {
+  const zlib = await vi.importActual<typeof import("node:zlib")>("node:zlib");
+  vi.mocked(gzipSync).mockImplementationOnce((raw) => zlib.gzipSync(raw, { level: 0 }));
+  captured = capture();
+});
 afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllEnvs();
+});
+afterAll(() => {
   for (const fixture of fixtures.splice(0)) fixture.cleanup();
 });
 
-/** Run source readiness, then copy the same committed tree and fixture state to another checkout root. */
+/** Capture one handoff on the producing checkout for both consumer tests. */
 function capture() {
   const value = syncFixture();
   fixtures.push(value);
@@ -47,8 +55,14 @@ function capture() {
   }
   const state = mainSyncStateSchema.parse(JSON.parse(readFileSync(join(value.metadata, MAIN_SYNC_FILE), "utf8")));
   if (!captured.validationWitness || !state.inputs) throw new Error("Missing generated handoff readiness");
+  return { value, inputs: state.inputs, witness: captured.validationWitness };
+}
+
+/** Give each consumer its own copy of the captured tree and private receipt. */
+function proofCheckout(name: string) {
+  const { value } = captured;
   // Keep both metadata paths the same length so the old basename slice still yields the correct name.
-  const proofRoot = join(value.base, "replica");
+  const proofRoot = join(value.base, name);
   cpSync(value.worktree, proofRoot, { recursive: true });
   const metadata = join(proofRoot, ".git");
   // Model the destination's own session/writer bindings without altering captured input evidence.
@@ -57,11 +71,11 @@ function capture() {
     const binding = JSON.parse(readFileSync(file, "utf8"));
     writeFileSync(file, JSON.stringify({ ...binding, worktree: proofRoot }));
   }
-  return { value, proofRoot, metadata, inputs: state.inputs, witness: captured.validationWitness };
+  return { ...captured, proofRoot, metadata };
 }
 
 it("preserves byte-identical producer execution evidence in a different Git directory", () => {
-  const { value, proofRoot, metadata, inputs } = capture();
+  const { value, proofRoot, metadata, inputs } = proofCheckout("logcopy");
   const log = inputs.producers[0]!.log;
   const copiedLog = join(metadata, basename(log));
   const body = readFileSync(copiedLog);
@@ -79,12 +93,11 @@ it("preserves byte-identical producer execution evidence in a different Git dire
   state.inputs.producers[0].log = resolve(value.metadata, log);
   writeFileSync(file, JSON.stringify(state));
   expect(() => committedInputs(proofRoot)).toThrow(/capture inputs again with main-sync-inputs/);
-}, 30000);
+});
 
 it("runs the exact-tree handoff with a different gzip encoding of identical installed package names", async () => {
   const zlib = await vi.importActual<typeof import("node:zlib")>("node:zlib");
-  vi.mocked(gzipSync).mockImplementationOnce((raw) => zlib.gzipSync(raw, { level: 0 }));
-  const { value, proofRoot, inputs, witness } = capture();
+  const { value, proofRoot, inputs, witness } = proofCheckout("replica");
   const owner = inputs.packages[0]!;
   const packed = Buffer.from(owner.names, "base64");
   const raw = gunzipSync(packed);
@@ -111,4 +124,4 @@ it("runs the exact-tree handoff with a different gzip encoding of identical inst
   chmodSync(target, 0o755);
   expect(() => exactTreeReport(request, { dir: proofRoot, run })).toThrow(/does not reproduce the witness/);
   expect(run).toHaveBeenCalledTimes(request.commands.length);
-}, 30000);
+});
