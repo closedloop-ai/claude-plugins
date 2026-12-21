@@ -152,13 +152,15 @@ fi
   IFS= read -r written_gap || written_gap=''
 } < "$gap_ack" || exit 1
 if [[ -n $prepared_gap && $written_gap == "$prepared_gap" ]]; then base_gap=$written_gap; fi
+# First-arm incidents and pre-payload failures stay pending until their diff reaches the operator.
+initial_baseline() { sed -e '/^board INCIDENT /d' -e '/^slot .* before payload: /d'; }
 # Compare against the last snapshot the previous run saw, so a change between runs is still reported.
 if [ -s $W/last-snapshot.txt ]; then
   base_fleet=$(sed '/^watch-gap /d' "$W/last-snapshot.txt")
 else
-  snapshot; base_fleet=$(printf "%s\n" "$fleet" | sed '/^board INCIDENT /d')
+  snapshot; base_fleet=$(printf "%s\n" "$fleet" | initial_baseline)
   if [ ! -e $W/last-snapshot.txt ]; then watch_usage "$fleet" "" reset || exit 2; fi
-  acknowledge "$(printf "%s\n" "$now" | sed '/^board INCIDENT /d')" || exit 1
+  acknowledge "$(printf "%s\n" "$now" | initial_baseline)" || exit 1
 fi
 base_key=$(snapshot_key "$base_fleet")
 for tick_number in $(seq 1 $T); do

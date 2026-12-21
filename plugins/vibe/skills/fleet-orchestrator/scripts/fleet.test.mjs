@@ -1263,7 +1263,12 @@ test('a memory refusal reports Docker resident memory and the executing machine 
   writeFileSync(shim, readFileSync(shim, 'utf8').replace('#!/usr/bin/env bash\n',
     `#!/usr/bin/env bash\nif [[ "$1" == *docker-restart-ruling.mjs ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\n`));
   const ruling = join(orch, 'standing-rulings.md');
-  writeFileSync(ruling, '- Ruling (Operator, chat): "Docker cleanup on remote: restart allowed."\n');
+  writeFileSync(ruling, [
+    '- Ruling (Operator, chat): "Docker cleanup on local: restart needs the operator."',
+    '<!-- scope: global; retire: manual -->',
+    '- Ruling (Operator, chat): "Docker cleanup on remote: restart allowed."',
+    '<!-- scope: global; retire: manual -->',
+  ].join('\n'));
   for (const where of ['local', 'remote']) {
     const held = run(where, 'heavy', { pressure: '2', footprint: '6G' });
     assert.equal(held.status, 4, held.stderr);

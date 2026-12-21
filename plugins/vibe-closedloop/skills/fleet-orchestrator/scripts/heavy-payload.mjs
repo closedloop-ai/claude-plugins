@@ -6,7 +6,7 @@ import { runBoundedDetailed } from "../../vibe/scripts/run-bounded.mjs";
 import { codexHasPositionalPrompt } from "../../../lib/fleet-orchestrator/scripts/codex-argv.mjs";
 import { hasAdmittedHeavySlot } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { electronLaunchRisk, hasDisplaylessElectronHarness, hostPayloadLaunch, nativeElectronRefusal } from "../../vibe/scripts/displayless-electron.mjs";
-import { beginSlotPayload } from "../../../lib/fleet-orchestrator/scripts/slot-payload.mjs";
+import { finishSlotPayload, slotPayloadArgv } from "../../../lib/fleet-orchestrator/scripts/slot-payload.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 
 // The display wrapper can be terminated while the payload handles the same
@@ -39,11 +39,10 @@ async function run(argv) {
   if (!hasAdmittedHeavySlot(process.cwd())) policyAdvisory({ code: "HEAVY_SLOT_UNADMITTED",
     found: "this heavy payload runs without a verified heavy-slot admission", suggest: "start it through fleet.sh <orchDir> <local|remote> slot heavy" });
   const directory = mkdtempSync(path.join(os.tmpdir(), "vibe-heavy-exit-"));
-  let finish;
   try {
     const statusFile = path.join(directory, "status");
-    const launch = hostPayloadLaunch("bash", ["-c", PAYLOAD, "vibe-heavy", statusFile, ...argv], { words: argv });
-    finish = beginSlotPayload(launch.env);
+    const launch = hostPayloadLaunch("bash", ["-c", PAYLOAD, "vibe-heavy", statusFile, ...slotPayloadArgv(argv)], { words: argv });
+    delete launch.env.FLEET_SLOT_RUN_DIR;
     const stdin = codexHasPositionalPrompt(argv) ? "ignore" : "inherit";
     const result = await runBoundedDetailed(launch.bin, launch.args, { env: launch.env,
       stdio: [stdin, "inherit", "inherit"], seconds: null, drainGroup: true, replaceEnv: true });
@@ -52,7 +51,7 @@ async function run(argv) {
     process.exitCode = finished !== null && finished <= 255 ? finished : result.code;
   } finally {
     rmSync(directory, { recursive: true, force: true });
-    finish?.(process.exitCode ?? null);
+    finishSlotPayload(process.exitCode ?? null);
   }
 }
 

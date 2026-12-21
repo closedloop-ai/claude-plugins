@@ -42,6 +42,13 @@ export const PER_PROGRAM_KEYS = ["LOCAL_STATE_DIR", "REQUESTS_DIR", "REMOTE_STAT
 export function resolveWorkDir(dir, { env = process.env, chat } = {}) {
   const abs = path.resolve(dir);
   if (isDir(path.join(abs, "programs"))) {
+    // A detached execution already selected a program on this home. Its own launcher exports the resolved pair.
+    if (env.FLEET_HOME && path.resolve(env.FLEET_HOME) === abs && env.FLEET_PROGRAM
+        && path.basename(env.FLEET_PROGRAM) === env.FLEET_PROGRAM
+        && env.W === path.join(abs, "programs", env.FLEET_PROGRAM) && path.dirname(env.W) === path.join(abs, "programs")) {
+      if (!isDir(env.W)) throw new Error(`queued fleet program no longer exists: ${env.W}`);
+      return { home: abs, program: env.FLEET_PROGRAM, dir: env.W };
+    }
     const caller = chat === undefined ? commandChat(env) : chat;
     const binding = chatBinding(caller, env);
     if (bindingInHome(binding, abs) && isDir(path.join(abs, "programs", binding.program))) {

@@ -8,7 +8,7 @@ import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { sameSource, testedSource, withStableSource } from "../../../lib/vibe/scripts/tested-head.mjs";
-import { beginSlotPayload } from "../../../lib/fleet-orchestrator/scripts/slot-payload.mjs";
+import { finishSlotPayload, slotPayloadArgv } from "../../../lib/fleet-orchestrator/scripts/slot-payload.mjs";
 import { hasAdmittedHeavySlot } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { WORKFLOW_WITNESS } from "../../../lib/vibe/scripts/workflow-lane-replay.mjs";
@@ -83,13 +83,14 @@ function runRecipe(worktree, source, request, recipe) {
     if (request.base !== baseAt(worktree) || !sameSource(source, testedSource(worktree, source.head))) throw new Error("native lane source moved after planning");
     // Even when the planner owes no Desktop lane, a package child is opaque.
     const expectedPlan = createHash("sha256").update(JSON.stringify(plan.planned)).digest("hex");
-    const launch = displaylessElectronLaunch(recipe.argv[0], [...recipe.argv.slice(1), `--expected-plan-sha256=${expectedPlan}`]);
-    const finish = beginSlotPayload(launch.env);
+    const [bin, ...args] = slotPayloadArgv([...recipe.argv, `--expected-plan-sha256=${expectedPlan}`]);
+    const launch = displaylessElectronLaunch(bin, args);
+    delete launch.env.FLEET_SLOT_RUN_DIR;
     let result;
     try {
       result = await runBoundedDetailed(launch.bin, launch.args, { cwd: worktree, env: launch.env,
         seconds: null, capture: true, captureBytes: 2 * 1024 * 1024, replaceEnv: true, drainGroup: true });
-    } finally { finish?.(result?.code ?? null); }
+    } finally { finishSlotPayload(result?.code ?? null); }
     if (request.base !== baseAt(worktree)) throw new Error("native lane base moved during execution");
     return { status: result.code, encoded: result.code === 0 ? receiptFrom(result.output, recipe.command) : null, plan };
   }, { head: source.head });

@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { parseRulingRecords, RULING_METADATA_MARKER } from '../../../lib/fleet-orchestrator/scripts/ruling-records.mjs';
+import { parseRulingRecords } from '../../../lib/fleet-orchestrator/scripts/ruling-records.mjs';
+
+import { scopedRecord } from '../../../lib/fleet-orchestrator/scripts/rulings-scope.mjs';
 
 // Only unequivocal standing decisions can change the diagnostic. No operation is authorized or executed here.
 const [, , file, machine] = process.argv;
@@ -8,9 +10,12 @@ let allowed = false;
 for (const record of [...records, ...unread]) {
   const decision = (record.decision ?? record.text).trim().replace(/^["“]|["”]$/g, '');
   if (!/docker/i.test(decision) || !/restart|cleanup/i.test(decision)) continue;
-  const match = /^Docker cleanup on (local|remote): restart allowed\.?$/i.exec(decision);
-  if (match && match[1].toLowerCase() !== machine) continue;
-  if (!match || !records.includes(record) || RULING_METADATA_MARKER.test(record.metadataLine ?? '')) {
+  const match = /^Docker cleanup on (local|remote): (.+)$/i.exec(decision);
+  // An explicit other-machine decision is independent. An unscoped restriction could still apply here.
+  if (match && match[1].toLowerCase() !== machine && !/\b(local|remote)\b/i.test(match[2])) continue;
+  const scope = scopedRecord(record);
+  if (!match || !/^restart allowed\.?$/i.test(match[2]) || !records.includes(record)
+      || scope.scope !== 'global' || scope.retire !== 'manual' || scope.metadata === 'invalid') {
     allowed = false;
     break;
   }

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { processStartStatus, readProcessStart } from '../../../shared/process-identity.mjs';
@@ -27,12 +27,18 @@ async function start(root, command, args, label, input, reports) {
   mkdirSync(dir, { mode: 0o700 });
   if (input) writeAtomic(statusFile(dir, 'input'), input);
   if (reports) writeAtomic(statusFile(dir, 'requested-reports'), reports);
+  if (input?.context) writeAtomic(join(root, 'pending', id), { id });
   const fd = openSync(join(dir, 'run.log'), 'wx', 0o600);
   try {
     const child = spawn(process.execPath, [entry, 'run', dir, command, ...args], {
       detached: true, stdio: ['ignore', fd, fd],
     });
-    await once(child, 'spawn');
+    try { await once(child, 'spawn'); }
+    catch (error) {
+      // A failed spawn has no owner PID for orphan reconciliation.
+      finishRun(dir, input?.context, { status: 'failed', exitCode: 1, reason: error.message });
+      throw error;
+    }
     child.unref();
     writeAtomic(statusFile(dir, 'owner'), { pid: child.pid, identity: readProcessStart(child.pid), ...(label ? { label } : {}) });
     console.log(id);
@@ -46,7 +52,7 @@ async function waitForRun(root, value) {
   const id = resolveRunId(root, value);
   const dir = join(root, id);
   for (;;) {
-    const result = readStatus(dir, 'result');
+    const result = reconcileOrphan(dir);
     if (result?.exitCode === 0 && !result.beforePayload) return;
     if (result) throw new Error(`prerequisite ${id}: ${result.reason ?? `exit ${result.exitCode ?? result.signal}`}`);
     const owner = readStatus(dir, 'owner');
@@ -76,6 +82,22 @@ function finishRun(dir, context, result) {
   }
   copySlotReports(dir);
   writeAtomic(statusFile(dir, 'result'), result);
+  if (context) rmSync(join(dirname(dir), 'pending', basename(dir)), { force: true });
+  return result;
+}
+
+/** Publish the same event for a verified dead launcher. Unknown identity cannot establish a pre-payload exit. */
+function reconcileOrphan(dir) {
+  const result = readStatus(dir, 'result');
+  if (result) return result;
+  const owner = readStatus(dir, 'owner');
+  if (!owner || processStartStatus(owner.pid, owner.identity) !== 'dead') return null;
+  // The runner might have completed between the first read and its liveness check.
+  const final = readStatus(dir, 'result');
+  if (final) return final;
+  const context = readStatus(dir, 'input')?.context;
+  if (!context || readStatus(dir, 'payload')?.startedAt) return null;
+  return finishRun(dir, context, { status: 'orphaned', exitCode: null, reason: 'runner exited before starting the payload' });
 }
 
 /** The detached coordinator owns both the prerequisite wait and the final outcome. */
@@ -85,6 +107,10 @@ async function run(dir, command, args) {
   try {
     if (context?.after) await waitForRun(dirname(dir), context.after);
     const env = { ...process.env, FLEET_SLOT_RUN_DIR: dir };
+    if (context) {
+      env.W = context.program;
+      env.FLEET_PROGRAM = basename(context.program);
+    }
     const child = spawn(command, args, { stdio: 'inherit', env });
     const [exitCode, signal] = await once(child, 'exit');
     result = { status: 'finished', exitCode, signal };
@@ -96,7 +122,15 @@ async function run(dir, command, args) {
 }
 
 /** Stable snapshot lines for all persistent pre-payload events in this program. */
-function events(program) {
+function events(program, root) {
+  // Only unresolved submissions need a liveness check, independent of how many runs this program has completed.
+  const pending = join(root, 'pending');
+  let candidates;
+  try { candidates = readdirSync(pending); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; candidates = []; }
+  for (const id of candidates.filter(name => RUN_ID.test(name))) {
+    if (reconcileOrphan(join(root, id))) rmSync(join(pending, id), { force: true });
+  }
   const directory = join(program, 'events', 'slots');
   let names;
   try { names = readdirSync(directory); }
@@ -170,7 +204,7 @@ function status(root, value, holders) {
   const id = resolveRunId(root, value);
   const dir = join(root, id);
   const owner = readStatus(dir, 'owner');
-  const result = readStatus(dir, 'result');
+  const result = reconcileOrphan(dir);
   if (!owner && !result) throw new Error('slot run ID was not found');
   const live = owner ? processStartStatus(owner.pid, owner.identity) : 'unknown';
   // The process can finish between the first read and the liveness check.
@@ -205,7 +239,7 @@ try {
   const input = described ? { command: description[2], commit: runCommit(description[1]), context } : undefined;
   const reports = requested ? { cwd: description[1], files: JSON.parse(afterDescription[1]) } : undefined;
   if (action === 'start' && root && value && (!labelled || label)) await start(root, value, args, label, input, reports);
-  else if (action === 'events' && root && !value) events(root);
+  else if (action === 'events' && root && args.length === 0) events(root, value ?? join(root, '.fleet-slot-runs'));
   else if (action === 'run' && root && value) await run(root, value, args);
   else if (action === 'status' && root && value && args.length === 0) status(root, value);
   else if (action === 'status' && root && value && args.length === 2 && args[0] === '--holders') status(root, value, args[1]);

@@ -15,7 +15,7 @@ const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d
 const slug = (value) => typeof value === "string" ? value.trim().toUpperCase() : "";
 
 /** Apply scope metadata immediately after a ruling's opening line or heading. */
-function scopedRecord({ line, text, metadataLine = "" }, role, typed) {
+export function scopedRecord({ line, text, metadataLine = "" }, role, typed = false) {
   const fields = METADATA.exec(metadataLine);
   const scope = fields?.[1].trim() === "global" ? "global" : fields?.[1].split(",").map(slug);
   const retire = fields?.[2];

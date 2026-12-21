@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { gapFixture } from '../../codex-fleet-monitor/scripts/test-support.mjs';
 import { SNAPSHOT, snapshotFixture } from '../../codex-fleet-monitor/scripts/snapshot-test-fixture.mjs';
 import { fixture, remoteConfig, TIMEOUT, waitFor } from './fleet-test-support.mjs';
 
@@ -180,7 +182,7 @@ test('a queued remote launcher uses the submitted program without a chat binding
   writeFileSync(join(f.root, 'bin', 'cut'), `#!/bin/sh\ncat "${load}"\n`);
   writeFileSync(join(f.root, 'bin', 'sysctl'), `#!/bin/sh\nprintf '{ %s 0 0 }\\n' "$(cat "${load}")"\n`);
   const resolver = fileURLToPath(new URL('../../codex-fleet-monitor/scripts/work-dir.mjs', import.meta.url));
-  const id = start(f, 'remote', 'sh', '-c', 'exec node "$1" sh "$FLEET_HOME"', 'launcher', resolver);
+  const id = start(f, 'remote', 'sh', '-c', 'printf "child-home=%s\\n" "$FLEET_HOME"; exec node "$1" sh "$FLEET_HOME"', 'launcher', resolver);
   const run = join(state, '.fleet-orchestrator-runtime', 'slot-runs', id);
   try {
     await waitFor(() => readFileSync(join(run, 'run.log'), 'utf8').includes('hard ceiling'));
@@ -192,10 +194,28 @@ test('a queued remote launcher uses the submitted program without a chat binding
   await waitFor(() => existsSync(join(run, 'result.json')));
   const result = poll(f, 'remote', id);
   assert.equal(result.exitCode, 0, result.logTail);
+  assert.ok(result.logTail.split('\n').includes(`child-home=${home}`), result.logTail);
   assert.ok(result.logTail.split('\n').includes(`W='${program}'`), result.logTail);
 });
 
-test('a launcher refusal reaches the fleet watcher before anyone polls its run', TIMEOUT, async t => {
+/** A queued run whose fixture process has already exited without writing a payload or result. */
+function orphanedRun(f) {
+  const child = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(child.status, 0);
+  const root = join(f.orch, '.fleet-slot-runs');
+  const id = randomUUID();
+  const dir = join(root, id);
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(root, 'pending'), { recursive: true });
+  writeFileSync(join(root, 'pending', id), JSON.stringify({ id }));
+  writeFileSync(join(dir, 'owner.json'), JSON.stringify({ pid: child.pid, identity: 'departed fixture runner' }));
+  const context = { program: f.orch, owner: 'finch', ticket: 'WORK-22', machine: 'local' };
+  writeFileSync(join(dir, 'input.json'), JSON.stringify({ context }));
+  writeFileSync(join(dir, 'run.log'), '');
+  return id;
+}
+
+test('a launcher refusal reaches the fleet watcher before anyone polls its run', { timeout: 60_000 }, async t => {
   const f = setup(t);
   writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
   const missing = join(f.root, 'missing-checkout');
@@ -205,7 +225,30 @@ test('a launcher refusal reaches the fleet watcher before anyone polls its run',
   const run = join(f.root, 'remote', 'sessions', '.fleet-orchestrator-runtime', 'slot-runs', id);
   await waitFor(() => existsSync(join(run, 'result.json')));
   assert.equal(existsSync(join(run, 'payload.json')), false);
+  // Run only fixture display tools, including on hosts that do not normally have the Linux harness.
+  const bin = join(f.root, 'bin');
+  writeFileSync(join(bin, 'dbus-run-session'), '#!/bin/sh\nshift; exec "$@"\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'gnome-keyring-daemon'), '#!/bin/sh\ncat >/dev/null\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'xvfb-run'), '#!/bin/sh\necho "fixture display failed" >&2; exit 73\n', { mode: 0o755 });
+  const platform = join(f.root, 'fixture-platform.cjs');
+  writeFileSync(platform, 'Object.defineProperty(process, "platform", { value: "linux" });\n');
+  const shim = join(bin, 'node');
+  writeFileSync(shim, readFileSync(shim, 'utf8').replace('#!/usr/bin/env bash\n',
+    `#!/usr/bin/env bash\nif [[ "$1" == *heavy-payload.mjs ]]; then exec ${JSON.stringify(process.execPath)} --require ${JSON.stringify(platform)} "$@"; fi\n`));
+  const marker = join(f.root, 'should-stay-absent');
+  const held = start(f, 'local', '--stack-ticket', 'WORK-23', 'touch', marker);
+  const heldDir = join(f.orch, '.fleet-slot-runs', held);
+  await waitFor(() => existsSync(join(heldDir, 'result.json')));
+  assert.equal(existsSync(join(heldDir, 'payload.json')), false, 'display startup failed before the child command');
+  assert.equal(existsSync(marker), false);
+  const orphan = orphanedRun(f);
   const output = snapshot(t, f);
+  assert.match(output, new RegExp(`slot ${held} local owner=writer ticket=WORK-23 before payload: .*fixture display failed`));
+  assert.match(output, new RegExp(`slot ${orphan} local owner=finch ticket=WORK-22 before payload: runner exited`));
+  const firstArm = gapFixture(t, { flat: true });
+  writeFileSync(join(firstArm.home, 'captured-snapshot'), output);
+  writeFileSync(join(firstArm.home, 'snapshot.sh'), 'cat "$HOME/captured-snapshot"\n');
+  assert.match(firstArm.watch(1000, 1120), new RegExp(`^> slot ${held} local owner=writer`, 'm'));
   assert.match(output, new RegExp(`^slot ${id} remote owner=heron ticket=WORK-17 before payload: .*missing-checkout`, 'm'));
 });
 
@@ -225,4 +268,10 @@ test('a registered waiter reports its prerequisite failure without starting a pa
   assert.equal(existsSync(marker), false);
   const output = snapshot(t, f);
   assert.match(output, new RegExp(`slot ${second} local owner=tern ticket=WORK-19 before payload: prerequisite ${first}`));
+  const orphan = orphanedRun(f);
+  const dependent = start(f, 'local', '--after-run', orphan, '--stack-ticket', 'WORK-24', 'touch', marker);
+  const terminal = join(f.orch, '.fleet-slot-runs', dependent, 'result.json');
+  await waitFor(() => existsSync(terminal));
+  assert.equal(JSON.parse(readFileSync(terminal, 'utf8')).reason, `prerequisite ${orphan}: runner exited before starting the payload`);
+  assert.equal(existsSync(marker), false);
 });
