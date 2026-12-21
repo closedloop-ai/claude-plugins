@@ -291,10 +291,12 @@ async function main(argv) {
   }
   const surface = noSurfaceMarks(audit, criteria, { worktree: values.worktree, at, rowsAudited: true });
   let table = "";
-  try {
-    table = readFileSync(sessionDecisionTable(values.worktree), "utf8");
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
+  if (session) {
+    try {
+      table = readFileSync(sessionDecisionTable(values.worktree), "utf8");
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
   }
   const sources = [read(values.ticket), ...(values.member ?? []).map(entry => read(entry.slice(entry.indexOf("=") + 1)))];
   if (values.rulings) {
