@@ -1653,8 +1653,9 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     .map(match => jsonValueAt(text, match.index + match[0].length))
     .filter(value => typeof value === "string")
     .map(value => redactedLine(value).slice(0, 600)))].slice(0, 8);
+  const codexMachine = Boolean(machine) && request.provider === "codex";
   const lanes = resolved.lanes.map((lane, index) => {
-    const raw = report.lanes[index], result = reportedLane(lane, raw, report.structured, index, managedHost, advise);
+    const raw = report.lanes[index], result = reportedLane(lane, raw, report.structured, index, managedHost, advise, codexMachine);
     if (outcomeTransport && lane.capabilityProbe && result.passed)
       result.stdoutTail=measuredProbeTranscript(raw.stdoutTail,request.commit);
     withCarriedFailures(result,{probe:lane.capabilityProbe===true,index,sources:lane.capabilityProbe?[raw?.stdoutTail,text]:[text],redact:redactSecrets});
@@ -1743,7 +1744,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
  * One requested lane as the worker reported it. A lane with no integer exit code did not run to its end: it is kept as
  * not run, with the worker's reason, so the other lanes' results stand and the whole result never reads as passed.
  */
-function reportedLane(lane, reported, structured, index, managedHost, advise) {
+function reportedLane(lane, reported, structured, index, managedHost, advise, codexMachine = false) {
   if (reported === undefined || reported === null) {
     return { name: lane.name, command: lane.command, exitCode: null, passed: false, verification: "unverified", notRun: "lane outcome is missing" };
   }
@@ -1770,7 +1771,9 @@ function reportedLane(lane, reported, structured, index, managedHost, advise) {
       ...(Number.isSafeInteger(elapsedSeconds) && elapsedSeconds >= 0 ? { elapsedSeconds } : {}),
       ...(Number.isSafeInteger(budgetSeconds) && budgetSeconds > 0 ? { budgetSeconds } : {}) }
     : null;
-  const evidence = { ...(measurement ? { timeout: measurement, measurements: "incomplete" } : {}), ...privateStreamEvidence(reported.privateStreams, index), ...tails, ...(tail ? { tail } : {}), ...(diagnosis ? { diagnosis } : {}) };
+  const evidence = { ...(measurement ? { timeout: measurement, measurements: "incomplete" } : {}),
+    ...privateStreamEvidence(reported.privateStreams, index, false, { codexMachine }),
+    ...tails, ...(tail ? { tail } : {}), ...(diagnosis ? { diagnosis } : {}) };
   if (!Number.isInteger(reported.exitCode)) {
     const notRun = clean(reported.notRun, [0, DIAGNOSIS_CHARS]) || "the worker reported no exit code";
     return { name: lane.name, command: lane.command, exitCode: null, passed: false, notRun, ...verification, ...evidence };

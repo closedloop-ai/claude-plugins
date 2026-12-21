@@ -19,6 +19,7 @@ import { cloudMutationLane, MUTATION_CLOUD_SCRIPT, MUTATION_STREAM } from './clo
 import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER } from './cloud-pre-pr-batch.mjs';
 import { codexScratchCommand, portableHostInstruction, verifyPortableHost } from './cloud-outcome-instruction.mjs';
 import { verifyCloudHostProtocol } from './cloud-validation-environment.mjs';
+import { privateStreamEvidence } from './cloud-validation-report.mjs';
 import { readProofReceipt } from '../../handoff/scripts/proof-receipts.mjs';
 import { toolingRoot } from './cloud-validation-recipes.mjs';
 import { hostPhaseLanes, runCloudHostPlan, TOOL_REPO, writeHostLaneFiles } from './cloud-validation-host.mjs';
@@ -1410,6 +1411,30 @@ test('ISS-16118 Codex validation keeps verified lane results on the requested ch
   assert.deepEqual(report.lanes.map(lane => [lane.name, lane.exitCode]), [['syntax', 1], ['contracts', 0], ['release', 0]]);
   assert.deepEqual(await validate(), report);
   assert.equal(launches, 1);
+});
+
+test('ISS-16226 Codex verifies a two-file inline receipt with Git-private stream locators', t => {
+  const { request, tree, record, streams } = codexValidation(t, [
+    { name: 'ci-shell-file', command: 'node --check scripts/ci/test-step-shell.mjs' },
+    { name: 'coverage-discovery-file', command: 'node --check scripts/coverage/discover-packages.mjs' },
+  ]);
+  const directory = '.git/vibe-lane-results-a1B2c3';
+  const encoded = record({ directory, lanes: Array.from({ length: 2 }, () => ({ exitCode: 0, privateStreams: streams })) });
+  const silent = ['', 'Process exited 0 without stdout or stderr'];
+  const diagnostic = diagnosticLine({ lane0: silent, lane1: silent }, 1200, { attached: true });
+  const text = `${outcomeLine(encoded)} ${diagnostic}\n${inlineOutcomeChecksum(encoded, tree)}`;
+  const report = parseValidationResult(text, { ...request, tree }, { outcomeTransport: 'machine-v2' });
+  assert.equal(report.provenance.gitTree, tree);
+  assert.equal(report.passed, true);
+  assert.deepEqual(report.lanes.map(({ exitCode, privateStreams }) => [exitCode, privateStreams.stdout.file]),
+    [[0, `${directory}/0.stdout`], [0, `${directory}/1.stdout`]]);
+
+  const { privateStreams } = report.lanes[0];
+  assert.throws(() => privateStreamEvidence(privateStreams, 0), /invalid private stream receipt/);
+  for (const file of [`${directory}/../0.stdout`, `other/${directory}/0.stdout`, `${directory}/1.stdout`, `${directory}/0.stderr`]) {
+    const substituted = { ...privateStreams, stdout: { ...privateStreams.stdout, file } };
+    assert.throws(() => privateStreamEvidence(substituted, 0, true, { codexMachine: true }), /invalid private stream receipt/);
+  }
 });
 
 test('ISS-16118 Codex validation refuses wrong or missing final evidence without retrying', async (t) => {
