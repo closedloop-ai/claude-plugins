@@ -64,25 +64,30 @@ async function waitForRun(root, value) {
   }
 }
 
-/** Publish the failure before its terminal result can release any chained waiter. */
+/** The run ID is the event's stable key, so interrupted delivery can safely publish the same terminal reason again. */
+function publishFailure(dir, { program, owner, ticket, machine }, result) {
+  const id = basename(dir);
+  try {
+    writeAtomic(join(program, 'events', 'slots', `${id}.json`), { id, owner, ticket, machine, reason: result.reason });
+    delete result.eventError;
+  } catch (error) {
+    result.eventError = `could not publish the slot event: ${error.code ?? 'write failed'}`;
+    console.error(result.eventError);
+  }
+}
+
+/** Save the terminal result for chained waiters even while a watcher event is awaiting delivery. */
 function finishRun(dir, context, result) {
   if (context && !readStatus(dir, 'payload')?.startedAt) {
     result.beforePayload = true;
-    const { owner, ticket, machine, program } = context;
-    const id = basename(dir);
     const detail = tail(join(dir, 'run.log')).split('\n').reverse().find(line =>
       line.trim() && !line.startsWith('slot-lock: worker command failed immediately'))?.trim().slice(0, 400);
     result.reason ??= `launcher ${result.signal ?? `exit ${result.exitCode}`}${detail ? `: ${detail}` : ''}`;
-    try {
-      writeAtomic(join(program, 'events', 'slots', `${id}.json`), { id, owner, ticket, machine, reason: result.reason });
-    } catch (error) {
-      result.eventError = `could not publish the slot event: ${error.code ?? 'write failed'}`;
-      console.error(result.eventError);
-    }
+    publishFailure(dir, context, result);
   }
   copySlotReports(dir);
   writeAtomic(statusFile(dir, 'result'), result);
-  if (context) rmSync(join(dirname(dir), 'pending', basename(dir)), { force: true });
+  if (context && !result.eventError) rmSync(join(dirname(dir), 'pending', basename(dir)), { force: true });
   return result;
 }
 
@@ -129,7 +134,15 @@ function events(program, root) {
   try { candidates = readdirSync(pending); }
   catch (error) { if (error.code !== 'ENOENT') throw error; candidates = []; }
   for (const id of candidates.filter(name => RUN_ID.test(name))) {
-    if (reconcileOrphan(join(root, id))) rmSync(join(pending, id), { force: true });
+    const dir = join(root, id);
+    const result = reconcileOrphan(dir);
+    if (!result) continue;
+    if (result.eventError) {
+      publishFailure(dir, readStatus(dir, 'input').context, result);
+      if (result.eventError) continue;
+      writeAtomic(statusFile(dir, 'result'), result);
+    }
+    rmSync(join(pending, id), { force: true });
   }
   const directory = join(program, 'events', 'slots');
   let names;

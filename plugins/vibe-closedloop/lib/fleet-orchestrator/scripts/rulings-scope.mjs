@@ -65,12 +65,17 @@ function ticketLineage(ticket, details, role) {
       observedStatus: index.get(key)?.document.status ?? null, truncated: index.get(key)?.truncated ?? null })) };
 }
 
+/** Manual and dated retirement need only a clock. A scope-terminal rule needs live issue observations. */
+export function timeRetirement(retire, now) {
+  if (retire === "all-scopes-terminal") return null;
+  if (retire === "manual") return { reason: "manual", retired: false };
+  const retired = now >= Date.parse(retire);
+  return { retired, reason: retired ? "expired" : "expiry-in-future" };
+}
+
 function retirement(record, getLive, now, window, terminal) {
-  if (record.retire === "manual") return { reason: "manual", retired: false };
-  if (record.retire !== "all-scopes-terminal") {
-    const retired = now >= Date.parse(record.retire);
-    return { retired, reason: retired ? "expired" : "expiry-in-future" };
-  }
+  const byTime = timeRetirement(record.retire, now);
+  if (byTime) return byTime;
   const observations = record.scope.map((key) => {
     const entry = getLive(key);
     const seen = Date.parse(entry?.observedAt);

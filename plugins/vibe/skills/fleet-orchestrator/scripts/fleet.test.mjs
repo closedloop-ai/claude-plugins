@@ -1275,6 +1275,15 @@ test('a memory refusal reports Docker resident memory and the executing machine 
     assert.match(held.stderr, /Docker VM resident memory is 24\.00 GiB/);
     assert.match(held.stderr, where === 'remote' ? /standing cleanup ruling allows restarting Docker/ : /restarting Docker.*needs the operator/);
   }
+  for (const [date, expected] of [
+    ['2999-01-01T00:00:00Z', /standing cleanup ruling allows restarting Docker/],
+    ['2000-01-01T00:00:00Z', /restarting Docker.*needs the operator/],
+  ]) {
+    writeFileSync(ruling, `- Ruling (Operator, chat): "Docker cleanup on local: restart allowed."\n<!-- scope: global; retire: ${date} -->\n`);
+    const held = run('local', 'heavy', { pressure: '2' });
+    assert.equal(held.status, 4, held.stderr);
+    assert.match(held.stderr, expected);
+  }
 });
 
 test('admits the healthy host with an inflated Docker VM compressed reading', TIMEOUT, (t) => {
