@@ -5,15 +5,18 @@ import path from "node:path";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { parseValidationResult, validateValidationRequest, validationBrief, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
-import { outcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-outcome-instruction.mjs";
+import { outcomeInstruction, outcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-outcome-instruction.mjs";
 import { hostOutcomeSpec, runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { cloudRecipe } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-recipes.mjs";
+import { resolveCloudE2ELane } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-e2e.mjs";
+import { directValidationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-check-command.mjs";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { dockerBootstrapMeasured, probeCloudCapabilities } from "./cloud-capability-probe.mjs";
 import { desktopSuiteCommand, dockerStartCommand } from "./cloud-validation-e2e.mjs";
 import { managedWebContainerCommand, webContainerArgv } from "./cloud-validation-container.mjs";
 import { claimInterruptedReport, claimManagedPhase, containerLaneResult, interruptedManagedLanes, recordManagedLaneEnd, recordManagedLaneStart } from "./cloud-host-lifecycle.mjs";
 import { encodeOutcomes, MACHINE_OUTCOMES, outcomeLine } from "./cloud-outcome-artifact.mjs";
+import { readHostPlan } from "./cloud-outcome-test-fixture.mjs";
 
 const desktopPath = "apps/desktop/test/e2e/approved.spec.ts";
 const desktop = "pnpm --dir apps/desktop test:e2e test/e2e/approved.spec.ts";
@@ -351,6 +354,19 @@ test("Desktop passes a CI-style group of committed specs through one displayless
   const testInvocations = run.stdout.split("\n").filter(line => line.includes("test:e2e"));
   assert.deepEqual(testInvocations, ["SAFE-DESKTOP-RUNNER test:e2e test/e2e/approved.spec.ts test/e2e/second.spec.ts BUILD_MODE= DIR=desktop"]);
   assert.throws(() => validationLanes(f.request(command.replace("second", "missing"))), /committed file.*missing/);
+});
+
+test("Desktop mutation selects one case with retries disabled and one worker", (t) => {
+  const f = fixture(t);
+  const title = "opens the shelf (once)";
+  const { worktree } = f.request(desktop);
+  const read = name => name === desktopPath ? Buffer.from(`test(${JSON.stringify(title)}, () => {});\n`)
+    : readFileSync(path.join(worktree, name));
+  const command = resolveCloudE2ELane(desktop, read, { path: desktopPath, case: title });
+  assert.match(command, /test\/e2e\/approved\.spec\.ts:1 --retries=0 --workers=1 --no-deps --grep /);
+  assert.ok(command.includes([...title].map(ch => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0")).join("")));
+  assert.doesNotMatch(command, /--shard|--headed/);
+  assert.throws(() => desktopSuiteCommand(DESKTOP_WORKFLOW, "apps/desktop", "", {}, title), /exactly one spec/);
 });
 
 test("ISS-15038 the bare Desktop suite command runs CI's whole suite step, unnarrowed, after the same pre-suite steps", (t) => {
@@ -704,7 +720,7 @@ test("containerized web validation supplies only the managed runner and forbids 
     const request = f.request(command);
     assert.throws(() => validationBrief(request), /requires the managed lane runner/);
     const brief = validationBrief(request, webHost);
-    const plan = JSON.parse(/<<'VIBE_HOST_PLAN'\n([\s\S]+?)\nVIBE_HOST_PLAN/.exec(brief)[1]);
+    const plan = readHostPlan(brief);
     assert.deepEqual(plan.lanes.map((lane) => [lane.container, lane.command]), [[true, command]]);
     assert.match(brief, /Never write a lane script or run a lane by hand/);
     assert.match(brief, /Never kill, signal, stop or restart a started lane or runner/);
@@ -861,7 +877,7 @@ test("ISS-14476 a managed host plan carries the shipped reporter, and the brief 
   const artifact = { kind: "validation-outcomes", branch: "vibe-validation-results/fixture-run", path: ".vibe-validation-outcomes-0123456789abcdef.json" };
   for (const request of [f.request("pnpm docker:ensure"), { ...f.request("pnpm docker:ensure"), resultArtifact: artifact }]) {
     const brief = validationBrief(request, managed);
-    const plan = JSON.parse(/<<'VIBE_HOST_PLAN'\n([\s\S]+?)\nVIBE_HOST_PLAN/.exec(brief)[1]);
+    const plan = readHostPlan(brief);
     assert.equal(plan.reporter.tool, tool.commit);
     assert.match(plan.reporter.root, /^plugins\/vibe/);
     assert.ok(plan.reporter.files.includes("cloud-outcome-writer.mjs"));
@@ -873,4 +889,50 @@ test("ISS-14476 a managed host plan carries the shipped reporter, and the brief 
     assert.doesNotMatch(brief, /Install the shipped machine reporter|vibe-outcomes-[a-f0-9]{16}\/cloud-outcome-writer\.mjs/, "the agent installs and runs no reporter");
     assert.match(brief, /The managed runner runs the shipped reporter itself after its lanes[.,].*Do not run a reporter yourself/);
   }
+});
+
+function desktopMutationRequest(t) {
+  const f = fixture(t);
+  const request = f.request(desktop);
+  const title = "opens the shelf";
+  writeFileSync(path.join(request.worktree, desktopPath), `test(${JSON.stringify(title)}, () => {});\n`);
+  git(request.worktree, ["commit", "-am", "add selected fixture case"], f.home);
+  const commit = git(request.worktree, ["rev-parse", "HEAD"], f.home);
+  const tree = git(request.worktree, ["rev-parse", "HEAD^{tree}"], f.home);
+  return { ...request, repository: "example/pottery", commit, maxWallMs: 3_500_000,
+    runtimeTool: webHost.tool,
+    lanes: [{ name: "desktop-case", command: desktop, expectedMinutes: 50,
+      mutationProof: { binding: { sessionId: "fixture-lead", head: commit, tree },
+        case: { path: desktopPath, case: title, command: desktop, timeoutSeconds: 1100 } } }] };
+}
+
+test("direct lane selection refuses two committed Desktop workflows", (t) => {
+  const f = fixture(t);
+  const request = f.request(desktop);
+  const context = {
+    readCommitted: file => git(request.worktree, ["show", `${request.commit}:${file}`], f.home),
+  };
+  const shelf = { name: "shelf", command: desktop };
+  const drawer = { name: "drawer", command: desktop.replace("approved.spec.ts", "second.spec.ts") };
+  const [single] = directValidationLanes({ ...request, lanes: [shelf] }, context);
+  assert.ok(single.cloudE2E, "the workflow must resolve before checking its budget");
+  assert.throws(() => directValidationLanes({ ...request, lanes: [shelf, drawer] }, context),
+    /Desktop lanes shelf, drawer .*each lane in its own request/);
+});
+
+test("the Desktop brief publishes from the second of two budgeted tool calls", (t) => {
+  const request = desktopMutationRequest(t);
+  const { lanes } = validationLanes(request);
+  assert.deepEqual(lanes.map(lane => lane.desktopMutationBudget), [[1900, 1100]]);
+  const compact = { install: "node setup.mjs", reporter: 'node report.mjs "$d"' };
+  const brief = outcomeInstruction(request, lanes, "a".repeat(64), null, compact, false, undefined, true);
+  assert.match(brief, /separate Bash tool calls.*Wait for the mutant call to finish.*second call publishes/);
+  assert.deepEqual(brief.split("\n").filter(line => line.startsWith("node report.mjs ")).map(line => line.split(" ").at(-1)),
+    ["mutant", "restored"]);
+});
+
+test("a Desktop mutation whose executions fill the request wall time is refused", (t) => {
+  const request = desktopMutationRequest(t);
+  assert.throws(() => validationLanes({ ...request, maxWallMs: 3_000_000 }),
+    /Desktop mutation declares 3000 seconds; the request wall time is 3000 seconds.*launch and publish/);
 });

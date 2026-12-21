@@ -444,6 +444,7 @@ this preparation before independent review.
 
 Reviewer launches refuse a session with no flag-keys record; the handoff gate
 checks the proof receipts (vibe's `lib/handoff/scripts/proof-receipts.mjs check` with the body, live ticket and runs).
+In proof worktrees, record with `value`, bundle with `export-evidence`, and apply with `import-evidence` on the lead.
 
 Exclude exactly `.closedloop-ai/vibe-plans/` and historical `localFixes` from
 deliverable review, not other artifacts. Reviewers may read the local plans

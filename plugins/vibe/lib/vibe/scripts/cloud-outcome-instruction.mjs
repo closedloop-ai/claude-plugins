@@ -11,7 +11,7 @@ import { cloudRecipe, e2eRecipe, toolingRoot } from "./cloud-validation-recipes.
 import { e2eIdentityKeys } from "./cloud-e2e-identity.mjs";
 import { hostLaneBatches } from "./cloud-host-lifecycle.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
-import { cloudToolModules } from "./cloud-tool-modules.mjs";
+import { cloudToolModules, pinnedToolSetup } from "./cloud-tool-modules.mjs";
 import { MUTATION_STREAM } from "./cloud-mutation-proof.mjs";
 import { streamMarkers } from "./cloud-private-streams.mjs";
 
@@ -103,6 +103,9 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
         if (lanes.some(lane => lane.docker === true) && !/^export const HOST_DOCKER_BOOTSTRAP_PROTOCOL = 1;$/m.test(runner)) {
           throw new Error('the host cannot apply the validate lane "docker" field');
         }
+        if (lanes.some(lane => lane.proofBase !== undefined) && !/^export const HOST_PROOF_BASE_PROTOCOL = 1;$/m.test(runner)) {
+          throw new Error("the host cannot stage proof bases in the lane checkout");
+        }
         const batch = supportsHostBatches(runner);
         // A split request verifies its own single-lane files before launching.
         if (pinned && requested > 1 && !batch) return { ...candidate, batch };
@@ -142,9 +145,7 @@ function fetchedReporter(spec, commit) {
   const modules = reporterFiles();
   const sha = createHash("sha256").update(Buffer.concat(modules.map((name) => readFileSync(new URL(name, import.meta.url))))).digest("hex");
   const dir = ".git/vibe-outcomes-" + commit.slice(0, 16);
-  const files = modules.join(" ");
-  const install = `(umask 077 && mkdir -p ${dir} && git fetch --no-tags ${TOOL_REPO} ${commit} && set -- ${files} && ` +
-    `for f; do git show ${commit}:${root}/$f > ${dir}/$f || exit 1; done && test "$(cd ${dir} && cat "$@" | sha256sum | cut -c1-64)" = ${sha})`;
+  const install = pinnedToolSetup({ dir, commit, sha256: sha, remote: TOOL_REPO, root, files: modules });
   const packed = Buffer.from(JSON.stringify(spec)).toString("base64url");
   return { install, reporter: "node " + dir + "/cloud-outcome-writer.mjs " + packed + ' "$d"' };
 }
@@ -178,14 +179,12 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
   const root = toolingRoot + "/lib/vibe/scripts";
   const dir = "/tmp/vibe-validation-host-" + (key ?? request.commit).slice(0, 16);
   const target = commit ? dir + "/" + files[0] : null;
-  const modules = files.slice(1);
-  const reads = modules.map(name => `git show ${commit}:${root}/${name} > ${dir}/${name} && `).join("");
   const prepare = commit
-    ? `(umask 077 && mkdir -m 700 ${dir} && git fetch --no-tags ${TOOL_REPO} ${host.ref} && git merge-base --is-ancestor ${commit} FETCH_HEAD && git show ${commit}:${root}/${files[0]} > ${target} && ${reads}test "$(cat ${[target, ...modules.map(name => dir + "/" + name)].join(" ")} | sha256sum | cut -c1-64)" = ${host.sha256})`
+    ? pinnedToolSetup({ dir, commit, ref: host.ref, sha256: host.sha256, remote: TOOL_REPO, root, files })
     : null;
   const codex = request.provider === "codex";
-  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup, ciRuntime, capabilityProbe, docker }) =>
-    ({ name, command, prerequisite, databaseSetup, ...(docker === true ? { docker: true } : {}), ...(codex ? { ciRuntime, capabilityProbe } : {}) })),
+  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup, ciRuntime, capabilityProbe, docker, proofBase }) =>
+    ({ name, command, prerequisite, databaseSetup, proofBase, ...(docker === true ? { docker: true } : {}), ...(codex ? { ciRuntime, capabilityProbe } : {}) })),
     install: codex && lanes.every(lane => lane.capabilityProbe) ? null : install, legacyPath,
     ...(codex ? { provider: request.provider, tree: request.tree } : {}),
     ...(batched ? { batches, batchKey: key } : {}) };
@@ -223,14 +222,23 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
   const commit = compact ? null : verifiedCommit === undefined ? reporterCommit(request) : verifiedCommit;
   const reporter=compact ?? (commit ? fetchedReporter(spec(), commit) : portableReporter(spec()));
   if (desktop) {
-    const plan = Buffer.from(JSON.stringify(lanes.map(({ name, command, cloudE2E, prerequisite, desktopMutation, desktopMutationSetup }) =>
-      ({ name, command: cloudE2E ?? command, prerequisite, desktopMutation, desktopMutationSetup,
+    const plan = Buffer.from(JSON.stringify(lanes.map(({ name, command, cloudE2E, prerequisite, desktopMutation, desktopMutationSetup, desktopMutationBudget }) =>
+      ({ name, command: cloudE2E ?? command, prerequisite, desktopMutation, desktopMutationSetup, desktopMutationBudget,
         ...(cloudE2E && !desktopMutation && cloudRecipe.desktopPlaywrightConfig ? { playwrightConfig: cloudRecipe.desktopPlaywrightConfig } : {}),
         ...(cloudE2E && cloudRecipe.desktopPlaywrightReport ? { playwrightReport: cloudRecipe.desktopPlaywrightReport } : {}) })))).toString("base64url");
+    const run = reporter.reporter.replace(/ "\$d"$/, ` --desktop ${plan}`);
+    const split = lanes.some(lane => lane.desktopMutationBudget?.length === 2);
     return [
-      "Install the verified reporter, then run the second command once. It runs the committed displayless workflow, records exits and publishes before ending. Keep waiting if the tool backgrounds it.",
-      reporter.install,
-      reporter.reporter.replace(/ "\$d"$/, ` --desktop ${plan}`),
+      ...(split ? [
+        "Install the verified reporter. Run the mutant and restored commands in separate Bash tool calls, each with a 600000 ms foreground timeout. Wait for the mutant call to finish before running the restored call. The second call publishes the verified combined result; keep waiting if either call backgrounds.",
+        reporter.install,
+        run + " mutant",
+        run + " restored",
+      ] : [
+        "Install the verified reporter, then run the second command once with a 600000 ms foreground timeout. It runs the committed displayless workflow, records exits and publishes before ending. Keep waiting if the tool backgrounds it.",
+        reporter.install,
+        run,
+      ]),
       ...failures,
     ].join("\n\n");
   }

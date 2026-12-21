@@ -1,4 +1,4 @@
-import { TEST_HOME, chatEnv, outsideChat, run, tempRoot } from './fleet-home-test-fixture.mjs';
+import { TEST_HOME, chatEnv, outsideChat, remoteHomeFixture, run, tempRoot } from './fleet-home-test-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -8,7 +8,6 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LoadBasis, loadedSkillEvidence } from '../../vibe/scripts/loaded-skill.mjs';
-import { writeRemoteCodexStub } from '../../../../vibe/skills/fleet-orchestrator/scripts/fleet-test-support.mjs';
 import { vibeRoot } from '../../../shared/vibe-install.mjs';
 import { ambiguousHome, bindChat, captureBinding, chatBinding, programChats, programFor, pruneChatBindings, reclaimStaleLock, releaseLeftoverClaims, restoreBinding, unbindChat } from './chat-binding.mjs';
 import { closeProgram, startProgram } from './fleet-home.mjs';
@@ -141,24 +140,25 @@ test('every script resolves the home to the active program, with per-program sta
 });
 
 test('fleet.sh in a home keeps local sessions and remote session markers in the program dir', (t) => {
-  const root = tempRoot(t);
-  const home = path.join(root, 'fleet');
-  run(['start', 'iss-1', '--shape', 'fleet', '--home', home]);
-  const bin = path.join(root, 'bin');
-  mkdirSync(bin);
-  writeFileSync(path.join(bin, 'node'), `#!/usr/bin/env bash\ncase "$1" in *ship-plugins.mjs|*work-dir.mjs) exec ${JSON.stringify(process.execPath)} "$@";; esac\nprintf "arg:%s\\n" "$@"\n`, { mode: 0o755 });
-  writeFileSync(path.join(bin, 'ssh'), '#!/usr/bin/env bash\nexec bash -c "${@: -1}"\n', { mode: 0o755 });
-  writeRemoteCodexStub(bin, PLUGIN_ROOT);
-  writeFileSync(path.join(home, 'config.env'), `REMOTE_HOST=box\nREMOTE_FLEET_HOME=${root}/remote\nREMOTE_SHELL="bash -c"\nCODEX_MODEL=m\nCODEX_EFFORT=high\n`);
-  const prompt = path.join(home, 'programs', 'iss-1', 'prompts', 'w1-01.md');
-  writeFileSync(prompt, '$vibe ISS-1\n');
-  const fleet = (...args) => spawnSync('bash', [path.join(VIBE_FLEET_SCRIPTS, 'fleet.sh'), home, ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  const { root, home, prompt, fleet } = remoteHomeFixture(t, PLUGIN_ROOT);
   const local = fleet('local', 'session', 'turn', 'w1', '--prompt-file', prompt);
   assert.match(local.stdout, new RegExp(`^arg:${path.join(home, 'programs', 'iss-1', 'sessions')}$`, 'm'));
   const remote = fleet('remote', 'session', 'turn', 'w2', '--prompt-file', prompt);
   assert.equal(remote.status, 0, remote.stderr);
   assert.match(remote.stdout, new RegExp(`^arg:${root}/remote/programs/iss-1/sessions$`, 'm'));
   assert.ok(existsSync(path.join(home, 'programs', 'iss-1', 'sessions', 'w2.remote.json')));
+});
+
+test('a remote turn consumes a program-knowledge payload larger than a pipe buffer', t => {
+  const { root, home, prompt, fleet } = remoteHomeFixture(t, PLUGIN_ROOT);
+  const knowledge = 'Fictional experiment notes.\n'.repeat(40_000);
+  writeFileSync(path.join(home, 'programs', 'iss-1', 'experiments.md'), knowledge);
+
+  const remote = fleet('remote', 'session', 'turn', 'aster', '--prompt-file', prompt);
+  assert.equal(remote.status, 0, remote.stderr);
+  const copied = readFileSync(path.join(root, 'remote', 'programs', 'iss-1', 'experiments.md'), 'utf8');
+  assert.equal(copied.length, knowledge.length);
+  assert.ok(copied === knowledge, 'the remote fixture consumed the complete payload');
 });
 
 test('migrate turns a flat work dir into a home in place and repoints links beside it', (t) => {

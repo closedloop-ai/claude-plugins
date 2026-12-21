@@ -40,6 +40,35 @@ test("the Desktop supervisor retains completed and interrupted lanes when the El
   });
 });
 
+test("a Desktop mutation uses the declared deadline and separates executions that do not fit one call", async t => {
+  const { cloudMutationLane } = await import("./cloud-mutation-proof.mjs");
+  const directory = mkdtempSync(path.join(tmpdir(), "vibe-lane-results-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const lane = { name: "one-case", command: "pnpm test:e2e" };
+  const commit = "a".repeat(40);
+  const tree = "b".repeat(40);
+  const spec = { key: "c".repeat(64), names: [lane.name] };
+  const input = { binding: { sessionId: "desktop-case", head: commit, tree }, case: { command: lane.command, timeoutSeconds: 1100 } };
+  const resolved = expectedMinutes => cloudMutationLane(lane, input, {
+    commit, tree, tools: ".", desktop: "owned CI command", expectedMinutes,
+  });
+  const serial = resolved(38);
+  assert.deepEqual(serial.desktopMutationBudget, [2280]);
+  const plan = value => [{ ...value, command: value.cloudE2E }];
+  const calls = [];
+  const options = { now: () => 1000, emit() {}, run: (_binary, argv) => { calls.push(argv); return { status: 0 }; } };
+  const serialDir = mkdtempSync(path.join(tmpdir(), "desktop-serial-"));
+  t.after(() => rmSync(serialDir, { recursive: true, force: true }));
+  runDesktopOutcomes(spec, plan(serial), serialDir, options);
+  assert.equal(calls[0][1], "2280s");
+  const split = plan(resolved(50));
+  assert.deepEqual(split[0].desktopMutationBudget, [1900, 1100]);
+  runDesktopOutcomes(spec, split, directory, { ...options, phase: "mutant" });
+  runDesktopOutcomes(spec, split, directory, { ...options, phase: "restored" });
+  assert.deepEqual(calls.slice(1).map(args => [args[1], args.at(-1).split(" ").at(-2)]), [["1900s", "mutant"], ["1100s", "restored"]]);
+  assert.throws(() => resolved(92), /5520 seconds.*4620 seconds total.*2310 seconds per call/);
+});
+
 test("a provider stop before publication retains completed, timed-out and unfinished Desktop lanes", t => {
   const directory = mkdtempSync(path.join(tmpdir(), "desktop-outcomes-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
