@@ -9,7 +9,8 @@ import { comparisonVerdicts, nextComparisonIds } from "../../../plugins/vibe/eva
 import type { ComparisonWave } from "../../../plugins/vibe/evals/codex/arm-comparison.mjs";
 import { buildLocalEvalReport, codexCaseId, collectClaudeEval, collectCodexEval,
   finalizeLocalEval, stableEvalFailureReason } from "./eval-collector.ts";
-import { claudeRunHitTurnLimit, isClaudeNativeFailure, retainedClaudeFailureEvidenceLine } from "./eval-nightly-diagnostics.ts";
+import { claudeRunHitTurnLimit, claudeUnclassifiedFailureLine,
+  isClaudeNativeFailure, retainedClaudeFailureEvidenceLine } from "./eval-nightly-diagnostics.ts";
 import type { EvalRuntimeRecord, EvalSuiteResult, ExpectedEvalPlugin,
   LocalEvalResult } from "./eval-collector.ts";
 import { EVAL_POLICY, requireDeveloperMachine } from "./eval-policy.ts";
@@ -80,7 +81,8 @@ export interface EvalCommands {
     deadline: number;
     signal?: AbortSignal;
     env?: NodeJS.ProcessEnv;
-  }): Promise<{ status: number; stdout: string; stderr: string }>;
+  }): Promise<{ status: number; stdout: string; stderr: string;
+    exitCode?: number | null; signal?: NodeJS.Signals | null }>;
 }
 
 /** Give model and grader processes only the documented local-runtime environment. */
@@ -118,7 +120,7 @@ class SystemEvalCommands implements EvalCommands {
       const result = await runOwnedProcess(command, args, { cwd, deadline: options.deadline,
         signal: abort.signal, maxBuffer: 16 * 1024 * 1024,
         env: evalModelProcessEnv({ ...process.env, ...options.env }) });
-      return { status: result.exitCode ?? 128, stdout: result.stdout, stderr: result.stderr };
+      return { status: result.exitCode ?? 128, ...result };
     } finally {
       options.signal?.removeEventListener("abort", onAbort);
       process.removeListener("SIGINT", onSignal);
@@ -719,18 +721,20 @@ export async function runLocalEvals(options: LocalEvalOptions,
   options.signal?.addEventListener("abort", forwardAbort, { once: true });
   if (options.signal?.aborted) siblings.abort();
   function collectClaudeGroup(group: typeof claudeGroups[number], cliVersion: string): EvalRuntimeRecord {
-    const process = group.process!;
-    writeProcessLog(join(group.root, "claude-process.log"), process);
-    const proven = provenClaudeKeptRoots(process.stderr, claudeSandboxFloorMs, sandboxOwnerUid);
+    const child = group.process!;
+    writeProcessLog(join(group.root, "claude-process.log"), child);
+    const proven = provenClaudeKeptRoots(child.stderr, claudeSandboxFloorMs, sandboxOwnerUid);
     const expected = {
       version: vibeVersion, coreVersion, cliVersion,
       vibePath: group.vibeDir, corePath: snapshot.coreDir,
       model: EVAL_POLICY.claudeModel, runs: 1, plugins: group.plugins,
     };
     let native: unknown;
-    const nativeRecord = record("claude", process.status, () => {
+    const nativeRecord = record("claude", child.status, () => {
       native = json(group.jsonFile);
-      return collectClaudeEval(native, group.ids, expected);
+      return collectClaudeEval(native, group.ids, expected, (detail) => {
+        process.stderr.write(`${claudeUnclassifiedFailureLine(child, detail)}\n`);
+      });
     });
     if (nativeRecord.invalidReason || !nativeRecord.result) {
       const line = isClaudeNativeFailure(nativeRecord.invalidReason ?? "") &&
@@ -752,7 +756,7 @@ export async function runLocalEvals(options: LocalEvalOptions,
       const semantic = collectClaudeEval(overridden.raw, group.ids, expected);
       return failPrivateReplyCases(deterministicClaudeRecord(nativeRecord, semantic, overridden), rejectedReplies);
     } catch (error) {
-      return { runtime: "claude", exitCode: process.status, result: null,
+      return { runtime: "claude", exitCode: child.status, result: null,
         invalidReason: stableEvalFailureReason(error, "claude") };
     }
   }

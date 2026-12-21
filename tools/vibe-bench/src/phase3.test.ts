@@ -1666,6 +1666,58 @@ function createEvalFixtureRepo(root: string, options: { vibeCore?: boolean } = {
   return { repo, sha };
 }
 
+test("an unclassified Claude failure emits bounded redacted stderr and real CLI termination details", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-eval-diagnostic-writer-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { repo, sha } = createEvalFixtureRepo(root);
+  const lines: string[] = [];
+  t.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => {
+    lines.push(String(chunk));
+    return true;
+  });
+  const secret = "fixture-only-secret-that-must-be-redacted";
+  const prefix = "VIBE_CLAUDE_UNCLASSIFIED_FAILURE ";
+  for (const [status, exitCode, signal, error, classification] of [
+    [17, 17, null, `child unexpectedly stopped\nAPI_KEY=${secret}`, "other"],
+    [128, null, "SIGTERM", "child unexpectedly stopped", "other"],
+    [1, 1, null, "HTTP 401", "not-logged-in"],
+  ] as const) {
+    const commands = new class extends FakeCommands {
+      override async run(...args: Parameters<FakeCommands["run"]>) {
+        const result = await super.run(...args);
+        const jsonPath = args[1][args[1].indexOf("--json") + 1];
+        if (!args[1].includes("--json")) return result;
+        const native = JSON.parse(readFileSync(jsonPath, "utf8"));
+        native.cases[0].arms.with[0].error = error;
+        writeFileSync(jsonPath, JSON.stringify(native));
+        return { status, exitCode, signal,
+          stdout: `old stdout\n${"recent stdout\n".repeat(7)}last stdout\n`,
+          stderr: `Authorization: Bearer ${secret}\n${"x".repeat(300)}last stderr\n` };
+      }
+    }();
+    const output = await runLocalEvals({ repo, pluginSha: sha, runRoot: join(root, `run-${status}`),
+      outputDir: join(root, `results-${status}`), claudeExecutable: "fixture-claude",
+      codexExecutable: "fixture-codex", uvExecutable: "fixture-uv",
+      selectedCases: [CASE], runtimes: ["claude"] }, commands);
+    assert.equal(output.result.runtimes[0]?.invalidReason, `eval-claude-run-incomplete:run-error:${classification}:${CASE}`);
+    assert.doesNotMatch(JSON.stringify(output.result), /unexpectedly stopped|fixture-only-secret/);
+    if (classification !== "other") continue;
+    const line = lines.pop()!;
+    assert.ok(line?.startsWith(prefix));
+    assert.ok(!line.includes(secret));
+    const detail = JSON.parse(line.slice(prefix.length));
+    assert.equal(detail.cliExitCode, exitCode);
+    assert.equal(detail.cliSignal, signal);
+    assert.deepEqual(detail.stdoutTail, [...Array(7).fill("recent stdout"), "last stdout"]);
+    assert.match(detail.stderrTail[0], /<redacted>/);
+    assert.equal(detail.stderrTail[1].length, 240);
+    assert.match(detail.stderrTail[1], /last stderr$/);
+    assert.deepEqual(detail.nativeErrorTail, exitCode === 17
+      ? ["child unexpectedly stopped", "API_KEY=<redacted>"] : ["child unexpectedly stopped"]);
+  }
+  assert.deepEqual(lines, []);
+});
+
 test("local driver snapshots one committed tree and writes one immutable dual-runtime result", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-eval-driver-")));
   try {
