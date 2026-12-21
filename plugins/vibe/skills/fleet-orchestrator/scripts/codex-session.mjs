@@ -915,7 +915,8 @@ async function prepareFreshThread(client, options, saved, prompt, pluginRoot, de
     if (claudeWriterBusy(options.stateDir, options.name)) {
       throw new Error('Claude writer is still running; wait for it or use session interrupt --runtime claude --incident <id> --reason <operator-authorized reason>');
     }
-  } else await assertWorkerNotLive(client, saved.threadId);
+  }
+  await assertWorkerNotLive(client, saved.threadId);
   const busy = reloadBlockers({ ...saved, name: options.name }, { ...dependencies, reloadFence: saved.reload?.fence });
   if (busy.length) {
     adviseBrief(options, dependencies, 'FRESH_NOT_AT_SAFE_POINT', `a fresh thread starts while ${busy.join(', ')} is held`,
