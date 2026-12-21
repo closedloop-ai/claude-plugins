@@ -17,7 +17,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.225 is abou
 - Retry Codex environment startup within the original deadline when no command ran. Preserve the saved model and environment on resume, and keep each attempt without treating a startup refusal as final.
 - Preserve the standalone Codex turn timeout and return identical attempt metadata when reading a cached validation receipt.
 - Verify Codex machine receipts with Git-private stream locators while preserving lane and path checks.
-- Stage the Codex scratch clone in private home storage when the assigned checkout is read-only.
+- Probe ordered Codex scratch locations for writes and free space, including an ignored checkout fallback. Report every failed location.
 
 ### vibe-closedloop-provider v1.0.37
 

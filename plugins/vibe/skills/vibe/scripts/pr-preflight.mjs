@@ -97,7 +97,7 @@ function main(argv) {
   const change = values["check-change-evidence"] ? pullRequestChangeFacts(values.worktree, target, head) : { problems: [] };
   const changeProblems = change.problems;
   const selection = change.directTestSelection;
-  const changeFacts = selection ? { directTestSelection: selection } : {};
+  const changeFacts = selection ? { directTestSelection: selection, decisionTableWarnings: change.decisionTableWarnings } : {};
   if (selection?.warnings.length) policyAdvisory({ code: "PR_TEST_SELECTION", worktree: values.worktree,
     found: selection.warnings.join("\n"), suggest: "record the available targeted results in the pull request facts" });
   if (changeOnly) {

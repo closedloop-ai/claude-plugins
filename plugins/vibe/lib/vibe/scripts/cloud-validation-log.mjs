@@ -12,7 +12,7 @@ export function codexEnvironmentStarting(text) {
 /** Retain the explicit setup cause before the provider's summary drops its path. */
 export function cloudHostSetupFailure(text) {
   const match = /(?:^|\n)(?:CLOUD_HOST_UNAVAILABLE: )?(CLOUD_HOST_SETUP_UNAVAILABLE: [^\r\n]+)/.exec(String(text ?? ""));
-  return match ? redactSecrets(match[1]).trim().slice(0, 400) : null;
+  return match ? redactSecrets(match[1]).trim().slice(0, match[1].includes("no writable scratch folder: [") ? 16_384 : 400) : null;
 }
 
 const TOOL_EVENT = /^(?:\[[^\]\n]+\]\s+)?(tool_use(?: [\w.-]+)?|tool_result(?: ERROR)?|permission_denied [\w.-]+ \[classifier\]|assistant|user|result|env\[error\]):\s*/;

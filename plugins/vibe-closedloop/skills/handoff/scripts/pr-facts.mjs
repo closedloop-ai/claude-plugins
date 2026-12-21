@@ -49,6 +49,7 @@ import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisor
 import { approvalClaimWarnings, expectationRulings } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
 import { nativeDesktopSpecRuns } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 import { directPrTests } from "../../vibe/scripts/targeted-test-selection.mjs";
+import { decisionTableWarnings } from "../../../lib/handoff/scripts/decision-table-gate.mjs";
 import { gitBaseReader } from "./frozen-render-base.mjs";
 import { repositoryInstructionInventory, repositoryInstructionProblems } from "./path-citations.mjs";
 
@@ -534,7 +535,8 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
     const facts = {
       pathCitations,
       frozenStoryMoves,
-      ...(changeEvidence ? { repositoryInstructions: changeEvidence.repositoryInstructions, directTestSelection: changeEvidence.directTestSelection } : {}),
+      ...(changeEvidence ? { repositoryInstructions: changeEvidence.repositoryInstructions,
+        directTestSelection: changeEvidence.directTestSelection, decisionTableWarnings: changeEvidence.decisionTableWarnings } : {}),
       serverOnly: !changed.some((file) => isUiFile(file, areas)),
       requiredLanes: requiredLanes(changed, [], areas, kinds),
       bundleInputs,
@@ -600,7 +602,7 @@ export function sessionChangeEvidence({ worktree, base, head, changed, evidence,
     ...(warning ? [warning] : []),
     ...entries.filter(entry => !entry.passed).map(({ test }) => `${test}: missing passing targeted test result on ${testedCommit}`),
   ];
-  return { repositoryInstructions, directTestSelection: { tests: entries, warnings },
+  return { repositoryInstructions, directTestSelection: { tests: entries, warnings }, decisionTableWarnings: decisionTableWarnings(worktree),
     problems: evidence === undefined ? [] : repositoryInstructionProblems(repositoryInstructions, evidence, instructionText),
     requiresEvidence: repositoryInstructions.some(entry => entry.instructionFiles.length > 0) };
 }

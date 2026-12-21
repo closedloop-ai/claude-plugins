@@ -409,13 +409,15 @@ test("PR creation records missing decision-table evidence without blocking the h
   writeSessionRecord(worktree, { status: "active", slug: "fixture" });
   const sha = "c".repeat(40);
   const notes = advisoryFixture(t);
-  const ctl = createEnvCtl({ ...BOUND, ...prPlacementFixture(t), ...notes, run: router([
+  const events = [];
+  const ctl = createEnvCtl({ ...BOUND, ...prPlacementFixture(t),
+    advisory: warning => { events.push(warning); notes.advisory(warning); }, run: router([
     ["ls-remote", ok(sha)], ["pr list", ok([])], ["pr-preflight.mjs", ok({ ok: true })],
     ["pr create", ok("https://github.com/x/pull/5\n")],
   ]) });
   const result = ctl.openPullRequest({ worktree, branch: "vibe/fixture", commit: sha, title: "Do it", bodyFile: "/b.md" });
-  assert.equal(result.status, Status.Done);
-  assert.match(result.prFacts.decisionTableWarnings[0], /session decision table is missing/);
+  assert.deepEqual(result, { status: Status.Done, created: true, url: "https://github.com/x/pull/5" });
+  assert.match(events.find(event => event.code === "PR_DECISION_TABLE")?.found, /session decision table is missing/);
   notes.saw("PR_DECISION_TABLE");
 });
 

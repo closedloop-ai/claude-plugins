@@ -2,6 +2,7 @@ import { proseLines } from "../../../shared/markdown-lines.mjs";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { sessionDecisionTable } from "../../vibe/scripts/session-artifact-paths.mjs";
+import { readSessionRecord } from "../../vibe/scripts/session-record.mjs";
 
 const REVIEW_SECTIONS = ["Verification Findings", "Adversarial Review", "Fixes Applied"];
 const PLACEHOLDER = /^\(?(?:append-only after implementation|post-implementation|(?:pending|tbd)\b.*)\)?[.!]?$/i;
@@ -88,6 +89,16 @@ export function decisionTableProblems(worktree) {
     if (!row || !missingRows.has(row)) report(`${row ?? "a row"} is built without a test and is absent from Missing tests`);
   }
   return problems;
+}
+
+/** PR publication records decision-table warnings for Vibe sessions without blocking ordinary checkouts. */
+export function decisionTableWarnings(worktree) {
+  try {
+    if (!existsSync(path.join(worktree, ".git")) || !readSessionRecord(worktree)) return [];
+    return decisionTableProblems(worktree);
+  } catch (error) {
+    return [`Could not read decision-table evidence (${error.code ?? "read failure"}).`];
+  }
 }
 
 /**

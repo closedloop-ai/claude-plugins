@@ -14,10 +14,11 @@ import { release, tryAcquire } from './e2e-lock.mjs';
 import { machineTestReport, readHostPlan, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
 import { decodeOutcomes, diagnosticLine, encodeOutcomes, inlineOutcomeChecksum, outcomeLine, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
+import { cloudHostSetupFailure } from './cloud-validation-log.mjs';
 import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
 import { cloudMutationLane, MUTATION_CLOUD_SCRIPT, MUTATION_STREAM } from './cloud-mutation-proof.mjs';
 import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER } from './cloud-pre-pr-batch.mjs';
-import { codexScratchCommand, portableHostInstruction, verifyPortableHost } from './cloud-outcome-instruction.mjs';
+import { codexScratchCommand, selectCodexCheckoutScratch, portableHostInstruction, verifyPortableHost } from './cloud-outcome-instruction.mjs';
 import { verifyCloudHostProtocol } from './cloud-validation-environment.mjs';
 import { privateStreamEvidence } from './cloud-validation-report.mjs';
 import { readProofReceipt } from '../../handoff/scripts/proof-receipts.mjs';
@@ -1250,25 +1251,60 @@ test("Codex stages the checkout, portable host and lane streams in Git state whe
   assert.equal(record.privateStreams.stdout.file, `.git/${path.basename(results)}/0.stdout`);
 });
 
-test("ISS-16226 Codex stages its scratch clone in private home when the assigned checkout is read-only", () => {
-  const command = codexScratchCommand("scratch", "vibe-validation-checkout", { homeFallback: true });
-  const fixture = home => [
-    'git() { printf "%s\\n" /workspace/example/.git; }',
-    'cd() { test "$2" = "$HOME"; }',
-    'pwd() { printf "%s\\n" "$HOME"; }',
-    'mktemp() { case "$2" in /workspace/*) echo "Read-only file system" >&2; return 1 ;; /home/fixture/vibe-validation-checkout-XXXXXX) printf "%s\\n" /home/fixture/vibe-validation-checkout-abc123 ;; *) return 2 ;; esac; }',
-    `HOME=${home}`,
-    command,
-    'printf "%s\\n" "$scratch"',
-  ].join("\n");
-  const ready = spawnSync("bash", ["-c", fixture("/home/fixture")], { encoding: "utf8" });
-  assert.equal(ready.status, 0, ready.stderr);
-  assert.equal(ready.stderr, "");
-  assert.equal(ready.stdout.trim(), "/home/fixture/vibe-validation-checkout-abc123");
-  const blocked = spawnSync("bash", ["-c", fixture("/tmp")], { encoding: "utf8" });
-  assert.equal(blocked.status, 78);
-  assert.match(blocked.stderr, /Read-only file system/);
-  assert.match(blocked.stderr, /CLOUD_HOST_SETUP_UNAVAILABLE/);
+test("ISS-16226 Codex probes writable capacity in order and keeps an in-checkout clone out of discovery", () => {
+  const workspace = "/workspace/example";
+  const gitDir = workspace + "/.git";
+  const home = "/home/fixture";
+  const temp = "/provided-temp";
+  const ignored = workspace + "/node_modules";
+  const roots = [gitDir, home, temp, "/tmp", "/var/tmp", "/dev/shm", "/workspace", ignored];
+  const seen = [];
+  const probes = [];
+  const ownDirectories = new Set();
+  const ownFiles = new Set();
+  let allowed = new Set(["/tmp", "/var/tmp"]);
+  const filesystem = {
+    realpathSync: file => file,
+    existsSync: file => ownFiles.has(file) || ownDirectories.has(file),
+    mkdirSync: file => ownDirectories.add(file),
+    mkdtempSync: prefix => {
+      const root = path.dirname(prefix);
+      seen.push(root);
+      if (!allowed.has(root)) throw new Error(`EROFS: read-only file system, mkdir '${prefix}'`);
+      const directory = prefix + seen.length;
+      ownDirectories.add(directory);
+      return directory;
+    },
+    writeFileSync: file => { probes.push(["write", file]); ownFiles.add(file); },
+    unlinkSync: file => { probes.push(["delete", file]); ownFiles.delete(file); },
+    rmdirSync: file => { probes.push(["remove", file]); ownDirectories.delete(file); },
+    statfsSync: directory => ({ bavail: directory === "/tmp" ? 0n : 10_000n, bsize: 4096n }),
+  };
+  const git = {
+    execFileSync: (_command, args) => args.includes("rev-parse") ? gitDir : "",
+    spawnSync: (_command, args) => ({ status: args.at(-1).startsWith("node_modules/") ? 0 : 1, stderr: "" }),
+  };
+  const allocate = () => selectCodexCheckoutScratch(name =>
+    ({ "node:fs": filesystem, "node:path": path, "node:child_process": git })[name], workspace, { HOME: home, TMPDIR: temp });
+
+  assert.match(allocate(), /^\/var\/tmp\/vibe-validation-checkout-/);
+  assert.deepEqual(seen, [...roots.slice(0, 5), "/var/tmp"]);
+  assert.deepEqual(probes.map(([operation]) => operation), ["write", "delete", "remove", "write", "delete", "remove"]);
+  assert.equal(ownFiles.size, 0);
+
+  allowed = new Set([ignored]);
+  seen.length = 0;
+  assert.match(allocate(), /^\/workspace\/example\/node_modules\/vibe-validation-checkout-/);
+  assert.deepEqual(seen, [...roots, ignored]);
+
+  allowed.clear();
+  assert.throws(allocate, error => {
+    const reported = JSON.parse(error.message.split("no writable scratch folder: ")[1]);
+    assert.deepEqual(reported.map(row => row.path), roots);
+    assert.ok(reported.every(row => row.error.startsWith("EROFS: read-only file system")));
+    assert.equal(cloudHostSetupFailure(error.message), error.message);
+    return true;
+  });
 });
 
 test("Codex validation reports the setup command's failed directory even when the final summary omits it", async t => {

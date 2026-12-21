@@ -168,13 +168,91 @@ function packedTools(files, prefix, root = ".git") {
   return {install:"node -e '"+install+"' "+dir+" "+sha+" "+encoded,dir};
 }
 
-/** Create Git-private scratch. Only the initial clone may fall back to a private directory in the cloud home. */
-export function codexScratchCommand(variable, prefix, { homeFallback = false } = {}) {
+/** Emit one probe program for the assigned Codex checkout; later scratch stays in the clone's Git directory. */
+export function codexCheckoutScratchCommand() {
+  const probe = String(selectCodexCheckoutScratch).replace(/\n\s*/g, " ");
+  const code = `try { process.stdout.write((${probe})(require)); } catch (error) { console.error(error.message); process.exitCode = 78; }`;
+  return `scratch=$(node -e '${code.replaceAll("'", "'\"'\"'")}') || exit 78`;
+}
+
+/** Allocate only after a write/delete probe and a free-space check. This function also runs inline in Codex. */
+export function selectCodexCheckoutScratch(load, cwd = process.cwd(), env = process.env) {
+  const fs = load("node:fs");
+  const path = load("node:path");
+  const { execFileSync, spawnSync } = load("node:child_process");
+  const git = (...args) => execFileSync("git", ["-C", cwd, ...args], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024,
+  });
+  const worktree = fs.realpathSync(cwd);
+  const gitDir = fs.realpathSync(git("rev-parse", "--absolute-git-dir").trim());
+  const prefix = "vibe-validation-checkout-";
+  const excluded = path.join(worktree, "node_modules");
+  const objectBytes = [...git("count-objects", "-v").matchAll(/^size(?:-pack)?: (\d+)$/gm)]
+    .reduce((bytes, match) => bytes + BigInt(match[1]) * 1024n, 0n);
+  const checkoutBytes = git("ls-tree", "-rlz", "HEAD").split("\0").reduce((bytes, line) => {
+    const size = /^\d+ blob [a-f0-9]+\s+(\d+)\t/.exec(line)?.[1];
+    return size ? bytes + BigInt(size) : bytes;
+  }, 0n);
+  const needed = objectBytes + checkoutBytes + 16n * 1024n * 1024n;
+  const candidates = [
+    [".git", gitDir], ["HOME", env.HOME], ["TMPDIR", env.TMPDIR],
+    ["/tmp", "/tmp"], ["/var/tmp", "/var/tmp"], ["/dev/shm", "/dev/shm"],
+    ["workspace parent", path.dirname(worktree)], ["ignored checkout folder", excluded],
+  ];
+  const under = (file, root) => file === root || file.startsWith(root + path.sep);
+  const ignored = directory => {
+    const candidate = path.relative(worktree, path.join(directory, prefix + "probe"));
+    const result = spawnSync("git", ["-C", cwd, "check-ignore", "-q", "--", candidate], { encoding: "utf8" });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(result.stderr.trim() || "Git does not ignore the scratch path");
+  };
+  const failures = [];
+  for (const [label, directory] of candidates) {
+    let createdRoot = false;
+    try {
+      if (!directory) throw new Error("not set");
+      if (!path.isAbsolute(directory)) throw new Error("path is not absolute");
+      if (label === "ignored checkout folder" && !fs.existsSync(directory)) {
+        ignored(directory);
+        fs.mkdirSync(directory, { mode: 0o700 });
+        createdRoot = true;
+      }
+      const root = fs.realpathSync(directory);
+      if (label === "ignored checkout folder" && root !== excluded) throw new Error("ignored checkout folder resolves through a symlink");
+      if (under(root, worktree) && !under(root, gitDir)) {
+        if (!under(root, excluded)) throw new Error("path is inside the assigned checkout's test search tree");
+        ignored(root);
+      }
+      const target = path.join(root, prefix);
+      const probe = fs.mkdtempSync(target);
+      const sample = path.join(probe, "write-probe");
+      let problem;
+      try {
+        fs.writeFileSync(sample, "vibe", { flag: "wx", mode: 0o600 });
+      } catch (error) { problem = error; }
+      try {
+        if (fs.existsSync(sample)) fs.unlinkSync(sample);
+        fs.rmdirSync(probe);
+      } catch (error) { problem ??= error; }
+      if (problem) throw problem;
+      const capacity = fs.statfsSync(root, { bigint: true });
+      const available = capacity.bavail * capacity.bsize;
+      if (available < needed) throw new Error(`ENOSPC: ${available} bytes available, ${needed} required`);
+      return fs.mkdtempSync(target);
+    } catch (error) {
+      failures.push({ label, path: directory ?? null, error: error.message });
+      if (createdRoot) {
+        try { fs.rmdirSync(directory); } catch { /* Preserve the attempted path's exact error. */ }
+      }
+    }
+  }
+  throw new Error(`CLOUD_HOST_SETUP_UNAVAILABLE: no writable scratch folder: ${JSON.stringify(failures)}`);
+}
+
+/** Create subsequent scratch space only in the selected clone's private Git directory. */
+export function codexScratchCommand(variable, prefix) {
   const template = `${prefix}-XXXXXX`;
-  const allocate = `${variable}=$(mktemp -d "$gitdir/${template}"${homeFallback ? " 2>&1" : ""})`;
-  const fallback = homeFallback ? ` || { gitScratchError="$${variable}"; { scratchHome=$(cd -- "\${HOME:-}" && pwd -P) && case "$scratchHome" in /tmp|/tmp/*|/private/tmp|/private/tmp/*|/var/tmp|/var/tmp/*) false ;; /*) ${variable}=$(mktemp -d "$scratchHome/${template}") ;; *) false ;; esac; } || { printf '%s\\n' "$gitScratchError" >&2; false; }; }` : "";
-  const locations = homeFallback ? ` and could not create a private ${prefix} directory under HOME` : "";
-  return `gitdir=$(git rev-parse --absolute-git-dir) && { ${allocate}${fallback}; } || { printf 'CLOUD_HOST_SETUP_UNAVAILABLE: cannot create %s/${template}${locations}\\n' "$gitdir" >&2; exit 78; }`;
+  return `gitdir=$(git rev-parse --absolute-git-dir) && ${variable}=$(mktemp -d "$gitdir/${template}") || { printf 'CLOUD_HOST_SETUP_UNAVAILABLE: cannot create %s/${template}\\n' "$gitdir" >&2; exit 78; }`;
 }
 
 /** Install the same host runner for portable direct lanes that need no specialized capability proof. */
