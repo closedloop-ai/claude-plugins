@@ -456,6 +456,7 @@ this preparation before independent review.
 
 Reviewer launches refuse a session with no flag-keys record; the handoff gate
 checks the proof receipts (vibe's `lib/handoff/scripts/proof-receipts.mjs check` with the body, live ticket and runs).
+In proof worktrees, record with `value`, bundle with `export-evidence`, and apply with `import-evidence` on the lead.
 
 <!-- generic: alignment -->
 Exclude exactly vibe's private plan folder and historical `localFixes` from
