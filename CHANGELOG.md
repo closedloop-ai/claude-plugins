@@ -12,6 +12,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.222 is abou
 
 - Keep cloud admission waits, capacity retries, and provider calls outside the shared routine ledger lock. Preserve standing-routine waits and recovery after a ledger write fails.
 - Report the lock holder and elapsed time, include run IDs when the pool is full, and alert in the watcher after a three-minute lock hold. Default to eight reusable routines.
+- Give removal sweeps priority for short ledger updates so queued removals can free slots during validation retries. Migrate the ledger on the first write so older launchers refuse a schema that uses slot claims.
 
 ### vibe v1.1.221
 

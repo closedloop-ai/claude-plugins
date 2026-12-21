@@ -1992,7 +1992,7 @@ test('G9: a ledger that cannot be read is refused with its approved line, never 
   const home = fixtureHome(t);
   mkdirSync(path.dirname(ledgerPath(home)), { recursive: true });
   writeFileSync(ledgerPath(home), '{ not json');
-  assert.throws(() => readLedger(home), (error) => error.message === `${ledgerPath(home)} is not a vibe.cloud-routines/1 ledger`);
+  assert.throws(() => readLedger(home), (error) => error.message === `${ledgerPath(home)} is not a vibe.cloud-routines/2 ledger`);
 });
 
 test('q8: an allow-listed dispatch on a standing routine with no connector details creates exactly one replacement and queues the old id; the next reuses it', async (t) => {

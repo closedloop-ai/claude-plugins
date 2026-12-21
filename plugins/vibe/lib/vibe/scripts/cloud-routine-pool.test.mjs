@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -267,30 +267,59 @@ test("a validate sweep proves and hands an abandoned slot to the Chrome executor
   assert.equal(routines.readLedger(f.home).standing.id, standing.routineId);
 });
 
-test("validation can inspect the ledger while routine removal runs and uses the freed slots afterward", async (t) => {
-  const f = await fixture(t);
+test("a waiting sweep frees slots while two validations write the ledger and retry", async (t) => {
+  const f = await fixture(t, 4);
   const abandoned = [await f.start("abandoned-a"), await f.start("abandoned-b")];
+  await f.start("occupied-a");
+  await f.start("occupied-b");
   for (const run of abandoned) await routines.markRun(f.home, run.runId, "abandoned", 1000, run.routineId);
   const ids = abandoned.map(({ routineId }) => routineId);
-  const removing = Promise.withResolvers();
-  const finish = Promise.withResolvers();
-  const sweep = routines.sweepRemovals({ home: f.home, pool: f.pool, environment,
-    account: () => identity.accountUuid, stderr: () => {}, remote: f.remote,
-    async executor(entries) {
-      removing.resolve();
-      await finish.promise;
-      for (const { id } of entries) f.remoteRoutines.delete(id);
-    },
-  });
-  await Promise.race([removing.promise, sweep]);
+  const retry = Promise.withResolvers();
+  const waiting = Promise.withResolvers();
+  const peers = [];
+  const handed = [];
+  let waitingCount = 0;
+  const launch = key => {
+    let waits = 0;
+    return retryValidationLaunch(() => f.start(key), {
+      timeoutMs: 10_000,
+      report(line) { assert.match(line, /CLOUD_ROUTINE_POOL_BUSY/); },
+      async sleep() {
+        assert.equal(++waits, 1, "the sweep should free a slot before the next attempt");
+        if (++waitingCount === 2) waiting.resolve();
+        await retry.promise;
+      },
+    });
+  };
   try {
-    await assert.rejects(f.start("before-removal", { waitMs: 0 }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+    const swept = await routines.sweepRemovals({ home: f.home, pool: f.pool, environment, waitMs: 0,
+      account: () => identity.accountUuid, stderr: () => {},
+      remote(action, input) {
+        assert.equal(existsSync(routines.routineLockDir(f.home)), false, "provider reads run outside the ledger lock");
+        if (action === "get" && peers.length === 0) {
+          // Each launch writes its claim synchronously before yielding to probe the occupied slot.
+          peers.push(launch("validation-a"), launch("validation-b"));
+          assert.deepEqual(routines.readLedger(f.home).launchClaims.map(claim => claim.slot.slot).sort(), [3, 4]);
+        }
+        return f.remote(action, input);
+      },
+      async executor(entries) {
+        handed.push(...entries.map(({ id }) => id));
+        await Promise.race([waiting.promise, ...peers]);
+        assert.equal(waitingCount, 2);
+        assert.equal(existsSync(routines.routineLockDir(f.home)), false, "the executor runs outside the ledger lock");
+        for (const { id } of entries) f.remoteRoutines.delete(id);
+      },
+    });
+    assert.deepEqual(handed, ids);
+    assert.deepEqual(swept, { pending: 0, proved: ids });
+    retry.resolve();
+    const resumed = await Promise.all(peers);
+    assert.deepEqual(resumed.map(({ routineId }) => routineId).sort(), ["routine-5", "routine-6"]);
   } finally {
-    finish.resolve();
+    retry.resolve();
+    await Promise.allSettled(peers);
   }
-  assert.deepEqual(await sweep, { pending: 0, proved: ids });
-  const resumed = await Promise.all([f.start("validation-a"), f.start("validation-b")]);
-  assert.deepEqual(resumed.map(({ routineId }) => routineId).sort(), ["routine-3", "routine-4"]);
 });
 
 test("a failed validate sweep reports the first error line beside its pending count", async (t) => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -163,6 +163,38 @@ test("a long run leaves other slots usable and a full pool names its run", async
     return true;
   });
   assert.deepEqual(calls, ["list_runs"]);
+});
+
+test("the first slot claim migrates the ledger and fences legacy readers before the provider update", async (t) => {
+  const home = await seedRunningSlot(t);
+  const file = ledgerPath(home);
+  const previous = { ...readLedger(home), schema: "vibe.cloud-routines/1" };
+  delete previous.launchClaims;
+  writeFileSync(file, JSON.stringify(previous));
+  const readLegacyLedger = () => {
+    const ledger = JSON.parse(readFileSync(file, "utf8"));
+    if (ledger.schema !== "vibe.cloud-routines/1") throw new Error("unsupported legacy ledger schema");
+    return ledger;
+  };
+  assert.equal(readLegacyLedger().pool[0].id, "routine-1");
+  const updated = await runOnStanding({
+    ...launchOptions(home, 1), account: () => identity,
+    remote(action) {
+      if (action === "list_runs") return { data: [{ id: "run-long", status: "completed" }], has_more: false };
+      if (action === "update") {
+        assert.throws(readLegacyLedger, /unsupported legacy ledger schema/);
+        const ledger = JSON.parse(readFileSync(file, "utf8"));
+        assert.equal(ledger.schema, "vibe.cloud-routines/2");
+        assert.equal(ledger.launchClaims[0].slot.slot, 1);
+        assert.deepEqual(ledger.environmentPin, previous.environmentPin);
+        return { trigger: { mcp_connections: [] } };
+      }
+      assert.equal(action, "run");
+      return { run_id: "run-migrated" };
+    },
+  });
+  assert.equal(updated.routineId, "routine-1");
+  assert.deepEqual(readLedger(home).runs.map(run => run.runId), ["run-long", "run-migrated"]);
 });
 
 test("the watcher prints the held lock on each pass from three minutes until release", (t) => {
