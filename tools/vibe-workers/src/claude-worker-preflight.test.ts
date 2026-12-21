@@ -248,7 +248,7 @@ describe("launcher sign-in and connection prechecks (operator ruling, 2026-10-15
       timeoutMs: 2500 }, scenario === "pending on every attempt"
       ? { FAKE_CLAUDE_PENDING_FOREVER: "1" } : { FAKE_CLAUDE_PENDING_ONCE: "stall-retry" });
     expect(result.status).toBe(1);
-    expect(result.json.code, String(result.json.summary)).toBe("MCP_STARTUP_TIMEOUT");
+    expect(result.json.code).toBe("MCP_STARTUP_TIMEOUT");
     expect(String(result.json.summary)).toMatch(/timed out.*Retry request .* with continuation/);
     expect(String(result.json.summary)).toMatch(/custom_graph \(still pending after \d+ launch attempts? over \d+ s/);
     expect(result.json.pendingConnections).toEqual(["custom_graph"]);
