@@ -1154,7 +1154,7 @@ export async function deliverPendingRegressionReports(store: string,
 
 /** Execute one nightly wave. Cloud callers supply a separate dispatcher for each runtime. */
 export type NightlySuiteRunner = (input: LocalEvalOptions & {
-  selectedCases: string[]; runtimes: EvalRuntime[];
+  selectedCases: string[]; runtimes: EvalRuntime[]; wave: string;
 }) => Promise<LocalEvalResult>;
 
 /** Run one complete dual-runtime T2 pass and retry only failures twice. */
@@ -1235,8 +1235,8 @@ runSuite: NightlySuiteRunner = async (options) => (await runLocalEvals(options, 
     existing?.artifact.resultHash ?? "first");
   const runWave = (wave: string, selectedCases: string[], runtimes: EvalRuntime[]) => {
     const root = join(input.runRoot, wave);
-    return runSuite({ ...runInput, selectedCases, runtimes,
-      runRoot: existsSync(root) ? mkdtempSync(`${root}-`) : root,
+    return runSuite({ ...runInput, selectedCases, runtimes, wave,
+      runRoot: existsSync(root) ? join(mkdtempSync(`${root}-`), wave) : root,
       checkpointRoot: join(checkpointRoot, wave),
       deterministicOnly: false, snapshotMode: "head", concurrency: EVAL_POLICY.concurrency });
   };

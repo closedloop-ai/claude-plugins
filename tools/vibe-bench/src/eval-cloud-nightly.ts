@@ -1,4 +1,5 @@
-import { lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { linkSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { buildLocalEvalReport, finalizeLocalEval, verifyLocalEvalHash } from "./eval-collector.ts";
 import type { EvalRuntimeRecord, LocalEvalResult } from "./eval-collector.ts";
 import type { EvalRuntime } from "./eval-policy.ts";
@@ -22,17 +23,24 @@ export function cloudNightlyDate(runAt: string): string {
   return `${fields.year}-${fields.month}-${fields.day}`;
 }
 
-/** Combine the two provider results without counting infrastructure failures as observations. */
-export function combineCloudNightlyHalves(input: {
+interface CloudNightlyResults {
   pluginSha: string;
   selectedCases: string[];
   createdAt: string;
   wallMs: number;
   halves: Partial<Record<EvalRuntime, CloudNightlyHalf>>;
-}): LocalEvalResult {
+}
+
+/** Combine the two provider results without counting infrastructure failures as observations. */
+export function combineCloudNightlyHalves(input: CloudNightlyResults): LocalEvalResult {
+  return collectCloudNightlyWave(input, ["claude", "codex"]);
+}
+
+/** A retry wave has only the runtimes dispatched for that exact selection. */
+export function collectCloudNightlyWave(input: CloudNightlyResults, expected: EvalRuntime[]): LocalEvalResult {
   const selectedCases = [...input.selectedCases].sort();
   if (!selectedCases.length) throw new Error("eval-cloud-nightly-cases-missing");
-  const runtimes = (["claude", "codex"] as const).map((runtime): EvalRuntimeRecord => {
+  const runtimes = expected.map((runtime): EvalRuntimeRecord => {
     const half = input.halves[runtime];
     const invalid = (reason: string): EvalRuntimeRecord => ({
       runtime, exitCode: 1, result: null, invalidReason: `eval-cloud-half-${reason}`,
@@ -75,6 +83,12 @@ export function readCloudNightlyHalf(source: string): CloudNightlyHalf | undefin
 /** Persist the combined file even when a runtime failed; return the existing report format. */
 export function writeCloudNightlyResult(file: string, result: LocalEvalResult): string {
   verifyLocalEvalHash(result);
-  writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(result, null, 2)}\n`, { flag: "wx", mode: 0o600, flush: true });
+    linkSync(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
   return buildLocalEvalReport(result);
 }

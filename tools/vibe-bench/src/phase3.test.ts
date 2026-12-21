@@ -1408,7 +1408,7 @@ class FakeCommands implements EvalCommands {
 }
 
 test("a nightly resumes after Claude finished without rerunning its saved cases", async () => {
-  const root = mkdtempSync(join(tmpdir(), "vibe-nightly-resume-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-nightly-resume-")));
   try {
     const { repo, sha } = createEvalFixtureRepo(root);
     const outputDir = join(root, "store");
@@ -2597,4 +2597,50 @@ test("ISS-14142 AC-1 staging refuses a case manifest with two plugins lines or a
       assert.equal(readFileSync(join(vibeDir, "evals/case-listed/prompt.md"), "utf8"), text);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
+});
+
+import { cloudNightlySuite } from "./eval-cloud-coordinator.ts";
+
+test("the cloud coordinator persists each runtime outcome and resumes only the missing half", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-cloud-dispatch-"));
+  try {
+    const { pluginSha, createdAt, selectedCases } = cloudNightlyFixture;
+    const claude = comparisonEval(pluginSha, { "case-a": true }, ["claude"]);
+    const codex = comparisonEval(pluginSha, { "case-a": true }, ["codex"]);
+    const requests: EvalRuntime[] = [];
+    let codexOutcome: LocalEvalResult | "failed" | undefined;
+    let timedOut = false;
+    const run = cloudNightlySuite(createdAt, {
+      claude: async (request) => {
+        requests.push(request.runtime);
+        assert.equal(request.pluginSha, pluginSha);
+        assert.equal(request.wave, "run-1");
+        assert.equal(request.runDate, "2026-12-01");
+        return claude;
+      },
+      codex: async (request) => {
+        requests.push(request.runtime);
+        if (timedOut) throw new Error("benchmark-batch-budget-exhausted");
+        return codexOutcome;
+      },
+    });
+    const input = { pluginSha, selectedCases, repo: root, runRoot: join(root, "run-1"),
+      outputDir: root, wave: "run-1", checkpointRoot: join(root, "checkpoints"),
+      runtimes: ["claude", "codex"] as EvalRuntime[],
+      claudeExecutable: "fixture-claude", codexExecutable: "fixture-codex", uvExecutable: "fixture-uv" };
+    const missing = await run(input);
+    const file = join(root, `eval-cloud-2026-12-01-${pluginSha.slice(0, 12)}-run-1.json`);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), missing);
+    assert.deepEqual(missing.runtimes.map((item) => item.invalidReason), [null, "eval-cloud-half-missing"]);
+    timedOut = true;
+    assert.equal((await run(input)).runtimes[1]?.invalidReason, "eval-cloud-half-timed-out");
+    timedOut = false;
+    codexOutcome = "failed";
+    assert.equal((await run(input)).runtimes[1]?.invalidReason, "eval-cloud-half-failed");
+    codexOutcome = codex;
+    const combined = await run(input);
+    assert.equal(combined.success, true);
+    assert.deepEqual(combined.runtimes, [...claude.runtimes, ...codex.runtimes]);
+    assert.deepEqual(requests, ["claude", "codex", "codex", "codex", "codex"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

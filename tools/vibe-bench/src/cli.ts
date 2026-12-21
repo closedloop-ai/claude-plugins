@@ -15,6 +15,7 @@ import { evalCaseIds, requireCleanT2Snapshot, runLocalEvalComparison, runLocalEv
 import { CLOUD_NIGHTLY_SCHEDULE, cloudNightlyDate, combineCloudNightlyHalves, readCloudNightlyHalf,
   writeCloudNightlyResult } from "./eval-cloud-nightly.ts";
 import { stageNightlyStoreMigration } from "./eval-nightly-store.ts";
+import { cloudNightlyCommand, cloudNightlySuite } from "./eval-cloud-coordinator.ts";
 import { requireDeveloperMachine } from "./eval-policy.ts";
 import { evalCaseCatalog, evalChangedFiles } from "./eval-selection.ts";
 import { classifyVibeWorkingTreeScope } from "./vibe-change-scope.ts";
@@ -58,7 +59,7 @@ export function upgradeResumeCaseIds(vibeDir: string, targetRef: string,
 /** Local-only CLI; a repository root argument lets tests exercise baseline selection in isolation. */
 export async function main(args: string[], baselineRepo = fileURLToPath(new URL("../../../", import.meta.url))): Promise<string> {
   const [command, ...rest] = args;
-  if (["run-local", "baseline", "eval-local", "eval-t2", "eval-upgrade-resume"].includes(command ?? "")) {
+  if (["run-local", "baseline", "eval-local", "eval-t2", "eval-upgrade-resume", "eval-cloud-run"].includes(command ?? "")) {
     requireDeveloperMachine();
   }
   if (command === "collect" && (rest.length >= 3 && rest.length <= 5)) {
@@ -177,6 +178,16 @@ export async function main(args: string[], baselineRepo = fileURLToPath(new URL(
     const file = join(store, `eval-cloud-${date}-${pluginSha.slice(0, 12)}.json`);
     return `${writeCloudNightlyResult(file, result)}\n${file}`;
   }
+  if (command === "eval-cloud-run" && rest.length === 9) {
+    const [repo, pluginSha, runRoot, outputDir, scheduledAt, claudeDispatch, codexDispatch,
+      claudeExecutable, ghExecutable] = rest;
+    const runSuite = cloudNightlySuite(scheduledAt, {
+      claude: cloudNightlyCommand(claudeDispatch), codex: cloudNightlyCommand(codexDispatch),
+    });
+    const output = await runT2Evals({ repo, pluginSha, runRoot, outputDir, claudeExecutable,
+      codexExecutable: "codex", uvExecutable: "uv", ghExecutable }, undefined, undefined, undefined, runSuite);
+    return nightlyOutput(output);
+  }
   if (command === "eval-publish" && rest.length === 7) {
     const [repo, runRootParent, outputDir, resultPath, runAt, uv, gh] = rest;
     if (resultPath !== "RECOVER") queueCompletedNightlyResult(outputDir, resultPath, runAt);
@@ -188,9 +199,7 @@ export async function main(args: string[], baselineRepo = fileURLToPath(new URL(
     const output = await runT2Evals({ repo: rest[0], pluginSha: rest[1], runRoot: rest[2],
       outputDir: rest[3], claudeExecutable: rest[4], codexExecutable: rest[5],
       uvExecutable: rest[6], ghExecutable: rest[7] });
-    if (output.skipped) return `SKIPPED ${output.jsonFile}`;
-    return output.lineageReset
-      ? `NEW_LINEAGE ${output.lineageReason}\n${output.jsonFile}` : output.jsonFile;
+    return nightlyOutput(output);
   }
   if (command === "eval-upgrade-resume" && (rest.length >= 7 && rest.length <= 9)) {
     const vibeDir = join(rest[0], "plugins/vibe");
@@ -207,7 +216,14 @@ export async function main(args: string[], baselineRepo = fileURLToPath(new URL(
   }
   throw new Error("usage: cli.ts collect <phase0-result> <plugin-dir> <claude> [otel-jsonl] [transcript-manifest] | run-local <symphony-checkout> <sandbox> <plugin-dir> <claude> [otel-jsonl] [transcript-manifest] | compare <local-eval-run> [--baseline latest|<version>] | compare <baseline-results-or-batch-json> <candidate-results-or-batch-json> <base-words> <candidate-words> <output-dir> <vibe-or-fleet-one-writer> [explanations-json] | baseline <symphony-checkout> <claude-plugins-repo> <pinned-plugin-sha> <empty-run-root> <output-dir> <claude> <gh> <nightly-results-store> | eval-scope <claude-plugins-repo> <base-ref> | eval-local <claude-plugins-repo> <full-branch-sha> <empty-run-root> <output-dir> <claude> <codex> <uv> <full-or-deterministic> [--runtime=claude|codex|both] [--result-file=<repo-relative.json>] [--baseline-checkout=<clean-checkout>] [--repeats=N] [case ...] | eval-t2 <clean-main-repo> <sha> <empty-run-root> <results-store> <claude> <codex> <uv> <gh> | eval-upgrade-resume <claude-plugins-checkout> <worktree-head-sha> <empty-run-root> <output-dir> <claude> <codex> <target-ref> [claude|codex|both] [upgrade-resume-changed-definition|upgrade-resume-unchanged-definition]" +
     " | eval-cloud-schedule | eval-cloud-stage-store <legacy-export> <results-checkout>" +
-    " | eval-cloud-combine <clean-main-checkout> <sha> <scheduled-at-utc> <wall-ms> <claude-result> <codex-result> <results-checkout>");
+    " | eval-cloud-combine <clean-main-checkout> <sha> <scheduled-at-utc> <wall-ms> <claude-result> <codex-result> <results-checkout>" +
+    " | eval-cloud-run <clean-main-checkout> <sha> <run-root> <results-checkout> <scheduled-at-utc> <claude-dispatch> <codex-dispatch> <claude> <gh>");
+}
+
+function nightlyOutput(output: Awaited<ReturnType<typeof runT2Evals>>): string {
+  if (output.skipped) return `SKIPPED ${output.jsonFile}`;
+  return output.lineageReset
+    ? `NEW_LINEAGE ${output.lineageReason}\n${output.jsonFile}` : output.jsonFile;
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
