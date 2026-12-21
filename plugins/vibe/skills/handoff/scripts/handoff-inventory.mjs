@@ -103,7 +103,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { prototypeRecipe, sessionAreas } from "../../vibe/scripts/area-paths.mjs";
+import { frozenLayout, prototypeRecipe, sessionAreas } from "../../vibe/scripts/area-paths.mjs";
 import { committedLocalPlans, isLocalPlanPath, sessionChangeLog, sessionLocalPlanPrefix } from "../../vibe/scripts/local-plans.mjs";
 import { isOwnedPrototypeSession, requirePrototypePublication } from "../../vibe/scripts/prototype-session.mjs";
 import { readRetiredTests, wholeRetiredTestPaths } from "../../vibe/scripts/retired-tests.mjs";
@@ -123,7 +123,6 @@ import { loadOpenPrs, proofCorpusBase, pullRequestFacts } from "./pr-facts.mjs";
 import {
   isUnversionedStory,
   keepsStoryIdentity,
-  storyGroupOrderPath,
   StorybookScheme,
   storybookSchemeOf,
   storyMetaTitle,
@@ -300,6 +299,7 @@ const result = withStableSource(worktree, (source) => {
   reportStep("resolve frozen story moves");
   const frozenMoves = frozenStoryMoves(worktree, baseCommit, record);
   const movedFrozen = new Set(frozenMoves.moves.map((move) => move.path));
+  const layout = frozenLayout(worktree);
   const cacheKey = inventoryCacheKey();
   const cached = readInventoryCache(gitDir, cacheKey);
   if (!cached && values["body-only"]) {
@@ -321,7 +321,7 @@ const result = withStableSource(worktree, (source) => {
   reportStep("inspect story files and taxonomy");
   const componentsWithoutStories = findComponentsWithoutStories(changedFiles);
   const movedStories = findMovedStories();
-  const groupOrder = storyGroupOrderPath();
+  const groupOrder = layout.value?.storyGroupOrder;
   const storybookScheme = storybookSchemeOf(groupOrder ? readBaseFile(groupOrder) : null);
   const storybookSchemeUnreadable = storybookScheme.summary.name === StorybookScheme.Unrecognized &&
     changedFiles.some((file) => STORY_PATTERN.test(file.path));
@@ -511,7 +511,7 @@ const result = withStableSource(worktree, (source) => {
     const { probedAt: _probedAt, ...binding } = sessionBinding(worktree) ?? {};
     const recordInputs = [record?.localFixes, record?.storyReplacements, record?.flagKeys, record?.vercel?.storybookUrl,
       record?.stack?.storybookUrl].map((value) => value ?? null);
-    const context = [baseCommit, recordInputs, actionCitations, retiredRecord, frozenMoves.moves, changeLog, sessionInternalIds(worktree, changeLog), binding,
+    const context = [baseCommit, recordInputs, actionCitations, retiredRecord, frozenMoves.moves, changeLog, sessionInternalIds(worktree, changeLog), binding, layout,
       typeof binding.root === "string" ? read(path.join(binding.root, "provider.json")) : null];
     return {
       head: source.head,

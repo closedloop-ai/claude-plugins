@@ -126,6 +126,52 @@ test("managed reviewer thread/start and thread/resume receive the discovered gra
   assert.equal(follow.answer, "Same evidence reviewed.");
 });
 
+test("a reviewer with approval set to never can call its recorded read from the qualified catalog", async t => {
+  const provider = { ...PROVIDER_BINDING, capabilities: ["graph"] };
+  const { input, client, items, runtimeRead } = reviewFixture(t, { provider });
+  const clientWithApprovals = { ...client, async request(method, params) {
+    if (method === "mcpServerStatus/list") return { data: [{ name: "test-graph", tools: {
+      mcp__test_graph__code_symbols: { name: "code_symbols", annotations: { readOnlyHint: true } },
+      mcp__test_graph__code_importers: { name: "code_importers", annotations: { readOnlyHint: true } },
+    } }] };
+    if (method === "thread/start") {
+      assert.equal(params.approvalPolicy, "never");
+      assert.equal(params.sandbox, "read-only");
+      const policy = params.config ?? {};
+      assert.equal(policy["mcp_servers.test-graph.tools.code_importers.approval_mode"], undefined);
+      if (policy["mcp_servers.test-graph.tools.code_symbols.approval_mode"] !== "approve") {
+        items[0] = { ...items[0], status: "failed", error: "MCP tool call requires approval" };
+      }
+    }
+    return client.request(method, params);
+  } };
+  const { threadId } = await runManagedReviewer(input, async () => clientWithApprovals);
+  const observed = await runtimeRead(threadId, "turn-1");
+  assert.deepEqual(observed.toolCalls, ["mcp__test_graph__code_symbols"]);
+  assert.deepEqual(observed.failedToolCalls, []);
+});
+
+test("the team reports unavailable graph approval before dispatching any reviewer", async t => {
+  const provider = { ...PROVIDER_BINDING, capabilities: ["graph"] };
+  const { input } = reviewFixture(t, { provider });
+  const output = t.mock.method(console, "warn", () => {});
+  let catalogClosed = false;
+  const team = await runManagedReviewTeam({ ...input, base: "HEAD" }, {
+    openGraphClient: async () => ({
+      async request() { return { data: [{ name: "test-graph", tools: {} }] }; },
+      close() { catalogClosed = true; },
+    }),
+    async run(member) {
+      assert.equal(catalogClosed, true);
+      assert.match(output.mock.calls.map(call => call.arguments[0]).join("\n"), /Could not approve reviewer graph read mcp__test_graph__code_symbols/);
+      return { report: member.helper };
+    },
+    async accept(member) { return { receipt: member.report }; },
+  });
+  assert.ok(team.members.length);
+  assert.ok(team.members.every(member => member.receipt));
+});
+
 test("the managed review prints uncommitted changes as an advisory and reaches the reviewer", async t => {
   const { input } = reviewFixture(t);
   writeFileSync(path.join(input.worktree, "dirty.txt"), "pending source\n");
@@ -182,6 +228,34 @@ test("the first database reviewer reaches the launcher without recorded publicat
   await assert.rejects(runManagedReviewer(input, async () => { throw reachedLauncher; }), reachedLauncher);
   assert.match(warning.mock.calls.map(call => call.arguments[0]).join("\n"), /database publication evidence is missing or unclear/i);
   assert.equal(branchReviewPasses(input.worktree).length, 1);
+});
+
+test("an entirely incomplete team keeps its record and the next attempt keeps its pass number", async t => {
+  const { input } = reviewFixture(t);
+  const base = execFileSync("git", ["-C", input.worktree, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  writeFileSync(input.capabilities, "[]\n");
+  const request = { ...input, base };
+  const first = await runManagedReviewTeam(request, {
+    async run() { throw new Error("review did not finish"); },
+  });
+  assert.equal(first.number, 1);
+  assert.ok(first.members.every(member => member.error === "review did not finish"));
+  assert.equal(branchReviewPasses(input.worktree)[0].status, "incomplete");
+
+  const second = await runManagedReviewTeam(request, {
+    async run(member) {
+      if (member.role === "vibe-guardrails-reviewer") return { report: "report.json" };
+      throw new Error("review did not finish");
+    },
+    async accept() { throw new Error("receipt capture needs a retry"); },
+  });
+  assert.equal(second.number, 1);
+  assert.notEqual(second.pass, first.pass);
+  assert.deepEqual(branchReviewPasses(input.worktree).map(pass => [pass.number, pass.status, pass.completedRoles]), [
+    [1, "incomplete", []],
+    [1, "completed", ["vibe-guardrails-reviewer"]],
+  ]);
+  await assert.rejects(runManagedReviewTeam(request), /approve code review pass 2/);
 });
 
 test("a database change includes the specialist in the first team pass when publication evidence is missing", async t => {

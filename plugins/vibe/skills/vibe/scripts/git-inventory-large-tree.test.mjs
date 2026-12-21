@@ -96,12 +96,13 @@ test("AC-80 ISS-14476 records an exact main-preexisting receipt above the invent
   assert.deepEqual([entry.result, entry.mainSha, entry.failures], ["main-preexisting", main, [matchingFailure]]);
   assert.deepEqual(entry.mainSource, { head: main, diffSha256: emptySha, treeSha256: expectedTree(entries) });
 
-  const diff = gitRepo(repo, main, () => false, {}, []);
+  const readInventory = (base) => gitRepo(repo, base, () => false, {}, {}, [], { value: {} });
+  const diff = readInventory(main);
   assert.equal(diff.baseFiles.size, entries.length);
   assert.equal(diff.baseObjects.get(sentinel)?.mode, "100755");
   assert.equal(diff.baseObjects.get("z-symbolic-link")?.mode, "120000");
   assert.ok(diff.headFiles.includes(sentinel));
-  assert.throws(() => gitRepo(repo, "missing-base", () => false, {}, []), /not a valid object name missing-base/i);
+  assert.throws(() => readInventory("missing-base"), /not a valid object name missing-base/i);
 });
 
 test("ISS-14476 keeps ordinary source identity and rejects an incomplete bounded blob frame", (t) => {

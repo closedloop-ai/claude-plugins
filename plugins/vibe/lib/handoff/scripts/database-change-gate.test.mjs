@@ -482,7 +482,7 @@ test("blocks a production entry point mislabeled as offline even with a complete
   }
 });
 
-test("ISS-15839 a same-session database follow-up proves only the original role, head and evidence", async t => {
+test("a same-session database follow-up proves only the original role, head and evidence", async t => {
   const { claimReviewMember } = await import("./code-review-pass.mjs");
   const { evidenceFingerprint } = await import("./handoff-evidence.mjs");
   const { finalMarker, write: writeLedger } = await import("../../fleet-orchestrator/scripts/helpers.mjs");
@@ -535,7 +535,7 @@ test("ISS-15839 a same-session database follow-up proves only the original role,
       source: pass.source, requiresFinal: true, finalToken: "test-token", startedAt: date, finalizedAt: date, acceptedAt: date,
       finalReportPath: report, loadedSkill: { runtime: "codex" }, agentDefinition: evidenceFingerprint(definition),
       capabilities: evidenceFingerprint(input.capabilities) };
-    const findings = role === input.role ? [{ id: "slow-query", blocking: true }] : undefined;
+    const findings = role === input.role ? [{ id: "slow-query", blocking: true }] : [];
     const result = { role, runtime: "codex", workerId: sessionId, source: pass.source, completion, observedToolCalls: [], findings };
     writeFileSync(trace, JSON.stringify(result) + "\n" + finalMarker(owner, completion) + "\n");
     writeFileSync(runtime, JSON.stringify({ ...completion, cwd: worktree, toolCalls: ["mcp__test_graph__code_symbols"] }));
@@ -563,7 +563,7 @@ test("ISS-15839 a same-session database follow-up proves only the original role,
   };
   assert.equal(gate(original.receipt).status, "clear", "the reviewer’s advisory defect does not block");
   assert.match(publicationReviewProblems(worktree, [original.record], pass.source, { base }).join(),
-    /Complete one code review team pass/, "the database role alone is insufficient for PR publication");
+    /Review pass 1 .*vibe-guardrails-reviewer: no usable receipt/, "the database role alone is insufficient for PR publication");
   const receipts = [original.record, ...pass.roles.filter(role => role !== input.role)
     .map((role, index) => seedMember(role, role, `member-${index}`).record)];
   assert.deepEqual(publicationReviewProblems(worktree, receipts, pass.source, { base }), []);

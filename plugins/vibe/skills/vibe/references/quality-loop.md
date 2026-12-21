@@ -521,12 +521,10 @@ criterion of the linked ticket and its PRD, which `vibe-requirements-worker`
 quotes and the orchestrator forwards with the first request; each concrete
 requirement in the person's requests and annotations, in their own words,
 added when the request arrives (source: the request ID); and each behavior
-answer at handoff. Never invent a criterion or narrow its words. Never
-strengthen them either. Each clause of an operator's direction that names
-visible content is its own criterion; a seam no surface's adapter fills is
-not met. One that the
-person changes or drops gets an explicit `Superseded` entry with its source,
-never a silent edit.
+answer at handoff. Never invent a criterion or narrow its words. Never strengthen them either.
+Each operator clause naming visible content is its own criterion. An unfilled
+adapter seam is unmet. A criterion the person changes or drops gets an
+explicit `Superseded` entry with its source, never a silent edit.
 
 Each criterion also carries a `Surfaces:` line mapping it to every surface it
 names: each view (a list and a board are two), web and Desktop where their
@@ -552,9 +550,8 @@ one is touched, check it. Use the cheapest honest evidence:
 <!-- end generic: control-read -->
 > Provider `recipes` (block `control-read` of `vibe/quality-loop.md`)
 - a source trace that follows the behavior end to end, with file and line,
-  through every surface the criterion names: each view, and web and Desktop
-  where their adapters differ. A trace through one view does not check a
-  criterion that covers several.
+  on each named surface. A trace through one view does not check a criterion
+  that covers several.
 
 Append one line per check to the section's `### Checks` log: request ID,
 criterion ID, the surface from its `Surfaces:` line, the check (test name,
@@ -562,13 +559,13 @@ command or trace) and the result, `met` or `not met yet`, with its evidence.
 The newest line per criterion and surface is its current result; earlier
 lines stay.
 
+Record every known gap as `not met yet`, even if it fails safely.
 A criterion not met yet is fixed in the same request and checked again.
-When it cannot be finished now (it waits on a product answer through the
-research gate above, or on backend or engineering work), its result stays
-`not met yet` with the reason, and the orchestrator's ready message says
-plainly, in the person's terms, that this part is not done yet. It is never
-claimed, silently dropped or turned into an engineering question for the
-person, and no test is authored for it (`guardrails.md`, "Tests").
+Pending a product answer through the research gate or backend or engineering
+work, its result stays `not met yet` with the reason. The orchestrator's ready
+message says plainly, in the person's terms, what remains. Never claim or
+drop it, or raise it as an engineering question for the person. Follow
+`guardrails.md` ("Tests") and author no test for it.
 
 `DONE` carries an Acceptance criteria block: each touched criterion's ID,
 quoted words, check and current result. A `DONE` without that block, or with
@@ -580,12 +577,10 @@ Keep it light. It is not a QA pass: no browser E2E, test suite, visual or
 logical QA, product-contract QA or review runs for it, and no long-running command
 joins the loop.
 
-At handoff the whole-table alignment above starts from this list: the SAME
-writer first checks every unsuperseded criterion against the final code the
-same way, and the verify worker and reviewers start from those results. A
-criterion still not met is a source gap the writer fixes or a product
-question routed through the handoff skill's "Answers from the person"; it
-never counts as met.
+At handoff the whole-table alignment above starts from this list. The SAME
+writer checks each unsuperseded criterion against the final code for the
+verify worker and reviewers. Fix remaining source gaps or route product
+questions through handoff's "Answers from the person".
 
 ## Visual references
 

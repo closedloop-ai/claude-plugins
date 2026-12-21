@@ -59,13 +59,14 @@ import { EVIDENCE_TYPES } from "../../vibe/scripts/spec-card.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { auditedCriteria, criteriaStates, memberCriteria, ticketCriteria, visibleMarkdownLines } from "./criteria-list.mjs";
 import { auditRows, EvidenceAt, missingTestProblem, needsRunningSurface, noSurfaceLine, noSurfaceMarks, testFileExists, testRef } from "./criterion-surface.mjs";
-import { readOperatorRuling, readRecordedTicketRuling } from "./rulings-check.mjs";
+import { citesHumanRuling, humanRulingWords, readOperatorRuling, readRecordedTicketRuling } from "./rulings-check.mjs";
+import { sessionDecisionTable } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { worktreePrograms } from "../../../lib/fleet-orchestrator/scripts/chat-binding.mjs";
 import path from "node:path";
 import { trackerArtifacts } from "../../../lib/vibe/scripts/tracker-artifacts.mjs";
 import { escapeRegExp } from "./source-imports.mjs";
 import { workItemKey } from "../../vibe/scripts/tracker-key.mjs";
-import { reviewUnit } from "./unit-review.mjs";
+import { programRulings, reviewUnit } from "./unit-review.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 export { criteriaStates, memberCriteria, ticketCriteria };
@@ -80,6 +81,25 @@ const ANY_SURFACE_EVIDENCE = /^not surface-specific:\s*(\S[\s\S]*)/;
 const waitsRef = (worktree = null) => new RegExp(String.raw`^not met yet: waits on(?:\s+(${workItemKey(worktree)})\b)?`);
 const CLOSED_TICKET = new Set(["DONE", "CANCELED"]);
 const RUNTIME_REF = /\be2e\b|\.spec\.[cm]?[jt]sx?\b|\bplaywright\b|\bcontrol\b/i;
+
+/** A reported limitation cannot coexist with a MET verdict for that bound criterion without a human ruling. */
+export function criterionLimitProblems(audit, criteria, records = [], sources = []) {
+  const met = new Set(auditRows(audit).filter(({ verdict }) => verdict === "MET").map(({ criterion }) => criterion));
+  const bound = new Map(criteria.filter(({ id }) => met.has(id)).map(({ id }) => [id.toLowerCase(), id]));
+  const rulings = humanRulingWords(sources);
+  const problems = new Set();
+  for (const record of [audit, ...records]) {
+    for (const line of visibleMarkdownLines(record)) {
+      if (!/\b(?:(?:known|accepted|remaining) (?:gaps?|limits?|limitations?)|fails? safely)\b/i.test(line)) continue;
+      if (citesHumanRuling(line, rulings)) continue;
+      for (const [criterion] of line.matchAll(/(?<![\w:-])(?:[A-Z][A-Z0-9]*-\d+:)?AC-\d+[a-z]?(?![\w-])/gi)) {
+        const id = bound.get(criterion.toLowerCase());
+        if (id) problems.add(`${id}: recorded a known limitation while reporting MET; mark it not met or cite the human ruling`);
+      }
+    }
+  }
+  return [...problems];
+}
 
 /** Criteria with no valid MET row, rows that are not MET or are unproven, and rows for criteria the ticket does not list. */
 export function auditProblems(audit, criteria, worktree = null, at = EvidenceAt.Worktree, { passingOn = false, statuses = {}, waiting = [], marks = new Map(), postMerge = new Map() } = {}) {
@@ -270,9 +290,25 @@ async function main(argv) {
     for (const [criterion, followUp] of approved) postMerge.set(criterion, followUp);
   }
   const surface = noSurfaceMarks(audit, criteria, { worktree: values.worktree, at, rowsAudited: true });
+  let table = "";
+  if (session) {
+    try {
+      table = readFileSync(sessionDecisionTable(values.worktree), "utf8");
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  const sources = [read(values.ticket), ...(values.member ?? []).map(entry => read(entry.slice(entry.indexOf("=") + 1)))];
+  if (values.rulings) {
+    try {
+      sources.push(programRulings({ worktree: values.worktree, rulings: values.rulings, read })(values.rulings));
+    } catch { /* An unverified or unbound rulings file cannot authorize a limitation. */ }
+  }
+  const knownGapProblems = criterionLimitProblems(audit, criteria, [table], sources);
   const problems = [
     ...(own.length === 0 ? ["the ticket has no acceptance criteria checklist"] : []),
     ...audited.problems,
+    ...knownGapProblems,
     ...members.problems,
     ...auditProblems(audit, criteria, values.worktree, at, { passingOn: values["passing-on"] === true, statuses: ticketStatuses(values["ticket-status"] ?? [], values.worktree), waiting, marks: surface.marks, postMerge }),
     ...surface.problems,
@@ -286,7 +322,7 @@ async function main(argv) {
     const lines = unit.lines.filter((line) => line.startsWith(prefix));
     if (lines.length) exemptions[key] = lines;
   }
-  process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, criteria: criteria.map(({ id }) => id), problems, ...exemptions, ...(noSurface.length ? { noSurface } : {}), ...(waiting.length ? { waiting } : {}) }, null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, criteria: criteria.map(({ id }) => id), problems, ...(knownGapProblems.length ? { knownGapProblems } : {}), ...exemptions, ...(noSurface.length ? { noSurface } : {}), ...(waiting.length ? { waiting } : {}) }, null, 2)}\n`);
   // The handoff gate records bound audits itself after reading the report.
   if (problems.length && !manifest) policyAdvisory({ code: "CRITERIA_UNVERIFIED", worktree: values.worktree, found: problems.join("; "),
     suggest: "update the criteria audit with the evidence or reason for each gap" });

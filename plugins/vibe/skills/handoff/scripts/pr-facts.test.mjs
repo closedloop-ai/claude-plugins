@@ -28,7 +28,6 @@ import { SETTLED_BY_ORCHESTRATOR } from "./settlement-test-fixture.mjs";
 const AREAS = repositoryAreas(PROVIDER_BINDING);
 
 const { sourceIdentity, committedSourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
-
 // The PR evidence rules of the repository the ClosedLoop provider serves.
 // In-process checks resolve the session's binding through this conversation, bound like the repository they model.
 bindProviderInProcess(after);
@@ -154,11 +153,12 @@ const PRS = [
   { number: 8999, title: "unrelated", headRefName: "d", files: ["x.ts"] },
 ];
 const COMPLETE_BODY = [
-  `Overlaps #8900 and #8938. New 409 at ${ROUTE}:2.`,
+  `New 409 at ${ROUTE}:2.`,
   `Flipped ${TEST}:2, removed ${TEST}:2, deleted packages/api/src/old.test.ts.`,
   "Changed LinkKind, removed LINK_LIMIT.",
   "Say why POST vs DELETE in the PR. POST carries the edge.",
 ].join("\n");
+const TICKET_TEXT = "Say why POST vs DELETE in the PR.\nOverlap: #8900\nOverlap: #8938\n";
 
 function session(t) {
   const fixture = makeHome("pr-facts-");
@@ -171,6 +171,7 @@ function session(t) {
   assert.equal(created.status, 0, created.stderr);
   const wt = created.json.session.worktree;
   seedAlignedDecisionTable(wt);
+  writeFileSync(sessionChangeLog(wt).file, TICKET_TEXT);
   const write = (file, content) => writeFileSync(path.join(wt, file), content);
   write(ROUTE, "export async function POST() {\n  return Response.json({ error: \"managed\" }, { status: 409 });\n}\n");
   write("packages/api/src/types/links.ts", "export type LinkKind = \"a\" | \"b\";\n");
@@ -187,7 +188,7 @@ function session(t) {
 
 function facts({ wt, base }, extra = {}) {
   const include = new Set([ROUTE, "packages/api/src/types/links.ts", TEST, "packages/api/src/service.ts", "packages/api/src/old.test.ts"]);
-  return pullRequestFacts({ worktree: wt, base, include, prs: PRS, ownBranch: "vibe/links", ticketText: "Say why POST vs DELETE in the PR.", ...extra });
+  return pullRequestFacts({ worktree: wt, base, include, prs: PRS, ownBranch: "vibe/links", ticketText: TICKET_TEXT, ...extra });
 }
 
 test("ISS-16112 AC2 PR facts name an unreadable workflow and still check its readable sibling", (t) => {
@@ -290,13 +291,12 @@ test("the body gate refuses missing facts, uncited lines and a stacked base with
   const s = session(t);
   assert.deepEqual(facts(s, { body: COMPLETE_BODY }).prBodyProblems, []);
   const empty = facts(s, { body: "Summary only." }).prBodyProblems.join("\n");
-  for (const missing of ["#8900", "#8938", `${TEST}:2`, "old.test.ts", "LinkKind", "LINK_LIMIT", "409", "POST vs DELETE"]) {
+  for (const missing of [`${TEST}:2`, "old.test.ts", "LinkKind", "LINK_LIMIT", "409", "POST vs DELETE"]) {
     assert.ok(empty.includes(missing), missing);
   }
   assert.match(facts(s, { body: `${COMPLETE_BODY}\nSee ${ROUTE}:1.` }).prBodyProblems.join(), /route.ts:1 is not a changed line/);
   assert.match(facts(s, { body: COMPLETE_BODY, prBase: "vibe/dependency" }).prBodyProblems.join(), /add verbatim/);
   assert.deepEqual(facts(s, { body: `${COMPLETE_BODY}\n${STACKED_BASE_STATEMENT}`, prBase: "vibe/dependency" }).prBodyProblems, []);
-  assert.match(facts(s, { body: COMPLETE_BODY, prs: null }).prBodyProblems.join(), /could not be read/);
   const local = facts(s, { body: `${COMPLETE_BODY}\n![after](/Users/x/file.png)\nLog in ~/foo\nPlan: .closedloop-ai/vibe-plans/r1.md` }).prBodyProblems;
   assert.deepEqual(local.map((problem) => problem.replace(/:.*/, "")), ["body line 5", "body line 6", "body line 7"]);
   assert.ok(local.every((problem) => !problem.includes("/Users/x") && !problem.includes("~/foo")), "never echoes the path");
@@ -392,7 +392,7 @@ test("the inventory reports the facts and gates only the pull-request phase", (t
     targetedInventory: { ...SELECTED.targetedInventory, commit },
     testRuns: SELECTED.testRuns.map(run => ({ ...run, commit })) };
   const prs = s.file("prs.json", PRS);
-  const ticket = s.file("ticket.md", "Say why POST vs DELETE in the PR.\n");
+  const ticket = s.file("ticket.md", TICKET_TEXT);
   const handoff = runNode(INVENTORY, ["--worktree", s.wt, "--phase", "handoff", "--ticket", ticket], s.home);
   assert.equal(handoff.json.serverOnly, true);
   assert.equal(handoff.json.overlap, null);
@@ -938,7 +938,7 @@ test("collision facts list the open pull requests of the session's own repositor
   assert.match(readFileSync(asked, "utf8"), /^pr list --repo closedloop-ai\/claude-plugins --state open/m);
 });
 
-test("ISS-14077 AC-1: the inventory reads the cited targeted-tests ruling from --rulings or --ticket", (t) => {
+test("the inventory reads the cited targeted-tests ruling from the rulings file or ticket", (t) => {
   const s = session(t);
   git(s.wt, ["add", "-A"], s.home);
   git(s.wt, ["commit", "--quiet", "-m", "checked fixture"], s.home);
@@ -950,17 +950,16 @@ test("ISS-14077 AC-1: the inventory reads the cited targeted-tests ruling from -
     targetedInventory: { ...SELECTED.targetedInventory, commit },
     testRuns: [...SELECTED.testRuns.map(run => ({ ...run, commit })), ruled] });
   const prs = s.file("prs.json", PRS);
-  const ask = "Say why POST vs DELETE in the PR.\n";
   const run = (source, extra) => runNode(INVENTORY, ["--worktree", s.wt, "--phase", "pull-request", "--prs-json", prs,
     "--body", s.file("body.md", COMPLETE_BODY), "--runs", s.file("runs.json", { touchFlows: [], touchFlowsReason: "server only", runs: [], ...evidence(source) }),
     "--commit", commit, ...extra], s.home);
-  const unread = run("rulings", ["--ticket", s.file("ticket.md", ask)]);
+  const unread = run("rulings", ["--ticket", s.file("ticket.md", TICKET_TEXT)]);
   assert.equal(unread.json.blocking.prEvidence, false);
   assert.match(unread.json.prEvidenceProblems.join("\n"), /pass the rulings file with --rulings/);
   assert.match(unread.json.prEvidenceProblems.join("\n"), new RegExp(`${other}: selected but no passing`));
-  const fromRulings = run("rulings", ["--ticket", s.file("ticket.md", ask), "--rulings", s.file("rulings.md", RULINGS)]);
+  const fromRulings = run("rulings", ["--ticket", s.file("ticket.md", TICKET_TEXT), "--rulings", s.file("rulings.md", RULINGS)]);
   assert.equal(fromRulings.json.blocking.prEvidence, true, JSON.stringify(fromRulings.json.prEvidenceProblems));
-  const fromTicket = run("ticket", ["--ticket", s.file("ticket.md", `${ask}${TICKET}`)]);
+  const fromTicket = run("ticket", ["--ticket", s.file("ticket.md", `${TICKET_TEXT}${TICKET}`)]);
   assert.equal(fromTicket.json.blocking.prEvidence, true, JSON.stringify(fromTicket.json.prEvidenceProblems));
   const comment = (extra, source = "rulings") => spawnSync(process.execPath, [path.join(HERE, "pr-evidence-comment.mjs"), "--worktree", s.wt,
     "--evidence", s.file("comment-runs.json", { touchFlows: [], touchFlowsReason: "server only", runs: [], ...evidence(source) }),
@@ -969,7 +968,7 @@ test("ISS-14077 AC-1: the inventory reads the cited targeted-tests ruling from -
   const rendered = comment(["--rulings", s.file("rulings.md", RULINGS)]);
   assert.equal(rendered.status, 0, rendered.stderr);
   assert.match(readFileSync(path.join(s.root, "comment.md"), "utf8"), new RegExp(`Not run under targeted-tests ruling ${RULING_ID} \\(rulings\\): \`${other}\``));
-  const fromTicketComment = comment(["--ticket", s.file("ticket.md", `${ask}${TICKET}`)], "ticket");
+  const fromTicketComment = comment(["--ticket", s.file("ticket.md", `${TICKET_TEXT}${TICKET}`)], "ticket");
   assert.equal(fromTicketComment.status, 0, fromTicketComment.stderr);
   assert.match(readFileSync(path.join(s.root, "comment.md"), "utf8"), new RegExp(`Not run under targeted-tests ruling ${RULING_ID} \\(ticket\\): \`${other}\``));
 });

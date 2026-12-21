@@ -20,10 +20,6 @@
 // rename there from breaking these checks. The version scheme is closed
 // history whose file declares neither, so its two patterns stay written here.
 
-import { repositoryLayout } from "../../vibe/scripts/area-paths.mjs";
-/** The repository's story group order file (the provider's layout recipe), or null without one. */
-export const storyGroupOrderPath = () => repositoryLayout().storyGroupOrder ?? null;
-
 export const StorybookScheme = {
   Version: "version",
   Lifecycle: "lifecycle",
@@ -74,7 +70,7 @@ export function storybookSchemeOf(orderSource) {
     return {
       summary: {
         name: StorybookScheme.Unrecognized,
-        problem: `${storyGroupOrderPath()} exports StorybookLifecycle but no readable ${DEPRECATED_MEMBER} tag or storybookBaselineVersion; update the vibe plugin before handing off story changes.`,
+        problem: `The story group order file exports StorybookLifecycle but no readable ${DEPRECATED_MEMBER} tag or storybookBaselineVersion; update the vibe plugin before handing off story changes.`,
       },
       frozenTitle: () => false,
       frozenTag: () => false,

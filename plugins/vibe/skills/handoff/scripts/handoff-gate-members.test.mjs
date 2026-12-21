@@ -12,12 +12,40 @@ const { evidenceFingerprint } = await vibeCore("lib/handoff/scripts/handoff-evid
 const { gatePath, handoffGateProblem } = await vibeCore("lib/handoff/scripts/handoff-gate-check.mjs");
 import { bindProviderInProcess, seedAlignedDecisionTable } from "../../vibe/scripts/test-fixtures.mjs";
 import { passingReviewReceipts } from "./handoff-review-test-fixture.mjs";
+import { sessionDecisionTable } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 
 // These read live tracker tickets, so they run bound to the ClosedLoop provider (spawned scripts inherit it).
 bindProviderInProcess(after);
 
 const passingInventory = { ok: true, blocking: { prBody: true, prEvidence: true } };
 const TITLE = "ISS-123, ISS-124: Group header counts";
+
+test("the gate refuses known limits reported for a met criterion without a human ruling", (t) => {
+  const { worktree, receipts, body, ticket, member, audit, matrix, review } = fixture(t);
+  const ids = ["AC-1", "ISS-124:AC-1"];
+  const report = audit(ids);
+  const table = sessionDecisionTable(worktree);
+  const row = "| DT-1 | AC-1 | Known limit, safe direction: raw screenshot hashes differ from decoded pixels so the exact reproduced failure still blocks. |\n";
+  const refusal = /AC-1: recorded a known limitation while reporting MET/;
+  const runScript = (command, args, options) => args[0].endsWith("criteria-audit.mjs") ? spawnSync(command, args, options)
+    : { status: 0, stdout: JSON.stringify(passingInventory), stderr: "" };
+  const gate = () => recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts, ticket, audit: report,
+    matrix: matrix(ids), members: [`ISS-124=${member}`], title: TITLE, review: review(ids) }, { runScript, warn: () => {} });
+  const auditText = readFileSync(report, "utf8");
+  const tableText = readFileSync(table, "utf8");
+  writeFileSync(report, auditText.replace("pnpm test", "Known limitation: exact reproduced failure still blocks"));
+  assert.throws(gate, refusal);
+  writeFileSync(report, auditText);
+  writeFileSync(table, tableText + row);
+  assert.throws(gate, refusal);
+  const words = "Accept the raw and decoded screenshot mismatch for this change";
+  writeFileSync(table, tableText + row.replace(" |\n", ` per ruling "${words}" |\n`));
+  const ticketText = readFileSync(ticket, "utf8");
+  writeFileSync(ticket, ticketText + `\n- Ruling 2026-12-19 (orchestrator): "${words}"; amends: AC-1\n`);
+  assert.throws(gate, refusal);
+  writeFileSync(ticket, ticketText + `\n- Ruling 2026-12-19 (operator message: chat): "${words}"; amends: AC-1\n`);
+  assert.doesNotThrow(gate);
+});
 
 test("AC-14 records the inventory citation in the witness and rechecks its evidence before PR creation", (t) => {
   const { worktree, gitDir, receipts, body, ticket, member, audit, matrix, review } = fixture(t);
