@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.224
 
-This release adds no plugin instruction words.
+Across all plugin Markdown, including eval prompts and graders, the word count is unchanged from v1.1.222 (about 0 words longer). The count excludes the generated edition.
 
 #### Fixed
 
