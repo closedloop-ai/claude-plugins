@@ -418,9 +418,15 @@ describe("production committed-input privacy and origin boundaries", () => {
     } finally { source.finish(); }
   }, 30000);
 
-  it("captures and checks a remote 8533-file Next owner within the unchanged receipt and log bounds", () => {
+  it("captures a large remote inventory with Next types within the unchanged receipt and log bounds", () => {
     const value = setup();
-    const next = largeProducerInputFixture(value);
+    const prisma = largeProducerInputFixture(value);
+    const bootstrap = ".closedloop-ai/loops-setup.sh";
+    const prismaBootstrap = readFileSync(join(value.worktree, bootstrap), "utf8");
+    const next = nextInputFixture(value);
+    value.write(bootstrap, prismaBootstrap + readFileSync(join(value.worktree, bootstrap), "utf8"));
+    value.git(["add", "-f", bootstrap]);
+    value.git(["commit", "-m", "Bootstrap both fixture producers"]);
     const publisher = value.start("redeploy", "handoff");
     try {
       const prepared = invokeSync(value, "prepare", publisher.context);
@@ -448,11 +454,12 @@ describe("production committed-input privacy and origin boundaries", () => {
       const measurement = boundPristineReport(report, report.source, producers);
       const ready = prepareMainSyncInputs({ context: source.context }, () => report);
       expect(ready.validationWitness).toBeDefined();
-      expect(ready.generatedFiles).toBe(next.files.length);
+      expect(ready.generatedFiles).toBe(next.files.length + 1);
       const receipt = readFileSync(join(value.metadata, "vibe-main-sync.json"));
       expect(receipt.byteLength).toBeLessThanOrEqual(1024 * 1024);
       const state = JSON.parse(receipt.toString("utf8"));
-      expect(state.inputs.packages[0].files).toBe(8533);
+      expect(state.inputs.packages).toEqual(expect.arrayContaining([expect.objectContaining({ name: "prisma", files: 8533 })]));
+      expect(state.inputs.files.map((file: { path: string }) => file.path).sort()).toEqual([...next.files, prisma.output].sort());
       const log = join(value.metadata, state.inputs.producers[0].log);
       const body = readFileSync(log);
       expect(body.byteLength).toBeLessThanOrEqual(1024 * 1024);

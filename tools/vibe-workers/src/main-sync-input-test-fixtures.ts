@@ -136,13 +136,24 @@ export function buildInfoInputFixture(value: ReturnType<typeof syncFixture>) {
   return { output, body, derive };
 }
 
-/** Real-sized package inventory for the Next producer's receipt size tests. */
+/** Real-sized IO adapter for receipt bounds; it is not a reproduction of Next's implementation. */
 export function largeProducerInputFixture(value: ReturnType<typeof syncFixture>, count = 8533) {
-  return nextInputFixture(value, { ownerFiles: count });
+  const generated = prismaInputFixture(value);
+  const create = String.raw`const fs=require('node:fs');const path=require('node:path');
+const root='node_modules/prisma';fs.mkdirSync(path.join(root,'dist','compiled','immutable-owner'),{recursive:true});
+for(let index=0;index<Number(process.argv[2])-2;index++) fs.writeFileSync(path.join(root,'dist','compiled','immutable-owner','owned-module-'+String(index).padStart(5,'0')+'.js'),'module.exports = '+index+';\n');
+`;
+  value.write("scripts/fixture-large-owner.cjs", create);
+  value.write(".closedloop-ai/loops-setup.sh", `#!/bin/sh\nset -eu\nnode scripts/fixture-large-owner.cjs ${count}\npnpm --dir packages/database run db:generate\n`);
+  value.git(["add", "scripts/fixture-large-owner.cjs"]); value.git(["add", "-f", ".closedloop-ai/loops-setup.sh"]);
+  value.git(["commit", "-m", "Synthetic real-sized selected package owner"]);
+  const run = spawnSync(process.execPath, ["scripts/fixture-large-owner.cjs", String(count)], { cwd: value.worktree, encoding: "utf8", timeout: 10000 });
+  if (run.error || run.status !== 0) throw new Error(run.stderr || "Synthetic package creation failed");
+  return generated;
 }
 
 /** Synthetic finite Next IO contract proves shared-package refs, not framework/config safety. */
-export function nextInputFixture(value: ReturnType<typeof syncFixture>, options: { version?: string; catalog?: boolean; ownerFiles?: number } = {}) {
+export function nextInputFixture(value: ReturnType<typeof syncFixture>, options: { version?: string; catalog?: boolean } = {}) {
   const version = options.version ?? "16.3.6";
   const specifier = options.catalog ? "catalog:" : version;
   const files: string[] = [];
@@ -158,11 +169,6 @@ export function nextInputFixture(value: ReturnType<typeof syncFixture>, options:
   const owner = String.raw`const fs=require('node:fs');const path=require('node:path');const app=process.argv[2];
 if(app==='setup') {fs.mkdirSync('node_modules/next',{recursive:true});fs.writeFileSync('node_modules/next/package.json',JSON.stringify({name:'next',version:${JSON.stringify(version)},main:'index.js'}));fs.writeFileSync('node_modules/next/index.js','module.exports = {};\n');}
 else {const root=path.join('apps',app);fs.mkdirSync(path.join(root,'.next/types'),{recursive:true});fs.writeFileSync(path.join(root,'next-env.d.ts'),'export {};\n');for(const file of ['routes.d.ts','validator.ts','cache-life.d.ts','root-params.d.ts'])fs.writeFileSync(path.join(root,'.next/types',file),'export {};\n');}
-if(app==='setup' && ${options.ownerFiles ?? 2} > 2) {
-  const dir='node_modules/next/dist/compiled/immutable-owner';
-  fs.mkdirSync(dir,{recursive:true});
-  for(let index=0;index<${options.ownerFiles ?? 2}-2;index++) fs.writeFileSync(path.join(dir,'owned-module-'+String(index).padStart(5,'0')+'.js'),'module.exports = '+index+';\n');
-}
 `;
   value.write("scripts/fixture-next.cjs", owner);
   value.write(".closedloop-ai/loops-setup.sh", "#!/bin/sh\nset -eu\nnode scripts/fixture-next.cjs setup\n");
