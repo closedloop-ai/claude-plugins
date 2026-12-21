@@ -447,8 +447,7 @@ export function humanRulingWords(texts) {
  */
 export function unratifiedSettlements(body, sources = []) {
   const rulings = humanRulingWords(sources);
-  const cites = (text) => quotedWords(text).some((quote) => rulings.some((ruling) => ruling.quotes.includes(quote)
-    || (quote.split(" ").length >= MIN_PARTIAL_QUOTE_WORDS && ruling.decision.includes(quote))));
+  const cites = (text) => citesHumanRuling(text, rulings);
   const unratified = [];
   for (const entry of bodyEntries(body)) {
     if (RULING_ENTRY.test(entry)) continue;
@@ -459,6 +458,12 @@ export function unratifiedSettlements(body, sources = []) {
     else if (KNOWN_GAP_ON_CRITERION.test(prose) && !cites(prose)) unratified.push({ entry, kind: "known-gap" });
   }
   return unratified;
+}
+
+/** Check a quoted citation against independently recorded, dated human words. */
+export function citesHumanRuling(text, rulings) {
+  return quotedWords(text).some((quote) => rulings.some((ruling) => ruling.quotes.includes(quote)
+    || (quote.split(" ").length >= MIN_PARTIAL_QUOTE_WORDS && ruling.decision.includes(quote))));
 }
 
 /** One refusal per unratified settlement, phrased as the question only the person can answer. */

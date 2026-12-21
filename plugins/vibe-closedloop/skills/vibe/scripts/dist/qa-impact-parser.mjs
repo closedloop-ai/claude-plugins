@@ -1108,12 +1108,77 @@ function commentlessEvaluatedAst(file, source) {
     result.dispose();
   }
 }
-function hasObjectLiteralMember(file, source, member) {
-  const kind = scriptKind(file);
-  if (kind === null || !source.includes(member)) return false;
-  const tree = ts8.createSourceFile(file, source, ts8.ScriptTarget.Latest, true, kind);
-  const diagnostics = tree.parseDiagnostics ?? [];
-  if (diagnostics.length > 0) return false;
+function exportedTypeProperties(file, source) {
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return [];
+  return tree.statements.flatMap((node) => {
+    if (!ts8.isInterfaceDeclaration(node) && !ts8.isTypeAliasDeclaration(node) || !node.modifiers?.some((modifier) => modifier.kind === ts8.SyntaxKind.ExportKeyword)) return [];
+    const members = ts8.isInterfaceDeclaration(node) ? node.members : ts8.isTypeLiteralNode(node.type) ? node.type.members : [];
+    const properties = members.filter(ts8.isPropertySignature).flatMap(({ name }) => {
+      if (!name) return [];
+      return ts8.isIdentifier(name) || ts8.isStringLiteral(name) ? [name.text] : [];
+    });
+    const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
+    return [{ type: node.name.text, properties, line }];
+  });
+}
+function hasParameterOfType(file, source, type) {
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return false;
+  const names = /* @__PURE__ */ new Set([type]);
+  for (const node of tree.statements) {
+    if (!ts8.isImportDeclaration(node)) continue;
+    const bindings = node.importClause?.namedBindings;
+    if (!bindings || !ts8.isNamedImports(bindings)) continue;
+    for (const specifier of bindings.elements) {
+      if (specifier.propertyName?.text === type) names.add(specifier.name.text);
+    }
+  }
+  function references(node) {
+    if (ts8.isTypeReferenceNode(node)) {
+      const name = ts8.isQualifiedName(node.typeName) ? node.typeName.right : node.typeName;
+      if (names.has(name.text)) return true;
+    }
+    return ts8.forEachChild(node, references);
+  }
+  function visit(node) {
+    if (ts8.isParameter(node) && node.type && ts8.isFunctionLike(node.parent) && references(node.type)) return true;
+    return ts8.forEachChild(node, visit);
+  }
+  return Boolean(visit(tree));
+}
+var SQL_TOKEN = /--[^\r\n]*|\/\*[\s\S]*?\*\/|\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$|'(?:''|[^'])*'|"(?:""|[^"])*"|[A-Za-z_][\w$]*|[^\s]/g;
+var SQL_STATEMENT = /^(?:SELECT|INSERT|UPDATE|DELETE|MERGE)$/i;
+var SQL_AFTER_PROJECTION = /^(?:FROM|INTO|WHERE|GROUP|HAVING|WINDOW|ORDER|LIMIT|OFFSET|FETCH|FOR|UNION|INTERSECT|EXCEPT|;)$/i;
+function sqlProjectionHasAlias(text, member) {
+  if (!/\bselect\b/i.test(text)) return false;
+  const tokens = [];
+  let depth = 0;
+  for (const [token] of text.matchAll(SQL_TOKEN)) {
+    if (token.startsWith("--") || token.startsWith("/*")) continue;
+    if (token === ")") depth -= 1;
+    if (depth < 0) return false;
+    if (depth === 0) tokens.push(token);
+    if (token === "(") depth += 1;
+  }
+  if (depth !== 0 || !/^(?:WITH|SELECT)$/i.test(tokens[0] ?? "")) return false;
+  const select = tokens.findIndex((token) => SQL_STATEMENT.test(token));
+  if (tokens[select]?.toUpperCase() !== "SELECT") return false;
+  for (let index = select + 1; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (SQL_AFTER_PROJECTION.test(token)) break;
+    const alias = tokens[index + 1];
+    if (token.toUpperCase() !== "AS" || !alias) continue;
+    const name = alias.startsWith('"') ? alias.slice(1, -1).replaceAll('""', '"') : alias.toLowerCase();
+    const next = tokens[index + 2];
+    if (name === member && (next === void 0 || next === "," || SQL_AFTER_PROJECTION.test(next))) return true;
+  }
+  return false;
+}
+function hasTypeMemberProducer(file, source, member) {
+  if (!source.toLowerCase().includes(member.toLowerCase())) return false;
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return false;
   function isAssignmentPattern(object) {
     let current = object;
     while (ts8.isParenthesizedExpression(current.parent) || ts8.isArrayLiteralExpression(current.parent) || ts8.isPropertyAssignment(current.parent) || ts8.isObjectLiteralExpression(current.parent) || ts8.isSpreadAssignment(current.parent) || ts8.isSpreadElement(current.parent)) current = current.parent;
@@ -1122,6 +1187,8 @@ function hasObjectLiteralMember(file, source, member) {
   }
   function visit(node) {
     if (ts8.isObjectLiteralExpression(node) && !isAssignmentPattern(node) && node.properties.some((property) => (ts8.isPropertyAssignment(property) || ts8.isShorthandPropertyAssignment(property)) && (ts8.isIdentifier(property.name) || ts8.isStringLiteral(property.name)) && property.name.text === member)) return true;
+    if (ts8.isStringLiteralLike(node) && sqlProjectionHasAlias(node.text, member)) return true;
+    if (ts8.isTemplateExpression(node) && sqlProjectionHasAlias([node.head.text, ...node.templateSpans.map(({ literal }) => literal.text)].join(" "), member)) return true;
     return ts8.forEachChild(node, visit);
   }
   return Boolean(visit(tree));
@@ -1723,8 +1790,10 @@ export {
   commentlessEvaluatedAst,
   expectArgumentSpan,
   exportedStoryRenderer,
+  exportedTypeProperties,
   fixedTestWaits,
-  hasObjectLiteralMember,
+  hasParameterOfType,
+  hasTypeMemberProducer,
   literalTextSpans,
   moduleExportReturnsOnlyNull,
   moduleNamedImport,

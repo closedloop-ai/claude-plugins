@@ -201,7 +201,11 @@ function stopLedger(pid, file = ledgerFile(), program) {
 
 /** Stop one previously recorded PID without importing or requiring any installed plugin version. */
 export function stopOwnedPid(pid, { cwd = process.cwd(), program, ledger = stopLedger(pid, ledgerFile(), program), startOf = startTimeOf, signal = process.kill } = {}) {
-  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid || !(recordedOwn(ledger, pid, cwd, startOf) || program && ledger[pid]?.cwd === program && recordedOwn(ledger, pid, program, startOf))) {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) {
+    throw new Error("stop needs one live PID this session started and recorded");
+  }
+  if (!(recordedOwn(ledger, pid, cwd, startOf) || program && ledger[pid]?.cwd === program && recordedOwn(ledger, pid, program, startOf))) {
+    if (!ledger[pid] && startOf(pid) !== null) throw new Error(`pid ${pid} is not recorded as this session's own`);
     throw new Error("stop needs one live PID this session started and recorded");
   }
   signal(pid, "SIGTERM");

@@ -637,7 +637,9 @@ Share failure lines with the orchestrator, fix failures before
 opening, and cite the result and head in the PR test plan.
 
 A block that repeats at more than one site, even under different names, also moves to one owner.
-Fix a line your change contradicts in touched prose. After a rename, `rg` the old name across the repository, generated files and changelogs included.
+Fix a line your change contradicts in touched prose. Verify docstrings and reported reasons against execution.
+Compare with base to show new clearing paths preserve existing blocks. Inspect complete output beneath changed headings, including trailing lines.
+After a rename, `rg` the old name across the repository, generated files and changelogs included.
 A doc line names every sibling that reaches the same code path. Record debt only as the exact `Debt:` line.
 A test cites a criterion ID only once the ticket lists it.
 A parser or matcher needs decision-table rows for every input layout it can meet and a property check against `git show <base>:<file>`.

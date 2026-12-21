@@ -17,7 +17,7 @@ import { boundReviewContext, reviewDoctrine } from "./review-context.mjs";
 import { findingProblems } from "../../../skills/fleet-orchestrator/scripts/finding-brief.mjs";
 import { managedFindingsRecord } from "../../vibe/scripts/visual-critic-evidence.mjs";
 import { connectViaProxy, daemonSocket } from "../../codex-fleet-monitor/scripts/liveness.mjs";
-import { beginReviewPass, claimReviewMember, reviewCandidate, reviewPassFor, recordReviewFollowUp, warnReview } from "./code-review-pass.mjs";
+import { beginReviewPass, claimReviewMember, finishReviewPass, reviewCandidate, reviewPassFor, recordReviewFollowUp, warnReview } from "./code-review-pass.mjs";
 import { DATABASE_REVIEW_ROLE } from "./database-change-gate.mjs";
 import { sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { readEvidence, evidenceObject } from "./handoff-evidence.mjs";
@@ -117,12 +117,17 @@ export async function managedReviewClient({ core, resolveCli } = {}) {
   catch (error) { client.close(); throw error; }
 }
 
-/** Approve only requested graph reads advertised by the live server and the bound provider. */
-export async function graphReadConfig(client, reads, binding) {
+/** Approve only recorded graph reads advertised by the live server and the bound provider. */
+export async function graphReadConfig(client, reads, binding, onMissing = () => {}) {
   const operations = new Set(providerDataOr(binding, "graph", "operations", []));
-  const aliases = new Set(graphAliases(reads.filter(read => operations.has(read.operation))));
-  if (!aliases.size) return undefined;
-  const config = {};
+  const requested = reads.filter(read => read.service === "graph" && read.access === "read").map(read => ({
+    read, aliases: graphAliases([read]), policies: new Set(),
+  }));
+  if (!requested.length) return undefined;
+  if (!operations.size) {
+    onMissing(`Could not approve reviewer graph reads ${requested.map(({ read }) => read.name).join(", ")}: no provider graph operations are bound`);
+    return undefined;
+  }
   let cursor;
   do {
     const page = await client.request("mcpServerStatus/list", { limit: 20, ...(cursor ? { cursor } : {}) });
@@ -130,21 +135,50 @@ export async function graphReadConfig(client, reads, binding) {
       // Only bare configuration key segments are admitted. Use the server's
       // configured spelling, including dashes hidden by tool name normalization.
       if (!/^[A-Za-z0-9_-]+$/.test(server.name)) continue;
-      for (const [tool, definition] of Object.entries(server.tools ?? {})) {
+      if (server.pluginId && !/^[A-Za-z0-9_@-]+$/.test(server.pluginId)) continue;
+      const owner = server.pluginId ? `plugins.${server.pluginId}.mcp_servers` : "mcp_servers";
+      for (const [key, definition] of Object.entries(server.tools ?? {})) {
+        // App Server indexes its catalog by callable name. Its descriptor carries
+        // the raw name the policy looks up on execution.
+        const tool = definition.name ?? key;
         if (!/^[A-Za-z0-9_-]+$/.test(tool) || definition.annotations?.readOnlyHint === false) continue;
         const canonical = tool.replaceAll("-", "_");
-        if (!operations.has(canonical) || !aliases.has(nativeMcpName({ server: server.name, tool }))) continue;
-        config[`mcp_servers.${server.name}.tools.${tool}.approval_mode`] = "approve";
+        const alias = nativeMcpName({ server: server.name, tool });
+        if (!operations.has(canonical)) continue;
+        for (const { read, aliases, policies } of requested) {
+          if (read.operation === canonical && aliases.includes(alias)) {
+            policies.add(`${owner}.${server.name}.tools.${tool}.approval_mode`);
+          }
+        }
       }
     }
     cursor = page.nextCursor;
   } while (cursor);
+  const config = {};
+  for (const { read, policies } of requested) {
+    if (policies.size === 1) config[[...policies][0]] = "approve";
+    else onMissing(`Could not approve reviewer graph read ${read.name}: ${policies.size
+      ? "the App Server catalog returned multiple applicable policy keys" : "no matching permitted read appeared in the App Server catalog"}`);
+  }
   return Object.keys(config).length ? config : undefined;
 }
 
 async function reviewerGraphConfig(client, reads, binding) {
-  try { return await graphReadConfig(client, reads, binding); }
+  try { return await graphReadConfig(client, reads, binding, warnReview); }
   catch (error) { warnReview(`Could not prepare reviewer graph reads: ${error.message}`); return undefined; }
+}
+
+/** Resolve shared catalog approvals before the team reserves or starts a pass. */
+async function discoverTeamGraph(worktree, reads, openClient) {
+  if (!graphAliases(reads).length) return undefined;
+  let client;
+  try {
+    client = await openClient();
+    return await reviewerGraphConfig(client, reads, sessionBinding(worktree));
+  } catch (error) {
+    warnReview(`Could not prepare reviewer graph reads: ${error.message}`);
+    return undefined;
+  } finally { client?.close(); }
 }
 
 /** Allocate a fresh cwd-bound thread on the caller's initialized managed client. */
@@ -190,14 +224,18 @@ function previousManagedReview(orchDir, worktree) {
 }
 
 /** Start one pass and dispatch its independent read-only reviewers as a team. */
-export async function runManagedReviewTeam(input, { run = runManagedReviewer, accept = acceptManagedReviewer } = {}) {
+export async function runManagedReviewTeam(input, { run = runManagedReviewer, accept = acceptManagedReviewer,
+  openGraphClient = run === runManagedReviewer ? managedReviewClient : undefined } = {}) {
   const location = resolveWorkDir(input.orchDir);
   const orchDir = realpathSync(location.dir);
   // Validate the common inputs before claiming the pass.
   const brief = readHelperInput(resolveHelperBrief(orchDir, input.brief));
   boundReviewContext(brief.text, input.worktree, orchDir);
-  const capability = evidenceArray(readHelperInput(input.capabilities));
+  const capabilityEvidence = readHelperInput(input.capabilities);
+  const capability = evidenceArray(capabilityEvidence);
   if (capability.some(item => item.access !== "read")) throw new Error("Reviewers require read-only capabilities");
+  const config = openGraphClient && await discoverTeamGraph(input.worktree, capability, openGraphClient);
+  const graph = { config, capabilities: capabilityEvidence.fingerprint };
   const legacyPrior = previousManagedReview(orchDir, realpathSync(input.worktree));
   const candidate = reviewCandidate(input);
   const diagnostics = [...new Set(candidate.warnings)];
@@ -210,17 +248,20 @@ export async function runManagedReviewTeam(input, { run = runManagedReviewer, ac
       if (!diagnostics.includes(message)) warnReview(message);
     },
   });
+  const completed = [];
   const results = await Promise.allSettled(pass.roles.map(async role => {
-    const member = { ...input, orchDir, role, helper: `${input.helper}-${pass.number}-${role.slice(5)}`, pass: pass.file };
-    const review = await run(member);
+    const member = { ...input, orchDir, role, helper: `${input.helper}-${pass.attempt}-${role.slice(5)}`, pass: pass.file };
+    const review = await run(member, undefined, { graph });
+    completed.push(role);
     return { role, ...review, ...await accept({ ...member, report: review.report }) };
   }));
-  return { pass: pass.file, head: pass.source.head, members: results.map((result, index) =>
+  finishReviewPass(pass, completed);
+  return { pass: pass.file, number: pass.number, head: pass.source.head, members: results.map((result, index) =>
     result.status === "fulfilled" ? result.value : { role: pass.roles[index], error: result.reason?.message ?? String(result.reason) }) };
 }
 
 /** Run a read-only managed turn and save the actual final answer. Acceptance is a separate coordinator action. */
-export async function runManagedReviewer(input, openClient = managedReviewClient, { directory: ownedDirectory } = {}) {
+export async function runManagedReviewer(input, openClient = managedReviewClient, { directory: ownedDirectory, graph } = {}) {
   const { nativeReviewResult, resolveReviewRole, reviewGraphAdvisory } = await import("./review-receipts.mjs");
   const { REASONING_EFFORTS } = await import("../../../skills/cl-sweep/scripts/model-policy.mjs");
   if (input.effort !== undefined && !REASONING_EFFORTS.includes(input.effort)) {
@@ -237,6 +278,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
   if (orchDir === worktree || orchDir.startsWith(worktree + path.sep)) throw new Error("Reviewer evidence belongs outside the source worktree");
   if (Object.hasOwn(readHelpers(orchDir), input.helper)) throw new Error("Choose a fresh reviewer helper name");
   const capabilities = readHelperInput(input.capabilities);
+  if (graph && !isDeepStrictEqual(graph.capabilities, capabilities.fingerprint)) throw new Error("Team capability evidence changed before reviewer launch");
   const reads = evidenceArray(capabilities);
   const binding = sessionBinding(worktree);
   const aliases = graphAliases(reads);
@@ -263,7 +305,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
   let helper;
   let activeTurn;
   try {
-    const config = await reviewerGraphConfig(client, reads, binding);
+    const config = graph ? graph.config : await reviewerGraphConfig(client, reads, binding);
     const { threadId, connection } = await startReadOnlyThread({ stateFile, worktree, helper: input.helper, model: input.model, effort: input.effort, config }, client);
     const kind = critic ? "critic" : input.role === "vibe-verify-worker" ? "verifier" : "reviewer";
     helperAction(orchDir, "start", input.helper, "--kind", kind,
@@ -285,7 +327,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
       critic ? "" : "The orchestrator decides what to do with advisory code findings.",
       reads.length ? "Use only these MCP reads: " + reads.map(read => read.name).join(", ") : "Do not call MCP tools.",
       aliases.length ? "Try a relevant graph read from " + aliases.join(", ") + ". Report any approval refusal." : "",
-      "Return your final answer as one JSON object with runtime, role, workerId, source, completion and observedToolCalls, then the exact FINAL line. Include any advisory findings you want the orchestrator to consider.",
+      "Return one JSON object followed by the exact FINAL line. Copy the supplied runtime, role, workerId (strings), source (object with head, diffSha256 and treeSha256 strings), and completion (object with sessionId, turnId and status strings). Supply findings as an array of finding objects and observedToolCalls as an array of strings describing tools used. Use [] for either empty list.",
       critic ? "Return the supplied head and a findings array. Each finding needs boolean touchedSurface. Include a disposition only for an actual fixing commit or follow-up ticket. Preserve unresolved findings for the writer." : "",
       "Use the identity and FINAL line supplied in the follow-up message for this turn. Verify and cite every finding's material premises. Make no changes.",
     ].filter(Boolean).join("\n\n");

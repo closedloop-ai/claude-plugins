@@ -17,8 +17,6 @@ import { bindProviderInProcess, git, makeHome } from "../../vibe/scripts/test-fi
 const fixture = bindProviderInProcess(after);
 const GATE = path.join(path.dirname(fileURLToPath(import.meta.url)), "frozen-render-gate.mjs");
 
-const UNBOUND_REFUSAL = "no vibe provider layout is bound; selection cannot be computed; on a heavy host with no session record, "
-  + "pass the lead's binding with --lead-provider '<provider.mjs show JSON>'";
 const FIRST = "apps/storybook/stories/first.stories.tsx";
 const SECOND = "apps/storybook/stories/second.stories.tsx";
 const COMPONENT = "packages/design-system/components/first.tsx";
@@ -116,6 +114,22 @@ test("a blocked gate names only the blocking stories under its blocking heading,
     "- Head: storyThrewException fired: dialog hidden",
     "",
   ].join("\n"));
+});
+
+test("a clearing gate prints retry and unstable output under their own headings", async (t) => {
+  const { out } = sandbox(t);
+  mkdirSync(out, { recursive: true });
+  const retry = "identical c--retried; base Storybook play PASS with 40000 ms";
+  const unstable = ["## b--flaky (unstable-on-base)", "- Base: dialog hidden", "- Head: dialog hidden"];
+  const result = await frozenGate({ repo: "/repo", base: "abc", baseDir: "/base", out, changeLog: path.join(out, "changes.md") }, {
+    record: () => null, select: () => [FIRST], launch: () => "launcher",
+    compare: async () => ({ ok: true, storyFiles: 1, stories: 2, inputs: "fixture", changeLogLine: "covered",
+      lines: [retry, "summary: 2 stories"], repetitionReport: unstable }),
+  });
+  let stderr = "";
+  const exit = emitFrozenVerdict(result, { stdout: { write: () => {} }, stderr: { write: (text) => { stderr += text; } } });
+  assert.equal(exit, GateExit.Pass);
+  assert.equal(stderr, ["# Base retries", retry, "# Unstable on base, not blocking", ...unstable, ""].join("\n"));
 });
 
 for (const [name, headMessage, exit, reason] of [
@@ -222,8 +236,7 @@ test("the gate CLI prints exactly one line: PASS for a diff no frozen story rend
   const unboundEnv = { ...process.env, HOME: home.home, CLAUDE_CODE_SESSION_ID: "", CODEX_THREAD_ID: "" };
   const unbound = spawnSync(process.execPath, [GATE, "--repo", checkout, "--base", base], { encoding: "utf8", env: unboundEnv });
   assert.equal(unbound.status, 2, unbound.stdout + unbound.stderr);
-  // ISS-14882 AC-12: the refusal names the route that carries a binding.
-  assert.equal(unbound.stdout, `FROZEN ERROR ${UNBOUND_REFUSAL}\n`);
+  assert.match(unbound.stdout, /^FROZEN ERROR [^\n]*no session record[^\n]*new --recover[^\n]*--lead-provider[^\n]*\n$/);
   const usage = spawnSync(process.execPath, [GATE, "--base", base], { encoding: "utf8", env });
   assert.equal(usage.status, 2);
   assert.equal(usage.stdout.split("\n").length, 2);
@@ -358,11 +371,11 @@ test("a story selected only through a session local fix is left out, as the inve
 
 test("with no provider layout bound the gate refuses with exit 2 instead of passing an empty selection", async () => {
   const result = await frozenGate({ repo: "/repo", base: "abc", out: "/out", changeLog: "/log" }, {
-    layout: () => ({}), record: () => null, select: () => { throw new Error("selection must not run"); },
+    layout: () => ({ problem: "no session record", fix: "Register the worktree." }),
+    record: () => null, select: () => { throw new Error("selection must not run"); },
   });
-  assert.deepEqual(result, { exitCode: GateExit.Error, line: `FROZEN ERROR ${UNBOUND_REFUSAL}` });
-  const unbound = await frozenGate({ repo: "/repo", base: "abc", out: "/out", changeLog: "/log" }, { layout: () => undefined, select: () => [] });
-  assert.equal(unbound.exitCode, GateExit.Error);
+  assert.equal(result.exitCode, GateExit.Error);
+  assert.match(result.line, /^FROZEN ERROR no vibe provider layout is bound; selection cannot be computed; no session record/);
 });
 
 test("standalone frozen rendering reads the slots of the current chat's bound program", t => {

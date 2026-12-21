@@ -724,7 +724,7 @@ export function reviewUnit({ worktree, ticket, review, slug, members = [], prds 
 }
 
 /** Reads a disposition's cited file only when it is the program's own rulings file, never a symlink to it or a copy. */
-function programRulings({ worktree, record, rulings, read }) {
+export function programRulings({ worktree, record, rulings, read }) {
   return (cited) => {
     const recorded = record && path.join(resolveWorkDir(record).dir, "rulings.md");
     const registered = fleetProgramsFor(worktree).map((dir) => path.join(dir, "rulings.md"));

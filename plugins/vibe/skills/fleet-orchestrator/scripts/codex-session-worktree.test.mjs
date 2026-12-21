@@ -60,10 +60,11 @@ test('AC-1 AC-4: new writer accepts a matching active record in a Vibe-shaped li
   assert.equal(existsSync(join(f.stateDir, 'writer.launch.json')), false);
 });
 
-test('fresh moves an idle Claude writer and preserves its evidence without sending its ID to Codex', async t => {
+async function assertClaudeFresh(t, ended) {
   const f = fixture(t);
   writeFileSync(f.recordPath, JSON.stringify(f.record));
-  const prior = { runtime: 'claude', cwd: f.worktree, threadId: 'claude-thread', model: 'fixture-model', turns: [] };
+  const prior = { runtime: 'claude', cwd: f.worktree, threadId: 'claude-thread', model: 'fixture-model', turns: [],
+    ...(ended ? { ended } : {}) };
   saveState(f.stateDir, 'writer', prior);
   const claude = join(f.stateDir, 'writer.claude');
   mkdirSync(claude);
@@ -71,7 +72,10 @@ test('fresh moves an idle Claude writer and preserves its evidence without sendi
   const app = client();
   const fresh = parseCli(['fresh', f.stateDir, 'writer', '--prompt-file', f.promptFile]);
   await run(app, fresh);
-  assert.equal(loadState(f.stateDir, 'writer').threadId, 'T1');
+  const replacement = loadState(f.stateDir, 'writer');
+  assert.equal(replacement.threadId, 'T1');
+  assert.equal(replacement.cwd, f.worktree);
+  assert.equal(replacement.ended, undefined);
   assert.ok(app.calls.every(({ params }) => !JSON.stringify(params ?? {}).includes(prior.threadId)));
   assert.ok(!app.calls[0].params.model);
   const archive = join(f.stateDir, 'archive');
@@ -80,6 +84,14 @@ test('fresh moves an idle Claude writer and preserves its evidence without sendi
   assert.equal(readFileSync(join(archive, record.replace(/\.json$/, '.claude'), 'runner.log'), 'utf8'), 'previous turn');
   assert.equal(existsSync(claude), false);
   assert.deepEqual(parseSession('writer=claude-thread', f.stateDir), { label: 'writer', threadId: 'T1' });
+}
+
+test('fresh moves an idle Claude writer and preserves its evidence without sending its ID to Codex', async t => {
+  await assertClaudeFresh(t);
+});
+
+test('fresh moves an ended Claude writer and archives its stop record', async t => {
+  await assertClaudeFresh(t, { reason: 'stopped', at: '2026-12-11T19:00:00Z' });
 });
 
 test('AC-1: a durable launch journal precedes thread creation and survives a pre-save failure', async (t) => {

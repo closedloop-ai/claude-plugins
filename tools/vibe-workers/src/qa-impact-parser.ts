@@ -123,13 +123,86 @@ export function commentlessEvaluatedAst(file: string, source: string): string | 
   }
 }
 
-/** Whether this source produces the named object member, including shorthand and conditional spreads. */
-export function hasObjectLiteralMember(file: string, source: string, member: string): boolean {
-  const kind = scriptKind(file);
-  if (kind === null || !source.includes(member)) return false;
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
-  const diagnostics = (tree as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
-  if (diagnostics.length > 0) return false;
+/** The direct properties of each exported interface or object type, with its declaration line. */
+export function exportedTypeProperties(file: string, source: string): Array<{ type: string; properties: string[]; line: number }> {
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return [];
+  return tree.statements.flatMap((node) => {
+    if ((!ts.isInterfaceDeclaration(node) && !ts.isTypeAliasDeclaration(node))
+      || !node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) return [];
+    const members = ts.isInterfaceDeclaration(node) ? node.members : ts.isTypeLiteralNode(node.type) ? node.type.members : [];
+    const properties = members.filter(ts.isPropertySignature).flatMap(({ name }) => {
+      if (!name) return [];
+      return ts.isIdentifier(name) || ts.isStringLiteral(name) ? [name.text] : [];
+    });
+    const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
+    return [{ type: node.name.text, properties, line }];
+  });
+}
+
+/** Whether this module declares a function parameter referencing the named type. */
+export function hasParameterOfType(file: string, source: string, type: string): boolean {
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return false;
+  const names = new Set([type]);
+  for (const node of tree.statements) {
+    if (!ts.isImportDeclaration(node)) continue;
+    const bindings = node.importClause?.namedBindings;
+    if (!bindings || !ts.isNamedImports(bindings)) continue;
+    for (const specifier of bindings.elements) {
+      if (specifier.propertyName?.text === type) names.add(specifier.name.text);
+    }
+  }
+  function references(node: ts.Node): true | undefined {
+    if (ts.isTypeReferenceNode(node)) {
+      const name = ts.isQualifiedName(node.typeName) ? node.typeName.right : node.typeName;
+      if (names.has(name.text)) return true;
+    }
+    return ts.forEachChild(node, references);
+  }
+  function visit(node: ts.Node): true | undefined {
+    if (ts.isParameter(node) && node.type && ts.isFunctionLike(node.parent) && references(node.type)) return true;
+    return ts.forEachChild(node, visit);
+  }
+  return Boolean(visit(tree));
+}
+
+const SQL_TOKEN = /--[^\r\n]*|\/\*[\s\S]*?\*\/|\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$|'(?:''|[^'])*'|"(?:""|[^"])*"|[A-Za-z_][\w$]*|[^\s]/g;
+const SQL_STATEMENT = /^(?:SELECT|INSERT|UPDATE|DELETE|MERGE)$/i;
+const SQL_AFTER_PROJECTION = /^(?:FROM|INTO|WHERE|GROUP|HAVING|WINDOW|ORDER|LIMIT|OFFSET|FETCH|FOR|UNION|INTERSECT|EXCEPT|;)$/i;
+
+/** Look for an explicit alias on the outer SELECT list, ignoring CTEs and nested expressions. */
+function sqlProjectionHasAlias(text: string, member: string): boolean {
+  if (!/\bselect\b/i.test(text)) return false;
+  const tokens: string[] = [];
+  let depth = 0;
+  for (const [token] of text.matchAll(SQL_TOKEN)) {
+    if (token.startsWith("--") || token.startsWith("/*")) continue;
+    if (token === ")") depth -= 1;
+    if (depth < 0) return false;
+    if (depth === 0) tokens.push(token);
+    if (token === "(") depth += 1;
+  }
+  if (depth !== 0 || !/^(?:WITH|SELECT)$/i.test(tokens[0] ?? "")) return false;
+  const select = tokens.findIndex((token) => SQL_STATEMENT.test(token));
+  if (tokens[select]?.toUpperCase() !== "SELECT") return false;
+  for (let index = select + 1; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    if (SQL_AFTER_PROJECTION.test(token)) break;
+    const alias = tokens[index + 1];
+    if (token.toUpperCase() !== "AS" || !alias) continue;
+    const name = alias.startsWith('"') ? alias.slice(1, -1).replaceAll('""', '"') : alias.toLowerCase();
+    const next = tokens[index + 2];
+    if (name === member && (next === undefined || next === "," || SQL_AFTER_PROJECTION.test(next))) return true;
+  }
+  return false;
+}
+
+/** Whether this source produces the identifier through an object literal or an aliased SQL result column. */
+export function hasTypeMemberProducer(file: string, source: string, member: string): boolean {
+  if (!source.toLowerCase().includes(member.toLowerCase())) return false;
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return false;
   function isAssignmentPattern(object: ts.ObjectLiteralExpression): boolean {
     let current: ts.Node = object;
     while (ts.isParenthesizedExpression(current.parent) || ts.isArrayLiteralExpression(current.parent) ||
@@ -143,6 +216,9 @@ export function hasObjectLiteralMember(file: string, source: string, member: str
     if (ts.isObjectLiteralExpression(node) && !isAssignmentPattern(node) && node.properties.some((property) =>
       (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property))
         && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) && property.name.text === member)) return true;
+    if (ts.isStringLiteralLike(node) && sqlProjectionHasAlias(node.text, member)) return true;
+    if (ts.isTemplateExpression(node)
+      && sqlProjectionHasAlias([node.head.text, ...node.templateSpans.map(({ literal }) => literal.text)].join(" "), member)) return true;
     return ts.forEachChild(node, visit);
   }
   return Boolean(visit(tree));

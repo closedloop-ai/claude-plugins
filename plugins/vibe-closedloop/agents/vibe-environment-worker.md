@@ -451,7 +451,7 @@ changes and gates fields.
    with none, Summary and Test plan) and fill every section from the
    session's own record, never from invention:
    - Summary: what changed and why, with the live ticket's slug and its
-     "Keys to see this work", then every `overlap`, `assertionChanges`,
+     "Keys to see this work", then each recorded `assertionChanges`,
      `contractChanges` and answered `asks` entry, plus the change log's
      `Control:`, `Baseline inventory:` and `Baseline element:` ledger lines.
      Copy each `assertionChanges` path and line exactly.

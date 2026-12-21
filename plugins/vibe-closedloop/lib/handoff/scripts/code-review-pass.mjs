@@ -32,15 +32,28 @@ function writeOnce(file, value) {
   return true;
 }
 
-const recordPath = (directory, number) => path.join(directory, String(number), "pass.json");
+const recordPath = (directory, attempt) => path.join(directory, String(attempt), "pass.json");
+const outcomePath = file => path.join(path.dirname(file), "outcome.json");
 
 function passes(directory) {
   const found = [];
-  for (let number = 1; ; number++) {
-    const file = recordPath(directory, number);
+  for (let attempt = 1; ; attempt++) {
+    const file = recordPath(directory, attempt);
     const pass = readRecord(file);
     if (!pass) return found;
-    found.push({ ...pass, file });
+    const outcome = readRecord(outcomePath(file));
+    found.push({ ...pass, attempt, file, ...outcome });
+  }
+}
+
+/** Close a managed attempt after every launch finishes, independent of receipt capture. */
+export function finishReviewPass(pass, completedRoles) {
+  if (!pass.file) return;
+  const completed = pass.roles.filter(role => completedRoles.includes(role));
+  try {
+    writeOnce(outcomePath(pass.file), { status: completed.length ? "completed" : "incomplete", completedRoles: completed });
+  } catch (error) {
+    warnReview("Could not record review pass outcome: " + error.message);
   }
 }
 
@@ -96,12 +109,16 @@ export function beginReviewPass({ worktree, base, program, approval, followUp = 
     return { warnings: ["Review admission could not record a branch"] };
   }
   const { branch, directory } = store;
-  const previous = recorded.at(-1) ?? legacyPrior;
-  const number = recorded.length + 1;
-  const question = reviewApprovalQuestion(branch, number + (legacyPrior && !recorded.length ? 1 : 0),
+  const counted = recorded.filter(pass => pass.status !== "incomplete");
+  const previous = counted.at(-1) ?? legacyPrior;
+  const number = counted.length + 1;
+  const attempt = recorded.length + 1;
+  const retry = recorded.findLast(pass => pass.status === "incomplete" && pass.number === number &&
+    pass.team === team && pass.followUp === followUp && pass.decision);
+  const question = reviewApprovalQuestion(branch, number + (legacyPrior && !counted.length ? 1 : 0),
     typeof ticket === "string" ? ticket : undefined, followUp);
-  let decision = null;
-  if (previous) {
+  let decision = retry?.decision ?? null;
+  if (previous && !decision) {
     let reply;
     try {
       reply = candidateApproval(approval) && verifyReply(program, approval.trim(), previous.startedAt,
@@ -114,14 +131,14 @@ export function beginReviewPass({ worktree, base, program, approval, followUp = 
   const { source, target, database, warnings } = candidate ?? reviewCandidate({ worktree, base }, { check });
   warnings.forEach(message => warn(message));
   const pass = reviewPass({ branch, number, source, target, startedAt: now(), database, decision, team, followUp, warnings });
-  const file = recordPath(directory, number);
+  const file = recordPath(directory, attempt);
   try {
-    if (writeOnce(file, pass)) return { ...pass, file };
+    if (writeOnce(file, pass)) return { ...pass, attempt, file };
   } catch (error) {
     warn("Could not record review pass: " + error.message);
-    return pass;
+    return { ...pass, attempt };
   }
-  // A competing launcher now owns this number. Re-read its reservation so the
+  // A competing launcher now owns this attempt. Re-read its reservation so the
   // same operator reply cannot authorize both attempts.
   return beginReviewPass({ worktree, base, program, approval, followUp, team, legacyPrior, candidate },
     { check, verifyReply, now, warn });

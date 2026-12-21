@@ -179,6 +179,102 @@ test("AC-11 AC-12 a member produced by a value ending at } or a shorthand proper
   for (const [layout, text] of Object.entries(readOnly)) assert.deepEqual(flagged(text), [orphan, orphan], layout);
 });
 
+test("orphan detection checks properties and skips method parameters", (t) => {
+  const module = "src/shipping.ts";
+  const contract = "src/shipping-contract.ts";
+  const result = run(t, {
+    base: {
+      [module]: "import type { Shipping } from './shipping-contract';\nexport const shipment = {\n  listener: 'dispatch',\n  tracking: '123',\n};\n",
+      [contract]: "export interface Shipping {\n  update(\n    listener: string,\n  ): void;\n  notify(listener: string): void;\n  tracking?: string;\n}\n",
+    },
+    head: { [module]: "export const shipment = {};\n" },
+  });
+  assert.deepEqual(result.blocking.filter(({ rule }) => rule === "orphaned-type-member")
+    .map(({ problem }) => problem), ["Shipping.tracking lost its producer but is still part of the exported type"]);
+});
+
+test("orphan detection finds a column alias in a linked SQL query", (t) => {
+  const module = "src/totals.ts";
+  const query = "src/read-totals.ts";
+  const contract = "export type Totals = {\n  amount?: number;\n};\n";
+  const result = (source) => run(t, {
+    base: {
+      [module]: contract + "export const initial = {\n  amount: 0,\n};\n",
+      [query]: source,
+    },
+    head: { [module]: contract + "export const initial = {};\n" },
+  }).found.filter(([rule]) => rule === "orphaned-type-member");
+  const select = 'export const read = () => query(`SELECT COALESCE(SUM(cost), 0) AS amount FROM invoices`);\n';
+  const linkage = "import { initial } from './totals.js';\n";
+  assert.deepEqual(result(linkage + select), []);
+  const statement = (sql) => linkage + 'export const read = () => query(`' + sql + '`);';
+  assert.deepEqual(result(statement("SELECT EXTRACT(day FROM created_at) AS AMOUNT FROM invoices")), [],
+    "FROM inside an expression leaves the outer column list open and unquoted aliases fold to lower case");
+  assert.deepEqual(result(statement('SELECT cost AS "amount" FROM invoices')), [],
+    "a quoted column alias uses its exact spelling");
+  assert.deepEqual(result(statement('SELECT cost AS "AMOUNT" FROM invoices')), [["orphaned-type-member", module]],
+    "quoted names keep case");
+  assert.deepEqual(result(statement("WITH staging AS (SELECT cost AS amount FROM invoices) SELECT total FROM summaries")),
+    [["orphaned-type-member", module]], "a CTE-only alias supplies no output column");
+  assert.deepEqual(result(statement("WITH staging AS (SELECT cost FROM invoices) SELECT cost AS amount FROM staging")), [],
+    "a query with a CTE can still expose an outer alias");
+  assert.deepEqual(result(select), [["orphaned-type-member", module]], "an unrelated query supplies no evidence");
+  assert.deepEqual(result(linkage + select.replace("`SELECT", "`describe")),
+    [["orphaned-type-member", module]], "prose containing an alias supplies no evidence");
+  assert.deepEqual(result(statement("SELECT cost FROM invoices AS amount")),
+    [["orphaned-type-member", module]], "a table alias supplies no column");
+});
+
+test("removing a producer with a name used only by a single-line method parameter passes", (t) => {
+  const module = "src/shipments.ts";
+  const contract = "src/shipment-store.ts";
+  const result = run(t, {
+    base: {
+      [module]: "import type { Store } from './shipment-store';\nexport const value = {\n  recipient: 'box',\n};\n",
+      [contract]: "export interface Store { send(recipient: string): void; }\n",
+    },
+    head: { [module]: "export const value = {};\n" },
+  });
+  assert.deepEqual(result.found.filter(([rule]) => rule === "orphaned-type-member"), []);
+});
+
+test("the diff rejects added and retitled ticket names without rechecking existing titles", (t) => {
+  const file = "test/shipping.test.mjs";
+  const added = "test/tracking.test.mjs";
+  const existing = 'test("SHIP-17 tracks the parcel", () => {\n  assert.equal(state(), "sent");\n});\n';
+  const original = 'test(\n  "SHIP-18 registers the parcel",\n  () => {}\n);\n';
+  const retitle = original.replace("registers", "registers again for");
+  const result = run(t, {
+    base: { [file]: existing + original },
+    head: {
+      [file]: existing.replace('"sent"', '"returned"') + retitle,
+      [added]: 'test("SHIP-19 tracks a new parcel", () => {});\n',
+    },
+  });
+  const findings = result.blocking.filter(({ rule }) => rule === "test-title-ticket-id");
+  assert.deepEqual(findings.map(({ file, line }) => [file, line]).sort(), [[file, 4], [added, 1]]);
+});
+
+test("orphan detection finds literals in callers that never name the type", (t) => {
+  const module = "src/parcel.ts";
+  const contract = "src/parcel-contract.ts";
+  const writer = "src/parcel-writer.ts";
+  const bulk = "src/bulk/write-parcels.ts";
+  const imports = "import type { Parcel } from './parcel-contract';\nimport { write } from './parcel-writer';\n";
+  const result = (source) => run(t, {
+    base: {
+      [module]: imports + "write({\n  destination: 'depot',\n} satisfies Parcel);\n",
+      [contract]: "export type Parcel = {\n  destination?: string;\n};\n",
+      [writer]: "import type { Parcel } from './parcel-contract';\nexport function write(input: Parcel) { return input; }\n",
+      [bulk]: source,
+    },
+    head: { [module]: imports + "write({} satisfies Parcel);\n" },
+  }).found.filter(([rule]) => rule === "orphaned-type-member");
+  assert.deepEqual(result("import { write as send } from '../parcel-writer.js';\nsend({ destination: 'bulk' });"), []);
+  assert.deepEqual(result("import * as contract from '../parcel-contract';\nexport const input = { destination: 'bulk' };"), []);
+  assert.deepEqual(result("export const input = { destination: 'unrelated' };"), [["orphaned-type-member", contract]]);
+});
+
 test("AC-48 ISS-14476 detects copied storage prefixes and query keys while allowing owner imports and unrelated copy", () => {
   const storage = "packages/app/remembered.ts";
   const query = "packages/app/remembered-policy.ts";

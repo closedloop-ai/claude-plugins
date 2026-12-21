@@ -68,13 +68,13 @@ test("AC-50 ISS-14476 checks near-ceiling story growth and recognizes the exact 
   assert.equal(gate().length, 0);
 });
 
-test("ISS-14476 distinguishes an unverified frozen base and a slot-admission timeout", async () => {
+test("the frozen gate distinguishes an unverified base from a slot-admission timeout", async () => {
   const sha = "a".repeat(40);
   assert.throws(() => frozenComparisonBase("/unused", "main", () => ({ ok: true, fetched: false, originMain: sha })),
     /could not be verified/);
 
   const report = await frozenGate({ repo: "/unused", base: sha, baseDir: "/prepared", out: "/unused" }, {
-    layout: () => ({ renderManifests: [] }), select: () => ["changed.stories.tsx"], record: () => null, launch: () => null,
+    layout: () => ({ value: { renderManifests: [] } }), select: () => ["changed.stories.tsx"], record: () => null, launch: () => null,
     compare: async () => { throw new FrozenSlotBusy("synthetic blocked admission"); },
   });
   assert.equal(report.exitCode, 2);

@@ -28,9 +28,9 @@ export function isSnapshot(filePath) {
   return SNAPSHOT_PATTERN.test(filePath);
 }
 
-/** A test under a root web or Desktop test directory, or under any e2e suite root. */
-export function isRootTest(filePath) {
-  return [...ROOT_TEST_PREFIXES, ...(repositoryLayout().rootTests ?? [])].some((prefix) => filePath.startsWith(prefix)) || isE2ePath(filePath);
+/** A file under a test directory declared by the repository layout or under an e2e suite root. */
+export function isRootTest(filePath, layout = repositoryLayout()) {
+  return [...ROOT_TEST_PREFIXES, ...(layout.rootTests ?? [])].some((prefix) => filePath.startsWith(prefix)) || isE2ePath(filePath);
 }
 
 /** A file under an e2e suite root, at any depth. */
