@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
@@ -6,7 +7,7 @@ import { committedInputs } from "./main-sync-checks.js";
 import { mainSyncStateSchema } from "./main-sync-contracts.js";
 import { exactTreeReport, exactTreeRequest } from "./main-sync-exact-tree.js";
 import { originIdentity } from "./main-sync-input-files.js";
-import { huskyInputFixture } from "./main-sync-input-test-fixtures.js";
+import { buildInfoInputFixture, docsInputFixture, huskyInputFixture } from "./main-sync-input-test-fixtures.js";
 import { digest, MAIN_SYNC_FILE } from "./main-sync-state.js";
 import { invokeSync, syncFixture } from "./main-sync-test-fixtures.js";
 import { prepareMainSyncInputs } from "./main-sync.js";
@@ -35,7 +36,14 @@ afterAll(() => {
 function capture() {
   const value = syncFixture();
   fixtures.push(value);
-  huskyInputFixture(value);
+  const buildInfo = buildInfoInputFixture(value);
+  const docs = docsInputFixture(value);
+  const husky = huskyInputFixture(value);
+  const oldHead = value.git(["rev-parse", "HEAD"]);
+  value.write(buildInfo.output, buildInfo.derive());
+  execFileSync(process.execPath, ["apps/desktop/scripts/generate-docs-bundle-manifest.mjs"], { cwd: value.worktree });
+  const staleStamps = [buildInfo.output, docs.output].map(path => ({ path, body: readFileSync(join(value.worktree, path)) }));
+  value.git(["commit", "--allow-empty", "-m", "Move the validation head"]);
   const publisher = value.start("redeploy", "handoff");
   try {
     const result = invokeSync(value, "prepare", publisher.context);
@@ -55,7 +63,7 @@ function capture() {
   }
   const state = mainSyncStateSchema.parse(JSON.parse(readFileSync(join(value.metadata, MAIN_SYNC_FILE), "utf8")));
   if (!captured.validationWitness || !state.inputs) throw new Error("Missing generated handoff readiness");
-  return { value, inputs: state.inputs, witness: captured.validationWitness };
+  return { value, inputs: state.inputs, witness: captured.validationWitness, oldHead, staleStamps, husky };
 }
 
 /** Exact-tree replay gets the checked inputs without receiving the origin receipt or log. */
@@ -92,7 +100,8 @@ it("preserves byte-identical producer execution evidence in a different Git dire
   const state = JSON.parse(readFileSync(file, "utf8"));
   expect(state.inputs).not.toHaveProperty("identityVersion");
   // Even a pure producer must look stale to 1.1.222 before it opens the log reference.
-  const pure = { trackedSha: inputs.trackedInputSha256, files: inputs.files, packages: [] };
+  const pure = { trackedSha: inputs.trackedInputSha256, files: inputs.files.filter(file => file.path !== captured.husky.output)
+    .sort((left, right) => left.path.localeCompare(right.path)), packages: [] };
   expect(originIdentity(pure.trackedSha, pure.files)).not.toBe(digest(JSON.stringify(pure)));
   state.inputs.producers[0].log = resolve(value.metadata, log);
   writeFileSync(file, JSON.stringify(state));
@@ -129,5 +138,33 @@ it("runs the exact-tree handoff with a different gzip encoding of identical inst
   writeFileSync(target, body);
   chmodSync(target, 0o755);
   expect(() => exactTreeReport(request, { dir: proofRoot, run })).toThrow(/does not reproduce the witness/);
+  expect(run).toHaveBeenCalledTimes(request.commands.length);
+});
+
+it("refreshes stale commit stamps after the proof checkout moves and refuses other output changes", () => {
+  const { value, proofRoot, witness, oldHead, staleStamps, husky } = proofCheckout("stamped", false);
+  value.git(["-C", proofRoot, "checkout", "--quiet", "--detach", oldHead]);
+  for (const { path, body } of staleStamps) writeFileSync(join(proofRoot, path), body);
+  value.git(["-C", proofRoot, "checkout", "--quiet", "--detach", witness.headSha]);
+  for (const { path, body } of staleStamps) {
+    expect(readFileSync(join(proofRoot, path))).toEqual(body);
+    expect(body).not.toEqual(readFileSync(join(value.worktree, path)));
+  }
+
+  const request = exactTreeRequest(value.metadata, witness);
+  const run = vi.fn(() => ({ exitCode: 0, logText: "checked refreshed inputs" }));
+  vi.stubEnv("PATH", `${value.bin}:${process.env.PATH ?? ""}`);
+  const report = () => exactTreeReport(request, { dir: proofRoot, run });
+  expect(report().validation.inputSha256).toBe(witness.inputSha256);
+  for (const { path } of staleStamps) {
+    expect(readFileSync(join(proofRoot, path))).toEqual(readFileSync(join(value.worktree, path)));
+  }
+  expect(run).toHaveBeenCalledTimes(request.commands.length);
+
+  const output = join(proofRoot, husky.output);
+  const tampered = husky.body + "\n";
+  writeFileSync(output, tampered);
+  expect(report).toThrow(/Refreshed producers: desktop-build .*desktop-docs .*Remaining present producers: husky .*combined witness/);
+  expect(readFileSync(output, "utf8")).toBe(tampered);
   expect(run).toHaveBeenCalledTimes(request.commands.length);
 });

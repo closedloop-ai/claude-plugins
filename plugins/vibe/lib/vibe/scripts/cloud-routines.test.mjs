@@ -72,7 +72,7 @@ test("a second process launches while a provider slot check is blocked", async (
   let peer;
   let peerError;
   const options = {
-    ...settings, account: () => identity,
+    ...launchOptions(home, 1), account: () => identity,
     remote(action, input) {
       if (action === "list_runs" && input.trigger_id === "routine-1") {
         try {

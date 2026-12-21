@@ -9218,7 +9218,7 @@ var { capturedJson, capturedJsonDocuments, firstLine, jsonValueAt } = module2;
 // src/main-sync.ts
 import { spawnSync as spawnSync10 } from "node:child_process";
 import { randomUUID as randomUUID4 } from "node:crypto";
-import { closeSync, existsSync as existsSync13, lstatSync as lstatSync9, mkdtempSync as mkdtempSync3, openSync, readFileSync as readFileSync20, realpathSync as realpathSync13, rmSync as rmSync6, writeFileSync as writeFileSync8 } from "node:fs";
+import { closeSync, existsSync as existsSync13, lstatSync as lstatSync10, mkdtempSync as mkdtempSync3, openSync, readFileSync as readFileSync20, realpathSync as realpathSync13, rmSync as rmSync6, writeFileSync as writeFileSync8 } from "node:fs";
 import { hostname as hostname2, tmpdir as tmpdir3 } from "node:os";
 import { isAbsolute as isAbsolute7, join as join22 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
@@ -17978,8 +17978,7 @@ function prepareInputOrigins(value, before, producers, capture) {
       const names = new Set(expected.map((file) => file.path));
       let actual = item.actual;
       if (item.stale) {
-        if (producer.strategy === "pure") refreshPureOutput(root, producer, before.headSha);
-        else run(root, producer.argv);
+        refreshInputProducer(root, producer, before.headSha, run);
         assertTracked(root, before);
         actual = producerFiles(root, producer, names);
         if (!sameOriginFiles(actual, expected)) {
@@ -18030,6 +18029,17 @@ function prepareInputOrigins(value, before, producers, capture) {
     } : void 0;
     writeFileSync6(log, JSON.stringify({ headSha: before.headSha, treeSha: before.treeSha, remoteMeasurement, commands }), { mode: 384 });
   }
+}
+function refreshInputProducer(root, producer, head, run = canonicalRun(root)) {
+  if (!isRefreshable(producer) || producer.strategy === "full-write") {
+    throw new MainSyncError(`Producer is not eligible for refresh: ${producer.id}`, "NEEDS_CHANGE");
+  }
+  if (producer.strategy === "pure") return refreshPureOutput(root, producer, head);
+  if (!producer.argv) throw new MainSyncError(`Refreshable producer has no canonical command: ${producer.id}`, "NEEDS_CHANGE");
+  if (git(root, ["ls-files", "--", ...producer.roots.map((path5) => `:(literal)${path5}`)])) {
+    throw new MainSyncError(`A tracked output is never rewritten by producer ${producer.id}`, "NEEDS_CHANGE");
+  }
+  run(root, producer.argv);
 }
 function canonicalRun(root, commands = [], log) {
   return (cwd, argv) => {
@@ -18506,6 +18516,7 @@ function biomeCheckCommands(paths) {
 
 // src/main-sync-exact-tree.ts
 import { spawnSync as spawnSync9 } from "node:child_process";
+import { lstatSync as lstatSync9 } from "node:fs";
 import { hostname } from "node:os";
 import { join as join21 } from "node:path";
 var REPORT_PREFIX = "EXACT-TREE-REPORT";
@@ -18571,7 +18582,7 @@ function exactTreeReport(raw, {
   env = process.env,
   select,
   changed,
-  measure = proofInputs,
+  measure,
   verify = verifyCheckExecution,
   host = hostname(),
   now = () => (/* @__PURE__ */ new Date()).toISOString()
@@ -18582,12 +18593,15 @@ function exactTreeReport(raw, {
   const before = treeOf(git5, dir);
   if (before.head !== witness.headSha) throw new MainSyncError(`The proof worktree is at another head (${before.head}) than the witness (${witness.headSha})`);
   if (before.tree !== witness.treeSha) throw new MainSyncError(`The proof worktree has another tree (${before.tree}) than the witness (${witness.treeSha})`);
-  assertCleanProof(git5, dir, measure, witness.inputSha256);
+  assertCleanProof(git5, dir);
+  const { inputs, refreshed } = measure ? { inputs: measure(dir), refreshed: [] } : refreshProofInputs(dir, git5, witness);
+  assertProofInputs(inputs, witness, refreshed);
   const commands = request.commands.map((command, index) => {
     const selection = checkSelection(dir, command, request.mainSha, MAX_CHECK_MS, select, changed);
     verify(dir, command, selection);
     const { exitCode, logText } = run(command, checkCwd(dir, command), checkEnvironment(env, command));
-    assertCleanProof(git5, dir, measure, witness.inputSha256);
+    assertCleanProof(git5, dir);
+    assertProofInputs((measure ?? proofInputs)(dir), witness, refreshed);
     return { ...command, exitCode, log: `remote-${index}.log`, sha256: digest(logText), logText };
   });
   const after = treeOf(git5, dir);
@@ -18615,8 +18629,28 @@ function exactTreeLeadProvider(raw) {
 function portableLeadProvider(raw) {
   return leadProviderSchema.parse(raw ?? { state: "none" });
 }
-function proofInputs(root) {
-  const before = inspectInputInventory(root);
+function refreshProofInputs(dir, git5, witness) {
+  const before = inspectInputInventory(dir);
+  assertProofSource(before, witness);
+  const refreshed = before.producers.filter((producer) => isRefreshable(producer) && producer.strategy !== "full-write");
+  for (const producer of refreshed) {
+    try {
+      verifyReportProducerInputs(dir, dir, ReportExecutionOwner.Producer, producer.inputs);
+      for (const file of producerFiles(dir, producer)) {
+        if (lstatSync9(join21(dir, file.path)).nlink !== 1) throw new MainSyncError(`Generated output has hard links: ${file.path}`);
+      }
+      refreshInputProducer(dir, producer, witness.headSha);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new MainSyncError(`Could not refresh proof producer ${producerLabel(producer)}: ${reason}`, "NEEDS_CHANGE");
+    }
+  }
+  if (refreshed.length) assertCleanProof(git5, dir);
+  const inventory = refreshed.length ? inspectInputInventory(dir) : before;
+  assertProofSource(inventory, witness);
+  return { inputs: proofInputs(dir, inventory), refreshed };
+}
+function proofInputs(root, before = inspectInputInventory(root)) {
   const files = before.producers.flatMap((producer) => producerFiles(root, producer));
   const packages = before.producers.flatMap((producer) => {
     const owner = producerPackage(root, producer);
@@ -18625,6 +18659,7 @@ function proofInputs(root) {
   return {
     headSha: before.headSha,
     treeSha: before.treeSha,
+    producers: before.producers,
     inputSha256: originIdentity(before.inputSha256, files, [...new Map(packages.map((owner) => [owner.path, owner])).values()])
   };
 }
@@ -18635,13 +18670,26 @@ function treeOf(git5, dir) {
   const [head, tree2] = git5(dir, ["rev-parse", "HEAD", "HEAD^{tree}"]);
   return { head, tree: tree2 };
 }
-function assertCleanProof(git5, dir, measure, expectedInputs) {
+function assertCleanProof(git5, dir) {
   if (git5(dir, ["status", "--porcelain", "--untracked-files=normal"]).some(Boolean)) {
     throw new MainSyncError("The proof worktree has changes outside the witness's committed tree");
   }
-  if (measure(dir).inputSha256 !== expectedInputs) {
-    throw new MainSyncError("The proof worktree does not reproduce the witness's validation inputs. For an older receipt, capture inputs again with main-sync-inputs");
+}
+function assertProofSource(inputs, witness) {
+  if (inputs.headSha !== witness.headSha || inputs.treeSha !== witness.treeSha) {
+    throw new MainSyncError("The proof worktree moved away from the witness's head or tree", "NEEDS_CHANGE");
   }
+}
+function assertProofInputs(inputs, witness, refreshed) {
+  assertProofSource(inputs, witness);
+  if (inputs.inputSha256 === witness.inputSha256) return;
+  const remaining = inputs.producers?.filter((producer) => !refreshed.some((row) => row.id === producer.id)) ?? [];
+  const describe = (producers) => producers.map(producerLabel).join(", ") || "none";
+  const details = refreshed.length || remaining.length ? ` Refreshed producers: ${describe(refreshed)}. Remaining present producers: ${describe(remaining)}. The combined witness cannot identify individual differences.` : "";
+  throw new MainSyncError(`The proof worktree does not reproduce the witness's validation inputs. For an older receipt, capture inputs again with main-sync-inputs${details}`);
+}
+function producerLabel(producer) {
+  return `${producer.id} (${producer.roots.join(", ")})`;
 }
 function gitLines(dir, args) {
   const result = spawnSync9("git", ["-C", dir, ...args], { encoding: "utf8" });
@@ -18769,7 +18817,7 @@ async function readMainSyncInput(worktree, stream = process.stdin) {
   return input;
 }
 function readFleetMainSyncReport(file) {
-  const stat = lstatSync9(file, { throwIfNoEntry: false });
+  const stat = lstatSync10(file, { throwIfNoEntry: false });
   if (!stat?.isFile()) throw new MainSyncError("The remote check report must be a regular file");
   if (stat.size > REMOTE_REPORT_MAX_BYTES) throw new MainSyncError("The remote check report is larger than its limit");
   const lines = readFileSync20(file, "utf8").split("\n").filter((line) => line.startsWith(REPORT_PREFIX + " "));
@@ -19454,7 +19502,7 @@ function validationMatches(value, receipt, identity) {
     const evidence = [{ log: command.log, sha256: command.sha256 }, ...command.comparison ? comparisonLogs(command.comparison) : []];
     for (const { log: file, sha256: sha2562 } of evidence) {
       if (!permitted.includes(file)) throw new MainSyncError("Actual command evidence path changed", "NEEDS_CHANGE");
-      const stat = lstatSync9(file, { throwIfNoEntry: false });
+      const stat = lstatSync10(file, { throwIfNoEntry: false });
       if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024 * 1024 || digest(readFileSync20(file)) !== sha2562) throw new MainSyncError("Actual command evidence changed; validation is required", "NEEDS_CHANGE");
     }
     if (command.comparison && !mainComparisonMatches(command.comparison)) return false;

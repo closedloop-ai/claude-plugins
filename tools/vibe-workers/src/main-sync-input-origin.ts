@@ -156,8 +156,7 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
       const names = new Set(expected.map((file) => file.path));
       let actual = item.actual;
       if (item.stale) {
-        if (producer.strategy === "pure") refreshPureOutput(root, producer, before.headSha);
-        else run(root, producer.argv!);
+        refreshInputProducer(root, producer, before.headSha, run);
         assertTracked(root, before);
         actual = producerFiles(root, producer, names);
         if (!sameOriginFiles(actual, expected)) {
@@ -203,6 +202,19 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
 }
 
 type CommandRecord = { argv: string[]; exitCode: number | null; stdoutSha256: string; stderrSha256: string };
+
+/** Refresh one repository-declared derivative through its canonical writer. */
+export function refreshInputProducer(root: string, producer: InputProducer, head: string, run = canonicalRun(root)) {
+  if (!isRefreshable(producer) || producer.strategy === "full-write") {
+    throw new MainSyncError(`Producer is not eligible for refresh: ${producer.id}`, "NEEDS_CHANGE");
+  }
+  if (producer.strategy === "pure") return refreshPureOutput(root, producer, head);
+  if (!producer.argv) throw new MainSyncError(`Refreshable producer has no canonical command: ${producer.id}`, "NEEDS_CHANGE");
+  if (git(root, ["ls-files", "--", ...producer.roots.map(path => `:(literal)${path}`)])) {
+    throw new MainSyncError(`A tracked output is never rewritten by producer ${producer.id}`, "NEEDS_CHANGE");
+  }
+  run(root, producer.argv);
+}
 
 function canonicalRun(root: string, commands: CommandRecord[] = [], log?: string): ProducerRun {
   return (cwd, argv) => {

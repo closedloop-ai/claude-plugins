@@ -78,7 +78,7 @@ import { policyAdvisory } from "./policy-advisory.mjs";
 import { sameSource, sourceIdentity } from "./tested-head.mjs";
 import { checkEnvironmentPin, checkOrganizationPin, currentClaudeIdentity, currentClaudeAccountIdentity, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
 import { checkCloudSetup, cloudSetupError, CloudSetupError, createRefusal, githubTokenMissing, resolveClaudeEnvironment, resolveClaudeRoutinePoolSize, runNotCreated, sessionInitError } from "./cloud-environment.mjs";
-import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, pendingCount, pendingLine, readLedger, recordEnvironmentPin, retireRoutine, runOnStanding, sweepRemovals } from "./cloud-routines.mjs";
+import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, pendingCount, pendingLine, poolInspection, readLedger, recordEnvironmentPin, retireRoutine, runOnStanding, sweepRemovals } from "./cloud-routines.mjs";
 import { claudeRunState, dispatchReceiptName, RECEIPT_NAME, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, CLOUD_CAPABILITIES_LANE, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
@@ -90,7 +90,7 @@ import { recordCloudBatchProofs } from "../../handoff/scripts/proof-receipts.mjs
 import { resolveCloudE2ELane } from "./cloud-validation-e2e.mjs";
 import { githubRepository } from "./github-remote.mjs";
 import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, provenanceProblem, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
-import { findRun, recoverCollectionReceipt, releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
+import { completeRunLog, findRun, recoverCollectionReceipt, releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
 import { dockerRequestDiagnostic, missingDockerDaemon, isManagedWebLane } from "./cloud-validation-container.mjs";
 import { workflowLaneDefinitions, workflowServiceJobs } from "./workflow-lane-definitions.mjs";
@@ -138,8 +138,8 @@ const TAIL_CHARS = 300;
 const DIAGNOSIS_CHARS = 150;
 
 /** Run one argv command without a shell, preserving pending exit codes for the caller. */
-export function runCommand(command, args, { cwd, env, timeout = COMMAND_MS } = {}) {
-  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+export function runCommand(command, args, { cwd, env, timeout = COMMAND_MS, killSignal } = {}) {
+  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout, killSignal, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
   return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "", error: result.error };
 }
 
@@ -386,22 +386,22 @@ function pauseSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 
  * A `run` whose stream already
  * holds its one tool result at the timeout is read as that result, so a run the provider accepted keeps its run and session ids.
  */
-export function remoteTrigger(action, payload, { pause = pauseSync, timeout, retryTimeouts = true, ...options } = {}) {
+export function remoteTrigger(action, payload, { pause = pauseSync, timeout, retryTimeouts = true, singleAttempt = false, ...options } = {}) {
   const retried = RETRIED_ACTIONS.has(action);
   for (let attempt = 0; ; attempt += 1) {
-    try { return remoteTriggerOnce(action, payload, { ...options, timeout: timeout ?? (retried ? RETRIED_MS : COMMAND_MS) }); }
+    try { return remoteTriggerOnce(action, payload, { ...options, ...(singleAttempt ? { singleTurn: true, killSignal: "SIGKILL" } : {}), timeout: timeout ?? (retried ? RETRIED_MS : COMMAND_MS) }); }
     catch (error) {
       const retryable = error?.code === CloudCallError.NoToolCall || (retryTimeouts && error?.code === CloudCallError.Timeout);
-      if (!retried || !retryable || attempt >= RETRY_PAUSES_MS.length) throw error;
+      if (singleAttempt || !retried || !retryable || attempt >= RETRY_PAUSES_MS.length) throw error;
       pause(RETRY_PAUSES_MS[attempt]);
     }
   }
 }
 
-function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, home = os.homedir(), timeout, singleTurn = false }) {
+function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, home = os.homedir(), timeout, singleTurn = false, killSignal }) {
   if (action === "create" && !hasIntent(home, intent)) throw new Error(`RemoteTrigger ${action} called an unexpected action`);
   const sent = JSON.parse(JSON.stringify({ action, ...payload }));
-  const result = run("claude", ["-p", remoteTriggerPrompt(sent), "--no-session-persistence", "--tools", "RemoteTrigger", "--allowedTools", "RemoteTrigger", "--max-turns", action === "create" || singleTurn ? "1" : "3", "--output-format", "stream-json", "--verbose"], { cwd, timeout });
+  const result = run("claude", ["-p", remoteTriggerPrompt(sent), "--no-session-persistence", "--tools", "RemoteTrigger", "--allowedTools", "RemoteTrigger", "--max-turns", action === "create" || singleTurn ? "1" : "3", "--output-format", "stream-json", "--verbose"], { cwd, timeout, ...(killSignal ? { killSignal } : {}) });
   try { return triggerAnswer(action, sent, result, timeout, singleTurn && action !== "create"); }
   catch (error) {
     if (action === "create" || error?.code === CloudCallError.NoToolCall) {
@@ -476,8 +476,9 @@ function triggerAnswer(action, sent, result, timeout, singleTurn = false) {
   const verifiedCreate = action === "create" && !echoProblem && /^[\w-]+$/.test(parsed?.trigger?.id ?? "");
   const verifiedRun = action === "run" && !echoProblem && /^[\w-]+$/.test(parsed?.run_id ?? parsed?.run?.id ?? parsed?.session_id ?? "");
   // A one-turn lookup can exhaust the turn budget after returning its complete inventory.
-  const verifiedList = action === "list" && singleTurn && Array.isArray(parsed?.data);
-  const completedAtTurnLimit = (verifiedCreate || verifiedList) && terminal?.subtype === "error_max_turns";
+  const verifiedList = (action === "list" || action === "list_runs") && singleTurn && Array.isArray(parsed?.data);
+  const verifiedLog = action === "get_run_log" && singleTurn && body.split("\n").slice(2).join("\n").trim().length > 0;
+  const completedAtTurnLimit = (verifiedCreate || verifiedList || verifiedLog) && terminal?.subtype === "error_max_turns";
   if (processFailed && !verifiedRun && !completedAtTurnLimit) {
     throw new Error(`Claude RemoteTrigger ${action} failed: ${diagnostic || `exit ${result.status}`}`);
   }
@@ -523,7 +524,7 @@ function cloudRoutineHolder(request, program = boundProgramDir()) {
  * a slot claim. The run is bound by the id the run call returns.
  */
 export async function startClaude(request, brief, { remote = remoteTrigger, env = process.env, home = os.homedir(), label = request.ticket ?? null,
-  account = currentClaudeIdentity, requestKey, beforeRun, afterRun, recordDispatch, pool, onRetry,
+  account = currentClaudeIdentity, requestKey, beforeRun, afterRun, recordDispatch, pool, onRetry, inspection,
   secondaryRepositories = [], holder = cloudRoutineHolder(request) } = {}) {
   const environment = resolveClaudeEnvironment(request, { env });
   const sources = [requireRepository(request), ...secondaryRepositories].map(repository =>
@@ -536,7 +537,7 @@ export async function startClaude(request, brief, { remote = remoteTrigger, env 
     ({ provider: "claude", taskId: runId, runId, sessionId, routineId, environment, startedAt: new Date().toISOString() });
   const started = await runOnStanding({
     remote, home, environment, ccr, brief, allowlist: request.connectorAllowlist ?? [], label, account, requestKey, beforeRun,
-    afterRun: recordDispatch ? (run) => recordDispatch(receipt(run)) : afterRun, pool, onRetry, holder,
+    afterRun: recordDispatch ? (run) => recordDispatch(receipt(run)) : afterRun, pool, onRetry, inspection, holder,
     waitMs: request.maxWallMs ?? DEFAULT_WALL_MS, refusal: (error) => createRefusal(error, environment, remote, { home, identity: pool }),
   });
   return receipt(started);
@@ -1213,9 +1214,9 @@ async function main(argv) {
         requireOrganizationPin(request);
         const pool = { ...currentClaudeAccountIdentity(), size: resolveClaudeRoutinePoolSize() };
         const environment = resolveClaudeEnvironment(subject);
-        return retryValidationLaunch(async () => {
+        return retryValidationLaunch(async inspection => {
           await sweepRemovals({ remote, worktree: request.worktree, pool, environment, holder });
-          return startClaude(subject, brief, { remote, pool, holder, requestKey: requestDigest(request), recordDispatch });
+          return startClaude(subject, brief, { remote, pool, holder, inspection, requestKey: requestDigest(request), recordDispatch });
         }, { timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS });
       },
       poll: (saved) => saved.provider === "codex" ? saved : pollTask(saved, routed, { remote,
@@ -2161,9 +2162,7 @@ export async function validationRerunKey(request, { home, remote, currentAccount
   }
   if (partial) return key; // The executor reads the confirmed session under its receipt lock.
   const result = remote("get_run_log", { session_id: receipt.sessionId });
-  if (result?.next_cursor || result?.truncated === true ||
-      (!missing && Number.isInteger(result?.events_fetched) && result.events_fetched > result.events_shown) ||
-      (result?.session_id !== undefined && result.session_id !== receipt.sessionId)) {
+  if (!completeRunLog(result, receipt.sessionId, missing)) {
     throw new Error("--rerun cannot use an incomplete run log or a log for another session");
   }
   const log = typeof result?.log === "string" ? result.log.trim() : "";
@@ -2182,13 +2181,14 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, l
   sleep = (ms) => delay(ms, undefined, { signal }), report = (line) => process.stderr.write(line + "\n") }) {
   const deadline = Math.min(now() + timeoutMs, launchDeadline ?? Infinity);
   const refusals = [];
+  const inspection = poolInspection({ now, deadline });
   let backoffMs = 30_000;
   let lastError;
   for (;;) {
     signal?.throwIfAborted();
     if (now() >= deadline) throw lastError ?? new Error("CLOUD_VALIDATION_LAUNCH_DEADLINE: request launch window expired.");
     try {
-      const started = await start();
+      const started = await start(inspection);
       return { ...started, ...(refusals.length ? { launchRefusals: refusals } : {}) };
     } catch (error) {
       if (!error.validationLaunchRefusal || error.launchUncertain) throw error;
@@ -2504,11 +2504,11 @@ async function validateCommitResult(request, options) {
         (!managedHost || managedHost.reporter === false) && !revisions.portableReporterCommit;
       fallback = [embeddedHost && "no verified commit-pinned host runner", embeddedReporter && "no verified commit-pinned outcome reporter"].filter(Boolean).join(" and ");
       const brief = validationBrief(routed, managedHost, proof?.branch, digest, seconds, revisions);
-      const started = await retryValidationLaunch(async () => {
+      const started = await retryValidationLaunch(async inspection => {
         await sweepRemovals({ home, remote, worktree: request.worktree, executor, account: currentAccount,
           pool, environment: env, holder, ...(stderr ? { stderr } : {}) });
         return startClaude({ ...subject, connectorAllowlist: [] }, brief, { remote: launchRemote, home, secondaryRepositories: [...secondary.keys()],
-          account: currentAccount, pool, holder, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport,...hostIdentity,...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {})}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
+          account: currentAccount, pool, holder, inspection, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport,...hostIdentity,...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {})}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
       },
       { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, launchDeadline, report });
       return { ...started, ...hostIdentity, ...(launchPayload ? { launchPayload } : {}), outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {}), ...(proof ? {proof} : {}) };
