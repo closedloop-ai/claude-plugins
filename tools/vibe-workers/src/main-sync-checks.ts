@@ -6,7 +6,7 @@ import { existsSync, lstatSync, readFileSync, readlinkSync, writeFileSync } from
 import { join } from "node:path";
 import { z } from "zod";
 import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
-import { MAX_CHECK_MS, MainSyncError, mainSyncStateSchema, type MainComparison, type MainSyncReceipt, type OriginProof, type e2eLimitationSchema } from "./main-sync-contracts.js";
+import { MAX_CHECK_MS, MainSyncError, mainSyncStateSchema, requirePortableOrigin, type MainComparison, type MainSyncReceipt, type OriginProof, type e2eLimitationSchema } from "./main-sync-contracts.js";
 import { committedIdentity, digest, syncContext, readPrivateJson, writePrivateSyncReport, saveSyncReceipt, MAIN_SYNC_FILE } from "./main-sync-state.js";
 import { CapturedMainComparison, comparisonLogs, runBounded } from "./main-sync-main-comparison.js";
 import { comparisonBudgetMs } from "./main-sync-validation-recipe.js";
@@ -109,6 +109,7 @@ function classifyUntrackedPath(root: string, file: string, ignored: boolean, hea
 
 const BLOCKING_REPORT = "vibe-main-sync-blocking-inputs.json";
 const MAX_REFUSAL_BYTES = 2048;
+const MAX_ORIGIN_LOG_BYTES = 1024 * 1024;
 
 /**
  * Store every blocking path privately, then refuse with all of them in one message. A message over its byte bound lists
@@ -208,9 +209,7 @@ function offendersMessage(offenders: readonly Offender[]) {
 /** Recovery may replace authenticated changed output bodies, never untouched bytes, package refs or evidence. */
 export function verifyOriginProof(root: string, metadata: string, before: ReturnType<typeof inspectInputInventory>, proof: OriginProof,
   changed: ReadonlySet<string> = new Set()) {
-  if (!proof.identityVersion) {
-    throw new MainSyncError("Generated input receipt uses an older format; capture inputs again with main-sync-inputs", "NEEDS_CHANGE");
-  }
+  requirePortableOrigin(proof);
   const writer = readWriterSummary(root);
   if (proof.headSha !== before.headSha || proof.treeSha !== before.treeSha || proof.trackedInputSha256 !== before.inputSha256
     || writer?.workerId !== proof.source.workerId || writer.runtime !== proof.source.runtime) {
@@ -244,8 +243,10 @@ export function verifyOriginProof(root: string, metadata: string, before: Return
     const canonicalName = /^vibe-input-origin-[a-f0-9-]{36}\.json$/.test(producer.log);
     const log = join(metadata, producer.log);
     const stat = canonicalName ? lstatSync(log, { throwIfNoEntry: false }) : undefined;
-    if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024
-      || digest(readFileSync(log)) !== producer.logSha256) {
+    if (stat?.isFile() && stat.size > MAX_ORIGIN_LOG_BYTES) {
+      throw new MainSyncError(`Generated-origin execution log size ${stat.size} bytes exceeds the limit of ${MAX_ORIGIN_LOG_BYTES} bytes`, "NEEDS_CHANGE");
+    }
+    if (!stat?.isFile() || stat.isSymbolicLink() || digest(readFileSync(log)) !== producer.logSha256) {
       throw new MainSyncError("Actual generated-origin execution evidence changed", "NEEDS_CHANGE");
     }
   }

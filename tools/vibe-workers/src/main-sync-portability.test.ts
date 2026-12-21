@@ -1,4 +1,4 @@
-import { chmodSync, cpSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -7,7 +7,7 @@ import { mainSyncStateSchema } from "./main-sync-contracts.js";
 import { exactTreeReport, exactTreeRequest } from "./main-sync-exact-tree.js";
 import { originIdentity } from "./main-sync-input-files.js";
 import { huskyInputFixture } from "./main-sync-input-test-fixtures.js";
-import { MAIN_SYNC_FILE } from "./main-sync-state.js";
+import { digest, MAIN_SYNC_FILE } from "./main-sync-state.js";
 import { invokeSync, syncFixture } from "./main-sync-test-fixtures.js";
 import { prepareMainSyncInputs } from "./main-sync.js";
 
@@ -58,15 +58,16 @@ function capture() {
   return { value, inputs: state.inputs, witness: captured.validationWitness };
 }
 
-/** Give each consumer its own copy of the captured tree and private receipt. */
-function proofCheckout(name: string) {
+/** Exact-tree replay gets the checked inputs without receiving the origin receipt or log. */
+function proofCheckout(name: string, withReceipt = true) {
   const { value } = captured;
   // Keep both metadata paths the same length so the old basename slice still yields the correct name.
   const proofRoot = join(value.base, name);
-  cpSync(value.worktree, proofRoot, { recursive: true });
+  cpSync(value.worktree, proofRoot, { recursive: true, filter: (file) => withReceipt ||
+    (basename(file) !== MAIN_SYNC_FILE && !basename(file).startsWith("vibe-input-origin-") && basename(file) !== "vibe-writer.json") });
   const metadata = join(proofRoot, ".git");
   // Model the destination's own session/writer bindings without altering captured input evidence.
-  for (const name of ["vibe-session.json", "vibe-writer.json", MAIN_SYNC_FILE]) {
+  for (const name of withReceipt ? ["vibe-session.json", "vibe-writer.json", MAIN_SYNC_FILE] : ["vibe-session.json"]) {
     const file = join(metadata, name);
     const binding = JSON.parse(readFileSync(file, "utf8"));
     writeFileSync(file, JSON.stringify({ ...binding, worktree: proofRoot }));
@@ -89,7 +90,10 @@ it("preserves byte-identical producer execution evidence in a different Git dire
 
   const file = join(metadata, MAIN_SYNC_FILE);
   const state = JSON.parse(readFileSync(file, "utf8"));
-  delete state.inputs.identityVersion;
+  expect(state.inputs).not.toHaveProperty("identityVersion");
+  // Even a pure producer must look stale to 1.1.222 before it opens the log reference.
+  const pure = { trackedSha: inputs.trackedInputSha256, files: inputs.files, packages: [] };
+  expect(originIdentity(pure.trackedSha, pure.files)).not.toBe(digest(JSON.stringify(pure)));
   state.inputs.producers[0].log = resolve(value.metadata, log);
   writeFileSync(file, JSON.stringify(state));
   expect(() => committedInputs(proofRoot)).toThrow(/capture inputs again with main-sync-inputs/);
@@ -97,7 +101,9 @@ it("preserves byte-identical producer execution evidence in a different Git dire
 
 it("runs the exact-tree handoff with a different gzip encoding of identical installed package names", async () => {
   const zlib = await vi.importActual<typeof import("node:zlib")>("node:zlib");
-  const { value, proofRoot, inputs, witness } = proofCheckout("replica");
+  const { value, proofRoot, metadata, inputs, witness } = proofCheckout("replica", false);
+  expect(existsSync(join(metadata, MAIN_SYNC_FILE))).toBe(false);
+  expect(existsSync(join(metadata, inputs.producers[0]!.log))).toBe(false);
   const owner = inputs.packages[0]!;
   const packed = Buffer.from(owner.names, "base64");
   const raw = gunzipSync(packed);

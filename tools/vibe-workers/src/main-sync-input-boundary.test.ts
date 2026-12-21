@@ -7,11 +7,12 @@ import { advanceMain, finalMerge, invokeSync, syncFixture, validateFixture, curr
 import { prismaInputFixture, fumadocsInputFixture, buildInfoInputFixture, largeProducerInputFixture, nextInputFixture, pureInputFixture,
   docsInputFixture, huskyInputFixture, desktopPrismaInputFixture, producerShimInputFixture } from "./main-sync-input-test-fixtures.js";
 import { gzipSync, gunzipSync } from "node:zlib";
-import { inspectInputInventory } from "./main-sync-checks.js";
+import { committedInputs, inspectInputInventory } from "./main-sync-checks.js";
 import { originIdentity } from "./main-sync-input-files.js";
 import { prepareMainSyncInputs } from "./main-sync.js";
 import { checkPreparationResult } from "./main-sync-preparation.js";
-import { pristineInputReport } from "./main-sync-input-origin.js";
+import { boundPristineReport, pristineInputReport } from "./main-sync-input-origin.js";
+import { digest } from "./main-sync-state.js";
 
 const fixtures: ReturnType<typeof syncFixture>[] = [];
 afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
@@ -417,20 +418,59 @@ describe("production committed-input privacy and origin boundaries", () => {
     } finally { source.finish(); }
   }, 30000);
 
-  it("stores and consumes a real-sized 8533-file owner within the unchanged one-MiB receipt", () => {
+  it("captures and checks a remote 8533-file Next owner within the unchanged receipt and log bounds", () => {
     const value = setup();
-    largeProducerInputFixture(value);
-    const source = value.sourceTurn();
-    try {
-      const ready = invokeSync(value, "inputs", source.context);
-      expect(ready.status, ready.stdout).toBe(0);
-      expect(readFileSync(join(value.metadata, "vibe-main-sync.json")).byteLength).toBeLessThanOrEqual(1024 * 1024);
-    } finally { source.finish(); }
-    const publisher = value.start("redeploy");
+    const next = largeProducerInputFixture(value);
+    const publisher = value.start("redeploy", "handoff");
     try {
       const prepared = invokeSync(value, "prepare", publisher.context);
       expect(prepared.status, prepared.stdout).toBe(0);
     } finally { publisher.finish(); }
+
+    const proof = join(value.base, "remote-next");
+    value.git(["worktree", "add", "--detach", proof, "HEAD"]);
+    const proofMetadata = value.git(["-C", proof, "rev-parse", "--absolute-git-dir"]);
+    writeFileSync(join(proofMetadata, "vibe-session.json"), JSON.stringify({ ...value.record, worktree: proof, branch: "HEAD" }));
+    const source = value.sourceTurn("handoff");
+    const path = process.env.PATH;
+    process.env.PATH = `${value.bin}:${path ?? ""}`;
+    try {
+      const producers = inspectInputInventory(value.worktree).producers;
+      let report: ReturnType<typeof pristineInputReport> | undefined;
+      expect(() => prepareMainSyncInputs({ context: source.context }, request => {
+        report = pristineInputReport(proof, request);
+        const altered = structuredClone(report);
+        altered.rows[0]!.owner[0]!.sha256 = "0".repeat(64);
+        return altered;
+      })).toThrow(/differs from the pristine locked owner/);
+      if (!report) throw new Error("Missing remote Next measurement");
+      expect(Buffer.byteLength(JSON.stringify(report))).toBeGreaterThan(1024 * 1024);
+      const measurement = boundPristineReport(report, report.source, producers);
+      const ready = prepareMainSyncInputs({ context: source.context }, () => report);
+      expect(ready.validationWitness).toBeDefined();
+      expect(ready.generatedFiles).toBe(next.files.length);
+      const receipt = readFileSync(join(value.metadata, "vibe-main-sync.json"));
+      expect(receipt.byteLength).toBeLessThanOrEqual(1024 * 1024);
+      const state = JSON.parse(receipt.toString("utf8"));
+      expect(state.inputs.packages[0].files).toBe(8533);
+      const log = join(value.metadata, state.inputs.producers[0].log);
+      const body = readFileSync(log);
+      expect(body.byteLength).toBeLessThanOrEqual(1024 * 1024);
+      expect(JSON.parse(body.toString("utf8")).remoteMeasurement).toEqual({
+        sha256: digest(JSON.stringify(measurement)), source: measurement.source, producers: measurement.producers,
+      });
+      expect(committedInputs(value.worktree).inputSha256).toBe(ready.inputSha256);
+      writeFileSync(log, Buffer.concat([body, Buffer.from("\n")]));
+      expect(() => committedInputs(value.worktree)).toThrow("Actual generated-origin execution evidence changed");
+      writeFileSync(log, Buffer.alloc(1024 * 1024 + 1));
+      expect(() => committedInputs(value.worktree)).toThrow(
+        "Generated-origin execution log size 1048577 bytes exceeds the limit of 1048576 bytes");
+    } finally {
+      if (path === undefined) delete process.env.PATH;
+      else process.env.PATH = path;
+      source.finish();
+      value.git(["worktree", "remove", proof]);
+    }
   }, 60000);
 
   it("deduplicates the resolved canonical Next package while independently binding both app refs and complete output sets", () => {
@@ -766,7 +806,16 @@ ${kind === "second-drift" ? `else if(args[0]==='typecheck:affected')fs.writeFile
 const command = args[0];`));
     const source = value.sourceTurn();
     try { expect(invokeSync(value, "inputs", source.context).status).toBe(0); } finally { source.finish(); }
-    const before = JSON.parse(readFileSync(join(value.metadata, "vibe-main-sync.json"), "utf8")).inputs;
+    const stateFile = join(value.metadata, "vibe-main-sync.json");
+    const state = JSON.parse(readFileSync(stateFile, "utf8"));
+    const before = state.inputs;
+    if (kind === "selected") {
+      const owner = before.packages.find((item: { name: string }) => item.name === "next");
+      const alternative = gzipSync(gunzipSync(Buffer.from(owner.names, "base64")), { level: 0 }).toString("base64");
+      expect(alternative).not.toBe(owner.names);
+      owner.names = alternative;
+      writeFileSync(stateFile, JSON.stringify(state));
+    }
     const baseline = value.calls().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string[]);
     const publisher = value.start("redeploy");
     try { expect(invokeSync(value, "prepare", publisher.context).status).toBe(0); } finally { publisher.finish(); }

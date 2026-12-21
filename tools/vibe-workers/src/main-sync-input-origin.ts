@@ -12,7 +12,7 @@ import { inputProducers, producerFiles, producerPackage, producerOwnerInputs, ve
 import { bootstrapFor, mainSyncRecipe } from "./main-sync-recipe.js";
 import { originIdentity, sameOriginFiles, type OriginFile } from "./main-sync-input-files.js";
 import { isRefreshable, pureOriginFiles, refreshPureOutput } from "./main-sync-input-pure.js";
-import { packPackageOwner, packageOwnerIdentity } from "./main-sync-package-owner.js";
+import { packPackageOwner, samePackageOwner } from "./main-sync-package-owner.js";
 import { verifyReportExecution, verifyReportProducerInputs } from "./main-sync-report-inputs.js";
 import { ReportExecutionOwner } from "./main-sync-report-execution.js";
 
@@ -134,7 +134,7 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
       if (sourceOwner && producer.package) {
         const packed = packPackageOwner(root, sourceOwner, producer.package.name, ownerInputs);
         const previous = packages.find((owner) => owner.path === packed.path);
-        if (previous && JSON.stringify(packageOwnerIdentity(previous)) !== JSON.stringify(packageOwnerIdentity(packed))) {
+        if (previous && !samePackageOwner(previous, packed)) {
           throw new MainSyncError("Canonical package owner conflicts within one origin operation", "NEEDS_CHANGE");
         }
         if (!previous) packages.push(packed);
@@ -181,21 +181,24 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
     }
     assertTracked(root, before);
     verifyProducerInputs(root, before.headSha, producers);
-    writeLog();
-    const logSha256 = digest(readFileSync(log));
-    for (const producer of evidence) producer.logSha256 = logSha256;
-    return proof();
   } finally {
     writeLog();
   }
+  const logSha256 = digest(readFileSync(log));
+  for (const producer of evidence) producer.logSha256 = logSha256;
+  return proof();
 
   function proof(): OriginProof {
-    return { identityVersion: 2, headSha: before.headSha, treeSha: before.treeSha, trackedInputSha256: before.inputSha256,
+    return { headSha: before.headSha, treeSha: before.treeSha, trackedInputSha256: before.inputSha256,
       inputSha256: originIdentity(before.inputSha256, files, packages), source: { runtime: value.context.runtime, workerId: value.context.workerId },
       checkedAt: new Date().toISOString(), files, packages, producers: evidence };
   }
   function writeLog() {
-    writeFileSync(log, JSON.stringify({ headSha: before.headSha, treeSha: before.treeSha, ...(capture && measurement ? { remoteMeasurement: measurement } : {}), commands }), { mode: 0o600 });
+    // The admitted report can hold thousands of file tuples. Keep a verifiable fingerprint in the bounded log.
+    const remoteMeasurement = capture && measurement ? {
+      sha256: digest(JSON.stringify(measurement)), source: measurement.source, producers: measurement.producers,
+    } : undefined;
+    writeFileSync(log, JSON.stringify({ headSha: before.headSha, treeSha: before.treeSha, remoteMeasurement, commands }), { mode: 0o600 });
   }
 }
 

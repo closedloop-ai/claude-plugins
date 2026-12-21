@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { MAX_CHECK_MS, MainSyncError, commitSchema, mainSyncStateSchema } from "./main-sync-contracts.js";
+import { MAX_CHECK_MS, MainSyncError, commitSchema, mainSyncStateSchema, requirePortableOrigin } from "./main-sync-contracts.js";
 import { storedValidationRecipeSchema, validationWitnessSchema } from "./main-sync-validation-contracts.js";
 import { recipeIdentity, verifyRecipeWitness } from "./main-sync-validation-recipe.js";
 import { MAIN_SYNC_FILE, digest, readPrivateJson } from "./main-sync-state.js";
@@ -46,9 +46,7 @@ type ExactTreeRequest = z.infer<typeof requestSchema>;
  */
 export function exactTreeRequest(gitDir: string, witness: unknown, { cloud = false } = {}): ExactTreeRequest {
   const state = mainSyncStateSchema.parse(readPrivateJson(join(gitDir, MAIN_SYNC_FILE)));
-  if (state.inputs?.producers.length && !state.inputs.identityVersion) {
-    throw new MainSyncError("Generated input receipt uses an older format; capture inputs again with main-sync-inputs", "NEEDS_CHANGE");
-  }
+  requirePortableOrigin(state.inputs);
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   if (!receipt?.recipe) throw new MainSyncError("The main-sync receipt holds no stored recipe; run main-sync-inputs first", "NEEDS_CHANGE");
   const checked = validationWitnessSchema.parse(witness);
@@ -168,7 +166,7 @@ function assertCleanProof(git: NonNullable<Options["git"]>, dir: string, measure
     throw new MainSyncError("The proof worktree has changes outside the witness's committed tree");
   }
   if (measure(dir).inputSha256 !== expectedInputs) {
-    throw new MainSyncError("The proof worktree does not reproduce the witness's validation inputs. For an older receipt, capture inputs again with main-sync-inputs");
+    throw new MainSyncError("The proof worktree does not reproduce the witness's validation inputs");
   }
 }
 

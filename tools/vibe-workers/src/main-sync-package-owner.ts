@@ -42,6 +42,11 @@ export function packageOwnerIdentity(owner: PackageOwner) {
   return { path: owner.path, name: owner.name, version: owner.version, files: owner.files, names, sha256: owner.sha256 };
 }
 
+/** Equality across capture and recovery uses the same decoded fields as the input digest. */
+export function samePackageOwner(left: PackageOwner, right: PackageOwner) {
+  return JSON.stringify(packageOwnerIdentity(left)) === JSON.stringify(packageOwnerIdentity(right));
+}
+
 /** Resolve the same canonical name set used by the package identity. */
 export function packageOwnerPaths(root: string, owner: PackageOwner) {
   const { names } = packageOwnerIdentity(owner);

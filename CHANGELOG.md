@@ -11,6 +11,8 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.223 has the
 #### Fixed
 
 - Verify main-sync handoff inputs across checkouts using the decoded package names and the producer log in the checking checkout's private Git directory. Older generated-input receipts prompt for fresh capture.
+- Keep remote producer logs bounded by recording the measurement digest instead of its full file inventory. Report the measured size when a log exceeds the limit, and accept equivalent gzip encodings during recovery.
+- Keep new generated-input receipts readable by vibe 1.1.222 for fresh capture after downgrading. For receipts from earlier 1.1.223 drafts, run `main-sync-inputs` with the current release before downgrading.
 
 ### vibe v1.1.222
 
