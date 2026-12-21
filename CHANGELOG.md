@@ -10,9 +10,9 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.216 has the
 
 #### Fixed
 
-- Check all reviewer definitions before launching the team, explain source and release mismatches, and record incomplete passes.
-- Preserve review evidence when a role starts again after an earlier launch failure.
-- Recognize renamed fixture reads without dropping test expectation checks, and explain where the merge guard looks for their sources.
+- Check every reviewer definition before launching the team and point a mismatched launcher to the bound provider's edition.
+- Record incomplete passes and keep retries attached to the selected pass, even after a newer attempt is recorded.
+- Compare complete assertions and their fixture sources across diff hunks, and explain which sources the merge guard reads.
 
 ### vibe v1.1.213
 
