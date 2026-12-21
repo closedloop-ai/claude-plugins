@@ -15,6 +15,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.225 is abou
 - Retain cloud dispatch diagnostics and let repositories pin their Codex cloud environment.
 - Use writable Git storage for Codex validation, preserve readable host plans, and report when the assigned environment is still starting.
 - Retry Codex environment startup within the original deadline when no lane ran. Preserve the saved model and environment on resume and keep each attempt in the validation receipt.
+- Preserve the standalone Codex turn timeout and return identical attempt metadata when reading a cached validation receipt.
 
 ### vibe-closedloop-provider v1.0.37
 

@@ -546,9 +546,9 @@ export async function startClaude(request, brief, { remote = remoteTrigger, env 
 
 /** Launch the streaming Cloud CLI and preserve the thread once its turn starts. */
 export async function startCodex(request, brief, { run = runCommand, stream = run === runCommand ? runCodexCloud : null,
-  cwd = request.worktree, recordDispatch = () => {}, resumeSessionId } = {}) {
-  const deadline = Date.now() + (request.maxWallMs ?? DEFAULT_WALL_MS);
-  const cli = (_, args) => runCodex(args, { run, cwd, timeout: Math.max(1, Math.min(COMMAND_MS, deadline - Date.now())) });
+  cwd = request.worktree, recordDispatch = () => {}, resumeSessionId, deadline } = {}) {
+  const cli = (_, args) => runCodex(args, { run, cwd,
+    timeout: deadline === undefined ? COMMAND_MS : Math.max(1, Math.min(COMMAND_MS, deadline - Date.now())) });
   const environment = codexEnvironment(request);
   const surface = codexCloudSurface(cli, cwd);
   if (!surface.ok) throw new Error(surface.detail);
@@ -564,7 +564,8 @@ export async function startCodex(request, brief, { run = runCommand, stream = ru
     // Cloud resume requires the saved environment and model, even when the same model was requested.
     const mode = resume ? ["resume", "--cloud"] : ["--cloud", "--env", environment];
     const args = ["exec", ...mode, "--json", "-o", output, ...(resume ? [resumeSessionId] : ["-m", request.model]), brief];
-    const timeout = deadline - Date.now();
+    // Validation passes its overall deadline. Standalone dispatch budgets the spawned turn after preflight.
+    const timeout = deadline === undefined ? request.maxWallMs ?? DEFAULT_WALL_MS : deadline - Date.now();
     if (timeout <= 0) throw new Error("Codex cloud dispatch deadline elapsed during CLI preflight");
     const result = stream ? await stream(args, { cwd, timeout, onLine: events.read }) : runCodex(args, { run, cwd, timeout });
     if (!stream) for (const line of result.stdout.split("\n")) events.read(line);
@@ -2346,14 +2347,16 @@ async function launchCodexValidation(subject, digest, { launchCodex, save, sleep
     }
     const resumeSessionId = receipt?.sessionId;
     const retain = row => {
-      attempts[attempt - 1] = { sessionId: row.sessionId, status: row.status, wallMs: row.wallMs,
-        failureCode: row.failureCode, failureDetail: row.failureDetail };
+      const { sessionId, status, wallMs, failureCode, failureDetail } = row;
+      attempts[attempt - 1] = { status, ...(sessionId === undefined ? {} : { sessionId }),
+        ...(wallMs === undefined ? {} : { wallMs }), ...(failureCode === undefined ? {} : { failureCode }),
+        ...(failureDetail === undefined ? {} : { failureDetail }) };
       receipt = { ...row, attempts, waitedMs };
       save(receipt);
     };
     launchNotice(`Codex cloud validation attempt ${attempt}/${maxAttempts} (${waitedMs} ms waited).`);
     try {
-      retain(await launchCodex({ ...subject, baseCommit: subject.commit, maxWallMs: remaining }, brief, { resumeSessionId,
+      retain(await launchCodex({ ...subject, baseCommit: subject.commit, maxWallMs: remaining }, brief, { resumeSessionId, deadline,
         recordDispatch: retain }));
     } catch (error) {
       // Keep a refused continuation alongside the previous task. A first invocation that never dispatched stays reusable.
