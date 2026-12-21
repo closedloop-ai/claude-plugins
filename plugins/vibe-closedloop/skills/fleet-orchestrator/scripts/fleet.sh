@@ -100,7 +100,7 @@ run_remote() {
   return "$status"
 }
 
-# An exact pre-start rejection receipt can clear an attempt; missing state alone cannot.
+# Read settled outcomes for the exact attempt before inferring ownership from saved state.
 remote_writer_evidence() {
   local marker_name=$1 attempt=$2 state_path journal_path rejected_path preflight_path evidence_script probe
   state_path=$(printf %q "$REMOTE_STATE_DIR/$marker_name.json")
@@ -108,7 +108,7 @@ remote_writer_evidence() {
   rejected_path=$(printf %q "$REMOTE_STATE_DIR/$marker_name.preflight-rejected.json")
   preflight_path=$(printf %q "$REMOTE_STATE_DIR/$marker_name.preflight.$attempt.json")
   evidence_script=$(printf %q "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/fleet-remote-evidence.mjs")
-  probe="command -v jq >/dev/null 2>&1 || exit 127; if test -f $rejected_path && jq -e --arg attempt $(printf %q "$attempt") '.attempt == \$attempt and .stage == \"preflight-rejected\"' $rejected_path >/dev/null 2>&1; then printf rejected; elif test -f $state_path && test ! -L $state_path && jq -e '(.threadId | type) == \"string\" and (.cwd | type) == \"string\" and (.threadId | length) > 0 and (.cwd | length) > 0' $state_path >/dev/null 2>&1; then printf present; elif test -e $state_path || test -L $state_path; then printf uncertain; elif test -e $journal_path || test -L $journal_path; then node $evidence_script journal $journal_path $state_path $preflight_path $(printf %q "$attempt"); else node $evidence_script preflight-probe $preflight_path $(printf %q "$attempt") $state_path $journal_path; fi"
+  probe="command -v jq >/dev/null 2>&1 || exit 127; if test -f $rejected_path && jq -e --arg attempt $(printf %q "$attempt") '.attempt == \$attempt and .stage == \"preflight-rejected\"' $rejected_path >/dev/null 2>&1; then printf rejected; elif test -f $state_path && test ! -L $state_path && jq -e '(.threadId | type) == \"string\" and (.cwd | type) == \"string\" and (.threadId | length) > 0 and (.cwd | length) > 0' $state_path >/dev/null 2>&1; then if test -f $rejected_path && jq -e --arg attempt $(printf %q "$attempt") '.attempt == \$attempt and .stage == \"brief-retained\"' $rejected_path >/dev/null 2>&1; then printf retained; else printf present; fi; elif test -e $state_path || test -L $state_path; then printf uncertain; elif test -e $journal_path || test -L $journal_path; then node $evidence_script journal $journal_path $state_path $preflight_path $(printf %q "$attempt"); else node $evidence_script preflight-probe $preflight_path $(printf %q "$attempt") $state_path $journal_path; fi"
   run_remote "$probe"
 }
 
@@ -146,7 +146,7 @@ recover_remote_marker() {
   local REMOTE_HOST="$recorded_host" REMOTE_STATE_DIR="$recorded_state_dir" remote_store="$recorded_state_dir/.fleet-orchestrator" remote_dir="$recorded_state_dir/.fleet-orchestrator.current" remote_runtime="$recorded_state_dir/.fleet-orchestrator-runtime"
   local state
   state=$(remote_writer_evidence "$marker_name" "$attempt") || { echo "fleet: could not check remote writer state; prepared marker retained" >&2; return 1; }
-  if [ "$state" = present ]; then
+  if [ "$state" = present ] || [ "$state" = retained ]; then
     if ! publish_remote_marker "$pending" "$marker"; then
       echo "fleet: remote writer exists but local marker publication failed; retry remote session recover-marker $marker_name" >&2
       return 1
@@ -557,6 +557,10 @@ session() {
       local remote_evidence=
       if remote_evidence=$(remote_writer_evidence "$name" "$attempt") && { [ "$remote_evidence" = rejected ] || [ "$remote_evidence" = prepared ] || [ "$remote_evidence" = preflight-dead ]; }; then
         rm "$pending"
+      elif [ "$remote_evidence" = retained ]; then
+        if ! publish_remote_marker "$pending" "$marker"; then
+          echo "fleet: brief retained but marker publication failed; run remote session recover-marker $name" >&2
+        fi
       elif [ -f "$pending" ] && [ ! -L "$pending" ]; then
         echo "fleet: remote result is unconfirmed; prepared marker retained; run remote session recover-marker $name" >&2
       else

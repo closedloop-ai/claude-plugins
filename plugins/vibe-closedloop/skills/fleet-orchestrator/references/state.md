@@ -69,7 +69,7 @@ Run `node <plugin-root>/lib/fleet-orchestrator/scripts/rulings-scope.mjs --orch-
 
 Set the desk with `fleet-home.mjs start … --questions-desk <address>` or `fleet-home.mjs questions-desk <address>`. Start and resume print it. Send operator questions verbatim that turn. Stop names the unsent question and desk.
 
-Use `board.mjs <program> unit <name> --closed <owner/repo#number>` or `retire <writer> --pr <owner/repo#number>` to reconcile live DONE tickets named by a merged PR when old board records are missing.
+Use `board.mjs <program> move <writer>` with `--worktree`, `--runtime` or `--where` to update a writer in place. For merged PRs with missing board records, reconcile with `unit <name> --closed <owner/repo#number>` or `retire <writer> --pr <owner/repo#number>`.
 
 Record approved skill IDs with `record-ruling --skill-id plugin:skill` or `<!-- vibe-skill-ids: ["plugin:skill"] -->` after a manually recorded ruling. Compaction reads these IDs and migrates legacy rulings once.
 
