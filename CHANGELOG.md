@@ -13,12 +13,11 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.227 is abou
 - Warn about missing decision-table evidence at pull request creation. Select direct test importers and changed tests within a deadline, and record missing results as warnings.
 - Surface applicable repository rules in handoff and revalidate test expectation citations after line shifts.
 - Retain cloud dispatch diagnostics from either output stream and let repositories pin their Codex cloud environment.
-- Use writable Git storage for Codex validation, preserve readable host plans, and report when the assigned environment is still starting.
+- Preserve readable Codex host plans and report when the assigned environment is still starting.
 - Retry Codex environment startup within the original deadline when no command ran. Preserve the saved model and environment on resume, and keep each attempt without treating a startup refusal as final.
 - Preserve the standalone Codex turn timeout and return identical attempt metadata when reading a cached validation receipt.
 - Verify Codex machine receipts with Git-private stream locators while preserving lane and path checks.
-- Request workspace-write for Codex validation, including startup retries, and retain the sandbox mode when the CLI reports it.
-- Probe ordered Codex scratch locations for writes and free space, including an ignored checkout fallback. Report every failed location.
+- Probe ordered Codex scratch locations for writes and free space, including an ignored checkout fallback. Report every failed location. If the environment reports a read-only filesystem before any command runs, report that no test ran and direct the request to Claude cloud.
 
 ### vibe-closedloop-provider v1.0.37
 

@@ -49,7 +49,7 @@
  * `check` reports the environment, the API and its fixes; exit 1 on a failure.
  */
 import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
-import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_PERMISSION_DENIED, CODEX_ENV_STARTING, codexEnvironmentStarting, HOST_BATCH_UNAVAILABLE, logText, permissionDenial } from "./cloud-validation-log.mjs";
+import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_PERMISSION_DENIED, CODEX_ENV_READ_ONLY, CODEX_ENV_STARTING, codexEnvironmentReadOnly, codexEnvironmentStarting, HOST_BATCH_UNAVAILABLE, logText, permissionDenial } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepTriggerStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, OUTCOMES_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
@@ -547,13 +547,13 @@ export async function startClaude(request, brief, { remote = remoteTrigger, env 
 
 /** Launch the streaming Cloud CLI and preserve the thread once its turn starts. */
 export async function startCodex(request, brief, { run = runCommand, stream = run === runCommand ? runCodexCloud : null,
-  cwd = request.worktree, recordDispatch = () => {}, resumeSessionId, deadline, sandbox } = {}) {
+  cwd = request.worktree, recordDispatch = () => {}, resumeSessionId, deadline } = {}) {
   const cli = (_, args) => runCodex(args, { run, cwd,
     timeout: deadline === undefined ? COMMAND_MS : Math.max(1, Math.min(COMMAND_MS, deadline - Date.now())) });
   const environment = codexEnvironment(request);
   const surface = codexCloudSurface(cli, cwd);
   if (!surface.ok) throw new Error(surface.detail);
-  const resume = resumeSessionId && codexCloudCanResume(cli, cwd, { requireSandbox: Boolean(sandbox) });
+  const resume = resumeSessionId && codexCloudCanResume(cli, cwd);
   const cleanup = stream ? codexLogCleanup(cwd) : () => {};
   const startedAt = new Date().toISOString();
   const baseCommit = request.baseCommit;
@@ -564,8 +564,7 @@ export async function startCodex(request, brief, { run = runCommand, stream = ru
   try {
     // Cloud resume requires the saved environment and model, even when the same model was requested.
     const mode = resume ? ["resume", "--cloud"] : ["--cloud", "--env", environment];
-    const sandboxArgs = sandbox ? ["--sandbox", sandbox] : [];
-    const args = ["exec", ...mode, ...sandboxArgs, "--json", "-o", output, ...(resume ? [resumeSessionId] : ["-m", request.model]), brief];
+    const args = ["exec", ...mode, "--json", "-o", output, ...(resume ? [resumeSessionId] : ["-m", request.model]), brief];
     // Validation passes its overall deadline. Standalone dispatch budgets the spawned turn after preflight.
     const timeout = deadline === undefined ? request.maxWallMs ?? DEFAULT_WALL_MS : deadline - Date.now();
     if (timeout <= 0) throw new Error("Codex cloud dispatch deadline elapsed during CLI preflight");
@@ -583,7 +582,6 @@ export async function startCodex(request, brief, { run = runCommand, stream = ru
     return { ...receipt(outcome.taskId), status: outcome.completed ? "completed" : "failed", completionConfirmed: outcome.completed,
       finishedAt: new Date().toISOString(), wallMs: Date.now() - Date.parse(startedAt),
       turnSettled: outcome.settled && !timedOut, commandExecutionObserved: outcome.commandExecutionObserved,
-      ...(outcome.observedSandbox ? { observedSandbox: outcome.observedSandbox } : {}),
       ...(finalMessage ? { finalMessage: redactSecrets(finalMessage).slice(0, 256 * 1024) } : {}),
       ...(outcome.setupFailure ? { setupFailure: outcome.setupFailure } : {}),
       ...(readiness ? { failureCode: readiness.code } : {}),
@@ -2302,7 +2300,7 @@ export async function validateCommit(request, options = {}) {
     return result;
   } catch (error) {
     if (program) recordRun(program, { kind: "test", role: "cloud", command, commit,
-      numbers: error.code === CODEX_ENV_STARTING ? "not-ready=1" : "failed=1",
+      numbers: error.code === CODEX_ENV_STARTING ? "not-ready=1" : error.code === CODEX_ENV_READ_ONLY ? "not-run=1" : "failed=1",
       findings: redactedLine(error.message), report: { error: redactedLine(error.message), code: error.code } });
     throw error;
   }
@@ -2310,6 +2308,8 @@ export async function validateCommit(request, options = {}) {
 
 const codexStillStarting = receipt => receipt.failureCode === CODEX_ENV_STARTING ||
   [receipt.finalMessage, receipt.failureDetail].some(codexEnvironmentStarting);
+const codexReadOnly = receipt => receipt?.commandExecutionObserved === false && (receipt.failureCode === CODEX_ENV_READ_ONLY ||
+  [receipt.finalMessage, receipt.failureDetail, receipt.setupFailure].some(codexEnvironmentReadOnly));
 const codexSetupFailure = receipt => receipt.setupFailure ?? cloudHostSetupFailure(receipt.finalMessage);
 
 function readCodexValidationReport(receipt, subject, digest) {
@@ -2324,7 +2324,7 @@ function readCodexValidationReport(receipt, subject, digest) {
 /** Require evidence that no requested lane ran before continuing a completed startup refusal. */
 function canRetryCodexStartup(receipt, subject, digest) {
   if (receipt.commandExecutionObserved !== false || !(receipt.turnSettled ?? receipt.completionConfirmed) ||
-      !codexStillStarting(receipt) || codexSetupFailure(receipt)) return false;
+      !codexStillStarting(receipt) || codexReadOnly(receipt) || codexSetupFailure(receipt)) return false;
   const text = receipt.finalMessage ?? "";
   if (![OUTCOMES_MARKER, ARTIFACT_MARKER, "VIBE_VALIDATION_RESULT"].some(marker => text.includes(marker))) {
     return true;
@@ -2352,18 +2352,17 @@ async function launchCodexValidation(subject, digest, { launchCodex, save, sleep
     }
     const resumeSessionId = receipt?.sessionId;
     const retain = row => {
-      const { sessionId, status, wallMs, failureCode, failureDetail, observedSandbox } = row;
+      const { sessionId, status, wallMs, failureCode, failureDetail } = row;
       attempts[attempt - 1] = { status, ...(sessionId === undefined ? {} : { sessionId }),
         ...(wallMs === undefined ? {} : { wallMs }), ...(failureCode === undefined ? {} : { failureCode }),
-        ...(failureDetail === undefined ? {} : { failureDetail }), ...(observedSandbox ? { observedSandbox } : {}) };
+        ...(failureDetail === undefined ? {} : { failureDetail }) };
       receipt = { ...row, attempts, waitedMs };
       save(receipt);
     };
     launchNotice(`Codex cloud validation attempt ${attempt}/${maxAttempts} (${waitedMs} ms waited).`);
     try {
-      // Every validation stages a private host and writes lane results, even for read-only lane commands.
       retain(await launchCodex({ ...subject, baseCommit: subject.commit, maxWallMs: remaining }, brief, { resumeSessionId, deadline,
-        sandbox: "workspace-write", recordDispatch: retain }));
+        recordDispatch: retain }));
     } catch (error) {
       // Keep a refused continuation alongside the previous task. A first invocation that never dispatched stays reusable.
       if (attempt > 1 && attempts.length < attempt) retain({ provider: "codex", status: "failed",
@@ -2400,23 +2399,26 @@ async function validateCodexCommit(request, { launchCodex = startCodex, rerun = 
     if (receipt && (receipt.requestDigest !== digest || receipt.provider !== "codex" || receipt.tree !== tree))
       throw new Error("saved Codex cloud validation receipt differs from the exact request");
     const retryableStartup = receipt && !receipt.validationReport && canRetryCodexStartup(receipt, subject, digest);
-    if (rerun && !retryableStartup) throw new Error("Codex cloud validation does not automatically retry a finished request");
+    if (rerun && !retryableStartup && !codexReadOnly(receipt)) throw new Error("Codex cloud validation does not automatically retry a finished request");
     if (receipt?.validationReport) return receipt.validationReport;
     if (!receipt || retryableStartup) {
       receipt = await launchCodexValidation(subject, digest, { launchCodex, save, sleep, now, launchNotice });
     }
-    const starting = codexStillStarting(receipt);
+    const readOnly = codexReadOnly(receipt);
     const setupFailure = codexSetupFailure(receipt);
+    const setupRefused = readOnly || setupFailure || codexStillStarting(receipt);
     const refuseSetup = () => {
       const count = receipt.attempts?.length ?? 1;
-      const problem = setupFailure ? new Error(`Codex cloud validation setup failed: ${setupFailure}`)
+      const problem = readOnly ? cloudSetupError(CODEX_ENV_READ_ONLY,
+        `The Codex cloud environment is read-only. No test ran. Use Claude cloud.${setupFailure ? `\n${setupFailure}` : ""}`)
+        : setupFailure ? new Error(`Codex cloud validation setup failed: ${setupFailure}`)
         : cloudSetupError(CODEX_ENV_STARTING, `The assigned Codex cloud environment is still starting. Environment not ready after ${count} attempt(s), ${receipt.waitedMs ?? 0} ms waited.`);
       const retryable = canRetryCodexStartup(receipt, subject, digest);
-      save({ ...receipt, ...(retryable ? { status: "not-ready" } : {}),
+      save({ ...receipt, ...(readOnly ? { status: "not-run" } : retryable ? { status: "not-ready" } : {}),
         ...(problem.code ? { failureCode: problem.code } : {}), failureDetail: problem.message });
       throw problem;
     };
-    if ((starting || setupFailure) && (!receipt.completionConfirmed ||
+    if (setupRefused && (!receipt.completionConfirmed ||
       !hasResultRecord(receipt.finalMessage ?? "", lanes.length, MACHINE_OUTCOMES))) refuseSetup();
     if (!receipt.completionConfirmed || receipt.status !== "completed")
       throw new Error(`Codex cloud validation ${receipt.status}: ${receipt.failureDetail ?? "no completed turn was recorded"}`);
@@ -2424,10 +2426,10 @@ async function validateCodexCommit(request, { launchCodex = startCodex, rerun = 
     try {
       report = readCodexValidationReport(receipt, subject, digest);
     } catch (error) {
-      if (starting || setupFailure) refuseSetup();
+      if (setupRefused) refuseSetup();
       throw new Error(`Codex cloud validation result refused: ${error.message}\n${redactedLine(receipt.finalMessage || "(empty)", true)}`);
     }
-    if ((starting || setupFailure) && report.lanes.every(lane => lane.exitCode === null)) refuseSetup();
+    if (setupRefused && report.lanes.every(lane => lane.exitCode === null)) refuseSetup();
     const validationReport = { ...report, provider: "codex", environmentId: identities.environmentId, tree,
       sessionId: receipt.sessionId, wallMs: receipt.wallMs, receipt: file,
       ...(receipt.attempts ? { attempts: receipt.attempts, waitedMs: receipt.waitedMs } : {}) };

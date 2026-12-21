@@ -1449,8 +1449,8 @@ function codexStartupClock() {
   } };
 }
 
-test("ISS-16226 Codex validation passes workspace-write on dispatch and retains it across startup retries", async t => {
-  for (const resumeAcceptsSandbox of [false, true]) {
+test("ISS-16226 Codex validation uses only Cloud arguments on launch and startup resume", async t => {
+  for (const supportsResume of [false, true]) {
     const { request } = codexValidation(t);
     const started = Date.now();
     const clock = codexStartupClock();
@@ -1459,18 +1459,14 @@ test("ISS-16226 Codex validation passes workspace-write on dispatch and retains 
     const dispatches = [];
     const launchCodex = (subject, brief, options) => startCodex(subject, brief, {
       ...options, run: (_command, args) => {
-        if (args.includes("--help")) {
-          const sandbox = !args.includes("resume") || resumeAcceptsSandbox ? "\n  -s, --sandbox <MODE>" : "";
-          return { status: 0, stdout: `  --cloud${sandbox}` };
-        }
+        if (args.includes("--help")) return { status: 0, stdout: !args.includes("resume") || supportsResume ? "  --cloud" : "  --last" };
         const output = args.indexOf("-o");
         assert.ok(output > 0);
         assert.equal(args.at(-1), brief);
         dispatches.push([...args.slice(0, output + 1), "<output>", ...args.slice(output + 2, -1)]);
         const initial = dispatches.length === 1;
         return { status: 0, stderr: "", stdout: [
-          { type: "thread.started", thread_id: initial || resumeAcceptsSandbox ? first : second },
-          { type: "turn.started", sandbox_policy: { type: "workspaceWrite" } },
+          { type: "thread.started", thread_id: initial || supportsResume ? first : second },
           { type: "item.completed", item: { type: "agent_message", text: initial
             ? "The environment is still starting. No lane outcomes are available."
             : "CLOUD_HOST_SETUP_UNAVAILABLE: test fixture" } },
@@ -1480,11 +1476,29 @@ test("ISS-16226 Codex validation passes workspace-write on dispatch and retains 
     });
     await assert.rejects(validateCommit(request, { ...clock.options, now: () => started + clock.options.now(), launchCodex }),
       /setup failed: CLOUD_HOST_SETUP_UNAVAILABLE: test fixture/);
-    const initial = ["exec", "--cloud", "--env", request.codexEnvironment, "--sandbox", "workspace-write", "--json", "-o", "<output>", "-m", request.model];
-    const retry = ["exec", "resume", "--cloud", "--sandbox", "workspace-write", "--json", "-o", "<output>", first];
-    assert.deepEqual(dispatches, [initial, resumeAcceptsSandbox ? retry : initial]);
+    const initial = ["exec", "--cloud", "--env", request.codexEnvironment, "--json", "-o", "<output>", "-m", request.model];
+    const retry = ["exec", "resume", "--cloud", "--json", "-o", "<output>", first];
+    assert.deepEqual(dispatches, [initial, supportsResume ? retry : initial]);
     assert.deepEqual(clock.pauses, [10_000]);
   }
+});
+
+test("ISS-16226 Codex read-only refusal is retained without retrying or recording a test result", async t => {
+  const { request, receipt } = codexValidation(t);
+  const clock = codexStartupClock();
+  const message = "The environment is ready, but its filesystem is restricted to read-only access. No lanes were run.";
+  const options = { ...clock.options, launchCodex: async () => ({ ...receipt(message), commandExecutionObserved: false }) };
+  const problem = { code: "CLOUD_CODEX_ENV_READ_ONLY", message: "The Codex cloud environment is read-only. No test ran. Use Claude cloud." };
+  await assert.rejects(validateCommit(request, options), problem);
+  await assert.rejects(validateCommit(request, { ...options, rerun: true }), problem);
+  assert.deepEqual(clock.pauses, []);
+  assert.equal(clock.notices.length, 1);
+  const directory = gitDir(request.worktree);
+  const [file] = readdirSync(directory).filter(name => name.startsWith("cloud-validate-"));
+  const saved = JSON.parse(readFileSync(path.join(directory, file), "utf8"));
+  assert.equal(saved.status, "not-run");
+  assert.equal(saved.failureCode, problem.code);
+  assert.equal(saved.validationReport, undefined);
 });
 
 function codexStarting(receipt, sessionId) {

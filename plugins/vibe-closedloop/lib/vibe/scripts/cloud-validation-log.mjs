@@ -3,10 +3,16 @@ import { redactSecrets } from "./cloud-redaction.mjs";
 export const HOST_BATCH_UNAVAILABLE = "CLOUD_HOST_BATCH_UNAVAILABLE";
 export const CLOUD_PERMISSION_DENIED = "CLOUD_PERMISSION_DENIED";
 export const CODEX_ENV_STARTING = "CLOUD_CODEX_ENV_STARTING";
+export const CODEX_ENV_READ_ONLY = "CLOUD_CODEX_ENV_READ_ONLY";
 
 /** Recognize the provider's setup report even when it supplies no machine outcomes. */
 export function codexEnvironmentStarting(text) {
   return /\b(?:(?:assigned|Codex cloud)\s+)*environment\s+(?:(?:is|was)\s+)?still\s+starting\b/i.test(String(text ?? ""));
+}
+
+/** Recognize both filesystem errors and the provider's plain-language refusal. */
+export function codexEnvironmentReadOnly(text) {
+  return /\bread[- ]only\s+file\s*system\b|\bfile\s*system\s+(?:(?:is|was)\s+)?(?:(?:restricted|limited)\s+to\s+)?read[- ]only\b/i.test(String(text ?? ""));
 }
 
 /** Retain the explicit setup cause before the provider's summary drops its path. */
