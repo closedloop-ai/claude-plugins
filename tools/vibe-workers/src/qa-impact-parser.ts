@@ -364,7 +364,7 @@ function qualifiedCaseUse(call: ts.CallExpression): boolean {
 }
 
 /** The title of a proof-gate case call, or undefined when the node is not one. */
-function proofCaseTitle(node: ts.Node, tree: ts.SourceFile): string | undefined {
+function proofCaseTitle(node: ts.Node, tree: ts.SourceFile, raw = false): string | undefined {
   if (!ts.isCallExpression(node)) return undefined;
   const callee = baseCaseCallee(node.expression);
   const recognized = callee && (ts.isIdentifier(callee) ? CASE_FUNCTIONS.has(callee.text)
@@ -373,37 +373,40 @@ function proofCaseTitle(node: ts.Node, tree: ts.SourceFile): string | undefined 
         || callee.expression.kind === ts.SyntaxKind.SuperKeyword)
       && CASE_FUNCTIONS.has(callee.name.text) && qualifiedCaseUse(node));
   const argument = node.arguments[0];
-  return recognized && argument ? quotedCaseTitle(argument, tree) : undefined;
+  return recognized && argument ? quotedCaseTitle(argument, tree, raw) : undefined;
 }
 
 /** A concatenated title keeps its leading quoted text, as in earlier proof receipts. */
-function quotedCaseTitle(argument: ts.Expression, tree: ts.SourceFile): string | undefined {
+function quotedCaseTitle(argument: ts.Expression, tree: ts.SourceFile, raw: boolean): string | undefined {
   while (ts.isBinaryExpression(argument) && argument.operatorToken.kind === ts.SyntaxKind.PlusToken) {
     argument = argument.left;
   }
-  if (ts.isStringLiteralLike(argument) || ts.isTemplateExpression(argument)) return argument.getText(tree).slice(1, -1);
+  if (ts.isStringLiteralLike(argument)) return raw ? argument.getText(tree).slice(1, -1) : argument.text;
+  if (ts.isTemplateExpression(argument)) return argument.getText(tree).slice(1, -1);
 }
 
 /**
  * Locate proof-gate calls with quoted titles using one-based, inclusive Git line ranges.
  * The exclusive end offset distinguishes overlapping Git lines from nested calls.
- * Keep the title's source spelling for existing receipt lookup and refuse parser recovery.
+ * Use the runtime spelling of literal titles and refuse parser recovery.
  */
 export function proofTestCaseSpans(
   file: string,
   source: string,
-): Array<{ name: string; start: number; end: number; endOffset: number }> | null {
+): Array<{ name: string; sourceName?: string; start: number; end: number; endOffset: number }> | null {
   const tree = parsedSourceFile(file, source);
   if (!tree) return null;
-  const spans: Array<{ name: string; start: number; end: number; endOffset: number }> = [];
+  const spans: Array<{ name: string; sourceName?: string; start: number; end: number; endOffset: number }> = [];
   // Git counts LF even when JavaScript recognizes a Unicode separator or a bare CR as a new line.
   const lineNumber = (offset: number) => source.slice(0, offset).split("\n").length;
   const visit = (node: ts.Node): void => {
     const title = proofCaseTitle(node, tree);
     if (title !== undefined) {
       const header = ts.isAwaitExpression(node.parent) || ts.isVoidExpression(node.parent) ? node.parent : node;
+      const sourceName = proofCaseTitle(node, tree, true);
       spans.push({
         name: title,
+        ...(sourceName !== title ? { sourceName } : {}),
         start: lineNumber(header.getStart(tree)),
         end: lineNumber(node.end - 1),
         endOffset: node.end,

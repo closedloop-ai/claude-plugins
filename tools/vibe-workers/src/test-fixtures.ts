@@ -275,8 +275,10 @@ export function writeAgent(root: string, name: string, tools: string) {
 }
 
 export function readProof(metadata: string) {
-  return readFileSync(join(metadata, "fake-proof.jsonl"), "utf8").trim().split("\n")
-    .map((line) => JSON.parse(line) as { args: string[]; payload: { input: string; mode: string;
+  const lines = readFileSync(join(metadata, "fake-proof.jsonl"), "utf8").split("\n");
+  // The fixture appends the newline with each record. A stop can cut off only the unfinished suffix.
+  lines.pop();
+  return lines.map((line) => JSON.parse(line) as { args: string[]; payload: { input: string; mode: string;
       authority: { testAuthoringAuthorized: boolean; testRepairAuthorized: boolean } }; pid: number; launchedAgent: string | null;
       definition: Record<string, { model: string; tools: string[]; prompt: string }> });
 }

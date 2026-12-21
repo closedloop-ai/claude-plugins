@@ -9,6 +9,9 @@ import { ciSecretRedactor, declaredIdentityRedactor, redactSecrets, redactUserin
 import { e2eIdentityEnvironment, e2eIdentityKeys, missingE2eIdentity } from "./cloud-e2e-identity.mjs";
 import { dockerRequestDiagnostic, dockerStartCommand, isManagedWebLane, missingDockerDaemon } from "./cloud-validation-container.mjs";
 import { databaseIntegrationArgv } from "./cloud-database-integration.mjs";
+import { installMutationTool, mutationToolDirectory } from "./cloud-mutation-install.mjs";
+import { stagePlaywrightReporter } from "./cloud-playwright-reporter.mjs";
+export { TOOL_REPO, validTool, mutationToolDirectory } from "./cloud-mutation-install.mjs";
 export { redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
 
 const NO_INPUT = "ignore";
@@ -32,38 +35,6 @@ export const HOST_CI_SELECTION_PROTOCOL = 1;
 export const HOST_CI_RUNTIME_PROTOCOL = 1;
 export const HOST_DOCKER_BOOTSTRAP_PROTOCOL = 1;
 export const HOST_MUTATION_SETUP_PROTOCOL = 1;
-export const TOOL_REPO = "https://github.com/closedloop-ai/claude-plugins.git";
-const SAFE_TOOL_REF = /^refs\/(?:heads|tags)\/[A-Za-z0-9][A-Za-z0-9_.\/-]+$/;
-
-/** Check immutable tooling pins before passing them to Git. */
-export function validTool(tool) {
-  return /^[a-f0-9]{40}$/.test(tool?.commit ?? "") && SAFE_TOOL_REF.test(tool?.ref ?? "") &&
-    !tool.ref.includes("..") && !tool.ref.includes("//") && !tool.ref.endsWith(".lock");
-}
-
-/** Both the install and the mutation command address the tool within the lane checkout. */
-export const mutationToolDirectory = commit => `.git/vibe-mutation-tool-${commit.slice(0, 16)}`;
-
-/** Install only the pinned tooling revision in the checkout the mutation lanes will use. */
-function installMutationTool(tool, { cwd, env }, run) {
-  if (!validTool(tool)) return { exitCode: 1, diagnosis: "mutation runner setup requires a pinned tooling commit and ref" };
-  const directory = mutationToolDirectory(tool.commit);
-  const commands = [
-    ["init", "--quiet", directory],
-    ["-C", directory, "fetch", "--no-tags", TOOL_REPO, tool.ref],
-    ["-C", directory, "merge-base", "--is-ancestor", tool.commit, "FETCH_HEAD"],
-    ["-C", directory, "checkout", "--quiet", "--detach", tool.commit],
-  ];
-  let result;
-  for (const args of commands) {
-    result = run("git", args, { cwd, env });
-    if (result.exitCode !== 0) {
-      const error = result.stderrTail?.trim() || result.diagnosis || result.stdoutTail?.trim();
-      return { ...result, diagnosis: redactSecrets(`git ${args.join(" ")} (exit ${result.exitCode})${error ? ": " + error : ""}`) };
-    }
-  }
-  return result;
-}
 export const HOST_PLAYWRIGHT_REPORT_PROTOCOL = 1;
 const E2E_IDENTITY_MISSING = "CLOUD_E2E_IDENTITY_MISSING";
 const WEB_REPORT_FILES = ["playwright-results.json", "playwright-results-quarantine.json"];
@@ -1253,7 +1224,14 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
         if (environment.CLAUDE_CODE_REMOTE === "true") env.CLAUDE_CODE_REMOTE = "true";
         const options = { cwd: root, env };
         const before = streamFiles ? webReportSnapshot(root) : {};
-        const result = streamFiles ? runLane(...argv, options, streamFiles, limits(), argv[0], findTracer, false, clean) : boundedRun(...argv, options);
+        const config = !listOnly ? contract?.data?.recipes?.cloudValidation?.webPlaywrightConfig : undefined;
+        let restore;
+        try { restore = stagePlaywrightReporter(root, config); }
+        catch (error) { return skipped(lane.name, `Playwright reporter setup failed: ${redactSecrets(error.message)}`); }
+        let result;
+        try {
+          result = streamFiles ? runLane(...argv, options, streamFiles, limits(), argv[0], findTracer, false, clean) : boundedRun(...argv, options);
+        } finally { restore(); }
         const outcome = containerResult(clean ? scrubCiOutcome(result, clean) : result);
         const reports = streamFiles && outcome.exitCode !== 0 ? webReportSnapshot(root, before, streamFiles) : null;
         return { name: lane.name, ...outcome, ...(reports && Object.keys(reports).length ? { reports } : {}) };
@@ -1759,8 +1737,9 @@ if (runsAsScript(import.meta.url)) {
       mkdirSync(directory, { mode: 0o711 });
       try {
         const clone = execFile("git", ["clone", "--quiet", "--no-hardlinks", "--no-checkout", checkout, target], { cwd: checkout });
-        const checkoutHead = clone.exitCode === 0 && execFile("git", ["checkout", "--quiet", "--detach", plan.commit], { cwd: target });
-        if (!checkoutHead || checkoutHead.exitCode !== 0) throw new Error("could not materialize the exact commit for a non-root lane");
+        if (clone.exitCode !== 0) throw new Error(`CLOUD_HOST_SETUP_UNAVAILABLE: git clone exited ${clone.exitCode}: ${redactSecrets(clone.stderrTail || clone.diagnosis)}`);
+        const checkoutHead = execFile("git", ["checkout", "--quiet", "--detach", plan.commit], { cwd: target });
+        if (checkoutHead.exitCode !== 0) throw new Error(`CLOUD_HOST_SETUP_UNAVAILABLE: git checkout exited ${checkoutHead.exitCode}: ${redactSecrets(checkoutHead.stderrTail || checkoutHead.diagnosis)}`);
         chmodSync(directory, 0o711);
         if (plan.lanes.some(lane => lane.name === "pre-pr-batch")) {
           const home = path.join(directory, "home");

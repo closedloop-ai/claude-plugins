@@ -4,9 +4,9 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.204
+### vibe v1.1.208
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.204 is about 2 words shorter than v1.1.203. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.208 is about 1 words shorter than v1.1.206. The count excludes the generated edition.
 
 #### Fixed
 
@@ -14,7 +14,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.204 is abou
 - ISS-16163: Name invalid native FINAL fields, and normalize and publish receipts so interrupted captures can retry. Apply recorded read approvals using the live graph tool catalog.
 - ISS-16205: Check the writer's self-review instructions for known acceptance gaps, verified claims, existing behavior, retitled tests, and complete output sections.
 
-### vibe-closedloop-provider v1.0.32
+### vibe-closedloop-provider v1.0.33
 
 #### Fixed
 
@@ -32,6 +32,28 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.204 is abou
 
 - Record pre-push corrections in the session and ticket.
 - Keep failures that also occur on main and unreadable pull request overlaps out of pull request descriptions in the environment and verify worker instructions.
+
+### vibe v1.1.206
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.206 has the same word count as v1.1.203. The count excludes the generated edition.
+
+#### Added
+
+- Run an individual Desktop E2E mutation in the displayless cloud workflow and import the result into the lead worktree.
+- Collect finished cloud batch parts after the launcher stops. Import command runs and raw value receipts from proof worktrees.
+
+#### Fixed
+
+- Report unrun cloud lanes and retain redacted setup, publication, and Playwright failure details. Name the rejected lane in unsafe-command errors and keep the pinned reporter install command short enough for the cloud runner.
+- Apply the owning CI installs to plugin manifest tests and count attributed cloud reverts toward mutation proof. Preserve web exclusions that do not filter the declared setup case.
+- Match runtime titles containing quotes or backslashes and keep value receipts valid across unrelated edits using the shared Git inventory.
+- Stop a worker once when its turn deadline and startup watchdog fire together.
+
+### vibe-closedloop-provider v1.0.32
+
+#### Changed
+
+- Declare the web setup case and Playwright reporter configs for cloud E2E.
 
 ### vibe v1.1.203
 

@@ -814,8 +814,8 @@ test("web lanes consume the exact committed workflow's selection variables and P
     [smoke, ["env", "E2E_SMOKE_TAG=@smoke", "E2E_CHANGED_SPECS=e2e/small.spec.ts", "E2E_QUARANTINE_TAG=@quarantine", "E2E_QUARANTINE_SIGNAL_PASS=0", "e2e/run-containerized.sh"]],
     [nightly, ["env", "E2E_SHARD=2/3", "E2E_QUARANTINE_ON_GATE_FAILURE=1", "e2e/run-containerized.sh", "--no-build"]],
     [rerun, rerun.split(" ")],
-    ["pnpm e2e:containerized -- --project=web --project app --grep='@smoke|@critical' --shard=2/3",
-      ["pnpm", "e2e:containerized", "--", "--project=web", "--project", "app", "--grep=@smoke|@critical", "--shard=2/3"]],
+    ["pnpm e2e:containerized -- --project=web --project app --shard=2/3",
+      ["pnpm", "e2e:containerized", "--", "--project=web", "--project", "app", "--shard=2/3"]],
   ]) {
     assert.deepEqual(webContainerArgv(command, read, cloudRecipe), argv);
     assert.deepEqual(managedWebContainerCommand(command, read, cloudRecipe)[1].slice(3), argv);

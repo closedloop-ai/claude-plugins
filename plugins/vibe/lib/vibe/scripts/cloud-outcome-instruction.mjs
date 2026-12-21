@@ -108,7 +108,7 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
         if (pinned && requested > 1 && !batch) return { ...candidate, batch };
         const sources = hostModules(request, lanes, name => name === HOST_MODULE ? runner : source(name));
         if (!pinned && ![...sources].every(([name, bytes]) => bytes === installedSource(name))) return null;
-        return { ...candidate, batch, recoverInterrupted: supportsInterruptedOutput(runner), files: [...sources.keys()], sha256: sourceHash(sources.values()) };
+        return { ...candidate, batch, recoverInterrupted: supportsInterruptedOutput(runner), planFile: /^const HOST_PLAN_FILE = /m.test(runner), files: [...sources.keys()], sha256: sourceHash(sources.values()) };
       });
       if (verified) return verified;
     } catch (error) {
@@ -143,8 +143,8 @@ function fetchedReporter(spec, commit) {
   const sha = createHash("sha256").update(Buffer.concat(modules.map((name) => readFileSync(new URL(name, import.meta.url))))).digest("hex");
   const dir = ".git/vibe-outcomes-" + commit.slice(0, 16);
   const files = modules.join(" ");
-  const install = `(umask 077 && mkdir -p ${dir} && git fetch --no-tags ${TOOL_REPO} ${commit} && ` +
-    `for f in ${files}; do git show ${commit}:${root}/$f > ${dir}/$f || exit 1; done && test "$(cd ${dir} && cat ${files} | sha256sum | cut -c1-64)" = ${sha})`;
+  const install = `(umask 077 && mkdir -p ${dir} && git fetch --no-tags ${TOOL_REPO} ${commit} && set -- ${files} && ` +
+    `for f; do git show ${commit}:${root}/$f > ${dir}/$f || exit 1; done && test "$(cd ${dir} && cat "$@" | sha256sum | cut -c1-64)" = ${sha})`;
   const packed = Buffer.from(JSON.stringify(spec)).toString("base64url");
   return { install, reporter: "node " + dir + "/cloud-outcome-writer.mjs " + packed + ' "$d"' };
 }
@@ -189,7 +189,7 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
     install: codex && lanes.every(lane => lane.capabilityProbe) ? null : install, legacyPath,
     ...(codex ? { provider: request.provider, tree: request.tree } : {}),
     ...(batched ? { batches, batchKey: key } : {}) };
-  if (prepare) return cloudHostCommands(target, plan, [prepare], { hostSha: commit });
+  if (prepare) return cloudHostCommands(target, plan, [prepare], { hostSha: commit, planFile: host.planFile });
   const packed = packedTools(files, "vibe-validation-host", "/tmp");
   return cloudHostCommands(packed.dir + "/" + files[0], plan, [packed.install]);
 }
@@ -223,8 +223,9 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
   const commit = compact ? null : verifiedCommit === undefined ? reporterCommit(request) : verifiedCommit;
   const reporter=compact ?? (commit ? fetchedReporter(spec(), commit) : portableReporter(spec()));
   if (desktop) {
-    const plan = Buffer.from(JSON.stringify(lanes.map(({ name, command, cloudE2E, prerequisite }) =>
-      ({ name, command: cloudE2E ?? command, prerequisite,
+    const plan = Buffer.from(JSON.stringify(lanes.map(({ name, command, cloudE2E, prerequisite, desktopMutation, desktopMutationSetup }) =>
+      ({ name, command: cloudE2E ?? command, prerequisite, desktopMutation, desktopMutationSetup,
+        ...(cloudE2E && !desktopMutation && cloudRecipe.desktopPlaywrightConfig ? { playwrightConfig: cloudRecipe.desktopPlaywrightConfig } : {}),
         ...(cloudE2E && cloudRecipe.desktopPlaywrightReport ? { playwrightReport: cloudRecipe.desktopPlaywrightReport } : {}) })))).toString("base64url");
     return [
       "Install the verified reporter, then run the second command once. It runs the committed displayless workflow, records exits and publishes before ending. Keep waiting if the tool backgrounds it.",

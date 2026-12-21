@@ -108,7 +108,7 @@ function pythonStringLines(source, lineAt) {
 }
 
 /** Each case's name and its first and last line: a JS call's parentheses, or a pytest function's indented body. */
-function caseSpans(filePath, source) {
+export function caseSpans(filePath, source) {
   if (filePath.endsWith(".py")) {
     const lines = source.split("\n");
     const lineAt = lineIndex(source);
@@ -163,6 +163,18 @@ export function changedTestCases(filePath, source, changedLines, deletions = [])
   return { cases, fileLevel };
 }
 
+function caseByTitle(spans, title) {
+  const exact = spans.find(span => span.name === title);
+  if (exact) return exact;
+  const aliases = spans.filter(span => span.sourceName === title);
+  return aliases.length === 1 ? aliases[0] : undefined;
+}
+
+/** Resolve a runtime title or an unambiguous source-spelling title in a pre-upgrade receipt. */
+export function canonicalCaseTitle(file, source, title) {
+  return caseByTitle(caseSpans(file, String(source)) ?? [], title)?.name ?? null;
+}
+
 /** The titles of a test file's cases, each once; empty when the source cannot be parsed. */
 export function caseTitles(filePath, source) {
   return [...new Set((caseSpans(filePath, String(source)) ?? []).map((span) => span.name))];
@@ -173,7 +185,7 @@ export function caseText(filePath, source, name) {
   const text = String(source);
   const spans = caseSpans(filePath, text);
   if (!spans) throw new Error(unreadableTest(filePath));
-  const span = spans.find((candidate) => candidate.name === name);
+  const span = caseByTitle(spans, name);
   return span ? text.split("\n").slice(span.start - 1, span.end).join("\n") : null;
 }
 
@@ -184,8 +196,9 @@ export function caseText(filePath, source, name) {
  */
 export function caseDependencies(filePath, source, name) {
   const text = String(source);
-  if (!caseSpans(filePath, text)?.some((span) => span.name === name)) return null;
-  return filePath.endsWith(".py") ? text : proofCaseSource(filePath, text, name);
+  const canonical = canonicalCaseTitle(filePath, text, name);
+  if (canonical === null) return null;
+  return filePath.endsWith(".py") ? text : proofCaseSource(filePath, text, canonical);
 }
 
 /** Explain why a JS/TS file cannot supply case-level proof. */
@@ -196,6 +209,7 @@ export function unreadableTest(filePath) {
 // The lines a runner prints for a failed case: node's spec (✖) and TAP (not ok), vitest and jest (× ✕), pytest (FAILED).
 const FAILURE_LINES = [
   /^\s*✖ (.+?)(?: \(\d[\d.]*m?s\))?\s*$/gm,
+  /^[ \t]*✘ (?:\d+ )?(?:\[[^\n]+?\]\s+›\s+)?[^\n]*?\.(?:spec|test)\.[cm]?[jt]sx?:\d+:\d+\s+›\s+(.+?)(?:\s+@[\w-]+)*\s+\([\d.]+\s*(?:ms|s|m|h|d)\)[ \t]*$/gmu,
   /^\s*not ok \d+ - (.+?)(?:\s+#.*)?\s*$/gm,
   /^[ \t]*[×✕✗] (.+?)(?: \d+\s?ms)?[ \t]*$/gm,
   /^[ \t]*FAIL[ \t]+[^\n]+? > (.+?)[ \t]*$/gm,
@@ -203,7 +217,7 @@ const FAILURE_LINES = [
   /^FAILED \S*?::(?:[^\s:[]+::)*([^\s:[]+)/gm,
   /::([^\s:[]+)(?:\[[^\]\n]*\])? FAILED\b/gm,
 ];
-const NAME_FILTER = /(?:^|\s)(?:--test-name-pattern|--testNamePattern|-t|-k)(?:=|\s+)(?:"([^"]*)"|'([^']*)'|(\S+))/;
+const NAME_FILTER = /(?:^|\s)(?:--test-name-pattern|--testNamePattern|--grep|-g|-t|-k)(?:=|\s+)(?:"([^"]*)"|'([^']*)'|(\S+))/;
 
 const VITEST_FAILURE = /^[ \t]*FAIL[ \t]+(?:\S+\s+\([^\n]*?\)[ \t]+)?([^\n]+?\.(?:test|spec|stories)\.[cm]?[jt]sx?)[ \t]+>[ \t]+([^\r\n]+?)[ \t]*$/gm;
 const DAGGER_EXIT = /^[ \t]*Error:[ \t]+exit code:[ \t]*\d+\b/m;
@@ -218,7 +232,7 @@ export function vitestEvidence(output) {
     if (!Array.isArray(result?.testResults)) continue;
     const cases = result.testResults.flatMap(file => typeof file?.name === "string" && Array.isArray(file.assertionResults)
       ? file.assertionResults.flatMap(row => typeof row?.fullName === "string"
-        ? [{ file: file.name, name: row.fullName, status: row.status }] : []) : []);
+        ? [{ file: file.name, name: row.fullName, ...(typeof row.title === "string" ? { title: row.title } : {}), status: row.status }] : []) : []);
     return { text, wrapped, json: true, cases };
   }
   const headers = [...text.matchAll(VITEST_FAILURE)];
@@ -230,7 +244,7 @@ export function vitestEvidence(output) {
 
 /** The names of the cases a test run's output reports as failed. */
 function failedCases({ text, cases, json }) {
-  if (json) return cases.filter(row => row.status === "failed").map(row => row.name);
+  if (json) return cases.filter(row => row.status === "failed").map(row => row.title ?? row.name);
   const names = FAILURE_LINES.flatMap(pattern => [...text.matchAll(pattern)].map(match => match[1].trim()));
   return [...cases.filter(row => row.status === "failed").map(row => row.name), ...names]
     .filter(name => name !== "failing tests:");

@@ -1,3 +1,4 @@
+import { caseFailed } from "../../handoff/scripts/proof-parsers.mjs";
 import { runLaneGroup, rootSetupGitEnvironment } from "./cloud-validation-host.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
 import { isCollectedTestFile, isE2ePath } from "../../../skills/vibe/scripts/test-files.mjs";
@@ -31,7 +32,7 @@ const testFile = file => typeof file === "string" && SAFE.test(file) && path.pos
 const unsupported = problem => ({ problem });
 
 /** Resolve the pushed candidate and bound inputs before creating a hosted session. */
-export function prePrRequest(request, { tree, tracked, baseExists }) {
+export function prePrRequest(request, { tree, tracked, baseExists, ci }) {
   const batch = request.batch;
   if (!batch || typeof batch !== "object" || Array.isArray(batch) || !SHA.test(request.commit ?? "") ||
       !SHA.test(batch.tree ?? "") || tree !== batch.tree) return unsupported("Name the candidate commit and its exact Git tree.");
@@ -46,12 +47,19 @@ export function prePrRequest(request, { tree, tracked, baseExists }) {
   if (shard && (!Number.isInteger(shard.index) || !Number.isInteger(shard.total) ||
       shard.index < 0 || shard.index >= shard.total || shard.total < 2)) return unsupported("Invalid hosted shard identity.");
   if (!Array.isArray(tests) || tests.length > MAX_FILES || (!tests.length && batch.edition !== "prepare" && shard?.index !== 0) ||
-      tests.some(file => !testFile(file) || !tracked.has(file) || !batchTestRoute(file))) {
+      tests.some(file => !testFile(file) || !tracked.has(file))) {
     return unsupported("Supply supported, committed test files only, within the batch file limit.");
+  }
+  for (const file of tests) {
+    const route = batchTestRoute(file);
+    if (!route || (ci !== undefined && batchInstalls(ci, route) === null)) {
+      return unsupported(`No committed CI job could be resolved for ${file}.`);
+    }
   }
   if (!Array.isArray(reverts) || reverts.length > 40 || reverts.some(pair => !pair || !tracked.has(pair.file) ||
       !SAFE.test(pair.file) || pair.file === pair.test || !tests.includes(pair.test) ||
-      Object.keys(pair).some(key => !["file", "test"].includes(key)))) return unsupported("Each revert needs a tracked path and one selected test.");
+      (pair.case !== undefined && (typeof pair.case !== "string" || !pair.case.trim() || pair.case.length > 500)) ||
+      Object.keys(pair).some(key => !["file", "test", "case"].includes(key)))) return unsupported("Each revert needs a tracked path and one selected test.");
   return { plan: { commit: request.commit, tree, base: batch.base, tests: [...new Set(tests)].sort(), reverts, edition: batch.edition, ...(shard ? { shard } : {}) } };
 }
 
@@ -91,7 +99,7 @@ export function partitionPrePrPlan(plan) {
 }
 
 /** Use the provisioned pool concurrently and retain every member's receipt in plan order. */
-export async function runPrePrShards(plan, poolSize, execute, { timeoutMs = Infinity, now = Date.now } = {}) {
+export async function runPrePrShards(plan, poolSize, execute, { timeoutMs = Infinity, now = Date.now, collect = false } = {}) {
   const shards = partitionPrePrPlan(plan);
   const ordered = new Array(shards.length);
   const pending = shards.entries();
@@ -101,7 +109,7 @@ export async function runPrePrShards(plan, poolSize, execute, { timeoutMs = Infi
   let firstRed = null;
   const workers = Array.from({ length: Math.min(shards.length, parallel) }, async () => {
     for (const [index, shard] of pending) {
-      if (firstRed !== null || now() >= launchDeadline) {
+      if (!collect && (firstRed !== null || now() >= launchDeadline)) {
         ordered[index] = { passed: false, firstError: firstRed === null
           ? "The batch launch window expired before this shard could start."
           : `Shard ${firstRed + 1} failed before this shard was dispatched.` };
@@ -135,9 +143,14 @@ export function readPrePrReceipt(stream, plan) {
     const begin = rows.indexOf(BATCH_MARKER.start);
     if (begin < 0 || rows[begin + 2] !== BATCH_MARKER.end) return null;
     const receipt = JSON.parse(rows[begin + 1]);
+    const identity = step => JSON.stringify([step.file, step.test, step.case]);
+    const allowed = new Set(plan.reverts.map(identity));
+    const reverts = receipt.steps.filter(step => step.kind === "revert").map(identity);
     return receipt.commit === plan.commit && receipt.tree === plan.tree &&
       receipt.base.commit === plan.base.commit && receipt.base.release === plan.base.release &&
-      receipt.shard?.index === plan.shard?.index && receipt.shard?.total === plan.shard?.total ? receipt : null;
+      receipt.shard?.index === plan.shard?.index && receipt.shard?.total === plan.shard?.total &&
+      new Set(reverts).size === reverts.length && reverts.every(key => allowed.has(key)) &&
+      receipt.steps.filter(step => step.kind === "test").every(step => plan.tests.includes(step.file)) ? receipt : null;
   } catch { return null; }
 }
 
@@ -147,6 +160,9 @@ export function batchTestRoute(file) {
   const tool = /^tools\/([^/]+)\//.exec(file)?.[1];
   if (tool === "vibe-bench" || /^tools\/(?:shared|vibe-release-smoke)\//.test(file)) {
     return { key: "benchmark", job: "vibe-eval-t0", directory: "tools/vibe-bench" };
+  }
+  if (tool === "plugin-manifests") {
+    return { key: "vitest", job: "plugin-manifest-versions", directory: "tools/plugin-manifests" };
   }
   if (tool) return { key: "vitest", job: "tools-ts", tool, directory: "tools/" + tool };
   if (/^plugins\/.*\.test\.[cm]?js$/.test(file)) return { key: "node", job: "node-tests", directory: "." };
@@ -179,11 +195,15 @@ export function batchEdition(ci) {
 }
 
 /** Read the runner's counts while preserving timeout, setup and parse failures. */
-export function batchTestResult(key, result) {
+export function batchTestResult(key, result, caseName) {
   const text = result.stdoutTail ?? "";
   const stderr = result.stderrTail ?? "";
   if (result.timeoutBudgetSeconds !== undefined || result.diagnosis === "ETIMEDOUT") {
     return { outcome: "timeout", counts: {}, firstError: result.diagnosis ?? "test process timed out" };
+  }
+  const releaseFetch = (stderr + "\n" + text).match(/test-release-fetch-failed:[a-f0-9]{40}:([^\r\n]+)/);
+  if (releaseFetch) {
+    return { outcome: "unrun", firstError: redactSecrets(releaseFetch[1]).slice(0, 500) };
   }
   let counts;
   let diagnostics = text;
@@ -221,17 +241,19 @@ export function batchTestResult(key, result) {
   const first = lines[failure];
   const outcome = result.exitCode === 0 && counts.passed > 0 ? "pass"
     : counts.failed > 0 ? "fail" : "setup-error";
-  return { outcome, counts, ...(outcome !== "pass" ? { firstError: redactSecrets(first ?? result.diagnosis ??
+  const attributed = Boolean(caseName && outcome === "fail" &&
+    caseFailed([diagnostics, stderr].join("\n"), caseName, ""));
+  return { outcome, counts, ...(caseName ? { attributed } : {}), ...(outcome !== "pass" ? { firstError: redactSecrets(first ?? result.diagnosis ??
     "test process produced no result").slice(0, 500) || "test process produced no result",
     ...(failure < 0 ? {} : { failureWindow: redactSecrets(lines.slice(Math.max(0, failure - 2), failure + 18).join("\n")).slice(0, 2000) }) } : {}) };
 }
 
 /** Reverts operate on one path in the disposable checkout and always restore that path. */
-export function criterionRevert({ file, test }, base, candidate, git, execute) {
+export function criterionRevert({ file, test, case: caseName }, base, candidate, git, execute) {
   try {
     git(["restore", "--source=" + base, "--worktree", "--", file]);
-    const run = execute(test);
-    return { ...run, outcome: run.outcome === "fail" ? "expected-failure"
+    const run = execute(test, caseName);
+    return { ...run, outcome: run.outcome === "fail" && (!caseName || run.attributed) ? "expected-failure"
       : run.outcome === "pass" ? "unexpected-pass" : run.outcome };
   } finally {
     git(["restore", "--source=" + candidate, "--worktree", "--", file]);
@@ -239,12 +261,14 @@ export function criterionRevert({ file, test }, base, candidate, git, execute) {
 }
 
 /** Run only the exact requested test file and carry any requested Vitest report to the parser. */
-export function batchTestInvocation(route, file, read, execute, reportPath) {
+export function batchTestInvocation(route, file, read, execute, reportPath, caseName) {
   const relative = path.posix.relative(route.directory, file);
-  if (route.key === "python") return execute(["uv", "run", "--no-sync", "pytest", relative], route.directory);
+  const literal = caseName?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (route.key === "python") return execute(["uv", "run", "--no-sync", "pytest",
+    caseName ? `${relative}::${caseName}` : relative], route.directory);
   if (route.key !== "vitest") {
     const strip = route.key === "benchmark" ? ["--experimental-strip-types"] : [];
-    return execute(["node", ...strip, "--test", "--test-reporter=tap", "./" + relative], route.directory);
+    return execute(["node", ...strip, "--test", "--test-reporter=tap", ...(literal ? ["--test-name-pattern", `^${literal}$`] : []), "./" + relative], route.directory);
   }
   const manifest = JSON.parse(read(route.directory + "/package.json"));
   if (!/^vitest run(?: --config [\w./-]+)?$/.test(manifest.scripts?.test ?? "")) {
@@ -262,7 +286,7 @@ export function batchTestInvocation(route, file, read, execute, reportPath) {
     return { exitCode: 78, setupFailed: true, diagnosis: "The CI runner did not collect exactly the requested file." };
   }
   const output = reportPath ? ["--outputFile=" + reportPath] : [];
-  const result = execute([binary, "run", ...config, "--reporter=json", ...output, relative], route.directory);
+  const result = execute([binary, "run", ...config, "--reporter=json", ...output, ...(literal ? ["--testNamePattern", `(?:^| )${literal}$`] : []), relative], route.directory);
   return { ...result, reportPath };
 }
 
@@ -356,10 +380,10 @@ export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
     });
     const groups = Map.groupBy(plan.tests, file => JSON.stringify(batchTestRoute(file)));
     const results = new Map();
-    const execute = (file, until) => {
+    const execute = (file, until, caseName) => {
       const route = batchTestRoute(file);
       const invoke = reportPath => batchTestResult(route.key,
-        batchTestInvocation(route, file, read, (argv, dir) => run(argv, dir, until), reportPath));
+        batchTestInvocation(route, file, read, (argv, dir) => run(argv, dir, until), reportPath, caseName), caseName);
       if (route.key !== "vitest") return invoke();
       const directory = mkdtempSync(path.join(tmpdir(), "vibe-vitest-"));
       try { return invoke(path.join(directory, "report.json")); }
@@ -377,7 +401,7 @@ export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
     }
     for (const pair of plan.reverts) record({ kind: "revert", ...pair }, () => results.get(pair.test) !== "pass"
       ? { outcome: "unrun", firstError: "test must pass on the candidate before reverting its file" }
-      : criterionRevert(pair, plan.base.commit, plan.commit, git, file => execute(file, deadline)));
+      : criterionRevert(pair, plan.base.commit, plan.commit, git, (file, name) => execute(file, deadline, name)));
     if ((!plan.shard || plan.shard.index === 0) && (plan.edition !== "prepare" || plan.tests.length)) record({ kind: "instruction-words" }, () => {
       const report = run(["node", WORDS, "--base", plan.base.commit, "--head", plan.commit], ".");
       const match = /^added (\d+) removed (\d+) net (-?\d+)$/m.exec(report.stdoutTail ?? "");
