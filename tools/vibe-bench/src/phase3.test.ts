@@ -1909,7 +1909,7 @@ function removeKeptSandboxFixture(root: string): void {
 }
 
 type KeptSandboxMode = "reported" | "unreported" | "older" | "symlink" | "mid-line" |
-  "other-platform-name" | "link-to-outside" | "cannot-remove";
+  "other-platform-name" | "link-to-outside" | "cannot-remove" | "under-run-temp";
 
 /** A Claude eval process that keeps its sandboxes outside the TMPDIR it was given. */
 class KeptSandboxCommands extends FakeCommands {
@@ -1956,7 +1956,8 @@ class KeptSandboxCommands extends FakeCommands {
         symlinkSync(outside, join(root, "out", "escape"));
         sealKeptSandbox(root);
       } else {
-        root = mkdtempSync(join(this.parent, this.mode === "other-platform-name"
+        const parent = this.mode === "under-run-temp" ? this.passedTmpdir! : this.parent;
+        root = mkdtempSync(join(parent, this.mode === "other-platform-name"
           ? OTHER_PLATFORM_SANDBOX_PREFIX : SANDBOX_PREFIX));
         sealKeptSandbox(root);
         // A parent that refuses changes keeps even a proven sandbox in place.
@@ -2004,6 +2005,27 @@ test("ISS-14142 AC-1 AC-2 AC-3 a kept sandbox the Claude process reported outsid
     assert.deepEqual(output.claudeKeptFolders, { reported: 1, removed: 1, remaining: [] });
     assert.equal(existsSync(join(runRoot, "claude-temp")), false);
   } finally { removeKeptSandboxFixture(root); }
+});
+
+test("a sealed Claude sandbox under the run temp folder is restored before cleanup", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-run-temp-")));
+  const temp = join(root, "run", "claude-temp");
+  try {
+    const { output, commands, claude } = await runWithKeptSandboxes(root, "under-run-temp");
+    assert.equal(dirname(commands.sandboxes[0]!), temp);
+    assert.equal(claude.result?.cases.length, 1);
+    assert.deepEqual(output.claudeKeptFolders, { reported: 1, removed: 1, remaining: [] });
+    assert.equal(existsSync(temp), false);
+  } finally {
+    if (existsSync(temp)) {
+      for (const entry of readdirSync(temp)) {
+        const sandbox = join(temp, entry);
+        chmodSync(sandbox, 0o700);
+        if (existsSync(join(sandbox, "sealed"))) chmodSync(join(sandbox, "sealed"), 0o700);
+      }
+    }
+    removeKeptSandboxFixture(root);
+  }
 });
 
 test("ISS-14142 AC-1 AC-3 a sandbox the Claude process did not report is refused and left in place", async () => {
@@ -2599,7 +2621,7 @@ test("ISS-14142 AC-1 staging refuses a case manifest with two plugins lines or a
   }
 });
 
-import { cloudNightlySuite } from "./eval-cloud-coordinator.ts";
+import { cloudNightlySuite, runCloudNightlyHalf } from "./eval-cloud-coordinator.ts";
 
 test("the cloud coordinator persists each runtime outcome and resumes only the missing half", async () => {
   const root = mkdtempSync(join(tmpdir(), "vibe-cloud-dispatch-"));
@@ -2643,4 +2665,32 @@ test("the cloud coordinator persists each runtime outcome and resumes only the m
     assert.deepEqual(combined.runtimes, [...claude.runtimes, ...codex.runtimes]);
     assert.deepEqual(requests, ["claude", "codex", "codex", "codex", "codex"]);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test("cloud half preserves an incomplete result and refuses to run over it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-cloud-half-outcome-"));
+  let scratch: string | undefined;
+  try {
+    const { pluginSha, selectedCases, createdAt, wallMs } = cloudNightlyFixture;
+    const artifact = "vibe-nightly-half-fixture.json";
+    const result = finalizeLocalEval({ pluginSha, selectedCases, createdAt, wallMs,
+      deterministicOnly: false, runtimes: [{ runtime: "claude", exitCode: 1,
+        invalidReason: "eval-claude-fixture-incomplete", result: null }] });
+    const input = { repo: root, runtime: "claude" as const, pluginSha, artifact, cases: selectedCases };
+    let attempts = 0;
+    const run = async (options: Parameters<typeof runLocalEvals>[0]) => {
+      attempts += 1;
+      scratch = dirname(options.runRoot);
+      return { result };
+    };
+    await assert.rejects(() => runCloudNightlyHalf(input, run),
+      /eval-cloud-half-incomplete:eval-claude-fixture-incomplete/);
+    assert.deepEqual(JSON.parse(readFileSync(join(root, artifact), "utf8")), result);
+    await assert.rejects(() => runCloudNightlyHalf(input, run), /eval-cloud-half-result-exists/);
+    assert.equal(attempts, 1);
+  } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
 });

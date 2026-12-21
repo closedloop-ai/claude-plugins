@@ -832,9 +832,15 @@ export async function runLocalEvals(options: LocalEvalOptions,
       const remaining = provenClaudeKeptRoots(claudeErrors, claudeSandboxFloorMs, sandboxOwnerUid);
       claudeKeptFolders = { reported: remaining.length, removed: 0, remaining };
     } else {
-      rmSync(claudeTemp, { recursive: true, force: true });
-      // Only folders this run's own process reported and this run can prove.
+      // Linux may put kept sandboxes under TMPDIR. Restore and remove the proven
+      // sandboxes first, while their ownership and paths can still be checked.
       claudeKeptFolders = removeClaudeKeptRoots(claudeErrors, claudeSandboxFloorMs, sandboxOwnerUid);
+      // The run-owned temp tree may also contain sealed directories that Claude
+      // did not report. Restore directory access without following symlinks.
+      if (lstatSync(claudeTemp, { throwIfNoEntry: false })?.isDirectory()) {
+        restoreOwnerAccess(claudeTemp, realpathSync(claudeTemp));
+      }
+      rmSync(claudeTemp, { recursive: true, force: true });
     }
     options.onClaudeKeptFolders?.(claudeKeptFolders);
   }

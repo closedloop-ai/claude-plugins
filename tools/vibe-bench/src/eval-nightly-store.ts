@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { linkSync, lstatSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { EVAL_BASELINE_INDEX_FILE, evalBaselineFileName, resolveEvalBaselineHistory,
@@ -64,25 +64,70 @@ export function stageNightlyStoreMigration(legacy: string, destination: string):
   }
   return [...files.keys()];
 }
+
+/** Refuse commits that touch unverified paths, including paths later deleted. */
+function verifyOutgoingHistory(git: (...args: string[]) => string, head: string,
+  remote: string | undefined, files: ReadonlySet<string>): void {
+  if (remote) {
+    try { git("merge-base", "--is-ancestor", remote, head); }
+    catch { throw new Error("eval-store-results-history-diverged"); }
+  }
+  const paths = git("log", "--format=", "--name-only", "-z", "-m", "--root", "--no-renames",
+    remote ? `${remote}..${head}` : head, "--");
+  if (paths.split("\0").some((file) => file && !files.has(file))) {
+    throw new Error("eval-store-results-history-invalid");
+  }
+}
+
 /** Put only verified baseline history and its pointer on the designated results ref. */
 export function publishNightlyStore(checkout: string, branch: string): string {
-  const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const gitArgs = ["-C", checkout, "--no-replace-objects"];
+  const git = (...args: string[]) => execFileSync("git", [...gitArgs, ...args],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).replace(/\r?\n$/, "");
   if (!/^[a-zA-Z0-9][a-zA-Z0-9/._-]+$/.test(branch) || branch === "main" || branch === "master" ||
       git("check-ref-format", "--branch", branch) !== branch || git("branch", "--show-current") !== branch ||
       realpathSync(git("rev-parse", "--show-toplevel")) !== realpathSync(checkout)) {
     throw new Error("eval-store-results-branch-invalid");
   }
   if (git("diff", "--cached", "--name-only")) throw new Error("eval-store-results-index-dirty");
-  const files = [...checkedBaselineFiles(checkout).keys()];
+  const files = new Set(checkedBaselineFiles(checkout).keys());
+  const ref = `refs/heads/${branch}`;
+  const pushUrl = git("remote", "get-url", "--push", "--all", "origin");
+  if (!pushUrl || pushUrl.includes("\n")) throw new Error("eval-store-results-remote-invalid");
+  const advertised = () => {
+    let response: string;
+    try { response = git("ls-remote", "--refs", "--", pushUrl, ref); }
+    catch { throw new Error("eval-store-results-remote-unavailable"); }
+    if (!response) return undefined;
+    const [sha] = response.split("\t");
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha ?? "") || response !== `${sha}\t${ref}`) {
+      throw new Error("eval-store-results-remote-invalid");
+    }
+    return sha;
+  };
+  const remote = advertised();
+  const current = spawnSync("git", [...gitArgs, "rev-parse", "--verify", "--quiet", "HEAD"],
+    { encoding: "utf8" });
+  if (current.status !== 0 && current.status !== 1) throw new Error("eval-store-results-head-invalid");
+  if (remote) {
+    if (current.status !== 0) throw new Error("eval-store-results-history-diverged");
+    try {
+      git("fetch", "--no-tags", "--no-write-fetch-head", "--", pushUrl, ref);
+    } catch { throw new Error("eval-store-results-remote-unavailable"); }
+  }
+  const before = current.stdout.trim();
+  if (before) verifyOutgoingHistory(git, before, remote, files);
   git("add", "--", ...files);
-  const staged = git("diff", "--cached", "--name-only");
-  if (staged) {
-    if (staged.split("\n").some((file) => !files.includes(file))) {
+  const staged = git("diff", "--cached", "--name-only", "-z").split("\0").filter(Boolean);
+  if (staged.length) {
+    if (staged.some((file) => !files.has(file))) {
       throw new Error("eval-store-results-index-dirty");
     }
     git("commit", "-m", "chore(vibe): publish nightly baseline");
   }
-  git("push", "origin", `HEAD:refs/heads/${branch}`);
-  return git("rev-parse", "HEAD");
+  const head = git("rev-parse", "HEAD");
+  if (head !== before) verifyOutgoingHistory(git, head, remote, files);
+  if (advertised() !== remote) throw new Error("eval-store-results-remote-changed");
+  git("push", "origin", `${head}:${ref}`);
+  return head;
 }

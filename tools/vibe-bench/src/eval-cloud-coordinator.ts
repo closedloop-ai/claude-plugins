@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { cloudNightlyDate, collectCloudNightlyWave, readCloudNightlyHalf,
   writeCloudNightlyResult } from "./eval-cloud-nightly.ts";
 import type { CloudNightlyHalf } from "./eval-cloud-nightly.ts";
-import type { NightlySuiteRunner } from "./eval-driver.ts";
+import { runLocalEvals } from "./eval-driver.ts";
+import type { LocalEvalOptions, NightlySuiteRunner } from "./eval-driver.ts";
+import type { LocalEvalResult } from "./eval-collector.ts";
 import type { EvalRuntime } from "./eval-policy.ts";
 import { EVAL_POLICY } from "./eval-policy.ts";
 import { runOwnedProcess } from "./owned-process.ts";
@@ -49,6 +52,26 @@ export function claudeNightlyRequest(worktree: string, branch: string, commit: s
     provider: "claude" as const, model: EVAL_POLICY.claudeModel, maxWallMs: DISPATCH_DEADLINE_MS,
     lanes: [{ name: "nightly-claude", command: cloudNightlyHalfCommand("claude", commit, path, cases) }],
     resultArtifact: { path, branch: resultBranch } };
+}
+
+/** Run one hosted runtime and write its normalized result before signaling incompleteness. */
+export async function runCloudNightlyHalf(input: { repo: string; runtime: EvalRuntime; pluginSha: string;
+  artifact: string; cases: string[] },
+run: (options: LocalEvalOptions) => Promise<{ result: LocalEvalResult }> = runLocalEvals): Promise<string> {
+  cloudNightlyHalfCommand(input.runtime, input.pluginSha, input.artifact, input.cases);
+  const destination = join(input.repo, input.artifact);
+  if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error("eval-cloud-half-result-exists");
+  const scratch = mkdtempSync(join(tmpdir(), "vibe-nightly-half-"));
+  const { result } = await run({ repo: input.repo, pluginSha: input.pluginSha,
+    runRoot: join(scratch, "run"), outputDir: join(scratch, "result"),
+    claudeExecutable: "claude", codexExecutable: "codex", uvExecutable: "uv",
+    runtimes: [input.runtime], selectedCases: input.cases.join(" ") === "--all" ? undefined : input.cases });
+  writeCloudNightlyResult(destination, result);
+  const record = result.runtimes[0];
+  if (!record?.result || record.invalidReason || (record.result.unavailable ?? 0) > 0) {
+    throw new Error(`eval-cloud-half-incomplete:${record?.invalidReason ?? "case-results-unavailable"}`);
+  }
+  return `VIBE_CLOUD_NIGHTLY_HALF ${input.runtime} ${result.wallMs}ms ${input.artifact}`;
 }
 
 /** Call only the requested provider for each runtime and retain every combined wave. */
@@ -110,7 +133,8 @@ export function cloudNightlyCommand(executable: string): Dispatch {
       cwd: request.repo, deadline: request.deadline, signal: request.signal,
     });
     if (exitCode === 124) return "timed-out";
-    if (exitCode !== 0) return "failed";
-    return readCloudNightlyHalf(request.resultPath);
+    if (exitCode === 0) return readCloudNightlyHalf(request.resultPath);
+    // The eval entrypoint writes the normalized incomplete result before exiting 1.
+    return exitCode === 1 ? readCloudNightlyHalf(request.resultPath) ?? "failed" : "failed";
   };
 }
