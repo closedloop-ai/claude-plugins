@@ -542,11 +542,14 @@ function requireEmptyProject(project) {
   }
 }
 
-/** Prepare external inputs before hashing source. The locked transition checks the live registration. */
-function prepareTransition(action, entry, values, orchDir, readAcceptanceSource) {
+/** Prepare source and evidence before locking. The locked transition checks the registration and file versions. */
+function prepareTransition(action, entry, values, orchDir, readAcceptance) {
   const versions = new Map();
   function rememberVersion(file) {
     if (!versions.has(file)) versions.set(file, evidenceVersion(file));
+  }
+  function verifyVersion(file, version) {
+    if (!isDeepStrictEqual(version, evidenceVersion(file))) throw new Error("helper evidence changed during verification");
   }
   const inputs = new Map();
   function readInput(file, expected) {
@@ -599,9 +602,11 @@ function prepareTransition(action, entry, values, orchDir, readAcceptanceSource)
       if (action === "stopped" && (!reportFile || !isDeepStrictEqual(readInput(reportFile).fingerprint, entry.report))) {
         throw new Error("helper final report changed after acceptance");
       }
-      const acceptedSource = action === "accepted" && entry?.managedFinal && !entry.acceptedAt
-        ? readAcceptanceSource(entry.worktree) : null;
+      const acceptance = action === "accepted" && entry?.managedFinal && !entry.acceptedAt && reportFile
+        ? readAcceptance(entry.worktree, reportFile) : null;
+      const acceptedSource = acceptance?.source;
       if (acceptedSource) {
+        versions.set(reportFile, acceptance.reportVersion);
         if (!sameSource(entry.source, acceptedSource)) {
           throw new Error(`${entry.role}: registered review source differs from the current source`);
         }
@@ -609,6 +614,7 @@ function prepareTransition(action, entry, values, orchDir, readAcceptanceSource)
       }
       const { record, report } = verifiedFinalReport(entry, reportFile, readInput, acceptedSource ? undefined : readSource,
         { stopping: action === "stopped" });
+      if (acceptance) verifyVersion(reportFile, acceptance.reportVersion);
       result = { fingerprint: record.fingerprint, report, acceptedSource };
     } else if (action === "start") {
       const reviewer = FINAL_KINDS.has(values.kind) ? prepareReviewerStart(orchDir, values, readInput, rememberVersion) : {};
@@ -629,9 +635,7 @@ function prepareTransition(action, entry, values, orchDir, readAcceptanceSource)
       if (head !== revision.head) throw new Error("helper HEAD changed during verification");
       if (readLease) result.writerLease = readLease(directory.join("\n"));
     }
-    for (const [file, version] of versions) {
-      if (!isDeepStrictEqual(version, evidenceVersion(file))) throw new Error("helper evidence changed during verification");
-    }
+    for (const [file, version] of versions) verifyVersion(file, version);
     return result;
   };
 }
@@ -745,10 +749,13 @@ async function main(argv) {
   }
   const checksSource = ["start", "final", "accepted", "stopped"].includes(action);
   const registered = checksSource ? read(orchDir)[positionals[0]] : undefined;
-  // An acceptance binds the source observed before reading evidence. A lock retry rereads evidence, not that source.
-  let acceptanceSource;
-  const readAcceptanceSource = worktree => (acceptanceSource ??= sourceIdentity(worktree));
-  const prepare = checksSource ? () => prepareTransition(action, registered, values, orchDir, readAcceptanceSource) : null;
+  // Preserve the report version seen before hashing and the source seen on acceptance entry across lock retries.
+  let acceptance;
+  const readAcceptance = (worktree, reportFile) => (acceptance ??= {
+    reportVersion: evidenceVersion(reportFile),
+    source: sourceIdentity(worktree),
+  });
+  const prepare = checksSource ? () => prepareTransition(action, registered, values, orchDir, readAcceptance) : null;
   const { releaseLedger, checkedInput } = await lockWithFreshSource(orchDir, prepare);
   try {
   const ledger = read(orchDir);
