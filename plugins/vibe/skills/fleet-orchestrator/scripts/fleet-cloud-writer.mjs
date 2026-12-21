@@ -16,22 +16,34 @@ import { requireLaunchRulings } from "../../../lib/fleet-orchestrator/scripts/ru
 import { experimentBriefProblem, prepareExperimentBrief, recordExperimentDispatch } from "../../../lib/fleet-orchestrator/scripts/experiment-brief.mjs";
 import { runCommit } from "../../../lib/fleet-orchestrator/scripts/run-ledger.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
-import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
+import { capturedJson, firstLine } from "../../../lib/vibe/scripts/captured-json.mjs";
 
 function run(relative, args, { env = process.env } = {}) {
   const result = spawnSync(process.execPath, [fileURLToPath(new URL(relative, import.meta.url)), ...args],
     { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024 });
   if (result.error) throw result.error;
-  if (result.status !== 0) throw Object.assign(new Error(`${path.basename(relative)} exited ${result.status}`), { stderr: result.stderr });
+  if (result.status !== 0) throw Object.assign(new Error(`${path.basename(relative)} exited ${result.status}`), { stderr: result.stderr, stdout: result.stdout });
   if (result.stderr) process.stderr.write(result.stderr);
   return result.stdout;
 }
 
 function launchAdvisory(dir, name, error, options = {}) {
-  const detail = error.stderr?.trim().split("\n").at(-1) || error.message;
+  const detail = cloudWriterFailureDetail(error);
   (options.advisory ?? policyAdvisory)({ code: "CLOUD_WRITER_DISPATCH", directory: dir, found: `${name}: ${detail}`,
     suggest: "correct the brief or cloud setup and retry the same command; the existing writer and recorded work are preserved" });
   return { ok: false, name, problem: detail };
+}
+
+/** Child CLIs return structured errors on stdout or plain diagnostics on stderr. */
+export function cloudWriterFailureDetail(error) {
+  for (const output of [error.stdout, error.stderr]) {
+    try {
+      const response = capturedJson(output);
+      const message = response?.error ?? response?.problem;
+      if (typeof message === "string" && message.trim()) return redactSecrets(message).trim();
+    } catch { /* Other child CLIs emit a plain diagnostic. */ }
+  }
+  return redactSecrets(error.stderr?.trim().split("\n").at(-1) || firstLine(error.stdout) || error.message);
 }
 
 /** Adapt a shared fleet launch brief to the canonical cloud writer and its private request. */

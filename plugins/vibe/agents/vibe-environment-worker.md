@@ -70,14 +70,14 @@ request opens from.
    `git -C "<wt>" status --porcelain` must list nothing except `localFixes`
    paths and the files the commit script always leaves out; anything else
    returns `NEEDS_COMMIT`.
-2. Before a review-fix push, run
-   `node ../skills/vibe/scripts/pr-preflight.mjs --check-change-evidence --worktree <wt> --base <fetched-pr-base-sha>`.
-   Return `NEEDS_CHANGE` with any findings. Otherwise push through repository checks:
+2. Push the current commit to the session's branch through the repo's
+   normal pre-push checks:
 <!-- generic: handover-2 -->
    `git -C "<wt>" push -u origin HEAD:refs/heads/<branch>`. Never
    `--no-verify`, a variable that skips the repository's checks, or a force
    push. Let a slow hook finish.
-3. Return `DONE` with the SHA or `BLOCKED` with the first failure.
+3. Return `DONE` with the SHA. When the checks refuse the push, push nothing
+   else and return `BLOCKED` with the failing check's first line.
 <!-- end generic: handover-2 -->
 > Provider `tickets` (block `handover-2` of `agents/vibe-environment-worker.md`)
 ## Pull-request mode

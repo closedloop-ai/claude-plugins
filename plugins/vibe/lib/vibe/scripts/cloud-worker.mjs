@@ -2321,11 +2321,11 @@ function readCodexValidationReport(receipt, subject, digest) {
 
 /** Require evidence that no requested lane ran before continuing a completed startup refusal. */
 function canRetryCodexStartup(receipt, subject, digest) {
-  if (!(receipt.turnSettled ?? receipt.completionConfirmed) || !codexStillStarting(receipt) || codexSetupFailure(receipt)) return false;
+  if (receipt.commandExecutionObserved !== false || !(receipt.turnSettled ?? receipt.completionConfirmed) ||
+      !codexStillStarting(receipt) || codexSetupFailure(receipt)) return false;
   const text = receipt.finalMessage ?? "";
   if (![OUTCOMES_MARKER, ARTIFACT_MARKER, "VIBE_VALIDATION_RESULT"].some(marker => text.includes(marker))) {
-    // Without machine outcomes, any shell activity could have started a lane before publishing results.
-    return receipt.commandExecutionObserved === false;
+    return true;
   }
   try {
     const report = readCodexValidationReport(receipt, subject, digest);
@@ -2383,7 +2383,6 @@ async function launchCodexValidation(subject, digest, { launchCodex, save, sleep
 async function validateCodexCommit(request, { launchCodex = startCodex, rerun = false, sleep = delay, now = Date.now,
   launchNotice = line => process.stderr.write(`${line}\n`) } = {}) {
   request = validateValidationRequest(request);
-  if (rerun) throw new Error("Codex cloud validation does not automatically retry a finished request");
   const repository = verifyRepository(request.worktree, request.repository);
   const tree = git(request.worktree, ["rev-parse", `${request.commit}^{tree}`]);
   const subject = { ...request, repository, tree };
@@ -2397,8 +2396,10 @@ async function validateCodexCommit(request, { launchCodex = startCodex, rerun = 
     let receipt = existsSync(file) ? regularJson(file) : null;
     if (receipt && (receipt.requestDigest !== digest || receipt.provider !== "codex" || receipt.tree !== tree))
       throw new Error("saved Codex cloud validation receipt differs from the exact request");
+    const retryableStartup = receipt && !receipt.validationReport && canRetryCodexStartup(receipt, subject, digest);
+    if (rerun && !retryableStartup) throw new Error("Codex cloud validation does not automatically retry a finished request");
     if (receipt?.validationReport) return receipt.validationReport;
-    if (!receipt) {
+    if (!receipt || retryableStartup) {
       receipt = await launchCodexValidation(subject, digest, { launchCodex, save, sleep, now, launchNotice });
     }
     const starting = codexStillStarting(receipt);
@@ -2407,7 +2408,9 @@ async function validateCodexCommit(request, { launchCodex = startCodex, rerun = 
       const count = receipt.attempts?.length ?? 1;
       const problem = setupFailure ? new Error(`Codex cloud validation setup failed: ${setupFailure}`)
         : cloudSetupError(CODEX_ENV_STARTING, `The assigned Codex cloud environment is still starting. Environment not ready after ${count} attempt(s), ${receipt.waitedMs ?? 0} ms waited.`);
-      save({ ...receipt, ...(problem.code ? { failureCode: problem.code } : {}), failureDetail: problem.message });
+      const retryable = canRetryCodexStartup(receipt, subject, digest);
+      save({ ...receipt, ...(retryable ? { status: "not-ready" } : {}),
+        ...(problem.code ? { failureCode: problem.code } : {}), failureDetail: problem.message });
       throw problem;
     };
     if ((starting || setupFailure) && (!receipt.completionConfirmed ||

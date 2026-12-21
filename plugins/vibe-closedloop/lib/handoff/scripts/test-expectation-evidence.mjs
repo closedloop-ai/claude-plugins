@@ -198,7 +198,7 @@ export function recordedExpectationLines(changes, ticket, criteria, rulings) {
       intent.test(row.decision) && namesFile(row.decision, target));
     const reference = match.length === 1 && ticket ? `${ticket} ${match[0].id}`
       : rule ? `Ruling ${rule.date} "${target}"` : null;
-    return reference ? [`Test expectation source: \`${target}\` — ${reference}`] : [];
+    return reference ? [`Test expectation source: \`${target}\`: ${reference}`] : [];
   });
 }
 
@@ -306,7 +306,7 @@ export function mergeExpectationProblem(worktree, view, {
     if (!changes.length) return null;
     const citations = historicalCitations(run, read, base, view.headRefOid, options, new Set(changes.map(row => row.path)));
     const report = [recordedExpectationReport(worktree, changes, rulings), ...citations.filter(row => !row.stale)
-      .map(row => `Test expectation source: \`${row.path}:${row.line}\` — ${row.reference}`)].join("\n");
+      .map(row => `Test expectation source: \`${row.path}:${row.line}\`: ${row.reference}`)].join("\n");
     const missing = testExpectationEvidence(diff, report, options).filter(row => row.source === "unsourced");
     if (!missing.length) return null;
     const currentAssertions = new Map();
@@ -321,7 +321,7 @@ export function mergeExpectationProblem(worktree, view, {
         const span = currentAssertions.get(row.path).find(entry => entry.line <= row.line && row.line <= entry.endLine);
         if (span) stale = prior.find(entry => span.line <= entry.line && entry.line <= span.endLine);
       }
-      return stale ? `Stale citation ${stale.originalPath}:${stale.originalLine} in ${stale.originalCommit.slice(0, 10)}. Re-cite the updated assertion with Test expectation source: \`${target}\` — <current authority> in a branch commit.` : null;
+      return stale ? `Stale citation ${stale.originalPath}:${stale.originalLine} in ${stale.originalCommit.slice(0, 10)}. Re-cite the updated assertion with Test expectation source: \`${target}\`: <current authority> in a branch commit.` : null;
     }).filter(Boolean);
     return [`unsourced test-expectation changes at ${missing.map(row => row.path + ":" + row.line).join(", ")}.`,
       ...repairs, "The merge guard reads Test expectation source: lines from branch commit messages and checks the session's ticket criteria and program rulings. It does not read the PR body."].join(" ");

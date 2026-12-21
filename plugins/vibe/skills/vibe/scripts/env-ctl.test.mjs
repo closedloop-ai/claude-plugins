@@ -6,7 +6,8 @@ import { policyAdvisory, POLICY_ADVISORIES_FILE } from "../../../lib/vibe/script
 import {
   createEnvCtl, extractFailure, NO_ANALYTICS_KEY, NOT_CONFIRMED_READY, parseWorkflowInputs, runForRequest, Status, uncommittedDeliverables,
 } from "./env-ctl.mjs";
-import { makeHome } from "./test-fixtures.mjs";
+import { makeCheckout, makeHome } from "./test-fixtures.mjs";
+import { writeSessionRecord } from "../../../lib/vibe/scripts/session-record.mjs";
 
 const YAML = `name: dispatch
 on:
@@ -398,6 +399,24 @@ test("--draft opens the pull request as a draft and is never the default (ISS-13
   const made = create.openPullRequest({ worktree: "/wt", branch: "vibe/a", commit: sha, title: "ISS-1: Do it", bodyFile: "/b.md", base: "e".repeat(40), draft: true });
   assert.deepEqual(made, { status: Status.Done, created: true, url: "https://github.com/x/pull/5" });
   assert.ok(calls.some((call) => call.line.includes("pr create") && call.line.includes("--draft")));
+});
+
+test("PR creation records missing decision-table evidence without blocking the host", t => {
+  const fixture = makeHome("env-ctl-decision-table-");
+  t.after(fixture.cleanup);
+  const worktree = path.join(fixture.root, "checkout");
+  makeCheckout({ ...fixture, checkout: worktree, files: { "README.md": "# Fixture\n" } });
+  writeSessionRecord(worktree, { status: "active", slug: "fixture" });
+  const sha = "c".repeat(40);
+  const notes = advisoryFixture(t);
+  const ctl = createEnvCtl({ ...BOUND, ...prPlacementFixture(t), ...notes, run: router([
+    ["ls-remote", ok(sha)], ["pr list", ok([])], ["pr-preflight.mjs", ok({ ok: true })],
+    ["pr create", ok("https://github.com/x/pull/5\n")],
+  ]) });
+  const result = ctl.openPullRequest({ worktree, branch: "vibe/fixture", commit: sha, title: "Do it", bodyFile: "/b.md" });
+  assert.equal(result.status, Status.Done);
+  assert.match(result.prFacts.decisionTableWarnings[0], /session decision table is missing/);
+  notes.saw("PR_DECISION_TABLE");
 });
 
 test("title or body findings are recorded and the publication proceeds", (t) => {

@@ -1,41 +1,42 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { createImportResolver, importSpecifiers, SOURCE_FILE } from "../../handoff/scripts/source-imports.mjs";
+import { createImportResolver, importSpecifiers } from "../../handoff/scripts/source-imports.mjs";
 import { directoryReadReasons, fileReadDependencies, genericGuardReasons, pathReaderFiles, testPathIndex } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
 import { isCollectedTestFile } from "./test-files.mjs";
 
-const IMPORT_SOURCE = /\.(?:[cm]?[jt]sx?|css|scss|sass|less)$/i;
-
-/** Walk reverse imports once per changed source, including barrels and test helpers. */
-function addTransitiveImporters(files, changed, readMany, resolve, add) {
-  const sources = changed.filter(file => SOURCE_FILE.test(file) && !isCollectedTestFile(file));
-  if (!sources.length) return;
-  const readers = new Map();
-  const modules = files.filter(file => IMPORT_SOURCE.test(file));
-  for (let offset = 0; offset < modules.length; offset += 200) {
-    for (const [file, source] of readMany(modules.slice(offset, offset + 200))) {
-      for (const specifier of importSpecifiers(file, source, { includeRequire: true })) {
-        const target = resolve(file, specifier);
-        if (!target) continue;
-        if (!readers.has(target)) readers.set(target, new Set());
-        readers.get(target).add(file);
+/** Select direct test importers and changed tests within a fixed PR budget. */
+export function directPrTests({ files, changed, readMany, aliases, now = Date.now, timeout = 5000 }) {
+  const deadline = now() + timeout;
+  const present = new Set(files);
+  const changedPaths = new Set(changed);
+  const candidates = [...present].filter(isCollectedTestFile);
+  const selected = new Map(candidates.filter(file => changedPaths.has(file)).map(file => [file, new Set(["changed test"])]));
+  const resolve = createImportResolver(new Set([...present, ...changedPaths]), aliases && (() => aliases));
+  let warning;
+  try {
+    for (let offset = 0; changedPaths.size && offset < candidates.length; offset += 64) {
+      const remaining = deadline - now();
+      if (remaining <= 0) throw Object.assign(new Error("selection deadline"), { code: "ETIMEDOUT" });
+      for (const [file, source] of readMany(candidates.slice(offset, offset + 64), remaining)) {
+        if (now() >= deadline) throw Object.assign(new Error("selection deadline"), { code: "ETIMEDOUT" });
+        for (const specifier of importSpecifiers(file, source ?? "", { includeRequire: true })) {
+          const target = resolve(file, specifier);
+          if (!changedPaths.has(target)) continue;
+          if (!selected.has(file)) selected.set(file, new Set());
+          selected.get(file).add(`imports ${target}`);
+        }
       }
     }
+  } catch (error) {
+    warning = error.code === "ETIMEDOUT" ? `Direct test selection timed out after ${timeout} ms.`
+      : "Direct test selection could not finish reading the outgoing tests.";
   }
-  for (const source of sources) {
-    const visited = new Set([source]);
-    for (const file of visited) {
-      for (const reader of readers.get(file) ?? []) {
-        if (isCollectedTestFile(reader)) add(reader, `imports ${source}`);
-        visited.add(reader);
-      }
-    }
-  }
+  return { tests: [...selected].sort(([a], [b]) => a.localeCompare(b))
+    .map(([test, reasons]) => ({ test, reasons: [...reasons].sort() })), warning };
 }
 
 /** Pick every importer, path reader, and directory scanner of the changed files, retaining the reason for each edge. */
-export function selectTargetedTests({ files, changed, read, readMany = paths => paths.map(file => [file, read(file)]),
-  importers = {}, transitive = false, aliases }) {
+export function selectTargetedTests({ files, changed, read, importers = {}, aliases }) {
   const inventory = new Set([...files, ...changed]);
   const resolve = createImportResolver(inventory, aliases && (() => aliases));
   const changedSet = new Set(changed);
@@ -51,7 +52,6 @@ export function selectTargetedTests({ files, changed, read, readMany = paths => 
       if (isCollectedTestFile(test) && inventory.has(test)) add(test, `imports ${file}`);
     }
   }
-  if (transitive) addTransitiveImporters(files, changed, readMany, resolve, add);
   for (const test of files.filter(file => isCollectedTestFile(file))) {
     if (changedSet.has(test)) add(test, "changed test");
     const source = read(test);
@@ -70,7 +70,7 @@ export function selectTargetedTests({ files, changed, read, readMany = paths => 
 
 /** Read tracked and unignored test sources, including newly added tests in the worktree. */
 export function worktreeTargetedTests(worktree, files, changed, importers) {
-  return selectTargetedTests({ files, changed, importers, transitive: true, read: (file) => {
+  return selectTargetedTests({ files, changed, importers, read: (file) => {
     try { return readFileSync(path.join(worktree, file), "utf8"); } catch { return ""; }
   } });
 }

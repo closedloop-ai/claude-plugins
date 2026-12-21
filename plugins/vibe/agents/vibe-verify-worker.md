@@ -25,7 +25,7 @@ clear handoff by reporting only a narrative summary.
 "Read-only" here means no product source, test, or live record mutations.
 Write the private `<gitdir>/vibe-pr-evidence.json`. Use
 `pr-evidence-schema.mjs --example` for the cited owning-rule answers and
-`pre-pr-lanes.mjs select-tests` with graph results for importers and source readers.
+PR preflight records changed tests and direct importers.
 Use `pre-pr-lanes.mjs check` to read lane receipts. Send missing lanes to the
 writer, who runs, witnesses and records them.
 Save the repository-declared lane report as `<gitdir>/vibe-lane-report.txt`.

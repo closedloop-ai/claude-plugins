@@ -1312,7 +1312,8 @@ test("Codex startup retry resumes after a pause, keeps both task IDs and returns
   const launches = [];
   const report = await validateCommit(request, { ...clock.options, launchCodex: async (subject, _brief, { resumeSessionId }) => {
     launches.push({ resumeSessionId, budget: subject.maxWallMs });
-    if (launches.length === 1) return codexStarting(receipt, 'first-task');
+    if (launches.length === 1) return { ...receipt('The environment is still starting. No lane outcomes are available.'),
+      sessionId: 'first-task', commandExecutionObserved: false };
     return { ...receipt(result), sessionId: 'replacement-task' };
   } });
   assert.equal(report.passed, true);
@@ -1329,16 +1330,17 @@ test("Codex startup retry reports not ready within the attempt cap and request d
     const { request, receipt } = codexValidation(t);
     const clock = codexStartupClock();
     let launches = 0;
-    const validate = () => validateCommit({ ...request, maxWallMs: budget }, { ...clock.options,
-      launchCodex: async () => codexStarting(receipt, `task-${++launches}`) });
+    const validate = (rerun = false) => validateCommit({ ...request, maxWallMs: budget }, { ...clock.options, rerun,
+      launchCodex: async () => ({ ...receipt('Validation setup could not complete. The assigned environment is still starting.'),
+        sessionId: `task-${++launches}`, commandExecutionObserved: false }) });
     const count = pauses.length + 1;
     const waited = pauses.reduce((sum, pause) => sum + pause, 0);
     const expected = { code: 'CLOUD_CODEX_ENV_STARTING', message: new RegExp(`not ready after ${count} attempt\\(s\\), ${waited} ms waited`) };
     await assert.rejects(validate(), expected);
-    await assert.rejects(validate(), expected);
-    assert.deepEqual(clock.pauses, pauses);
-    assert.equal(launches, count);
-    assert.equal(clock.notices.length, count);
+    await assert.rejects(validate(true), expected);
+    assert.deepEqual(clock.pauses, [...pauses, ...pauses]);
+    assert.equal(launches, 2 * count);
+    assert.equal(clock.notices.length, 2 * count);
   }
 });
 
@@ -1362,6 +1364,20 @@ test("Codex startup retry leaves a different setup failure and a run with a file
     return { ...codexStarting(other.receipt, 'host-error'), setupFailure: 'CLOUD_HOST_SETUP_UNAVAILABLE: EROFS' };
   } }), /setup failed: CLOUD_HOST_SETUP_UNAVAILABLE: EROFS/);
   assert.equal(launches, 2);
+  assert.deepEqual(clock.pauses, []);
+});
+
+test("Codex does not retry a starting-environment message after a command ran", async t => {
+  const { request, receipt } = codexValidation(t);
+  const clock = codexStartupClock();
+  let launches = 0;
+  const validate = () => validateCommit(request, { ...clock.options, launchCodex: async () => {
+    launches++;
+    return { ...codexStarting(receipt, 'command-ran'), commandExecutionObserved: true };
+  } });
+  await assert.rejects(validate(), { code: 'CLOUD_CODEX_ENV_STARTING' });
+  await assert.rejects(validate(), { code: 'CLOUD_CODEX_ENV_STARTING' });
+  assert.equal(launches, 1);
   assert.deepEqual(clock.pauses, []);
 });
 

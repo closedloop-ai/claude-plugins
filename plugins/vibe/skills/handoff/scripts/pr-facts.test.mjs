@@ -23,7 +23,7 @@ import { sessionPlanEvidencePaths } from "../../vibe/scripts/session-plan.mjs";
 import { readSessionRecord, writeSessionRecord } from "../../../lib/vibe/scripts/session-record.mjs";
 import { sessionChangeLog } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { SETTLED_BY_ORCHESTRATOR } from "./settlement-test-fixture.mjs";
-import { pullRequestChangeProblems } from "../../vibe/scripts/pr-preflight.mjs";
+import { pullRequestChangeFacts } from "../../vibe/scripts/pr-preflight.mjs";
 
 // The repository the ClosedLoop provider serves, whose areas these cases name.
 const AREAS = repositoryAreas(PROVIDER_BINDING);
@@ -33,7 +33,7 @@ const { sourceIdentity, committedSourceIdentity } = await vibeCore("lib/vibe/scr
 // In-process checks resolve the session's binding through this conversation, bound like the repository they model.
 bindProviderInProcess(after);
 
-test("the PR check names missed transitive tests and requires the parent collector rule answer", t => {
+test("the PR check warns for missed direct tests and requires the parent collector rule answer", t => {
   const { root, home, cleanup } = makeHome("vibe-collector-evidence-");
   t.after(cleanup);
   const worktree = path.join(root, "checkout");
@@ -76,13 +76,15 @@ test("the PR check names missed transitive tests and requires the parent collect
       source: committedSourceIdentity(worktree, head), testSelection, repositoryInstructionReviews, repositoryRuleAnswers: answers,
       testRuns: paths.map(file => ({ path: file, command: "node --test", commit: head, status: "passed" })),
     }));
-    return pullRequestChangeProblems(worktree, base, head);
+    return pullRequestChangeFacts(worktree, base, head);
   };
-  const missed = evidence([tests[0]]);
-  for (const testFile of tests.slice(1)) assert.ok(missed.some(problem => problem.startsWith(testFile)), testFile);
-  assert.ok(missed.some(problem => problem.includes(`answer collector data revision at ${instruction}:2`)));
+  const missed = evidence([]);
+  assert.deepEqual(missed.directTestSelection.tests, [{ test: tests[0], reasons: [`imports ${scanner}`], passed: false }]);
+  assert.ok(missed.directTestSelection.warnings[0].startsWith(tests[0]));
+  assert.ok(missed.problems.every(problem => tests.every(file => !problem.startsWith(file))));
+  assert.ok(missed.problems.some(problem => problem.includes(`answer collector data revision at ${instruction}:2`)));
   const answer = { paths: [scanner], instruction, line: 2, quote, status: "done", evidence: "Revision and history changed" };
-  assert.ok(evidence(tests, [answer]).some(problem => problem.includes("answer collector data revision")));
+  assert.ok(evidence(tests, [answer]).problems.some(problem => problem.includes("answer collector data revision")));
   writeFileSync(path.join(worktree, revision), "export const DATA_REVISION = 2;\n");
   writeFileSync(path.join(worktree, history), "# History\n- Revision 2 reprocesses tool results.\n");
   head = commit();
@@ -90,7 +92,9 @@ test("the PR check names missed transitive tests and requires the parent collect
     ...reviews,
     { paths: [revision], instruction: owner, reason: "Revision increment leaves import identity and ordering intact" },
   ];
-  assert.deepEqual(evidence(tests, [{ ...answer, paths: [scanner, revision] }], additionalReviews), []);
+  const approved = evidence([], [{ ...answer, paths: [scanner, revision] }], additionalReviews);
+  assert.deepEqual(approved.problems, []);
+  assert.ok(approved.directTestSelection.warnings[0].startsWith(tests[0]));
 });
 
 test('a path-filtered pull_request workflow needs a receipt for every step of its jobs on the tested commit: a passing run, or a reasoned not-run row for a step that cannot run locally as written', () => {

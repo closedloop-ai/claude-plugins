@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
-import { fleetCloudWriter } from "./fleet-cloud-writer.mjs";
+import { cloudWriterFailureDetail, fleetCloudWriter } from "./fleet-cloud-writer.mjs";
 import { fixture as fleetFixture } from "./fleet-test-support.mjs";
 import { CODE_ONLY, fixture } from "./writer-placement-test-fixture.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 
 bindProviderInProcess(after);
+
+test("cloud launch retains refusal details from structured stdout or plain stderr", () => {
+  assert.equal(cloudWriterFailureDetail({ stdout: '{"ok":false,"error":"Worktree already exists"}', stderr: "" }), "Worktree already exists");
+  assert.equal(cloudWriterFailureDetail({ stdout: "", stderr: "starting\nprovider refused\n" }), "provider refused");
+});
 
 for (const provider of ["codex", "claude"]) {
   test(`one cloud writer command converts the same brief and board row for ${provider}`, async t => {

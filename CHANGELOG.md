@@ -6,15 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.225
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.225 is about 31 words shorter than v1.1.222. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.225 is about 45 words shorter than v1.1.222. The count excludes the generated edition.
 
 #### Fixed
 
-- Require decision-table review, selected importer tests, and evidence for applicable repository rules in the pull request path. Refresh proof before publishing review fixes.
-- Show the required evidence in fleet briefs and reviewer instructions. Revalidate test expectation citations against the current head after line shifts.
-- Retain cloud dispatch diagnostics and let repositories pin their Codex cloud environment.
+- Warn about missing decision-table evidence at pull request creation. Select direct test importers and changed tests within a deadline, and record missing results as warnings.
+- Surface applicable repository rules in handoff and revalidate test expectation citations after line shifts.
+- Retain cloud dispatch diagnostics from either output stream and let repositories pin their Codex cloud environment.
 - Use writable Git storage for Codex validation, preserve readable host plans, and report when the assigned environment is still starting.
-- Retry Codex environment startup within the original deadline when no lane ran. Preserve the saved model and environment on resume and keep each attempt in the validation receipt.
+- Retry Codex environment startup within the original deadline when no command ran. Preserve the saved model and environment on resume, and keep each attempt without treating a startup refusal as final.
 - Preserve the standalone Codex turn timeout and return identical attempt metadata when reading a cached validation receipt.
 - Verify Codex machine receipts with Git-private stream locators while preserving lane and path checks.
 - Stage the Codex scratch clone in private home storage when the assigned checkout is read-only.
@@ -24,7 +24,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.225 is abou
 #### Fixed
 
 - Surface the collector data revision rule and its required companion files before publication.
-- Require the pull request creation gate and recheck evidence before publishing review fixes.
+- Route pull request creation through the gated wrapper and verify the submitted body.
 
 ### vibe v1.1.222
 

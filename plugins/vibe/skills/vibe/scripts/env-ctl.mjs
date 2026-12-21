@@ -49,6 +49,8 @@ import { execCommand, parseJson, stdoutOf, tailLines } from "./ws3-exec.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { codeHost, isBitbucketRemote } from "../../../lib/vibe/scripts/code-host.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { decisionTableProblems } from "../../../lib/handoff/scripts/decision-table-gate.mjs";
+import { readSessionRecord } from "../../../lib/vibe/scripts/session-record.mjs";
 
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
@@ -430,6 +432,13 @@ export function createEnvCtl({
     if (remote !== commit) return { status: Status.Blocked, error: `origin/${branch} is at ${remote || "nothing"}, not the verified commit; nothing was pushed.` };
     const existing = host ? [host.findOpenPullRequest(branch, commit)].filter(Boolean) : parseJson(gh(["pr", "list", "--repo", activeRepo, "--head", branch, "--state", "open", "--json", "url,number"]).stdout, []);
     if (existing.length > 0) return { status: Status.Done, created: false, url: existing[0].url, number: existing[0].number };
+    let decisionTableWarnings = [];
+    try {
+      if (existsSync(worktree) && readSessionRecord(worktree)) decisionTableWarnings = decisionTableProblems(worktree);
+    } catch (error) {
+      decisionTableWarnings = [`Could not read decision-table evidence (${error.code ?? "read failure"}).`];
+    }
+    if (decisionTableWarnings.length) advise(worktree, "PR_DECISION_TABLE", decisionTableWarnings.join("\n"), "record missing decision-table evidence");
     const gatedBody = gatedBodyMismatch(worktree, bodyFile);
     if (gatedBody) advise(worktree, "PR_BODY_EVIDENCE", "The submitted body differs from the one checked at handoff", "verify the submitted body before publication");
     const destination = defaultBranch(worktree);
@@ -441,6 +450,10 @@ export function createEnvCtl({
       ...(base ? ["--base", base] : []), "--check-change-evidence", "--target-ref", targetRef, "--head", commit, "--target-base", target]);
     const preflightProblem = findings(worktree, checked, "PR_PREFLIGHT", "review and address the pull request preflight findings");
     if (preflightProblem) return preflightProblem;
+    const { directTestSelection, ok } = parseJson(checked.stdout, {});
+    const prFacts = { ...(decisionTableWarnings.length ? { decisionTableWarnings } : {}), ...(directTestSelection ? { directTestSelection } : {}) };
+    const facts = Object.keys(prFacts).length ? { prFacts } : {};
+    if (directTestSelection?.warnings.length && ok) process.stderr.write(checked.stderr ?? "");
     const placement = deliveryPlacementProblem({ content: parseJson(sessions(["show", "--worktree", worktree]).stdout, {}).session?.deliveryPlacement, repository: activeRepo, operation: "pull-request", chat: commandChat(env), env, worktree,
       ...(host ? { isOpenPullRequest: (_, number) => {
         try { return host.pullRequest(number).state === "OPEN"; } catch { return null; }
@@ -452,11 +465,11 @@ export function createEnvCtl({
       if (currentBranch !== branch || currentHead !== commit) {
         return { status: Status.Blocked, error: "Run publication from the verified Bitbucket source branch and commit." };
       }
-      return { status: Status.Done, created: true, url: host.openPullRequest({ title, bodyFile, source: branch, destination, expectedHead: commit, draft }) };
+      return { status: Status.Done, created: true, url: host.openPullRequest({ title, bodyFile, source: branch, destination, expectedHead: commit, draft }), ...facts };
     }
     const created = gh(["pr", "create", "--repo", activeRepo, "--head", branch, "--base", destination, "--title", title, "--body-file", bodyFile, ...(draft ? ["--draft"] : [])]);
     if (created.status !== 0) return { status: Status.Blocked, error: tailLines(created.stderr, 3) };
-    return { status: Status.Done, created: true, url: created.stdout.trim().split("\n").pop() };
+    return { status: Status.Done, created: true, url: created.stdout.trim().split("\n").pop(), ...facts };
   }
 
   function updatePullRequest({ worktree, pr, bodyFile, title }) {

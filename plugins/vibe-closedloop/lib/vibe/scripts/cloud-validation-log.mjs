@@ -6,7 +6,7 @@ export const CODEX_ENV_STARTING = "CLOUD_CODEX_ENV_STARTING";
 
 /** Recognize the provider's setup report even when it supplies no machine outcomes. */
 export function codexEnvironmentStarting(text) {
-  return /\bassigned (?:Codex cloud )?environment is still starting\b/i.test(String(text ?? ""));
+  return /\b(?:(?:assigned|Codex cloud)\s+)*environment\s+(?:(?:is|was)\s+)?still\s+starting\b/i.test(String(text ?? ""));
 }
 
 /** Retain the explicit setup cause before the provider's summary drops its path. */
