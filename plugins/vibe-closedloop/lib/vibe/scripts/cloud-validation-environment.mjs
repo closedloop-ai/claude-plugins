@@ -497,7 +497,8 @@ export function cloudHostCommands(target, plan, prepare, { managedWeb = false, h
   const invoke = codex ? 'gitdir=$(git rev-parse --absolute-git-dir) && TMPDIR="$gitdir" node' : "node";
   const toolingDirectory = path.posix.dirname(target);
   const setup = command => codex
-    ? `${command} || { status=$?; printf 'CLOUD_HOST_SETUP_UNAVAILABLE: could not stage %s (exit %s)\\n' '${toolingDirectory}' "$status" >&2; exit "$status"; }`
+    // Keep the plan writer's JSON argument on its own command so readers can recover the exact plan.
+    ? `{\n${command}\n} || { status=$?; printf 'CLOUD_HOST_SETUP_UNAVAILABLE: could not stage %s (exit %s)\\n' '${toolingDirectory}' "$status" >&2; exit "$status"; }`
     : command;
   return [
     managedWeb ? "This request uses the verified managed lane runner for containerized web E2E. Run only the supplied runner commands. Never write a lane script or run a lane by hand. If setup cannot complete, report the exact failure and mark the lanes unrun."
