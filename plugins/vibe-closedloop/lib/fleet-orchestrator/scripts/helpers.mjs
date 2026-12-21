@@ -227,6 +227,9 @@ export function verifiedFinalReport(helper, reportFile, readInput = readEvidence
   if (codeReview && (!validSourceIdentity(helper.source) || !sameSource(report.source ?? {}, helper.source))) {
     throw new Error("helper report source differs from review start");
   }
+  if (helper.managedFinal && helper.acceptedAt && !sameSource(helper.source, helper.acceptedSource ?? {})) {
+    throw new Error("managed reviewer acceptance lacks its verified launch source");
+  }
   // Transitions record the live revision for the lock even when the review describes an earlier tree.
   const needsCurrent = !stopping && !codeReview;
   const current = needsCurrent || (readSource && (!stopping || existsSync(helper.worktree)))
@@ -540,7 +543,7 @@ function requireEmptyProject(project) {
 }
 
 /** Prepare external inputs before hashing source. The locked transition checks the live registration. */
-function prepareTransition(action, entry, values, orchDir) {
+function prepareTransition(action, entry, values, orchDir, readAcceptanceSource) {
   const versions = new Map();
   function rememberVersion(file) {
     if (!versions.has(file)) versions.set(file, evidenceVersion(file));
@@ -596,8 +599,17 @@ function prepareTransition(action, entry, values, orchDir) {
       if (action === "stopped" && (!reportFile || !isDeepStrictEqual(readInput(reportFile).fingerprint, entry.report))) {
         throw new Error("helper final report changed after acceptance");
       }
-      const { record, report } = verifiedFinalReport(entry, reportFile, readInput, readSource, { stopping: action === "stopped" });
-      result = { fingerprint: record.fingerprint, report };
+      const acceptedSource = action === "accepted" && entry?.managedFinal && !entry.acceptedAt
+        ? readAcceptanceSource(entry.worktree) : null;
+      if (acceptedSource) {
+        if (!sameSource(entry.source, acceptedSource)) {
+          throw new Error(`${entry.role}: registered review source differs from the current source`);
+        }
+        revision = { worktree: entry.worktree, head: acceptedSource.head };
+      }
+      const { record, report } = verifiedFinalReport(entry, reportFile, readInput, acceptedSource ? undefined : readSource,
+        { stopping: action === "stopped" });
+      result = { fingerprint: record.fingerprint, report, acceptedSource };
     } else if (action === "start") {
       const reviewer = FINAL_KINDS.has(values.kind) ? prepareReviewerStart(orchDir, values, readInput, rememberVersion) : {};
       if (values.project && values.worktree) requireEmptyProject(values.project);
@@ -632,7 +644,7 @@ function preparationRecord(action, entry) {
 }
 
 /** After real contention, release the grant and reread all inputs within the original wait budget. */
-export async function lockWithFreshSource(orchDir, prepare) {
+async function lockWithFreshSource(orchDir, prepare) {
   if (!prepare) return { releaseLedger: await acquireLedgerLock(orchDir) };
   const processOwner = ledgerProcess();
   let waitMs = LEDGER_WAIT_MS;
@@ -733,7 +745,10 @@ async function main(argv) {
   }
   const checksSource = ["start", "final", "accepted", "stopped"].includes(action);
   const registered = checksSource ? read(orchDir)[positionals[0]] : undefined;
-  const prepare = checksSource ? () => prepareTransition(action, registered, values, orchDir) : null;
+  // An acceptance binds the source observed before reading evidence. A lock retry rereads evidence, not that source.
+  let acceptanceSource;
+  const readAcceptanceSource = worktree => (acceptanceSource ??= sourceIdentity(worktree));
+  const prepare = checksSource ? () => prepareTransition(action, registered, values, orchDir, readAcceptanceSource) : null;
   const { releaseLedger, checkedInput } = await lockWithFreshSource(orchDir, prepare);
   try {
   const ledger = read(orchDir);
@@ -914,9 +929,10 @@ async function main(argv) {
     return 0;
   } else if (action === "accepted") {
     const entry = ledger[name];
-    const { fingerprint, report } = checkedInput();
+    const { fingerprint, report, acceptedSource } = checkedInput();
     if (report.findings) recordAcceptedCritic(entry.worktree, report.source.head, fingerprint);
-    ledger[name] = { ...entry, acceptedAt: entry.acceptedAt ?? at, report: fingerprint };
+    ledger[name] = { ...entry, acceptedAt: entry.acceptedAt ?? at, report: fingerprint,
+      ...(acceptedSource ? { acceptedSource } : {}) };
     write(orchDir, ledger);
     recordHelperRun(orchDir, entry, report, "accepted");
     return 0;

@@ -11,7 +11,7 @@ import { evidenceArray, evidenceFingerprint, evidenceObject, readEvidence } from
 import { absoluteGitDir, git } from "../../vibe/scripts/session-record.mjs";
 import { committedSourceIdentity, sameSource, sourceIdentity, validSourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { premiseProblems } from "./review-premises.mjs";
-import { lockWithFreshSource, read as readHelpers, write as writeHelpers, verifiedFinalReport } from "../../fleet-orchestrator/scripts/helpers.mjs";
+import { acquireLedgerLock, read as readHelpers, write as writeHelpers, verifiedFinalReport } from "../../fleet-orchestrator/scripts/helpers.mjs";
 import { policyAdvisory } from "../../vibe/scripts/policy-advisory.mjs";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
@@ -210,19 +210,15 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
     requestId: report.completion.turnId, graphStatus: graphMissing ? "missing" : aliases.length === 0 ? "unavailable" : "used",
     graphCalls: usedGraphCalls, ...(reviewPass ? { reviewPass } : {}), findings: result.findings,
     ...(result.questions ? { questions: result.questions } : {}), ...(reviewWarnings.length ? { reviewWarnings } : {}) };
-  // Hash the source outside the ledger lock and recheck it after real contention.
-  const { releaseLedger: unlock } = await lockWithFreshSource(orchDir, helper.managedFinal ? () => {
-    if (!sameSource(helper.source, sourceIdentity(worktree))) {
-      throw new Error(`${role}: registered review source differs from the current source`);
-    }
-  } : null);
+  const unlock = await acquireLedgerLock(orchDir);
   const created = [];
   try {
     const ledger = readHelpers(orchDir);
     const current = ledger[helperName];
     if (current?.abandonedAt || current?.acceptedAt !== helper.acceptedAt ||
         current?.workerId !== helper.workerId || current?.managedFinal !== helper.managedFinal ||
-        !sameSource(current?.source ?? {}, helper.source) || !isDeepStrictEqual(current.report, helper.report)) {
+        !sameSource(current?.source ?? {}, helper.source) || !isDeepStrictEqual(current.acceptedSource, helper.acceptedSource) ||
+        !isDeepStrictEqual(current.report, helper.report)) {
       throw new Error(`${role}: accepted helper changed before native evidence publication`);
     }
     const runtimeFile = `${outFile}.runtime.json`;
