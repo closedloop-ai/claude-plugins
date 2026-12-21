@@ -225,16 +225,9 @@ test('a launcher refusal reaches the fleet watcher before anyone polls its run',
   const run = join(f.root, 'remote', 'sessions', '.fleet-orchestrator-runtime', 'slot-runs', id);
   await waitFor(() => existsSync(join(run, 'result.json')));
   assert.equal(existsSync(join(run, 'payload.json')), false);
-  // Run only fixture display tools, including on hosts that do not normally have the Linux harness.
-  const bin = join(f.root, 'bin');
-  writeFileSync(join(bin, 'dbus-run-session'), '#!/bin/sh\nshift; exec "$@"\n', { mode: 0o755 });
-  writeFileSync(join(bin, 'gnome-keyring-daemon'), '#!/bin/sh\ncat >/dev/null\n', { mode: 0o755 });
-  writeFileSync(join(bin, 'xvfb-run'), '#!/bin/sh\necho "fixture display failed" >&2; exit 73\n', { mode: 0o755 });
-  const platform = join(f.root, 'fixture-platform.cjs');
-  writeFileSync(platform, 'Object.defineProperty(process, "platform", { value: "linux" });\n');
-  const shim = join(bin, 'node');
-  writeFileSync(shim, readFileSync(shim, 'utf8').replace('#!/usr/bin/env bash\n',
-    `#!/usr/bin/env bash\nif [[ "$1" == *heavy-payload.mjs ]]; then exec ${JSON.stringify(process.execPath)} --require ${JSON.stringify(platform)} "$@"; fi\n`));
+  // Fail the Xvfb command in the display harness that fixture() placed first on the launcher's PATH.
+  const xvfb = join(f.root, 'fixture-desktop-harness', 'xvfb-run');
+  writeFileSync(xvfb, '#!/bin/sh\necho "fixture display failed" >&2; exit 73\n');
   const marker = join(f.root, 'should-stay-absent');
   const held = start(f, 'local', '--stack-ticket', 'WORK-23', 'touch', marker);
   const heldDir = join(f.orch, '.fleet-slot-runs', held);

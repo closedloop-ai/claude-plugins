@@ -11,7 +11,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.217 is abou
 #### Fixed
 
 - Preserve the submitted fleet program when a queued heavy command launches.
-- Surface detached launch and prerequisite failures in the fleet watcher with the run's owner, ticket, machine and reason.
+- Surface failures before a detached payload starts, including display setup and failed prerequisites, in the fleet watcher with the run's owner, ticket, machine and reason.
 - Report Docker VM resident memory and restart authority during memory-pressure admission.
 
 ### vibe v1.1.213
