@@ -22,6 +22,16 @@ test("only the committed tree and tracked test file identities enter a cloud pla
   assert.match(prePrRequest(request, { ...inputs, tracked: new Set() }).problem, /committed test files/);
 });
 
+test("a batch records text readers only when they are selected tests", () => {
+  const checked = sourceReaders => prePrRequest({ ...request, batch: { ...request.batch, sourceReaders } }, inputs);
+  assert.deepEqual(checked([file, file]).plan.sourceReaders, [file]);
+  assert.match(checked(["plugins/example/unselected.test.mjs"]).problem, /selected test files/);
+  const revert = { file: "plugins/example/implementation.mjs", test: file, case: "a named case" };
+  const batch = { ...request.batch, reverts: [revert] };
+  const plan = prePrRequest({ ...request, batch }, { ...inputs, tracked: new Set([file, revert.file]) }).plan;
+  assert.deepEqual(plan.reverts, [revert]);
+});
+
 test("failure records cannot be parsed as selected files", () => {
   for (const row of [`FAIL: ${file}`, { file, outcome: "fail" }, "plugins/example/*.test.mjs"]) {
     assert.match(prePrRequest({ ...request, batch: { ...request.batch, tests: [row] } }, inputs).problem, /test files/);

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { linkedVibeWorktreeFixture } from './codex-session-test-support.mjs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { parseSession } from '../../../lib/codex-fleet-monitor/scripts/liveness.mjs';
 import { launchWriter, loadState, parseCli, requireResumeSession, run, saveState } from './codex-session.mjs';
 import { launchCwd, vibeHookTrustProblem } from './writer-launch.mjs';
 import { VIBE_CORE_INSTALL } from '../../../shared/vibe-core.mjs';
@@ -57,6 +58,28 @@ test('AC-1 AC-4: new writer accepts a matching active record in a Vibe-shaped li
   assert.equal(await run(app, f.options()), 'writer turn T1 U1');
   assert.equal(app.calls[0].method, 'thread/start');
   assert.equal(existsSync(join(f.stateDir, 'writer.launch.json')), false);
+});
+
+test('fresh moves an idle Claude writer and preserves its evidence without sending its ID to Codex', async t => {
+  const f = fixture(t);
+  writeFileSync(f.recordPath, JSON.stringify(f.record));
+  const prior = { runtime: 'claude', cwd: f.worktree, threadId: 'claude-thread', model: 'fixture-model', turns: [] };
+  saveState(f.stateDir, 'writer', prior);
+  const claude = join(f.stateDir, 'writer.claude');
+  mkdirSync(claude);
+  writeFileSync(join(claude, 'runner.log'), 'previous turn');
+  const app = client();
+  const fresh = parseCli(['fresh', f.stateDir, 'writer', '--prompt-file', f.promptFile]);
+  await run(app, fresh);
+  assert.equal(loadState(f.stateDir, 'writer').threadId, 'T1');
+  assert.ok(app.calls.every(({ params }) => !JSON.stringify(params ?? {}).includes(prior.threadId)));
+  assert.ok(!app.calls[0].params.model);
+  const archive = join(f.stateDir, 'archive');
+  const [record] = readdirSync(archive).filter(name => name.endsWith('.json'));
+  assert.deepEqual(JSON.parse(readFileSync(join(archive, record), 'utf8')), prior);
+  assert.equal(readFileSync(join(archive, record.replace(/\.json$/, '.claude'), 'runner.log'), 'utf8'), 'previous turn');
+  assert.equal(existsSync(claude), false);
+  assert.deepEqual(parseSession('writer=claude-thread', f.stateDir), { label: 'writer', threadId: 'T1' });
 });
 
 test('AC-1: a durable launch journal precedes thread creation and survives a pre-save failure', async (t) => {

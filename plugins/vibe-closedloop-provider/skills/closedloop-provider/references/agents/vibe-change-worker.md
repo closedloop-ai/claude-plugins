@@ -75,9 +75,9 @@ nothing agent-written goes into public docs (`guardrails.md`, "Copy" and
 <!-- end: copy-docs -->
 
 <!-- block: lane-discovery -->
-- Use `code_tests_for_changes` on the whole diff, including unedited importers;
-  Map affected integration tests to their owning CI lanes. Empty results add
-  related tests. E2E uses lanes/behavior refs. A UI bug records each shell as `Owner test: <AGENTS.md>:
+- Use `code_tests_for_changes` on the whole diff, including unedited importers.
+  Add text readers and directory scans via `select-tests` and record `batch.sourceReaders`.
+  Map integration tests to CI lanes. Empty results add related tests. E2E uses lanes/behavior refs. A UI bug records each shell as `Owner test: <AGENTS.md>:
   test <path>` or `Owner test: <AGENTS.md>: missing tests <shell and behavior>`.
 <!-- end: lane-discovery -->
 

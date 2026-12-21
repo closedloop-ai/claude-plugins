@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { prePrRequest } from "../../../lib/vibe/scripts/cloud-pre-pr-batch.mjs";
 import { selectTargetedTests } from "./targeted-test-selection.mjs";
 
 test("replays #522 by selecting the skill-contract test when the Vibe skill changes", () => {
@@ -89,4 +94,38 @@ test("a conventional generic guard follows changed tests in its own project", ()
     { test: changed, reasons: ["changed test"] },
     { test: guard, reasons: ["test guard for changed tests in plugins/sample"] },
   ]);
+});
+
+
+test("select-tests carries the fleet source guard into batch sourceReaders", t => {
+  const worktree = mkdtempSync(join(tmpdir(), "source-readers-"));
+  t.after(() => rmSync(worktree, { recursive: true, force: true }));
+  const directory = "plugins/vibe/skills/fleet-orchestrator/scripts";
+  const changed = directory + "/fleet.sh";
+  const guard = directory + "/generic.test.mjs";
+  const original = "fixture line\n";
+  const git = (...args) => execFileSync("git", args, { cwd: worktree, encoding: "utf8" }).trim();
+  git("init", "-q");
+  mkdirSync(dirname(join(worktree, changed)), { recursive: true });
+  writeFileSync(join(worktree, changed), original);
+  writeFileSync(join(worktree, guard), readFileSync(new URL("../../fleet-orchestrator/scripts/generic.test.mjs", import.meta.url)));
+  writeFileSync(join(worktree, "unrelated.md"), original);
+  git("add", "--", ".");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  const cli = fileURLToPath(new URL("./pre-pr-lanes.mjs", import.meta.url));
+  const select = () => JSON.parse(execFileSync(process.execPath, [cli, "select-tests", "--worktree", worktree, "--base", base],
+    { encoding: "utf8" }));
+  writeFileSync(join(worktree, changed), "updated\n");
+  const selection = select();
+  assert.deepEqual(selection.tests.map(({ test }) => test), [guard]);
+  const tree = git("rev-parse", "HEAD^{tree}");
+  const { plan } = prePrRequest({ commit: "a".repeat(40), batch: {
+    tree, base: { release: "fixture", commit: base }, tests: selection.tests.map(({ test }) => test),
+    sourceReaders: selection.sourceReaders,
+  } }, { tree, tracked: new Set([guard]), baseExists: true });
+  assert.deepEqual(plan.sourceReaders, [guard]);
+  writeFileSync(join(worktree, changed), original);
+  writeFileSync(join(worktree, "unrelated.md"), "updated\n");
+  assert.deepEqual(select(), { changedFiles: ["unrelated.md"], tests: [], sourceReaders: [] });
 });
