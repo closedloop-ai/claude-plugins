@@ -1199,6 +1199,7 @@ function memoryGateFixture(t, limits = '') {
       else
         echo '123 /Applications/Docker.app/Contents/MacOS/com.docker.virtualization'
       fi
+    elif [ "$*" = '-p 123 -o rss=' ]; then echo "$TEST_RSS_KIB"
     else exec /bin/ps "$@"; fi`,
     lsof: `case "$*" in
       '-b -w -p 123 -Fn') echo 'n/disks/Docker.raw';;
@@ -1219,11 +1220,11 @@ VM_STAT`,
   const run = (where, slot, { pressure = '1', free = '53', ram = '17179869184',
     footprint = '8G', resident = '8G', compressed = '1G' } = {}) => f.run(
     [where, 'slot', slot, 'writer', f.root, 'echo', 'ran'],
-    { HOME: home, MAX_DOCKER_VM_MEMORY_PERCENT: '', REMOTE_MAX_DOCKER_VM_MEMORY_PERCENT: '',
+    { HOME: home, TEST_RSS_KIB: '25165824', MAX_DOCKER_VM_MEMORY_PERCENT: '', REMOTE_MAX_DOCKER_VM_MEMORY_PERCENT: '',
       TEST_PRESSURE: pressure, TEST_FREE: free, TEST_RAM: ram, TEST_FOOTPRINT: footprint,
       TEST_RESIDENT: resident, TEST_COMPRESSED: compressed, TEST_VM: where },
   );
-  return { run, settings, vmLimit };
+  return { run, settings, vmLimit, orch: f.orch, bin };
 }
 
 test('heavy and medium slots check the executing host memory before launch', { timeout: 60_000 }, (t) => {
@@ -1254,6 +1255,35 @@ test('heavy and medium slots check the executing host memory before launch', { t
   assert.equal(run('local', 'medium', { footprint: '12G' }).status, 0);
   assert.equal(run('remote', 'medium', { footprint: '12G' }).status, 4);
   assert.equal(readFileSync(settings, 'utf8'), vmLimit);
+});
+
+test('a memory refusal reports Docker resident memory and the executing machine restart ruling', TIMEOUT, t => {
+  const { run, orch, bin } = memoryGateFixture(t);
+  const shim = join(bin, 'node');
+  writeFileSync(shim, readFileSync(shim, 'utf8').replace('#!/usr/bin/env bash\n',
+    `#!/usr/bin/env bash\nif [[ "$1" == *docker-restart-ruling.mjs ]]; then exec ${JSON.stringify(process.execPath)} "$@"; fi\n`));
+  const ruling = join(orch, 'standing-rulings.md');
+  writeFileSync(ruling, [
+    '- Ruling (Operator, chat): "Docker cleanup on local: restart needs the operator."',
+    '<!-- scope: global; retire: manual -->',
+    '- Ruling (Operator, chat): "Docker cleanup on remote: restart allowed."',
+    '<!-- scope: global; retire: manual -->',
+  ].join('\n'));
+  for (const where of ['local', 'remote']) {
+    const held = run(where, 'heavy', { pressure: '2', footprint: '6G' });
+    assert.equal(held.status, 4, held.stderr);
+    assert.match(held.stderr, /Docker VM resident memory is 24\.00 GiB/);
+    assert.match(held.stderr, where === 'remote' ? /standing cleanup ruling allows restarting Docker/ : /restarting Docker.*needs the operator/);
+  }
+  for (const [date, expected] of [
+    ['2999-01-01T00:00:00Z', /standing cleanup ruling allows restarting Docker/],
+    ['2000-01-01T00:00:00Z', /restarting Docker.*needs the operator/],
+  ]) {
+    writeFileSync(ruling, `- Ruling (Operator, chat): "Docker cleanup on local: restart allowed."\n<!-- scope: global; retire: ${date} -->\n`);
+    const held = run('local', 'heavy', { pressure: '2' });
+    assert.equal(held.status, 4, held.stderr);
+    assert.match(held.stderr, expected);
+  }
 });
 
 test('admits the healthy host with an inflated Docker VM compressed reading', TIMEOUT, (t) => {

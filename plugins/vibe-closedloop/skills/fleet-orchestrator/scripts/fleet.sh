@@ -728,13 +728,17 @@ esac'
 slot() {
   [ $# -ge 4 ] || usage
   local name=$1 owner=$2 dir=$3 slots=1 check= typed= preflight= stack= stack_ticket= lock_option= plugin_entry= installed_entry= capture= admitted= full_corpus= expected_head= lane_recipe=
-  local detached= wait_load= exclusive= wait_args=() declared_reports=() report_json='[]'
+  local detached= after_run= slot_context= wait_load= exclusive= wait_args=() declared_reports=() report_json='[]'
   shift 3
   if [ "${1:-}" = --detach ]; then detached=1; shift; fi
   if [ "${1:-}" = --fleet-admitted ]; then admitted=1; shift; fi
   if [ "${1:-}" = --wait-load ]; then wait_load=1; shift; fi
   if [ -n "$detached$wait_load" ] && [ "$name" != heavy ]; then usage; fi
   local admission_args=("$@")
+  if [ -n "$detached" ] && [ "${1:-}" = --after-run ]; then
+    after_run=${2:-}; [ -n "$after_run" ] || usage; shift 2
+    admission_args=("$@")
+  fi
   while :; do
     case "${1:-}" in
       --full-corpus) full_corpus=1; shift ;;
@@ -776,10 +780,19 @@ slot() {
     echo "fleet: --capture uses the attached slot to record its result" >&2
     return 2
   fi
+  if [ -n "$detached" ] && { [ "$where" = local ] || [ -n "$admitted" ]; }; then
+    local program="$orch" ticket="$stack_ticket"
+    if [ "$where" = remote ]; then program=$(dirname "$REMOTE_STATE_DIR"); fi
+    if [ -z "$ticket" ] && [ -f "$orch/board.json" ]; then
+      ticket=$(jq -r --arg owner "$owner" '(.writers[$owner].tickets // []) | join(",")' "$orch/board.json" 2>/dev/null) || ticket=
+    fi
+    slot_context=$(jq -nc --arg program "$program" --arg owner "$owner" --arg ticket "${ticket:-unassigned}" \
+      --arg machine "$where" --arg after "$after_run" '{program:$program, owner:$owner, ticket:$ticket, machine:$machine, after:$after}')
+  fi
   if [ -n "$detached" ] && [ "$where" = local ]; then
     local description
     description=$(printf '%q ' "$@")
-    exec node "$here/slot-run.mjs" start "$orch/.fleet-slot-runs" --label "$owner" --describe "$dir" "$description" --reports "$report_json" bash "$0" "$orch" local slot "$name" "$owner" "$dir" --wait-load "${admission_args[@]}"
+    exec node "$here/slot-run.mjs" start "$orch/.fleet-slot-runs" --label "$owner" --context "$slot_context" --describe "$dir" "$description" --reports "$report_json" bash "$0" "$orch" local slot "$name" "$owner" "$dir" --wait-load "${admission_args[@]}"
   fi
   if [ -n "$wait_load$detached" ]; then wait_args=(--wait-seconds 1800); fi
   if [ -n "$installed_entry" ] && { [ "$installed_entry" = invalid ] || [ -n "$plugin_entry" ]; }; then
@@ -820,6 +833,7 @@ slot() {
       if [ -n "$detached" ]; then launch_flags+=(--detach); fi
       launch_flags+=(--fleet-admitted)
       if [ -n "$wait_load" ]; then launch_flags+=(--wait-load); fi
+      if [ -n "$after_run" ]; then launch_flags+=(--after-run "$after_run"); fi
       exec bash "$here/fleet-admission.sh" "$orch" "$owner" "$tree" "$admission_kind" "$lane_key" \
         bash "$0" "$orch" "$where" slot "$name" "$owner" "$dir" "${launch_flags[@]}" "${admission_args[@]}"
     fi
@@ -879,6 +893,11 @@ slot() {
   if [ "${FLEET_FORCE_HERE:-}" = 1 ] && [ -n "${FLEET_FORCE_REASON:-}" ]; then
     admission_note="force reason: ${FLEET_FORCE_REASON:-}"
   fi
+  local restart_args=() ruling="${FLEET_HOME:-$orch}/standing-rulings.md"
+  if [ -n "$check" ] && [ -f "$ruling" ] &&
+      [ "$(node "$here/docker-restart-ruling.mjs" "$ruling" "$where")" = allowed ]; then
+    restart_args=(--docker-restart-allowed)
+  fi
   if [ "$where" = local ]; then
     # A placement order, not a load reading, so FLEET_FORCE_HERE cannot lift it.
     if [ "$name" = heavy ] && [ "${LOCAL_HEAVY_BARRED:-}" = 1 ]; then
@@ -893,7 +912,7 @@ slot() {
     cd "$dir"
     if [ -n "$check" ]; then
       MAX_LOAD_PER_CORE=${MAX_LOAD_PER_CORE:-1.5} MAX_DOCKER_VM_MEMORY_PERCENT=${MAX_DOCKER_VM_MEMORY_PERCENT:-75} \
-        bash "$here/load-check.sh" ${wait_args[@]+"${wait_args[@]}"} || refusal_code=$?
+        bash "$here/load-check.sh" ${restart_args[@]+"${restart_args[@]}"} ${wait_args[@]+"${wait_args[@]}"} || refusal_code=$?
       if [ "$refusal_code" -ne 0 ]; then
         if [ -n "$cloud_route" ] && [ "$refusal_code" -eq 4 ]; then report_cloud_slot_refusal 4 "${command_args[@]}"; fi
         return "$refusal_code"
@@ -952,7 +971,7 @@ slot() {
   fi
   if [ -n "$check" ]; then
     required+=(load-check.sh)
-    gate="MAX_LOAD_PER_CORE=$(printf %q "${REMOTE_MAX_LOAD_PER_CORE:-${MAX_LOAD_PER_CORE:-1.5}}") MAX_DOCKER_VM_MEMORY_PERCENT=$(printf %q "${REMOTE_MAX_DOCKER_VM_MEMORY_PERCENT:-${MAX_DOCKER_VM_MEMORY_PERCENT:-75}}") FLEET_FORCE_HERE=$(printf %q "${FLEET_FORCE_HERE:-}") FLEET_FORCE_REASON=$(printf %q "${FLEET_FORCE_REASON:-}") $(printf '%q ' bash "$remote_scripts/load-check.sh" ${wait_args[@]+"${wait_args[@]}"})&& "
+    gate="MAX_LOAD_PER_CORE=$(printf %q "${REMOTE_MAX_LOAD_PER_CORE:-${MAX_LOAD_PER_CORE:-1.5}}") MAX_DOCKER_VM_MEMORY_PERCENT=$(printf %q "${REMOTE_MAX_DOCKER_VM_MEMORY_PERCENT:-${MAX_DOCKER_VM_MEMORY_PERCENT:-75}}") FLEET_FORCE_HERE=$(printf %q "${FLEET_FORCE_HERE:-}") FLEET_FORCE_REASON=$(printf %q "${FLEET_FORCE_REASON:-}") $(printf '%q ' bash "$remote_scripts/load-check.sh" ${restart_args[@]+"${restart_args[@]}"} ${wait_args[@]+"${wait_args[@]}"})&& "
     if [ -n "$cloud_route" ]; then gate="${gate% && } || cloud_refuse \$?; "; fi
   fi
   # A stale or partial shipment must refuse with its own code; bash's 127 reads like the command itself was missing.
@@ -1019,8 +1038,10 @@ slot() {
     local remote_admission="$remote_runtime/admission-$(printf '%s' "$orch" | shasum -a 256 | awk '{print $1}')"
     local detached_command description
     description=$(printf '%q ' "$@")
-    detached_command=$(printf '%q ' node "$remote_scripts/slot-run.mjs" start "$remote_runtime/slot-runs" --label "$owner" --describe "$dir" "$description" --reports "$report_json" \
+    detached_command=$(printf '%q ' node "$remote_scripts/slot-run.mjs" start "$remote_runtime/slot-runs" --label "$owner" --context "$slot_context" --describe "$dir" "$description" --reports "$report_json" \
       bash "$remote_scripts/fleet-admission.sh" "$remote_admission" "$owner" "$tree" "$admission_kind" "$lane_key" bash -c "$remote_line")
+    mkdir -p "$orch/.fleet-slot-runs"
+    touch "$orch/.fleet-slot-runs/remote-watch"
     run_remote "$detached_command"
     return
   fi
