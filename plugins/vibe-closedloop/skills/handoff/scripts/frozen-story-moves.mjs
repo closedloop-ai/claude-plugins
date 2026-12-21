@@ -33,9 +33,10 @@ import { STORY_FILE, storyId } from "./diff-rules.mjs";
 import { citedCriteria, currentLiveTicket, fileMentionIndex, fingerprintedReader, namesFile } from "./path-citations.mjs";
 import { visibleMarkdownLines } from "./criteria-list.mjs";
 import { escapeRegExp } from "./source-imports.mjs";
-import { isUnversionedStory, storyExportNames, storyGroupOrderPath, storybookSchemeOf, storyMetaTitle } from "./storybook-taxonomy.mjs";
+import { isUnversionedStory, storyExportNames, storybookSchemeOf, storyMetaTitle } from "./storybook-taxonomy.mjs";
 import { git, sessionLiveTicket } from "../../../lib/vibe/scripts/session-record.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { frozenLayout } from "../../vibe/scripts/area-paths.mjs";
 
 const MOVE_WORD = /\b(?:mov(?:e|ed|es|ing)|retir(?:e|ed|es|ing)|renam(?:e|ed|es|ing))\b/i;
 const STORY_WORD = /\bstor(?:y|ies)\b/i;
@@ -236,7 +237,7 @@ export function frozenStoryMoves(repo, base, record) {
     return existsSync(absolute) ? readFileSync(absolute, "utf8") : undefined;
   };
   const renames = storyRenames(repo, base, { untracked: true });
-  const order = storyGroupOrderPath();
+  const order = frozenLayout(repo).value?.storyGroupOrder;
   const scheme = storybookSchemeOf(order ? readBase(order) ?? null : null);
   return resolveFrozenStoryMoves({ entries, live: liveTicketCriteria(repo, record), scheme, readBase, readHead,
     advise: (found) => policyAdvisory({ code: "FROZEN_MOVE_UNVERIFIED", worktree: repo, found,

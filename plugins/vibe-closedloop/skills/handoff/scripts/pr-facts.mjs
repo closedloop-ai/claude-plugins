@@ -1,7 +1,6 @@
 // What a vibe pull request body must state, computed from the session diff for
-// handoff-inventory.mjs: overlap with open pull requests (shared or imported
-// files), assertion and export changes, new API refusals, ticket asks and
-// the evidence lanes, plus the body and evidence gates. No CLI of its own.
+// handoff-inventory.mjs: assertion and export changes, new API refusals and
+// ticket asks, plus the body and evidence gates. No CLI of its own.
 // The repository-specific parts (its E2E CI owners, Desktop spec folder, lane
 // report, API folders and workspace import aliases) are the bound provider's
 // `data.recipes.prEvidence`; without it a changed E2E spec cannot be left for
@@ -34,7 +33,7 @@ import { settlementSources } from "./ruling-evidence.mjs";
 import { settlementProblems } from "./rulings-check.mjs";
 import { currentPrTreeFacts, prBodyClaimProblems } from "./pr-body-claims.mjs";
 import { surfaceFixProblems } from "./surface-fix-evidence.mjs";
-import { sessionChangeLog } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
+import { overlapEvidenceProblems } from "./pr-overlap-evidence.mjs";
 import { readTemplate, templateHeadingProblems } from "./pr-template.mjs";
 import { GRAPH_CHANGE_SELECTOR, GRAPH_SELECTOR, prEvidenceShapeProblems, readTestSelection, TEST_SELECTORS, treeEquivalentCarryShapeProblems, laneReportShapeProblems } from "./pr-evidence-schema.mjs";
 import { bundleBuildEvidenceProblem, vibeWorkerBundleImpact } from "./vibe-worker-bundle-impact.mjs";
@@ -68,7 +67,6 @@ const SOURCE = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
 const SUFFIXES = ["", ".ts", ".tsx", ".js", ".mjs", "/index.ts", "/index.tsx"];
 const ASK = /[^.!?\n]*\b(?:say|state|explain|decide|justify)\b[^.!?\n]*\bin\s+the\s+(?:PR|pull request)\b[^.!?\n]*[.!?]?/gi;
 const CITATION = /(?<![\w/.-])((?:[\w@.-]+\/)*[\w@.-]+\.[A-Za-z]{1,5}):(\d+)\b/g;
-const PR_NUMBER = /#(\d{3,6})\b/g;
 export { assertionChanges, parseDiff };
 const CI_CHECK_PATH = /^(?:\.github\/(?:workflows|actions)\/|scripts\/)|(?:^|\/)(?:package\.json|turbo\.json|biome\.jsonc?)$|(?:^|\/)(?:lint|checks?|gates?)\//;
 export const GENERIC_PR_RULES = Object.freeze({ e2eOwners: null, desktopSpecs: null, laneReport: null, refusalPaths: [], workspaceAliases: [] });
@@ -409,12 +407,9 @@ export function bodyProblems(body, facts, files, prBase, template = "", runsFile
   const byPath = new Map(files.map((file) => [file.path, file]));
   const changedLine = (file, line) => file.hunks.some((hunk) => hunk.added.some((entry) => entry.line === line)
     || (hunk.newCount === 0 && (line === hunk.newStart || line === hunk.newStart + 1)));
-  const mentioned = new Set([...body.matchAll(PR_NUMBER)].map((match) => Number(match[1])));
   return [
     ...[...body.matchAll(CITATION)].flatMap(([cited, file, line]) => (byPath.has(file) && byPath.get(file).status !== "D" && changedLine(byPath.get(file), Number(line))
       ? [] : [`${cited} is not a changed line of the diff`])),
-    ...(facts.overlap === null ? ["open pull requests could not be read, so overlap is unchecked"] : facts.overlap
-      .filter((pr) => !mentioned.has(pr.number)).map((pr) => `overlap with open #${pr.number} is not stated`)),
     ...facts.assertionChanges.map((change) => (change.line ? `${change.path}:${change.line}` : change.path))
       .filter((cite) => !body.includes(cite)).map((cite) => `assertion change ${cite} is not listed`),
     ...facts.contractChanges.filter((change) => !body.includes(change.name)).map((change) => `${change.kind} export ${change.name} is not listed`),
@@ -439,12 +434,6 @@ function githubSessionRepository(worktree) {
   const repository = githubRepository(origin);
   if (!repository) throw new Error(`the worktree's origin remote (${origin ?? "none"}) is not a github.com repository, so its open pull requests cannot be listed`);
   return repository;
-}
-
-/** An open PR whose files could not be read allows no overlap conclusion, so the session change log records it. */
-export function overlapUnavailableProblems(unavailable, changeLog) {
-  return unavailable.filter(({ number, reason }) => !changeLog.includes(`Overlap unavailable: #${number} (${reason})`))
-    .map(({ number, reason }) => `record "Overlap unavailable: #${number} (${reason})" in the session change log; no overlap conclusion is possible`);
 }
 
 /** Every open PR of the session's repository with its complete file list. */
@@ -525,7 +514,7 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
       ...(runs === undefined ? {} : { prEvidenceProblems: [
         ...bindingProblems,
         ...knownMainFailureProblems(runs),
-        ...overlapUnavailableProblems(facts.overlapUnavailable, existsSync(sessionChangeLog(worktree).file) ? readFileSync(sessionChangeLog(worktree).file, "utf8") : ""),
+        ...overlapEvidenceProblems(worktree, facts, ticketText, body !== undefined),
         ...(bundleProblem ? [bundleProblem] : []),
         ...prEvidenceValidationProblems(runs, testedCommit, { worktree, files, scopeBase: base, scopeInclude: include,
           scopeAuthority: SCOPED_CORPUS_AUTHORITY,

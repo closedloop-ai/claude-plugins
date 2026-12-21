@@ -28,8 +28,7 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 const { committedFile } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { agentsTestCommand } = await vibeCore("lib/vibe/scripts/repository-commands.mjs");
 export { agentsTestCommand };
-const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
-const { exitOnProviderBroken } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { exitOnProviderBroken, repositoryRecipe } = await vibeCore("lib/vibe/scripts/provider.mjs");
 export { workflowLaneDefinitions };
 
 const JOB_KEY = /^ {2}([A-Za-z0-9_-]+):\s*$/;
@@ -90,8 +89,7 @@ export function repositoryLaneReportProblems(report, worktree, commit) {
     catch {
       // No declaration: the built-in default takes the lanes from a committed CI workflow, or the test
       // command the repository's AGENTS.md names (or the bound provider's lane report).
-      if (source.kind === "command") return defaultLaneCommands(worktree, commit).includes(source.command) ? []
-        : ["undeclared repository lane command: without vibe-handoff-paths.json it must be the test command AGENTS.md names"];
+      if (source.kind === "command") return defaultLaneCommandProblems(worktree, commit, source.command);
       // Without a declaration only the repository's sole workflow is its CI; with several, the report cannot pick one.
       const workflows = committedWorkflows(worktree, commit);
       if (workflows.length !== 1 || workflows[0] !== source.path) {
@@ -105,8 +103,7 @@ export function repositoryLaneReportProblems(report, worktree, commit) {
   if (declared !== undefined && laneSourceShapeProblems(declared).length) return ["invalid repository lane source declaration"];
   if (source.kind === "command") {
     if (declared && !isDeepStrictEqual(declared, source)) return ["lane report differs from the repository-declared lane source"];
-    return declared || defaultLaneCommands(worktree, commit).includes(source.command) ? []
-      : ["undeclared repository lane command"];
+    return declared ? [] : defaultLaneCommandProblems(worktree, commit, source.command);
   }
   if (!worktree || source.commit !== commit || !isDeepStrictEqual(declared, { kind: source.kind, path: source.path })) {
     return ["workflow lane source differs from the verified repository declaration/commit"];
@@ -181,12 +178,17 @@ if (isEntryPoint(import.meta.url)) {
   process.exitCode = main(process.argv.slice(2));
 }
 
-/** The lane commands a repository with no declaration accepts: its AGENTS.md test command and the provider's lane report. */
-function defaultLaneCommands(worktree, commit) {
+/** Verify a command against the committed AGENTS.md or the repository provider's lane report. */
+function defaultLaneCommandProblems(worktree, commit, command) {
   let agents = null;
   try { agents = worktree ? committedFile(worktree, commit, "AGENTS.md").toString("utf8") : null; } catch { agents = null; }
-  return [agentsTestCommand(agents), providerDataOr(sessionBinding(worktree ?? null), "recipes", "prEvidence", null)?.laneReport]
-    .filter((command) => typeof command === "string" && command);
+  const recipe = repositoryRecipe(worktree ?? null, "prEvidence.laneReport", {
+    commit, accepts: value => typeof value === "string" && value.trim() !== "",
+  });
+  if (command === agentsTestCommand(agents) || command === recipe.value) return [];
+  const detail = recipe.value
+    ? `The provider declares \`${recipe.value}\`.` : `${recipe.problem}. ${recipe.fix}`;
+  return [`undeclared repository lane command: use the test command AGENTS.md names or declare laneSource in vibe-handoff-paths.json. ${detail}`];
 }
 
 /** The regular workflow files `.github/workflows` holds at `commit`. */

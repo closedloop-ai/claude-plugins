@@ -1,14 +1,16 @@
 // A repository's own commands, for the steps that run them when no provider recipe names one: the test command its
 // AGENTS.md documents and the install its lockfile asks for.
 
-const AGENTS_TEST_COMMAND = /`((?:pnpm|npm|yarn|bun|npx|uv|uvx|make|just|cargo|go|pytest|python3?|bundle|mvn|gradle|\.\/[\w./-]+)\b[^`\n]*test[^`\n]*)`/;
+const AGENTS_TEST_COMMAND = /`((?:pnpm|npm|yarn|bun|npx|uv|uvx|make|just|cargo|go|pytest|python3?|bundle|mvn|gradle|\.\/[\w./-]+)\b[^`\n]*test[^`\n]*)`/g;
 
-/** The test command an AGENTS.md names: the first command code span on a line about tests, or null. */
+/** The first test command code span. Pipes between bare alternatives are shorthand, not a test command. */
 export function agentsTestCommand(text) {
   for (const line of String(text ?? "").split("\n")) {
     if (!/test/i.test(line)) continue;
-    const found = AGENTS_TEST_COMMAND.exec(line);
-    if (found) return found[1].trim();
+    for (const [, span] of line.matchAll(AGENTS_TEST_COMMAND)) {
+      const syntax = span.replace(/"(?:\\.|[^"\\])*"|'[^']*'|\\./g, "");
+      if (!/[\w.-]\|[\w.-]|(?<![|])\|\s*[\w.-]+\s*(?:\|(?!\|)|$)/.test(syntax)) return span.trim();
+    }
   }
   return null;
 }

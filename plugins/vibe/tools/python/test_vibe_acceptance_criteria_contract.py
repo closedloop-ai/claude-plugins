@@ -92,11 +92,15 @@ def test_an_unmet_criterion_is_fixed_or_reported_never_claimed() -> None:
     for required in (
         "A criterion not met yet is fixed in the same request and checked again.",
         "its result stays `not met yet` with the reason",
-        "the orchestrator's ready message says plainly, in the person's terms, that this part is not done yet",
-        "never claimed, silently dropped or turned into an engineering question for the person",
-        "no test is authored for it (`guardrails.md`, \"Tests\")",
+        "The orchestrator's ready message says plainly, in the person's terms, what remains.",
+        "Never claim or drop it, or raise it as an engineering question for the person.",
+        'Follow `guardrails.md` ("Tests") and author no test for it.',
     ):
         assert required in text, required
+
+
+def test_a_known_gap_remains_unmet_even_when_it_fails_safely() -> None:
+    assert "Record every known gap as `not met yet`, even if it fails safely." in rule()
 
 
 def test_done_without_the_block_is_incomplete() -> None:

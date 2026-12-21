@@ -172,6 +172,14 @@ test("AGENTS.md names the test command: the first command span on a line about t
   assert.equal(agentsTestCommand(undefined), null);
 });
 
+test("AGENTS.md skips pipe alternatives and retains runnable test commands", () => {
+  assert.equal(agentsTestCommand("Tests: `pnpm build|typecheck|lint|test`."), null);
+  assert.equal(agentsTestCommand("Tests: `pnpm build|test --watch`."), null);
+  assert.equal(agentsTestCommand("Tests: `pnpm build | lint | test` or `pnpm test`."), "pnpm test");
+  assert.equal(agentsTestCommand('Tests: `pnpm test --grep "map|list"`.'), 'pnpm test --grep "map|list"');
+  assert.equal(agentsTestCommand("Tests: `pnpm test | tee run.log`."), "pnpm test | tee run.log");
+});
+
 test("with no declaration a lane command is the AGENTS.md test command, and a committed workflow is a lane source", (t) => {
   const { root, home, cleanup } = makeHome("lane-default-");
   t.after(cleanup);

@@ -7,7 +7,7 @@
 
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
-const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { providerDataOr, repositoryRecipe, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 /** Paths that cannot change what an environment builds: root docs, root Markdown files and the plugin and agent folders. A change outside this list is deploy-relevant (a shared package, the lockfile and root package.json included). */
 export const NON_BUILD_PATH = /^(?:docs|\.claude|\.agents|\.context)\/|^[^/]+\.md$/;
@@ -43,6 +43,12 @@ export function sessionAreas(worktree = null) {
 /** The repository layout the bound provider's recipe names (`data.recipes.layout`), or `fallback`'s keys only. */
 export function repositoryLayout(binding = sessionBinding(null)) {
   return providerDataOr(binding, "recipes", "layout", {});
+}
+
+/** Frozen rendering gets a repository-specific layout or the exact binding problem. */
+export function frozenLayout(worktree, options) {
+  return repositoryRecipe(worktree, "layout", { ...options,
+    accepts: value => value != null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length > 0 });
 }
 
 /** The bound provider's prototype recipe (`data.recipes.prototypes`), or null without one. */

@@ -4,6 +4,12 @@ export function sessionBinding(worktree?: string | null, env?: NodeJS.ProcessEnv
 export function providerProbeProblem(binding: unknown, options?: { disconnected?: boolean }): string | null;
 /** The bound provider's `data[capability][key]`, or `fallback`. */
 export function providerDataOr<T>(binding: unknown, capability: string, key: string, fallback: T): T;
+/** Resolve recipe data from a binding or the session repository's committed opt-in. */
+export function repositoryRecipe(worktree: string | null, key: string, options?: {
+  binding?: unknown;
+  commit?: string;
+  accepts?: (value: unknown) => boolean;
+}): { value: unknown; problem?: undefined; fix?: undefined } | { value?: undefined; problem: string; fix: string };
 /** The binding, with its contract, when it is bound with `capability` and its provider is still where it was bound; else null. */
 export function boundWith(binding: unknown, capability: string): unknown;
 /** The label of connection `name` that the provider bound with `capability` declares, or null. */
