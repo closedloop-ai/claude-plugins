@@ -58,7 +58,8 @@ export function nightlyTaskSummary(exitCode: number, output: string, logPath: st
   const artifact = artifactPath(lines);
   const skipped = lines.some((line) => line.startsWith("SKIPPED "));
   const posted = lines.includes("VIBE_NIGHTLY_SLACK_POSTED") ? "yes" : "no";
-  let failure = infrastructureFailure ?? slackFailure ?? (exitCode === 0 ? null
+  // Alert delivery is reported separately from the completed evaluation.
+  let failure = infrastructureFailure ?? (exitCode === 0 ? null
     : `VIBE_NIGHTLY_INFRA_FAILURE nightly process exited with status ${exitCode}`);
   let result: NightlyTaskResult = exitCode === 0 && !failure ? (skipped ? "SKIPPED" : "RAN") : "FAILED";
   let counts = { passed: 0, failed: 0, unavailable: 0 };
@@ -70,9 +71,9 @@ export function nightlyTaskSummary(exitCode: number, output: string, logPath: st
   }
   if (failure) result = "FAILED";
   const evidence = result === "FAILED" ? lines.map(readClaudeFailureEvidence).filter((row) => row !== null) : [];
-  return { result, ...counts, posted, path: artifact ?? logPath, failure,
-    ...(infrastructureFailure && slackFailure ? { slackFailure } : {}),
-    ...(evidence.length ? { claudeFailureEvidence: evidence } : {}) };
+  return { result, ...counts, posted, path: artifact ?? logPath,
+    ...(slackFailure ? { slackFailure } : {}),
+    ...(evidence.length ? { claudeFailureEvidence: evidence } : {}), failure };
 }
 
 /** Render exactly one line for robust extraction from a scheduled-task transcript. */

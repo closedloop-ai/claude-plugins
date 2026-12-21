@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { stageFocusedClaudeEvalCases } from "./eval-driver.ts";
+import { retainClaudePlanTrace, stageClaudeEvalSuites, stageFocusedClaudeEvalCases } from "./eval-driver.ts";
 import { privateTextProblem } from "./private-artifact.ts";
 
 // Operator ruling Q-14162-4 (2026-11-14): every staged Claude case carries the
@@ -27,6 +27,51 @@ function fixture(root: string): string {
   writePlugin(plugins, "closedloop-core");
   return join(plugins, "vibe");
 }
+
+const PLAN_CASE = "pm-ticket-plan-local-path-refused";
+
+test("Claude stages the ClosedLoop plan case with the provider agent and unchanged graders", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-claude-provider-case-"));
+  try {
+    const vibeDir = fixture(root);
+    const builtDir = join(root, "plugins", "vibe-closedloop");
+    mkdirSync(join(builtDir, ".claude-plugin"), { recursive: true });
+    mkdirSync(join(builtDir, "agents"));
+    writeFileSync(join(builtDir, ".claude-plugin", "plugin.json"),
+      JSON.stringify({ name: "vibe", version: "1.0.0", dependencies: ["closedloop-core"] }));
+    writeFileSync(join(builtDir, "agents", "vibe-ticket-worker.md"), "ClosedLoop plan mode\n");
+    const prompt = '---\nplugins: ["../.."]\ntags: [pm, plan-links]\nmax_turns: 16\n---\nPlan rehearsal.\n';
+    writeCase(vibeDir, PLAN_CASE, { "prompt.md": prompt, "grader.md": "Keep the original assertion.\n" });
+    writeCase(vibeDir, "case-generic", { "prompt.md": prompt.replace("pm, plan-links", "generic") });
+    const suites = stageClaudeEvalSuites({ sha: "a".repeat(40), vibeDir, builtDir,
+      coreDir: join(root, "plugins", "closedloop-core"), agentModels: {} },
+    [PLAN_CASE, "case-generic"], join(root, "run"));
+    assert.deepEqual(suites.map(({ ids }) => ids), [["case-generic"], [PLAN_CASE]]);
+    const provider = suites[1]!.vibeDir;
+    assert.equal(readFileSync(join(provider, "agents", "vibe-ticket-worker.md"), "utf8"), "ClosedLoop plan mode\n");
+    assert.match(readFileSync(join(provider, "evals-focused", PLAN_CASE, "prompt.md"), "utf8"), /max_turns: 16/);
+    assert.equal(readFileSync(join(provider, "evals-focused", PLAN_CASE, "grader.md"), "utf8"),
+      "Keep the original assertion.\n");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the plan trace survives sandbox cleanup on macOS and Linux", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-plan-trace-"));
+  try {
+    for (const sandbox of ["e-Ab1234", "claude-eval-Ab1234"]) {
+      const temp = join(root, sandbox, "temp");
+      const out = join(root, sandbox, "evidence");
+      const trace = join(temp, sandbox, "out", "trace.jsonl");
+      mkdirSync(join(temp, sandbox, "out"), { recursive: true });
+      mkdirSync(out);
+      writeFileSync(trace, '{"type":"assistant"}\n');
+      retainClaudePlanTrace({ cases: [{ name: PLAN_CASE, arms: { with: [{ tracePath: trace }] } }] },
+        out, temp, []);
+      rmSync(temp, { recursive: true });
+      assert.equal(readFileSync(join(out, `${PLAN_CASE}.trace.jsonl`), "utf8"), '{"type":"assistant"}\n');
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test("ISS-14162 Q-14162-4 staged case.yaml and prompt.md cases carry the skill line; sources unchanged", () => {
   const root = mkdtempSync(join(tmpdir(), "vibe-eval-skill-line-"));

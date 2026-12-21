@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { claudeNativeFailure, claudeRunIncomplete, isClaudeNativeFailure } from "./eval-nightly-diagnostics.ts";
+import { claudeNativeFailure, claudeRunHitTurnLimit, claudeRunIncomplete, isClaudeNativeFailure } from "./eval-nightly-diagnostics.ts";
 
 /** One shared corpus case and its runtime-specific grading evidence. */
 export interface EvalCaseResult {
@@ -156,10 +156,17 @@ export function collectClaudeEval(raw: unknown, expectedCases: string[], expecte
     let passed = false;
     for (const value of arm) {
       const run = object(value, "eval-claude-run-invalid");
-      const incomplete = claudeRunIncomplete(run, item.name);
-      if (incomplete) throw new Error(incomplete);
+      const turnLimit = claudeRunHitTurnLimit(run, item.maxTurns);
+      if (!turnLimit) {
+        const incomplete = claudeRunIncomplete(run, item.name);
+        if (incomplete) throw new Error(incomplete);
+      }
       agentCostUsd += finite(run.costUsd, "eval-claude-agent-cost-invalid");
       judgeCostUsd += finite(run.judgeCostUsd, "eval-claude-judge-cost-invalid");
+      if (turnLimit) {
+        failed.add("turn-limit");
+        continue;
+      }
       const graders = array(run.graders, "eval-claude-graders-missing").map((grader) =>
         object(grader, "eval-claude-grader-invalid"));
       if (graders.length === 0 || graders.some((grader) => typeof grader.name !== "string" ||
