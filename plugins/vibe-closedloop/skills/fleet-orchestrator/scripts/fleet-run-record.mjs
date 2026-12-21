@@ -1,26 +1,9 @@
 import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import { prepareExperimentBrief, recordExperimentDispatch } from "../../../lib/fleet-orchestrator/scripts/experiment-brief.mjs";
-import { recordRun, runCommit, runIdentity, slotResultNumbers, updateExperimentBudget } from "../../../lib/fleet-orchestrator/scripts/run-ledger.mjs";
+import { recordRun, runCommit, runIdentity, slotResultNumbers } from "../../../lib/fleet-orchestrator/scripts/run-ledger.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 
 const [action, program, role, ...args] = process.argv.slice(2);
-
-// Budgeted measurements use this existing ledger entry point to admit a fleet command.
-if (["experiment-budget", "experiment-run", "experiment-verdict", "experiment-replan"].includes(action)) {
-  try {
-    if (action === "experiment-run" && (args[0] !== "--" || !args[1])) throw new Error("experiment-run needs -- <fleet command>");
-    await updateExperimentBudget(program, action, { slug: role, runs: Number(role), hours: Number(args[0]), reason: args[0] });
-    if (action === "experiment-run") {
-      const launched = spawnSync(args[1], args.slice(2), { stdio: "inherit" });
-      if (launched.error) throw launched.error;
-      process.exitCode = launched.status ?? 1;
-    }
-  } catch (error) {
-    process.stderr.write(`${error.message}\n`);
-    process.exitCode = 1;
-  }
-}
 try {
   if (action === "attached") {
     const [status, commit, stdout, stderr, command, reportFile] = args;

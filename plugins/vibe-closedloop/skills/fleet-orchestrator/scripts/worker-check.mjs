@@ -58,15 +58,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { slotHolders, within } from "./turn-end-check.mjs";
 import { worktreeState } from "./board-view.mjs";
 import { readBoard } from "./board.mjs";
-import { programTickets, readStatusSnapshot, startableTickets } from "./status-audit.mjs";
-import { slotCap } from "./dispatch-budget.mjs";
+import { refreshProgramQueue, trackerFixture } from "./status-audit.mjs";
+import { observeStaffing } from "./board-staffing.mjs";
 import { leadWorkerFindings, liveLeadThreads } from "./lead-worker-advisory.mjs";
 import { remoteWriterRead } from "./writer-retirement.mjs";
 import { runCleanupPass } from "./cleanup-pass.mjs";
 import { LANE_RECORDS_FILE, LANE_RUNS_DIR, laneWaste } from "../../vibe/scripts/lane-outcomes.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
-import { experimentFindings } from "../../../lib/fleet-orchestrator/scripts/run-ledger.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
@@ -274,17 +273,9 @@ function remoteState(read) {
  * `remote(row)` is the same for a remote writer, read on its host. `remoteHolders` are heavy-slot owners from that host.
  * `waiters` are observations of live heavy queue entries with spare capacity on their target.
  */
-export function workerCheckFindings({ board, state, now, intervalSeconds, cap, days, holders = [], remoteHolders = [], waiters = [], activity = worktreeActivity, tree = worktreeState, waste = worktreeLaneWaste, remote = () => null, backlog = [], heavyFree = false }) {
+export function workerCheckFindings({ board, state, now, intervalSeconds, cap, days, holders = [], remoteHolders = [], waiters = [], activity = worktreeActivity, tree = worktreeState, waste = worktreeLaneWaste, remote = () => null }) {
   const interval = intervalSeconds * 1000;
   const lines = [];
-  let idle = heavyFree || waiters.some(({ free }) => free > 0);
-  for (const question of Object.values(board.questions ?? {})) {
-    const row = board.writers[question.writer];
-    if (question.waitingOnOperator && !question.answeredAt && question.pull && isLive(row)
-      && question.pull === `${row.repo}#${row.pr}` && now - Date.parse(question.at) >= (board.parkedMinutes ?? 60) * 60_000) {
-      lines.push(`PARKED-PR ${question.pull}: ${question.text.replace(/\s+/g, " ")}`);
-    }
-  }
   const waiting = new Set(Object.values(board.questions ?? {}).filter(question =>
     question.waitingOnOperator === true && !question.answeredAt).map(question => question.writer));
   for (const name of Object.keys(board.writers).sort()) {
@@ -307,7 +298,6 @@ export function workerCheckFindings({ board, state, now, intervalSeconds, cap, d
       .filter((holder) => holder.inside || holder.owner.split(/\s+/)[0] === name);
     if (!waiting.has(name) && !row.ready && now - last > 2 * interval) lines.push(`WRITER-QUIET ${name}: no board update, head move or worktree change for over ${2 * intervalSeconds / 60}m; check the writer is alive`);
     const inactive = (local || away) && !row.ready && (touched === null || now - touched > interval);
-    if (!related.length && (inactive || waiting.has(name) || /^idle$/i.test(row.status ?? ""))) idle = true;
     if (!waiting.has(name) && inactive && related.length === 0) {
       lines.push(`NOTHING-RUNNING ${name}: no slot-held step and no worktree change for over ${intervalSeconds / 60}m; check work is running for it`);
     }
@@ -333,8 +323,6 @@ export function workerCheckFindings({ board, state, now, intervalSeconds, cap, d
     if (started === null) lines.push(`START-UNKNOWN ${name}: record when it started with worker-check.mjs writer <orchDir> ${name} --started <iso>`);
     else if (!row.ready && now - started > days * 86_400_000) lines.push(`SCOPE-FREEZE ${name}: over ${days} days without a push-ready head; freeze its scope and file the rest as new tickets`);
   }
-  const unowned = backlog.filter(({ assigned, slug }) => assigned && !writerOf(board, slug));
-  if (idle && unowned.length) lines.push(`IDLE-BACKLOG ${unowned.map(({ slug }) => slug).join(", ")}`);
   for (const ticket of openTickets(board, state)) {
     const writer = writerOf(board, ticket);
     const start = state.tickets[ticket]?.start;
@@ -401,7 +389,7 @@ function slotQueues(orchDir) {
 
 /** One pass over `orchDir`: findings, heartbeat and event file. Returns the findings. */
 export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waiters, passes = 1, problem = null,
-  readTracker = readStatusSnapshot, readRemoteSlots = remoteHeavyHolders } = {}) {
+  tracker, readRemoteSlots = remoteHeavyHolders } = {}) {
   let intervalSeconds = DEFAULT_WORKER_CHECK_SECONDS;
   let findings = [];
   let error = problem;
@@ -415,31 +403,39 @@ export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waite
     const queues = waiters === undefined ? slotQueues(orchDir) : { waiters, errors: [] };
     const board = boardOf(orchDir);
     let remoteSlots = null;
-    if (host && (board.priority || Object.values(board.writers).some(row => isLive(row) && row.where !== "remote" && row.worktree))) {
+    if (host && (board.scope || Object.values(board.writers).some(row => isLive(row) && row.where !== "remote" && row.worktree))) {
       try { remoteSlots = readRemoteSlots(host); }
       catch { queues.errors.push("could not read remote heavy-slot holders"); }
-    }
-    let backlog = [];
-    if (board.priority) {
-      try {
-        const snapshot = readTracker(path.join(orchDir, "status-audit.json"));
-        const rulingFile = path.join(orchDir, "rulings.md");
-        const rulings = existsSync(rulingFile) ? readFileSync(rulingFile, "utf8") : "";
-        backlog = startableTickets(programTickets(snapshot, board.priority), rulings);
-      } catch (failure) { queues.errors.push(`TRACKER-READ-FAILED ${oneLine(failure)}`); }
     }
     error = [problem, ...queues.errors].filter(Boolean).join(", ") || null;
     sampledState = readWorkerCheckState(orchDir);
     holders ??= slotHolders();
-    const localFree = board.priority && (config.LOCAL_HEAVY_BARRED ?? process.env.LOCAL_HEAVY_BARRED) !== "1"
-      && !exclusiveReservation() && holders.filter(({ lock }) => /^heavy-\d+\.lock$/.test(lock)).length
-        < slotCap({ HEAVY_SLOTS: config.HEAVY_SLOTS ?? process.env.HEAVY_SLOTS });
-    const remoteFree = remoteSlots && !remoteSlots.reserved && remoteSlots.holders.length
-      < slotCap({ HEAVY_SLOTS: config.REMOTE_HEAVY_SLOTS ?? process.env.REMOTE_HEAVY_SLOTS });
     findings = workerCheckFindings({ board, state: sampledState, now, intervalSeconds, cap, days, holders,
-      remoteHolders: remoteSlots?.holders, waiters: queues.waiters, remote: (row) => remoteWorktree(host, row),
-      backlog, heavyFree: localFree || remoteFree });
-    findings.push(...experimentFindings(orchDir, now));
+      remoteHolders: remoteSlots?.holders, waiters: queues.waiters, remote: (row) => remoteWorktree(host, row) });
+    if (board.scope || board.priority || existsSync(path.join(orchDir, "status-audit.json"))) {
+      const rulingFile = path.join(orchDir, "rulings.md");
+      const rulings = existsSync(rulingFile) ? readFileSync(rulingFile, "utf8") : "";
+      const queue = await refreshProgramQueue(orchDir, { ...board, rulings }, { reader: tracker, now });
+      findings.push(...queue.diagnostics);
+      if (queue.complete) {
+        const staffing = observeStaffing(orchDir, board, queue.tickets, { holders, remoteHolders: remoteSlots?.holders });
+        findings.push(...staffing.diagnostics);
+        const available = ["local", ...(host ? ["remote"] : [])].map(machine => {
+          try {
+            const outcome = execFileSync("bash", [FLEET_SCRIPT, orchDir, machine, "slot-capacity"],
+              { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 20_000 }).trim().split("\n").at(-1);
+            if (outcome === "available") return true;
+            if (outcome === "unavailable") return false;
+          } catch { /* An unreadable slot is unknown, never busy or free. */ }
+          findings.push(`SLOT-CAPACITY-UNKNOWN ${machine}`);
+          return false;
+        });
+        const unowned = queue.tickets.filter(ticket => ticket.assigned && !ticket.excluded && ticket.startable && staffing.ticket(ticket) === "unstaffed");
+        if (unowned.length && (staffing.idle || available.some(Boolean))) {
+          findings.push(`IDLE-BACKLOG ${unowned.map(({ repo, slug }) => `${repo}:${slug}`).join(", ")}`);
+        }
+      }
+    }
     const live = Object.entries(board.writers).filter(([, row]) => isLive(row));
     const local = live.filter(([, row]) => row.where !== "remote").map(([name]) => name);
     const localLeads = [...(resolved.home ? programChats(resolved.home, resolved.program) : []),
@@ -451,7 +447,7 @@ export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waite
     }
     findings.push(...uncheckedLaunches(orchDir, { board, helpers: readHelpers(orchDir), now }));
   } catch (failure) {
-    error = oneLine(failure);
+    error = [error, oneLine(failure)].filter(Boolean).join(", ");
   }
   // A program dir removed while this pass ran (closed and deleted) is never recreated.
   if (!existsSync(orchDir)) return { findings, error: error ?? `${orchDir} was removed` };
@@ -586,7 +582,11 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
       count += 1;
       let error;
       try {
-        ({ error } = await runWorkerCheck(programDir, { now: clock(), passes: count, problem }));
+        const result = await runWorkerCheck(programDir, { now: clock(), passes: count, problem });
+        error = result.error;
+        for (const line of result.findings.filter(line => /^(?:IDLE-BACKLOG|TRACKER-READ-FAILED) /.test(line))) {
+          process.stdout.write(`${new Date(clock()).toISOString()} ${line}\n`);
+        }
       } catch (failure) {
         if (!existsSync(programDir)) break;
         error = failure instanceof Error ? failure.message : String(failure);
@@ -657,13 +657,14 @@ async function main(argv) {
   const [command, target, name] = argv;
   const { values } = parseArgs({ args: argv.slice(1), allowPositionals: true, options: {
     now: { type: "string" }, passes: { type: "string" }, filed: { type: "boolean" }, start: { type: "string" }, fixes: { type: "string" },
-    predecessor: { type: "string" }, closed: { type: "boolean" }, eta: { type: "string" }, started: { type: "string" },
+    "tracker-fixture": { type: "string" }, predecessor: { type: "string" }, closed: { type: "boolean" }, eta: { type: "string" }, started: { type: "string" },
   } });
   if (!target) throw new Error("Usage: worker-check.mjs run|loop|ticket|writer|fold <orchDir> ...");
   if (command === "loop") return workerCheckLoop(path.resolve(target), { passes: countOption(values.passes, "--passes") ?? 0, cleanup: runCleanupPass, predecessor: values.predecessor });
   const { dir } = resolveWorkDir(target);
   if (command === "run") {
-    const { findings, error } = await runWorkerCheck(dir, { now: values.now ? Date.parse(values.now) : Date.now() });
+    const { findings, error } = await runWorkerCheck(dir, { now: values.now ? Date.parse(values.now) : Date.now(),
+      tracker: values["tracker-fixture"] ? trackerFixture(values["tracker-fixture"]) : undefined });
     if (error) throw new Error(error);
     process.stdout.write([...findings, `worker-check: ${findings.length} finding(s)`].map((line) => `${line}\n`).join(""));
     return findings.some((line) => !/^(?:WAITING|LEAD-WORKER-ADVISORY) /.test(line)) ? 1 : 0;

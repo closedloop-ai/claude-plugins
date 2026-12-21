@@ -127,7 +127,9 @@ import { cloudPlacementCandidates, cloudPlacementLines, foldedTickets, placement
 import { adviseScopeDelivery, writerScopeLock } from "./writer-scope-lock.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { trackerBound, workItem } from "../../vibe/scripts/tracker-key.mjs";
-import { assignmentStatusProblems, liveTicketStatusFindings, programTickets, readStatusSnapshot, startableTickets, ticketStatusLine } from "./status-audit.mjs";
+import { createHash } from "node:crypto";
+import { assignmentStatusProblems, eligibilityRuling, liveTicketStatusFindings, programScope, readStatusSnapshot, refreshProgramQueue, ticketKey, ticketStatusLine, trackerFixture } from "./status-audit.mjs";
+import { observeStaffing } from "./board-staffing.mjs";
 import { incidentAlerts } from "./incident.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { LOG_LINES, lateQuestions, missingDuties, pendingFor, render, scopeProblems, slowRows, staleRows, unownedDuties, untold, worktreeState, writerShapeProblem } from "./board-view.mjs";
@@ -392,7 +394,7 @@ function noHeadRows(board) {
     .map(([name]) => `NO-HEAD ${name}: remote worktree history is checked on its owning machine`);
 }
 
-const ACTIONS = ["writer", "move", "retire", "placement", "deliver", "told", "duty", "unit", "question", "answered", "ack", "pending", "hold-pr", "merge-list-add", "priority", "status", "watch-lines", "watch-exclusions"];
+const ACTIONS = ["writer", "move", "retire", "placement", "deliver", "told", "duty", "unit", "question", "answered", "ack", "pending", "hold-pr", "merge-list-add", "program-scope", "eligibility", "priority", "priority-category", "status", "watch-lines", "watch-exclusions"];
 
 /** A scope delivery's acknowledgements and each recipient's worktree head when it was sent; refuses a recipient status cannot watch. */
 function scopeBase(board, to, values, previous) {
@@ -557,23 +559,44 @@ function adviseAssignmentStatus(orchDir, tickets) {
 }
 
 /** Compare new work with the highest-ranked startable tickets before saving its assignment. */
-function recordPriorityAssignment(orchDir, board, writer, tickets, reason, at) {
+function recordPriorityAssignment(board, writer, repo, tickets, reason, at, context) {
   if (!board.priority || !writer || !tickets.length) return;
-  const snapshot = readStatusSnapshot(path.join(orchDir, "status-audit.json"));
-  const queue = programTickets(snapshot, board.priority);
-  const startable = startableTickets(queue, programRulings(orchDir));
-  const rank = Math.max(...tickets.map(slug => queue.find(ticket => ticket.slug === slug)?.rank ?? board.priority.order.length));
-  const higher = startable.filter(ticket => ticket.rank < rank && !tickets.includes(ticket.slug)).map(ticket => ticket.slug);
+  if (!context?.queue.complete) {
+    process.stderr.write(`PRIORITY-UNVERIFIED ${writer}: the current tracker scope is unavailable\n`);
+    return;
+  }
+  const { queue, staffing } = context;
+  const assigned = queue.tickets.filter(ticket => ticket.repo === repo && tickets.includes(ticket.slug));
+  if (assigned.length !== tickets.length || assigned.some(ticket => ticket.rank === undefined)) {
+    process.stderr.write(`PRIORITY-UNVERIFIED ${writer}: an assigned ticket has no verified scope or rank\n`);
+  }
+  const rank = Math.max(...assigned.flatMap(ticket => ticket.rank ?? []));
+  const higher = [];
+  for (const ticket of queue.tickets) {
+    if (!ticket.assigned || ticket.excluded || !ticket.startable || assigned.includes(ticket)) continue;
+    const staffingState = staffing.ticket(ticket);
+    if (staffingState === "staffed") continue;
+    if (ticket.rank === undefined || (ticket.rank < rank && staffingState === "unknown")) {
+      process.stderr.write(`PRIORITY-UNVERIFIED ${writer}: rank or live staffing unreadable for ${ticket.repo} ${ticket.slug}\n`);
+    } else if (ticket.rank < rank) higher.push(ticket);
+  }
   if (!higher.length) return;
-  const line = `PRIORITY-OVERRIDE ${writer} ${tickets.join(", ")}: higher-ranked startable work ${higher.join(", ")}`;
-  process.stdout.write(line + "\n");
-  if (!reason?.trim() || /[\r\n]/.test(reason)) throw new Error("Record why with --priority-reason <one line>.");
-  (board.priorityOverrides ??= []).push({ at, writer, tickets, higher, reason: reason.trim() });
+  const format = list => list.map(ticket => `${ticket.repo} ${ticket.slug}`).join(", ");
+  const line = `PRIORITY-OVERRIDE ${writer} ${format(assigned)}: higher-ranked unstaffed work ${format(higher)}`;
+  if (!reason?.trim() || /[\r\n]/.test(reason)) {
+    process.stderr.write(line + "\n");
+    throw new Error("Usage: record why with --priority-reason <one line>.");
+  }
+  const decision = { writer, tickets: assigned.map(ticketKey), higher: higher.map(ticketKey),
+    reason: reason.trim(), rankVersion: board.priority.version, scopeVersion: queue.scopeVersion };
+  const id = createHash("sha256").update(JSON.stringify(decision)).digest("hex");
+  if (!board.priorityOverrides || Array.isArray(board.priorityOverrides)) board.priorityOverrides = {};
+  board.priorityOverrides[id] ??= { id, at, ...decision };
+  process.stderr.write(`${line}; reason: ${decision.reason}\n`);
 }
 
 /** Authorize only concrete conflicts covered by an operator decision and return the repository used to compare them. */
 function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, repo, placementOnly = false, changes = [] }, values, at) {
-  if (!placementOnly) recordPriorityAssignment(orchDir, board, writer, tickets, values["priority-reason"], at);
   const conflicts = [...changes];
   const overlaps = [];
   const unreadOverlap = [];
@@ -581,7 +604,10 @@ function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, 
   const repositories = programRepositories(orchDir, board);
   const row = board.writers[writer] ?? {};
   const candidates = repositoryCandidates(board, scopeTickets, repositories);
-  repo = repositoryKey(repo) ?? repositoryKey(row.repo) ?? localWriterRepository(row) ?? soleRepository(candidates);
+  const scoped = [...new Set((values.priorityContext?.queue.tickets ?? [])
+    .filter(ticket => scopeTickets.includes(ticket.slug)).map(ticket => ticket.repo))];
+  repo = repositoryKey(repo) ?? repositoryKey(row.repo) ?? localWriterRepository(row) ?? soleRepository(candidates) ?? soleRepository(scoped);
+  if (!placementOnly) recordPriorityAssignment(board, writer, repo, tickets, values["priority-reason"], at, values.priorityContext);
   if (writer && !repo && candidates.length > 1) {
     throw new Error(`Cannot determine the repository for ${target}; the evidence names multiple repositories (${candidates.join(", ")}). Pass --repo <owner/repo> or supply a worktree with its origin.`);
   }
@@ -775,6 +801,7 @@ async function main(argv) {
       reason: { type: "string" }, "visual-qa": { type: "string" }, retired: { type: "boolean" }, body: { type: "string" },
       "operator-id": { type: "string" }, order: { type: "string" }, "priority-reason": { type: "string" },
       "parked-minutes": { type: "string" },
+      "tracker-fixture": { type: "string" }, "issue-id": { type: "string" }, "decision-action": { type: "string" },
     },
   });
   if (!workDir || !ACTIONS.includes(action)) {
@@ -784,27 +811,71 @@ async function main(argv) {
   // In a fleet home, status and watch-lines record writer retirements, so they write too.
   const readOnly = ["pending", "watch-exclusions"].includes(action) || (!home && ["status", "watch-lines"].includes(action));
   const release = readOnly ? null : await acquireLedgerLock(orchDir, { file: "board.lock" });
-  try { return boardAction({ workDir, action, values, positionals, orchDir, home }); }
+  try {
+    const board = readBoard(orchDir);
+    if (board.priority && ["placement", "unit", "writer"].includes(action)
+      && (action !== "writer" || values.tickets || values["launch-brief"])) {
+      const queue = await refreshProgramQueue(orchDir, { ...board, rulings: programRulings(orchDir) },
+        { reader: values["tracker-fixture"] ? trackerFixture(values["tracker-fixture"]) : undefined });
+      for (const line of queue.diagnostics) process.stderr.write(line + "\n");
+      values.priorityContext = { queue, staffing: observeStaffing(orchDir, board, queue.tickets) };
+    }
+    return boardAction({ workDir, action, values, positionals, orchDir, home, board });
+  }
   finally { release?.(); }
 }
 
-function boardAction({ workDir, action, values, positionals, orchDir, home }) {
-  const board = readBoard(orchDir);
+function boardAction({ workDir, action, values, positionals, orchDir, home, board }) {
   if (values.candidates && ["placement", "unit", "writer"].includes(action)) recordCandidates(board, values.candidates);
   const now = values.now ? Date.parse(values.now) : Date.now();
   const at = new Date(now).toISOString();
+  if (action === "program-scope") {
+    board.scope = programScope(JSON.parse(values.text ?? "null"));
+    const binding = sessionBinding(values.worktree);
+    if (binding?.state === "bound") board.trackerProvider = binding;
+    write(orchDir, board, "program scope recorded", at);
+    return 0;
+  }
+  if (action === "eligibility" || action === "priority-category") {
+    const ticket = { repo: repositoryKey(values.repo), id: values["issue-id"], slug: positionals[0] };
+    if (!ticket.repo || !/^[\w.-]+$/.test(ticket.id ?? "") || !/^[\w.-]+$/.test(ticket.slug ?? "")) {
+      throw new Error("Usage: provide a ticket slug, --repo and --issue-id");
+    }
+    const key = ticketKey(ticket);
+    const citation = values["ruling-source"];
+    const rulings = programRulings(orchDir);
+    if (action === "eligibility") {
+      const decision = { action: values["decision-action"], citation, at };
+      if (!eligibilityRuling(decision, ticket, rulings)) throw new Error("Usage: provide a matching operator decision and source");
+      const slot = ["hold", "release"].includes(decision.action) ? "hold" : "scope";
+      (board.eligibility ??= {})[key] ??= {};
+      board.eligibility[key][slot] = decision;
+    } else {
+      if (!board.priority?.order.includes(values.kind) || values.kind === "assigned-existing"
+        || !rulings.split(/\r?\n/).includes(citation)
+        || !rulingNamesScope(readOperatorRuling(citation).ruling?.quote ?? "", [ticket.slug], { exact: true })) {
+        throw new Error("Usage: provide a configured priority category and its sourced ticket classification");
+      }
+      (board.categories ??= {})[key] = { category: values.kind, citation, at };
+    }
+    write(orchDir, board, `${action} ${key}`, at);
+    return 0;
+  }
+
   if (action === "priority") {
     const order = list(values.order);
     const ruling = values["ruling-source"];
-    const operatorId = values["operator-id"]?.trim();
-    if (!operatorId || !order.length || order.some(rank => !/^[a-z][a-z0-9-]*$/.test(rank))
+    const baseline = list(values.tickets);
+    if (!board.scope || !order.length || order.some(rank => !/^[a-z][a-z0-9-]*$/.test(rank))
+      || (order.includes("assigned-existing") && values.tickets === undefined)
+      || baseline.some(key => !/^[\w.-]+\/[\w.-]+#[\w.-]+$/.test(key))
       || new Set(order).size !== order.length || !readOperatorRuling(ruling).ruling
       || !programRulings(orchDir).split(/\r?\n/).includes(ruling)) {
-      throw new Error("Usage: priority --operator-id <id> --order <comma-separated ranks> --ruling-source <exact line from rulings.md>");
+      throw new Error("Usage: set program scope, then priority --order <ranks> --tickets <baseline repo#issue IDs> --ruling-source <line>");
     }
     const parkedMinutes = Number(values["parked-minutes"] ?? board.parkedMinutes ?? 60);
     if (!Number.isSafeInteger(parkedMinutes) || parkedMinutes < 1) throw new Error("--parked-minutes needs a positive integer");
-    board.priority = { operatorId, order, ruling };
+    board.priority = { order, baseline: [...new Set(baseline)], ruling, version: at };
     board.parkedMinutes = parkedMinutes;
     write(orchDir, board, `priority order: ${order.join(", ")}`, at);
     return 0;
@@ -940,12 +1011,8 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     const change = board.deliveries[values.id];
     if (action === "question") {
       if (!values.text?.trim()) throw new Error("question needs --text <the question and the default you proceed on>.");
-      const row = board.writers[name];
-      const pull = row?.repo && row.pr ? `${row.repo}#${row.pr}` : null;
-      const existing = board.questions[key];
-      board.questions[key] = { writer: name, id: values.id, text: values.text.trim(),
-        at: !existing?.answeredAt && existing?.pull === pull ? existing?.at ?? at : at,
-        ...(values["waiting-on-operator"] ? { waitingOnOperator: true, ...(pull && { pull }) } : {}) };
+      board.questions[key] = { writer: name, id: values.id, text: values.text.trim(), at,
+        ...(values["waiting-on-operator"] ? { waitingOnOperator: true } : {}) };
     } else if (action === "ack" && !board.questions[key] && change?.kind === "scope" && change.to.includes(name)) {
       change.acked = { ...change.acked, [name]: at };
     } else if (!board.questions[key]) {
@@ -1063,7 +1130,7 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     const brief = values["launch-brief"] ? readFileSync(values["launch-brief"], "utf8") : null;
     const ticket = brief && briefTicket(brief);
     // The brief's ticket header takes precedence over the launch's fallback ticket.
-    const named = ticket ? (board.writers[name] ? [] : briefTickets(brief)) : list(values.tickets);
+    const named = ticket ? (board.writers[name] && !board.scope ? [] : briefTickets(brief)) : list(values.tickets);
     const known = board.writers[name] ? writerTickets(board, name) : [];
     const taking = board.writers[name] ? named.filter(ticket => !known.includes(ticket)) : writerTickets(board, name, { tickets: named });
     const fold = recordFold(orchDir, board, { writer: name, tickets: taking }, values, at);
@@ -1113,11 +1180,11 @@ function boardAction({ workDir, action, values, positionals, orchDir, home }) {
     for (const [key, next] of Object.entries({ worktree, repo: values.repo })) {
       if (row[key] && next && next !== row[key]) changes.push(`writer ${name} already owns ${key} ${row[key]}; requested ${next}`);
     }
-    if (taking.length || changes.length) admit(orchDir, board, { writer: name,
+    const admittedRepo = taking.length || changes.length ? admit(orchDir, board, { writer: name,
       tickets: changes.length ? writerTickets(board, name, { tickets: [...(row.tickets ?? []), ...named] }) : taking,
-      scopeTickets: [...(row.tickets ?? []), ...taking], repo, changes }, values, at);
+      scopeTickets: [...(row.tickets ?? []), ...taking], repo, changes }, values, at) : undefined;
     adviseAssignmentStatus(orchDir, [...new Set([...named, ...taking])]);
-    const update = Object.fromEntries(Object.entries({ pr: values.pr, repo: values.repo, branch: branch === row.branch ? undefined : branch,
+    const update = Object.fromEntries(Object.entries({ pr: values.pr, repo: values.repo ?? (board.scope ? admittedRepo ?? repo ?? undefined : undefined), branch: branch === row.branch ? undefined : branch,
       head: values.head, ready: values.ready, status: values.status, runtime, worktree, where })
       .filter(([, value]) => value !== undefined));
     if (named.length > 0 || ticket) update.tickets = [...new Set([...(row.tickets ?? []), ...named, ...(ticket ? [ticket] : [])])];

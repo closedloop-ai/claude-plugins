@@ -169,15 +169,17 @@ has_option() {
 
 # Record a fresh thread's worktree, host, runtime and initial ticket before dispatch.
 admit_writer_turn() {
-  local name=$1 prompt=$2 tree=$3 ticket=$4 runtime=${5:-codex}
+  local name=$1 prompt=$2 tree=$3 ticket=$4 runtime=${5:-codex} reason=${6:-}
   local admission=(--launch-brief "$prompt" --where "$where" --runtime "$runtime")
   [ -z "$tree" ] || admission+=(--worktree "$tree")
   [ -z "$ticket" ] || admission+=(--tickets "$ticket")
+  [ -z "$reason" ] || admission+=(--priority-reason "$reason")
   if [ "$where" != cloud ]; then
     local cloud_command
     cloud_command=$(printf '%q ' "$here/fleet.sh" "$orch" cloud session turn "$name" --runtime "$runtime" --prompt-file "$prompt")
     if [ -n "$tree" ]; then cloud_command+="$(printf '%q ' --cwd "$tree")"; fi
     if [ -n "$ticket" ]; then cloud_command+="$(printf '%q ' --ticket "$ticket")"; fi
+    if [ -n "$reason" ]; then cloud_command+="$(printf '%q ' --priority-reason "$reason")"; fi
     admission+=(--cloud-command "${cloud_command% }")
   fi
   node "$here/board.mjs" "$orch" writer "$name" "${admission[@]}" >/dev/null
@@ -250,11 +252,13 @@ session() {
     return "$lock_status"
   fi
   args=()
-  local runtime_given=
+  local runtime_given= priority_reason=
   while [ $# -gt 0 ]; do
     case "$1" in
       --runtime) runtime=${2:-}; runtime_given=1; shift; [ $# -eq 0 ] || shift ;;
       --runtime=*) runtime=${1#--runtime=}; runtime_given=1; shift ;;
+      --priority-reason) [ "$#" -ge 2 ] || usage; priority_reason=$2; shift 2 ;;
+      --priority-reason=*) priority_reason=${1#--priority-reason=}; shift ;;
       *) args+=("$1"); shift ;;
     esac
   done
@@ -271,6 +275,7 @@ session() {
     *) echo "fleet: --runtime must be codex or claude" >&2; return 2 ;;
   esac
   if [ "$where" = cloud ]; then
+    if [ -n "$priority_reason" ]; then args+=(--priority-reason "$priority_reason"); fi
     exec node "$here/fleet-cloud-writer.mjs" "$orch" "$command" "$name" "$runtime" ${args[@]+"${args[@]}"}
   fi
   if [ "$command" = turn ] && [ "$runtime" = codex ]; then
@@ -357,7 +362,9 @@ session() {
       exec node "$here/codex-disjoint-helper.mjs" "$orch" last "$name"
     fi
     # Board admission refuses an overlapping writer before any installed-plugin check can mask that refusal.
-    if [ "$command" = turn ] && [ ! -s "$state/$name.json" ]; then admit_writer_turn "$name" "$prompt" "$target_cwd" "$ticket" "$runtime"; fi
+    if { [ "$command" = turn ] && [ ! -s "$state/$name.json" ]; } || { [ -n "$prompt" ] && [[ "$command" =~ ^(turn|fresh)$ ]]; }; then
+      admit_writer_turn "$name" "$prompt" "$target_cwd" "$ticket" "$runtime" "$priority_reason" || return
+    fi
     case "$command" in
       turn|steer|reload|fresh)
         if ! plugin_root=$(node "$here/$session_script" verified-plugin-root); then
@@ -477,7 +484,9 @@ session() {
       echo "fleet: prepared remote marker already exists or cannot be created; run remote session recover-marker $name" >&2
       return 2
     fi
-    if [ ! -f "$marker" ]; then admit_writer_turn "$name" "$prompt" "$target_cwd" "$ticket" "$runtime"; fi
+    if [ ! -f "$marker" ] || { [ -n "$prompt" ] && [[ "$command" =~ ^(turn|fresh)$ ]]; }; then
+      admit_writer_turn "$name" "$prompt" "$target_cwd" "$ticket" "$runtime" "$priority_reason" || return
+    fi
     if [ -f "$marker" ]; then resumed=1; fi
     owner_started=$(ps -o lstart= -p "$$" 2>/dev/null) || owner_started=
     if [ -z "$owner_started" ]; then
@@ -1199,6 +1208,12 @@ slot_registry() {
   local args count
   case "$action" in
     slot-status) args=(--status) ;;
+    slot-capacity)
+      [ "$#" -eq 0 ] || usage
+      if [ "$where" = local ] && [ "${LOCAL_HEAVY_BARRED:-}" = 1 ]; then echo unavailable; return; fi
+      args=(--capacity)
+      if [ "$where" = local ]; then count=${HEAVY_SLOTS:-}; else count=${REMOTE_HEAVY_SLOTS:-}; fi
+      if [ -n "$count" ]; then args+=("$count"); fi ;;
     slot-waiters)
       [ "$#" -eq 0 ] || usage
       args=(--waiters heavy "$orch")
@@ -1266,6 +1281,6 @@ case "$action" in
   review) remote_review "$@" ;;
   cleanup) cleanup "$@" ;;
   launch-check) check_terminal_launch "$@" ;;
-  slot-waiters|slot-queue|slot-prioritize) slot_registry "$@" ;;
+  slot-capacity|slot-waiters|slot-queue|slot-prioritize) slot_registry "$@" ;;
   *) usage ;;
 esac

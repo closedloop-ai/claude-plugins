@@ -37,26 +37,52 @@ const tempDir = (t, { initializedRulings = false } = {}) => {
   return program;
 };
 const run = (args, env = {}) => spawnSync(process.execPath, [path.join(HERE, 'board.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
-test('assigning lower-ranked work reports higher-ranked startable tickets and records why', t => {
+test('lower-ranked assignments forward the warning and persist a reason under the board lock', t => {
   const dir = tempDir(t);
   const ruling = '- Ruling 2026-12-01 (operator message): "Work the assigned backlog before new work"';
-  writeFileSync(path.join(dir, 'rulings.md'), ruling + '\n');
-  writeFileSync(path.join(dir, 'status-audit.json'), JSON.stringify({ prds: [{ children: [
-    { slug: 'ISS-1', status: 'IN_PROGRESS', assigneeId: 'finch', priorityClass: 'new-work' },
-    { slug: 'ISS-2', status: 'TODO', assigneeId: 'lark' },
-  ] }], artifactLinks: [], trackerErrors: [] }));
-  const priority = run([dir, 'priority', '--operator-id', 'lark', '--order', 'assigned-existing,new-work', '--ruling-source', ruling]);
-  assert.equal(priority.status, 0, priority.stderr);
-  const assign = [dir, 'writer', 'swan', '--tickets', 'ISS-1', '--repo', 'o/r'];
-  const missing = run(assign);
-  assert.notEqual(missing.status, 0);
-  assert.match(missing.stdout, /^PRIORITY-OVERRIDE swan ISS-1: higher-ranked startable work ISS-2/m);
-  const recorded = run([...assign, '--priority-reason', 'Restore the release builder']);
+  const classify = '- Ruling 2026-12-01 (operator message): "ISS-1 is new work"';
+  writeFileSync(path.join(dir, 'rulings.md'), ruling + '\n' + classify + '\n');
+  const added = (args) => {
+    const result = run([dir, ...args]);
+    assert.equal(result.status, 0, result.stderr);
+  };
+  added(['program-scope', '--text', JSON.stringify({ namespace: 'orchard', operatorId: 'lark',
+    repositories: ['o/r'], tickets: ['ISS-1', 'ISS-2'], roots: [] })]);
+  added(['priority', '--order', 'assigned-existing,new-work', '--tickets', 'o/r#pear-2', '--ruling-source', ruling]);
+  added(['priority-category', 'ISS-1', '--issue-id', 'pear-1', '--repo', 'o/r', '--kind', 'new-work', '--ruling-source', classify]);
+  const document = (id, slug, status) => ({ id, slug, status, assigneeId: 'lark', repo: 'o/r' });
+  const fixture = path.join(dir, 'tracker.json');
+  const done = { 0: { items: [], offset: 0, total: 0, hasMore: false } };
+  writeFileSync(fixture, JSON.stringify({ documents: {
+    'ISS-1': document('pear-1', 'ISS-1', 'IN_PROGRESS'), 'ISS-2': document('pear-2', 'ISS-2', 'TODO'),
+  }, blockers: { 'pear-1': done, 'pear-2': done } }));
+  const args = [dir, 'writer', 'swan', '--tickets', 'ISS-1', '--repo', 'o/r', '--tracker-fixture', fixture];
+  const missing = run(args);
+  assert.notEqual(missing.status, 0, missing.stderr);
+  assert.match(missing.stderr, /^PRIORITY-OVERRIDE swan .*ISS-2/m);
+  const boardFile = path.join(dir, 'board.json');
+  const before = readFileSync(boardFile, 'utf8');
+  const staffedBoard = JSON.parse(before);
+  const tree = path.join(dir, 'pear-checkout');
+  staffedBoard.writers.finch = { repo: 'o/r', tickets: ['ISS-2'], worktree: tree, runtime: 'claude', where: 'local' };
+  writeFileSync(boardFile, JSON.stringify(staffedBoard));
+  const sessionDir = path.join(dir, 'sessions');
+  const turns = path.join(sessionDir, 'finch.claude', 'turns');
+  mkdirSync(turns, { recursive: true });
+  writeFileSync(path.join(sessionDir, 'finch.json'), JSON.stringify({ runtime: 'claude', cwd: tree, threadId: 'fixture-thread' }));
+  writeFileSync(path.join(turns, '1764547200000-start.jsonl'), '{"type":"result","subtype":"success"}\n');
+  const staffed = run(args);
+  assert.equal(staffed.status, 0, staffed.stderr);
+  assert.doesNotMatch(staffed.stderr, /PRIORITY-OVERRIDE/);
+  writeFileSync(boardFile, before);
+  const recorded = run([...args, '--priority-reason', 'Restore the release builder']);
   assert.equal(recorded.status, 0, recorded.stderr);
+  assert.match(recorded.stderr, /reason: Restore the release builder/);
   const board = JSON.parse(readFileSync(path.join(dir, 'board.json'), 'utf8'));
   assert.equal(board.priority.ruling, ruling);
-  assert.deepEqual(board.priorityOverrides[0].higher, ['ISS-2']);
-  assert.equal(board.priorityOverrides[0].reason, 'Restore the release builder');
+  const [override] = Object.values(board.priorityOverrides);
+  assert.deepEqual(override.higher, ['o/r#pear-2']);
+  assert.equal(override.reason, 'Restore the release builder');
 });
 // Every new board writer needs its ticket's recorded placement (writer-placement.mjs); these cases start writers on ISS-1, placed local.
 const placeLocal = (t, dir, ticket) => {

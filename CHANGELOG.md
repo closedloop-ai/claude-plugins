@@ -6,13 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.219
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.219 is about 42 words shorter than v1.1.218. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.219 is about 56 words shorter than v1.1.218. The count excludes the generated edition.
 
 #### Fixed
 
-- Report startable assigned tickets when fleet capacity is idle and record why assignments bypass higher-ranked work.
-- Lead fleet reports with assigned tickets that moved into review or done. Remind the operator about aged pending PR decisions.
-- Track benchmark runs and hours by ticket and require a queue re-plan before further runs after the budget is exceeded.
+- Report startable assigned tickets when fleet capacity is idle. Page tracker scope and blockers, report unavailable observations, and validate cited hold, release, and exclusion decisions.
+- Record operator-sourced assignment priorities and forward the reason for bypassing higher-ranked unstaffed work through fleet launchers.
 
 ### vibe v1.1.214
 

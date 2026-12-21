@@ -18,23 +18,31 @@ const merged = { url: 'https://example.test/pull/1', state: 'MERGED' };
 const open = { url: 'https://example.test/pull/2', state: 'OPEN' };
 const body = '- Acceptance criteria:\n  - [x] Rows reorder\n  - [ ] Keyboard reorder; Follow-up: ABC-1\n';
 
-test('the progress report leads with assigned delivery transitions and an explicit zero', () => {
-  const before = Date.parse('2026-11-30T10:00:00Z');
-  const after = Date.parse('2026-11-30T11:00:00Z');
-  const tickets = [
-    { slug: 'TASK-1', assigned: true, status: 'IN_PROGRESS' },
-    { slug: 'TASK-2', assigned: true, status: 'IN_REVIEW', statusChangedAt: '2026-11-30T09:00:00Z' },
-    { slug: 'TASK-3', assigned: false, status: 'TODO' },
-  ];
-  const first = audit.reportProgress(tickets, null, before);
-  assert.equal(first.line, 'Progress to In Review or Done: since previous report 0 (none); today UTC 1 (TASK-2)');
-  tickets[0].status = 'IN_REVIEW';
-  tickets[1].status = 'DONE';
-  tickets[2].status = 'DONE';
-  const next = audit.reportProgress(tickets, first.state, after);
-  assert.equal(next.line, 'Progress to In Review or Done: since previous report 2 (TASK-1, TASK-2); today UTC 2 (TASK-1, TASK-2)');
-  assert.equal(audit.reportProgress(tickets, next.state, after).line,
-    'Progress to In Review or Done: since previous report 0 (none); today UTC 2 (TASK-1, TASK-2)');
+test('a negative hold ruling cannot suppress the ticket', () => {
+  const ticket = { slug: 'TASK-12' };
+  const source = quote => `- Ruling 2026-11-30 (operator message): "${quote}"`;
+  const hold = source('Hold TASK-12 before continuing');
+  const negated = source('Do not hold TASK-12');
+  assert.equal(audit.eligibilityRuling({ action: 'hold', citation: negated }, ticket, negated), false);
+  assert.equal(audit.eligibilityRuling({ action: 'hold', citation: hold }, ticket, ''), false);
+  assert.equal(audit.eligibilityRuling({ action: 'hold', citation: hold }, ticket, hold), true);
+  assert.equal(audit.eligibilityRuling({ action: 'release', citation: negated }, ticket, negated), true);
+  assert.equal(audit.eligibilityRuling({ action: 'exclude', citation: hold }, ticket, hold), false);
+});
+
+test('an uncited exclusion does not remove a startable ticket', async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'scope-exclusion-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const scope = { namespace: 'orchard', operatorId: 'lark', repositories: ['flock/nest'], roots: [], tickets: ['TASK-12'] };
+  const board = { scope, eligibility: { 'flock/nest#pear-12': { scope: { action: 'exclude' } } } };
+  const reader = {
+    ticket: async () => ({ id: 'pear-12', slug: 'TASK-12', repo: 'flock/nest', status: 'TODO', assigneeId: 'lark' }),
+    blockersPage: async () => ({ offset: 0, total: 0, hasMore: false, items: [] }),
+  };
+  const report = await audit.refreshProgramQueue(dir, board, { reader });
+  assert.deepEqual(report.diagnostics, ['TRACKER-RULING-UNVERIFIED flock/nest TASK-12 scope']);
+  assert.equal(report.tickets[0].startable, true);
+  assert.equal(report.tickets[0].excluded, false);
 });
 
 test('a merged pull request means DONE, an open one or a writer means in progress or review, and neither means unowned', () => {

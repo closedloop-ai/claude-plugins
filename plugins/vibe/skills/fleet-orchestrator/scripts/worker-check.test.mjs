@@ -43,45 +43,61 @@ const findings = (input) => workerCheckFindings({ now: NOW, intervalSeconds: INT
 /** A local writer working right now, started an hour ago. */
 const working = (extra = {}) => ({ tickets: ['ISS-1'], worktree: '/work/w1', updatedAt: ago(1), startedAt: ago(60), ...extra });
 
-test('the pass reports unowned assigned backlog in priority order while capacity is idle', async t => {
-  const { dir } = program(t, { config: 'LOCAL_HEAVY_BARRED=1\n' });
-  const hold = '- Ruling 2026-11-30 (operator message): "Hold TASK-11 for the next release"';
-  writeFileSync(path.join(dir, 'rulings.md'), hold + '\n');
-  const child = (slug, extra) => ({ slug, status: 'TODO', assigneeId: 'lark', ...extra });
-  const children = [
-    child('TASK-10', { priorityClass: 'new-work' }),
-    child('TASK-11', { holdRuling: hold }),
-    child('TASK-12'),
-    child('TASK-13'),
-    child('TASK-14', { assigneeId: 'finch' }),
-  ];
-  writeFileSync(path.join(dir, 'status-audit.json'), JSON.stringify({ prds: [{ children }], trackerErrors: [],
-    artifactLinks: [{ linkType: 'BLOCKS', source: 'TASK-19', target: 'TASK-12', sourceStatus: 'TODO' }] }));
-  const priority = { operatorId: 'lark', order: ['assigned-existing', 'new-work'] };
-  const pass = () => runWorkerCheck(dir, { now: NOW, holders: [], waiters: [] });
-  const idleBacklog = result => result.findings.filter(line => line.startsWith('IDLE-BACKLOG'));
-  writeBoard(dir, { priority, writers: { swan: { status: 'IDLE', tickets: [] } } });
-  for (let index = 0; index < 2; index++) assert.deepEqual(idleBacklog(await pass()), ['IDLE-BACKLOG TASK-13, TASK-10']);
-  writeBoard(dir, { priority, writers: { swan: { status: 'IDLE', tickets: ['TASK-10', 'TASK-13'] } } });
-  assert.deepEqual(idleBacklog(await pass()), []);
-  writeBoard(dir, { priority, writers: { swan: { status: 'working', tickets: ['TASK-10'] } } });
-  assert.deepEqual(idleBacklog(await pass()), []);
-  writeFileSync(path.join(dir, 'config.env'), 'LOCAL_HEAVY_BARRED=0\nHEAVY_SLOTS=2\n');
-  assert.deepEqual(idleBacklog(await pass()), ['IDLE-BACKLOG TASK-13']);
-  rmSync(path.join(dir, 'status-audit.json'));
-  const failed = await pass();
-  assert.match(failed.error, /TRACKER-READ-FAILED status-audit\.json/);
-  assert.match(readFileSync(path.join(dir, 'events', 'worker-check-error.md'), 'utf8'), /TRACKER-READ-FAILED/);
+test('worker check replays the assigned weekend backlog and reports a failed refresh as cached', t => {
+  const { home, dir, env } = program(t, { config: 'HEAVY_SLOTS=2\n' });
+  const scope = { namespace: 'orchard', operatorId: 'lark', repositories: ['flock/nest', 'flock/mill'], tickets: [], roots: ['ROOT-1'] };
+  const documents = { 'ROOT-1': { id: 'root', slug: 'ROOT-1' } };
+  const children = {};
+  const blockers = {};
+  const expected = [];
+  const links = [];
+  const page = (items, offset, total) => ({ items, offset, total, hasMore: offset + items.length < total,
+    nextOffset: offset + items.length });
+  for (let n = 10; n < 22; n++) {
+    const id = `fruit-${n}`, slug = `TASK-${n}`, repo = n < 16 ? 'flock/mill' : 'flock/nest';
+    documents[id] = { id, slug, repo, status: 'TODO', assigneeId: 'lark', projectId: n % 2 ? 'south' : 'north' };
+    links.push({ linkType: 'PRODUCES', source: { id: 'root' }, target: { id, type: 'DOCUMENT', subtype: 'ISSUE' } });
+    children[id] = { 0: page([], 0, 0) };
+    blockers[id] = { 0: page([], 0, 0) };
+    expected.push(`${repo}:${slug}`);
+  }
+  children.root = { 0: page(links.slice(0, 6), 0, 12), 6: page(links.slice(6), 6, 12) };
+  const fixture = path.join(dir, 'tracker.json');
+  const save = () => writeFileSync(fixture, JSON.stringify({ documents, children, blockers }));
+  save();
+  writeBoard(dir, { scope });
+  const pass = () => cli(env, 'run', dir, '--tracker-fixture', fixture, '--now', new Date(NOW).toISOString());
+  const matches = result => result.stdout.split('\n').filter(line => line.startsWith('IDLE-BACKLOG'));
+  for (let index = 0; index < 2; index++) {
+    const result = pass();
+    assert.deepEqual(matches(result), ['IDLE-BACKLOG ' + expected.join(', ')], result.stderr);
+  }
+  writeFileSync(path.join(dir, 'config.env'), 'LOCAL_HEAVY_BARRED=1\n');
+  assert.deepEqual(matches(pass()), []);
+  rmSync(path.join(dir, 'config.env'));
+  delete children.root[6];
+  save();
+  for (let index = 0; index < 2; index++) {
+    const result = pass();
+    assert.match(result.stdout, /^TRACKER-READ-FAILED incomplete tracker page for root at 6/m);
+    assert.match(result.stdout, /^TRACKER-CACHED .*12 repository entries/m);
+    assert.deepEqual(matches(result), []);
+  }
+  assert.ok(existsSync(path.join(home, 'locks')));
 });
 
-test('a parked pull request reports the pending decision once aged and until answered', () => {
-  const question = { writer: 'swan', pull: 'flock/nest#42', text: 'Approve the nesting layout?', waitingOnOperator: true, at: ago(29) };
-  const row = { repo: 'flock/nest', pr: '42', ready: 'a'.repeat(40) };
-  const parked = entry => findings({ board: board({ parkedMinutes: 30, writers: { swan: row },
-    questions: { 'swan/layout': entry } }) }).filter(line => line.startsWith('PARKED-PR'));
-  assert.deepEqual(parked(question), []);
-  assert.deepEqual(parked({ ...question, at: ago(30) }), ['PARKED-PR flock/nest#42: Approve the nesting layout?']);
-  assert.deepEqual(parked({ ...question, at: ago(31), answeredAt: ago(1), answer: 'Approved' }), []);
+test('slot capacity distinguishes a partial lock, a full host and another free slot', t => {
+  const { home, env } = program(t);
+  const slot = fileURLToPath(new URL('./slot-lock.sh', import.meta.url));
+  const inspect = cap => spawnSync('bash', [slot, '--capacity', String(cap)], { env, encoding: 'utf8' }).stdout.trim();
+  const lock = path.join(home, 'locks', 'heavy-1.lock');
+  mkdirSync(lock);
+  assert.equal(inspect(1), 'unknown');
+  assert.equal(inspect(2), 'available');
+  writeFileSync(path.join(lock, 'pid'), String(process.pid) + '\n');
+  const born = spawnSync('ps', ['-o', 'lstart=', '-p', String(process.pid)], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(path.join(lock, 'process-start'), born + '\n');
+  assert.equal(inspect(1), 'unavailable');
 });
 
 test('AC 18 a live writer with fresh activity, a running step and an ETA ahead has no finding', () => {
