@@ -633,15 +633,12 @@ test("a checkpoint and FINAL on the same line fail native receipt capture", asyn
   await assert.rejects(runManagedReviewer(input, async () => client), /exact FINAL marker/i);
 });
 
-test("native receipt rejects trailing text and a checkpoint report missing its owner identity", async t => {
-  for (const [finalBody, expected] of [
-    [result => JSON.stringify(result) + "\ntrailing output", /Native FINAL requires one JSON review object/],
-    [({ workerId: _workerId, ...result }) => withCheckpoint(result), /Native FINAL workerId: expected the supplied string; got missing/],
-  ]) {
-    const { input, client, runtimeRead } = reviewFixture(t, { finalBody });
-    const { report } = await runManagedReviewer(input, async () => client);
-    await assert.rejects(acceptManagedReviewer({ ...input, report }, runtimeRead), expected);
-  }
+test("native receipt rejects trailing text after the review object", async t => {
+  const { input, client, runtimeRead } = reviewFixture(t, {
+    finalBody: result => JSON.stringify(result) + "\ntrailing output",
+  });
+  const { report } = await runManagedReviewer(input, async () => client);
+  await assert.rejects(acceptManagedReviewer({ ...input, report }, runtimeRead), /Native FINAL requires one JSON review object/);
 });
 
 test("AC-4: a raw codex exec result cannot become a native receipt", async t => {

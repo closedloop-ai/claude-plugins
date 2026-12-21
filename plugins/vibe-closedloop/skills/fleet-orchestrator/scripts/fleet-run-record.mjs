@@ -1,11 +1,31 @@
 import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 import { prepareExperimentBrief, recordExperimentDispatch } from "../../../lib/fleet-orchestrator/scripts/experiment-brief.mjs";
-import { recordRun, runCommit, runIdentity, slotResultNumbers } from "../../../lib/fleet-orchestrator/scripts/run-ledger.mjs";
+import { admitMeasurement, budgetFindings, recordMeasurementStart, recordReplan, recordRun, recordVerdict, releaseMeasurement, runCommit, runIdentity, setMeasurementBudget,
+  slotResultNumbers } from "../../../lib/fleet-orchestrator/scripts/run-ledger.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 
 const [action, program, role, ...args] = process.argv.slice(2);
+const MEASUREMENT_ACTIONS = { budget: measurementBudget, verdict: measurementVerdict, replan: measurementReplan, findings: measurementFindings };
 try {
-  if (action === "attached") {
+  if (action === "measurement-reserve") {
+    const measurement = JSON.parse(role);
+    const { finding } = await admitMeasurement(program, { ...measurement, warnAndContinue: true });
+    if (finding) console.error(finding);
+  } else if (action === "measurement-attached") {
+    const [status, stderr] = args;
+    const prefix = `FLEET_MEASUREMENT_STARTED ${role} `;
+    const started = readFileSync(stderr, "utf8").split(/\r?\n/).find(line => line.startsWith(prefix));
+    if (started) await recordMeasurementStart(program, { executionId: role, now: Date.parse(started.slice(prefix.length)) });
+    else if (["4", "78", "79"].includes(status)) await releaseMeasurement(program, { executionId: role });
+    else console.error(`fleet: measurement start unverified for ${role}; reservation retained`);
+  } else if (action === "measurement-detached") {
+    const run = JSON.parse(role);
+    const executionId = run.input?.context?.measurement?.executionId;
+    if (executionId && run.payload?.executionId === executionId && run.payload.startedAt) {
+      await recordMeasurementStart(program, { executionId, now: Date.parse(run.payload.startedAt) });
+    } else if (executionId && run.beforePayload) await releaseMeasurement(program, { executionId });
+  } else if (action === "attached") {
     const [status, commit, stdout, stderr, command, reportFile] = args;
     const logs = { stdout: readFileSync(stdout, "utf8"), stderr: readFileSync(stderr, "utf8") };
     const reports = readReports(reportFile, true);
@@ -39,6 +59,8 @@ try {
     const keyword = flag.startsWith("--experiment=") ? flag.slice("--experiment=".length) : query;
     recordExperimentDispatch(program, prepareExperimentBrief(readFileSync(brief, "utf8"), keyword, inputs),
       { command: `fleet.sh remote session ${operation} --experiment`, role, commit: runCommit(cwd) });
+  } else if (Object.hasOwn(MEASUREMENT_ACTIONS, action)) {
+    await measurementAction();
   }
 } catch (error) {
   policyAdvisory({ code: "RUN_EVIDENCE_UNAVAILABLE", directory: program,
@@ -59,4 +81,37 @@ function reportProblems(reports = []) {
   const errors = reports.filter(report => report.error);
   if (errors.length) policyAdvisory({ code: "SLOT_REPORTS_UNAVAILABLE", directory: program,
     found: `${errors.length} declared report(s) could not be copied`, suggest: "check the reports named in the saved run evidence" });
+}
+
+async function measurementAction() {
+  try {
+    const { values } = parseArgs({ args: process.argv.slice(4), strict: true, options: {
+      runs: { type: "string" }, hours: { type: "string" }, ticket: { type: "string" }, attempt: { type: "string" },
+      criterion: { type: "string" }, outcome: { type: "string" }, decision: { type: "string" }, tradeoff: { type: "string" } } });
+    if (!program) throw new Error(`${action} needs the program directory`);
+    const lines = await MEASUREMENT_ACTIONS[action](values);
+    process.stdout.write(lines.map(line => `${line}\n`).join(""));
+  } catch (error) {
+    process.stderr.write(`fleet-run-record.mjs ${action}: ${error.message}\n`);
+    process.exitCode = 2;
+  }
+}
+
+async function measurementBudget({ runs, hours }) {
+  const budget = await setMeasurementBudget(program, { runs: Number(runs), hours: Number(hours) });
+  return [`measurement budget runs=${budget.runs} hours=${budget.hours}`];
+}
+
+async function measurementVerdict({ ticket, attempt, criterion, outcome }) {
+  await recordVerdict(program, { ticket, attempt: Number(attempt), criterion, outcome });
+  return [`verdict recorded ${ticket} attempt=${attempt}`];
+}
+
+async function measurementReplan({ ticket, attempt, decision, tradeoff }) {
+  await recordReplan(program, { ticket, attempt: Number(attempt), decision, tradeoff });
+  return [`re-plan recorded ${ticket} attempt=${attempt} decision=${decision}`];
+}
+
+function measurementFindings() {
+  return budgetFindings(program);
 }

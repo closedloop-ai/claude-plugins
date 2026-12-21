@@ -46,7 +46,7 @@ Related tickets go to one writer, one branch and one PR; each keeps its own crit
 <!-- end: units -->
 
 <!-- block: status-sweep -->
-- The status sweep, a standing `status-sweep` duty. At every writer assignment and every merge, and at every status report, snapshot each in-scope PRD's children (status, writer, PRs, latest body of each merged or DONE one, plans, absorbing umbrella) and run `node scripts/status-audit.mjs --snapshot <file>` until each `MISMATCH`, `UNOWNED`, `UNREAD`, `UNCHECKED`, `PLAN-OPEN` and `ABSORBED-OPEN` child is fixed or under `outOfScope` with who ruled it out. Closing an umbrella closes its absorbed children in the same step. A merge alone never makes a ticket DONE: its criteria are checked against the merged code first. Pass `--at assignment|merge|report`; with `FLEET_TRIM_STATUS_AUDIT=1` (off by default) a `report` run is skipped.
+- Own the standing `status-sweep` duty. At every writer assignment and every merge, and for status reports, snapshot scoped children, writers, PRs, merged or DONE bodies, plans and absorbing umbrellas. Run `status-audit.mjs --snapshot <file> --board <orchDir> --at assignment|merge|report`. Resolve `MISMATCH`, `UNOWNED`, `UNREAD`, `UNCHECKED`, `PLAN-OPEN` and `ABSORBED-OPEN` or cite exclusions. A merge alone never makes a ticket DONE. Check its criteria first and close absorbed children with their umbrella. Lead reports with progress observed by worker checks, including in trim mode.
 <!-- end: status-sweep -->
 
 <!-- block: ruling-renderers -->

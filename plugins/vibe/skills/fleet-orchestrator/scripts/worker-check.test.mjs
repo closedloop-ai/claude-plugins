@@ -11,6 +11,7 @@ import { once } from 'node:events';
 import { bindChat, chatBinding, chatHome, programChats, programFor, refuseHeld, takenOver, unbindChat, unboundLine } from '../../../lib/fleet-orchestrator/scripts/chat-binding.mjs';
 import { CLEANUP_EVENT, runCleanupPass } from './cleanup-pass.mjs';
 import { acquireLoopLock, foldProblem, runWorkerCheck, unitFoldProblem, workerCheckFindings, workerCheckLoop } from './worker-check.mjs';
+import { admitMeasurement, recordMeasurementStart, setMeasurementBudget } from '../../../lib/fleet-orchestrator/scripts/run-ledger.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./worker-check.mjs', import.meta.url));
 const NOW = Date.parse('2026-11-30T12:00:00Z');
@@ -42,6 +43,117 @@ const state = (state = {}) => ({ tickets: {}, writers: {}, ...state });
 const findings = (input) => workerCheckFindings({ now: NOW, intervalSeconds: INTERVAL, cap: 10, days: 2, state: state(), holders: [], activity: () => NOW, tree: () => ({ clean: true }), ...input });
 /** A local writer working right now, started an hour ago. */
 const working = (extra = {}) => ({ tickets: ['ISS-1'], worktree: '/work/w1', updatedAt: ago(1), startedAt: ago(60), ...extra });
+
+test('worker check replays the assigned weekend backlog and reports a failed refresh as cached', t => {
+  const { home, dir, env } = program(t, { config: 'HEAVY_SLOTS=2\n' });
+  const scope = { namespace: 'orchard', operatorId: 'lark', repositories: ['flock/nest', 'flock/mill'], tickets: [], roots: ['ROOT-1'] };
+  const documents = { 'ROOT-1': { id: 'root', slug: 'ROOT-1' } };
+  const children = {};
+  const blockers = {};
+  const expected = [];
+  const links = [];
+  const page = (items, offset, total) => ({ items, offset, total, hasMore: offset + items.length < total,
+    nextOffset: offset + items.length });
+  for (let n = 10; n < 22; n++) {
+    const id = `fruit-${n}`, slug = `TASK-${n}`, repo = n < 16 ? 'flock/mill' : 'flock/nest';
+    documents[id] = { id, slug, repo, status: 'TODO', assigneeId: 'lark', projectId: n % 2 ? 'south' : 'north' };
+    links.push({ linkType: 'PRODUCES', source: { id: 'root' }, target: { id, type: 'DOCUMENT', subtype: 'ISSUE' } });
+    children[id] = { 0: page([], 0, 0) };
+    blockers[id] = { 0: page([], 0, 0) };
+    expected.push(`${repo}:${slug}`);
+  }
+  children.root = { 0: page(links.slice(0, 6), 0, 12), 6: page(links.slice(6), 6, 12) };
+  const fixture = path.join(dir, 'tracker.json');
+  const save = () => writeFileSync(fixture, JSON.stringify({ documents, children, blockers }));
+  save();
+  writeBoard(dir, { scope });
+  const pass = () => cli(env, 'run', dir, '--tracker-fixture', fixture, '--now', new Date(NOW).toISOString());
+  const matches = result => result.stdout.split('\n').filter(line => line.startsWith('IDLE-BACKLOG'));
+  for (let index = 0; index < 2; index++) {
+    const result = pass();
+    assert.deepEqual(matches(result), ['IDLE-BACKLOG ' + expected.join(', ')], result.stderr);
+  }
+  writeFileSync(path.join(dir, 'config.env'), 'LOCAL_HEAVY_BARRED=1\n');
+  assert.deepEqual(matches(pass()), []);
+  rmSync(path.join(dir, 'config.env'));
+  delete children.root[6];
+  save();
+  for (let index = 0; index < 2; index++) {
+    const result = pass();
+    assert.match(result.stdout, /^TRACKER-READ-FAILED incomplete tracker page for root at 6/m);
+    assert.match(result.stdout, /^TRACKER-CACHED .*12 repository entries/m);
+    assert.deepEqual(matches(result), []);
+  }
+  assert.ok(existsSync(path.join(home, 'locks')));
+});
+
+for (const exclusion of ['a staffed ticket', 'a cited hold', 'an open BLOCKS link']) {
+  test(`idle backlog stays quiet for ${exclusion}`, t => {
+    const { dir, env } = program(t, { config: 'HEAVY_SLOTS=2\n' });
+    const scope = { namespace: 'orchard', operatorId: 'lark', repositories: ['flock/nest'], tickets: [], roots: ['ROOT-1'] };
+    const board = { scope };
+    // A live provider can return an array of flat link rows after unwrapping data.
+    const link = (id, linkType, sourceId, targetId) => ({ id, organizationId: 'orchard', linkType, sourceId, targetId,
+      metadata: {}, createdAt: new Date(NOW).toISOString() });
+    const fixture = { documents: {
+      'ROOT-1': { slug: 'ROOT-1', id: 'root', type: 'PRD' },
+      fruit: { slug: 'TASK-1', id: 'fruit', repo: 'flock/nest', type: 'FEATURE', status: 'TODO', assigneeId: 'lark' },
+      fence: { slug: 'TASK-2', id: 'fence', status: 'IN_PROGRESS' },
+    }, children: { root: [link('stem', 'PRODUCES', 'root', 'fruit')], fruit: [] }, blockers: { fruit: [] } };
+    const file = path.join(dir, 'tracker.json');
+    const run = () => {
+      writeBoard(dir, board);
+      writeFileSync(file, JSON.stringify(fixture));
+      return cli(env, 'run', dir, '--tracker-fixture', file, '--now', new Date(NOW).toISOString());
+    };
+    assert.match(run().stdout, /^IDLE-BACKLOG flock\/nest:TASK-1$/m);
+    if (exclusion === 'a staffed ticket') {
+      const cwd = path.join(dir, 'checkout');
+      board.writers = { finch: { repo: 'flock/nest', tickets: ['TASK-1'], worktree: cwd, runtime: 'claude', where: 'local' } };
+      const sessions = path.join(dir, 'sessions');
+      const turns = path.join(sessions, 'finch.claude', 'turns');
+      mkdirSync(turns, { recursive: true });
+      writeFileSync(path.join(sessions, 'finch.json'), JSON.stringify({ runtime: 'claude', cwd, threadId: 'fixture-thread' }));
+      writeFileSync(path.join(turns, `${NOW}-start.jsonl`), '{"type":"result","subtype":"success"}\n');
+    } else if (exclusion === 'a cited hold') {
+      const citation = '- Ruling 2026-11-30 (operator message): "Hold TASK-1 before continuing"';
+      writeFileSync(path.join(dir, 'rulings.md'), citation + '\n');
+      board.eligibility = { 'flock/nest#fruit': { hold: { action: 'hold', citation } } };
+    } else {
+      fixture.blockers.fruit = [link('barrier', 'BLOCKS', 'fence', 'fruit')];
+    }
+    const result = run();
+    assert.doesNotMatch(result.stdout, /^IDLE-BACKLOG /m);
+    assert.doesNotMatch(result.stdout, /TRACKER-READ-FAILED|WRITER-STAFFING-UNKNOWN|TRACKER-RULING-UNVERIFIED/);
+  });
+}
+
+test('worker check publishes an over-budget measurement from the run ledger', async t => {
+  const { dir, env } = program(t);
+  const subject = { ticket: 'TASK-1', attempt: 1 };
+  await setMeasurementBudget(dir, { runs: 1, hours: 4 });
+  for (const executionId of ['first', 'second']) {
+    await admitMeasurement(dir, { ...subject, executionId, now: NOW });
+    await recordMeasurementStart(dir, { executionId, now: NOW });
+  }
+  const result = cli(env, 'run', dir, '--now', new Date(NOW).toISOString());
+  assert.match(result.stdout, /^EXPERIMENT-BUDGET TASK-1 attempt=1 runs=2\/1 hours=0\/4$/m);
+  assert.match(readFileSync(path.join(dir, 'events', 'worker-check.md'), 'utf8'), /^- EXPERIMENT-BUDGET TASK-1/m);
+});
+
+test('slot capacity distinguishes a partial lock, a full host and another free slot', t => {
+  const { home, env } = program(t);
+  const slot = fileURLToPath(new URL('./slot-lock.sh', import.meta.url));
+  const inspect = cap => spawnSync('bash', [slot, '--capacity', String(cap)], { env, encoding: 'utf8' }).stdout.trim();
+  const lock = path.join(home, 'locks', 'heavy-1.lock');
+  mkdirSync(lock);
+  assert.equal(inspect(1), 'unknown');
+  assert.equal(inspect(2), 'available');
+  writeFileSync(path.join(lock, 'pid'), String(process.pid) + '\n');
+  const born = spawnSync('ps', ['-o', 'lstart=', '-p', String(process.pid)], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(path.join(lock, 'process-start'), born + '\n');
+  assert.equal(inspect(1), 'unavailable');
+});
 
 test('AC 18 a live writer with fresh activity, a running step and an ETA ahead has no finding', () => {
   const result = findings({

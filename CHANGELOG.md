@@ -4,6 +4,19 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.225
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.225 is about 52 words shorter than v1.1.224. The count excludes the generated edition.
+
+#### Fixed
+
+- Bind managed Codex code review receipts to the launcher's verified source and completed turn. Preserve accepted reviews through checkout edits and reject reports replaced during verification.
+- Report startable assigned tickets when the fleet has verified idle capacity. Honor blockers, staffing, cited holds and exclusions.
+- Use the last worker-check snapshot for assignment priority and report its age. Warn and record when assignments bypass higher-ranked unstaffed work, and send follow-up turns before checking priority.
+- Lead fleet status with ticket progress and save the checkpoint after output succeeds. Track parked decisions by pull request and generate the program attention page.
+- Count started heavy-slot measurements by attempt. Warn, record and continue when a budget is exceeded, and show budget findings in the fleet watcher.
+- Update the ClosedLoop provider to 1.0.36 for typed, paginated tracker links used in fleet scope and blocker checks.
+
 ### vibe v1.1.224
 
 Across all plugin Markdown, including eval prompts and graders, the word count is unchanged from v1.1.222 (about 0 words longer). The count excludes the generated edition.

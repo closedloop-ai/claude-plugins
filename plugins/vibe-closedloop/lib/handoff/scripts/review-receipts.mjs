@@ -179,14 +179,6 @@ function requireNativeArray(field, value, itemShape) {
   if (badIndex !== -1) throw new Error(`Native FINAL ${field}: expected an array of ${itemShape}s; got ${jsonShape(value[badIndex])} at index ${badIndex}`);
 }
 
-/** Compare the supplied fields with the exact identity the launcher gave the reviewer. */
-function requireNativeIdentity(result, fields) {
-  for (const [field, expected] of Object.entries(fields)) {
-    const actual = field.split(".").reduce((value, key) => value?.[key], result);
-    if (actual !== expected) throw new Error(`Native FINAL ${field}: expected the supplied ${typeof expected}; got ${jsonShape(actual)}${typeof actual === typeof expected ? " with a different value" : ""}`);
-  }
-}
-
 /** Capture a Codex-native helper's private FINAL artifact through its owning helper ledger. */
 export async function captureNativeReviewReceipt({ worktree, orchDir, helperName, outFile, role, pass: passFile }, runtimeRead = readCodexReviewTurn) {
   if (!SUPPORTED_ROLES.includes(role)) throw new Error(`unknown review role ${role}`);
@@ -196,9 +188,6 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
   const evidence = verifiedFinalReport(helper, helper.report?.path);
   const { report } = evidence;
   const result = nativeReviewResult(evidence.lines, helper, report.completion);
-  requireNativeIdentity(result, { runtime: "codex", role, workerId: helper.workerId,
-    "completion.status": "completed", "completion.sessionId": report.completion.sessionId, "completion.turnId": report.completion.turnId,
-    "source.head": report.source.head, "source.diffSha256": report.source.diffSha256, "source.treeSha256": report.source.treeSha256 });
   if (helper.workerId !== report.completion.sessionId) throw new Error(`${role}: native owner is not the managed App Server thread`);
   const runtime = await runtimeRead(helper.workerId, report.completion.turnId);
   if (!runtime.cwd || realpathSync(runtime.cwd) !== realpathSync(helper.worktree)) throw new Error(`${role}: observed native turn belongs to another worktree`);
@@ -213,9 +202,9 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
   const graphWarning = graphMissing || setupProblem
     ? reviewGraphAdvisory({ role, worktree, problem: setupProblem ?? undefined }) : null;
   const reviewWarnings = [...(result.reviewWarnings ?? []), ...(graphWarning ? [graphWarning.found] : [])];
-  const reviewPass = recordedReviewPass(worktree, passFile ?? helper.reviewPass, role, helperName, report.source);
+  const reviewPass = recordedReviewPass(worktree, passFile ?? helper.reviewPass, role, helperName, helper.source);
   const receipt = { kind: "native-final", role, runtime: "codex", workerId: helper.workerId,
-    helperName, orchDir: realpathSync(orchDir), worktree: realpathSync(worktree), source: report.source,
+    helperName, orchDir: realpathSync(orchDir), worktree: realpathSync(worktree), source: helper.source,
     result: evidence.record.fingerprint, trace: evidence.deliverable.fingerprint,
     capabilities: evidence.capabilities.fingerprint, sessionId: report.completion.sessionId,
     requestId: report.completion.turnId, graphStatus: graphMissing ? "missing" : aliases.length === 0 ? "unavailable" : "used",
@@ -227,7 +216,9 @@ export async function captureNativeReviewReceipt({ worktree, orchDir, helperName
     const ledger = readHelpers(orchDir);
     const current = ledger[helperName];
     if (current?.abandonedAt || current?.acceptedAt !== helper.acceptedAt ||
-        current?.workerId !== helper.workerId || !isDeepStrictEqual(current.report, helper.report)) {
+        current?.workerId !== helper.workerId || current?.managedFinal !== helper.managedFinal ||
+        !sameSource(current?.source ?? {}, helper.source) || !isDeepStrictEqual(current.acceptedSource, helper.acceptedSource) ||
+        !isDeepStrictEqual(current.report, helper.report)) {
       throw new Error(`${role}: accepted helper changed before native evidence publication`);
     }
     const runtimeFile = `${outFile}.runtime.json`;
@@ -399,10 +390,8 @@ export function reviewReceiptProblems(receipts, source, { reusableRoles = new Se
         const result = nativeReviewResult(evidence.lines, helper, evidence.report.completion);
         const runtime = evidenceObject(readEvidence(helper.runtimeEvidence.path, helper.runtimeEvidence));
         if (!runtime.cwd || realpathSync(runtime.cwd) !== realpathSync(helper.worktree)) throw new Error("native runtime worktree differs");
-        if (result.runtime !== "codex" || result.role !== role || result.workerId !== helper.workerId
-          || result.completion?.status !== "completed" || result.completion?.sessionId !== receipt.sessionId
-          || result.completion?.turnId !== receipt.requestId || !sameSource(result.source ?? {}, receipt.source ?? {})
-          || !sameSource(evidence.report.source, receipt.source ?? {})
+        if (evidence.report.completion.sessionId !== receipt.sessionId
+          || evidence.report.completion.turnId !== receipt.requestId || !sameSource(helper.source, receipt.source ?? {})
           || JSON.stringify(result.findings) !== JSON.stringify(receipt.findings)
           || JSON.stringify(result.questions) !== JSON.stringify(receipt.questions)
           || runtime.sessionId !== helper.workerId || runtime.turnId !== receipt.requestId || runtime.status !== "completed"

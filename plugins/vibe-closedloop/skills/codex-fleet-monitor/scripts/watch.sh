@@ -29,7 +29,7 @@ sample_tick() {
   tick_start=$end
 }
 snapshot() {
-  local recover=${1:-0} event digest current read_status worker_check
+  local recover=${1:-0} event digest current read_status worker_check finding
   if (( recover )); then
     current=$(RECOVER=1 zsh $S $W)
     read_status=$?
@@ -47,6 +47,10 @@ snapshot() {
   for event in $W/events/*(.N); do
     digest=$(cksum < "$event")
     fleet+=$'\n'"event ${event:t} ${digest%% *}"
+    [[ ${event:t} == worker-check(|-error).md ]] || continue
+    while IFS= read -r finding || [[ -n $finding ]]; do
+      [[ $finding == '- '?* ]] && fleet+=$'\n'"event ${event:t} ${finding#- }"
+    done < "$event"
   done
   # A program's recurring worker check (fleet-home.mjs schedules it) whose heartbeat is missing, stale or failing is a line
   # too; watcher.mjs prints it with no age, so it changes only with the state.
