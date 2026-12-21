@@ -27,8 +27,10 @@ for (const provider of ["codex", "claude"]) {
     if (bothSources) writeFileSync(path.join(dir, "rulings.md"), "");
     assert.equal(run("writer", "sample", "--tickets", "ISS-1", "--worktree", worktree).status, 0);
     const invokes = [];
+    let boardAdmissions = 0;
     const driver = (relative, args) => {
       if (relative === "./board.mjs") {
+        boardAdmissions += 1;
         const result = run(...args.slice(1));
         assert.equal(result.status, 0, result.stderr);
         return result.stdout;
@@ -56,6 +58,7 @@ for (const provider of ["codex", "claude"]) {
     assert.deepEqual(await command(), { provider, taskId: "task_fixture" });
     assert.deepEqual(await command(), { provider, taskId: "task_fixture" });
     assert.deepEqual(invokes, ["record-evidence", "dispatch", "dispatch"]);
+    assert.equal(boardAdmissions, 1);
     assert.equal(advisories.some(row => row.code === "EXPERIMENT_BRIEF"), !bothSources);
     assert.match(readFileSync(path.join(dir, "experiments.md"), "utf8"),
       bothSources ? /rulings=0, ledger=0/ : /rulings=unavailable, ledger=0/);

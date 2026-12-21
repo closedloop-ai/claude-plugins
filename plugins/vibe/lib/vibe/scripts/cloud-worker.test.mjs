@@ -1449,6 +1449,44 @@ function codexStartupClock() {
   } };
 }
 
+test("ISS-16226 Codex validation passes workspace-write on dispatch and retains it across startup retries", async t => {
+  for (const resumeAcceptsSandbox of [false, true]) {
+    const { request } = codexValidation(t);
+    const started = Date.now();
+    const clock = codexStartupClock();
+    const first = "01234567-89ab-cdef-0123-456789abcdef";
+    const second = "11234567-89ab-cdef-0123-456789abcdef";
+    const dispatches = [];
+    const launchCodex = (subject, brief, options) => startCodex(subject, brief, {
+      ...options, run: (_command, args) => {
+        if (args.includes("--help")) {
+          const sandbox = !args.includes("resume") || resumeAcceptsSandbox ? "\n  -s, --sandbox <MODE>" : "";
+          return { status: 0, stdout: `  --cloud${sandbox}` };
+        }
+        const output = args.indexOf("-o");
+        assert.ok(output > 0);
+        assert.equal(args.at(-1), brief);
+        dispatches.push([...args.slice(0, output + 1), "<output>", ...args.slice(output + 2, -1)]);
+        const initial = dispatches.length === 1;
+        return { status: 0, stderr: "", stdout: [
+          { type: "thread.started", thread_id: initial || resumeAcceptsSandbox ? first : second },
+          { type: "turn.started", sandbox_policy: { type: "workspaceWrite" } },
+          { type: "item.completed", item: { type: "agent_message", text: initial
+            ? "The environment is still starting. No lane outcomes are available."
+            : "CLOUD_HOST_SETUP_UNAVAILABLE: test fixture" } },
+          { type: "turn.completed" },
+        ].map(row => JSON.stringify(row)).join("\n") };
+      },
+    });
+    await assert.rejects(validateCommit(request, { ...clock.options, now: () => started + clock.options.now(), launchCodex }),
+      /setup failed: CLOUD_HOST_SETUP_UNAVAILABLE: test fixture/);
+    const initial = ["exec", "--cloud", "--env", request.codexEnvironment, "--sandbox", "workspace-write", "--json", "-o", "<output>", "-m", request.model];
+    const retry = ["exec", "resume", "--cloud", "--sandbox", "workspace-write", "--json", "-o", "<output>", first];
+    assert.deepEqual(dispatches, [initial, resumeAcceptsSandbox ? retry : initial]);
+    assert.deepEqual(clock.pauses, [10_000]);
+  }
+});
+
 function codexStarting(receipt, sessionId) {
   return { ...receipt('Validation could not start because the assigned environment is still starting.'), sessionId,
     failureCode: 'CLOUD_CODEX_ENV_STARTING', commandExecutionObserved: false };
@@ -2552,6 +2590,15 @@ test('ISS-14116 a result line the run log cut off is named as cut off', (t) => {
 });
 
 const timedOut = () => ({ status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync claude ETIMEDOUT'), { code: 'ETIMEDOUT' }) });
+
+test("ISS-16211 accepts a verified run inventory at the single-turn limit", () => {
+  const invoke = body => remoteTrigger("list_runs", {}, { singleAttempt: true, run() {
+    const stream = toolStream("list_runs", "HTTP 200\n" + JSON.stringify(body))();
+    return { ...stream, status: 1, stdout: stream.stdout + "\n" + JSON.stringify({ type: "result", subtype: "error_max_turns", is_error: true }) };
+  } });
+  assert.deepEqual(invoke({ data: [] }), { data: [] });
+  assert.throws(() => invoke({}), /RemoteTrigger list_runs failed/);
+});
 
 test('ISS-14116 a RemoteTrigger read that times out locally is retried with a longer bound and backoff; run and HTTP refusals are not', () => {
   const calls = [];

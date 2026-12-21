@@ -340,7 +340,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     const kind = critic ? "critic" : input.role === "vibe-verify-worker" ? "verifier" : "reviewer";
     helperAction(orchDir, "start", input.helper, "--kind", kind,
       "--runtime", "codex", "--role", input.role, "--agent-definition", definitionPath, "--worker-id", threadId,
-      "--worktree", worktree, "--brief", input.brief, "--capabilities", capabilities.fingerprint.path,
+      ...(critic ? [] : ["--managed-final"]), "--worktree", worktree, "--brief", input.brief, "--capabilities", capabilities.fingerprint.path,
       ...(pass?.file ? ["--review-pass", pass.file] : []));
     const registered = readHelpers(orchDir)[input.helper];
     if (registered?.workerId !== threadId) throw new Error("Managed reviewer registration changed after start");
@@ -357,19 +357,20 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
       critic ? "" : "The orchestrator decides what to do with advisory code findings.",
       reads.length ? "Use only these MCP reads: " + reads.map(read => read.name).join(", ") : "Do not call MCP tools.",
       aliases.length ? "Try a relevant graph read from " + aliases.join(", ") + ". Report any approval refusal." : "",
-      "Return one JSON object followed by the exact FINAL line. Copy the supplied runtime, role, workerId (strings), source (object with head, diffSha256 and treeSha256 strings), and completion (object with sessionId, turnId and status strings). Supply findings as an array of finding objects and observedToolCalls as an array of strings describing tools used. Use [] for either empty list.",
-      critic ? "Return the supplied head and a findings array. Each finding needs boolean touchedSurface. Include a disposition only for an actual fixing commit or follow-up ticket. Preserve unresolved findings for the writer." : "",
-      "Use the identity and FINAL line supplied in the follow-up message for this turn. Verify and cite every finding's material premises. Make no changes.",
+      "Return one JSON object followed by the exact FINAL line. Supply findings as an array of finding objects and observedToolCalls as an array of strings describing tools used. Use [] for either empty list.",
+      critic ? "Copy the supplied head, runtime, role, workerId, source and completion. Each finding needs boolean touchedSurface. Include a disposition only for an actual fixing commit or follow-up ticket. Preserve unresolved findings for the writer." : "",
+      "Use the FINAL line supplied in the follow-up message. Verify and cite every finding's material premises. Make no changes.",
     ].filter(Boolean).join("\n\n");
     const finished = await runTurn({ stateFile, prompt: instruction, deliver: false, timeoutMs: 30 * 60 * 1000 }, {
       ...connection,
       afterRemoteTurnStart: async ({ turn }) => {
         activeTurn = { threadId, turnId: turn.id };
         const completion = { sessionId: threadId, turnId: turn.id, status: "completed" };
-        const fields = { runtime: "codex", role: input.role, workerId: threadId, source: helper.source, completion,
-          ...(critic ? { head: helper.source.head } : {}) };
+        const fields = critic ? `Use these fields: ${JSON.stringify({
+          runtime: "codex", role: input.role, workerId: threadId, source: helper.source, completion, head: helper.source.head,
+        })}\n` : "";
         const result = await client.request("turn/steer", { threadId, expectedTurnId: turn.id,
-          input: [{ type: "text", text: "Use these fields: " + JSON.stringify(fields) + "\nLast line: " + finalMarker(helper, completion) }] });
+          input: [{ type: "text", text: fields + "Last line: " + finalMarker(helper, completion) }] });
         if (result.turnId !== turn.id) throw new Error("App Server steered another review turn");
       },
       parseEvent(message, context) {

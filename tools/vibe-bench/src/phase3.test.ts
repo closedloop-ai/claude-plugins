@@ -10,6 +10,9 @@ import test from "node:test";
 import { buildLocalEvalReport, codexCaseId, collectClaudeEval, collectCodexEval,
   finalizeLocalEval } from "./eval-collector.ts";
 import type { EvalCaseResult, EvalSuiteResult, LocalEvalResult } from "./eval-collector.ts";
+import { CLOUD_NIGHTLY_SCHEDULE, cloudNightlyDate, combineCloudNightlyHalves,
+  writeCloudNightlyResult } from "./eval-cloud-nightly.ts";
+import { stageNightlyStoreMigration } from "./eval-nightly-store.ts";
 import { buildEvalBaseline, isGreenEvalBaseline, publishEvalBaseline,
   evalQuarantineStatus, reconcileEvalBaselineQuarantine, resolveEvalBaselineHistory,
   resolveLastGreenEvalBaseline, resolveLatestEvalBaseline, verifyEvalBaseline } from "./eval-baseline.ts";
@@ -217,6 +220,56 @@ function comparisonEval(sha: string, states: Record<string, boolean>,
     }) });
 }
 
+const cloudNightlyFixture = {
+  pluginSha: "a".repeat(40), createdAt: "2026-12-01T08:00:00.000Z",
+  wallMs: 1_000, selectedCases: ["case-a"],
+};
+
+test("the cloud nightly combines two passing runtime results in the existing format", () => {
+  const { pluginSha } = cloudNightlyFixture;
+  const claude = comparisonEval(pluginSha, { "case-a": true }, ["claude"]);
+  const codex = comparisonEval(pluginSha, { "case-a": true }, ["codex"]);
+  const combined = combineCloudNightlyHalves({ ...cloudNightlyFixture, halves: { claude, codex } });
+  assert.equal(combined.success, true);
+  assert.deepEqual(combined.runtimes, [...claude.runtimes, ...codex.runtimes]);
+  const baseline = buildEvalBaseline({ results: [combined], pluginVersion: "1.2.3",
+    catalog: [{ id: "case-a", skill: "vibe", contentHash: "b".repeat(64) }] });
+  assert.equal(isGreenEvalBaseline(baseline), true);
+});
+
+test("a missing cloud half fails its runtime and keeps the other half", () => {
+  const claude = comparisonEval(cloudNightlyFixture.pluginSha, { "case-a": true }, ["claude"]);
+  const result = combineCloudNightlyHalves({ ...cloudNightlyFixture, halves: { claude } });
+  assert.equal(result.success, false);
+  assert.deepEqual(result.runtimes, [...claude.runtimes,
+    { runtime: "codex", exitCode: 1, result: null, invalidReason: "eval-cloud-half-missing" }]);
+  assert.throws(() => buildEvalBaseline({ results: [result], pluginVersion: "1.2.3",
+    catalog: [{ id: "case-a", skill: "vibe", contentHash: "b".repeat(64) }] }),
+  /eval-baseline-runtime-incomplete:codex:eval-cloud-half-missing/);
+});
+
+test("a timed-out cloud half remains a failure in the persisted report", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-cloud-result-"));
+  try {
+    const codex = comparisonEval(cloudNightlyFixture.pluginSha, { "case-a": true }, ["codex"]);
+    const result = combineCloudNightlyHalves({ ...cloudNightlyFixture,
+      halves: { claude: "timed-out", codex } });
+    const file = join(root, "nightly.json");
+    const report = writeCloudNightlyResult(file, result);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), result);
+    assert.match(report, /Verdict: FAIL/);
+    assert.match(report, /\| claude \| not reported \| eval-cloud-half-timed-out \| 0 \| 1 \|/);
+    assert.deepEqual(result.runtimes[1], codex.runtimes[0]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the cloud coordinator uses one Central schedule and date key", () => {
+  assert.deepEqual(CLOUD_NIGHTLY_SCHEDULE, { cron: "0 2 * * *", timeZone: "America/Chicago" });
+  assert.equal(cloudNightlyDate("2026-12-01T08:00:00.000Z"), "2026-12-01");
+  assert.equal(cloudNightlyDate("2026-07-01T07:00:00.000Z"), "2026-07-01");
+  assert.equal(cloudNightlyDate("2026-07-02T02:00:00.000Z"), "2026-07-01");
+});
+
 function unavailableEval(sha: string, id: string, reason: string): LocalEvalResult {
   const runtime = (name: EvalRuntime): EvalSuiteResult => ({ runtime: name,
     model: name === "codex" ? EVAL_POLICY.codexModel : EVAL_POLICY.claudeModel,
@@ -351,10 +404,13 @@ test("scheduled task summary line reports skipped, run and failed outcomes", () 
     assert.deepEqual(nightlyTaskSummary(0, `SKIPPED ${artifact}\n`, log),
       { result: "SKIPPED", passed: 0, failed: 0, unavailable: 0, posted: "no", path: artifact,
         failure: null });
-    const failure = "VIBE_NIGHTLY_SLACK_FAILURE eval-slack-claude-timeout";
-    assert.deepEqual(nightlyTaskSummary(0, `${artifact}\n${failure}\n`, log),
-      { result: "FAILED", passed: 0, failed: 0, unavailable: 0, posted: "no", path: artifact,
-        failure });
+    const slackFailure = "VIBE_NIGHTLY_SLACK_FAILURE eval-slack-credentials-unavailable";
+    assert.deepEqual(nightlyTaskSummary(0, `${artifact}\n${slackFailure}\n`, log),
+      { result: "RAN", passed: 6, failed: 1, unavailable: 1, posted: "no", path: artifact,
+        failure: null, slackFailure });
+    assert.deepEqual(nightlyTaskSummary(0, `${slackFailure}\nSKIPPED ${artifact}\n`, log),
+      { result: "SKIPPED", passed: 0, failed: 0, unavailable: 0, posted: "no", path: artifact,
+        failure: null, slackFailure });
     assert.deepEqual(nightlyTaskSummary(69, "wrapper failed\n", log),
       { result: "FAILED", passed: 0, failed: 0, unavailable: 0, posted: "no", path: log,
         failure: "VIBE_NIGHTLY_INFRA_FAILURE nightly process exited with status 69" });
@@ -460,6 +516,35 @@ test("T2 store rolls reliability forward and resolves only its atomic newest bas
     assert.deepEqual(resolveEvalBaselineHistory(store).map((item) => item.resultHash),
       [second.resultHash, first.resultHash]);
   } finally { rmSync(store, { recursive: true, force: true }); }
+});
+
+test("nightly store migration preserves the accepted baseline and its history", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-nightly-migration-"));
+  const legacy = join(root, "legacy");
+  const checkout = join(root, "durable");
+  mkdirSync(legacy);
+  mkdirSync(checkout);
+  try {
+    const id = "case-a";
+    const catalog = [{ id, skill: "vibe" as const, contentHash: "a".repeat(64) }];
+    const first = buildEvalBaseline({ results: [comparisonEval("a".repeat(40), { [id]: true })],
+      catalog, pluginVersion: "1.2.3" });
+    const second = buildEvalBaseline({ results: [comparisonEval("b".repeat(40), { [id]: false })],
+      catalog, pluginVersion: "1.2.3", previous: first });
+    publishEvalBaseline(legacy, first);
+    publishEvalBaseline(legacy, second);
+    writeFileSync(join(legacy, "unrelated.json"), "{}");
+    const staged = stageNightlyStoreMigration(legacy, checkout);
+    assert.equal(staged.at(-1), "eval-t2-latest.json");
+    assert.equal(staged.length, 3);
+    assert.equal(existsSync(join(checkout, "unrelated.json")), false);
+    assert.deepEqual(resolveEvalBaselineHistory(checkout), [second, first]);
+    assert.deepEqual(resolveLastGreenEvalBaseline(checkout), first);
+    assert.doesNotThrow(() => requireLatestNightlyBenchmarkBaseline(second.pluginSha, checkout));
+    assert.deepEqual(stageNightlyStoreMigration(legacy, checkout), staged);
+    writeFileSync(join(checkout, staged[0]!), "{}");
+    assert.throws(() => stageNightlyStoreMigration(legacy, checkout), /eval-store-migration-conflict/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("ISS-13720 unavailable unchanged prior is explicit and never counted as pass or failure", () => {
@@ -1321,6 +1406,47 @@ class FakeCommands implements EvalCommands {
     return { status: 0, stdout: "", stderr: "" };
   }
 }
+
+test("a nightly resumes after Claude finished without rerunning its saved cases", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-nightly-resume-")));
+  try {
+    const { repo, sha } = createEvalFixtureRepo(root);
+    const outputDir = join(root, "store");
+    const checkpointDir = join(outputDir, ".nightly-checkpoints", sha, "first", "run-1");
+    const input = { repo, pluginSha: sha, runRoot: join(root, "run"), outputDir,
+      claudeExecutable: "fixture-claude", codexExecutable: "fixture-codex",
+      uvExecutable: "fixture-uv", ghExecutable: "fixture-gh", statefulRunner: new FakeStatefulRunner() };
+    const reporter = { report: async () => {} };
+    const interrupted = new class extends FakeCommands {
+      override async run(...args: Parameters<FakeCommands["run"]>) {
+        if (args[0] === "fixture-uv") {
+          // The Claude fixture settles before the next event-loop iteration.
+          await nextEventLoopTurn();
+          const files = readdirSync(checkpointDir);
+          assert.equal(files.length, 1);
+          const saved = JSON.parse(readFileSync(join(checkpointDir, files[0]!), "utf8")) as LocalEvalResult;
+          assert.deepEqual(saved.runtimes.flatMap((runtime) => runtime.result?.cases.map((item) => item.id) ?? []),
+            [CASE]);
+          assert.equal(existsSync(join(input.runRoot, "run-1", "claude-temp")), true);
+          throw new Error("fixture nightly interrupted");
+        }
+        return super.run(...args);
+      }
+    }();
+    await assert.rejects(() => runT2Evals(input, interrupted, reporter), /fixture nightly interrupted/);
+    assert.equal(existsSync(join(outputDir, "eval-t2-latest.json")), false);
+
+    const resumed = new FakeCommands();
+    const finished = await runT2Evals(input, resumed, reporter);
+    assert.equal(resumed.calls.filter(({ args }) => args.includes("--eval-dir")).length, 0);
+    assert.equal(resumed.calls.filter(({ command }) => command === "fixture-uv").length, 1);
+    const completedCase = finished.result.cases.find((item) => item.id === CASE);
+    assert.equal(completedCase?.outcomes.claude?.passes, 1);
+    assert.equal(completedCase?.outcomes.codex?.passes, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 class RejectingSiblingCommands extends FakeCommands {
   constructor() { super(true); }
@@ -2471,4 +2597,50 @@ test("ISS-14142 AC-1 staging refuses a case manifest with two plugins lines or a
       assert.equal(readFileSync(join(vibeDir, "evals/case-listed/prompt.md"), "utf8"), text);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
+});
+
+import { cloudNightlySuite } from "./eval-cloud-coordinator.ts";
+
+test("the cloud coordinator persists each runtime outcome and resumes only the missing half", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-cloud-dispatch-"));
+  try {
+    const { pluginSha, createdAt, selectedCases } = cloudNightlyFixture;
+    const claude = comparisonEval(pluginSha, { "case-a": true }, ["claude"]);
+    const codex = comparisonEval(pluginSha, { "case-a": true }, ["codex"]);
+    const requests: EvalRuntime[] = [];
+    let codexOutcome: LocalEvalResult | "failed" | undefined;
+    let timedOut = false;
+    const run = cloudNightlySuite(createdAt, {
+      claude: async (request) => {
+        requests.push(request.runtime);
+        assert.equal(request.pluginSha, pluginSha);
+        assert.equal(request.wave, "run-1");
+        assert.equal(request.runDate, "2026-12-01");
+        return claude;
+      },
+      codex: async (request) => {
+        requests.push(request.runtime);
+        if (timedOut) throw new Error("benchmark-batch-budget-exhausted");
+        return codexOutcome;
+      },
+    });
+    const input = { pluginSha, selectedCases, repo: root, runRoot: join(root, "run-1"),
+      outputDir: root, wave: "run-1", checkpointRoot: join(root, "checkpoints"),
+      runtimes: ["claude", "codex"] as EvalRuntime[],
+      claudeExecutable: "fixture-claude", codexExecutable: "fixture-codex", uvExecutable: "fixture-uv" };
+    const missing = await run(input);
+    const file = join(root, `eval-cloud-2026-12-01-${pluginSha.slice(0, 12)}-run-1.json`);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), missing);
+    assert.deepEqual(missing.runtimes.map((item) => item.invalidReason), [null, "eval-cloud-half-missing"]);
+    timedOut = true;
+    assert.equal((await run(input)).runtimes[1]?.invalidReason, "eval-cloud-half-timed-out");
+    timedOut = false;
+    codexOutcome = "failed";
+    assert.equal((await run(input)).runtimes[1]?.invalidReason, "eval-cloud-half-failed");
+    codexOutcome = codex;
+    const combined = await run(input);
+    assert.equal(combined.success, true);
+    assert.deepEqual(combined.runtimes, [...claude.runtimes, ...codex.runtimes]);
+    assert.deepEqual(requests, ["claude", "codex", "codex", "codex", "codex"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

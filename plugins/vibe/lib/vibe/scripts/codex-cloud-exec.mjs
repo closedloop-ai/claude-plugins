@@ -16,20 +16,29 @@ export function codexCloudSurface(run, cwd) {
   return { ok: false, detail: `${app} does not expose codex exec --cloud` };
 }
 
-/** Resume only when the installed resume subcommand explicitly advertises Cloud. */
-export function codexCloudCanResume(run, cwd) {
+/** Resume only when the installed CLI can request Cloud and the required sandbox on that turn. */
+export function codexCloudCanResume(run, cwd, { requireSandbox = false } = {}) {
   const help = run("codex", ["exec", "resume", "--help"], { cwd });
-  return help.status === 0 && /^\s+--cloud(?:\s|$)/m.test(help.stdout ?? "");
+  const output = help.stdout ?? "";
+  return help.status === 0 && /^\s+--cloud(?:\s|$)/m.test(output) &&
+    (!requireSandbox || /^\s+(?:-s,\s+)?--sandbox(?:\s|$)/m.test(output));
 }
 
 /** A thread can be allocated before its first turn is submitted. Publish only an observed turn. */
 export function codexCloudEvents(onThread = () => {}) {
   let threadId, started = false, completed = false, failed = false, failure, finalMessage, setupFailure;
+  let observedSandbox;
   let commandExecutionObserved = false;
   return {
     read(line) {
       let parsed;
       try { parsed = JSON.parse(line); } catch { return; }
+      if (["thread.started", "turn.started", "turn.completed", "turn.failed"].includes(parsed.type)) {
+        const mode = parsed.sandbox_mode ?? parsed.sandboxMode ?? parsed.sandbox_policy?.type ?? parsed.sandboxPolicy?.type;
+        if (typeof mode === "string" && /^(read-?only|workspace-?write|danger-?full-?access|external-?sandbox)$/i.test(mode)) {
+          observedSandbox = mode;
+        }
+      }
       if (parsed.type === "thread.started" && THREAD.test(parsed.thread_id) && !threadId) {
         threadId = parsed.thread_id;
       } else if (threadId && (parsed.type === "turn.started" || parsed.type === "turn.completed")) {
@@ -52,7 +61,8 @@ export function codexCloudEvents(onThread = () => {}) {
       }
     },
     result(status) { return { taskId: started ? threadId : undefined, completed: status === 0 && completed && !failure,
-      settled: completed || failed, failure, finalMessage, commandExecutionObserved, ...(setupFailure ? { setupFailure } : {}) }; },
+      settled: completed || failed, failure, finalMessage, commandExecutionObserved,
+      ...(observedSandbox ? { observedSandbox } : {}), ...(setupFailure ? { setupFailure } : {}) }; },
   };
 }
 

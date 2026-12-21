@@ -90,3 +90,14 @@ test('AC-19 watch.sh reports WORKER-CHECK-FAILING once, and a failed snapshot re
   watch(START + 240, START + 360);
   assert.equal(readFileSync(join(program, 'last-snapshot.txt'), 'utf8').split('WORKER-CHECK-FAILING').length, 2, 'one line');
 });
+
+test('watch.sh prints each worker-check finding line, and keeps it in the heartbeat snapshot while unchanged', (t) => {
+  const { program, watch } = gapFixture(t);
+  const START = 1_800_000_000;
+  const FINDING = 'EXPERIMENT-BUDGET TASK-7 attempt=1 runs=9/8 hours=0.5/4';
+  watch(START, START + 120);
+  mkdirSync(join(program, 'events'));
+  writeFileSync(join(program, 'events', 'worker-check.md'), `# Worker check\n\nThe recurring worker check found these; act on each (worker-check.mjs explains each kind).\n\n- ${FINDING}\n`);
+  assert.match(watch(START + 120, START + 240), new RegExp(`^EVENT\\n> event worker-check\\.md \\d+\\n> event worker-check\\.md ${FINDING}\\n$`));
+  assert.match(watch(START + 240, START + 360), new RegExp(`^HEARTBEAT [^\\n]+\\nsession local active RUN\\nevent worker-check\\.md \\d+\\nevent worker-check\\.md ${FINDING}\\n$`));
+});

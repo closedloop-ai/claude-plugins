@@ -17,6 +17,7 @@
 //        [--volume <id>]... [--network <id>]... [--postgres-settings <JSON scratch-run started with>]
 //        helpers.mjs <orchDir> final <name> --deliverable <file> --session-id <id> --turn-id <id> --out <file> [--findings <file>]
 //        [--completion-event <saved thread/read JSON>]; deliverable ends with
+//        FINAL <one-time token> for a managed Codex code review, otherwise
 //        FINAL <one-time token> <start tree> <worker ID> <session ID> <turn ID> completed
 //        helpers.mjs <orchDir> accepted <name> --report <helper-final.json>
 //        helpers.mjs <orchDir> abandoned <name> --reason <why this review was superseded or stopped> [--if-registration <fingerprint>]
@@ -107,6 +108,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 /** The helper writes this exact last line only after its deliverable is complete. */
 export function finalMarker(helper, completion) {
+  if (helper.managedFinal) return `FINAL ${helper.finalToken}`;
   return `FINAL ${helper.finalToken} ${helper.source.treeSha256} ${helper.workerId} ${completion.sessionId} ${completion.turnId} completed`;
 }
 
@@ -224,6 +226,9 @@ export function verifiedFinalReport(helper, reportFile, readInput = readEvidence
   const codeReview = codeReviewHelper(helper);
   if (codeReview && (!validSourceIdentity(helper.source) || !sameSource(report.source ?? {}, helper.source))) {
     throw new Error("helper report source differs from review start");
+  }
+  if (helper.managedFinal && helper.acceptedAt && !sameSource(helper.source, helper.acceptedSource ?? {})) {
+    throw new Error("managed reviewer acceptance lacks its verified launch source");
   }
   // Transitions record the live revision for the lock even when the review describes an earlier tree.
   const needsCurrent = !stopping && !codeReview;
@@ -537,11 +542,14 @@ function requireEmptyProject(project) {
   }
 }
 
-/** Prepare external inputs before hashing source. The locked transition checks the live registration. */
-function prepareTransition(action, entry, values, orchDir) {
+/** Prepare source and evidence before locking. The locked transition checks the registration and file versions. */
+function prepareTransition(action, entry, values, orchDir, readAcceptance) {
   const versions = new Map();
   function rememberVersion(file) {
     if (!versions.has(file)) versions.set(file, evidenceVersion(file));
+  }
+  function verifyVersion(file, version) {
+    if (!isDeepStrictEqual(version, evidenceVersion(file))) throw new Error("helper evidence changed during verification");
   }
   const inputs = new Map();
   function readInput(file, expected) {
@@ -594,8 +602,20 @@ function prepareTransition(action, entry, values, orchDir) {
       if (action === "stopped" && (!reportFile || !isDeepStrictEqual(readInput(reportFile).fingerprint, entry.report))) {
         throw new Error("helper final report changed after acceptance");
       }
-      const { record, report } = verifiedFinalReport(entry, reportFile, readInput, readSource, { stopping: action === "stopped" });
-      result = { fingerprint: record.fingerprint, report };
+      const acceptance = action === "accepted" && entry?.managedFinal && !entry.acceptedAt && reportFile
+        ? readAcceptance(entry.worktree, reportFile) : null;
+      const acceptedSource = acceptance?.source;
+      if (acceptedSource) {
+        versions.set(reportFile, acceptance.reportVersion);
+        if (!sameSource(entry.source, acceptedSource)) {
+          throw new Error(`${entry.role}: registered review source differs from the current source`);
+        }
+        revision = { worktree: entry.worktree, head: acceptedSource.head };
+      }
+      const { record, report } = verifiedFinalReport(entry, reportFile, readInput, acceptedSource ? undefined : readSource,
+        { stopping: action === "stopped" });
+      if (acceptance) verifyVersion(reportFile, acceptance.reportVersion);
+      result = { fingerprint: record.fingerprint, report, acceptedSource };
     } else if (action === "start") {
       const reviewer = FINAL_KINDS.has(values.kind) ? prepareReviewerStart(orchDir, values, readInput, rememberVersion) : {};
       if (values.project && values.worktree) requireEmptyProject(values.project);
@@ -615,9 +635,7 @@ function prepareTransition(action, entry, values, orchDir) {
       if (head !== revision.head) throw new Error("helper HEAD changed during verification");
       if (readLease) result.writerLease = readLease(directory.join("\n"));
     }
-    for (const [file, version] of versions) {
-      if (!isDeepStrictEqual(version, evidenceVersion(file))) throw new Error("helper evidence changed during verification");
-    }
+    for (const [file, version] of versions) verifyVersion(file, version);
     return result;
   };
 }
@@ -698,6 +716,7 @@ async function main(argv) {
       kind: { type: "string" }, research: { type: "boolean" },
       "worker-id": { type: "string" }, capabilities: { type: "string" },
       role: { type: "string" }, "agent-definition": { type: "string" }, "review-pass": { type: "string" },
+      "managed-final": { type: "boolean" },
       deliverable: { type: "string" }, out: { type: "string" }, "session-id": { type: "string" }, "turn-id": { type: "string" },
       "completion-event": { type: "string" }, findings: { type: "string" }, runtime: { type: "string" },
       reason: { type: "string" }, "if-registration": { type: "string" },
@@ -730,7 +749,13 @@ async function main(argv) {
   }
   const checksSource = ["start", "final", "accepted", "stopped"].includes(action);
   const registered = checksSource ? read(orchDir)[positionals[0]] : undefined;
-  const prepare = checksSource ? () => prepareTransition(action, registered, values, orchDir) : null;
+  // Preserve the report version seen before hashing and the source seen on acceptance entry across lock retries.
+  let acceptance;
+  const readAcceptance = (worktree, reportFile) => (acceptance ??= {
+    reportVersion: evidenceVersion(reportFile),
+    source: sourceIdentity(worktree),
+  });
+  const prepare = checksSource ? () => prepareTransition(action, registered, values, orchDir, readAcceptance) : null;
   const { releaseLedger, checkedInput } = await lockWithFreshSource(orchDir, prepare);
   try {
   const ledger = read(orchDir);
@@ -815,6 +840,9 @@ async function main(argv) {
       if (!values.worktree) requireEmptyProject(values.project);
     }
     const prepared = checkedInput();
+    if (values["managed-final"] && (prepared.loadedSkill?.runtime !== "codex" || !codeReviewHelper({ ...prepared, kind }))) {
+      throw new Error("--managed-final is for a managed Codex code review");
+    }
     // Consult current rulings before registering the helper.
     const lookup = requireLaunchRulings({ orchDir, action: FINAL_KINDS.has(kind) ? "review" : "worker", launch: "helper", cwd: values.worktree,
       names: [name, values.owner, values.ticket, values.worktree && path.basename(values.worktree)] });
@@ -825,6 +853,7 @@ async function main(argv) {
     ledger[name] = { name, kind, ...(values.research ? { research: true } : {}), requiresFinal: FINAL_KINDS.has(kind), finalToken: randomUUID(), startedAt: lookup?.createdAt ?? at,
       ...(kind === "scratch" ? { ownerToken: randomUUID(), expiresAt: new Date(now + ttlSeconds * 1000).toISOString() } : {}),
       ...prepared,
+      ...(values["managed-final"] ? { managedFinal: true } : {}),
       ...(reviewPass ? { reviewPass } : {}),
       ...(values.brief ? { brief: values.brief } : {}), ...(values.stack ? { stack: values.stack } : {}),
       ...(values.owner ? { owner: values.owner } : {}), ...(values.ticket ? { ticket: values.ticket } : {}),
@@ -907,9 +936,10 @@ async function main(argv) {
     return 0;
   } else if (action === "accepted") {
     const entry = ledger[name];
-    const { fingerprint, report } = checkedInput();
+    const { fingerprint, report, acceptedSource } = checkedInput();
     if (report.findings) recordAcceptedCritic(entry.worktree, report.source.head, fingerprint);
-    ledger[name] = { ...entry, acceptedAt: entry.acceptedAt ?? at, report: fingerprint };
+    ledger[name] = { ...entry, acceptedAt: entry.acceptedAt ?? at, report: fingerprint,
+      ...(acceptedSource ? { acceptedSource } : {}) };
     write(orchDir, ledger);
     recordHelperRun(orchDir, entry, report, "accepted");
     return 0;

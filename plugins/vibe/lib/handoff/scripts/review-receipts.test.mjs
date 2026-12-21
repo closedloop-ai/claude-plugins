@@ -41,6 +41,38 @@ test("native capture normalizes nested findings before recording receipts", asyn
   assert.deepEqual(board.map(file => evidenceFingerprint(file)), markers);
 });
 
+test("a native receipt uses launch identity when the reviewer copies a shortened hash", async t => {
+  const fixture = reviewFixture(t, { finalBody: result => {
+    const launch = fixture.readHelper();
+    return JSON.stringify({ ...result, runtime: "codex", role: fixture.input.role, workerId: launch.workerId,
+      source: { ...launch.source, diffSha256: launch.source.diffSha256.slice(2) },
+      completion: { sessionId: launch.workerId, turnId: "turn-1", status: "completed" } });
+  } });
+  const { input, client, runtimeRead } = fixture;
+  const { report, deliverable } = await runManagedReviewer(input, async () => client);
+  const { receipt } = await acceptManagedReviewer({ ...input, report }, runtimeRead);
+  const saved = JSON.parse(readFileSync(receipt, "utf8"));
+  const [body, marker] = readFileSync(deliverable, "utf8").split("\n");
+  assert.equal(JSON.parse(body).source.diffSha256.length, 62);
+  assert.match(marker, /^FINAL [a-f0-9-]{36}$/);
+  assert.deepEqual(saved.source, fixture.readHelper().source);
+  assert.equal(saved.workerId, "thread-1");
+  assert.equal(saved.sessionId, "thread-1");
+  assert.equal(saved.requestId, "turn-1");
+  assert.deepEqual(reviewReceiptProblems([saved], saved.source, { roles: [input.role] }).problems, []);
+});
+
+test("a native receipt refuses stale launch source even when the reviewer names the current tree", async t => {
+  const fixture = reviewFixture(t, { finalBody: result => {
+    writeFileSync(path.join(fixture.input.worktree, "orchard.txt"), "changed after reviewer launch\n");
+    return JSON.stringify({ ...result, source: sourceIdentity(fixture.input.worktree) });
+  } });
+  const { input, client, runtimeRead } = fixture;
+  const { report } = await runManagedReviewer(input, async () => client);
+  await assert.rejects(acceptManagedReviewer({ ...input, report }, runtimeRead), /registered review source differs from the current source/);
+  assert.equal(existsSync(path.join(path.dirname(report), "receipt.json")), false);
+});
+
 test("native capture names missing findings before writing evidence", async t => {
   const fixture = await finalizedCapture(t, ({ findings, ...result }) => JSON.stringify(result));
   await assert.rejects(fixture.accept(), /findings: expected an array of objects; got missing/);
