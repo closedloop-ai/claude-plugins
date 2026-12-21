@@ -589,13 +589,21 @@ export function requireProvider(binding, capability) {
 /**
  * The absolute path of reference `file` for `capability`: relative to the bound provider's references folder, or,
  * when its contract has `placed` (a vibe release built with it), the path `placed` gives that file there; a file
- * `placed` does not list is not in that release.
+ * `placed` does not list is not in that release. The optional definition origin supplies reviewer recovery guidance.
  */
-export function providerPath(binding, capability, file) {
+export function providerPath(binding, capability, file, definition) {
   const bound = requireProvider(binding, capability);
   const name = String(file).replace(/^provider:/, "");
   const { placed } = bound.contract;
-  if (placed && !Object.hasOwn(placed, name)) throw new ProviderBroken(`${name} is not a reference file this release of ${bound.name} carries`, bound.name);
+  if (placed && !Object.hasOwn(placed, name)) {
+    const reason = `${name} is not a reference file this release of ${bound.name} carries`;
+    if (!definition) throw new ProviderBroken(reason, bound.name);
+    const launcher = path.resolve(bound.root, "..", "skills/vibe/scripts/dist/codex-reviewer.mjs");
+    const fix = definition.launcher !== launcher
+      ? `use the bound release's reviewer launcher at ${launcher}`
+      : `reinstall the built vibe release that owns ${launcher}, then start a new chat so vibe binds it again`;
+    throw new ProviderBroken(`Reviewer definition from a ${definition.origin} requires ${name}; ${reason}`, bound.name, fix);
+  }
   const references = path.resolve(bound.root, bound.contract.references);
   const resolved = path.resolve(references, placed ? placed[name] : name);
   if (!resolved.startsWith(`${references}${path.sep}`)) throw new ProviderBroken(`${file} is outside the provider's references`, bound.name);
@@ -613,12 +621,12 @@ function validPlacement(placed) {
  * The block `id` of provider reference `file` (relative to its references folder), unchanged. `capability` may
  * join several with "+"; the block is read through the first one the binding holds.
  */
-export function providerBlock(binding, capability, file, id) {
+export function providerBlock(binding, capability, file, id, definition) {
   const names = String(capability).split("+");
   const served = names.find((one) => boundWith(binding, one)) ?? names[0];
   const bound = requireProvider(binding, served);
   if (!REFERENCE.test(file) || !BLOCK_ID.test(id)) throw new ProviderBroken(`not a provider block: ${file} ${id}`, bound.name);
-  const reference = providerPath(bound, served, file);
+  const reference = providerPath(bound, served, file, definition);
   let text;
   try {
     text = readFileSync(reference, "utf8");
@@ -636,7 +644,7 @@ export function providerBlock(binding, capability, file, id) {
  * stubs dropped. A capability the binding claims whose provider is gone or lacks the block throws ProviderBroken; it
  * never falls back to the generic text.
  */
-export function assembleProviderText(text, binding) {
+export function assembleProviderText(text, binding, definition) {
   if (!PROVIDER_STUB.test(text)) return text;
   const body = text.replace(PROVIDER_RULE, "");
   const served = (capability) => servedCapability(binding, capability);
@@ -649,7 +657,7 @@ export function assembleProviderText(text, binding) {
     .replace(PROVIDER_STUB_DROP, (line) => {
       const [, capability, id, file] = PROVIDER_STUB_PARTS.exec(line);
       if (!served(capability)) return "";
-      return `${providerBlock(binding, capability, file, id)}${line.endsWith("\n") ? "\n" : ""}`;
+      return `${providerBlock(binding, capability, file, id, definition)}${line.endsWith("\n") ? "\n" : ""}`;
     });
 }
 
