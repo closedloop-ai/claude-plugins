@@ -4,6 +4,28 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.225
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.225 is about 31 words shorter than v1.1.222. The count excludes the generated edition.
+
+#### Fixed
+
+- Require decision-table review, selected importer tests, and evidence for applicable repository rules in the pull request path. Refresh proof before publishing review fixes.
+- Show the required evidence in fleet briefs and reviewer instructions. Revalidate test expectation citations against the current head after line shifts.
+- Retain cloud dispatch diagnostics and let repositories pin their Codex cloud environment.
+- Use writable Git storage for Codex validation, preserve readable host plans, and report when the assigned environment is still starting.
+
+### vibe v1.1.222
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.222 is about 52 words longer than v1.1.221. The count excludes the generated edition.
+
+#### Fixed
+
+- Keep cloud admission waits, capacity retries, and provider calls outside the shared routine ledger lock. Preserve standing-routine waits and recovery after a ledger write fails.
+- Report the lock holder and elapsed time, include run IDs when the pool is full, and alert in the watcher after a three-minute lock hold. Default to eight reusable routines.
+- Give removal sweeps priority for short ledger updates so queued removals can free slots during validation retries. Migrate the ledger on the first write so older launchers refuse a schema that uses slot claims.
+- Verify that a sweep already waiting for the ledger gets its turn before a later validation.
+
 ### vibe v1.1.221
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.221 is about 13 words shorter than v1.1.220. The count excludes the generated edition.

@@ -69,10 +69,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { recordCloudCheck } from "../../fleet-orchestrator/scripts/cloud-slot-routing.mjs";
 import { boundProgramDir } from "../../fleet-orchestrator/scripts/rulings-lookup.mjs";
+import { fleetWriterRegistrations } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
 import { recordRun, runIdentity } from "../../fleet-orchestrator/scripts/run-ledger.mjs";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { decideCloudPlacement } from "../../fleet-orchestrator/scripts/cloud-placement.mjs";
-import { assertVibeCreatedWorktree, sessionLiveTicket } from "./session-record.mjs";
+import { assertVibeCreatedWorktree, readSessionRecord, sessionLiveTicket } from "./session-record.mjs";
 import { policyAdvisory } from "./policy-advisory.mjs";
 import { sameSource, sourceIdentity } from "./tested-head.mjs";
 import { checkEnvironmentPin, checkOrganizationPin, currentClaudeIdentity, currentClaudeAccountIdentity, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
@@ -123,7 +124,7 @@ const VALIDATION_UPDATE_MS_PER_BYTE = 10;
 /**
  * The poll's reads and the run's update are idempotent: under load their local `claude -p` gets a longer bound and two
  * retries. `run` and `create` get neither, and `get` and `list` keep one 90 s call: the removal sweep sends `get` per
- * queued routine while it holds the routine lock.
+ * queued routine.
  */
 const RETRIED_ACTIONS = new Set(["list_runs", "get_run_log", "update"]);
 const RETRIED_MS = 180 * 1000;
@@ -490,12 +491,41 @@ function triggerAnswer(action, sent, result, timeout, singleTurn = false) {
   return action === "get_run_log" ? { ...parsed, log: body.split("\n").slice(2).join("\n") } : parsed;
 }
 
+/** Use the fleet board's writer identity when a local checkout belongs to a program. */
+function cloudRoutineHolder(request, program = boundProgramDir()) {
+  const worktree = request.worktree;
+  const isWorktree = candidate => typeof candidate === "string" && path.resolve(candidate) === path.resolve(worktree ?? ".");
+  const known = fleetWriterRegistrations().filter(row => !row.writer?.retiredAt && isWorktree(row.writer?.worktree)
+    && (!program || row.program === program));
+  const registration = known.length === 1 ? known[0] : null;
+  program ??= registration?.program;
+  let boardWriter;
+  if (program && !registration) {
+    try {
+      const entries = Object.entries(regularJson(path.join(program, "board.json")).writers ?? {})
+        .filter(([, writer]) => !writer.retiredAt && isWorktree(writer.worktree));
+      if (entries.length === 1) boardWriter = entries[0];
+    } catch { /* A standalone or unregistered checkout still reports its ticket and PID. */ }
+  }
+  let session;
+  if (worktree && !(request.ticket || registration?.writer.ticket || boardWriter?.[1].ticket)) {
+    try { session = readSessionRecord(worktree); } catch { /* Standalone validation may not have a session. */ }
+  }
+  return {
+    program: program ? path.basename(program) : null,
+    writer: registration?.name ?? boardWriter?.[0] ?? null,
+    ticket: request.ticket ?? registration?.writer.ticket ?? boardWriter?.[1].ticket ?? session?.ticket ?? null,
+  };
+}
+
 /**
  * Run the brief on this machine's standing routine (cloud-routines.mjs): created once with its intent on record,
  * then for each run its job_config is updated (connectors cleared, or set to the allow list) and it is run under
- * the machine lock. The run is bound by the id the run call returns.
+ * a slot claim. The run is bound by the id the run call returns.
  */
-export async function startClaude(request, brief, { remote = remoteTrigger, env = process.env, home = os.homedir(), label = request.ticket ?? null, account = currentClaudeIdentity, requestKey, beforeRun, afterRun, recordDispatch, pool, onRetry, secondaryRepositories = [] } = {}) {
+export async function startClaude(request, brief, { remote = remoteTrigger, env = process.env, home = os.homedir(), label = request.ticket ?? null,
+  account = currentClaudeIdentity, requestKey, beforeRun, afterRun, recordDispatch, pool, onRetry,
+  secondaryRepositories = [], holder = cloudRoutineHolder(request) } = {}) {
   const environment = resolveClaudeEnvironment(request, { env });
   const sources = [requireRepository(request), ...secondaryRepositories].map(repository =>
     ({ git_repository: { url: `https://github.com/${repository}` } }));
@@ -507,7 +537,7 @@ export async function startClaude(request, brief, { remote = remoteTrigger, env 
     ({ provider: "claude", taskId: runId, runId, sessionId, routineId, environment, startedAt: new Date().toISOString() });
   const started = await runOnStanding({
     remote, home, environment, ccr, brief, allowlist: request.connectorAllowlist ?? [], label, account, requestKey, beforeRun,
-    afterRun: recordDispatch ? (run) => recordDispatch(receipt(run)) : afterRun, pool, onRetry,
+    afterRun: recordDispatch ? (run) => recordDispatch(receipt(run)) : afterRun, pool, onRetry, holder,
     waitMs: request.maxWallMs ?? DEFAULT_WALL_MS, refusal: (error) => createRefusal(error, environment, remote, { home, identity: pool }),
   });
   return receipt(started);
@@ -1174,6 +1204,7 @@ async function main(argv) {
   if (action === "brief") return { brief: generateBrief(routed, record), placement: decideCloudPlacement(request.placement) };
   if (["dispatch", "poll", "followup"].includes(action)) {
     const remote = cliRemote(request.worktree);
+    const holder = cloudRoutineHolder(request);
     return runCloudDispatch(action, request, {
       sessionId: values["session-id"], message: values.message, resultRepository: routed.repository, remote, startOnly: values["start-only"],
       async start(attempt, followupMessage, recordDispatch) {
@@ -1189,14 +1220,14 @@ async function main(argv) {
         const pool = { ...currentClaudeAccountIdentity(), size: resolveClaudeRoutinePoolSize() };
         const environment = resolveClaudeEnvironment(subject);
         return retryValidationLaunch(async () => {
-          await sweepRemovals({ remote, worktree: request.worktree, pool, environment });
-          return startClaude(subject, brief, { remote, pool, requestKey: requestDigest(request), recordDispatch });
+          await sweepRemovals({ remote, worktree: request.worktree, pool, environment, holder });
+          return startClaude(subject, brief, { remote, pool, holder, requestKey: requestDigest(request), recordDispatch });
         }, { timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS });
       },
       poll: (saved) => saved.provider === "codex" ? saved : pollTask(saved, routed, { remote,
         resume: "run cloud-worker.mjs poll with the same --request; its saved receipt resumes this poll" }),
       archivedProblem: (sessionId) => archivedInitError(remote, sessionId),
-      mark: (finished) => finished.provider === "claude" && markRun(os.homedir(), finished.runId ?? finished.taskId, finished.status, DEFAULT_WALL_MS, finished.routineId),
+      mark: (finished) => finished.provider === "claude" && markRun(os.homedir(), finished.runId ?? finished.taskId, finished.status, DEFAULT_WALL_MS, finished.routineId, holder),
     });
   }
   if (action === "import") {
@@ -2172,7 +2203,8 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, l
       lastError = error;
       const observed = now();
       const time = new Date(observed).toISOString();
-      const message = redactedLine(redactSecrets(error.validationLaunchRefusal)).slice(0, 400);
+      const reason = redactedLine(redactSecrets(error.validationLaunchRefusal));
+      const message = error.slots ? reason : reason.slice(0, 400);
       refusals.push({ time, message, ...(error.slots ? { slots: error.slots } : {}) });
       const waitMs = Math.min(backoffMs, deadline - observed);
       const code = error.code === "CLOUD_ROUTINE_POOL_BUSY" ? error.code : "CLOUD_VALIDATION_LAUNCH_LIMIT";
@@ -2185,7 +2217,7 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, l
   }
 }
 
-/** Bound the update while it holds the shared routine lock and save failures separately from accepted runs. */
+/** Bound the update while it owns its routine slot and save failures separately from accepted runs. */
 function validationLaunchTransport(remote, { file, requestDigest, commit, environmentId, maxWallMs, retryCommand, payloadNotice }) {
   return (action, payload, options) => {
     if (action !== "update") return remote(action, payload, options);
@@ -2449,6 +2481,7 @@ async function validateCommitResult(request, options) {
     } });
   const resume = `${requestFile ? `run ${resumeCommand}` : `run the same ${command} again`}; its receipt ${selected} resumes this poll`;
   const readPoll = (receipt, deadline) => validationPollReader(receipt, routed, { remote, resume, sleep, now, deadline });
+  const holder = cloudRoutineHolder(request, options.program);
   const result = executeCloudValidation({ file, digest, originalRequestDigest: digest !== original ? original : undefined,
     request: routed, env, lanes, laneKeys, home, ledger, currentAccount, pool, remote, signal, warnings, alert: report, freshProbe, resumeCommand, timeoutMs: DEFAULT_WALL_MS,
     async start(launching, launchRefused) {
@@ -2494,9 +2527,9 @@ async function validateCommitResult(request, options) {
       const brief = validationBrief(routed, managedHost, proof?.branch, digest, seconds, revisions);
       const started = await retryValidationLaunch(async () => {
         await sweepRemovals({ home, remote, worktree: request.worktree, executor, account: currentAccount,
-          pool, environment: env, ...(stderr ? { stderr } : {}) });
+          pool, environment: env, holder, ...(stderr ? { stderr } : {}) });
         return startClaude({ ...subject, connectorAllowlist: [] }, brief, { remote: launchRemote, home, secondaryRepositories: [...secondary.keys()],
-          account: currentAccount, pool, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport,...hostIdentity,...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {})}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
+          account: currentAccount, pool, holder, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport,...hostIdentity,...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {})}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
       },
       { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, launchDeadline, report });
       return { ...started, ...hostIdentity, ...(launchPayload ? { launchPayload } : {}), outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {}), ...(proof ? {proof} : {}) };
@@ -2524,7 +2557,7 @@ async function validateCommitResult(request, options) {
       return progress.size ? { ...finished, laneProgress: [...progress.values()] } : finished;
     },
     archiveProblem: (sessionId) => archivedInitError(remote, sessionId),
-    mark: (finished) => markRun(home, finished.runId ?? finished.taskId, finished.status, DEFAULT_WALL_MS, finished.routineId),
+    mark: (finished) => markRun(home, finished.runId ?? finished.taskId, finished.status, DEFAULT_WALL_MS, finished.routineId, holder),
     async parse(finished) {
       let log;
       try { log = await readPoll(finished)(transport => transport("get_run_log", { session_id: finished.sessionId })); }
