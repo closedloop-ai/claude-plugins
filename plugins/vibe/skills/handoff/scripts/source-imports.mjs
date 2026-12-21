@@ -177,14 +177,22 @@ function templateImports(file, source, start, options) {
 const TYPE_ONLY_CLAUSE = /^type(?:\s*[{*]|\s+[$_\p{ID_Start}])/u;
 const TYPE_ONLY_SPECIFIER = /^type\s+[$_\p{ID_Start}][$\p{ID_Continue}\u200c\u200d]*(?:\s+as\s+[$_\p{ID_Start}][$\p{ID_Continue}\u200c\u200d]*)?$/u;
 const VALUE_NAMED_TYPE = /^type\s+as\s+[$_\p{ID_Start}][$\p{ID_Continue}\u200c\u200d]*$/u;
+const MODULE_BINDING = String.raw`[$_\p{ID_Start}][$\p{ID_Continue}\u200c\u200d]*`;
+const NAMED_BINDINGS = String.raw`\{\s*\S[\s\S]*\}`;
+const NAMESPACE_BINDING = String.raw`\*(?:\s+as\s+${MODULE_BINDING})?`;
+const VALUE_BINDING_CLAUSE = new RegExp(
+  String.raw`^(?:${NAMED_BINDINGS}|${NAMESPACE_BINDING}|${MODULE_BINDING}(?:\s*,\s*(?:${NAMED_BINDINGS}|${NAMESPACE_BINDING}))?)$`,
+  "u",
+);
+
+const cleanModuleClause = clause => clause.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ").trim();
 
 /**
  * Whether the clause between `import`/`export` and `from` is type-only: `type X`, `type { X }`, `type * as X`,
  * `type *`, or braces whose every specifier is `type X` (`import type from`, `import type, { X } from` and
  * `{ type as X }` name a value called `type`).
  */
-function typeOnlyClause(clause) {
-  const text = clause.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ").trim();
+function typeOnlyClause(text) {
   if (TYPE_ONLY_CLAUSE.test(text)) return true;
   const braces = /^\{([\s\S]*)\}$/.exec(text);
   if (!braces) return false;
@@ -196,11 +204,13 @@ function typeOnlyClause(clause) {
 /**
  * Import specifiers in executable JS/TS or CSS, excluding comments and quoted source text. With `valueOnly`, a
  * type-only import or re-export (`import type`, `export type`, or braces of only `type` specifiers) is left out,
- * since TypeScript erases it and it cannot change what the importer runs.
+ * since TypeScript erases it and it cannot change what the importer runs. `bindingsOnly` also requires a
+ * static import or re-export clause with a value binding, rather than a bare import or a stylesheet directive.
  */
 export function importSpecifiers(file, source, options = {}) {
   if (!source) return [];
   const css = STYLESHEET.test(file);
+  if (css && options.bindingsOnly) return [];
   const sass = SASS_SOURCE.test(file);
   const found = [];
   let previous = "";
@@ -270,9 +280,10 @@ export function importSpecifiers(file, source, options = {}) {
         if (source[valueAt] === '"' || source[valueAt] === "'") {
           const imported = quoted(source, valueAt);
           if (imported) {
-            const typeOnly = options.valueOnly && word === "from" && clauseStart !== null
-              && typeOnlyClause(source.slice(clauseStart, index));
-            if (!typeOnly) found.push(imported.value);
+            const clause = word === "from" && previous !== "." && clauseStart !== null
+              && (options.valueOnly || options.bindingsOnly) ? cleanModuleClause(source.slice(clauseStart, index)) : "";
+            const typeOnly = clause && typeOnlyClause(clause);
+            if (!typeOnly && (!options.bindingsOnly || VALUE_BINDING_CLAUSE.test(clause))) found.push(imported.value);
             clauseStart = null;
             index = imported.end;
             previous = "literal";

@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { readGitInventory } from "../../vibe/scripts/git-inventory.mjs";
-import { e2eRequirementDeclared, FULL_LANE, missingE2eSpecs, NO_GRAPH, recordedE2eEvidence } from "../../../skills/vibe/scripts/e2e-requirement.mjs";
+import { E2eSurface, e2eRequirementDeclared, FULL_LANE, missingE2eSpecs, NO_GRAPH, recordedE2eEvidence } from "../../../skills/vibe/scripts/e2e-requirement.mjs";
 import { sessionGateOverride } from "./gate-override.mjs";
 
-import { nativeCiRecipe } from "./native-lane-evidence.mjs";
+import { nativeCiRecipe, nativeDesktopSpecRuns } from "./native-lane-evidence.mjs";
 
 export const E2E_LANE_OVERRIDE = "e2e lane";
 
@@ -29,7 +29,7 @@ export function missingSpecProblems(missing) {
  * base of `base` and `head`; without `head`, to the worktree as it is now, uncommitted and untracked files included.
  * `base` may be a function returning it, read only for a repository a provider declares e2e lanes for.
  */
-export function e2eGateProblems(worktree, { base, head = null, binding = null }) {
+export function e2eGateProblems(worktree, { base, head = null, binding = null, ruledDesktopSpecs = [] }) {
   if (!e2eRequirementDeclared(worktree, binding)) return [];
   const at = head ?? git(worktree, ["rev-parse", "HEAD"]);
   if ((head || !git(worktree, ["status", "--porcelain"])) && sessionGateOverride(worktree, at, E2E_LANE_OVERRIDE)) return [];
@@ -37,7 +37,20 @@ export function e2eGateProblems(worktree, { base, head = null, binding = null })
   const since = git(worktree, ["merge-base", typeof base === "function" ? base() : base, at]);
   const scope = { base: since, head: at, binding, ...(head ? {} : { files: worktreeChanges(worktree, since) }) };
   // The lane records are read only when the change owes something, so a repository no provider declares never reads them.
-  const owed = missingE2eSpecs(worktree, scope).length ? missingE2eSpecs(worktree, { ...scope, ...recordedE2eEvidence(worktree, { head: at, native: Boolean(head), binding }) }) : [];
+  let owed = [];
+  if (missingE2eSpecs(worktree, scope).length) {
+    const evidence = recordedE2eEvidence(worktree, { head: at, native: Boolean(head), binding });
+    if (ruledDesktopSpecs.length && (head || !git(worktree, ["status", "--porcelain"]))) {
+      const receiptSpecs = nativeDesktopSpecRuns(worktree, at);
+      if (ruledDesktopSpecs.every(spec => receiptSpecs.has(spec))) {
+        evidence.graphSelection = { ...evidence.graphSelection, [E2eSurface.Desktop]: [
+          ...(evidence.graphSelection?.[E2eSurface.Desktop] ?? []), ...ruledDesktopSpecs,
+        ] };
+        evidence.receipts.push({ surface: E2eSurface.Desktop, result: "pass", full: false, specs: [...receiptSpecs] });
+      }
+    }
+    owed = missingE2eSpecs(worktree, { ...scope, ...evidence });
+  }
   const missing = missingSpecProblems(owed);
   const native = missing.length && nativeCiRecipe(worktree, binding ?? undefined);
   if (native) {

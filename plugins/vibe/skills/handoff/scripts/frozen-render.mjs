@@ -140,6 +140,8 @@ const FINISH_EVENTS = Object.freeze(["storyFinished", "storyThrewException", "st
 const Side = Object.freeze({ Base: "base", BaseAgain: "base-again", Head: "head", BaseConfirm: "base-confirm", HeadConfirm: "head-confirm", BaseExtended: "base-extended" });
 /** Extra base renders a blocking story gets before its verdict is reported. */
 export const CONFIRM_RENDERS = 2;
+// Bound the fresh base repetitions after the initial comparison frame.
+export const FLAKY_PLAY_RENDER_LIMIT = 10;
 const MAX_DEFAULT_WORKERS = 8;
 export const StoryFileChange = Object.freeze({ Unchanged: "unchanged", Repaired: "repaired", Changed: "changed" });
 const GIT_MAX_BUFFER = 16 * 1024 * 1024;
@@ -151,12 +153,20 @@ const renderLayout = repo => frozenLayout(repo).value ?? {};
 const TOKEN_OR_THEME = /(?:^|\/)(?:tokens?|themes?)(?:\/|\.|-)/i;
 const TAILWIND_CONFIG = /(?:^|\/)tailwind\.config\.[cm]?[jt]s$/i;
 
-/** Preview dependencies from both revisions, with extension resolution confined to each revision's files. */
+/** Shared preview inputs and token/theme runtime imports of the main configuration, resolved within each revision. */
 export function storybookPreviewImportClosure(baseFiles, headFiles, baseTextAt, headTextAt, layout = repositoryLayout()) {
+  const preview = layout.storybookPreviewEntry ? new RegExp(layout.storybookPreviewEntry, "i") : null;
+  const main = layout.storybookMainEntry ? new RegExp(layout.storybookMainEntry, "i") : null;
   const walk = (files, textAt) => {
-    const closure = createImportClosure(files, (paths) => new Map(paths.map((file) => [file, textAt(file)])));
-    const preview = layout.storybookPreviewEntry ? new RegExp(layout.storybookPreviewEntry, "i") : null;
-    return closure([...files].filter((file) => preview?.test(file)));
+    const readMany = (paths) => new Map(paths.map((file) => [file, textAt(file)]));
+    const runtime = createImportClosure(files, readMany, undefined, { valueOnly: true });
+    const bindings = createImportClosure(files, readMany, undefined, { bindingsOnly: true });
+    const previewEntries = [...files].filter(file => preview?.test(file));
+    const mainEntries = [...files].filter(file => main?.test(file));
+    // Bare imports can lead to shared CSS and named design sources. A neutral module needs a value binding.
+    return [...bindings(previewEntries),
+      ...[...runtime(previewEntries)].filter(file => STYLESHEET.test(file) || TOKEN_OR_THEME.test(file)),
+      ...[...runtime(mainEntries)].filter(file => TOKEN_OR_THEME.test(file))];
   };
   return new Set([...walk(baseFiles, baseTextAt), ...walk(headFiles, headTextAt)]);
 }
@@ -174,10 +184,11 @@ export function frozenGlobalInputPredicate(previewClosure = new Set(), layout = 
   const pattern = (key, flags = "") => (layout[key] ? new RegExp(layout[key], flags) : null);
   const preview = pattern("storybookPreviewEntry", "i");
   const globals = pattern("storybookGlobals");
+  const designSources = pattern("storybookDesignSources", "i");
   const manifests = new Set(layout.renderManifests ?? []);
   // Storybook's static build has no manualChunks; one would load CSS outside its importer's graph.
-  return (file) => Boolean(preview?.test(file)) || TOKEN_OR_THEME.test(file) || TAILWIND_CONFIG.test(file)
-    || Boolean(globals?.test(file)) || manifests.has(file) || (STYLESHEET.test(file) && previewClosure.has(file));
+  return (file) => Boolean(preview?.test(file)) || Boolean(designSources?.test(file)) || TAILWIND_CONFIG.test(file)
+    || Boolean(globals?.test(file)) || manifests.has(file) || previewClosure.has(file);
 }
 
 /**
@@ -563,13 +574,36 @@ async function frozenStory(browser, id, { baseUrl, headUrl, out, options, repair
     }
   }
   const first = renders[Side.Head];
+  if (!pairOnly && result.outcome === FrozenOutcome.Blocking &&
+      repeatedFailureState(baseRenders(), [first]).basePassed &&
+      baseRenders().some((baseRender) => playOutcome(baseRender) === playOutcome(first))) {
+    const initialBlock = { ...result, diff };
+    for (let n = baseRenders().length; n <= FLAKY_PLAY_RENDER_LIMIT; n++) {
+      await render(`${Side.BaseConfirm}-flaky-${n}`, baseUrl);
+      await resolvePixelHashes(Object.values(renders));
+      ({ diff, ...result } = classifyStory(baseRenders(), first));
+      if (result.outcome === FrozenOutcome.UnstableOnBase) break;
+    }
+    result.confirmRenders = baseRenders().length - 2;
+    if (parallelPrimary && result.outcome === FrozenOutcome.UnstableOnBase) {
+      // A reproduced failure settles the play, but post-drain passing pairs can still expose a pixel change.
+      const { confirmRenders } = result;
+      ({ diff, ...result } = { ...initialBlock, confirmRenders, baseRetryMatched: true });
+    } else if (result.outcome === FrozenOutcome.Blocking) {
+      // An independent head sample lets the operator compare the observed failure rates.
+      for (let n = 2; n <= FLAKY_PLAY_RENDER_LIMIT; n++) await render(`${Side.HeadConfirm}-flaky-${n}`, headUrl);
+      await resolvePixelHashes(Object.values(renders));
+      result.flakyPlayRenderLimit = FLAKY_PLAY_RENDER_LIMIT;
+      result.headConfirmRenders = FLAKY_PLAY_RENDER_LIMIT - 1;
+    }
+  }
   const confirmedBases = baseRenders();
   const basePlays = new Set(confirmedBases.map(playOutcome));
   const firstPlay = playOutcome(first);
   const changedPlay = !basePlays.has(firstPlay);
   // Keep parallel pixel differences provisional for the assigned worker's post-drain pairs.
   const confirmPixels = !parallelPrimary && first.verdict === "PASS" && basePlays.size === 1 && !changedPlay;
-  if (!pairOnly && result.outcome === FrozenOutcome.Blocking && (confirmPixels || changedPlay)) {
+  if (!pairOnly && !result.flakyPlayRenderLimit && result.outcome === FrozenOutcome.Blocking && (confirmPixels || changedPlay)) {
     for (let n = 1; n <= CONFIRM_RENDERS; n++) await render(`${Side.HeadConfirm}-${n}`, headUrl);
     await resolvePixelHashes(Object.values(renders));
     const confirms = Object.entries(renders).filter(([side]) => side.startsWith(Side.HeadConfirm)).map(([, rendered]) => rendered);
