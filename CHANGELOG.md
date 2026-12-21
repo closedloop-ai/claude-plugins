@@ -16,6 +16,12 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.223 is abou
 - Report parked decisions by exact pull request and generate the program attention page.
 - Record per-attempt measurement budgets, verdicts, and replans, and show budget findings in the fleet watcher.
 
+### vibe-closedloop-provider v1.0.36
+
+#### Fixed
+
+- Read paginated ticket descendants and blockers for fleet status checks.
+
 ### vibe v1.1.222
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.222 is about 52 words longer than v1.1.221. The count excludes the generated edition.
