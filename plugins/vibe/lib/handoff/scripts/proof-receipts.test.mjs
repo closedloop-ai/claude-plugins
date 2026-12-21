@@ -103,7 +103,7 @@ function detachedFixture(t, { testSource = ADD_TEST, testCase = "adds two number
     "--proof-session", JSON.stringify(identity), "--cases", cases, "--out", out);
   const load = () => JSON.parse(readFileSync(out, "utf8"));
   const importBatch = (cases = manifest()) => cli("import-mutation", "--worktree", f.worktree, "--cases", cases, "--from", out);
-  return { ...f, binding, detached, spec, manifest, out, run, load, importBatch };
+  return { ...f, binding, detached, spec, manifest, out, run, load, importBatch, cli };
 }
 
 test("the isolated Desktop phases produce one importable checkpoint", (t) => {
@@ -1698,6 +1698,24 @@ test("proof worktree exports one bundle for raw value evidence and command runs"
   assert.equal(raw.mutationExit, 1);
   assert.equal(raw.restoredExit, 0);
   assert.equal(readProofReceipt(f.worktree).commands[0].command, command);
+});
+
+test("the proof CLI records, exports and imports raw value evidence", (t) => {
+  const f = detachedFixture(t);
+  const runner = ["--worktree", f.detached, "--proof-session", JSON.stringify(f.binding)];
+  const { spec } = f;
+  const value = f.cli("value", ...runner, "--candidate", "value:src/add.test.mjs:6", "--path", spec.path, "--case", spec.case,
+    "--target", spec.target, "--find", spec.find, "--replace", spec.replace, "--command", spec.command,
+    "--request", spec.requestId, "--grant", spec.grant);
+  assert.equal(value.ok, true, value.error);
+  const exported = f.cli("export-evidence", ...runner, "--out", f.out);
+  assert.equal(exported.ok, true, exported.error);
+  assert.deepEqual(exported.result, { commands: 0, values: 1 });
+  const imported = f.cli("import-evidence", "--worktree", f.worktree, "--from", f.out);
+  assert.equal(imported.ok, true, imported.error);
+  assert.deepEqual(imported.result, { commands: 0, values: 1 });
+  const raw = JSON.parse(readFileSync(path.join(f.gitDir, value.result.rawReceipt), "utf8"));
+  assert.deepEqual([raw.mutationExit, raw.restoredExit], [1, 0]);
 });
 
 test("value evidence stays current after unrelated edits but expires when an imported dependency changes", async (t) => {

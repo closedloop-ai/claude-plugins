@@ -9,6 +9,7 @@ import { outcomeInstruction, outcomeSpec } from "../../../../vibe-closedloop/lib
 import { hostOutcomeSpec, runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { cloudRecipe } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-recipes.mjs";
 import { resolveCloudE2ELane } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-e2e.mjs";
+import { directValidationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-check-command.mjs";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { dockerBootstrapMeasured, probeCloudCapabilities } from "./cloud-capability-probe.mjs";
 import { desktopSuiteCommand, dockerStartCommand } from "./cloud-validation-e2e.mjs";
@@ -904,6 +905,20 @@ function desktopMutationRequest(t) {
       mutationProof: { binding: { sessionId: "fixture-lead", head: commit, tree },
         case: { path: desktopPath, case: title, command: desktop, timeoutSeconds: 1100 } } }] };
 }
+
+test("direct lane selection refuses two committed Desktop workflows", (t) => {
+  const f = fixture(t);
+  const request = f.request(desktop);
+  const context = {
+    readCommitted: file => git(request.worktree, ["show", `${request.commit}:${file}`], f.home),
+  };
+  const shelf = { name: "shelf", command: desktop };
+  const drawer = { name: "drawer", command: desktop.replace("approved.spec.ts", "second.spec.ts") };
+  const [single] = directValidationLanes({ ...request, lanes: [shelf] }, context);
+  assert.ok(single.cloudE2E, "the workflow must resolve before checking its budget");
+  assert.throws(() => directValidationLanes({ ...request, lanes: [shelf, drawer] }, context),
+    /Desktop lanes shelf, drawer .*each lane in its own request/);
+});
 
 test("the Desktop brief publishes from the second of two budgeted tool calls", (t) => {
   const request = desktopMutationRequest(t);

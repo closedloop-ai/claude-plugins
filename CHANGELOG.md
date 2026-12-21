@@ -22,6 +22,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.215 is abou
 - Use the runtime test title for integrity findings within a case.
 - Verify value receipts against their recorded source before reporting exactly which receipts are stale at the current head.
 - Make each cloud lane checkout fetch and verify its named proof bases before running tests.
+- Test proof-base wiring and the Desktop admission, batch collection, and evidence CLI entry points.
 
 ### vibe v1.1.214
 

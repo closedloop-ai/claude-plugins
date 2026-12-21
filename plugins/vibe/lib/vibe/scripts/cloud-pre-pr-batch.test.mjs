@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { actorNetworkEnvironment, ownTree, prepareValidationCheckout, stageBatchGit, stageLaneGitTrust, validationHostActor } from "./cloud-validation-host.mjs";
 import { batchEdition, batchInstalls, batchTestInvocation, batchTestResult, criterionRevert, partitionPrePrPlan, prePrRequest, runPrePrBatch, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
+import { cloudToolModules } from "./cloud-tool-modules.mjs";
 
 const commit = "a".repeat(40);
 const tree = "b".repeat(40);
@@ -97,12 +99,11 @@ test("a pre-PR batch fetches a pinned release that its shallow host checkout lac
   assert.equal(git(clone, "rev-parse", "HEAD"), head);
 });
 
-test("lane setup transfers SHA-only proof bases and refuses a missing base", (t) => {
-  const directory = mkdtempSync(path.join(os.tmpdir(), "batch-proof-base-"));
+function proofBaseCheckout(t) {
+  const directory = realpathSync(mkdtempSync(path.join(os.tmpdir(), "batch-proof-base-")));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const upstream = path.join(directory, "upstream");
   const host = path.join(directory, "host");
-  const checkout = path.join(directory, "lane");
   const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   const snapshot = contents => {
     writeFileSync(path.join(upstream, "shelf.txt"), contents);
@@ -119,7 +120,12 @@ test("lane setup transfers SHA-only proof bases and refuses a missing base", (t)
   assert.equal(git(host, "rev-parse", "FETCH_HEAD"), batchBase);
   assert.equal(git(host, "for-each-ref", "--points-at", batchBase), "");
   assert.throws(() => git(host, "cat-file", "-e", mutationBase + "^{commit}"));
+  return { directory, git, host, head, batchBase, mutationBase };
+}
 
+test("lane setup transfers SHA-only proof bases and refuses a missing base", (t) => {
+  const { directory, git, host, head, batchBase, mutationBase } = proofBaseCheckout(t);
+  const checkout = path.join(directory, "lane");
   prepareValidationCheckout(host, checkout, head, [batchBase, mutationBase, batchBase]);
   for (const [sha, contents] of [[batchBase, "batch base"], [mutationBase, "mutation base"]]) {
     git(checkout, "cat-file", "-e", sha + "^{commit}");
@@ -131,6 +137,32 @@ test("lane setup transfers SHA-only proof bases and refuses a missing base", (t)
   const missing = "a".repeat(40);
   assert.throws(() => prepareValidationCheckout(host, path.join(directory, "missing"), head, [missing]),
     new RegExp(`CLOUD_PROOF_BASE_UNAVAILABLE: ${missing}: fetching the base in the parent checkout`));
+});
+
+test("host setup stages the bases declared by every lane before execution", (t) => {
+  const { directory, git, host, head, batchBase, mutationBase } = proofBaseCheckout(t);
+  const modules = cloudToolModules(["cloud-validation-host.mjs"], file => readFileSync(new URL(file, import.meta.url), "utf8"));
+  const runner = path.join(host, ".git", "cloud-validation-host.mjs");
+  for (const [file, source] of modules) writeFileSync(path.join(host, ".git", file), source);
+  const plan = JSON.stringify({
+    provider: "codex", commit: head, tree: git(host, "rev-parse", "HEAD^{tree}"),
+    lanes: [
+      { name: "batch", command: "node --version", proofBase: batchBase },
+      { name: "mutation", command: "node --version", proofBase: mutationBase },
+    ],
+  });
+  const linux = "data:text/javascript," + encodeURIComponent('Object.defineProperty(process, "platform", { value: "linux" })');
+  const setup = spawnSync(process.execPath, ["--import", linux, runner, plan], {
+    cwd: host, env: { ...process.env, TMPDIR: directory }, encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(setup.status, 0, setup.stderr);
+  assert.match(setup.stdout, /CLOUD_HOST_SETUP_DONE {"lanes":0,"failed":\[\]}/);
+  const key = createHash("sha256").update(plan).digest("hex").slice(0, 16);
+  const checkout = path.join(directory, "vibe-validation-" + key, "checkout");
+  for (const [sha, contents] of [[batchBase, "batch base"], [mutationBase, "mutation base"]]) {
+    git(checkout, "restore", "--source=" + sha, "--", "shelf.txt");
+    assert.equal(readFileSync(path.join(checkout, "shelf.txt"), "utf8"), contents);
+  }
 });
 
 test("the batch actor fetches a missing pinned release without trusting an unrelated repository", (t) => {

@@ -3,7 +3,7 @@ import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +15,11 @@ import { machineTestReport, readHostPlan, seedArchivedValidation } from './cloud
 import { diagnosticLine, encodeOutcomes, inlineOutcomeChecksum, outcomeLine, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
 import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
-import { MUTATION_CLOUD_SCRIPT, MUTATION_STREAM } from './cloud-mutation-proof.mjs';
+import { cloudMutationLane, MUTATION_CLOUD_SCRIPT, MUTATION_STREAM } from './cloud-mutation-proof.mjs';
+import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER } from './cloud-pre-pr-batch.mjs';
+import { portableHostInstruction, verifyPortableHost } from './cloud-outcome-instruction.mjs';
+import { verifyCloudHostProtocol } from './cloud-validation-environment.mjs';
+import { readProofReceipt } from '../../handoff/scripts/proof-receipts.mjs';
 import { toolingRoot } from './cloud-validation-recipes.mjs';
 import { hostPhaseLanes, runCloudHostPlan, TOOL_REPO, writeHostLaneFiles } from './cloud-validation-host.mjs';
 import { cleanImportedResultBranch, cleanUnimportedResultBranch } from './cloud-import.mjs';
@@ -27,6 +31,99 @@ import "./test-slot-isolation.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
+
+function proofBatchFixture(t) {
+  const fixture = makeHome("vibe-proof-batch-cli-");
+  t.after(fixture.cleanup);
+  const worktree = path.join(realpathSync(fixture.root), "candidate");
+  const repository = "example/shelf";
+  const testFile = "plugins/shelf/shelf.test.mjs";
+  const target = "plugins/shelf/shelf.mjs";
+  const revert = { file: target, test: testFile, case: "holds a book" };
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: `https://github.com/${repository}.git`, files: {
+    ".github/workflows/ci.yml": "on: push\njobs:\n  node-tests:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --test plugins/shelf/shelf.test.mjs\n",
+    [testFile]: "// selected fixture\n",
+    [target]: "export const shelves = 1;\n",
+  } });
+  const base = git(worktree, ["rev-parse", "HEAD"], fixture.home);
+  writeFileSync(path.join(worktree, target), "export const shelves = 2;\n");
+  git(worktree, ["commit", "-am", "candidate"], fixture.home);
+  const commit = git(worktree, ["rev-parse", "HEAD"], fixture.home);
+  const tree = git(worktree, ["rev-parse", "HEAD^{tree}"], fixture.home);
+  const request = {
+    worktree, repository, branch: "main", commit, model: "fixture", provider: "codex",
+    codexEnvironment: "01234567-89ab-cdef-0123-456789abcdef~asenvcfg_fixture",
+    batch: { tree, base: { release: "1.0.0", commit: base }, tests: [testFile], reverts: [revert] },
+  };
+  return { ...fixture, request, testFile, revert };
+}
+
+test("the batch base reaches the portable host plan", (t) => {
+  const { request } = proofBatchFixture(t);
+  const { lanes } = validationLanes(request);
+  assert.equal(lanes[0].proofBase, request.batch.base.commit, "batch lane");
+  const plan = readHostPlan(portableHostInstruction({ ...request, tree: request.batch.tree }, lanes, null, null));
+  assert.equal(plan.lanes[0].proofBase, request.batch.base.commit, "serialized host lane");
+});
+
+test("portable and managed admission refuse a host without proof-base support", () => {
+  const runtimeTool = { commit: "a".repeat(40), ref: "refs/heads/runner" };
+  const lanes = [{ name: "proof", command: "node --test shelf.test.mjs", proofBase: "b".repeat(40) }];
+  const read = (file) => {
+    if (file.endsWith("/provider/provider.json")) {
+      return readFileSync(new URL("../../../../vibe-closedloop/provider/provider.json", import.meta.url), "utf8");
+    }
+    return readFileSync(new URL(path.basename(file), import.meta.url), "utf8");
+  };
+  const withoutProtocol = file => read(file).replace(/^export const HOST_PROOF_BASE_PROTOCOL = 1;$/m, "");
+  const portable = reader => verifyPortableHost({ runtimeTool }, lanes, runtimeTool, (_tool, inspect) => inspect(reader));
+  assert.equal(portable(read).commit, runtimeTool.commit);
+  assert.throws(() => portable(withoutProtocol), /the host cannot stage proof bases in the lane checkout/);
+  assert.ok(verifyCloudHostProtocol(runtimeTool, lanes, { read }).batch);
+  assert.throws(() => verifyCloudHostProtocol(runtimeTool, lanes, { read: withoutProtocol }),
+    /the host cannot stage proof bases in the lane checkout/);
+});
+
+test("a direct mutation carries its proof base on the host lane", () => {
+  const binding = { sessionId: "fixture-lead", head: "a".repeat(40), tree: "b".repeat(40) };
+  const base = "c".repeat(40);
+  const command = "node --test shelf.test.mjs";
+  const lane = cloudMutationLane({ name: "mutation", command }, { binding, base, case: { command } },
+    { commit: binding.head, tree: binding.tree, tools: "tools" });
+  assert.equal(lane.proofBase, base);
+});
+
+test("the batch collect command credits the named revert from a verified artifact", (t) => {
+  const { home, root, request, testFile, revert } = proofBatchFixture(t);
+  const { worktree, commit, batch } = request;
+  const { tree, base } = batch;
+  const requestFile = path.join(root, "batch-request.json");
+  const stdout = path.join(root, "batch-output.txt");
+  writeFileSync(requestFile, JSON.stringify(request));
+  writeFileSync(stdout, [BATCH_MARKER.start, JSON.stringify({ commit, tree, base, steps: [
+    { kind: "test", file: testFile, outcome: "pass" },
+    { kind: "revert", ...revert, outcome: "expected-failure", attributed: true },
+    { kind: "restoration", outcome: "pass" },
+  ] }), BATCH_MARKER.end].join("\n"));
+  const subject = { ...request, streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER], tree };
+  const digest = sha256(JSON.stringify(subject));
+  const report = { passed: true, artifact: { commit: "d".repeat(40) },
+    lanes: [{ name: BATCH_LANE, streamAttachments: { stdout: { file: stdout } } }] };
+  const receipt = path.join(gitDir(worktree), validationReceiptName(commit, digest));
+  writeFileSync(receipt, JSON.stringify({ provider: "codex", requestDigest: digest, tree, validationReport: report }));
+  const bin = path.join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "codex"), "#!/bin/sh\necho unexpected cloud launch >&2\nexit 77\n", { mode: 0o755 });
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL("./cloud-worker.mjs", import.meta.url)), "collect", "--request", requestFile], {
+    env: { ...gitEnv(home), FLEET_HOME: "", CODEX_THREAD_ID: "", PATH: bin + path.delimiter + process.env.PATH },
+    encoding: "utf8", timeout: 15_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).passed, true, result.stderr || result.stdout);
+  assert.deepEqual(readProofReceipt(worktree).cloudReverts, [
+    { head: commit, tree, path: testFile, case: revert.case, target: revert.file },
+  ]);
+});
 
 test("a busy routine keeps its shard queued and retries within the shared launch deadline", async () => {
   const busy = Object.assign(new Error("all routines are occupied"), {
