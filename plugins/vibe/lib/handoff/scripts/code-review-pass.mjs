@@ -161,11 +161,21 @@ function writeReviewMember(pass, role, owner, stage, source, warn) {
   if (!pass.roles?.includes(role)) warn(`${role} is outside the recorded review team`);
   if (!pass.file) return;
   if (pass.source && source && !sameSource(pass.source, source)) warn("The review member source differs from the recorded pass");
-  const member = memberPath(pass, role, owner);
-  if (stage === "register" && !reviewMemberRecorded(pass, role, owner)) {
-    warn("No matching launcher owner was recorded for the review member");
-  }
+  const unmatched = stage === "register" && !reviewMemberRecorded(pass, role, owner);
+  if (unmatched) warn("No matching launcher owner was recorded for the review member");
+  // Unmatched registrations share the diagnostic record; verified launches own distinct attempts.
+  const member = memberPath(pass, role, unmatched ? undefined : owner);
   if (!writeOnce(member + `.${stage}.json`, { owner })) warn(`${role} already has a ${stage} record for pass ${pass.number}`);
+}
+
+/** Resolve an explicit earlier incomplete attempt when it still describes the same branch source. */
+function selectReviewPass(records, file, source, warn) {
+  const latest = records.findLast(record => !record.followUp);
+  if (!file || latest?.file === path.resolve(file)) return latest;
+  const exact = records.find(record => record.file === path.resolve(file));
+  if (exact?.team && exact.status === "incomplete" && source && sameSource(exact.source, source)) return exact;
+  warn("The member's pass file differs from the recorded branch pass");
+  return latest;
 }
 
 /** Record the registered helper against an existing pass, or record the first observed pass. */
@@ -173,8 +183,7 @@ export function recordReviewRegistration({ worktree, file, role, owner, source }
   try {
     const store = branchStore(worktree);
     if (!store) { warn("Review registration could not record a branch"); return null; }
-    let pass = passes(store.directory).findLast(record => !record.followUp);
-    if (file && pass?.file !== path.resolve(file)) warn("The member's pass file differs from the recorded branch pass");
+    let pass = selectReviewPass(passes(store.directory), file, source, warn);
     if (!pass) {
       const first = reviewPass({ branch: store.branch, number: 1, source, startedAt: now() });
       const target = recordPath(store.directory, first.number);
@@ -199,8 +208,7 @@ export function claimReviewMember(worktree, file, role, owner, stage = "launch",
   let pass;
   try {
     if (file) {
-      pass = readBranchPasses(worktree).findLast(record => !record.followUp);
-      if (pass?.file !== path.resolve(file)) warn("The member's pass file differs from the recorded branch pass");
+      pass = selectReviewPass(readBranchPasses(worktree), file, sourceIdentity(worktree), warn);
     }
   } catch (error) { warn("Could not read review membership: " + error.message); }
   pass ??= beginReviewPass({ worktree, ...options }, dependencies);

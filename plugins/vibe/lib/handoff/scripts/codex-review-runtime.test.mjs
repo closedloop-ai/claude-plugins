@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { acceptManagedReviewer, codexGraphSetupProblem, followUpManagedReviewer, graphReadConfig, managedReviewClient, observedCodexTurn, readCodexReviewTurn, readCodexTurnItems, reviewReadClient, runManagedReviewer, runManagedReviewTeam } from "./codex-review-runtime.mjs";
 import { graphAliases } from "./mcp-tool-names.mjs";
-import { beginReviewPass, branchReviewPasses } from "./code-review-pass.mjs";
-import { PROVIDER_BINDING } from "../../../skills/vibe/scripts/test-fixtures.mjs";
+import { beginReviewPass, branchReviewPasses, finishReviewPass } from "./code-review-pass.mjs";
+import { copyVibe, PROVIDER_BINDING } from "../../../skills/vibe/scripts/test-fixtures.mjs";
 import { reviewClientFixture, reviewFixture } from "./codex-reviewer-test-support.mjs";
 
 test("launch and receipt clients use the bundled Codex executable for both daemon discovery and proxy", async t => {
@@ -236,6 +236,23 @@ test("a source definition missing from the installed provider stops the whole te
   const { input, calls } = reviewFixture(t, { provider: {
     ...PROVIDER_BINDING, root: fileURLToPath(installedProvider), capabilities: ["graph"],
   } });
+  const builtLauncher = fileURLToPath(new URL("../skills/vibe/scripts/dist/codex-reviewer.mjs", installedProvider));
+  const unexpectedLaunch = t.mock.fn(async () => { throw new Error("reviewer must not start"); });
+  const options = { openGraphClient: unexpectedLaunch, run: unexpectedLaunch };
+  const shipped = await runManagedReviewTeam({ ...input, base: "HEAD" }, options);
+  assert.equal(shipped.status, "incomplete");
+  assert.ok(shipped.members.every(member => member.status === "not-run" &&
+    member.error.includes("source checkout") && member.error.includes(builtLauncher)));
+  assert.ok(existsSync(builtLauncher));
+
+  const genericRoot = copyVibe(path.join(input.orchDir, "generic-install"));
+  const dist = "skills/vibe/scripts/dist";
+  cpSync(new URL(`../../../${dist}/`, import.meta.url), path.join(genericRoot, dist), { recursive: true });
+  const generic = await import(pathToFileURL(path.join(genericRoot, "lib/handoff/scripts/codex-review-runtime.mjs")).href);
+  const genericTeam = await generic.runManagedReviewTeam({ ...input, base: "HEAD" }, options);
+  assert.ok(genericTeam.members.every(member => member.status === "not-run" &&
+    member.error.includes("built release") && member.error.includes(`use the bound release's reviewer launcher at ${builtLauncher}`)));
+
   // Give three roles enough provider text, leaving just one missing placement.
   const { references } = JSON.parse(readFileSync(path.join(PROVIDER_BINDING.root, "provider.json"), "utf8"));
   const sourceProvider = path.join(input.orchDir, "fixture-release", "provider");
@@ -249,15 +266,14 @@ test("a source definition missing from the installed provider stops the whole te
   const session = JSON.parse(readFileSync(sessionFile, "utf8"));
   writeFileSync(sessionFile, JSON.stringify({ ...session, provider: { ...session.provider, root: sourceProvider } }));
 
-  const unexpectedLaunch = t.mock.fn(async () => { throw new Error("reviewer must not start"); });
-  const team = await runManagedReviewTeam({ ...input, base: "HEAD" }, { openGraphClient: unexpectedLaunch, run: unexpectedLaunch });
+  const team = await runManagedReviewTeam({ ...input, base: "HEAD" }, options);
   assert.equal(team.status, "incomplete");
   const failed = team.members.find(member => member.role === "vibe-verify-worker");
   assert.match(failed.error, /definition from a source checkout requires agents\/vibe-verify-worker\.md/);
   assert.ok(failed.error.includes(path.join(path.dirname(sourceProvider), "skills/vibe/scripts/dist/codex-reviewer.mjs")));
   assert.ok(team.members.every(member => member.status === "not-run"));
   assert.equal(unexpectedLaunch.mock.callCount(), 0);
-  assert.equal(branchReviewPasses(input.worktree)[0].status, "incomplete");
+  assert.equal(branchReviewPasses(input.worktree).find(pass => pass.file === team.pass)?.status, "incomplete");
 
   writeFileSync(sessionFile, JSON.stringify(session));
   const installed = await import("../../../../vibe-closedloop/lib/handoff/scripts/codex-review-runtime.mjs");
@@ -281,6 +297,10 @@ test("a role relaunched in its pass after a pre-turn failure keeps accepted revi
     /fixture turn did not start/);
   const priorReceipt = path.join(priorDirectory, "receipt.json");
   writeFileSync(priorReceipt, "{}\n");
+
+  finishReviewPass(pass, []);
+  const newer = beginReviewPass({ worktree: input.worktree, base: "HEAD", team: true });
+  assert.notEqual(newer.file, pass.file);
 
   const retry = { ...input, helper: "cedar-retry", pass: pass.file };
   const next = reviewClientFixture(input.worktree, { threadId: "cedar-second" });

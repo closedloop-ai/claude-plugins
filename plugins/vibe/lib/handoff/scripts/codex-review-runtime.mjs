@@ -234,7 +234,8 @@ function reviewerDefinition(role, binding, worktree, agentDefinition) {
   if (critic && agentFrontmatterName(definition.text) !== role) throw new Error("Canonical repository agent definition does not name visual-qa-critic");
   const origin = critic || (!existsSync(new URL("../../../provider/provider.json", import.meta.url)) &&
     existsSync(new URL("../../../../../.git", import.meta.url))) ? "source checkout" : "built release";
-  return { definitionPath, definition, assembled: assembleProviderText(definition.text, binding, origin) };
+  const launcher = fileURLToPath(new URL("../../../skills/vibe/scripts/dist/codex-reviewer.mjs", import.meta.url));
+  return { definitionPath, definition, assembled: assembleProviderText(definition.text, binding, { origin, launcher }) };
 }
 
 /** Start one pass and dispatch its independent read-only reviewers as a team. */

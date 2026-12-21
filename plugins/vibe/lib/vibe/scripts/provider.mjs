@@ -599,10 +599,10 @@ export function providerPath(binding, capability, file, definition) {
     const reason = `${name} is not a reference file this release of ${bound.name} carries`;
     if (!definition) throw new ProviderBroken(reason, bound.name);
     const launcher = path.resolve(bound.root, "..", "skills/vibe/scripts/dist/codex-reviewer.mjs");
-    const fix = definition === "source checkout"
+    const fix = definition.launcher !== launcher
       ? `use the bound release's reviewer launcher at ${launcher}`
       : `reinstall the built vibe release that owns ${launcher}, then start a new chat so vibe binds it again`;
-    throw new ProviderBroken(`Reviewer definition from a ${definition} requires ${name}; ${reason}`, bound.name, fix);
+    throw new ProviderBroken(`Reviewer definition from a ${definition.origin} requires ${name}; ${reason}`, bound.name, fix);
   }
   const references = path.resolve(bound.root, bound.contract.references);
   const resolved = path.resolve(references, placed ? placed[name] : name);

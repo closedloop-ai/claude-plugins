@@ -72,7 +72,7 @@ function statementEnd(source, start, literals) {
 }
 
 /** The assertion statements of `source` (`expect(...)...;` across lines), each with its starting line and whitespace-free form. */
-export function assertionStatements(source) {
+export function assertionStatements(source, { exact = false } = {}) {
   const found = [];
   let resume = 0;
   const lineOf = lineIndex(source);
@@ -83,7 +83,7 @@ export function assertionStatements(source) {
     const plain = statementEnd(source, match.index, false);
     if (plain < end && source.slice(plain, end).search(ASSERTION_START) >= 0) end = plain;
     const raw = source.slice(match.index, end);
-    found.push({ line: lineOf(match.index), endLine: lineOf(end), raw: raw.replace(/\s+/g, " ").trim(), norm: squash(raw) });
+    found.push({ line: lineOf(match.index), endLine: lineOf(end), raw: exact ? raw : raw.replace(/\s+/g, " ").trim(), norm: squash(raw) });
     resume = end;
   }
   return found;
@@ -191,38 +191,93 @@ export function assertionChanges(files, readers = null) {
 const EXPECTATION = /\b(?:expect|assert)\b|\bassert(?:Equal|True|False|Raises|AlmostEqual)\s*\(|\bpytest\.(?:raises|approx|mark\.(?:skip|skipif|xfail))\b/;
 const DISABLED = /\b(?:x(?:it|test|describe)|(?:it|test|describe)\.(?:skip(?:If)?|fixme|todo|only))\s*\(|\b(?:skip|todo|only)\s*:\s*true\b|\b(?:pytest\.mark\.(?:skip(?:if)?|xfail)|unittest\.skip\w*)\b/;
 
-const FIXTURE_DECLARATION = /^\s*const ([A-Za-z_$][\w$]*)\s*=(?!=)/;
-const ACTUAL_ASSERTION = /^(\s*(?:assert(?:\.[A-Za-z_$][\w$]*)?|expect)\s*\(\s*)([A-Za-z_$][\w$]*)(?=[.(?,)\s])/;
+const IDENTIFIER = String.raw`[A-Za-z_$][\w$]*`;
+const FIXTURE_DECLARATION = new RegExp(String.raw`^([ \t]*)const (${IDENTIFIER})[ \t]*=[ \t]*(.+?);[ \t]*$`, "gm");
+const ACTUAL_ASSERTION = new RegExp(String.raw`^(\s*(?:assert(?:\.${IDENTIFIER})?|expect)\s*\(\s*)(${IDENTIFIER})(?=[.(?,)\s])`);
+const HELPER_CALL = new RegExp(String.raw`^(${IDENTIFIER})\(([\w$, ]*)\)$`);
 
-/** A leading fixture declaration and its contiguous actual-value assertions in one side of a diff hunk. */
-function fixtureAssertionRun(lines) {
-  let index = 0;
-  let fixture;
-  while (index < lines.length) {
-    const declaration = FIXTURE_DECLARATION.exec(lines[index].text);
-    if (!declaration) break;
-    fixture = declaration[1];
-    index += 1;
+/** Find simple, direct const declarations without confusing nested scopes with the assertion's scope. */
+function fixtureDeclarations(body, indent, throughLine = Infinity) {
+  const lineOf = lineIndex(body);
+  const found = new Map();
+  for (const declaration of body.matchAll(FIXTURE_DECLARATION)) {
+    const [, nesting, name, value] = declaration;
+    if (nesting === indent && lineOf(declaration.index) < throughLine) {
+      found.set(name, found.has(name) ? null : value);
+    }
   }
-  const assertions = [];
-  for (; fixture && index < lines.length; index += 1) {
-    const { line, text } = lines[index];
-    const actual = ACTUAL_ASSERTION.exec(text);
-    if (actual?.[2] !== fixture) break;
-    assertions.push({ line, expectation: actual[1] + text.slice(actual[0].length) });
-  }
-  return { fixture, assertions };
+  return found;
 }
 
-/** Locate paired fixture reads and ignore them only when the full remaining assertion text is identical. */
-function renamedFixtureAssertions(hunk) {
-  const old = fixtureAssertionRun(hunk.removed);
-  const next = fixtureAssertionRun(hunk.added);
-  if (old.fixture === next.fixture) return new Map();
-  return new Map(old.assertions.slice(0, next.assertions.length).map(({ line, expectation }, index) => {
-    const replacement = next.assertions[index];
-    return [line, { line: replacement.line, unchanged: expectation === replacement.expectation }];
-  }));
+/** An extraction must call the exact old initializer, including any captured local values it used. */
+function extractedFixture(value, oldName, before, after, head) {
+  const call = HELPER_CALL.exec(after.get(oldName) ?? "");
+  if (!call) return false;
+  const [, helper, rawArgs] = call;
+  const args = rawArgs.split(",").map(arg => arg.trim()).filter(Boolean);
+  const starts = [...head.matchAll(/^function ([A-Za-z_$][\w$]*)\(([^\n]*)\) \{/gm)].filter(match => match[1] === helper);
+  if (starts.length !== 1) return false;
+  const [start] = starts;
+  const parameters = start[2].split(",").map(parameter => parameter.trim());
+  if (args.some((arg, index) => parameters[index] !== arg || !before.get(arg) || before.get(arg) !== after.get(arg))) return false;
+  const body = head.slice(start.index, statementEnd(head, start.index, true));
+  const returns = /^([ \t]+)return \(\) => (.+?);?\s*\n\}$/m.exec(body);
+  if (!returns || returns[2] !== value) return false;
+  const captures = fixtureDeclarations(body.slice(0, returns.index), returns[1]);
+  const used = new Set(value.match(/[A-Za-z_$][\w$]*/g));
+  // Keep checking captures until everything declared in the old scope is accounted for.
+  for (const name of used) {
+    if (!before.has(name) || args.includes(name)) continue;
+    const previous = before.get(name);
+    if (!previous || captures.get(name) !== previous) return false;
+    for (const dependency of previous.match(/[A-Za-z_$][\w$]*/g) ?? []) used.add(dependency);
+  }
+  return true;
+}
+
+/** Compare complete assertions within the same uniquely named case, even across separate diff hunks. */
+function renamedFixtureAssertions(file, before, after) {
+  const found = new Map();
+  if (typeof before !== "string" || typeof after !== "string" ||
+      !file.hunks.some(hunk => hunk.removed.some(line => ACTUAL_ASSERTION.test(line.text)))) return found;
+  const options = { includeNodeOptions: true };
+  const oldCases = topLevelTestCases(file.oldPath ?? file.path, before, false, options) ?? [];
+  const nextCases = topLevelTestCases(file.path, after, false, options) ?? [];
+  const oldLine = lineIndex(before);
+  const nextLine = lineIndex(after);
+  for (const oldCase of oldCases) {
+    if (oldCases.filter(test => test.name === oldCase.name).length !== 1) continue;
+    const candidates = nextCases.filter(test => test.name === oldCase.name);
+    if (candidates.length !== 1 || candidates[0].runner !== oldCase.runner) continue;
+    const [nextCase] = candidates;
+    const oldBody = before.slice(oldCase.start, oldCase.end);
+    const nextBody = after.slice(nextCase.start, nextCase.end);
+    const oldLines = oldBody.split("\n");
+    const nextLines = nextBody.split("\n");
+    const previous = assertionStatements(oldBody, { exact: true });
+    const current = assertionStatements(nextBody, { exact: true });
+    if (previous.length !== current.length) continue;
+    for (const [index, old] of previous.entries()) {
+      const next = current[index];
+      const oldActual = ACTUAL_ASSERTION.exec(old.raw);
+      const nextActual = ACTUAL_ASSERTION.exec(next.raw);
+      if (!oldActual || !nextActual || oldActual[2] === nextActual[2]) continue;
+      const oldIndent = /^[ \t]*/.exec(oldLines[old.line - 1])[0];
+      const nextIndent = /^[ \t]*/.exec(nextLines[next.line - 1])[0];
+      const oldFixtures = fixtureDeclarations(oldBody, oldIndent, old.line);
+      const nextFixtures = fixtureDeclarations(nextBody, nextIndent, next.line);
+      const value = oldFixtures.get(oldActual[2]);
+      const nextValue = nextFixtures.get(nextActual[2]);
+      const sameFixture = value && nextValue && !oldFixtures.has(nextActual[2]) &&
+        (nextValue === value && !nextFixtures.has(oldActual[2]) ||
+         nextValue === `${oldActual[2]}()` && extractedFixture(value, oldActual[2], oldFixtures, nextFixtures, after));
+      if (!sameFixture) continue;
+      const unchanged = oldActual[1] === nextActual[1] &&
+        old.raw.slice(oldActual[0].length) === next.raw.slice(nextActual[0].length);
+      found.set(oldLine(oldCase.start) + old.line - 1, { line: nextLine(nextCase.start) + next.line - 1, unchanged });
+    }
+  }
+  return found;
 }
 
 /** Existing assertion edits, including changes on continuation lines and whole test renames. */
@@ -247,8 +302,8 @@ export function expectationChanges(files, readers) {
     const moves = readers ? movedDiffCases(file, files, readers) : [];
     const previous = typeof before === "string" ? assertionStatements(before) : [];
     const next = typeof after === "string" ? assertionStatements(after) : [];
+    const renamed = renamedFixtureAssertions(file, before, after);
     for (const hunk of file.hunks) {
-      const renamed = renamedFixtureAssertions(hunk);
       const normalized = new Map();
       for (const line of hunk.added) {
         const text = line.text;
