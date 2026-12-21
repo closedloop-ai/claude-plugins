@@ -351,10 +351,13 @@ test("scheduled task summary line reports skipped, run and failed outcomes", () 
     assert.deepEqual(nightlyTaskSummary(0, `SKIPPED ${artifact}\n`, log),
       { result: "SKIPPED", passed: 0, failed: 0, unavailable: 0, posted: "no", path: artifact,
         failure: null });
-    const failure = "VIBE_NIGHTLY_SLACK_FAILURE eval-slack-claude-timeout";
-    assert.deepEqual(nightlyTaskSummary(0, `${artifact}\n${failure}\n`, log),
-      { result: "FAILED", passed: 0, failed: 0, unavailable: 0, posted: "no", path: artifact,
-        failure });
+    const slackFailure = "VIBE_NIGHTLY_SLACK_FAILURE eval-slack-credentials-unavailable";
+    assert.deepEqual(nightlyTaskSummary(0, `${artifact}\n${slackFailure}\n`, log),
+      { result: "RAN", passed: 6, failed: 1, unavailable: 1, posted: "no", path: artifact,
+        failure: null, slackFailure });
+    assert.deepEqual(nightlyTaskSummary(0, `${slackFailure}\nSKIPPED ${artifact}\n`, log),
+      { result: "SKIPPED", passed: 0, failed: 0, unavailable: 0, posted: "no", path: artifact,
+        failure: null, slackFailure });
     assert.deepEqual(nightlyTaskSummary(69, "wrapper failed\n", log),
       { result: "FAILED", passed: 0, failed: 0, unavailable: 0, posted: "no", path: log,
         failure: "VIBE_NIGHTLY_INFRA_FAILURE nightly process exited with status 69" });
