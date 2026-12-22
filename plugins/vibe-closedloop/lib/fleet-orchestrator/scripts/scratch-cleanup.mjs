@@ -113,10 +113,13 @@ export function scratchLeaseTerminal(helper) {
   return false;
 }
 
-/** Reconcile creation-labelled stacks after TTL and lease termination. */
+/**
+ * Reconcile creation-labelled stacks after TTL and lease termination. `onRemoving` saves the ledger once a stack is
+ * marked, before its first resource is removed, so a renewal can tell even when this process stops partway.
+ */
 export function reconcileExpiredScratchHelpers(ledger, now, { capture = captureOwnedDockerResources,
   cleanup = removeOwnedDockerResources, alive = isAlive, identityOf = readIdentity,
-  leaseTerminal = scratchLeaseTerminal, explicit = false,
+  leaseTerminal = scratchLeaseTerminal, explicit = false, onRemoving = () => {},
   lockHeld = (worktree) => Boolean(sameWorktreeEntry(defaultLockDir(), worktree)) } = {}) {
   const findings = [];
   let changed = false;
@@ -147,8 +150,10 @@ export function reconcileExpiredScratchHelpers(ledger, now, { capture = captureO
         }
         target[kind] = [...saved.values()];
       }
-      cleanup(target);
       helper.dockerResources = target;
+      helper.removalStartedAt = new Date(now).toISOString();
+      onRemoving();
+      cleanup(target);
       helper.stoppedAt = new Date(now).toISOString();
       helper.cleanupError = undefined;
       changed = true;
@@ -161,6 +166,52 @@ export function reconcileExpiredScratchHelpers(ledger, now, { capture = captureO
   return { findings, changed };
 }
 
+/** The registration limits of one scratch lease, also applied to each renewal. */
+export function validScratchTtl(seconds) {
+  return Number.isSafeInteger(seconds) && seconds >= 60 && seconds <= 86_400;
+}
+
+/** Whether a cleanup that began left every recorded resource in place. */
+function scratchStackIntact(helper, capture) {
+  let current;
+  try { current = capture({ project: helper.project }); }
+  catch (error) { throw new Error(`a cleanup of this stack began at ${helper.removalStartedAt}, and Docker could not check what is left: ${error.message}`); }
+  return ['containers', 'volumes', 'networks'].every((kind) => {
+    const ids = new Set(current[kind].map(({ id }) => id));
+    return (helper.dockerResources?.[kind] ?? []).every(({ id }) => ids.has(id));
+  });
+}
+
+/**
+ * Extend a scratch lease for the holder of its owner token. Cleanup holds the same ledger lock from its expiry check
+ * through the last removal, so either the stack keeps its new time or this reports that its removal began.
+ */
+export async function renewScratchLease(orchDir, { name, ownerToken, ttlSeconds, waitMs, now = Date.now,
+  capture = captureOwnedDockerResources }) {
+  if (!validScratchTtl(ttlSeconds)) throw new Error('scratch-renew needs a TTL of 60 to 86400 seconds.');
+  const removing = `scratch stack ${name} is already being removed; start a new one with scratch-run`;
+  let release;
+  try { release = await acquireLedgerLock(orchDir, { waitMs }); }
+  catch (error) {
+    if (read(orchDir)[name]?.removalStartedAt) throw new Error(removing);
+    throw error;
+  }
+  try {
+    const ledger = read(orchDir);
+    const helper = ledger[name];
+    if (helper?.kind !== 'scratch') throw new Error(`no scratch stack is registered as ${name}`);
+    if (!ownerToken || ownerToken !== helper.ownerToken) {
+      throw new Error(`scratch stack ${name} needs its recorded owner token; nothing changed`);
+    }
+    if (helper.stoppedAt) throw new Error(`scratch stack ${name} was already removed at ${helper.stoppedAt}`);
+    if (helper.removalStartedAt && !scratchStackIntact(helper, capture)) throw new Error(removing);
+    helper.expiresAt = new Date(Math.max(now() + ttlSeconds * 1000, Date.parse(helper.expiresAt) || 0)).toISOString();
+    helper.removalStartedAt = undefined;
+    helper.cleanupError = undefined;
+    write(orchDir, ledger);
+    return { name, project: helper.project, expiresAt: helper.expiresAt };
+  } finally { release(); }
+}
 
 function scratchProgramFile(orchDir, home = os.homedir()) {
   const digest = createHash('sha256').update(path.resolve(orchDir)).digest('hex');
@@ -209,7 +260,8 @@ export async function sweepScratchHelpers(orchDir, { now = Date.now(), deadline 
       const name = names[(offset + index) % names.length];
       visited += 1;
       const wasStopped = Boolean(ledger[name].stoppedAt);
-      const result = reconcileExpiredScratchHelpers({ [name]: ledger[name] }, now, checks);
+      const result = reconcileExpiredScratchHelpers({ [name]: ledger[name] }, now,
+        { ...checks, onRemoving: () => write(orchDir, ledger) });
       changed ||= result.changed;
       leftover.push(...result.findings);
       if (!wasStopped && ledger[name].stoppedAt) removed.push(name);
@@ -338,7 +390,7 @@ function boundScratchPostgres(service, serviceName) {
 /** Reserve, label, launch and capture one PostgreSQL/perf/seed scratch Compose project. */
 export function runScratchStack({ orchDir, name, owner, ticket, worktree, ttlSeconds, composeFile, carriedLease },
   { run = command, docker = process.env.VIBE_E2E_DOCKER || 'docker' } = {}) {
-  if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds < 60 || ttlSeconds > 86_400 || !existsSync(composeFile)) {
+  if (!validScratchTtl(ttlSeconds) || !existsSync(composeFile)) {
     throw new Error('Scratch stack needs an existing Compose file and TTL of 60 to 86400 seconds.');
   }
   const token = randomUUID().replace(/-/g, '');

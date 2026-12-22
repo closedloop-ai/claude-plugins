@@ -4,6 +4,12 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.234
+
+#### Added
+
+- `helpers.mjs scratch-renew` and `fleet.sh <orchDir> remote scratch-renew` extend the lease of a live or just expired scratch database. The recorded owner token is required, and each renewal is limited to 24 hours. A renewal and a cleanup that meet either keep the whole stack or report that it is already being removed.
+
 ### vibe v1.1.233
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.233 has the same instruction word count as v1.1.232. The count excludes the generated edition.
