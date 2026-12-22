@@ -50,7 +50,8 @@ test("the public nightly projection finds a verified source wave from the cloud 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("publishing the results ref sends baseline history and the pointer without private scratch files", () => {
+function withNightlyResultsRemote(run: (fixture: { store: string; remote: string;
+  git: (cwd: string, ...args: string[]) => string; baseline: EvalBaselineArtifact }) => void): void {
   const root = mkdtempSync(join(tmpdir(), "vibe-nightly-results-git-"));
   try {
     const remote = join(root, "remote.git");
@@ -68,13 +69,52 @@ test("publishing the results ref sends baseline history and the pointer without 
     const baseline = buildEvalBaseline({ results: [initial], pluginVersion: "1.1.39",
       catalog: [{ id: "case-a", skill: "vibe", contentHash: "c".repeat(64) }] });
     publishEvalBaseline(store, baseline);
+    run({ store, remote, git, baseline });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+test("publishing the results ref sends baseline history and the pointer without private scratch files", () => {
+  withNightlyResultsRemote(({ store, remote, git, baseline }) => {
     writeFileSync(join(store, "trace.jsonl"), "fixture trace");
     const head = publishNightlyStore(store, "nightly-results");
     assert.equal(git(remote, "rev-parse", "refs/heads/nightly-results"), head);
     assert.deepEqual(git(remote, "ls-tree", "--name-only", head).split("\n").sort(),
       [evalBaselineFileName(baseline), "eval-t2-latest.json"].sort());
     assert.equal(publishNightlyStore(store, "nightly-results"), head);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+test("publishing the results ref refuses a different branch and leaves the remote unchanged", () => {
+  withNightlyResultsRemote(({ store, remote, git }) => {
+    const head = publishNightlyStore(store, "nightly-results");
+    assert.throws(() => publishNightlyStore(store, "other-results"), /eval-store-results-branch-invalid/);
+    assert.equal(git(remote, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/"),
+      `${head} refs/heads/nightly-results`);
+  });
+});
+
+test("publishing rejects a private path committed and then deleted since the advertised results head", () => {
+  withNightlyResultsRemote(({ store, remote, git }) => {
+    const head = publishNightlyStore(store, "nightly-results");
+    writeFileSync(join(store, "trace.jsonl"), "fixture trace");
+    git(store, "add", "--", "trace.jsonl");
+    git(store, "commit", "-m", "add fixture trace");
+    git(store, "rm", "--", "trace.jsonl");
+    git(store, "commit", "-m", "remove fixture trace");
+    assert.equal(git(store, "diff", "--name-only", `${head}..HEAD`), "");
+    assert.throws(() => publishNightlyStore(store, "nightly-results"), /eval-store-results-history-invalid/);
+    assert.equal(git(remote, "rev-parse", "refs/heads/nightly-results"), head);
+  });
+});
+
+test("initial results publication rejects an earlier commit with an unverified file", () => {
+  withNightlyResultsRemote(({ store, remote, git }) => {
+    writeFileSync(join(store, "trace.jsonl"), "fixture trace");
+    git(store, "add", "--", "trace.jsonl");
+    git(store, "commit", "-m", "add fixture trace");
+    assert.throws(() => publishNightlyStore(store, "nightly-results"), /eval-store-results-history-invalid/);
+    assert.equal(git(remote, "for-each-ref", "--format=%(refname)", "refs/heads/"), "");
+  });
 });
 
 const ROOT = join(import.meta.dirname, "../../..");

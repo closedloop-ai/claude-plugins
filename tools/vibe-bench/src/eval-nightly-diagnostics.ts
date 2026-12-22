@@ -1,8 +1,12 @@
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { stripVTControlCharacters } from "node:util";
+import { redactSecrets } from "../../../plugins/vibe/lib/vibe/scripts/secret-redaction.mjs";
 import { privateTextProblem } from "./private-artifact.ts";
 
 const CLAUDE_FAILURE_EVIDENCE = "VIBE_NIGHTLY_CLAUDE_FAILURE_EVIDENCE ";
+const UNCLASSIFIED_RUN_ERROR = "run-error:other";
+export const CLAUDE_UNCLASSIFIED_FAILURE_PREFIX = "VIBE_CLAUDE_UNCLASSIFIED_FAILURE ";
 const PARTIAL_REASONS = new Set(["auth_failed", "cost_ceiling", "interrupted"]);
 
 /** The two local artifacts retained for one failed native Claude run. */
@@ -28,7 +32,7 @@ export function isClaudeNativeFailure(reason: string): boolean {
   return kind === "eval-claude-partial" && (detail === "unknown" || PARTIAL_REASONS.has(detail));
 }
 
-/** The fixed classes a failed Claude process or run is reported as; its own text never leaves the machine. */
+/** The fixed classes used in result and publication records. */
 export type ClaudeFailureClass = "not-logged-in" | "usage-limit" | "timeout" | "other";
 
 /** Classify a failed Claude process's or run's text. */
@@ -47,14 +51,34 @@ export function claudeRunHitTurnLimit(run: Record<string, unknown>, maxTurns: un
 }
 
 /** Why one Claude eval run has no usable verdict, or null: which of the three causes, its class and its case. */
-export function claudeRunIncomplete(run: Record<string, unknown>, caseName: unknown): string | null {
-  const cause = run.error != null
-    ? "run-error:" + claudeFailureClass(typeof run.error === "string" ? run.error : JSON.stringify(run.error))
+export function claudeRunIncomplete(run: Record<string, unknown>, caseName: unknown,
+  onUnclassifiedRunError?: (detail: string) => void): string | null {
+  const detail = run.error == null ? null : typeof run.error === "string" ? run.error : JSON.stringify(run.error);
+  const cause = detail !== null
+    ? "run-error:" + claudeFailureClass(detail)
     : typeof run.passed !== "boolean" ? "no-verdict" : run.skippedPaidGraders !== false ? "paid-graders-skipped" : null;
   if (!cause) return null;
+  if (cause === UNCLASSIFIED_RUN_ERROR && detail !== null) onUnclassifiedRunError?.(detail);
   const name = typeof caseName === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(caseName) && !privateTextProblem(caseName)
     ? caseName : "unnamed-case";
   return `eval-claude-run-incomplete:${cause}:${name}`;
+}
+
+function redactedTail(output: string): string[] {
+  return redactSecrets(stripVTControlCharacters(output)).trimEnd().split(/\r\n?|\n/).slice(-8)
+    .filter(Boolean).map((line) => line.length > 240 ? `…${line.slice(-239)}` : line);
+}
+
+/** Format bounded stderr evidence. The exit and signal belong to the outer CLI, not the case process. */
+export function claudeUnclassifiedFailureLine(cli: { exitCode?: number | null; signal?: NodeJS.Signals | null;
+  stdout: string; stderr: string }, nativeError: string): string {
+  return CLAUDE_UNCLASSIFIED_FAILURE_PREFIX + JSON.stringify({
+    cliExitCode: cli.exitCode ?? null,
+    cliSignal: cli.signal ?? null,
+    stdoutTail: redactedTail(cli.stdout),
+    stderrTail: redactedTail(cli.stderr),
+    nativeErrorTail: redactedTail(nativeError),
+  });
 }
 
 /** Render a paired evidence line only after both fixed output paths have been retained. */

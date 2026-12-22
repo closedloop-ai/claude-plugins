@@ -1,5 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compareResults } from "./comparison.ts";
@@ -17,7 +16,7 @@ import { CLOUD_NIGHTLY_SCHEDULE, cloudNightlyDate, combineCloudNightlyHalves, re
   writeCloudNightlyResult } from "./eval-cloud-nightly.ts";
 import { publishNightlyStore, stageNightlyStoreMigration } from "./eval-nightly-store.ts";
 import { claudeNightlyRequest, cloudNightlyCommand, cloudNightlyHalfCommand,
-  cloudNightlySuite } from "./eval-cloud-coordinator.ts";
+  cloudNightlySuite, runCloudNightlyHalf } from "./eval-cloud-coordinator.ts";
 import { requireDeveloperMachine } from "./eval-policy.ts";
 import { evalCaseCatalog, evalChangedFiles } from "./eval-selection.ts";
 import { classifyVibeWorkingTreeScope } from "./vibe-change-scope.ts";
@@ -179,17 +178,8 @@ export async function main(args: string[], baselineRepo = fileURLToPath(new URL(
   if (command === "eval-cloud-half" && rest.length >= 4) {
     const [runtime, pluginSha, resultFile, ...selectedCases] = rest;
     if (runtime !== "claude" && runtime !== "codex") throw new Error("eval-runtime-invalid");
-    if (!/^[a-f0-9]{40}$/.test(pluginSha) || !/^vibe-nightly-half-[a-z0-9-]+\.json$/.test(resultFile)) {
-      throw new Error("eval-cloud-half-input-invalid");
-    }
-    const repo = realpathSync(process.cwd());
-    const scratch = mkdtempSync(join(tmpdir(), "vibe-nightly-half-"));
-    const { result } = await runLocalEvals({ repo, pluginSha, runRoot: join(scratch, "run"),
-      outputDir: join(scratch, "result"), claudeExecutable: "claude", codexExecutable: "codex",
-      uvExecutable: "uv", runtimes: [runtime], selectedCases: selectedCases.join(" ") === "--all"
-        ? undefined : selectedCases });
-    writeCloudNightlyResult(join(repo, resultFile), result);
-    return `VIBE_CLOUD_NIGHTLY_HALF ${runtime} ${result.wallMs}ms ${resultFile}`;
+    return runCloudNightlyHalf({ repo: realpathSync(process.cwd()), runtime, pluginSha,
+      artifact: resultFile, cases: selectedCases });
   }
   if (command === "eval-cloud-stage-store" && rest.length === 2) {
     return JSON.stringify(stageNightlyStoreMigration(rest[0], rest[1]));
