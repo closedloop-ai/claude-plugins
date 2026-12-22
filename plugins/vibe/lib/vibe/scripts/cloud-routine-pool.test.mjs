@@ -7,6 +7,7 @@ import test from "node:test";
 import * as routines from "./cloud-routines.mjs";
 import * as environmentConfig from "./cloud-environment.mjs";
 import { findRun, recoverValidationReservation, releaseValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
+import { answered, launchLines, listedRun, logText, runsText } from "./cloud-validation-queue-test-fixture.mjs";
 import { remoteTrigger, retryValidationLaunch } from "./cloud-worker.mjs";
 import { release, tryAcquire } from "./e2e-lock.mjs";
 
@@ -22,7 +23,7 @@ async function fixture(t, size = 2) {
   const refusals = new Map();
   const launches = [];
   let createCount = 0;
-  const remote = (action, { trigger_id: id, body }) => {
+  const remote = (action, { trigger_id: id, session_id: sessionId, body }) => {
     switch (action) {
       case "create": {
         assert.ok(routines.readLedger(home).intents.some(intent => intent.name === body.name), "intent precedes create");
@@ -47,7 +48,7 @@ async function fixture(t, size = 2) {
         return { run_id: run.id, session_id: run.session_id };
       }
       case "list_runs": return { data: remoteRoutines.get(id)?.runs ?? [] };
-      case "get_run_log": return { log: "" };
+      case "get_run_log": return answered(action, { session_id: sessionId }, logText(sessionId, ["assistant: an unrelated finished run"]));
       default: throw new Error(`unexpected ${action}`);
     }
   };
@@ -677,10 +678,10 @@ test("ISS-16211 only a complete token search across pages and rounds releases a 
     if (!["get_run_log", "list_runs"].includes(action)) return f.remote(action, payload);
     assert.equal(existsSync(routines.routineLockDir(f.home)), false);
     clock += 30_000;
-    if (action === "get_run_log") { calls.push(payload.session_id); return { log: "unrelated completed job", session_id: payload.session_id }; }
+    if (action === "get_run_log") { calls.push(payload.session_id); return f.remote(action, payload); }
     const page = Number(payload.cursor ?? 1);
     calls.push(page);
-    return { data: [{ id: `r-${page}`, session_id: `s-${page}`, status: "completed" }], ...(page < 3 ? { next_cursor: String(page+1) } : {}) };
+    return answered(action, payload, runsText([listedRun(`cse_${page}`)], page < 3 ? String(page + 1) : null));
   };
   const inspection = routines.poolInspection();
   // Two list pages, then the third and one log, then two logs, then three boundary checks.
@@ -689,7 +690,7 @@ test("ISS-16211 only a complete token search across pages and rounds releases a 
     assert.ok(active());
   }
   assert.equal((await f.start("proven", { remote, inspection })).routineId, "routine-1");
-  assert.deepEqual(calls, [1, 2, 3, "s-1", "s-2", "s-3", 3, 2, 1]);
+  assert.deepEqual(calls, [1, 2, 3, "cse_1", "cse_2", "cse_3", 3, 2, 1]);
   assert.equal(active(), null);
 });
 
@@ -698,13 +699,13 @@ test("ISS-16211 partial or mismatched log evidence and an incomplete dispatch in
   const ledger = seededPool(f);
   const active = expiredReservation(f, ledger, 1, 0);
   writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
-  for (const log of [null, { truncated: true }, { next_cursor: "more" }, { has_more: true },
-    { events_fetched: 2, events_shown: 1 }, { session_id: "other" }, { run_id: "other" }]) {
+  for (const header of [null, { truncated: true }, { next_cursor: "more" }, { has_more: true }, { events_fetched: 53 }, { events_shown: 0 },
+    { events_fetched: undefined }, { events_shown: undefined }, { stated: 13 }, { stated: 15 }, { stated: 0 }, { session_id: "other" }, { run_id: "other" }]) {
     const calls = [];
     const remote = (action, payload) => {
       calls.push(action);
-      if (action === "list_runs") return { data: [{ id: "r", session_id: "s", status: "completed" }] };
-      if (action === "get_run_log") return log && { log: "only the beginning", ...log };
+      if (action === "list_runs") return answered(action, payload, runsText([listedRun("cse_r")]));
+      if (action === "get_run_log") return header && answered(action, payload, logText("cse_r", ["assistant: only the beginning"], header));
       return f.remote(action, payload);
     };
     await assert.rejects(f.start("partial", { remote }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
@@ -754,7 +755,7 @@ test("ISS-16211 a changed intermediate page invalidates the dead reservation's a
   const remote = (action, payload) => {
     if (action === "get_run_log") {
       if (firstLog) { firstLog = false; throw new Error("retry log"); }
-      return { log: "completed an unrelated run" };
+      return f.remote(action, payload);
     }
     if (action !== "list_runs") return f.remote(action, payload);
     const page = Number(payload.cursor ?? 1);
@@ -778,8 +779,8 @@ test("ISS-16211 an active run's log cannot prove absence after it completes", as
   const calls = [];
   let ended = false;
   const remote = (action, payload) => {
-    if (action === "list_runs") { calls.push(action); return { data: [{ id: "r", session_id: "s", status: ended ? "completed" : "running" }] }; }
-    if (action === "get_run_log") { calls.push(action); return { log: ended ? "VIBE_VALIDATION_LAUNCH launch-0" : "starting" }; }
+    if (action === "list_runs") { calls.push(action); return answered(action, payload, runsText([listedRun("cse_r", { worker: ended ? "idle" : "running" })])); }
+    if (action === "get_run_log") { calls.push(action); return answered(action, payload, logText("cse_r", launchLines("launch-0"))); }
     return f.remote(action, payload);
   };
   const inspection = routines.poolInspection();
@@ -787,10 +788,10 @@ test("ISS-16211 an active run's log cannot prove absence after it completes", as
   ended = true;
   await f.start("settled", { remote, inspection });
   assert.deepEqual(calls, ["list_runs", "list_runs", "get_run_log"]);
-  assert.equal(active().poolTerminal.runId, "r");
+  assert.equal(active().poolTerminal.runId, "cse_r");
 });
 
-/** Provider reads that take `ms` each on a mocked clock. `logs` maps a session to its launch token. */
+/** Real provider answers that take `ms` each on a mocked clock. `logs` maps a run to its launch token or its log text. */
 function timedReads(t, f, ms, { logs = {}, fail = () => false } = {}) {
   let clock = Date.now();
   t.mock.method(Date, "now", () => clock);
@@ -801,14 +802,15 @@ function timedReads(t, f, ms, { logs = {}, fail = () => false } = {}) {
     reads.push(id);
     clock += ms;
     if (fail(id)) throw new Error("provider read failed");
-    if (action === "list_runs") return f.remote(action, payload);
-    return { session_id: id, log: logs[id] ? `VIBE_VALIDATION_LAUNCH ${logs[id]}` : "an unrelated finished run" };
+    if (action === "list_runs") return answered(action, payload, runsText(f.remoteRoutines.get(id).runs.map(({ session_id: _absent, ...run }) => run)));
+    if (!logs[id]) return f.remote(action, payload);
+    return answered(action, payload, logs[id].startsWith("HTTP") ? logs[id] : logText(id, launchLines(logs[id])));
   };
   return { reads, remote, clock: () => clock, advance: passed => { clock += passed; } };
 }
 
 const endedRuns = (routineId, count) => Array.from({ length: count }, (_, n) =>
-  ({ id: `${routineId}-run-${n}`, session_id: `${routineId}-session-${n}`, status: "completed" }));
+  listedRun(`cse_${routineId}_${n}`));
 
 test("ISS-16226 criterion 40: a slot the round never reached reads not checked yet, with the next retry time", async t => {
   const f = await fixture(t, 3);
@@ -870,7 +872,7 @@ test("ISS-16226 criterion 41: slots that need one read cannot starve a long hist
   const inspection = routines.poolInspection();
   await assert.rejects(f.start("next", { remote, inspection }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
   assert.equal((await f.start("next", { remote, inspection })).routineId, "routine-1");
-  assert.deepEqual(reads, ["routine-2", "routine-3", "routine-1", "routine-1-session-0"]);
+  assert.deepEqual(reads, ["routine-2", "routine-3", "routine-1", "cse_routine-1_0"]);
   assert.equal(active(), null);
 });
 
@@ -881,11 +883,11 @@ test("ISS-16226 criterion 42: old reservations whose runs are proved finished cl
   const runs = endedRuns("routine-1", 30);
   f.remoteRoutines.get("routine-1").runs = runs;
   writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
-  const logs = Object.fromEntries([1, 2, 3, 4].map(n => [`routine-1-session-${n - 1}`, `launch-${n}`]));
+  const logs = Object.fromEntries([1, 2, 3, 4].map(n => [`cse_routine-1_${n - 1}`, `launch-${n}`]));
   const { remote, reads } = timedReads(t, f, 6_000, { logs });
   const finished = runs.slice(0, 4);
   const first = await f.start("first", { remote });
-  assert.deepEqual(reads, ["routine-1", ...finished.map(run => run.session_id)]);
+  assert.deepEqual(reads, ["routine-1", ...finished.map(run => run.id)]);
   assert.deepEqual(held.map(active => active().poolTerminal.runId), finished.map(run => run.id));
   await routines.markRun(f.home, first.runId, "completed", 1000, first.routineId);
   await f.start("later", { remote });
@@ -899,16 +901,80 @@ test("ISS-16226 criterion 42: a proven reservation is saved when the round ends 
   const runs = endedRuns("routine-1", 30);
   f.remoteRoutines.get("routine-1").runs = runs;
   writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
-  const { remote } = timedReads(t, f, 20_000, { logs: { "routine-1-session-0": "launch-1" } });
+  const { remote } = timedReads(t, f, 20_000, { logs: { "cse_routine-1_0": "launch-1" } });
   await assert.rejects(f.start("next", { remote }), error => {
     assert.deepEqual(error.slots, [{ slot: 1, status: "not checked yet", runId: "launch-2" }]);
     return true;
   });
   assert.equal(proven().poolTerminal.runId, runs[0].id);
   assert.equal(other().poolTerminal, undefined);
-  runs[29].status = "running";
+  runs[29].worker_status = "running";
   await assert.rejects(f.start("live", { remote }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
   await assert.rejects(f.start("unreadable", { remote: () => { throw new Error("provider unavailable"); } }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
   assert.equal(other().poolTerminal, undefined);
   assert.deepEqual(f.launches, []);
+});
+
+test("ISS-16226 criterion 42: a finished launch the ledger never recorded clears in one round behind a long recorded history", async t => {
+  const f = await fixture(t, 1);
+  const ledger = seededPool(f);
+  const active = expiredReservation(f, ledger, 1, 1);
+  const runs = endedRuns("routine-1", 30);
+  f.remoteRoutines.get("routine-1").runs = runs;
+  const lost = runs[27].id;
+  for (const { id } of runs) if (id !== lost) {
+    ledger.runs.push({ runId: id, sessionId: id, routineId: "routine-1", launchToken: `token-of-${id}`, requestKey: id, startedAt: new Date().toISOString(), status: "completed" });
+  }
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const { remote, reads } = timedReads(t, f, 20_000, { logs: { [lost]: "launch-1" } });
+  assert.equal((await f.start("next", { remote })).routineId, "routine-1");
+  assert.deepEqual(reads, ["routine-1", lost]);
+  assert.equal(active().poolTerminal.runId, lost);
+});
+
+test("ISS-16226 criterion 42: only the run's own message names its launch, and a partial log can prove it but not rule it out", async t => {
+  const marker = "VIBE_VALIDATION_LAUNCH launch-1";
+  const quoted = [`user: Record this line: ${marker}`, `user: ${marker} from a pasted log`, `tool_use Bash: ${marker}`, `tool_result: ${marker} done`,
+    `assistant: I will record ${marker}`, `result: success: ${marker}`];
+  const f = await fixture(t, 1);
+  const ledger = seededPool(f);
+  const active = expiredReservation(f, ledger, 1, 1);
+  f.remoteRoutines.get("routine-1").runs = endedRuns("routine-1", 2);
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const [quoting, own] = ["cse_routine-1_0", "cse_routine-1_1"];
+  const logs = { [quoting]: logText(quoting, quoted, { next_cursor: "older" }), [own]: logText(own, ["assistant: starting"]) };
+  const { remote } = timedReads(t, f, 1_000, { logs });
+  await assert.rejects(f.start("held", { remote }), error => {
+    assert.deepEqual(error.slots, [{ slot: 1, status: "unresolved", runId: "launch-1" }]);
+    return true;
+  });
+  assert.equal(active().poolTerminal, undefined);
+  logs[own] = logText(own, launchLines("launch-1"), { next_cursor: "older" });
+  await f.start("next", { remote });
+  assert.equal(active().poolTerminal.runId, own);
+});
+
+test("ISS-16226 criterion 42: recovery finds a launch in the provider's own answers and holds while a run could still be it", async t => {
+  const f = await fixture(t, 1);
+  const ledger = seededPool(f);
+  expiredReservation(f, ledger, 1, 1);
+  const file = path.join(f.home, ".codex", "vibe", "cloud", "validation-queues", "validation-1", "queue.json");
+  const entry = JSON.parse(readFileSync(file, "utf8")).active;
+  const [first, second] = f.remoteRoutines.get("routine-1").runs = endedRuns("routine-1", 2);
+  ledger.runs.push({ runId: first.id, sessionId: first.id, routineId: "routine-1", launchToken: "another", requestKey: "another", status: "completed" });
+  const logs = {};
+  const { remote, reads } = timedReads(t, f, 1_000, { logs });
+  const recover = () => recoverValidationReservation(entry, { ledger, remote });
+  assert.equal(recover(), "unknown", "every other run is over and its whole log has no marker");
+  assert.deepEqual(reads, ["routine-1", second.id]);
+  logs[second.id] = logText(second.id, ["assistant: starting"], { next_cursor: "older" });
+  assert.equal(recover(), "unreadable");
+  delete logs[second.id];
+  second.worker_status = "running";
+  assert.equal(recover(), "unreadable");
+  second.worker_status = "idle";
+  logs[second.id] = "launch-1";
+  assert.equal(recover(), "terminal");
+  const receipt = JSON.parse(readFileSync(entry.receipt, "utf8"));
+  assert.deepEqual([receipt.runId, receipt.sessionId], [second.id, second.id]);
 });

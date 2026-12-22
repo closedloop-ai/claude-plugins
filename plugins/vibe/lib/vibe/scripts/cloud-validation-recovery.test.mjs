@@ -127,7 +127,7 @@ for (const recovery of ["ledger","nonce"]) test("accepted provider dispatch surv
       return {...f.result,...privateStreamEvidence(supplyStreams ? channels : undefined,0,finished.managedHost)};
     },
     start:async before=>{await before(launch,{managedHost:true});starts++;return {...launch,taskId:"owned",runId:"owned",sessionId:"session",status:"running"};},
-    remote:(action)=>action==="list_runs"?{data:[{id:"owned",session_id:"session",status:"running"}]}:{log:"VIBE_VALIDATION_LAUNCH token"},onReport:()=>{}});
+    remote:(action)=>action==="list_runs"?{data:[{id:"owned",session_id:"session",status:"running"}]}:{log:"[t] assistant: VIBE_VALIDATION_LAUNCH token"},onReport:()=>{}});
   try {
     await assert.rejects(run(),/disk full/);
     await assert.rejects(run(),/invalid private stream receipt/);
