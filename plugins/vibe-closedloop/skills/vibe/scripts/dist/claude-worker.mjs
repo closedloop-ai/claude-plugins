@@ -5025,7 +5025,7 @@ function readPrivate(lock, name, schema) {
 }
 function launcherState({ pid, startedAt, worker }) {
   const launcher = processStartStatus(pid, startedAt, { startOf: (id) => startOf(id, startedAt) });
-  if (launcher !== "dead" || !worker) return launcher;
+  if (launcher !== "dead" || worker === void 0) return launcher;
   if (worker === "starting") return "unknown";
   if (!(Number.isSafeInteger(worker) && worker > 1)) return "unknown";
   try {

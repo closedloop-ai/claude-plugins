@@ -73,7 +73,7 @@ function readPrivate<T extends z.ZodTypeAny>(lock: string, name: string, schema:
 
 function launcherState({ pid, startedAt, worker }: z.infer<typeof launcherSchema>) {
   const launcher = processStartStatus(pid, startedAt, { startOf: id => startOf(id, startedAt) });
-  if (launcher !== "dead" || !worker) return launcher;
+  if (launcher !== "dead" || worker === undefined) return launcher;
   // The launcher ended between starting a worker and naming its group, so nothing proves that worker stopped.
   if (worker === "starting") return "unknown";
   // Signalling -1 reaches every process this user owns, so a group that is not above 1 is never signalled.
