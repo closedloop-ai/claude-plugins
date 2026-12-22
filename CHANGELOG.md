@@ -4,6 +4,41 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.227
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.227 is about 53 words shorter than v1.1.226. The count excludes the generated edition. The provider guidance is about 12 words shorter.
+
+#### Fixed
+
+- Warn about missing decision-table evidence at pull request creation. Select direct test importers and changed tests within a deadline, and record missing results as warnings.
+- Surface applicable repository rules in handoff and revalidate test expectation citations after line shifts.
+- Retain cloud dispatch diagnostics from either output stream and let repositories pin their Codex cloud environment.
+- Preserve readable Codex host plans and report when the assigned environment is still starting.
+- Retry Codex environment startup within the original deadline when no command ran. Preserve the saved model and environment on resume, and keep each attempt without treating a startup refusal as final.
+- Preserve the standalone Codex turn timeout and return identical attempt metadata when reading a cached validation receipt.
+- Verify Codex machine receipts with Git-private stream locators while preserving lane and path checks.
+- Probe ordered Codex scratch locations for writes and free space, including an ignored checkout fallback. Report every failed location. If the environment reports a read-only filesystem before any command runs, report that no test ran and direct the request to Claude cloud.
+- Use medium fleet slots for targeted handoff checks and pristine input capture. Keep whole suites, stack-dependent runs and unknown lanes in the heavy slot. Targeted remote lanes require the same vibe version on both machines.
+- Record seconds for pristine input worktree creation, bootstrap and each producer in the capture log. Record timings only for steps that ran.
+- Verify Linux fleet slot ownership with process start ticks so wall-clock changes do not invalidate live admissions and reused process IDs are still rejected.
+- Run fleet monitor, board, helper and worker status probes without optional Git locks so background reads do not refresh the index.
+- Accept a pre-existing visual QA finding when it cites a completed main capture for the same runtime and the capture shows the same overflow. Status lists all completed baselines, identifies missing runtime labels and keeps the original first-baseline field.
+- Distinguish Web and Desktop when advising about repeat main captures. Captures with unknown runtimes receive a qualified advisory.
+- Reuse verified private-input reference extraction across commands, worktrees, and interrupted scans. Match each scan against the current private paths.
+- Report a stalled reference scan if no module finishes for 10 minutes. The limit is checked at module boundaries and cannot interrupt a hung module. Recheck context-sensitive files and ignore damaged cache entries.
+- Keep two colliding scan cache entries when the second slot is free, and recover from interrupted cache writes.
+
+### vibe-closedloop-provider v1.0.37
+
+#### Fixed
+
+- Surface the collector data revision rule and its required companion files before publication.
+- Route pull request creation through the gated wrapper and verify the submitted body.
+
+#### Changed
+
+- The verifier guidance uses the main baseline for the runtime under review when comparing Web and Desktop captures.
+
 ### vibe v1.1.226
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.226 has the same instruction word count as v1.1.225. The count excludes the generated edition.

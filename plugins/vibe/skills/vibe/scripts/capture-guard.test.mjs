@@ -1,7 +1,7 @@
 import { assertPolicyAdvisory } from "./policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -567,4 +567,30 @@ test("without a tracker bound a capture accepts a tracker slug or GitHub issue n
   } finally {
     unbound.cleanup();
   }
+});
+
+test("ISS-16244 F-4 reports completed main baselines and warns only about possible runtime repeats", TIMEOUT, (t) => {
+  const r = repository();
+  t.after(() => rmSync(r.root, { recursive: true, force: true }));
+  const status = () => JSON.parse(guard("status", "--ticket", "ISS-1", "--ledger", r.ledger).stdout);
+  const legacy = capture(r, { ref: "origin/main" });
+  assert.equal(status().mainBaseline.id, legacy.id);
+  assert.deepEqual(status().mainBaselines?.map(({ id, runtime }) => [id, runtime]), [[legacy.id, "unknown"]]);
+  advised(begin(r, { ref: "origin/main", runtime: "web" }), /Runtime unknown/);
+  // Model a separate session whose whole capture history has runtime labels.
+  const labeled = repository();
+  t.after(() => rmSync(labeled.root, { recursive: true, force: true }));
+  const first = capture(labeled, { ref: "origin/main", runtime: "web" });
+  const desktop = begin(labeled, { ref: "origin/main", runtime: "electron" });
+  assert.equal(desktop.status, 0, desktop.stderr);
+  assert.doesNotMatch(desktop.stderr, /CAPTURE_LIMIT/);
+  const id = JSON.parse(desktop.stdout).id;
+  const labeledStatus = () => JSON.parse(guard("status", "--ticket", "ISS-1", "--ledger", labeled.ledger).stdout);
+  assert.deepEqual(labeledStatus().mainBaselines.map(entry => entry.id), [first.id]);
+  assert.equal(guard("end", "--ledger", labeled.ledger, "--ticket", "ISS-1", "--id", id, "--status", "0").status, 0);
+  const both = labeledStatus();
+  assert.equal(both.mainBaseline.id, first.id);
+  assert.deepEqual(both.mainBaselines.map(({ id, runtime }) => [id, runtime]), [[first.id, "web"], [id, "electron"]]);
+  advised(begin(labeled, { ref: "origin/main", runtime: "electron" }), /main commit already captured/);
+  advised(begin(labeled, { ref: "origin/main" }), /Runtime unknown/);
 });

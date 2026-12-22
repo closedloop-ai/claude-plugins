@@ -159,6 +159,32 @@ test('a same-owner descendant uses its ancestor slot when the second heavy slot 
   assert.equal(different.status, 75, different.stderr);
 });
 
+test('a same-owner medium descendant runs in its heavy ancestor while the timing fence drains', TIMEOUT, async (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const outer = start(root, ['heavy', 'writer', 'sh', '-c',
+    'echo heavy-ready; read -r line && bash "$1" --wait-seconds 0 medium writer printf "nested ran"', '_', SCRIPT]);
+  try {
+    await outer.waitFor('stdout', 'heavy-ready');
+    const timing = start(root, ['--wait-seconds', '10', '--exclusive', 'heavy', 'timing', 'printf', 'timing ran']);
+    try {
+      await timing.waitFor('stderr', 'busy');
+      assert.equal(existsSync(join(root, 'heavy-capture.fence')), true);
+      assert.equal(timing.seen.stdout, '');
+      outer.child.stdin.end('run nested\n');
+      assert.equal((await outer.exited).code, 0, outer.seen.stderr);
+      assert.match(outer.seen.stdout, /nested ran/);
+      assert.equal((await timing.exited).code, 0, timing.seen.stderr);
+      assert.equal(timing.seen.stdout, 'timing ran');
+    } finally {
+      if (timing.child.exitCode === null) timing.child.kill();
+    }
+  } finally {
+    outer.child.stdin.end();
+    if (outer.child.exitCode === null) outer.child.kill();
+  }
+});
+
 test('runs the command with its stdin, returns its exit status and frees the slot', TIMEOUT, () => {
   const root = lockRoot();
   const ok = runSync(root, ['e2e', 'w1', 'sh', '-c', 'cat; ls "$1"', '_', join(root, 'e2e-1.lock')], 'piped\n');

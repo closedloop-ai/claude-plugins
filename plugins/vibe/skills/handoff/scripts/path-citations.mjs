@@ -10,6 +10,59 @@ import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-eviden
 import { absoluteGitDir, sessionLiveTicket } from "../../../lib/vibe/scripts/session-record.mjs";
 import { parseRulingRecords } from "../../../lib/fleet-orchestrator/scripts/ruling-records.mjs";
 
+const INSTRUCTION_FILES = ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md"];
+
+/** Surface the owning instruction chain and resolve declared path rules to live citations. */
+export function repositoryInstructionInventory(changed, tracked, read, declared = []) {
+  const scoped = declared.map(rule => [new RegExp(rule.paths), rule]);
+  return changed.map(file => {
+    const instructionFiles = [];
+    for (let directory = path.posix.dirname(file); ; directory = path.posix.dirname(directory)) {
+      for (const name of INSTRUCTION_FILES) {
+        const instruction = path.posix.join(directory, name);
+        if (tracked.has(instruction)) instructionFiles.push(instruction);
+      }
+      if (directory === ".") break;
+    }
+    const rules = scoped.filter(([matches, rule]) => instructionFiles.includes(rule.instruction) && matches.test(file)).map(([, rule]) => {
+      const lines = read(rule.instruction)?.split(/\r?\n/) ?? [];
+      return { ...rule, line: lines.findIndex(text => text.includes(rule.anchor)) + 1 };
+    });
+    return { path: file, instructionFiles, rules };
+  });
+}
+
+/** Require a review of each owner and an answer to each independently matched rule. */
+export function repositoryInstructionProblems(inventory, evidence, read) {
+  const changed = new Set(inventory.map(entry => entry.path));
+  const reviews = Array.isArray(evidence?.repositoryInstructionReviews) ? evidence.repositoryInstructionReviews : [];
+  const answers = Array.isArray(evidence?.repositoryRuleAnswers) ? evidence.repositoryRuleAnswers : [];
+  const nonempty = text => typeof text === "string" && text.trim().length > 0;
+  const applies = (row, file, instruction) => row?.instruction === instruction && Array.isArray(row.paths) && row.paths.includes(file);
+  const cited = (row, file, instruction) => applies(row, file, instruction) && Number.isInteger(row.line) && row.line > 0
+    && nonempty(row.quote) && read(instruction)?.split(/\r?\n/)[row.line - 1]?.includes(row.quote)
+    && (row.status === "done" && nonempty(row.evidence) || row.status === "not-applicable" && nonempty(row.reason));
+  const problems = [];
+  for (const entry of inventory) {
+    for (const instruction of entry.instructionFiles) {
+      if (!reviews.some(row => applies(row, entry.path, instruction) && nonempty(row.reason))
+        && !answers.some(row => cited(row, entry.path, instruction))) {
+        problems.push(`${entry.path}: review ${instruction} and cite its applicable rules or explain why none apply`);
+      }
+    }
+    for (const rule of entry.rules) {
+      if (!rule.line) {
+        problems.push(`${entry.path}: cannot locate ${rule.name} in ${rule.instruction}`);
+      } else if (!answers.some(row => cited(row, entry.path, rule.instruction) && row.line === rule.line
+        && row.quote.includes(rule.anchor) && (row.status === "not-applicable"
+          || (rule.changedWith ?? []).every(file => changed.has(file))))) {
+        problems.push(`${entry.path}: answer ${rule.name} at ${rule.instruction}:${rule.line} with evidence of ${(rule.changedWith ?? []).join(", ") || "compliance"} or a reason it does not apply`);
+      }
+    }
+  }
+  return problems;
+}
+
 /**
  * Whether `text` names `file`, a literal repository-relative path, as a complete token. A disclosure is possible only
  * then; frozen-story-moves.mjs applies the same test to a story ID.

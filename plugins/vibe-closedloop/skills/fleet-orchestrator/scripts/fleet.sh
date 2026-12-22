@@ -824,8 +824,8 @@ slot() {
     return 2
   fi
   if [ -n "$lane_recipe" ]; then
-    if [ "$name" != heavy ] || [ "$#" -ne 0 ] || [ -n "$plugin_entry$installed_entry$capture$stack$typed$full_corpus" ]; then
-      echo "fleet: a lane recipe replaces argv and takes an ordinary heavy slot" >&2
+    if { [ "$name" != heavy ] && [ "$name" != medium ]; } || [ "$#" -ne 0 ] || [ -n "$plugin_entry$installed_entry$capture$stack$typed$full_corpus" ]; then
+      echo "fleet: a lane recipe replaces argv in a heavy or medium slot" >&2
       return 2
     fi
     installed_entry=skills/vibe/scripts/native-fleet-witness.mjs
@@ -888,6 +888,10 @@ slot() {
         --arg id "$measurement_execution" --arg program "$ledger_dir" '{ticket:$ticket,attempt:$attempt,executionId:$id,program:$program}')
     fi
   fi
+  local wrapped_slot=
+  if [ -z "$lane_recipe" ] && { [ "$name" = heavy ] || {
+    [ "$name" = medium ] && [ "$plugin_entry" = fleet-orchestrator/scripts/exact-tree-check.mjs ];
+  }; }; then wrapped_slot=$name; fi
   local command_args=("$@")
   if [ -n "$plugin_entry" ]; then command_args=(node "$skills/$plugin_entry" "$@"); fi
   if [ -n "$installed_entry" ]; then command_args=(node "$skills/../$installed_entry" "$@"); fi
@@ -949,7 +953,7 @@ slot() {
       if [ -n "$cloud_route" ]; then report_cloud_slot_refusal 78 "${command_args[@]}"; fi
       exit 78
     fi
-    if [ "$name" = heavy ] && [ -z "$lane_recipe" ] && ! node "$here/heavy-payload.mjs" --preflight --cwd "$dir" "${command_args[@]}"; then
+    if [ -n "$wrapped_slot" ] && ! node "$here/heavy-payload.mjs" --preflight --cwd "$dir" "${command_args[@]}"; then
       if [ -n "$cloud_route" ]; then report_cloud_slot_refusal 78 "${command_args[@]}"; fi
       exit 78
     fi
@@ -973,7 +977,8 @@ slot() {
     if [ -n "$expected_head" ]; then slot_args+=(--stack-head "$expected_head"); fi
     if [ -n "$admission_note" ]; then slot_args+=(--admission-note "$admission_note"); fi
     if [ -n "$lock_option" ]; then slot_args+=("$lock_option" "$skills/vibe/scripts/e2e-lock.mjs"); fi
-    if [ "$name" = heavy ] && [ -z "$lane_recipe" ]; then
+    if [ -n "$wrapped_slot" ]; then
+      if [ "$wrapped_slot" = medium ]; then command_args=(--medium "${command_args[@]}"); fi
       if [ -n "$measurement" ]; then command_args=(--measurement "$measurement" "${command_args[@]}"); fi
       command_args=(node "$here/heavy-payload.mjs" "${command_args[@]}")
     fi
@@ -1052,10 +1057,11 @@ slot() {
     remote_command_args=("${remote_base[@]}")
     present+="node $(printf %q "$remote_preflight") $(printf %q "$remote_dir") $(printf %q "$expected_vibe") || $refusal_action 78; "
   fi
-  if [ "$name" = heavy ] && [ -z "$lane_recipe" ]; then
+  if [ -n "$wrapped_slot" ]; then
     ship+=("skills/fleet-orchestrator/scripts/heavy-payload.mjs")
     present+="test -f $(printf %q "$remote_scripts/heavy-payload.mjs") || { printf 'fleet: remote display boundary is missing; lane not started\n' >&2; $refusal_action 78; }; "
     present+="node $(printf '%q ' "$remote_scripts/heavy-payload.mjs" --preflight --cwd "$dir" "${remote_command_args[@]}")|| $refusal_action 78; "
+    if [ "$wrapped_slot" = medium ]; then remote_command_args=(--medium "${remote_command_args[@]}"); fi
     if [ -n "$measurement" ]; then remote_command_args=(--measurement "$measurement" "${remote_command_args[@]}"); fi
     remote_command_args=(node "$remote_scripts/heavy-payload.mjs" "${remote_command_args[@]}")
   fi

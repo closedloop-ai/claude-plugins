@@ -6,7 +6,30 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { prePrRequest } from "../../../lib/vibe/scripts/cloud-pre-pr-batch.mjs";
-import { selectTargetedTests } from "./targeted-test-selection.mjs";
+import { directPrTests, selectTargetedTests } from "./targeted-test-selection.mjs";
+
+test("PR selection retains only a direct importer and changed tests, including when the scan times out", () => {
+  const sources = {
+    "src/changed.ts": "export const value = 1;",
+    "src/barrel.ts": "export * from './changed.js';",
+    "test/direct.test.cjs": "require('../src/changed.js');",
+    "test/indirect.test.ts": "import '../src/barrel.js';",
+    "test/changed.test.ts": "export {};",
+  };
+  const input = {
+    files: Object.keys(sources), changed: ["src/changed.ts", "test/changed.test.ts"],
+    readMany: files => files.map(file => [file, sources[file]]),
+  };
+  assert.deepEqual(directPrTests(input).tests, [
+    { test: "test/changed.test.ts", reasons: ["changed test"] },
+    { test: "test/direct.test.cjs", reasons: ["imports src/changed.ts"] },
+  ]);
+  let now = 0;
+  const timed = directPrTests({ ...input, timeout: 5, now: () => now,
+    readMany: files => { now = 5; return input.readMany(files); } });
+  assert.deepEqual(timed.tests, [{ test: "test/changed.test.ts", reasons: ["changed test"] }]);
+  assert.match(timed.warning, /timed out after 5 ms/);
+});
 
 test("replays #522 by selecting the skill-contract test when the Vibe skill changes", () => {
   const changed = "plugins/vibe/skills/vibe/SKILL.md";

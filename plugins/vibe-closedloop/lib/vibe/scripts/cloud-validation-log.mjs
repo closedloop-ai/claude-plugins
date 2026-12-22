@@ -2,6 +2,24 @@ import { redactSecrets } from "./cloud-redaction.mjs";
 
 export const HOST_BATCH_UNAVAILABLE = "CLOUD_HOST_BATCH_UNAVAILABLE";
 export const CLOUD_PERMISSION_DENIED = "CLOUD_PERMISSION_DENIED";
+export const CODEX_ENV_STARTING = "CLOUD_CODEX_ENV_STARTING";
+export const CODEX_ENV_READ_ONLY = "CLOUD_CODEX_ENV_READ_ONLY";
+
+/** Recognize the provider's setup report even when it supplies no machine outcomes. */
+export function codexEnvironmentStarting(text) {
+  return /\b(?:(?:assigned|Codex cloud)\s+)*environment\s+(?:(?:is|was)\s+)?still\s+starting\b/i.test(String(text ?? ""));
+}
+
+/** Recognize both filesystem errors and the provider's plain-language refusal. */
+export function codexEnvironmentReadOnly(text) {
+  return /\bread[- ]only\s+file\s*system\b|\bfile\s*system\s+(?:(?:is|was)\s+)?(?:(?:restricted|limited)\s+to\s+)?read[- ]only\b/i.test(String(text ?? ""));
+}
+
+/** Retain the explicit setup cause before the provider's summary drops its path. */
+export function cloudHostSetupFailure(text) {
+  const match = /(?:^|\n)(?:CLOUD_HOST_UNAVAILABLE: )?(CLOUD_HOST_SETUP_UNAVAILABLE: [^\r\n]+)/.exec(String(text ?? ""));
+  return match ? redactSecrets(match[1]).trim().slice(0, match[1].includes("no writable scratch folder: [") ? 16_384 : 400) : null;
+}
 
 const TOOL_EVENT = /^(?:\[[^\]\n]+\]\s+)?(tool_use(?: [\w.-]+)?|tool_result(?: ERROR)?|permission_denied [\w.-]+ \[classifier\]|assistant|user|result|env\[error\]):\s*/;
 const CLASSIFIER = /^(?:Permission for this action (?:has been denied|was denied by the Claude Code auto mode classifier)\. Reason:\s*|permission_denied\s+\S+\s+\[classifier\]:\s*|(?=\[Destructive or Unwanted Actions\]))/i;

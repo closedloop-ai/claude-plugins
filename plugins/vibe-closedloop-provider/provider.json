@@ -261,6 +261,18 @@
         "refusalPaths": [
           "apps/api/"
         ],
+        "repositoryRules": [
+          {
+            "name": "collector data revision",
+            "paths": "^apps/desktop/src/main/collectors/(?:parsing|pipeline|engine)/.*\\.tsx?$",
+            "instruction": "apps/desktop/AGENTS.md",
+            "anchor": "Bump when parser/import semantics should re-derive already-imported sessions",
+            "changedWith": [
+              "apps/desktop/src/main/collectors/engine/data-revision.ts",
+              "docs/desktop-data-revision-history.md"
+            ]
+          }
+        ],
         "workspaceAliases": [
           {
             "prefix": "@repo/",

@@ -12,6 +12,10 @@
  */
 import { cloudSetupError } from "./cloud-environment.mjs";
 import { githubRepository } from "./github-remote.mjs";
+import { execFileSync } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+import { regularJson, writeAtomic } from "./owned-state.mjs";
 
 export const CloudRepoError = Object.freeze({
   NotGithub: "CLOUD_REPO_NOT_GITHUB",
@@ -75,13 +79,49 @@ export function installInstruction(request) {
   return `Install dependencies by running this command from the repository root after checkout, as one call, exactly as written, with nothing added to it; it picks the install from the lockfile and installs nothing when there is none: \`${installScript()}\``;
 }
 
-/** Codex cloud runs only in a Codex environment configured for the repository; none is assumed. */
-export function codexEnvironment(request) {
-  const environment = request.codexEnvironment;
-  if (typeof environment !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}~asenvcfg_[A-Za-z0-9_-]+$/i.test(environment)) {
-    throw cloudSetupError(CloudRepoError.CodexEnvMissing, `Codex cloud needs a Codex environment configured for ${request.repository ?? "this repository"}. Set "codexEnvironment" to the full <uuid>~asenvcfg_… config ID from the environment settings URL.`);
+const CODEX_ENV = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}~asenvcfg_[A-Za-z0-9_-]+$/i;
+
+function pinFile(home, repository) {
+  return path.join(home, ".codex", "vibe", "cloud", "codex-environments", encodeURIComponent(repository.toLowerCase()) + ".json");
+}
+
+function requestRepository(request) {
+  let origin;
+  if (request.worktree) {
+    try {
+      origin = execFileSync("git", ["-C", request.worktree, "remote", "get-url", "origin"],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 4_000 }).trim();
+    } catch { /* An explicit repository can identify a request without a GitHub origin. */ }
   }
-  return environment;
+  return resolveRepository(request.repository, origin);
+}
+
+function requireCodexEnvironment(environment, repository) {
+  if (typeof environment === "string" && CODEX_ENV.test(environment)) return environment;
+  throw cloudSetupError(CloudRepoError.CodexEnvMissing, `Codex cloud needs a Codex environment configured for ${repository ?? "this repository"}. Set "codexEnvironment" to the full <uuid>~asenvcfg_… ID from its environment settings URL. To save it for the repository, run cloud-worker.mjs pin --request <json> with provider "codex", the repository or worktree, and that codexEnvironment.`);
+}
+
+/** Save the explicitly selected Codex environment locally, keyed by GitHub repository. */
+export function recordCodexEnvironmentPin(request, home = os.homedir()) {
+  const repository = requestRepository(request);
+  const environmentId = requireCodexEnvironment(request.codexEnvironment, repository);
+  writeAtomic(pinFile(home, repository), { repository: repository.toLowerCase(), environmentId });
+  return { ok: true, repository, environmentId };
+}
+
+/** An explicit environment wins. Otherwise read the repository pin and refuse missing or invalid IDs. */
+export function codexEnvironment(request, home = os.homedir()) {
+  if (request.codexEnvironment !== undefined) return requireCodexEnvironment(request.codexEnvironment, request.repository);
+  let repository;
+  try { repository = requestRepository(request); }
+  catch (error) {
+    if (error.code !== CloudRepoError.NotGithub) throw error;
+    return requireCodexEnvironment(undefined, undefined);
+  }
+  let pin;
+  try { pin = regularJson(pinFile(home, repository)); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+  return requireCodexEnvironment(pin?.repository === repository.toLowerCase() ? pin.environmentId : undefined, repository);
 }
 
 /** Printed in the cloud before the lanes. A Claude cloud session sets CLAUDE_CODE_REMOTE; a local run leaves it unset. */

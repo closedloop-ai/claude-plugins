@@ -22,7 +22,10 @@ type SourceIdentity = ReturnType<typeof trackedInputs>;
 
 const identitySchema = z.object({ headSha: commitSchema, treeSha: commitSchema, inputSha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 const measureRequest = z.object({ source: identitySchema, producers: z.array(z.string().min(1).max(128)).max(16) }).strict();
-const measurementSchema = measureRequest.extend({ rows: z.array(z.object({ id: z.string(),
+const stepSeconds = z.number().finite().nonnegative();
+const captureTimingSchema = z.object({ worktree: stepSeconds.optional(), bootstrap: stepSeconds.optional(),
+  producers: z.array(z.object({ id: z.string().max(128), seconds: stepSeconds }).strict()).max(16) }).strict();
+const measurementSchema = measureRequest.extend({ timing: captureTimingSchema.optional(), rows: z.array(z.object({ id: z.string(),
   expected: z.array(originFileSchema).min(1).max(10000),
   owner: z.array(producerInputSchema).max(10000) }).strict()).max(16) }).strict();
 export type PristineRequest = z.infer<typeof measureRequest>;
@@ -43,6 +46,9 @@ export function pristineInputReport(root: string, raw: unknown, execute: Produce
 }
 
 function measurePristine(root: string, before: SourceIdentity, producers: InputProducer[], run: ProducerRun): Measured {
+  const started = performance.now();
+  const secondsSince = (start: number) => Math.round(performance.now() - start) / 1000;
+  const timing: z.infer<typeof captureTimingSchema> = { producers: [] };
   const needsCold = producers.some(producer => producer.argv || producer.package);
   const cold = needsCold ? realpathSync(mkdtempSync(join(tmpdir(), "vibe-input-origin-"))) : undefined;
   let registered = false;
@@ -50,6 +56,7 @@ function measurePristine(root: string, before: SourceIdentity, producers: InputP
     if (cold) {
       git(root, ["worktree", "add", "--detach", cold, before.headSha], { timeout: OWNER_MS });
       registered = true;
+      timing.worktree = secondsSince(started);
       assertTracked(cold, before);
       for (const producer of producers) {
         for (const path of producer.roots) if (lstatSync(join(cold, path), { throwIfNoEntry: false })) {
@@ -62,18 +69,22 @@ function measurePristine(root: string, before: SourceIdentity, producers: InputP
       }
       const bootstrap = bootstrapFor(root, cold);
       if (!bootstrap) throw new MainSyncError("The repository declares no bootstrap for a pristine producer checkout", "NEEDS_CHANGE");
+      const bootstrapStarted = performance.now();
       run(cold, [...bootstrap]);
+      timing.bootstrap = secondsSince(bootstrapStarted);
       assertTracked(cold, before);
     }
     const rows = producers.map(producer => {
+      const producerStarted = performance.now();
       const owner = producerOwnerInputs(cold ?? root, producer);
       if (producer.argv && cold) run(cold, producer.argv);
       if (cold) assertTracked(cold, before);
       const expected = producer.strategy === "pure" ? pureOriginFiles(root, producer, before.headSha) : producerFiles(cold!, producer);
       if (!expected.length) throw new MainSyncError(`Canonical producer emitted no complete output set: ${producer.id}`, "NEEDS_CHANGE");
+      timing.producers.push({ id: producer.id, seconds: secondsSince(producerStarted) });
       return { id: producer.id, owner, expected };
     });
-    return { source: identitySchema.parse(before), producers: producers.map(producer => producer.id), rows };
+    return { source: identitySchema.parse(before), producers: producers.map(producer => producer.id), rows, timing };
   } finally {
     if (registered && cold) {
       try { git(root, ["worktree", "remove", "--force", cold], { timeout: OWNER_MS }); }
@@ -195,10 +206,11 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
   }
   function writeLog() {
     // The admitted report can hold thousands of file tuples. Keep a verifiable fingerprint in the bounded log.
+    const { timing, ...reported } = measurement ?? {};
     const remoteMeasurement = capture && measurement ? {
-      sha256: digest(JSON.stringify(measurement)), source: measurement.source, producers: measurement.producers,
+      sha256: digest(JSON.stringify(reported)), source: measurement.source, producers: measurement.producers,
     } : undefined;
-    writeFileSync(log, JSON.stringify({ headSha: before.headSha, treeSha: before.treeSha, remoteMeasurement, commands }), { mode: 0o600 });
+    writeFileSync(log, JSON.stringify({ headSha: before.headSha, treeSha: before.treeSha, remoteMeasurement, timing, commands }), { mode: 0o600 });
   }
 }
 

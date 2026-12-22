@@ -14,7 +14,7 @@ import { discoverRequiredE2eLanes, type CheckCommand } from "./main-sync-lanes.j
 import { GENERATED_BIOME_PATH, MAX_INPUT_BYTES, verifyGeneratedBiomeInput } from "./main-sync-generated-input.js";
 import { committedLocalPlans } from "../../../plugins/vibe/skills/vibe/scripts/local-plans.mjs";
 import { artifactRootOf, isPlanFile, planPrefixesOf } from "./main-sync-plan-folder.js";
-import { invalidReportParent, verifyPrivateInput, verifyPrivateRoot, verifyEvidencePath } from "./main-sync-private-inputs.js";
+import { invalidReportParent, privateInputVerifier, verifyPrivateRoot, verifyEvidencePath } from "./main-sync-private-inputs.js";
 import { inputProducers, presentProducers, producerInputProblems, producerFor, producerFiles, producerPackage, producerOwnerInputs, verifyProducerInputs, verifyProducerInputsForOrigin } from "./main-sync-input-catalog.js";
 import { isOwnedPrototypeSession } from "../../../plugins/vibe/skills/vibe/scripts/prototype-session.mjs";
 import { checkSteps, reportOutputsFor, runLeftoverScope, type MainSyncStep } from "./main-sync-recipe.js";
@@ -67,9 +67,10 @@ export function runLeftovers(root: string): string[] {
   const reportOutputs = reportOutputsFor(root);
   const artifactRoot = artifactRootOf(root);
   const headSha = git(root, ["rev-parse", "HEAD"]).trim();
+  const verifyPlan = privateInputVerifier(root, headSha);
   return readGitInventory(root, ["ls-files", "--others", "--exclude-standard", "-z", "--ignored"]).split("\0")
     .filter((file) => {
-      const classified = file && inScope(file) ? classifyUntrackedPath(root, file, true, headSha, reportOutputs, artifactRoot) : null;
+      const classified = file && inScope(file) ? classifyUntrackedPath(root, file, true, headSha, reportOutputs, artifactRoot, verifyPlan) : null;
       return classified !== null && "unclaimed" in classified;
     })
     .sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)));
@@ -83,12 +84,12 @@ type Classified = { offender: Offender } | { read: () => boolean } | { unclaimed
 
 /** Classify one candidate while retaining the existing producer, private input and report checks; nothing is read here. */
 function classifyUntrackedPath(root: string, file: string, ignored: boolean, headSha: string, reportOutputs: ReadonlySet<string>,
-  artifactRoot: string | null): Classified {
+  artifactRoot: string | null, verifyPlan: (file: string) => void): Classified {
   if (file.split("/").some((segment) => CACHE_SEGMENTS.has(segment))) return null;
   if (ignored && file.split("/").slice(0, -1).some((segment) => LOCAL_CONFIG_DIRS.has(segment))) return null;
   if (isPlanFile(root, file)) {
     if (!ignored) return { offender: { message: `Private planning evidence must remain ignored: ${file}` } };
-    return { read: () => { verifyPrivateInput(root, file, headSha); return false; } };
+    return { read: () => { verifyPlan(file); return false; } };
   }
   if (PRIVATE_ARTIFACT.test(file) && ((artifactRoot && file.startsWith(`${artifactRoot}decision-tables/`)) || file.startsWith(".control/"))) return null;
   if (producerFor(root, file)) {
@@ -158,13 +159,14 @@ function inspectInventory(root: string, completion: "standalone" | "origin") {
   const untracked: string[] = [];
   // Both listings are classified first, so one refusal reports every offender; files are read only after none.
   const reads: (() => boolean)[] = [];
+  const verifyPlan = privateInputVerifier(root, before.headSha);
   const artifactRoot = artifactRootOf(root);
   for (const ignored of [false, true]) {
     const args = ["ls-files", "--others", "--exclude-standard", "-z", ...(ignored ? ["--ignored"] : [])];
     for (const file of readGitInventory(root, args).split("\0").filter(Boolean)) {
       if (blocking.has(file) || [...invalidPrivateRoots.keys()].some(parent => file.startsWith(parent + "/"))) continue;
       untracked.push(file);
-      const classified = classifyUntrackedPath(root, file, ignored, before.headSha, reportOutputs, artifactRoot);
+      const classified = classifyUntrackedPath(root, file, ignored, before.headSha, reportOutputs, artifactRoot, verifyPlan);
       if (classified && "offender" in classified) blocking.set(file, classified.offender);
       else if (classified && "read" in classified) reads.push(classified.read);
     }

@@ -25,6 +25,9 @@ import { sourceGatePreflight } from "./source-gates.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { mergeExpectationProblem } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
+import { publishedChangeEvidence } from "../../handoff/scripts/pr-facts.mjs";
+import { readSessionRecord } from "../../../lib/vibe/scripts/session-record.mjs";
+import { evidenceObject, readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 
 const { sessionBinding, ticketReference } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
@@ -82,18 +85,30 @@ function expectationBaseCommit(worktree, base, targetRef) {
 
 function main(argv) {
   const { values } = parseArgs({ args: argv, options: { title: { type: "string" }, "body-file": { type: "string" }, worktree: { type: "string" }, base: { type: "string" }, head: { type: "string" },
-    "target-base": { type: "string" }, "target-ref": { type: "string" }, pr: { type: "string" }, max: { type: "string" } } });
+    "target-base": { type: "string" }, "target-ref": { type: "string" }, "check-change-evidence": { type: "boolean" },
+    pr: { type: "string" }, max: { type: "string" } } });
   const expectationBase = values["target-base"] ?? values.base;
-  if (!values.title?.trim() || (expectationBase && !values.worktree) || (values.head && !expectationBase) || (values["target-ref"] && !values["target-base"])) {
-    throw new Error("Usage: pr-preflight.mjs --title <title> [--body-file <file>] [--worktree <dir> [--base <sha>] [--head <sha>] [--target-base <sha> [--target-ref <ref>]]] [--pr <number>] [--max <72>]");
+  const changeOnly = values["check-change-evidence"] && !values.title && !values["body-file"] && !values.pr;
+  if ((!values.title?.trim() && !changeOnly) || (expectationBase && !values.worktree) || (values.head && !expectationBase) || (values["target-ref"] && !values["target-base"])) {
+    throw new Error("Usage: pr-preflight.mjs --title <title> [--body-file <file>] [--worktree <dir> [--base <sha>] [--head <sha>] [--target-base <sha> [--target-ref <ref>]]] [--pr <number>] [--max <72>] or --check-change-evidence --worktree <dir> --base <sha>");
+  }
+  const target = expectationBase && expectationBaseCommit(values.worktree, expectationBase, values["target-ref"]);
+  const head = target && git(values.worktree, ["rev-parse", "--verify", "--end-of-options", `${values.head ?? "HEAD"}^{commit}`]);
+  const change = values["check-change-evidence"] ? pullRequestChangeFacts(values.worktree, target, head) : { problems: [] };
+  const changeProblems = change.problems;
+  const selection = change.directTestSelection;
+  const changeFacts = selection ? { directTestSelection: selection, decisionTableWarnings: change.decisionTableWarnings } : {};
+  if (selection?.warnings.length) policyAdvisory({ code: "PR_TEST_SELECTION", worktree: values.worktree,
+    found: selection.warnings.join("\n"), suggest: "record the available targeted results in the pull request facts" });
+  if (changeOnly) {
+    process.stdout.write(`${JSON.stringify({ ok: changeProblems.length === 0, problems: changeProblems, ...changeFacts })}\n`);
+    return changeProblems.length ? 1 : 0;
   }
   const body = values["body-file"] ? readFileSync(values["body-file"], "utf8") : "";
   const sourceGates = values.worktree ? sourceGatePreflight(values.worktree) : {};
-  const expectationProblem = expectationBase && mergeExpectationProblem(values.worktree, {
-    baseRefOid: expectationBaseCommit(values.worktree, expectationBase, values["target-ref"]),
-    headRefOid: git(values.worktree, ["rev-parse", "--verify", "--end-of-options", `${values.head ?? "HEAD"}^{commit}`]),
-  });
+  const expectationProblem = target && mergeExpectationProblem(values.worktree, { baseRefOid: target, headRefOid: head });
   const problems = [
+    ...changeProblems,
     ...(expectationProblem ? [expectationProblem] : []),
     ...(sourceGates.warning ? [sourceGates.warning] : []),
     ...titleProblems(values.title, { pr: values.pr ?? null, max: Number(values.max ?? 72) }),
@@ -104,11 +119,29 @@ function main(argv) {
       ...prTreeClaimProblems(body, currentPrTreeFacts(values.worktree, values.base)),
       ...e2eClaimProblems(body, laneReceipts(values.worktree))] : []),
   ];
-  process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems, ...(expectationProblem ? { error: expectationProblem } : {}),
+  const blocking = [...changeProblems, ...(expectationProblem ? [expectationProblem] : [])];
+  process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems, ...changeFacts, ...(blocking.length ? { error: blocking.join("\n") } : {}),
     ...(sourceGates.result ? { sourceGates: sourceGates.result } : {}) })}\n`);
   if (problems.length) policyAdvisory({ code: "PR_CLAIMS_UNVERIFIED", worktree: values.worktree, found: problems.join('; '),
     suggest: "correct the title or cite current evidence for the pull request claims" });
-  return expectationProblem ? 1 : 0;
+  return blocking.length ? 1 : 0;
+}
+
+/** Check the private handoff evidence against the exact outgoing PR change. */
+export function pullRequestChangeFacts(worktree, target, head) {
+  if (!worktree || !target || !head) return { problems: ["Change evidence needs the worktree, PR target and outgoing commit"] };
+  if (!readSessionRecord(worktree)) return { problems: [] };
+  const base = git(worktree, ["merge-base", target, head]);
+  const changed = execFileSync("git", ["-C", worktree, "diff", "--name-only", "-z", "--no-renames", base, head, "--"],
+    { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).split("\0").filter(Boolean);
+  const gitDir = git(worktree, ["rev-parse", "--absolute-git-dir"]);
+  const witness = path.join(gitDir, "vibe-handoff-gate.json");
+  const record = existsSync(witness) ? JSON.parse(readFileSync(witness, "utf8")) : null;
+  const saved = record?.source?.head === head ? record.evidence?.runs : null;
+  const runs = path.join(gitDir, "vibe-pr-evidence.json");
+  const evidence = saved ? evidenceObject(readEvidence(saved.path, saved))
+    : existsSync(runs) ? JSON.parse(readFileSync(runs, "utf8")) : {};
+  return publishedChangeEvidence(worktree, base, head, changed, evidence);
 }
 
 if (isEntryPoint(import.meta.url)) {

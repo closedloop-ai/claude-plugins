@@ -555,18 +555,18 @@ describe("ISS-14689 AC3: the private-input reference scan is bounded", () => {
     expect(() => verifyPrivateInput(value.worktree, checkpoint, named)).toThrow(/Private planning evidence is consumed/);
   });
 
-  it("reports progress on stderr and fails with its named phase once its time bound passes", () => {
+  it("reports progress on stderr and fails only when a module makes no progress within the bound", () => {
     const lines: string[] = [];
     let clock = 0;
     const now = () => (clock += 1000);
     const value = setup("apps/app/plain.ts", "export const plain = 1;\n");
     expect(() => verifyPrivateInput(value.worktree, checkpoint, head(value),
-      { progressMs: 1000, budgetMs: 10 * 60 * 1000, now, report: (line) => lines.push(line) })).not.toThrow();
+      { progressMs: 1000, budgetMs: 2000, now, report: (line) => lines.push(line) })).not.toThrow();
     expect(lines.length).toBeGreaterThan(0);
-    expect(lines[0]).toMatch(/^main-sync private-input-references: 0 of \d+ committed modules checked in 1 s$/);
+    expect(lines[0]).toMatch(/^main-sync private-input-references: 1 of \d+ committed modules checked in 1 s$/);
     const bounded = commitExample(value, "apps/app/plain.ts", "export const bounded = 1;\n");
-    clock = 0;
-    expect(() => verifyPrivateInput(value.worktree, checkpoint, bounded, { budgetMs: 2000, now, report: () => {} }))
-      .toThrow(/^Main-sync phase private-input-references stopped at its 2 s bound after 1 of \d+ committed modules \(next [^)]+\); nothing was published$/);
+    const times = [0, 1000, 3000];
+    expect(() => verifyPrivateInput(value.worktree, checkpoint, bounded, { budgetMs: 2000, now: () => times.shift() ?? 3000, report: () => {} }))
+      .toThrow(/^Main-sync phase private-input-references stalled for 2 s after 1 of \d+ committed modules \(checking [^)]+\); nothing was published$/);
   });
 });

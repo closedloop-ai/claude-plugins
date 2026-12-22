@@ -92,13 +92,17 @@ export function validationReportLanes(log, summary, commit, count, advise) {
 
 
 /** Retain only the exact session-private filenames and byte receipts for this lane. */
-export function privateStreamEvidence(record, index, required = false) {
+export function privateStreamEvidence(record, index, required = false, { codexMachine = false } = {}) {
   if (record === undefined && !required) return {};
   const privateStreams = {};
   let directory;
   for (const channel of ["stdout","stderr"]) {
     const stream = record?.[channel];
-    const match = typeof stream?.file === "string" && /^(\/(?:[A-Za-z0-9_.-]+\/)*vibe-lane-results-[A-Za-z0-9]+)\/(\d+)\.(stdout|stderr)$/.exec(stream.file);
+    const file = stream?.file;
+    // Codex machine receipts carry a decoded locator, never a path to open on the local machine.
+    const match = typeof file === "string" && (
+      /^(\/(?:[A-Za-z0-9_.-]+\/)*vibe-lane-results-[A-Za-z0-9]+)\/(\d+)\.(stdout|stderr)$/.exec(file) ||
+      (codexMachine && /^(\.git\/vibe-lane-results-[A-Za-z0-9]{6})\/(\d+)\.(stdout|stderr)$/.exec(file)));
     if (!match || match[1].split("/").some(part => part === ".." || part === ".") || match[2] !== String(index) || match[3] !== channel ||
         (directory && directory !== match[1]) || !Number.isSafeInteger(stream.bytes) || stream.bytes < 0 || !/^[a-f0-9]{64}$/.test(stream.sha256)) {
       throw new Error("invalid private stream receipt for validation lane " + (index+1));

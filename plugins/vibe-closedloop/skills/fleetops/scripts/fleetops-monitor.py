@@ -140,7 +140,7 @@ def cwds(pids):
 def worktree_activity(wt):
     if not os.path.isdir(wt):
         raise ProbeGap(f"worktree missing: {wt}")
-    rc, out, err = run(["git", "-C", wt, "status", "--porcelain=v1", "-z"], timeout=20)
+    rc, out, err = run(["git", "--no-optional-locks", "-C", wt, "status", "--porcelain=v1", "-z"], timeout=20)
     if rc != 0:
         raise RuntimeError(f"git status rc={rc} {err.strip()[:200]}")
     entries, paths = out.split("\0"), []

@@ -21,13 +21,11 @@ source's verifier failures: `{id, blocking, evidence, premises}` entries, or
 `[]` after all required checks pass. An unfinished or unverified result cannot
 clear handoff by reporting only a narrative summary.
 "Read-only" here means no product source, test, or live record mutations.
-The existing `pre-pr` procedure writes its owned private
-`<gitdir>/vibe-pr-evidence.json`, a required verification receipt. Lane
-records in `<gitdir>/vibe-lane-results.json` belong to the session's writer:
-you run `pre-pr-lanes.mjs check` only, which reads them and writes nothing for
-you, and `pre-pr-lanes.mjs run`, `witness` and `record` refuse you with a
-message naming the writer. Report each missing lane to the writer, who runs,
-witnesses and records it.
+Write the private `<gitdir>/vibe-pr-evidence.json`. Use
+`pr-evidence-schema.mjs --example` for the cited owning-rule answers and
+PR preflight records changed tests and direct importers.
+Use `pre-pr-lanes.mjs check` to read lane receipts. Send missing lanes to the
+writer, who runs, witnesses and records them.
 Save the repository-declared lane report as `<gitdir>/vibe-lane-report.txt`.
 Command-based repositories default to `pnpm test:lanes`; their existing
 `pre-pr-lanes.mjs check --report` path is unchanged.
@@ -474,7 +472,7 @@ QA, use only the E2E launch below to avoid the dev updater.
    where relevant. For shared scope (`../skills/vibe/references/quality-loop.md`,
    "Visual QA during the session", "What it checks"), report every control
    with no source on that surface.
-4. When a baseline exists (the ticket's one main baseline from
+4. When a baseline exists (the ticket’s same-runtime main baseline from
    `../skills/vibe/scripts/capture-guard.mjs status`, never a commit that is
    not an ancestor), return its artifact paths beside the new ones and say
    what changed; a difference on a state the ticket's diff does not reach
@@ -489,7 +487,7 @@ QA, use only the E2E launch below to avoid the dev updater.
 
 For a shared component, capture every surface it reaches with the flag off
 at 390, 412, 1024 and 1280 px wide, rendering the exact shipped story or route
-and the ticket's one main baseline of the same one; a difference is a finding.
+and its matching main baseline for that runtime; a difference is a finding.
 
 A static or generated page control cannot drive (an HTML page a script or a
 main-process module writes, such as Desktop's sign-in return page) is still

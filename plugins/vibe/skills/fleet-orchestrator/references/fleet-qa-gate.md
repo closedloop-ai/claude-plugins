@@ -39,5 +39,5 @@ Moved out of `../SKILL.md`, which says when to read it; later edits to that text
 - When a repository's Storybook CI requires a release-version bump and history entry for new stories, the writer includes them in the reviewed pre-PR candidate so that lane can pass. Pin main once before the final handoff checks as vibe-generic:handoff describes; after QA, settle a version-only conflict once at enqueue in merge order and rerun the affected lane. Do not repeatedly merge main merely to chase another open PR's reserved version.
 - A fix reaches a preview only once the ref that preview deploys from contains it: check `git merge-base --is-ancestor <fix> <ref>` before calling it live.
 - Track merge order for stacked or overlapping PRs and tell each writer which one merges first.
-- A before and after comparison uses the ticket's one main baseline (`../vibe/scripts/capture-guard.mjs status`), never an unrelated branch and never a new baseline because main moved.
+- A before and after comparison uses the ticket’s same-runtime main baseline (`../vibe/scripts/capture-guard.mjs status`), never an unrelated branch and never a new baseline because main moved.
 <!-- end: qa-gate-rules -->

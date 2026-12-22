@@ -1,3 +1,4 @@
+import { fleetSlotFor } from "../../../lib/vibe/scripts/fleet-slot-classifier.mjs";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -12,7 +13,7 @@ import { replayedJobStatus, WORKFLOW_WITNESS } from "../../../lib/vibe/scripts/w
 
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { LANE_LOG_MAX_BYTES } from "./lane-witness-check.mjs";
-import { hasAdmittedHeavySlot } from "../../../lib/vibe/scripts/owned-state.mjs";
+import { hasAdmittedFleetSlot } from "../../../lib/vibe/scripts/owned-state.mjs";
 export { witnessProblem } from "./lane-witness-check.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { hostPayloadLaunch } from "./displayless-electron.mjs";
@@ -231,17 +232,20 @@ export function remoteRun(values, source, cloudEvidence, mergedMain) {
     ...(mergedMain ? { mergedMain: { head: source.head, base: mergedMain.base } } : {}) };
 }
 
-/** Run inside the heavy slot and return evidence captured against the caller's requested tree. */
+/** Run inside the classified slot and return evidence captured against the caller's requested tree. */
 function witnessSlotLane([action, head, tree, nonce, encoded]) {
   if (action !== "slot-run" || !COMMIT.test(head ?? "") || !/^[a-f0-9]{64}$/.test(tree ?? "")
     || !/^[a-f0-9-]{36}$/.test(nonce ?? "") || !encoded) throw new Error("invalid fleet lane witness request");
   const worktree = process.cwd();
   // Operator ruling (2026-12-11): vibe never blocks work; it warns, records and continues.
-  if (!hasAdmittedHeavySlot(worktree)) policyAdvisory({ code: "FLEET_LANE_UNADMITTED", worktree: worktree,
-    found: "the fleet lane worker runs without a verified heavy-slot admission", suggest: "start it through fleet.sh <orchDir> <local|remote> slot heavy" });
+  const command = Buffer.from(encoded, "base64url").toString("utf8");
+  const tier = fleetSlotFor({ worktree, commands: [command] });
+  if (!hasAdmittedFleetSlot(worktree, tier) && (tier !== "medium" || !hasAdmittedFleetSlot(worktree, "heavy"))) {
+    policyAdvisory({ code: "FLEET_LANE_UNADMITTED", worktree,
+      found: `the fleet lane worker runs without a verified ${tier}-slot admission`, suggest: `start it through fleet.sh <orchDir> <local|remote> slot ${tier}` });
+  }
   const source = sourceIdentity(worktree, head);
   if (source.head !== head || source.treeSha256 !== tree) throw new Error("fleet lane source differs from the requested tree");
-  const command = Buffer.from(encoded, "base64url").toString("utf8");
   const run = witnessedLaneRun({ worktree, command }, source);
   const witness = JSON.parse(readEvidence(run.recorded.witness.path, run.recorded.witness).text);
   process.stdout.write(readEvidence(witness.log.path, witness.log, LANE_LOG_MAX_BYTES).text);

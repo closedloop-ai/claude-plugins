@@ -49,6 +49,7 @@ import { execCommand, parseJson, stdoutOf, tailLines } from "./ws3-exec.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { codeHost, isBitbucketRemote } from "../../../lib/vibe/scripts/code-host.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { decisionTableWarnings } from "../../../lib/handoff/scripts/decision-table-gate.mjs";
 
 const { providerDataOr, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
@@ -430,6 +431,8 @@ export function createEnvCtl({
     if (remote !== commit) return { status: Status.Blocked, error: `origin/${branch} is at ${remote || "nothing"}, not the verified commit; nothing was pushed.` };
     const existing = host ? [host.findOpenPullRequest(branch, commit)].filter(Boolean) : parseJson(gh(["pr", "list", "--repo", activeRepo, "--head", branch, "--state", "open", "--json", "url,number"]).stdout, []);
     if (existing.length > 0) return { status: Status.Done, created: false, url: existing[0].url, number: existing[0].number };
+    const tableWarnings = decisionTableWarnings(worktree);
+    if (tableWarnings.length) advise(worktree, "PR_DECISION_TABLE", tableWarnings.join("\n"), "record missing decision-table evidence");
     const gatedBody = gatedBodyMismatch(worktree, bodyFile);
     if (gatedBody) advise(worktree, "PR_BODY_EVIDENCE", "The submitted body differs from the one checked at handoff", "verify the submitted body before publication");
     const destination = defaultBranch(worktree);
@@ -438,9 +441,11 @@ export function createEnvCtl({
       : stdoutOf(run("git", ["-C", worktree, "ls-remote", "origin", targetRef]), "git ls-remote").split(/\s+/)[0];
     if (!/^[a-f0-9]{40}$/.test(target ?? "")) return failureStatus({ error: `Could not verify the commit at destination branch ${destination}.` });
     const checked = node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree,
-      ...(base ? ["--base", base] : []), "--target-ref", targetRef, "--head", commit, "--target-base", target]);
+      ...(base ? ["--base", base] : []), "--check-change-evidence", "--target-ref", targetRef, "--head", commit, "--target-base", target]);
     const preflightProblem = findings(worktree, checked, "PR_PREFLIGHT", "review and address the pull request preflight findings");
     if (preflightProblem) return preflightProblem;
+    const { directTestSelection, ok } = parseJson(checked.stdout, {});
+    if (directTestSelection?.warnings.length && ok) process.stderr.write(checked.stderr ?? "");
     const placement = deliveryPlacementProblem({ content: parseJson(sessions(["show", "--worktree", worktree]).stdout, {}).session?.deliveryPlacement, repository: activeRepo, operation: "pull-request", chat: commandChat(env), env, worktree,
       ...(host ? { isOpenPullRequest: (_, number) => {
         try { return host.pullRequest(number).state === "OPEN"; } catch { return null; }

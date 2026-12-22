@@ -94,11 +94,10 @@ nested clip still blocks when it reaches more than 1px past that. Never edit
 
 - `intended: <id>`: a row or criterion ID from the session decision table,
   never a Current Code row.
-- `pre-existing: <round id>`: the ticket's completed main baseline in the
-  capture guard ledger. Use its `mainBaseline.id` from `capture-guard.mjs
-  status --ticket <id>` as the round ID in the findings file. The recorded
-  head must be the PR base or an ancestor of it. The same target and viewport
-  must show the same blocking entry at least as wide.
+- `pre-existing: <round id>`: cite the completed main round for this runtime
+  from `capture-guard.mjs status --ticket <id>` (`mainBaselines`). Its head
+  must be the PR base or an ancestor. Match the target, viewport and blocking
+  entry at least as wide.
 
 The gate checks each citation and still blocks an entry when it cannot check
 it. Keep the accepted visual QA ledger in the session and ticket. Far-end
@@ -113,12 +112,12 @@ the file is refused as changed evidence.
   styling, a single page or component.
 - Capture screenshots only when: (a) a shared component that renders on
   several pages changes its pixels: capture the affected pages once, on the
-  branch, against one main baseline taken at the start; (b) the ticket's
+  branch, against its runtime’s initial main baseline; (b) the ticket's
   acceptance criteria or an operator ruling ask for visual proof, such as the
   PRD grouped-unit per-page check (ruling 2026-11-10); (c) the visual-qa
   reviewer cannot settle a finding from code and stories: then take targeted
   shots of just that state, never a sweep.
-- Limits when screenshots are justified: one main baseline per ticket, never
+- Limits when screenshots are justified: one main baseline per runtime per ticket, never
   retaken because main moved. After a fix, recapture only the states the fix
   can reach. A final check is never a new capture: it is one visual-qa pass
   scoped to the changes since the last reviewed capture.
@@ -132,7 +131,7 @@ Merging or rebasing onto main never triggers a re-baseline capture;
 differences that come from main are not reviewed as the ticket's.
 
 Use the fleet capture slot when working in a fleet so validation on the same host
-waits until the capture ends. Outside a fleet, before any capture of more than one state, run
+waits until the capture ends. Set the spec’s `runtime` to `web`, `electron` or `storybook`. Outside fleets, before multi-state captures run
 `scripts/capture-guard.mjs begin`, and `end` with the capture's exit status
 after it. Repeat baselines and captures over 240 shots or about 20 minutes
 warn and record an advisory, and the capture continues. A matching recorded
