@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
 import { visualQaFindingsProblems } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
@@ -120,4 +121,50 @@ test("ISS-14883 AC-7 an intended disposition reads the decision table the handof
   fixture.git("add", "-f", copy);
   assert.equal(intended("intended: DT-BOARD-2"), "", "a tracked copy never counts");
   assert.match(intended("intended: DT-BOARD-3"), /does not hold/);
+});
+
+/** Validate a real findings file against recorded capture IDs, using the runtime sidecar for each PNG. */
+function verifyRuntimeCitation(fixture, captures, citation, currentRuntime, baseRuntime = currentRuntime) {
+  const ticket = "ISS-123";
+  writeFileSync(path.join(fixture.repo, ".git/vibe-captures", ticket + ".json"), JSON.stringify({ ticket, version: 1, captures }));
+  const current = round("head-1", fixture.head, "head.png", [entry("head-far.png", 1200, { disposition: "pre-existing: " + citation })]);
+  const before = round(citation, fixture.base, "base.png", [entry("base-far.png")]);
+  for (const [item, runtime] of [[current, currentRuntime], [before, baseRuntime]]) {
+    item.runtime = runtime;
+    const capture = item.captures[0];
+    capture.surface = runtime === "electron" ? "Desktop" : "Web";
+    const file = path.join(fixture.qa, capture.png);
+    writeFileSync(file + ".runtime.json", JSON.stringify({ runtime, sha256: createHash("sha256").update(readFileSync(file)).digest("hex") }));
+  }
+  const file = path.join(fixture.qa, "findings.json");
+  writeFileSync(file, JSON.stringify({ head: fixture.head, findings: [], rounds: [current, before] }));
+  return visualQaFindingsProblems(file, fixture.head, fixture.git, undefined,
+    { paths: [FILE], base: fixture.base, decisionTableWorktree: fixture.repo }).join("\n");
+}
+
+test("ISS-16244 F-1 and F-6 accept both Web and Desktop completed main baselines", (t) => {
+  const fixture = session(t);
+  const captures = ["web", "electron"].map(runtime => ({ id: runtime + "-main", sha: fixture.base, runtime, status: "ok", main: true }));
+  for (const runtime of ["web", "electron"]) {
+    assert.equal(verifyRuntimeCitation(fixture, captures, runtime + "-main", runtime), "", runtime + " cites its own baseline");
+  }
+});
+
+test("ISS-16244 F-2 and F-6 reject a Web citation for a Desktop finding with identical overflow", (t) => {
+  const fixture = session(t);
+  const captures = [{ id: "web-main", sha: fixture.base, runtime: "web", status: "ok", main: true }];
+  assert.match(verifyRuntimeCitation(fixture, captures, "web-main", "electron", "web"), /cites web round web-main for runtime electron/);
+  assert.match(verifyRuntimeCitation(fixture, captures, "web-main", "electron"), /different runtime in the capture ledger/);
+});
+
+test("ISS-16244 F-3 and F-6 reject unrecorded or ineligible rounds and mismatched ledger heads", (t) => {
+  const fixture = session(t);
+  const known = { id: "desktop-main", sha: fixture.base, runtime: "electron", status: "ok", main: true };
+  const captures = [known, { ...known, id: "running", status: "running" }, { ...known, id: "failed", status: "failed" },
+    { ...known, id: "branch", main: false }, { ...known, id: "wrong-head", sha: fixture.older }];
+  for (const id of ["unrecorded", "running", "failed", "branch", "wrong-head"]) {
+    assert.match(verifyRuntimeCitation(fixture, captures, id, "web"), /not the ticket's recorded main baseline/, id);
+  }
+  captures.push({ ...known, id: "unrecorded", runtime: "web" });
+  assert.equal(verifyRuntimeCitation(fixture, captures, "unrecorded", "web"), "", "registering that same Web round on main makes it eligible");
 });

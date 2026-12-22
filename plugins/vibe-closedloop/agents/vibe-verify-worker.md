@@ -474,7 +474,7 @@ QA, use only the E2E launch below to avoid the dev updater.
    where relevant. For shared scope (`../skills/vibe/references/quality-loop.md`,
    "Visual QA during the session", "What it checks"), report every control
    with no source on that surface.
-4. When a baseline exists (the ticket's one main baseline from
+4. When a baseline exists (the ticket’s same-runtime main baseline from
    `../skills/vibe/scripts/capture-guard.mjs status`, never a commit that is
    not an ancestor), return its artifact paths beside the new ones and say
    what changed; a difference on a state the ticket's diff does not reach
@@ -489,7 +489,7 @@ QA, use only the E2E launch below to avoid the dev updater.
 
 For a shared component, capture every surface it reaches with the flag off
 at 390, 412, 1024 and 1280 px wide, rendering the exact shipped story or route
-and the ticket's one main baseline of the same one; a difference is a finding.
+and its matching main baseline for that runtime; a difference is a finding.
 
 A static or generated page control cannot drive (an HTML page a script or a
 main-process module writes, such as Desktop's sign-in return page) is still
