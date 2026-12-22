@@ -9222,7 +9222,7 @@ var { capturedJson, capturedJsonDocuments, firstLine, jsonValueAt } = module3;
 // src/main-sync.ts
 import { spawnSync as spawnSync10 } from "node:child_process";
 import { randomUUID as randomUUID4 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync13, lstatSync as lstatSync12, mkdtempSync as mkdtempSync3, openSync as openSync3, readFileSync as readFileSync21, realpathSync as realpathSync16, rmSync as rmSync6, writeFileSync as writeFileSync10 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync13, lstatSync as lstatSync13, mkdtempSync as mkdtempSync3, openSync as openSync3, readFileSync as readFileSync21, realpathSync as realpathSync16, rmSync as rmSync6, writeFileSync as writeFileSync10 } from "node:fs";
 import { hostname as hostname2, tmpdir as tmpdir3 } from "node:os";
 import { isAbsolute as isAbsolute7, join as join25 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
@@ -16780,7 +16780,7 @@ function isDesktopE2eLimitation(root, item) {
 // src/main-sync-checks.ts
 import { spawnSync as spawnSync8 } from "node:child_process";
 import { createHash as createHash8 } from "node:crypto";
-import { existsSync as existsSync12, lstatSync as lstatSync9, readFileSync as readFileSync20, readlinkSync, writeFileSync as writeFileSync8 } from "node:fs";
+import { existsSync as existsSync12, lstatSync as lstatSync10, readFileSync as readFileSync20, readlinkSync, writeFileSync as writeFileSync8 } from "node:fs";
 import { join as join22 } from "node:path";
 
 // ../../plugins/vibe/skills/vibe/scripts/pre-pr-lanes-failures.mjs
@@ -17764,6 +17764,10 @@ function refuse() {
 }
 
 // src/main-sync-input-catalog.ts
+function missingGeneratedInputMessage(command, path5, producer) {
+  const generation = producer.argv ? `Run ${producer.argv.join(" ")}, then capture inputs again with main-sync-inputs` : "No generation command is declared for this producer";
+  return `Selected check ${command} needs missing generated input ${path5} from ${producer.id}. ${generation}`;
+}
 var WORKSPACE = "pnpm-workspace.yaml";
 function inputProducers(root) {
   return mainSyncRecipe(root).producers;
@@ -17951,7 +17955,7 @@ function verifyCheckExecution(root, command, selection) {
 }
 
 // src/main-sync-check-production.ts
-import { readFileSync as readFileSync18 } from "node:fs";
+import { lstatSync as lstatSync8, readFileSync as readFileSync18 } from "node:fs";
 import { join as join20 } from "node:path";
 
 // src/main-sync-input-origin.ts
@@ -18337,12 +18341,29 @@ function selectedProducer(root, id, command, selection) {
   return first === "pnpm prebuild" && id !== "desktop-prisma";
 }
 function selectedRecoveryReserve(root, commands) {
-  const present = presentProducers(root);
+  const producers = inputProducers(root);
+  const present = new Set(presentProducers(root, producers));
   const eligible = /* @__PURE__ */ new Set();
-  if (present.length) for (const command of commands) {
+  if (present.size) for (const command of commands) {
     if (command.argv.join(" ") !== "pnpm typecheck:affected" && !(command.argv[0] === "pnpm" && command.argv[1] === "turbo" && command.argv[2] === "typecheck")) continue;
     const selection = commandSelection(root, command, 12e4);
-    for (const producer of present) if (selectedProducer(root, producer.id, command, selection)) eligible.add(producer.id);
+    for (const producer of producers) {
+      let selected;
+      try {
+        selected = selectedProducer(root, producer.id, command, selection);
+      } catch (error) {
+        if (present.has(producer)) throw error;
+        continue;
+      }
+      if (!selected) continue;
+      if (present.has(producer)) eligible.add(producer.id);
+      for (const path5 of producer.roots) {
+        if (!lstatSync8(join20(root, path5), { throwIfNoEntry: false })) {
+          process.stderr.write(`Warning: ${missingGeneratedInputMessage(command.argv.join(" "), path5, producer)}
+`);
+        }
+      }
+    }
   }
   const owners = [...eligible].sort().map((id) => recoveryOwnerSchema.parse(id));
   return { owners, timeoutMs: recoveryBudgetMs(owners) };
@@ -18350,7 +18371,7 @@ function selectedRecoveryReserve(root, commands) {
 
 // src/main-sync-required-generated.ts
 var import_typescript6 = __toESM(require_typescript(), 1);
-import { lstatSync as lstatSync8, readFileSync as readFileSync19, realpathSync as realpathSync15 } from "node:fs";
+import { lstatSync as lstatSync9, readFileSync as readFileSync19, realpathSync as realpathSync15 } from "node:fs";
 import { join as join21, posix as posix2 } from "node:path";
 var MAX_MODULES = 128;
 var MAX_SOURCE_BYTES = 256 * 1024;
@@ -18360,7 +18381,7 @@ var DIRECT_SCRIPT = /^(node --import tsx\/esm|node|tsx) (?:\.\/)?([\w./-]+\.[cm]
 function sourceText(root, path5) {
   const target = join21(root, path5);
   try {
-    const stat = lstatSync8(target);
+    const stat = lstatSync9(target);
     if (stat.isFile() && stat.size <= MAX_SOURCE_BYTES && realpathSync15(target) === target) return readFileSync19(target, "utf8");
   } catch {
   }
@@ -18408,7 +18429,7 @@ function moduleCandidates2(path5) {
 }
 function hasFile(root, path5) {
   try {
-    return lstatSync8(join21(root, path5), { throwIfNoEntry: false })?.isFile() ?? false;
+    return lstatSync9(join21(root, path5), { throwIfNoEntry: false })?.isFile() ?? false;
   } catch (error) {
     if (error.code === "ENOTDIR") return false;
     throw error;
@@ -18430,8 +18451,7 @@ function verifySelectedGeneratedInputs(root, commands) {
       const candidates = moduleCandidates2(target);
       const producer = producers.find((owner) => owner.roots.some((path5) => target === path5 || target.startsWith(path5 + "/") || candidates.includes(path5)));
       if (producer && !candidates.some((path5) => hasFile(root, path5))) {
-        const generation = producer.argv ? `Run ${producer.argv.join(" ")}, then capture inputs again with main-sync-inputs` : "No generation command is declared for this producer";
-        throw new MainSyncError(`Selected check ${command} needs missing generated input ${target} from ${producer.id}. ${generation}`, "NEEDS_CHANGE");
+        throw new MainSyncError(missingGeneratedInputMessage(command, target, producer), "NEEDS_CHANGE");
       }
       const next = candidates.find((path5) => MODULE_PATH2.test(path5) && committed.has(path5));
       const key = `${transpile}:${next}`;
@@ -18506,7 +18526,7 @@ function classifyUntrackedPath(root, file, ignored, headSha, reportOutputs, arti
     return ignored ? null : { offender: { message: `Canonical generated dependency must remain ignored: ${file}` } };
   }
   if (ignored && reportOutputs.has(file)) {
-    const stat = lstatSync9(join22(root, file));
+    const stat = lstatSync10(join22(root, file));
     return !stat.isFile() || stat.isSymbolicLink() ? { offender: { message: `Retained report must be a regular owned output: ${file}` } } : null;
   }
   if (ignored && file === GENERATED_BIOME_PATH) return { read: () => {
@@ -18547,7 +18567,7 @@ function inspectInventory(root, completion) {
       blocking.set(invalid, { message: "Retained report requires a canonical directory parent: " + invalid });
       continue;
     }
-    if (!lstatSync9(join22(root, path5), { throwIfNoEntry: false })) continue;
+    if (!lstatSync10(join22(root, path5), { throwIfNoEntry: false })) continue;
     try {
       verifyEvidencePath(root, path5, "Retained report");
     } catch (error) {
@@ -18555,7 +18575,7 @@ function inspectInventory(root, completion) {
       blocking.set(path5, { message: `${path5}: ${error.message}` });
     }
   }
-  const generated = lstatSync9(join22(root, GENERATED_BIOME_PATH), { throwIfNoEntry: false });
+  const generated = lstatSync10(join22(root, GENERATED_BIOME_PATH), { throwIfNoEntry: false });
   if (generated && !generated.isFile()) {
     blocking.set(GENERATED_BIOME_PATH, { message: `Generated-input verification requires a bounded canonical regular file: ${GENERATED_BIOME_PATH}` });
   }
@@ -18638,7 +18658,7 @@ function verifyOriginProof(root, metadata, before, proof, changed = /* @__PURE__
     }
     const canonicalName = /^vibe-input-origin-[a-f0-9-]{36}\.json$/.test(producer.log);
     const log = join22(metadata, producer.log);
-    const stat = canonicalName ? lstatSync9(log, { throwIfNoEntry: false }) : void 0;
+    const stat = canonicalName ? lstatSync10(log, { throwIfNoEntry: false }) : void 0;
     if (stat?.isFile() && stat.size > MAX_ORIGIN_LOG_BYTES) {
       throw new MainSyncError(`Generated-origin execution log size ${stat.size} bytes exceeds the limit of ${MAX_ORIGIN_LOG_BYTES} bytes`, "NEEDS_CHANGE");
     }
@@ -18658,7 +18678,7 @@ function trackedInputs(root) {
     const file = entry2.slice(tab + 1);
     const target = join22(root, file);
     if (kind !== "blob" || !existsSync12(target)) throw new MainSyncError(`Committed validation inputs differ from HEAD: ${file}`, "NEEDS_CHANGE");
-    const stat = lstatSync9(target);
+    const stat = lstatSync10(target);
     if (stat.size > MAX_INPUT_BYTES) throw new MainSyncError(`Validation input exceeds the bounded file limit: ${file}`);
     const content = mode === "120000" && stat.isSymbolicLink() ? Buffer.from(readlinkSync(target)) : stat.isFile() ? readFileSync20(target) : void 0;
     const actual = content && createHash8("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
@@ -18835,12 +18855,12 @@ function biomeCheckCommands(paths) {
 
 // src/main-sync-exact-tree.ts
 import { spawnSync as spawnSync9 } from "node:child_process";
-import { lstatSync as lstatSync11 } from "node:fs";
+import { lstatSync as lstatSync12 } from "node:fs";
 import { hostname } from "node:os";
 import { join as join24 } from "node:path";
 
 // src/main-sync-proof-restoration.ts
-import { closeSync as closeSync2, constants as constants2, lstatSync as lstatSync10, openSync as openSync2, writeFileSync as writeFileSync9 } from "node:fs";
+import { closeSync as closeSync2, constants as constants2, lstatSync as lstatSync11, openSync as openSync2, writeFileSync as writeFileSync9 } from "node:fs";
 import { join as join23 } from "node:path";
 var MAX_RESTORE_BYTES = 1024 * 1024;
 var quoted = String.raw`"(?:[^"\\\r\n]|\\.)*"`;
@@ -18893,7 +18913,7 @@ function sameReferences(original, current, output) {
   }));
 }
 function readOutput(root, output) {
-  const stat = lstatSync10(join23(root, output.path), { throwIfNoEntry: false });
+  const stat = lstatSync11(join23(root, output.path), { throwIfNoEntry: false });
   if (!stat?.isFile() || stat.size > MAX_RESTORE_BYTES) return;
   return { bytes: readRegularValidationInput(root, output.path), mode: stat.mode };
 }
@@ -19041,7 +19061,7 @@ function refreshProofInputs(dir, git5, witness) {
     try {
       verifyReportProducerInputs(dir, dir, ReportExecutionOwner.Producer, producer.inputs);
       for (const file of producerFiles(dir, producer)) {
-        if (lstatSync11(join24(dir, file.path)).nlink !== 1) throw new MainSyncError(`Generated output has hard links: ${file.path}`);
+        if (lstatSync12(join24(dir, file.path)).nlink !== 1) throw new MainSyncError(`Generated output has hard links: ${file.path}`);
       }
       refreshInputProducer(dir, producer, witness.headSha);
     } catch (error) {
@@ -19060,7 +19080,7 @@ function proofInputs(root, before = inspectInputInventory(root)) {
     const owner = producerPackage(root, producer);
     return owner && producer.package ? [packPackageOwner(root, owner, producer.package.name, producerOwnerInputs(root, producer))] : [];
   });
-  const missingRefreshable = inputProducers(root).filter(isProofRefreshable).flatMap((producer) => producer.roots.filter((path5) => !lstatSync11(join24(root, path5), { throwIfNoEntry: false })).map((path5) => `${producer.id} (${path5})`));
+  const missingRefreshable = inputProducers(root).filter(isProofRefreshable).flatMap((producer) => producer.roots.filter((path5) => !lstatSync12(join24(root, path5), { throwIfNoEntry: false })).map((path5) => `${producer.id} (${path5})`));
   return {
     headSha: before.headSha,
     treeSha: before.treeSha,
@@ -19227,7 +19247,7 @@ async function readMainSyncInput(worktree, stream = process.stdin) {
   return input;
 }
 function readFleetMainSyncReport(file) {
-  const stat = lstatSync12(file, { throwIfNoEntry: false });
+  const stat = lstatSync13(file, { throwIfNoEntry: false });
   if (!stat?.isFile()) throw new MainSyncError("The remote check report must be a regular file");
   if (stat.size > REMOTE_REPORT_MAX_BYTES) throw new MainSyncError("The remote check report is larger than its limit");
   const lines = readFileSync21(file, "utf8").split("\n").filter((line) => line.startsWith(REPORT_PREFIX + " "));
@@ -19915,7 +19935,7 @@ function validationMatches(value, receipt, identity) {
     const evidence = [{ log: command.log, sha256: command.sha256 }, ...command.comparison ? comparisonLogs(command.comparison) : []];
     for (const { log: file, sha256: sha2562 } of evidence) {
       if (!permitted.includes(file)) throw new MainSyncError("Actual command evidence path changed", "NEEDS_CHANGE");
-      const stat = lstatSync12(file, { throwIfNoEntry: false });
+      const stat = lstatSync13(file, { throwIfNoEntry: false });
       if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024 * 1024 || digest(readFileSync21(file)) !== sha2562) throw new MainSyncError("Actual command evidence changed; validation is required", "NEEDS_CHANGE");
     }
     if (command.comparison && !mainComparisonMatches(command.comparison)) return false;

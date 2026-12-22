@@ -1,10 +1,10 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { CheckCommand } from "./main-sync-lanes.js";
 import { MainSyncError, type MainSyncReceipt } from "./main-sync-contracts.js";
 import { inspectInputInventory, verifyOriginProof } from "./main-sync-checks.js";
-import { producerFiles } from "./main-sync-input-catalog.js";
+import { inputProducers, missingGeneratedInputMessage, presentProducers, producerFiles } from "./main-sync-input-catalog.js";
 import { originIdentity, sameOriginFiles } from "./main-sync-input-files.js";
 import { samePackageOwner } from "./main-sync-package-owner.js";
 import { prepareInputOrigins } from "./main-sync-input-origin.js";
@@ -12,7 +12,6 @@ import { requireSyncReceipt, saveSyncReceipt, syncContext } from "./main-sync-st
 import { commandSelection } from "./main-sync-budget.js";
 import { recoveryBudgetMs } from "./main-sync-validation-recipe.js";
 import { recoveryOwnerSchema } from "./main-sync-validation-contracts.js";
-import { presentProducers } from "./main-sync-input-catalog.js";
 
 const packageSchema = z.object({ scripts: z.record(z.string()).optional() }).passthrough();
 type Selection = { tasks: { taskId: string; package?: string }[] };
@@ -72,13 +71,29 @@ export function selectedProducer(root: string, id: string, command: CheckCommand
 
 /** Canonical matrix selection determines the only owners eligible for the existing single restart. */
 export function selectedRecoveryReserve(root: string, commands: CheckCommand[]) {
-  const present = presentProducers(root);
+  const producers = inputProducers(root);
+  const present = new Set(presentProducers(root, producers));
   const eligible = new Set<string>();
-  if (present.length) for (const command of commands) {
+  if (present.size) for (const command of commands) {
     if (command.argv.join(" ") !== "pnpm typecheck:affected"
       && !(command.argv[0] === "pnpm" && command.argv[1] === "turbo" && command.argv[2] === "typecheck")) continue;
     const selection = commandSelection(root, command, 120000);
-    for (const producer of present) if (selectedProducer(root, producer.id, command, selection)) eligible.add(producer.id);
+    for (const producer of producers) {
+      let selected: boolean;
+      try { selected = selectedProducer(root, producer.id, command, selection); }
+      catch (error) {
+        if (present.has(producer)) throw error;
+        continue; // Missing outputs did not previously depend on reading this task owner.
+      }
+      if (!selected) continue;
+      if (present.has(producer)) eligible.add(producer.id);
+      // A selected task can hit cache on the validation checkout without executing its producer.
+      for (const path of producer.roots) {
+        if (!lstatSync(join(root, path), { throwIfNoEntry: false })) {
+          process.stderr.write(`Warning: ${missingGeneratedInputMessage(command.argv.join(" "), path, producer)}\n`);
+        }
+      }
+    }
   }
   const owners = [...eligible].sort().map((id) => recoveryOwnerSchema.parse(id));
   return { owners, timeoutMs: recoveryBudgetMs(owners) };

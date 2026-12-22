@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { bundleDirectory } from "./test-fixtures.js";
 import { chmodSync, mkdirSync, existsSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { advanceMain, captureMain, finalMerge, invokeSync, syncFixture, validateFixture, currentSyncDefinitions, generatedBiomeFixture, selectedReportFixture } from "./main-sync-test-fixtures.js";
 import { prismaInputFixture, fumadocsInputFixture, buildInfoInputFixture, largeProducerInputFixture, nextInputFixture, pureInputFixture,
   docsInputFixture, huskyInputFixture, desktopPrismaInputFixture, producerShimInputFixture } from "./main-sync-input-test-fixtures.js";
@@ -18,6 +18,7 @@ import { bindCheckBudgets } from "./main-sync-budget.js";
 import { producerFiles, producerOwnerInputs, producerPackage, presentProducers } from "./main-sync-input-catalog.js";
 import { packPackageOwner } from "./main-sync-package-owner.js";
 import { verifySelectedGeneratedInputs } from "./main-sync-required-generated.js";
+import { selectedRecoveryReserve } from "./main-sync-check-production.js";
 
 const fixtures: ReturnType<typeof syncFixture>[] = [];
 afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
@@ -482,6 +483,44 @@ export const marker: Missing | undefined = undefined;
     expect(() => verifySelectedGeneratedInputs(value.worktree, [{ argv: ["node", "scripts/plain-check.mjs"] }]))
       .toThrow(/missing generated input packages\/database\/generated\/absent\.js from shared-prisma/);
   });
+
+  it.each(["selected missing", "selected present", "unselected missing"] as const)(
+    "ISS-16249 AC-8 Turbo producer planning handles %s in one dry run", (scenario) => {
+      const value = setup();
+      prismaInputFixture(value); // An unrelated retained producer already activates the recovery planning pass.
+      value.write("apps/api/package.json", JSON.stringify({ name: "api", scripts: { typecheck: "next typegen && tsc --noEmit" } }));
+      value.git(["add", "apps/api/package.json"]);
+      value.git(["commit", "-m", "Declare the API typecheck's generator"]);
+      const roots = ["apps/api/next-env.d.ts", "apps/api/.next/types"];
+      if (scenario === "selected present") {
+        value.write(roots[0]!, "export {};\n");
+        value.write(roots[1]! + "/routes.d.ts", "export {};\n");
+      }
+      const name = scenario === "unselected missing" ? "unrelated" : "api";
+      const pnpm = readFileSync(join(value.bin, "pnpm"), "utf8");
+      value.write("../bin/pnpm", pnpm.replace(
+        "{ taskId: 'app#' + (args[1] || args[0]), package: 'app' }",
+        JSON.stringify({ taskId: `${name}#typecheck`, package: name, cache: { status: "HIT" } })));
+      const path = process.env.PATH;
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      process.env.PATH = `${value.bin}:${path}`;
+      try {
+        const recipe = selectedRecoveryReserve(value.worktree, [{ argv: ["pnpm", "turbo", "typecheck"] }]);
+        expect(recipe.owners).toEqual(scenario === "selected present" ? ["next-api"] : []);
+        const warnings = stderr.mock.calls.map(([line]) => String(line)).join("");
+        if (scenario === "selected missing") {
+          for (const root of roots) {
+            expect(warnings).toContain(`Warning: Selected check pnpm turbo typecheck needs missing generated input ${root} from next-api.`);
+          }
+          expect(warnings).toContain("Run pnpm --dir apps/api exec next typegen");
+        } else expect(warnings).toBe("");
+        const calls = value.calls().trim().split("\n").map(line => JSON.parse(line));
+        expect(calls).toEqual([["turbo", "typecheck", "--dry=json"]]);
+      } finally {
+        stderr.mockRestore();
+        process.env.PATH = path;
+      }
+    });
 
   it.each(["reorder", "reference", "other", "deleted"] as const)("ISS-16249 Fumadocs proof handles %s", (change) => {
     const value = setup();

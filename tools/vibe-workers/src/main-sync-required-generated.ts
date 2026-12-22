@@ -4,7 +4,7 @@ import ts from "typescript";
 import type { CheckCommand } from "./main-sync-lanes.js";
 import { MainSyncError } from "./main-sync-contracts.js";
 import { committedSet } from "./main-sync-committed-tree.js";
-import { inputProducers } from "./main-sync-input-catalog.js";
+import { inputProducers, missingGeneratedInputMessage } from "./main-sync-input-catalog.js";
 
 const MAX_MODULES = 128;
 const MAX_SOURCE_BYTES = 256 * 1024;
@@ -91,9 +91,7 @@ export function verifySelectedGeneratedInputs(root: string, commands: readonly C
       const producer = producers.find(owner => owner.roots.some(path =>
         target === path || target.startsWith(path + "/") || candidates.includes(path)));
       if (producer && !candidates.some(path => hasFile(root, path))) {
-        const generation = producer.argv ? `Run ${producer.argv.join(" ")}, then capture inputs again with main-sync-inputs`
-          : "No generation command is declared for this producer";
-        throw new MainSyncError(`Selected check ${command} needs missing generated input ${target} from ${producer.id}. ${generation}`, "NEEDS_CHANGE");
+        throw new MainSyncError(missingGeneratedInputMessage(command, target, producer), "NEEDS_CHANGE");
       }
       const next = candidates.find(path => MODULE_PATH.test(path) && committed.has(path));
       const key = `${transpile}:${next}`;

@@ -12,6 +12,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.228 has the
 
 - Recheck generated inputs before saving the receipt. Preserve the outputs and previous receipt when the generated set changes, and direct validation to capture inputs again.
 - Identify missing generated runtime imports from selected direct Node and tsx checks before producer work or cloud validation.
+- Warn when a planned Turbo typecheck can generate a missing declared output, naming its producer and command without assuming a cache miss.
 - Restore the captured bytes after an owning typecheck regenerates an equivalent output. Continue to refuse changed references and other input drift.
 
 ### vibe-closedloop-provider v1.0.38
