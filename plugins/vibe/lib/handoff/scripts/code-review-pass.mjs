@@ -147,7 +147,7 @@ export function beginReviewPass({ worktree, base, program, approval, followUp = 
 function reviewPass({ branch, number, source, target, startedAt, database, decision = null, team = false, followUp = false, warnings = [] }) {
   return { branch, number, source, base: target, startedAt, roles: followUp ? [] : [
     ...REVIEW_ROLES, ...(database?.changes.length ? [DATABASE_REVIEW_ROLE] : []),
-  ], databaseEvidence: database?.problems.length === 0 ? database.reviewFinding ?? null : null, decision, team, followUp, warnings };
+  ], databaseEvidence: database?.problems.every(problem => database.advisories?.includes(problem)) ? database.reviewFinding ?? null : null, decision, team, followUp, warnings };
 }
 
 /** Keep launch evidence per attempt so a pre-turn failure cannot occupy a role's receipt slot. */

@@ -74,7 +74,8 @@ function evidence({ base, head }) {
       ...identity, seedScale: "production", seedEvidence: "published seed manifest", runEvidence: "immutable benchmark log",
       measurements: ["base", "head"].flatMap(version => ["off", "on"].map(flagState => ({
         ...identity, version, flagState, statement: "account-read", benchmark: "large organization",
-        elapsedMs: 42, explain: [{ Plan: { "Node Type": "Index Scan" } }],
+        elapsedMs: 42, warmMs: [100, 100, 100], uncachedMs: [200, 200, 200],
+        explain: [{ Plan: { "Node Type": "Index Scan", "Shared Hit Blocks": 12, "Shared Read Blocks": 0 } }],
       }))),
     },
   };
@@ -558,8 +559,9 @@ test("a same-session database follow-up proves only the original role, head and 
     const result = spawnSync(process.execPath, [script, "review", "--worktree", worktree,
       "--base", base, "--head", sha, "--receipt", receipt], { encoding: "utf8",
       env: { ...process.env, HOME: input.orchDir, CODEX_THREAD_ID: "", CLAUDE_CODE_SESSION_ID: "" } });
-    assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(result.stdout);
+    const report = JSON.parse(result.stdout);
+    assert.equal(result.status, report.refusals?.length ? 1 : 0, result.stderr);
+    return report;
   };
   assert.equal(gate(original.receipt).status, "clear", "the reviewer’s advisory defect does not block");
   assert.match(publicationReviewProblems(worktree, [original.record], pass.source, { base }).join(),
@@ -638,6 +640,294 @@ test("the database check reads private evidence and an exact operator reply befo
   assert.match(databasePublicationProblems({ ...options, read: () => ({}), verifyReply }).problems.join("\n"), /workload manifest/);
 });
 
+const COUNT = "SELECT count(*) FROM accounts WHERE active";
+
+/** A production query that base also runs, with one measured cell field replaced per case. */
+function timedEvidence(t, runs = {}, { flagState = "on", field = "warmMs", version = "head" } = {}) {
+  const { input, workload, cost } = anchoredEvidence(t, { initial: { "src/old.ts": `export const count = sql\`${COUNT}\`;` }, line: COUNT });
+  const cell = cost.measurements.find(item => item.version === version && item.flagState === flagState);
+  Object.assign(cell, Array.isArray(runs) ? { [field]: runs } : runs);
+  return { ...input, workload, cost };
+}
+
+const timed = (t, runs, options) => checkDatabaseChange(timedEvidence(t, runs, options));
+const steady = value => [value, value, value];
+
+test("a production query over 3% slower blocks with either flag setting, warm or uncached", t => {
+  for (const [head, verdict, blocks] of [[100.5, "within-limit", false], [101, "reported", false], [102.9, "reported", false],
+    [103, "reported", false], [103.1, "slower", true], [500, "slower", true]]) {
+    const result = timed(t, steady(head));
+    const compared = result.comparisons.find(item => item.flagState === "on");
+    assert.equal(compared.warm.verdict, verdict, String(head));
+    assert.ok(Math.abs(compared.warm.ratio - head / 100) < 1e-6, String(head));
+    assert.equal(result.slowdownProblems.length, blocks ? 1 : 0, String(head));
+    assert.equal(result.problems.length, verdict === "within-limit" ? 0 : 1, String(head));
+    assert.equal(Boolean(result.advisories?.includes(result.problems[0])), verdict === "reported", String(head));
+  }
+  for (const flagState of ["off", "on"]) {
+    for (const [field, base] of [["warmMs", 100], ["uncachedMs", 200]]) {
+      const { slowdownProblems } = timed(t, steady(base * 5), { flagState, field });
+      assert.equal(slowdownProblems.length, 1, `${flagState} ${field}`);
+      assert.match(slowdownProblems[0], new RegExp(`^account-read: flag ${flagState} ${field === "warmMs" ? "warm" : "uncached"} .*5\\.000x the base`));
+    }
+  }
+});
+
+test("a changed production query without base or head timing blocks", t => {
+  for (const version of ["base", "head"]) {
+    const input = timedEvidence(t);
+    const result = checkDatabaseChange({ ...input, cost: without(input.cost, cell => cell.version === version) });
+    assert.deepEqual(result.costProblems, ["off", "on"].map(state => `account-read: missing or stale ${version} flag ${state} EXPLAIN and timing`));
+    assert.deepEqual(result.comparisons, []);
+  }
+});
+
+test("a difference inside the spread is unresolved, and a median over the limit still blocks", t => {
+  for (const [runs, verdict, blocks] of [[[99, 101, 104], "unresolved", false], [[100, 100, 101], "unresolved", false],
+    [[95, 104, 112], "unresolved", true], [[90, 95, 100], "unresolved", false], [[80, 80, 81], "within-limit", false]]) {
+    const result = timed(t, runs);
+    const { warm } = result.comparisons.find(item => item.flagState === "on");
+    assert.equal(warm.verdict, verdict, String(runs));
+    assert.equal(result.slowdownProblems.length, blocks ? 1 : 0, String(runs));
+    assert.equal(result.problems.length, verdict === "unresolved" ? 1 : 0, "an unresolved difference is never a pass");
+    if (verdict === "unresolved") assert.match(result.problems[0], /unresolved/);
+  }
+  const [compared] = timed(t, [99, 101, 104], { flagState: "off" }).comparisons;
+  assert.deepEqual(compared, { statement: "account-read", flagState: "off",
+    warm: { baseMs: 100, headMs: 101, ratio: 1.01, spread: 0.05, verdict: "unresolved" },
+    uncached: { baseMs: 200, headMs: 200, ratio: 1, spread: 0, verdict: "within-limit" },
+    buffers: { base: { hit: 12, read: 0 }, head: { hit: 12, read: 0 } } });
+});
+
+test("older evidence and zero times name what is missing and never pass", t => {
+  const input = timedEvidence(t);
+  for (const cell of input.cost.measurements) {
+    delete cell.warmMs;
+    delete cell.uncachedMs;
+    cell.explain = [{ Plan: { "Node Type": "Index Scan" } }];
+  }
+  const old = checkDatabaseChange(input);
+  assert.equal(old.costProblems.length, 4);
+  assert.ok(old.costProblems.every(problem => /missing or invalid warmMs.*uncachedMs.*explain buffers/.test(problem)), old.costProblems[0]);
+  for (const [version, runs] of [["base", [0, 0, 0]], ["head", [0, 1, 1]], ["head", [100, 100]]]) {
+    const { costProblems } = timed(t, runs, { version });
+    assert.equal(costProblems.length, 1, String(runs));
+    assert.match(costProblems[0], new RegExp(`${version} flag on .*warmMs`));
+  }
+  assert.equal(timed(t, { warmMs: steady(0.02) }, { version: "base" }).slowdownProblems.length, 1, "a near-zero base gets no exemption");
+});
+
+test("only a brand new query omits its base timing, and it still needs a head timing", t => {
+  const template = (...lines) => `export const read = ids => sql\`\n  ${lines.join("\n  ")}\n\`;\n`;
+  const count = template("SELECT count(*) FROM accounts", "WHERE active");
+  const run = (before, after, sql, extra = {}) => {
+    const input = history(t, { "src/read.ts": before, ...extra.before }, { "src/read.ts": after, ...extra.after });
+    const data = evidence(input);
+    Object.assign(data.workload.statements[0], { sql, baseApplicability: "New query." });
+    for (const file of Object.keys(extra.after ?? {})) data.workload.statements.push({ ...data.workload.statements[0], id: file, file, sql: null,
+      callers: [{ ...data.workload.statements[0].callers[0] }] });
+    data.cost.measurements = data.workload.statements.flatMap(({ id }) => data.cost.measurements.map(cell => ({ ...cell, statement: id })))
+      .filter(cell => cell.statement !== "account-read" || cell.version === "head");
+    return { ...input, ...data };
+  };
+  const base = `${READ}\n`;
+  for (const [label, before, after, sql] of [
+    ["quoted SQL", base, `${base}export const probe = sql\`${PROBE}\`;\n`, PROBE],
+    ["comment first", base, base + template("-- active accounts", COUNT), COUNT],
+    ["model call", base, `${base}export const total = () => client.account.count();\n`, "client.account.count()"],
+    ["import replaced", 'import { Prisma } from "@prisma/client";\n', `export const probe = sql\`${PROBE}\`;\n`, PROBE],
+  ]) {
+    const input = run(before, after, sql);
+    const added = checkDatabaseChange(input);
+    assert.deepEqual(added.problems, [], label);
+    assert.deepEqual(added.comparisons[1].warm, { baseMs: null, headMs: 100, ratio: null, spread: 0, verdict: "no-base" }, label);
+    assert.equal(checkDatabaseChange({ ...input, cost: { ...input.cost, measurements: [] } }).costProblems.length, 2, label);
+  }
+  for (const [label, before, after, sql] of [
+    ["replaced text", `export const count = sql\`${COUNT}\`;\n`, `export const count = sql\`${COUNT} AND paid\`;\n`, `${COUNT} AND paid`],
+    ["edited clause", count, count.replace("active", "active AND paid"), "WHERE active AND paid"],
+    ...["AND NOT EXISTS (SELECT 1 FROM bans)", "AND id IN (${Prisma.join(ids)})", "AND public.is_member(id)"].map(clause =>
+      ["added clause", count, template("SELECT count(*) FROM accounts", "WHERE active", clause), clause]),
+    ["added builder call", "export const read = () => db.select()\n  .from(accounts);\n",
+      "export const read = () => db.select()\n  .leftJoin(events, matches)\n  .from(accounts);\n", ".leftJoin(events, matches)"],
+  ]) {
+    const edited = checkDatabaseChange(run(before, after, sql));
+    assert.equal(edited.costProblems.length, 2, `${label}: ${sql}`);
+    assert.ok(edited.costProblems.every(problem => /edits or replaces a base query/.test(problem)), label);
+  }
+  const moved = checkDatabaseChange(run(base, `${base}export const probe = sql\`${PROBE}\`;\n`, PROBE,
+    { before: { "src/old.ts": count }, after: { "src/old.ts": null } }));
+  assert.equal(moved.problems.length, 1);
+  assert.match(moved.advisories[0], /^account-read: recorded as a new query, but this change removes query code in src\/old\.ts/);
+});
+
+test("another statement's migration problem or a migration caller never hides a slow production query", t => {
+  const input = timedEvidence(t, steady(500));
+  const [statement] = input.workload.statements;
+  const migration = { id: "deploy", kind: "migration", migration: "db/missing.sql", runner: "", owner: "DB team", evidence: "deployment log" };
+  const mixed = structuredClone(input.workload);
+  mixed.statements[0].callers.push(migration);
+  const separate = { ...input.workload, statements: [statement, { ...statement, id: "deploy-only", callers: [migration] }] };
+  for (const workload of [mixed, separate]) {
+    assert.deepEqual(checkDatabaseChange({ ...input, workload }).slowdownProblems.map(problem => problem.split(" runs")[0]), ["account-read: flag on warm"]);
+  }
+});
+
+test("an UPDATE anchored on its SET line keeps the production query limits", t => {
+  const update = "export const close = sql`\n  UPDATE accounts\n  SET status = 'done'\n  WHERE active\n`;\n";
+  const input = history(t, { "src/read.ts": update }, { "src/read.ts": `${update}export const limit = 1;\n` });
+  const { workload, cost } = evidence(input);
+  workload.statements[0].sql = "SET status = 'done'";
+  cost.measurements[3].warmMs = steady(500);
+  assert.equal(checkDatabaseChange({ ...input, workload, cost }).slowdownProblems.length, 1);
+});
+
+test("publication applies the same limits and accepts only an approval naming the slow query", async t => {
+  const { databasePublicationProblems } = await import("./database-publication.mjs");
+  const check = (evidenceInput, options = {}) => {
+    const { workload, cost, ...input } = evidenceInput;
+    return databasePublicationProblems({ ...input, worktree: input.git("rev-parse", "--show-toplevel").trim(), binding: null,
+      program: "/fictional/programs/normal", policy: { receiptRequiredPrograms: ["strict"] }, read: () => ({ workload, cost }), ...options });
+  };
+  const near = check(timedEvidence(t, steady(102)));
+  assert.deepEqual(near.problems, near.advisories);
+  assert.equal(near.problems.length, 1);
+  const slow = timedEvidence(t, steady(500));
+  const worktree = slow.git("rev-parse", "--show-toplevel").trim();
+  const blocked = check(slow);
+  assert.match(blocked.problems.join("\n"), /5\.000x the base/);
+  assert.match(blocked.problems.join("\n"), /Approve database slowdown .*\[account-read\]:/);
+  assert.equal(blocked.advisories, undefined);
+  const verifyReply = (_program, text) => text;
+  for (const [gate, id, approved] of [["slowdown", "other-read", false], ["cost", "account-read", false], ["slowdown", "account-read", true]]) {
+    fixtureGateOverride(t, worktree, `database ${gate}`, "the count must include archived rows",
+      { prefix: `Approve database ${gate} ${slow.base} ${slow.head} [${id}]:` });
+    for (const program of ["/fictional/programs/normal", "/fictional/programs/strict"]) {
+      const result = check(slow, { program, verifyReply });
+      assert.equal(result.problems.length === 0, approved, `${gate} ${id} ${program}`);
+      assert.deepEqual(result.comparisons.map(item => item.approved), [undefined, approved ? true : undefined]);
+    }
+  }
+  assert.notEqual(check(slow, { verifyReply: () => null }).problems.length, 0, "an unverified reply approves nothing");
+});
+
+/** What the publication check says about opening a pull request for `input`; `read` defaults to its evidence. */
+async function refusalsFor({ workload, cost, ...input }, options = {}) {
+  const { databasePublicationProblems } = await import("./database-publication.mjs");
+  return databasePublicationProblems({ ...input, worktree: input.git("rev-parse", "--show-toplevel").trim(), binding: null,
+    program: "/fictional/programs/normal", policy: { receiptRequiredPrograms: ["strict"] }, read: () => ({ workload, cost }), ...options });
+}
+const noEvidence = { read: () => { throw new Error("no evidence file"); } };
+
+test("a changed query over the limit refuses the pull request until the operator's approval names it", async t => {
+  const slow = timedEvidence(t, steady(500));
+  const { refusals } = await refusalsFor(slow);
+  assert.equal(refusals.length, 1);
+  assert.match(refusals[0], /^src\/read\.ts:2 \(account-read\) .*5\.000x the base/);
+  for (const remedy of [/Fix the query/, /Approve database slowdown [a-f0-9]{40} [a-f0-9]{40} \[account-read\]:/]) assert.match(refusals[0], remedy);
+  const worktree = slow.git("rev-parse", "--show-toplevel").trim();
+  const verifyReply = (_program, text) => text;
+  for (const [id, count] of [["other-read", 1], ["account-read", 0]]) {
+    fixtureGateOverride(t, worktree, "database slowdown", "the count must include archived rows",
+      { prefix: `Approve database slowdown ${slow.base} ${slow.head} [${id}]:` });
+    assert.equal((await refusalsFor(slow, { verifyReply })).refusals.length, count, id);
+  }
+  assert.equal((await refusalsFor(slow, { verifyReply: () => null })).refusals.length, 1, "an unverified reply clears nothing");
+});
+
+test("a changed query without its timing refuses the pull request, and unrelated evidence gaps never hide or cause that", async t => {
+  const input = timedEvidence(t);
+  assert.deepEqual((await refusalsFor(input)).refusals, []);
+  for (const version of ["base", "head"]) {
+    const { refusals } = await refusalsFor({ ...input, cost: without(input.cost, cell => cell.version === version) });
+    assert.equal(refusals.length, 1, version);
+    assert.match(refusals[0], new RegExp(`missing or stale ${version} flag off.*Measure it.*Approve database cost`));
+  }
+  const gap = { ...input.workload.statements[0], id: "other", file: "src/other.ts", sql: null, callers: [] };
+  const workload = { ...input.workload, statements: [...input.workload.statements, gap] };
+  const timed = await refusalsFor({ ...input, workload });
+  assert.notEqual(timed.problems.length, 0);
+  assert.deepEqual(timed.refusals, []);
+  assert.equal((await refusalsFor({ ...input, workload, cost: undefined })).refusals.length, 1);
+  const bookkeeping = structuredClone(input.workload);
+  delete bookkeeping.statements[0].callers[0].concurrency;
+  assert.deepEqual((await refusalsFor({ ...input, workload: bookkeeping })).refusals, []);
+  const hidden = structuredClone(input.workload);
+  Object.assign(hidden.statements[0], { baseApplicability, flagApplicability });
+  Object.assign(hidden.statements[0].callers[0], { kind: "offline" });
+  assert.equal((await refusalsFor({ ...input, workload: hidden, cost: { ...input.cost, measurements: [] } })).refusals.length, 1,
+    "a live route recorded as offline still needs timing");
+  const stale = { ...input, workload: { ...input.workload, head: input.base } };
+  assert.match((await refusalsFor(stale)).refusals[0], /other commits/);
+});
+
+test("a changed query with no evidence file refuses the pull request, names the file and accepts a named approval", async t => {
+  const input = history(t, { "src/read.ts": "export const limit = 1;" }, { "src/read.ts": `export const limit = 1;\n${READ}` });
+  const { refusals } = await refusalsFor(input, noEvidence);
+  assert.equal(refusals.length, 1);
+  assert.match(refusals[0], /^src\/read\.ts:2 .*no evidence file.*Approve database cost .*\[src\/read\.ts:2\]:/);
+  fixtureGateOverride(t, input.git("rev-parse", "--show-toplevel").trim(), "database cost", "the table holds ten rows",
+    { prefix: `Approve database cost ${input.base} ${input.head} [src/read.ts:2]:` });
+  assert.deepEqual((await refusalsFor(input, { ...noEvidence, verifyReply: (_program, text) => text })).refusals, []);
+});
+
+test("a no speed check needed approval clears an untimed query, also in a program that requires the receipt", async t => {
+  const input = timedEvidence(t);
+  const untimed = { ...input, cost: { ...input.cost, measurements: [] } };
+  const strict = { program: "/fictional/programs/strict" };
+  assert.match((await refusalsFor(untimed, strict)).refusals[0], /Approve database cost .*\[account-read\]:/);
+  fixtureGateOverride(t, input.git("rev-parse", "--show-toplevel").trim(), "database cost", "No speed check needed, because the table holds ten rows",
+    { prefix: `Approve database cost ${input.base} ${input.head} [account-read]:` });
+  assert.deepEqual((await refusalsFor(untimed, { ...strict, verifyReply: (_program, text) => text })).refusals, []);
+});
+
+test("changes that add or edit no query are reported and never refuse the pull request", async t => {
+  const query = "export const list = org => prisma.account.findMany({\n  where: { org },\n  take: 20,\n});\n";
+  const sql = `export const count = sql\`\n  ${COUNT}\n\`;\n`;
+  for (const [label, before, after] of [
+    ["an importer of database code", { "src/list.ts": query, "src/route.ts": "import { list } from './list';\nexport const GET = () => list(1);" },
+      { "src/route.ts": "import { list } from './list';\nexport const GET = async () => ({ rows: await list(1) });" }],
+    ["other code beside a query", { "src/list.ts": query + sql }, { "src/list.ts": `${query}${sql}export const label = 'Select a plan from the list';\n` }],
+    ["hashes, maps and API clients", { "src/list.ts": query },
+      { "src/list.ts": `${query}export const key = v => createHash('sha256').update(v).digest('hex');\ncache.delete(key(1));\nclient.create({});\n` }],
+    ["a raw string that is not SQL", { "src/list.ts": query }, { "src/list.ts": `${query}export const path = String.raw\`[\\w.]+\\/pull\`;\n` }],
+    ["formatting", { "src/list.ts": query }, { "src/list.ts": query.replace("{\n  where: { org },\n  take: 20,\n}", "{ where: { org }, take: 20 }") }],
+    ["a moved query", { "src/list.ts": query }, { "src/list.ts": null, "src/accounts/list.ts": query }],
+    ["a removed query", { "src/list.ts": query + sql }, { "src/list.ts": query }],
+    ["a comment and a type", { "src/list.ts": query }, { "src/list.ts": `// ${COUNT}\ntype Row = { id: string };\n${query}` }],
+    ["a migration", { "src/list.ts": query }, { "prisma/migrations/1_add/migration.sql": "CREATE INDEX i ON accounts (org);\nUPDATE accounts SET active = true;\n" }],
+    ["a schema and a schedule", { "vercel.json": "{}" }, { "prisma/schema.prisma": "model A { id Int @id }", "vercel.json": '{"crons":[{"path":"/t","schedule":"* * * * *"}]}' }],
+    ["a session setting", { "src/list.ts": query }, { "src/list.ts": `${query}export const limit = tx => tx.$executeRaw\`${TIMEOUT}\`;\n` }],
+  ]) {
+    const result = await refusalsFor(history(t, before, after), noEvidence);
+    assert.notEqual(result.changes.length, 0, `${label} is still classified`);
+    assert.notEqual(result.problems.length, 0, `${label} is still reported`);
+    assert.deepEqual(result.refusals, [], label);
+  }
+});
+
+test("edits anywhere in a query are found", async t => {
+  const orm = "const where = { active: true };\nexport const list = () => prisma.account.findMany({ where, take: 20 });\n";
+  const raw = "export const read = ids => prisma.$queryRaw<Row[]>`\n  SELECT id FROM accounts\n  WHERE active\n    ${ids.length ? Prisma.sql`AND id IN (${ids})` : Prisma.empty}\n`;\n";
+  const builder = "export const all = () => db.select()\n  .from(accounts)\n  .limit(5);\n";
+  for (const [label, before, after, line] of [
+    ["an argument", orm, orm.replace("20", "2000"), 2],
+    ["a filter declared beside the call", orm, orm.replace("active: true", "active: false"), 2],
+    ["the model", orm, orm.replace("prisma.account", "prisma.event"), 2],
+    ["a SQL clause", raw, raw.replace("WHERE active", "WHERE active OR trial"), 1],
+    ["a nested SQL fragment", raw, raw.replace("AND id IN", "AND parent IN"), 1],
+    ["a builder call", builder, builder.replace(".limit(5)", ".leftJoin(events, matches)"), 1],
+    ["plain SQL text", "", `\nexport const q = "${COUNT}";\n`, 2],
+    ["lower-case SQL passed to a client", "", "export const q = () => client.query('select id from accounts');\n", 1],
+  ]) {
+    const { refusals } = await refusalsFor(history(t, { "src/read.ts": before }, { "src/read.ts": after }), noEvidence);
+    assert.equal(refusals.length, 1, `${label}: ${refusals.join("; ")}`);
+    assert.ok(refusals[0].startsWith(`src/read.ts:${line} `), `${label}: ${refusals[0]}`);
+  }
+  const python = await refusalsFor(history(t, { "jobs/read.py": "LIMIT = 1\n" }, { "jobs/read.py": `LIMIT = 1\nQUERY = """\n${COUNT}\n"""\n` }), noEvidence);
+  assert.match(python.refusals[0], /^jobs\/read\.py:2 /);
+});
+
 test("explicit database review requires the specialist and detects a receipt from another commit", async t => {
   const { DATABASE_REVIEW_ROLE } = await import("./database-change-gate.mjs");
   const { reviewReceiptProblems, resolveReviewRole, REVIEW_ROLES } = await import("./review-receipts.mjs");
@@ -664,8 +954,10 @@ test("the explicit handoff check reports blocking review findings with a concret
     [script, action, "--worktree", worktree, "--base", base, "--head", input.head],
     { env, encoding: "utf8" });
   const missing = run("check");
-  assert.equal(missing.status, 0, missing.stderr);
+  assert.equal(missing.status, 1, "a changed query with no timing refuses the pull request");
   const missingReport = JSON.parse(missing.stdout);
+  assert.match(missingReport.refusals[0], /^src\/read\.ts:1 /);
+  assert.ok(missing.stderr.includes(missingReport.refusals[0]));
   assert.equal(missingReport.status, "blocking-review-findings");
   assert.ok(missingReport.findings.every(item => item.blocking && item.fixCommand.includes(input.head)));
   assert.match(missingReport.findings[0].evidence, /vibe-database-evidence/);
@@ -673,6 +965,12 @@ test("the explicit handoff check reports blocking review findings with a concret
   const badRef = run("classify", "bad-ref");
   assert.equal(badRef.status, 1);
   assert.equal(JSON.parse(run("check", "bad-ref").stdout).status, "blocking-review-findings");
+  const unreadable = run("check", "bad-ref");
+  assert.equal(unreadable.status, 0, "a check that cannot read the commits is reported");
+  assert.equal(JSON.parse(unreadable.stdout).refusals, undefined);
+  const crashed = spawnSync(process.execPath, [script, "check"], { env, encoding: "utf8" });
+  assert.notEqual(crashed.status, 0);
+  assert.equal(crashed.stdout, "", "a crash prints no refusals, so it never reads as one");
 
   const { databaseEvidencePath } = await import("./database-publication.mjs");
   const file = databaseEvidencePath(input.git);
@@ -686,8 +984,12 @@ test("the explicit handoff check reports blocking review findings with a concret
   writeFileSync(file, JSON.stringify(incomplete));
   assert.match(JSON.parse(run("check").stdout).findings[0].evidence, /caller/);
   writeFileSync(file, JSON.stringify(good));
-  assert.equal(JSON.parse(run("check").stdout).status, "clear");
-  const review = JSON.parse(run("review").stdout);
+  const clear = run("check");
+  assert.equal(clear.status, 0, clear.stderr);
+  assert.equal(JSON.parse(clear.stdout).status, "clear");
+  const unreviewed = run("review");
+  assert.equal(unreviewed.status, 0, "a missing review receipt stays a report");
+  const review = JSON.parse(unreviewed.stdout);
   assert.equal(review.status, "blocking-review-findings");
   assert.match(review.findings[0].evidence, /review receipt/);
   assert.ok(review.findings[0].fixCommand.includes("--receipt"));

@@ -138,7 +138,7 @@ export function keepsStoryIdentity(base, source) {
  * Template substitutions stay code. A `/` starts a regular expression only where an expression can
  * start, judged by the previous code character.
  */
-function codeOnly(source) {
+export function codeOnly(source) {
   const out = [...source];
   const templates = [];
   let i = 0;

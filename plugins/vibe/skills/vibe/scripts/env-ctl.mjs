@@ -73,6 +73,7 @@ export const Status = Object.freeze({
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = (name) => path.join(here, name);
 const SESSIONS = script("vibe-sessions.mjs");
+const DATABASE_CHECK = fileURLToPath(new URL("../../../lib/handoff/scripts/database-publication.mjs", import.meta.url));
 
 /** The inputs a workflow_dispatch declares: every name, and those with `required: true` and no default. */
 export function parseWorkflowInputs(yaml) {
@@ -446,6 +447,15 @@ export function createEnvCtl({
     if (preflightProblem) return preflightProblem;
     const { directTestSelection, ok } = parseJson(checked.stdout, {});
     if (directTestSelection?.warnings.length && ok) process.stderr.write(checked.stderr ?? "");
+    // The preflight fetched `target`, so the comparison is on this machine.
+    const database = run(process.execPath, [DATABASE_CHECK, "check", "--worktree", worktree, "--base", target, "--head", commit]);
+    const databaseClear = database.status === 0;
+    const { refusals, findings: databaseFindings = [] } = parseJson(database.stdout, {});
+    if (!databaseClear && refusals?.length) return { status: Status.Blocked, error: `No pull request was opened. ${refusals.join("\n")}` };
+    if (!databaseClear || databaseFindings.length) {
+      advise(worktree, "PR_DATABASE_CHECK", databaseFindings.map(finding => finding.evidence).join("; ") || tailLines(database.stderr, 2) || "The database check returned no result",
+        "review the database findings");
+    }
     const placement = deliveryPlacementProblem({ content: parseJson(sessions(["show", "--worktree", worktree]).stdout, {}).session?.deliveryPlacement, repository: activeRepo, operation: "pull-request", chat: commandChat(env), env, worktree,
       ...(host ? { isOpenPullRequest: (_, number) => {
         try { return host.pullRequest(number).state === "OPEN"; } catch { return null; }

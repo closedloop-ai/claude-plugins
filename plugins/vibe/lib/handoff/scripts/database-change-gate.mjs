@@ -245,28 +245,55 @@ const DDL = /^\s*(?:(?:CREATE|ALTER|DROP)\s+(?:(?:GLOBAL\s+|LOCAL\s+)?TEMP(?:ORA
 const BLOCKING_INDEX = /^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\b(?!\s+CONCURRENTLY\b)/i;
 const QUOTED_SQL = /'(?:''|[^'])*'|"(?:""|[^"])*"/g;
 
+const STATEMENT_START = /(?:^|[`"']\s*(?:--[^\n]*\n\s*)*)(?:SELECT|WITH|INSERT|UPDATE|DELETE|MERGE)\b|\.\s*(?:\$(?:queryRaw|executeRaw)(?:Unsafe)?|find(?:Unique|First|Many|By)\w*|count|aggregate|groupBy|(?:create|update|delete)(?:Many\w*)?|upsert|select(?:From)?|insert(?:Into)?|query|execute)\s*(?:<[^>]*>\s*)?\(/im;
+const SQL_CLAUSE = /\b(?:SELECT|FROM|WHERE|JOIN|ON|AND|OR|EXISTS|GROUP BY|HAVING|ORDER BY|LIMIT|OFFSET|UNION|SET|VALUES|RETURNING)\b/;
+const IMPORT_LINE = /^\s*import\b|\brequire\s*\(/;
+
+/** Each hunk's added lines, and the removed query lines it does not add back. */
+function queryHunks(git, comparison, file) {
+  return git("diff", "--no-ext-diff", "--no-renames", "-U0", comparison.base, comparison.head, "--", file)
+    .split(/^@@.*$/m).slice(1).map(hunk => {
+      const lines = mark => hunk.split("\n").filter(line => line.startsWith(mark)).map(line => line.slice(1));
+      const added = lines("+");
+      return { added, removedQuery: lines("-").some(line => !added.includes(line) && !IMPORT_LINE.test(line)
+        && (DB_CODE.test(line) || SQL_CLAUSE.test(line))) };
+    });
+}
+
+/** Text missing from base is a new query only when its hunk starts a statement and removes no query code. */
+function editsBaseQuery(git, comparison, file, text) {
+  return queryHunks(git, comparison, file).some(({ added, removedQuery }) =>
+    added.some(line => line.includes(text)) && (removedQuery || !STATEMENT_START.test(added.join("\n"))));
+}
+
+/** A SET line continues an UPDATE, MERGE or ON CONFLICT unless it begins its own statement. */
+const beginsStatement = (source, text) => source.split(text).slice(0, -1).every(before => /(?:^|[`"';]|\bBEGIN|(?:^|\n)\s*--[^\n]*)\s*$/i.test(before));
+
 /** Classify an anchored statement and check whether its SQL already exists on base. */
 function anchor(git, comparison, statement) {
   const text = statement.sql;
   if (!nonempty(text) || /[\r\n]/.test(text)) return {};
   const migrations = statement.callers.filter(deployTime).map(caller => caller.migration);
   const files = migrations.length ? migrations : [statement.file];
+  let ownStatement = true;
   const anchored = files.every(file => {
     try {
       const source = git("show", `${comparison.head}:${file}`);
+      ownStatement &&= beginsStatement(source, text);
       return /\.sql$/i.test(file) ? source.split(/\r?\n/).some(line => line.trim() === text.trim()) : source.includes(text);
     } catch { return false; }
   });
   if (!anchored) return {};
   const sql = text.replace(QUOTED_SQL, "quoted").replace(/--.*$/, "");
-  const kind = DDL.test(sql) ? "ddl" : MAINTENANCE.test(sql) ? "maintenance" : UTILITY.test(sql) ? "utility" : "query";
+  const kind = DDL.test(sql) ? "ddl" : MAINTENANCE.test(sql) ? "maintenance" : UTILITY.test(sql) && ownStatement ? "utility" : "query";
   let onBase = true;
   try { git("grep", "-F", "-q", "-e", text, comparison.base, "--"); }
   catch (error) {
     if (error.status !== 1) throw new Error("database gate could not search the base revision");
     onBase = false;
   }
-  return { kind, blockingIndex: kind === "ddl" && BLOCKING_INDEX.test(sql), onBase };
+  return { kind, blockingIndex: kind === "ddl" && BLOCKING_INDEX.test(sql), onBase,
+    edited: kind === "query" && !onBase && editsBaseQuery(git, comparison, statement.file, text) };
 }
 
 /** A measured DDL cell names lock, rewrite and write contention independently of apply time. */
@@ -278,6 +305,65 @@ function missingDdlFields(cell) {
   ];
 }
 
+/** The only slowdown limits: a production query over `block` needs approval, and `report` up to `block` is a finding. */
+export const SLOWDOWN_LIMITS = Object.freeze({ report: 0.01, block: 0.03, minRuns: 3 });
+const RUNS = { warm: "warmMs", uncached: "uncachedMs" };
+const round = value => Math.round(value * 1e6) / 1e6;
+const median = values => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+};
+const range = values => Math.max(...values) - Math.min(...values);
+const buffers = cell => {
+  const plan = cell?.explain?.[0]?.Plan;
+  return { hit: plan?.["Shared Hit Blocks"], read: plan?.["Shared Read Blocks"] };
+};
+
+/** A production query cell names repeated warm and uncached runs and the plan's buffers. */
+function missingRunFields(cell) {
+  const { hit, read } = buffers(cell);
+  const planned = nonempty(cell?.explain?.[0]?.Plan?.["Node Type"]);
+  return [
+    ...Object.values(RUNS).filter(field => !Array.isArray(cell?.[field]) || cell[field].length < SLOWDOWN_LIMITS.minRuns
+      || !cell[field].every(value => number(value) && value > 0))
+      .map(field => `${field} (at least ${SLOWDOWN_LIMITS.minRuns} positive run times; batch executions too fast to time)`),
+    ...(planned && (!number(hit) || !number(read)) ? ["explain buffers"] : []),
+  ];
+}
+
+/** Compare run medians. The spread is the wider max-minus-min range, relative to the base median. */
+function compareRuns(base, head) {
+  const headMs = round(median(head));
+  if (!base) return { baseMs: null, headMs, ratio: null, spread: round(range(head) / headMs), verdict: "no-base" };
+  const baseMs = round(median(base));
+  const ratio = round(median(head) / median(base));
+  const slowdown = round(ratio - 1);
+  const spread = round(Math.max(range(base), range(head)) / median(base));
+  const verdict = spread > 0 && Math.abs(slowdown) <= spread ? "unresolved"
+    : slowdown > SLOWDOWN_LIMITS.block ? "slower" : slowdown >= SLOWDOWN_LIMITS.report ? "reported" : "within-limit";
+  return { baseMs, headMs, ratio, spread, verdict };
+}
+
+/** Compare complete cells for one flag state. A median over the limit blocks even when the spread leaves it unresolved. */
+function compareQuery(id, flagState, base, head) {
+  const comparison = { statement: id, flagState };
+  const slowdowns = [];
+  const advisories = [];
+  for (const [name, field] of Object.entries(RUNS)) {
+    const result = comparison[name] = compareRuns(base?.[field], head[field]);
+    if (["no-base", "within-limit"].includes(result.verdict)) continue;
+    const over = round(result.ratio - 1) > SLOWDOWN_LIMITS.block;
+    const problem = `${id}: flag ${flagState} ${name} runs take ${result.ratio.toFixed(3)}x the base `
+      + `(median ${result.baseMs} ms to ${result.headMs} ms, spread ${(result.spread * 100).toFixed(1)}%)`
+      + (result.verdict === "unresolved" ? "; unresolved, because the difference is inside the spread between runs" : "")
+      + (over ? `; over the ${SLOWDOWN_LIMITS.block * 100}% slowdown limit` : "");
+    (over ? slowdowns : advisories).push(problem);
+  }
+  comparison.buffers = { base: base ? buffers(base) : null, head: buffers(head) };
+  return { comparison, slowdowns, advisories };
+}
+
 /** Evaluate recorded measurements and explain cells that cannot run at a revision or flag state. */
 function costEvidence(cost, workload, comparison, requiredFlag, git, advisories) {
   const measurements = Array.isArray(cost?.measurements) ? cost.measurements : [];
@@ -287,13 +373,20 @@ function costEvidence(cost, workload, comparison, requiredFlag, git, advisories)
   const problems = [];
   const notApplicable = [];
   const indexWriteBlocking = [];
+  const comparisons = [];
+  const slowdowns = [];
+  const production = new Set();
   const scheduledFiles = new Set(comparison.changes.filter(change => change.reason === "schedule changed").map(change => change.file));
   let baseRevision;
+  let removals;
   for (const statement of workload.statements) {
     const { id, benchmark, file, callers } = statement;
     const offline = !LIVE_DB_PATH.test(file) && !scheduledFiles.has(file) && callers.every(caller => caller.kind === "offline");
-    const { kind, blockingIndex, onBase = true } = anchor(git, comparison, statement);
-    if (!kind && callers.some(deployTime)) {
+    const { kind, blockingIndex, onBase = true, edited } = anchor(git, comparison, statement);
+    const compared = (!kind || kind === "query") && !offline && !callers.every(deployTime);
+    if (compared) production.add(id);
+    const complete = { base: {}, head: {} };
+    if (!kind && callers.every(deployTime)) {
       const problem = `${id}: identify the statement with a verbatim SQL line from the committed migration`;
       problems.push(problem);
       advisories.push(problem);
@@ -309,7 +402,7 @@ function costEvidence(cost, workload, comparison, requiredFlag, git, advisories)
       const field = version === "base" ? "baseApplicability" : "flagApplicability";
       for (const flagState of ["off", "on"]) {
         const cells = measurements.filter(item => item?.statement === id && item.version === version && item.flagState === flagState);
-        const exempt = version === "base" && (!onBase || unreachedOnBase) ? "baseApplicability"
+        const exempt = version === "base" && (!onBase && !edited || unreachedOnBase) ? "baseApplicability"
           : flagState === "off" && statement.flagGated === true ? "flagApplicability"
           : flagState === "on" && statement.flagOffOnly === true ? "flagApplicability"
           : offline ? field : null;
@@ -320,26 +413,61 @@ function costEvidence(cost, workload, comparison, requiredFlag, git, advisories)
         const cell = cells[0];
         const measured = valid && cells.length === 1 && sameRevision(cell, comparison) &&
           cell.seed === cost.seed && cell.run === cost.run && cell.flag === cost.flag &&
-          cell.benchmark === benchmark && number(cell.elapsedMs) && cell.elapsedMs > 0;
-        const ddlFields = kind === "ddl" ? missingDdlFields(cell) : [];
-        const complete = kind === "ddl" ? !ddlFields.length
+          cell.benchmark === benchmark && (compared || number(cell.elapsedMs) && cell.elapsedMs > 0);
+        const missingFields = kind === "ddl" ? missingDdlFields(cell) : compared ? missingRunFields(cell) : [];
+        const evidenced = kind === "ddl" ? !missingFields.length
           : kind === "maintenance" ? nonempty(cell?.lockMode)
-          : kind === "utility" || nonempty(cell?.explain?.[0]?.Plan?.["Node Type"]) && Array.isArray(cell.explain);
-        if (!measured || !complete) {
-          const reason = exempt && !cells.length ? `, or a non-empty ${exempt} reason` : "";
+          : kind === "utility" || nonempty(cell?.explain?.[0]?.Plan?.["Node Type"]) && Array.isArray(cell.explain) && !missingFields.length;
+        if (!measured || !evidenced) {
+          const reason = exempt && !cells.length ? `, or a non-empty ${exempt} reason`
+            : version === "base" && edited && nonempty(statement.baseApplicability)
+              ? "; the change edits or replaces a base query, so time the base query" : "";
           const evidence = kind === "ddl" ? "DDL evidence (elapsedMs, lockMode, tableRewritten, writeBlockedMs)"
             : kind === "maintenance" ? "timing and lockMode" : "EXPLAIN and timing";
-          const missing = ddlFields.length && cells.length === 1 ? `; missing or invalid ${ddlFields.join(", ")}` : "";
+          const missing = missingFields.length && cells.length === 1 ? `; missing or invalid ${missingFields.join(", ")}` : "";
           const problem = `${id}: missing or stale ${version} flag ${flagState} ${evidence}${reason}${missing}`;
           problems.push(problem);
           if (kind === "ddl") advisories.push(problem);
-        } else if (blockingIndex) {
-          indexWriteBlocking.push({ statement: id, version, flagState, writeBlockedMs: cell.writeBlockedMs });
+        } else {
+          complete[version][flagState] = cell;
+          if (blockingIndex) indexWriteBlocking.push({ statement: id, version, flagState, writeBlockedMs: cell.writeBlockedMs });
         }
       }
     }
+    for (const flagState of compared ? ["off", "on"] : []) {
+      const [base, head] = [complete.base[flagState], complete.head[flagState]];
+      const omitted = notApplicable.some(item => item.statement === id && item.version === "base" && item.flagState === flagState);
+      if (!head || !base && !omitted) continue;
+      const result = compareQuery(id, flagState, base, head);
+      comparisons.push(result.comparison);
+      slowdowns.push(...result.slowdowns);
+      advisories.push(...result.advisories);
+    }
+    if (kind === "query" && compared && !onBase && !unreachedOnBase && comparisons.some(item => item.statement === id && item.warm.verdict === "no-base")) {
+      removals ??= comparison.changes.map(change => change.file)
+        .filter(changed => queryHunks(git, comparison, changed).some(hunk => hunk.removedQuery));
+      if (removals.length) advisories.push(`${id}: recorded as a new query, but this change removes query code in ${removals.join(", ")}; if it replaces that query, record the replaced query's base timing`);
+    }
   }
-  return { problems, notApplicable, indexWriteBlocking };
+  return { problems, notApplicable, indexWriteBlocking, comparisons, slowdowns, production };
+}
+
+/**
+ * Whether one recorded statement runs in production, the timings it lacks and its slowdowns. Other statements' gaps
+ * never matter here, and a caller entry that fails its own check counts as a live caller, so it excuses no timing.
+ */
+export function statementTiming(statement, { workload, cost, requiredFlag, comparison, git }) {
+  const { id } = statement;
+  const single = value => ({ ...workload, statements: [value] });
+  const advisories = [];
+  const invalid = workloadProblems(single(statement), comparison, git, advisories)
+    .some(problem => problem.startsWith(`${id}:`) && !advisories.includes(problem));
+  const callers = Array.isArray(statement.callers) && statement.callers.length ? statement.callers : [{}];
+  const checked = !invalid ? statement : { ...statement,
+    ...(statement.flagGated && statement.flagOffOnly ? { flagGated: false, flagOffOnly: false } : {}),
+    callers: callers.map(caller => deployTime(caller ?? {}) ? caller : { ...caller, kind: "hot", entryPoint: caller?.entryPoint?.toString() ?? "" }) };
+  const { problems, slowdowns, production } = costEvidence(cost, single(checked), comparison, requiredFlag, git, advisories);
+  return { production: production.has(id), untimed: problems.filter(problem => !advisories.includes(problem)), slowdowns };
 }
 
 /** Check the selected workload and report applicable measurement cells and documented omissions. */
@@ -349,8 +477,10 @@ export function checkDatabaseChange({ workload, cost, requiredFlag, comparison =
   const git = input.git ?? localGit(input.worktree);
   const advisories = [];
   const problems = workloadProblems(workload, comparison, git, advisories);
-  const measurements = problems.length ? { problems: [], notApplicable: [] } : costEvidence(cost, workload, comparison, requiredFlag, git, advisories);
-  return { ...comparison, problems: [...problems, ...measurements.problems], costProblems: measurements.problems,
+  const measurements = problems.some(problem => !advisories.includes(problem)) ? { problems: [], notApplicable: [], comparisons: [], slowdowns: [] } : costEvidence(cost, workload, comparison, requiredFlag, git, advisories);
+  const reported = [...problems, ...measurements.problems];
+  return { ...comparison, costProblems: measurements.problems, slowdownProblems: measurements.slowdowns, comparisons: measurements.comparisons,
+    problems: [...reported, ...measurements.slowdowns, ...advisories.filter(problem => !reported.includes(problem))],
     ...(advisories.length ? { advisories } : {}),
     notApplicable: measurements.notApplicable, ...(measurements.indexWriteBlocking?.length ? { indexWriteBlocking: measurements.indexWriteBlocking } : {}),
     ...(cost?.applicability !== undefined ? { costApplicability: cost.applicability } : {}) };

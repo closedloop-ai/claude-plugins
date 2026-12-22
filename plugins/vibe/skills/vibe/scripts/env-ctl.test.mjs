@@ -392,6 +392,35 @@ test("AC-020 a missing delivery placement is recorded and an open PR is reused",
   assert.ok(!calls.some((call) => call.line.includes("--draft") || call.line.includes("merge")));
 });
 
+test("a query refusal opens no pull request, and every other database finding is recorded while it opens", (t) => {
+  const sha = "c".repeat(40);
+  const target = "d".repeat(40);
+  const refusal = "src/read.ts:2 (account-read) is slower: 5.000x the base";
+  const attempt = (check, existing = []) => {
+    const calls = [];
+    const notes = advisoryFixture(t);
+    const ctl = createEnvCtl({ ...BOUND, ...prPlacementFixture(t), ...notes, run: router([
+      ["ls-remote origin refs/heads/main", ok(`${target}\trefs/heads/main\n`)], ["symbolic-ref", ok("refs/remotes/origin/main\n")],
+      ["ls-remote", ok(`${sha}\trefs/heads/vibe/a\n`)], ["pr list", ok(existing)], ["pr-preflight.mjs", ok({ ok: true, problems: [] })],
+      ["database-publication.mjs", check], ["pr create", ok("https://github.com/x/pull/8\n")]], calls) });
+    return { result: ctl.openPullRequest({ worktree: "/wt", branch: "vibe/a", commit: sha, title: "Do it", bodyFile: "/b.md" }), calls, notes };
+  };
+  const refused = attempt({ ...ok({ status: "blocking-review-findings", findings: [], refusals: [refusal] }), status: 1 });
+  assert.equal(refused.result.status, Status.Blocked);
+  assert.ok(refused.result.error.includes(refusal));
+  assert.ok(!refused.calls.some((call) => call.line.includes("pr create")));
+  assert.ok(refused.calls.some((call) => call.line.endsWith(`database-publication.mjs check --worktree /wt --base ${target} --head ${sha}`)));
+  const found = [{ blocking: true, evidence: "src/route.ts: workload manifest has no statement" }];
+  for (const check of [ok({ status: "blocking-review-findings", findings: found }), bad("cannot start")]) {
+    const reported = attempt(check);
+    assert.equal(reported.result.created, true);
+    reported.notes.saw("PR_DATABASE_CHECK");
+  }
+  const open = attempt(bad("must not run"), [{ url: "https://github.com/x/pull/3", number: 3 }]);
+  assert.equal(open.result.created, false);
+  assert.ok(!open.calls.some((call) => call.line.includes("database-publication.mjs")), "an open pull request is not affected");
+});
+
 test("--draft opens the pull request as a draft and is never the default (ISS-13947)", (t) => {
   const sha = "c".repeat(40);
   const calls = [];

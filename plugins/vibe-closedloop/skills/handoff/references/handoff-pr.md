@@ -43,11 +43,12 @@ Record each `Overlap: #<number>` in the change log and ticket.
 
 <!-- block: step-9-pull-request -->
 Complete one code review team pass before opening the PR, with the database reviewer as a sub-agent when the committed branch diff touches database code.
-Findings are advisory, and the orchestrator decides which fixes to make on the same branch.
+Findings are advisory except database `refusals`; the orchestrator decides which fixes to make on the same branch.
 Only the operator's explicit approval for a specific additional review authorizes that run.
 
 For every PR, check database publication on the exact committed comparison:
 `node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<target-ref>" --head "<sha>"`.
+With `refusals`, relay them and open no PR; otherwise continue, reporting any failure.
 For database reviews, follow "Repository database gates" in
 `../../../agents/vibe-database-reviewer.md`. The coordinator runs discovered
 checks the reviewer sandbox cannot run and includes command, exact revision and
@@ -56,28 +57,22 @@ Follow the disposable database rule and the fleet heavy-slot measurement route.
 Include the workload manifest, cost receipt and publication check report.
 
 After step 8, run `node ../vibe/scripts/dist/codex-reviewer.mjs team --orch-dir <dir> --helper <name-prefix> --worktree <wt> --base <target-ref> --model <model> --capabilities <parent-discovered-capabilities.json> --brief <file>`.
-The command checks the exact head and warns if database publication evidence is missing or unclear.
-It launches the read-only team and returns each member's native completion receipt.
+It returns each member's native completion receipt.
 
 For a database change, run the same `database-publication.mjs` command with
 `review` in place of `check` and add `--receipt "<database-review-receipt>"`
 to verify the database team member's receipt against the exact head and evidence.
-Report missing, stale or unclear evidence, incomplete workload coverage and
+Report missing or stale evidence, incomplete workload coverage and
 unresolved findings in the session and ticket using the
 [database evidence format](../../../lib/handoff/scripts/database-evidence.md).
 
-The receipt gate rechecks
-the owning helper ledger, role definition, source, completion marker,
-capability record and actual App Server turn items. The helper's
-`observedToolCalls` field is informational; only machine-observed turn items
-prove graph use. A Codex native subagent without a managed readable thread
-must be routed through the managed App Server reviewer path. A hand-written
-Claude launcher JSON file is not a native receipt.
+Only machine-observed turn items prove graph use. Route a Codex native
+subagent without a managed readable thread through the managed App Server
+reviewer path. Hand-written launcher JSON or findings are never receipts.
 
 Pass the team's completion receipts (guardrails, adversarial, Storybook
 decomposer, final verifier and the database specialist when applicable),
 criteria audit and matrix paths, and verifier evidence path to the PR worker.
-A hand-written empty findings list is never a receipt.
 
 Record engineer-owned checks, evidence and next actions in the session and ticket.
 
