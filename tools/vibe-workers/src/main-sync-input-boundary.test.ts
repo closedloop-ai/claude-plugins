@@ -3,7 +3,7 @@ import { bundleDirectory } from "./test-fixtures.js";
 import { chmodSync, mkdirSync, existsSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { advanceMain, finalMerge, invokeSync, syncFixture, validateFixture, currentSyncDefinitions, generatedBiomeFixture, selectedReportFixture } from "./main-sync-test-fixtures.js";
+import { advanceMain, captureMain, finalMerge, invokeSync, syncFixture, validateFixture, currentSyncDefinitions, generatedBiomeFixture, selectedReportFixture } from "./main-sync-test-fixtures.js";
 import { prismaInputFixture, fumadocsInputFixture, buildInfoInputFixture, largeProducerInputFixture, nextInputFixture, pureInputFixture,
   docsInputFixture, huskyInputFixture, desktopPrismaInputFixture, producerShimInputFixture } from "./main-sync-input-test-fixtures.js";
 import { gzipSync, gunzipSync } from "node:zlib";
@@ -396,6 +396,40 @@ if (args.some(arg => arg.includes('Canonical pure export unavailable'))) {
       expect(readFileSync(join(value.worktree, generated.output), "utf8")).toBe(generated.body);
     } finally { source.finish(); }
   }, 30000);
+
+  it.each(["build", "handoff"] as const)(
+    "ISS-16249 AC-8 checks a missing generated import only when the command is selected for %s",
+    (purpose) => {
+      const value = setup();
+      const generated = prismaInputFixture(value);
+      const missing = join(value.worktree, generated.output);
+      rmSync(dirname(missing), { recursive: true });
+      const manifest = JSON.parse(readFileSync(join(value.worktree, "package.json"), "utf8"));
+      manifest.scripts.vibe = "node --import tsx/esm scripts/generated-check.ts";
+      value.write("package.json", JSON.stringify(manifest));
+      value.write("scripts/generated-check.ts", "import './check-dependency';\n");
+      value.write("scripts/check-dependency.ts", "export { canonicalGeneratedValue } from '../packages/database/generated/client';\n");
+      value.git(["add", "package.json", "scripts/generated-check.ts", "scripts/check-dependency.ts"]);
+      value.git(["commit", "-m", "Add the selected check's literal generated import"]);
+      captureMain(value, purpose);
+      const receipt = join(value.metadata, "vibe-main-sync.json");
+      const previous = readFileSync(receipt, "utf8");
+      const source = value.sourceTurn(purpose);
+      try {
+        const result = invokeSync(value, "inputs", source.context);
+        if (purpose === "build") {
+          expect(result.status, result.stdout).toBe(0);
+          expect(result.json?.mainSync).toMatchObject({ generatedFiles: 0 });
+        } else {
+          expect(result.status, result.stdout).toBe(1);
+          expect(result.json?.error).toContain(
+            "Selected check pnpm vibe storybook-diff needs missing generated input packages/database/generated/client from shared-prisma.");
+          expect(result.json?.error).toContain("Run pnpm --dir packages/database run db:generate");
+          expect(readFileSync(receipt, "utf8")).toBe(previous);
+        }
+        expect(existsSync(missing)).toBe(false);
+      } finally { source.finish(); }
+    }, 30000);
 
   it("verifies canonical generated dependencies against a pristine committed producer before capture", () => {
     const value = setup();

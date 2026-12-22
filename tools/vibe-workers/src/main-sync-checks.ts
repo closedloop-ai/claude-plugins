@@ -24,6 +24,7 @@ import { bindCheckBudgets } from "./main-sync-budget.js";
 import { verifyReportRecipe } from "./main-sync-report-inputs.js";
 import { checkCwd, checkEnvironment, checkSelection, verifyCheckExecution } from "./main-sync-check-command.js";
 import { recheckSelectedProduction, selectedRecoveryReserve } from "./main-sync-check-production.js";
+import { verifySelectedGeneratedInputs } from "./main-sync-required-generated.js";
 import { performance } from "node:perf_hooks";
 import { relative } from "node:path";
 import { packageOwnerPaths, packageTupleIdentity } from "./main-sync-package-owner.js";
@@ -312,14 +313,11 @@ export function checkRecipe(value: Pick<ReturnType<typeof syncContext>, "place" 
     }
   };
   steps.forEach(expand);
-  if (value.purpose === "build") {
-    verifyReportRecipe(commands);
-    const bound = bindCheckBudgets(commands);
-    return { commands: bound, e2eLimitations, recovery: selectedRecoveryReserve(root, bound) };
-  }
-  final.forEach(expand);
+  if (value.purpose !== "build") final.forEach(expand);
   verifyReportRecipe(commands);
+  verifySelectedGeneratedInputs(root, commands);
   const bound = bindCheckBudgets(commands);
+  if (value.purpose === "build") return { commands: bound, e2eLimitations, recovery: selectedRecoveryReserve(root, bound) };
   // operator ruling, 2026-10-16: a handoff failure is compared against the captured main; the reserve bounds that.
   return { commands: bound, e2eLimitations, recovery: selectedRecoveryReserve(root, bound),
     comparison: { timeoutMs: comparisonBudgetMs(bound.map((command) => ({ timeoutMs: command.timeoutMs ?? MAX_CHECK_MS }))) } };

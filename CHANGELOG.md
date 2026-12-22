@@ -11,6 +11,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.228 has the
 #### Fixed
 
 - Recheck generated inputs before saving the receipt. Preserve the outputs and previous receipt when the generated set changes, and direct validation to capture inputs again.
+- Identify missing generated imports from selected checks with a committed direct script entry point. Report the producer and generation command before validation.
 
 ### vibe v1.1.227
 
