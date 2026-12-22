@@ -23,7 +23,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.227 is abou
 - Accept a pre-existing visual QA finding when it cites a completed main capture for the same runtime and the capture shows the same overflow. Status lists all completed baselines, identifies missing runtime labels and keeps the original first-baseline field.
 - Distinguish Web and Desktop when advising about repeat main captures. Captures with unknown runtimes receive a qualified advisory.
 - Reuse verified private-input reference extraction across commands, worktrees, and interrupted scans. Match each scan against the current private paths.
-- Report a stalled reference scan if no module finishes for 10 minutes. The limit is checked at module boundaries. Recheck context-sensitive files and ignore damaged cache entries.
+- Report a stalled reference scan if no module finishes for 10 minutes. The limit is checked at module boundaries and cannot interrupt a hung module. Recheck context-sensitive files and ignore damaged cache entries.
 - Keep two colliding scan cache entries when the second slot is free, and recover from interrupted cache writes.
 
 ### vibe-closedloop-provider v1.0.37
