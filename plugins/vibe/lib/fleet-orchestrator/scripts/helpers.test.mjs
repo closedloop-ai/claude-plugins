@@ -13,7 +13,7 @@ import { evidenceFingerprint } from '../../handoff/scripts/handoff-evidence.mjs'
 import { LoadBasis, loadedSkillEvidence } from '../../vibe/scripts/loaded-skill.mjs';
 import { completionEventProblem, endProcesses, finalMarker, isAlive, orphans, parsePids, pendingE2eCleanups, pendingRecordedProcess, readIdentity,
   reconcileTerminalHelpers, stopCandidates } from './helpers.mjs';
-import { captureScratchLease, reconcileExpiredScratchHelpers, sweepScratchHelpers } from './scratch-cleanup.mjs';
+import { captureScratchLease, reconcileExpiredScratchHelpers, renewScratchLease, sweepScratchHelpers } from './scratch-cleanup.mjs';
 import { vibeRoot } from '../../../shared/vibe-install.mjs';
 import "../../vibe/scripts/test-slot-isolation.mjs";
 
@@ -741,6 +741,73 @@ test('another caller with the owner token is refused while the recorded owner li
   const swept = stop([]);
   assert.equal(swept.status, 0, swept.stderr);
   assert.ok(retired().stoppedAt, 'an expired stack whose owner record is gone is swept without a token');
+});
+
+/** An expired, still running scratch stack with a TTL-only lease, plus the calls its renewal and sweep make. */
+function expiredStack(t, overrides = {}) {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'helpers.json');
+  writeFileSync(file, JSON.stringify({ scratch: earlyStack({ expiresAt: '2026-12-11T19:49:26.209Z', writerLease: { kind: 'explicit' }, ...overrides }) }));
+  const stack = { project: EARLY.project, containers: [], volumes: [earlyVolume], networks: [] };
+  return { dir, record: () => JSON.parse(readFileSync(file, 'utf8')).scratch,
+    renew: (options = {}) => renewScratchLease(dir, { name: 'scratch', ownerToken: EARLY.ownerToken, ttlSeconds: 3600,
+      now: () => Date.parse('2026-12-11T19:50:00Z'), capture: () => stack, ...options }),
+    sweep: (options = {}) => sweepScratchHelpers(dir, { now: Date.parse('2026-12-11T20:00:00Z'), home: dir,
+      capture: () => stack, alive: () => false, lockHeld: () => false, leaseTerminal: () => true, ...options }) };
+}
+
+test('scratch-renew extends a live or just expired lease and cleanup keeps the stack until the new time', async t => {
+  const f = expiredStack(t);
+  assert.deepEqual(await f.renew(), { name: 'scratch', project: EARLY.project, expiresAt: '2026-12-11T20:50:00.000Z' });
+  const cleaned = [];
+  assert.deepEqual(await f.sweep({ cleanup: record => cleaned.push(record) }), { removed: [], leftover: [], visited: 0 });
+  assert.deepEqual(cleaned, []);
+  const shorter = await f.renew({ ttlSeconds: 60 });
+  assert.equal(shorter.expiresAt, '2026-12-11T20:50:00.000Z', 'a shorter renewal never ends a lease early');
+  for (const ttlSeconds of [59, 86_401, Number.NaN]) await assert.rejects(f.renew({ ttlSeconds }), /60 to 86400/);
+  const later = await f.sweep({ now: Date.parse('2026-12-11T20:50:00Z'), cleanup: record => cleaned.push(record) });
+  assert.deepEqual(later.removed, ['scratch'], 'the renewed stack is cleaned up at its new time');
+  await assert.rejects(f.renew(), /already removed/);
+});
+
+test('scratch-renew with a wrong or missing owner token changes nothing', t => {
+  const dir = tempDir(t);
+  const ledger = path.join(dir, 'helpers.json');
+  writeFileSync(ledger, JSON.stringify({ scratch: earlyStack() }));
+  const before = readFileSync(ledger, 'utf8');
+  for (const token of [['--owner-token', 'other-token'], []]) {
+    const result = helperCli(dir, 'unused', ['scratch-renew', 'scratch', ...token, '--ttl-seconds', '600']);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /owner token.*nothing changed/i);
+    assert.equal(readFileSync(ledger, 'utf8'), before);
+  }
+  const renewed = helperCli(dir, 'unused', ['scratch-renew', 'scratch', '--owner-token', EARLY.ownerToken, '--ttl-seconds', '600']);
+  assert.equal(renewed.status, 0, renewed.stderr);
+  assert.ok(Date.parse(JSON.parse(renewed.stdout).expiresAt) > Date.now());
+});
+
+test('a renewal that meets a running cleanup says the stack is being removed, and one that comes first keeps it', async t => {
+  const f = expiredStack(t);
+  let during;
+  await f.sweep({ cleanup: () => { during = f.renew({ waitMs: 1 }).catch(error => error); } });
+  assert.match((await during).message, /already being removed/);
+  assert.ok(f.record().stoppedAt);
+
+  const first = expiredStack(t);
+  const [renewed, swept] = await Promise.all([first.renew(), first.sweep({ cleanup: () => assert.fail('a renewed stack stays') })]);
+  assert.equal(first.record().expiresAt, renewed.expiresAt);
+  assert.deepEqual(swept.removed, []);
+});
+
+test('a cleanup that stopped partway blocks renewal only when something was removed', async t => {
+  const f = expiredStack(t);
+  await f.sweep({ cleanup: () => { throw new Error('Docker is not running'); } });
+  assert.ok(f.record().removalStartedAt);
+  await assert.rejects(f.renew({ capture: () => ({ project: EARLY.project, containers: [], volumes: [], networks: [] }) }), /already being removed/);
+  await assert.rejects(f.renew({ capture: () => { throw new Error('Docker is not running'); } }), /could not check.*Docker is not running/i);
+  assert.equal((await f.renew()).expiresAt, '2026-12-11T20:50:00.000Z', 'an intact stack can still be renewed');
+  assert.equal(f.record().removalStartedAt, undefined);
+  assert.equal(f.record().cleanupError, undefined);
 });
 
 test('a not-yet-due scratch program neither rewrites nor waits on the helper ledger', async (t) => {
