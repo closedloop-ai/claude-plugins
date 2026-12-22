@@ -432,3 +432,34 @@ describe("main-sync route advice", () => {
     }
   });
 });
+
+it("routes full main-sync through medium only for an entirely targeted recipe", () => {
+  const value = syncFixture();
+  const fleetDir = fleetHome("LOCAL_HEAVY_BARRED=1\n");
+  const savedHome = process.env.FLEET_HOME;
+  const savedPath = process.env.PATH;
+  process.env.FLEET_HOME = fleetDir;
+  try {
+    writeFileSync(join(value.metadata, "vibe-session.json"), JSON.stringify({ ...value.record, provider: { state: "none" } }));
+    value.write("AGENTS.md", "Run tests with `pnpm exec vitest run fixture.test.ts`.\n");
+    value.write("fixture.test.ts", "export {};\n");
+    value.git(["add", "AGENTS.md", "fixture.test.mjs"]);
+    value.git(["commit", "-m", "Select a targeted handoff check"]);
+    captureMain(value);
+    const turn = value.sourceTurn();
+    try {
+      const argvFile = join(fleetDir, "argv.json");
+      const proofWorktree = join(fleetDir, "proof");
+      process.env.PATH = `${value.bin}:${savedPath}`;
+      writeFileSync(join(value.bin, "bash"), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2))); process.exit(19);\n`,
+        { mode: 0o700 });
+      expect(() => runFleetMainSync({ context: turn.context }, { fleetDir, owner: "writer", proofWorktree }))
+        .toThrow("Fleet main-sync validation did not finish (19)");
+      expect(JSON.parse(readFileSync(argvFile, "utf8")).slice(1, 7)).toEqual([fleetDir, "remote", "slot", "medium", "writer", proofWorktree]);
+    } finally { turn.finish(); }
+  } finally {
+    if (savedHome === undefined) delete process.env.FLEET_HOME; else process.env.FLEET_HOME = savedHome;
+    process.env.PATH = savedPath;
+    value.cleanup();
+  }
+});

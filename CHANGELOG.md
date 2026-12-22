@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.229
 
+Across all plugin Markdown, including eval prompts and graders, v1.1.229 is about 5 words shorter than v1.1.226. The count excludes the generated edition.
+
 #### Fixed
 
 - Use medium fleet slots for targeted handoff checks and pristine input capture. Keep whole suites, stack-dependent runs and unknown lanes in the heavy slot.

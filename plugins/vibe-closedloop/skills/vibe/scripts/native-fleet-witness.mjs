@@ -15,7 +15,7 @@ import { readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs"
 import { WORKFLOW_WITNESS } from "../../../lib/vibe/scripts/workflow-lane-replay.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { laneWriteRefusal } from "./lane-record-store.mjs";
-import { displaylessElectronLaunch } from "./displayless-electron.mjs";
+import { displaylessElectronLaunch, hostPayloadLaunch } from "./displayless-electron.mjs";
 import { runBoundedDetailed } from "./run-bounded.mjs";
 import { witnessWorkflowRun } from "./lane-run-witness.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
@@ -54,8 +54,9 @@ export function nativeRecipeIdentity(encoded) {
   return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
 }
 
-function runIsolated(worktree, args) {
-  const launch = displaylessElectronLaunch(args[0], args.slice(1));
+function runPlanner(worktree, args) {
+  // Only the committed planner's read-only mode runs before slot admission.
+  const launch = hostPayloadLaunch(args[0], args.slice(1), { cwd: worktree });
   const result = spawnSync(launch.bin, launch.args, { cwd: worktree, env: launch.env,
     encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], maxBuffer: 32 * 1024 * 1024 });
   if (result.error) throw result.error;
@@ -71,8 +72,7 @@ function receiptFrom(stdout, command) {
 }
 
 function planRecipe(worktree, source, request, recipe) {
-  // The planner is repository code. Its subprocess is also isolated before it starts.
-  const planner = runIsolated(worktree, [...recipe.argv.slice(0, -1), "--plan-json"]);
+  const planner = runPlanner(worktree, [...recipe.argv.slice(0, -1), "--plan-json"]);
   if (planner.status !== 0) throw new Error(`cannot resolve the committed lane plan; update the repository runner and run ${recipe.command}`);
   const plan = capturedJson(planner.stdout.trim().split("\n").at(-1));
   if (plan?.schema !== "vibe.lane-plan/1" || plan.head !== source.head || plan.base !== request.base

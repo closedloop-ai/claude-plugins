@@ -262,7 +262,7 @@ export function fleetLaneInvocation(values, source, tree = values.worktree, tick
   const tier = fleetSlotFor({ commands: [values.command], requiresHeavy: Boolean(intent) });
   const admission = intent ? [intent === "build" ? "--containerized-e2e-build" : "--compose-e2e"] : [];
   admission.push("--expected-head", source.head);
-  if (values.changedTestLane || fullPackageLaneCommand(values.command.trim())) {
+  if (tier === "medium" || values.changedTestLane || fullPackageLaneCommand(values.command.trim())) {
     const witnessNonce = randomUUID();
     return { bin: "bash", args: [FLEET_SCRIPT, values["fleet-orch"], values["fleet-where"], "slot", tier,
       values["fleet-owner"], tree, ...admission, ...(intent && ticket ? ["--stack-ticket", ticket] : []),

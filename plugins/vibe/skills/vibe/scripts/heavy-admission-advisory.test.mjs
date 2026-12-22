@@ -3,7 +3,7 @@
 import { assertPolicyAdvisory } from "./policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -64,4 +64,45 @@ test("native lane record ownership advises the writer and continues to the exact
   assertPolicyAdvisory(result.stderr, "NATIVE_LANE_RECORD_UNAVAILABLE", /cannot write lane records/, /writer can import the returned/);
   assert.match(result.stderr, /native source differs from the requested clean head/);
   assert.ok(recorded(repo.gitDir).some(({ code }) => code === "NATIVE_LANE_RECORD_UNAVAILABLE"));
+});
+
+test("ISS-16230 native handoff dispatches only a targeted plan to medium and pins its exact legs", t => {
+  const repo = repository(t);
+  const { root, home, cleanup } = makeHome("vibe-native-slot-");
+  t.after(cleanup);
+  assert.equal(repo.git("remote", "add", "origin", "https://github.com/example/repo.git").status, 0);
+  assert.equal(repo.git("update-ref", "refs/remotes/origin/main", repo.head).status, 0);
+  assert.equal(repo.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main").status, 0);
+
+  const fleet = path.join(root, "fixture-fleet.sh");
+  writeFileSync(fleet, 'printf "SLOT %s REQUEST %s\\n" "$4" "$8"\nexit 7\n');
+  const native = new URL("./native-fleet-witness.mjs", import.meta.url).href;
+  const tested = new URL("../../../lib/vibe/scripts/tested-head.mjs", import.meta.url).href;
+  for (const mode of ["targeted", "full"]) {
+    const planner = path.join(root, "planner.mjs");
+    const leg = { id: "package", surface: "package", packages: ["app"], script: "test",
+      selection: { mode, selectors: {}, specs: mode === "targeted" ? ["sample.test.ts"] : [], shard: null } };
+    const plan = { schema: "vibe.lane-plan/1", head: repo.head, base: repo.head, planned: [leg], desktop: false };
+    writeFileSync(planner, `
+      if (process.argv.at(-1) !== "--plan-json") throw Error("Only planning belongs on the lead");
+      console.log(${JSON.stringify(plan)});
+    `);
+    const runner = `
+      import { nativeFleetRun } from ${JSON.stringify(native)};
+      import { testedSource } from ${JSON.stringify(tested)};
+      const [worktree, program, fleet, node, planner] = process.argv.slice(1);
+      const result = await nativeFleetRun({ worktree, "fleet-where": "remote", "fleet-orch": program,
+        "fleet-owner": "fixture" }, testedSource(worktree), { argv: [node, planner, "--exec"], command: "fixture" }, fleet);
+      process.exitCode = result.status;
+    `;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", runner,
+      repo.dir, root, fleet, process.execPath, planner], { cwd: repo.dir, env: { ...process.env, HOME: home }, encoding: "utf8" });
+    assert.equal(result.status, 7, result.stdout + result.stderr);
+    const [, tier, encoded] = /^SLOT (\w+) REQUEST ([\w-]+)$/m.exec(result.stdout) ?? [];
+    assert.equal(tier, mode === "targeted" ? "medium" : "heavy");
+    const request = JSON.parse(Buffer.from(encoded, "base64url"));
+    assert.equal(request.head, repo.head);
+    if (mode === "targeted") assert.match(request.plannedSha256, /^[a-f0-9]{64}$/);
+    else assert.equal(request.plannedSha256, undefined);
+  }
 });

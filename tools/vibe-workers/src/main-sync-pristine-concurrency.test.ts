@@ -21,15 +21,15 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { useLeadBinding } from ${JSON.stringify(provider)};
-import { hasAdmittedFleetSlot } from ${JSON.stringify(ownership)};
+import * as slotOwnership from ${JSON.stringify(ownership)};
 import { pristineInputReport } from ${JSON.stringify(join(bundleDirectory, "main-sync.mjs"))};
 const [input, binding, base, pr] = process.argv.slice(1);
 useLeadBinding(JSON.parse(binding));
-if (!hasAdmittedFleetSlot(process.cwd(), "medium")) throw Error("Capture did not receive a verified medium slot");
+if (!slotOwnership.hasAdmittedFleetSlot?.(process.cwd(), "medium")) throw Error("Capture did not receive a verified medium slot");
 const other = join(base, pr === "first" ? "second" : "first");
 const pause = new Int32Array(new SharedArrayBuffer(4));
 function until(ready) {
-  const deadline = Date.now() + 8000;
+  const deadline = Date.now() + 3000;
   while (!ready()) {
     if (Date.now() >= deadline) throw Error("Captures did not overlap through owned cleanup");
     Atomics.wait(pause, 0, 0, 10);
@@ -64,7 +64,7 @@ it("overlaps two medium pristine captures without sharing or removing each other
       "fixture-pr-" + index, process.execPath, "--input-type=module", "-e", runner,
       JSON.stringify({ source: trackedInputs(cwd), producers: ["shared-prisma"] }), JSON.stringify(PROVIDER_BINDING),
       value.base, index === 0 ? "first" : "second",
-    ], { cwd, timeout: 18_000, env: { ...process.env, PATH: `${value.bin}:${process.env.PATH}`,
+    ], { cwd, timeout: 4500, env: { ...process.env, PATH: `${value.bin}:${process.env.PATH}`,
       SLOT_LOCK_DIR: join(value.base, "slot-locks") } })));
     const reports = results.map(result => {
       if (result.status === "rejected") throw result.reason;
@@ -78,4 +78,4 @@ it("overlaps two medium pristine captures without sharing or removing each other
     for (const report of reports) expect(report.timing).toEqual({ worktree: expect.any(Number), bootstrap: expect.any(Number),
       producers: [{ id: "shared-prisma", seconds: expect.any(Number) }] });
   } finally { value.cleanup(); }
-}, 25_000);
+});
