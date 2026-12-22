@@ -1,14 +1,15 @@
 // The handoff gate and its PR-create read side scope mutation proofs by the last head that passed the gate, never by a pushed head (proof-scope.mjs).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { gatePath, handoffGateProblem } from "../../../lib/handoff/scripts/handoff-gate-check.mjs";
 import { readProofReceipt } from "../../../lib/handoff/scripts/proof-receipts.mjs";
 import { recordHandoffGate } from "./handoff-gate.mjs";
-import { seedAlignedDecisionTable } from "../../vibe/scripts/test-fixtures.mjs";
+import { seedAlignedDecisionTable, SYMPHONY_REMOTE } from "../../vibe/scripts/test-fixtures.mjs";
+import { RULINGS } from "./targeted-tests-ruling-test-fixture.mjs";
 import { passingReviewReceipts } from "./handoff-review-test-fixture.mjs";
 
 const AFTER_RULING = "2026-12-02T12:00:00Z";
@@ -35,13 +36,27 @@ function fixture(t) {
   const body = path.join(gitDir, "body.md");
   writeFileSync(body, "PR body\n");
   const commit = (file, text) => { writeFileSync(path.join(worktree, file), text); git("add", "."); git("commit", "-qm", file); return git("rev-parse", "HEAD"); };
-  const mark = (warn, inventoryResult) => {
+  const mark = (warn, inventoryResult, options = {}) => {
     const receipts = passingReviewReceipts(worktree);
-    return recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts }, {
+    return recordHandoffGate({ worktree, base: "main", body, runs: receipts[0], receipts, ...options }, {
       warn, runScript: () => inventoryResult ?? ({ status: 0, stdout: JSON.stringify({ ok: true, blocking: { prBody: true, prEvidence: true } }), stderr: "" }) });
   };
   return { worktree, gitDir, git, body, commit, mark };
 }
+
+test("ISS-16226 the e2e evidence check runs when a rulings file is given", (t) => {
+  const f = fixture(t);
+  f.git("remote", "set-url", "origin", SYMPHONY_REMOTE);
+  mkdirSync(path.join(f.worktree, "apps/web"), { recursive: true });
+  f.commit("apps/web/page.tsx", "export const page = 1;\n");
+  const rulings = path.join(f.gitDir, "rulings.md");
+  writeFileSync(rulings, RULINGS);
+  const warnings = [];
+  f.mark((line) => warnings.push(line), undefined, { rulings });
+  const e2e = warnings.filter((line) => line.startsWith("E2E-NOT-RUN"));
+  assert.match(e2e.join("\n"), /required web e2e lane/);
+  assert.doesNotMatch(e2e.join("\n"), /could not check e2e evidence/);
+});
 
 const unproved = (name) => `import test from "node:test";\n\ntest("${name}", () => {});\n`;
 

@@ -389,3 +389,106 @@ test("a bound provider supplies its unqualified requirements-document key", t =>
   const diff = "diff --git a/sample.test.ts b/sample.test.ts\n@@ -5 +5 @@\n-expect(num).toBe(1);\n+expect(num).toBe(2);";
   assert.equal(testExpectationEvidence(diff, "Test expectation source: sample.test.ts:5: PRD-80")[0].source, "PRD-80");
 });
+
+/** Commit `before` and `after` as one spec and return what the guard reports between them. */
+function specChange(t) {
+  const { dir, put, commit } = fixture(t);
+  return (before, after, spec = "shelf.test.mjs") => {
+    put(spec, before);
+    const base = commit("Record the spec");
+    put(spec, after);
+    const head = commit("Edit the spec");
+    const refusal = mergeExpectationProblem(dir, { number: 7, baseRefOid: base, headRefOid: head }, { rulings: [] });
+    return { refusal, changes: pushExpectationEvidence(dir, { base, head }).changes };
+  };
+}
+
+const SHELF_IMPORTS = 'import test from "node:test";\nimport assert from "node:assert/strict";\n\n';
+const shelfCase = body => `${SHELF_IMPORTS}test("restores a shelf", async t => {\n${body}\n});\n`;
+const SHELF = ["  const shelf = await openShelf();", "  assert.equal(shelf.count, 3);", "  await shelf.close();"].join("\n");
+
+test("ISS-16226 an unchanged assertion moved within its test is not a changed expectation", t => {
+  const change = specChange(t);
+  const kept = [
+    [shelfCase(SHELF), shelfCase(`  const shelf = await openShelf();
+  try {
+    await shelf.sort();
+    assert.equal(shelf.count, 3);
+  } finally {
+    await shelf.close();
+  }`)],
+    [shelfCase(SHELF), shelfCase(`  let shelf;
+  try {
+    shelf = await openShelf();
+    assert.equal(shelf.count, 3);
+    await shelf.close();
+  } catch (error) {
+    report(error);
+    throw error;
+  }`)],
+    [shelfCase("  for (const row of rows) {\n    assert.deepEqual(\n      row,\n      [1],\n    );\n  }\n  await done();"),
+      shelfCase("  try {\n    await done();\n    for (const row of rows) {\n      assert.deepEqual(\n        row,\n        [1],\n      );\n    }\n  } finally {\n    stop();\n  }")],
+  ];
+  for (const [before, after] of kept) {
+    const { changes, refusal } = change(before, after);
+    assert.deepEqual(changes, [], after);
+    assert.equal(refusal, null);
+  }
+  const suite = body => `import { describe, expect, it } from "vitest";\ndescribe("shelf", () => {\n  it("counts", async () => {\n${body}\n  });\n});\n`;
+  assert.deepEqual(change(suite("    expect(count).toBe(3);\n    await close();"),
+    suite("    try {\n      expect(count).toBe(3);\n    } finally {\n      await close();\n    }"), "shelf.test.ts").changes, []);
+});
+
+test("ISS-16226 a moved assertion that changed or can no longer fail its test is still reported, once per line", t => {
+  const change = specChange(t);
+  const wrapped = (open, close, value = 3) => shelfCase(`  const shelf = await openShelf();
+${open}
+    assert.equal(shelf.count, ${value});
+${close}
+  await shelf.close();`);
+  for (const after of [
+    wrapped("  try {", "  } finally {\n    stop();\n  }", 4),
+    wrapped("  try {", "  } catch {}"),
+    wrapped("  try {", "  } catch (error) {\n    report(error);\n  }"),
+    wrapped("  try {", "  } catch (error) {\n    if (error.fatal) throw error;\n  }"),
+    wrapped("  try {", "  } finally {\n    return;\n  }"),
+    wrapped("  if (shelf.open) {", "  }"),
+    wrapped("  for (const row of shelf.rows) {", "  }"),
+    wrapped("  shelf.once(\"open\", () => {", "  });"),
+    wrapped("  if (!shelf.open) return;\n  {", "  }"),
+    wrapped("  t.skip(\"later\");\n  {", "  }"),
+    wrapped("  return;\n  {", "  }"),
+    `${shelfCase("  const shelf = await openShelf();\n  await shelf.close();")}test("another shelf", () => {\n    assert.equal(shelf.count, 3);\n});\n`,
+  ]) {
+    const { changes, refusal } = change(shelfCase(SHELF), after);
+    assert.ok(changes.some(row => row.kind.endsWith("-expectation")), after);
+    assert.match(refusal, /unsourced test-expectation changes at shelf\.test\.mjs:/);
+  }
+  const twice = shelfCase(`${SHELF}\n  assert.equal(shelf.count, 3);`);
+  assert.equal(change(twice, wrapped("  try {", "  } finally {\n    stop();\n  }")).changes.length, 1, "one of two copies was dropped");
+  const pending = shelfCase("  await assert.rejects(open(), /busy/);\n  await stop();");
+  assert.equal(change(pending, shelfCase("  try {\n    assert.rejects(open(), /busy/);\n  } finally {\n    await stop();\n  }")).changes.length, 1,
+    "an assertion that is no longer awaited cannot fail its test");
+  const { refusal } = change(shelfCase("  assert.equal(a, 1);\n  assert.equal(b, 2);\n  assert.equal(c, 3);\n  await stop();"),
+    shelfCase("  await stop();"));
+  const listed = /changes at ([^.]+\.test\.mjs:\d+(?:, [^.]+\.test\.mjs:\d+)*)\./.exec(refusal)[1].split(", ");
+  assert.equal(listed.length, new Set(listed).size, refusal);
+});
+
+test("ISS-16226 an import that names expect is not a changed expectation", t => {
+  const change = specChange(t);
+  const spec = (header, value = 3) => `${header}\n\nit("counts", () => {\n  expect(count).toBe(${value});\n});\n`;
+  const single = 'import { expect, it } from "vitest";';
+  const wide = 'import { beforeEach, expect, it } from "vitest";';
+  const helper = '\nimport { expectRow } from "./expect-row.mjs";';
+  for (const [before, after] of [
+    [single, wide], [single, 'import {\n  beforeEach,\n  expect,\n  it,\n} from "vitest";'],
+    ['import {\n  expect,\n  it,\n} from "vitest";', single],
+    [single + helper, `${single}\nimport { expectRow } from "./rows/expect-row.mjs";`],
+    [single + helper, single],
+  ]) assert.deepEqual(change(spec(before), spec(after), "shelf.test.ts").changes, [], after);
+  const both = change(spec(single), spec(wide, 4), "shelf.test.ts").changes;
+  assert.deepEqual(both.map(({ line, kind }) => [line, kind]), [[4, "changed-expectation"]], "the changed value in the same edit is reported");
+  assert.equal(change(spec(single), spec('import { it } from "vitest";\nimport { expect } from "./loose.mjs";'), "shelf.test.ts").changes.length, 1,
+    "expect now comes from another module");
+});

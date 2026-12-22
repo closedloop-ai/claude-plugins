@@ -127,6 +127,19 @@ test("the batch collect command credits the named revert from a verified artifac
   ]);
 });
 
+test("validate and collect exit nonzero for a failed result and still print it", (t) => {
+  const { home, root, request } = proofBatchFixture(t);
+  const requestFile = path.join(root, "failed-request.json");
+  writeFileSync(requestFile, JSON.stringify({ ...request, batch: { ...request.batch, shard: 1 } }));
+  for (const action of ["validate", "collect"]) {
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL("./cloud-worker.mjs", import.meta.url)), action, "--request", requestFile], {
+      env: { ...gitEnv(home), FLEET_HOME: "", CODEX_THREAD_ID: "" }, encoding: "utf8", timeout: 15_000,
+    });
+    assert.equal(JSON.parse(result.stdout).passed, false, action);
+    assert.equal(result.status, 1, `${action} reports a failed validation through its exit code`);
+  }
+});
+
 test("a busy routine keeps its shard queued and retries within the shared launch deadline", async () => {
   const busy = Object.assign(new Error("all routines are occupied"), {
     code: "CLOUD_ROUTINE_POOL_BUSY", validationLaunchRefusal: "all routines are occupied",

@@ -4,6 +4,25 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.233
+
+#### Changed
+
+- Targeted test selection includes tests that reach a changed file through other modules, and names the module each one goes through. It keeps its time limit, and says the list is incomplete when the limit cuts it short.
+- Visual QA accepts a finding that the accepted visual reviewer marked `blocking: false`. Blocking findings and findings with no mark still need a fix or a ticket.
+- A decision table with no Current Code section gets a warning, and the adversarial reviewer compares what each failing step does on the base.
+
+#### Fixed
+
+- `cloud-worker.mjs validate` and `collect` exit 1 when the result did not pass. They still print the result as JSON.
+- The handoff gate checks end-to-end evidence when a rulings file is given. The check failed on reading that file and only warned that it could not run.
+- A shortened copy of the one complete cloud result pointer, with or without trailing punctuation, is no longer read as a second pointer. Two different complete pointers still refuse.
+- A cloud validation command that starts with `e2e/` gets the same dependency install as its other spellings.
+- The merge guard no longer reports an unchanged assertion that moved within its test, or an import line that names `expect`. It still reports a changed value, an assertion that can no longer fail its test, and an `expect` imported from another module. Each line is listed once.
+- Handoff retries a remote default branch lookup that times out, for at most three attempts of 15 seconds.
+- A frozen render acceptance that cannot be read names the missing or unreadable file.
+- A question about a decision reads the rulings of the program that registers this checkout.
+
 ### code-review v3.14.0
 
 #### Changed
