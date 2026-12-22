@@ -19,6 +19,7 @@ import { inputProducers, presentProducers, producerInputProblems, producerFor, p
 import { isOwnedPrototypeSession } from "../../../plugins/vibe/skills/vibe/scripts/prototype-session.mjs";
 import { checkSteps, reportOutputsFor, runLeftoverScope, type MainSyncStep } from "./main-sync-recipe.js";
 import { originIdentity, sameOriginFiles } from "./main-sync-input-files.js";
+import { capturedProducers, compareProducers, type MeasuredProducer } from "./main-sync-input-differences.js";
 import { checkoutLocation, readWriterSummary } from "./ledger.js";
 import { bindCheckBudgets } from "./main-sync-budget.js";
 import { verifyReportRecipe } from "./main-sync-report-inputs.js";
@@ -225,18 +226,36 @@ export function verifyOriginProof(root: string, metadata: string, before: Return
     || writer?.workerId !== proof.source.workerId || writer.runtime !== proof.source.runtime) {
     throw new MainSyncError("Canonical generated input origin is stale or belongs to another source actor", "NEEDS_CHANGE");
   }
-  const files = before.producers.flatMap((producer) => changed.has(producer.id)
-    ? proof.files.filter((file) => producer.roots.some((path) => file.path === path || file.path.startsWith(`${path}/`)))
-    : producerFiles(root, producer, new Set(proof.files.map((file) => file.path))));
-  if (!sameOriginFiles(files, proof.files) || originIdentity(before.inputSha256, files, proof.packages) !== proof.inputSha256
+  const allowed = new Set(proof.files.map((file) => file.path));
+  const unknown = new Map<string, string>();
+  const measured = before.producers.map((producer): MeasuredProducer => {
+    if (changed.has(producer.id)) return { id: producer.id,
+      files: proof.files.filter((file) => producer.roots.some((path) => file.path === path || file.path.startsWith(`${path}/`))) };
+    try { return { id: producer.id, files: producerFiles(root, producer, allowed) }; }
+    catch (error) {
+      if (!(error instanceof MainSyncError)) throw error;
+      unknown.set(producer.id, error.message);
+      return { id: producer.id, files: [] };
+    }
+  });
+  const files = measured.flatMap((producer) => producer.files);
+  if (unknown.size || !sameOriginFiles(files, proof.files) || originIdentity(before.inputSha256, files, proof.packages) !== proof.inputSha256
     || JSON.stringify(before.producers.map((producer) => producer.id)) !== JSON.stringify(proof.producers.map((producer) => producer.id))) {
     const actualByPath = new Map(files.map(file => [file.path, file]));
     const changedFile = proof.files.find(expected => {
       const actual = actualByPath.get(expected.path);
       return !actual || actual.sha256 !== expected.sha256 || actual.mode !== expected.mode || actual.bytes !== expected.bytes;
     });
+    // An unknown output is named by its own refusal; package differences keep the one below.
+    const outputs = (producers: readonly MeasuredProducer[]) => producers.filter(({ id }) => !unknown.has(id)).map(({ id, files }) => ({ id, files }));
+    const differences = compareProducers(outputs(capturedProducers(proof)), outputs(measured), (id) => {
+      const roots = inputProducers(root).find((producer) => producer.id === id)?.roots;
+      return roots ? `${id} (${roots.join(", ")})` : id;
+    });
     const path = changedFile ? `: ${changedFile.path}` : "";
-    throw new MainSyncError(`Generated dependency bytes or complete output set changed${path}. Preserve the output and capture inputs again with main-sync-inputs`, "NEEDS_CHANGE");
+    const problems = unknown.size ? [...unknown.values()]
+      : [`Generated dependency bytes or complete output set changed${path}. Preserve the output and capture inputs again with main-sync-inputs`];
+    throw new MainSyncError([problems.join("; "), ...(differences.length ? [differences.join(" ")] : [])].join(". "), "NEEDS_CHANGE");
   }
   if (new Set(proof.packages.map((owner) => owner.path)).size !== proof.packages.length
     || proof.packages.some((owner) => !proof.producers.some((producer) => producer.ownerPath === owner.path))) {

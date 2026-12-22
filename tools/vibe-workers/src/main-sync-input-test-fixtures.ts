@@ -105,6 +105,18 @@ if(args[0]==='--dir'&&args[1]==='apps/web'&&args[2]==='exec'&&args[3]==='fumadoc
   return { paths, body };
 }
 
+/** The two real generated index shapes, with their entries in `keys` order. */
+export function docsIndexes(keys: string[]) {
+  return { browser: `const create = browser();
+const collections = {
+  docs: create.doc("docs", {${keys.map(key => `"${key}": () => import("../content/docs/${key}")`).join(", ")}}),
+};
+`, server: `${keys.map((key, index) => `import * as __fd_glob_${index} from "../content/docs/${key}"`).reverse().join("\n")}
+const create = server();
+export const docs = await create.docs("docs", "content/docs", {}, {${keys.map((key, index) => `"${key}": __fd_glob_${index}`).join(", ")}});
+` };
+}
+
 const buildFixtureSchema = z.object({ purpose: z.string(), origin: z.object({ repository: z.literal("closedloop-ai/symphony-alpha"),
   commit: z.literal("3dd896dfcecd5b14940fbebe3a10f969bcb8c93e"), license: z.literal("Apache-2.0"), copyright: z.string() }).strict(),
   files: z.array(z.object({ path: z.enum(["apps/desktop/scripts/write-build-info-lib.mjs", "LICENSE"]),

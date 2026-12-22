@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -164,14 +164,35 @@ it("refreshes stale commit stamps after the proof checkout moves and refuses oth
   const output = join(proofRoot, husky.output);
   const tampered = husky.body + "\n";
   writeFileSync(output, tampered);
-  expect(report).toThrow(/Refreshed producers: desktop-build .*desktop-docs .*Remaining present producers: husky .*combined witness/);
+  expect(report).toThrow(/Refreshed producers: desktop-build .*desktop-docs .*Found before any check ran: Changed producer husky \(\.husky\/_\/husky\.sh\): changed \.husky\/_\/husky\.sh\.$/);
   expect(readFileSync(output, "utf8")).toBe(tampered);
   expect(run).toHaveBeenCalledTimes(request.commands.length);
 
+  unlinkSync(output);
+  expect(report).toThrow(/Found before any check ran: Missing producer husky \(.*\): missing \.husky\/_\/husky\.sh\./);
+  // An older lead sends no producer digests and still gets the earlier refusal; a cloud brief carries them without paths.
+  const { expectedInputs, ...older } = request;
+  expect(() => exactTreeReport(older, { dir: proofRoot, run })).toThrow(/combined witness cannot identify individual differences/);
+  const cloud = exactTreeRequest(value.metadata, witness, { cloud: true });
+  expect(expectedInputs?.paths).toBeDefined();
+  expect(cloud.expectedInputs).toEqual({ producers: expectedInputs?.producers });
+  expect(() => exactTreeReport(cloud, { dir: proofRoot, run })).toThrow(/Missing producer husky \(\.husky\/_\/husky\.sh\)\./);
+  expect(run).toHaveBeenCalledTimes(request.commands.length);
+
   writeFileSync(output, husky.body);
+  mkdirSync(join(proofRoot, "packages/database/generated"), { recursive: true });
+  expect(report().validation.inputSha256).toBe(witness.inputSha256);
+  run.mockClear();
   const missing = join(proofRoot, staleStamps[0]!.path);
   unlinkSync(missing);
-  expect(report).toThrow(/main-sync-inputs\. Refreshed producers: .*Missing refreshable outputs: desktop-build \(apps\/desktop\/src\/shared\/build-info\.ts\)/);
+  expect(report).toThrow(/main-sync-inputs\. Refreshed producers: .*Missing producer desktop-build \(apps\/desktop\/src\/shared\/build-info\.ts\): missing apps\/desktop\/src\/shared\/build-info\.ts\.$/);
   expect(existsSync(missing)).toBe(false);
-  expect(run).toHaveBeenCalledTimes(request.commands.length);
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("ISS-16249 AC-5 names every producer that differs from the lead's own receipt", () => {
+  const { proofRoot, staleStamps, husky } = proofCheckout("differences");
+  writeFileSync(join(proofRoot, husky.output), "changed\n");
+  unlinkSync(join(proofRoot, staleStamps[0]!.path));
+  expect(() => committedInputs(proofRoot)).toThrow(/main-sync-inputs\. Missing producer desktop-build \(.*\): missing [^ ]*build-info\.ts\. Changed producer husky \(.*\): changed \.husky\/_\/husky\.sh\./);
 });

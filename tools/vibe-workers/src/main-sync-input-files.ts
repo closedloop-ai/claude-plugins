@@ -23,6 +23,14 @@ export function originFile(root: string, file: string): OriginFile {
   return originFileSchema.parse({ path: file, bytes: stat.size, sha256: digest(readFileSync(target)), mode: "100644" });
 }
 
+/** Whether anything but directories exists at or under `path`; a link or special node counts, so it is still refused. */
+export function holdsOutput(root: string, path: string): boolean {
+  const target = join(root, path);
+  const stat = lstatSync(target, { throwIfNoEntry: false });
+  if (!stat?.isDirectory()) return Boolean(stat);
+  return readdirSync(target).some((name) => holdsOutput(root, `${path}/${name}`));
+}
+
 /** Includes hidden producer metadata and rejects symlinked/extra special nodes before any consumption. */
 export function originTree(root: string, path: string, allowed?: ReadonlySet<string>): OriginFile[] {
   const target = join(root, path);
@@ -34,7 +42,7 @@ export function originTree(root: string, path: string, allowed?: ReadonlySet<str
     return [originFile(root, path)];
   }
   if (!stat.isDirectory()) throw new MainSyncError(`Generated output root is not regular: ${path}`, "NEEDS_CHANGE");
-  if (allowed && ![...allowed].some((file) => file.startsWith(`${path}/`))) {
+  if (allowed && ![...allowed].some((file) => file.startsWith(`${path}/`)) && holdsOutput(root, path)) {
     throw new MainSyncError(`Unknown generated directory must be preserved: ${path}. Capture inputs again with main-sync-inputs`, "NEEDS_CHANGE");
   }
   const entries = readdirSync(target).sort();

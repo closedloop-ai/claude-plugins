@@ -4,6 +4,18 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.229
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.229 has the same instruction word count as v1.1.228. The count excludes the generated edition.
+
+#### Fixed
+
+- Leave a generated-input producer out of the input identity when its output folders hold no file.
+- Give a declared generated index the same input identity in every entry order, in the lead checkout, a remote proof checkout and cloud preparation. Continue to refuse added, removed or changed entries and any other changed content. Capture keeps the existing file when a fresh generation changes only its order. Receipts captured by an earlier release with these files present need a new capture.
+- Name each missing, extra or changed producer when a checkout does not reproduce the captured inputs, with file paths where the request carries them. Refuse a difference made while a check is being selected before that check runs.
+- Record the launcher's process and start time with a Claude record turn, and release the turn's lock at the next claim or when the turn is closed once that process and its worker are proven gone. Keep a lock whose owner is running, cannot be checked or recorded no process, and name the request that holds it.
+- Read the recorded rulings of the program that registers a worktree when the conversation belongs to no program. Use none when the two name different programs.
+
 ### vibe v1.1.228
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.228 has the same instruction word count as v1.1.227. The count excludes the generated edition.

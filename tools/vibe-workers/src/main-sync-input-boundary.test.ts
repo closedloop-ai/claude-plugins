@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, existsSync, readdirSync, readFileSync, rmSync, sy
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { advanceMain, captureMain, finalMerge, invokeSync, syncFixture, validateFixture, currentSyncDefinitions, generatedBiomeFixture, selectedReportFixture } from "./main-sync-test-fixtures.js";
-import { prismaInputFixture, fumadocsInputFixture, buildInfoInputFixture, largeProducerInputFixture, nextInputFixture, pureInputFixture,
+import { prismaInputFixture, fumadocsInputFixture, docsIndexes, buildInfoInputFixture, largeProducerInputFixture, nextInputFixture, pureInputFixture,
   docsInputFixture, huskyInputFixture, desktopPrismaInputFixture, producerShimInputFixture } from "./main-sync-input-test-fixtures.js";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { committedInputs, inspectInputInventory, trackedInputs } from "./main-sync-checks.js";
@@ -13,6 +13,7 @@ import { prepareMainSyncInputs } from "./main-sync.js";
 import { checkPreparationResult } from "./main-sync-preparation.js";
 import { boundPristineReport, pristineInputReport } from "./main-sync-input-origin.js";
 import { digest } from "./main-sync-state.js";
+import { expectedInputs } from "./main-sync-input-differences.js";
 import { exactTreeReport } from "./main-sync-exact-tree.js";
 import { bindCheckBudgets } from "./main-sync-budget.js";
 import { producerFiles, producerOwnerInputs, producerPackage, presentProducers } from "./main-sync-input-catalog.js";
@@ -522,7 +523,7 @@ export const marker: Missing | undefined = undefined;
       }
     });
 
-  it.each(["reorder", "reference", "other", "deleted"] as const)("ISS-16249 Fumadocs proof handles %s", (change) => {
+  it.each(["reorder", "reference", "other", "deleted", "selection"] as const)("ISS-16249 Fumadocs proof handles %s", (change) => {
     const value = setup();
     const { paths } = fumadocsInputFixture(value);
     const manifest = JSON.parse(readFileSync(join(value.worktree, "apps/web/package.json"), "utf8"));
@@ -530,15 +531,8 @@ export const marker: Missing | undefined = undefined;
     value.write("apps/web/package.json", JSON.stringify(manifest));
     value.git(["add", "apps/web/package.json"]);
     value.git(["commit", "-m", "Select the declared generated-output writer"]);
-    const browser = (keys: string[]) => `const create = browser();
-const collections = {
-  docs: create.doc("docs", {${keys.map(key => `"${key}": () => import("../content/docs/${key}")`).join(", ")}}),
-};
-`;
-    const server = (keys: string[]) => `${keys.map((key, index) => `import * as __fd_glob_${index} from "../content/docs/${key}"`).reverse().join("\n")}
-const create = server();
-export const docs = await create.docs("docs", "content/docs", {}, {${keys.map((key, index) => `"${key}": __fd_glob_${index}`).join(", ")}});
-`;
+    const browser = (keys: string[]) => docsIndexes(keys).browser;
+    const server = (keys: string[]) => docsIndexes(keys).server;
     const originals = ["one.mdx", "two.mdx"];
     value.write(paths[0]!, browser(originals));
     value.write(paths[2]!, server(originals));
@@ -550,12 +544,18 @@ export const docs = await create.docs("docs", "content/docs", {}, {${keys.map((k
     const witness = { operation: "main-sync-validate", transactionId: "5eae9d2c-65aa-443c-887c-0ac345bc4956", ...tracked,
       inputSha256: originIdentity(tracked.inputSha256, files, [pkg]), recipeSha256: "a".repeat(64) };
     const commands = bindCheckBudgets([{ argv: ["pnpm", "turbo", "typecheck"] }]);
-    const request = { witness, mainSha: value.baseCommit, e2eLimitations: [], commands };
+    const request = { witness, mainSha: value.baseCommit, e2eLimitations: [], commands, expectedInputs: expectedInputs({ files, packages: [pkg],
+      producers: [{ id: producer!.id, ownerPath: pkg.path, files: files.map(file => file.path) }] }, { paths: true }) };
+    let checks = 0;
     const validate = () => exactTreeReport(request, {
       dir: value.worktree,
       verify: () => {},
-      select: () => ({ tasks: [{ taskId: "web#typecheck", package: "web" }] }),
+      select: () => {
+        if (change === "selection") value.write(paths[1]!, "export const selected = 1;\n");
+        return { tasks: [{ taskId: "web#typecheck", package: "web" }] };
+      },
       run: () => {
+        checks += 1;
         const keys = ["two.mdx", "one.mdx"];
         const browserOutput = browser(keys);
         value.write(paths[0]!, change === "reference"
@@ -571,9 +571,67 @@ export const docs = await create.docs("docs", "content/docs", {}, {${keys.map((k
       expect(readFileSync(join(value.worktree, paths[0]!), "utf8")).toBe(browser(originals));
       expect(readFileSync(join(value.worktree, paths[2]!), "utf8")).toBe(server(originals));
     } else {
-      expect(validate).toThrow(/does not reproduce the witness/);
+      let refusal = "";
+      try { validate(); } catch (error) { refusal = String(error); }
+      expect(refusal).toMatch(/does not reproduce the witness/);
+      const named = { reference: `changed ${paths[0]}`, other: `changed ${paths[1]}`, deleted: `missing ${paths[0]}`, selection: `changed ${paths[1]}` };
+      expect(refusal).toContain(`Changed producer ${producer!.id} (apps/web/.source): ${named[change]}.`);
+      expect(refusal).toContain(`Found ${change === "selection" ? "before" : "after"} pnpm turbo typecheck ran:`);
+      if (change === "selection") {
+        expect(checks).toBe(0);
+      }
     }
   });
+
+  it("ISS-16249 AC-1 leaves out a producer whose output root holds no file and keeps one that holds a link", () => {
+    const value = setup();
+    const generated = prismaInputFixture(value);
+    const root = dirname(join(value.worktree, generated.output));
+    rmSync(root, { recursive: true });
+    mkdirSync(join(root, "nested"), { recursive: true });
+    expect(presentProducers(value.worktree)).toEqual([]);
+    const source = value.sourceTurn();
+    try {
+      const result = invokeSync(value, "inputs", source.context);
+      expect(result.status, result.stdout).toBe(0);
+      expect(result.json?.mainSync).toMatchObject({ generatedFiles: 0 });
+      expect(() => committedInputs(value.worktree)).not.toThrow();
+      symlinkSync("absent", join(root, "nested", "link"));
+      expect(presentProducers(value.worktree).map(producer => producer.id)).toEqual(["shared-prisma"]);
+      expect(() => committedInputs(value.worktree)).toThrow(/Unknown generated directory must be preserved/);
+    } finally { source.finish(); }
+  }, 30000);
+
+  it("ISS-16249 AC-2 AC-3 AC-4 keeps a docs index that a fresh generation only reorders and refuses other entries", () => {
+    const value = setup();
+    const { paths } = fumadocsInputFixture(value);
+    const kept = docsIndexes(["one.mdx", "two.mdx"]);
+    const fresh = docsIndexes(["two.mdx", "one.mdx"]);
+    const generator = "scripts/fixture-fumadocs.cjs";
+    value.write(generator, `${readFileSync(join(value.worktree, generator), "utf8")}
+fs.writeFileSync(${JSON.stringify(paths[0])}, ${JSON.stringify(fresh.browser)});
+fs.writeFileSync(${JSON.stringify(paths[2])}, ${JSON.stringify(fresh.server)});
+`);
+    value.git(["commit", "-am", "Generate the docs indexes in another order"]);
+    const place = (index: typeof kept) => { value.write(paths[0]!, index.browser); value.write(paths[2]!, index.server); };
+    place(kept);
+    const source = value.sourceTurn();
+    try {
+      const result = invokeSync(value, "inputs", source.context);
+      expect(result.status, result.stdout).toBe(0);
+      expect(readFileSync(join(value.worktree, paths[0]!), "utf8")).toBe(kept.browser);
+      expect(readFileSync(join(value.worktree, paths[2]!), "utf8")).toBe(kept.server);
+      const captured = committedInputs(value.worktree);
+      place(fresh);
+      expect(committedInputs(value.worktree)).toEqual(captured);
+      for (const keys of [["one.mdx"], ["one.mdx", "two.mdx", "three.mdx"]]) {
+        place({ ...kept, browser: docsIndexes(keys).browser });
+        expect(() => committedInputs(value.worktree)).toThrow(`output set changed: ${paths[0]}.`);
+      }
+      place({ ...kept, server: kept.server.replace("../content/docs/two.mdx", "../content/docs/three.mdx") });
+      expect(() => committedInputs(value.worktree)).toThrow(`output set changed: ${paths[2]}.`);
+    } finally { source.finish(); }
+  }, 30000);
 
   it("verifies canonical generated dependencies against a pristine committed producer before capture", () => {
     const value = setup();

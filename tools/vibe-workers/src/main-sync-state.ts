@@ -8,11 +8,11 @@ import { isOwnedPrototypeSession } from "../../../plugins/vibe/skills/vibe/scrip
 import { checkoutLocation, readWriterSummary, verifySourceTurn } from "./ledger.js";
 import { nativeRecordOwnerSchema } from "./native-record.js";
 import { isPublisherContext, isRequestContext } from "./record-context.js";
+import { CLAUDE_OPERATION_OWNER, RECORD_TURN_LOCK } from "./record-lock.js";
 import { MainSyncError, commitSchema, mainSyncInputSchema, mainSyncReceiptSchema, mainSyncStateSchema, operationContextSchema, sessionSchema,
   type MainSyncSession, type MainSyncReceipt, type MainSyncState, type OperationContext } from "./main-sync-contracts.js";
 
 export const MAIN_SYNC_FILE = "vibe-main-sync.json";
-export const CLAUDE_OPERATION_OWNER = "claude-operation-owner.json";
 const MAX_PRIVATE_BYTES = 1024 * 1024;
 const claudeOwnerSchema = z.object({ context: operationContextSchema, branch: z.string(),
   primaryOwner: z.object({ workerId: z.string(), lease: z.string().uuid() }).strict().optional() }).strict();
@@ -58,7 +58,7 @@ export function syncContext(raw: unknown, operation: "prepare" | "inputs" | "val
   const input = mainSyncInputSchema.parse(raw);
   const place = syncLocation(input.context.worktree);
   const context = { ...input.context, worktree: realpathSync(input.context.worktree) };
-  const lock = join(place.dir, "vibe-record-turn.lock");
+  const lock = join(place.dir, RECORD_TURN_LOCK);
   let actual: OperationContext;
   let primaryOwner: { workerId: string; lease: string } | undefined;
   if (context.runtime === "codex") {

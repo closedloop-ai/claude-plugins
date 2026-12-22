@@ -12,7 +12,8 @@ import type { CheckCommand } from "./main-sync-lanes.js";
 import { inspectInputInventory, trackedInputs } from "./main-sync-checks.js";
 import { inputProducers, producerFiles, producerOwnerInputs, producerPackage, verifyProducerInputs, type InputProducer } from "./main-sync-input-catalog.js";
 import { refreshInputProducer } from "./main-sync-input-origin.js";
-import { originIdentity } from "./main-sync-input-files.js";
+import { holdsOutput, originIdentity } from "./main-sync-input-files.js";
+import { expectedInputs, expectedInputsSchema, inputDifferences, type MeasuredProducer } from "./main-sync-input-differences.js";
 import { captureCheckRestoration } from "./main-sync-proof-restoration.js";
 import { packPackageOwner } from "./main-sync-package-owner.js";
 import { isRefreshable, refreshPureOutput } from "./main-sync-input-pure.js";
@@ -38,6 +39,7 @@ const requestSchema = z.object({
   commands: storedValidationRecipeSchema.shape.commands,
   e2eLimitations: storedValidationRecipeSchema.shape.e2eLimitations,
   leadProvider: leadProviderSchema.optional(),
+  expectedInputs: expectedInputsSchema.optional(),
   pristineProducers: z.array(z.string().min(1).max(128)).max(16).optional(),
   recipeReserves: storedValidationRecipeSchema.pick({ recovery: true, comparison: true }).strict().optional(),
 }).strict();
@@ -56,6 +58,8 @@ export function exactTreeRequest(gitDir: string, witness: unknown, { cloud = fal
   verifyRecipeWitness(receipt.recipe, checked, receipt.transactionId);
   return { mainSha: receipt.mainSha, witness: checked, commands: receipt.recipe.commands,
     e2eLimitations: receipt.recipe.e2eLimitations,
+    // A cloud brief quotes its request twice, so it carries the producer digests without the file names.
+    ...(receipt.inputs ? { expectedInputs: expectedInputs(receipt.inputs, { paths: !cloud }) } : {}),
     ...(cloud ? { recipeReserves: { recovery: receipt.recipe.recovery, comparison: receipt.recipe.comparison },
       pristineProducers: receipt.inputs?.producers.map(row => row.id) ?? [] } : {}) };
 }
@@ -87,7 +91,7 @@ export function prepareExactTreeCloudInputs(raw: unknown, dir: string) {
 }
 
 type Runner = (command: CheckCommand, cwd: string, env: NodeJS.ProcessEnv) => { exitCode: number; logText: string };
-type ProofInputs = ReturnType<typeof trackedInputs> & { producers?: readonly InputProducer[]; missingRefreshable?: readonly string[] };
+type ProofInputs = ReturnType<typeof trackedInputs> & { producers?: readonly InputProducer[]; missingRefreshable?: readonly string[]; measured?: readonly MeasuredProducer[] };
 type Options = { dir: string; git?: (dir: string, args: string[]) => string[]; run?: Runner; env?: NodeJS.ProcessEnv;
   measure?: (dir: string) => ProofInputs;
   select?: Parameters<typeof checkSelection>[4]; changed?: Parameters<typeof checkSelection>[5];
@@ -108,15 +112,18 @@ export function exactTreeReport(raw: unknown, { dir, git = gitLines, run = runCo
   if (before.tree !== witness.treeSha) throw new MainSyncError(`The proof worktree has another tree (${before.tree}) than the witness (${witness.treeSha})`);
   assertCleanProof(git, dir);
   const { inputs, refreshed } = measure ? { inputs: measure(dir), refreshed: [] } : refreshProofInputs(dir, git, witness);
-  assertProofInputs(inputs, witness, refreshed);
+  const assertInputs = (current: ProofInputs, when: string) => assertProofInputs(current, request, refreshed, when, dir);
+  assertInputs(inputs, "before any check ran");
   const commands = request.commands.map((command, index) => {
     const selection = checkSelection(dir, command, request.mainSha, MAX_CHECK_MS, select, changed);
     verify(dir, command, selection);
+    // Selecting a check can run the repository's own tools, so a difference they made is never blamed on the check.
+    assertInputs((measure ?? proofInputs)(dir), `before ${command.argv.join(" ")} ran`);
     const restore = captureCheckRestoration(dir, inputs.producers ?? [], command, selection);
     const { exitCode, logText } = run(command, checkCwd(dir, command), checkEnvironment(env, command));
     assertCleanProof(git, dir);
     restore();
-    assertProofInputs((measure ?? proofInputs)(dir), witness, refreshed);
+    assertInputs((measure ?? proofInputs)(dir), `after ${command.argv.join(" ")} ran`);
     return { ...command, exitCode, log: `remote-${index}.log`, sha256: digest(logText), logText };
   });
   const after = treeOf(git, dir);
@@ -172,16 +179,17 @@ function refreshProofInputs(dir: string, git: NonNullable<Options["git"]>, witne
 
 /** Recompute generated input identity after refresh and after every check, without running another writer. */
 function proofInputs(root: string, before = inspectInputInventory(root)): ProofInputs {
-  const files = before.producers.flatMap(producer => producerFiles(root, producer));
-  const packages = before.producers.flatMap(producer => {
+  const measured = before.producers.map((producer): MeasuredProducer => {
     const owner = producerPackage(root, producer);
-    return owner && producer.package ? [packPackageOwner(root, owner, producer.package.name, producerOwnerInputs(root, producer))] : [];
+    return { id: producer.id, files: producerFiles(root, producer), ...(owner && producer.package
+      ? { owner: packPackageOwner(root, owner, producer.package.name, producerOwnerInputs(root, producer)) } : {}) };
   });
+  const packages = measured.flatMap(({ owner }) => owner ?? []);
   const missingRefreshable = inputProducers(root).filter(isProofRefreshable).flatMap(producer =>
-    producer.roots.filter(path => !lstatSync(join(root, path), { throwIfNoEntry: false }))
+    producer.roots.filter(path => !holdsOutput(root, path))
       .map(path => `${producer.id} (${path})`));
-  return { headSha: before.headSha, treeSha: before.treeSha, producers: before.producers, missingRefreshable,
-    inputSha256: originIdentity(before.inputSha256, files, [...new Map(packages.map(owner => [owner.path, owner])).values()]) };
+  return { headSha: before.headSha, treeSha: before.treeSha, producers: before.producers, missingRefreshable, measured,
+    inputSha256: originIdentity(before.inputSha256, measured.flatMap(({ files }) => files), [...new Map(packages.map(owner => [owner.path, owner])).values()]) };
 }
 
 /** The one stdout line the caller saves; nothing else the CLI prints starts with the prefix. */
@@ -207,16 +215,25 @@ function assertProofSource(inputs: ProofInputs, witness: ExactTreeRequest["witne
   }
 }
 
-/** A combined witness can detect drift but cannot attribute it to an individual producer or file. */
-function assertProofInputs(inputs: ProofInputs, witness: ExactTreeRequest["witness"], refreshed: readonly InputProducer[]) {
+/** The combined witness decides; the request's producer digests only name what differs, when its sender included them. */
+function assertProofInputs(inputs: ProofInputs, { witness, expectedInputs: expected }: ExactTreeRequest, refreshed: readonly InputProducer[],
+  when: string, dir: string) {
   assertProofSource(inputs, witness);
   if (inputs.inputSha256 === witness.inputSha256) return;
   const remaining = inputs.producers?.filter(producer => !refreshed.some(row => row.id === producer.id)) ?? [];
   const missing = inputs.missingRefreshable ?? [];
   const describe = (producers: readonly InputProducer[]) => producers.map(producerLabel).join(", ") || "none";
-  const details = refreshed.length || remaining.length || missing.length
-    ? `. Refreshed producers: ${describe(refreshed)}. Remaining present producers: ${describe(remaining)}.${missing.length ? ` Missing refreshable outputs: ${missing.join(", ")}.` : ""} The combined witness cannot identify individual differences.`
-    : "";
+  const absent = missing.length ? ` Missing refreshable outputs: ${missing.join(", ")}.` : "";
+  const catalog = expected && inputs.measured ? inputProducers(dir) : [];
+  const differences = expected && inputs.measured ? inputDifferences(expected, inputs.measured, id => {
+    const producer = catalog.find(row => row.id === id);
+    return producer ? producerLabel(producer) : id;
+  }) : [];
+  const details = differences.length
+    ? `. Refreshed producers: ${describe(refreshed)}. Found ${when}: ${differences.join(" ")}`
+    : refreshed.length || remaining.length || missing.length
+      ? `. Refreshed producers: ${describe(refreshed)}. Remaining present producers: ${describe(remaining)}.${absent} The combined witness cannot identify individual differences.`
+      : "";
   throw new MainSyncError(`The proof worktree does not reproduce the witness's validation inputs. For an older receipt, capture inputs again with main-sync-inputs${details}`);
 }
 

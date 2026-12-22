@@ -27,6 +27,7 @@ export { pristineInputReport } from "./main-sync-input-origin.js";
 import { storedRecipe, verifyRecipeWitness, recipeIdentity, validationEnvelopeMs } from "./main-sync-validation-recipe.js";
 import type { ValidationWitness } from "./main-sync-validation-contracts.js";
 import { REPORT_PREFIX, portableLeadProvider, requestArgument } from "./main-sync-exact-tree.js";
+import { expectedInputs } from "./main-sync-input-differences.js";
 import { importedFileFacts } from "./main-sync-preparation.js";
 import { commitSchema, MainSyncError, REMOTE_REPORT_MAX_BYTES, mainSyncInputSchema, mainSyncReceiptSchema, mainSyncRemoteInputSchema, mainSyncStateSchema, type MainSyncReceipt, type MainSyncSession } from "./main-sync-contracts.js";
 import { comparisonLogs, mainComparisonMatches } from "./main-sync-main-comparison.js";
@@ -123,6 +124,7 @@ export function runFleetMainSync(raw: unknown, { fleetDir, owner, proofWorktree 
   const witness: ValidationWitness = { operation: "main-sync-validate", transactionId: receipt.transactionId,
     ...identity, recipeSha256: recipeIdentity(recipe) };
   const request = requestArgument({ mainSha: receipt.mainSha, witness, commands: recipe.commands, e2eLimitations: recipe.e2eLimitations,
+    ...(receipt.inputs ? { expectedInputs: expectedInputs(receipt.inputs, { paths: true }) } : {}),
     leadProvider: portableLeadProvider(sessionBinding(value.place.root)) });
   const fleet = fileURLToPath(new URL("../../../fleet-orchestrator/scripts/fleet.sh", import.meta.url));
   const temporary = mkdtempSync(join(tmpdir(), "vibe-main-sync-remote-"));

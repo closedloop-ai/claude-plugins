@@ -10,6 +10,7 @@ import { sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.
 import { assertIsolatedTestRead } from "../../../plugins/vibe/lib/vibe/scripts/test-state-isolation.mjs";
 import { observeDefinitionDigest, readDefinition } from "./definition.js";
 import { installedPluginRoot, readPluginManifest } from "./plugin-root.js";
+import { CLAUDE_OPERATION_OWNER, RECORD_TURN_LOCK, recordLauncher, releaseDeadRecordLock } from "./record-lock.js";
 import { readReferenceImages } from "./reference-images.js";
 import { WorkerRefusal } from "./worker-refusal.js";
 
@@ -193,7 +194,7 @@ export function migrateWriter(input: unknown, currentPluginRoot: string, verifyR
     // stranded writer this way even while the update's check left the provider unprobed.
     const capabilities = data.capabilities ? keptCapabilities(data.worktree, runtime, data.capabilities) : ledger.binding.capabilities;
     const definition = currentDefinition(capabilities);
-    const lock = join(place.dir, "vibe-record-turn.lock");
+    const lock = join(place.dir, RECORD_TURN_LOCK);
     const retained = existsSync(lock);
     if (ledger.active?.lease || (retained && !(data.retainedRecord && verifyRetained))) {
       throw new Error("Wait for owned source and record turns to stop before migration");
@@ -371,7 +372,8 @@ export function dropPendingWriter(input: unknown) {
   return locked(place, () => {
     const ledger = readLedger(place);
     if (data.workerId !== ledger.workerId) throw new WorkerRefusal("WRITER_ID_MISMATCH", "The request must name the registered persistent writer.");
-    if (existsSync(join(place.dir, "vibe-record-turn.lock"))) throw new WorkerRefusal("WRITER_BUSY", "Wait for the owned record turn before dropping pending work.");
+    const { kept } = releaseDeadRecordLock(place.dir);
+    if (kept) throw new WorkerRefusal("WRITER_BUSY", `Wait for the owned record turn before dropping pending work. ${kept}`);
     const index = ledger.pending.findIndex((item) => item.id === data.requestId);
     const pending = ledger.pending[index];
     if (!pending) throw new WorkerRefusal("REQUEST_NOT_PENDING", `Request ID "${data.requestId}" is not pending. ${ledger.active ? activeContinuationSummary(ledger.active.id) : oldestPendingSummary(ledger)}`);
@@ -396,10 +398,11 @@ export function changeWriter(action: "enqueue" | "start" | "claim" | "finish", i
     if (!requestId) throw new WorkerRefusal("REQUEST_ID_REQUIRED", "A requestId is required.");
     const duplicateRequest = () => ledger.pending.some((item) => item.id === requestId)
       || ledger.active?.id === requestId || ledger.completed.includes(requestId) || ledger.dropped?.some((item) => item.id === requestId);
+    let releasedRecordLock: { requestId: string | null } | undefined;
     const prepareClaim = () => {
-      if (existsSync(join(place.dir, "vibe-record-turn.lock"))) {
-        throw new WorkerRefusal("WRITER_BUSY", "A record turn is already running; retain the queued writer request.");
-      }
+      const { kept, released } = releaseDeadRecordLock(place.dir);
+      if (kept) throw new WorkerRefusal("WRITER_BUSY", `A record turn is already running; retain the queued writer request. ${kept}`);
+      releasedRecordLock = released;
       if (ledger.active?.lease && ledger.runtime === "claude" && staleClaudeLease(ledger.active)) {
         ledger.active.status = "FAILED";
         ledger.active.resultSummary = "The launcher that owned this turn stopped; the turn was closed.";
@@ -493,10 +496,11 @@ export function changeWriter(action: "enqueue" | "start" | "claim" | "finish", i
         ledger.completed = [...ledger.completed.slice(-63), requestId];
         delete ledger.active;
       }
+      releasedRecordLock = releaseDeadRecordLock(place.dir).released;
     }
     save(place, ledger);
     return { ...summary(ledger), ...(["start", "claim"].includes(action) ? { turn: ledger.active } : {}),
-      ...(queuedBehind ? { queuedBehind } : {}) };
+      ...(queuedBehind ? { queuedBehind } : {}), ...(releasedRecordLock ? { releasedRecordLock } : {}) };
   });
 }
 
@@ -505,10 +509,14 @@ export function acquireRecordTurn(worktree: string, owner?: { workerId: string; 
   return acquireRecordTurnAt(location(worktree), owner);
 }
 
-/** Uses the same source/record mutex after the caller has resolved its explicitly permitted context. */
-export function acquireRecordTurnAt(place: ReturnType<typeof checkoutLocation>, owner?: { workerId: string; lease: string }) {
+/**
+ * Uses the same source/record mutex after the caller has resolved its explicitly permitted context. A Claude launcher
+ * passes `claude`, so its process identity and any operation owner are saved before anyone else can see the lock.
+ */
+export function acquireRecordTurnAt(place: ReturnType<typeof checkoutLocation>, owner?: { workerId: string; lease: string },
+  claude?: { owner?: Record<string, unknown> | undefined }) {
   return locked(place, () => {
-    const file = join(place.dir, "vibe-record-turn.lock");
+    const file = join(place.dir, RECORD_TURN_LOCK);
     if (existsSync(place.file)) {
       const ledger = readLedger(place);
       if (owner && !ledger.active?.lease) {
@@ -518,12 +526,17 @@ export function acquireRecordTurnAt(place: ReturnType<typeof checkoutLocation>, 
         throw new WorkerRefusal("WRITER_BUSY", "The implementation writer has a running turn; wait before changing shared records.");
       }
     } else if (owner) throw new Error("Record continuation requires its registered source writer");
-    try { mkdirSync(file, { mode: 0o700 }); }
-    catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "EEXIST") {
-        throw new WorkerRefusal("WRITER_BUSY", "A record turn is already running; wait before changing shared records.");
+    const { kept } = releaseDeadRecordLock(place.dir);
+    if (kept) throw new WorkerRefusal("WRITER_BUSY", `A record turn is already running; wait before changing shared records. ${kept}`);
+    mkdirSync(file, { mode: 0o700 });
+    if (claude) {
+      try {
+        recordLauncher(file);
+        if (claude.owner) writeFileSync(join(file, CLAUDE_OPERATION_OWNER), JSON.stringify(claude.owner), { mode: 0o600, flag: "wx" });
+      } catch (error) {
+        rmSync(file, { recursive: true });
+        throw error;
       }
-      throw error;
     }
     return file;
   });
@@ -532,7 +545,7 @@ export function acquireRecordTurnAt(place: ReturnType<typeof checkoutLocation>, 
 /** Releases a native helper's record mutex only after its persisted grant is verified under the same writer mutex. */
 export function releaseRecordTurnAt(place: ReturnType<typeof checkoutLocation>, verify: (lock: string) => void) {
   return locked(place, () => {
-    const lock = join(place.dir, "vibe-record-turn.lock");
+    const lock = join(place.dir, RECORD_TURN_LOCK);
     verify(lock);
     rmSync(lock, { recursive: true });
   });

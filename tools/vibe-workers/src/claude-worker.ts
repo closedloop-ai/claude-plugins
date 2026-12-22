@@ -22,7 +22,7 @@ import { briefProviderProblem } from "../../../plugins/vibe/lib/vibe/scripts/pro
 import { defaultClaudeAgentModel, isModelName, LAUNCHED_AGENT_ENV, MODEL_OVERRIDES_INVALID, ModelRuntime, resolveWorkerModel } from "../../../plugins/vibe/skills/vibe/scripts/agent-models.mjs";
 import { recordWorkerScope } from "../../../plugins/vibe/lib/vibe/scripts/worker-scope.mjs";
 import { isHandoverContext, isPublisherContext, MissingSessionError, recordContextSchema, recordModes, resolveRecordContext } from "./record-context.js";
-import { CLAUDE_OPERATION_OWNER } from "./main-sync-state.js";
+import { recordLaunchedWorker } from "./record-lock.js";
 import type { OperationContext } from "./main-sync-contracts.js";
 import { checkPreparationResult } from "./main-sync-preparation.js";
 import { deriveValidationEnvelope } from "./main-sync-validation-envelope.js";
@@ -527,8 +527,8 @@ export async function runWorker(rawInput: unknown) {
   const definitionFile = join(place.dir, `vibe-agent-${turnId}.json`);
   const tracePath = join(place.dir, `vibe-worker-${turnId}.jsonl`);
   let trace: number | undefined;
-  let recordLock = false;
-  let discardLock = false;
+  let recordLock: string | undefined;
+  let discardLock: string | undefined;
   let cleanupBlocked = false;
   let operationContext: OperationContext | undefined;
   let prelaunchCanceled = false;
@@ -537,9 +537,6 @@ export async function runWorker(rawInput: unknown) {
   process.once("SIGINT", cancelBeforeLaunch);
   try {
     if (input.mode === "record") {
-      if (discardPlace) { acquireRecordTurnAt(discardPlace); discardLock = true; }
-      acquireRecordTurnAt(place, persistent && lease ? { workerId, lease } : undefined);
-      recordLock = true;
       if (!input.sessionless && input.recordAction) {
         operationContext = { runtime: "claude", worktree: place.root, agentName: input.agentName,
           mode: "record", recordAction: input.recordAction, workerId, requestId: input.requestId,
@@ -548,11 +545,11 @@ export async function runWorker(rawInput: unknown) {
           ...(input.mainSyncRequestContinuations ? { mainSyncRequestContinuations: input.mainSyncRequestContinuations } : {}) };
         if (input.mainSyncCiRun) operationContext.mainSyncCiRun = input.mainSyncCiRun;
         if (input.mainSyncValidation) operationContext.mainSyncValidation = input.mainSyncValidation;
-        writeFileSync(join(place.dir, "vibe-record-turn.lock", CLAUDE_OPERATION_OWNER), JSON.stringify({
-          context: operationContext, branch: place.branch,
-          ...(persistent && lease ? { primaryOwner: { workerId, lease } } : {}),
-        }), { mode: 0o600, flag: "wx" });
       }
+      if (discardPlace) discardLock = acquireRecordTurnAt(discardPlace, undefined, {});
+      const primaryOwner = persistent && lease ? { workerId, lease } : undefined;
+      recordLock = acquireRecordTurnAt(place, primaryOwner, { owner: operationContext && { context: operationContext,
+        branch: place.branch, ...(primaryOwner ? { primaryOwner } : {}) } });
     }
     writeFileSync(definitionFile, JSON.stringify({ [definition.name]: bound.agent }), { mode: 0o600, flag: "wx" });
     trace = openSync(tracePath, "wx", 0o600);
@@ -587,7 +584,8 @@ export async function runWorker(rawInput: unknown) {
       ...(input.recordAction ? { recordAction: input.recordAction } : {}),
       ...(operationContext ? { operationContext } : {}), ...referenceImagesFor(input.agentName, place.dir),
       input: turnInput }), timeoutMs, trace, input.allowCredits === true, (processGroupId) => {
-        if (persistent && lease) attachClaudeProcess(input.worktree, workerId, lease, processGroupId);
+        for (const lock of [recordLock, discardLock]) if (lock) recordLaunchedWorker(lock, processGroupId ?? "starting");
+        if (persistent && lease && processGroupId) attachClaudeProcess(input.worktree, workerId, lease, processGroupId);
       }, !input.mainSyncValidation, input.agentName);
     process.removeListener("SIGTERM", cancelBeforeLaunch);
     process.removeListener("SIGINT", cancelBeforeLaunch);
@@ -673,7 +671,7 @@ export async function runWorker(rawInput: unknown) {
       } catch { /* The original failure still carries the private trace path. */ }
     }
     throw new WorkerLaunchError({ status: "BLOCKED", ...failure, workerId, sessionId: workerId,
-      requestId: input.requestId, tracePath, leaseRetained, recordLeaseRetained: recordLock && cleanupBlocked,
+      requestId: input.requestId, tracePath, leaseRetained, recordLeaseRetained: Boolean(recordLock) && cleanupBlocked,
       ...(savedOutputPath ? { savedOutputPath } : {}),
       ...(capHit ? { capHit } : {}) });
   } finally {
@@ -681,15 +679,15 @@ export async function runWorker(rawInput: unknown) {
     process.removeListener("SIGINT", cancelBeforeLaunch);
     if (trace !== undefined) closeSync(trace);
     rmSync(definitionFile, { force: true });
-    if (recordLock && !cleanupBlocked) rmSync(join(place.dir, "vibe-record-turn.lock"), { recursive: true });
-    if (discardLock && !cleanupBlocked && discardPlace) rmSync(join(discardPlace.dir, "vibe-record-turn.lock"), { recursive: true, force: true });
+    if (recordLock && !cleanupBlocked) rmSync(recordLock, { recursive: true });
+    if (discardLock && !cleanupBlocked) rmSync(discardLock, { recursive: true, force: true });
   }
 }
 
 /** Owns only the spawned child and its streams; bounded failure never falls back to another session. */
 async function launchProcessOnce(args: string[], granted: readonly string[], cwd: string, input: string,
   timeoutMs: number, startupTimeoutMs: number | null, trace: number, allowCredits: boolean,
-  attach: (pid: number) => void, excludeToolWait: boolean, agentName: string) {
+  attach: (pid: number | null) => void, excludeToolWait: boolean, agentName: string) {
   return await new Promise<{ status: WorkerStatus; summary: string; data?: Record<string, unknown>; sessionId: string;
     rateLimit?: ClaudeRateLimit }>((resolve, reject) => {
     // A caller's own CLAUDE_CODE_MCP_STARTUP_WAIT_MS wins, a budget too short for any wait keeps Claude's default,
@@ -699,6 +697,7 @@ async function launchProcessOnce(args: string[], granted: readonly string[], cwd
     const env: NodeJS.ProcessEnv = { ...process.env, [LAUNCHED_AGENT_ENV]: agentName };
     const mcpWait = childMcpStartupWaitMs(timeoutMs, startupTimeoutMs);
     if (mcpWait > 0) env.CLAUDE_CODE_MCP_STARTUP_WAIT_MS ??= String(mcpWait);
+    attach(null);
     const child: ChildProcessWithoutNullStreams = spawn("claude", args, { cwd, env, detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"] });
     let stderrText = "";
@@ -871,7 +870,7 @@ function deniedToolDetails(denials: unknown) {
 
 /** Retry only a pending MCP init, after owned cleanup, under the same worker identity and deadline. */
 async function launchProcess(args: string[], granted: readonly string[], cwd: string, input: string,
-  timeoutMs: number, trace: number, allowCredits: boolean, attach: (pid: number) => void, excludeToolWait: boolean, agentName: string) {
+  timeoutMs: number, trace: number, allowCredits: boolean, attach: (pid: number | null) => void, excludeToolWait: boolean, agentName: string) {
   const started = Date.now();
   const turnDeadline = started + timeoutMs;
   let readinessDeadline: number | null = null;

@@ -126,12 +126,12 @@ __export(code_review_pass_exports, {
   reviewPassFor: () => reviewPassFor,
   warnReview: () => warnReview
 });
-var module19, beginReviewPass, branchReviewPasses, claimReviewMember, finishReviewPass, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview;
+var module21, beginReviewPass, branchReviewPasses, claimReviewMember, finishReviewPass, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview;
 var init_code_review_pass = __esm({
   async "vibe-core:lib/handoff/scripts/code-review-pass.mjs"() {
     init_vibe_core();
-    module19 = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
-    ({ beginReviewPass, branchReviewPasses, claimReviewMember, finishReviewPass, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview } = module19);
+    module21 = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
+    ({ beginReviewPass, branchReviewPasses, claimReviewMember, finishReviewPass, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview } = module21);
   }
 });
 
@@ -142,9 +142,9 @@ var { capturedJson, capturedJsonDocuments, firstLine, jsonValueAt } = module;
 
 // src/claude-worker.ts
 import { execFileSync as execFileSync4, spawn, spawnSync as spawnSync2 } from "node:child_process";
-import { createHash as createHash4, randomUUID as randomUUID3 } from "node:crypto";
-import { closeSync, existsSync as existsSync10, openSync, readFileSync as readFileSync10, realpathSync as realpathSync9, rmSync as rmSync3, writeFileSync as writeFileSync5, writeSync } from "node:fs";
-import { basename as basename3, join as join11 } from "node:path";
+import { createHash as createHash4, randomUUID as randomUUID4 } from "node:crypto";
+import { closeSync, existsSync as existsSync11, openSync, readFileSync as readFileSync11, realpathSync as realpathSync9, rmSync as rmSync4, writeFileSync as writeFileSync6, writeSync } from "node:fs";
+import { basename as basename3, join as join12 } from "node:path";
 import { isDeepStrictEqual as isDeepStrictEqual2 } from "node:util";
 import { StringDecoder } from "node:string_decoder";
 
@@ -4689,9 +4689,9 @@ function observeDefinitionDigest(agentRoot, agentName, capabilities) {
 
 // src/ledger.ts
 import { execFileSync } from "node:child_process";
-import { createHash as createHash2, randomUUID } from "node:crypto";
-import { existsSync as existsSync4, mkdirSync, readFileSync as readFileSync6, realpathSync as realpathSync7, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename as basename2, dirname as dirname3, isAbsolute, join as join6 } from "node:path";
+import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
+import { existsSync as existsSync5, mkdirSync, readFileSync as readFileSync7, realpathSync as realpathSync7, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { basename as basename2, dirname as dirname3, isAbsolute, join as join7 } from "node:path";
 
 // src/record-context.ts
 import { existsSync as existsSync2, readFileSync as readFileSync4, realpathSync as realpathSync6 } from "node:fs";
@@ -4950,9 +4950,94 @@ init_vibe_core();
 var module6 = await vibeCore("lib/vibe/scripts/test-state-isolation.mjs");
 var { assertIsolatedTestRead } = module6;
 
+// src/record-lock.ts
+import { randomUUID } from "node:crypto";
+import { existsSync as existsSync3, lstatSync as lstatSync2, readFileSync as readFileSync5, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join as join5 } from "node:path";
+
+// vibe-core:lib/vibe/scripts/owned-state.mjs
+init_vibe_core();
+var module7 = await vibeCore("lib/vibe/scripts/owned-state.mjs");
+var { EXCLUSIVE_RESERVATION, OWNERSHIP_VERSION, canonicalWorktree, cleanupDir, dockerResult, dockerRun, e2eLockDir, e2eWaitersDir, ensureReloadFence, exclusiveReservation, hasAdmittedFleetSlot, hasAdmittedHeavySlot, machineSlotLockDir, markPending, orphanRunStates, readE2eWaiters, readSlotProcessStart, refreshMarker, regularJson, releaseReloadFence, reloadFenceStatus, waitForReloadFence, waitsForReloadFence, writeAtomic } = module7;
+
+// vibe-core:shared/process-identity.mjs
+init_vibe_core();
+var module8 = await vibeCore("shared/process-identity.mjs");
+var { processIdentityStatus, processStartStatus, readProcessIdentity, readProcessStart } = module8;
+
+// src/record-lock.ts
+var RECORD_TURN_LOCK = "vibe-record-turn.lock";
+var CLAUDE_OPERATION_OWNER = "claude-operation-owner.json";
+var RECORD_LAUNCHER = "claude-launcher.json";
+var MAX_OWNER_BYTES = 1024 * 1024;
+var LINUX_TICKS = "linux-ticks:";
+var launcherSchema = external_exports.object({
+  pid: external_exports.number().int().min(2),
+  startedAt: external_exports.string().max(128).refine((text) => /^linux-ticks:\d+$/.test(text) || !Number.isNaN(Date.parse(text))),
+  worker: external_exports.union([external_exports.literal("starting"), external_exports.number().int().min(2)]).optional()
+}).strict();
+var ownerSchema = external_exports.object({ context: external_exports.object({ requestId: external_exports.string() }).passthrough() }).passthrough();
+function startOf(pid, identity) {
+  return readSlotProcessStart(pid, identity, { readStart: (id) => readProcessStart(id, { env: { ...process.env, TZ: "UTC" } }) });
+}
+function recordLauncher(lock) {
+  const startedAt = startOf(process.pid, process.platform === "linux" ? LINUX_TICKS : "wall clock");
+  if (startedAt) writeFileSync(join5(lock, RECORD_LAUNCHER), JSON.stringify({ pid: process.pid, startedAt }), { mode: 384, flag: "wx" });
+}
+function recordLaunchedWorker(lock, worker) {
+  const file = join5(lock, RECORD_LAUNCHER);
+  if (!existsSync3(file)) return;
+  const launcher = launcherSchema.parse(JSON.parse(readFileSync5(file, "utf8")));
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify({ ...launcher, worker }), { mode: 384, flag: "wx" });
+    renameSync(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+function releaseDeadRecordLock(dir) {
+  const lock = join5(dir, RECORD_TURN_LOCK);
+  if (!existsSync3(lock)) return {};
+  const requestId = readPrivate(lock, CLAUDE_OPERATION_OWNER, ownerSchema)?.context.requestId ?? null;
+  const holder = requestId ? `Request "${requestId}" holds it` : "Its holder recorded no request";
+  const launcher = readPrivate(lock, RECORD_LAUNCHER, launcherSchema);
+  if (!launcher) {
+    return { kept: `${holder} and no launcher process, so it is never released automatically. When that worker has stopped, its parent closes the record turn it started.` };
+  }
+  const state = launcherState(launcher);
+  if (state === "live") return { kept: `${holder} and its worker is still running. Wait for that turn to end, then try again.` };
+  if (state === "unknown") return { kept: `${holder} and its worker cannot be checked, so it was kept. Confirm that worker has stopped before its parent closes the record turn.` };
+  rmSync(lock, { recursive: true });
+  process.stderr.write(`Released the record lock${requestId ? ` of request "${requestId}"` : ""}: its launcher process is gone.
+`);
+  return { released: { requestId } };
+}
+function readPrivate(lock, name, schema) {
+  try {
+    const file = join5(lock, name);
+    const stat = lstatSync2(file);
+    if (!lstatSync2(lock).isDirectory() || !stat.isFile() || stat.size > MAX_OWNER_BYTES) return;
+    return schema.parse(JSON.parse(readFileSync5(file, "utf8")));
+  } catch {
+    return;
+  }
+}
+function launcherState({ pid, startedAt, worker }) {
+  const launcher = processStartStatus(pid, startedAt, { startOf: (id) => startOf(id, startedAt) });
+  if (launcher !== "dead" || !worker) return launcher;
+  if (worker === "starting") return "unknown";
+  try {
+    process.kill(-worker, 0);
+    return "live";
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ESRCH" ? "dead" : "unknown";
+  }
+}
+
 // src/reference-images.ts
-import { existsSync as existsSync3, readFileSync as readFileSync5, statSync as statSync2 } from "node:fs";
-import { dirname as dirname2, join as join5, resolve as resolve2 } from "node:path";
+import { existsSync as existsSync4, readFileSync as readFileSync6, statSync as statSync2 } from "node:fs";
+import { dirname as dirname2, join as join6, resolve as resolve2 } from "node:path";
 var REFERENCE_DIR = "vibe-reference-images";
 var referenceSchema = external_exports.object({
   path: external_exports.string().min(1),
@@ -4961,18 +5046,18 @@ var referenceSchema = external_exports.object({
 }).passthrough();
 var recordSchema = external_exports.object({ referenceImages: external_exports.array(external_exports.unknown()).optional() }).passthrough();
 function readReferenceImages(metadataDir) {
-  const file = join5(metadataDir, "vibe-session.json");
-  if (!existsSync3(file)) return [];
+  const file = join6(metadataDir, "vibe-session.json");
+  if (!existsSync4(file)) return [];
   assertIsolatedTestRead(file);
-  const record = recordSchema.safeParse(JSON.parse(readFileSync5(file, "utf8")));
+  const record = recordSchema.safeParse(JSON.parse(readFileSync6(file, "utf8")));
   if (!record.success) return [];
-  const owned = join5(metadataDir, REFERENCE_DIR);
+  const owned = join6(metadataDir, REFERENCE_DIR);
   const images = [];
   for (const raw of record.data.referenceImages ?? []) {
     const entry = referenceSchema.safeParse(raw);
     if (!entry.success) continue;
     const path4 = resolve2(entry.data.path);
-    if (dirname2(path4) !== owned || !existsSync3(path4) || !statSync2(path4).isFile()) continue;
+    if (dirname2(path4) !== owned || !existsSync4(path4) || !statSync2(path4).isFile()) continue;
     images.push({ path: path4, mediaType: entry.data.mediaType, ...entry.data.requestId ? { requestId: entry.data.requestId } : {} });
   }
   return images;
@@ -4986,23 +5071,23 @@ function checkoutLocation(worktree) {
   const separator = metadata.lastIndexOf("\n");
   if (separator < 0) throw new Error("Missing native checkout metadata boundary");
   const [dir, branch] = external_exports.tuple([external_exports.string().min(1).refine(isAbsolute), external_exports.string().min(1)]).parse([metadata.slice(0, separator).trim(), metadata.slice(separator + 1).trim()]);
-  return { root, dir, branch, file: join6(dir, "vibe-writer.json"), lock: join6(dir, "vibe-writer.lock") };
+  return { root, dir, branch, file: join7(dir, "vibe-writer.json"), lock: join7(dir, "vibe-writer.lock") };
 }
 function location(worktree) {
   return sessionPlace(checkoutLocation(worktree));
 }
 function sessionPlace(place) {
-  const file = join6(place.dir, "vibe-session.json");
+  const file = join7(place.dir, "vibe-session.json");
   assertIsolatedTestRead(file);
   const record = external_exports.object({ worktree: external_exports.string().optional(), branch: external_exports.string() }).passthrough().parse(
-    JSON.parse(readFileSync6(file, "utf8"))
+    JSON.parse(readFileSync7(file, "utf8"))
   );
   if (record.worktree && realpathSync7(record.worktree) !== place.root) throw new Error("Session worktree changed");
   return place;
 }
 function readWriterSummary(worktree) {
   const place = writerLocation(worktree);
-  if (!existsSync4(place.file)) return void 0;
+  if (!existsSync5(place.file)) return void 0;
   const ledger = readLedger(place);
   return { ...summary(ledger), recordedDefinition: recordedDefinitionState(ledger) };
 }
@@ -5021,7 +5106,7 @@ function recordedDefinitionState(ledger) {
 function recordedWriterRoot(worktree) {
   try {
     const place = writerLocation(worktree);
-    return existsSync4(place.file) ? readLedger(place).binding.agentRoot : void 0;
+    return existsSync5(place.file) ? readLedger(place).binding.agentRoot : void 0;
   } catch {
     return void 0;
   }
@@ -5058,7 +5143,7 @@ function registerWriter(input) {
   if (data.runtime === "codex" && !data.workerId) throw new Error("Native writer registration requires its worker ID");
   const place = writerLocation(data.worktree);
   return locked(place, () => {
-    if (existsSync4(place.file)) {
+    if (existsSync5(place.file)) {
       const ledger2 = readLedger(place);
       if (ledger2.runtime !== data.runtime || data.workerId && ledger2.workerId !== data.workerId || JSON.stringify(ledger2.binding) !== JSON.stringify(definition.binding)) {
         throw new Error("Persistent writer identity or capability binding changed");
@@ -5070,7 +5155,7 @@ function registerWriter(input) {
       worktree: place.root,
       branch: place.branch,
       runtime: data.runtime,
-      workerId: data.workerId ?? randomUUID(),
+      workerId: data.workerId ?? randomUUID2(),
       binding: definition.binding,
       started: false,
       pending: [],
@@ -5104,8 +5189,8 @@ function migrateWriter(input, currentPluginRoot, verifyRetained) {
     const runtime = data.harnessSwitch?.to ?? data.runtime;
     const capabilities = data.capabilities ? keptCapabilities(data.worktree, runtime, data.capabilities) : ledger.binding.capabilities;
     const definition = currentDefinition(capabilities);
-    const lock = join6(place.dir, "vibe-record-turn.lock");
-    const retained = existsSync4(lock);
+    const lock = join7(place.dir, RECORD_TURN_LOCK);
+    const retained = existsSync5(lock);
     if (ledger.active?.lease || retained && !(data.retainedRecord && verifyRetained)) {
       throw new Error("Wait for owned source and record turns to stop before migration");
     }
@@ -5121,14 +5206,14 @@ function migrateWriter(input, currentPluginRoot, verifyRetained) {
     if (reason !== "capability-names") refuseUndeclaredAdditions(ledger, capabilities);
     const releasedRecord = retained && data.retainedRecord && verifyRetained ? verifyRetained(lock, ledger, data.retainedRecord) : void 0;
     const block = migratableBlock(ledger, evidence, releasedRecord);
-    const workerId = runtime === "claude" ? randomUUID() : data.workerId;
+    const workerId = runtime === "claude" ? randomUUID2() : data.workerId;
     if (!workerId) throw new Error("Native migration requires the new read-only held worker's actual ID");
     const oldIds = [ledger.workerId, ...ledger.migrations.map((item) => item.previous.workerId)];
     if (oldIds.includes(workerId)) throw new Error("Migration requires a new writer identity");
     const { migrations, ...current } = ledger;
     const previous = structuredClone(current);
     ledger.migrations = [...migrations, {
-      id: randomUUID(),
+      id: randomUUID2(),
       at: (/* @__PURE__ */ new Date()).toISOString(),
       reason,
       observedDigest,
@@ -5150,15 +5235,15 @@ function migrateWriter(input, currentPluginRoot, verifyRetained) {
     } : void 0;
     if (!releasedRecord) save(place, ledger);
     else {
-      const parked = `${lock}.${randomUUID()}.released`;
-      renameSync(lock, parked);
+      const parked = `${lock}.${randomUUID2()}.released`;
+      renameSync2(lock, parked);
       try {
         save(place, ledger);
       } catch (error) {
-        renameSync(parked, lock);
+        renameSync2(parked, lock);
         throw error;
       }
-      rmSync(parked, { recursive: true, force: true });
+      rmSync2(parked, { recursive: true, force: true });
     }
     return { ...summary(ledger), capabilities: ledger.binding.capabilities, ...carriedBlock ? { carriedBlock } : {} };
   });
@@ -5250,10 +5335,11 @@ function changeWriter(action, input) {
     const requestId = data.requestId;
     if (!requestId) throw new WorkerRefusal("REQUEST_ID_REQUIRED", "A requestId is required.");
     const duplicateRequest = () => ledger.pending.some((item) => item.id === requestId) || ledger.active?.id === requestId || ledger.completed.includes(requestId) || ledger.dropped?.some((item) => item.id === requestId);
+    let releasedRecordLock;
     const prepareClaim = () => {
-      if (existsSync4(join6(place.dir, "vibe-record-turn.lock"))) {
-        throw new WorkerRefusal("WRITER_BUSY", "A record turn is already running; retain the queued writer request.");
-      }
+      const { kept, released } = releaseDeadRecordLock(place.dir);
+      if (kept) throw new WorkerRefusal("WRITER_BUSY", `A record turn is already running; retain the queued writer request. ${kept}`);
+      releasedRecordLock = released;
       if (ledger.active?.lease && ledger.runtime === "claude" && staleClaudeLease(ledger.active)) {
         ledger.active.status = "FAILED";
         ledger.active.resultSummary = "The launcher that owned this turn stopped; the turn was closed.";
@@ -5285,7 +5371,7 @@ function changeWriter(action, input) {
         if (!next) throw new WorkerRefusal("NO_PENDING_REQUEST", "There is no pending request to claim.");
         ledger.active = { ...next, status: "PLAN" };
       }
-      ledger.active.lease = randomUUID();
+      ledger.active.lease = randomUUID2();
       ledger.active.ownerPid = process.pid;
     };
     let queuedBehind;
@@ -5319,7 +5405,7 @@ function changeWriter(action, input) {
         activeContinuationSummary(ledger.active.id)
       );
       if (ledger.pending.length) throw new WorkerRefusal("REQUEST_ORDER_INVALID", oldestPendingSummary(ledger));
-      ledger.active = { id: requestId, input: data.input, status: "PLAN", lease: randomUUID(), ownerPid: process.pid };
+      ledger.active = { id: requestId, input: data.input, status: "PLAN", lease: randomUUID2(), ownerPid: process.pid };
     } else if (action === "claim") {
       claim(data.continuation);
     } else {
@@ -5350,19 +5436,21 @@ function changeWriter(action, input) {
         ledger.completed = [...ledger.completed.slice(-63), requestId];
         delete ledger.active;
       }
+      releasedRecordLock = releaseDeadRecordLock(place.dir).released;
     }
     save(place, ledger);
     return {
       ...summary(ledger),
       ...["start", "claim"].includes(action) ? { turn: ledger.active } : {},
-      ...queuedBehind ? { queuedBehind } : {}
+      ...queuedBehind ? { queuedBehind } : {},
+      ...releasedRecordLock ? { releasedRecordLock } : {}
     };
   });
 }
-function acquireRecordTurnAt(place, owner) {
+function acquireRecordTurnAt(place, owner, claude) {
   return locked(place, () => {
-    const file = join6(place.dir, "vibe-record-turn.lock");
-    if (existsSync4(place.file)) {
+    const file = join7(place.dir, RECORD_TURN_LOCK);
+    if (existsSync5(place.file)) {
       const ledger = readLedger(place);
       if (owner && !ledger.active?.lease) {
         throw new Error("Record continuation requires the exact current source lease");
@@ -5371,13 +5459,17 @@ function acquireRecordTurnAt(place, owner) {
         throw new WorkerRefusal("WRITER_BUSY", "The implementation writer has a running turn; wait before changing shared records.");
       }
     } else if (owner) throw new Error("Record continuation requires its registered source writer");
-    try {
-      mkdirSync(file, { mode: 448 });
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "EEXIST") {
-        throw new WorkerRefusal("WRITER_BUSY", "A record turn is already running; wait before changing shared records.");
+    const { kept } = releaseDeadRecordLock(place.dir);
+    if (kept) throw new WorkerRefusal("WRITER_BUSY", `A record turn is already running; wait before changing shared records. ${kept}`);
+    mkdirSync(file, { mode: 448 });
+    if (claude) {
+      try {
+        recordLauncher(file);
+        if (claude.owner) writeFileSync2(join7(file, CLAUDE_OPERATION_OWNER), JSON.stringify(claude.owner), { mode: 384, flag: "wx" });
+      } catch (error) {
+        rmSync2(file, { recursive: true });
+        throw error;
       }
-      throw error;
     }
     return file;
   });
@@ -5415,19 +5507,19 @@ function git2(cwd, args) {
   }).trim();
 }
 function readLedger(place) {
-  const ledger = ledgerSchema.parse(JSON.parse(readFileSync6(place.file, "utf8")));
+  const ledger = ledgerSchema.parse(JSON.parse(readFileSync7(place.file, "utf8")));
   if (ledger.worktree !== place.root) throw new Error("Writer ledger does not belong to this worktree");
-  if (!ledger.active?.lease && existsSync4(join6(place.dir, "vibe-session.json"))) ledger.branch = place.branch;
+  if (!ledger.active?.lease && existsSync5(join7(place.dir, "vibe-session.json"))) ledger.branch = place.branch;
   return ledger;
 }
 function save(place, ledger) {
-  const temp = `${place.file}.${randomUUID()}.tmp`;
+  const temp = `${place.file}.${randomUUID2()}.tmp`;
   try {
-    writeFileSync(temp, `${JSON.stringify(ledger)}
+    writeFileSync2(temp, `${JSON.stringify(ledger)}
 `, { mode: 384, flag: "wx" });
-    renameSync(temp, place.file);
+    renameSync2(temp, place.file);
   } finally {
-    rmSync(temp, { force: true });
+    rmSync2(temp, { force: true });
   }
 }
 function locked(place, operation) {
@@ -5442,7 +5534,7 @@ function locked(place, operation) {
   try {
     return operation();
   } finally {
-    rmSync(place.lock, { recursive: true });
+    rmSync2(place.lock, { recursive: true });
   }
 }
 function summary(ledger) {
@@ -5500,24 +5592,24 @@ var takeoverRecordSchema = external_exports.object({
 }).strict();
 function writerLocation(worktree) {
   const place = checkoutLocation(worktree);
-  const file = join6(place.dir, TAKEOVER_RECORD);
-  if (existsSync4(join6(place.dir, "vibe-session.json")) || !existsSync4(file)) return sessionPlace(place);
-  const record = takeoverRecordSchema.parse(JSON.parse(readFileSync6(file, "utf8")));
+  const file = join7(place.dir, TAKEOVER_RECORD);
+  if (existsSync5(join7(place.dir, "vibe-session.json")) || !existsSync5(file)) return sessionPlace(place);
+  const record = takeoverRecordSchema.parse(JSON.parse(readFileSync7(file, "utf8")));
   if (realpathSync7(record.worktree) !== place.root || record.branch !== place.branch) throw new Error("Takeover worktree or branch changed");
   return place;
 }
 function bindTakeoverWriter(worktree, binding) {
   const place = checkoutLocation(worktree);
-  const file = join6(place.dir, TAKEOVER_RECORD);
+  const file = join7(place.dir, TAKEOVER_RECORD);
   const record = { version: 1, kind: "takeover", worktree: place.root, branch: place.branch, ...binding };
   return locked(place, () => {
-    if (!existsSync4(file)) {
-      if (existsSync4(place.file)) throw new Error("Takeover worktree already has a writer from another binding");
-      writeFileSync(file, `${JSON.stringify(record)}
+    if (!existsSync5(file)) {
+      if (existsSync5(place.file)) throw new Error("Takeover worktree already has a writer from another binding");
+      writeFileSync2(file, `${JSON.stringify(record)}
 `, { mode: 384, flag: "wx" });
       return record;
     }
-    const existing = takeoverRecordSchema.parse(JSON.parse(readFileSync6(file, "utf8")));
+    const existing = takeoverRecordSchema.parse(JSON.parse(readFileSync7(file, "utf8")));
     if (existing.worktree !== record.worktree || existing.branch !== record.branch || existing.prUrl !== record.prUrl || existing.sourceBranch !== record.sourceBranch) {
       throw new Error("Takeover worktree already has a writer bound to another pull request or source branch");
     }
@@ -5527,22 +5619,22 @@ function bindTakeoverWriter(worktree, binding) {
 
 // vibe-core:lib/handoff/scripts/review-receipts.mjs
 init_vibe_core();
-var module7 = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
-var { REVIEW_ROLES, captureNativeReviewReceipt, captureReviewReceipt, graphCalls, nativeReviewResult, publicationReviewProblems, publicationReviewWarnings, resolveReviewRole, reviewCoverageWarning, reviewGraphAdvisory, reviewReceiptProblems, reviewReceiptWarnings, reviewTraceFacts, verifiedReviewModel } = module7;
+var module9 = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
+var { REVIEW_ROLES, captureNativeReviewReceipt, captureReviewReceipt, graphCalls, nativeReviewResult, publicationReviewProblems, publicationReviewWarnings, resolveReviewRole, reviewCoverageWarning, reviewGraphAdvisory, reviewReceiptProblems, reviewReceiptWarnings, reviewTraceFacts, verifiedReviewModel } = module9;
 
 // vibe-core:lib/vibe/scripts/plugin-script-references.mjs
 init_vibe_core();
-var module8 = await vibeCore("lib/vibe/scripts/plugin-script-references.mjs");
-var { installedPluginVersion, isVibePluginRoot, pluginScriptProblems, pluginScriptReferences } = module8;
+var module10 = await vibeCore("lib/vibe/scripts/plugin-script-references.mjs");
+var { installedPluginVersion, isVibePluginRoot, pluginScriptProblems, pluginScriptReferences } = module10;
 
 // vibe-core:lib/vibe/scripts/provider-brief.mjs
 init_vibe_core();
-var module9 = await vibeCore("lib/vibe/scripts/provider-brief.mjs");
-var { WRITER_BRIEF, briefProviderLine, briefProviderProblem, briefWithProviderLine, providerLine } = module9;
+var module11 = await vibeCore("lib/vibe/scripts/provider-brief.mjs");
+var { WRITER_BRIEF, briefProviderLine, briefProviderProblem, briefWithProviderLine, providerLine } = module11;
 
 // ../../plugins/vibe/skills/vibe/scripts/agent-models.mjs
 init_plugin_roots();
-import { existsSync as existsSync5, mkdirSync as mkdirSync2, readFileSync as readFileSync7, renameSync as renameSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync6, mkdirSync as mkdirSync2, readFileSync as readFileSync8, renameSync as renameSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import os from "node:os";
 import path3 from "node:path";
 var CodexWorkerRole = Object.freeze({
@@ -5611,7 +5703,7 @@ function modelsFile({ env = process.env, home = os.homedir() } = {}) {
 }
 function readModelOverrides(options) {
   const file = modelsFile(options);
-  if (!existsSync5(file)) {
+  if (!existsSync6(file)) {
     return {};
   }
   const refuse = (reason) => {
@@ -5619,7 +5711,7 @@ function readModelOverrides(options) {
   };
   let overrides;
   try {
-    overrides = JSON.parse(readFileSync7(file, "utf8"));
+    overrides = JSON.parse(readFileSync8(file, "utf8"));
   } catch (error) {
     refuse(error instanceof Error ? error.message : String(error));
   }
@@ -5670,30 +5762,14 @@ function isRecord(value) {
 
 // vibe-core:lib/vibe/scripts/worker-scope.mjs
 init_vibe_core();
-var module10 = await vibeCore("lib/vibe/scripts/worker-scope.mjs");
-var { launcherWorker, readWorkerScope, recordWorkerScope } = module10;
-
-// src/main-sync-state.ts
-import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
-import { existsSync as existsSync7, lstatSync as lstatSync2, readFileSync as readFileSync8, realpathSync as realpathSync8, renameSync as renameSync3, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "node:fs";
-
-// ../../plugins/vibe/skills/vibe/scripts/prototype-session.mjs
-init_vibe_core();
-
-// ../../plugins/vibe/skills/vibe/scripts/area-paths.mjs
-init_vibe_core();
-var { providerDataOr: providerDataOr2, repositoryRecipe: repositoryRecipe2, sessionBinding: sessionBinding2 } = await vibeCore("lib/vibe/scripts/provider.mjs");
-var GENERIC_BACKEND = /(?:^|\/)(?:prisma|migrations)\/|\.sql$|schema\.prisma$/;
-var GENERIC_AREAS = Object.freeze({ ui: [], desktopHost: [], desktopRelevant: [], prototype: null, backend: GENERIC_BACKEND });
-
-// ../../plugins/vibe/skills/vibe/scripts/prototype-session.mjs
-var { git: git3, readSessionRecord: readSessionRecord2, writeSessionRecord: writeSessionRecord2 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+var module12 = await vibeCore("lib/vibe/scripts/worker-scope.mjs");
+var { launcherWorker, readWorkerScope, recordWorkerScope } = module12;
 
 // src/main-sync-preparation.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
-import { existsSync as existsSync6 } from "node:fs";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync8 } from "node:fs";
+import { join as join8 } from "node:path";
 
 // src/main-sync-contracts.ts
 var mainSyncPurposeSchema = external_exports.enum(["build", "handoff"]);
@@ -5922,6 +5998,57 @@ var MainSyncError = class extends Error {
   status;
 };
 
+// src/main-sync-state.ts
+import { createHash as createHash3, randomUUID as randomUUID3 } from "node:crypto";
+import { existsSync as existsSync7, lstatSync as lstatSync3, readFileSync as readFileSync9, realpathSync as realpathSync8, renameSync as renameSync4, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
+
+// ../../plugins/vibe/skills/vibe/scripts/prototype-session.mjs
+init_vibe_core();
+
+// ../../plugins/vibe/skills/vibe/scripts/area-paths.mjs
+init_vibe_core();
+var { providerDataOr: providerDataOr2, repositoryRecipe: repositoryRecipe2, sessionBinding: sessionBinding2 } = await vibeCore("lib/vibe/scripts/provider.mjs");
+var GENERIC_BACKEND = /(?:^|\/)(?:prisma|migrations)\/|\.sql$|schema\.prisma$/;
+var GENERIC_AREAS = Object.freeze({ ui: [], desktopHost: [], desktopRelevant: [], prototype: null, backend: GENERIC_BACKEND });
+
+// ../../plugins/vibe/skills/vibe/scripts/prototype-session.mjs
+var { git: git3, readSessionRecord: readSessionRecord2, writeSessionRecord: writeSessionRecord2 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+
+// src/native-record.ts
+var grantSchema = recordContextSchema.extend({
+  agentRoot: external_exports.string().min(1),
+  workerId: workerIdSchema,
+  requestId: identifierSchema,
+  primaryOwner: external_exports.object({ workerId: workerIdSchema, lease: external_exports.string().uuid() }).strict().optional()
+}).strict();
+var releaseSchema = grantSchema.extend({ lease: external_exports.string().uuid(), stoppedTurn: external_exports.object({
+  runtime: external_exports.literal("codex"),
+  workerId: workerIdSchema,
+  requestId: identifierSchema,
+  lease: external_exports.string().uuid(),
+  state: external_exports.enum(["completed", "failed", "canceled"]),
+  result: external_exports.object({ status: statusSchema, data: external_exports.record(external_exports.unknown()).optional() }).optional()
+}).strict() }).strict();
+var nativeRecordOwnerSchema = external_exports.object({ grant: grantSchema, lease: external_exports.string().uuid(), branch: external_exports.string(), targetDir: external_exports.string().optional() }).strict();
+
+// src/main-sync-state.ts
+var MAIN_SYNC_FILE = "vibe-main-sync.json";
+var MAX_PRIVATE_BYTES = 1024 * 1024;
+var claudeOwnerSchema = external_exports.object({
+  context: operationContextSchema,
+  branch: external_exports.string(),
+  primaryOwner: external_exports.object({ workerId: external_exports.string(), lease: external_exports.string().uuid() }).strict().optional()
+}).strict();
+function readPrivateJson(file) {
+  assertIsolatedTestRead(file);
+  const stat = lstatSync3(file);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_PRIVATE_BYTES) throw new MainSyncError("Private main-sync evidence must be a bounded regular file");
+  return JSON.parse(readFileSync9(file, "utf8"));
+}
+function digest(text) {
+  return createHash3("sha256").update(text).digest("hex");
+}
+
 // src/main-sync-preparation.ts
 var resultSchema = external_exports.object({ mainSync: external_exports.object({
   transactionId: external_exports.string().uuid(),
@@ -5937,11 +6064,11 @@ function importedFileFacts(files) {
 function checkPreparationResult(output, dir, grant, lease) {
   const success = output.status === "DONE" || output.status === "NEEDS_COMMIT";
   if (!success && !(output.status === "BLOCKED" && grant.publicationStep === "prepare")) return;
-  const file = join7(dir, MAIN_SYNC_FILE);
+  const file = join8(dir, MAIN_SYNC_FILE);
   const refusal = () => new WorkerRefusal("MAIN_SYNC_RESULT_INVALID", "Publication preparation needs its own UUID and captured main facts from the private receipt. Expected data.mainSyncResult.mainSync with transactionId, mainSha, originalBase and importedFiles, or importedFileCount and importedFilesSha256.");
   let saved;
   try {
-    saved = existsSync6(file) ? readPrivateJson(file) : void 0;
+    saved = existsSync8(file) ? readPrivateJson(file) : void 0;
   } catch {
     throw refusal();
   }
@@ -5983,46 +6110,10 @@ function checkPreparationResult(output, dir, grant, lease) {
   if (receipt.data.transactionId !== facts.transactionId || receipt.data.mainSha !== facts.mainSha || receipt.data.originalBase !== facts.originalBase) throw refusal();
 }
 
-// src/native-record.ts
-var grantSchema = recordContextSchema.extend({
-  agentRoot: external_exports.string().min(1),
-  workerId: workerIdSchema,
-  requestId: identifierSchema,
-  primaryOwner: external_exports.object({ workerId: workerIdSchema, lease: external_exports.string().uuid() }).strict().optional()
-}).strict();
-var releaseSchema = grantSchema.extend({ lease: external_exports.string().uuid(), stoppedTurn: external_exports.object({
-  runtime: external_exports.literal("codex"),
-  workerId: workerIdSchema,
-  requestId: identifierSchema,
-  lease: external_exports.string().uuid(),
-  state: external_exports.enum(["completed", "failed", "canceled"]),
-  result: external_exports.object({ status: statusSchema, data: external_exports.record(external_exports.unknown()).optional() }).optional()
-}).strict() }).strict();
-var nativeRecordOwnerSchema = external_exports.object({ grant: grantSchema, lease: external_exports.string().uuid(), branch: external_exports.string(), targetDir: external_exports.string().optional() }).strict();
-
-// src/main-sync-state.ts
-var MAIN_SYNC_FILE = "vibe-main-sync.json";
-var CLAUDE_OPERATION_OWNER = "claude-operation-owner.json";
-var MAX_PRIVATE_BYTES = 1024 * 1024;
-var claudeOwnerSchema = external_exports.object({
-  context: operationContextSchema,
-  branch: external_exports.string(),
-  primaryOwner: external_exports.object({ workerId: external_exports.string(), lease: external_exports.string().uuid() }).strict().optional()
-}).strict();
-function readPrivateJson(file) {
-  assertIsolatedTestRead(file);
-  const stat = lstatSync2(file);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_PRIVATE_BYTES) throw new MainSyncError("Private main-sync evidence must be a bounded regular file");
-  return JSON.parse(readFileSync8(file, "utf8"));
-}
-function digest(text) {
-  return createHash3("sha256").update(text).digest("hex");
-}
-
 // src/main-sync-validation-envelope.ts
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
-import { join as join8 } from "node:path";
+import { join as join9 } from "node:path";
 
 // src/main-sync-validation-recipe.ts
 var MAIN_BOOTSTRAP_MS = 15 * 60 * 1e3;
@@ -6075,9 +6166,9 @@ async function deriveValidationEnvelope(context, dir, branch, canceled) {
   if (!witness || context.agentName !== "vibe-change-worker" || context.recordAction !== "progress") {
     throw new MainSyncError("Root canonical source validation witness is required");
   }
-  const state = mainSyncStateSchema.parse(await privateData(join8(dir, "vibe-main-sync.json")));
+  const state = mainSyncStateSchema.parse(await privateData(join9(dir, "vibe-main-sync.json")));
   if (canceled()) throw new Error("Owned worker turn canceled before Claude spawn");
-  const session = sessionSchema.parse(await privateData(join8(dir, "vibe-session.json")));
+  const session = sessionSchema.parse(await privateData(join9(dir, "vibe-session.json")));
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   if (!receipt?.recipe || receipt.worktree !== context.worktree || receipt.branch !== branch || session.branch !== branch || receipt.operator.id !== session.operator.id || receipt.operator.email !== session.operator.email || receipt.originalBase !== session.baseCommit || receipt.purpose !== context.publicationPurpose || receipt.transactionId !== context.mainSyncTransactionId || !state.inputs || state.inputs.source.runtime !== context.runtime || state.inputs.source.workerId !== context.workerId || state.inputs.headSha !== witness.headSha || state.inputs.treeSha !== witness.treeSha || state.inputs.inputSha256 !== witness.inputSha256) {
     throw new MainSyncError("Stored canonical readiness is missing, stale or outside the actual Root source operation", "NEEDS_CHANGE");
@@ -6160,43 +6251,43 @@ function mustStopForUsage(rateLimit, allowCredits) {
 
 // vibe-core:lib/handoff/scripts/code-review-roles.mjs
 init_vibe_core();
-var module11 = await vibeCore("lib/handoff/scripts/code-review-roles.mjs");
-var { REVIEW_ROLES: REVIEW_ROLES2, isCodeReviewRole } = module11;
+var module13 = await vibeCore("lib/handoff/scripts/code-review-roles.mjs");
+var { REVIEW_ROLES: REVIEW_ROLES2, isCodeReviewRole } = module13;
 
 // vibe-core:lib/fleet-orchestrator/scripts/rulings-lookup.mjs
 init_vibe_core();
-var module12 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
-var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, boundProgramDir, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, rulingNamesTarget, rulingSources, saveReceipt, uncheckedLaunches } = module12;
+var module14 = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
+var { DEFAULT_RECEIPT_MINUTES, LOOKUP_ACTIONS, RECEIPTS_DIR, boundProgramDir, lookupLines, lookupRulings, queryRepoMemory, readReceipts, receiptMinutes, requireLaunchRulings, rulingNamesTarget, rulingSources, saveReceipt, uncheckedLaunches } = module14;
 
 // vibe-core:lib/vibe/scripts/review-models.mjs
 init_vibe_core();
-var module13 = await vibeCore("lib/vibe/scripts/review-models.mjs");
-var { FABLE_REVIEW_MODELS, isDefaultClaudeReviewModel } = module13;
+var module15 = await vibeCore("lib/vibe/scripts/review-models.mjs");
+var { FABLE_REVIEW_MODELS, isDefaultClaudeReviewModel } = module15;
 
 // vibe-core:lib/vibe/scripts/policy-advisory.mjs
 init_vibe_core();
-var module14 = await vibeCore("lib/vibe/scripts/policy-advisory.mjs");
-var { POLICY_ADVISORIES_FILE, policyAdvisory } = module14;
+var module16 = await vibeCore("lib/vibe/scripts/policy-advisory.mjs");
+var { POLICY_ADVISORIES_FILE, policyAdvisory } = module16;
 
 // vibe-core:lib/vibe/scripts/policy-advisory-deferred.mjs
 init_vibe_core();
-var module15 = await vibeCore("lib/vibe/scripts/policy-advisory-deferred.mjs");
-var { deferredPolicyAdvisory } = module15;
+var module17 = await vibeCore("lib/vibe/scripts/policy-advisory-deferred.mjs");
+var { deferredPolicyAdvisory } = module17;
 
 // vibe-core:lib/fleet-orchestrator/scripts/run-ledger.mjs
 init_vibe_core();
-var module16 = await vibeCore("lib/fleet-orchestrator/scripts/run-ledger.mjs");
-var { DEFAULT_MEASUREMENT_BUDGET, MEASUREMENT_BUDGET, RESEARCH_INDEX, RUN_LEDGER, admitMeasurement, budgetFindings, copyRunReports, missingRunFiles, programRunMatches, recordMeasurementStart, recordReplan, recordRun, recordVerdict, releaseMeasurement, runCommit, runIdentity, setMeasurementBudget, slotResultNumbers } = module16;
+var module18 = await vibeCore("lib/fleet-orchestrator/scripts/run-ledger.mjs");
+var { DEFAULT_MEASUREMENT_BUDGET, MEASUREMENT_BUDGET, RESEARCH_INDEX, RUN_LEDGER, admitMeasurement, budgetFindings, copyRunReports, missingRunFiles, programRunMatches, recordMeasurementStart, recordReplan, recordRun, recordVerdict, releaseMeasurement, runCommit, runIdentity, setMeasurementBudget, slotResultNumbers } = module18;
 
 // vibe-core:lib/fleet-orchestrator/scripts/experiment-brief.mjs
 init_vibe_core();
-var module17 = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
-var { experimentBriefProblem, prepareExperimentBrief, recordExperimentDispatch, renderExperimentBrief } = module17;
+var module19 = await vibeCore("lib/fleet-orchestrator/scripts/experiment-brief.mjs");
+var { experimentBriefProblem, prepareExperimentBrief, recordExperimentDispatch, renderExperimentBrief } = module19;
 
 // src/worker-result-cap.ts
 import { execFileSync as execFileSync3 } from "node:child_process";
-import { existsSync as existsSync8, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join9 } from "node:path";
+import { existsSync as existsSync9, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join10 } from "node:path";
 var SUMMARY_LIMIT = 4096;
 var RESULT_LIMIT = 16 * 1024;
 var TRUNCATED = " [truncated by the launcher]";
@@ -6223,11 +6314,11 @@ function capCheckpoint(root, gitDir, turnId) {
       stdio: ["ignore", "pipe", "ignore"]
     });
     const dirtyFiles = run(["status", "--porcelain"]).split("\n").filter(Boolean).length;
-    const midMerge = existsSync8(join9(gitDir, "MERGE_HEAD"));
+    const midMerge = existsSync9(join10(gitDir, "MERGE_HEAD"));
     const diff = run(["diff", "--binary", "HEAD"]);
     if (!diff) return { dirtyFiles, midMerge };
-    const patch = join9(gitDir, `vibe-cap-${turnId}.patch`);
-    writeFileSync4(patch, diff, { mode: 384, flag: "wx" });
+    const patch = join10(gitDir, `vibe-cap-${turnId}.patch`);
+    writeFileSync5(patch, diff, { mode: 384, flag: "wx" });
     return { dirtyFiles, midMerge, patch };
   } catch {
     return void 0;
@@ -6235,11 +6326,11 @@ function capCheckpoint(root, gitDir, turnId) {
 }
 
 // src/shared-host-guards.ts
-import { existsSync as existsSync9, readFileSync as readFileSync9 } from "node:fs";
+import { existsSync as existsSync10, readFileSync as readFileSync10 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 function fleetSlotRoot(env = process.env, home = homedir2()) {
-  return env.SLOT_LOCK_DIR || join10(env.XDG_STATE_HOME || join10(home, ".local", "state"), "fleet-orchestrator", "locks");
+  return env.SLOT_LOCK_DIR || join11(env.XDG_STATE_HOME || join11(home, ".local", "state"), "fleet-orchestrator", "locks");
 }
 function sharedHostGuardProblem(settings, shared) {
   if (!shared) return null;
@@ -6261,16 +6352,16 @@ function sharedHostGuardProblem(settings, shared) {
   return off ? `${off[1].file} disables ${off[0]}, which carries vibe's guards on this shared fleet host; enable it before launching` : null;
 }
 function checkSharedHostGuards(worktree, { env = process.env, home = homedir2() } = {}) {
-  const files = [join10(home, ".claude", "settings.json"), join10(worktree, ".claude", "settings.json"), join10(worktree, ".claude", "settings.local.json")];
-  const settings = files.filter((file) => existsSync9(file)).map((file) => {
+  const files = [join11(home, ".claude", "settings.json"), join11(worktree, ".claude", "settings.json"), join11(worktree, ".claude", "settings.local.json")];
+  const settings = files.filter((file) => existsSync10(file)).map((file) => {
     try {
-      const value = JSON.parse(readFileSync9(file, "utf8"));
+      const value = JSON.parse(readFileSync10(file, "utf8"));
       return { file, value };
     } catch {
       return { file, value: null };
     }
   });
-  const problem = sharedHostGuardProblem(settings, existsSync9(fleetSlotRoot(env, home)));
+  const problem = sharedHostGuardProblem(settings, existsSync10(fleetSlotRoot(env, home)));
   if (problem) throw new LaunchPrecheckError("GUARDS_DISABLED", problem);
 }
 
@@ -6326,8 +6417,8 @@ function signalFailure(pid, error) {
 
 // vibe-core:lib/handoff/scripts/review-context.mjs
 init_vibe_core();
-var module18 = await vibeCore("lib/handoff/scripts/review-context.mjs");
-var { advisoryCriticQuestions, boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module18;
+var module20 = await vibeCore("lib/handoff/scripts/review-context.mjs");
+var { advisoryCriticQuestions, boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module20;
 
 // src/claude-worker.ts
 var MAX_WORKER_TIMEOUT_MS = 30 * 60 * 1e3;
@@ -6577,7 +6668,7 @@ function checkPreviewResult(input, output, pluginRoot, worktree, run = spawnSync
     "Environment DONE needs provider preview receipt and environment identity."
   );
   const args = [
-    realpathSync9(join11(pluginRoot, "skills/vibe/scripts/preview-capabilities.mjs")),
+    realpathSync9(join12(pluginRoot, "skills/vibe/scripts/preview-capabilities.mjs")),
     "--file",
     receipt,
     "--worktree",
@@ -6597,7 +6688,7 @@ function checkPreviewResult(input, output, pluginRoot, worktree, run = spawnSync
 function reviewSourceIdentity(pluginRoot, worktree) {
   return capturedJson(execFileSync4(
     process.execPath,
-    [realpathSync9(join11(pluginRoot, "skills/vibe/scripts/tested-head.mjs")), "source", worktree],
+    [realpathSync9(join12(pluginRoot, "skills/vibe/scripts/tested-head.mjs")), "source", worktree],
     { encoding: "utf8" }
   ));
 }
@@ -6675,7 +6766,7 @@ function boundDefinition(definition, input) {
   const workspace = testAuthor ? "Use absolute paths in the supplied proof worktree for edits and run checks there. " : `Work only in ${input.worktree}. `;
   const prompt = `${assembleProviderText(definition.prompt, binding)}
 
-Runtime binding: ${workspace}Resolve this canonical definition's relative resource references against ${join11(definition.root, "agents")}. ` + pushPolicy(input) + phasePolicy + (reader ? "Before any finding, verify each material premise about source, tool, runtime, CLI, platform or version against current code, a bounded read-only command result or current official documentation. Give each finding a premises array with claim and evidence; label unverified premises UNVERIFIED and never make them blocking. The orchestrator separately rechecks premises before relay. " : "") + (reader && !["vibe-verify-worker", "vibe-storybook-decomposer"].includes(input.agentName) ? "This session is read-only. Bash and Skill may inspect existing sources, never mutate files or records. " : `${verifyEvidencePolicy}${storybookEvidencePolicy}`) + (input.agentName === "vibe-prototype-worker" ? `Use canonical ${prototypeAdvice ? "advice" : "share"} mode; operational publication never authors source. ` : "") + "Return one JSON object with status, summary (at most 4096 characters), and optional data. Put report details in data. Finish by calling the native StructuredOutput tool exactly once with that compact object. Return compact facts, paths and status, never source bodies, raw tool responses, credentials or transcript text. Use status PLAN, STORIES_READY, NEEDS_REVIEW, NEEDS_PERSON, NEEDS_COMMIT, NEEDS_CHANGE, NEEDS_PRIMITIVE, NEEDS_BACKEND, NEEDS_STORYBOOK, NEEDS_DESKTOP_STOP, DONE, BLOCKED, or FAILED. DONE means the whole current request is complete; intermediate units keep the request active.";
+Runtime binding: ${workspace}Resolve this canonical definition's relative resource references against ${join12(definition.root, "agents")}. ` + pushPolicy(input) + phasePolicy + (reader ? "Before any finding, verify each material premise about source, tool, runtime, CLI, platform or version against current code, a bounded read-only command result or current official documentation. Give each finding a premises array with claim and evidence; label unverified premises UNVERIFIED and never make them blocking. The orchestrator separately rechecks premises before relay. " : "") + (reader && !["vibe-verify-worker", "vibe-storybook-decomposer"].includes(input.agentName) ? "This session is read-only. Bash and Skill may inspect existing sources, never mutate files or records. " : `${verifyEvidencePolicy}${storybookEvidencePolicy}`) + (input.agentName === "vibe-prototype-worker" ? `Use canonical ${prototypeAdvice ? "advice" : "share"} mode; operational publication never authors source. ` : "") + "Return one JSON object with status, summary (at most 4096 characters), and optional data. Put report details in data. Finish by calling the native StructuredOutput tool exactly once with that compact object. Return compact facts, paths and status, never source bodies, raw tool responses, credentials or transcript text. Use status PLAN, STORIES_READY, NEEDS_REVIEW, NEEDS_PERSON, NEEDS_COMMIT, NEEDS_CHANGE, NEEDS_PRIMITIVE, NEEDS_BACKEND, NEEDS_STORYBOOK, NEEDS_DESKTOP_STOP, DONE, BLOCKED, or FAILED. DONE means the whole current request is complete; intermediate units keep the request active.";
   const agent = {
     description: definition.metadata.description,
     prompt,
@@ -6754,7 +6845,7 @@ async function runWorker(rawInput) {
   if (process.platform === "win32") throw new Error("Owned descendant cleanup requires a supported POSIX process-group harness");
   const recorded = input.agentName === "vibe-change-worker" && (!input.sessionless || input.sessionless.kind === "takeover") ? recordedWriterRoot(input.worktree) : void 0;
   const installedRoot = installedPluginRoot(import.meta.url);
-  const suppliedRoot = input.agentRoot === recorded && recorded && !existsSync10(recorded) ? void 0 : input.agentRoot;
+  const suppliedRoot = input.agentRoot === recorded && recorded && !existsSync11(recorded) ? void 0 : input.agentRoot;
   const resolvedRoot = resolveAgentRoot(suppliedRoot, installedRoot, recorded);
   const upgrade = recorded ? readWriterUpgradeEvidence(input.worktree, installedRoot) : void 0;
   const unchangedUpgrade = upgrade?.provenNewer && upgrade.installedDigest === upgrade.recordedDigest;
@@ -6810,7 +6901,7 @@ async function runWorker(rawInput) {
     if (support.status === "rejected") throw support.reason;
     protectedArgs = protectedWriteLaunchArgs(support.value, place.root);
   }
-  let workerId = randomUUID3();
+  let workerId = randomUUID4();
   let lease;
   let resume = false;
   let turnInput = input.input ?? input.continuation ?? "";
@@ -6855,12 +6946,12 @@ async function runWorker(rawInput) {
   );
   else if (!input.input) throw new WorkerRefusal("REVIEWER_INPUT_REQUIRED", "A read-only role requires fresh input.");
   recordWorkerScope(workerId, place.root, void 0, void 0, input.agentName);
-  const turnId = randomUUID3();
-  const definitionFile = join11(place.dir, `vibe-agent-${turnId}.json`);
-  const tracePath = join11(place.dir, `vibe-worker-${turnId}.jsonl`);
+  const turnId = randomUUID4();
+  const definitionFile = join12(place.dir, `vibe-agent-${turnId}.json`);
+  const tracePath = join12(place.dir, `vibe-worker-${turnId}.jsonl`);
   let trace;
-  let recordLock = false;
-  let discardLock = false;
+  let recordLock;
+  let discardLock;
   let cleanupBlocked = false;
   let operationContext;
   let prelaunchCanceled = false;
@@ -6871,12 +6962,6 @@ async function runWorker(rawInput) {
   process.once("SIGINT", cancelBeforeLaunch);
   try {
     if (input.mode === "record") {
-      if (discardPlace) {
-        acquireRecordTurnAt(discardPlace);
-        discardLock = true;
-      }
-      acquireRecordTurnAt(place, persistent && lease ? { workerId, lease } : void 0);
-      recordLock = true;
       if (!input.sessionless && input.recordAction) {
         operationContext = {
           runtime: "claude",
@@ -6886,21 +6971,23 @@ async function runWorker(rawInput) {
           recordAction: input.recordAction,
           workerId,
           requestId: input.requestId,
-          lease: randomUUID3(),
+          lease: randomUUID4(),
           ...input.publicationPurpose ? { publicationPurpose: input.publicationPurpose } : {},
           ...input.mainSyncTransactionId ? { mainSyncTransactionId: input.mainSyncTransactionId } : {},
           ...input.mainSyncRequestContinuations ? { mainSyncRequestContinuations: input.mainSyncRequestContinuations } : {}
         };
         if (input.mainSyncCiRun) operationContext.mainSyncCiRun = input.mainSyncCiRun;
         if (input.mainSyncValidation) operationContext.mainSyncValidation = input.mainSyncValidation;
-        writeFileSync5(join11(place.dir, "vibe-record-turn.lock", CLAUDE_OPERATION_OWNER), JSON.stringify({
-          context: operationContext,
-          branch: place.branch,
-          ...persistent && lease ? { primaryOwner: { workerId, lease } } : {}
-        }), { mode: 384, flag: "wx" });
       }
+      if (discardPlace) discardLock = acquireRecordTurnAt(discardPlace, void 0, {});
+      const primaryOwner = persistent && lease ? { workerId, lease } : void 0;
+      recordLock = acquireRecordTurnAt(place, primaryOwner, { owner: operationContext && {
+        context: operationContext,
+        branch: place.branch,
+        ...primaryOwner ? { primaryOwner } : {}
+      } });
     }
-    writeFileSync5(definitionFile, JSON.stringify({ [definition.name]: bound.agent }), { mode: 384, flag: "wx" });
+    writeFileSync6(definitionFile, JSON.stringify({ [definition.name]: bound.agent }), { mode: 384, flag: "wx" });
     trace = openSync(tracePath, "wx", 384);
     const timeoutMs = input.mainSyncValidation ? await deriveValidationEnvelope(operationContext, place.dir, place.branch, () => prelaunchCanceled) : input.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
     if (prelaunchCanceled) throw new Error("Owned worker turn canceled before Claude spawn");
@@ -6950,7 +7037,8 @@ async function runWorker(rawInput) {
       ...referenceImagesFor(input.agentName, place.dir),
       input: turnInput
     }), timeoutMs, trace, input.allowCredits === true, (processGroupId) => {
-      if (persistent && lease) attachClaudeProcess(input.worktree, workerId, lease, processGroupId);
+      for (const lock of [recordLock, discardLock]) if (lock) recordLaunchedWorker(lock, processGroupId ?? "starting");
+      if (persistent && lease && processGroupId) attachClaudeProcess(input.worktree, workerId, lease, processGroupId);
     }, !input.mainSyncValidation, input.agentName);
     process.removeListener("SIGTERM", cancelBeforeLaunch);
     process.removeListener("SIGINT", cancelBeforeLaunch);
@@ -6969,7 +7057,7 @@ async function runWorker(rawInput) {
     }
     const graphCapabilities = input.capabilities.filter((capability) => capability.service === "graph" && capability.access === "read");
     const graphToolAliases = [...new Set(graphCapabilities.flatMap((capability) => mcpToolAliases(capability.name)))];
-    const reviewTrace = reviewSource && output.status === "DONE" ? readFileSync10(tracePath) : void 0;
+    const reviewTrace = reviewSource && output.status === "DONE" ? readFileSync11(tracePath) : void 0;
     if (reviewTrace) {
       const facts = reviewTraceFacts(reviewTrace.toString("utf8"));
       if (facts.sessionId !== workerId) throw new Error("Claude trace returned a different session identity");
@@ -7045,11 +7133,11 @@ async function runWorker(rawInput) {
       "WORKER_RESULT_SCHEMA_INVALID",
       "CLAUDE_RESULT_EMPTY"
     ].includes(error.code)) {
-      const file = join11(place.dir, `vibe-worker-${turnId}.result.txt`);
+      const file = join12(place.dir, `vibe-worker-${turnId}.result.txt`);
       try {
-        const report = lastWorkerOutput(readFileSync10(tracePath, "utf8"));
+        const report = lastWorkerOutput(readFileSync11(tracePath, "utf8"));
         if (report) {
-          writeFileSync5(file, `${failure.summary}
+          writeFileSync6(file, `${failure.summary}
 
 ${report}
 `, { flag: "wx", mode: 384 });
@@ -7067,7 +7155,7 @@ ${report}
       requestId: input.requestId,
       tracePath,
       leaseRetained,
-      recordLeaseRetained: recordLock && cleanupBlocked,
+      recordLeaseRetained: Boolean(recordLock) && cleanupBlocked,
       ...savedOutputPath ? { savedOutputPath } : {},
       ...capHit ? { capHit } : {}
     });
@@ -7075,9 +7163,9 @@ ${report}
     process.removeListener("SIGTERM", cancelBeforeLaunch);
     process.removeListener("SIGINT", cancelBeforeLaunch);
     if (trace !== void 0) closeSync(trace);
-    rmSync3(definitionFile, { force: true });
-    if (recordLock && !cleanupBlocked) rmSync3(join11(place.dir, "vibe-record-turn.lock"), { recursive: true });
-    if (discardLock && !cleanupBlocked && discardPlace) rmSync3(join11(discardPlace.dir, "vibe-record-turn.lock"), { recursive: true, force: true });
+    rmSync4(definitionFile, { force: true });
+    if (recordLock && !cleanupBlocked) rmSync4(recordLock, { recursive: true });
+    if (discardLock && !cleanupBlocked) rmSync4(discardLock, { recursive: true, force: true });
   }
 }
 async function launchProcessOnce(args, granted, cwd, input, timeoutMs, startupTimeoutMs, trace, allowCredits, attach, excludeToolWait, agentName) {
@@ -7085,6 +7173,7 @@ async function launchProcessOnce(args, granted, cwd, input, timeoutMs, startupTi
     const env = { ...process.env, [LAUNCHED_AGENT_ENV]: agentName };
     const mcpWait = childMcpStartupWaitMs(timeoutMs, startupTimeoutMs);
     if (mcpWait > 0) env.CLAUDE_CODE_MCP_STARTUP_WAIT_MS ??= String(mcpWait);
+    attach(null);
     const child = spawn("claude", args, {
       cwd,
       env,
@@ -7514,11 +7603,11 @@ function verifyRequirementsAnalysis(input, worktree, requestId) {
   }).passthrough().parse(input);
   const file = basename3(record.tracePath);
   const directory = checkoutLocation(worktree).dir;
-  const expected = join11(directory, file);
-  if (record.requestId !== requestId || record.sessionId !== record.workerId || !/^vibe-worker-[\da-f-]{36}\.jsonl$/i.test(file) || record.tracePath !== expected || realpathSync9(expected) !== join11(realpathSync9(directory), file)) {
+  const expected = join12(directory, file);
+  if (record.requestId !== requestId || record.sessionId !== record.workerId || !/^vibe-worker-[\da-f-]{36}\.jsonl$/i.test(file) || record.tracePath !== expected || realpathSync9(expected) !== join12(realpathSync9(directory), file)) {
     throw new Error("Analysis identity differs from its request or checkout");
   }
-  const events = readFileSync10(expected, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
+  const events = readFileSync11(expected, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
   const completion = events.pop();
   events.reverse();
   const init = events.find((event) => initSchema.safeParse(event).success);
