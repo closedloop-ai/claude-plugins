@@ -1,5 +1,5 @@
 import { accessSync, chmodSync, constants, mkdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export interface ClaudeEvalIsolation {
@@ -17,6 +17,24 @@ export interface EvalMcpGrant {
 
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\"'\"'`)}'`;
+}
+
+function readablePathDirectory(path: string): boolean {
+  try {
+    if (!statSync(path).isDirectory()) return false;
+    accessSync(path, constants.R_OK | constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Keep the inherited directories Claude can inspect before enabling Bash. */
+export function claudeEvalSearchPath(path: string | undefined, canInspect = readablePathDirectory): string {
+  // Empty and relative entries would depend on the sandbox's working directory.
+  const directories = (path ?? "").split(delimiter).filter((entry) => isAbsolute(entry) && canInspect(entry));
+  if (!directories.length) throw new Error("eval-claude-path-no-readable-directories");
+  return directories.join(delimiter);
 }
 
 /**

@@ -119,7 +119,7 @@ export function collectClaudeEval(raw: unknown, expectedCases: string[], expecte
   model?: string; runs?: number;
   /** Every plugin the suite must load, vibe's dependencies included; defaults to vibe and closedloop-core. */
   plugins?: readonly ExpectedEvalPlugin[];
-}): EvalSuiteResult {
+}, onUnclassifiedRunError?: (detail: string) => void): EvalSuiteResult {
   const root = object(raw, "eval-claude-json-invalid");
   const failure = claudeNativeFailure(root.schemaVersion, root.partial, root.partialReason);
   if (failure) throw new Error(failure);
@@ -158,7 +158,7 @@ export function collectClaudeEval(raw: unknown, expectedCases: string[], expecte
       const run = object(value, "eval-claude-run-invalid");
       const turnLimit = claudeRunHitTurnLimit(run, item.maxTurns);
       if (!turnLimit) {
-        const incomplete = claudeRunIncomplete(run, item.name);
+        const incomplete = claudeRunIncomplete(run, item.name, onUnclassifiedRunError);
         if (incomplete) throw new Error(incomplete);
       }
       agentCostUsd += finite(run.costUsd, "eval-claude-agent-cost-invalid");

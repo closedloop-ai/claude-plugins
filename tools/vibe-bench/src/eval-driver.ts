@@ -9,7 +9,8 @@ import { comparisonVerdicts, nextComparisonIds } from "../../../plugins/vibe/eva
 import type { ComparisonWave } from "../../../plugins/vibe/evals/codex/arm-comparison.mjs";
 import { buildLocalEvalReport, codexCaseId, collectClaudeEval, collectCodexEval,
   finalizeLocalEval, stableEvalFailureReason } from "./eval-collector.ts";
-import { claudeRunHitTurnLimit, isClaudeNativeFailure, retainedClaudeFailureEvidenceLine } from "./eval-nightly-diagnostics.ts";
+import { claudeRunHitTurnLimit, claudeUnclassifiedFailureLine,
+  isClaudeNativeFailure, retainedClaudeFailureEvidenceLine } from "./eval-nightly-diagnostics.ts";
 import type { EvalRuntimeRecord, EvalSuiteResult, ExpectedEvalPlugin,
   LocalEvalResult } from "./eval-collector.ts";
 import { EVAL_POLICY, requireDeveloperMachine } from "./eval-policy.ts";
@@ -33,7 +34,7 @@ import { runOwnedProcess } from "./owned-process.ts";
 import { mergeEvalSuiteResults, statefulInfrastructureInvalidReason,
   SystemUpgradeResumeRunner } from "./upgrade-resume-eval.ts";
 import type { UpgradeResumeRunner } from "./upgrade-resume-eval.ts";
-import { createClaudeEvalIsolation } from "./eval-claude-isolation.ts";
+import { claudeEvalSearchPath, createClaudeEvalIsolation } from "./eval-claude-isolation.ts";
 import { privateReplyDestination, privateReplyProblem, writePrivateReply } from "./private-artifact.ts";
 import { splitCodexArms } from "./eval-codex-arms.ts";
 import type { CodexArm, CodexArmRun } from "./eval-codex-arms.ts";
@@ -64,6 +65,8 @@ export interface LocalEvalOptions {
   checkpointRoot?: string;
   /** Told what became of the Claude process's kept sandboxes, also when the run then throws. */
   onClaudeKeptFolders?: (kept: ClaudeKeptFolders) => void;
+  /** Observe the temp directory before cleanup can change its access mode. */
+  onClaudeTempBeforeCleanup?: (stat: Stats | undefined) => void;
   /** Log the retained pair for a rejected native result before the nightly can fail. */
   onClaudeFailureEvidence?: (line: string) => void;
 }
@@ -78,7 +81,8 @@ export interface EvalCommands {
     deadline: number;
     signal?: AbortSignal;
     env?: NodeJS.ProcessEnv;
-  }): Promise<{ status: number; stdout: string; stderr: string }>;
+  }): Promise<{ status: number; stdout: string; stderr: string;
+    exitCode?: number | null; signal?: NodeJS.Signals | null }>;
 }
 
 /** Give model and grader processes only the documented local-runtime environment. */
@@ -116,7 +120,7 @@ class SystemEvalCommands implements EvalCommands {
       const result = await runOwnedProcess(command, args, { cwd, deadline: options.deadline,
         signal: abort.signal, maxBuffer: 16 * 1024 * 1024,
         env: evalModelProcessEnv({ ...process.env, ...options.env }) });
-      return { status: result.exitCode ?? 128, stdout: result.stdout, stderr: result.stderr };
+      return { status: result.exitCode ?? 128, ...result };
     } finally {
       options.signal?.removeEventListener("abort", onAbort);
       process.removeListener("SIGINT", onSignal);
@@ -586,14 +590,15 @@ export function stageFocusedClaudeEvalCases(vibeDir: string, selectedCases: stri
 
 const CLAUDE_PROVIDER_PLAN_CASE = "pm-ticket-plan-local-path-refused";
 
-/** Stage the ClosedLoop-only plan case separately so existing generic fixtures keep their plugin. */
+/** Stage Claude cases in the same plugin edition as Codex, including the generic opt-in. */
 export function stageClaudeEvalSuites(snapshot: PluginSnapshot, selectedCases: string[], runRoot: string) {
-  const providerCases: string[] = snapshot.builtDir ? splitCodexArms(snapshot.vibeDir, selectedCases).provider
-    .filter((id) => id === CLAUDE_PROVIDER_PLAN_CASE) : [];
-  const regularCases = selectedCases.filter((id) => !providerCases.includes(id));
-  const suites = regularCases.length ? [{ vibeDir: snapshot.vibeDir, ids: regularCases, root: runRoot }] : [];
+  // Before the editions split, the sole plugins/vibe tree was the released plugin.
+  const { provider: providerCases, generic: genericCases } = snapshot.builtDir
+    ? splitCodexArms(snapshot.vibeDir, selectedCases)
+    : { provider: [], generic: selectedCases };
+  const suites = genericCases.length ? [{ vibeDir: snapshot.vibeDir, ids: genericCases, root: runRoot }] : [];
   if (providerCases.length) {
-    const root = regularCases.length ? join(runRoot, "claude-provider") : runRoot;
+    const root = genericCases.length ? join(runRoot, "claude-provider") : runRoot;
     const pluginsRoot = join(root, "provider-snapshot", "plugins");
     const closure = evalPluginClosure(dirname(snapshot.vibeDir), "vibe", basename(snapshot.builtDir!));
     for (const plugin of closure) cpSync(plugin.path, join(pluginsRoot, plugin.name), { recursive: true });
@@ -661,8 +666,6 @@ export async function runLocalEvals(options: LocalEvalOptions,
     ? await version(commands, options.claudeExecutable, options.runRoot, "claude", deadline, options.signal) : null;
   const claudeVersion = claudeVersionFull?.match(/\d+\.\d+\.\d+/)?.[0] ?? null;
   if (runtimes.includes("claude") && !claudeVersion) throw new Error("eval-claude-version-invalid");
-  const isolatedClaude = runtimes.includes("claude")
-    ? createClaudeEvalIsolation(options.runRoot, options.claudeExecutable, []) : null;
   const codexVersion = runtimes.includes("codex")
     ? await version(commands, options.codexExecutable, options.runRoot, "codex", deadline, options.signal) : null;
   const claudeTemp = join(options.runRoot, "claude-temp");
@@ -717,18 +720,20 @@ export async function runLocalEvals(options: LocalEvalOptions,
   options.signal?.addEventListener("abort", forwardAbort, { once: true });
   if (options.signal?.aborted) siblings.abort();
   function collectClaudeGroup(group: typeof claudeGroups[number], cliVersion: string): EvalRuntimeRecord {
-    const process = group.process!;
-    writeProcessLog(join(group.root, "claude-process.log"), process);
-    const proven = provenClaudeKeptRoots(process.stderr, claudeSandboxFloorMs, sandboxOwnerUid);
+    const child = group.process!;
+    writeProcessLog(join(group.root, "claude-process.log"), child);
+    const proven = provenClaudeKeptRoots(child.stderr, claudeSandboxFloorMs, sandboxOwnerUid);
     const expected = {
       version: vibeVersion, coreVersion, cliVersion,
       vibePath: group.vibeDir, corePath: snapshot.coreDir,
       model: EVAL_POLICY.claudeModel, runs: 1, plugins: group.plugins,
     };
     let native: unknown;
-    const nativeRecord = record("claude", process.status, () => {
+    const nativeRecord = record("claude", child.status, () => {
       native = json(group.jsonFile);
-      return collectClaudeEval(native, group.ids, expected);
+      return collectClaudeEval(native, group.ids, expected, (detail) => {
+        process.stderr.write(`${claudeUnclassifiedFailureLine(child, detail)}\n`);
+      });
     });
     if (nativeRecord.invalidReason || !nativeRecord.result) {
       const line = isClaudeNativeFailure(nativeRecord.invalidReason ?? "") &&
@@ -750,7 +755,7 @@ export async function runLocalEvals(options: LocalEvalOptions,
       const semantic = collectClaudeEval(overridden.raw, group.ids, expected);
       return failPrivateReplyCases(deterministicClaudeRecord(nativeRecord, semantic, overridden), rejectedReplies);
     } catch (error) {
-      return { runtime: "claude", exitCode: process.status, result: null,
+      return { runtime: "claude", exitCode: child.status, result: null,
         invalidReason: stableEvalFailureReason(error, "claude") };
     }
   }
@@ -792,12 +797,18 @@ export async function runLocalEvals(options: LocalEvalOptions,
     ordinaryRecords.push(mergeOrdinaryRecords(runtime, records, partition.ordinary));
   }
 
+  let claudeLaunch: { executable: string; path: string } | undefined;
   try {
     const launches = [
       claudeVersion ? runGroups("claude", claudeVersion, claudeGroups, async (group) => {
-        group.process = await commands.run(isolatedClaude!.executable, group.args, options.runRoot,
+        if (!claudeLaunch) {
+          const path = claudeEvalSearchPath(process.env.PATH);
+          const { executable } = createClaudeEvalIsolation(options.runRoot, options.claudeExecutable, [], path);
+          claudeLaunch = { executable, path };
+        }
+        group.process = await commands.run(claudeLaunch.executable, group.args, options.runRoot,
           { deadline, signal: siblings.signal,
-            env: { TMPDIR: claudeTemp, TMP: claudeTemp, TEMP: claudeTemp } });
+            env: { PATH: claudeLaunch.path, TMPDIR: claudeTemp, TMP: claudeTemp, TEMP: claudeTemp } });
         return collectClaudeGroup(group, claudeVersion);
       }) : Promise.resolve(),
       codexVersion ? runGroups("codex", codexVersion, codexGroups, async (group) => {
@@ -828,13 +839,20 @@ export async function runLocalEvals(options: LocalEvalOptions,
     // parent independently removes it so an interrupt cannot retain a credential file.
     for (const group of codexGroups) rmSync(join(group.output, "home/auth.json"), { force: true });
     const claudeErrors = claudeGroups.map((group) => group.process?.stderr ?? "").join("\n");
+    options.onClaudeTempBeforeCleanup?.(lstatSync(claudeTemp, { throwIfNoEntry: false }));
     if (checkpointWriteFailed) {
       const remaining = provenClaudeKeptRoots(claudeErrors, claudeSandboxFloorMs, sandboxOwnerUid);
       claudeKeptFolders = { reported: remaining.length, removed: 0, remaining };
     } else {
-      rmSync(claudeTemp, { recursive: true, force: true });
-      // Only folders this run's own process reported and this run can prove.
+      // Linux may put kept sandboxes under TMPDIR. Restore and remove the proven
+      // sandboxes first, while their ownership and paths can still be checked.
       claudeKeptFolders = removeClaudeKeptRoots(claudeErrors, claudeSandboxFloorMs, sandboxOwnerUid);
+      // The run-owned temp tree may also contain sealed directories that Claude
+      // did not report. Restore directory access without following symlinks.
+      if (lstatSync(claudeTemp, { throwIfNoEntry: false })?.isDirectory()) {
+        restoreOwnerAccess(claudeTemp, realpathSync(claudeTemp));
+      }
+      rmSync(claudeTemp, { recursive: true, force: true });
     }
     options.onClaudeKeptFolders?.(claudeKeptFolders);
   }
