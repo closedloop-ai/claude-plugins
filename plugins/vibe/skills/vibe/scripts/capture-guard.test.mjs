@@ -576,6 +576,7 @@ test("ISS-16244 F-4 reports completed main baselines and warns only about possib
   const legacy = capture(r, { ref: "origin/main" });
   assert.equal(status().mainBaseline.id, legacy.id);
   assert.deepEqual(status().mainBaselines?.map(({ id, runtime }) => [id, runtime]), [[legacy.id, "unknown"]]);
+  advised(begin(r, { ref: "origin/main", runtime: "web" }), /Runtime unknown/);
   // Model a separate session whose whole capture history has runtime labels.
   const labeled = repository();
   t.after(() => rmSync(labeled.root, { recursive: true, force: true }));

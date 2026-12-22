@@ -111,7 +111,7 @@ def test_ac2_no_main_merge_rebaseline_wording_is_left() -> None:
 def test_ac3_ac4_the_fleet_slot_declares_captures_to_the_guard() -> None:
     machines = flat(section(FLEET.read_text(), "## Machines and CPU"))
     assert ("passes `--capture <spec.json>` (`ticket`, `ref`, `pages`, `states`,"
-            " optional `override`) after the worktree path") in machines
+            " optional `runtime`, `override`) after the worktree path") in machines
     assert ("warns and records repeat baselines and budget findings, then the capture continues."
             " An unresolvable ref exits 79.") in machines
     assert "the check warns, records and the build continues" in machines

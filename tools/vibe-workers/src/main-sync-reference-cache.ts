@@ -1,12 +1,12 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { InputReference } from "./main-sync-input-references.js";
 
 const ENTRY_BYTES = 2_048;
 const SLOT_DIGITS = 4;
 const AUTH_BYTES = 32;
-const KEY_NAME = "vibe-input-references.key";
+const KEY_NAME = "vibe-input-references-v2.key";
 const SCHEMA = "refs-v1";
 
 type PortableReference = Extract<InputReference, { kind: "path" }>;
@@ -24,63 +24,89 @@ function readBounded(file: string, limit: number): Buffer | undefined {
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
-function cacheKey(common: string) {
+function discard(file: string) {
+  try { unlinkSync(file); } catch { /* Cleanup is best effort. */ }
+}
+
+/** Only files owned by a dead scanner are eligible for cleanup. */
+function clearAbandonedStaging(directory: string) {
+  for (const name of readdirSync(directory)) {
+    const owner = /^(\d+)-[a-f0-9]{24}$/.exec(name)?.[1];
+    if (!owner) continue;
+    try { process.kill(Number(owner), 0); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") discard(join(directory, name)); }
+  }
+}
+
+function cacheKey(common: string, staging: string) {
   const file = join(common, KEY_NAME);
-  try { writeFileSync(file, randomBytes(AUTH_BYTES), { flag: "wx", mode: 0o600 }); }
-  catch { /* Another scanner may already have created the key. */ }
+  const existing = readBounded(file, AUTH_BYTES);
+  if (existing?.length === AUTH_BYTES) return existing;
+  try {
+    writeFileSync(staging, randomBytes(AUTH_BYTES), { flag: "wx", mode: 0o600 });
+    linkSync(staging, file);
+  } catch { /* Another scanner may already have published a complete key. */ }
+  finally { discard(staging); }
   const key = readBounded(file, AUTH_BYTES);
   return key?.length === AUTH_BYTES ? key : undefined;
 }
 
 /**
- * Fixed slots cap the number and size of records, even across versions and stopped scans.
- * Writers never wait for a slot. A stopped writer can leave one bounded staging file in its slot.
+ * Two candidate slots share the same fixed table. Each writer stages one bounded
+ * record at a time and publishes it by rename without locking either slot.
  * The key lives outside the entry directory so editing an entry alone cannot forge extraction output.
  */
 export function openReferenceCache(common: string, scannerVersion: string) {
   const directory = join(common, "vibe-input-references");
+  const stagingDirectory = join(common, "vibe-input-references.pending");
   try {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    if (realpathSync(directory) !== directory) return;
+    mkdirSync(stagingDirectory, { recursive: true, mode: 0o700 });
+    if (realpathSync(directory) !== directory || realpathSync(stagingDirectory) !== stagingDirectory) return;
+    clearAbandonedStaging(stagingDirectory);
   } catch { return; }
-  const key = cacheKey(common);
+  const staging = join(stagingDirectory, `${process.pid}-${randomBytes(12).toString("hex")}`);
+  const key = cacheKey(common, staging);
   if (!key) return;
   const signature = (data: Buffer) => createHmac("sha256", key).update(data).digest();
   const identify = (blob: string, path: string) => {
     const id = createHash("sha256").update(JSON.stringify([SCHEMA, scannerVersion, blob, path])).digest("hex");
-    return { id, file: join(directory, id.slice(0, SLOT_DIGITS)) };
+    const names = [id.slice(0, SLOT_DIGITS), id.slice(SLOT_DIGITS, SLOT_DIGITS * 2)];
+    return { id, slots: [...new Set(names)].map(name => join(directory, name)) };
+  };
+  const readRecord = (file: string): { id: string; references: PortableReference[] } | undefined => {
+    const record = readBounded(file, ENTRY_BYTES);
+    if (!record || record.length <= AUTH_BYTES) return;
+    const data = record.subarray(AUTH_BYTES);
+    if (!timingSafeEqual(record.subarray(0, AUTH_BYTES), signature(data))) return;
+    try {
+      const [id, references] = JSON.parse(data.toString("utf8"));
+      if (typeof id === "string" && Array.isArray(references)) return { id, references };
+    } catch { /* Older or unreadable data is a miss. */ }
   };
   return {
     read(blob: string, path: string): PortableReference[] | undefined {
-      const { id, file } = identify(blob, path);
-      const record = readBounded(file, ENTRY_BYTES);
-      if (!record || record.length <= AUTH_BYTES) return;
-      const data = record.subarray(AUTH_BYTES);
-      if (!timingSafeEqual(record.subarray(0, AUTH_BYTES), signature(data))) return;
-      try {
-        const [saved, references] = JSON.parse(data.toString("utf8"));
-        if (saved === id && Array.isArray(references)) return references;
-      } catch { /* Older or unreadable data is a miss. */ }
+      const { id, slots } = identify(blob, path);
+      for (const slot of slots) {
+        const record = readRecord(slot);
+        if (record?.id === id) return record.references;
+      }
     },
     write(blob: string, path: string, references: PortableReference[]) {
-      const { id, file } = identify(blob, path);
+      const { id, slots } = identify(blob, path);
       const data = Buffer.from(JSON.stringify([id, references]));
       if (data.length + AUTH_BYTES > ENTRY_BYTES) return;
-      const staging = file + ".pending";
-      let fd: number | undefined;
-      let renamed = false;
+      const entries = slots.map(readRecord);
+      if (entries.some(entry => entry?.id === id)) return;
+      // A free alternate keeps a colliding primary resident. If full, replace the alternate.
+      const slot = slots[entries.findIndex(entry => !entry)] ?? slots.at(-1);
+      if (!slot) return;
       try {
-        fd = openSync(staging, "wx", 0o600);
-        writeFileSync(fd, Buffer.concat([signature(data), data]));
-        renameSync(staging, file);
-        renamed = true;
-      } catch { /* A busy slot or unusable cache leaves source scanning available. */ }
-      finally {
-        if (fd !== undefined) {
-          closeSync(fd);
-          if (!renamed) try { unlinkSync(staging); } catch { /* Cleanup is best effort. */ }
-        }
-      }
+        writeFileSync(staging, Buffer.concat([signature(data), data]), { flag: "wx", mode: 0o600 });
+        renameSync(staging, slot);
+        discard(slot + ".pending");
+      } catch { /* An unusable cache leaves source scanning available. */ }
+      finally { discard(staging); }
     },
   };
 }

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { committedInputReferences, referenceMatches, type ReferenceScanStats } from "./main-sync-input-references.js";
+import { openReferenceCache } from "./main-sync-reference-cache.js";
 
 const fixtures: string[] = [];
 afterEach(() => { for (const root of fixtures.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -67,4 +68,36 @@ it("ISS-16247 rechecks a collector when its nearest package changes", () => {
   git("add", "app/package.json");
   git("commit", "-qm", "add collector package");
   expect(scan(root, []).hits).toBe(1);
+});
+
+it("ISS-16247 rescans import.meta in a linked worktree", () => {
+  const { root, dir, git } = checkout({
+    ".gitignore": "private/\n",
+    "usage.ts": "import { readFileSync } from 'node:fs'; readFileSync(new URL('./private/new.json', import.meta.url));",
+  });
+  expect(scan(root, ["private/old.json"])).toEqual({ matched: false, hits: 0, modules: 1 });
+  const linked = join(dir, "linked");
+  git("worktree", "add", "--detach", linked);
+  mkdirSync(join(linked, "private"));
+  writeFileSync(join(linked, "private/new.json"), "{}");
+  expect(scan(linked, ["private/new.json"])).toEqual({ matched: true, hits: 0, modules: 1 });
+});
+
+it("ISS-16247 keeps colliding entries and recovers from interrupted legacy writes", () => {
+  const { root, cache } = checkout({ "a.ts": "export {};" });
+  const common = join(root, ".git");
+  mkdirSync(cache);
+  // These fixture identities share primary slot 34c5 and have different alternates.
+  writeFileSync(join(cache, "34c5.pending"), "interrupted");
+  writeFileSync(join(common, "vibe-input-references.key"), "short");
+  const records = openReferenceCache(common, "test");
+  expect(records).toBeDefined();
+  if (!records) throw new Error("cache unavailable");
+  const pathRecord = (value: string) => [{ kind: "path" as const, base: "runtime" as const, value,
+    possibleOnly: false, unknownPrefix: false, uncertainTerms: [] }];
+  records.write("99", "a.ts", pathRecord("./one"));
+  records.write("188", "a.ts", pathRecord("./two"));
+  expect(readdirSync(cache).sort()).toEqual(["34c5", "d2dc"]);
+  expect(records.read("99", "a.ts")).toEqual(pathRecord("./one"));
+  expect(records.read("188", "a.ts")).toEqual(pathRecord("./two"));
 });
