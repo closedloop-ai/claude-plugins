@@ -122,7 +122,7 @@ and the check results.
    `node ../skills/vibe/scripts/env-ctl.mjs pr --worktree <wt> --branch <branch> --commit <pushed-sha> --title "<title>" --body-file <file>`.
    `<file>` is the one body file the gate checked (handoff's, or
    `pr-body-<session slug>.md` written once in the session's private git
-   directory); `env-ctl pr` refuses a copy. Rerun the gate after any edit. Read the file back right before the publication
+   directory). Rerun the gate after any edit. Read the file back right before the publication
    command and confirm it names this session's summary.
    Rerun step 3 with `--body <file> --runs "<gitdir>/vibe-pr-evidence.json" --commit <pushed commit>`:
    `blocking.prBody` or `blocking.prEvidence` false creates nothing

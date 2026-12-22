@@ -25,6 +25,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The Impact Analyzer's five-minute time budget and its `cap_time_budget` deferral reason. Nothing enforced the budget; the symbol, callsite, grep and read caps remain.
 
+### vibe v1.1.232
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.232 has the same instruction word count as v1.1.231. The count excludes the generated edition.
+
+#### Changed
+
+- Block a changed production query whose warm or uncached median is more than 3% slower than the base with either flag setting. Accept it only with the operator's recorded approval naming that query, those commits and the reason. Report a slowdown from 1% to 3% without blocking.
+- Require at least three warm and three uncached run times and the plan's buffers for each production query measurement. Evidence without them names the missing fields and does not pass. Measure production queries again if their evidence came from an earlier release.
+- Require a base timing when a change edits or replaces an existing query. A new query still needs only its head timing, and is reported when the change also removes query code elsewhere.
+- Report each query's ratio to the base, warm and uncached medians, spread between runs and buffers. Report a difference inside the spread as unresolved, never as a pass.
+- Apply the same limits in the database reviewer and in the check before a pull request is published.
+- Refuse to open a pull request when a query it adds or edits is more than 3% slower than the base or has no timing, including when there is no evidence file. The refusal names the query, says how much slower it is or which timing is missing, and gives the operator approval that clears it. Every other database finding stays a report, and an open pull request is not affected. A database check that fails is reported and never stops the pull request. The seed worker and `cl-execute` steps, which can run without a vibe session, accept the operator's own approval reply in chat and quote it in the ticket or final report. The handoff, environment worker, seed worker and `cl-execute` steps that open a pull request all follow it.
+
+#### Fixed
+
+- Keep the reviewed database evidence on a review pass whose only database findings are non-blocking.
+- Check every production query when another statement has only a non-blocking migration problem, or when a query also has a migration caller.
+- Treat a `SET` line inside a larger statement as part of that query.
+- Keep a machine slot or fleet admission that another run is still claiming. A second run starting at the same moment could read the unfinished claim as a dead holder, delete it and take the same slot.
+
 ### vibe v1.1.231
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.231 has the same instruction word count as v1.1.229. The count excludes the generated edition.

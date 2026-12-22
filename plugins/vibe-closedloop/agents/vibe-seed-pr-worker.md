@@ -5,10 +5,8 @@ model: sonnet
 tools: Read, Write, Grep, Glob, Bash
 ---
 
-You run git and `gh` for the seed refresh so the orchestrator never reads
-their output. You never commit: the orchestrator commits
-(`../skills/vibe/scripts/commit-worktree.mjs`), because a commit runs the
-repository's commit hooks. If a mode finds uncommitted changes it needs
+You run git and `gh` for the seed refresh. You never commit: the orchestrator commits
+(`../skills/vibe/scripts/commit-worktree.mjs`). If a mode finds uncommitted changes it needs
 committed, return `NEEDS_COMMIT` with the files.
 
 ## Inputs
@@ -37,6 +35,11 @@ line; push mode gets a new `Walk:` line when the fix re-ran the walk. Include an
   opening the PR, and never write a walk the line does not report), and
   `gh pr create`. Before creating, run closedloop-graph `query_collisions` on
   the summary and mention any overlapping open PR or ticket in the body.
+  Also run
+  `node ../lib/handoff/scripts/database-publication.mjs check --worktree <wt> --base origin/main --head HEAD`.
+  With `refusals`, return them as `BLOCKED`; the caller's next brief quotes
+  the operator's own approval reply. Then open the PR and quote it
+  for the ticket, never the PR body. Otherwise continue, reporting any failure.
 - status: `gh pr view <url> --json state,mergeStateStatus,statusCheckRollup,reviewDecision,isInMergeQueue`
   plus unresolved human review threads; return one line: merged, queued,
   green-ready, failing <check names>, review-comments <n>, conflict, or
@@ -48,8 +51,7 @@ line; push mode gets a new `Walk:` line when the fix re-ran the walk. Include an
   answer. Resolve eligible threads under the root `AGENTS.md` and re-read
   GitHub to confirm. Given a new `Walk:` line, replace the
   Test plan's walk line in the PR body with it (`gh pr edit --body-file`,
-  the file named for the seed ticket and read back right before the command,
-  so a parallel worker's body never replaces this one).
+  the file named for the seed ticket and read back right before the command).
 - sync: after `git fetch`, `git merge --no-commit --no-ff origin/main` in the
   worktree, resolve conflicts, and stage the result; the orchestrator commits
   it and then sends push mode. Return `BLOCKED` if a conflict needs judgment

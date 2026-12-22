@@ -87,3 +87,13 @@ test("ISS-15839 source drift, unavailable database evidence and stale member own
   claimReviewMember(worktree, pass.file, "custom-review", "new-owner", "register", {}, dependencies);
   assert.match(warnings.join("\n"), /uncommitted changes[\s\S]*cost evidence missing[\s\S]*outside the recorded review team[\s\S]*source differs[\s\S]*No matching launcher owner/);
 });
+
+test("a review pass keeps its database evidence only when every finding is non-blocking", t => {
+  const evidenceFor = advisories => {
+    const { input } = fixture(t);
+    return beginReviewPass(input, { warn: () => {}, check: () => ({ changes: [{ file: "src/read.ts" }],
+      problems: ["account-read: 2% slower"], advisories, reviewFinding: "current-evidence" }) }).databaseEvidence;
+  };
+  assert.equal(evidenceFor(["account-read: 2% slower"]), "current-evidence");
+  assert.equal(evidenceFor(undefined), null);
+});

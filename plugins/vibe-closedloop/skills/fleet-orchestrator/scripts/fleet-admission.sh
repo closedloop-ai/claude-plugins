@@ -29,7 +29,10 @@ trap 'stop_child 129' HUP
 trap 'stop_child 130' INT
 trap 'stop_child 143' TERM
 for lock in "${locks[@]}"; do
-  if [ -f "$lock/pid" ] && ! kill -0 "$(cat "$lock/pid")" 2>/dev/null; then rm -rf "$lock"; fi
+  # A pid file is empty until its owner writes it, so only a recorded pid can prove that owner dead.
+  holder=
+  IFS= read -r holder 2>/dev/null <"$lock/pid" || true
+  if [[ "$holder" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$holder" 2>/dev/null; then rm -rf "$lock"; fi
   if ! mkdir "$lock" 2>/dev/null; then
     case "$lock" in
       */full-corpus.lock) echo "fleet admission: another full-corpus pass is queued or running" >&2 ;;
