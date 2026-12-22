@@ -129,7 +129,7 @@ export function runFleetMainSync(raw: unknown, { fleetDir, owner, proofWorktree 
     const report = join(temporary, "report");
     const fd = openSync(report, "wx", 0o600);
     try {
-      const tier = fleetSlotFor({ commands: recipe.commands.map(command => command.argv) });
+      const tier = fleetSlotFor({ worktree: value.place.root, commands: recipe.commands.map(command => command.argv) });
       const execution = spawnSync("bash", [fleet, fleetDir, "remote", "slot", tier, owner, proofWorktree,
         "--shipped-plugin-script", "fleet-orchestrator/scripts/exact-tree-check.mjs", "main-sync", "--request-base64", request],
       { cwd: value.place.root, stdio: ["ignore", fd, "inherit"], timeout: validationEnvelopeMs(storedRecipe(identity, recipe)) });

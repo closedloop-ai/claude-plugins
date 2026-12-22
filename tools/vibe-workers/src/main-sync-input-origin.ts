@@ -23,7 +23,7 @@ type SourceIdentity = ReturnType<typeof trackedInputs>;
 const identitySchema = z.object({ headSha: commitSchema, treeSha: commitSchema, inputSha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 const measureRequest = z.object({ source: identitySchema, producers: z.array(z.string().min(1).max(128)).max(16) }).strict();
 const stepSeconds = z.number().finite().nonnegative();
-const captureTimingSchema = z.object({ worktree: stepSeconds, bootstrap: stepSeconds,
+const captureTimingSchema = z.object({ worktree: stepSeconds.optional(), bootstrap: stepSeconds.optional(),
   producers: z.array(z.object({ id: z.string().max(128), seconds: stepSeconds }).strict()).max(16) }).strict();
 const measurementSchema = measureRequest.extend({ timing: captureTimingSchema.optional(), rows: z.array(z.object({ id: z.string(),
   expected: z.array(originFileSchema).min(1).max(10000),
@@ -48,7 +48,7 @@ export function pristineInputReport(root: string, raw: unknown, execute: Produce
 function measurePristine(root: string, before: SourceIdentity, producers: InputProducer[], run: ProducerRun): Measured {
   const started = performance.now();
   const secondsSince = (start: number) => Math.round(performance.now() - start) / 1000;
-  const timing: z.infer<typeof captureTimingSchema> = { worktree: 0, bootstrap: 0, producers: [] };
+  const timing: z.infer<typeof captureTimingSchema> = { producers: [] };
   const needsCold = producers.some(producer => producer.argv || producer.package);
   const cold = needsCold ? realpathSync(mkdtempSync(join(tmpdir(), "vibe-input-origin-"))) : undefined;
   let registered = false;
