@@ -287,10 +287,13 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
     advise({ code: CLOUD_PORT_RANGE_UNAVAILABLE, found: `isolated control port pairs unavailable. ${refusedControl.map(({ name }) => name).join(", ")}: ${detail}`,
       suggest: `run in the remote heavy slot (${HEAVY_SLOT}); the cloud lane still runs and fails if the host cannot bind the pair` });
   }
+  const absent = () => exact ? `capability proof expired at ${localTime(expiresAt)}`
+    : bound ? "the recorded capability proof is for different tooling. Match the tooling commit and ref"
+    : missingProof(home, { environmentId, currentAccount, pin, now });
   const desktopMutation = lanes.find(lane => lane.desktopMutation);
   if (desktopMutation && proof?.checks?.display !== true) {
-    const detail = proof ? capabilityRefusal("display", failures) : "no current display proof for the pinned account, environment and tooling";
-    throw new Error(`CLOUD_E2E_UNAVAILABLE: Desktop mutation lane ${desktopMutation.name} needs the displayless Electron capability: ${detail}. Run the cloud-capabilities lane with the pinned tooling.`);
+    const detail = proof ? capabilityRefusal("display", failures) : absent() || "no current display proof for the pinned account, environment and tooling";
+    throw new Error(`CLOUD_E2E_UNAVAILABLE: Desktop mutation lane ${desktopMutation.name} needs the displayless Electron capability: ${detail}. ${probeRecovery(tool)}.`);
   }
   const noDetails = new Set();
   const problems = affected.flatMap(({ name, capabilities }) => {
@@ -310,11 +313,10 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
   }
   if (problems.length && !proof) {
     if (exact) {
-      advise({ code: CLOUD_LANES_UNAVAILABLE, found: `${problems.join("; ")}: capability proof expired at ${localTime(expiresAt)}`,
+      advise({ code: CLOUD_LANES_UNAVAILABLE, found: `${problems.join("; ")}: ${absent()}`,
         suggest: `rerun the cloud-capabilities lane. ${probeRecovery(tool)}` });
     } else {
-      const detail = bound ? "the recorded capability proof is for different tooling. Match the tooling commit and ref" :
-        missingProof(home, { environmentId, currentAccount, pin, now });
+      const detail = absent();
       const reason = detail ? `: ${detail}` : " have no current exact environment, account and tooling proof";
       advise({ code: CLOUD_LANES_UNAVAILABLE, found: `${problems.join("; ")}${reason}`,
         suggest: `${probeRecovery(tool)}, or run in the remote heavy slot (${HEAVY_SLOT})` });

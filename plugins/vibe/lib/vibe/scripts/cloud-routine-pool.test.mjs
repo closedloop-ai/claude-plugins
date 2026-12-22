@@ -883,9 +883,10 @@ test("ISS-16226 criterion 42: old reservations whose runs are proved finished cl
   writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
   const logs = Object.fromEntries([1, 2, 3, 4].map(n => [`routine-1-session-${n - 1}`, `launch-${n}`]));
   const { remote, reads } = timedReads(t, f, 6_000, { logs });
+  const finished = runs.slice(0, 4);
   const first = await f.start("first", { remote });
-  assert.deepEqual(reads, ["routine-1", ...runs.slice(0, 4).map(run => run.session_id)]);
-  assert.deepEqual(held.map(active => active().poolTerminal.runId), runs.slice(0, 4).map(run => run.id));
+  assert.deepEqual(reads, ["routine-1", ...finished.map(run => run.session_id)]);
+  assert.deepEqual(held.map(active => active().poolTerminal.runId), finished.map(run => run.id));
   await routines.markRun(f.home, first.runId, "completed", 1000, first.routineId);
   await f.start("later", { remote });
   assert.equal(reads.length, 5);

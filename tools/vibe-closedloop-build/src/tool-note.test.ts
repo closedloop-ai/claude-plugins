@@ -98,7 +98,8 @@ describe("the pull request comment note", () => {
       bash("gh -R closedloop-ai/app pr view 5 -c"),
       bash("gh pr view 5 --json comments", JSON.stringify({ comments: [{ url: "https://github.com/closedloop-ai/app/pull/5#issuecomment-1" }] })),
       bash(`gh api --paginate ${api}/comments --jq '.[].body' | head -50`), bash(`gh api ${api}/reviews`), bash(`gh api /${api}/reviews/77/comments`),
-      bash("gh api repos/closedloop-ai/app/issues/5/comments"), bash(`gh api -X GET ${api}/comments -f per_page=100`),
+      bash("gh api repos/closedloop-ai/app/issues/5/comments", '[{"html_url":"https://github.com/closedloop-ai/app/pull/5#issuecomment-1","body":"see https://github.com/closedloop-ai/app/issues/9#issuecomment-2"}]'),
+      bash(`gh api -X GET ${api}/comments -f per_page=100`),
       bash(`gh api graphql -f query='${query}' ${variables}`),
       bash(`gh api graphql -f query='{ repository(owner: "closedloop-ai", name: "app") { pullRequest(number: 5) { comments(first: 9) { nodes { body } } } } }'`),
       bash(`gh api graphql -F query=@threads.graphql ${variables}`, JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } })),
@@ -112,6 +113,7 @@ describe("the pull request comment note", () => {
       bash(`gh api ${api}/comments/9/replies -f body=done`), bash(`gh api --method POST ${api}/reviews --input review.json`), bash(`gh api ${api}/files`),
       bash("gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: \"x\"}) { thread { id } } }'"),
       bash("gh api repos/closedloop-ai/app/issues/5/comments", '[{"html_url":"https://github.com/closedloop-ai/app/issues/5#issuecomment-1"}]'),
+      bash("gh api repos/closedloop-ai/app/issues/5/comments --jq '.[].body'"),
       mcp("mcp__github__add_issue_comment", { issue_number: 5 }), mcp("mcp__github__pull_request_read", { method: "get_files", pullNumber: 5 }),
     ]) expect(context(event), JSON.stringify(event)).toBeNull();
   });

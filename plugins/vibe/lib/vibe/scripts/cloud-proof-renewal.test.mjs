@@ -6,7 +6,7 @@ import { git, makeCheckout, makeHome } from "../../../skills/vibe/scripts/test-f
 import { renewToolProof, toolCheckout } from "./cloud-proof-renewal.mjs";
 import { NO_EXECUTOR, recordEnvironmentPin } from "./cloud-routines.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
-import { confirmCloudEnvironment, recordCloudRepository, requireCloudRepository, TOOL_REPO } from "./cloud-validation-environment.mjs";
+import { admitCloudEnvironment, confirmCloudEnvironment, recordCloudRepository, requireCloudRepository, TOOL_REPO } from "./cloud-validation-environment.mjs";
 import { git as workerGit, validateCommit, validationLanes } from "./cloud-worker.mjs";
 
 const HOUR = 60 * 60_000;
@@ -60,6 +60,18 @@ test("ISS-16226 criterion 34: a proof refusal names its case, the expiry time an
     { repository, provenance: { remote: "true", commit: tool.commit, gitTree: "b".repeat(40) } },
     { ...pin, environment: { id: environmentId }, commit: tool.commit, sessionId: "checkout", status: "completed", startedAt: new Date(at).toISOString() });
   assert.ok(refusal({ tool: undefined }).includes(`its last recorded validation expired at ${expiry}`));
+});
+
+test("ISS-16226 criterion 34: a Desktop mutation refusal names its case and the command that fixes it", t => {
+  const { home } = homeFor(t);
+  const lane = { name: "desktop-proof", command: "pnpm test:e2e", cloudE2E: "suite", desktopMutation: true };
+  const refused = reason => assert.throws(() => admitCloudEnvironment([lane], { home, environmentId, pin, currentAccount: pin.accountUuid, tool }),
+    error => reason.test(error.message) && /cloud-worker\.mjs validate --request cloud-capabilities-request\.json/.test(error.message));
+  refused(/no current display proof/);
+  measure(home, { measured: { ...tool, commit: "c".repeat(40) } });
+  refused(/proof is for different tooling/);
+  measure(home, { at: Date.now() - 9 * HOUR });
+  refused(/capability proof expired at \w+ \d+, \d{4}/);
 });
 
 async function mutationFixture(t) {

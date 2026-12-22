@@ -113,6 +113,8 @@ export function scratchLeaseTerminal(helper) {
   return false;
 }
 
+const DOCKER_KINDS = ['containers', 'volumes', 'networks'];
+
 /**
  * Reconcile creation-labelled stacks after TTL and lease termination. `onRemoving` saves the ledger once a stack is
  * marked, before its first resource is removed, so a renewal can tell even when this process stops partway.
@@ -137,7 +139,7 @@ export function reconcileExpiredScratchHelpers(ledger, now, { capture = captureO
         || lockHeld(helper.worktree)) throw new Error("scratch process or lock remains active");
       const current = capture({ project: helper.project });
       const target = { ...current };
-      for (const kind of ["containers", "volumes", "networks"]) {
+      for (const kind of DOCKER_KINDS) {
         const saved = new Map((helper.dockerResources?.[kind] ?? []).map((witness) => [witness.id, witness]));
         for (const witness of current[kind]) {
           // A legacy record could omit a resource because its engine clock was behind.
@@ -152,6 +154,9 @@ export function reconcileExpiredScratchHelpers(ledger, now, { capture = captureO
       }
       helper.dockerResources = target;
       helper.removalStartedAt = new Date(now).toISOString();
+      // What the first attempt found. A retry after a partial removal finds less, and must not make the stack look whole.
+      helper.removalIds ??= DOCKER_KINDS.flatMap((kind) => current[kind].map(({ id }) => id));
+      helper.cleanupError = undefined;
       onRemoving();
       cleanup(target);
       helper.stoppedAt = new Date(now).toISOString();
@@ -171,15 +176,13 @@ export function validScratchTtl(seconds) {
   return Number.isSafeInteger(seconds) && seconds >= 60 && seconds <= 86_400;
 }
 
-/** Whether a cleanup that began left every recorded resource in place. */
+/** Whether a cleanup that began left every resource it found in place. */
 function scratchStackIntact(helper, capture) {
   let current;
   try { current = capture({ project: helper.project }); }
   catch (error) { throw new Error(`a cleanup of this stack began at ${helper.removalStartedAt}, and Docker could not check what is left: ${error.message}`); }
-  return ['containers', 'volumes', 'networks'].every((kind) => {
-    const ids = new Set(current[kind].map(({ id }) => id));
-    return (helper.dockerResources?.[kind] ?? []).every(({ id }) => ids.has(id));
-  });
+  const left = new Set(DOCKER_KINDS.flatMap((kind) => current[kind].map(({ id }) => id)));
+  return (helper.removalIds ?? []).every((id) => left.has(id));
 }
 
 /**
@@ -193,7 +196,9 @@ export async function renewScratchLease(orchDir, { name, ownerToken, ttlSeconds,
   let release;
   try { release = await acquireLedgerLock(orchDir, { waitMs }); }
   catch (error) {
-    if (read(orchDir)[name]?.removalStartedAt) throw new Error(removing);
+    // A failed attempt leaves its error, so a mark without one is a removal that is still running.
+    const helper = read(orchDir)[name];
+    if (helper?.removalStartedAt && !helper.cleanupError) throw new Error(removing);
     throw error;
   }
   try {
@@ -207,6 +212,7 @@ export async function renewScratchLease(orchDir, { name, ownerToken, ttlSeconds,
     if (helper.removalStartedAt && !scratchStackIntact(helper, capture)) throw new Error(removing);
     helper.expiresAt = new Date(Math.max(now() + ttlSeconds * 1000, Date.parse(helper.expiresAt) || 0)).toISOString();
     helper.removalStartedAt = undefined;
+    helper.removalIds = undefined;
     helper.cleanupError = undefined;
     write(orchDir, ledger);
     return { name, project: helper.project, expiresAt: helper.expiresAt };

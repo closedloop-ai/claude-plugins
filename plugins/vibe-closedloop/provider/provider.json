@@ -1068,9 +1068,17 @@
                 "gh",
                 "api"
               ],
-              "arguments": "(?:^|\\n)(?:https://api\\.github\\.com)?/?repos/[^/\\n]+/[^/\\n]+/(?:pulls|issues)/[^\\n]*\\b(?:comments|reviews)\\b",
+              "arguments": "(?:^|\\n)(?:https://api\\.github\\.com)?/?repos/[^/\\n]+/[^/\\n]+/pulls/[^\\n]*\\b(?:comments|reviews)\\b",
+              "unlessArguments": "(?:^|\\n)(?:-X|--method)[=\\n]?(?:POST|PATCH|PUT|DELETE)|(?:^|\\n)--hostname(?![=\\n]github\\.com)|^(?![\\s\\S]*(?:^|\\n)(?:-X|--method)[=\\n]?GET)[\\s\\S]*(?:^|\\n)(?:-f|--field|--raw-field|--input)"
+            },
+            {
+              "command": [
+                "gh",
+                "api"
+              ],
+              "arguments": "(?:^|\\n)(?:https://api\\.github\\.com)?/?repos/[^/\\n]+/[^/\\n]+/issues/[^\\n]*\\bcomments\\b",
               "unlessArguments": "(?:^|\\n)(?:-X|--method)[=\\n]?(?:POST|PATCH|PUT|DELETE)|(?:^|\\n)--hostname(?![=\\n]github\\.com)|^(?![\\s\\S]*(?:^|\\n)(?:-X|--method)[=\\n]?GET)[\\s\\S]*(?:^|\\n)(?:-f|--field|--raw-field|--input)",
-              "unlessResponse": "/issues/\\d+#issuecomment"
+              "response": "(?<!\\\\)\"\\w*url\"\\s*:\\s*\"[^\"]*/pull/\\d+#issuecomment"
             },
             {
               "command": [
@@ -1087,7 +1095,10 @@
               ],
               "arguments": "(?:^|\\n)graphql(?:\\n|$)",
               "unlessArguments": "\\bmutation\\b",
-              "response": "\"reviewThreads\"\\s*:|\"pullRequest\"\\s*:[\\s\\S]*\"(?:comments|reviews|latestReviews|latestOpinionatedReviews|reviewThreads)\"\\s*:"
+              "response": [
+                "\"(?:pullRequest|reviewThreads)\"\\s*:",
+                "\"(?:comments|reviews|latestReviews|latestOpinionatedReviews|reviewThreads)\"\\s*:"
+              ]
             },
             {
               "tool": "^mcp__.*github.*_(?:get|list|fetch)_(?:pr|pulls?|pull_request|review)_[a-z_]*(?:comments|reviews|threads)$"
@@ -1098,7 +1109,7 @@
             },
             {
               "tool": "^mcp__.*github.*_(?:(?:get|list|fetch)_issue_comments|issue_read)$",
-              "response": "/pull/\\d+#issuecomment"
+              "response": "(?<!\\\\)\"\\w*url\"\\s*:\\s*\"[^\"]*/pull/\\d+#issuecomment"
             }
           ]
         }

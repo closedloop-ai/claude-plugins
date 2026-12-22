@@ -810,6 +810,24 @@ test('a cleanup that stopped partway blocks renewal only when something was remo
   assert.equal(f.record().cleanupError, undefined);
 });
 
+test('an old failed cleanup or a replaced resource does not make a whole stack look removed', async t => {
+  const busy = expiredStack(t, { removalStartedAt: '2026-12-11T19:49:30Z', cleanupError: 'Docker is not running' });
+  await busy.sweep({ capture: () => { busy.held = busy.renew({ waitMs: 1 }).catch(error => error); throw new Error('Docker is not running'); } });
+  const refusal = (await busy.held).message;
+  assert.doesNotMatch(refusal, /being removed/);
+  assert.match(refusal, /lock/i);
+
+  const replaced = expiredStack(t, { dockerResources: { project: EARLY.project, containers: [], volumes: [{ ...earlyVolume, id: 'replaced-volume' }], networks: [] } });
+  await replaced.sweep({ cleanup: () => { throw new Error('Docker is not running'); } });
+  assert.equal((await replaced.renew()).expiresAt, '2026-12-11T20:50:00.000Z');
+
+  const partial = expiredStack(t);
+  await partial.sweep({ cleanup: () => { throw new Error('stopped partway'); } });
+  const empty = () => ({ project: EARLY.project, containers: [], volumes: [], networks: [] });
+  await partial.sweep({ capture: empty, cleanup: () => { throw new Error('stopped again'); } });
+  await assert.rejects(partial.renew({ capture: empty }), /already being removed/);
+});
+
 test('a not-yet-due scratch program neither rewrites nor waits on the helper ledger', async (t) => {
   const dir = tempDir(t);
   const ledgerFile = path.join(dir, 'helpers.json');

@@ -40,11 +40,23 @@ test("the repository comes from the call or its returned links, never the workin
   assert.equal(note(bash("gh pr view 7 --comments --repo other/app", link("sample/app"))), null, "the call decides first");
   assert.equal(note(bash("gh api 'repos/{owner}/{repo}/pulls/9/comments'", link("other/app"))), null);
   assert.equal(note(bash("gh api 'repos/{owner}/{repo}/pulls/9/comments'", `[${link("sample/app").slice(1, -1)},${link("other/app").slice(1)}`)), null, "two repositories");
+  assert.equal(note(bash("gh api 'repos/{owner}/{repo}/pulls/9/comments' --jq '.[].body'", `first\n{"html_url": "https://github.com/sample/app/pull/1"}`)), null, "a comment's own words");
   assert.equal(note(bash("gh api 'repos/{owner}/{repo}/pulls/9/comments'", link("sample/app"))), NOTE);
+  assert.equal(note(bash("gh api 'repos/{owner}/{repo}/pulls/14/comments' --jq '.[]'", link("sample/app", 14).slice(1, -1) + "\n" + link("sample/app", 14).slice(1, -1))), NOTE, "one document per line");
   assert.equal(note(bash("GH_REPO=sample/app gh pr view 10 --comments")), NOTE);
   assert.equal(note(bash("cd /work && gh pr view https://github.com/sample/app/pull/11 --comments | head")), NOTE);
   assert.equal(note({ session_id: "session-1", tool_name: "mcp__github__get_comments", tool_input: { owner: "sample", repo: "app", pullNumber: 12 },
     tool_response: [{ type: "text", text: "a comment" }] }), NOTE);
+});
+
+test("pull requests the call does not number do not hide each other", t => {
+  const note = notes(t);
+  for (const [first, second] of [["PR=5; gh api repos/sample/app/pulls/$PR/comments", "PR=6; gh api repos/sample/app/pulls/$PR/comments"],
+    ["gh pr view feat-a -R sample/app --comments", "timeout 30 gh pr view feat-b -R sample/app --comments"]]) {
+    assert.equal(note(bash(first)), NOTE);
+    assert.equal(note(bash(first)), null);
+    assert.equal(note(bash(second)), NOTE);
+  }
 });
 
 test("a call that returns nothing, excluded or unrelated gets no note", t => {
