@@ -30,12 +30,12 @@ export function originTree(root: string, path: string, allowed?: ReadonlySet<str
   if (!stat) return [];
   if (stat.isSymbolicLink() || realpathSync(target) !== target) throw new MainSyncError(`Generated output root cannot be a symlink or alias: ${path}`, "NEEDS_CHANGE");
   if (stat.isFile()) {
-    if (allowed && !allowed.has(path)) throw new MainSyncError(`Unknown generated output must be preserved: ${path}`, "NEEDS_CHANGE");
+    if (allowed && !allowed.has(path)) throw new MainSyncError(`Unknown generated output must be preserved: ${path}. Capture inputs again with main-sync-inputs`, "NEEDS_CHANGE");
     return [originFile(root, path)];
   }
   if (!stat.isDirectory()) throw new MainSyncError(`Generated output root is not regular: ${path}`, "NEEDS_CHANGE");
   if (allowed && ![...allowed].some((file) => file.startsWith(`${path}/`))) {
-    throw new MainSyncError(`Unknown generated directory must be preserved: ${path}`, "NEEDS_CHANGE");
+    throw new MainSyncError(`Unknown generated directory must be preserved: ${path}. Capture inputs again with main-sync-inputs`, "NEEDS_CHANGE");
   }
   const entries = readdirSync(target).sort();
   const result: OriginFile[] = [];

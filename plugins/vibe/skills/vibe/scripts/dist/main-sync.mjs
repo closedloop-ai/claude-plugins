@@ -17610,12 +17610,12 @@ function originTree(root, path5, allowed) {
   if (!stat) return [];
   if (stat.isSymbolicLink() || realpathSync12(target) !== target) throw new MainSyncError(`Generated output root cannot be a symlink or alias: ${path5}`, "NEEDS_CHANGE");
   if (stat.isFile()) {
-    if (allowed && !allowed.has(path5)) throw new MainSyncError(`Unknown generated output must be preserved: ${path5}`, "NEEDS_CHANGE");
+    if (allowed && !allowed.has(path5)) throw new MainSyncError(`Unknown generated output must be preserved: ${path5}. Capture inputs again with main-sync-inputs`, "NEEDS_CHANGE");
     return [originFile(root, path5)];
   }
   if (!stat.isDirectory()) throw new MainSyncError(`Generated output root is not regular: ${path5}`, "NEEDS_CHANGE");
   if (allowed && ![...allowed].some((file) => file.startsWith(`${path5}/`))) {
-    throw new MainSyncError(`Unknown generated directory must be preserved: ${path5}`, "NEEDS_CHANGE");
+    throw new MainSyncError(`Unknown generated directory must be preserved: ${path5}. Capture inputs again with main-sync-inputs`, "NEEDS_CHANGE");
   }
   const entries = readdirSync4(target).sort();
   const result = [];
@@ -18364,6 +18364,10 @@ function committedInputs(root) {
   verifyOriginProof(root, metadata, before, proof);
   return { headSha: before.headSha, treeSha: before.treeSha, inputSha256: proof.inputSha256 };
 }
+function verifyInputReadiness(root, metadata, proof) {
+  const { inventory } = inspectInventory(root, "origin");
+  verifyOriginProof(root, metadata, { ...inventory, producers: presentProducers(root) }, proof);
+}
 function inspectInputInventory(root) {
   return inspectInventory(root, "standalone").inventory;
 }
@@ -18500,7 +18504,13 @@ function verifyOriginProof(root, metadata, before, proof, changed = /* @__PURE__
   }
   const files = before.producers.flatMap((producer) => changed.has(producer.id) ? proof.files.filter((file) => producer.roots.some((path5) => file.path === path5 || file.path.startsWith(`${path5}/`))) : producerFiles(root, producer, new Set(proof.files.map((file) => file.path))));
   if (!sameOriginFiles(files, proof.files) || originIdentity(before.inputSha256, files, proof.packages) !== proof.inputSha256 || JSON.stringify(before.producers.map((producer) => producer.id)) !== JSON.stringify(proof.producers.map((producer) => producer.id))) {
-    throw new MainSyncError("Generated dependency bytes or complete output set changed; SAME source input readiness required", "NEEDS_CHANGE");
+    const actualByPath = new Map(files.map((file) => [file.path, file]));
+    const changedFile = proof.files.find((expected) => {
+      const actual = actualByPath.get(expected.path);
+      return !actual || actual.sha256 !== expected.sha256 || actual.mode !== expected.mode || actual.bytes !== expected.bytes;
+    });
+    const path5 = changedFile ? `: ${changedFile.path}` : "";
+    throw new MainSyncError(`Generated dependency bytes or complete output set changed${path5}. Preserve the output and capture inputs again with main-sync-inputs`, "NEEDS_CHANGE");
   }
   if (new Set(proof.packages.map((owner) => owner.path)).size !== proof.packages.length || proof.packages.some((owner) => !proof.producers.some((producer) => producer.ownerPath === owner.path))) {
     throw new MainSyncError("Duplicate, conflicting or unreferenced canonical package owner", "NEEDS_CHANGE");
@@ -19169,17 +19179,16 @@ function prepareMainSyncInputState(raw, value, capture) {
     inputs,
     ...previous ? { previous } : {}
   };
-  syncContext(raw, "inputs");
-  saveSyncReceipt(value.place.dir, state);
   let witness;
   if (previous && previous.purpose === value.purpose && isAncestor(value.place.root, previous.mainSha)) {
-    const identity2 = committedInputs(value.place.root);
-    const selection = checkRecipe(value, previous);
-    const recipe = storedRecipe(identity2, selection);
+    const source = { headSha: inputs.headSha, treeSha: inputs.treeSha, inputSha256: inputs.inputSha256 };
+    const recipe = storedRecipe(source, checkRecipe(value, previous));
     state.previous = { ...previous, inputs, recipe };
-    saveSyncReceipt(value.place.dir, state);
-    witness = { operation: "main-sync-validate", transactionId: previous.transactionId, ...identity2, recipeSha256: recipe.recipeSha256 };
+    witness = { operation: "main-sync-validate", transactionId: previous.transactionId, ...source, recipeSha256: recipe.recipeSha256 };
   }
+  syncContext(raw, "inputs");
+  verifyInputReadiness(value.place.root, value.place.dir, inputs);
+  saveSyncReceipt(value.place.dir, state);
   return {
     status: "DONE",
     phase: state.phase,

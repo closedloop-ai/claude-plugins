@@ -52,6 +52,13 @@ export function committedInputs(root: string) {
   return { headSha: before.headSha, treeSha: before.treeSha, inputSha256: proof.inputSha256 };
 }
 
+/** Recheck the pending receipt against the current checkout before publishing it to disk. */
+export function verifyInputReadiness(root: string, metadata: string, proof: OriginProof) {
+  const { inventory } = inspectInventory(root, "origin");
+  // The inventory can run the Biome derivative probe after it selects producers. Sample the roots again after that probe.
+  verifyOriginProof(root, metadata, { ...inventory, producers: presentProducers(root) }, proof);
+}
+
 /** Inventory is not admission: only source preparation or a verified canonical origin can consume its generated set. */
 export function inspectInputInventory(root: string) {
   return inspectInventory(root, "standalone").inventory;
@@ -222,7 +229,13 @@ export function verifyOriginProof(root: string, metadata: string, before: Return
     : producerFiles(root, producer, new Set(proof.files.map((file) => file.path))));
   if (!sameOriginFiles(files, proof.files) || originIdentity(before.inputSha256, files, proof.packages) !== proof.inputSha256
     || JSON.stringify(before.producers.map((producer) => producer.id)) !== JSON.stringify(proof.producers.map((producer) => producer.id))) {
-    throw new MainSyncError("Generated dependency bytes or complete output set changed; SAME source input readiness required", "NEEDS_CHANGE");
+    const actualByPath = new Map(files.map(file => [file.path, file]));
+    const changedFile = proof.files.find(expected => {
+      const actual = actualByPath.get(expected.path);
+      return !actual || actual.sha256 !== expected.sha256 || actual.mode !== expected.mode || actual.bytes !== expected.bytes;
+    });
+    const path = changedFile ? `: ${changedFile.path}` : "";
+    throw new MainSyncError(`Generated dependency bytes or complete output set changed${path}. Preserve the output and capture inputs again with main-sync-inputs`, "NEEDS_CHANGE");
   }
   if (new Set(proof.packages.map((owner) => owner.path)).size !== proof.packages.length
     || proof.packages.some((owner) => !proof.producers.some((producer) => producer.ownerPath === owner.path))) {

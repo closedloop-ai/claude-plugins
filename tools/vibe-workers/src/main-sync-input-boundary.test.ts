@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { bundleDirectory } from "./test-fixtures.js";
 import { chmodSync, mkdirSync, existsSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { advanceMain, finalMerge, invokeSync, syncFixture, validateFixture, currentSyncDefinitions, selectedReportFixture } from "./main-sync-test-fixtures.js";
+import { advanceMain, finalMerge, invokeSync, syncFixture, validateFixture, currentSyncDefinitions, generatedBiomeFixture, selectedReportFixture } from "./main-sync-test-fixtures.js";
 import { prismaInputFixture, fumadocsInputFixture, buildInfoInputFixture, largeProducerInputFixture, nextInputFixture, pureInputFixture,
   docsInputFixture, huskyInputFixture, desktopPrismaInputFixture, producerShimInputFixture } from "./main-sync-input-test-fixtures.js";
 import { gzipSync, gunzipSync } from "node:zlib";
@@ -347,6 +347,54 @@ describe("production committed-input privacy and origin boundaries", () => {
     expect(existsSync(value.agentRoot)).toBe(false);
     const publisher = value.start("redeploy", undefined, current);
     try { expect(invokeSync(value, "prepare", publisher.context).status).toBe(0); } finally { publisher.finish(); }
+  }, 30000);
+
+  it("ISS-16249 AC-2 refuses a producer that appears during capture before replacing the receipt", () => {
+    const value = setup();
+    const generated = prismaInputFixture(value);
+    const output = join(value.worktree, generated.output);
+    const directory = dirname(output);
+    rmSync(directory, { recursive: true });
+    generatedBiomeFixture(value);
+    const capture = () => {
+      const source = value.sourceTurn();
+      try { return invokeSync(value, "inputs", source.context); } finally { source.finish(); }
+    };
+    const first = capture();
+    expect(first.status, first.stdout).toBe(0);
+    expect(first.json?.mainSync).toMatchObject({ generatedFiles: 0 });
+    const receipt = join(value.metadata, "vibe-main-sync.json");
+    const prior = readFileSync(receipt, "utf8");
+
+    const pnpm = join(value.bin, "pnpm");
+    const marker = "if (args[0] === 'exec' && args[1] === 'node') {";
+    // Model an install lifecycle side effect while the package manager is launching the read-only probe.
+    writeFileSync(pnpm, readFileSync(pnpm, "utf8").replace(marker, `${marker}
+if (args.some(arg => arg.includes('Canonical pure export unavailable'))) {
+  fs.mkdirSync(${JSON.stringify(directory)}, { recursive: true });
+  fs.writeFileSync(${JSON.stringify(output)}, ${JSON.stringify(generated.body)});
+}`));
+    const second = capture();
+    expect(second.status, second.stdout).toBe(1);
+    expect(second.stdout).toContain("Unknown generated directory must be preserved: packages/database/generated. Capture inputs again with main-sync-inputs");
+    expect(readFileSync(receipt, "utf8")).toBe(prior);
+    expect(readFileSync(output, "utf8")).toBe(generated.body);
+  }, 30000);
+
+  it("ISS-16249 AC-4 tells validation to capture again and preserves the late output", () => {
+    const value = setup();
+    const generated = prismaInputFixture(value);
+    rmSync(dirname(join(value.worktree, generated.output)), { recursive: true });
+    const source = value.sourceTurn();
+    try {
+      const result = invokeSync(value, "inputs", source.context);
+      expect(result.status, result.stdout).toBe(0);
+      expect(result.json?.mainSync).toMatchObject({ generatedFiles: 0 });
+      value.write(generated.output, generated.body);
+      expect(() => committedInputs(value.worktree)).toThrow(
+        "Unknown generated directory must be preserved: packages/database/generated. Capture inputs again with main-sync-inputs");
+      expect(readFileSync(join(value.worktree, generated.output), "utf8")).toBe(generated.body);
+    } finally { source.finish(); }
   }, 30000);
 
   it("verifies canonical generated dependencies against a pristine committed producer before capture", () => {
