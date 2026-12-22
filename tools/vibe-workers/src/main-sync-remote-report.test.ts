@@ -441,12 +441,13 @@ it("routes full main-sync through medium only for an entirely targeted recipe", 
   process.env.FLEET_HOME = fleetDir;
   try {
     writeFileSync(join(value.metadata, "vibe-session.json"), JSON.stringify({ ...value.record, provider: { state: "none" } }));
-    value.write("AGENTS.md", "Run tests with `pnpm exec vitest run fixture.test.ts`.\n");
-    value.write("fixture.test.ts", "export {};\n");
-    value.git(["add", "AGENTS.md", "fixture.test.mjs"]);
+    const testFile = "fixture.test.ts";
+    value.write("AGENTS.md", `Run tests with \`pnpm exec vitest run ${testFile}\`.\n`);
+    value.write(testFile, "export {};\n");
+    value.git(["add", "AGENTS.md", testFile]);
     value.git(["commit", "-m", "Select a targeted handoff check"]);
-    captureMain(value);
-    const turn = value.sourceTurn();
+    captureMain(value, "handoff");
+    const turn = value.sourceTurn("handoff");
     try {
       const argvFile = join(fleetDir, "argv.json");
       const proofWorktree = join(fleetDir, "proof");

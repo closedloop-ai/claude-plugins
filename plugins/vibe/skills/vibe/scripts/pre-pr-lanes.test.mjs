@@ -210,10 +210,12 @@ test("ISS-16230 overlapping medium handoff lanes keep their own head, tree, witn
     assert.ok(call.witnessNonce);
     return { name, worktree, source, tree, payload: call.args.slice(call.args.indexOf("--installed-plugin-script") + 2) };
   });
+  const { NODE_TEST_CONTEXT: _parentTest, ...standalone } = process.env;
+  const env = { ...standalone, HOME: home, SLOT_LOCK_DIR: path.join(root, "locks") };
   const settled = await Promise.allSettled(checkouts.map(async ({ name, worktree, source, tree, payload }) => {
     const { stdout, stderr } = await execute("bash", [slot, "--slots", "2", "--wait-seconds", "0",
       "medium", name, process.execPath, worker, ...payload], {
-      cwd: worktree, env: { ...process.env, HOME: home, SLOT_LOCK_DIR: path.join(root, "locks") }, timeout: 8000,
+      cwd: worktree, env, timeout: 8000,
     });
     assert.doesNotMatch(stderr, /FLEET_LANE_UNADMITTED/);
     const witnesses = path.join(worktree, ".git", "vibe-lane-witnesses");

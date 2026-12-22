@@ -85,7 +85,7 @@ test("ISS-16230 native handoff dispatches only a targeted plan to medium and pin
     const plan = { schema: "vibe.lane-plan/1", head: repo.head, base: repo.head, planned: [leg], desktop: false };
     writeFileSync(planner, `
       if (process.argv.at(-1) !== "--plan-json") throw Error("Only planning belongs on the lead");
-      console.log(${JSON.stringify(plan)});
+      console.log(JSON.stringify(${JSON.stringify(plan)}));
     `);
     const runner = `
       import { nativeFleetRun } from ${JSON.stringify(native)};
