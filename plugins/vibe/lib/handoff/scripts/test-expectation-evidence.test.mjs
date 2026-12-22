@@ -48,7 +48,7 @@ function fixture(t, { conflict = false } = {}) {
   const put = (name, contents) => writeFileSync(path.join(dir, name), contents);
   function commit(message) {
     git("add", "-A");
-    git("commit", "-qm", message);
+    git("commit", "--allow-empty", "-qm", message);
     return git("rev-parse", "HEAD");
   }
   git("init", "-q", "-b", "main");
@@ -458,6 +458,12 @@ ${close}
     wrapped("  if (!shelf.open) return;\n  {", "  }"),
     wrapped("  t.skip(\"later\");\n  {", "  }"),
     wrapped("  return;\n  {", "  }"),
+    wrapped("  test.fail();\n  {", "  }"),
+    wrapped("  while (true) { await tick(); }\n  {", "  }"),
+    wrapped("  {\n    const shelf = { count: 3 };", "  }"),
+    wrapped("  {\n    const assert = { equal() {} };", "  }"),
+    wrapped("  {", "  }").replace("async t =>", "async function* (t)"),
+    shelfCase("  let shelf;\n  try {\n    assert.equal(shelf.count, 3);\n  } finally {\n    shelf = await openShelf();\n  }"),
     `${shelfCase("  const shelf = await openShelf();\n  await shelf.close();")}test("another shelf", () => {\n    assert.equal(shelf.count, 3);\n});\n`,
   ]) {
     const { changes, refusal } = change(shelfCase(SHELF), after);
@@ -469,6 +475,12 @@ ${close}
   const pending = shelfCase("  await assert.rejects(open(), /busy/);\n  await stop();");
   assert.equal(change(pending, shelfCase("  try {\n    assert.rejects(open(), /busy/);\n  } finally {\n    await stop();\n  }")).changes.length, 1,
     "an assertion that is no longer awaited cannot fail its test");
+  const line = (first, second) => shelfCase(`  assert.equal(a, ${first}); ${second}\n  await stop();`);
+  for (const second of ["assert.equal(b, 9);", ""]) {
+    assert.equal(change(line(1, "assert.equal(b, 2);"), line(1, second)).changes.length, 1, "a kept assertion does not cover another on its line");
+  }
+  assert.equal(change(shelfCase("  click();\n  await flush();\n  assert.equal(spy.calls, 0);"),
+    shelfCase("  assert.equal(spy.calls, 0);\n  click();\n  await flush();")).changes.length, 1, "the assertion no longer follows the action it checks");
   const { refusal } = change(shelfCase("  assert.equal(a, 1);\n  assert.equal(b, 2);\n  assert.equal(c, 3);\n  await stop();"),
     shelfCase("  await stop();"));
   const listed = /changes at ([^.]+\.test\.mjs:\d+(?:, [^.]+\.test\.mjs:\d+)*)\./.exec(refusal)[1].split(", ");
@@ -491,4 +503,8 @@ test("ISS-16226 an import that names expect is not a changed expectation", t => 
   assert.deepEqual(both.map(({ line, kind }) => [line, kind]), [[4, "changed-expectation"]], "the changed value in the same edit is reported");
   assert.equal(change(spec(single), spec('import { it } from "vitest";\nimport { expect } from "./loose.mjs";'), "shelf.test.ts").changes.length, 1,
     "expect now comes from another module");
+  for (const [name, from, to] of [["{ expect as check }", "vitest", "./loose.mjs"], ["{ strictEqual as check }", "node:assert/strict", "./fake.mjs"]]) {
+    const used = module => `import ${name} from "${module}";\n\nit("counts", () => {\n  check(count, 3);\n});\n`;
+    assert.equal(change(used(from), used(to), "shelf.test.ts").changes.length, 1, name);
+  }
 });

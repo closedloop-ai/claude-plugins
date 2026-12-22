@@ -177,9 +177,38 @@ test("ISS-16226 the pre-PR selection follows imports through other modules withi
     { test: "test/direct.test.mjs", reasons: ["imports src/changed.mjs"] },
   ]);
   assert.deepEqual(warnings, []);
+  const commented = { ...sources, "test/other.test.mjs": "await import(\n  // load late\n  '../src/changed.mjs');" };
+  assert.deepEqual(selectTargetedTests({ ...input, read: file => commented[file] }).at(-1),
+    { test: "test/other.test.mjs", reasons: ["imports src/changed.mjs"] });
+  assert.deepEqual(directPrTests({ ...input, readMany: files => files.map(file => [file, commented[file]]) }).tests.at(-1),
+    { test: "test/other.test.mjs", reasons: ["imports src/changed.mjs"] });
   let now = 0;
   const cut = selectTargetedTests({ ...input, timeout: 5, now: () => now++ * 5 });
   assert.deepEqual(cut.map(({ test }) => test), ["test/direct.test.mjs"]);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /timed out after 5 ms.*incomplete/);
+});
+
+test("ISS-16226 select-tests reports the tests behind other modules beside the ones a batch runs", t => {
+  const worktree = mkdtempSync(join(tmpdir(), "indirect-tests-"));
+  t.after(() => rmSync(worktree, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: worktree, encoding: "utf8" }).trim();
+  const put = (file, text) => {
+    mkdirSync(dirname(join(worktree, file)), { recursive: true });
+    writeFileSync(join(worktree, file), text);
+  };
+  git("init", "-q");
+  put("src/changed.mjs", "export const value = 1;\n");
+  put("src/barrel.mjs", "export * from './changed.mjs';\n");
+  put("test/direct.test.mjs", "import '../src/changed.mjs';\n");
+  put("test/indirect.test.mjs", "import '../src/barrel.mjs';\n");
+  git("add", "--", ".");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base");
+  put("src/changed.mjs", "export const value = 2;\n");
+  const cli = fileURLToPath(new URL("./pre-pr-lanes.mjs", import.meta.url));
+  const { tests, indirectTests, warning } = JSON.parse(execFileSync(process.execPath,
+    [cli, "select-tests", "--worktree", worktree, "--base", git("rev-parse", "HEAD")], { encoding: "utf8" }));
+  assert.deepEqual(tests, [{ test: "test/direct.test.mjs", reasons: ["imports src/changed.mjs"] }]);
+  assert.deepEqual(indirectTests, [{ test: "test/indirect.test.mjs", reasons: ["reaches src/changed.mjs through src/barrel.mjs"] }]);
+  assert.equal(warning, undefined);
 });

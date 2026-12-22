@@ -342,19 +342,22 @@ function changedContinuations(hunk, previous, next, renamed) {
 
 /**
  * Lines of `before` whose edit leaves every expectation as it was: an assertion kept word for word in its test, or an
- * import. An import that gives `expect` or `assert` from another module is not one of them.
+ * import. An import that gives an assertion still in use from another module is not one of them.
  */
 function unchangedExpectationLines(file, before, after) {
   if (typeof before !== "string" || typeof after !== "string") return () => false;
   const lineOf = lineIndex(before);
   const lines = ({ start, end }) => ({ first: lineOf(start), last: lineOf(end) });
   const kept = keptAssertionSpans(file.oldPath ?? file.path, before, file.path, after).map(lines);
-  const current = new Set(importSpans(file.path, after).flatMap(({ assertions }) => assertions));
+  const current = new Map(importSpans(file.path, after).flatMap(({ assertions }) => assertions).map(({ local, from }) => [local, from]));
+  const words = new Set(after.split(/[^\w$]+/));
   const imports = importSpans(file.oldPath ?? file.path, before)
-    .filter(({ assertions }) => assertions.every(name => current.has(name))).map(lines);
+    .filter(({ assertions }) => assertions.every(({ local, from }) => current.get(local) === from || !words.has(local))).map(lines);
   const within = (ranges, first, last) => ranges.some(range => range.first <= first && last <= range.last);
+  // Assertions that share a line are kept only when each of them is.
+  const enough = (line, spans) => kept.filter(({ first, last }) => first <= line && line <= last).length >= spans.length;
   return (line, spans) => within(imports, line, line)
-    || spans.length > 0 && spans.every(span => within(kept, span.line, span.endLine));
+    || spans.length > 0 && enough(line, spans) && spans.every(span => within(kept, span.line, span.endLine));
 }
 
 /** Existing assertion edits, including changes on continuation lines and whole test renames. */

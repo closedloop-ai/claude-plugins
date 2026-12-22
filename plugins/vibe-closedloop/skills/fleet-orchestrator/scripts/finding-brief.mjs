@@ -5,7 +5,7 @@
 // writer stalled asking for the story and the evidence.
 //
 // Usage: finding-brief.mjs <orchDir> --findings <findings.json> --prompt <prompt .md> [--where local|remote]
-//        finding-brief.mjs <orchDir> --findings <findings.json> --require-disposition
+//        finding-brief.mjs <orchDir> --findings <findings.json> --require-disposition [--worktree <session worktree>]
 //        finding-brief.mjs <orchDir> --findings <findings.json> --session-section [--worktree <session worktree> [--base <PR base>]]
 //          [--ticket <body> [--member <slug>=<body> ...]]
 //
@@ -16,7 +16,7 @@
 // findings.json: {"head": "<sha>", "findings": [{"id", "summary", "story" or "route",
 //   "viewport", "selector" and/or "screenshots": [paths], "touchedSurface": true|false,
 //   "disposition": "fixed: <sha>"|"ticket: <id>" when touched, unless the
-//   critic set "blocking": false}]}
+//   critic set "blocking": false in findings it accepted in --worktree}]}
 // Each finding needs a summary, a story id or route, a viewport, and a
 // selector or at least one screenshot that exists; any other finding is
 // refused (exit 1) and nothing is written. Screenshots are copied into
@@ -34,13 +34,22 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { bodyCriteriaIds } from "../../handoff/scripts/criteria-list.mjs";
 
 const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 const { failScript } = await vibeCore("lib/vibe/scripts/provider.mjs");
 // The disposition rule lives with the visual QA gate that enforces it (lib/vibe/scripts/required-visual-qa.mjs).
 const { dispositionProblems, visualQaSessionSection, readVisualQaFindings } = await vibeCore("lib/vibe/scripts/required-visual-qa.mjs");
+const { acceptedCriticFindings } = await vibeCore("lib/vibe/scripts/visual-critic-evidence.mjs");
 export { dispositionProblems };
+
+/** Whether the visual critic accepted these exact findings; without that, their marks are only claims. */
+function criticAccepted(worktree, head, file) {
+  if (!worktree) return false;
+  try { return acceptedCriticFindings(worktree, head)?.sha256 === readEvidence(file).fingerprint.sha256; }
+  catch { return false; }
+}
 
 /** What is missing from each finding, or an empty list when every finding can be acted on. */
 export function findingProblems(findings, exists = existsSync) {
@@ -93,7 +102,7 @@ async function main(argv) {
     worktree: { type: "string" }, base: { type: "string" }, ticket: { type: "string" }, member: { type: "string", multiple: true },
   } });
   if (!orchDir || !values.findings || (!values.prompt && !values["require-disposition"] && !values["session-section"])) {
-    throw new Error("Usage: finding-brief.mjs <orchDir> --findings <findings.json> (--prompt <prompt .md> [--where local|remote] | --require-disposition | --session-section [--worktree <session worktree> [--base <PR base>]] [--ticket <body> [--member <slug>=<body> ...]])");
+    throw new Error("Usage: finding-brief.mjs <orchDir> --findings <findings.json> (--prompt <prompt .md> [--where local|remote] | --require-disposition [--worktree <session worktree>] | --session-section [--worktree <session worktree> [--base <PR base>]] [--ticket <body> [--member <slug>=<body> ...]])");
   }
   if (values["session-section"]) {
     const git = values.worktree ? (...args) => execFileSync("git", ["-C", values.worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim() : null;
@@ -108,7 +117,7 @@ async function main(argv) {
   }
   const { head, findings } = JSON.parse(readFileSync(values.findings, "utf8"));
   if (values["require-disposition"]) {
-    const problems = dispositionProblems(findings, undefined, { reviewed: true });
+    const problems = dispositionProblems(findings, undefined, { reviewed: criticAccepted(values.worktree, head, values.findings) });
     process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems })}\n`);
     if (problems.length) policyAdvisory({ code: "FINDINGS_UNVERIFIED", directory: orchDir, found: problems.join('; '),
       suggest: "fill the missing disposition evidence in the findings brief" });

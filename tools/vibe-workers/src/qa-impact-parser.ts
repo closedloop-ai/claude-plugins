@@ -584,6 +584,77 @@ function tokenText(node: ts.Node, tree: ts.SourceFile, omit?: ts.Node): string {
   return children.map((child) => tokenText(child, tree, omit)).filter(Boolean).join("\u0000");
 }
 
+/** The identifier a chain of calls and property reads starts from. */
+function rootName(node: ts.Node): string | undefined {
+  let root = node;
+  while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
+  return ts.isIdentifier(root) ? root.text : undefined;
+}
+
+/** The names a scope itself declares, excluding those of the scopes inside it. */
+function declaredNames(scope: ts.Node): string[] {
+  const bound = (name: ts.BindingName): string[] => ts.isIdentifier(name) ? [name.text]
+    : name.elements.flatMap((element) => ts.isOmittedExpression(element) ? [] : bound(element.name));
+  if (ts.isFunctionLike(scope)) return scope.parameters.flatMap(({ name }) => bound(name));
+  if (ts.isCatchClause(scope)) return scope.variableDeclaration ? bound(scope.variableDeclaration.name) : [];
+  if (!ts.isSourceFile(scope) && !ts.isBlock(scope) && !ts.isCaseOrDefaultClause(scope)) return [];
+  return scope.statements.flatMap((statement) => {
+    if (ts.isVariableStatement(statement)) return statement.declarationList.declarations.flatMap(({ name }) => bound(name));
+    if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) return statement.name ? [statement.name.text] : [];
+    const clause = ts.isImportDeclaration(statement) ? statement.importClause : undefined;
+    const named = clause?.namedBindings;
+    return [...(clause?.name ? [clause.name.text] : []),
+      ...(named ? ts.isNamespaceImport(named) ? [named.name.text] : named.elements.map(({ name }) => name.text) : [])];
+  });
+}
+
+/** How many of the scopes around an assertion declare each name it reads. One more than before means a new meaning. */
+function nameScopes(assertion: ts.Node): Map<string, number> {
+  const scopes = new Map<string, number>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) scopes.set(node.text, 0);
+    ts.forEachChild(node, visit);
+  };
+  visit(assertion);
+  for (let scope = assertion.parent; scope; scope = scope.parent) {
+    for (const name of new Set(declaredNames(scope))) {
+      const count = scopes.get(name);
+      if (count !== undefined) scopes.set(name, count + 1);
+    }
+  }
+  return scopes;
+}
+
+/** The calls and writes that a case makes before an assertion, leaving out the assertions themselves. */
+function actionsBefore(assertion: ts.Node, tree: ts.SourceFile): string[] {
+  let scope: ts.Node = assertion;
+  while (scope.parent && !(ts.isCallExpression(scope.parent) && proofCaseTitle(scope.parent, tree) !== undefined)) scope = scope.parent;
+  const actions: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (node.end <= assertion.getStart(tree)) {
+      const acts = ts.isCallExpression(node) ? !isAssertionName(rootName(node) ?? "")
+        : ts.isNewExpression(node) || ts.isTaggedTemplateExpression(node) || ts.isDeleteExpression(node) || ts.isPostfixUnaryExpression(node)
+          || ts.isPrefixUnaryExpression(node) && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(node.operator)
+          || ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+            && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+      if (acts) actions.push(tokenText(node, tree));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(scope);
+  return actions;
+}
+
+/** Whether `items` holds every one of `wanted`, counting copies. */
+function holdsAll(items: string[], wanted: string[]): boolean {
+  const left = [...items];
+  return wanted.every((item) => {
+    const index = left.indexOf(item);
+    if (index >= 0) left.splice(index, 1);
+    return index >= 0;
+  });
+}
+
 /** Whether a node, outside its nested functions, can leave the enclosing test early or mark it skipped. */
 function canLeaveTest(node: ts.Node): boolean {
   const visit = (child: ts.Node, loops: number, switches: number): boolean => {
@@ -595,7 +666,11 @@ function canLeaveTest(node: ts.Node): boolean {
       const callee = child.expression;
       const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "";
       if (["skip", "todo", "fixme", "exit"].includes(name)) return true;
+      // A runner's fail marks the test as expected to fail; assert.fail and expect.fail fail it as usual.
+      if (name === "fail" && /^(?:test|it|testInfo)$/.test(rootName(callee) ?? "")) return true;
     }
+    if ((ts.isWhileStatement(child) || ts.isDoStatement(child)) && child.expression.kind === ts.SyntaxKind.TrueKeyword
+      || ts.isForStatement(child) && !child.condition) return true;
     const inLoop = ts.isIterationStatement(child, false) ? 1 : 0;
     const inSwitch = ts.isSwitchStatement(child) ? 1 : 0;
     return ts.forEachChild(child, (next) => visit(next, loops + inLoop, switches + inSwitch)) ?? false;
@@ -609,7 +684,7 @@ function rethrows(clause: ts.CatchClause): boolean {
   return last !== undefined && ts.isThrowStatement(last) && !clause.block.statements.some(canLeaveTest);
 }
 
-type PlacedAssertion = SourceSpan & { key: string; guards: string; exits: string[] };
+type PlacedAssertion = SourceSpan & { key: string; guards: string; exits: string[]; actions: string[]; scopes: Map<string, number> };
 
 /**
  * Where an assertion stands: its named suites and case, whatever around it decides if and how often it runs, and the
@@ -645,7 +720,11 @@ function assertionPlace(assertion: ts.Node, tree: ts.SourceFile): { name: string
     }
     // The case's own callback says nothing more than its name; every other wrapper must stay the same.
     if (ts.isFunctionLike(parent) && ts.isCallExpression(parent.parent)
-      && (proofCaseTitle(parent.parent, tree) !== undefined || isSuiteCallee(parent.parent.expression))) continue;
+      && (proofCaseTitle(parent.parent, tree) !== undefined || isSuiteCallee(parent.parent.expression))) {
+      // The runner calls the callback but never steps through a generator.
+      if (ts.isFunctionExpression(parent) && parent.asteriskToken) guards.push("generator");
+      continue;
+    }
     guards.push(`${parent.kind} ${tokenText(parent, tree, node)}`);
   }
   return inCase ? { name: names.join("\u0001"), guards: guards.join("\u0001"), exits } : null;
@@ -665,7 +744,8 @@ function placedAssertions(tree: ts.SourceFile): PlacedAssertion[] {
       const place = assertionPlace(statement, tree);
       if (place) {
         found.push({ start: statement.getStart(tree), end: statement.end,
-          key: `${place.name}\u0001${tokenText(statement, tree).replace(/\u0000;$/, "")}`, guards: place.guards, exits: place.exits });
+          key: `${place.name}\u0001${tokenText(statement, tree).replace(/\u0000;$/, "")}`, guards: place.guards, exits: place.exits,
+          actions: actionsBefore(statement, tree), scopes: nameScopes(statement) });
       }
       return;
     }
@@ -689,38 +769,43 @@ function placedAssertions(tree: ts.SourceFile): PlacedAssertion[] {
 
 /**
  * The assertions of `before` that `after` keeps word for word in the same uniquely named case, wherever they moved,
- * as spans of `before`. Copies pair one to one. A new place where the assertion might not run, or where its failure
- * is swallowed, does not count as kept.
+ * as spans of `before`. Copies pair one to one. It does not count as kept in a new place where it might not run, where
+ * its failure is swallowed, where a name it reads means something else, or ahead of an action it used to follow.
  */
 export function keptAssertionSpans(beforeFile: string, before: string, afterFile: string, after: string): SourceSpan[] {
   const oldTree = parsedSourceFile(beforeFile, before);
   const newTree = parsedSourceFile(afterFile, after);
   if (!oldTree || !newTree) return [];
   const available = placedAssertions(newTree);
-  return placedAssertions(oldTree).flatMap(({ start, end, key, guards, exits }) => {
+  return placedAssertions(oldTree).flatMap(({ start, end, key, guards, exits, actions, scopes }) => {
     const index = available.findIndex((next) => next.key === key && next.guards === guards
-      && next.exits.every((exit) => exits.includes(exit)));
+      && next.exits.every((exit) => exits.includes(exit)) && holdsAll(next.actions, actions)
+      && [...next.scopes].every(([name, count]) => count <= (scopes.get(name) ?? 0)));
     if (index < 0) return [];
     available.splice(index, 1);
     return [{ start, end }];
   });
 }
 
-/** Spans of import declarations, with the module that supplies `expect` or `assert` when the declaration binds one. */
-export function importSpans(file: string, source: string): Array<SourceSpan & { assertions: string[] }> {
+const ASSERT_MODULE = /^(?:node:)?assert(?:\/strict)?$/;
+
+/** Spans of import declarations, with each assertion they bind: its local name, and the name and module it comes from. */
+export function importSpans(file: string, source: string): Array<SourceSpan & { assertions: Array<{ local: string; from: string }> }> {
   const tree = parsedSourceFile(file, source);
   if (!tree) return [];
   return tree.statements.filter(ts.isImportDeclaration).map((statement) => {
     const clause = statement.importClause;
     const bindings = clause?.namedBindings;
-    const names = [
-      ...(clause?.name ? [`default ${clause.name.text}`] : []),
-      ...(bindings && ts.isNamespaceImport(bindings) ? [`* ${bindings.name.text}`] : []),
+    const module = statement.moduleSpecifier.getText(tree).slice(1, -1);
+    const names: Array<[imported: string, local: string]> = [
+      ...(clause?.name ? [["default", clause.name.text] as [string, string]] : []),
+      ...(bindings && ts.isNamespaceImport(bindings) ? [["*", bindings.name.text] as [string, string]] : []),
       ...(bindings && ts.isNamedImports(bindings)
-        ? bindings.elements.map((element) => `${(element.propertyName ?? element.name).text} ${element.name.text}`) : []),
+        ? bindings.elements.map((element): [string, string] => [(element.propertyName ?? element.name).text, element.name.text]) : []),
     ];
     return { start: statement.getStart(tree), end: statement.end,
-      assertions: names.filter((name) => / (?:expect|assert)$/.test(name)).map((name) => `${name} ${statement.moduleSpecifier.getText(tree).slice(1, -1)}`) };
+      assertions: names.filter((pair) => ASSERT_MODULE.test(module) || pair.some((name) => name === "expect" || name === "assert"))
+        .map(([imported, local]) => ({ local, from: `${imported} ${module}` })) };
   });
 }
 

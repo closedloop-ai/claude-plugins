@@ -121,7 +121,7 @@ import { fleetSlotFor } from "../../../lib/vibe/scripts/fleet-slot-classifier.mj
 import { originatingStackTicket } from "../../../lib/vibe/scripts/e2e-lock.mjs";
 import { comparisonRef, fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { containerizedIntent } from "../../../lib/vibe/scripts/docker-disk-admission.mjs";
-import { worktreeTargetedTests } from "./targeted-test-selection.mjs";
+import { isIndirect, worktreeTargetedTests } from "./targeted-test-selection.mjs";
 import { parseTargetedSpecs } from "./lane-targeted-command.mjs";
 import { ownedCloudLaneReceipt } from "./lane-cloud-receipt.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
@@ -747,12 +747,15 @@ async function main(argv) {
     const files = [...new Set(readGitInventory(values.worktree, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean))];
     const importers = values["test-importers"] ? JSON.parse(readFileSync(values["test-importers"], "utf8")) : {};
     let warning;
-    const tests = worktreeTargetedTests(values.worktree, files, changedFiles, importers, found => { warning = found; });
+    const selected = worktreeTargetedTests(values.worktree, files, changedFiles, importers, found => { warning = found; });
+    // A shared module can be behind more tests than one batch accepts, so these are reported beside the batch's tests.
+    const tests = selected.filter(entry => !isIndirect(entry));
+    const indirect = selected.filter(isIndirect);
     // The cloud batch records readers separately from graph importers and changed tests.
     const sourceReaders = tests
       .filter(({ reasons }) => reasons.some(reason => /^(?:reads path |scans directory |test guard )/.test(reason)))
       .map(({ test }) => test);
-    process.stdout.write(`${JSON.stringify({ changedFiles, tests, sourceReaders, warning }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ changedFiles, tests, sourceReaders, indirectTests: indirect.length ? indirect : undefined, warning }, null, 2)}\n`);
     return 0;
   }
   if (["run", "queue", "record", "witness", "native-import"].includes(command)) {

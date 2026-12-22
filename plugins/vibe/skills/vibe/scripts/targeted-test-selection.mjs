@@ -23,6 +23,9 @@ function nearestFirst(files, changedPaths) {
   return [...files].sort((a, b) => depth.get(b) - depth.get(a));
 }
 
+/** Whether a selected test reaches the change only through other modules. */
+export const isIndirect = ({ reasons }) => reasons.every(reason => reason.startsWith("reaches "));
+
 const cutShort = (error, timeout) => error.code === "ETIMEDOUT"
   ? `Test selection timed out after ${timeout} ms. This list is incomplete.`
   : "Test selection could not finish reading the outgoing files. This list is incomplete.";
@@ -31,7 +34,8 @@ const sortedSelection = (selected) => [...selected].sort(([a], [b]) => a.localeC
   .map(([test, reasons]) => ({ test, reasons: [...reasons].sort() }));
 
 /** Any quoted module after from, import or require, comments and quoted source included: a cheap superset of the real imports. */
-const POSSIBLE_IMPORT = /\b(?:from|import|require)\s*\(?\s*(?:\/\*[\s\S]*?\*\/\s*)?["']([^"']+)["']/g;
+const GAP = String.raw`(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*`;
+const POSSIBLE_IMPORT = new RegExp(`\\b(?:from|import|require)${GAP}(?:\\(${GAP})?["']([^"']+)["']`, "g");
 
 const resolved = (file, specifiers, resolve) => new Set(specifiers.map(specifier => resolve(file, specifier)).filter(Boolean));
 const possibleTargets = (file, source, resolve) => resolved(file, [...source.matchAll(POSSIBLE_IMPORT)].map(match => match[1]), resolve);

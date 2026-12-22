@@ -1,14 +1,14 @@
 // The handoff gate and its PR-create read side scope mutation proofs by the last head that passed the gate, never by a pushed head (proof-scope.mjs).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { gatePath, handoffGateProblem } from "../../../lib/handoff/scripts/handoff-gate-check.mjs";
 import { readProofReceipt } from "../../../lib/handoff/scripts/proof-receipts.mjs";
 import { recordHandoffGate } from "./handoff-gate.mjs";
-import { seedAlignedDecisionTable, SYMPHONY_REMOTE } from "../../vibe/scripts/test-fixtures.mjs";
+import { PROVIDER_BINDING, seedAlignedDecisionTable, SYMPHONY_REMOTE } from "../../vibe/scripts/test-fixtures.mjs";
 import { RULINGS } from "./targeted-tests-ruling-test-fixture.mjs";
 import { passingReviewReceipts } from "./handoff-review-test-fixture.mjs";
 
@@ -49,8 +49,8 @@ test("ISS-16226 the e2e evidence check runs when a rulings file is given", (t) =
   const origin = f.git("remote", "get-url", "origin").trim();
   f.git("remote", "set-url", "origin", SYMPHONY_REMOTE);
   f.git("config", `url.${origin}.insteadOf`, SYMPHONY_REMOTE);
-  mkdirSync(path.join(f.worktree, "apps/web"), { recursive: true });
-  f.commit("apps/web/page.tsx", "export const page = 1;\n");
+  writeFileSync(path.join(f.gitDir, "vibe-session.json"), JSON.stringify({ flagKeys: { surfaces: [] }, provider: PROVIDER_BINDING }));
+  f.commit("source.txt", "changed\n");
   const rulings = path.join(f.gitDir, "rulings.md");
   writeFileSync(rulings, RULINGS);
   const warnings = [];
