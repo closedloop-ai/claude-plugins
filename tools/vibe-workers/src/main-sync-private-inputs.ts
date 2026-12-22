@@ -6,22 +6,27 @@ import { MainSyncError } from "./main-sync-contracts.js";
 import { MAX_INPUT_BYTES } from "./main-sync-generated-input.js";
 import { committedInputReferences, explicitPlanningReference, referenceMatches, type ReferenceScanOptions } from "./main-sync-input-references.js";
 
-let analyzed: { root: string; head: string; candidates: string; privatePaths: boolean } | undefined;
-
 /**
- * Checks owned archive paths and finite static import/collector references, not arbitrary runtime reachability.
- * `bounds` overrides the reference scan's size and time bounds (`committedInputReferences`).
+ * One inventory matches current private paths exactly once, after it has classified every candidate.
+ * Every private path still passes its own ownership check, and the next inventory matches afresh.
  */
-export function verifyPrivateInput(root: string, file: string, head: string, bounds: Omit<ReferenceScanOptions, "unparsed"> = {}) {
-  verifyEvidencePath(root, file);
-  const privatePaths = readGitInventory(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]).split("\0").filter((path) => isPlanFile(root, path));
-  const candidates = privatePaths.join("\0");
-  if (analyzed?.root !== root || analyzed.head !== head || analyzed.candidates !== candidates) {
-    analyzed = { root, head, candidates, privatePaths: referencesPrivateInputs(root, privatePaths, bounds) };
-  }
-  if (analyzed.privatePaths) {
-    throw new MainSyncError("Private planning evidence is consumed by a committed import, reader or collector; preserve it and correct the same-writer input boundary", "NEEDS_CHANGE");
-  }
+export function privateInputVerifier(root: string, head: string, bounds: Omit<ReferenceScanOptions, "unparsed" | "head"> = {}) {
+  let scanned = false;
+  return (file: string) => {
+    verifyEvidencePath(root, file);
+    if (scanned) return;
+    const paths = readGitInventory(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]);
+    const privatePaths = paths.split("\0").filter(path => isPlanFile(root, path));
+    if (referencesPrivateInputs(root, privatePaths, { ...bounds, head })) {
+      throw new MainSyncError("Private planning evidence is consumed by a committed import, reader or collector; preserve it and correct the same-writer input boundary", "NEEDS_CHANGE");
+    }
+    scanned = true;
+  };
+}
+
+/** Check one owned plan path from a standalone caller. */
+export function verifyPrivateInput(root: string, file: string, head: string, bounds: Omit<ReferenceScanOptions, "unparsed" | "head"> = {}) {
+  privateInputVerifier(root, head, bounds)(file);
 }
 
 /** Git can omit a symlinked private directory's descendants, so inspect the namespace itself first. */

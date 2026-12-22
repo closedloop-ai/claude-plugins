@@ -1,5 +1,8 @@
 import { readGitInventory } from "../../../plugins/vibe/lib/vibe/scripts/git-inventory.mjs";
-import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
+import { openReferenceCache } from "./main-sync-reference-cache.js";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -46,44 +49,97 @@ export const REFERENCE_SCAN_PHASE = "private-input-references";
  * two 10.7 MB main-sync bundles alone held one main-sync step at full CPU for 37 minutes.
  */
 export const MAX_PARSED_MODULE_BYTES = 1024 * 1024;
-/** How long the whole scan may run before it fails with its phase named, and how often it reports progress. */
+/** Maximum time without a completed module, and how often the scan reports progress. */
 export const REFERENCE_SCAN_BUDGET_MS = 10 * 60 * 1000;
 export const REFERENCE_SCAN_PROGRESS_MS = 15 * 1000;
+export type ReferenceScanStats = { readMs: number; extractMs: number; matchMs: number; hits: number; modules: number };
 export type ReferenceScanOptions = {
   /** Whether an unparsed large module's text names a target; it stands in for `matches` there. */
   unparsed: (file: string, text: string) => boolean;
   maxParsedBytes?: number; budgetMs?: number; progressMs?: number;
   now?: () => number; report?: (line: string) => void;
+  head?: string; measure?: (stats: ReferenceScanStats) => void;
 };
 
-/**
- * One finite syntax owner serves the private-evidence walk. Each committed module up to `maxParsedBytes` is parsed;
- * a larger one is read as text for `unparsed`. Progress goes to stderr every `progressMs`, and the walk fails with its
- * phase named once it has run for `budgetMs`.
- */
+/** A new shipped evaluator or TypeScript parser invalidates cached extraction automatically. */
+let scannerVersion: string | undefined;
+function referenceCache(root: string) {
+  try {
+    scannerVersion ??= createHash("sha256").update(ts.version).update(process.platform).update(readFileSync(fileURLToPath(import.meta.url))).digest("hex");
+    const common = realpathSync(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+    return openReferenceCache(common, scannerVersion);
+  } catch { return undefined; }
+}
+
+/** Verify the actual source bytes and bind their digest to the committed regular blob. */
+function committedBlob(oid: string, bytes: Buffer) {
+  const header = `blob ${bytes.length}\0`;
+  const digest = createHash("sha256").update(header).update(bytes).digest("hex");
+  const actual = oid.length === 40 ? createHash("sha1").update(header).update(bytes).digest("hex") : digest;
+  return actual === oid ? `${oid}:${digest}` : undefined;
+}
+
+/** Cache extraction only; the same receiver-specific matcher runs against live candidates on every scan. */
 export function committedInputReferences(root: string, matches: (file: string, reference: InputReference) => boolean,
   { unparsed, maxParsedBytes = MAX_PARSED_MODULE_BYTES, budgetMs = REFERENCE_SCAN_BUDGET_MS, progressMs = REFERENCE_SCAN_PROGRESS_MS,
-    now = Date.now, report = (line) => process.stderr.write(`${line}\n`) }: ReferenceScanOptions) {
-  const modules = readGitInventory(root, ["ls-tree", "-r", "-z", "-l", "HEAD"]).split("\0").filter(Boolean).flatMap((entry) => {
+    now = Date.now, report = (line) => process.stderr.write(`${line}\n`), head = "HEAD", measure }: ReferenceScanOptions) {
+  const modules = readGitInventory(root, ["ls-tree", "-r", "-z", "-l", head]).split("\0").filter(Boolean).flatMap((entry) => {
     const tab = entry.indexOf("\t");
     const file = entry.slice(tab + 1);
-    return isInputModulePath(file, root) ? [{ file, bytes: Number(entry.slice(0, tab).trim().split(/\s+/).at(-1)) }] : [];
+    const [mode, , oid, size] = entry.slice(0, tab).trim().split(/\s+/);
+    return isInputModulePath(file, root) ? [{ file, bytes: Number(size), blob: mode === "100644" || mode === "100755" ? oid : undefined }] : [];
   });
+  const cache = referenceCache(root);
+  const stats = { readMs: 0, extractMs: 0, matchMs: 0, hits: 0, modules: 0 };
+  const tick = measure ? () => performance.now() : () => 0;
   const started = now();
   let reported = started;
-  return modules.some(({ file, bytes }, index) => {
-    const at = now();
-    if (at - started >= budgetMs) {
-      throw new MainSyncError(`Main-sync phase ${REFERENCE_SCAN_PHASE} stopped at its ${Math.round(budgetMs / 1000)} s bound after `
-        + `${index} of ${modules.length} committed modules (next ${file}); nothing was published`);
+  let lastCompleted = started;
+  try {
+    for (const { file, bytes, blob } of modules) {
+      const a = tick();
+      const buffer = readFileSync(join(root, file));
+      const b = tick();
+      const text = () => buffer.toString("utf8");
+      stats.readMs += b - a;
+      let found: boolean;
+      if (!(bytes <= maxParsedBytes)) {
+        found = unparsed(file, text());
+        stats.matchMs += tick() - b;
+      } else {
+        const identity = cache && blob ? committedBlob(blob, buffer) : undefined;
+        const saved = identity ? cache?.read(identity, file) : undefined;
+        if (saved) stats.hits++;
+        let portable = true;
+        const references: InputReference[] = saved ?? [];
+        if (!saved) {
+          const source = ts.createSourceFile(file, text(), ts.ScriptTarget.Latest, true);
+          inputModuleReferences(root, file, (_file, reference) => { references.push(reference); return false; }, source,
+            () => { portable = false; });
+          if (identity && portable && references.every(reference => reference.kind === "path")) cache?.write(identity, file, references);
+        }
+        const c = tick();
+        stats.extractMs += c - b;
+        found = references.some(reference => matches(file, reference));
+        stats.matchMs += tick() - c;
+      }
+      const at = now();
+      if (at - lastCompleted >= budgetMs) {
+        throw new MainSyncError(`Main-sync phase ${REFERENCE_SCAN_PHASE} stalled for ${Math.round(budgetMs / 1000)} s after `
+          + `${stats.modules} of ${modules.length} committed modules (checking ${file}); nothing was published`);
+      }
+      lastCompleted = at;
+      stats.modules++;
+      if (at - reported >= progressMs) {
+        report(`main-sync ${REFERENCE_SCAN_PHASE}: ${stats.modules} of ${modules.length} committed modules checked in ${Math.round((at - started) / 1000)} s`);
+        reported = at;
+      }
+      if (found) return true;
     }
-    if (at - reported >= progressMs) {
-      report(`main-sync ${REFERENCE_SCAN_PHASE}: ${index} of ${modules.length} committed modules checked in ${Math.round((at - started) / 1000)} s`);
-      reported = at;
-    }
-    if (!(bytes <= maxParsedBytes)) return unparsed(file, readFileSync(join(root, file), "utf8"));
-    return inputModuleReferences(root, file, matches, parseInputModule(root, file));
-  });
+    return false;
+  } finally {
+    measure?.(stats);
+  }
 }
 
 /** The global private walk and selected report walk share the same syntax/binding owner. */
@@ -95,9 +151,11 @@ export function readInputModule(root: string, file: string, environment?: Native
 
 /** Traverses a committed AST with caller-selected target semantics, without executing its body. */
 export function inputModuleReferences(root: string, file: string, matches: (file: string, reference: InputReference) => boolean,
-  source: ts.SourceFile) {
+  source: ts.SourceFile, nonPortable?: () => void) {
     let found = false;
     const inspect = (node: ts.Node) => {
+      // These literals can derive targets from the checkout root. Collectors are excluded separately.
+      if (nonPortable && (ts.isMetaProperty(node) || ts.isIdentifier(node) && node.text === "__dirname")) nonPortable();
       if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
         found ||= matchPath(node.moduleSpecifier, "module");
       } else if (ts.isCallExpression(node)) {
