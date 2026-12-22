@@ -106,10 +106,10 @@ test('a clean QA pass with no findings clears the disposition gate, never needin
   assert.deepEqual(findingProblems([]), ['no findings'], 'the brief path still refuses an empty brief');
 });
 
-test("ISS-16226 the pre-check trusts a not blocking mark only in findings the visual critic accepted", (t) => {
+test("the pre-check trusts a not blocking mark only in findings the visual critic accepted", (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "finding-brief-accepted-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const git = (...args) => spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: root, encoding: "utf8" }).stdout.trim();
+  const git = (...args) => spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture", ...args], { cwd: root, encoding: "utf8" }).stdout.trim();
   git("init", "-q");
   git("commit", "--allow-empty", "-qm", "base");
   const head = git("rev-parse", "HEAD");
