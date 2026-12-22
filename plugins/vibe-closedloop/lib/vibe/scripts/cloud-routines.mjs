@@ -409,7 +409,7 @@ async function poolSlotStatus(ledger, routine, home, inspect) {
     if (!inventory && inspect) {
       const binding = JSON.stringify([routine.unacknowledgedAt, started.map(r => [r.runId, r.launchToken]),
         reservations.map(({ entry, alive }) => [entry.key, entry.token, entry.receipt, entry.launch, alive])]);
-      inventory = inspect(routine, binding, wanted, history, tokens);
+      inventory = inspect(routine, binding, wanted, history, tokens, ledger.runs);
     }
     return inventory;
   };
@@ -587,7 +587,7 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
   const deferred = new Map();
   const skipped = (slot, reason) => inspection.skipped(slot, reason, report);
   const round = inspection.round();
-  const inspect = (routine, binding, wanted, complete, tokens) => round.read(routine, owner.token, binding, wanted, complete, tokens, remote);
+  const inspect = (routine, binding, wanted, complete, tokens, runs) => round.read(routine, owner.token, binding, wanted, complete, tokens, remote, runs);
   if (pool) inspection.start(report);
   const deadline = Date.now() + Math.max(0, waitMs);
   const mutate = (update) => withRoutineLock(home, waitMs, () => {

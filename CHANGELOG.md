@@ -23,7 +23,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.234 has 3 f
 
 - An old launch reservation with no receipt is settled as soon as its finished run is found. The search stops once every wanted run is found, and later launches do not read a settled reservation again.
 - Cloud slot checks and lost launch recovery read the provider's real run list and run log. A listed run's id is used as its session id. A log is whole when its shown events and the skipped events it states add up to the fetched ones. A launch marker counts only at the start of the run's own message, and other words can follow it.
-- A found launch marker settles its run even when the log is partial. Only whole logs prove that a launch has no run, and lost launch recovery keeps the launch held while a run that is still going or has a partial log could be it. The log of a run already recorded for another launch is not read.
+- A found launch marker settles its run even when the log is partial. Only whole logs prove that a launch has no run, and lost launch recovery keeps the launch held while an unrecorded run that is still going or has a partial log could be it, instead of releasing it after 15 minutes. The log of a run already recorded for another launch is not read.
 - `cloud-worker.mjs stop` confirms a saved run from the provider's run list, which names no separate session.
 - A refused fetch of a second repository says whether the proof is missing, expired and when, or recorded for another commit or ref, and gives the command that fixes it. A refused Desktop mutation lane also names its case and that command.
 

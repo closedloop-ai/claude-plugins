@@ -490,6 +490,10 @@ function triggerAnswer(action, sent, result, timeout, singleTurn = false) {
     if (action !== "create" || typeof createdId !== "string" || !createdId) throw new Error(echoProblem);
     parsed.echoWarning = echoProblem;
   }
+  // A listed run's id is the session id get_run_log takes, and the listing has no other field for it.
+  if (action === "list_runs" && Array.isArray(parsed?.data)) {
+    parsed.data = parsed.data.map(row => typeof row?.id === "string" && !row.session_id ? { ...row, session_id: row.id } : row);
+  }
   // get_run_log answers with a JSON header line, then the condensed log as text.
   return action === "get_run_log" ? { ...parsed, log: body.split("\n").slice(2).join("\n") } : parsed;
 }
