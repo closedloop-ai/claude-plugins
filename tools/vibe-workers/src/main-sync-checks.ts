@@ -55,7 +55,7 @@ export function committedInputs(root: string) {
 
 /** Recheck the pending receipt against the current checkout before publishing it to disk. */
 export function verifyInputReadiness(root: string, metadata: string, proof: OriginProof) {
-  const { inventory } = inspectInventory(root, "origin");
+  const inventory = inspectInputInventory(root);
   // The inventory can run the Biome derivative probe after it selects producers. Sample the roots again after that probe.
   verifyOriginProof(root, metadata, { ...inventory, producers: presentProducers(root) }, proof);
 }

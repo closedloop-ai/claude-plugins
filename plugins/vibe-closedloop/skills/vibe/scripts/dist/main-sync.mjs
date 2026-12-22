@@ -4574,9 +4574,9 @@ var require_resolve_block_scalar = __commonJS({
           default: {
             const message = `Unexpected token in block scalar header: ${token.type}`;
             onError(token, "UNEXPECTED_TOKEN", message);
-            const ts7 = token.source;
-            if (ts7 && typeof ts7 === "string")
-              length += ts7.length;
+            const ts8 = token.source;
+            if (ts8 && typeof ts8 === "string")
+              length += ts8.length;
           }
         }
       }
@@ -4886,9 +4886,9 @@ var require_compose_scalar = __commonJS({
       if (schema.compat) {
         const compat = schema.compat.find((tag2) => tag2.default && tag2.test?.test(value)) ?? schema[identity.SCALAR];
         if (tag.tag !== compat.tag) {
-          const ts7 = directives.tagString(tag.tag);
+          const ts8 = directives.tagString(tag.tag);
           const cs = directives.tagString(compat.tag);
-          const msg = `Value may be parsed as either ${ts7} or ${cs}`;
+          const msg = `Value may be parsed as either ${ts8} or ${cs}`;
           onError(token, "TAG_RESOLVE_FAILED", msg, true);
         }
       }
@@ -7946,7 +7946,7 @@ var require_scan = __commonJS({
 var require_parse = __commonJS({
   "node_modules/picomatch/lib/parse.js"(exports, module17) {
     "use strict";
-    var constants2 = require_constants();
+    var constants3 = require_constants();
     var utils = require_utils();
     var {
       MAX_LENGTH,
@@ -7954,7 +7954,7 @@ var require_parse = __commonJS({
       REGEX_NON_SPECIAL_CHARS,
       REGEX_SPECIAL_CHARS_BACKREF,
       REPLACEMENTS
-    } = constants2;
+    } = constants3;
     var expandRange = (args, options) => {
       if (typeof options.expandRange === "function") {
         return options.expandRange(...args, options);
@@ -8163,7 +8163,7 @@ var require_parse = __commonJS({
       if (options.maxExtglobRecursion === false) {
         return { risky: false };
       }
-      const max = typeof options.maxExtglobRecursion === "number" ? options.maxExtglobRecursion : constants2.DEFAULT_MAX_EXTGLOB_RECURSION;
+      const max = typeof options.maxExtglobRecursion === "number" ? options.maxExtglobRecursion : constants3.DEFAULT_MAX_EXTGLOB_RECURSION;
       const branches = splitTopLevel(body).map((branch) => branch.trim());
       if (branches.length > 1) {
         if (branches.some((branch) => branch === "") || branches.some((branch) => /^[*?]+$/.test(branch)) || hasRepeatedCharPrefixOverlap(branches)) {
@@ -8209,8 +8209,8 @@ var require_parse = __commonJS({
       const bos = { type: "bos", value: "", output: opts.prepend || "" };
       const tokens = [bos];
       const capture = opts.capture ? "" : "?:";
-      const PLATFORM_CHARS = constants2.globChars(opts.windows);
-      const EXTGLOB_CHARS = constants2.extglobChars(PLATFORM_CHARS);
+      const PLATFORM_CHARS = constants3.globChars(opts.windows);
+      const EXTGLOB_CHARS = constants3.extglobChars(PLATFORM_CHARS);
       const {
         DOT_LITERAL,
         PLUS_LITERAL,
@@ -8906,7 +8906,7 @@ var require_parse = __commonJS({
         NO_DOTS_SLASH,
         STAR,
         START_ANCHOR
-      } = constants2.globChars(opts.windows);
+      } = constants3.globChars(opts.windows);
       const nodot = opts.dot ? NO_DOTS : NO_DOT;
       const slashDot = opts.dot ? NO_DOTS_SLASH : NO_DOT;
       const capture = opts.capture ? "" : "?:";
@@ -8964,7 +8964,7 @@ var require_picomatch = __commonJS({
     var scan = require_scan();
     var parse5 = require_parse();
     var utils = require_utils();
-    var constants2 = require_constants();
+    var constants3 = require_constants();
     var isObject = (val) => val && typeof val === "object" && !Array.isArray(val);
     var picomatch4 = (glob, options, returnState = false) => {
       if (Array.isArray(glob)) {
@@ -9092,7 +9092,7 @@ var require_picomatch = __commonJS({
         return /$^/;
       }
     };
-    picomatch4.constants = constants2;
+    picomatch4.constants = constants3;
     module17.exports = picomatch4;
   }
 });
@@ -9222,9 +9222,9 @@ var { capturedJson, capturedJsonDocuments, firstLine, jsonValueAt } = module3;
 // src/main-sync.ts
 import { spawnSync as spawnSync10 } from "node:child_process";
 import { randomUUID as randomUUID4 } from "node:crypto";
-import { closeSync as closeSync2, existsSync as existsSync13, lstatSync as lstatSync11, mkdtempSync as mkdtempSync3, openSync as openSync2, readFileSync as readFileSync21, realpathSync as realpathSync16, rmSync as rmSync6, writeFileSync as writeFileSync9 } from "node:fs";
+import { closeSync as closeSync2, existsSync as existsSync13, lstatSync as lstatSync12, mkdtempSync as mkdtempSync3, openSync as openSync2, readFileSync as readFileSync21, realpathSync as realpathSync16, rmSync as rmSync6, writeFileSync as writeFileSync10 } from "node:fs";
 import { hostname as hostname2, tmpdir as tmpdir3 } from "node:os";
-import { isAbsolute as isAbsolute7, join as join24 } from "node:path";
+import { isAbsolute as isAbsolute7, join as join25 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 
 // node_modules/zod/v3/external.js
@@ -14407,6 +14407,11 @@ var { LOCKFILE_INSTALLS, agentsTestCommand } = module11;
 
 // src/main-sync-recipe.ts
 var argvSchema = external_exports.array(external_exports.string().min(1)).min(1).max(256);
+var restoreOutputSchema = external_exports.object({
+  path: external_exports.string().min(1),
+  importPrefix: external_exports.string().regex(/^[$A-Z_a-z][$\w]*$/).optional(),
+  keyedArguments: external_exports.record(external_exports.array(external_exports.number().int().nonnegative()).min(1))
+}).strict();
 var producerSchema = external_exports.object({
   id: external_exports.string().min(1),
   roots: external_exports.array(external_exports.string().min(1)).min(1),
@@ -14414,7 +14419,8 @@ var producerSchema = external_exports.object({
   argv: argvSchema.optional(),
   package: external_exports.object({ dir: external_exports.string().min(1), name: external_exports.string().min(1) }).strict().optional(),
   strategy: external_exports.enum(["pristine", "full-write", "pure"]),
-  refreshable: external_exports.boolean().optional()
+  refreshable: external_exports.boolean().optional(),
+  restoreAfterCheck: external_exports.array(restoreOutputSchema).max(8).optional()
 }).strict();
 var stepSchema = external_exports.union([
   external_exports.object({ argv: argvSchema, when: external_exports.string().min(1).optional() }).strict(),
@@ -18349,7 +18355,7 @@ var MAX_MODULES = 128;
 var MAX_SOURCE_BYTES = 256 * 1024;
 var MODULE_SUFFIXES = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
 var MODULE_PATH2 = /\.[cm]?[jt]sx?$/;
-var DIRECT_SCRIPT = /^(?:node(?: --import tsx\/esm)?|tsx) (?:\.\/)?([\w./-]+\.[cm]?[jt]sx?)$/;
+var DIRECT_SCRIPT = /^(node --import tsx\/esm|node|tsx) (?:\.\/)?([\w./-]+\.[cm]?[jt]sx?)$/;
 function sourceText(root, path5) {
   const target = join21(root, path5);
   try {
@@ -18360,25 +18366,28 @@ function sourceText(root, path5) {
   return void 0;
 }
 function entryPoints(root, commands, committed) {
-  if (!committed.has("package.json")) return [];
-  const text = sourceText(root, "package.json");
-  if (!text) return [];
+  const text = committed.has("package.json") ? sourceText(root, "package.json") : void 0;
   let scripts;
   try {
-    scripts = JSON.parse(text)?.scripts;
+    scripts = text ? JSON.parse(text)?.scripts : void 0;
   } catch {
-    return [];
   }
-  return commands.flatMap(({ argv }) => {
+  return commands.flatMap(({ argv, cwd }) => {
+    if (cwd && cwd !== ".") return [];
     const scriptName = argv[1] === "run" ? argv[2] : argv[1];
-    if (argv[0] !== "pnpm" || !scriptName || argv[1] === "exec" || !/^\w[\w:-]*$/.test(scriptName)) return [];
-    const script = scripts?.[scriptName];
-    const entry = typeof script === "string" ? DIRECT_SCRIPT.exec(script.trim())?.[1] : void 0;
-    return entry && committed.has(entry) ? [{ entry, command: argv.join(" ") }] : [];
+    const script = argv[0] === "node" && argv[1] && !argv[1].startsWith("-") ? `node ${argv[1]}` : argv[0] === "pnpm" && scriptName && argv[1] !== "exec" && /^\w[\w:-]*$/.test(scriptName) ? scripts?.[scriptName] : void 0;
+    const match = typeof script === "string" ? DIRECT_SCRIPT.exec(script.trim()) : null;
+    if (!match || !committed.has(match[2])) return [];
+    return [{ entry: match[2], command: argv.join(" "), transpile: match[1] !== "node" }];
   });
 }
-function runtimeImports(path5, text) {
-  const source = import_typescript6.default.createSourceFile(path5, text, import_typescript6.default.ScriptTarget.Latest);
+function runtimeImports(path5, text, transpile) {
+  const emitted = transpile ? import_typescript6.default.transpileModule(text, { fileName: path5, compilerOptions: {
+    target: import_typescript6.default.ScriptTarget.ESNext,
+    module: import_typescript6.default.ModuleKind.ESNext,
+    jsx: import_typescript6.default.JsxEmit.Preserve
+  } }).outputText : text;
+  const source = import_typescript6.default.createSourceFile(path5, emitted, import_typescript6.default.ScriptTarget.Latest);
   return source.statements.flatMap((statement) => {
     if (import_typescript6.default.isImportDeclaration(statement)) {
       const clause = statement.importClause;
@@ -18393,7 +18402,7 @@ function runtimeImports(path5, text) {
   });
 }
 function moduleCandidates2(path5) {
-  if (MODULE_SUFFIXES.includes(posix2.extname(path5))) return [path5, .../\.[cm]?jsx?$/.test(path5) ? [path5.replace(/\.([cm]?)js(x?)$/, ".$1ts$2")] : []];
+  if (MODULE_SUFFIXES.includes(posix2.extname(path5))) return [path5, .../\.[cm]?jsx?$/.test(path5) ? [path5.replace(/\.([cm]?)js(x?)$/, ".$1ts$2"), ...path5.endsWith(".js") ? [path5.slice(0, -3) + ".tsx"] : []] : []];
   return [path5, ...MODULE_SUFFIXES.map((suffix) => path5 + suffix), ...MODULE_SUFFIXES.map((suffix) => `${path5}/index${suffix}`)];
 }
 function hasFile(root, path5) {
@@ -18406,27 +18415,37 @@ function hasFile(root, path5) {
 }
 function verifySelectedGeneratedInputs(root, commands) {
   const producers = inputProducers(root);
-  if (!producers.length || !commands.some((command) => command.argv[0] === "pnpm")) return;
+  if (!producers.length || !commands.some((command) => ["pnpm", "node"].includes(command.argv[0]))) return;
   const committed = committedSet(root);
-  const pending = entryPoints(root, commands, committed).slice(0, MAX_MODULES);
-  const queued = new Set(pending.map((item) => item.entry));
-  for (const { entry, command } of pending) {
+  const entries = entryPoints(root, commands, committed);
+  const pending = entries.slice(0, MAX_MODULES);
+  let incomplete = entries.length >= MAX_MODULES;
+  const queued = new Set(pending.map((item) => `${item.transpile}:${item.entry}`));
+  for (const { entry, command, transpile } of pending) {
     const text = sourceText(root, entry);
     if (text === void 0) continue;
-    for (const specifier of runtimeImports(entry, text)) {
+    for (const specifier of runtimeImports(entry, text, transpile)) {
       const target = posix2.normalize(posix2.join(posix2.dirname(entry), specifier));
       const candidates = moduleCandidates2(target);
       const producer = producers.find((owner) => owner.roots.some((path5) => target === path5 || target.startsWith(path5 + "/") || candidates.includes(path5)));
       if (producer && !candidates.some((path5) => hasFile(root, path5))) {
-        const generation = producer.argv ? `Run ${producer.argv.join(" ")}` : "Run the producer declared in the repository recipe";
-        throw new MainSyncError(`Selected check ${command} needs missing generated input ${target} from ${producer.id}. ${generation}, then capture inputs again with main-sync-inputs`, "NEEDS_CHANGE");
+        const generation = producer.argv ? `Run ${producer.argv.join(" ")}, then capture inputs again with main-sync-inputs` : "No generation command is declared for this producer";
+        throw new MainSyncError(`Selected check ${command} needs missing generated input ${target} from ${producer.id}. ${generation}`, "NEEDS_CHANGE");
       }
       const next = candidates.find((path5) => MODULE_PATH2.test(path5) && committed.has(path5));
-      if (next && pending.length < MAX_MODULES && !queued.has(next)) {
-        queued.add(next);
-        pending.push({ entry: next, command });
+      const key = `${transpile}:${next}`;
+      if (!next || queued.has(key)) continue;
+      if (pending.length >= MAX_MODULES) {
+        incomplete = true;
+        continue;
       }
+      queued.add(key);
+      pending.push({ entry: next, command, transpile });
     }
+  }
+  if (incomplete || pending.length === MAX_MODULES) {
+    process.stderr.write(`main-sync: Selected-check import inspection reached the ${MAX_MODULES}-module limit. Uninspected imports will be checked during validation.
+`);
   }
 }
 
@@ -18454,7 +18473,7 @@ function committedInputs(root) {
   return { headSha: before.headSha, treeSha: before.treeSha, inputSha256: proof.inputSha256 };
 }
 function verifyInputReadiness(root, metadata, proof) {
-  const { inventory } = inspectInventory(root, "origin");
+  const inventory = inspectInputInventory(root);
   verifyOriginProof(root, metadata, { ...inventory, producers: presentProducers(root) }, proof);
 }
 function inspectInputInventory(root) {
@@ -18815,9 +18834,108 @@ function biomeCheckCommands(paths) {
 
 // src/main-sync-exact-tree.ts
 import { spawnSync as spawnSync9 } from "node:child_process";
-import { lstatSync as lstatSync10 } from "node:fs";
+import { lstatSync as lstatSync11 } from "node:fs";
 import { hostname } from "node:os";
+import { join as join24 } from "node:path";
+
+// src/main-sync-proof-restoration.ts
+var import_typescript7 = __toESM(require_typescript(), 1);
+import { constants as constants2, lstatSync as lstatSync10, writeFileSync as writeFileSync9 } from "node:fs";
 import { join as join23 } from "node:path";
+var MAX_RESTORE_BYTES = 1024 * 1024;
+function referenceMaps(bytes, output) {
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text).equals(bytes)) return;
+  const source = import_typescript7.default.createSourceFile(output.path, text, import_typescript7.default.ScriptTarget.Latest, true);
+  if (source.parseDiagnostics.length) return;
+  const segments = [];
+  const definitions = /* @__PURE__ */ new Map();
+  const uses = /* @__PURE__ */ new Set();
+  const maps = [];
+  for (const statement of source.statements) {
+    if (!output.importPrefix || !import_typescript7.default.isImportDeclaration(statement) || !import_typescript7.default.isStringLiteral(statement.moduleSpecifier)) continue;
+    const importText = statement.getText(source);
+    const match = /^import (\* as|\{ \w+ as) (\w+)( \})? from ("(?:[^"\\]|\\.)*");?$/.exec(importText);
+    if (!match || !match[2].startsWith(output.importPrefix)) continue;
+    const alias = match[2];
+    if (definitions.has(alias) || Boolean(match[3]) !== match[1].startsWith("{")) return;
+    definitions.set(alias, `${match[1]} from ${match[4]}`);
+    const start = statement.getStart(source);
+    const end = statement.end + (/^\r?\n/.exec(text.slice(statement.end))?.[0].length ?? 0);
+    segments.push({ start, end, replacement: "" });
+  }
+  function collect(node) {
+    if (import_typescript7.default.isCallExpression(node)) {
+      const positions = Object.hasOwn(output.keyedArguments, node.expression.getText(source)) ? output.keyedArguments[node.expression.getText(source)] : void 0;
+      for (const position of positions ?? []) {
+        const argument = node.arguments[position];
+        if (!argument || !import_typescript7.default.isObjectLiteralExpression(argument)) return false;
+        const map = /* @__PURE__ */ new Map();
+        let cursor = argument.getStart(source) + 1;
+        for (const property of argument.properties) {
+          if (!import_typescript7.default.isPropertyAssignment(property) || !import_typescript7.default.isStringLiteral(property.name) || map.has(property.name.text) || !/^[,\s]*$/.test(text.slice(cursor, property.getStart(source)))) return false;
+          const value = property.initializer.getText(source);
+          if (property.getText(source) !== `${property.name.getText(source)}: ${value}`) return false;
+          if (definitions.has(value)) {
+            if (uses.has(value)) return false;
+            uses.add(value);
+            map.set(property.name.text, definitions.get(value));
+          } else if (/^\(\) => import\("(?:[^"\\]|\\.)*"\)$/.test(value)) {
+            map.set(property.name.text, value);
+          } else return false;
+          cursor = property.end;
+        }
+        if (!/^[,\s]*$/.test(text.slice(cursor, argument.end - 1))) return false;
+        maps.push(map);
+        segments.push({ start: argument.getStart(source), end: argument.end, replacement: "{}" });
+      }
+    }
+    return !import_typescript7.default.forEachChild(node, (child) => collect(child) ? void 0 : true);
+  }
+  if (!collect(source) || !maps.length || uses.size !== definitions.size) return;
+  let remainder = text;
+  for (const { start, end, replacement } of segments.sort((a, b) => b.start - a.start)) {
+    remainder = remainder.slice(0, start) + replacement + remainder.slice(end);
+  }
+  if (output.importPrefix && remainder.includes(output.importPrefix)) return;
+  return { remainder, maps };
+}
+function sameReferences(original, current, output) {
+  const before = referenceMaps(original, output);
+  const after = referenceMaps(current, output);
+  return Boolean(before && after && before.remainder === after.remainder && before.maps.length === after.maps.length && before.maps.every((map, index) => {
+    const actual = after.maps[index];
+    return actual.size === map.size && [...map].every(([key, target]) => actual.get(key) === target);
+  }));
+}
+function readOutput(root, output) {
+  const stat = lstatSync10(join23(root, output.path), { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size > MAX_RESTORE_BYTES) return;
+  return { bytes: readRegularValidationInput(root, output.path), mode: stat.mode };
+}
+function captureCheckRestoration(root, producers, command, selection) {
+  const snapshots = producers.flatMap((producer) => {
+    if (producer.strategy !== "full-write" || !producer.restoreAfterCheck?.length || !selectedProducer(root, producer.id, command, selection)) return [];
+    return producer.restoreAfterCheck.flatMap((output) => {
+      if (!canonicalRelativeSchema.safeParse(output.path).success || !producer.roots.some((path5) => output.path.startsWith(path5 + "/"))) return [];
+      const original = readOutput(root, output);
+      return original ? [{ output, original }] : [];
+    });
+  });
+  return () => {
+    for (const { output, original } of snapshots) {
+      const current = readOutput(root, output);
+      if (!current || current.mode !== original.mode || current.bytes.equals(original.bytes) || !sameReferences(original.bytes, current.bytes, output)) continue;
+      writeFileSync9(
+        join23(root, output.path),
+        original.bytes,
+        { flag: constants2.O_WRONLY | constants2.O_TRUNC | constants2.O_NOFOLLOW }
+      );
+    }
+  };
+}
+
+// src/main-sync-exact-tree.ts
 var REPORT_PREFIX = "EXACT-TREE-REPORT";
 var LOG_LIMIT = 16 * 1024 * 1024;
 var leadProviderSchema = external_exports.discriminatedUnion("state", [
@@ -18834,7 +18952,7 @@ var requestSchema2 = external_exports.object({
   recipeReserves: storedValidationRecipeSchema.pick({ recovery: true, comparison: true }).strict().optional()
 }).strict();
 function exactTreeRequest(gitDir, witness, { cloud = false } = {}) {
-  const state = mainSyncStateSchema.parse(readPrivateJson(join23(gitDir, MAIN_SYNC_FILE)));
+  const state = mainSyncStateSchema.parse(readPrivateJson(join24(gitDir, MAIN_SYNC_FILE)));
   requirePortableOrigin(state.inputs);
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   if (!receipt?.recipe) throw new MainSyncError("The main-sync receipt holds no stored recipe; run main-sync-inputs first", "NEEDS_CHANGE");
@@ -18898,8 +19016,10 @@ function exactTreeReport(raw, {
   const commands = request.commands.map((command, index) => {
     const selection = checkSelection(dir, command, request.mainSha, MAX_CHECK_MS, select, changed);
     verify(dir, command, selection);
+    const restore = captureCheckRestoration(dir, inputs.producers ?? [], command, selection);
     const { exitCode, logText } = run(command, checkCwd(dir, command), checkEnvironment(env, command));
     assertCleanProof(git5, dir);
+    restore();
     assertProofInputs((measure ?? proofInputs)(dir), witness, refreshed);
     return { ...command, exitCode, log: `remote-${index}.log`, sha256: digest(logText), logText };
   });
@@ -18936,7 +19056,7 @@ function refreshProofInputs(dir, git5, witness) {
     try {
       verifyReportProducerInputs(dir, dir, ReportExecutionOwner.Producer, producer.inputs);
       for (const file of producerFiles(dir, producer)) {
-        if (lstatSync10(join23(dir, file.path)).nlink !== 1) throw new MainSyncError(`Generated output has hard links: ${file.path}`);
+        if (lstatSync11(join24(dir, file.path)).nlink !== 1) throw new MainSyncError(`Generated output has hard links: ${file.path}`);
       }
       refreshInputProducer(dir, producer, witness.headSha);
     } catch (error) {
@@ -18955,7 +19075,7 @@ function proofInputs(root, before = inspectInputInventory(root)) {
     const owner = producerPackage(root, producer);
     return owner && producer.package ? [packPackageOwner(root, owner, producer.package.name, producerOwnerInputs(root, producer))] : [];
   });
-  const missingRefreshable = inputProducers(root).filter(isProofRefreshable).flatMap((producer) => producer.roots.filter((path5) => !lstatSync10(join23(root, path5), { throwIfNoEntry: false })).map((path5) => `${producer.id} (${path5})`));
+  const missingRefreshable = inputProducers(root).filter(isProofRefreshable).flatMap((producer) => producer.roots.filter((path5) => !lstatSync11(join24(root, path5), { throwIfNoEntry: false })).map((path5) => `${producer.id} (${path5})`));
   return {
     headSha: before.headSha,
     treeSha: before.treeSha,
@@ -19122,7 +19242,7 @@ async function readMainSyncInput(worktree, stream = process.stdin) {
   return input;
 }
 function readFleetMainSyncReport(file) {
-  const stat = lstatSync11(file, { throwIfNoEntry: false });
+  const stat = lstatSync12(file, { throwIfNoEntry: false });
   if (!stat?.isFile()) throw new MainSyncError("The remote check report must be a regular file");
   if (stat.size > REMOTE_REPORT_MAX_BYTES) throw new MainSyncError("The remote check report is larger than its limit");
   const lines = readFileSync21(file, "utf8").split("\n").filter((line) => line.startsWith(REPORT_PREFIX + " "));
@@ -19200,9 +19320,9 @@ function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
     leadProvider: portableLeadProvider(sessionBinding(value.place.root))
   });
   const fleet = fileURLToPath5(new URL("../../../fleet-orchestrator/scripts/fleet.sh", import.meta.url));
-  const temporary = mkdtempSync3(join24(tmpdir3(), "vibe-main-sync-remote-"));
+  const temporary = mkdtempSync3(join25(tmpdir3(), "vibe-main-sync-remote-"));
   try {
-    const report = join24(temporary, "report");
+    const report = join25(temporary, "report");
     const fd = openSync2(report, "wx", 384);
     try {
       const tier = fleetSlotFor({ worktree: value.place.root, commands: recipe.commands.map((command) => command.argv) });
@@ -19245,13 +19365,14 @@ function prepareMainSyncInputs(raw, capture, fleet = {}) {
 }
 function prepareMainSyncInputState(raw, value, capture) {
   const identity = inspectInputInventory(value.place.root);
-  const file = join24(value.place.dir, MAIN_SYNC_FILE);
+  const file = join25(value.place.dir, MAIN_SYNC_FILE);
   const prior = existsSync13(file) ? mainSyncStateSchema.parse(readPrivateJson(file)) : void 0;
   if (prior && (prior.worktree !== value.place.root || prior.branch !== value.place.branch || prior.operator.id !== value.place.session.operator.id || prior.operator.email !== value.place.session.operator.email || prior.originalBase !== value.place.session.baseCommit)) throw new MainSyncError("Input readiness belongs to another owned session");
   const previous = prior?.phase === "input-readiness" ? prior.previous : prior;
   if (previous && (!value.context.mainSyncTransactionId || previous.transactionId !== value.context.mainSyncTransactionId)) {
     throw new MainSyncError("Input readiness requires the current captured transaction", "NEEDS_CHANGE");
   }
+  const selection = previous && previous.purpose === value.purpose && isAncestor(value.place.root, previous.mainSha) ? checkRecipe(value, previous) : void 0;
   const inputs = reusableInputOrigin(value, identity, prior?.inputs) ?? prepareInputOrigins(value, identity, identity.producers, capture);
   const state = {
     version: 1,
@@ -19266,9 +19387,9 @@ function prepareMainSyncInputState(raw, value, capture) {
     ...previous ? { previous } : {}
   };
   let witness;
-  if (previous && previous.purpose === value.purpose && isAncestor(value.place.root, previous.mainSha)) {
+  if (previous && selection) {
     const source = { headSha: inputs.headSha, treeSha: inputs.treeSha, inputSha256: inputs.inputSha256 };
-    const recipe = storedRecipe(source, checkRecipe(value, previous));
+    const recipe = storedRecipe(source, selection);
     state.previous = { ...previous, inputs, recipe };
     witness = { operation: "main-sync-validate", transactionId: previous.transactionId, ...source, recipeSha256: recipe.recipeSha256 };
   }
@@ -19346,6 +19467,7 @@ function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
   if (identity.headSha !== witness.headSha || identity.treeSha !== witness.treeSha || identity.inputSha256 !== witness.inputSha256) {
     throw new MainSyncError("Claude main-sync witness no longer matches local inputs", "NEEDS_CHANGE");
   }
+  verifySelectedGeneratedInputs(root, stored.commands);
   const request = {
     provider: "claude",
     worktree: root,
@@ -19356,10 +19478,10 @@ function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
     mainSync: { witness, tool: options.tool },
     resultArtifact: { path: "vibe-main-sync-report.json", branch: options.resultBranch }
   };
-  const temporary = mkdtempSync3(join24(tmpdir3(), "vibe-main-sync-cloud-"));
+  const temporary = mkdtempSync3(join25(tmpdir3(), "vibe-main-sync-cloud-"));
   try {
-    const file = join24(temporary, "request.json");
-    writeFileSync9(file, JSON.stringify(request), { mode: 384, flag: "wx" });
+    const file = join25(temporary, "request.json");
+    writeFileSync10(file, JSON.stringify(request), { mode: 384, flag: "wx" });
     const worker = fileURLToPath5(new URL("../../../../lib/vibe/scripts/cloud-worker.mjs", import.meta.url));
     const execution = execute(process.execPath, [worker, "validate", "--request", file], {
       cwd: root,
@@ -19393,7 +19515,7 @@ function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
 function prepareMainSync(raw) {
   const value = syncContext(raw, "prepare");
   const root = value.place.root;
-  const previousFile = join24(value.place.dir, MAIN_SYNC_FILE);
+  const previousFile = join25(value.place.dir, MAIN_SYNC_FILE);
   const state = existsSync13(previousFile) ? mainSyncStateSchema.parse(readPrivateJson(previousFile)) : void 0;
   const previous = state?.phase === "input-readiness" ? state.previous : state;
   let scanned = false;
@@ -19464,7 +19586,7 @@ function prepareMainSync(raw) {
       throw new MainSyncError(`Ordinary main merge needs the SAME writer's conflict/source correction${conflicts ? `: ${conflicts}` : ""}; ROOT alone commits`, "NEEDS_CHANGE");
     }
   }
-  const requiresCommit = existsSync13(join24(value.place.dir, "MERGE_HEAD"));
+  const requiresCommit = existsSync13(join25(value.place.dir, "MERGE_HEAD"));
   return {
     status: requiresCommit ? "NEEDS_COMMIT" : "DONE",
     transactionId: receipt.transactionId,
@@ -19556,8 +19678,8 @@ function recordRemoteMainSync(raw, transport = "fleet") {
   }
   syncContext(input, "validate");
   const commands = remote.commands.map(({ logText, ...command }, index) => {
-    const log = join24(value.place.dir, `vibe-main-sync-${receipt.transactionId}-remote-${index}.log`);
-    writeFileSync9(log, logText, { mode: 384 });
+    const log = join25(value.place.dir, `vibe-main-sync-${receipt.transactionId}-remote-${index}.log`);
+    writeFileSync10(log, logText, { mode: 384 });
     return { ...command, log, remote: { host: transport === "claude-cloud" ? transport : report.host, commit: remote.headSha, logSha256: command.sha256 } };
   });
   const validation = {
@@ -19667,7 +19789,7 @@ function previewOwner(operator) {
 }
 function remotePreviewEvidence(worktree) {
   const place = ownedSyncCheckout(worktree);
-  const state = mainSyncStateSchema.parse(readPrivateJson(join24(place.dir, MAIN_SYNC_FILE)));
+  const state = mainSyncStateSchema.parse(readPrivateJson(join25(place.dir, MAIN_SYNC_FILE)));
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   const identity = committedInputs(place.root);
   if (!receipt || receipt.purpose !== "build" || receipt.worktree !== place.root || receipt.branch !== place.branch || receipt.originalBase !== place.session.baseCommit || previewOwner(receipt.operator) !== previewOwner(place.session.operator) || !validationMatches({ place, purpose: "build" }, receipt, identity)) {
@@ -19762,13 +19884,13 @@ function admitMainSyncShare(raw) {
 }
 function readMainSyncProvenance(worktree) {
   const place = ownedSyncCheckout(worktree, { allowStaleBranch: true });
-  const file = join24(place.dir, MAIN_SYNC_FILE);
+  const file = join25(place.dir, MAIN_SYNC_FILE);
   if (!existsSync13(file)) return void 0;
   const state = mainSyncStateSchema.parse(readPrivateJson(file));
   const value = state.phase === "input-readiness" ? state.previous : state;
   if (!value) return void 0;
   if (value.worktree !== place.root || value.branch !== place.branch || value.originalBase !== place.session.baseCommit || value.operator.id !== place.session.operator.id || value.operator.email !== place.session.operator.email) return void 0;
-  const merge = join24(place.dir, "MERGE_HEAD");
+  const merge = join25(place.dir, "MERGE_HEAD");
   const pendingMerge = existsSync13(merge) && git(place.root, ["rev-parse", "MERGE_HEAD"]) === value.mainSha;
   if (!pendingMerge && !isAncestor(place.root, value.mainSha)) return void 0;
   return {
@@ -19804,11 +19926,11 @@ function validationMatches(value, receipt, identity) {
   }
   for (const [index, command] of proof.commands.entries()) {
     const prefix = `vibe-main-sync-${receipt.transactionId}-`;
-    const permitted = command.remote ? [join24(value.place.dir, `${prefix}remote-${index}.log`)] : [`${prefix}${index}.log`, ...[0, 1].flatMap((attempt) => ["", "-rerun", "-main"].map((suffix) => `${prefix}${attempt}-${index}${suffix}.log`)), `${prefix}main-bootstrap.log`].map((name) => join24(value.place.dir, name));
+    const permitted = command.remote ? [join25(value.place.dir, `${prefix}remote-${index}.log`)] : [`${prefix}${index}.log`, ...[0, 1].flatMap((attempt) => ["", "-rerun", "-main"].map((suffix) => `${prefix}${attempt}-${index}${suffix}.log`)), `${prefix}main-bootstrap.log`].map((name) => join25(value.place.dir, name));
     const evidence = [{ log: command.log, sha256: command.sha256 }, ...command.comparison ? comparisonLogs(command.comparison) : []];
     for (const { log: file, sha256: sha2562 } of evidence) {
       if (!permitted.includes(file)) throw new MainSyncError("Actual command evidence path changed", "NEEDS_CHANGE");
-      const stat = lstatSync11(file, { throwIfNoEntry: false });
+      const stat = lstatSync12(file, { throwIfNoEntry: false });
       if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024 * 1024 || digest(readFileSync21(file)) !== sha2562) throw new MainSyncError("Actual command evidence changed; validation is required", "NEEDS_CHANGE");
     }
     if (command.comparison && !mainComparisonMatches(command.comparison)) return false;

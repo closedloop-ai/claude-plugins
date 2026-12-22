@@ -468,7 +468,18 @@
               "dir": "apps/web",
               "name": "fumadocs-mdx"
             },
-            "strategy": "full-write"
+            "strategy": "full-write",
+            "restoreAfterCheck": [
+              {
+                "path": "apps/web/.source/browser.ts",
+                "keyedArguments": { "create.doc": [1] }
+              },
+              {
+                "path": "apps/web/.source/server.ts",
+                "importPrefix": "__fd_glob_",
+                "keyedArguments": { "create.docs": [2, 3] }
+              }
+            ]
           },
           {
             "id": "desktop-build",

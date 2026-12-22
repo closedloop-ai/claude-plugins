@@ -13,6 +13,7 @@ import { inspectInputInventory, trackedInputs } from "./main-sync-checks.js";
 import { inputProducers, producerFiles, producerOwnerInputs, producerPackage, verifyProducerInputs, type InputProducer } from "./main-sync-input-catalog.js";
 import { refreshInputProducer } from "./main-sync-input-origin.js";
 import { originIdentity } from "./main-sync-input-files.js";
+import { captureCheckRestoration } from "./main-sync-proof-restoration.js";
 import { packPackageOwner } from "./main-sync-package-owner.js";
 import { isRefreshable, refreshPureOutput } from "./main-sync-input-pure.js";
 import { verifyReportExecution, verifyReportProducerInputs } from "./main-sync-report-inputs.js";
@@ -111,8 +112,10 @@ export function exactTreeReport(raw: unknown, { dir, git = gitLines, run = runCo
   const commands = request.commands.map((command, index) => {
     const selection = checkSelection(dir, command, request.mainSha, MAX_CHECK_MS, select, changed);
     verify(dir, command, selection);
+    const restore = captureCheckRestoration(dir, inputs.producers ?? [], command, selection);
     const { exitCode, logText } = run(command, checkCwd(dir, command), checkEnvironment(env, command));
     assertCleanProof(git, dir);
+    restore();
     assertProofInputs((measure ?? proofInputs)(dir), witness, refreshed);
     return { ...command, exitCode, log: `remote-${index}.log`, sha256: digest(logText), logText };
   });

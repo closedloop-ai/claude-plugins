@@ -11,7 +11,14 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.228 has the
 #### Fixed
 
 - Recheck generated inputs before saving the receipt. Preserve the outputs and previous receipt when the generated set changes, and direct validation to capture inputs again.
-- Identify missing generated imports from selected checks with a committed direct script entry point. Report the producer and generation command before validation.
+- Identify missing generated runtime imports from selected direct Node and tsx checks before producer work or cloud validation.
+- Restore the captured bytes after an owning typecheck regenerates an equivalent output. Continue to refuse changed references and other input drift.
+
+### vibe-closedloop-provider v1.0.38
+
+#### Fixed
+
+- Restore Fumadocs browser and server entry files when a web typecheck changes only their generated reference order.
 
 ### vibe v1.1.227
 

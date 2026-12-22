@@ -160,7 +160,7 @@ describe("same-assessment producer metadata completion", () => {
     const source = value.sourceTurn();
     try { prepareMainSyncInputs({ context: source.context }); }
     finally { source.finish(); }
-    expect(standalone).toHaveBeenCalledTimes(4);
+    expect(standalone).toHaveBeenCalledTimes(5);
     expect(paired).not.toHaveBeenCalled();
     const current = inspectInputInventory(value.worktree);
     expect(Object.keys(current).sort()).toEqual(["headSha", "inputSha256", "producers", "treeSha"]);

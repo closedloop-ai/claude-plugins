@@ -9,10 +9,11 @@ import { MainSyncError, producerInputSchema } from "./main-sync-contracts.js";
 import { originTree } from "./main-sync-input-files.js";
 import { digest } from "./main-sync-state.js";
 import { readProducerMetadata, verifyProducerHead } from "./main-sync-producer-read.js";
-import { mainSyncRecipe } from "./main-sync-recipe.js";
+import { mainSyncRecipe, type MainSyncRecipe } from "./main-sync-recipe.js";
 
 export type InputProducer = { id: string; roots: string[]; inputs: string[]; argv?: string[];
-  package?: { dir: string; name: string }; strategy: "pristine" | "full-write" | "pure"; refreshable?: boolean };
+  package?: { dir: string; name: string }; strategy: "pristine" | "full-write" | "pure"; refreshable?: boolean;
+  restoreAfterCheck?: MainSyncRecipe["producers"][number]["restoreAfterCheck"] };
 const WORKSPACE = "pnpm-workspace.yaml";
 
 /** The repository's generated inputs and their canonical producers: its main-sync recipe's, none without one. */

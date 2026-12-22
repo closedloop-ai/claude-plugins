@@ -6,9 +6,14 @@ import { agentsTestCommand, LOCKFILE_INSTALLS } from "../../../plugins/vibe/lib/
 import { MainSyncError } from "./main-sync-contracts.js";
 
 const argvSchema = z.array(z.string().min(1)).min(1).max(256);
+const restoreOutputSchema = z.object({
+  path: z.string().min(1),
+  importPrefix: z.string().regex(/^[$A-Z_a-z][$\w]*$/).optional(),
+  keyedArguments: z.record(z.array(z.number().int().nonnegative()).min(1)),
+}).strict();
 const producerSchema = z.object({ id: z.string().min(1), roots: z.array(z.string().min(1)).min(1), inputs: z.array(z.string().min(1)),
   argv: argvSchema.optional(), package: z.object({ dir: z.string().min(1), name: z.string().min(1) }).strict().optional(),
-  strategy: z.enum(["pristine", "full-write", "pure"]), refreshable: z.boolean().optional() }).strict();
+  strategy: z.enum(["pristine", "full-write", "pure"]), refreshable: z.boolean().optional(), restoreAfterCheck: z.array(restoreOutputSchema).max(8).optional() }).strict();
 const stepSchema = z.union([
   z.object({ argv: argvSchema, when: z.string().min(1).optional() }).strict(),
   z.object({ biome: z.literal(true) }).strict(),

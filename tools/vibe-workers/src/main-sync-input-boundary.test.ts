@@ -7,16 +7,36 @@ import { advanceMain, captureMain, finalMerge, invokeSync, syncFixture, validate
 import { prismaInputFixture, fumadocsInputFixture, buildInfoInputFixture, largeProducerInputFixture, nextInputFixture, pureInputFixture,
   docsInputFixture, huskyInputFixture, desktopPrismaInputFixture, producerShimInputFixture } from "./main-sync-input-test-fixtures.js";
 import { gzipSync, gunzipSync } from "node:zlib";
-import { committedInputs, inspectInputInventory } from "./main-sync-checks.js";
+import { committedInputs, inspectInputInventory, trackedInputs } from "./main-sync-checks.js";
 import { originIdentity } from "./main-sync-input-files.js";
 import { prepareMainSyncInputs } from "./main-sync.js";
 import { checkPreparationResult } from "./main-sync-preparation.js";
 import { boundPristineReport, pristineInputReport } from "./main-sync-input-origin.js";
 import { digest } from "./main-sync-state.js";
+import { exactTreeReport } from "./main-sync-exact-tree.js";
+import { producerFiles, producerOwnerInputs, producerPackage, presentProducers } from "./main-sync-input-catalog.js";
+import { packPackageOwner } from "./main-sync-package-owner.js";
+import { verifySelectedGeneratedInputs } from "./main-sync-required-generated.js";
 
 const fixtures: ReturnType<typeof syncFixture>[] = [];
 afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
 function setup() { const value = syncFixture(); fixtures.push(value); return value; }
+
+/** Emit the side effect on the final inventory's probe, after it sampled the producer list. */
+function mutateOnSecondBiomeProbe(value: ReturnType<typeof setup>, output: string, body: string) {
+  const pnpm = join(value.bin, "pnpm");
+  const count = join(value.metadata, "probe-count");
+  const marker = "if (args[0] === 'exec' && args[1] === 'node') {";
+  writeFileSync(pnpm, readFileSync(pnpm, "utf8").replace(marker, `${marker}
+if (args.some(arg => arg.includes('Canonical pure export unavailable'))) {
+  const count = ${JSON.stringify(count)};
+  if (fs.existsSync(count)) {
+    fs.mkdirSync(path.dirname(${JSON.stringify(output)}), { recursive: true });
+    fs.writeFileSync(${JSON.stringify(output)}, ${JSON.stringify(body)});
+  } else fs.writeFileSync(count, 'first probe');
+}`));
+}
+
 
 describe("production committed-input privacy and origin boundaries", () => {
   it.each([false, true])("ISS-15803 binds a separate pristine measurement to its source (match=%s)", (matches) => {
@@ -366,22 +386,15 @@ describe("production committed-input privacy and origin boundaries", () => {
     const receipt = join(value.metadata, "vibe-main-sync.json");
     const prior = readFileSync(receipt, "utf8");
 
-    const pnpm = join(value.bin, "pnpm");
-    const marker = "if (args[0] === 'exec' && args[1] === 'node') {";
-    // Model an install lifecycle side effect while the package manager is launching the read-only probe.
-    writeFileSync(pnpm, readFileSync(pnpm, "utf8").replace(marker, `${marker}
-if (args.some(arg => arg.includes('Canonical pure export unavailable'))) {
-  fs.mkdirSync(${JSON.stringify(directory)}, { recursive: true });
-  fs.writeFileSync(${JSON.stringify(output)}, ${JSON.stringify(generated.body)});
-}`));
+    mutateOnSecondBiomeProbe(value, output, generated.body);
     const second = capture();
     expect(second.status, second.stdout).toBe(1);
     expect(second.stdout).toContain("Unknown generated directory must be preserved: packages/database/generated. Capture inputs again with main-sync-inputs");
     expect(readFileSync(receipt, "utf8")).toBe(prior);
     expect(readFileSync(output, "utf8")).toBe(generated.body);
-  }, 30000);
+  });
 
-  it("ISS-16249 AC-4 tells validation to capture again and preserves the late output", () => {
+  it("ISS-16249 AC-4 names an unrecorded generated directory and says to capture again", () => {
     const value = setup();
     const generated = prismaInputFixture(value);
     rmSync(dirname(join(value.worktree, generated.output)), { recursive: true });
@@ -395,7 +408,7 @@ if (args.some(arg => arg.includes('Canonical pure export unavailable'))) {
         "Unknown generated directory must be preserved: packages/database/generated. Capture inputs again with main-sync-inputs");
       expect(readFileSync(join(value.worktree, generated.output), "utf8")).toBe(generated.body);
     } finally { source.finish(); }
-  }, 30000);
+  });
 
   it.each(["build", "handoff"] as const)(
     "ISS-16249 AC-8 checks a missing generated import only when the command is selected for %s",
@@ -429,7 +442,94 @@ if (args.some(arg => arg.includes('Canonical pure export unavailable'))) {
         }
         expect(existsSync(missing)).toBe(false);
       } finally { source.finish(); }
-    }, 30000);
+    });
+
+  it("ISS-16249 AC-2 names a changed generated file before replacing the receipt", () => {
+    const value = setup();
+    const generated = prismaInputFixture(value);
+    generatedBiomeFixture(value);
+    const capture = () => {
+      const source = value.sourceTurn();
+      try { return invokeSync(value, "inputs", source.context); } finally { source.finish(); }
+    };
+    const first = capture();
+    expect(first.status, first.stdout).toBe(0);
+    const receipt = join(value.metadata, "vibe-main-sync.json");
+    const previous = readFileSync(receipt, "utf8");
+    const output = join(value.worktree, generated.output);
+    mutateOnSecondBiomeProbe(value, output, generated.body + "// changed during the final check");
+    const second = capture();
+    expect(second.json?.error).toContain(`Generated dependency bytes or complete output set changed: ${generated.output}.`);
+    expect(readFileSync(receipt, "utf8")).toBe(previous);
+  });
+
+  it("ISS-16249 AC-8 respects tsx type erasure and an existing TSX target for a JS specifier", () => {
+    const value = setup();
+    prismaInputFixture(value);
+    const manifest = JSON.parse(readFileSync(join(value.worktree, "package.json"), "utf8"));
+    manifest.scripts.vibe = "node --import tsx/esm scripts/typed-check.ts";
+    value.write("package.json", JSON.stringify(manifest));
+    value.write("scripts/typed-check.ts", `import { Missing } from "../packages/database/generated/types";
+import "../packages/database/generated/view.js";
+export const marker: Missing | undefined = undefined;
+`);
+    value.write("scripts/plain-check.mjs", 'import "../packages/database/generated/absent.js";\n');
+    value.write("packages/database/generated/view.tsx", "export {};\n");
+    value.git(["add", "package.json", "scripts/typed-check.ts", "scripts/plain-check.mjs"]);
+    value.git(["commit", "-m", "Add direct check entries"]);
+    expect(() => verifySelectedGeneratedInputs(value.worktree, [{ argv: ["pnpm", "vibe"] }])).not.toThrow();
+    expect(() => verifySelectedGeneratedInputs(value.worktree, [{ argv: ["node", "scripts/plain-check.mjs"] }]))
+      .toThrow(/missing generated input packages\/database\/generated\/absent\.js from shared-prisma/);
+  });
+
+  it.each(["reorder", "reference", "other"] as const)("ISS-16249 Fumadocs proof handles %s", (change) => {
+    const value = setup();
+    const { paths } = fumadocsInputFixture(value);
+    const manifest = JSON.parse(readFileSync(join(value.worktree, "apps/web/package.json"), "utf8"));
+    manifest.scripts = { typecheck: "fumadocs-mdx && tsc --noEmit" };
+    value.write("apps/web/package.json", JSON.stringify(manifest));
+    value.git(["add", "apps/web/package.json"]);
+    value.git(["commit", "-m", "Select the declared generated-output writer"]);
+    const browser = (keys: string[]) => `const create = browser();
+const collections = {docs: create.doc("docs", {${keys.map(key => `"${key}": () => import("../content/docs/${key}")`).join(", ")}})};
+`;
+    const server = (keys: string[]) => `${keys.map((key, index) => `import * as __fd_glob_${index} from "../content/docs/${key}"`).reverse().join("\n")}
+const create = server();
+export const docs = await create.docs("docs", "content/docs", {}, {${keys.map((key, index) => `"${key}": __fd_glob_${index}`).join(", ")}});
+`;
+    const originals = ["one.mdx", "two.mdx"];
+    value.write(paths[0]!, browser(originals));
+    value.write(paths[2]!, server(originals));
+    const tracked = trackedInputs(value.worktree);
+    const [producer] = presentProducers(value.worktree);
+    const owner = producerPackage(value.worktree, producer!)!;
+    const files = producerFiles(value.worktree, producer!);
+    const pkg = packPackageOwner(value.worktree, owner, producer!.package!.name, producerOwnerInputs(value.worktree, producer!));
+    const witness = { operation: "main-sync-validate", transactionId: "5eae9d2c-65aa-443c-887c-0ac345bc4956", ...tracked,
+      inputSha256: originIdentity(tracked.inputSha256, files, [pkg]), recipeSha256: "a".repeat(64) };
+    const request = { witness, mainSha: value.baseCommit, e2eLimitations: [], commands: [{ argv: ["pnpm", "turbo", "typecheck"] }] };
+    const validate = () => exactTreeReport(request, {
+      dir: value.worktree,
+      verify: () => {},
+      select: () => ({ tasks: [{ taskId: "web#typecheck", package: "web" }] }),
+      run: () => {
+        const keys = ["two.mdx", "one.mdx"];
+        const browserOutput = browser(keys);
+        value.write(paths[0]!, change === "reference"
+          ? browserOutput.replace("../content/docs/one.mdx", "../content/docs/three.mdx") : browserOutput);
+        value.write(paths[2]!, server(keys));
+        if (change === "other") value.write(paths[1]!, "export const changed = 1;\n");
+        return { exitCode: 0, logText: "synthetic typecheck" };
+      },
+    });
+    if (change === "reorder") {
+      expect(validate().validation.inputSha256).toBe(witness.inputSha256);
+      expect(readFileSync(join(value.worktree, paths[0]!), "utf8")).toBe(browser(originals));
+      expect(readFileSync(join(value.worktree, paths[2]!), "utf8")).toBe(server(originals));
+    } else {
+      expect(validate).toThrow(/does not reproduce the witness/);
+    }
+  });
 
   it("verifies canonical generated dependencies against a pristine committed producer before capture", () => {
     const value = setup();
