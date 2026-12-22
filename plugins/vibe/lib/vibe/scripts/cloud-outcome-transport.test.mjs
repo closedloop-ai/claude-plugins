@@ -983,6 +983,21 @@ test("AC-65 a prose word after the artifact marker is not a second pointer, whil
   assert.throws(() => artifactPointer(`VIBE_OUTCOME_ARTIFACT ${pointer}\nVIBE_OUTCOME_ARTIFACT ${"c".repeat(40)}:${"d".repeat(63)}`, request), /no unique complete result artifact pointer/);
 });
 
+test("ISS-16226 a shortened copy of the one complete pointer is not a second pointer", async () => {
+  const { artifactPointer } = await import("./cloud-outcome-artifact.mjs");
+  const request = { resultArtifact: { kind: "validation-outcomes", path: ".vibe-validation-outcomes-12345678.json", branch: "vibe-validation-results/fixture" } };
+  const pointer = "e04be8042fa2" + "a".repeat(28) + ":" + "b".repeat(64);
+  const complete = `tool_result: VIBE_OUTCOME_ARTIFACT ${pointer}`;
+  for (const copy of ["e04be8042fa2", "e04be8042fa2.", "e04be8042fa2...", `${pointer.slice(0, 41)}`, `${pointer}.`]) {
+    assert.equal(artifactPointer(`${complete}\nassistant: Result pointer: VIBE_OUTCOME_ARTIFACT ${copy}`, request).sha256, "b".repeat(64), copy);
+  }
+  const other = "c".repeat(40) + ":" + "d".repeat(64);
+  for (const second of [other, `${other}.`, "e04be8042fa3."]) {
+    assert.throws(() => artifactPointer(`${complete}\nVIBE_OUTCOME_ARTIFACT ${second}`, request), /no unique complete result artifact pointer/, second);
+  }
+  assert.throws(() => artifactPointer("VIBE_OUTCOME_ARTIFACT e04be8042fa2.", request), /no unique complete result artifact pointer/);
+});
+
 // ISS-15038: Desktop lanes in session cse_01H58iagT4c64SNRaKLqBbgw all exited 0, yet the Sonnet agent could not copy
 // the ~20 KB inline reporter payload ("about 20 KB of base64 that I can't reproduce exactly"), so no result arrived.
 async function fetchedReporterRun(t, { pinned, underTest = false }) {

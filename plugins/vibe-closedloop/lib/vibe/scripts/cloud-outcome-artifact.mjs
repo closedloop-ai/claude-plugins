@@ -756,12 +756,13 @@ const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Only complete, identical machine records are usable. Repeated provider echoes may contain the same record. */
 /**
  * Each distinct record after the marker. A copy the run log cut short (a cloud agent often repeats the record in
- * its final message, which the log truncates) is a strict prefix of the full record and is not a second record;
+ * its final message, which the log truncates) is a strict prefix of the full record and is not a second record,
+ * with or without the punctuation that ended its sentence;
  * decodeOutcomes still checks the exact size and request digest of what remains.
  */
 export function outcomeRecords(log, marker) {
   const pattern = new RegExp("(?<![A-Za-z0-9_])" + escaped(marker) + " ([a-zA-Z0-9+/=:.]+)", "g");
-  const records = [...new Set([...String(log ?? "").matchAll(pattern)].map((match) => match[1]))];
+  const records = [...new Set([...String(log ?? "").matchAll(pattern)].map((match) => match[1].replace(/[.:]+$/, "")).filter(Boolean))];
   return records.filter((record) => !records.some((other) => other !== record && other.startsWith(record)));
 }
 export const ARTIFACT_MARKER = "VIBE_OUTCOME_ARTIFACT";

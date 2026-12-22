@@ -146,6 +146,7 @@ const { applyInventoryRuleOverrides } = await vibeCore("lib/handoff/scripts/gate
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const GIT_READ_TIMEOUT_MS = 30_000;
+const LS_REMOTE_ATTEMPTS = 3;
 const BRANCH_PREFIX = "vibe/";
 
 // The sole implementation writer owns frontend and backend changes;
@@ -514,20 +515,27 @@ const result = withStableSource(worktree, (source) => {
     return problem("Frozen render ruling applies to a follow-up of the session's open PR");
   }
 
+  /** Run Git. A slow remote lookup gets a few bounded attempts; any other failure, and the last timeout, reaches the caller. */
   function git(args, timeoutMs = GIT_READ_TIMEOUT_MS) {
-    try {
-      return execFileSync("git", args, {
-        cwd: worktree,
-        encoding: "utf8",
-        maxBuffer: GIT_MAX_BUFFER,
-        timeout: timeoutMs,
-        stdio: ["ignore", "pipe", "pipe"],
-      }).trim();
-    } catch (error) {
-      // Some reads have a fallback for missing Git data. Keep timeouts visible
-      // even on those paths.
-      if (error.code === "ETIMEDOUT") process.stderr.write(`inventory git ${args[0]} timed out after ${timeoutMs / 1000}s\n`);
-      throw error;
+    const attempts = args[0] === "ls-remote" ? LS_REMOTE_ATTEMPTS : 1;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return execFileSync("git", args, {
+          cwd: worktree,
+          encoding: "utf8",
+          maxBuffer: GIT_MAX_BUFFER,
+          timeout: timeoutMs,
+          stdio: ["ignore", "pipe", "pipe"],
+        }).trim();
+      } catch (error) {
+        if (error.code !== "ETIMEDOUT") throw error;
+        // Some reads have a fallback for missing Git data. Keep timeouts visible
+        // even on those paths.
+        process.stderr.write(`inventory git ${args[0]} timed out after ${timeoutMs / 1000}s\n`);
+        if (attempt < attempts) continue;
+        if (attempts === 1) throw error;
+        throw new Error(`git ${args[0]} timed out on all ${attempts} attempts of ${timeoutMs / 1000} s`, { cause: error });
+      }
     }
   }
 

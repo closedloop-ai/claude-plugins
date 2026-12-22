@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
 import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
@@ -136,6 +136,12 @@ test("ISS-13900 handoff records a first intended frozen pixel change against its
   }
   writeFileSync(crop, "different diff bytes");
   assert.match(inventory(row).json.diffRules.frozenRenderDisposition.problem, /diff changed/);
+  for (const file of [crop, results, ticketFiles.liveTicketDocument]) {
+    rmSync(file);
+    const { problem } = inventory(row).json.diffRules.frozenRenderDisposition;
+    assert.ok(problem.includes(path.basename(file)), problem);
+    assert.ok(!problem.includes(path.dirname(file)), "the problem names no local folder");
+  }
 });
 
 test("a base-flake ruling applies only to named stories at this head with no increased failure rate", (t) => {

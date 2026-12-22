@@ -212,6 +212,21 @@ test("question lookup uses the recorded operator and lets an unattributed or age
   assert.deepEqual(checkQuestionRulings(question, options), { allowed: false, rulings: [decision] });
 });
 
+test("ISS-16226 question lookup reads the program that registers this checkout", (t) => {
+  const { home, checkout } = setup(t);
+  const fleet = path.join(home, "fleet");
+  const decision = "- Operator (2031-03-04, chat): Paint the shelf blue.";
+  for (const name of ["delivery", "other"]) {
+    mkdirSync(path.join(fleet, "programs", name), { recursive: true });
+    bindChat(`${name}-lead-chat`, fleet, name, { HOME: home });
+  }
+  writeFileSync(path.join(fleet, "programs", "delivery", "rulings.md"), decision + "\n");
+  writeFileSync(path.join(fleet, "programs", "delivery", "board.json"), JSON.stringify({ writers: { w: { worktree: checkout } } }));
+  const ask = (chat) => checkQuestionRulings("Should we paint the shelf blue?", { chat, home, cwd: checkout });
+  assert.deepEqual(ask("unbound-writer-chat"), { allowed: false, rulings: [decision] });
+  assert.deepEqual(ask("other-lead-chat"), { allowed: true, rulings: [] }, "two different programs supply no ruling");
+});
+
 function checkOperatorRuling(t, { resumed = false, skills = false } = {}) {
   const fixture = makeHome("ruling-question-");
   t.after(fixture.cleanup);

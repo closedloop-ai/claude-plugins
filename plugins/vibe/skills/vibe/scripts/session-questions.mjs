@@ -208,9 +208,9 @@ function requireText(name, text) {
   }
 }
 
-/** Read only this chat's program and this checkout's recorded ticket. Both delivery paths use these sources. */
+/** Read only the program of this chat or this checkout, and the checkout's recorded ticket. Both delivery paths use these sources. */
 export function checkQuestionRulings(question, { chat, cwd, home = os.homedir(), newFact, ticketRecord }) {
-  const program = boundProgramRulings(chat, home);
+  const program = boundProgramRulings(chat, home, cwd);
   const { records: programRulings, unread } = parseRulingRecords(program ?? "", { operator: recordedOperatorName(cwd) });
   const records = [];
   const evidenceGaps = [];

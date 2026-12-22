@@ -8,7 +8,7 @@ import test from "node:test";
 import { prePrRequest } from "../../../lib/vibe/scripts/cloud-pre-pr-batch.mjs";
 import { directPrTests, selectTargetedTests } from "./targeted-test-selection.mjs";
 
-test("PR selection retains only a direct importer and changed tests, including when the scan times out", () => {
+test("PR selection keeps direct importers, tests that reach a change through other modules, and says when it is cut short", () => {
   const sources = {
     "src/changed.ts": "export const value = 1;",
     "src/barrel.ts": "export * from './changed.js';",
@@ -23,12 +23,20 @@ test("PR selection retains only a direct importer and changed tests, including w
   assert.deepEqual(directPrTests(input).tests, [
     { test: "test/changed.test.ts", reasons: ["changed test"] },
     { test: "test/direct.test.cjs", reasons: ["imports src/changed.ts"] },
+    { test: "test/indirect.test.ts", reasons: ["reaches src/changed.ts through src/barrel.ts"] },
   ]);
+  assert.equal(directPrTests(input).warning, undefined);
   let now = 0;
   const timed = directPrTests({ ...input, timeout: 5, now: () => now,
     readMany: files => { now = 5; return input.readMany(files); } });
   assert.deepEqual(timed.tests, [{ test: "test/changed.test.ts", reasons: ["changed test"] }]);
-  assert.match(timed.warning, /timed out after 5 ms/);
+  assert.match(timed.warning, /timed out after 5 ms.*incomplete/);
+  // The direct importers are read first, so a limit reached while reading other modules keeps them.
+  now = 0;
+  const cut = directPrTests({ ...input, timeout: 5, now: () => now,
+    readMany: files => { if (files.includes("src/barrel.ts")) now = 5; return input.readMany(files); } });
+  assert.deepEqual(cut.tests.map(({ test }) => test), ["test/changed.test.ts", "test/direct.test.cjs"]);
+  assert.match(cut.warning, /timed out after 5 ms.*incomplete/);
 });
 
 test("replays #522 by selecting the skill-contract test when the Vibe skill changes", () => {
@@ -151,4 +159,56 @@ test("select-tests carries the fleet source guard into batch sourceReaders", t =
   writeFileSync(join(worktree, changed), original);
   writeFileSync(join(worktree, "unrelated.md"), "updated\n");
   assert.deepEqual(select(), { changedFiles: ["unrelated.md"], tests: [], sourceReaders: [] });
+});
+
+test("ISS-16226 the pre-PR selection follows imports through other modules within a stated limit", () => {
+  const sources = {
+    "src/changed.mjs": "export const value = 1;",
+    "src/middle.mjs": "import { value } from './changed.mjs';\nimport './outer.mjs';",
+    "src/outer.mjs": "export { value } from './middle.mjs';",
+    "test/deep.test.mjs": "import '../src/outer.mjs';",
+    "test/direct.test.mjs": "import '../src/changed.mjs';\nimport '../src/outer.mjs';",
+    "test/other.test.mjs": "import 'node:fs';",
+  };
+  const warnings = [];
+  const input = { files: Object.keys(sources), changed: ["src/changed.mjs"], read: file => sources[file], warn: line => warnings.push(line) };
+  assert.deepEqual(selectTargetedTests(input), [
+    { test: "test/deep.test.mjs", reasons: ["reaches src/changed.mjs through src/outer.mjs"] },
+    { test: "test/direct.test.mjs", reasons: ["imports src/changed.mjs"] },
+  ]);
+  assert.deepEqual(warnings, []);
+  const commented = { ...sources, "test/other.test.mjs": "await import(\n  // load late\n  '../src/changed.mjs');" };
+  assert.deepEqual(selectTargetedTests({ ...input, read: file => commented[file] }).at(-1),
+    { test: "test/other.test.mjs", reasons: ["imports src/changed.mjs"] });
+  assert.deepEqual(directPrTests({ ...input, readMany: files => files.map(file => [file, commented[file]]) }).tests.at(-1),
+    { test: "test/other.test.mjs", reasons: ["imports src/changed.mjs"] });
+  let now = 0;
+  const cut = selectTargetedTests({ ...input, timeout: 5, now: () => now++ * 5 });
+  assert.deepEqual(cut.map(({ test }) => test), ["test/direct.test.mjs"]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /timed out after 5 ms.*incomplete/);
+});
+
+test("ISS-16226 select-tests reports the tests behind other modules beside the ones a batch runs", t => {
+  const worktree = mkdtempSync(join(tmpdir(), "indirect-tests-"));
+  t.after(() => rmSync(worktree, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: worktree, encoding: "utf8" }).trim();
+  const put = (file, text) => {
+    mkdirSync(dirname(join(worktree, file)), { recursive: true });
+    writeFileSync(join(worktree, file), text);
+  };
+  git("init", "-q");
+  put("src/changed.mjs", "export const value = 1;\n");
+  put("src/barrel.mjs", "export * from './changed.mjs';\n");
+  put("test/direct.test.mjs", "import '../src/changed.mjs';\n");
+  put("test/indirect.test.mjs", "import '../src/barrel.mjs';\n");
+  git("add", "--", ".");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base");
+  put("src/changed.mjs", "export const value = 2;\n");
+  const cli = fileURLToPath(new URL("./pre-pr-lanes.mjs", import.meta.url));
+  const { tests, indirectTests, warning } = JSON.parse(execFileSync(process.execPath,
+    [cli, "select-tests", "--worktree", worktree, "--base", git("rev-parse", "HEAD")], { encoding: "utf8" }));
+  assert.deepEqual(tests, [{ test: "test/direct.test.mjs", reasons: ["imports src/changed.mjs"] }]);
+  assert.deepEqual(indirectTests, [{ test: "test/indirect.test.mjs", reasons: ["reaches src/changed.mjs through src/barrel.mjs"] }]);
+  assert.equal(warning, undefined);
 });

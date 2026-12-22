@@ -1,6 +1,6 @@
 import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
@@ -122,4 +122,19 @@ test("prerequisites come from the exact committed inputs: an uncommitted depende
   assert.deepEqual(validationLanes(request).lanes.map(({ command }) => command), committed);
   assert.ok(committed.includes(`pnpm --filter ${TARGET} build`), "the committed dependency is still built");
   assert.ok(!committed.some((command) => command.includes("@closedloop-ai/unrelated")), "the uncommitted dependency is not");
+});
+
+test("ISS-16226 a command starting with e2e/ gets the same dependency install as its other spellings", (t) => {
+  const request = checkout(t, true);
+  const runner = "e2e/run-containerized.sh -- --list";
+  mkdirSync(path.join(request.worktree, "e2e"));
+  writeFileSync(path.join(request.worktree, "e2e/run-containerized.sh"), "#!/bin/sh\n", { mode: 0o755 });
+  git(request.worktree, ["add", "-A"], path.dirname(request.worktree));
+  git(request.worktree, ["commit", "-qm", "runner"], path.dirname(request.worktree));
+  const commit = git(request.worktree, ["rev-parse", "HEAD"], path.dirname(request.worktree));
+  const lanes = (command) => validationLanes({ ...request, commit, lanes: [{ name: "web", command }] }).lanes;
+  const [setup, web] = lanes(runner);
+  assert.equal(setup.command, "./.closedloop-ai/loops-setup.sh");
+  assert.equal(web.command, runner);
+  assert.equal(lanes("node --check e2e/helper.mjs").length, 1, "a syntax check still installs nothing");
 });

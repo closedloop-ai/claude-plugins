@@ -142,13 +142,13 @@ const CRITIC_REFUSAL = /: no accepted visual-qa-critic report names these findin
  * findings in the worktree (a head string records it for that head instead, false records none), which the gate
  * requires (AC-10); `changed` rewrites the findings after that acceptance.
  */
-function readLedger(t, { paths, captured = null, uncaptured, accepted = true, body = false, changed = false }) {
+function readLedger(t, { paths, captured = null, uncaptured, accepted = true, body = false, changed = false, findings = [] }) {
   const head = "a".repeat(40);
   const worktree = mkdtempSync(path.join(tmpdir(), "vibe-visual-qa-worktree-"));
   const dir = mkdtempSync(path.join(tmpdir(), "vibe-visual-qa-ledger-"));
   t.after(() => { rmSync(worktree, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true }); });
   execFileSync("git", ["init", "-q", worktree]);
-  const base = { head, findings: [], ...(uncaptured === undefined ? {} : { uncaptured }) };
+  const base = { head, findings, ...(uncaptured === undefined ? {} : { uncaptured }) };
   const record = captured ? capturedFindings(dir, base, captured) : base;
   const file = path.join(dir, "findings.json");
   writeFileSync(file, JSON.stringify(record));
@@ -282,4 +282,20 @@ test("AC-10 W-08: an accepted critic record that cannot be read, or whose report
   const gitDir = execFileSync("git", ["-C", worktree, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim();
   writeFileSync(path.join(gitDir, "vibe-accepted-visual-critic", `${head}.json`), "{ not json");
   assert.match(onlyProblem(read(), "an unreadable record"), /^visual QA findings \S+ cannot be read: /);
+});
+
+test("ISS-16226 a finding the critic marked not blocking passes; a blocking or unmarked one still stops the gate", (t) => {
+  const finding = { id: "F1", summary: "the label sits one pixel low", touchedSurface: true };
+  const read = (mark) => readLedger(t, { paths: [HEADER], captured: [HEADER], findings: [{ ...finding, ...mark }] });
+  const minor = read({ blocking: false });
+  assert.deepEqual(minor.problems, []);
+  assert.match(visualQaSessionSection(minor.record), /F1: the label sits one pixel low — not blocking, per the visual reviewer/);
+  for (const mark of [{ blocking: true }, {}, { blocking: null }, { blocking: "false" }, { severity: "minor" }]) {
+    assert.match(onlyProblem(read(mark).problems, JSON.stringify(mark)), /F1: a finding on a touched surface needs disposition/);
+  }
+  const head = "a".repeat(40);
+  const unreviewed = findingsFile(t, { head, findings: [{ ...finding, blocking: false }] });
+  assert.match(visualQaFindingsProblems(unreviewed, head)[0], /F1: a finding on a touched surface needs disposition/,
+    "without the critic's acceptance the mark is only a claim");
+  assert.equal(dispositionProblems([{ ...finding, blocking: false }]).length, 1);
 });

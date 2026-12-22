@@ -2,7 +2,7 @@ import { lineIndex } from "./line-index.mjs";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { isCollectedTestFile, isTestFile } from "../../vibe/scripts/test-files.mjs";
-import { topLevelTestCases } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
+import { importSpans, keptAssertionSpans, topLevelTestCases } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 import { regexEnd } from "./source-imports.mjs";
 
 const ASSERTION = /\b(?:expect|assert)\s*[.(]|\.(?:toBe|toEqual|toStrictEqual|toMatch|toThrow|toContain|toHave\w*)\b/;
@@ -340,6 +340,26 @@ function changedContinuations(hunk, previous, next, renamed) {
   });
 }
 
+/**
+ * Lines of `before` whose edit leaves every expectation as it was: an assertion kept word for word in its test, or an
+ * import. An import that gives an assertion still in use from another module is not one of them.
+ */
+function unchangedExpectationLines(file, before, after) {
+  if (typeof before !== "string" || typeof after !== "string") return () => false;
+  const lineOf = lineIndex(before);
+  const lines = ({ start, end }) => ({ first: lineOf(start), last: lineOf(end) });
+  const kept = keptAssertionSpans(file.oldPath ?? file.path, before, file.path, after).map(lines);
+  const current = new Map(importSpans(file.path, after).flatMap(({ assertions }) => assertions).map(({ local, from }) => [local, from]));
+  const words = new Set(after.split(/[^\w$]+/));
+  const imports = importSpans(file.oldPath ?? file.path, before)
+    .filter(({ assertions }) => assertions.every(({ local, from }) => current.get(local) === from || !words.has(local))).map(lines);
+  const within = (ranges, first, last) => ranges.some(range => range.first <= first && last <= range.last);
+  // Assertions that share a line are kept only when each of them is.
+  const enough = (line, spans) => kept.filter(({ first, last }) => first <= line && line <= last).length >= spans.length;
+  return (line, spans) => within(imports, line, line)
+    || spans.length > 0 && enough(line, spans) && spans.every(span => within(kept, span.line, span.endLine));
+}
+
 /** Existing assertion edits, including changes on continuation lines and whole test renames. */
 export function expectationChanges(files, readers) {
   const changes = [];
@@ -363,6 +383,7 @@ export function expectationChanges(files, readers) {
     const previous = typeof before === "string" ? assertionStatements(before, { preserveSource: true }) : [];
     const next = typeof after === "string" ? assertionStatements(after, { preserveSource: true }) : [];
     const renamed = renamedFixtureAssertions(file, before, after);
+    let unchanged;
     for (const hunk of file.hunks) {
       const normalized = new Map();
       for (const line of hunk.added) {
@@ -378,6 +399,8 @@ export function expectationChanges(files, readers) {
         const mapped = fixtureReads[0];
         const spans = previous.filter(assertion => line.line >= assertion.line && line.line <= assertion.endLine);
         if (spans.length || EXPECTATION.test(text) || DISABLED.test(text) || file.path.endsWith(".snap")) {
+          unchanged ??= unchangedExpectationLines(file, before, after);
+          if (!DISABLED.test(text) && unchanged(line.line, spans)) continue;
           const replacement = mapped && fixtureReads.every(fixture => fixture.line === mapped.line) ? mapped : hunk.added[index];
           const newLine = replacement?.line ?? hunk.newStart;
           const newSpans = next.filter(assertion => newLine >= assertion.line && newLine <= assertion.endLine);

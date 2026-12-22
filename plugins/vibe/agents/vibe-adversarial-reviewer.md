@@ -22,10 +22,10 @@ coverage.
 
 ## Existing path comparison
 
-First run `node ../skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`.
+Run `node ../skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`.
 Apply `vibe-guardrails-reviewer.md`'s check. Refuse a flagged plan or diff
 that lacks the comparison or omits one of the five dimensions without a reason.
-Compare copied or production-like data with main on the same input.
+Compare each step's failure on the same copied or production-like data with main.
 
 ## Diff
 
@@ -63,7 +63,7 @@ Research per `../skills/vibe/references/repository-intelligence.md`: every consu
    path or a replaced one with no new home.
 2. States: loading, empty, error, partial data, long text, many rows, zero
    values versus unknown values. A screen that shows `0` or a blank where data
-   is still loading or failed is a finding, and so is an in-row message a
+   is loading or failed is a finding, and so is an in-row message a
    fixed-height row clips (reuse the grid's growable row).
 3. Data correctness: a value computed from the wrong field, a count that can
    exceed its population, a sort without a tie-breaker, a filter whose
@@ -95,7 +95,7 @@ Research per `../skills/vibe/references/repository-intelligence.md`: every consu
    test passed after restoration. An unrun proof is blocking.
 6. Accessibility and interaction: keyboard traps, focus lost after an action,
    controls that do nothing, including a Clear row whose nullable selection
-   callback ignores `null`; trace the actual callback or show that Clear is
+   callback ignores `null`; trace the real callback or show that Clear is
    absent when the field cannot be cleared. For a dialog's discard guard,
    change each editable field alone and trace whether that change prompts
    before close. For a confirmed omission, the fix column must say to compute

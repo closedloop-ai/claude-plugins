@@ -79,7 +79,12 @@ test("the PR check warns for missed direct tests and requires the parent collect
     return pullRequestChangeFacts(worktree, base, head);
   };
   const missed = evidence([]);
-  assert.deepEqual(missed.directTestSelection.tests, [{ test: tests[0], reasons: [`imports ${scanner}`], passed: false }]);
+  assert.deepEqual(missed.directTestSelection.tests, [
+    { test: tests[0], reasons: [`imports ${scanner}`], passed: false },
+    { test: tests[1], reasons: [`reaches ${scanner} through ${collector}/engine/import.ts`], passed: false },
+    { test: tests[2], reasons: [`reaches ${scanner} through ${collector}/pipeline/parse.ts`], passed: false },
+  ]);
+  assert.match(missed.directTestSelection.warnings.at(-1), /^2 tests reach a changed file through other modules and have no passing result/);
   assert.ok(missed.directTestSelection.warnings[0].startsWith(tests[0]));
   assert.ok(missed.problems.every(problem => tests.every(file => !problem.startsWith(file))));
   assert.ok(missed.problems.some(problem => problem.includes(`answer collector data revision at ${instruction}:2`)));

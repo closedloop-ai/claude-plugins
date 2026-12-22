@@ -8,6 +8,8 @@ import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { dispositionProblems, findingProblems } from './finding-brief.mjs';
 import { remotePluginLookup, writeRemoteCodexStub } from './fleet-test-support.mjs';
+import { evidenceFingerprint } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
+import { recordAcceptedCritic } from "../../../lib/vibe/scripts/visual-critic-evidence.mjs";
 import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
@@ -102,6 +104,26 @@ test('a clean QA pass with no findings clears the disposition gate, never needin
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.deepEqual(JSON.parse(run.stdout), { ok: true, problems: [] });
   assert.deepEqual(findingProblems([]), ['no findings'], 'the brief path still refuses an empty brief');
+});
+
+test("the pre-check trusts a not blocking mark only in findings the visual critic accepted", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "finding-brief-accepted-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture", ...args], { cwd: root, encoding: "utf8" }).stdout.trim();
+  git("init", "-q");
+  git("commit", "--allow-empty", "-qm", "base");
+  const head = git("rev-parse", "HEAD");
+  const findings = join(root, "findings.json");
+  writeFileSync(findings, JSON.stringify({ head, findings: [{ id: "F1", summary: "one pixel low", touchedSurface: true, blocking: false }] }));
+  const problems = (...args) => JSON.parse(spawnSync(process.execPath, [SCRIPT, root, "--findings", findings, "--require-disposition", ...args], { encoding: "utf8" }).stdout).problems;
+  assert.match(problems("--worktree", root)[0], /F1.*needs disposition/, "nobody reviewed the mark");
+  const report = join(root, "report.json");
+  writeFileSync(report, JSON.stringify({ source: { head }, findings: evidenceFingerprint(findings) }));
+  recordAcceptedCritic(root, head, evidenceFingerprint(report));
+  assert.deepEqual(problems("--worktree", root), []);
+  assert.match(problems()[0], /F1.*needs disposition/);
+  writeFileSync(findings, `${readFileSync(findings, "utf8")}\n`);
+  assert.match(problems("--worktree", root)[0], /F1.*needs disposition/, "the findings changed after the critic accepted them");
 });
 
 test('the visual QA report is available only as session output', (t) => {

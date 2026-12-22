@@ -1324,7 +1324,7 @@ export function validationLanes(request) {
   if (request.laneSource === undefined) {
     const lanes = directValidationLanes(request, { readCommitted: read, currentHead: () => git(request.worktree, ["rev-parse", "HEAD"]) });
     if (request.frozenRender !== undefined && !lanes.some((lane) => lane.cloudFrozen)) throw new Error("frozenRender requires the documented direct frozen-render gate lane");
-    const setup = validationPrerequisites(lanes.filter((lane) => !lane.capabilityProbe && !lane.cloudFrozen && !syntaxOnlyLane(lane.command) && !lane.command.startsWith("e2e/")), {
+    const setup = validationPrerequisites(lanes.filter((lane) => !lane.capabilityProbe && !lane.cloudFrozen && !syntaxOnlyLane(lane.command)), {
       read, files: () => readGitInventory(request.worktree, ["ls-tree", "-r", "--name-only", request.commit]).trim().split("\n"),
     });
     const desktopProof = lanes.some(lane => lane.cloudE2E && !lane.containerPnpm && !isManagedWebLane(lane) &&
@@ -2732,6 +2732,9 @@ async function validateCommitResult(request, options) {
   });
 }
 
+/** Their result is a verdict, so one that did not pass exits 1. Exit 2 means the command could not run. */
+const RESULT_ACTIONS = new Set(["validate", "collect"]);
+
 if (isEntryPoint(import.meta.url)) {
   main(process.argv.slice(2)).then((result) => {
     for (const line of firstFailureLines(result)) process.stderr.write(`${line}\n`);
@@ -2742,7 +2745,7 @@ if (isEntryPoint(import.meta.url)) {
       process.stderr.write(`TEST-FAILURES ${name}: ${failed ?? "unknown"} failed, ${total ?? "unknown"} total${notes.length ? ` (${notes.join("; ")})` : ""}\n`);
     }
     process.stdout.write(`${JSON.stringify(result)}\n`);
-    if (result?.confirmRequired) process.exitCode = 1;
+    if (result?.confirmRequired || (RESULT_ACTIONS.has(process.argv[2]) && result?.passed !== true)) process.exitCode = 1;
   }).catch((error) => {
     if (error.code === HOST_BATCH_UNAVAILABLE && error.lanes) {
       const { code, exitCode, hostSha, sessionId, lanes } = error;

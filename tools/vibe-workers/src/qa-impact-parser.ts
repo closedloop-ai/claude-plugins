@@ -574,6 +574,241 @@ export function topLevelTestCases(
   });
 }
 
+const isAssertionName = (name: string): boolean => /^(?:expect|assert)/.test(name);
+
+/** The source tokens of a node, so that only whitespace and comments between tokens are ignored. */
+function tokenText(node: ts.Node, tree: ts.SourceFile, omit?: ts.Node): string {
+  if (node === omit) return "";
+  const children = node.getChildren(tree);
+  if (children.length === 0) return ts.isJsxText(node) ? node.getFullText(tree) : node.getText(tree);
+  return children.map((child) => tokenText(child, tree, omit)).filter(Boolean).join("\u0000");
+}
+
+/** The identifier a chain of calls and property reads starts from. */
+function rootName(node: ts.Node): string | undefined {
+  let root = node;
+  while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
+  return ts.isIdentifier(root) ? root.text : undefined;
+}
+
+/** The names a scope itself declares, excluding those of the scopes inside it. */
+function declaredNames(scope: ts.Node): string[] {
+  const bound = (name: ts.BindingName): string[] => ts.isIdentifier(name) ? [name.text]
+    : name.elements.flatMap((element) => ts.isOmittedExpression(element) ? [] : bound(element.name));
+  if (ts.isFunctionLike(scope)) return scope.parameters.flatMap(({ name }) => bound(name));
+  if (ts.isCatchClause(scope)) return scope.variableDeclaration ? bound(scope.variableDeclaration.name) : [];
+  if (!ts.isSourceFile(scope) && !ts.isBlock(scope) && !ts.isCaseOrDefaultClause(scope)) return [];
+  return scope.statements.flatMap((statement) => {
+    if (ts.isVariableStatement(statement)) return statement.declarationList.declarations.flatMap(({ name }) => bound(name));
+    if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) return statement.name ? [statement.name.text] : [];
+    const clause = ts.isImportDeclaration(statement) ? statement.importClause : undefined;
+    const named = clause?.namedBindings;
+    return [...(clause?.name ? [clause.name.text] : []),
+      ...(named ? ts.isNamespaceImport(named) ? [named.name.text] : named.elements.map(({ name }) => name.text) : [])];
+  });
+}
+
+/** How many of the scopes around an assertion declare each name it reads. One more than before means a new meaning. */
+function nameScopes(assertion: ts.Node): Map<string, number> {
+  const scopes = new Map<string, number>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) scopes.set(node.text, 0);
+    ts.forEachChild(node, visit);
+  };
+  visit(assertion);
+  for (let scope = assertion.parent; scope; scope = scope.parent) {
+    for (const name of new Set(declaredNames(scope))) {
+      const count = scopes.get(name);
+      if (count !== undefined) scopes.set(name, count + 1);
+    }
+  }
+  return scopes;
+}
+
+/** The calls and writes that a case makes before an assertion, leaving out the assertions themselves. */
+function actionsBefore(assertion: ts.Node, tree: ts.SourceFile): string[] {
+  let scope: ts.Node = assertion;
+  while (scope.parent && !(ts.isCallExpression(scope.parent) && proofCaseTitle(scope.parent, tree) !== undefined)) scope = scope.parent;
+  const actions: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (node.end <= assertion.getStart(tree)) {
+      const acts = ts.isCallExpression(node) ? !isAssertionName(rootName(node) ?? "")
+        : ts.isNewExpression(node) || ts.isTaggedTemplateExpression(node) || ts.isDeleteExpression(node) || ts.isPostfixUnaryExpression(node)
+          || ts.isPrefixUnaryExpression(node) && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(node.operator)
+          || ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+            && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+      if (acts) actions.push(tokenText(node, tree));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(scope);
+  return actions;
+}
+
+/** Whether `items` holds every one of `wanted`, counting copies. */
+function holdsAll(items: string[], wanted: string[]): boolean {
+  const left = [...items];
+  return wanted.every((item) => {
+    const index = left.indexOf(item);
+    if (index >= 0) left.splice(index, 1);
+    return index >= 0;
+  });
+}
+
+/** Whether a node, outside its nested functions, can leave the enclosing test early or mark it skipped. */
+function canLeaveTest(node: ts.Node): boolean {
+  const visit = (child: ts.Node, loops: number, switches: number): boolean => {
+    if (ts.isFunctionLike(child) || ts.isClassLike(child)) return false;
+    if (ts.isReturnStatement(child)) return true;
+    if (ts.isContinueStatement(child)) return child.label !== undefined || loops === 0;
+    if (ts.isBreakStatement(child)) return child.label !== undefined || loops + switches === 0;
+    if (ts.isCallExpression(child)) {
+      const callee = child.expression;
+      const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "";
+      if (["skip", "todo", "fixme", "exit"].includes(name)) return true;
+      // A runner's fail marks the test as expected to fail; assert.fail and expect.fail fail it as usual.
+      if (name === "fail" && /^(?:test|it|testInfo)$/.test(rootName(callee) ?? "")) return true;
+    }
+    if ((ts.isWhileStatement(child) || ts.isDoStatement(child)) && child.expression.kind === ts.SyntaxKind.TrueKeyword
+      || ts.isForStatement(child) && !child.condition) return true;
+    const inLoop = ts.isIterationStatement(child, false) ? 1 : 0;
+    const inSwitch = ts.isSwitchStatement(child) ? 1 : 0;
+    return ts.forEachChild(child, (next) => visit(next, loops + inLoop, switches + inSwitch)) ?? false;
+  };
+  return visit(node, 0, 0);
+}
+
+/** A catch that always throws again, so the assertion inside its try still fails the test. */
+function rethrows(clause: ts.CatchClause): boolean {
+  const last = clause.block.statements.at(-1);
+  return last !== undefined && ts.isThrowStatement(last) && !clause.block.statements.some(canLeaveTest);
+}
+
+type PlacedAssertion = SourceSpan & { key: string; guards: string; exits: string[]; actions: string[]; scopes: Map<string, number> };
+
+/**
+ * Where an assertion stands: its named suites and case, whatever around it decides if and how often it runs, and the
+ * earlier statements that could leave the test before it. Null outside a named case.
+ */
+function assertionPlace(assertion: ts.Node, tree: ts.SourceFile): { name: string; guards: string; exits: string[] } | null {
+  const names: string[] = [];
+  const guards: string[] = [];
+  const exits: string[] = [];
+  let inCase = false;
+  for (let node = assertion, parent = node.parent; parent; node = parent, parent = parent.parent) {
+    if (ts.isSourceFile(parent) || ts.isBlock(parent) || ts.isCaseOrDefaultClause(parent)) {
+      for (const sibling of parent.statements) {
+        if (sibling === node) break;
+        if (canLeaveTest(sibling)) exits.push(tokenText(sibling, tree));
+      }
+    }
+    if (ts.isSourceFile(parent)) break;
+    if (ts.isBlock(parent) || ts.isExpressionStatement(parent)) continue;
+    if (ts.isTryStatement(parent)) {
+      const swallowed = node === parent.tryBlock && parent.catchClause !== undefined && !rethrows(parent.catchClause);
+      const replaced = node !== parent.finallyBlock && parent.finallyBlock !== undefined && canLeaveTest(parent.finallyBlock);
+      if (swallowed || replaced) guards.push("try");
+      continue;
+    }
+    if (ts.isCallExpression(parent) && ts.isFunctionLike(node)) {
+      const titled = proofCaseTitle(parent, tree) !== undefined;
+      if ((titled || isSuiteCallee(parent.expression)) && callStatement(parent)) {
+        names.push(tokenText(parent, tree, node));
+        inCase ||= titled;
+        continue;
+      }
+    }
+    // The case's own callback says nothing more than its name; every other wrapper must stay the same.
+    if (ts.isFunctionLike(parent) && ts.isCallExpression(parent.parent)
+      && (proofCaseTitle(parent.parent, tree) !== undefined || isSuiteCallee(parent.parent.expression))) {
+      // The runner calls the callback but never steps through a generator.
+      if (ts.isFunctionExpression(parent) && parent.asteriskToken) guards.push("generator");
+      continue;
+    }
+    guards.push(`${parent.kind} ${tokenText(parent, tree, node)}`);
+  }
+  return inCase ? { name: names.join("\u0001"), guards: guards.join("\u0001"), exits } : null;
+}
+
+/** Each complete assertion statement in a named case, awaited or returned as written. */
+function placedAssertions(tree: ts.SourceFile): PlacedAssertion[] {
+  const found: PlacedAssertion[] = [];
+  const cases = new Map<string, number>();
+  const visit = (node: ts.Node): void => {
+    const statement = ts.isExpressionStatement(node) || ts.isReturnStatement(node) ? node : null;
+    let root = statement?.expression;
+    if (root && ts.isAwaitExpression(root)) root = root.expression;
+    const called = root && ts.isCallExpression(root);
+    while (root && (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root))) root = root.expression;
+    if (statement && called && root && ts.isIdentifier(root) && isAssertionName(root.text)) {
+      const place = assertionPlace(statement, tree);
+      if (place) {
+        found.push({ start: statement.getStart(tree), end: statement.end,
+          key: `${place.name}\u0001${tokenText(statement, tree).replace(/\u0000;$/, "")}`, guards: place.guards, exits: place.exits,
+          actions: actionsBefore(statement, tree), scopes: nameScopes(statement) });
+      }
+      return;
+    }
+    if (proofCaseTitle(node, tree) !== undefined && ts.isCallExpression(node)) {
+      const callback = node.arguments.find((argument) => ts.isFunctionLike(argument));
+      const names = [tokenText(node, tree, callback)];
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        if (ts.isCallExpression(parent) && (proofCaseTitle(parent, tree) !== undefined || isSuiteCallee(parent.expression))) {
+          names.push(tokenText(parent, tree, parent.arguments.find((argument) => ts.isFunctionLike(argument))));
+        }
+      }
+      const name = names.join("\u0001");
+      cases.set(name, (cases.get(name) ?? 0) + 1);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  // Two cases with one name cannot show which of them kept the assertion.
+  return found.filter(({ key }) => ![...cases].some(([name, count]) => count > 1 && key.startsWith(`${name}\u0001`)));
+}
+
+/**
+ * The assertions of `before` that `after` keeps word for word in the same uniquely named case, wherever they moved,
+ * as spans of `before`. Copies pair one to one. It does not count as kept in a new place where it might not run, where
+ * its failure is swallowed, where a name it reads means something else, or ahead of an action it used to follow.
+ */
+export function keptAssertionSpans(beforeFile: string, before: string, afterFile: string, after: string): SourceSpan[] {
+  const oldTree = parsedSourceFile(beforeFile, before);
+  const newTree = parsedSourceFile(afterFile, after);
+  if (!oldTree || !newTree) return [];
+  const available = placedAssertions(newTree);
+  return placedAssertions(oldTree).flatMap(({ start, end, key, guards, exits, actions, scopes }) => {
+    const index = available.findIndex((next) => next.key === key && next.guards === guards
+      && next.exits.every((exit) => exits.includes(exit)) && holdsAll(next.actions, actions)
+      && [...next.scopes].every(([name, count]) => count <= (scopes.get(name) ?? 0)));
+    if (index < 0) return [];
+    available.splice(index, 1);
+    return [{ start, end }];
+  });
+}
+
+const ASSERT_MODULE = /^(?:node:)?assert(?:\/strict)?$/;
+
+/** Spans of import declarations, with each assertion they bind: its local name, and the name and module it comes from. */
+export function importSpans(file: string, source: string): Array<SourceSpan & { assertions: Array<{ local: string; from: string }> }> {
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return [];
+  return tree.statements.filter(ts.isImportDeclaration).map((statement) => {
+    const clause = statement.importClause;
+    const bindings = clause?.namedBindings;
+    const module = statement.moduleSpecifier.getText(tree).slice(1, -1);
+    const names: Array<[imported: string, local: string]> = [
+      ...(clause?.name ? [["default", clause.name.text] as [string, string]] : []),
+      ...(bindings && ts.isNamespaceImport(bindings) ? [["*", bindings.name.text] as [string, string]] : []),
+      ...(bindings && ts.isNamedImports(bindings)
+        ? bindings.elements.map((element): [string, string] => [(element.propertyName ?? element.name).text, element.name.text]) : []),
+    ];
+    return { start: statement.getStart(tree), end: statement.end,
+      assertions: names.filter((pair) => ASSERT_MODULE.test(module) || pair.some((name) => name === "expect" || name === "assert"))
+        .map(([imported, local]) => ({ local, from: `${imported} ${module}` })) };
+  });
+}
+
 /** Real comment trivia, excluding comment-like text in JSX, strings and templates. */
 export function sourceComments(file: string, source: string): string[] | null {
   const kind = scriptKind(file);

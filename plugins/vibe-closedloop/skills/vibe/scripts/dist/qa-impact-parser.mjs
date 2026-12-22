@@ -1464,6 +1464,202 @@ function topLevelTestCases(file, source, includeAssertions = false, { includeNod
     }];
   });
 }
+var isAssertionName = (name) => /^(?:expect|assert)/.test(name);
+function tokenText(node, tree, omit) {
+  if (node === omit) return "";
+  const children = node.getChildren(tree);
+  if (children.length === 0) return ts8.isJsxText(node) ? node.getFullText(tree) : node.getText(tree);
+  return children.map((child) => tokenText(child, tree, omit)).filter(Boolean).join("\0");
+}
+function rootName(node) {
+  let root = node;
+  while (ts8.isCallExpression(root) || ts8.isPropertyAccessExpression(root)) root = root.expression;
+  return ts8.isIdentifier(root) ? root.text : void 0;
+}
+function declaredNames(scope) {
+  const bound = (name) => ts8.isIdentifier(name) ? [name.text] : name.elements.flatMap((element) => ts8.isOmittedExpression(element) ? [] : bound(element.name));
+  if (ts8.isFunctionLike(scope)) return scope.parameters.flatMap(({ name }) => bound(name));
+  if (ts8.isCatchClause(scope)) return scope.variableDeclaration ? bound(scope.variableDeclaration.name) : [];
+  if (!ts8.isSourceFile(scope) && !ts8.isBlock(scope) && !ts8.isCaseOrDefaultClause(scope)) return [];
+  return scope.statements.flatMap((statement) => {
+    if (ts8.isVariableStatement(statement)) return statement.declarationList.declarations.flatMap(({ name }) => bound(name));
+    if (ts8.isFunctionDeclaration(statement) || ts8.isClassDeclaration(statement)) return statement.name ? [statement.name.text] : [];
+    const clause = ts8.isImportDeclaration(statement) ? statement.importClause : void 0;
+    const named = clause?.namedBindings;
+    return [
+      ...clause?.name ? [clause.name.text] : [],
+      ...named ? ts8.isNamespaceImport(named) ? [named.name.text] : named.elements.map(({ name }) => name.text) : []
+    ];
+  });
+}
+function nameScopes(assertion) {
+  const scopes = /* @__PURE__ */ new Map();
+  const visit = (node) => {
+    if (ts8.isIdentifier(node) && !(ts8.isPropertyAccessExpression(node.parent) && node.parent.name === node)) scopes.set(node.text, 0);
+    ts8.forEachChild(node, visit);
+  };
+  visit(assertion);
+  for (let scope = assertion.parent; scope; scope = scope.parent) {
+    for (const name of new Set(declaredNames(scope))) {
+      const count = scopes.get(name);
+      if (count !== void 0) scopes.set(name, count + 1);
+    }
+  }
+  return scopes;
+}
+function actionsBefore(assertion, tree) {
+  let scope = assertion;
+  while (scope.parent && !(ts8.isCallExpression(scope.parent) && proofCaseTitle(scope.parent, tree) !== void 0)) scope = scope.parent;
+  const actions = [];
+  const visit = (node) => {
+    if (node.end <= assertion.getStart(tree)) {
+      const acts = ts8.isCallExpression(node) ? !isAssertionName(rootName(node) ?? "") : ts8.isNewExpression(node) || ts8.isTaggedTemplateExpression(node) || ts8.isDeleteExpression(node) || ts8.isPostfixUnaryExpression(node) || ts8.isPrefixUnaryExpression(node) && [ts8.SyntaxKind.PlusPlusToken, ts8.SyntaxKind.MinusMinusToken].includes(node.operator) || ts8.isBinaryExpression(node) && node.operatorToken.kind >= ts8.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts8.SyntaxKind.LastAssignment;
+      if (acts) actions.push(tokenText(node, tree));
+    }
+    ts8.forEachChild(node, visit);
+  };
+  visit(scope);
+  return actions;
+}
+function holdsAll(items, wanted) {
+  const left = [...items];
+  return wanted.every((item) => {
+    const index = left.indexOf(item);
+    if (index >= 0) left.splice(index, 1);
+    return index >= 0;
+  });
+}
+function canLeaveTest(node) {
+  const visit = (child, loops, switches) => {
+    if (ts8.isFunctionLike(child) || ts8.isClassLike(child)) return false;
+    if (ts8.isReturnStatement(child)) return true;
+    if (ts8.isContinueStatement(child)) return child.label !== void 0 || loops === 0;
+    if (ts8.isBreakStatement(child)) return child.label !== void 0 || loops + switches === 0;
+    if (ts8.isCallExpression(child)) {
+      const callee = child.expression;
+      const name = ts8.isPropertyAccessExpression(callee) ? callee.name.text : ts8.isIdentifier(callee) ? callee.text : "";
+      if (["skip", "todo", "fixme", "exit"].includes(name)) return true;
+      if (name === "fail" && /^(?:test|it|testInfo)$/.test(rootName(callee) ?? "")) return true;
+    }
+    if ((ts8.isWhileStatement(child) || ts8.isDoStatement(child)) && child.expression.kind === ts8.SyntaxKind.TrueKeyword || ts8.isForStatement(child) && !child.condition) return true;
+    const inLoop = ts8.isIterationStatement(child, false) ? 1 : 0;
+    const inSwitch = ts8.isSwitchStatement(child) ? 1 : 0;
+    return ts8.forEachChild(child, (next) => visit(next, loops + inLoop, switches + inSwitch)) ?? false;
+  };
+  return visit(node, 0, 0);
+}
+function rethrows(clause) {
+  const last = clause.block.statements.at(-1);
+  return last !== void 0 && ts8.isThrowStatement(last) && !clause.block.statements.some(canLeaveTest);
+}
+function assertionPlace(assertion, tree) {
+  const names = [];
+  const guards = [];
+  const exits = [];
+  let inCase = false;
+  for (let node = assertion, parent = node.parent; parent; node = parent, parent = parent.parent) {
+    if (ts8.isSourceFile(parent) || ts8.isBlock(parent) || ts8.isCaseOrDefaultClause(parent)) {
+      for (const sibling of parent.statements) {
+        if (sibling === node) break;
+        if (canLeaveTest(sibling)) exits.push(tokenText(sibling, tree));
+      }
+    }
+    if (ts8.isSourceFile(parent)) break;
+    if (ts8.isBlock(parent) || ts8.isExpressionStatement(parent)) continue;
+    if (ts8.isTryStatement(parent)) {
+      const swallowed = node === parent.tryBlock && parent.catchClause !== void 0 && !rethrows(parent.catchClause);
+      const replaced = node !== parent.finallyBlock && parent.finallyBlock !== void 0 && canLeaveTest(parent.finallyBlock);
+      if (swallowed || replaced) guards.push("try");
+      continue;
+    }
+    if (ts8.isCallExpression(parent) && ts8.isFunctionLike(node)) {
+      const titled = proofCaseTitle(parent, tree) !== void 0;
+      if ((titled || isSuiteCallee(parent.expression)) && callStatement(parent)) {
+        names.push(tokenText(parent, tree, node));
+        inCase ||= titled;
+        continue;
+      }
+    }
+    if (ts8.isFunctionLike(parent) && ts8.isCallExpression(parent.parent) && (proofCaseTitle(parent.parent, tree) !== void 0 || isSuiteCallee(parent.parent.expression))) {
+      if (ts8.isFunctionExpression(parent) && parent.asteriskToken) guards.push("generator");
+      continue;
+    }
+    guards.push(`${parent.kind} ${tokenText(parent, tree, node)}`);
+  }
+  return inCase ? { name: names.join(""), guards: guards.join(""), exits } : null;
+}
+function placedAssertions(tree) {
+  const found = [];
+  const cases = /* @__PURE__ */ new Map();
+  const visit = (node) => {
+    const statement = ts8.isExpressionStatement(node) || ts8.isReturnStatement(node) ? node : null;
+    let root = statement?.expression;
+    if (root && ts8.isAwaitExpression(root)) root = root.expression;
+    const called = root && ts8.isCallExpression(root);
+    while (root && (ts8.isCallExpression(root) || ts8.isPropertyAccessExpression(root))) root = root.expression;
+    if (statement && called && root && ts8.isIdentifier(root) && isAssertionName(root.text)) {
+      const place = assertionPlace(statement, tree);
+      if (place) {
+        found.push({
+          start: statement.getStart(tree),
+          end: statement.end,
+          key: `${place.name}${tokenText(statement, tree).replace(/\u0000;$/, "")}`,
+          guards: place.guards,
+          exits: place.exits,
+          actions: actionsBefore(statement, tree),
+          scopes: nameScopes(statement)
+        });
+      }
+      return;
+    }
+    if (proofCaseTitle(node, tree) !== void 0 && ts8.isCallExpression(node)) {
+      const callback = node.arguments.find((argument) => ts8.isFunctionLike(argument));
+      const names = [tokenText(node, tree, callback)];
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        if (ts8.isCallExpression(parent) && (proofCaseTitle(parent, tree) !== void 0 || isSuiteCallee(parent.expression))) {
+          names.push(tokenText(parent, tree, parent.arguments.find((argument) => ts8.isFunctionLike(argument))));
+        }
+      }
+      const name = names.join("");
+      cases.set(name, (cases.get(name) ?? 0) + 1);
+    }
+    ts8.forEachChild(node, visit);
+  };
+  visit(tree);
+  return found.filter(({ key }) => ![...cases].some(([name, count]) => count > 1 && key.startsWith(`${name}`)));
+}
+function keptAssertionSpans(beforeFile, before, afterFile, after) {
+  const oldTree = parsedSourceFile(beforeFile, before);
+  const newTree = parsedSourceFile(afterFile, after);
+  if (!oldTree || !newTree) return [];
+  const available = placedAssertions(newTree);
+  return placedAssertions(oldTree).flatMap(({ start, end, key, guards, exits, actions, scopes }) => {
+    const index = available.findIndex((next) => next.key === key && next.guards === guards && next.exits.every((exit) => exits.includes(exit)) && holdsAll(next.actions, actions) && [...next.scopes].every(([name, count]) => count <= (scopes.get(name) ?? 0)));
+    if (index < 0) return [];
+    available.splice(index, 1);
+    return [{ start, end }];
+  });
+}
+var ASSERT_MODULE = /^(?:node:)?assert(?:\/strict)?$/;
+function importSpans(file, source) {
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return [];
+  return tree.statements.filter(ts8.isImportDeclaration).map((statement) => {
+    const clause = statement.importClause;
+    const bindings = clause?.namedBindings;
+    const module = statement.moduleSpecifier.getText(tree).slice(1, -1);
+    const names = [
+      ...clause?.name ? [["default", clause.name.text]] : [],
+      ...bindings && ts8.isNamespaceImport(bindings) ? [["*", bindings.name.text]] : [],
+      ...bindings && ts8.isNamedImports(bindings) ? bindings.elements.map((element) => [(element.propertyName ?? element.name).text, element.name.text]) : []
+    ];
+    return {
+      start: statement.getStart(tree),
+      end: statement.end,
+      assertions: names.filter((pair) => ASSERT_MODULE.test(module) || pair.some((name) => name === "expect" || name === "assert")).map(([imported, local]) => ({ local, from: `${imported} ${module}` }))
+    };
+  });
+}
 function sourceComments(file, source) {
   const kind = scriptKind(file);
   if (kind === null) return null;
@@ -1796,6 +1992,8 @@ export {
   fixedTestWaits,
   hasParameterOfType,
   hasTypeMemberProducer,
+  importSpans,
+  keptAssertionSpans,
   literalTextSpans,
   moduleExportReturnsOnlyNull,
   moduleNamedImport,

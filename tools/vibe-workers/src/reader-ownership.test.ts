@@ -126,8 +126,12 @@ function shellCaptures(text: string) {
   return [...nodes].filter(([, script = ""]) => /JSON\s*\.\s*parse\s*\(/.test(script) && /process\.stdin/.test(script));
 }
 
-it("AC-082 and AC-083 reject literal frontmatter reads and captured stdout parses in production sources", () => {
-  const paths = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...owners], { cwd: root, encoding: "utf8" }).split("\0");
+// The scan grows with the code, so each part takes every fourth file and stays well inside the default limit.
+const PARTS = [0, 1, 2, 3];
+
+it.each(PARTS)("AC-082 and AC-083 reject literal frontmatter reads and captured stdout parses in production sources (part %i)", (part) => {
+  const paths = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...owners], { cwd: root, encoding: "utf8" }).split("\0")
+    .filter((_, index) => index % PARTS.length === part);
   const findings = paths.filter(file => /\.(?:ts|[cm]?js)$/.test(file) && !tests.test(file) && !generated.test(file)
     && !file.endsWith(".d.mts") && !file.endsWith("/agent-frontmatter.ts")).flatMap(file => violations(file, readFileSync(root + "/" + file, "utf8")));
   expect(findings).toEqual([]);

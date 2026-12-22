@@ -923,3 +923,27 @@ test("a session may only shrink the source-gate allowlist under scripts/", (t) =
   assert.equal(other.json.blocking.forbiddenPaths, false);
   assert.equal(other.status, 1);
 });
+
+test("ISS-16226 a slow remote default lookup is retried, and a remote that never answers still refuses", (t) => {
+  const { root, home, checkout, worktree } = setup(t, "slow-remote", {}, { declared: false });
+  write(checkout, "vibe-handoff-paths.json", SYMPHONY_PATH_POLICY);
+  git(checkout, ["add", "vibe-handoff-paths.json"], home);
+  git(checkout, ["commit", "-m", "Declare default policy"], home);
+  git(checkout, ["push", "origin", "main"], home);
+  git(worktree, ["fetch", "origin", "main"], home);
+  const preload = path.join(root, "slow-ls-remote.mjs");
+  const calls = path.join(root, "ls-remote-calls");
+  writeFileSync(preload, `import childProcess from 'node:child_process';\nimport { appendFileSync } from 'node:fs';\nimport { syncBuiltinESMExports } from 'node:module';\nconst original = childProcess.execFileSync;\nlet left = Number(process.env.SLOW_LS_REMOTE);\nchildProcess.execFileSync = function(command, args, ...rest) {\n  if (command === 'git' && args[0] === 'ls-remote') {\n    appendFileSync(${JSON.stringify(calls)}, 'x');\n    if (left-- > 0) throw Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' });\n  }\n  return original(command, args, ...rest);\n};\nsyncBuiltinESMExports();\n`);
+  const run = (slow) => {
+    writeFileSync(calls, "");
+    const result = spawnSync(process.execPath, ["--import", preload, INVENTORY, "--worktree", worktree],
+      { encoding: "utf8", env: { ...process.env, HOME: home, SLOW_LS_REMOTE: String(slow) } });
+    return { status: result.status, json: JSON.parse(result.stdout), attempts: readFileSync(calls, "utf8").length };
+  };
+  const recovered = run(2);
+  assert.equal(recovered.json.pathPolicySource?.kind, "origin-default", JSON.stringify(recovered.json));
+  const refused = run(99);
+  assert.equal(refused.status, 1);
+  assert.equal(refused.attempts, 3, "the retries are bounded");
+  assert.match(refused.json.error, /git ls-remote timed out on all 3 attempts of 15 s/);
+});
