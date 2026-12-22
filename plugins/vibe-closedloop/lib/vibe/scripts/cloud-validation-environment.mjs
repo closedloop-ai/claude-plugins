@@ -76,28 +76,28 @@ const localTime = at => new Date(at).toLocaleString("en-US", {
 /** One renewal of a pinned tooling proof runs at a time on this machine. */
 export const toolProofLock = (home, pin) => `${proofPath(home, pin)}.renewal.lock`;
 
-/** The proof for a second repository: `current`, `expired`, or `refused`, with the reason and time a refusal names. */
+/** The proof for a second repository: `current`, `expired` or `unusable`, with the reason. */
 export function cloudRepositoryProof(repository, { home, pin, env, account, tool, now = Date.now() }) {
-  const refused = reason => ({ state: "refused", reason });
-  if (!pin) return refused("the Claude account and environment are not pinned with `cloud-worker.mjs pin`");
+  const unusable = reason => ({ state: "unusable", reason });
+  if (!pin) return unusable("the Claude account and environment are not pinned with `cloud-worker.mjs pin`");
   const problem = checkEnvironmentPin(env, pin, account);
-  if (problem) return refused(problem.message);
+  if (problem) return unusable(problem.message);
   const aged = (at, subject) => now - at <= PROOF_MAX_MS ? { state: "current" }
     : { state: "expired", reason: `${subject} expired at ${localTime(at + PROOF_MAX_MS)}` };
   if (tool) {
     const proof = readProof(home, proofPath(home, pin), now);
     const wanted = `commit ${tool.commit} from ${tool.ref}`;
-    if (!proof) return refused(`there is no capability proof for tooling ${wanted}`);
+    if (!proof) return unusable(`there is no capability proof for tooling ${wanted}`);
     if (proof.tool.commit !== tool.commit || proof.tool.ref !== tool.ref) {
-      return refused(`the capability proof is for commit ${proof.tool.commit} from ${proof.tool.ref}, not for ${wanted}`);
+      return unusable(`the capability proof is for commit ${proof.tool.commit} from ${proof.tool.ref}, not for ${wanted}`);
     }
-    if (!proof.checks?.workspace) return refused(`the capability probe of ${localTime(proof.at)} could not use its workspace`);
+    if (!proof.checks?.workspace) return unusable(`the capability probe of ${localTime(proof.at)} could not use its workspace`);
     return aged(proof.at, `the capability proof for tooling ${wanted}`);
   }
   let prior;
   try { prior = regularJson(repositoryProofPath(home, pin, repository)); } catch { /* No verified checkout. */ }
   if (!prior?.sessionId || prior.repository !== repository || !Number.isFinite(prior.at) || now < prior.at) {
-    return refused("no validation of that repository is recorded there");
+    return unusable("no validation of that repository is recorded there");
   }
   return aged(prior.at, "its last recorded validation");
 }
