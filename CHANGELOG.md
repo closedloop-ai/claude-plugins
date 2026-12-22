@@ -13,6 +13,12 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.230 is abou
 - Accept a pre-existing visual QA finding when it cites a completed main capture for the same runtime and the capture shows the same overflow. Status lists all completed baselines, identifies missing runtime labels and keeps the original first-baseline field.
 - Distinguish Web and Desktop when advising about repeat main captures. Captures with unknown runtimes receive a qualified advisory.
 
+### vibe-closedloop-provider v1.0.38
+
+#### Changed
+
+- The verifier guidance uses the main baseline for the runtime under review when comparing Web and Desktop captures.
+
 ### vibe v1.1.226
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.226 has the same instruction word count as v1.1.225. The count excludes the generated edition.
