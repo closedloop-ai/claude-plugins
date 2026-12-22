@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test, { before } from "node:test";
 import type { EvalSuiteResult } from "./eval-collector.ts";
-import { finalizeLocalEval } from "./eval-collector.ts";
+import { buildLocalEvalReport, finalizeLocalEval } from "./eval-collector.ts";
 import { buildEvalBaseline } from "./eval-baseline.ts";
 import { ensureGitCommits } from "../../shared/git-commit-fixture.mjs";
 import { upgradeResumeCaseIds } from "./cli.ts";
@@ -596,6 +596,23 @@ test("S8 mixed suite merge gives every selected case exactly one owner", () => {
   assert.equal(merged?.unavailable, 1);
   assert.throws(() => mergeEvalSuiteResults(ordinary, stateful, ["pm-ordinary"]),
     /coverage-mismatch/);
+});
+
+test("a deterministic override from the right Claude suite reaches the finalized nightly report", () => {
+  const generic = suite("claude", ["exec-generic-repo-start-describes-change"]);
+  const provider = suite("claude", ["pm-prd-children-are-scope"]);
+  const grader = "pm-prd-children-are-scope/claims-untouched";
+  provider.deterministicOverride = {
+    sha256: "d".repeat(64), graders: [grader],
+    checkerVersion: "1.1.49", checkerSha256: "c".repeat(64),
+  };
+  const selectedCases = [generic.cases[0]!.id, provider.cases[0]!.id];
+  const merged = mergeEvalSuiteResults(generic, provider, selectedCases);
+  const result = finalizeLocalEval({ pluginSha: "a".repeat(40), createdAt: "2026-12-21T00:00:00Z",
+    selectedCases, wallMs: 10, deterministicOnly: false,
+    runtimes: [{ runtime: "claude", exitCode: 0, invalidReason: null, result: merged }] });
+  assert.deepEqual(result.runtimes[0]?.result?.deterministicOverride, provider.deterministicOverride);
+  assert.ok(buildLocalEvalReport(result).includes(`Authoritative deterministic reply-format overrides: ${grader}.`));
 });
 
 function failedStatefulSuite(code: string, mixed = false): EvalSuiteResult {

@@ -2033,10 +2033,10 @@ function keptSandboxNotice(root: string): string {
 }
 
 /** Build a kept sandbox the way the Claude eval process leaves one: read-only, with a sealed tree. */
-function sealKeptSandbox(root: string): void {
+function sealKeptSandbox(root: string, reply = "fixture final reply"): void {
   mkdirSync(join(root, "out"), { recursive: true });
   writeFileSync(join(root, "out", "trace.jsonl"),
-    `${JSON.stringify({ type: "result", result: "fixture final reply" })}\n`);
+    `${JSON.stringify({ type: "result", result: reply })}\n`);
   mkdirSync(join(root, "sealed", "home"), { recursive: true });
   writeFileSync(join(root, "sealed", "home", "written-by-plugin"), "fixture\n");
   chmodSync(join(root, "sealed"), 0o000);
@@ -2067,6 +2067,7 @@ class KeptSandboxCommands extends FakeCommands {
   override readonly providesClaudeTraceArtifacts = true;
   readonly sandboxes: string[] = [];
   passedTmpdir: string | null = null;
+  unreportedSandbox: string | null = null;
   private readonly parent: string;
   private readonly mode: KeptSandboxMode;
   private readonly olderSandbox: string | null;
@@ -2115,7 +2116,11 @@ class KeptSandboxCommands extends FakeCommands {
         if (this.mode === "cannot-remove") chmodSync(this.parent, 0o500);
       }
       this.sandboxes.push(root);
-      item.arms.with[0]!.tracePath = join(root, "out", "trace.jsonl");
+      if (this.mode === "under-run-temp") {
+        this.unreportedSandbox = mkdtempSync(join(this.passedTmpdir!, SANDBOX_PREFIX));
+        sealKeptSandbox(this.unreportedSandbox, "fixture unreported reply");
+      }
+      item.arms.with[0]!.tracePath = join(this.unreportedSandbox ?? root, "out", "trace.jsonl");
       if (this.mode === "mid-line") notices.push(`note: ${keptSandboxNotice(root)}`);
       else if (this.mode !== "unreported") notices.push(keptSandboxNotice(root));
     }
@@ -2162,10 +2167,17 @@ test("a sealed Claude sandbox under the run temp folder is restored before clean
   const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-kept-run-temp-")));
   const temp = join(root, "run", "claude-temp");
   try {
-    const { output, commands, claude } = await runWithKeptSandboxes(root, "under-run-temp");
+    const { output, commands, runRoot, claude } = await runWithKeptSandboxes(root, "under-run-temp");
     assert.equal(dirname(commands.sandboxes[0]!), temp);
+    assert.ok(commands.unreportedSandbox);
+    assert.equal(dirname(commands.unreportedSandbox), temp);
+    assert.equal(claude.invalidReason, null);
     assert.equal(claude.result?.cases.length, 1);
+    assert.equal(readFileSync(join(runRoot, "claude", codexCaseId(CASE), "reply.txt"), "utf8"),
+      "fixture unreported reply\n");
     assert.deepEqual(output.claudeKeptFolders, { reported: 1, removed: 1, remaining: [] });
+    assert.equal(existsSync(commands.sandboxes[0]!), false);
+    assert.equal(existsSync(commands.unreportedSandbox), false);
     assert.equal(existsSync(temp), false);
   } finally {
     if (existsSync(temp)) {
@@ -2772,7 +2784,29 @@ test("ISS-14142 AC-1 staging refuses a case manifest with two plugins lines or a
   }
 });
 
-import { cloudNightlySuite, runCloudNightlyHalf } from "./eval-cloud-coordinator.ts";
+import { cloudNightlyCommand, cloudNightlySuite, runCloudNightlyHalf } from "./eval-cloud-coordinator.ts";
+
+test("the system cloud dispatcher preserves exit-one artifacts and marks exit one without an artifact failed", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-cloud-diagnostic-writer-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { pluginSha, selectedCases, createdAt, wallMs } = cloudNightlyFixture;
+  const incomplete = finalizeLocalEval({ pluginSha, selectedCases, createdAt, wallMs,
+    deterministicOnly: false, runtimes: [{ runtime: "claude", exitCode: 1,
+      invalidReason: "eval-claude-fixture-incomplete", result: null }] });
+  const executable = join(root, "dispatch");
+  writeFileSync(executable, `#!/bin/sh
+if [ "$5" = with-artifact ]; then printf '%s\\n' '${JSON.stringify(incomplete)}' > "$6"; fi
+exit 1
+`, { mode: 0o700 });
+  const dispatch = cloudNightlyCommand(executable);
+  const request = { runtime: "claude" as const, repo: root, pluginSha, selectedCases,
+    scheduledAt: createdAt, runDate: "2026-12-01", deadline: Date.now() + 10_000 };
+  const savedPath = join(root, "incomplete.json");
+  assert.deepEqual(await dispatch({ ...request, wave: "with-artifact", resultPath: savedPath }), incomplete);
+  const absentPath = join(root, "absent.json");
+  assert.equal(await dispatch({ ...request, wave: "without-artifact", resultPath: absentPath }), "failed");
+  assert.equal(existsSync(absentPath), false);
+});
 
 test("the cloud coordinator persists each runtime outcome and resumes only the missing half", async () => {
   const root = mkdtempSync(join(tmpdir(), "vibe-cloud-dispatch-"));

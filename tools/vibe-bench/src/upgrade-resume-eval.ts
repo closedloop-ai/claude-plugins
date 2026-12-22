@@ -24,7 +24,7 @@ import { runOwnedProcess } from "./owned-process.ts";
 import { privateReplyDestination, writePrivateReply } from
   "./private-artifact.ts";
 import { vibeHelper, writeBenchmarkSessionRecord } from "./session-preflight.ts";
-import { createClaudeEvalIsolation } from "./eval-claude-isolation.ts";
+import { claudeEvalSearchPath, createClaudeEvalIsolation } from "./eval-claude-isolation.ts";
 import { evidenceTrace as statefulClaudeEvidenceTrace,
   failureDiagnostic as normalizedClaudeFailureDiagnostic,
   recordTurnOutput, terminalEvidence } from "./stateful-claude-evidence.ts";
@@ -364,11 +364,11 @@ export function mergeEvalSuiteResults(ordinary: EvalSuiteResult | null,
   const passed = cases.filter((item) => item.passed).length;
   const unavailable = cases.filter((item) => item.unavailableReason !== undefined).length;
   const failed = cases.length - passed - unavailable;
+  const deterministicOverride = ordinary.deterministicOverride ?? stateful.deterministicOverride;
   const payload = { runtime: ordinary.runtime, cliVersion: ordinary.cliVersion,
     ...(ordinary.model ? { model: ordinary.model } : {}),
     ...(ordinary.judgeModel ? { judgeModel: ordinary.judgeModel } : {}), cases, passed,
-    ...(ordinary.deterministicOverride
-      ? { deterministicOverride: ordinary.deterministicOverride } : {}),
+    ...(deterministicOverride ? { deterministicOverride } : {}),
     failed, unavailable, wallMs: ordinary.wallMs + stateful.wallMs,
     agentCostUsd: nullableSum(ordinary.agentCostUsd, stateful.agentCostUsd),
     judgeCostUsd: nullableSum(ordinary.judgeCostUsd, stateful.judgeCostUsd),
@@ -1000,6 +1000,7 @@ async function runClaudeCase(input: { repo: string; root: string; item: EvalCase
     : archivePluginRelease(input.repo, input.transition.target.ref,
       join(input.root, "target"), input.transition.target.version);
   assertUpgradeDefinitionPremise(input.item, prior, target);
+  const path = claudeEvalSearchPath(process.env.PATH);
   const versionServer = await fixtureVersionServer(target);
   const prepared = await fixture(join(input.root, "fixture"), prior, input.item.id);
   const settings = writeClaudeRootSettings(input.root, prepared.worktree, [prior, target]);
@@ -1008,8 +1009,8 @@ async function runClaudeCase(input: { repo: string; root: string; item: EvalCase
   let stage = "prior version setup";
   let finalReply = "";
   const isolation = createClaudeEvalIsolation(join(input.root, "isolated-mcp"),
-    input.claudeExecutable, UPGRADE_GRAPH_CAPABILITIES);
-  const env = claudeRootEnvironment(isolation.executable);
+    input.claudeExecutable, UPGRADE_GRAPH_CAPABILITIES, path);
+  const env = claudeRootEnvironment(isolation.executable, { ...process.env, PATH: path });
   const invoke = async (release: PluginReleaseArchive, prompt: string, resume: boolean) => {
     const args = claudeUpgradeRootArgs({ release, settings, rootSessionId, prompt, resume,
       caseId: input.item.id });
