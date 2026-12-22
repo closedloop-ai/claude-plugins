@@ -68,7 +68,7 @@ export async function launchDisjointHelper(input, start = startDisjointTurn) {
     if (worktree === writer || worktree.startsWith(writer + path.sep) || own.branch === other.branch || own.common !== other.common) {
       throw new Error("The helper needs a separate branch and worktree in the same repository");
     }
-    if (git(worktree, ["status", "--porcelain", "--untracked-files=normal"])) throw new Error("The helper worktree must start clean");
+    if (git(worktree, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"])) throw new Error("The helper worktree must start clean");
     const writerBase = git(writer, ["merge-base", own.base, other.base]);
     const reserved = [...declared, ...changes(writer, writerBase)];
     const registered = Object.values(board.writers).some(item => !item.retiredAt &&

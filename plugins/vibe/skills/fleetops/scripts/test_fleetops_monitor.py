@@ -61,6 +61,12 @@ class ProbeBasics(unittest.TestCase):
         self.assertEqual(o["status"], "error")
         self.assertIsNone(o["value"])
 
+    def test_worktree_activity_status_disables_optional_locks(self):
+        wt = tmpdir(self)
+        with mock.patch.object(mon, "run", side_effect=[(0, "", ""), (0, "abc123 0", "")]) as run:
+            mon.worktree_activity(wt)
+        run.assert_any_call(["git", "--no-optional-locks", "-C", wt, "status", "--porcelain=v1", "-z"], timeout=20)
+
     def test_git_status_z_handles_spaces_and_renames(self):
         wt = tmpdir(self)
 

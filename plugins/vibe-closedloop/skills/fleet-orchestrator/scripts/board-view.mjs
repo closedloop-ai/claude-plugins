@@ -53,7 +53,7 @@ export function lateQuestions(board, now) {
 export function worktreeState(worktree) {
   try {
     const git = (args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
-    return { head: git(["rev-parse", "HEAD"]).trim(), clean: git(["status", "--porcelain"]).trim() === "" };
+    return { head: git(["rev-parse", "HEAD"]).trim(), clean: git(["--no-optional-locks", "status", "--porcelain"]).trim() === "" };
   } catch {
     return null;
   }

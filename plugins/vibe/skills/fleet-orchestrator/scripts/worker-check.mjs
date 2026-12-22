@@ -165,7 +165,7 @@ export function worktreeActivity(worktree) {
     const git = (args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
     const root = git(["rev-parse", "--show-toplevel"]).trim();
     const files = [path.resolve(root, git(["rev-parse", "--git-path", "index"]).trim()),
-      ...git(["status", "--porcelain", "-z", "--untracked-files=all"]).split("\0").filter(Boolean).slice(0, ACTIVITY_FILES).map((entry) => path.join(root, entry.slice(3)))];
+      ...git(["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all"]).split("\0").filter(Boolean).slice(0, ACTIVITY_FILES).map((entry) => path.join(root, entry.slice(3)))];
     return Math.max(...files.map((file) => { try { return statSync(file).mtimeMs; } catch { return 0; } }));
   } catch {
     return null;
