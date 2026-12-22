@@ -4,6 +4,24 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.230
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.230 is one word shorter than v1.1.229. The count excludes the generated edition.
+
+#### Changed
+
+- Block a changed production query whose warm or uncached median is more than 3% slower than the base with either flag setting. Accept it only with the operator's recorded approval naming that query, those commits and the reason. Report a slowdown from 1% to 3% without blocking.
+- Require at least three warm and three uncached run times and the plan's buffers for each production query measurement. Evidence without them names the missing fields and does not pass.
+- Require a base timing when a change edits or replaces an existing query. A new query still needs only its head timing, and is reported when the change also removes query code elsewhere.
+- Report each query's ratio to the base, warm and uncached medians, spread between runs and buffers. Report a difference inside the spread as unresolved, never as a pass.
+- Apply the same limits in the database reviewer and in the check before a pull request is published. The programs that require the cost receipt are unchanged.
+
+#### Fixed
+
+- Keep the reviewed database evidence on a review pass whose only database findings are non-blocking.
+- Check every production query when another statement has only a non-blocking migration problem, or when a query also has a migration caller.
+- Treat a `SET` line inside a larger statement as part of that query.
+
 ### vibe v1.1.229
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.229 has the same instruction word count as v1.1.228. The count excludes the generated edition.

@@ -74,7 +74,8 @@ function evidence({ base, head }) {
       ...identity, seedScale: "production", seedEvidence: "published seed manifest", runEvidence: "immutable benchmark log",
       measurements: ["base", "head"].flatMap(version => ["off", "on"].map(flagState => ({
         ...identity, version, flagState, statement: "account-read", benchmark: "large organization",
-        elapsedMs: 42, explain: [{ Plan: { "Node Type": "Index Scan" } }],
+        elapsedMs: 42, warmMs: [100, 100, 100], uncachedMs: [200, 200, 200],
+        explain: [{ Plan: { "Node Type": "Index Scan", "Shared Hit Blocks": 12, "Shared Read Blocks": 0 } }],
       }))),
     },
   };
@@ -636,6 +637,177 @@ test("the database check reads private evidence and an exact operator reply befo
   assert.deepEqual(databasePublicationProblems({ ...options, read, verifyReply }).problems, []);
   assert.match(databasePublicationProblems({ ...options, program: "/fictional/programs/strict", read, verifyReply }).problems.join("\n"), /required for this program/);
   assert.match(databasePublicationProblems({ ...options, read: () => ({}), verifyReply }).problems.join("\n"), /workload manifest/);
+});
+
+const COUNT = "SELECT count(*) FROM accounts WHERE active";
+
+/** A production query that base also runs, with one measured cell field replaced per case. */
+function timedEvidence(t, runs = {}, { flagState = "on", field = "warmMs", version = "head" } = {}) {
+  const { input, workload, cost } = anchoredEvidence(t, { initial: { "src/old.ts": `export const count = sql\`${COUNT}\`;` }, line: COUNT });
+  const cell = cost.measurements.find(item => item.version === version && item.flagState === flagState);
+  Object.assign(cell, Array.isArray(runs) ? { [field]: runs } : runs);
+  return { ...input, workload, cost };
+}
+
+const timed = (t, runs, options) => checkDatabaseChange(timedEvidence(t, runs, options));
+const steady = value => [value, value, value];
+
+test("a production query over 3% slower blocks with either flag setting, warm or uncached", t => {
+  for (const [head, verdict, blocks] of [[100.5, "within-limit", false], [101, "reported", false], [102.9, "reported", false],
+    [103, "reported", false], [103.1, "slower", true], [500, "slower", true]]) {
+    const result = timed(t, steady(head));
+    const compared = result.comparisons.find(item => item.flagState === "on");
+    assert.equal(compared.warm.verdict, verdict, String(head));
+    assert.ok(Math.abs(compared.warm.ratio - head / 100) < 1e-6, String(head));
+    assert.equal(result.slowdownProblems.length, blocks ? 1 : 0, String(head));
+    assert.equal(result.problems.length, verdict === "within-limit" ? 0 : 1, String(head));
+    assert.equal(Boolean(result.advisories?.includes(result.problems[0])), verdict === "reported", String(head));
+  }
+  for (const flagState of ["off", "on"]) {
+    for (const [field, base] of [["warmMs", 100], ["uncachedMs", 200]]) {
+      const { slowdownProblems } = timed(t, steady(base * 5), { flagState, field });
+      assert.equal(slowdownProblems.length, 1, `${flagState} ${field}`);
+      assert.match(slowdownProblems[0], new RegExp(`^account-read: flag ${flagState} ${field === "warmMs" ? "warm" : "uncached"} .*5\\.000x the base`));
+    }
+  }
+});
+
+test("a changed production query without base or head timing blocks", t => {
+  for (const version of ["base", "head"]) {
+    const input = timedEvidence(t);
+    const result = checkDatabaseChange({ ...input, cost: without(input.cost, cell => cell.version === version) });
+    assert.deepEqual(result.costProblems, ["off", "on"].map(state => `account-read: missing or stale ${version} flag ${state} EXPLAIN and timing`));
+    assert.deepEqual(result.comparisons, []);
+  }
+});
+
+test("a difference inside the spread is unresolved, and a median over the limit still blocks", t => {
+  for (const [runs, verdict, blocks] of [[[99, 101, 104], "unresolved", false], [[100, 100, 101], "unresolved", false],
+    [[95, 104, 112], "unresolved", true], [[90, 95, 100], "unresolved", false], [[80, 80, 81], "within-limit", false]]) {
+    const result = timed(t, runs);
+    const { warm } = result.comparisons.find(item => item.flagState === "on");
+    assert.equal(warm.verdict, verdict, String(runs));
+    assert.equal(result.slowdownProblems.length, blocks ? 1 : 0, String(runs));
+    assert.equal(result.problems.length, verdict === "unresolved" ? 1 : 0, "an unresolved difference is never a pass");
+    if (verdict === "unresolved") assert.match(result.problems[0], /unresolved/);
+  }
+  const [compared] = timed(t, [99, 101, 104], { flagState: "off" }).comparisons;
+  assert.deepEqual(compared, { statement: "account-read", flagState: "off",
+    warm: { baseMs: 100, headMs: 101, ratio: 1.01, spread: 0.05, verdict: "unresolved" },
+    uncached: { baseMs: 200, headMs: 200, ratio: 1, spread: 0, verdict: "within-limit" },
+    buffers: { base: { hit: 12, read: 0 }, head: { hit: 12, read: 0 } } });
+});
+
+test("older evidence and zero times name what is missing and never pass", t => {
+  const input = timedEvidence(t);
+  for (const cell of input.cost.measurements) {
+    delete cell.warmMs;
+    delete cell.uncachedMs;
+    cell.explain = [{ Plan: { "Node Type": "Index Scan" } }];
+  }
+  const old = checkDatabaseChange(input);
+  assert.equal(old.costProblems.length, 4);
+  assert.ok(old.costProblems.every(problem => /missing or invalid warmMs.*uncachedMs.*explain buffers/.test(problem)), old.costProblems[0]);
+  for (const [version, runs] of [["base", [0, 0, 0]], ["head", [0, 1, 1]], ["head", [100, 100]]]) {
+    const { costProblems } = timed(t, runs, { version });
+    assert.equal(costProblems.length, 1, String(runs));
+    assert.match(costProblems[0], new RegExp(`${version} flag on .*warmMs`));
+  }
+  assert.equal(timed(t, { warmMs: steady(0.02) }, { version: "base" }).slowdownProblems.length, 1, "a near-zero base gets no exemption");
+});
+
+test("only a brand new query omits its base timing, and it still needs a head timing", t => {
+  const template = (...lines) => `export const read = ids => sql\`\n  ${lines.join("\n  ")}\n\`;\n`;
+  const count = template("SELECT count(*) FROM accounts", "WHERE active");
+  const run = (before, after, sql, extra = {}) => {
+    const input = history(t, { "src/read.ts": before, ...extra.before }, { "src/read.ts": after, ...extra.after });
+    const data = evidence(input);
+    Object.assign(data.workload.statements[0], { sql, baseApplicability: "New query." });
+    for (const file of Object.keys(extra.after ?? {})) data.workload.statements.push({ ...data.workload.statements[0], id: file, file, sql: null,
+      callers: [{ ...data.workload.statements[0].callers[0] }] });
+    data.cost.measurements = data.workload.statements.flatMap(({ id }) => data.cost.measurements.map(cell => ({ ...cell, statement: id })))
+      .filter(cell => cell.statement !== "account-read" || cell.version === "head");
+    return { ...input, ...data };
+  };
+  const base = `${READ}\n`;
+  for (const [label, before, after, sql] of [
+    ["quoted SQL", base, `${base}export const probe = sql\`${PROBE}\`;\n`, PROBE],
+    ["comment first", base, base + template("-- active accounts", COUNT), COUNT],
+    ["model call", base, `${base}export const total = () => client.account.count();\n`, "client.account.count()"],
+    ["import replaced", 'import { Prisma } from "@prisma/client";\n', `export const probe = sql\`${PROBE}\`;\n`, PROBE],
+  ]) {
+    const input = run(before, after, sql);
+    const added = checkDatabaseChange(input);
+    assert.deepEqual(added.problems, [], label);
+    assert.deepEqual(added.comparisons[1].warm, { baseMs: null, headMs: 100, ratio: null, spread: 0, verdict: "no-base" }, label);
+    assert.equal(checkDatabaseChange({ ...input, cost: { ...input.cost, measurements: [] } }).costProblems.length, 2, label);
+  }
+  for (const [label, before, after, sql] of [
+    ["replaced text", `export const count = sql\`${COUNT}\`;\n`, `export const count = sql\`${COUNT} AND paid\`;\n`, `${COUNT} AND paid`],
+    ["edited clause", count, count.replace("active", "active AND paid"), "WHERE active AND paid"],
+    ...["AND NOT EXISTS (SELECT 1 FROM bans)", "AND id IN (${Prisma.join(ids)})", "AND public.is_member(id)"].map(clause =>
+      ["added clause", count, template("SELECT count(*) FROM accounts", "WHERE active", clause), clause]),
+    ["added builder call", "export const read = () => db.select()\n  .from(accounts);\n",
+      "export const read = () => db.select()\n  .leftJoin(events, matches)\n  .from(accounts);\n", ".leftJoin(events, matches)"],
+  ]) {
+    const edited = checkDatabaseChange(run(before, after, sql));
+    assert.equal(edited.costProblems.length, 2, `${label}: ${sql}`);
+    assert.ok(edited.costProblems.every(problem => /edits or replaces a base query/.test(problem)), label);
+  }
+  const moved = checkDatabaseChange(run(base, `${base}export const probe = sql\`${PROBE}\`;\n`, PROBE,
+    { before: { "src/old.ts": count }, after: { "src/old.ts": null } }));
+  assert.equal(moved.problems.length, 1);
+  assert.match(moved.advisories[0], /^account-read: recorded as a new query, but this change removes query code in src\/old\.ts/);
+});
+
+test("another statement's migration problem or a migration caller never hides a slow production query", t => {
+  const input = timedEvidence(t, steady(500));
+  const [statement] = input.workload.statements;
+  const migration = { id: "deploy", kind: "migration", migration: "db/missing.sql", runner: "", owner: "DB team", evidence: "deployment log" };
+  const mixed = structuredClone(input.workload);
+  mixed.statements[0].callers.push(migration);
+  const separate = { ...input.workload, statements: [statement, { ...statement, id: "deploy-only", callers: [migration] }] };
+  for (const workload of [mixed, separate]) {
+    assert.deepEqual(checkDatabaseChange({ ...input, workload }).slowdownProblems.map(problem => problem.split(" runs")[0]), ["account-read: flag on warm"]);
+  }
+});
+
+test("an UPDATE anchored on its SET line keeps the production query limits", t => {
+  const update = "export const close = sql`\n  UPDATE accounts\n  SET status = 'done'\n  WHERE active\n`;\n";
+  const input = history(t, { "src/read.ts": update }, { "src/read.ts": `${update}export const limit = 1;\n` });
+  const { workload, cost } = evidence(input);
+  workload.statements[0].sql = "SET status = 'done'";
+  cost.measurements[3].warmMs = steady(500);
+  assert.equal(checkDatabaseChange({ ...input, workload, cost }).slowdownProblems.length, 1);
+});
+
+test("publication applies the same limits and accepts only an approval naming the slow query", async t => {
+  const { databasePublicationProblems } = await import("./database-publication.mjs");
+  const check = (evidenceInput, options = {}) => {
+    const { workload, cost, ...input } = evidenceInput;
+    return databasePublicationProblems({ ...input, worktree: input.git("rev-parse", "--show-toplevel").trim(), binding: null,
+      program: "/fictional/programs/normal", policy: { receiptRequiredPrograms: ["strict"] }, read: () => ({ workload, cost }), ...options });
+  };
+  const near = check(timedEvidence(t, steady(102)));
+  assert.deepEqual(near.problems, near.advisories);
+  assert.equal(near.problems.length, 1);
+  const slow = timedEvidence(t, steady(500));
+  const worktree = slow.git("rev-parse", "--show-toplevel").trim();
+  const blocked = check(slow);
+  assert.match(blocked.problems.join("\n"), /5\.000x the base/);
+  assert.match(blocked.problems.join("\n"), /Approve database slowdown .*\[account-read\]:/);
+  assert.equal(blocked.advisories, undefined);
+  const verifyReply = (_program, text) => text;
+  for (const [gate, id, approved] of [["slowdown", "other-read", false], ["cost", "account-read", false], ["slowdown", "account-read", true]]) {
+    fixtureGateOverride(t, worktree, `database ${gate}`, "the count must include archived rows",
+      { prefix: `Approve database ${gate} ${slow.base} ${slow.head} [${id}]:` });
+    for (const program of ["/fictional/programs/normal", "/fictional/programs/strict"]) {
+      const result = check(slow, { program, verifyReply });
+      assert.equal(result.problems.length === 0, approved, `${gate} ${id} ${program}`);
+      assert.deepEqual(result.comparisons.map(item => item.approved), [undefined, approved ? true : undefined]);
+    }
+  }
+  assert.notEqual(check(slow, { verifyReply: () => null }).problems.length, 0, "an unverified reply approves nothing");
 });
 
 test("explicit database review requires the specialist and detects a receipt from another commit", async t => {
