@@ -4,20 +4,14 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.230
+### vibe v1.1.229
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.230 is about 16 words shorter than v1.1.226. This count covers the generic plugin and excludes the generated edition. The provider guidance is 2 words shorter.
+Across all plugin Markdown, including eval prompts and graders, v1.1.229 is about 2 words shorter than v1.1.226. The count excludes the generated edition.
 
 #### Fixed
 
-- Accept a pre-existing visual QA finding when it cites a completed main capture for the same runtime and the capture shows the same overflow. Status lists all completed baselines, identifies missing runtime labels and keeps the original first-baseline field.
-- Distinguish Web and Desktop when advising about repeat main captures. Captures with unknown runtimes receive a qualified advisory.
-
-### vibe-closedloop-provider v1.0.38
-
-#### Changed
-
-- The verifier guidance uses the main baseline for the runtime under review when comparing Web and Desktop captures.
+- Use medium fleet slots for targeted handoff checks and pristine input capture. Keep whole suites, stack-dependent runs and unknown lanes in the heavy slot.
+- Record seconds for pristine input worktree creation, bootstrap and each producer in the capture log.
 
 ### vibe v1.1.226
 

@@ -7340,7 +7340,7 @@ var require_dist = __commonJS({
 
 // node_modules/picomatch/lib/constants.js
 var require_constants = __commonJS({
-  "node_modules/picomatch/lib/constants.js"(exports, module16) {
+  "node_modules/picomatch/lib/constants.js"(exports, module17) {
     "use strict";
     var WIN_SLASH = "\\\\/";
     var WIN_NO_SLASH = `[^${WIN_SLASH}]`;
@@ -7411,7 +7411,7 @@ var require_constants = __commonJS({
       word: "A-Za-z0-9_",
       xdigit: "A-Fa-f0-9"
     };
-    module16.exports = {
+    module17.exports = {
       DEFAULT_MAX_EXTGLOB_RECURSION,
       MAX_LENGTH: 1024 * 64,
       POSIX_REGEX_SOURCE,
@@ -7606,7 +7606,7 @@ var require_utils = __commonJS({
 
 // node_modules/picomatch/lib/scan.js
 var require_scan = __commonJS({
-  "node_modules/picomatch/lib/scan.js"(exports, module16) {
+  "node_modules/picomatch/lib/scan.js"(exports, module17) {
     "use strict";
     var utils = require_utils();
     var {
@@ -7938,15 +7938,15 @@ var require_scan = __commonJS({
       }
       return state;
     };
-    module16.exports = scan;
+    module17.exports = scan;
   }
 });
 
 // node_modules/picomatch/lib/parse.js
 var require_parse = __commonJS({
-  "node_modules/picomatch/lib/parse.js"(exports, module16) {
+  "node_modules/picomatch/lib/parse.js"(exports, module17) {
     "use strict";
-    var constants2 = require_constants();
+    var constants = require_constants();
     var utils = require_utils();
     var {
       MAX_LENGTH,
@@ -7954,7 +7954,7 @@ var require_parse = __commonJS({
       REGEX_NON_SPECIAL_CHARS,
       REGEX_SPECIAL_CHARS_BACKREF,
       REPLACEMENTS
-    } = constants2;
+    } = constants;
     var expandRange = (args, options) => {
       if (typeof options.expandRange === "function") {
         return options.expandRange(...args, options);
@@ -8163,7 +8163,7 @@ var require_parse = __commonJS({
       if (options.maxExtglobRecursion === false) {
         return { risky: false };
       }
-      const max = typeof options.maxExtglobRecursion === "number" ? options.maxExtglobRecursion : constants2.DEFAULT_MAX_EXTGLOB_RECURSION;
+      const max = typeof options.maxExtglobRecursion === "number" ? options.maxExtglobRecursion : constants.DEFAULT_MAX_EXTGLOB_RECURSION;
       const branches = splitTopLevel(body).map((branch) => branch.trim());
       if (branches.length > 1) {
         if (branches.some((branch) => branch === "") || branches.some((branch) => /^[*?]+$/.test(branch)) || hasRepeatedCharPrefixOverlap(branches)) {
@@ -8209,8 +8209,8 @@ var require_parse = __commonJS({
       const bos = { type: "bos", value: "", output: opts.prepend || "" };
       const tokens = [bos];
       const capture = opts.capture ? "" : "?:";
-      const PLATFORM_CHARS = constants2.globChars(opts.windows);
-      const EXTGLOB_CHARS = constants2.extglobChars(PLATFORM_CHARS);
+      const PLATFORM_CHARS = constants.globChars(opts.windows);
+      const EXTGLOB_CHARS = constants.extglobChars(PLATFORM_CHARS);
       const {
         DOT_LITERAL,
         PLUS_LITERAL,
@@ -8906,7 +8906,7 @@ var require_parse = __commonJS({
         NO_DOTS_SLASH,
         STAR,
         START_ANCHOR
-      } = constants2.globChars(opts.windows);
+      } = constants.globChars(opts.windows);
       const nodot = opts.dot ? NO_DOTS : NO_DOT;
       const slashDot = opts.dot ? NO_DOTS_SLASH : NO_DOT;
       const capture = opts.capture ? "" : "?:";
@@ -8953,18 +8953,18 @@ var require_parse = __commonJS({
       }
       return source;
     };
-    module16.exports = parse5;
+    module17.exports = parse5;
   }
 });
 
 // node_modules/picomatch/lib/picomatch.js
 var require_picomatch = __commonJS({
-  "node_modules/picomatch/lib/picomatch.js"(exports, module16) {
+  "node_modules/picomatch/lib/picomatch.js"(exports, module17) {
     "use strict";
     var scan = require_scan();
     var parse5 = require_parse();
     var utils = require_utils();
-    var constants2 = require_constants();
+    var constants = require_constants();
     var isObject = (val) => val && typeof val === "object" && !Array.isArray(val);
     var picomatch4 = (glob, options, returnState = false) => {
       if (Array.isArray(glob)) {
@@ -9092,14 +9092,14 @@ var require_picomatch = __commonJS({
         return /$^/;
       }
     };
-    picomatch4.constants = constants2;
-    module16.exports = picomatch4;
+    picomatch4.constants = constants;
+    module17.exports = picomatch4;
   }
 });
 
 // node_modules/picomatch/index.js
 var require_picomatch2 = __commonJS({
-  "node_modules/picomatch/index.js"(exports, module16) {
+  "node_modules/picomatch/index.js"(exports, module17) {
     "use strict";
     var pico = require_picomatch();
     var utils = require_utils();
@@ -9110,7 +9110,7 @@ var require_picomatch2 = __commonJS({
       return pico(glob, options, returnState);
     }
     Object.assign(picomatch4, pico);
-    module16.exports = picomatch4;
+    module17.exports = picomatch4;
   }
 });
 
@@ -9207,20 +9207,24 @@ function vibeCore(relative9) {
   return import(pathToFileURL(vibeCorePath(relative9)).href);
 }
 
+// vibe-core:lib/vibe/scripts/fleet-slot-classifier.mjs
+var module = await vibeCore("lib/vibe/scripts/fleet-slot-classifier.mjs");
+var { fleetSlotFor } = module;
+
 // vibe-core:lib/vibe/scripts/fetched-default.mjs
-var module = await vibeCore("lib/vibe/scripts/fetched-default.mjs");
-var { FALLBACK_BRANCH, comparisonRef, defaultBranchName, fetchedDefaultBranch } = module;
+var module2 = await vibeCore("lib/vibe/scripts/fetched-default.mjs");
+var { FALLBACK_BRANCH, comparisonRef, defaultBranchName, fetchedDefaultBranch } = module2;
 
 // vibe-core:lib/vibe/scripts/captured-json.mjs
-var module2 = await vibeCore("lib/vibe/scripts/captured-json.mjs");
-var { capturedJson, capturedJsonDocuments, firstLine, jsonValueAt } = module2;
+var module3 = await vibeCore("lib/vibe/scripts/captured-json.mjs");
+var { capturedJson, capturedJsonDocuments, firstLine, jsonValueAt } = module3;
 
 // src/main-sync.ts
 import { spawnSync as spawnSync10 } from "node:child_process";
 import { randomUUID as randomUUID4 } from "node:crypto";
-import { closeSync as closeSync2, existsSync as existsSync13, lstatSync as lstatSync10, mkdtempSync as mkdtempSync3, openSync as openSync2, readFileSync as readFileSync20, realpathSync as realpathSync15, rmSync as rmSync6, writeFileSync as writeFileSync9 } from "node:fs";
+import { closeSync, existsSync as existsSync13, lstatSync as lstatSync10, mkdtempSync as mkdtempSync3, openSync, readFileSync as readFileSync20, realpathSync as realpathSync13, rmSync as rmSync6, writeFileSync as writeFileSync8 } from "node:fs";
 import { hostname as hostname2, tmpdir as tmpdir3 } from "node:os";
-import { isAbsolute as isAbsolute7, join as join23 } from "node:path";
+import { isAbsolute as isAbsolute7, join as join22 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 
 // node_modules/zod/v3/external.js
@@ -13265,24 +13269,24 @@ var coerce = {
 var NEVER = INVALID;
 
 // vibe-core:lib/vibe/scripts/session-record.mjs
-var module3 = await vibeCore("lib/vibe/scripts/session-record.mjs");
-var { absoluteGitDir, assertOwnedSessionLocation, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, recordedOperatorName, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module3;
+var module4 = await vibeCore("lib/vibe/scripts/session-record.mjs");
+var { absoluteGitDir, assertOwnedSessionLocation, assertVibeCreatedWorktree, exportProofSession, git, proofSession, readSessionRecord, readSessionRecordFile, recordedOperatorName, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = module4;
 
 // vibe-core:lib/vibe/scripts/heavy-bar.mjs
-var module4 = await vibeCore("lib/vibe/scripts/heavy-bar.mjs");
-var { fleetConfig, heavyWorkBarred } = module4;
+var module5 = await vibeCore("lib/vibe/scripts/heavy-bar.mjs");
+var { fleetConfig, heavyWorkBarred } = module5;
 
 // vibe-core:lib/fleet-orchestrator/scripts/chat-binding.mjs
-var module5 = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
-var { OwningFleetBoardError, ambiguousHome, bindChat, bindingHome, bindingInHome, boundPrograms, boundWriterProgram, canonicalHome, canonicalProgram, captureBinding, chatBinding, chatHome, commandChat, currentProgram, fleetWriterRegistrations, programChats, programFor, programWorktrees, pruneChatBindings, readFleetBoard, reclaimStaleLock, refuseHeld, releaseLeftoverClaims, restoreBinding, takenOver, unbindChat, unboundLine, validChat, worktreePrograms } = module5;
+var module6 = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
+var { OwningFleetBoardError, ambiguousHome, bindChat, bindingHome, bindingInHome, boundPrograms, boundWriterProgram, canonicalHome, canonicalProgram, captureBinding, chatBinding, chatHome, commandChat, currentProgram, fleetWriterRegistrations, programChats, programFor, programWorktrees, pruneChatBindings, readFleetBoard, reclaimStaleLock, refuseHeld, releaseLeftoverClaims, restoreBinding, takenOver, unbindChat, unboundLine, validChat, worktreePrograms } = module6;
 
 // vibe-core:lib/vibe/scripts/policy-advisory.mjs
-var module6 = await vibeCore("lib/vibe/scripts/policy-advisory.mjs");
-var { POLICY_ADVISORIES_FILE, policyAdvisory } = module6;
+var module7 = await vibeCore("lib/vibe/scripts/policy-advisory.mjs");
+var { POLICY_ADVISORIES_FILE, policyAdvisory } = module7;
 
 // vibe-core:lib/vibe/scripts/provider.mjs
-var module7 = await vibeCore("lib/vibe/scripts/provider.mjs");
-var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, repositoryRecipe, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useProofBinding, useSessionWorktree } = module7;
+var module8 = await vibeCore("lib/vibe/scripts/provider.mjs");
+var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, repositoryRecipe, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useProofBinding, useSessionWorktree } = module8;
 
 // ../../plugins/vibe/skills/vibe/scripts/area-paths.mjs
 var { providerDataOr: providerDataOr2, repositoryRecipe: repositoryRecipe2, sessionBinding: sessionBinding2 } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -13513,8 +13517,8 @@ import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync4, re
 import { basename as basename2, dirname as dirname2, isAbsolute, join as join3 } from "node:path";
 
 // vibe-core:lib/vibe/scripts/test-state-isolation.mjs
-var module8 = await vibeCore("lib/vibe/scripts/test-state-isolation.mjs");
-var { assertIsolatedTestRead } = module8;
+var module9 = await vibeCore("lib/vibe/scripts/test-state-isolation.mjs");
+var { assertIsolatedTestRead } = module9;
 
 // src/definition.ts
 import { createHash } from "node:crypto";
@@ -13522,8 +13526,8 @@ import { readFileSync as readFileSync3, realpathSync as realpathSync3 } from "no
 import { join as join2 } from "node:path";
 
 // vibe-core:lib/vibe/scripts/agent-frontmatter.mjs
-var module9 = await vibeCore("lib/vibe/scripts/agent-frontmatter.mjs");
-var { agentFrontmatter, agentFrontmatterName, replaceFrontmatterDescription } = module9;
+var module10 = await vibeCore("lib/vibe/scripts/agent-frontmatter.mjs");
+var { agentFrontmatter, agentFrontmatterName, replaceFrontmatterDescription } = module10;
 
 // src/plugin-root.ts
 import { existsSync, readFileSync as readFileSync2, realpathSync as realpathSync2 } from "node:fs";
@@ -14398,8 +14402,8 @@ import { existsSync as existsSync4, readFileSync as readFileSync6 } from "node:f
 import { join as join5, posix } from "node:path";
 
 // vibe-core:lib/vibe/scripts/repository-commands.mjs
-var module10 = await vibeCore("lib/vibe/scripts/repository-commands.mjs");
-var { LOCKFILE_INSTALLS, agentsTestCommand } = module10;
+var module11 = await vibeCore("lib/vibe/scripts/repository-commands.mjs");
+var { LOCKFILE_INSTALLS, agentsTestCommand } = module11;
 
 // src/main-sync-recipe.ts
 var argvSchema = external_exports.array(external_exports.string().min(1)).min(1).max(256);
@@ -14490,8 +14494,8 @@ function uncheckedReason(purpose, commandCount) {
 }
 
 // vibe-core:lib/vibe/scripts/github-remote.mjs
-var module11 = await vibeCore("lib/vibe/scripts/github-remote.mjs");
-var { githubRepository } = module11;
+var module12 = await vibeCore("lib/vibe/scripts/github-remote.mjs");
+var { githubRepository } = module12;
 
 // src/workspace-packages.ts
 var import_yaml = __toESM(require_dist(), 1);
@@ -14717,8 +14721,8 @@ function apiText(root, path5, logs = false) {
 import { spawnSync as spawnSync2 } from "node:child_process";
 
 // vibe-core:lib/vibe/scripts/git-inventory.mjs
-var module12 = await vibeCore("lib/vibe/scripts/git-inventory.mjs");
-var { parseNameStatus, readGitInventory } = module12;
+var module13 = await vibeCore("lib/vibe/scripts/git-inventory.mjs");
+var { parseNameStatus, readGitInventory } = module13;
 
 // src/main-sync-report-execution.ts
 var REPLAY = /(?:^|[\s=])--(?:merge-reports|last-failed)(?:\b|=)|(?:^|[\s/])assert-e2e-results(?:\.mjs)?\b/;
@@ -14748,112 +14752,24 @@ function rejectReportReplay(command) {
 
 // src/main-sync-report-command.ts
 import { existsSync as existsSync7, readFileSync as readFileSync10 } from "node:fs";
-import { dirname as dirname5, isAbsolute as isAbsolute4, join as join9, relative as relative2, resolve as resolve4 } from "node:path";
+import { dirname as dirname5, isAbsolute as isAbsolute4, join as join8, relative as relative2, resolve as resolve4 } from "node:path";
 var import_picomatch2 = __toESM(require_picomatch2(), 1);
-
-// src/main-sync-input-references.ts
-import { createHash as createHash5 } from "node:crypto";
-import { existsSync as existsSync6, readFileSync as readFileSync9, realpathSync as realpathSync8 } from "node:fs";
-
-// src/main-sync-reference-cache.ts
-import { createHash as createHash4, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, constants, fstatSync, mkdirSync as mkdirSync2, openSync, readSync, realpathSync as realpathSync6, renameSync as renameSync3, unlinkSync, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join6 } from "node:path";
-var ENTRY_BYTES = 2048;
-var SLOT_DIGITS = 4;
-var AUTH_BYTES = 32;
-var KEY_NAME = "vibe-input-references.key";
-var SCHEMA = "refs-v1";
-function readBounded(file, limit) {
-  let fd;
-  try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > limit) return;
-    const result = Buffer.alloc(stat.size);
-    if (readSync(fd, result, 0, result.length, 0) === result.length) return result;
-  } catch {
-  } finally {
-    if (fd !== void 0) closeSync(fd);
-  }
-}
-function cacheKey(common) {
-  const file = join6(common, KEY_NAME);
-  try {
-    writeFileSync3(file, randomBytes(AUTH_BYTES), { flag: "wx", mode: 384 });
-  } catch {
-  }
-  const key = readBounded(file, AUTH_BYTES);
-  return key?.length === AUTH_BYTES ? key : void 0;
-}
-function openReferenceCache(common, scannerVersion2) {
-  const directory = join6(common, "vibe-input-references");
-  try {
-    mkdirSync2(directory, { recursive: true, mode: 448 });
-    if (realpathSync6(directory) !== directory) return;
-  } catch {
-    return;
-  }
-  const key = cacheKey(common);
-  if (!key) return;
-  const signature = (data) => createHmac("sha256", key).update(data).digest();
-  const identify = (blob, path5) => {
-    const id = createHash4("sha256").update(JSON.stringify([SCHEMA, scannerVersion2, blob, path5])).digest("hex");
-    return { id, file: join6(directory, id.slice(0, SLOT_DIGITS)) };
-  };
-  return {
-    read(blob, path5) {
-      const { id, file } = identify(blob, path5);
-      const record = readBounded(file, ENTRY_BYTES);
-      if (!record || record.length <= AUTH_BYTES) return;
-      const data = record.subarray(AUTH_BYTES);
-      if (!timingSafeEqual(record.subarray(0, AUTH_BYTES), signature(data))) return;
-      try {
-        const [saved, references] = JSON.parse(data.toString("utf8"));
-        if (saved === id && Array.isArray(references)) return references;
-      } catch {
-      }
-    },
-    write(blob, path5, references) {
-      const { id, file } = identify(blob, path5);
-      const data = Buffer.from(JSON.stringify([id, references]));
-      if (data.length + AUTH_BYTES > ENTRY_BYTES) return;
-      const staging = file + ".pending";
-      let fd;
-      let renamed = false;
-      try {
-        fd = openSync(staging, "wx", 384);
-        writeFileSync3(fd, Buffer.concat([signature(data), data]));
-        renameSync3(staging, file);
-        renamed = true;
-      } catch {
-      } finally {
-        if (fd !== void 0) {
-          closeSync(fd);
-          if (!renamed) try {
-            unlinkSync(staging);
-          } catch {
-          }
-        }
-      }
-    }
-  };
-}
 
 // src/main-sync-input-references.ts
 var import_typescript = __toESM(require_typescript(), 1);
 var import_picomatch = __toESM(require_picomatch2(), 1);
-import { dirname as dirname4, isAbsolute as isAbsolute3, join as join8, normalize, relative, resolve as resolve3 } from "node:path";
+import { existsSync as existsSync6, readFileSync as readFileSync9 } from "node:fs";
+import { dirname as dirname4, isAbsolute as isAbsolute3, join as join7, normalize, relative, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL2 } from "node:url";
 
 // ../../plugins/vibe/skills/vibe/scripts/local-plans.mjs
-import { appendFileSync, existsSync as existsSync5, lstatSync as lstatSync2, mkdirSync as mkdirSync3, readdirSync as readdirSync2, readFileSync as readFileSync7, realpathSync as realpathSync7, renameSync as renameSync4, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { appendFileSync, existsSync as existsSync5, lstatSync as lstatSync2, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync7, realpathSync as realpathSync6, renameSync as renameSync3, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import os from "node:os";
 import path3 from "node:path";
 
 // vibe-core:lib/vibe/scripts/local-plan-arguments.mjs
-var module13 = await vibeCore("lib/vibe/scripts/local-plan-arguments.mjs");
-var { localPlanArguments } = module13;
+var module14 = await vibeCore("lib/vibe/scripts/local-plan-arguments.mjs");
+var { localPlanArguments } = module14;
 
 // ../../plugins/vibe/skills/vibe/scripts/local-plans.mjs
 var { absoluteGitDir: absoluteGitDir2, git: git4, readSessionRecord: readSessionRecord3, readSessionRecordFile: readSessionRecordFile2 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -14881,7 +14797,7 @@ function belongsToAnotherSession(worktree, conversation) {
   if (launcherWorker(conversation)) {
     try {
       const launched = JSON.parse(readFileSync7(path3.join(os.homedir(), ".vibe-hook-scope", "workers", `${conversation}.json`), "utf8")).worktree;
-      if (realpathSync7(launched) === realpathSync7(worktree)) return false;
+      if (realpathSync6(launched) === realpathSync6(worktree)) return false;
       if (readSessionRecord3(launched)) return true;
     } catch {
       return true;
@@ -14898,8 +14814,8 @@ function writeLocalPlanFile(worktree, { kind, requestId = null, content }) {
   const paths = localPlanPaths(worktree, { requestId: kind === "plan" ? requestId : null });
   const target = kind === "plan" ? paths.plan : paths.decisionTable;
   const folder = path3.dirname(target);
-  mkdirSync3(folder, { recursive: true, mode: 448 });
-  if (realpathSync7(folder) !== folder) throw new Error(`${folder} is reached through a link.`);
+  mkdirSync2(folder, { recursive: true, mode: 448 });
+  if (realpathSync6(folder) !== folder) throw new Error(`${folder} is reached through a link.`);
   try {
     const stat = lstatSync2(target);
     if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`${target} is not a regular file.`);
@@ -14908,8 +14824,8 @@ function writeLocalPlanFile(worktree, { kind, requestId = null, content }) {
   }
   const temp = `${target}.${process.pid}.tmp`;
   try {
-    writeFileSync4(temp, content, { flag: "wx", mode: 384 });
-    renameSync4(temp, target);
+    writeFileSync3(temp, content, { flag: "wx", mode: 384 });
+    renameSync3(temp, target);
   } finally {
     rmSync3(temp, { force: true });
   }
@@ -14949,7 +14865,7 @@ if (isEntryPoint(import.meta.url)) {
     if (!values.worktree) throw new Error("--worktree is required.");
     if (positionals[0] === "write" || positionals[0] === "append") {
       const worktreeOptions = tokens.filter((token) => token.kind === "option" && token.name === "worktree");
-      if (worktreeOptions.length !== 1 || realpathSync7(values.worktree) !== realpathSync7(git4(process.cwd(), ["rev-parse", "--show-toplevel"]))) {
+      if (worktreeOptions.length !== 1 || realpathSync6(values.worktree) !== realpathSync6(git4(process.cwd(), ["rev-parse", "--show-toplevel"]))) {
         throw new Error(`local-plans.mjs ${positionals[0]} must name this session's own worktree.`);
       }
       const conversation = harnessActor()?.id;
@@ -14998,7 +14914,7 @@ function artifactRootOf(root) {
 
 // src/main-sync-committed-tree.ts
 import { readFileSync as readFileSync8 } from "node:fs";
-import { dirname as dirname3, join as join7 } from "node:path";
+import { dirname as dirname3, join as join6 } from "node:path";
 var WORKSPACE_MANIFEST = /^(?:apps|packages|containers)\/[^/]+\/package\.json$/;
 var manifestSchema = external_exports.object({ name: external_exports.string().optional() }).passthrough();
 var active;
@@ -15039,7 +14955,7 @@ function workspaceNames(root, files) {
   const names = /* @__PURE__ */ new Map();
   for (const file of files) {
     if (!WORKSPACE_MANIFEST.test(file)) continue;
-    const name = manifestSchema.parse(JSON.parse(readFileSync8(join7(root, file), "utf8"))).name;
+    const name = manifestSchema.parse(JSON.parse(readFileSync8(join6(root, file), "utf8"))).name;
     if (name === void 0) continue;
     names.set(name, [...names.get(name) ?? [], dirname3(file)]);
   }
@@ -15066,22 +14982,6 @@ var REFERENCE_SCAN_PHASE = "private-input-references";
 var MAX_PARSED_MODULE_BYTES = 1024 * 1024;
 var REFERENCE_SCAN_BUDGET_MS = 10 * 60 * 1e3;
 var REFERENCE_SCAN_PROGRESS_MS = 15 * 1e3;
-var scannerVersion;
-function referenceCache(root) {
-  try {
-    scannerVersion ??= createHash5("sha256").update(import_typescript.default.version).update(process.platform).update(readFileSync9(fileURLToPath3(import.meta.url))).digest("hex");
-    const common = realpathSync8(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
-    return openReferenceCache(common, scannerVersion);
-  } catch {
-    return void 0;
-  }
-}
-function committedBlob(oid, bytes) {
-  const header = `blob ${bytes.length}\0`;
-  const digest2 = createHash5("sha256").update(header).update(bytes).digest("hex");
-  const actual = oid.length === 40 ? createHash5("sha1").update(header).update(bytes).digest("hex") : digest2;
-  return actual === oid ? `${oid}:${digest2}` : void 0;
-}
 function committedInputReferences(root, matches, {
   unparsed,
   maxParsedBytes = MAX_PARSED_MODULE_BYTES,
@@ -15089,86 +14989,36 @@ function committedInputReferences(root, matches, {
   progressMs = REFERENCE_SCAN_PROGRESS_MS,
   now = Date.now,
   report = (line) => process.stderr.write(`${line}
-`),
-  head = "HEAD",
-  measure
+`)
 }) {
-  const modules = readGitInventory(root, ["ls-tree", "-r", "-z", "-l", head]).split("\0").filter(Boolean).flatMap((entry) => {
+  const modules = readGitInventory(root, ["ls-tree", "-r", "-z", "-l", "HEAD"]).split("\0").filter(Boolean).flatMap((entry) => {
     const tab = entry.indexOf("	");
     const file = entry.slice(tab + 1);
-    const [mode, , oid, size] = entry.slice(0, tab).trim().split(/\s+/);
-    return isInputModulePath(file, root) ? [{ file, bytes: Number(size), blob: mode === "100644" || mode === "100755" ? oid : void 0 }] : [];
+    return isInputModulePath(file, root) ? [{ file, bytes: Number(entry.slice(0, tab).trim().split(/\s+/).at(-1)) }] : [];
   });
-  const cache = referenceCache(root);
-  const stats = { readMs: 0, extractMs: 0, matchMs: 0, hits: 0, modules: 0 };
-  const tick = measure ? () => performance.now() : () => 0;
   const started = now();
   let reported = started;
-  let lastCompleted = started;
-  try {
-    for (const { file, bytes, blob } of modules) {
-      const a = tick();
-      const buffer = readFileSync9(join8(root, file));
-      const b = tick();
-      const text = () => buffer.toString("utf8");
-      stats.readMs += b - a;
-      let found;
-      if (!(bytes <= maxParsedBytes)) {
-        found = unparsed(file, text());
-        stats.matchMs += tick() - b;
-      } else {
-        const identity = cache && blob ? committedBlob(blob, buffer) : void 0;
-        const saved = identity ? cache?.read(identity, file) : void 0;
-        if (saved) stats.hits++;
-        let portable = true;
-        const references = saved ?? [];
-        if (!saved) {
-          const source = import_typescript.default.createSourceFile(file, text(), import_typescript.default.ScriptTarget.Latest, true);
-          inputModuleReferences(
-            root,
-            file,
-            (_file, reference) => {
-              references.push(reference);
-              return false;
-            },
-            source,
-            () => {
-              portable = false;
-            }
-          );
-          if (identity && portable && references.every((reference) => reference.kind === "path")) cache?.write(identity, file, references);
-        }
-        const c = tick();
-        stats.extractMs += c - b;
-        found = references.some((reference) => matches(file, reference));
-        stats.matchMs += tick() - c;
-      }
-      const at = now();
-      if (at - lastCompleted >= budgetMs) {
-        throw new MainSyncError(`Main-sync phase ${REFERENCE_SCAN_PHASE} stalled for ${Math.round(budgetMs / 1e3)} s after ${stats.modules} of ${modules.length} committed modules (checking ${file}); nothing was published`);
-      }
-      lastCompleted = at;
-      stats.modules++;
-      if (at - reported >= progressMs) {
-        report(`main-sync ${REFERENCE_SCAN_PHASE}: ${stats.modules} of ${modules.length} committed modules checked in ${Math.round((at - started) / 1e3)} s`);
-        reported = at;
-      }
-      if (found) return true;
+  return modules.some(({ file, bytes }, index) => {
+    const at = now();
+    if (at - started >= budgetMs) {
+      throw new MainSyncError(`Main-sync phase ${REFERENCE_SCAN_PHASE} stopped at its ${Math.round(budgetMs / 1e3)} s bound after ${index} of ${modules.length} committed modules (next ${file}); nothing was published`);
     }
-    return false;
-  } finally {
-    measure?.(stats);
-  }
+    if (at - reported >= progressMs) {
+      report(`main-sync ${REFERENCE_SCAN_PHASE}: ${index} of ${modules.length} committed modules checked in ${Math.round((at - started) / 1e3)} s`);
+      reported = at;
+    }
+    if (!(bytes <= maxParsedBytes)) return unparsed(file, readFileSync9(join7(root, file), "utf8"));
+    return inputModuleReferences(root, file, matches, parseInputModule(root, file));
+  });
 }
 function readInputModule(root, file, environment) {
   if (!isInputModulePath(file, root)) throw new Error("Input module is not a public committed source path");
   if (!isCommittedFile(root, file)) throw new Error("Selected input module is not committed");
   return parseInputModule(root, file, environment);
 }
-function inputModuleReferences(root, file, matches, source, nonPortable) {
+function inputModuleReferences(root, file, matches, source) {
   let found = false;
   const inspect = (node) => {
-    if (nonPortable && (import_typescript.default.isMetaProperty(node) || import_typescript.default.isIdentifier(node) && node.text === "__dirname")) nonPortable();
     if ((import_typescript.default.isImportDeclaration(node) || import_typescript.default.isExportDeclaration(node)) && node.moduleSpecifier) {
       found ||= matchPath(node.moduleSpecifier, "module");
     } else if (import_typescript.default.isCallExpression(node)) {
@@ -15227,7 +15077,7 @@ function referenceMatches(root, file, reference, candidates) {
     const positiveMatchers = positives.map((pattern) => collectorPattern(pattern, reference.dot));
     const ignoreMatchers = negatives.map((pattern) => collectorPattern(pattern, reference.dot));
     return candidates.some((candidate) => {
-      const absoluteCandidate = join8(root, candidate);
+      const absoluteCandidate = join7(root, candidate);
       const relativeCandidate = relative(reference.base, absoluteCandidate);
       const matches = (pattern) => pattern.match(pattern.absolute ? absoluteCandidate : relativeCandidate);
       return positiveMatchers.some(matches) && !ignoreMatchers.some(matches);
@@ -15235,15 +15085,15 @@ function referenceMatches(root, file, reference, candidates) {
   }
   const absolute = (pattern) => {
     if (pattern.startsWith("**")) return pattern;
-    if (pattern.startsWith("/")) return join8(packageBase(root, file), pattern.slice(1));
-    return join8(reference.base, pattern);
+    if (pattern.startsWith("/")) return join7(packageBase(root, file), pattern.slice(1));
+    return join7(reference.base, pattern);
   };
   const match = (0, import_picomatch.default)(positives.map(absolute), {
     dot: reference.dot,
     ignore: negatives.map(absolute),
     ...reference.kind === "vite" ? { noext: true } : {}
   });
-  return candidates.some((candidate) => match(join8(root, candidate)));
+  return candidates.some((candidate) => match(join7(root, candidate)));
 }
 function explicitPlanningReference(root, file, reference) {
   if (reference.kind !== "path") return false;
@@ -15255,7 +15105,7 @@ function explicitPlanningReference(root, file, reference) {
     const [artifactRoot, plans] = [folder.slice(0, folder.lastIndexOf("/")), folder.slice(folder.lastIndexOf("/") + 1)];
     return suffix === folder || suffix.startsWith(prefix) || reference.uncertainTerms.some((term) => term.includes(folder)) || reference.uncertainTerms.includes(artifactRoot) && reference.uncertainTerms.includes(plans);
   }
-  const target = reference.base === "runtime" && !isAbsolute3(reference.value) ? normalize(reference.value).replace(LEADING_PARENTS, "") : relative(root, resolve3(dirname4(join8(root, file)), reference.value));
+  const target = reference.base === "runtime" && !isAbsolute3(reference.value) ? normalize(reference.value).replace(LEADING_PARENTS, "") : relative(root, resolve3(dirname4(join7(root, file)), reference.value));
   return isPlanFile(root, target);
 }
 function callName(expression) {
@@ -15274,7 +15124,7 @@ function isReader(expression) {
 }
 function viteReference(root, file, node) {
   const values = node.arguments[0] ? literalGroup(node.arguments[0]) : [];
-  let base = dirname4(join8(root, file));
+  let base = dirname4(join7(root, file));
   let dot = false;
   let unresolved2 = !node.arguments[0] || !literalGroupComplete(node.arguments[0]) || values.some((value) => !["/", "./", "../", "**"].some((prefix) => value.replace(/^!/, "").startsWith(prefix)));
   const options = node.arguments[1];
@@ -15291,7 +15141,7 @@ function viteReference(root, file, node) {
         else if (property.initializer.kind !== import_typescript.default.SyntaxKind.FalseKeyword) unresolved2 = true;
       } else if (name === "base") {
         if (!import_typescript.default.isStringLiteralLike(property.initializer)) unresolved2 = true;
-        else base = property.initializer.text.startsWith("/") ? join8(packageBase(root, file), property.initializer.text) : resolve3(base, property.initializer.text);
+        else base = property.initializer.text.startsWith("/") ? join7(packageBase(root, file), property.initializer.text) : resolve3(base, property.initializer.text);
       } else if (!["eager", "import", "query", "as"].includes(name)) unresolved2 = true;
     }
   }
@@ -15313,8 +15163,8 @@ function collectorExcludes(node) {
   return node.properties.flatMap((property) => import_typescript.default.isPropertyAssignment(property) && propertyName(property.name) === "exclude" ? literalGroup(property.initializer) : []);
 }
 function packageBase(root, file) {
-  let base = dirname4(join8(root, file));
-  while (base !== root && !existsSync6(join8(base, "package.json"))) base = dirname4(base);
+  let base = dirname4(join7(root, file));
+  while (base !== root && !existsSync6(join7(base, "package.json"))) base = dirname4(base);
   return base;
 }
 function importedName(identifier) {
@@ -15345,8 +15195,8 @@ function builtin(expression, names) {
   if (import_typescript.default.isIdentifier(expression)) {
     const declaration2 = localDeclaration(expression);
     if (!declaration2 || !import_typescript.default.isImportSpecifier(declaration2)) return false;
-    const module16 = declaration2.parent.parent.parent;
-    return import_typescript.default.isImportDeclaration(module16) && import_typescript.default.isStringLiteral(module16.moduleSpecifier) && names.includes(module16.moduleSpecifier.text);
+    const module17 = declaration2.parent.parent.parent;
+    return import_typescript.default.isImportDeclaration(module17) && import_typescript.default.isStringLiteral(module17.moduleSpecifier) && names.includes(module17.moduleSpecifier.text);
   }
   if (!import_typescript.default.isPropertyAccessExpression(expression) || !import_typescript.default.isIdentifier(expression.expression)) return false;
   const declaration = localDeclaration(expression.expression);
@@ -15385,7 +15235,7 @@ function pathValue(expression, root, file, seen, collect) {
   if (import_typescript.default.isParenthesizedExpression(expression)) return pathValue(expression.expression, root, file, seen, collect);
   if (import_typescript.default.isIdentifier(expression)) {
     const declaration = localDeclaration(expression);
-    if (expression.text === "__dirname" && !declaration) return dirname4(join8(root, file));
+    if (expression.text === "__dirname" && !declaration) return dirname4(join7(root, file));
     if (declaration && import_typescript.default.isVariableDeclaration(declaration) && declaration.initializer && import_typescript.default.isVariableDeclarationList(declaration.parent) && declaration.parent.flags & import_typescript.default.NodeFlags.Const) {
       return pathValue(declaration.initializer, root, file, seen, collect);
     }
@@ -15400,8 +15250,8 @@ function pathValue(expression, root, file, seen, collect) {
     if (values.includes(NO_FILE_TARGET)) return NO_FILE_TARGET;
     return expression.head.text + expression.templateSpans.map((part, index) => stringValue(values[index]) + part.literal.text).join("");
   }
-  if (import_typescript.default.isPropertyAccessExpression(expression) && expression.name.text === "url" && import_typescript.default.isMetaProperty(expression.expression) && expression.expression.keywordToken === import_typescript.default.SyntaxKind.ImportKeyword) return pathToFileURL2(join8(root, file)).href;
-  if (import_typescript.default.isPropertyAccessExpression(expression) && expression.name.text === "dirname" && import_typescript.default.isMetaProperty(expression.expression) && expression.expression.keywordToken === import_typescript.default.SyntaxKind.ImportKeyword) return dirname4(join8(root, file));
+  if (import_typescript.default.isPropertyAccessExpression(expression) && expression.name.text === "url" && import_typescript.default.isMetaProperty(expression.expression) && expression.expression.keywordToken === import_typescript.default.SyntaxKind.ImportKeyword) return pathToFileURL2(join7(root, file)).href;
+  if (import_typescript.default.isPropertyAccessExpression(expression) && expression.name.text === "dirname" && import_typescript.default.isMetaProperty(expression.expression) && expression.expression.keywordToken === import_typescript.default.SyntaxKind.ImportKeyword) return dirname4(join7(root, file));
   if (import_typescript.default.isBinaryExpression(expression) && expression.operatorToken.kind === import_typescript.default.SyntaxKind.PlusToken) {
     const left = pathValue(expression.left, root, file, seen, collect);
     const right = pathValue(expression.right, root, file, seen, collect);
@@ -15442,7 +15292,7 @@ function pathValue(expression, root, file, seen, collect) {
     if (isolated) {
       if (name === "resolve" && inputs.length === 1) return isolated;
       if (name === "join" && isIsolatedPath(inputs[0]) && inputs.slice(1).every((value) => typeof value === "string" && !value.includes(UNKNOWN))) {
-        const path5 = normalize(join8(isolated.isolatedPath, ...inputs.slice(1)));
+        const path5 = normalize(join7(isolated.isolatedPath, ...inputs.slice(1)));
         if (!isAbsolute3(path5) && path5 !== ".." && !path5.startsWith("../")) return { isolatedPath: path5, identity: isolated.identity };
       }
       return UNKNOWN;
@@ -15507,9 +15357,9 @@ function pathPossibility(root, file, value, base, candidates, unknownPrefix = fa
   if (unknownPrefix) pattern = `${UNKNOWN}${pattern}`;
   else if (base === "runtime" && !isAbsolute3(pattern)) {
     if (!pattern.startsWith(UNKNOWN)) pattern = `${UNKNOWN}/${normalize(pattern).replace(LEADING_PARENTS, "")}`;
-  } else if (!isAbsolute3(pattern)) pattern = resolve3(dirname4(join8(root, file)), pattern);
+  } else if (!isAbsolute3(pattern)) pattern = resolve3(dirname4(join7(root, file)), pattern);
   const match = new RegExp(`^${pattern.replace(REGEX_META, "\\$&").split(UNKNOWN).join(".*")}$`);
-  return candidates.some((candidate) => match.test(join8(root, candidate)));
+  return candidates.some((candidate) => match.test(join7(root, candidate)));
 }
 function isUrlConstructor(expression) {
   if (callName(expression) !== "URL") return false;
@@ -15607,7 +15457,7 @@ function isProcessMember(expression, member) {
   return Boolean(node && import_typescript.default.isImportDeclaration(node) && import_typescript.default.isStringLiteral(node.moduleSpecifier) && ["node:process", "process"].includes(node.moduleSpecifier.text));
 }
 function parseInputModule(root, file, environment) {
-  const source = import_typescript.default.createSourceFile(file, readFileSync9(join8(root, file), "utf8"), import_typescript.default.ScriptTarget.Latest, true);
+  const source = import_typescript.default.createSourceFile(file, readFileSync9(join7(root, file), "utf8"), import_typescript.default.ScriptTarget.Latest, true);
   if (environment) nativeEnvironments.set(source, environment);
   return source;
 }
@@ -15656,15 +15506,15 @@ function isIsolatedPath(value) {
 function importedConstant(root, source, declaration, environment) {
   const imported = declaration.parent.parent.parent;
   if (!import_typescript.default.isImportDeclaration(imported) || !import_typescript.default.isStringLiteral(imported.moduleSpecifier) || !imported.moduleSpecifier.text.startsWith(".")) return void 0;
-  const base = resolve3(dirname4(join8(root, source.fileName)), imported.moduleSpecifier.text);
+  const base = resolve3(dirname4(join7(root, source.fileName)), imported.moduleSpecifier.text);
   if (!base.startsWith(`${root}/`)) return void 0;
   const stem = relative(root, base);
   const files = [stem, stem.replace(/\.js$/, ".ts"), `${stem}.ts`, `${stem}.mjs`, `${stem}/index.ts`];
   const name = (declaration.propertyName ?? declaration.name).text;
   for (const file of files) {
-    if (!existsSync6(join8(root, file)) || !MODULE_PATH.test(file) || isPlanFile(root, file)) continue;
-    const module16 = readInputModule(root, file, environment);
-    for (const statement of module16.statements) {
+    if (!existsSync6(join7(root, file)) || !MODULE_PATH.test(file) || isPlanFile(root, file)) continue;
+    const module17 = readInputModule(root, file, environment);
+    for (const statement of module17.statements) {
       if (!import_typescript.default.isVariableStatement(statement) || !statement.modifiers?.some((modifier) => modifier.kind === import_typescript.default.SyntaxKind.ExportKeyword) || !(statement.declarationList.flags & import_typescript.default.NodeFlags.Const)) continue;
       const item = statement.declarationList.declarations.find((item2) => import_typescript.default.isIdentifier(item2.name) && item2.name.text === name);
       if (item?.initializer) return { expression: item.initializer, file };
@@ -15682,7 +15532,7 @@ function collectorPattern(pattern, dot) {
 }
 function nativePathOperation(operation, inputs, cwd) {
   const known = (value) => typeof value === "string" && !value.includes(UNKNOWN);
-  if (operation === "join" && inputs.every(known)) return join8(...inputs);
+  if (operation === "join" && inputs.every(known)) return join7(...inputs);
   let result = "";
   if (operation === "resolve") result = cwd ?? { possiblePath: "/", unknownPrefix: true };
   for (const input of inputs) {
@@ -15691,10 +15541,10 @@ function nativePathOperation(operation, inputs, cwd) {
       if (input && typeof input === "object" && "possiblePath" in input) value = input.possiblePath;
       else if (typeof input === "string") value = input;
       const suffix = value.includes(UNKNOWN) ? value.slice(value.lastIndexOf(UNKNOWN) + UNKNOWN.length) : value;
-      result = { possiblePath: join8("/", suffix), unknownPrefix: true };
+      result = { possiblePath: join7("/", suffix), unknownPrefix: true };
     } else if (operation === "resolve" && isAbsolute3(input)) result = normalize(input);
-    else if (typeof result === "string") result = join8(result, input);
-    else result = { possiblePath: join8("/", result.possiblePath, input), unknownPrefix: true };
+    else if (typeof result === "string") result = join7(result, input);
+    else result = { possiblePath: join7("/", result.possiblePath, input), unknownPrefix: true };
   }
   if (operation === "resolve" && typeof result === "string" && isAbsolute3(result)) return resolve3(result);
   return result;
@@ -15749,7 +15599,7 @@ function nativePathConstraint(operation, inputs, cwd) {
   let known = [];
   const flush = () => {
     if (known.length) {
-      parts.push(join8(...known));
+      parts.push(join7(...known));
       known = [];
     }
   };
@@ -15834,7 +15684,7 @@ function reportCommandEntries(execution) {
   for (const task of execution.tasks ?? []) {
     const directory = task.package && workspaceDirectory(execution.root, task.package);
     const name = task.taskId.slice(task.taskId.lastIndexOf("#") + 1);
-    if (directory) entries.push(...ordinaryEntries(execution.root, ["pnpm", "run", name], { kind: "known", path: join9(execution.root, directory) }));
+    if (directory) entries.push(...ordinaryEntries(execution.root, ["pnpm", "run", name], { kind: "known", path: join8(execution.root, directory) }));
   }
   return entries;
 }
@@ -15885,7 +15735,7 @@ function nodeEntry(root, argv, context) {
   return paths.map((path5) => ({
     file: path5,
     context,
-    argv: [process.execPath, join9(root, path5), ...argv.slice(index + 1)]
+    argv: [process.execPath, join8(root, path5), ...argv.slice(index + 1)]
   }));
 }
 function pnpmEntries(root, args, initialContext, seen) {
@@ -15903,7 +15753,7 @@ function pnpmEntries(root, args, initialContext, seen) {
       const selected = args[index + 1];
       const directory = selected && workspaceDirectory(root, selected);
       if (!directory) throw unresolved("nonliteral package selector");
-      selectedDirectory = join9(root, directory);
+      selectedDirectory = join8(root, directory);
       index += 2;
     } else {
       const consumed = pnpmOption(args, index, options);
@@ -16046,7 +15896,7 @@ function unresolved(reason) {
   return new UnsupportedReportSyntax(reason);
 }
 function reportShellEntries(execution, file, context) {
-  const source = readFileSync10(join9(execution.root, file), "utf8");
+  const source = readFileSync10(join8(execution.root, file), "utf8");
   if (source.length > 65536) throw unresolved("shell owner size");
   const lines = source.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
   const result = [];
@@ -16066,9 +15916,9 @@ var UnsupportedReportSyntax = class extends Error {
 };
 function possibleFiles(root, file, context, accepts = (path5) => MODULE.test(path5)) {
   if (isAbsolute4(file)) return [ownedFile(root, root, file)];
-  const reference = context.constraints ? { ...context.constraints, value: join9(context.constraints.value, context.suffix, file), base: "runtime", possibleOnly: true } : {
+  const reference = context.constraints ? { ...context.constraints, value: join8(context.constraints.value, context.suffix, file), base: "runtime", possibleOnly: true } : {
     kind: "path",
-    value: join9(context.suffix, file),
+    value: join8(context.suffix, file),
     base: "runtime",
     possibleOnly: true,
     unknownPrefix: false,
@@ -16156,7 +16006,7 @@ function pnpmOption(args, index, options) {
 }
 function installEntries(root, cwd, options, seen) {
   if (options.ignoreScripts === true) return [];
-  const workspace2 = join9(root, "pnpm-workspace.yaml");
+  const workspace2 = join8(root, "pnpm-workspace.yaml");
   const standalone = options.ignoreWorkspace === true || !existsSync7(workspace2);
   const directories = standalone ? [cwd] : workspaceDirectories(root, workspace2);
   const roots = new Set(standalone ? [cwd] : options.ignoreWorkspace === false ? [root] : [root, cwd]);
@@ -16174,7 +16024,7 @@ function installEntries(root, cwd, options, seen) {
   return entries;
 }
 function scriptsAt(directory) {
-  const file = join9(directory, "package.json");
+  const file = join8(directory, "package.json");
   return existsSync7(file) ? packageSchema.parse(JSON.parse(readFileSync10(file, "utf8"))).scripts ?? {} : {};
 }
 function workspaceDirectories(root, workspace2) {
@@ -16184,7 +16034,7 @@ function workspaceDirectories(root, workspace2) {
   const patterns = declared ?? [];
   const finite = declared !== void 0 && patterns.every((pattern) => WORKSPACE_PATTERN.test(pattern));
   const matches = finite ? (0, import_picomatch2.default)(patterns, { dot: true }) : void 0;
-  return files.filter((file) => file === "package.json" || !matches || matches(dirname5(file))).map((file) => join9(root, dirname5(file)));
+  return files.filter((file) => file === "package.json" || !matches || matches(dirname5(file))).map((file) => join8(root, dirname5(file)));
 }
 function supportedScript(root, value, args, cwd, seen) {
   try {
@@ -16195,7 +16045,7 @@ function supportedScript(root, value, args, cwd, seen) {
   }
 }
 function possibleManifestDirectories(root, context) {
-  return possibleFiles(root, "package.json", context, (path5) => path5 === "package.json" || path5.endsWith("/package.json")).map((file) => join9(root, dirname5(file)));
+  return possibleFiles(root, "package.json", context, (path5) => path5 === "package.json" || path5.endsWith("/package.json")).map((file) => join8(root, dirname5(file)));
 }
 function possibleInstallEntries(root, context, options, seen) {
   const directories = context.kind === "possible" ? possibleManifestDirectories(root, context) : [context.path];
@@ -16238,7 +16088,7 @@ function reportRelativeCwd(root, context, target) {
     if (!within(root, path5)) throw unresolved("execution cwd outside owned root");
     return { kind: "known", path: path5 };
   }
-  return { ...context, suffix: join9(context.suffix, target) };
+  return { ...context, suffix: join8(context.suffix, target) };
 }
 function reportLoaderEntries(execution, importer, target, context) {
   let files;
@@ -16254,7 +16104,7 @@ function reportLoaderEntries(execution, importer, target, context) {
 var import_typescript3 = __toESM(require_typescript(), 1);
 import { readFileSync as readFileSync11 } from "node:fs";
 import { builtinModules } from "node:module";
-import { dirname as dirname6, join as join10, relative as relative3, resolve as resolve5 } from "node:path";
+import { dirname as dirname6, join as join9, relative as relative3, resolve as resolve5 } from "node:path";
 
 // src/main-sync-report-fixture.ts
 var import_typescript2 = __toESM(require_typescript(), 1);
@@ -16294,8 +16144,8 @@ function constant(node) {
 function declares(statement, declaration) {
   return Boolean(statement && import_typescript2.default.isVariableStatement(statement) && statement.declarationList.declarations.length === 1 && statement.declarationList.declarations[0] === declaration);
 }
-function nativeCall(node, name, module16) {
-  return import_typescript2.default.isCallExpression(node) && inputCallName(node.expression) === name && inputBuiltin(node.expression, [`node:${module16}`, module16]);
+function nativeCall(node, name, module17) {
+  return import_typescript2.default.isCallExpression(node) && inputCallName(node.expression) === name && inputBuiltin(node.expression, [`node:${module17}`, module17]);
 }
 function sameIdentifier(expression, declaration) {
   return Boolean(expression && import_typescript2.default.isIdentifier(expression) && inputDeclaration(expression) === declaration);
@@ -16417,7 +16267,7 @@ function walkReportClosure(execution, entries) {
                 if (reference?.kind === "path") return { constraint: reference };
                 return "";
               });
-              pending.push(...selected.map((item) => ({ ...item, argv: [process.execPath, join10(execution.root, item.file), ...arguments_] })));
+              pending.push(...selected.map((item) => ({ ...item, argv: [process.execPath, join9(execution.root, item.file), ...arguments_] })));
             } else if (literals.every((value) => value !== void 0)) {
               pending.push(...reportChildEntries(execution, [program.text, ...literals], context.cwd));
             }
@@ -16432,7 +16282,7 @@ function walkReportClosure(execution, entries) {
 function resolveImport(root, importer, specifier, tracked, mode) {
   if (BUILTINS.has(specifier)) return [];
   if (specifier.startsWith(".")) {
-    const path5 = resolve5(dirname6(join10(root, importer)), specifier);
+    const path5 = resolve5(dirname6(join9(root, importer)), specifier);
     if (!path5.startsWith(`${root}/`)) throw unproved("selected import escapes owned root");
     const stem = relative3(root, path5);
     return trackedModule(root, stem, tracked);
@@ -16448,7 +16298,7 @@ function workspaceImport(root, specifier, tracked, mode) {
   const subpath = pieces.slice(2).join("/");
   const base = workspaceDirectory(root, name);
   if (!base) return [];
-  const manifest = packageSchema2.parse(JSON.parse(readFileSync11(join10(root, base, "package.json"), "utf8")));
+  const manifest = packageSchema2.parse(JSON.parse(readFileSync11(join9(root, base, "package.json"), "utf8")));
   const targets = workspaceTargets(manifest.exports, manifest.main, subpath, mode);
   const selected = [];
   for (const target of targets) {
@@ -16457,7 +16307,7 @@ function workspaceImport(root, specifier, tracked, mode) {
       continue;
     }
     const absolute = resolve5(root, base, target);
-    if (!absolute.startsWith(`${join10(root, base)}/`)) throw unproved("workspace export escapes committed owner");
+    if (!absolute.startsWith(`${join9(root, base)}/`)) throw unproved("workspace export escapes committed owner");
     selected.push(...trackedModule(root, relative3(root, absolute), tracked));
   }
   return [...new Set(selected)];
@@ -16741,20 +16591,20 @@ function isDesktopE2eLimitation(root, item) {
 
 // src/main-sync-checks.ts
 import { spawnSync as spawnSync8 } from "node:child_process";
-import { createHash as createHash8 } from "node:crypto";
-import { existsSync as existsSync12, lstatSync as lstatSync8, readFileSync as readFileSync19, readlinkSync, writeFileSync as writeFileSync8 } from "node:fs";
-import { join as join21 } from "node:path";
+import { createHash as createHash6 } from "node:crypto";
+import { existsSync as existsSync12, lstatSync as lstatSync8, readFileSync as readFileSync19, readlinkSync, writeFileSync as writeFileSync7 } from "node:fs";
+import { join as join20 } from "node:path";
 
 // ../../plugins/vibe/skills/vibe/scripts/pre-pr-lanes-failures.mjs
 import path4 from "node:path";
 
 // vibe-core:lib/handoff/scripts/handoff-evidence.mjs
-var module14 = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
-var { MAX_EVIDENCE_BYTES, boundEvidenceReader, evidenceArray, evidenceFingerprint, evidenceObject, evidenceReaderSource, expectEvidence, readEvidence } = module14;
+var module15 = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
+var { MAX_EVIDENCE_BYTES, boundEvidenceReader, evidenceArray, evidenceFingerprint, evidenceObject, evidenceReaderSource, expectEvidence, readEvidence } = module15;
 
 // vibe-core:lib/vibe/scripts/cloud-outcome-artifact.mjs
-var module15 = await vibeCore("lib/vibe/scripts/cloud-outcome-artifact.mjs");
-var { ARTIFACT_MARKER, DIAGNOSTIC_BYTES, DIAGNOSTIC_LABEL, FAILURES_LABEL, FAILURES_LINE_BYTES, FAILURES_MESSAGE_BYTES, FAILURE_WINDOW_BYTES, FAILURE_WINDOW_TRUNCATED, INTERRUPTED_LANE, LANE_FAILURES_LABEL, MACHINE_OUTCOMES, MISSING_RESULT_BRANCH, OUTCOMES_MARKER, OUTCOME_LOG_LIMIT, PUBLICATION_DETAIL_BYTES, PUBLICATION_MARKER, TEST_FAILURES_LABEL, announceFailureWindow, artifactPointer, boundedDiagnostic, boundedDiagnostics, boundedFailureLine, boundedFailureWindows, boundedPlaywrightReports, boundedTestFailures, checkOutcomeArtifact, clipFailureWindow, decodeOutcomes, diagnosticLine, diagnosticSecrets, encodeOutcomes, inlineFailureWindowLine, inlineOutcomeChecksum, inlineOutcomeLimit, inlineOutcomeRecords, inlineTestFailureLine, laneFailureLine, logLaneCapacity, matchesOutcomePath, measuredProbeTranscript, mergeTestFailures, observeProbeLine, outcomeArtifact, outcomeArtifactTarget, outcomeDiagnosticValue, outcomeLine, outcomeRecords, outcomeTransportBytes, probeFailureLine, publicationFailure, readOutcomeReport, requireOutcomeCapacity, testFailureCollector, withCarriedFailures } = module15;
+var module16 = await vibeCore("lib/vibe/scripts/cloud-outcome-artifact.mjs");
+var { ARTIFACT_MARKER, DIAGNOSTIC_BYTES, DIAGNOSTIC_LABEL, FAILURES_LABEL, FAILURES_LINE_BYTES, FAILURES_MESSAGE_BYTES, FAILURE_WINDOW_BYTES, FAILURE_WINDOW_TRUNCATED, INTERRUPTED_LANE, LANE_FAILURES_LABEL, MACHINE_OUTCOMES, MISSING_RESULT_BRANCH, OUTCOMES_MARKER, OUTCOME_LOG_LIMIT, PUBLICATION_DETAIL_BYTES, PUBLICATION_MARKER, TEST_FAILURES_LABEL, announceFailureWindow, artifactPointer, boundedDiagnostic, boundedDiagnostics, boundedFailureLine, boundedFailureWindows, boundedPlaywrightReports, boundedTestFailures, checkOutcomeArtifact, clipFailureWindow, decodeOutcomes, diagnosticLine, diagnosticSecrets, encodeOutcomes, inlineFailureWindowLine, inlineOutcomeChecksum, inlineOutcomeLimit, inlineOutcomeRecords, inlineTestFailureLine, laneFailureLine, logLaneCapacity, matchesOutcomePath, measuredProbeTranscript, mergeTestFailures, observeProbeLine, outcomeArtifact, outcomeArtifactTarget, outcomeDiagnosticValue, outcomeLine, outcomeRecords, outcomeTransportBytes, probeFailureLine, publicationFailure, readOutcomeReport, requireOutcomeCapacity, testFailureCollector, withCarriedFailures } = module16;
 
 // ../../plugins/vibe/skills/vibe/scripts/pre-pr-lanes-failures.mjs
 function tapAssertions(lines, failed, root) {
@@ -16924,9 +16774,9 @@ function matchesRecordedMainFailures(actual, recorded) {
 
 // src/main-sync-main-comparison.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { existsSync as existsSync8, mkdtempSync, readFileSync as readFileSync12, realpathSync as realpathSync9, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync8, mkdtempSync, readFileSync as readFileSync12, realpathSync as realpathSync7, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join11 } from "node:path";
+import { join as join10 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 
 // src/main-sync-failure.ts
@@ -17089,7 +16939,7 @@ var CapturedMainComparison = class {
       };
     }
     const checkout = this.checkout;
-    const cwd = command.cwd ? join11(checkout, command.cwd) : checkout;
+    const cwd = command.cwd ? join10(checkout, command.cwd) : checkout;
     try {
       verifyReportExecution(this.root, checkout, ReportExecutionOwner.Check, scoped.argv, cwd, selection);
     } catch (error) {
@@ -17113,7 +16963,7 @@ var CapturedMainComparison = class {
     if (this.bootstrap) return this.bootstrap;
     const mainSha = this.receipt.mainSha;
     try {
-      this.checkout = realpathSync9(mkdtempSync(join11(tmpdir(), "vibe-captured-main-")));
+      this.checkout = realpathSync7(mkdtempSync(join10(tmpdir(), "vibe-captured-main-")));
       git(this.root, ["worktree", "add", "--detach", this.checkout, mainSha], { timeout: CLEANUP_MS });
       this.registered = true;
     } catch (error) {
@@ -17127,7 +16977,7 @@ var CapturedMainComparison = class {
       return this.bootstrap;
     }
     const script = ["bash", "sh"].includes(bootstrap[0]) ? bootstrap[1] : void 0;
-    if (script && !existsSync8(join11(this.checkout, script))) {
+    if (script && !existsSync8(join10(this.checkout, script))) {
       this.bootstrap = { ok: false, reason: `captured main has no canonical bootstrap (${script})` };
       return this.bootstrap;
     }
@@ -17137,7 +16987,7 @@ var CapturedMainComparison = class {
       this.bootstrap = { ok: false, reason: `bootstrap admission refused: ${failureCause(error)}`.slice(0, 512) };
       return this.bootstrap;
     }
-    const log = join11(this.dir, `vibe-main-sync-${this.receipt.transactionId}-main-bootstrap.log`);
+    const log = join10(this.dir, `vibe-main-sync-${this.receipt.transactionId}-main-bootstrap.log`);
     const run = runBounded(bootstrap, this.checkout, process.env, MAIN_BOOTSTRAP_MS, log);
     this.bootstrap = run.exitCode === 0 ? { ok: true } : {
       ok: false,
@@ -17158,7 +17008,7 @@ function runBounded(argv, cwd, env, timeoutMs, log) {
     maxBuffer: 16 * 1024 * 1024
   });
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
-  writeFileSync5(log, output, { mode: 384 });
+  writeFileSync4(log, output, { mode: 384 });
   const exitCode = result.status ?? 1;
   const stderr = result.stderr ?? "";
   return {
@@ -17247,8 +17097,8 @@ function mainComparisonMatches(comparison) {
 
 // src/main-sync-generated-input.ts
 import { spawnSync as spawnSync4 } from "node:child_process";
-import { createHash as createHash6 } from "node:crypto";
-import { join as join13 } from "node:path";
+import { createHash as createHash4 } from "node:crypto";
+import { join as join12 } from "node:path";
 
 // src/main-sync-biome-producer.ts
 var import_typescript4 = __toESM(require_typescript(), 1);
@@ -17342,13 +17192,13 @@ function pureSyntax(node, names) {
 
 // src/main-sync-committed-source.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { lstatSync as lstatSync3, readFileSync as readFileSync13, realpathSync as realpathSync10 } from "node:fs";
-import { join as join12 } from "node:path";
+import { lstatSync as lstatSync3, readFileSync as readFileSync13, realpathSync as realpathSync8 } from "node:fs";
+import { join as join11 } from "node:path";
 var MAX_INPUT_BYTES = 128 * 1024 * 1024;
 function readRegularValidationInput(root, file) {
-  const path5 = join12(root, file);
+  const path5 = join11(root, file);
   const stat = lstatSync3(path5);
-  if (!stat.isFile() || stat.size > MAX_INPUT_BYTES || stat.mode & 73 || realpathSync10(path5) !== path5) {
+  if (!stat.isFile() || stat.size > MAX_INPUT_BYTES || stat.mode & 73 || realpathSync8(path5) !== path5) {
     throw new MainSyncError(`Generated-input verification requires a bounded canonical regular file: ${file}`, "NEEDS_CHANGE");
   }
   return readFileSync13(path5);
@@ -17417,7 +17267,7 @@ function verifyGeneratedBiomeInput(root, headSha) {
     });
     if (result.error || result.status !== 0) throw new MainSyncError("Read-only canonical generated-input probe failed; no source check or publication permitted", "NEEDS_CHANGE");
     const proof = probeSchema.parse(capturedJson(result.stdout));
-    if (proof.path !== join13(root, GENERATED_BIOME_PATH) || proof.bytes !== artifact.length || proof.sha256 !== sha256(artifact)) {
+    if (proof.path !== join12(root, GENERATED_BIOME_PATH) || proof.bytes !== artifact.length || proof.sha256 !== sha256(artifact)) {
       throw new MainSyncError("Generated Biome input differs from the exact committed-config derivative; preserve the artifact", "NEEDS_CHANGE");
     }
     for (const file of inputs) {
@@ -17430,32 +17280,31 @@ function verifyGeneratedBiomeInput(root, headSha) {
   }
 }
 function sha256(bytes) {
-  return createHash6("sha256").update(bytes).digest("hex");
+  return createHash4("sha256").update(bytes).digest("hex");
 }
 
 // src/main-sync-private-inputs.ts
-import { existsSync as existsSync9, lstatSync as lstatSync4, realpathSync as realpathSync11 } from "node:fs";
-import { dirname as dirname7, join as join14, relative as relative4, resolve as resolve6, sep } from "node:path";
-function privateInputVerifier(root, head, bounds = {}) {
-  let scanned = false;
-  return (file) => {
-    verifyEvidencePath(root, file);
-    if (scanned) return;
-    const paths = readGitInventory(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]);
-    const privatePaths = paths.split("\0").filter((path5) => isPlanFile(root, path5));
-    if (referencesPrivateInputs(root, privatePaths, { ...bounds, head })) {
-      throw new MainSyncError("Private planning evidence is consumed by a committed import, reader or collector; preserve it and correct the same-writer input boundary", "NEEDS_CHANGE");
-    }
-    scanned = true;
-  };
+import { existsSync as existsSync9, lstatSync as lstatSync4, realpathSync as realpathSync9 } from "node:fs";
+import { dirname as dirname7, join as join13, relative as relative4, resolve as resolve6, sep } from "node:path";
+var analyzed;
+function verifyPrivateInput(root, file, head, bounds = {}) {
+  verifyEvidencePath(root, file);
+  const privatePaths = readGitInventory(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]).split("\0").filter((path5) => isPlanFile(root, path5));
+  const candidates = privatePaths.join("\0");
+  if (analyzed?.root !== root || analyzed.head !== head || analyzed.candidates !== candidates) {
+    analyzed = { root, head, candidates, privatePaths: referencesPrivateInputs(root, privatePaths, bounds) };
+  }
+  if (analyzed.privatePaths) {
+    throw new MainSyncError("Private planning evidence is consumed by a committed import, reader or collector; preserve it and correct the same-writer input boundary", "NEEDS_CHANGE");
+  }
 }
 function verifyPrivateRoot(root) {
   const paths = planPrefixesOf(root).flatMap((prefix) => [prefix.slice(0, prefix.slice(0, -1).lastIndexOf("/")), prefix.slice(0, -1)]).filter(Boolean);
   const invalid = /* @__PURE__ */ new Map();
   for (const path5 of [...new Set(paths)].sort()) {
     if ([...invalid.keys()].some((parent) => path5.startsWith(parent + "/"))) continue;
-    const stat = lstatSync4(join14(root, path5), { throwIfNoEntry: false });
-    if (stat && (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync11(join14(root, path5)) !== join14(root, path5))) {
+    const stat = lstatSync4(join13(root, path5), { throwIfNoEntry: false });
+    if (stat && (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync9(join13(root, path5)) !== join13(root, path5))) {
       invalid.set(path5, "Private planning evidence requires its canonical owned directory; no symlink or alias is accepted");
     }
   }
@@ -17465,21 +17314,21 @@ function invalidReportParent(root, file) {
   const parts = file.split("/");
   let parent = "";
   for (const part of parts.slice(0, -1)) {
-    parent = join14(parent, part);
-    const stat = lstatSync4(join14(root, parent), { throwIfNoEntry: false });
+    parent = join13(parent, part);
+    const stat = lstatSync4(join13(root, parent), { throwIfNoEntry: false });
     if (!stat) break;
     if (!stat.isDirectory()) return parent;
   }
   return void 0;
 }
 function verifyEvidencePath(root, file, label = "Private planning evidence") {
-  const target = join14(root, file);
+  const target = join13(root, file);
   const stat = lstatSync4(target);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_INPUT_BYTES || realpathSync11(target) !== target) {
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_INPUT_BYTES || realpathSync9(target) !== target) {
     throw new MainSyncError(`${label} requires a bounded canonical regular file`, "NEEDS_CHANGE");
   }
   for (let parent = dirname7(target); parent !== root; parent = dirname7(parent)) {
-    if (!parent.startsWith(`${root}${sep}`) || lstatSync4(parent).isSymbolicLink() || realpathSync11(parent) !== parent) {
+    if (!parent.startsWith(`${root}${sep}`) || lstatSync4(parent).isSymbolicLink() || realpathSync9(parent) !== parent) {
       throw new MainSyncError(`${label} cannot use a symlinked or escaping parent`, "NEEDS_CHANGE");
     }
   }
@@ -17489,21 +17338,21 @@ function referencesPrivateInputs(root, privatePaths, bounds) {
   return committedInputReferences(root, (file, reference) => {
     if (explicitPlanningReference(root, file, reference) || referenceMatches(root, file, reference, privatePaths)) return true;
     if (reference.kind !== "path") return false;
-    const path5 = resolve6(reference.base === "module" ? dirname7(join14(root, file)) : root, reference.value);
-    return existsSync9(path5) && isPlanFile(root, relative4(root, realpathSync11(path5)));
+    const path5 = resolve6(reference.base === "module" ? dirname7(join13(root, file)) : root, reference.value);
+    return existsSync9(path5) && isPlanFile(root, relative4(root, realpathSync9(path5)));
   }, { ...bounds, unparsed: (_file, text) => [...privatePaths, ...folders].some((name) => text.includes(name)) });
 }
 
 // src/main-sync-input-catalog.ts
 import { existsSync as existsSync10, lstatSync as lstatSync6, readFileSync as readFileSync15, readdirSync as readdirSync4 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname as dirname9, join as join16, relative as relative6, sep as sep4 } from "node:path";
-import { realpathSync as realpathSync13 } from "node:fs";
+import { dirname as dirname9, join as join15, relative as relative6, sep as sep4 } from "node:path";
+import { realpathSync as realpathSync11 } from "node:fs";
 var import_yaml4 = __toESM(require_dist(), 1);
 
 // src/main-sync-input-files.ts
-import { lstatSync as lstatSync5, readFileSync as readFileSync14, readdirSync as readdirSync3, realpathSync as realpathSync12 } from "node:fs";
-import { dirname as dirname8, join as join15, sep as sep3 } from "node:path";
+import { lstatSync as lstatSync5, readFileSync as readFileSync14, readdirSync as readdirSync3, realpathSync as realpathSync10 } from "node:fs";
+import { dirname as dirname8, join as join14, sep as sep3 } from "node:path";
 
 // src/main-sync-package-owner.ts
 import { relative as relative5, resolve as resolve7, sep as sep2 } from "node:path";
@@ -17563,21 +17412,21 @@ function comparePath(left, right) {
 
 // src/main-sync-input-files.ts
 function originFile(root, file) {
-  const target = join15(root, file);
+  const target = join14(root, file);
   const stat = lstatSync5(target);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.mode & 73 || stat.size > MAX_INPUT_BYTES || realpathSync12(target) !== target) throw new MainSyncError(`Generated input must be a bounded canonical non-executable regular file: ${file}`, "NEEDS_CHANGE");
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.mode & 73 || stat.size > MAX_INPUT_BYTES || realpathSync10(target) !== target) throw new MainSyncError(`Generated input must be a bounded canonical non-executable regular file: ${file}`, "NEEDS_CHANGE");
   for (let parent = dirname8(target); parent !== root; parent = dirname8(parent)) {
-    if (!parent.startsWith(`${root}${sep3}`) || lstatSync5(parent).isSymbolicLink() || realpathSync12(parent) !== parent) {
+    if (!parent.startsWith(`${root}${sep3}`) || lstatSync5(parent).isSymbolicLink() || realpathSync10(parent) !== parent) {
       throw new MainSyncError(`Generated input parent is not canonical: ${file}`, "NEEDS_CHANGE");
     }
   }
   return originFileSchema.parse({ path: file, bytes: stat.size, sha256: digest(readFileSync14(target)), mode: "100644" });
 }
 function originTree(root, path5, allowed) {
-  const target = join15(root, path5);
+  const target = join14(root, path5);
   const stat = lstatSync5(target, { throwIfNoEntry: false });
   if (!stat) return [];
-  if (stat.isSymbolicLink() || realpathSync12(target) !== target) throw new MainSyncError(`Generated output root cannot be a symlink or alias: ${path5}`, "NEEDS_CHANGE");
+  if (stat.isSymbolicLink() || realpathSync10(target) !== target) throw new MainSyncError(`Generated output root cannot be a symlink or alias: ${path5}`, "NEEDS_CHANGE");
   if (stat.isFile()) {
     if (allowed && !allowed.has(path5)) throw new MainSyncError(`Unknown generated output must be preserved: ${path5}`, "NEEDS_CHANGE");
     return [originFile(root, path5)];
@@ -17741,7 +17590,7 @@ function producerFor(root, path5) {
   return inputProducers(root).find((producer) => producer.roots.some((root2) => path5 === root2 || path5.startsWith(`${root2}/`)));
 }
 function presentProducers(root, candidates = inputProducers(root)) {
-  return candidates.filter((producer) => producer.roots.some((path5) => lstatSync6(join16(root, path5), { throwIfNoEntry: false })));
+  return candidates.filter((producer) => producer.roots.some((path5) => lstatSync6(join15(root, path5), { throwIfNoEntry: false })));
 }
 function producerFiles(root, producer, allowed) {
   return producer.roots.flatMap((path5) => originTree(root, path5, allowed));
@@ -17749,10 +17598,10 @@ function producerFiles(root, producer, allowed) {
 function producerPackage(root, producer) {
   if (!producer.package) return void 0;
   const owner = producer.package;
-  const lookup = createRequire(join16(root, owner.dir, "package.json")).resolve.paths(owner.name) ?? [];
-  const file = lookup.map((directory) => join16(directory, owner.name, "package.json")).find((candidate) => existsSync10(candidate));
+  const lookup = createRequire(join15(root, owner.dir, "package.json")).resolve.paths(owner.name) ?? [];
+  const file = lookup.map((directory) => join15(directory, owner.name, "package.json")).find((candidate) => existsSync10(candidate));
   if (!file) throw new MainSyncError(`Canonical installed producer is not installed: ${producer.id}`, "NEEDS_CHANGE");
-  const canonical = realpathSync13(file);
+  const canonical = realpathSync11(file);
   if (!canonical.startsWith(`${root}${sep4}`) || !lstatSync6(canonical).isFile()) {
     throw new MainSyncError(`Canonical installed producer resolves outside the owned validation checkout: ${producer.id}`, "NEEDS_CHANGE");
   }
@@ -17763,10 +17612,10 @@ function producerPackage(root, producer) {
   return { path: relative6(root, canonical), directory: dirname9(canonical), version: data.version };
 }
 function targetPackageVersion(root, owner, installed) {
-  const manifest = manifestSchema2.parse(JSON.parse(readFileSync15(join16(root, owner.dir, "package.json"), "utf8")));
+  const manifest = manifestSchema2.parse(JSON.parse(readFileSync15(join15(root, owner.dir, "package.json"), "utf8")));
   const specifier = manifest.dependencies?.[owner.name] ?? manifest.devDependencies?.[owner.name] ?? manifest.optionalDependencies?.[owner.name];
   if (!specifier?.startsWith("catalog:")) return installed;
-  const file = join16(root, WORKSPACE);
+  const file = join15(root, WORKSPACE);
   if (!existsSync10(file)) throw new MainSyncError(`Catalog-backed producer has no pnpm workspace: ${owner.name}`, "NEEDS_CHANGE");
   const workspace2 = workspaceSchema.parse((0, import_yaml4.parse)(readFileSync15(file, "utf8")));
   const catalogName = specifier.slice("catalog:".length);
@@ -17777,15 +17626,15 @@ function targetPackageVersion(root, owner, installed) {
 function producerOwnerInputs(root, producer, allowed) {
   const owner = producerPackage(root, producer);
   if (!owner) return [];
-  const shims = join16(owner.directory, "node_modules", ".bin");
+  const shims = join15(owner.directory, "node_modules", ".bin");
   const result = [];
   const walk = (directory) => {
     for (const name of readdirSync4(directory).sort()) {
-      const path5 = join16(directory, name);
+      const path5 = join15(directory, name);
       if (path5 === shims) continue;
       const file = relative6(root, path5);
       const stat = lstatSync6(path5);
-      if (stat.isSymbolicLink() || realpathSync13(path5) !== path5) throw new MainSyncError(`Selected producer package contains a noncanonical node: ${producer.id}`, "NEEDS_CHANGE");
+      if (stat.isSymbolicLink() || realpathSync11(path5) !== path5) throw new MainSyncError(`Selected producer package contains a noncanonical node: ${producer.id}`, "NEEDS_CHANGE");
       if (stat.isDirectory()) {
         if (allowed && !shims.startsWith(`${path5}${sep4}`) && ![...allowed].some((item) => item.startsWith(`${file}/`))) throw new MainSyncError("Selected producer contains an unknown directory; preserve it without reading contents", "NEEDS_CHANGE");
         walk(path5);
@@ -17825,15 +17674,15 @@ function verifyProducerInputPaths(root, producers, untracked) {
   if (problem) throw new MainSyncError(problem.reason, "NEEDS_CHANGE");
   for (const producer of producers) {
     for (const input of producer.inputs) {
-      if (!lstatSync6(join16(root, input), { throwIfNoEntry: false })) continue;
-      if (realpathSync13(join16(root, input)) !== join16(root, input)) throw new MainSyncError(`Producer input is not canonical: ${input}`, "NEEDS_CHANGE");
+      if (!lstatSync6(join15(root, input), { throwIfNoEntry: false })) continue;
+      if (realpathSync11(join15(root, input)) !== join15(root, input)) throw new MainSyncError(`Producer input is not canonical: ${input}`, "NEEDS_CHANGE");
     }
   }
 }
 
 // src/main-sync-budget.ts
 import { spawnSync as spawnSync5 } from "node:child_process";
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 var GENERAL_CHECK_MS = 15 * 60 * 1e3;
 var tasksSchema = external_exports.object({ tasks: external_exports.array(external_exports.object({ taskId: external_exports.string().min(1), package: external_exports.string().min(1) }).passthrough()).max(5e4) }).passthrough();
 var affectedFilterSchema = external_exports.string().regex(/^\.\.\.\[[a-f0-9]{40}\]$/);
@@ -17860,7 +17709,7 @@ function verifyAffectedTypecheckOwner(root, headSha) {
   const manifest = readVerifiedCommittedInput(root, headSha, "package.json");
   const wrapper = readVerifiedCommittedInput(root, headSha, AFFECTED_WRAPPER);
   const pkg = wrapperSchema.parse(JSON.parse(manifest.toString("utf8")));
-  const program = createHash7("sha256").update(affectedProgram(wrapper.toString("utf8"))).digest("hex");
+  const program = createHash5("sha256").update(affectedProgram(wrapper.toString("utf8"))).digest("hex");
   if (pkg.scripts["typecheck:affected"] !== `sh ${AFFECTED_WRAPPER}` || !REVIEWED_AFFECTED_PROGRAMS.has(program)) {
     throw new MainSyncError("Affected typecheck wrapper owner changed; no selected producer authority", "NEEDS_CHANGE");
   }
@@ -17888,9 +17737,9 @@ function bindCheckBudgets(commands) {
 }
 
 // src/main-sync-check-command.ts
-import { join as join17 } from "node:path";
+import { join as join16 } from "node:path";
 function checkCwd(root, command) {
-  return command.cwd ? join17(root, command.cwd) : root;
+  return command.cwd ? join16(root, command.cwd) : root;
 }
 function changedSince(root, mainSha) {
   return Boolean(git(root, ["diff", "--name-only", mainSha, "HEAD"]));
@@ -17914,20 +17763,20 @@ function verifyCheckExecution(root, command, selection) {
 
 // src/main-sync-check-production.ts
 import { readFileSync as readFileSync18 } from "node:fs";
-import { join as join20 } from "node:path";
+import { join as join19 } from "node:path";
 
 // src/main-sync-input-origin.ts
 import { spawnSync as spawnSync7 } from "node:child_process";
 import { randomUUID as randomUUID3 } from "node:crypto";
-import { lstatSync as lstatSync7, mkdtempSync as mkdtempSync2, readFileSync as readFileSync17, realpathSync as realpathSync14, rmSync as rmSync5, writeFileSync as writeFileSync7 } from "node:fs";
+import { lstatSync as lstatSync7, mkdtempSync as mkdtempSync2, readFileSync as readFileSync17, realpathSync as realpathSync12, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
-import { join as join19 } from "node:path";
+import { join as join18 } from "node:path";
 
 // src/main-sync-input-pure.ts
 var import_typescript5 = __toESM(require_typescript(), 1);
 import { spawnSync as spawnSync6 } from "node:child_process";
-import { readFileSync as readFileSync16, writeFileSync as writeFileSync6 } from "node:fs";
-import { join as join18, relative as relative7 } from "node:path";
+import { readFileSync as readFileSync16, writeFileSync as writeFileSync5 } from "node:fs";
+import { join as join17, relative as relative7 } from "node:path";
 var PURE_OWNER_PROBE = String.raw`
 import {readFileSync,lstatSync,realpathSync} from 'node:fs';
 import {join} from 'node:path';
@@ -17972,7 +17821,7 @@ function refreshPureOutput(root, producer, head) {
   const output = producer.roots[0];
   if (git(root, ["ls-files", "--", output])) throw new MainSyncError(`A tracked file is never rewritten as generated input: ${output}`, "NEEDS_CHANGE");
   const { body } = pureBodySchema.parse(runPureOwner(root, producer, head, true));
-  writeFileSync6(join18(root, output), body);
+  writeFileSync5(join17(root, output), body);
 }
 function isRefreshable(producer) {
   return producer.refreshable === true;
@@ -17998,7 +17847,7 @@ function runPureOwner(root, producer, head, emit) {
 function huskyBody(root, producer) {
   const owner = producerPackage(root, producer);
   if (!owner) throw new MainSyncError("Locked Husky owner is unavailable", "NEEDS_CHANGE");
-  const file = join18(owner.directory, "index.js");
+  const file = join17(owner.directory, "index.js");
   const source = import_typescript5.default.createSourceFile(relative7(root, file), readFileSync16(file, "utf8"), import_typescript5.default.ScriptTarget.Latest, true);
   const candidates = [];
   const inspect = (node) => {
@@ -18015,7 +17864,13 @@ function huskyBody(root, producer) {
 var OWNER_MS = 15 * 60 * 1e3;
 var identitySchema2 = external_exports.object({ headSha: commitSchema, treeSha: commitSchema, inputSha256: external_exports.string().regex(/^[a-f0-9]{64}$/) }).strict();
 var measureRequest = external_exports.object({ source: identitySchema2, producers: external_exports.array(external_exports.string().min(1).max(128)).max(16) }).strict();
-var measurementSchema = measureRequest.extend({ rows: external_exports.array(external_exports.object({
+var stepSeconds = external_exports.number().finite().nonnegative();
+var captureTimingSchema = external_exports.object({
+  worktree: stepSeconds,
+  bootstrap: stepSeconds,
+  producers: external_exports.array(external_exports.object({ id: external_exports.string().max(128), seconds: stepSeconds }).strict()).max(16)
+}).strict();
+var measurementSchema = measureRequest.extend({ timing: captureTimingSchema.optional(), rows: external_exports.array(external_exports.object({
   id: external_exports.string(),
   expected: external_exports.array(originFileSchema).min(1).max(1e4),
   owner: external_exports.array(producerInputSchema).max(1e4)
@@ -18032,37 +17887,45 @@ function pristineInputReport(root, raw, execute = canonicalRun(root)) {
   return measurePristine(root, request.source, producers, execute);
 }
 function measurePristine(root, before, producers, run) {
+  const started = performance.now();
+  const secondsSince = (start) => Math.round(performance.now() - start) / 1e3;
+  const timing = { worktree: 0, bootstrap: 0, producers: [] };
   const needsCold = producers.some((producer) => producer.argv || producer.package);
-  const cold = needsCold ? realpathSync14(mkdtempSync2(join19(tmpdir2(), "vibe-input-origin-"))) : void 0;
+  const cold = needsCold ? realpathSync12(mkdtempSync2(join18(tmpdir2(), "vibe-input-origin-"))) : void 0;
   let registered = false;
   try {
     if (cold) {
       git(root, ["worktree", "add", "--detach", cold, before.headSha], { timeout: OWNER_MS });
       registered = true;
+      timing.worktree = secondsSince(started);
       assertTracked(cold, before);
       for (const producer of producers) {
-        for (const path5 of producer.roots) if (lstatSync7(join19(cold, path5), { throwIfNoEntry: false })) {
+        for (const path5 of producer.roots) if (lstatSync7(join18(cold, path5), { throwIfNoEntry: false })) {
           throw new MainSyncError(`Pristine output origin was not empty: ${path5}`, "NEEDS_CHANGE");
         }
       }
       const { pristineEmpty } = mainSyncRecipe(root);
-      if (pristineEmpty.some((path5) => lstatSync7(join19(cold, path5), { throwIfNoEntry: false }))) {
+      if (pristineEmpty.some((path5) => lstatSync7(join18(cold, path5), { throwIfNoEntry: false }))) {
         throw new MainSyncError("Pristine bootstrap prerequisites are not empty or contain a legacy migration artifact", "NEEDS_CHANGE");
       }
       const bootstrap = bootstrapFor(root, cold);
       if (!bootstrap) throw new MainSyncError("The repository declares no bootstrap for a pristine producer checkout", "NEEDS_CHANGE");
+      const bootstrapStarted = performance.now();
       run(cold, [...bootstrap]);
+      timing.bootstrap = secondsSince(bootstrapStarted);
       assertTracked(cold, before);
     }
     const rows = producers.map((producer) => {
+      const producerStarted = performance.now();
       const owner = producerOwnerInputs(cold ?? root, producer);
       if (producer.argv && cold) run(cold, producer.argv);
       if (cold) assertTracked(cold, before);
       const expected = producer.strategy === "pure" ? pureOriginFiles(root, producer, before.headSha) : producerFiles(cold, producer);
       if (!expected.length) throw new MainSyncError(`Canonical producer emitted no complete output set: ${producer.id}`, "NEEDS_CHANGE");
+      timing.producers.push({ id: producer.id, seconds: secondsSince(producerStarted) });
       return { id: producer.id, owner, expected };
     });
-    return { source: identitySchema2.parse(before), producers: producers.map((producer) => producer.id), rows };
+    return { source: identitySchema2.parse(before), producers: producers.map((producer) => producer.id), rows, timing };
   } finally {
     if (registered && cold) {
       try {
@@ -18094,7 +17957,7 @@ function prepareInputOrigins(value, before, producers, capture) {
   if (!producers.length) return proof();
   const commands = [];
   const logName = `vibe-input-origin-${attempt}.json`;
-  const log = join19(value.place.dir, logName);
+  const log = join18(value.place.dir, logName);
   const run = canonicalRun(root, commands, log);
   let measurement;
   try {
@@ -18177,12 +18040,13 @@ function prepareInputOrigins(value, before, producers, capture) {
     };
   }
   function writeLog() {
+    const { timing, ...reported } = measurement ?? {};
     const remoteMeasurement = capture && measurement ? {
-      sha256: digest(JSON.stringify(measurement)),
+      sha256: digest(JSON.stringify(reported)),
       source: measurement.source,
       producers: measurement.producers
     } : void 0;
-    writeFileSync7(log, JSON.stringify({ headSha: before.headSha, treeSha: before.treeSha, remoteMeasurement, commands }), { mode: 384 });
+    writeFileSync6(log, JSON.stringify({ headSha: before.headSha, treeSha: before.treeSha, remoteMeasurement, timing, commands }), { mode: 384 });
   }
 }
 function refreshInputProducer(root, producer, head, run = canonicalRun(root)) {
@@ -18277,7 +18141,7 @@ function selectedProducer(root, id, command, selection) {
   if (!direct && command.argv.join(" ") !== "pnpm typecheck:affected" || !selection) return false;
   const owner = id === "fumadocs" ? "web" : id === "next-api" ? "api" : id === "next-app" ? "app" : id.startsWith("desktop-") ? "desktop" : void 0;
   if (!owner || !selection.tasks.some((task) => task.package === owner && task.taskId.endsWith("#typecheck"))) return false;
-  const script = packageSchema4.parse(JSON.parse(readFileSync18(join20(root, "apps", owner, "package.json"), "utf8"))).scripts?.typecheck;
+  const script = packageSchema4.parse(JSON.parse(readFileSync18(join19(root, "apps", owner, "package.json"), "utf8"))).scripts?.typecheck;
   const first = script?.split("&&")[0]?.trim();
   if (owner === "web") return first === "fumadocs-mdx";
   if (owner === "app" || owner === "api") return first === "next typegen";
@@ -18309,7 +18173,7 @@ function committedInputs(root) {
   const before = inspected.inventory;
   if (!before.producers.length) return { headSha: before.headSha, treeSha: before.treeSha, inputSha256: before.inputSha256 };
   const metadata = inspected.metadata;
-  const file = join21(metadata, MAIN_SYNC_FILE);
+  const file = join20(metadata, MAIN_SYNC_FILE);
   if (!existsSync12(file)) throw new MainSyncError("Canonical source input readiness is required before generated dependencies can be consumed", "NEEDS_CHANGE");
   const state = mainSyncStateSchema.parse(readPrivateJson(file));
   if (state.worktree !== root) throw new MainSyncError("Generated input origin belongs to another worktree", "NEEDS_CHANGE");
@@ -18326,19 +18190,18 @@ function runLeftovers(root) {
   const reportOutputs = reportOutputsFor(root);
   const artifactRoot = artifactRootOf(root);
   const headSha = git(root, ["rev-parse", "HEAD"]).trim();
-  const verifyPlan = privateInputVerifier(root, headSha);
   return readGitInventory(root, ["ls-files", "--others", "--exclude-standard", "-z", "--ignored"]).split("\0").filter((file) => {
-    const classified = file && inScope(file) ? classifyUntrackedPath(root, file, true, headSha, reportOutputs, artifactRoot, verifyPlan) : null;
+    const classified = file && inScope(file) ? classifyUntrackedPath(root, file, true, headSha, reportOutputs, artifactRoot) : null;
     return classified !== null && "unclaimed" in classified;
   }).sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)));
 }
-function classifyUntrackedPath(root, file, ignored, headSha, reportOutputs, artifactRoot, verifyPlan) {
+function classifyUntrackedPath(root, file, ignored, headSha, reportOutputs, artifactRoot) {
   if (file.split("/").some((segment) => CACHE_SEGMENTS.has(segment))) return null;
   if (ignored && file.split("/").slice(0, -1).some((segment) => LOCAL_CONFIG_DIRS.has(segment))) return null;
   if (isPlanFile(root, file)) {
     if (!ignored) return { offender: { message: `Private planning evidence must remain ignored: ${file}` } };
     return { read: () => {
-      verifyPlan(file);
+      verifyPrivateInput(root, file, headSha);
       return false;
     } };
   }
@@ -18347,7 +18210,7 @@ function classifyUntrackedPath(root, file, ignored, headSha, reportOutputs, arti
     return ignored ? null : { offender: { message: `Canonical generated dependency must remain ignored: ${file}` } };
   }
   if (ignored && reportOutputs.has(file)) {
-    const stat = lstatSync8(join21(root, file));
+    const stat = lstatSync8(join20(root, file));
     return !stat.isFile() || stat.isSymbolicLink() ? { offender: { message: `Retained report must be a regular owned output: ${file}` } } : null;
   }
   if (ignored && file === GENERATED_BIOME_PATH) return { read: () => {
@@ -18364,7 +18227,7 @@ var MAX_ORIGIN_LOG_BYTES = 1024 * 1024;
 function refuseInputPaths(root, paths) {
   paths.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
   const reason = (offender) => "input" in offender ? `Committed validation inputs differ from HEAD: ${offender.input}` : offender.message;
-  writePrivateSyncReport(join21(checkoutLocation(root).dir, BLOCKING_REPORT), JSON.stringify({ paths: paths.map(({ path: path5, offender }) => ({ path: path5, reason: reason(offender) })) }));
+  writePrivateSyncReport(join20(checkoutLocation(root).dir, BLOCKING_REPORT), JSON.stringify({ paths: paths.map(({ path: path5, offender }) => ({ path: path5, reason: reason(offender) })) }));
   const printable = (text) => text.replace(/[\x00-\x1f\x7f]/g, " ");
   const labeled = paths.map(({ path: path5, offender }) => "input" in offender ? { input: printable(offender.input) } : { message: printable(offender.message.includes(path5) ? offender.message : `${path5}: ${offender.message}`) });
   const full = offendersMessage(labeled);
@@ -18388,7 +18251,7 @@ function inspectInventory(root, completion) {
       blocking.set(invalid, { message: "Retained report requires a canonical directory parent: " + invalid });
       continue;
     }
-    if (!lstatSync8(join21(root, path5), { throwIfNoEntry: false })) continue;
+    if (!lstatSync8(join20(root, path5), { throwIfNoEntry: false })) continue;
     try {
       verifyEvidencePath(root, path5, "Retained report");
     } catch (error) {
@@ -18396,21 +18259,20 @@ function inspectInventory(root, completion) {
       blocking.set(path5, { message: `${path5}: ${error.message}` });
     }
   }
-  const generated = lstatSync8(join21(root, GENERATED_BIOME_PATH), { throwIfNoEntry: false });
+  const generated = lstatSync8(join20(root, GENERATED_BIOME_PATH), { throwIfNoEntry: false });
   if (generated && !generated.isFile()) {
     blocking.set(GENERATED_BIOME_PATH, { message: `Generated-input verification requires a bounded canonical regular file: ${GENERATED_BIOME_PATH}` });
   }
   let recognizedDerivative = false;
   const untracked = [];
   const reads = [];
-  const verifyPlan = privateInputVerifier(root, before.headSha);
   const artifactRoot = artifactRootOf(root);
   for (const ignored of [false, true]) {
     const args = ["ls-files", "--others", "--exclude-standard", "-z", ...ignored ? ["--ignored"] : []];
     for (const file of readGitInventory(root, args).split("\0").filter(Boolean)) {
       if (blocking.has(file) || [...invalidPrivateRoots.keys()].some((parent) => file.startsWith(parent + "/"))) continue;
       untracked.push(file);
-      const classified = classifyUntrackedPath(root, file, ignored, before.headSha, reportOutputs, artifactRoot, verifyPlan);
+      const classified = classifyUntrackedPath(root, file, ignored, before.headSha, reportOutputs, artifactRoot);
       if (classified && "offender" in classified) blocking.set(file, classified.offender);
       else if (classified && "read" in classified) reads.push(classified.read);
     }
@@ -18472,7 +18334,7 @@ function verifyOriginProof(root, metadata, before, proof, changed = /* @__PURE__
       throw new MainSyncError("Pure owner cannot borrow an installed package reference", "NEEDS_CHANGE");
     }
     const canonicalName = /^vibe-input-origin-[a-f0-9-]{36}\.json$/.test(producer.log);
-    const log = join21(metadata, producer.log);
+    const log = join20(metadata, producer.log);
     const stat = canonicalName ? lstatSync8(log, { throwIfNoEntry: false }) : void 0;
     if (stat?.isFile() && stat.size > MAX_ORIGIN_LOG_BYTES) {
       throw new MainSyncError(`Generated-origin execution log size ${stat.size} bytes exceeds the limit of ${MAX_ORIGIN_LOG_BYTES} bytes`, "NEEDS_CHANGE");
@@ -18485,18 +18347,18 @@ function verifyOriginProof(root, metadata, before, proof, changed = /* @__PURE__
 function trackedInputs(root) {
   const identity = committedIdentity(root);
   if (git(root, ["write-tree"]) !== identity.treeSha) throw new MainSyncError("Committed validation inputs differ from HEAD: staged source", "NEEDS_CHANGE");
-  const hash = createHash8("sha256");
+  const hash = createHash6("sha256");
   const entries = readGitInventory(root, ["ls-tree", "-r", "-z", "HEAD"]);
   for (const entry of entries.split("\0").filter(Boolean)) {
     const tab = entry.indexOf("	");
     const [mode, kind, object] = entry.slice(0, tab).split(" ");
     const file = entry.slice(tab + 1);
-    const target = join21(root, file);
+    const target = join20(root, file);
     if (kind !== "blob" || !existsSync12(target)) throw new MainSyncError(`Committed validation inputs differ from HEAD: ${file}`, "NEEDS_CHANGE");
     const stat = lstatSync8(target);
     if (stat.size > MAX_INPUT_BYTES) throw new MainSyncError(`Validation input exceeds the bounded file limit: ${file}`);
     const content = mode === "120000" && stat.isSymbolicLink() ? Buffer.from(readlinkSync(target)) : stat.isFile() ? readFileSync19(target) : void 0;
-    const actual = content && createHash8("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+    const actual = content && createHash6("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
     const executable = Boolean(stat.mode & 73);
     if (!content || actual !== object || mode !== "120000" && executable !== (mode === "100755")) {
       throw new MainSyncError(`Committed validation inputs differ from HEAD: ${file}; preserve localFix source and use the same-writer workaround flow`, "NEEDS_CHANGE");
@@ -18509,7 +18371,7 @@ function checkRecipe(value, receipt) {
   const root = value.place.root;
   const files = git(root, ["diff", "--name-only", "--no-renames", receipt.mainSha, "HEAD"]).split("\n").filter(Boolean);
   const prototype = isOwnedPrototypeSession(value.place.session, value.place.branch);
-  const paths = files.filter((file) => SOURCE_PATH.test(file) && existsSync12(join21(root, file)));
+  const paths = files.filter((file) => SOURCE_PATH.test(file) && existsSync12(join20(root, file)));
   const commands = [];
   const e2eLimitations = [];
   const purpose = value.purpose === "build" ? "build" : prototype ? "prototype" : "handoff";
@@ -18567,9 +18429,9 @@ function executeChecks(value, receipt, preparedRecipe) {
         });
         spent[index] += performance2.now() - start;
         const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
-        const prefix = join21(value.place.dir, `vibe-main-sync-${receipt.transactionId}-${attempt}-${index}`);
+        const prefix = join20(value.place.dir, `vibe-main-sync-${receipt.transactionId}-${attempt}-${index}`);
         const log = `${prefix}.log`;
-        writeFileSync8(log, output, { mode: 384 });
+        writeFileSync7(log, output, { mode: 384 });
         let evidence = { exitCode: 0, log, sha256: digest(output) };
         let comparison;
         if (result.error || result.status !== 0) {
@@ -18600,7 +18462,7 @@ function executeChecks(value, receipt, preparedRecipe) {
           evidence = comparison.classification === "flaky" ? comparison.sessionRuns[1] : failed;
         }
         if (selection) {
-          writeFileSync8(`${log}.selection.json`, JSON.stringify(selection), { mode: 384 });
+          writeFileSync7(`${log}.selection.json`, JSON.stringify(selection), { mode: 384 });
         }
         try {
           assertIdentity(value.place.root, before);
@@ -18641,7 +18503,7 @@ function assertIdentity(root, expected) {
   }
 }
 function recordFailedCheck(value, command, comparison) {
-  const state = mainSyncStateSchema.parse(readPrivateJson(join21(value.place.dir, MAIN_SYNC_FILE)));
+  const state = mainSyncStateSchema.parse(readPrivateJson(join20(value.place.dir, MAIN_SYNC_FILE)));
   const failedChecks = [{
     argv: command.argv,
     ...command.bindings ? { bindings: command.bindings } : {},
@@ -18675,7 +18537,7 @@ function biomeCheckCommands(paths) {
 import { spawnSync as spawnSync9 } from "node:child_process";
 import { lstatSync as lstatSync9 } from "node:fs";
 import { hostname } from "node:os";
-import { join as join22 } from "node:path";
+import { join as join21 } from "node:path";
 var REPORT_PREFIX = "EXACT-TREE-REPORT";
 var LOG_LIMIT = 16 * 1024 * 1024;
 var leadProviderSchema = external_exports.discriminatedUnion("state", [
@@ -18692,7 +18554,7 @@ var requestSchema2 = external_exports.object({
   recipeReserves: storedValidationRecipeSchema.pick({ recovery: true, comparison: true }).strict().optional()
 }).strict();
 function exactTreeRequest(gitDir, witness, { cloud = false } = {}) {
-  const state = mainSyncStateSchema.parse(readPrivateJson(join22(gitDir, MAIN_SYNC_FILE)));
+  const state = mainSyncStateSchema.parse(readPrivateJson(join21(gitDir, MAIN_SYNC_FILE)));
   requirePortableOrigin(state.inputs);
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   if (!receipt?.recipe) throw new MainSyncError("The main-sync receipt holds no stored recipe; run main-sync-inputs first", "NEEDS_CHANGE");
@@ -18794,7 +18656,7 @@ function refreshProofInputs(dir, git5, witness) {
     try {
       verifyReportProducerInputs(dir, dir, ReportExecutionOwner.Producer, producer.inputs);
       for (const file of producerFiles(dir, producer)) {
-        if (lstatSync9(join22(dir, file.path)).nlink !== 1) throw new MainSyncError(`Generated output has hard links: ${file.path}`);
+        if (lstatSync9(join21(dir, file.path)).nlink !== 1) throw new MainSyncError(`Generated output has hard links: ${file.path}`);
       }
       refreshInputProducer(dir, producer, witness.headSha);
     } catch (error) {
@@ -18813,7 +18675,7 @@ function proofInputs(root, before = inspectInputInventory(root)) {
     const owner = producerPackage(root, producer);
     return owner && producer.package ? [packPackageOwner(root, owner, producer.package.name, producerOwnerInputs(root, producer))] : [];
   });
-  const missingRefreshable = inputProducers(root).filter(isProofRefreshable).flatMap((producer) => producer.roots.filter((path5) => !lstatSync9(join22(root, path5), { throwIfNoEntry: false })).map((path5) => `${producer.id} (${path5})`));
+  const missingRefreshable = inputProducers(root).filter(isProofRefreshable).flatMap((producer) => producer.roots.filter((path5) => !lstatSync9(join21(root, path5), { throwIfNoEntry: false })).map((path5) => `${producer.id} (${path5})`));
   return {
     headSha: before.headSha,
     treeSha: before.treeSha,
@@ -18976,7 +18838,7 @@ async function readMainSyncInput(worktree, stream = process.stdin) {
     stream,
     "Main-sync operation context on stdin is missing; relaunch the prepare action through the owned vibe worker record turn so it pipes the granted context; do not run a plain git merge"
   ));
-  if (realpathSync15(input.context.worktree) !== realpathSync15(worktree)) throw new MainSyncError("CLI worktree and owned operation context differ");
+  if (realpathSync13(input.context.worktree) !== realpathSync13(worktree)) throw new MainSyncError("CLI worktree and owned operation context differ");
   return input;
 }
 function readFleetMainSyncReport(file) {
@@ -18993,7 +18855,7 @@ function fleetRouteFor(worktree, options, branch) {
   const local = active2.filter(({ writer }) => {
     if (!writer?.worktree || writer.where === "remote") return false;
     try {
-      return realpathSync15(writer.worktree) === worktree;
+      return realpathSync13(writer.worktree) === worktree;
     } catch {
       return false;
     }
@@ -19058,11 +18920,12 @@ function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
     leadProvider: portableLeadProvider(sessionBinding(value.place.root))
   });
   const fleet = fileURLToPath5(new URL("../../../fleet-orchestrator/scripts/fleet.sh", import.meta.url));
-  const temporary = mkdtempSync3(join23(tmpdir3(), "vibe-main-sync-remote-"));
+  const temporary = mkdtempSync3(join22(tmpdir3(), "vibe-main-sync-remote-"));
   try {
-    const report = join23(temporary, "report");
-    const fd = openSync2(report, "wx", 384);
+    const report = join22(temporary, "report");
+    const fd = openSync(report, "wx", 384);
     try {
+      const tier = fleetSlotFor({ commands: recipe.commands.map((command) => command.argv) });
       const execution = spawnSync10(
         "bash",
         [
@@ -19070,7 +18933,7 @@ function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
           fleetDir,
           "remote",
           "slot",
-          "heavy",
+          tier,
           owner,
           proofWorktree,
           "--shipped-plugin-script",
@@ -19085,7 +18948,7 @@ function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
         throw new MainSyncError(`Fleet main-sync validation did not finish (${execution.error?.message ?? execution.status})`, "NEEDS_CHANGE");
       }
     } finally {
-      closeSync2(fd);
+      closeSync(fd);
     }
     return recordRemoteMainSync({ ...input, report: readFleetMainSyncReport(report) });
   } finally {
@@ -19102,7 +18965,7 @@ function prepareMainSyncInputs(raw, capture, fleet = {}) {
 }
 function prepareMainSyncInputState(raw, value, capture) {
   const identity = inspectInputInventory(value.place.root);
-  const file = join23(value.place.dir, MAIN_SYNC_FILE);
+  const file = join22(value.place.dir, MAIN_SYNC_FILE);
   const prior = existsSync13(file) ? mainSyncStateSchema.parse(readPrivateJson(file)) : void 0;
   if (prior && (prior.worktree !== value.place.root || prior.branch !== value.place.branch || prior.operator.id !== value.place.session.operator.id || prior.operator.email !== value.place.session.operator.email || prior.originalBase !== value.place.session.baseCommit)) throw new MainSyncError("Input readiness belongs to another owned session");
   const previous = prior?.phase === "input-readiness" ? prior.previous : prior;
@@ -19154,6 +19017,7 @@ function runFleetPristineInputs(raw, { fleetDir, owner, proofWorktree }) {
   return prepareMainSyncInputState(raw, value, (request) => {
     const leadProvider = portableLeadProvider(sessionBinding(root));
     const encoded = Buffer.from(JSON.stringify({ request, leadProvider })).toString("base64");
+    const tier = fleetSlotFor({ pristineInputs: true });
     const execution = spawnSync10(
       "bash",
       [
@@ -19161,7 +19025,7 @@ function runFleetPristineInputs(raw, { fleetDir, owner, proofWorktree }) {
         fleetDir,
         "remote",
         "slot",
-        "heavy",
+        tier,
         owner,
         proofWorktree,
         "--expected-head",
@@ -19213,10 +19077,10 @@ function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
     mainSync: { witness, tool: options.tool },
     resultArtifact: { path: "vibe-main-sync-report.json", branch: options.resultBranch }
   };
-  const temporary = mkdtempSync3(join23(tmpdir3(), "vibe-main-sync-cloud-"));
+  const temporary = mkdtempSync3(join22(tmpdir3(), "vibe-main-sync-cloud-"));
   try {
-    const file = join23(temporary, "request.json");
-    writeFileSync9(file, JSON.stringify(request), { mode: 384, flag: "wx" });
+    const file = join22(temporary, "request.json");
+    writeFileSync8(file, JSON.stringify(request), { mode: 384, flag: "wx" });
     const worker = fileURLToPath5(new URL("../../../../lib/vibe/scripts/cloud-worker.mjs", import.meta.url));
     const execution = execute(process.execPath, [worker, "validate", "--request", file], {
       cwd: root,
@@ -19250,7 +19114,7 @@ function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
 function prepareMainSync(raw) {
   const value = syncContext(raw, "prepare");
   const root = value.place.root;
-  const previousFile = join23(value.place.dir, MAIN_SYNC_FILE);
+  const previousFile = join22(value.place.dir, MAIN_SYNC_FILE);
   const state = existsSync13(previousFile) ? mainSyncStateSchema.parse(readPrivateJson(previousFile)) : void 0;
   const previous = state?.phase === "input-readiness" ? state.previous : state;
   let scanned = false;
@@ -19321,7 +19185,7 @@ function prepareMainSync(raw) {
       throw new MainSyncError(`Ordinary main merge needs the SAME writer's conflict/source correction${conflicts ? `: ${conflicts}` : ""}; ROOT alone commits`, "NEEDS_CHANGE");
     }
   }
-  const requiresCommit = existsSync13(join23(value.place.dir, "MERGE_HEAD"));
+  const requiresCommit = existsSync13(join22(value.place.dir, "MERGE_HEAD"));
   return {
     status: requiresCommit ? "NEEDS_COMMIT" : "DONE",
     transactionId: receipt.transactionId,
@@ -19413,8 +19277,8 @@ function recordRemoteMainSync(raw, transport = "fleet") {
   }
   syncContext(input, "validate");
   const commands = remote.commands.map(({ logText, ...command }, index) => {
-    const log = join23(value.place.dir, `vibe-main-sync-${receipt.transactionId}-remote-${index}.log`);
-    writeFileSync9(log, logText, { mode: 384 });
+    const log = join22(value.place.dir, `vibe-main-sync-${receipt.transactionId}-remote-${index}.log`);
+    writeFileSync8(log, logText, { mode: 384 });
     return { ...command, log, remote: { host: transport === "claude-cloud" ? transport : report.host, commit: remote.headSha, logSha256: command.sha256 } };
   });
   const validation = {
@@ -19524,7 +19388,7 @@ function previewOwner(operator) {
 }
 function remotePreviewEvidence(worktree) {
   const place = ownedSyncCheckout(worktree);
-  const state = mainSyncStateSchema.parse(readPrivateJson(join23(place.dir, MAIN_SYNC_FILE)));
+  const state = mainSyncStateSchema.parse(readPrivateJson(join22(place.dir, MAIN_SYNC_FILE)));
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   const identity = committedInputs(place.root);
   if (!receipt || receipt.purpose !== "build" || receipt.worktree !== place.root || receipt.branch !== place.branch || receipt.originalBase !== place.session.baseCommit || previewOwner(receipt.operator) !== previewOwner(place.session.operator) || !validationMatches({ place, purpose: "build" }, receipt, identity)) {
@@ -19619,13 +19483,13 @@ function admitMainSyncShare(raw) {
 }
 function readMainSyncProvenance(worktree) {
   const place = ownedSyncCheckout(worktree, { allowStaleBranch: true });
-  const file = join23(place.dir, MAIN_SYNC_FILE);
+  const file = join22(place.dir, MAIN_SYNC_FILE);
   if (!existsSync13(file)) return void 0;
   const state = mainSyncStateSchema.parse(readPrivateJson(file));
   const value = state.phase === "input-readiness" ? state.previous : state;
   if (!value) return void 0;
   if (value.worktree !== place.root || value.branch !== place.branch || value.originalBase !== place.session.baseCommit || value.operator.id !== place.session.operator.id || value.operator.email !== place.session.operator.email) return void 0;
-  const merge = join23(place.dir, "MERGE_HEAD");
+  const merge = join22(place.dir, "MERGE_HEAD");
   const pendingMerge = existsSync13(merge) && git(place.root, ["rev-parse", "MERGE_HEAD"]) === value.mainSha;
   if (!pendingMerge && !isAncestor(place.root, value.mainSha)) return void 0;
   return {
@@ -19661,7 +19525,7 @@ function validationMatches(value, receipt, identity) {
   }
   for (const [index, command] of proof.commands.entries()) {
     const prefix = `vibe-main-sync-${receipt.transactionId}-`;
-    const permitted = command.remote ? [join23(value.place.dir, `${prefix}remote-${index}.log`)] : [`${prefix}${index}.log`, ...[0, 1].flatMap((attempt) => ["", "-rerun", "-main"].map((suffix) => `${prefix}${attempt}-${index}${suffix}.log`)), `${prefix}main-bootstrap.log`].map((name) => join23(value.place.dir, name));
+    const permitted = command.remote ? [join22(value.place.dir, `${prefix}remote-${index}.log`)] : [`${prefix}${index}.log`, ...[0, 1].flatMap((attempt) => ["", "-rerun", "-main"].map((suffix) => `${prefix}${attempt}-${index}${suffix}.log`)), `${prefix}main-bootstrap.log`].map((name) => join22(value.place.dir, name));
     const evidence = [{ log: command.log, sha256: command.sha256 }, ...command.comparison ? comparisonLogs(command.comparison) : []];
     for (const { log: file, sha256: sha2562 } of evidence) {
       if (!permitted.includes(file)) throw new MainSyncError("Actual command evidence path changed", "NEEDS_CHANGE");

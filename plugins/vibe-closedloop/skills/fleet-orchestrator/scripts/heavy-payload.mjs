@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { runBoundedDetailed } from "../../vibe/scripts/run-bounded.mjs";
 import { codexHasPositionalPrompt } from "../../../lib/fleet-orchestrator/scripts/codex-argv.mjs";
-import { hasAdmittedHeavySlot } from "../../../lib/vibe/scripts/owned-state.mjs";
+import { hasAdmittedFleetSlot } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { electronLaunchRisk, hasDisplaylessElectronHarness, hostPayloadLaunch, nativeElectronRefusal } from "../../vibe/scripts/displayless-electron.mjs";
 import { finishSlotPayload, slotPayloadArgv } from "../../../lib/fleet-orchestrator/scripts/slot-payload.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
@@ -33,11 +33,11 @@ function preflight([flag, directory, ...argv]) {
   if (risk) throw new Error(nativeElectronRefusal(risk));
 }
 
-async function run(argv, measurement) {
+async function run(argv, measurement, tier) {
   if (!argv.length) throw new Error("heavy payload needs a command to run");
   // Operator ruling (2026-12-11): vibe never blocks work; it warns, records and continues.
-  if (!hasAdmittedHeavySlot(process.cwd())) policyAdvisory({ code: "HEAVY_SLOT_UNADMITTED",
-    found: "this heavy payload runs without a verified heavy-slot admission", suggest: "start it through fleet.sh <orchDir> <local|remote> slot heavy" });
+  if (!hasAdmittedFleetSlot(process.cwd(), tier)) policyAdvisory({ code: "HEAVY_SLOT_UNADMITTED",
+    found: `this ${tier} payload runs without a verified ${tier}-slot admission`, suggest: `start it through fleet.sh <orchDir> <local|remote> slot ${tier}` });
   const directory = mkdtempSync(path.join(os.tmpdir(), "vibe-heavy-exit-"));
   try {
     const statusFile = path.join(directory, "status");
@@ -59,8 +59,10 @@ try {
   const argv = process.argv.slice(2);
   if (argv[0] === "--preflight") preflight(argv.slice(1));
   else {
+    const tier = argv[0] === "--medium" ? "medium" : "heavy";
+    if (tier === "medium") argv.shift();
     const measured = argv[0] === "--measurement";
-    await run(payloadArgv(measured ? argv.slice(2) : argv, process.cwd()), measured ? JSON.parse(argv[1]) : undefined);
+    await run(payloadArgv(measured ? argv.slice(2) : argv, process.cwd()), measured ? JSON.parse(argv[1]) : undefined, tier);
   }
 } catch (error) {
   process.stderr.write(`fleet: ${error.message}\n`);

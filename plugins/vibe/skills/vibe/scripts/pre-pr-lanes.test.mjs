@@ -1,3 +1,4 @@
+import { fleetSlotFor } from "../../../lib/vibe/scripts/fleet-slot-classifier.mjs";
 import { compareLaneFailures, laneFailures, matchesRecordedMainFailures } from "./pre-pr-lanes-failures.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -9,7 +10,8 @@ import { bindProvider, PROVIDER_BINDING } from "./test-fixtures.mjs";
 import { fleetLaneInvocation, lanePreflightProblem, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, stagingIdentity, hasStagingE2eIdentity, hasDisplaylessElectronHarness, isDesktopE2eLane, isWebE2eLane, missingLanes, notRunLanes, reportLanes, sharedMainFailures, targetedE2eCoverage, targetedRecord, verifiedMainFailureEvidence } from "./pre-pr-lanes.mjs";
 import { desktopHarnessFixture, git, makeHome, passingPnpmPath, targetedWitnessFixture, witnessArgs } from "./test-fixtures.mjs";
 import { graphSelectionFromItem } from "./lane-graph.mjs";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import "../../../lib/vibe/scripts/test-slot-isolation.mjs";
 
@@ -145,6 +147,88 @@ test("the PR-open check refuses a diff naming desktop-renderer with no recorded 
   writeFileSync(selected, JSON.stringify({ lastQa: { boundary: head }, evidence: { screens: [] }, graphImporters: { importers: {} },
     featureMap: { entries: [] }, laneSelections: { files: { [testFile]: [] } }, config: { docs: [] } }));
   assert.equal(run("check", "--worktree", worktree, "--impact", selected).status, 2, "an empty lane list for the changed file is refused");
+});
+
+test("ISS-16230 shares a medium tier for targeted handoff checks and pristine input capture", () => {
+  const worktree = "/fixture";
+  const launch = command => fleetLaneInvocation({ worktree, command, "fleet-where": "local",
+    "fleet-orch": "/program", "fleet-owner": "fixture" }, { head: "a".repeat(40) });
+  const medium = [
+    "pnpm exec vitest run src/item.test.ts",
+    "pnpm -C packages/app typecheck",
+    "pnpm exec biome check 'src/item.ts'",
+    "node --test tools/item.test.mjs",
+  ];
+  const heavy = [
+    "pnpm exec vitest run",
+    "pnpm -r typecheck",
+    "pnpm exec biome check .",
+    "pnpm exec vitest run e2e/item.spec.ts",
+    "pnpm exec vitest run src/item.test.ts && pnpm build",
+    "pnpm test:affected",
+  ];
+  for (const command of medium) assert.equal(launch(command).args[4], "medium", command);
+  for (const command of heavy) assert.equal(launch(command).args[4], "heavy", command);
+  assert.equal(fleetSlotFor({ commands: medium }), "medium");
+  assert.equal(fleetSlotFor({ commands: [...medium, heavy[0]] }), "heavy");
+  assert.equal(fleetSlotFor({ pristineInputs: true }), "medium");
+  const leg = { surface: "package", packages: ["app"], script: "test", selection: { mode: "targeted", specs: ["part.test.ts"] } };
+  assert.equal(fleetSlotFor({ nativeLegs: [leg] }), "medium");
+  assert.equal(fleetSlotFor({ nativeLegs: [leg, { ...leg, surface: "web" }] }), "heavy");
+});
+
+test("ISS-16230 overlapping medium handoff lanes keep their own head, tree, witness and log", async t => {
+  const { root, home, cleanup } = makeHome("vibe-medium-handoff-");
+  t.after(cleanup);
+  const slot = fileURLToPath(new URL("../../fleet-orchestrator/scripts/slot-lock.sh", import.meta.url));
+  const worker = path.join(path.dirname(SCRIPT), "lane-run-witness.mjs");
+  const command = "node --test fixture.test.mjs";
+  const execute = promisify(execFile);
+  const checkouts = ["one", "two"].map((name, index, names) => {
+    const worktree = path.join(root, name);
+    git(root, ["init", "--quiet", "--initial-branch=main", worktree], home);
+    const marker = path.join(root, name + "-started");
+    const peer = path.join(root, names[1 - index] + "-started");
+    writeFileSync(path.join(worktree, "fixture.test.mjs"), `
+      import { existsSync, writeFileSync } from "node:fs";
+      import { setTimeout as sleep } from "node:timers/promises";
+      writeFileSync(${JSON.stringify(marker)}, "");
+      const deadline = Date.now() + 4000;
+      while (!existsSync(${JSON.stringify(peer)})) {
+        if (Date.now() >= deadline) throw Error("The other publication did not reach its check");
+        await sleep(15);
+      }
+      console.log(${JSON.stringify(name + " checked")});
+    `);
+    git(worktree, ["add", "fixture.test.mjs"], home);
+    git(worktree, ["commit", "--quiet", "-m", "Proof " + name], home);
+    const source = sourceIdentity(worktree);
+    const tree = git(worktree, ["rev-parse", "HEAD^{tree}"], home).trim();
+    const call = fleetLaneInvocation({ worktree, command, "fleet-where": "local",
+      "fleet-orch": root, "fleet-owner": name }, source);
+    assert.equal(call.args[4], "medium");
+    assert.ok(call.witnessNonce);
+    return { name, worktree, source, tree, payload: call.args.slice(call.args.indexOf("--installed-plugin-script") + 2) };
+  });
+  const { NODE_TEST_CONTEXT: _parentTest, ...standalone } = process.env;
+  const env = { ...standalone, HOME: home, SLOT_LOCK_DIR: path.join(root, "locks") };
+  const settled = await Promise.allSettled(checkouts.map(async ({ name, worktree, source, tree, payload }) => {
+    const { stdout, stderr } = await execute("bash", [slot, "--slots", "2", "--wait-seconds", "0",
+      "medium", name, process.execPath, worker, ...payload], {
+      cwd: worktree, env, timeout: 8000,
+    });
+    assert.doesNotMatch(stderr, /FLEET_LANE_UNADMITTED/);
+    const witnesses = path.join(worktree, ".git", "vibe-lane-witnesses");
+    const [run] = readdirSync(witnesses);
+    const saved = JSON.parse(readFileSync(path.join(witnesses, run, "lane.json"), "utf8"));
+    assert.equal(saved.head, source.head);
+    assert.equal(saved.gitTree, tree);
+    assert.equal(saved.source.treeSha256, source.treeSha256);
+    const log = readFileSync(saved.log.path);
+    assert.equal(saved.log.sha256, createHash("sha256").update(log).digest("hex"));
+    assert.match(stdout, new RegExp(name + " checked"));
+  }));
+  for (const result of settled) if (result.status === "rejected") throw result.reason;
 });
 
 test("ISS-14172 a lane can run through a fleet heavy slot and remote fleet binds exact HEAD", (t) => {
