@@ -14,8 +14,9 @@ import { checkPreparationResult } from "./main-sync-preparation.js";
 import { boundPristineReport, pristineInputReport } from "./main-sync-input-origin.js";
 import { digest } from "./main-sync-state.js";
 import { expectedInputs } from "./main-sync-input-differences.js";
-import { exactTreeReport } from "./main-sync-exact-tree.js";
+import { exactTreeReport, prepareExactTreeCloudInputs } from "./main-sync-exact-tree.js";
 import { bindCheckBudgets } from "./main-sync-budget.js";
+import { recipeIdentity } from "./main-sync-validation-recipe.js";
 import { producerFiles, producerOwnerInputs, producerPackage, presentProducers } from "./main-sync-input-catalog.js";
 import { packPackageOwner } from "./main-sync-package-owner.js";
 import { verifySelectedGeneratedInputs } from "./main-sync-required-generated.js";
@@ -24,6 +25,27 @@ import { selectedRecoveryReserve } from "./main-sync-check-production.js";
 const fixtures: ReturnType<typeof syncFixture>[] = [];
 afterEach(() => { for (const value of fixtures.splice(0)) value.cleanup(); });
 function setup() { const value = syncFixture(); fixtures.push(value); return value; }
+
+/** Commit a docs generator that writes `index`. */
+function generateDocs(value: ReturnType<typeof setup>, paths: string[], index: ReturnType<typeof docsIndexes>) {
+  const generator = "scripts/fixture-fumadocs.cjs";
+  value.write(generator, `${readFileSync(join(value.worktree, generator), "utf8")}
+fs.writeFileSync(${JSON.stringify(paths[0])}, ${JSON.stringify(index.browser)});
+fs.writeFileSync(${JSON.stringify(paths[2])}, ${JSON.stringify(index.server)});
+`);
+  value.git(["commit", "-am", "Generate the docs indexes"]);
+}
+
+/** The witness and captured inputs of a lead checkout holding the docs outputs as they are now. */
+function leadDocs(value: ReturnType<typeof setup>) {
+  const tracked = trackedInputs(value.worktree);
+  const producer = presentProducers(value.worktree)[0]!;
+  const files = producerFiles(value.worktree, producer);
+  const pkg = packPackageOwner(value.worktree, producerPackage(value.worktree, producer)!, producer.package!.name, producerOwnerInputs(value.worktree, producer));
+  return { producer, captured: { files, packages: [pkg], producers: [{ id: producer.id, ownerPath: pkg.path, files: files.map(file => file.path) }] },
+    witness: { operation: "main-sync-validate", transactionId: "5eae9d2c-65aa-443c-887c-0ac345bc4956", ...tracked,
+      inputSha256: originIdentity(tracked.inputSha256, files, [pkg]), recipeSha256: "a".repeat(64) } };
+}
 
 /** Emit the side effect on the final inventory's probe, after it sampled the producer list. */
 function mutateOnSecondBiomeProbe(value: ReturnType<typeof setup>, output: string, body: string) {
@@ -536,16 +558,9 @@ export const marker: Missing | undefined = undefined;
     const originals = ["one.mdx", "two.mdx"];
     value.write(paths[0]!, browser(originals));
     value.write(paths[2]!, server(originals));
-    const tracked = trackedInputs(value.worktree);
-    const [producer] = presentProducers(value.worktree);
-    const owner = producerPackage(value.worktree, producer!)!;
-    const files = producerFiles(value.worktree, producer!);
-    const pkg = packPackageOwner(value.worktree, owner, producer!.package!.name, producerOwnerInputs(value.worktree, producer!));
-    const witness = { operation: "main-sync-validate", transactionId: "5eae9d2c-65aa-443c-887c-0ac345bc4956", ...tracked,
-      inputSha256: originIdentity(tracked.inputSha256, files, [pkg]), recipeSha256: "a".repeat(64) };
+    const { producer, witness, captured } = leadDocs(value);
     const commands = bindCheckBudgets([{ argv: ["pnpm", "turbo", "typecheck"] }]);
-    const request = { witness, mainSha: value.baseCommit, e2eLimitations: [], commands, expectedInputs: expectedInputs({ files, packages: [pkg],
-      producers: [{ id: producer!.id, ownerPath: pkg.path, files: files.map(file => file.path) }] }, { paths: true }) };
+    const request = { witness, mainSha: value.baseCommit, e2eLimitations: [], commands, expectedInputs: expectedInputs(captured, { paths: true }) };
     let checks = 0;
     const validate = () => exactTreeReport(request, {
       dir: value.worktree,
@@ -575,7 +590,7 @@ export const marker: Missing | undefined = undefined;
       try { validate(); } catch (error) { refusal = String(error); }
       expect(refusal).toMatch(/does not reproduce the witness/);
       const named = { reference: `changed ${paths[0]}`, other: `changed ${paths[1]}`, deleted: `missing ${paths[0]}`, selection: `changed ${paths[1]}` };
-      expect(refusal).toContain(`Changed producer ${producer!.id} (apps/web/.source): ${named[change]}.`);
+      expect(refusal).toContain(`Changed producer ${producer.id} (apps/web/.source): ${named[change]}.`);
       expect(refusal).toContain(`Found ${change === "selection" ? "before" : "after"} pnpm turbo typecheck ran:`);
       if (change === "selection") {
         expect(checks).toBe(0);
@@ -600,19 +615,14 @@ export const marker: Missing | undefined = undefined;
       expect(presentProducers(value.worktree).map(producer => producer.id)).toEqual(["shared-prisma"]);
       expect(() => committedInputs(value.worktree)).toThrow(/Unknown generated directory must be preserved/);
     } finally { source.finish(); }
-  }, 30000);
+  });
 
   it("ISS-16249 AC-2 AC-3 AC-4 keeps a docs index that a fresh generation only reorders and refuses other entries", () => {
     const value = setup();
     const { paths } = fumadocsInputFixture(value);
     const kept = docsIndexes(["one.mdx", "two.mdx"]);
     const fresh = docsIndexes(["two.mdx", "one.mdx"]);
-    const generator = "scripts/fixture-fumadocs.cjs";
-    value.write(generator, `${readFileSync(join(value.worktree, generator), "utf8")}
-fs.writeFileSync(${JSON.stringify(paths[0])}, ${JSON.stringify(fresh.browser)});
-fs.writeFileSync(${JSON.stringify(paths[2])}, ${JSON.stringify(fresh.server)});
-`);
-    value.git(["commit", "-am", "Generate the docs indexes in another order"]);
+    generateDocs(value, paths, fresh);
     const place = (index: typeof kept) => { value.write(paths[0]!, index.browser); value.write(paths[2]!, index.server); };
     place(kept);
     const source = value.sourceTurn();
@@ -631,7 +641,35 @@ fs.writeFileSync(${JSON.stringify(paths[2])}, ${JSON.stringify(fresh.server)});
       place({ ...kept, server: kept.server.replace("../content/docs/two.mdx", "../content/docs/three.mdx") });
       expect(() => committedInputs(value.worktree)).toThrow(`output set changed: ${paths[2]}.`);
     } finally { source.finish(); }
-  }, 30000);
+  });
+
+  it.each(["reordered", "changed"] as const)("ISS-16249 AC-2 AC-4 cloud preparation regenerates a %s docs index", (change) => {
+    const value = setup();
+    const { paths } = fumadocsInputFixture(value);
+    const generated = docsIndexes(["two.mdx", "one.mdx"]);
+    generateDocs(value, paths, generated);
+    const lead = docsIndexes(["one.mdx", change === "reordered" ? "two.mdx" : "three.mdx"]);
+    value.write(paths[0]!, lead.browser);
+    value.write(paths[2]!, lead.server);
+    const { producer, witness, captured } = leadDocs(value);
+    const recipe = { commands: bindCheckBudgets([{ argv: ["pnpm", "vibe"] }]), e2eLimitations: [] };
+    const request = { ...recipe, mainSha: value.baseCommit, witness: { ...witness, recipeSha256: recipeIdentity(recipe) },
+      recipeReserves: {}, pristineProducers: [producer.id], expectedInputs: expectedInputs(captured) };
+    // A cloud checkout starts without generated outputs.
+    rmSync(join(value.worktree, "apps/web/.source"), { recursive: true });
+    vi.stubEnv("PATH", `${value.bin}:${process.env.PATH}`);
+    try { prepareExactTreeCloudInputs(request, value.worktree); } finally { vi.unstubAllEnvs(); }
+    expect(readFileSync(join(value.worktree, paths[0]!), "utf8")).toBe(generated.browser);
+    const run = vi.fn(() => ({ exitCode: 0, logText: "checked" }));
+    const report = () => exactTreeReport(request, { dir: value.worktree, verify: () => {}, run });
+    if (change === "reordered") {
+      expect(report().validation.inputSha256).toBe(witness.inputSha256);
+      expect(run).toHaveBeenCalledTimes(1);
+    } else {
+      expect(report).toThrow(`Found before any check ran: Changed producer ${producer.id} (apps/web/.source): outputs differ, 4 files here and 4 expected.`);
+      expect(run).not.toHaveBeenCalled();
+    }
+  });
 
   it("verifies canonical generated dependencies against a pristine committed producer before capture", () => {
     const value = setup();

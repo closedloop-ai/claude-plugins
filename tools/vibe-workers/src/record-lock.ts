@@ -15,7 +15,7 @@ const LINUX_TICKS = "linux-ticks:";
 /** The process holding a Claude record turn, and its worker: a launch in progress, then that worker's process group. */
 const launcherSchema = z.object({ pid: z.number().int().min(2),
   startedAt: z.string().max(128).refine(text => /^linux-ticks:\d+$/.test(text) || !Number.isNaN(Date.parse(text))),
-  worker: z.union([z.literal("starting"), z.number().int().min(2)]).optional() }).strict();
+  worker: z.union([z.literal("starting"), z.number()]).optional() }).strict();
 const ownerSchema = z.object({ context: z.object({ requestId: z.string() }).passthrough() }).passthrough();
 
 /** The start of `pid` in the form of `identity`. Wall-clock forms are text, so every reader uses one time zone. */
@@ -76,6 +76,8 @@ function launcherState({ pid, startedAt, worker }: z.infer<typeof launcherSchema
   if (launcher !== "dead" || !worker) return launcher;
   // The launcher ended between starting a worker and naming its group, so nothing proves that worker stopped.
   if (worker === "starting") return "unknown";
+  // Signalling -1 reaches every process this user owns, so a group that is not above 1 is never signalled.
+  if (!(Number.isSafeInteger(worker) && worker > 1)) return "unknown";
   try { process.kill(-worker, 0); return "live"; }
   catch (error) { return error instanceof Error && "code" in error && error.code === "ESRCH" ? "dead" : "unknown"; }
 }

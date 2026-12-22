@@ -4974,7 +4974,7 @@ var LINUX_TICKS = "linux-ticks:";
 var launcherSchema = external_exports.object({
   pid: external_exports.number().int().min(2),
   startedAt: external_exports.string().max(128).refine((text) => /^linux-ticks:\d+$/.test(text) || !Number.isNaN(Date.parse(text))),
-  worker: external_exports.union([external_exports.literal("starting"), external_exports.number().int().min(2)]).optional()
+  worker: external_exports.union([external_exports.literal("starting"), external_exports.number()]).optional()
 }).strict();
 var ownerSchema = external_exports.object({ context: external_exports.object({ requestId: external_exports.string() }).passthrough() }).passthrough();
 function startOf(pid, identity) {
@@ -5027,6 +5027,7 @@ function launcherState({ pid, startedAt, worker }) {
   const launcher = processStartStatus(pid, startedAt, { startOf: (id) => startOf(id, startedAt) });
   if (launcher !== "dead" || !worker) return launcher;
   if (worker === "starting") return "unknown";
+  if (!(Number.isSafeInteger(worker) && worker > 1)) return "unknown";
   try {
     process.kill(-worker, 0);
     return "live";

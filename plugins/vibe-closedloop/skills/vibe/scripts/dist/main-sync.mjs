@@ -13648,7 +13648,7 @@ var MAX_OWNER_BYTES = 1024 * 1024;
 var launcherSchema = external_exports.object({
   pid: external_exports.number().int().min(2),
   startedAt: external_exports.string().max(128).refine((text) => /^linux-ticks:\d+$/.test(text) || !Number.isNaN(Date.parse(text))),
-  worker: external_exports.union([external_exports.literal("starting"), external_exports.number().int().min(2)]).optional()
+  worker: external_exports.union([external_exports.literal("starting"), external_exports.number()]).optional()
 }).strict();
 var ownerSchema = external_exports.object({ context: external_exports.object({ requestId: external_exports.string() }).passthrough() }).passthrough();
 

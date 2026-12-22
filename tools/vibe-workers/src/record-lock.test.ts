@@ -15,7 +15,10 @@ const PAST = "Thu Jan  1 00:00:00 2026";
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  for (const group of groups.splice(0)) try { process.kill(-group, "SIGKILL"); } catch { /* Already gone. */ }
+  for (const group of groups.splice(0)) {
+    if (!(group > 1)) continue;
+    try { process.kill(-group, "SIGKILL"); } catch { /* Already gone. */ }
+  }
   for (const value of fixtures.splice(0)) value.cleanup();
 });
 
@@ -50,7 +53,7 @@ async function killedLauncher(value: ReturnType<typeof fixture>, lock: string, r
   await vi.waitFor(() => {
     expect(existsSync(proof)).toBe(true);
     expect(JSON.parse(readFileSync(file, "utf8")).worker).toBeGreaterThan(1);
-  }, { timeout: 15000, interval: 50 });
+  }, { timeout: 4000, interval: 50 });
   const { worker, ...identity } = JSON.parse(readFileSync(file, "utf8"));
   groups.push(worker);
   // A writer bound to an earlier release reads this file with exactly these keys.
@@ -62,8 +65,9 @@ async function killedLauncher(value: ReturnType<typeof fixture>, lock: string, r
   await exited;
   expect(existsSync(lock)).toBe(true);
   return { owner, stopWorker: async () => {
+    if (!(worker > 1)) throw new Error("The launcher recorded no worker group");
     process.kill(-worker, "SIGKILL");
-    await vi.waitFor(() => expect(() => process.kill(-worker, 0)).toThrow(/ESRCH/), { timeout: 5000, interval: 25 });
+    await vi.waitFor(() => expect(() => process.kill(-worker, 0)).toThrow(/ESRCH/), { timeout: 2000, interval: 25 });
   } };
 }
 
@@ -77,7 +81,7 @@ describe("a record lock whose launcher ended without its cleanup", () => {
     expect(claim()).toMatchObject({ releasedRecordLock: { requestId: "share-1" }, activeRequestId: "next", running: true });
     expect(stderr.mock.calls.join("")).toContain('Released the record lock of request "share-1"');
     expect(existsSync(lock)).toBe(false);
-  }, 30000);
+  });
 
   it("ISS-16226 AC-11 is released when the stopped writer turn is closed, so the next writer turn starts", async () => {
     const { value, input, lock } = queued();
@@ -91,7 +95,7 @@ describe("a record lock whose launcher ended without its cleanup", () => {
     const next = { ...input, requestId: "after" };
     expect(changeWriter("start", { ...next, input: "The turn after the stopped one" })).toMatchObject({ activeRequestId: "after", running: true });
     expect(readWriterSummary(value.worktree)?.running).toBe(true);
-  }, 30000);
+  });
 });
 
 describe("releasing a record lock from its launcher file", () => {
@@ -115,6 +119,15 @@ describe("releasing a record lock from its launcher file", () => {
     const { lock, claim } = queued();
     hold(lock, launcher);
     expect(claim).toThrow(/A record turn is already running; .*Request "holder" holds it/);
+    expect(existsSync(lock)).toBe(true);
+  });
+
+  it.each([1, 0, -1, -5, 2.5])("ISS-16226 AC-9 never signals recorded worker group %s and keeps its lock", (worker) => {
+    const { lock, claim } = queued();
+    hold(lock, { pid: process.pid, startedAt: PAST, worker });
+    const signal = vi.spyOn(process, "kill").mockImplementation(() => true);
+    expect(claim).toThrow(/Request "holder" holds it and its worker cannot be checked/);
+    expect(signal.mock.calls.filter(([target]) => target !== process.pid)).toEqual([]);
     expect(existsSync(lock)).toBe(true);
   });
 
