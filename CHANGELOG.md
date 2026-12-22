@@ -12,7 +12,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.233 has the
 
 - Targeted test selection also finds tests that reach a changed file through other modules, and names the module each one goes through. `pre-pr-lanes.mjs select-tests` lists them in `indirectTests`, beside the tests a batch runs. Selection keeps its time limit, and says the list is incomplete when the limit cuts it short.
 - Visual QA accepts a finding that the accepted visual reviewer marked `blocking: false`. Blocking findings and findings with no mark still need a fix or a ticket. `finding-brief.mjs --require-disposition` checks that review when it gets `--worktree`.
-- A decision table with no Current Code section gets a warning, and the adversarial reviewer compares how each step fails with main.
+- A decision table with no Current Code section gets a warning, and the adversarial reviewer compares each step's failure with main on the same data.
 
 #### Fixed
 

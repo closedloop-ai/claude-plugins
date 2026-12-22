@@ -126,6 +126,7 @@ function shellCaptures(text: string) {
   return [...nodes].filter(([, script = ""]) => /JSON\s*\.\s*parse\s*\(/.test(script) && /process\.stdin/.test(script));
 }
 
+// This parses every production source file, so its time grows with the code.
 it("AC-082 and AC-083 reject literal frontmatter reads and captured stdout parses in production sources", () => {
   const paths = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...owners], { cwd: root, encoding: "utf8" }).split("\0");
   const findings = paths.filter(file => /\.(?:ts|[cm]?js)$/.test(file) && !tests.test(file) && !generated.test(file)
@@ -134,7 +135,7 @@ it("AC-082 and AC-083 reject literal frontmatter reads and captured stdout parse
   for (const file of paths.filter(file => file.endsWith(".sh") && !tests.test(file))) {
     expect(shellCaptures(readFileSync(root + "/" + file, "utf8")), file).toEqual([]);
   }
-});
+}, 30_000);
 
 it("AC-082 and AC-083 distinguish field comparisons and aliased stdout from local documents", () => {
   expect(violations("sample.ts", "if (line === 'name: example') return true;")).toHaveLength(1);
