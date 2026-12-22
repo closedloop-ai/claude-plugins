@@ -24,6 +24,7 @@ import { bindCheckBudgets } from "./main-sync-budget.js";
 import { verifyReportRecipe } from "./main-sync-report-inputs.js";
 import { checkCwd, checkEnvironment, checkSelection, verifyCheckExecution } from "./main-sync-check-command.js";
 import { recheckSelectedProduction, selectedRecoveryReserve } from "./main-sync-check-production.js";
+import { verifySelectedGeneratedInputs } from "./main-sync-required-generated.js";
 import { performance } from "node:perf_hooks";
 import { relative } from "node:path";
 import { packageOwnerPaths, packageTupleIdentity } from "./main-sync-package-owner.js";
@@ -50,6 +51,13 @@ export function committedInputs(root: string) {
   if (!proof) throw new MainSyncError("Canonical source input readiness proof is missing", "NEEDS_CHANGE");
   verifyOriginProof(root, metadata, before, proof);
   return { headSha: before.headSha, treeSha: before.treeSha, inputSha256: proof.inputSha256 };
+}
+
+/** Recheck the pending receipt against the current checkout before publishing it to disk. */
+export function verifyInputReadiness(root: string, metadata: string, proof: OriginProof) {
+  const inventory = inspectInputInventory(root);
+  // The inventory can run the Biome derivative probe after it selects producers. Sample the roots again after that probe.
+  verifyOriginProof(root, metadata, { ...inventory, producers: presentProducers(root) }, proof);
 }
 
 /** Inventory is not admission: only source preparation or a verified canonical origin can consume its generated set. */
@@ -222,7 +230,13 @@ export function verifyOriginProof(root: string, metadata: string, before: Return
     : producerFiles(root, producer, new Set(proof.files.map((file) => file.path))));
   if (!sameOriginFiles(files, proof.files) || originIdentity(before.inputSha256, files, proof.packages) !== proof.inputSha256
     || JSON.stringify(before.producers.map((producer) => producer.id)) !== JSON.stringify(proof.producers.map((producer) => producer.id))) {
-    throw new MainSyncError("Generated dependency bytes or complete output set changed; SAME source input readiness required", "NEEDS_CHANGE");
+    const actualByPath = new Map(files.map(file => [file.path, file]));
+    const changedFile = proof.files.find(expected => {
+      const actual = actualByPath.get(expected.path);
+      return !actual || actual.sha256 !== expected.sha256 || actual.mode !== expected.mode || actual.bytes !== expected.bytes;
+    });
+    const path = changedFile ? `: ${changedFile.path}` : "";
+    throw new MainSyncError(`Generated dependency bytes or complete output set changed${path}. Preserve the output and capture inputs again with main-sync-inputs`, "NEEDS_CHANGE");
   }
   if (new Set(proof.packages.map((owner) => owner.path)).size !== proof.packages.length
     || proof.packages.some((owner) => !proof.producers.some((producer) => producer.ownerPath === owner.path))) {
@@ -299,14 +313,11 @@ export function checkRecipe(value: Pick<ReturnType<typeof syncContext>, "place" 
     }
   };
   steps.forEach(expand);
-  if (value.purpose === "build") {
-    verifyReportRecipe(commands);
-    const bound = bindCheckBudgets(commands);
-    return { commands: bound, e2eLimitations, recovery: selectedRecoveryReserve(root, bound) };
-  }
-  final.forEach(expand);
+  if (value.purpose !== "build") final.forEach(expand);
   verifyReportRecipe(commands);
+  verifySelectedGeneratedInputs(root, commands);
   const bound = bindCheckBudgets(commands);
+  if (value.purpose === "build") return { commands: bound, e2eLimitations, recovery: selectedRecoveryReserve(root, bound) };
   // operator ruling, 2026-10-16: a handoff failure is compared against the captured main; the reserve bounds that.
   return { commands: bound, e2eLimitations, recovery: selectedRecoveryReserve(root, bound),
     comparison: { timeoutMs: comparisonBudgetMs(bound.map((command) => ({ timeoutMs: command.timeoutMs ?? MAX_CHECK_MS }))) } };

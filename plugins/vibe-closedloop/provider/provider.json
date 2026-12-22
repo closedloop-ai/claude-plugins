@@ -524,7 +524,20 @@
               "dir": "apps/web",
               "name": "fumadocs-mdx"
             },
-            "strategy": "full-write"
+            "strategy": "full-write",
+            "restoreAfterCheck": [
+              {
+                "path": "apps/web/.source/browser.ts",
+                "call": "create.doc",
+                "tables": 1
+              },
+              {
+                "path": "apps/web/.source/server.ts",
+                "importPrefix": "__fd_glob_",
+                "call": "create.docs",
+                "tables": 2
+              }
+            ]
           },
           {
             "id": "desktop-build",

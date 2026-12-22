@@ -9,10 +9,18 @@ import { MainSyncError, producerInputSchema } from "./main-sync-contracts.js";
 import { originTree } from "./main-sync-input-files.js";
 import { digest } from "./main-sync-state.js";
 import { readProducerMetadata, verifyProducerHead } from "./main-sync-producer-read.js";
-import { mainSyncRecipe } from "./main-sync-recipe.js";
+import { mainSyncRecipe, type MainSyncRecipe } from "./main-sync-recipe.js";
 
 export type InputProducer = { id: string; roots: string[]; inputs: string[]; argv?: string[];
-  package?: { dir: string; name: string }; strategy: "pristine" | "full-write" | "pure"; refreshable?: boolean };
+  package?: { dir: string; name: string }; strategy: "pristine" | "full-write" | "pure"; refreshable?: boolean;
+  restoreAfterCheck?: MainSyncRecipe["producers"][number]["restoreAfterCheck"] };
+/** Shared wording for a declared generated input missing from the lead checkout. */
+export function missingGeneratedInputMessage(command: string, path: string, producer: InputProducer) {
+  const generation = producer.argv ? `Run ${producer.argv.join(" ")}, then capture inputs again with main-sync-inputs`
+    : "No generation command is declared for this producer";
+  return `Selected check ${command} needs missing generated input ${path} from ${producer.id}. ${generation}`;
+}
+
 const WORKSPACE = "pnpm-workspace.yaml";
 
 /** The repository's generated inputs and their canonical producers: its main-sync recipe's, none without one. */

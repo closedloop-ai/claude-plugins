@@ -4574,9 +4574,9 @@ var require_resolve_block_scalar = __commonJS({
           default: {
             const message = `Unexpected token in block scalar header: ${token.type}`;
             onError(token, "UNEXPECTED_TOKEN", message);
-            const ts6 = token.source;
-            if (ts6 && typeof ts6 === "string")
-              length += ts6.length;
+            const ts7 = token.source;
+            if (ts7 && typeof ts7 === "string")
+              length += ts7.length;
           }
         }
       }
@@ -4886,9 +4886,9 @@ var require_compose_scalar = __commonJS({
       if (schema.compat) {
         const compat = schema.compat.find((tag2) => tag2.default && tag2.test?.test(value)) ?? schema[identity.SCALAR];
         if (tag.tag !== compat.tag) {
-          const ts6 = directives.tagString(tag.tag);
+          const ts7 = directives.tagString(tag.tag);
           const cs = directives.tagString(compat.tag);
-          const msg = `Value may be parsed as either ${ts6} or ${cs}`;
+          const msg = `Value may be parsed as either ${ts7} or ${cs}`;
           onError(token, "TAG_RESOLVE_FAILED", msg, true);
         }
       }
@@ -7946,7 +7946,7 @@ var require_scan = __commonJS({
 var require_parse = __commonJS({
   "node_modules/picomatch/lib/parse.js"(exports, module17) {
     "use strict";
-    var constants2 = require_constants();
+    var constants3 = require_constants();
     var utils = require_utils();
     var {
       MAX_LENGTH,
@@ -7954,7 +7954,7 @@ var require_parse = __commonJS({
       REGEX_NON_SPECIAL_CHARS,
       REGEX_SPECIAL_CHARS_BACKREF,
       REPLACEMENTS
-    } = constants2;
+    } = constants3;
     var expandRange = (args, options) => {
       if (typeof options.expandRange === "function") {
         return options.expandRange(...args, options);
@@ -8163,7 +8163,7 @@ var require_parse = __commonJS({
       if (options.maxExtglobRecursion === false) {
         return { risky: false };
       }
-      const max = typeof options.maxExtglobRecursion === "number" ? options.maxExtglobRecursion : constants2.DEFAULT_MAX_EXTGLOB_RECURSION;
+      const max = typeof options.maxExtglobRecursion === "number" ? options.maxExtglobRecursion : constants3.DEFAULT_MAX_EXTGLOB_RECURSION;
       const branches = splitTopLevel(body).map((branch) => branch.trim());
       if (branches.length > 1) {
         if (branches.some((branch) => branch === "") || branches.some((branch) => /^[*?]+$/.test(branch)) || hasRepeatedCharPrefixOverlap(branches)) {
@@ -8209,8 +8209,8 @@ var require_parse = __commonJS({
       const bos = { type: "bos", value: "", output: opts.prepend || "" };
       const tokens = [bos];
       const capture = opts.capture ? "" : "?:";
-      const PLATFORM_CHARS = constants2.globChars(opts.windows);
-      const EXTGLOB_CHARS = constants2.extglobChars(PLATFORM_CHARS);
+      const PLATFORM_CHARS = constants3.globChars(opts.windows);
+      const EXTGLOB_CHARS = constants3.extglobChars(PLATFORM_CHARS);
       const {
         DOT_LITERAL,
         PLUS_LITERAL,
@@ -8464,9 +8464,9 @@ var require_parse = __commonJS({
                 const idx = prev.value.lastIndexOf("[");
                 const pre = prev.value.slice(0, idx);
                 const rest2 = prev.value.slice(idx + 2);
-                const posix2 = POSIX_REGEX_SOURCE[rest2];
-                if (posix2) {
-                  prev.value = pre + posix2;
+                const posix3 = POSIX_REGEX_SOURCE[rest2];
+                if (posix3) {
+                  prev.value = pre + posix3;
                   state.backtrack = true;
                   advance();
                   if (!bos.output && tokens.indexOf(prev) === 1) {
@@ -8906,7 +8906,7 @@ var require_parse = __commonJS({
         NO_DOTS_SLASH,
         STAR,
         START_ANCHOR
-      } = constants2.globChars(opts.windows);
+      } = constants3.globChars(opts.windows);
       const nodot = opts.dot ? NO_DOTS : NO_DOT;
       const slashDot = opts.dot ? NO_DOTS_SLASH : NO_DOT;
       const capture = opts.capture ? "" : "?:";
@@ -8964,7 +8964,7 @@ var require_picomatch = __commonJS({
     var scan = require_scan();
     var parse5 = require_parse();
     var utils = require_utils();
-    var constants2 = require_constants();
+    var constants3 = require_constants();
     var isObject = (val) => val && typeof val === "object" && !Array.isArray(val);
     var picomatch4 = (glob, options, returnState = false) => {
       if (Array.isArray(glob)) {
@@ -8983,7 +8983,7 @@ var require_picomatch = __commonJS({
         throw new TypeError("Expected pattern to be a non-empty string");
       }
       const opts = options || {};
-      const posix2 = opts.windows;
+      const posix3 = opts.windows;
       const regex = isState ? picomatch4.compileRe(glob, options) : picomatch4.makeRe(glob, options, false, true);
       const state = regex.state;
       delete regex.state;
@@ -8993,8 +8993,8 @@ var require_picomatch = __commonJS({
         isIgnored = picomatch4(opts.ignore, ignoreOpts, returnState);
       }
       const matcher = (input, returnObject = false) => {
-        const { isMatch, match, output } = picomatch4.test(input, regex, options, { glob, posix: posix2 });
-        const result = { glob, state, regex, posix: posix2, input, output, match, isMatch };
+        const { isMatch, match, output } = picomatch4.test(input, regex, options, { glob, posix: posix3 });
+        const result = { glob, state, regex, posix: posix3, input, output, match, isMatch };
         if (typeof opts.onResult === "function") {
           opts.onResult(result);
         }
@@ -9019,7 +9019,7 @@ var require_picomatch = __commonJS({
       }
       return matcher;
     };
-    picomatch4.test = (input, regex, options, { glob, posix: posix2 } = {}) => {
+    picomatch4.test = (input, regex, options, { glob, posix: posix3 } = {}) => {
       if (typeof input !== "string") {
         throw new TypeError("Expected input to be a string");
       }
@@ -9027,7 +9027,7 @@ var require_picomatch = __commonJS({
         return { isMatch: false, output: "" };
       }
       const opts = options || {};
-      const format = opts.format || (posix2 ? utils.toPosixSlashes : null);
+      const format = opts.format || (posix3 ? utils.toPosixSlashes : null);
       let match = input === glob;
       let output = match && format ? format(input) : input;
       if (match === false) {
@@ -9036,16 +9036,16 @@ var require_picomatch = __commonJS({
       }
       if (match === false || opts.capture === true) {
         if (opts.matchBase === true || opts.basename === true) {
-          match = picomatch4.matchBase(input, regex, options, posix2);
+          match = picomatch4.matchBase(input, regex, options, posix3);
         } else {
           match = regex.exec(output);
         }
       }
       return { isMatch: Boolean(match), match, output };
     };
-    picomatch4.matchBase = (input, glob, options, posix2 = options && options.windows) => {
+    picomatch4.matchBase = (input, glob, options, posix3 = options && options.windows) => {
       const regex = glob instanceof RegExp ? glob : picomatch4.makeRe(glob, options);
-      return regex.test(utils.basename(input, { windows: posix2 }));
+      return regex.test(utils.basename(input, { windows: posix3 }));
     };
     picomatch4.isMatch = (str, patterns, options) => picomatch4(patterns, options)(str);
     picomatch4.parse = (pattern, options) => {
@@ -9092,7 +9092,7 @@ var require_picomatch = __commonJS({
         return /$^/;
       }
     };
-    picomatch4.constants = constants2;
+    picomatch4.constants = constants3;
     module17.exports = picomatch4;
   }
 });
@@ -9177,8 +9177,8 @@ function pluginInstall(from) {
     registry
   };
 }
-function isEntryPoint(moduleUrl, entry = process.argv[1]) {
-  return Boolean(entry) && realOrSame(path.resolve(entry)) === realOrSame(fileURLToPath(moduleUrl));
+function isEntryPoint(moduleUrl, entry2 = process.argv[1]) {
+  return Boolean(entry2) && realOrSame(path.resolve(entry2)) === realOrSame(fileURLToPath(moduleUrl));
 }
 function realOrSame(file) {
   try {
@@ -9222,9 +9222,9 @@ var { capturedJson, capturedJsonDocuments, firstLine, jsonValueAt } = module3;
 // src/main-sync.ts
 import { spawnSync as spawnSync10 } from "node:child_process";
 import { randomUUID as randomUUID4 } from "node:crypto";
-import { closeSync as closeSync2, existsSync as existsSync13, lstatSync as lstatSync10, mkdtempSync as mkdtempSync3, openSync as openSync2, readFileSync as readFileSync20, realpathSync as realpathSync15, rmSync as rmSync6, writeFileSync as writeFileSync9 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync13, lstatSync as lstatSync13, mkdtempSync as mkdtempSync3, openSync as openSync3, readFileSync as readFileSync21, realpathSync as realpathSync16, rmSync as rmSync6, writeFileSync as writeFileSync10 } from "node:fs";
 import { hostname as hostname2, tmpdir as tmpdir3 } from "node:os";
-import { isAbsolute as isAbsolute7, join as join23 } from "node:path";
+import { isAbsolute as isAbsolute7, join as join25 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 
 // node_modules/zod/v3/external.js
@@ -13552,8 +13552,8 @@ function readPluginManifest(root) {
   throw Object.assign(new Error("No vibe plugin manifest exists"), { code: "ENOENT" });
 }
 function installedPluginRoot(metaUrl) {
-  const entry = dirname(fileURLToPath2(metaUrl));
-  for (const candidate of [resolve(entry, "../../../.."), resolve(entry, "../../../plugins/vibe")]) {
+  const entry2 = dirname(fileURLToPath2(metaUrl));
+  for (const candidate of [resolve(entry2, "../../../.."), resolve(entry2, "../../../plugins/vibe")]) {
     try {
       const root = realpathSync2(candidate);
       if (isPluginRoot(root)) return root;
@@ -14407,6 +14407,12 @@ var { LOCKFILE_INSTALLS, agentsTestCommand } = module11;
 
 // src/main-sync-recipe.ts
 var argvSchema = external_exports.array(external_exports.string().min(1)).min(1).max(256);
+var restoreOutputSchema = external_exports.object({
+  path: external_exports.string().min(1),
+  importPrefix: external_exports.string().regex(/^[$A-Z_a-z][$\w]*$/).optional(),
+  call: external_exports.string().regex(/^[$\w]+\.[$\w]+$/),
+  tables: external_exports.number().int().min(1).max(4)
+}).strict();
 var producerSchema = external_exports.object({
   id: external_exports.string().min(1),
   roots: external_exports.array(external_exports.string().min(1)).min(1),
@@ -14414,7 +14420,8 @@ var producerSchema = external_exports.object({
   argv: argvSchema.optional(),
   package: external_exports.object({ dir: external_exports.string().min(1), name: external_exports.string().min(1) }).strict().optional(),
   strategy: external_exports.enum(["pristine", "full-write", "pure"]),
-  refreshable: external_exports.boolean().optional()
+  refreshable: external_exports.boolean().optional(),
+  restoreAfterCheck: external_exports.array(restoreOutputSchema).max(8).optional()
 }).strict();
 var stepSchema = external_exports.union([
   external_exports.object({ argv: argvSchema, when: external_exports.string().min(1).optional() }).strict(),
@@ -14855,9 +14862,9 @@ function openReferenceCache(common, scannerVersion2) {
       const { id, slots } = identify(blob, path5);
       const data = Buffer.from(JSON.stringify([id, references]));
       if (data.length + AUTH_BYTES > ENTRY_BYTES) return;
-      const entries = slots.map(readRecord);
-      if (entries.some((entry) => entry?.id === id)) return;
-      const slot = slots[entries.findIndex((entry) => !entry)] ?? slots.at(-1);
+      const entries2 = slots.map(readRecord);
+      if (entries2.some((entry2) => entry2?.id === id)) return;
+      const slot = slots[entries2.findIndex((entry2) => !entry2)] ?? slots.at(-1);
       if (!slot) return;
       try {
         writeFileSync3(staging, Buffer.concat([signature(data), data]), { flag: "wx", mode: 384 });
@@ -14905,7 +14912,7 @@ function sessionNames(gitDir, conversation) {
   };
   const record = read("vibe-session.json");
   const listed = [record?.codexSessions?.orchestrators, record?.codexSessions?.subagents, record?.claudeSessions?.orchestrators];
-  return [record?.pluginVersion?.conversation, read("vibe-writer.json")?.workerId, ...listed.flat().map((entry) => entry?.id)].includes(conversation);
+  return [record?.pluginVersion?.conversation, read("vibe-writer.json")?.workerId, ...listed.flat().map((entry2) => entry2?.id)].includes(conversation);
 }
 function belongsToAnotherSession(worktree, conversation) {
   if (sessionNames(absoluteGitDir2(worktree), conversation)) return false;
@@ -15124,10 +15131,10 @@ function committedInputReferences(root, matches, {
   head = "HEAD",
   measure
 }) {
-  const modules = readGitInventory(root, ["ls-tree", "-r", "-z", "-l", head]).split("\0").filter(Boolean).flatMap((entry) => {
-    const tab = entry.indexOf("	");
-    const file = entry.slice(tab + 1);
-    const [mode, , oid, size] = entry.slice(0, tab).trim().split(/\s+/);
+  const modules = readGitInventory(root, ["ls-tree", "-r", "-z", "-l", head]).split("\0").filter(Boolean).flatMap((entry2) => {
+    const tab = entry2.indexOf("	");
+    const file = entry2.slice(tab + 1);
+    const [mode, , oid, size] = entry2.slice(0, tab).trim().split(/\s+/);
     return isInputModulePath(file, root) ? [{ file, bytes: Number(size), blob: mode === "100644" || mode === "100755" ? oid : void 0 }] : [];
   });
   const cache = referenceCache(root);
@@ -15861,13 +15868,13 @@ var NODE_LOADERS = /* @__PURE__ */ new Set(["tsx/esm", "tsx"]);
 var INSTALL_STAGES = ["preinstall", "install", "postinstall", "preprepare", "prepare", "postprepare"];
 var WORKSPACE_PATTERN = /^(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+(?:\/\*)?$/;
 function reportCommandEntries(execution) {
-  const entries = ordinaryEntries(execution.root, execution.argv, { kind: "known", path: execution.cwd });
+  const entries2 = ordinaryEntries(execution.root, execution.argv, { kind: "known", path: execution.cwd });
   for (const task of execution.tasks ?? []) {
     const directory = task.package && workspaceDirectory(execution.root, task.package);
     const name = task.taskId.slice(task.taskId.lastIndexOf("#") + 1);
-    if (directory) entries.push(...ordinaryEntries(execution.root, ["pnpm", "run", name], { kind: "known", path: join9(execution.root, directory) }));
+    if (directory) entries2.push(...ordinaryEntries(execution.root, ["pnpm", "run", name], { kind: "known", path: join9(execution.root, directory) }));
   }
-  return entries;
+  return entries2;
 }
 function ordinaryEntries(root, argv, context) {
   try {
@@ -16191,18 +16198,18 @@ function installEntries(root, cwd, options, seen) {
   const standalone = options.ignoreWorkspace === true || !existsSync7(workspace2);
   const directories = standalone ? [cwd] : workspaceDirectories(root, workspace2);
   const roots = new Set(standalone ? [cwd] : options.ignoreWorkspace === false ? [root] : [root, cwd]);
-  const entries = [];
+  const entries2 = [];
   for (const lockRoot of roots) {
     const scripts = scriptsAt(lockRoot);
-    if (scripts["pnpm:devPreinstall"]) entries.push(...supportedScript(root, scripts["pnpm:devPreinstall"], [], lockRoot, seen));
+    if (scripts["pnpm:devPreinstall"]) entries2.push(...supportedScript(root, scripts["pnpm:devPreinstall"], [], lockRoot, seen));
   }
   for (const directory of /* @__PURE__ */ new Set([...directories, cwd])) {
     const scripts = scriptsAt(directory);
     for (const stage of INSTALL_STAGES) {
-      if (scripts[stage]) entries.push(...supportedScript(root, scripts[stage], [], directory, seen));
+      if (scripts[stage]) entries2.push(...supportedScript(root, scripts[stage], [], directory, seen));
     }
   }
-  return entries;
+  return entries2;
 }
 function scriptsAt(directory) {
   const file = join9(directory, "package.json");
@@ -16363,30 +16370,30 @@ var packageSchema2 = external_exports.object({
   main: external_exports.string().optional(),
   exports: external_exports.unknown().optional()
 }).passthrough();
-function verifyReportClosure(execution, entries) {
-  withCommittedTree(execution.root, () => walkReportClosure(execution, entries));
+function verifyReportClosure(execution, entries2) {
+  withCommittedTree(execution.root, () => walkReportClosure(execution, entries2));
 }
-function walkReportClosure(execution, entries) {
+function walkReportClosure(execution, entries2) {
   const tracked = committedSet(execution.root);
-  const pending = [...entries];
+  const pending = [...entries2];
   const seen = /* @__PURE__ */ new Set();
   const contexts = /* @__PURE__ */ new Set();
   while (pending.length) {
-    const entry = pending.shift();
-    const identity = JSON.stringify(entry);
+    const entry2 = pending.shift();
+    const identity = JSON.stringify(entry2);
     if (seen.has(identity)) continue;
-    const contextIdentity = JSON.stringify([entry.context, entry.argv]);
+    const contextIdentity = JSON.stringify([entry2.context, entry2.argv]);
     if (!contexts.has(contextIdentity) && contexts.size >= 4096) throw unproved("selected closure context bound");
     contexts.add(contextIdentity);
     seen.add(identity);
-    if (!tracked.has(entry.file) || isPlanFile(execution.root, entry.file)) throw unproved("selected entry is not public committed source");
-    if (entry.file.endsWith(".sh")) {
-      pending.push(...reportShellEntries(execution, entry.file, entry.context));
+    if (!tracked.has(entry2.file) || isPlanFile(execution.root, entry2.file)) throw unproved("selected entry is not public committed source");
+    if (entry2.file.endsWith(".sh")) {
+      pending.push(...reportShellEntries(execution, entry2.file, entry2.context));
       continue;
     }
-    const source = readInputModule(execution.root, entry.file, nativeEnvironment(entry.context, entry.argv));
+    const source = readInputModule(execution.root, entry2.file, nativeEnvironment(entry2.context, entry2.argv));
     const collected = /* @__PURE__ */ new Set();
-    if (inputModuleReferences(execution.root, entry.file, (file, reference) => {
+    if (inputModuleReferences(execution.root, entry2.file, (file, reference) => {
       if (inputUnlocatedFileName(reference)) return false;
       if (reference.kind !== "path") {
         for (const candidate of tracked) {
@@ -16395,39 +16402,39 @@ function walkReportClosure(execution, entries) {
       }
       return referenceMatches(execution.retainedRoot, file, reference, [...reportOutputsFor(execution.retainedRoot)]);
     }, source)) {
-      throw new MainSyncError(`Selected committed reader consumes retained report evidence: ${entry.file}; no output-only admission`, "NEEDS_CHANGE");
+      throw new MainSyncError(`Selected committed reader consumes retained report evidence: ${entry2.file}; no output-only admission`, "NEEDS_CHANGE");
     }
-    pending.push(...[...collected].map((file) => ({ ...entry, file, argv: [] })));
+    pending.push(...[...collected].map((file) => ({ ...entry2, file, argv: [] })));
     const inspect = (node) => {
       if ((import_typescript3.default.isImportDeclaration(node) || import_typescript3.default.isExportDeclaration(node)) && node.moduleSpecifier) {
         if (import_typescript3.default.isImportDeclaration(node) && node.importClause?.isTypeOnly) return;
         if (!import_typescript3.default.isStringLiteralLike(node.moduleSpecifier)) return;
-        pending.push(...resolveImport(execution.root, entry.file, node.moduleSpecifier.text, tracked, "import").map((file) => ({ ...entry, file })));
+        pending.push(...resolveImport(execution.root, entry2.file, node.moduleSpecifier.text, tracked, "import").map((file) => ({ ...entry2, file })));
       }
       if (import_typescript3.default.isCallExpression(node)) {
         if (node.expression.kind === import_typescript3.default.SyntaxKind.ImportKeyword || inputCallName(node.expression) === "require") {
           const target = node.arguments[0];
           if (!target) return;
           const literal = import_typescript3.default.isStringLiteralLike(target);
-          const specifier = literal ? target.text : inputKnownString(inputExpressionReference(execution.root, entry.file, target, "module"));
+          const specifier = literal ? target.text : inputKnownString(inputExpressionReference(execution.root, entry2.file, target, "module"));
           if (specifier === void 0 || !literal && !specifier.startsWith(".")) return;
           pending.push(...resolveImport(
             execution.root,
-            entry.file,
+            entry2.file,
             specifier,
             tracked,
             node.expression.kind === import_typescript3.default.SyntaxKind.ImportKeyword ? "import" : "require"
-          ).map((file) => ({ ...entry, file })));
+          ).map((file) => ({ ...entry2, file })));
         }
         const name = inputCallName(node.expression);
         if (["spawn", "spawnSync", "execFile", "execFileSync", "exec", "execSync", "fork"].includes(name) && inputBuiltin(node.expression, ["node:child_process", "child_process"])) {
           const program = node.arguments[0];
           const args = node.arguments[1];
           if (program && import_typescript3.default.isStringLiteralLike(program) && args && import_typescript3.default.isArrayLiteralExpression(args)) {
-            const context = childContext(execution, entry, node.arguments[2]);
+            const context = childContext(execution, entry2, node.arguments[2]);
             pending.push(...context.loaders);
-            const values = args.elements.map((argument) => import_typescript3.default.isExpression(argument) ? inputExpressionReference(execution.root, entry.file, argument) : void 0);
-            const isolated = args.elements.length === 2 && import_typescript3.default.isExpression(args.elements[1]) ? isolatedReportArgument(execution.root, entry.file, node, args.elements[1]) : void 0;
+            const values = args.elements.map((argument) => import_typescript3.default.isExpression(argument) ? inputExpressionReference(execution.root, entry2.file, argument) : void 0);
+            const isolated = args.elements.length === 2 && import_typescript3.default.isExpression(args.elements[1]) ? isolatedReportArgument(execution.root, entry2.file, node, args.elements[1]) : void 0;
             const script = inputKnownString(values[0]);
             if (program.text === "node" && isolated && script && context.cwd.kind === "known") {
               const target = resolve5(context.cwd.path, script);
@@ -16538,17 +16545,17 @@ function conditionalTargets(value, depth, mode) {
   }
   return [];
 }
-function childContext(execution, entry, options) {
-  let cwd = entry.context;
+function childContext(execution, entry2, options) {
+  let cwd = entry2.context;
   const loaders = [];
   if (!options || !import_typescript3.default.isObjectLiteralExpression(options)) return { cwd, loaders };
   for (const property of options.properties) {
     if (!import_typescript3.default.isPropertyAssignment(property)) continue;
     const key = import_typescript3.default.isIdentifier(property.name) || import_typescript3.default.isStringLiteralLike(property.name) ? property.name.text : "";
     if (key === "cwd") {
-      const reference = inputExpressionReference(execution.root, entry.file, property.initializer);
+      const reference = inputExpressionReference(execution.root, entry2.file, property.initializer);
       const value = inputKnownString(reference);
-      if (value) cwd = reportRelativeCwd(execution.root, entry.context, value);
+      if (value) cwd = reportRelativeCwd(execution.root, entry2.context, value);
       else cwd = { kind: "possible", suffix: "", ...reference?.kind === "path" ? { constraints: reference } : {} };
     }
   }
@@ -16556,14 +16563,14 @@ function childContext(execution, entry, options) {
     if (!import_typescript3.default.isPropertyAssignment(property) || !(import_typescript3.default.isIdentifier(property.name) || import_typescript3.default.isStringLiteralLike(property.name)) || property.name.text !== "env" || !import_typescript3.default.isObjectLiteralExpression(property.initializer)) continue;
     for (const field of property.initializer.properties) {
       if (!import_typescript3.default.isPropertyAssignment(field) || !(import_typescript3.default.isIdentifier(field.name) || import_typescript3.default.isStringLiteralLike(field.name)) || field.name.text !== "NODE_OPTIONS") continue;
-      const reference = inputExpressionReference(execution.root, entry.file, field.initializer);
+      const reference = inputExpressionReference(execution.root, entry2.file, field.initializer);
       const value = inputKnownString(reference);
       const words = value === void 0 ? void 0 : reportLiteralWords(value);
       if (!words) {
         if (reference?.kind === "path") {
           const target = SYMBOLIC_LOADER.exec(reference.value)?.[1];
           if (target) {
-            loaders.push(...reportLoaderEntries(execution, entry.file, { ...reference, value: target }, cwd));
+            loaders.push(...reportLoaderEntries(execution, entry2.file, { ...reference, value: target }, cwd));
           }
         }
         continue;
@@ -16575,7 +16582,7 @@ function childContext(execution, entry, options) {
         const target = word.includes("=") ? word.slice(word.indexOf("=") + 1) : words[++index];
         if (!target) throw unproved("explicit loader target missing");
         if (target === "tsx/esm" || target === "tsx") continue;
-        loaders.push(...reportLoaderEntries(execution, entry.file, target, cwd));
+        loaders.push(...reportLoaderEntries(execution, entry2.file, target, cwd));
       }
     }
   }
@@ -16773,8 +16780,8 @@ function isDesktopE2eLimitation(root, item) {
 // src/main-sync-checks.ts
 import { spawnSync as spawnSync8 } from "node:child_process";
 import { createHash as createHash8 } from "node:crypto";
-import { existsSync as existsSync12, lstatSync as lstatSync8, readFileSync as readFileSync19, readlinkSync, writeFileSync as writeFileSync8 } from "node:fs";
-import { join as join21 } from "node:path";
+import { existsSync as existsSync12, lstatSync as lstatSync10, readFileSync as readFileSync20, readlinkSync, writeFileSync as writeFileSync8 } from "node:fs";
+import { join as join22 } from "node:path";
 
 // ../../plugins/vibe/skills/vibe/scripts/pre-pr-lanes-failures.mjs
 import path4 from "node:path";
@@ -17386,8 +17393,8 @@ function readRegularValidationInput(root, file) {
 }
 function readVerifiedCommittedInput(root, headSha, file) {
   const bytes = execFileSync2("git", ["show", `${headSha}:${file}`], { cwd: root, timeout: 1e4, maxBuffer: MAX_INPUT_BYTES });
-  const entry = execFileSync2("git", ["ls-tree", "-z", headSha, "--", file], { cwd: root, encoding: "utf8", timeout: 1e4 });
-  if (!/^100644 blob [a-f0-9]+\t/.test(entry) || !entry.endsWith(`	${file}\0`)) {
+  const entry2 = execFileSync2("git", ["ls-tree", "-z", headSha, "--", file], { cwd: root, encoding: "utf8", timeout: 1e4 });
+  if (!/^100644 blob [a-f0-9]+\t/.test(entry2) || !entry2.endsWith(`	${file}\0`)) {
     throw new MainSyncError(`Generated-input verification requires a committed regular non-executable file: ${file}`, "NEEDS_CHANGE");
   }
   if (!readRegularValidationInput(root, file).equals(bytes)) {
@@ -17610,16 +17617,16 @@ function originTree(root, path5, allowed) {
   if (!stat) return [];
   if (stat.isSymbolicLink() || realpathSync12(target) !== target) throw new MainSyncError(`Generated output root cannot be a symlink or alias: ${path5}`, "NEEDS_CHANGE");
   if (stat.isFile()) {
-    if (allowed && !allowed.has(path5)) throw new MainSyncError(`Unknown generated output must be preserved: ${path5}`, "NEEDS_CHANGE");
+    if (allowed && !allowed.has(path5)) throw new MainSyncError(`Unknown generated output must be preserved: ${path5}. Capture inputs again with main-sync-inputs`, "NEEDS_CHANGE");
     return [originFile(root, path5)];
   }
   if (!stat.isDirectory()) throw new MainSyncError(`Generated output root is not regular: ${path5}`, "NEEDS_CHANGE");
   if (allowed && ![...allowed].some((file) => file.startsWith(`${path5}/`))) {
-    throw new MainSyncError(`Unknown generated directory must be preserved: ${path5}`, "NEEDS_CHANGE");
+    throw new MainSyncError(`Unknown generated directory must be preserved: ${path5}. Capture inputs again with main-sync-inputs`, "NEEDS_CHANGE");
   }
-  const entries = readdirSync4(target).sort();
+  const entries2 = readdirSync4(target).sort();
   const result = [];
-  for (const name of entries) result.push(...originTree(root, `${path5}/${name}`, allowed));
+  for (const name of entries2) result.push(...originTree(root, `${path5}/${name}`, allowed));
   if (result.length > 1e4) throw new MainSyncError("Generated output set exceeds its finite bound", "NEEDS_CHANGE");
   return result;
 }
@@ -17757,6 +17764,10 @@ function refuse() {
 }
 
 // src/main-sync-input-catalog.ts
+function missingGeneratedInputMessage(command, path5, producer) {
+  const generation = producer.argv ? `Run ${producer.argv.join(" ")}, then capture inputs again with main-sync-inputs` : "No generation command is declared for this producer";
+  return `Selected check ${command} needs missing generated input ${path5} from ${producer.id}. ${generation}`;
+}
 var WORKSPACE = "pnpm-workspace.yaml";
 function inputProducers(root) {
   return mainSyncRecipe(root).producers;
@@ -17944,7 +17955,7 @@ function verifyCheckExecution(root, command, selection) {
 }
 
 // src/main-sync-check-production.ts
-import { readFileSync as readFileSync18 } from "node:fs";
+import { lstatSync as lstatSync8, readFileSync as readFileSync18 } from "node:fs";
 import { join as join20 } from "node:path";
 
 // src/main-sync-input-origin.ts
@@ -18330,15 +18341,133 @@ function selectedProducer(root, id, command, selection) {
   return first === "pnpm prebuild" && id !== "desktop-prisma";
 }
 function selectedRecoveryReserve(root, commands) {
-  const present = presentProducers(root);
+  const producers = inputProducers(root);
+  const present = new Set(presentProducers(root, producers));
   const eligible = /* @__PURE__ */ new Set();
-  if (present.length) for (const command of commands) {
+  if (present.size) for (const command of commands) {
     if (command.argv.join(" ") !== "pnpm typecheck:affected" && !(command.argv[0] === "pnpm" && command.argv[1] === "turbo" && command.argv[2] === "typecheck")) continue;
     const selection = commandSelection(root, command, 12e4);
-    for (const producer of present) if (selectedProducer(root, producer.id, command, selection)) eligible.add(producer.id);
+    for (const producer of producers) {
+      let selected;
+      try {
+        selected = selectedProducer(root, producer.id, command, selection);
+      } catch (error) {
+        if (present.has(producer)) throw error;
+        continue;
+      }
+      if (!selected) continue;
+      if (present.has(producer)) eligible.add(producer.id);
+      for (const path5 of producer.roots) {
+        if (!lstatSync8(join20(root, path5), { throwIfNoEntry: false })) {
+          process.stderr.write(`Warning: ${missingGeneratedInputMessage(command.argv.join(" "), path5, producer)}
+`);
+        }
+      }
+    }
   }
   const owners = [...eligible].sort().map((id) => recoveryOwnerSchema.parse(id));
   return { owners, timeoutMs: recoveryBudgetMs(owners) };
+}
+
+// src/main-sync-required-generated.ts
+var import_typescript6 = __toESM(require_typescript(), 1);
+import { lstatSync as lstatSync9, readFileSync as readFileSync19, realpathSync as realpathSync15 } from "node:fs";
+import { join as join21, posix as posix2 } from "node:path";
+var MAX_MODULES = 128;
+var MAX_SOURCE_BYTES = 256 * 1024;
+var MODULE_SUFFIXES = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
+var MODULE_PATH2 = /\.[cm]?[jt]sx?$/;
+var DIRECT_SCRIPT = /^(node --import tsx\/esm|node|tsx) (?:\.\/)?([\w./-]+\.[cm]?[jt]sx?)$/;
+function sourceText(root, path5) {
+  const target = join21(root, path5);
+  try {
+    const stat = lstatSync9(target);
+    if (stat.isFile() && stat.size <= MAX_SOURCE_BYTES && realpathSync15(target) === target) return readFileSync19(target, "utf8");
+  } catch {
+  }
+  return void 0;
+}
+function entryPoints(root, commands, committed) {
+  const text = committed.has("package.json") ? sourceText(root, "package.json") : void 0;
+  let scripts;
+  try {
+    scripts = text ? JSON.parse(text)?.scripts : void 0;
+  } catch {
+  }
+  return commands.flatMap(({ argv, cwd }) => {
+    if (cwd && cwd !== ".") return [];
+    const scriptName = argv[1] === "run" ? argv[2] : argv[1];
+    const script = argv[0] === "node" && argv[1] && !argv[1].startsWith("-") ? `node ${argv[1]}` : argv[0] === "pnpm" && scriptName && argv[1] !== "exec" && /^\w[\w:-]*$/.test(scriptName) ? scripts?.[scriptName] : void 0;
+    const match = typeof script === "string" ? DIRECT_SCRIPT.exec(script.trim()) : null;
+    if (!match || !committed.has(match[2])) return [];
+    return [{ entry: match[2], command: argv.join(" "), transpile: match[1] !== "node" }];
+  });
+}
+function runtimeImports(path5, text, transpile) {
+  const emitted = transpile ? import_typescript6.default.transpileModule(text, { fileName: path5, compilerOptions: {
+    target: import_typescript6.default.ScriptTarget.ESNext,
+    module: import_typescript6.default.ModuleKind.ESNext,
+    jsx: import_typescript6.default.JsxEmit.Preserve
+  } }).outputText : text;
+  const source = import_typescript6.default.createSourceFile(path5, emitted, import_typescript6.default.ScriptTarget.Latest);
+  return source.statements.flatMap((statement) => {
+    if (import_typescript6.default.isImportDeclaration(statement)) {
+      const clause = statement.importClause;
+      if (clause?.isTypeOnly) return [];
+      const bindings = clause?.namedBindings;
+      if (!clause?.name && bindings && import_typescript6.default.isNamedImports(bindings) && bindings.elements.length && bindings.elements.every((element) => element.isTypeOnly)) return [];
+    } else if (import_typescript6.default.isExportDeclaration(statement)) {
+      if (statement.isTypeOnly || statement.exportClause && import_typescript6.default.isNamedExports(statement.exportClause) && statement.exportClause.elements.length && statement.exportClause.elements.every((element) => element.isTypeOnly)) return [];
+    } else return [];
+    const specifier = statement.moduleSpecifier;
+    return specifier && import_typescript6.default.isStringLiteral(specifier) && /^\.\.?\//.test(specifier.text) ? [specifier.text] : [];
+  });
+}
+function moduleCandidates2(path5) {
+  if (MODULE_SUFFIXES.includes(posix2.extname(path5))) return [path5, .../\.[cm]?jsx?$/.test(path5) ? [path5.replace(/\.([cm]?)js(x?)$/, ".$1ts$2"), ...path5.endsWith(".js") ? [path5.slice(0, -3) + ".tsx"] : []] : []];
+  return [path5, ...MODULE_SUFFIXES.map((suffix) => path5 + suffix), ...MODULE_SUFFIXES.map((suffix) => `${path5}/index${suffix}`)];
+}
+function hasFile(root, path5) {
+  try {
+    return lstatSync9(join21(root, path5), { throwIfNoEntry: false })?.isFile() ?? false;
+  } catch (error) {
+    if (error.code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+function verifySelectedGeneratedInputs(root, commands) {
+  const producers = inputProducers(root);
+  if (!producers.length || !commands.some((command) => ["pnpm", "node"].includes(command.argv[0]))) return;
+  const committed = committedSet(root);
+  const entries2 = entryPoints(root, commands, committed);
+  const pending = entries2.slice(0, MAX_MODULES);
+  let incomplete = entries2.length >= MAX_MODULES;
+  const queued = new Set(pending.map((item) => `${item.transpile}:${item.entry}`));
+  for (const { entry: entry2, command, transpile } of pending) {
+    const text = sourceText(root, entry2);
+    if (text === void 0) continue;
+    for (const specifier of runtimeImports(entry2, text, transpile)) {
+      const target = posix2.normalize(posix2.join(posix2.dirname(entry2), specifier));
+      const candidates = moduleCandidates2(target);
+      const producer = producers.find((owner) => owner.roots.some((path5) => target === path5 || target.startsWith(path5 + "/") || candidates.includes(path5)));
+      if (producer && !candidates.some((path5) => hasFile(root, path5))) {
+        throw new MainSyncError(missingGeneratedInputMessage(command, target, producer), "NEEDS_CHANGE");
+      }
+      const next = candidates.find((path5) => MODULE_PATH2.test(path5) && committed.has(path5));
+      const key = `${transpile}:${next}`;
+      if (!next || queued.has(key)) continue;
+      if (pending.length >= MAX_MODULES) {
+        incomplete = true;
+        continue;
+      }
+      queued.add(key);
+      pending.push({ entry: next, command, transpile });
+    }
+  }
+  if (incomplete || pending.length === MAX_MODULES) {
+    process.stderr.write(`main-sync: Selected-check import inspection reached the ${MAX_MODULES}-module limit. Uninspected imports will be checked during validation.
+`);
+  }
 }
 
 // src/main-sync-checks.ts
@@ -18355,7 +18484,7 @@ function committedInputs(root) {
   const before = inspected.inventory;
   if (!before.producers.length) return { headSha: before.headSha, treeSha: before.treeSha, inputSha256: before.inputSha256 };
   const metadata = inspected.metadata;
-  const file = join21(metadata, MAIN_SYNC_FILE);
+  const file = join22(metadata, MAIN_SYNC_FILE);
   if (!existsSync12(file)) throw new MainSyncError("Canonical source input readiness is required before generated dependencies can be consumed", "NEEDS_CHANGE");
   const state = mainSyncStateSchema.parse(readPrivateJson(file));
   if (state.worktree !== root) throw new MainSyncError("Generated input origin belongs to another worktree", "NEEDS_CHANGE");
@@ -18363,6 +18492,10 @@ function committedInputs(root) {
   if (!proof) throw new MainSyncError("Canonical source input readiness proof is missing", "NEEDS_CHANGE");
   verifyOriginProof(root, metadata, before, proof);
   return { headSha: before.headSha, treeSha: before.treeSha, inputSha256: proof.inputSha256 };
+}
+function verifyInputReadiness(root, metadata, proof) {
+  const inventory = inspectInputInventory(root);
+  verifyOriginProof(root, metadata, { ...inventory, producers: presentProducers(root) }, proof);
 }
 function inspectInputInventory(root) {
   return inspectInventory(root, "standalone").inventory;
@@ -18393,7 +18526,7 @@ function classifyUntrackedPath(root, file, ignored, headSha, reportOutputs, arti
     return ignored ? null : { offender: { message: `Canonical generated dependency must remain ignored: ${file}` } };
   }
   if (ignored && reportOutputs.has(file)) {
-    const stat = lstatSync8(join21(root, file));
+    const stat = lstatSync10(join22(root, file));
     return !stat.isFile() || stat.isSymbolicLink() ? { offender: { message: `Retained report must be a regular owned output: ${file}` } } : null;
   }
   if (ignored && file === GENERATED_BIOME_PATH) return { read: () => {
@@ -18410,7 +18543,7 @@ var MAX_ORIGIN_LOG_BYTES = 1024 * 1024;
 function refuseInputPaths(root, paths) {
   paths.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
   const reason = (offender) => "input" in offender ? `Committed validation inputs differ from HEAD: ${offender.input}` : offender.message;
-  writePrivateSyncReport(join21(checkoutLocation(root).dir, BLOCKING_REPORT), JSON.stringify({ paths: paths.map(({ path: path5, offender }) => ({ path: path5, reason: reason(offender) })) }));
+  writePrivateSyncReport(join22(checkoutLocation(root).dir, BLOCKING_REPORT), JSON.stringify({ paths: paths.map(({ path: path5, offender }) => ({ path: path5, reason: reason(offender) })) }));
   const printable = (text) => text.replace(/[\x00-\x1f\x7f]/g, " ");
   const labeled = paths.map(({ path: path5, offender }) => "input" in offender ? { input: printable(offender.input) } : { message: printable(offender.message.includes(path5) ? offender.message : `${path5}: ${offender.message}`) });
   const full = offendersMessage(labeled);
@@ -18434,7 +18567,7 @@ function inspectInventory(root, completion) {
       blocking.set(invalid, { message: "Retained report requires a canonical directory parent: " + invalid });
       continue;
     }
-    if (!lstatSync8(join21(root, path5), { throwIfNoEntry: false })) continue;
+    if (!lstatSync10(join22(root, path5), { throwIfNoEntry: false })) continue;
     try {
       verifyEvidencePath(root, path5, "Retained report");
     } catch (error) {
@@ -18442,7 +18575,7 @@ function inspectInventory(root, completion) {
       blocking.set(path5, { message: `${path5}: ${error.message}` });
     }
   }
-  const generated = lstatSync8(join21(root, GENERATED_BIOME_PATH), { throwIfNoEntry: false });
+  const generated = lstatSync10(join22(root, GENERATED_BIOME_PATH), { throwIfNoEntry: false });
   if (generated && !generated.isFile()) {
     blocking.set(GENERATED_BIOME_PATH, { message: `Generated-input verification requires a bounded canonical regular file: ${GENERATED_BIOME_PATH}` });
   }
@@ -18500,7 +18633,13 @@ function verifyOriginProof(root, metadata, before, proof, changed = /* @__PURE__
   }
   const files = before.producers.flatMap((producer) => changed.has(producer.id) ? proof.files.filter((file) => producer.roots.some((path5) => file.path === path5 || file.path.startsWith(`${path5}/`))) : producerFiles(root, producer, new Set(proof.files.map((file) => file.path))));
   if (!sameOriginFiles(files, proof.files) || originIdentity(before.inputSha256, files, proof.packages) !== proof.inputSha256 || JSON.stringify(before.producers.map((producer) => producer.id)) !== JSON.stringify(proof.producers.map((producer) => producer.id))) {
-    throw new MainSyncError("Generated dependency bytes or complete output set changed; SAME source input readiness required", "NEEDS_CHANGE");
+    const actualByPath = new Map(files.map((file) => [file.path, file]));
+    const changedFile = proof.files.find((expected) => {
+      const actual = actualByPath.get(expected.path);
+      return !actual || actual.sha256 !== expected.sha256 || actual.mode !== expected.mode || actual.bytes !== expected.bytes;
+    });
+    const path5 = changedFile ? `: ${changedFile.path}` : "";
+    throw new MainSyncError(`Generated dependency bytes or complete output set changed${path5}. Preserve the output and capture inputs again with main-sync-inputs`, "NEEDS_CHANGE");
   }
   if (new Set(proof.packages.map((owner) => owner.path)).size !== proof.packages.length || proof.packages.some((owner) => !proof.producers.some((producer) => producer.ownerPath === owner.path))) {
     throw new MainSyncError("Duplicate, conflicting or unreferenced canonical package owner", "NEEDS_CHANGE");
@@ -18518,12 +18657,12 @@ function verifyOriginProof(root, metadata, before, proof, changed = /* @__PURE__
       throw new MainSyncError("Pure owner cannot borrow an installed package reference", "NEEDS_CHANGE");
     }
     const canonicalName = /^vibe-input-origin-[a-f0-9-]{36}\.json$/.test(producer.log);
-    const log = join21(metadata, producer.log);
-    const stat = canonicalName ? lstatSync8(log, { throwIfNoEntry: false }) : void 0;
+    const log = join22(metadata, producer.log);
+    const stat = canonicalName ? lstatSync10(log, { throwIfNoEntry: false }) : void 0;
     if (stat?.isFile() && stat.size > MAX_ORIGIN_LOG_BYTES) {
       throw new MainSyncError(`Generated-origin execution log size ${stat.size} bytes exceeds the limit of ${MAX_ORIGIN_LOG_BYTES} bytes`, "NEEDS_CHANGE");
     }
-    if (!stat?.isFile() || stat.isSymbolicLink() || digest(readFileSync19(log)) !== producer.logSha256) {
+    if (!stat?.isFile() || stat.isSymbolicLink() || digest(readFileSync20(log)) !== producer.logSha256) {
       throw new MainSyncError("Actual generated-origin execution evidence changed", "NEEDS_CHANGE");
     }
   }
@@ -18532,16 +18671,16 @@ function trackedInputs(root) {
   const identity = committedIdentity(root);
   if (git(root, ["write-tree"]) !== identity.treeSha) throw new MainSyncError("Committed validation inputs differ from HEAD: staged source", "NEEDS_CHANGE");
   const hash = createHash8("sha256");
-  const entries = readGitInventory(root, ["ls-tree", "-r", "-z", "HEAD"]);
-  for (const entry of entries.split("\0").filter(Boolean)) {
-    const tab = entry.indexOf("	");
-    const [mode, kind, object] = entry.slice(0, tab).split(" ");
-    const file = entry.slice(tab + 1);
-    const target = join21(root, file);
+  const entries2 = readGitInventory(root, ["ls-tree", "-r", "-z", "HEAD"]);
+  for (const entry2 of entries2.split("\0").filter(Boolean)) {
+    const tab = entry2.indexOf("	");
+    const [mode, kind, object] = entry2.slice(0, tab).split(" ");
+    const file = entry2.slice(tab + 1);
+    const target = join22(root, file);
     if (kind !== "blob" || !existsSync12(target)) throw new MainSyncError(`Committed validation inputs differ from HEAD: ${file}`, "NEEDS_CHANGE");
-    const stat = lstatSync8(target);
+    const stat = lstatSync10(target);
     if (stat.size > MAX_INPUT_BYTES) throw new MainSyncError(`Validation input exceeds the bounded file limit: ${file}`);
-    const content = mode === "120000" && stat.isSymbolicLink() ? Buffer.from(readlinkSync(target)) : stat.isFile() ? readFileSync19(target) : void 0;
+    const content = mode === "120000" && stat.isSymbolicLink() ? Buffer.from(readlinkSync(target)) : stat.isFile() ? readFileSync20(target) : void 0;
     const actual = content && createHash8("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
     const executable = Boolean(stat.mode & 73);
     if (!content || actual !== object || mode !== "120000" && executable !== (mode === "100755")) {
@@ -18555,7 +18694,7 @@ function checkRecipe(value, receipt) {
   const root = value.place.root;
   const files = git(root, ["diff", "--name-only", "--no-renames", receipt.mainSha, "HEAD"]).split("\n").filter(Boolean);
   const prototype = isOwnedPrototypeSession(value.place.session, value.place.branch);
-  const paths = files.filter((file) => SOURCE_PATH.test(file) && existsSync12(join21(root, file)));
+  const paths = files.filter((file) => SOURCE_PATH.test(file) && existsSync12(join22(root, file)));
   const commands = [];
   const e2eLimitations = [];
   const purpose = value.purpose === "build" ? "build" : prototype ? "prototype" : "handoff";
@@ -18568,14 +18707,11 @@ function checkRecipe(value, receipt) {
     }
   };
   steps.forEach(expand);
-  if (value.purpose === "build") {
-    verifyReportRecipe(commands);
-    const bound2 = bindCheckBudgets(commands);
-    return { commands: bound2, e2eLimitations, recovery: selectedRecoveryReserve(root, bound2) };
-  }
-  final.forEach(expand);
+  if (value.purpose !== "build") final.forEach(expand);
   verifyReportRecipe(commands);
+  verifySelectedGeneratedInputs(root, commands);
   const bound = bindCheckBudgets(commands);
+  if (value.purpose === "build") return { commands: bound, e2eLimitations, recovery: selectedRecoveryReserve(root, bound) };
   return {
     commands: bound,
     e2eLimitations,
@@ -18613,7 +18749,7 @@ function executeChecks(value, receipt, preparedRecipe) {
         });
         spent[index] += performance2.now() - start;
         const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
-        const prefix = join21(value.place.dir, `vibe-main-sync-${receipt.transactionId}-${attempt}-${index}`);
+        const prefix = join22(value.place.dir, `vibe-main-sync-${receipt.transactionId}-${attempt}-${index}`);
         const log = `${prefix}.log`;
         writeFileSync8(log, output, { mode: 384 });
         let evidence = { exitCode: 0, log, sha256: digest(output) };
@@ -18687,7 +18823,7 @@ function assertIdentity(root, expected) {
   }
 }
 function recordFailedCheck(value, command, comparison) {
-  const state = mainSyncStateSchema.parse(readPrivateJson(join21(value.place.dir, MAIN_SYNC_FILE)));
+  const state = mainSyncStateSchema.parse(readPrivateJson(join22(value.place.dir, MAIN_SYNC_FILE)));
   const failedChecks = [{
     argv: command.argv,
     ...command.bindings ? { bindings: command.bindings } : {},
@@ -18719,9 +18855,92 @@ function biomeCheckCommands(paths) {
 
 // src/main-sync-exact-tree.ts
 import { spawnSync as spawnSync9 } from "node:child_process";
-import { lstatSync as lstatSync9 } from "node:fs";
+import { lstatSync as lstatSync12 } from "node:fs";
 import { hostname } from "node:os";
-import { join as join22 } from "node:path";
+import { join as join24 } from "node:path";
+
+// src/main-sync-proof-restoration.ts
+import { closeSync as closeSync2, constants as constants2, lstatSync as lstatSync11, openSync as openSync2, writeFileSync as writeFileSync9 } from "node:fs";
+import { join as join23 } from "node:path";
+var MAX_RESTORE_BYTES = 1024 * 1024;
+var quoted = String.raw`"(?:[^"\\\r\n]|\\.)*"`;
+var entry = String.raw`${quoted}: (?:[$\w]+|\(\) => import\(${quoted}\))`;
+var table = String.raw`\{(?:${entry}(?:, ${entry})*,? *)?\}`;
+var entries = new RegExp(String.raw`(${quoted}): (?:([$\w]+)|\(\) => import\((${quoted})\))`, "g");
+function referenceShape(bytes, output) {
+  const source = bytes.toString("utf8");
+  if (!Buffer.from(source).equals(bytes)) return;
+  const aliases = /* @__PURE__ */ new Map();
+  const used = /* @__PURE__ */ new Set();
+  const maps = [];
+  const eager = /^import (\* as|\{ \w+ as) ([$\w]+)( \})? from ("(?:[^"\\]|\\.)*");?\r?\n/gm;
+  const call = output.call.replace(/[.$]/g, "\\$&");
+  const capture = Array.from({ length: output.tables }, () => `(${table})`).join(", ");
+  const invocation = new RegExp(String.raw`^([ \t]*(?:export const [$\w]+ = await |[$\w]+: )${call}\(${quoted}(?:, ${quoted})*, )${capture}(\)[,;]\r?)$`);
+  try {
+    let frame = source.replace(eager, (line, kind, alias, brace, module17) => {
+      if (!output.importPrefix || !alias.startsWith(output.importPrefix)) return line;
+      if (aliases.has(alias) || Boolean(brace) !== kind.startsWith("{")) throw new Error("Invalid generated import");
+      aliases.set(alias, `${kind} from ${module17}`);
+      return "";
+    });
+    frame = frame.split("\n").map((line) => {
+      const match = invocation.exec(line);
+      if (!match) return line;
+      for (const body of match.slice(2, -1)) {
+        const map = /* @__PURE__ */ new Map();
+        for (const [, key, alias, module17] of body.matchAll(entries)) {
+          const name = JSON.parse(key);
+          const reference = alias ? aliases.get(alias) : `import(${module17})`;
+          if (!reference || map.has(name) || alias && used.has(alias)) throw new Error("Invalid generated reference table");
+          if (alias) used.add(alias);
+          map.set(name, reference);
+        }
+        maps.push(map);
+      }
+      return match[1] + Array(output.tables).fill("{}").join(", ") + match.at(-1);
+    }).join("\n");
+    if (maps.length && used.size === aliases.size && (!output.importPrefix || !frame.includes(output.importPrefix))) return { frame, maps };
+  } catch {
+  }
+}
+function sameReferences(original, current, output) {
+  const before = referenceShape(original, output);
+  const after = referenceShape(current, output);
+  return Boolean(before && after && before.frame === after.frame && before.maps.length === after.maps.length && before.maps.every((map, index) => {
+    const actual = after.maps[index];
+    return actual.size === map.size && [...map].every(([key, target]) => actual.get(key) === target);
+  }));
+}
+function readOutput(root, output) {
+  const stat = lstatSync11(join23(root, output.path), { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size > MAX_RESTORE_BYTES) return;
+  return { bytes: readRegularValidationInput(root, output.path), mode: stat.mode };
+}
+function captureCheckRestoration(root, producers, command, selection) {
+  const snapshots = producers.flatMap((producer) => {
+    if (producer.strategy !== "full-write" || !producer.restoreAfterCheck?.length || !selectedProducer(root, producer.id, command, selection)) return [];
+    return producer.restoreAfterCheck.flatMap((output) => {
+      if (!canonicalRelativeSchema.safeParse(output.path).success || !producer.roots.some((path5) => output.path.startsWith(path5 + "/"))) return [];
+      const original = readOutput(root, output);
+      return original ? [{ output, original }] : [];
+    });
+  });
+  return () => {
+    for (const { output, original } of snapshots) {
+      const current = readOutput(root, output);
+      if (!current || current.mode !== original.mode || current.bytes.equals(original.bytes) || !sameReferences(original.bytes, current.bytes, output)) continue;
+      const fd = openSync2(join23(root, output.path), constants2.O_WRONLY | constants2.O_TRUNC | constants2.O_NOFOLLOW);
+      try {
+        writeFileSync9(fd, original.bytes);
+      } finally {
+        closeSync2(fd);
+      }
+    }
+  };
+}
+
+// src/main-sync-exact-tree.ts
 var REPORT_PREFIX = "EXACT-TREE-REPORT";
 var LOG_LIMIT = 16 * 1024 * 1024;
 var leadProviderSchema = external_exports.discriminatedUnion("state", [
@@ -18738,7 +18957,7 @@ var requestSchema2 = external_exports.object({
   recipeReserves: storedValidationRecipeSchema.pick({ recovery: true, comparison: true }).strict().optional()
 }).strict();
 function exactTreeRequest(gitDir, witness, { cloud = false } = {}) {
-  const state = mainSyncStateSchema.parse(readPrivateJson(join22(gitDir, MAIN_SYNC_FILE)));
+  const state = mainSyncStateSchema.parse(readPrivateJson(join24(gitDir, MAIN_SYNC_FILE)));
   requirePortableOrigin(state.inputs);
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   if (!receipt?.recipe) throw new MainSyncError("The main-sync receipt holds no stored recipe; run main-sync-inputs first", "NEEDS_CHANGE");
@@ -18802,8 +19021,10 @@ function exactTreeReport(raw, {
   const commands = request.commands.map((command, index) => {
     const selection = checkSelection(dir, command, request.mainSha, MAX_CHECK_MS, select, changed);
     verify(dir, command, selection);
+    const restore = captureCheckRestoration(dir, inputs.producers ?? [], command, selection);
     const { exitCode, logText } = run(command, checkCwd(dir, command), checkEnvironment(env, command));
     assertCleanProof(git5, dir);
+    restore();
     assertProofInputs((measure ?? proofInputs)(dir), witness, refreshed);
     return { ...command, exitCode, log: `remote-${index}.log`, sha256: digest(logText), logText };
   });
@@ -18840,7 +19061,7 @@ function refreshProofInputs(dir, git5, witness) {
     try {
       verifyReportProducerInputs(dir, dir, ReportExecutionOwner.Producer, producer.inputs);
       for (const file of producerFiles(dir, producer)) {
-        if (lstatSync9(join22(dir, file.path)).nlink !== 1) throw new MainSyncError(`Generated output has hard links: ${file.path}`);
+        if (lstatSync12(join24(dir, file.path)).nlink !== 1) throw new MainSyncError(`Generated output has hard links: ${file.path}`);
       }
       refreshInputProducer(dir, producer, witness.headSha);
     } catch (error) {
@@ -18859,7 +19080,7 @@ function proofInputs(root, before = inspectInputInventory(root)) {
     const owner = producerPackage(root, producer);
     return owner && producer.package ? [packPackageOwner(root, owner, producer.package.name, producerOwnerInputs(root, producer))] : [];
   });
-  const missingRefreshable = inputProducers(root).filter(isProofRefreshable).flatMap((producer) => producer.roots.filter((path5) => !lstatSync9(join22(root, path5), { throwIfNoEntry: false })).map((path5) => `${producer.id} (${path5})`));
+  const missingRefreshable = inputProducers(root).filter(isProofRefreshable).flatMap((producer) => producer.roots.filter((path5) => !lstatSync12(join24(root, path5), { throwIfNoEntry: false })).map((path5) => `${producer.id} (${path5})`));
   return {
     headSha: before.headSha,
     treeSha: before.treeSha,
@@ -18980,18 +19201,18 @@ function filteredFiles(filter, changedFiles) {
   return changedFiles.filter((changed) => !tests.some((test) => test(changed)));
 }
 function runCommands(jobs) {
-  const commands = Object.values(jobs).flatMap((entry) => (entry.steps ?? []).map((item) => item.run)).filter((run) => typeof run === "string" && run.trim() !== "").map((run) => run.trim());
+  const commands = Object.values(jobs).flatMap((entry2) => (entry2.steps ?? []).map((item) => item.run)).filter((run) => typeof run === "string" && run.trim() !== "").map((run) => run.trim());
   return [...new Set(commands)];
 }
 function jobChecks(jobs, workflowDirectory) {
-  return Object.entries(jobs).filter(([, entry]) => !certainlyOffOnPassingPullRequest(entry)).flatMap(([name, entry]) => {
-    const jobDirectory = entry.defaults?.run?.["working-directory"] ?? workflowDirectory;
-    const commands = (entry.steps ?? []).filter((item) => !stepCertainlyOff(item)).flatMap((item) => {
+  return Object.entries(jobs).filter(([, entry2]) => !certainlyOffOnPassingPullRequest(entry2)).flatMap(([name, entry2]) => {
+    const jobDirectory = entry2.defaults?.run?.["working-directory"] ?? workflowDirectory;
+    const commands = (entry2.steps ?? []).filter((item) => !stepCertainlyOff(item)).flatMap((item) => {
       if (typeof item.run !== "string" || item.run.trim() === "") return [];
       const directory = item["working-directory"] ?? jobDirectory;
       return [{ job: name, command: typeof directory === "string" && directory.trim() !== "" && directory.trim() !== "." ? `cd ${directory.trim()} && ${item.run.trim()}` : item.run.trim() }];
     });
-    const checkingAction = (entry.steps ?? []).some((item) => !stepCertainlyOff(item) && typeof item.uses === "string" && !SETUP_ACTION.test(item.uses));
+    const checkingAction = (entry2.steps ?? []).some((item) => !stepCertainlyOff(item) && typeof item.uses === "string" && !SETUP_ACTION.test(item.uses));
     return commands.length > 0 && !checkingAction ? commands : [...commands, { job: name, command: null }];
   });
 }
@@ -19022,14 +19243,14 @@ async function readMainSyncInput(worktree, stream = process.stdin) {
     stream,
     "Main-sync operation context on stdin is missing; relaunch the prepare action through the owned vibe worker record turn so it pipes the granted context; do not run a plain git merge"
   ));
-  if (realpathSync15(input.context.worktree) !== realpathSync15(worktree)) throw new MainSyncError("CLI worktree and owned operation context differ");
+  if (realpathSync16(input.context.worktree) !== realpathSync16(worktree)) throw new MainSyncError("CLI worktree and owned operation context differ");
   return input;
 }
 function readFleetMainSyncReport(file) {
-  const stat = lstatSync10(file, { throwIfNoEntry: false });
+  const stat = lstatSync13(file, { throwIfNoEntry: false });
   if (!stat?.isFile()) throw new MainSyncError("The remote check report must be a regular file");
   if (stat.size > REMOTE_REPORT_MAX_BYTES) throw new MainSyncError("The remote check report is larger than its limit");
-  const lines = readFileSync20(file, "utf8").split("\n").filter((line) => line.startsWith(REPORT_PREFIX + " "));
+  const lines = readFileSync21(file, "utf8").split("\n").filter((line) => line.startsWith(REPORT_PREFIX + " "));
   if (lines.length !== 1) throw new MainSyncError("The fleet check returned no unique exact-tree report", "NEEDS_CHANGE");
   return mainSyncRemoteInputSchema.shape.report.parse(JSON.parse(lines[0].slice(REPORT_PREFIX.length + 1)));
 }
@@ -19039,7 +19260,7 @@ function fleetRouteFor(worktree, options, branch) {
   const local = active2.filter(({ writer }) => {
     if (!writer?.worktree || writer.where === "remote") return false;
     try {
-      return realpathSync15(writer.worktree) === worktree;
+      return realpathSync16(writer.worktree) === worktree;
     } catch {
       return false;
     }
@@ -19104,10 +19325,10 @@ function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
     leadProvider: portableLeadProvider(sessionBinding(value.place.root))
   });
   const fleet = fileURLToPath5(new URL("../../../fleet-orchestrator/scripts/fleet.sh", import.meta.url));
-  const temporary = mkdtempSync3(join23(tmpdir3(), "vibe-main-sync-remote-"));
+  const temporary = mkdtempSync3(join25(tmpdir3(), "vibe-main-sync-remote-"));
   try {
-    const report = join23(temporary, "report");
-    const fd = openSync2(report, "wx", 384);
+    const report = join25(temporary, "report");
+    const fd = openSync3(report, "wx", 384);
     try {
       const tier = fleetSlotFor({ worktree: value.place.root, commands: recipe.commands.map((command) => command.argv) });
       const execution = spawnSync10(
@@ -19132,7 +19353,7 @@ function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
         throw new MainSyncError(`Fleet main-sync validation did not finish (${execution.error?.message ?? execution.status})`, "NEEDS_CHANGE");
       }
     } finally {
-      closeSync2(fd);
+      closeSync3(fd);
     }
     return recordRemoteMainSync({ ...input, report: readFleetMainSyncReport(report) });
   } finally {
@@ -19149,13 +19370,14 @@ function prepareMainSyncInputs(raw, capture, fleet = {}) {
 }
 function prepareMainSyncInputState(raw, value, capture) {
   const identity = inspectInputInventory(value.place.root);
-  const file = join23(value.place.dir, MAIN_SYNC_FILE);
+  const file = join25(value.place.dir, MAIN_SYNC_FILE);
   const prior = existsSync13(file) ? mainSyncStateSchema.parse(readPrivateJson(file)) : void 0;
   if (prior && (prior.worktree !== value.place.root || prior.branch !== value.place.branch || prior.operator.id !== value.place.session.operator.id || prior.operator.email !== value.place.session.operator.email || prior.originalBase !== value.place.session.baseCommit)) throw new MainSyncError("Input readiness belongs to another owned session");
   const previous = prior?.phase === "input-readiness" ? prior.previous : prior;
   if (previous && (!value.context.mainSyncTransactionId || previous.transactionId !== value.context.mainSyncTransactionId)) {
     throw new MainSyncError("Input readiness requires the current captured transaction", "NEEDS_CHANGE");
   }
+  const selection = previous && previous.purpose === value.purpose && isAncestor(value.place.root, previous.mainSha) ? checkRecipe(value, previous) : void 0;
   const inputs = reusableInputOrigin(value, identity, prior?.inputs) ?? prepareInputOrigins(value, identity, identity.producers, capture);
   const state = {
     version: 1,
@@ -19169,17 +19391,16 @@ function prepareMainSyncInputState(raw, value, capture) {
     inputs,
     ...previous ? { previous } : {}
   };
-  syncContext(raw, "inputs");
-  saveSyncReceipt(value.place.dir, state);
   let witness;
-  if (previous && previous.purpose === value.purpose && isAncestor(value.place.root, previous.mainSha)) {
-    const identity2 = committedInputs(value.place.root);
-    const selection = checkRecipe(value, previous);
-    const recipe = storedRecipe(identity2, selection);
+  if (previous && selection) {
+    const source = { headSha: inputs.headSha, treeSha: inputs.treeSha, inputSha256: inputs.inputSha256 };
+    const recipe = storedRecipe(source, selection);
     state.previous = { ...previous, inputs, recipe };
-    saveSyncReceipt(value.place.dir, state);
-    witness = { operation: "main-sync-validate", transactionId: previous.transactionId, ...identity2, recipeSha256: recipe.recipeSha256 };
+    witness = { operation: "main-sync-validate", transactionId: previous.transactionId, ...source, recipeSha256: recipe.recipeSha256 };
   }
+  syncContext(raw, "inputs");
+  verifyInputReadiness(value.place.root, value.place.dir, inputs);
+  saveSyncReceipt(value.place.dir, state);
   return {
     status: "DONE",
     phase: state.phase,
@@ -19251,6 +19472,7 @@ function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
   if (identity.headSha !== witness.headSha || identity.treeSha !== witness.treeSha || identity.inputSha256 !== witness.inputSha256) {
     throw new MainSyncError("Claude main-sync witness no longer matches local inputs", "NEEDS_CHANGE");
   }
+  verifySelectedGeneratedInputs(root, stored.commands);
   const request = {
     provider: "claude",
     worktree: root,
@@ -19261,10 +19483,10 @@ function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
     mainSync: { witness, tool: options.tool },
     resultArtifact: { path: "vibe-main-sync-report.json", branch: options.resultBranch }
   };
-  const temporary = mkdtempSync3(join23(tmpdir3(), "vibe-main-sync-cloud-"));
+  const temporary = mkdtempSync3(join25(tmpdir3(), "vibe-main-sync-cloud-"));
   try {
-    const file = join23(temporary, "request.json");
-    writeFileSync9(file, JSON.stringify(request), { mode: 384, flag: "wx" });
+    const file = join25(temporary, "request.json");
+    writeFileSync10(file, JSON.stringify(request), { mode: 384, flag: "wx" });
     const worker = fileURLToPath5(new URL("../../../../lib/vibe/scripts/cloud-worker.mjs", import.meta.url));
     const execution = execute(process.execPath, [worker, "validate", "--request", file], {
       cwd: root,
@@ -19298,7 +19520,7 @@ function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
 function prepareMainSync(raw) {
   const value = syncContext(raw, "prepare");
   const root = value.place.root;
-  const previousFile = join23(value.place.dir, MAIN_SYNC_FILE);
+  const previousFile = join25(value.place.dir, MAIN_SYNC_FILE);
   const state = existsSync13(previousFile) ? mainSyncStateSchema.parse(readPrivateJson(previousFile)) : void 0;
   const previous = state?.phase === "input-readiness" ? state.previous : state;
   let scanned = false;
@@ -19369,7 +19591,7 @@ function prepareMainSync(raw) {
       throw new MainSyncError(`Ordinary main merge needs the SAME writer's conflict/source correction${conflicts ? `: ${conflicts}` : ""}; ROOT alone commits`, "NEEDS_CHANGE");
     }
   }
-  const requiresCommit = existsSync13(join23(value.place.dir, "MERGE_HEAD"));
+  const requiresCommit = existsSync13(join25(value.place.dir, "MERGE_HEAD"));
   return {
     status: requiresCommit ? "NEEDS_COMMIT" : "DONE",
     transactionId: receipt.transactionId,
@@ -19461,8 +19683,8 @@ function recordRemoteMainSync(raw, transport = "fleet") {
   }
   syncContext(input, "validate");
   const commands = remote.commands.map(({ logText, ...command }, index) => {
-    const log = join23(value.place.dir, `vibe-main-sync-${receipt.transactionId}-remote-${index}.log`);
-    writeFileSync9(log, logText, { mode: 384 });
+    const log = join25(value.place.dir, `vibe-main-sync-${receipt.transactionId}-remote-${index}.log`);
+    writeFileSync10(log, logText, { mode: 384 });
     return { ...command, log, remote: { host: transport === "claude-cloud" ? transport : report.host, commit: remote.headSha, logSha256: command.sha256 } };
   });
   const validation = {
@@ -19572,7 +19794,7 @@ function previewOwner(operator) {
 }
 function remotePreviewEvidence(worktree) {
   const place = ownedSyncCheckout(worktree);
-  const state = mainSyncStateSchema.parse(readPrivateJson(join23(place.dir, MAIN_SYNC_FILE)));
+  const state = mainSyncStateSchema.parse(readPrivateJson(join25(place.dir, MAIN_SYNC_FILE)));
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   const identity = committedInputs(place.root);
   if (!receipt || receipt.purpose !== "build" || receipt.worktree !== place.root || receipt.branch !== place.branch || receipt.originalBase !== place.session.baseCommit || previewOwner(receipt.operator) !== previewOwner(place.session.operator) || !validationMatches({ place, purpose: "build" }, receipt, identity)) {
@@ -19667,13 +19889,13 @@ function admitMainSyncShare(raw) {
 }
 function readMainSyncProvenance(worktree) {
   const place = ownedSyncCheckout(worktree, { allowStaleBranch: true });
-  const file = join23(place.dir, MAIN_SYNC_FILE);
+  const file = join25(place.dir, MAIN_SYNC_FILE);
   if (!existsSync13(file)) return void 0;
   const state = mainSyncStateSchema.parse(readPrivateJson(file));
   const value = state.phase === "input-readiness" ? state.previous : state;
   if (!value) return void 0;
   if (value.worktree !== place.root || value.branch !== place.branch || value.originalBase !== place.session.baseCommit || value.operator.id !== place.session.operator.id || value.operator.email !== place.session.operator.email) return void 0;
-  const merge = join23(place.dir, "MERGE_HEAD");
+  const merge = join25(place.dir, "MERGE_HEAD");
   const pendingMerge = existsSync13(merge) && git(place.root, ["rev-parse", "MERGE_HEAD"]) === value.mainSha;
   if (!pendingMerge && !isAncestor(place.root, value.mainSha)) return void 0;
   return {
@@ -19709,12 +19931,12 @@ function validationMatches(value, receipt, identity) {
   }
   for (const [index, command] of proof.commands.entries()) {
     const prefix = `vibe-main-sync-${receipt.transactionId}-`;
-    const permitted = command.remote ? [join23(value.place.dir, `${prefix}remote-${index}.log`)] : [`${prefix}${index}.log`, ...[0, 1].flatMap((attempt) => ["", "-rerun", "-main"].map((suffix) => `${prefix}${attempt}-${index}${suffix}.log`)), `${prefix}main-bootstrap.log`].map((name) => join23(value.place.dir, name));
+    const permitted = command.remote ? [join25(value.place.dir, `${prefix}remote-${index}.log`)] : [`${prefix}${index}.log`, ...[0, 1].flatMap((attempt) => ["", "-rerun", "-main"].map((suffix) => `${prefix}${attempt}-${index}${suffix}.log`)), `${prefix}main-bootstrap.log`].map((name) => join25(value.place.dir, name));
     const evidence = [{ log: command.log, sha256: command.sha256 }, ...command.comparison ? comparisonLogs(command.comparison) : []];
     for (const { log: file, sha256: sha2562 } of evidence) {
       if (!permitted.includes(file)) throw new MainSyncError("Actual command evidence path changed", "NEEDS_CHANGE");
-      const stat = lstatSync10(file, { throwIfNoEntry: false });
-      if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024 * 1024 || digest(readFileSync20(file)) !== sha2562) throw new MainSyncError("Actual command evidence changed; validation is required", "NEEDS_CHANGE");
+      const stat = lstatSync13(file, { throwIfNoEntry: false });
+      if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024 * 1024 || digest(readFileSync21(file)) !== sha2562) throw new MainSyncError("Actual command evidence changed; validation is required", "NEEDS_CHANGE");
     }
     if (command.comparison && !mainComparisonMatches(command.comparison)) return false;
     if (command.comparison && command.comparison.mainSha !== receipt.mainSha) throw new MainSyncError("Main comparison names another main", "NEEDS_CHANGE");
@@ -19788,7 +20010,7 @@ function alreadyPublished(session, head) {
   return session.vercel?.lastDeployedCommit === head && Boolean(session.vercel.verifiedAt && session.vercel.verifiedRequestId) && (!session.lastRequestId || session.lastRequestId === session.vercel.verifiedRequestId);
 }
 function featureTestHistory(root, originalBase, startingHead, previous) {
-  const entries = new Map((previous?.featureTestHistory ?? []).map((entry) => [`${entry.commit}:${entry.path}`, entry]));
+  const entries2 = new Map((previous?.featureTestHistory ?? []).map((entry2) => [`${entry2.commit}:${entry2.path}`, entry2]));
   const knownImports = new Set(previous?.importedCommits ?? []);
   const commits = git(root, ["rev-list", "--first-parent", `${originalBase}..${startingHead}`]).split("\n").filter(Boolean);
   const repositoryTests = mainSyncRecipe(root).testHistory;
@@ -19801,10 +20023,10 @@ function featureTestHistory(root, originalBase, startingHead, previous) {
       if (!isTestPath(path5)) continue;
       const result = git(root, ["ls-tree", commit, "--", path5]);
       if (parents.slice(1).some((parent) => git(root, ["ls-tree", parent, "--", path5]) === result)) continue;
-      entries.set(`${commit}:${path5}`, { commit, path: path5 });
+      entries2.set(`${commit}:${path5}`, { commit, path: path5 });
     }
   }
-  return [...entries.values()].sort((left, right) => left.commit.localeCompare(right.commit) || left.path.localeCompare(right.path));
+  return [...entries2.values()].sort((left, right) => left.commit.localeCompare(right.commit) || left.path.localeCompare(right.path));
 }
 function comparedChecks(commands) {
   const mainPreexistingFailures = [];

@@ -4,6 +4,23 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.228
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.228 has the same instruction word count as v1.1.227. The count excludes the generated edition.
+
+#### Fixed
+
+- Recheck generated inputs before saving the receipt. Preserve the outputs and previous receipt when the generated set changes, and direct validation to capture inputs again.
+- Identify missing generated runtime imports from selected direct Node and tsx checks before producer work or cloud validation.
+- Warn when a planned Turbo typecheck can generate a missing declared output, naming its producer and command without assuming a cache miss.
+- Restore the captured bytes after an owning typecheck regenerates an equivalent output. Continue to refuse changed references and other input drift.
+
+### vibe-closedloop-provider v1.0.38
+
+#### Fixed
+
+- Restore Fumadocs browser and server entry files when a web typecheck changes only their generated reference order. Keep missing files and changed reference mappings as refusals.
+
 ### vibe v1.1.227
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.227 is about 53 words shorter than v1.1.226. The count excludes the generated edition. The provider guidance is about 12 words shorter.

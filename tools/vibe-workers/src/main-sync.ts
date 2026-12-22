@@ -20,7 +20,8 @@ import { verifyExternalCi } from "./main-sync-ci.js";
 import { desktopE2ePostMergeCoverage, isDesktopE2eLimitation } from "./main-sync-lanes.js";
 import { mainSyncRecipe, uncheckedReason } from "./main-sync-recipe.js";
 import { isPublisherContext } from "./record-context.js";
-import { committedInputs, executeChecks, checkRecipe, inspectInputInventory, trackedInputs } from "./main-sync-checks.js";
+import { committedInputs, executeChecks, checkRecipe, inspectInputInventory, trackedInputs, verifyInputReadiness } from "./main-sync-checks.js";
+import { verifySelectedGeneratedInputs } from "./main-sync-required-generated.js";
 import { prepareInputOrigins, reusableInputOrigin, type PristineRequest } from "./main-sync-input-origin.js";
 export { pristineInputReport } from "./main-sync-input-origin.js";
 import { storedRecipe, verifyRecipeWitness, recipeIdentity, validationEnvelopeMs } from "./main-sync-validation-recipe.js";
@@ -164,22 +165,23 @@ function prepareMainSyncInputState(raw: unknown, value: ReturnType<typeof syncCo
   if (previous && (!value.context.mainSyncTransactionId || previous.transactionId !== value.context.mainSyncTransactionId)) {
     throw new MainSyncError("Input readiness requires the current captured transaction", "NEEDS_CHANGE");
   }
+  const selection = previous && previous.purpose === value.purpose && isAncestor(value.place.root, previous.mainSha)
+    ? checkRecipe(value, previous) : undefined;
   const inputs = reusableInputOrigin(value, identity, prior?.inputs) ?? prepareInputOrigins(value, identity, identity.producers, capture);
   const state = { version: 1 as const, phase: "input-readiness" as const,
     transactionId: previous?.transactionId ?? prior?.transactionId ?? randomUUID(), worktree: value.place.root,
     branch: value.place.branch, operator: { id: value.place.session.operator.id, email: value.place.session.operator.email },
     originalBase: value.place.session.baseCommit, purpose: value.purpose, inputs, ...(previous ? { previous } : {}) };
-  syncContext(raw, "inputs");
-  saveSyncReceipt(value.place.dir, state);
   let witness: ValidationWitness | undefined;
-  if (previous && previous.purpose === value.purpose && isAncestor(value.place.root, previous.mainSha)) {
-    const identity = committedInputs(value.place.root);
-    const selection = checkRecipe(value, previous);
-    const recipe = storedRecipe(identity, selection);
+  if (previous && selection) {
+    const source = { headSha: inputs.headSha, treeSha: inputs.treeSha, inputSha256: inputs.inputSha256 };
+    const recipe = storedRecipe(source, selection);
     state.previous = { ...previous, inputs, recipe };
-    saveSyncReceipt(value.place.dir, state);
-    witness = { operation: "main-sync-validate", transactionId: previous.transactionId, ...identity, recipeSha256: recipe.recipeSha256 };
+    witness = { operation: "main-sync-validate", transactionId: previous.transactionId, ...source, recipeSha256: recipe.recipeSha256 };
   }
+  syncContext(raw, "inputs");
+  verifyInputReadiness(value.place.root, value.place.dir, inputs);
+  saveSyncReceipt(value.place.dir, state);
   return { status: "DONE", phase: state.phase, transactionId: state.transactionId,
     headSha: identity.headSha, treeSha: identity.treeSha, inputSha256: inputs.inputSha256, generatedFiles: inputs.files.length,
     ...(witness ? { validationWitness: witness } : {}) };
@@ -228,6 +230,7 @@ export function runCloudMainSync(raw: unknown, cloudOptions: unknown, execute = 
   if (identity.headSha !== witness.headSha || identity.treeSha !== witness.treeSha || identity.inputSha256 !== witness.inputSha256) {
     throw new MainSyncError("Claude main-sync witness no longer matches local inputs", "NEEDS_CHANGE");
   }
+  verifySelectedGeneratedInputs(root, stored.commands);
   const request = { provider: "claude", worktree: root, commit: witness.headSha, branch: options.branch, model: options.model,
     lanes: [{ name: "main-sync" }], mainSync: { witness, tool: options.tool },
     resultArtifact: { path: "vibe-main-sync-report.json", branch: options.resultBranch } };
