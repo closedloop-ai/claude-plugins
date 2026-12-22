@@ -4,9 +4,9 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.230
+### vibe v1.1.232
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.230 has the same instruction word count as v1.1.229. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.232 has the same instruction word count as v1.1.231. The count excludes the generated edition.
 
 #### Changed
 
@@ -23,6 +23,15 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.230 has the
 - Check every production query when another statement has only a non-blocking migration problem, or when a query also has a migration caller.
 - Treat a `SET` line inside a larger statement as part of that query.
 - Keep a machine slot or fleet admission that another run is still claiming. A second run starting at the same moment could read the unfinished claim as a dead holder, delete it and take the same slot.
+
+### vibe v1.1.231
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.231 has the same instruction word count as v1.1.229. The count excludes the generated edition.
+
+#### Fixed
+
+- Allow a seed refresh to change `e2e-vibe-walk/screen-checks.ts` and `e2e-vibe-walk/web-screen-walk.spec.ts`. Continue to refuse every other file in that folder and all other paths outside the seed and walk contract.
+- Read up to 64 MiB of Git output in the seed walk guard, so a large staged file list or file no longer fails the check.
 
 ### vibe v1.1.229
 

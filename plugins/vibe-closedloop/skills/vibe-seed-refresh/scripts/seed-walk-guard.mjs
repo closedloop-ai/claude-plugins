@@ -14,6 +14,7 @@ const CAPTURED = "refs/remotes/origin/main";
 const SHA = /^[a-f0-9]{40}$/;
 const WALK = /^packages\/control\/src\/vibe-walk\/(?:route-exceptions|plan|[\w-]+\.test)\.ts$/;
 const SEED = /^(?:apps\/api\/scripts\/(?:vibe-seed\/|__tests__\/[\w.-]*vibe-seed[\w.-]*\.test\.ts$)|packages\/database\/prisma\/seeds\/|apps\/desktop\/prisma\/(?:seeds?|seed-coverage)\/)/;
+const WALK_CHECKS = /^e2e-vibe-walk\/(?:screen-checks|web-screen-walk\.spec)\.ts$/;
 const MAP = ".claude/skills/control/FEATURE_MAP.md";
 const APP = "apps/app/app/(authenticated)";
 const ROUTE = /^\/\[orgSlug\](?:\/[A-Za-z0-9_-]+)+$/;
@@ -23,7 +24,9 @@ const block = (reason) => ({ status: "BLOCKED", reason });
 const person = (reason) => ({ status: "NEEDS_PERSON", reason });
 
 function gitText(worktree, args) {
-  return execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", timeout: 20_000, stdio: ["ignore", "pipe", "pipe"] });
+  return execFileSync("git", ["-C", worktree, ...args], {
+    encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 20_000, stdio: ["ignore", "pipe", "pipe"],
+  });
 }
 
 function githubPull(worktree, repository, number) {
@@ -95,7 +98,7 @@ function routeRepairOnly(file, before, after, route) {
 
 /** Check the proposed seed transaction against current main and bind any route-only contract retirement to verified authority. */
 export function checkSeedWalkScope({ files, captured, advertised, repo, evidence, read, candidate, pull, ancestor }) {
-  const outside = files.filter((file) => !SEED.test(file) && !WALK.test(file));
+  const outside = files.filter((file) => !SEED.test(file) && !WALK.test(file) && !WALK_CHECKS.test(file));
   if (outside.length) return block(`seed refresh cannot edit product, FEATURE_MAP or unrelated paths: ${outside.join(", ")}`);
   const contract = files.filter((file) => WALK.test(file));
   if (!contract.length) return { status: "CONTINUE" };
