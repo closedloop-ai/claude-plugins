@@ -37,7 +37,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.227 is abou
 - Use medium fleet slots for targeted handoff checks and pristine input capture. Keep whole suites, stack-dependent runs and unknown lanes in the heavy slot. Targeted remote lanes require the same vibe version on both machines.
 - Record seconds for pristine input worktree creation, bootstrap and each producer in the capture log. Record timings only for steps that ran.
 - Verify Linux fleet slot ownership with process start ticks so wall-clock changes do not invalidate live admissions and reused process IDs are still rejected.
-- Run fleet worktree status probes without optional Git locks so background reads do not refresh the index.
+- Run fleet monitor, board, helper and worker status probes without optional Git locks so background reads do not refresh the index.
 - Accept a pre-existing visual QA finding when it cites a completed main capture for the same runtime and the capture shows the same overflow. Status lists all completed baselines, identifies missing runtime labels and keeps the original first-baseline field.
 - Distinguish Web and Desktop when advising about repeat main captures. Captures with unknown runtimes receive a qualified advisory.
 - Reuse verified private-input reference extraction across commands, worktrees, and interrupted scans. Match each scan against the current private paths.

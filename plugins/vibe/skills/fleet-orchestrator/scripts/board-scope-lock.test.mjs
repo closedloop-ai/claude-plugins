@@ -35,7 +35,21 @@ function fixture(t) {
     loadedSkill: loadedSkillEvidence("scope-test", "codex", PLUGIN_ROOT, "fleet-orchestrator", LoadBasis.HookObserved),
   }));
   const gitCalls = path.join(home, "git-calls");
-  writeFileSync(path.join(home, "git"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0-calls\"\ncase \"$3\" in rev-parse) printf '%040d\\n' 1;; status) ;; *) exit 78;; esac\n", { mode: 0o755 });
+  writeFileSync(path.join(home, "git"), `#!/bin/sh
+printf '%s\\n' "$*" >> "$0-calls"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -C|-c) shift 2 ;;
+    --no-optional-locks) shift ;;
+    *) break ;;
+  esac
+done
+case "$1" in
+  rev-parse) printf '%040d\\n' 1 ;;
+  status) ;;
+  *) exit 78 ;;
+esac
+`, { mode: 0o755 });
   writeFileSync(gitCalls, "");
   const gh = path.join(home, "gh");
   const response = path.join(home, "response.json");
