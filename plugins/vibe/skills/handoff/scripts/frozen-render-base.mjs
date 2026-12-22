@@ -75,16 +75,16 @@ export function storybookImporters(lockfile, manifests) {
 
 /** Reads `base` in `repo` through one `git cat-file --batch` per request: its file list, many files at once, or one. */
 export function gitBaseReader(repo, base) {
-  const run = (args, input) => execFileSync("git", ["-C", repo, ...args], { encoding: input === undefined ? "utf8" : undefined, input,
-    maxBuffer: SELECTION_MAX_BUFFER, stdio: ["pipe", "pipe", "pipe"] });
+  const run = (args, input, timeout) => execFileSync("git", ["-C", repo, ...args], { encoding: input === undefined ? "utf8" : undefined, input,
+    maxBuffer: SELECTION_MAX_BUFFER, ...(timeout === undefined ? {} : { timeout, killSignal: "SIGKILL" }), stdio: ["pipe", "pipe", "pipe"] });
   const list = (args) => run(args).split("\0").filter(Boolean);
   const baseFiles = new Set(readGitInventory(repo, ["ls-tree", "-r", "-z", "--name-only", base], { maxBuffer: SELECTION_MAX_BUFFER }).split("\0").filter(Boolean));
   const blobs = new Map();
-  const baseBlobs = (files) => {
+  const baseBlobs = (files, timeout) => {
     const missing = [...new Set(files)].filter((file) => !blobs.has(file));
     const wanted = missing.filter((file) => baseFiles.has(file));
     if (wanted.length) {
-      const output = run(["cat-file", "--batch"], `${wanted.map((file) => `${base}:${file}`).join("\n")}\n`);
+      const output = run(["cat-file", "--batch"], `${wanted.map((file) => `${base}:${file}`).join("\n")}\n`, timeout);
       let offset = 0;
       for (const file of wanted) {
         const end = output.indexOf(10, offset);

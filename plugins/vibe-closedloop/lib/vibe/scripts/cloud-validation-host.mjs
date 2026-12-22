@@ -1130,7 +1130,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
   install = null, provisioned = false, onLane = () => {}, onLaneStart = () => {}, onWarning = () => {}, now = Date.now, laneLimits,
   containerCommand, containerResult, workflowSuiteSteps,
   startDocker = () => dockerStartCommand(contract?.data?.recipes?.cloudValidation), dockerSocket = "/var/run/docker.sock", repair = run === execFile ? repairHostPackages : () => null, deadline = Infinity, startServices = true,
-  residentProbe = null,
+  residentProbe = null, privateTemp = false,
   traceExecutable = process.platform === "linux" ? "/usr/bin/strace" : null,
 }) {
   const actor = validationHostActor({ uid, gid });
@@ -1195,7 +1195,9 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
     if (exitCode !== 0) { prerequisiteFailure = `root setup: pnpm ${pinned}`; prerequisiteDetail = setupFailureDetail(fetched); }
     onLane({ name: `root pnpm ${pinned}`, exitCode }, (now() - started) / 1000);
   }
-  const actorEnv = { ...cloudHostEnvironment(laneEnvironment, home, home), ...actorNetwork };
+  const actorEnv = { ...cloudHostEnvironment(laneEnvironment, home, home), ...actorNetwork,
+    // The lane actor already owns its private home, even when the controller is root.
+    ...(privateTemp ? { TMPDIR: home } : {}) };
   const onlyResidentProbe = residentProbe && lanes.length === 1 && lanes[0].capabilityProbe;
   const pnpm = prerequisiteFailure || onlyResidentProbe ? {} : prepareActorPnpm(pinned, {
     cwd: root, env: actorEnv, ...actor, timeout: Math.min(15_000, limits().timeout),
@@ -1785,7 +1787,8 @@ if (runsAsScript(import.meta.url)) {
     const setupResults = path.join(directory, "setup-results.json");
     if (phase === "setup") {
       rmSync(directory, { recursive: true, force: true });
-      mkdirSync(directory, { mode: 0o711 });
+      try { mkdirSync(directory, { mode: 0o711 }); }
+      catch (error) { throw new Error(`CLOUD_HOST_SETUP_UNAVAILABLE: cannot create ${directory} (${error.code ?? "mkdir failed"})`); }
       try {
         prepareValidationCheckout(checkout, target, plan.commit, plan.lanes.flatMap(lane => lane.proofBase === undefined ? [] : [lane.proofBase]));
         chmodSync(directory, 0o711);
@@ -1797,7 +1800,7 @@ if (runsAsScript(import.meta.url)) {
         const setupLanes = hostPhaseLanes(plan, "setup");
         const probeOnly = codex && plan.lanes.every(lane => lane.capabilityProbe);
         const results = runCloudHostPlan({ checkout: target, directory, lanes: setupLanes, leaseDirectory: ports, contract,
-          onLane, onWarning, install: plan.install, deadline, startServices: !probeOnly, provisioned: probeOnly });
+          onLane, onWarning, install: plan.install, deadline, startServices: !probeOnly, provisioned: probeOnly, privateTemp: codex });
         writeFileSync(setupResults, JSON.stringify(results), { mode: 0o600 });
         emit("CLOUD_HOST_SETUP_DONE " + JSON.stringify({ lanes: results.length, failed: results.filter((lane) => lane.exitCode !== 0).map((lane) => lane.name) }));
       } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error; }
@@ -1809,7 +1812,7 @@ if (runsAsScript(import.meta.url)) {
       const workflowSuiteSteps = ciRuntime ? (await import("./workflow-lane-definitions.mjs")).workflowSuiteSteps : null;
       const ciContainer = ciRuntime ? await import("./cloud-validation-container.mjs") : null;
       const runRequested = (lanes, callbacks = {}) => runCloudHostPlan({ checkout: target, directory, lanes,
-        leaseDirectory: ports, contract, provisioned: true, deadline, startServices: !phases, workflowSuiteSteps,
+        leaseDirectory: ports, contract, provisioned: true, deadline, startServices: !phases, workflowSuiteSteps, privateTemp: codex,
         residentProbe: codex ? fileURLToPath(new URL("./cloud-resident-probe.mjs", import.meta.url)) : null,
         ...(ciContainer ? { startDocker: () => ciContainer.dockerStartCommand(contract?.data?.recipes?.cloudValidation) } : {}),
         onLane, onWarning, containerCommand: container?.managedWebContainerCommand, containerResult: lifecycle?.containerLaneResult, ...callbacks });

@@ -11,7 +11,7 @@ const LIMIT = 400;
 export const OUTCOME_LOG_LIMIT = LIMIT;
 export const inlineOutcomeLimit = (request) => request.provider === "codex" ? 1200 : LIMIT;
 const HEX = /^[a-f0-9]{64}$/;
-const DIRECTORY = /^\/tmp\/vibe-lane-results-([a-zA-Z0-9]{6})$/;
+const DIRECTORY = /^(\/tmp|\.git)\/vibe-lane-results-([a-zA-Z0-9]{6})$/;
 const REQUIRED_CHECKS = [
   "workspace",
   "nonRoot",
@@ -569,12 +569,13 @@ function readDiagnosticLine(log, encoded) {
 export const MACHINE_OUTCOMES = "machine-v2";
 /** Encode the exact approved request and machine outcomes. The caller has already checked the actual checkout, cloud marker and origin. */
 export function encodeOutcomes({ key, commit, host, repository, directory, lanes, probe = -1 }) {
+  const locator = DIRECTORY.exec(directory);
   if (
     !HEX.test(key) ||
     !/^[0-9a-f]{40}$/.test(commit) ||
     !host ||
     !repository ||
-    !DIRECTORY.test(directory) ||
+    !locator ||
     !lanes.length ||
     lanes.length > 65535
   )
@@ -585,14 +586,15 @@ export function encodeOutcomes({ key, commit, host, repository, directory, lanes
     data.copy(bytes, at);
     at += data.length;
   }
-  // Version 2 reuses frozen counts on mutually exclusive probe and timeout lanes.
+  // Versions 2 and 4 reuse frozen counts for probe/timeout data. Versions 3 and 4 locate streams in Git state.
   const nodeMajor = lanes[probe]?.nodeMajor;
   const measuredNode = Number.isSafeInteger(nodeMajor) && nodeMajor > 0 && nodeMajor <= 255;
   const identity = lanes[probe]?.exitCode === 0 ? e2eIdentityMeasurement(lanes[probe]?.e2eIdentity) : null;
-  bytes[at++] = measuredNode || identity || lanes.some(lane => lane.timeoutSeconds !== undefined) ? 2 : 1;
+  const version = measuredNode || identity || lanes.some(lane => lane.timeoutSeconds !== undefined) ? 2 : 1;
+  bytes[at++] = version + (locator[1] === ".git" ? 2 : 0);
   put(digest([key, commit, repository.toLowerCase()].join("\n")));
   put(digest(host));
-  put(Buffer.from(DIRECTORY.exec(directory)[1], "ascii"));
+  put(Buffer.from(locator[2], "ascii"));
   bytes.writeUInt16BE(lanes.length, at);
   at += 2;
   for (const [index,lane] of lanes.entries()) {
@@ -644,7 +646,7 @@ export function decodeOutcomes(encoded, { key, commit, tree, repository, names, 
   )
     fail("size differs from the request");
   const b = Buffer.from(encoded, "base64");
-  if (b.length !== HEADER + LANE * names.length || b.toString("base64") !== encoded || ![1, 2].includes(b[0]))
+  if (b.length !== HEADER + LANE * names.length || b.toString("base64") !== encoded || ![1, 2, 3, 4].includes(b[0]))
     fail("format is invalid");
   let at = 1;
   const take = (n) => {
@@ -655,7 +657,8 @@ export function decodeOutcomes(encoded, { key, commit, tree, repository, names, 
   if (!take(32).equals(digest([key, commit, repository.toLowerCase()].join("\n"))))
     fail("belongs to a different request or checkout");
   const host = take(32).toString("hex");
-  const directory = "/tmp/vibe-lane-results-" + take(6).toString("utf8");
+  const extended = b[0] % 2 === 0;
+  const directory = (b[0] >= 3 ? ".git/" : "/tmp/") + "vibe-lane-results-" + take(6).toString("utf8");
   if (!DIRECTORY.test(directory) || take(2).readUInt16BE() !== names.length)
     fail("lane count or directory differs");
   const lanes = names.map((name, index) => {
@@ -690,12 +693,12 @@ export function decodeOutcomes(encoded, { key, commit, tree, repository, names, 
       files = take(4).readUInt32BE(),
       stories = take(4).readUInt32BE(),
       inputs = take(8).toString("hex");
-    const timeout = b[0] === 2 && diagnosisIndex === TIMEOUT_DIAGNOSIS && status === 124 && verdict === 0
+    const timeout = extended && diagnosisIndex === TIMEOUT_DIAGNOSIS && status === 124 && verdict === 0
       ? { code: "CLOUD_HOST_LANE_TIMEOUT", elapsedSeconds: files, ...(stories ? { budgetSeconds: stories } : {}), reason: diagnosis } : null;
     if (diagnosisIndex === TIMEOUT_DIAGNOSIS && !timeout) fail("invalid lane timeout evidence");
-    const identity = b[0] === 2 && index === probe && status === 0 && verdict === 0
+    const identity = extended && index === probe && status === 0 && verdict === 0
       ? e2eIdentityMeasurement({ declaration: inputs, present: stories }) : null;
-    const actorNode = b[0] === 2 && !timeout && index === probe && verdict === 0 && files > 0 && files <= 255 ? files : null;
+    const actorNode = extended && !timeout && index === probe && verdict === 0 && files > 0 && files <= 255 ? files : null;
     const verdictName = ["", "PASS", "BLOCK", "ERROR", "BUSY", "UNAVAILABLE"][verdict];
     if (
       verdictName === undefined ||

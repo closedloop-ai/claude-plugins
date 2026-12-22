@@ -142,6 +142,28 @@ test("literal strings, multiline tolerances, and a non-ASCII test path retain ex
   assert.deepEqual(evidence.changes.map(row => [row.path, row.line, row.source]), [[spec, 1, "ISS-55 AC-2"], [spec, 4, "unsourced"]]);
 });
 
+test("merge carries an earlier citation through line shifts and names it if the assertion changes again", t => {
+  const { dir, put, commit, git } = fixture(t);
+  const spec = "cited.test.ts";
+  put(spec, 'expect(value)\n  .toBe("before");\n');
+  const baseRefOid = commit("Record an existing expectation");
+  put(spec, 'expect(value)\n  .toBe("after");\n');
+  const cited = commit(`Change the expectation\n\nTest expectation source: ${spec}:2 — ISS-55 AC-2`);
+  put(spec, '// earlier addition\nexpect(value)\n  .toBe("after");\n');
+  commit("Shift the assertion down");
+  put(spec, '// another addition\n// earlier addition\nexpect(value)\n  .toBe("after");\n');
+  const shifted = commit("Shift it again");
+  const problem = headRefOid => mergeExpectationProblem(dir, { baseRefOid, headRefOid });
+  assert.equal(problem(shifted), null);
+  put(spec, '// another addition\n// earlier addition\nexpect(value)\n  .toBe("different");\n');
+  const changed = commit("Change the cited assertion again");
+  assert.match(problem(changed), /Stale citation cited\.test\.ts:2/);
+  assert.ok(problem(changed).includes(cited.slice(0, 10)));
+  assert.ok(problem(changed).includes("Test expectation source: `cited.test.ts:4`"));
+  git("commit", "--allow-empty", "-qm", `Re-cite the current assertion\n\nTest expectation source: ${spec}:4 — ISS-55 AC-2`);
+  assert.equal(problem(git("rev-parse", "HEAD")), null);
+});
+
 test("only cited human behavior claims and the existing nonbinding push report pass provenance checks", () => {
   const report = [
     "The approved gate behavior allows closing.",

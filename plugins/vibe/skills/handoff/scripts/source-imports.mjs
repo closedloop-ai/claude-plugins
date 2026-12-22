@@ -271,7 +271,7 @@ export function importSpecifiers(file, source, options = {}) {
       let end = index + 1;
       while (IDENTIFIER.test(source[end] ?? "")) end += 1;
       const word = source.slice(index, end);
-      if (word === "import" || word === "from" || (word === "require" && options.strictLocal && previous !== ".")) {
+      if (word === "import" || word === "from" || (word === "require" && (options.strictLocal || options.includeRequire) && previous !== ".")) {
         let valueAt = trivia(source, end);
         if ((word === "import" || word === "require") && source[valueAt] === "(") {
           valueAt = trivia(source, valueAt + 1);
@@ -390,9 +390,9 @@ export function escapeRegExp(text) {
 }
 
 /** Resolve imports against one file set, reading the session's alias recipes once on first use. */
-export function createImportResolver(files) {
+export function createImportResolver(files, loadAliases = workspaceAliases) {
   let aliases;
-  const readAliases = () => (aliases ??= workspaceAliases());
+  const readAliases = () => (aliases ??= loadAliases());
   return (from, specifier) => resolveImport(from, specifier, files, readAliases);
 }
 

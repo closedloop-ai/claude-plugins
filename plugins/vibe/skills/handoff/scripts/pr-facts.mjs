@@ -26,7 +26,7 @@ import { GENERIC_AREAS, isUiFile, sessionAreas } from "../../vibe/scripts/area-p
 import { isDesktopE2eLane, NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY, readRecords } from "../../vibe/scripts/pre-pr-lanes.mjs";
 import { verifiedCredentialLimitation } from "../../vibe/scripts/engineering-limitation.mjs";
 import { readRetiredTests, wholeRetiredTestPaths } from "../../vibe/scripts/retired-tests.mjs";
-import { isE2ePath, isTestFile, TEST_SPEC_PATTERN } from "../../vibe/scripts/test-files.mjs";
+import { isCollectedTestFile, isE2ePath, isTestFile, TEST_SPEC_PATTERN } from "../../vibe/scripts/test-files.mjs";
 import { boundProbeCommit, requiredContainerIdentity, specExecutionLimitation, tierEvidenceProblems } from "./e2e-tier.mjs";
 import { probeE2eCapability, remoteCapabilityProbe } from "./e2e-capability-probe.mjs";
 import { settlementSources } from "./ruling-evidence.mjs";
@@ -48,6 +48,10 @@ import { validationChange, validationDiff, ValidationChange } from "../../../lib
 import { deferredPolicyAdvisory } from "../../../lib/vibe/scripts/policy-advisory-deferred.mjs";
 import { approvalClaimWarnings, expectationRulings } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
 import { nativeDesktopSpecRuns } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
+import { directPrTests } from "../../vibe/scripts/targeted-test-selection.mjs";
+import { decisionTableWarnings } from "../../../lib/handoff/scripts/decision-table-gate.mjs";
+import { gitBaseReader } from "./frozen-render-base.mjs";
+import { repositoryInstructionInventory, repositoryInstructionProblems } from "./path-citations.mjs";
 
 const { withStableSource, validSourceIdentity, sameSource, sourceIdentity, committedSourceIdentity, committedFile } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 const { readSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -507,6 +511,13 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
     const bindingProblems = binding.problems;
     const files = readDiff(worktree, base).filter((file) => include.has(file.path));
     const changed = files.map((file) => file.path);
+    const changeEvidence = readSessionRecord(worktree)
+      ? sessionChangeEvidence({ worktree, base, head: current.head, changed, evidence: runs, testedCommit,
+        verifyRuns: bindingProblems.length === 0 }) : null;
+    if (changeEvidence?.directTestSelection.warnings.length) deferredPolicyAdvisory({
+      code: "PR_TEST_SELECTION", worktree, found: changeEvidence.directTestSelection.warnings.join("\n"),
+      suggest: "record the available targeted results in the pull request facts",
+    });
     const bundleInputs = vibeWorkerBundleImpact(worktree, base);
     const carry = runs?.treeEquivalentCarry ? recomputedImpact(runs, worktree, testedCommit) : null;
     const carriedBundleRuns = carry?.allowedRuns ?? [];
@@ -524,6 +535,8 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
     const facts = {
       pathCitations,
       frozenStoryMoves,
+      ...(changeEvidence ? { repositoryInstructions: changeEvidence.repositoryInstructions,
+        directTestSelection: changeEvidence.directTestSelection, decisionTableWarnings: changeEvidence.decisionTableWarnings } : {}),
       serverOnly: !changed.some((file) => isUiFile(file, areas)),
       requiredLanes: requiredLanes(changed, [], areas, kinds),
       bundleInputs,
@@ -553,6 +566,7 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
       ] }),
       ...(runs === undefined ? {} : { prEvidenceProblems: [
         ...bindingProblems,
+        ...(changeEvidence?.problems ?? []),
         ...knownMainFailureProblems(runs),
         ...overlapEvidenceProblems(worktree, facts, ticketText, body !== undefined),
         ...(bundleProblem ? [bundleProblem] : []),
@@ -567,6 +581,38 @@ export function pullRequestFacts({ worktree, base, include, prs, ownBranch, tick
       ] }),
     };
   });
+}
+
+/** Recompute the importer and owner-rule evidence from the candidate and its comparison base. */
+export function sessionChangeEvidence({ worktree, base, head, changed, evidence, testedCommit = head, verifyRuns = true }) {
+  const baseline = gitBaseReader(worktree, base);
+  const candidate = gitBaseReader(worktree, head);
+  const rules = prRules(worktree);
+  // A change to instructions cannot remove its existing obligations.
+  const instructionFiles = new Set([...baseline.baseFiles, ...candidate.baseFiles]);
+  const instructionText = file => baseline.baseText(file) ?? candidate.baseText(file);
+  const repositoryInstructions = repositoryInstructionInventory(changed, instructionFiles, instructionText, rules.repositoryRules);
+  const { tests, warning } = directPrTests({
+    files: candidate.baseFiles, changed, readMany: candidate.baseBlobs, aliases: rules.workspaceAliases,
+  });
+  const runs = verifyRuns && Array.isArray(evidence?.testRuns) ? evidence.testRuns : [];
+  const ran = new Set(runs.filter(run => run?.commit === testedCommit && passedOrMainPreexisting(run)).map(run => run.path));
+  const entries = tests.map(entry => ({ ...entry, passed: ran.has(entry.test) }));
+  const warnings = [
+    ...(warning ? [warning] : []),
+    ...entries.filter(entry => !entry.passed).map(({ test }) => `${test}: missing passing targeted test result on ${testedCommit}`),
+  ];
+  return { repositoryInstructions, directTestSelection: { tests: entries, warnings }, decisionTableWarnings: decisionTableWarnings(worktree),
+    problems: evidence === undefined ? [] : repositoryInstructionProblems(repositoryInstructions, evidence, instructionText),
+    requiresEvidence: repositoryInstructions.some(entry => entry.instructionFiles.length > 0) };
+}
+
+/** Bind required owner-rule evidence and credit only authenticated results for the outgoing commit. */
+export function publishedChangeEvidence(worktree, base, head, changed, evidence) {
+  const binding = authenticatedSourceCarry(worktree, evidence?.source, committedSourceIdentity(worktree, head), head);
+  const facts = sessionChangeEvidence({ worktree, base, head, changed, evidence,
+    testedCommit: binding.testedCommit, verifyRuns: !binding.problems.length });
+  return { ...facts, problems: facts.requiresEvidence ? [...facts.problems, ...binding.problems] : facts.problems };
 }
 
 /** Authenticate the same clean ancestor/equal-tree carry for inventory and PR comment. */

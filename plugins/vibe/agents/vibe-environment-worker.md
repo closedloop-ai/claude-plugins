@@ -118,9 +118,8 @@ and the check results.
    nothing and return `BLOCKED`: run the repository's visual QA skill first. A
    gate that fails on `blocking.prBody` or `blocking.prEvidence` creates
    nothing and returns `NEEDS_CHANGE` with those problems; any other failed
-   gate is `BLOCKED`. Neither is a reason to bypass the hook. Create it with
-   `gh pr create --base <the repository's default branch> --head <branch> --title "<title>" --body-file <file>`
-   in a GitHub worktree.
+   gate is `BLOCKED`. Create it with
+   `node ../skills/vibe/scripts/env-ctl.mjs pr --worktree <wt> --branch <branch> --commit <pushed-sha> --title "<title>" --body-file <file>`.
    `<file>` is the one body file the gate checked (handoff's, or
    `pr-body-<session slug>.md` written once in the session's private git
    directory); `env-ctl pr` refuses a copy. Rerun the gate after any edit. Read the file back right before the publication

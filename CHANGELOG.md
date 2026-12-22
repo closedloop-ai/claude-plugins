@@ -4,14 +4,27 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
-### vibe v1.1.228
+### vibe v1.1.227
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.228 has the same instruction word count as v1.1.226. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.227 is about 45 words shorter than v1.1.226. The count excludes the generated edition.
 
 #### Fixed
 
-- Reuse verified private-input reference extraction across commands, worktrees, and interrupted scans. Match each scan against the current private paths.
-- Stop the reference scan when it stops making progress. Recheck context-sensitive files and ignore damaged cache entries.
+- Warn about missing decision-table evidence at pull request creation. Select direct test importers and changed tests within a deadline, and record missing results as warnings.
+- Surface applicable repository rules in handoff and revalidate test expectation citations after line shifts.
+- Retain cloud dispatch diagnostics from either output stream and let repositories pin their Codex cloud environment.
+- Preserve readable Codex host plans and report when the assigned environment is still starting.
+- Retry Codex environment startup within the original deadline when no command ran. Preserve the saved model and environment on resume, and keep each attempt without treating a startup refusal as final.
+- Preserve the standalone Codex turn timeout and return identical attempt metadata when reading a cached validation receipt.
+- Verify Codex machine receipts with Git-private stream locators while preserving lane and path checks.
+- Probe ordered Codex scratch locations for writes and free space, including an ignored checkout fallback. Report every failed location. If the environment reports a read-only filesystem before any command runs, report that no test ran and direct the request to Claude cloud.
+
+### vibe-closedloop-provider v1.0.37
+
+#### Fixed
+
+- Surface the collector data revision rule and its required companion files before publication.
+- Route pull request creation through the gated wrapper and verify the submitted body.
 
 ### vibe v1.1.226
 

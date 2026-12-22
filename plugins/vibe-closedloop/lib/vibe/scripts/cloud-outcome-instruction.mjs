@@ -168,6 +168,93 @@ function packedTools(files, prefix, root = ".git") {
   return {install:"node -e '"+install+"' "+dir+" "+sha+" "+encoded,dir};
 }
 
+/** Emit one probe program for the assigned Codex checkout; later scratch stays in the clone's Git directory. */
+export function codexCheckoutScratchCommand() {
+  const probe = String(selectCodexCheckoutScratch).replace(/\n\s*/g, " ");
+  const code = `try { process.stdout.write((${probe})(require)); } catch (error) { console.error(error.message); process.exitCode = 78; }`;
+  return `scratch=$(node -e '${code.replaceAll("'", "'\"'\"'")}') || exit 78`;
+}
+
+/** Allocate only after a write/delete probe and a free-space check. This function also runs inline in Codex. */
+export function selectCodexCheckoutScratch(load, cwd = process.cwd(), env = process.env) {
+  const fs = load("node:fs");
+  const path = load("node:path");
+  const { execFileSync, spawnSync } = load("node:child_process");
+  const git = (...args) => execFileSync("git", ["-C", cwd, ...args], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024,
+  });
+  const worktree = fs.realpathSync(cwd);
+  const gitDir = fs.realpathSync(git("rev-parse", "--absolute-git-dir").trim());
+  const prefix = "vibe-validation-checkout-";
+  const excluded = path.join(worktree, "node_modules");
+  const objectBytes = [...git("count-objects", "-v").matchAll(/^size(?:-pack)?: (\d+)$/gm)]
+    .reduce((bytes, match) => bytes + BigInt(match[1]) * 1024n, 0n);
+  const checkoutBytes = git("ls-tree", "-rlz", "HEAD").split("\0").reduce((bytes, line) => {
+    const size = /^\d+ blob [a-f0-9]+\s+(\d+)\t/.exec(line)?.[1];
+    return size ? bytes + BigInt(size) : bytes;
+  }, 0n);
+  const needed = objectBytes + checkoutBytes + 16n * 1024n * 1024n;
+  const candidates = [
+    [".git", gitDir], ["HOME", env.HOME], ["TMPDIR", env.TMPDIR],
+    ["/tmp", "/tmp"], ["/var/tmp", "/var/tmp"], ["/dev/shm", "/dev/shm"],
+    ["workspace parent", path.dirname(worktree)], ["ignored checkout folder", excluded],
+  ];
+  const under = (file, root) => file === root || file.startsWith(root + path.sep);
+  const ignored = directory => {
+    const candidate = path.relative(worktree, path.join(directory, prefix + "probe"));
+    const result = spawnSync("git", ["-C", cwd, "check-ignore", "-q", "--", candidate], { encoding: "utf8" });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(result.stderr.trim() || "Git does not ignore the scratch path");
+  };
+  const failures = [];
+  for (const [label, directory] of candidates) {
+    let createdRoot = false;
+    try {
+      if (!directory) throw new Error("not set");
+      if (!path.isAbsolute(directory)) throw new Error("path is not absolute");
+      if (label === "ignored checkout folder" && !fs.existsSync(directory)) {
+        ignored(directory);
+        fs.mkdirSync(directory, { mode: 0o700 });
+        createdRoot = true;
+      }
+      const root = fs.realpathSync(directory);
+      if (label === "ignored checkout folder" && root !== excluded) throw new Error("ignored checkout folder resolves through a symlink");
+      if (under(root, worktree) && !under(root, gitDir)) {
+        if (!under(root, excluded)) throw new Error("path is inside the assigned checkout's test search tree");
+        ignored(root);
+      }
+      const target = path.join(root, prefix);
+      const probe = fs.mkdtempSync(target);
+      const sample = path.join(probe, "write-probe");
+      let problem;
+      try {
+        fs.writeFileSync(sample, "vibe", { flag: "wx", mode: 0o600 });
+      } catch (error) { problem = error; }
+      try {
+        if (fs.existsSync(sample)) fs.unlinkSync(sample);
+        fs.rmdirSync(probe);
+      } catch (error) { problem ??= error; }
+      if (problem) throw problem;
+      const capacity = fs.statfsSync(root, { bigint: true });
+      const available = capacity.bavail * capacity.bsize;
+      if (available < needed) throw new Error(`ENOSPC: ${available} bytes available, ${needed} required`);
+      return fs.mkdtempSync(target);
+    } catch (error) {
+      failures.push({ label, path: directory ?? null, error: error.message });
+      if (createdRoot) {
+        try { fs.rmdirSync(directory); } catch { /* Preserve the attempted path's exact error. */ }
+      }
+    }
+  }
+  throw new Error(`CLOUD_HOST_SETUP_UNAVAILABLE: no writable scratch folder: ${JSON.stringify(failures)}`);
+}
+
+/** Create subsequent scratch space only in the selected clone's private Git directory. */
+export function codexScratchCommand(variable, prefix) {
+  const template = `${prefix}-XXXXXX`;
+  return `gitdir=$(git rev-parse --absolute-git-dir) && ${variable}=$(mktemp -d "$gitdir/${template}") || { printf 'CLOUD_HOST_SETUP_UNAVAILABLE: cannot create %s/${template}\\n' "$gitdir" >&2; exit 78; }`;
+}
+
 /** Install the same host runner for portable direct lanes that need no specialized capability proof. */
 export function portableHostInstruction(request, lanes, install, legacyPath, { key, laneSeconds, host } = {}) {
   const batches = hostLaneBatches(lanes, laneSeconds);
@@ -177,19 +264,20 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
   const files = host?.files ?? [...hostModules(request, lanes).keys()];
   const commit = host?.commit;
   const root = toolingRoot + "/lib/vibe/scripts";
-  const dir = "/tmp/vibe-validation-host-" + (key ?? request.commit).slice(0, 16);
+  const codex = request.provider === "codex";
+  const scratch = codex ? ".git" : "/tmp";
+  const dir = scratch + "/vibe-validation-host-" + (key ?? request.commit).slice(0, 16);
   const target = commit ? dir + "/" + files[0] : null;
   const prepare = commit
     ? pinnedToolSetup({ dir, commit, ref: host.ref, sha256: host.sha256, remote: TOOL_REPO, root, files })
     : null;
-  const codex = request.provider === "codex";
   const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup, ciRuntime, capabilityProbe, docker, proofBase }) =>
     ({ name, command, prerequisite, databaseSetup, proofBase, ...(docker === true ? { docker: true } : {}), ...(codex ? { ciRuntime, capabilityProbe } : {}) })),
     install: codex && lanes.every(lane => lane.capabilityProbe) ? null : install, legacyPath,
     ...(codex ? { provider: request.provider, tree: request.tree } : {}),
     ...(batched ? { batches, batchKey: key } : {}) };
   if (prepare) return cloudHostCommands(target, plan, [prepare], { hostSha: commit, planFile: host.planFile });
-  const packed = packedTools(files, "vibe-validation-host", "/tmp");
+  const packed = packedTools(files, "vibe-validation-host", scratch);
   return cloudHostCommands(packed.dir + "/" + files[0], plan, [packed.install]);
 }
 
@@ -251,7 +339,9 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
     'Preserve the runner’s "exitCode": null and "notRun" when it did not start a lane. The reporter selects and redacts any private "tail" and "diagnosis" fields.',
   ] : [
     'The machine record replaces the archival VIBE_VALIDATION_RESULT carrier. Keep the private lane JSON fields "tail" and "diagnosis" with bounded redacted output for failures. The reporter alone selects and redacts diagnostic excerpts for the outcome.',
-    "Save both full streams outside the checkout. Use the directory printed by the managed host, or create the direct lane directory with mktemp -d /tmp/vibe-lane-results-XXXXXX. Set d to its absolute path. Do not show its contents.",
+    request.provider === "codex"
+      ? `Keep both full streams private. Create the results directory with \`${codexScratchCommand("d", "vibe-lane-results")}\`.`
+      : "Save both full streams outside the checkout. Use the directory printed by the managed host, or create the direct lane directory with mktemp -d /tmp/vibe-lane-results-XXXXXX. Set d to its absolute path. Do not show its contents.",
     "For each direct lane, redirect stdout and stderr into $d/<zero-based-index>.stdout and .stderr. Record the actual foreground exit in $d/<index>.json as JSON with the exact lane name and numeric exitCode (or null and notRun when it never executed). The managed host already writes these. A preflight that ran no lane can have empty channel files only alongside its recorded nonzero preflight or notRun outcome.",
   ];
   const reportPath = cloudRecipe.desktopPlaywrightReport;

@@ -4,7 +4,8 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { CloudRepoError, installInstruction, installScript, PROVENANCE_COMMAND, resolveRepository } from './cloud-repository.mjs';
+import { CloudRepoError, codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, resolveRepository } from './cloud-repository.mjs';
+import { fileURLToPath } from 'node:url';
 import { machineTestReport, readHostPlan } from "./cloud-outcome-test-fixture.mjs";
 import { githubRepository } from './github-remote.mjs';
 import { LANE_DISCIPLINE, parseValidationResult, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief } from './cloud-worker.mjs';
@@ -157,6 +158,30 @@ test('Codex cloud is refused without a Codex environment configured for the repo
   } });
   assert.deepEqual(calls[1].slice(0, 5), ['codex', 'exec', '--cloud', '--env', environment]);
   assert.equal(result.completionConfirmed, true);
+});
+
+test('the Codex pin command supplies a repository default for writer and validation requests', (t) => {
+  const worktree = checkout(t, 'git@github.com:acme/PinFixture.git');
+  const request = { worktree, provider: 'codex' };
+  const envId = '01234567-89ab-cdef-0123-456789abcdef~asenvcfg_pin';
+  const explicitId = envId.replace('_pin', '_explicit');
+  const cli = fileURLToPath(new URL('./cloud-worker.mjs', import.meta.url));
+  const file = path.join(path.dirname(worktree), 'pin.json');
+  const refused = { code: CloudRepoError.CodexEnvMissing, message: /pin --request/ };
+  assert.throws(() => codexEnvironment(request), refused);
+  writeFileSync(file, JSON.stringify({ ...request, codexEnvironment: envId }));
+  const result = spawnSync(process.execPath, [cli, 'pin', '--request', file], { cwd: worktree, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(codexEnvironment(request), envId);
+  assert.equal(codexEnvironment({ ...request, codexEnvironment: explicitId }), explicitId);
+  assert.throws(() => codexEnvironment({ ...request, codexEnvironment: 'short-id' }), refused);
+  assert.throws(() => codexEnvironment({ repository: 'acme/OtherFixture' }), refused);
+  assert.equal(validateValidationRequest(validation(worktree, { provider: 'codex' })).codexEnvironment, envId);
+  assert.equal(validateRequest({
+    ...request, ticket: 'ISS-1', model: 'gpt-6-sol', reservedVersion: '1.0.0', branch: 'codex-cloud/pin-fixture',
+    placement: { codeOnly: true, needsRunningApp: false, localEvidence: [] }, criteria: [{ id: 'AC-1', source: 'ISS-1', text: 'x' }],
+    graph: { ownership: 'o', collisions: 'c', blastRadius: 'b' }, validationCommands: ['node --test x.test.mjs'], connectorAllowlist: [],
+  }).codexEnvironment, envId);
 });
 
 test('validation reports incomplete provenance and rejects conflicting repository and commit identities', (t) => {

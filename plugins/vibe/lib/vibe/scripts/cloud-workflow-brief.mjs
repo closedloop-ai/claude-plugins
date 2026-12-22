@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { outcomeSpec, REPORTER_MODULE } from "./cloud-outcome-instruction.mjs";
+import { codexScratchCommand, outcomeSpec, REPORTER_MODULE } from "./cloud-outcome-instruction.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { workflowSelectionKey } from "./cloud-workflow-plan.mjs";
 import { WORKFLOW_NOT_RUN } from "./cloud-workflow-runner.mjs";
@@ -28,7 +28,10 @@ async function bootstrap() {
   const hash=crypto.createHash("sha256");
   for(const bytes of contents) hash.update(bytes).update("\0");
   if(hash.digest("hex")!==toolsKey) throw Error("workflow or reporter tools differ");
-  const dir=fs.mkdtempSync(path.join(git("rev-parse","--absolute-git-dir").toString().trim(),"vibe-workflow-"));
+  const prefix=path.join(git("rev-parse","--absolute-git-dir").toString().trim(),"vibe-workflow-");
+  let dir;
+  try { dir=fs.mkdtempSync(prefix); }
+  catch(error) { throw Error("CLOUD_HOST_SETUP_UNAVAILABLE: cannot create "+prefix+" ("+(error.code??"mkdtemp failed")+")"); }
   try {
     for(const [i,name] of modules.entries()) fs.writeFileSync(path.join(dir,name),contents[i],{mode:0o600,flag:"wx"});
     const reader=await import(require("node:url").pathToFileURL(path.join(dir,modules[0])).href);
@@ -65,11 +68,12 @@ export function compactWorkflowBrief(request,lanes,key,readCommitted,legacyArtif
   const plan={source:request.laneSource,selectionKey:workflowSelectionKey(lanes),reporter:outcomeSpec(request,lanes,key,false)};
   const packed=Buffer.from(JSON.stringify({modules,root,toolsKey:hash.digest("hex"),plan})).toString("base64url");
   const command="node -e "+quote("("+bootstrap.toString()+")().catch(e=>{console.error(e.message);process.exitCode=1})")+" "+packed;
+  const scratch = request.provider === "codex" ? codexScratchCommand("d", "vibe-lane-results") : "d=$(mktemp -d /tmp/vibe-lane-results-XXXXXX)";
   // A single-line tool invocation can be copied literally. The code itself contains no line comments.
   const start=[
     "Prepare the exact ordered CI recipes from the checked-out commit. Save the printed private directory as p for later calls.",
     command.replace(/\n\s*/g," "),
-    "Before the first lane, create the private results directory once with `d=$(mktemp -d /tmp/vibe-lane-results-XXXXXX)`. The exact ordered lane names are in $p/lanes.json. Run each lane by its zero-based index, 0 through "+(lanes.length-1)+", from the repository root with exactly `"+WORKFLOW_RUNNER_COMMAND+"`, with stdout and stderr redirected into $d/<index>.stdout and .stderr; its exit code is the lane's exit code. The runner executes the lane's complete committed workflow job in a private copy of the commit, in declared order as in CI: every step as a non-root user with passwordless sudo, as on GitHub's runner. "+NO_EVIDENCE_WRITES+" Never run a recipe step yourself, and do not embed private recipe or output files in a response. A lane whose stderr ends with a "+WORKFLOW_NOT_RUN+" line did not run; report that line's reason. Keep the last stdout line, CLOUD_WORKFLOW_LANE, in your lane status.",
+    "Before the first lane, create the private results directory once with `"+scratch+"`. The exact ordered lane names are in $p/lanes.json. Run each lane by its zero-based index, 0 through "+(lanes.length-1)+", from the repository root with exactly `"+WORKFLOW_RUNNER_COMMAND+"`, with stdout and stderr redirected into $d/<index>.stdout and .stderr; its exit code is the lane's exit code. The runner executes the lane's complete committed workflow job in a private copy of the commit, in declared order as in CI: every step as a non-root user with passwordless sudo, as on GitHub's runner. "+NO_EVIDENCE_WRITES+" Never run a recipe step yourself, and do not embed private recipe or output files in a response. A lane whose stderr ends with a "+WORKFLOW_NOT_RUN+" line did not run; report that line's reason. Keep the last stdout line, CLOUD_WORKFLOW_LANE, in your lane status.",
     `Keep setup warnings in the run log with \`grep -h '^${HOST_SETUP_WARNING} ' "$d"/*.stdout\` after the lanes finish.`,
   ].join("\n\n");
   return {start, reporter:'node "$p/cloud-outcome-writer.mjs" "$(cat "$p/reporter-spec")" "$d"'};

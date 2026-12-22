@@ -492,23 +492,31 @@ export function cloudHostCommands(target, plan, prepare, { managedWeb = false, h
   const batches = plan.batches?.map((_, index) => `lanes-${index}`);
   const phases = batches ? [...batches, "report"] : ["lanes"];
   const input = target + ".input.json";
+  const codex = plan.provider === "codex";
+  // Older pinned runners also use os.tmpdir(). Point their existing temp contract at writable Git state.
+  const invoke = codex ? 'gitdir=$(git rev-parse --absolute-git-dir) && TMPDIR="$gitdir" node' : "node";
+  const toolingDirectory = path.posix.dirname(target);
+  const setup = command => codex
+    // Keep the plan writer's JSON argument on its own command so readers can recover the exact plan.
+    ? `{\n${command}\n} || { status=$?; printf 'CLOUD_HOST_SETUP_UNAVAILABLE: could not stage %s (exit %s)\\n' '${toolingDirectory}' "$status" >&2; exit "$status"; }`
+    : command;
   return [
     managedWeb ? "This request uses the verified managed lane runner for containerized web E2E. Run only the supplied runner commands. Never write a lane script or run a lane by hand. If setup cannot complete, report the exact failure and mark the lanes unrun."
       : "This request uses the verified non-root lane runner. Execute the following commands once, in order. If setup cannot complete, report the exact failure and mark the lanes unrun.",
     `Host script: ${target}, from ${hostSha ? `verified tooling commit ${hostSha}` : "the verified bundled tooling"}. It runs these commands:`,
     ...plan.lanes.map(({ name, command }) => `- ${name}: ${command}`),
-    ...prepare,
+    ...prepare.map(setup),
     // Run as its own call with its output visible. It writes its own output and exit files, since it usually outlasts the
     // Bash tool's 10-minute wait, and a shell redirect that hid a fetched runner's output was refused as undermining oversight.
     ...(planFile ? [
-      `node -e 'require("node:fs").writeFileSync(process.argv[1],process.argv[2],{flag:"wx",mode:0o600})' ${input} '${JSON.stringify(plan, null, 2).replaceAll("'", "'\"'\"'")}'`,
-      `node ${target} --plan ${input}`,
-    ] : [`node ${target} '${JSON.stringify(plan).replaceAll("'", "'\"'\"'")}'`]),
-    ...phases.map(phase => `node ${target} ${phase}`),
+      setup(`node -e 'require("node:fs").writeFileSync(process.argv[1],process.argv[2],{flag:"wx",mode:0o600})' ${input} '${JSON.stringify(plan, null, 2).replaceAll("'", "'\"'\"'")}'`),
+      `${invoke} ${target} --plan ${input}`,
+    ] : [`${invoke} ${target} '${JSON.stringify(plan).replaceAll("'", "'\"'\"'")}'`]),
+    ...phases.map(phase => `${invoke} ${target} ${phase}`),
     `Keep setup warnings in the run log. If the runner output mentions ${HOST_SETUP_WARNING}, read the matching lines alone from its .out files.`,
     ...(batches ? [
       `Run each command above as its own Bash call, in order. If the tooling check fails, stop and preserve its exact stderr and exit code in your final message. Setup writes ${target}.setup.exit, each lanes-N call writes ${target}.lanes-N.exit, and report writes ${target}.exit. If the Bash tool backgrounds a call, wait for its exit file with a foreground \`until\` loop before starting the next call. After each lane batch, use grep to read just the ${HOST_LANE_PROGRESS} lines from its .out file in a separate tool call, so every finished lane has a checkpoint in the run log.`,
-      `If the Bash task confirms a lane batch was interrupted or the batch exits with a runner error, read the ${HOST_LANE_PROGRESS} lines from ${target}.progress, then run \`node ${target} report-interrupted\` once instead of the remaining phases. The checkpoints and the recovered report are partial results. Keep them in the run log, and keep raw lane output private. Do not kill, restart or replace any runner call.`,
+      `If the Bash task confirms a lane batch was interrupted or the batch exits with a runner error, read the ${HOST_LANE_PROGRESS} lines from ${target}.progress, then run \`${invoke} ${target} report-interrupted\` once instead of the remaining phases. The checkpoints and the recovered report are partial results. Keep them in the run log, and keep raw lane output private. Do not kill, restart or replace any runner call.`,
     ] : [`Run each command above as its own Bash call, in order. The first runner call sets up the environment and writes ${target}.setup.out, then its exit code to ${target}.setup.exit; the second runs the requested lanes from the saved plan and writes ${target}.out, then ${target}.exit. When the Bash tool moves a runner call to the background, keep waiting in this turn: poll that call's exit file with a foreground \`until\` loop in later calls until it exists, then read its output file. Start the second call only after ${target}.setup.exit exists. ${managedWeb ? "Keep waiting while the runner is active. If the Bash task reports an interruption, follow the recovery instruction below." : `Never end the turn, rerun a runner call or report lanes unrun while an exit file is missing. If a runner call is stopped before its exit file appears, read ${target}.progress, which holds each finished step's wall time, and report it.`}`,
       ...(managedWeb ? [`Never kill, signal, stop or restart a started lane or runner. Do not cancel the Bash task or start a replacement command. If the Bash task confirms the lanes runner was interrupted and ${target}.exit is missing, run \`node ${target} report-interrupted\` once. It reports recorded results and marks interrupted lanes not-run. It cannot start any lane. Never supply a replacement exit code or edit a lane record.`] : []),
     ]),
