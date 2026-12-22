@@ -1,5 +1,5 @@
 import { acceptedCriticFindings } from "./visual-critic-evidence.mjs";
-import { capturedRuntime, recordedMainBaseline } from "./capture-ledger.mjs";
+import { capturedRuntime, isCaptureRuntime, recordedMainBaselines } from "./capture-ledger.mjs";
 import { readEvidence } from "../../handoff/scripts/handoff-evidence.mjs";
 import { farEndCoveragePasses, validFarEndCoverage } from "./viewport-overflow.mjs";
 // Whether a change needs a visual QA pass before its pull request opens, a writer calls it ready, or it is
@@ -42,7 +42,6 @@ export const CRITIC_STEP = "have the visual-qa-critic review these findings at t
   + `(helpers.mjs <orchDir> accepted <name> --report <report>, or codex-reviewer.mjs --role visual-qa-critic); when changed files need captures, ${CAPTURE_STEP}`;
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
-const RUNTIMES = new Set(["storybook", "web", "electron"]);
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const SINGLE_VALUE = /^[^\r\n|]{1,250}$/;
 const SOURCE_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[a-zA-Z0-9_.@()[\]+/-]+$/;
@@ -198,6 +197,7 @@ function dispositionUnverified(entry, capture, round, root, context) {
   }
   const cited = context.rounds.get(citation);
   if (!cited) return `its pre-existing disposition cites round ${citation}, which the findings file does not hold`;
+  if (cited.runtime !== round.runtime) return `its pre-existing disposition cites ${cited.runtime} round ${citation} for runtime ${round.runtime}`;
   const width = (value) => value.scrollWidth - value.clientWidth;
   const same = cited.captures.some((before) => before?.target === capture.target && before?.viewport === capture.viewport && validProbe(before)
     && before.overflow.entries.some((prior) => entryShape(prior) && prior.path === entry.path && blocks(prior)
@@ -206,10 +206,11 @@ function dispositionUnverified(entry, capture, round, root, context) {
   if (!context.git || !FULL_SHA.test(context.base ?? "")) return recorded("its pre-existing disposition cannot be verified without the repository and its base commit");
   try { context.git("merge-base", "--is-ancestor", cited.head, context.base); }
   catch { return `its pre-existing disposition cites round ${citation}, whose head is not on the base commit ${context.base}`; }
-  const baseline = context.mainBaseline();
-  if (baseline?.id !== citation || baseline.sha !== cited.head) {
+  const baseline = context.mainBaselines().find((entry) => entry.id === citation && entry.sha === cited.head);
+  if (!baseline) {
     return `its pre-existing disposition cites round ${citation}, which is not the ticket's recorded main baseline`;
   }
+  if (baseline.runtime != null && baseline.runtime !== cited.runtime) return `round ${citation} records a different runtime in the capture ledger`;
   return verified();
 }
 
@@ -317,13 +318,13 @@ function captureProblems(record, root, current, changed, verification) {
   // A disposition may cite any round of the file, earlier or later, so index them before matching.
   const cited = new Map(record.rounds.filter((round) => SINGLE_VALUE.test(round?.id ?? "") && FULL_SHA.test(round.head ?? "")
     && Array.isArray(round.captures)).map((round) => [round.id, round]));
-  let rows, baseline;
+  let rows, baselines;
   const context = { ...verification, rounds: cited,
     decisionRows: () => (rows === undefined ? (rows = citableRows(worktree)) : rows),
-    mainBaseline: () => (baseline === undefined ? (baseline = recordedMainBaseline(worktree)) : baseline) };
+    mainBaselines: () => (baselines ??= recordedMainBaselines(worktree)) };
   for (const round of record.rounds) {
     if (!SINGLE_VALUE.test(round?.id ?? "") || roundIds.has(round.id) || !FULL_SHA.test(round.head ?? "")
-      || !RUNTIMES.has(round.runtime) || !Array.isArray(round.captures) || round.captures.length === 0) {
+      || !isCaptureRuntime(round.runtime) || !Array.isArray(round.captures) || round.captures.length === 0) {
       defects.push("each QA round needs a unique id, full head, runtime and at least one capture");
       continue;
     }

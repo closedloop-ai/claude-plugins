@@ -11,7 +11,7 @@
 //   capture-guard.mjs status --ticket <slug> (--ledger <dir> | --repo <worktree>)
 //   capture-guard.mjs mirror-main --repo <worktree> --ticket <slug> < completed-entry.json
 //
-// The spec is {"ticket", "ref", "pages", "states", "override"?}; the caller
+// The spec is {"ticket", "ref", "pages", "states", "runtime"?, "override"?}; the caller
 // declares the page and state counts, the only place those numbers exist.
 // `override` is {"quote": <operator words>}, matched in the file `begin --rulings`
 // names (fleet.sh passes the program's rulings.md; the spec cannot redirect it)
@@ -25,7 +25,7 @@
 //
 // `begin` warns about:
 //   - a main commit already captured for the ticket;
-//   - any second main baseline for the ticket (one per ticket, never retaken
+//   - any second main baseline for the runtime (one per ticket and runtime, never retaken
 //     because main moved);
 //   - more than CAPTURE_BUDGET.maxShots shots (pages times states);
 //   - more than CAPTURE_BUDGET.maxMinutes at the higher of the floor rate and
@@ -66,7 +66,7 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
-import { defaultLedgerDir, fleetLedgerFor, mergedCaptureLedger, readCaptureLedger } from "../../../lib/vibe/scripts/capture-ledger.mjs";
+import { completedMainCaptures, defaultLedgerDir, fleetLedgerFor, isCaptureRuntime, mergedCaptureLedger, readCaptureLedger } from "../../../lib/vibe/scripts/capture-ledger.mjs";
 import { captureWorkItem } from "./tracker-key.mjs";
 
 const CAPTURE_BUDGET = Object.freeze({ maxShots: 240, maxMinutes: 20, floorSecondsPerShot: 5 });
@@ -75,7 +75,7 @@ const USAGE_EXIT = 2;
 const EntryStatus = Object.freeze({ Running: "running", Ok: "ok", Failed: "failed" });
 
 const SHA = /^[0-9a-f]{40}$/;
-const SPEC_KEYS = new Set(["ticket", "ref", "pages", "states", "override"]);
+const SPEC_KEYS = new Set(["ticket", "ref", "pages", "states", "runtime", "override"]);
 const OVERRIDE_MARKER = /capture-guard override: (baseline|budget)\b/g;
 const RefusalKind = Object.freeze({ Baseline: "baseline", Budget: "budget" });
 const LOCK_WAIT_MS = 10_000;
@@ -135,6 +135,7 @@ function parseSpec(text, ticketKey) {
   if (typeof spec.ref !== "string" || !spec.ref.trim()) throw invalid("ref");
   if (!positiveInteger(spec.pages)) throw invalid("pages");
   if (!positiveInteger(spec.states)) throw invalid("states");
+  if (spec.runtime !== undefined && !isCaptureRuntime(spec.runtime)) throw invalid("runtime");
   if (spec.override !== undefined) {
     const { override } = spec;
     if (!override || typeof override !== "object" || Array.isArray(override)
@@ -252,10 +253,14 @@ function captureRefusals(spec, facts, ledger, { alive = processAlive, budget = C
   const refusals = [];
   if (facts.main) {
     const baselines = countedEntries(ledger, alive, now).filter((entry) => entry.main);
-    if (baselines.some((entry) => entry.sha === facts.sha)) {
-      refusals.push({ kind: RefusalKind.Baseline, text: `${facts.sha} is a main commit already captured for ${ticket}.` });
-    } else if (baselines.length > 0) {
-      refusals.push({ kind: RefusalKind.Baseline, text: `${ticket} already has its main baseline at ${baselines[0].sha}.` });
+    const same = baselines.filter((entry) => spec.runtime && entry.runtime === spec.runtime);
+    const unknown = baselines.filter((entry) => !spec.runtime || !isCaptureRuntime(entry.runtime));
+    const candidates = same.length ? same : unknown;
+    const uncertainty = same.length ? "" : "Runtime unknown. If both captures use the same runtime: ";
+    if (candidates.some((entry) => entry.sha === facts.sha)) {
+      refusals.push({ kind: RefusalKind.Baseline, text: `${uncertainty}${facts.sha} is a main commit already captured for ${ticket}.` });
+    } else if (candidates.length > 0) {
+      refusals.push({ kind: RefusalKind.Baseline, text: `${uncertainty}${ticket} already has its main baseline at ${candidates[0].sha}.` });
     }
   }
   const shots = pages * states;
@@ -345,6 +350,7 @@ async function beginCapture({ spec, facts, dir, mirrors = [], owner = "", pid = 
     const override = overridden.length ? { rulings: path.basename(found.rulings), quote: found.quote, kinds: [...new Set(overridden.map(({ kind }) => kind))] } : null;
     const entry = {
       id: randomUUID(), sha: facts.sha, main: facts.main, pages: spec.pages, states: spec.states, shots,
+      ...(spec.runtime ? { runtime: spec.runtime } : {}),
       estimatedMinutes, owner, pid, startedAt: now.toISOString(), status: EntryStatus.Running,
       ...(override ? { override } : {}),
     };
@@ -398,10 +404,13 @@ function captureStatus(dir, ticket, mirrors = [], alive = processAlive) {
   const ledger = mergedCaptureLedger([dir, ...mirrors], ticket);
   const ok = ledger.captures.filter((entry) => entry.status === EntryStatus.Ok);
   const now = new Date();
-  const baseline = ok.find((entry) => entry.main) ?? countedEntries(ledger, alive, now).find((entry) => entry.main);
+  const completed = completedMainCaptures(ledger);
+  const baseline = completed[0] ?? countedEntries(ledger, alive, now).find((entry) => entry.main);
   return {
     ticket, ledger: ledgerFile(dir, ticket),
     mainBaseline: baseline ? { id: baseline.id, sha: baseline.sha, startedAt: baseline.startedAt, status: baseline.status } : null,
+    mainBaselines: completed.map(({ id, sha, startedAt, status, runtime }) =>
+      ({ id, sha, startedAt, status, runtime: isCaptureRuntime(runtime) ? runtime : "unknown" })),
     captures: ok.length, shots: ok.reduce((sum, entry) => sum + entry.shots, 0),
     running: ledger.captures.filter((entry) => stillRunning(entry, alive, now)).length,
     secondsPerShot: measuredSecondsPerShot(ledger),

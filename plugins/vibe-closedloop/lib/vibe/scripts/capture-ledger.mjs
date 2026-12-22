@@ -46,22 +46,36 @@ export function mergedCaptureLedger(dirs, ticket) {
   return { version: 1, ticket, captures: [...entries.values()] };
 }
 
-/** Return the ID and commit the capture guard recorded for the session ticket's completed main baseline. */
-export function recordedMainBaseline(worktree) {
-  if (!worktree) return null;
+/** Successful main captures in ledger priority order, including entries predating runtime labels. */
+export function completedMainCaptures(ledger) {
+  return ledger.captures.filter((entry) => entry.main === true && entry.status === "ok");
+}
+
+/** Read every completed main capture belonging to this worktree's session ticket. */
+export function recordedMainBaselines(worktree) {
+  if (!worktree) return [];
   const record = readSessionRecord(worktree);
   const ticket = record && sessionLiveTicket(record);
-  if (!ticket) return null;
-  const { captures } = mergedCaptureLedger([fleetLedgerFor(worktree), defaultLedgerDir(worktree)], ticket);
-  const baseline = captures.find((entry) => entry.main === true && entry.status === "ok");
-  return baseline ? { id: baseline.id, sha: baseline.sha } : null;
+  if (!ticket) return [];
+  return completedMainCaptures(mergedCaptureLedger([fleetLedgerFor(worktree), defaultLedgerDir(worktree)], ticket));
+}
+
+/** Preserve the original first-baseline projection for callers expecting one ID and SHA. */
+export function recordedMainBaseline(worktree) {
+  const [first] = recordedMainBaselines(worktree);
+  return first ? { id: first.id, sha: first.sha } : null;
+}
+
+/** Runtime names shared by capture specs, screenshot evidence and findings rounds. */
+export function isCaptureRuntime(value) {
+  return ["web", "electron", "storybook"].includes(value);
 }
 
 /** Resolve runtime from the capture producer's evidence, paired with the screenshot bytes. */
 export function capturedRuntime(png, target) {
   try {
     const { runtime, sha256 } = JSON.parse(readEvidence(png + ".runtime.json", undefined, 64 * 1024).text);
-    if (!["electron", "web", "storybook"].includes(runtime)
+    if (!isCaptureRuntime(runtime)
         || evidenceFingerprint(png, 64 * 1024 * 1024).sha256 !== sha256) {
       throw new Error("runtime record does not identify this screenshot");
     }
