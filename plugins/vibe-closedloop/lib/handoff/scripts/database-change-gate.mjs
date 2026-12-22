@@ -375,6 +375,7 @@ function costEvidence(cost, workload, comparison, requiredFlag, git, advisories)
   const indexWriteBlocking = [];
   const comparisons = [];
   const slowdowns = [];
+  const production = new Set();
   const scheduledFiles = new Set(comparison.changes.filter(change => change.reason === "schedule changed").map(change => change.file));
   let baseRevision;
   let removals;
@@ -383,6 +384,7 @@ function costEvidence(cost, workload, comparison, requiredFlag, git, advisories)
     const offline = !LIVE_DB_PATH.test(file) && !scheduledFiles.has(file) && callers.every(caller => caller.kind === "offline");
     const { kind, blockingIndex, onBase = true, edited } = anchor(git, comparison, statement);
     const compared = (!kind || kind === "query") && !offline && !callers.every(deployTime);
+    if (compared) production.add(id);
     const complete = { base: {}, head: {} };
     if (!kind && callers.every(deployTime)) {
       const problem = `${id}: identify the statement with a verbatim SQL line from the committed migration`;
@@ -447,7 +449,25 @@ function costEvidence(cost, workload, comparison, requiredFlag, git, advisories)
       if (removals.length) advisories.push(`${id}: recorded as a new query, but this change removes query code in ${removals.join(", ")}; if it replaces that query, record the replaced query's base timing`);
     }
   }
-  return { problems, notApplicable, indexWriteBlocking, comparisons, slowdowns };
+  return { problems, notApplicable, indexWriteBlocking, comparisons, slowdowns, production };
+}
+
+/**
+ * Whether one recorded statement runs in production, the timings it lacks and its slowdowns. Other statements' gaps
+ * never matter here, and a caller entry that fails its own check counts as a live caller, so it excuses no timing.
+ */
+export function statementTiming(statement, { workload, cost, requiredFlag, comparison, git }) {
+  const { id } = statement;
+  const single = value => ({ ...workload, statements: [value] });
+  const advisories = [];
+  const invalid = workloadProblems(single(statement), comparison, git, advisories)
+    .some(problem => problem.startsWith(`${id}:`) && !advisories.includes(problem));
+  const callers = Array.isArray(statement.callers) && statement.callers.length ? statement.callers : [{}];
+  const checked = !invalid ? statement : { ...statement,
+    ...(statement.flagGated && statement.flagOffOnly ? { flagGated: false, flagOffOnly: false } : {}),
+    callers: callers.map(caller => deployTime(caller ?? {}) ? caller : { ...caller, kind: "hot", entryPoint: caller?.entryPoint?.toString() ?? "" }) };
+  const { problems, slowdowns, production } = costEvidence(cost, single(checked), comparison, requiredFlag, git, advisories);
+  return { production: production.has(id), untimed: problems.filter(problem => !advisories.includes(problem)), slowdowns };
 }
 
 /** Check the selected workload and report applicable measurement cells and documented omissions. */

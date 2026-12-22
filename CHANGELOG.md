@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.230
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.230 is one word shorter than v1.1.229. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.230 has the same instruction word count as v1.1.229. The count excludes the generated edition.
 
 #### Changed
 
@@ -14,7 +14,8 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.230 is one 
 - Require at least three warm and three uncached run times and the plan's buffers for each production query measurement. Evidence without them names the missing fields and does not pass. Measure production queries again if their evidence came from an earlier release.
 - Require a base timing when a change edits or replaces an existing query. A new query still needs only its head timing, and is reported when the change also removes query code elsewhere.
 - Report each query's ratio to the base, warm and uncached medians, spread between runs and buffers. Report a difference inside the spread as unresolved, never as a pass.
-- Apply the same limits in the database reviewer and in the check before a pull request is published. The programs that require the cost receipt are unchanged.
+- Apply the same limits in the database reviewer and in the check before a pull request is published.
+- Refuse to open a pull request when a query it adds or edits is more than 3% slower than the base or has no timing, including when there is no evidence file. The refusal names the query, says how much slower it is or which timing is missing, and gives the operator approval that clears it. Every other database finding stays a report, and an open pull request is not affected.
 
 #### Fixed
 
