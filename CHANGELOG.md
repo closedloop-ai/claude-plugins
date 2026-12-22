@@ -10,6 +10,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `helpers.mjs scratch-renew` and `fleet.sh <orchDir> remote scratch-renew` extend the lease of a live or just expired scratch database. The recorded owner token is required, and each renewal is limited to 24 hours. A renewal and a cleanup that meet either keep the whole stack or report that it is already being removed.
 
+#### Changed
+
+- A launch that finds no free cloud slot reports a slot it had no time to check as "not checked yet", with the time of the next retry. "Unresolved" now means the slot was checked and its state could not be proved.
+- Cloud slots that need one provider read are checked before slots that need a routine's whole run history, and slots checked least often go first, so a finished run frees its slot in the first round.
+
+#### Fixed
+
+- An old launch reservation with no receipt is settled as soon as its finished run is found. The search stops once every wanted run is found, and later launches do not read a settled reservation again.
+
 ### vibe v1.1.233
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.233 has the same instruction word count as v1.1.232. The count excludes the generated edition.
