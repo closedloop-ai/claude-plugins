@@ -170,11 +170,11 @@ process.stdout.write(command === 'test:lanes' ? 'pnpm --filter app test\n' : 'ac
   };
   let registered = false;
   const sourceTurn = (purpose?: "build" | "handoff", agentRoot = value.agentRoot,
-    options?: { ciRun?: { runId: number; attempt: number };
+    options?: { ciRun?: { runId: number; attempt: number }; capabilities?: typeof graph;
       validation?: import("./main-sync-validation-contracts.js").ValidationWitness }) => {
     if (!registered) {
       registerWriter({ worktree: value.worktree, runtime: "codex", workerId: "fixture-source",
-        agentRoot: value.agentRoot, agentName: "vibe-change-worker", capabilities: graph });
+        agentRoot: value.agentRoot, agentName: "vibe-change-worker", capabilities: options?.capabilities ?? graph });
       registered = true;
     }
     const requestId = `validation-${++sequence}`;

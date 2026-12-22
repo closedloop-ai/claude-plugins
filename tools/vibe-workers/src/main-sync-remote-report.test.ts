@@ -447,7 +447,7 @@ it("routes full main-sync through medium only for an entirely targeted recipe", 
     value.git(["add", "AGENTS.md", testFile]);
     value.git(["commit", "-m", "Select a targeted handoff check"]);
     captureMain(value, "handoff");
-    const turn = value.sourceTurn("handoff");
+    const turn = value.sourceTurn("handoff", undefined, { capabilities: [] });
     try {
       const argvFile = join(fleetDir, "argv.json");
       const proofWorktree = join(fleetDir, "proof");
