@@ -472,12 +472,14 @@
             "restoreAfterCheck": [
               {
                 "path": "apps/web/.source/browser.ts",
-                "keyedArguments": { "create.doc": [1] }
+                "call": "create.doc",
+                "tables": 1
               },
               {
                 "path": "apps/web/.source/server.ts",
                 "importPrefix": "__fd_glob_",
-                "keyedArguments": { "create.docs": [2, 3] }
+                "call": "create.docs",
+                "tables": 2
               }
             ]
           },

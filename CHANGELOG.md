@@ -18,7 +18,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.228 has the
 
 #### Fixed
 
-- Restore Fumadocs browser and server entry files when a web typecheck changes only their generated reference order.
+- Restore Fumadocs browser and server entry files when a web typecheck changes only their generated reference order. Keep missing files and changed reference mappings as refusals.
 
 ### vibe v1.1.227
 

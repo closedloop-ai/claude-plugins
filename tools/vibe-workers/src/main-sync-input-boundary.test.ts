@@ -482,7 +482,7 @@ export const marker: Missing | undefined = undefined;
       .toThrow(/missing generated input packages\/database\/generated\/absent\.js from shared-prisma/);
   });
 
-  it.each(["reorder", "reference", "other"] as const)("ISS-16249 Fumadocs proof handles %s", (change) => {
+  it.each(["reorder", "reference", "other", "deleted"] as const)("ISS-16249 Fumadocs proof handles %s", (change) => {
     const value = setup();
     const { paths } = fumadocsInputFixture(value);
     const manifest = JSON.parse(readFileSync(join(value.worktree, "apps/web/package.json"), "utf8"));
@@ -491,7 +491,9 @@ export const marker: Missing | undefined = undefined;
     value.git(["add", "apps/web/package.json"]);
     value.git(["commit", "-m", "Select the declared generated-output writer"]);
     const browser = (keys: string[]) => `const create = browser();
-const collections = {docs: create.doc("docs", {${keys.map(key => `"${key}": () => import("../content/docs/${key}")`).join(", ")}})};
+const collections = {
+  docs: create.doc("docs", {${keys.map(key => `"${key}": () => import("../content/docs/${key}")`).join(", ")}}),
+};
 `;
     const server = (keys: string[]) => `${keys.map((key, index) => `import * as __fd_glob_${index} from "../content/docs/${key}"`).reverse().join("\n")}
 const create = server();
@@ -519,6 +521,7 @@ export const docs = await create.docs("docs", "content/docs", {}, {${keys.map((k
           ? browserOutput.replace("../content/docs/one.mdx", "../content/docs/three.mdx") : browserOutput);
         value.write(paths[2]!, server(keys));
         if (change === "other") value.write(paths[1]!, "export const changed = 1;\n");
+        if (change === "deleted") rmSync(join(value.worktree, paths[0]!));
         return { exitCode: 0, logText: "synthetic typecheck" };
       },
     });

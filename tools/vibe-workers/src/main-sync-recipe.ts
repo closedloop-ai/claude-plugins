@@ -9,7 +9,8 @@ const argvSchema = z.array(z.string().min(1)).min(1).max(256);
 const restoreOutputSchema = z.object({
   path: z.string().min(1),
   importPrefix: z.string().regex(/^[$A-Z_a-z][$\w]*$/).optional(),
-  keyedArguments: z.record(z.array(z.number().int().nonnegative()).min(1)),
+  call: z.string().regex(/^[$\w]+\.[$\w]+$/),
+  tables: z.number().int().min(1).max(4),
 }).strict();
 const producerSchema = z.object({ id: z.string().min(1), roots: z.array(z.string().min(1)).min(1), inputs: z.array(z.string().min(1)),
   argv: argvSchema.optional(), package: z.object({ dir: z.string().min(1), name: z.string().min(1) }).strict().optional(),

@@ -1,6 +1,5 @@
-import { constants, lstatSync, writeFileSync } from "node:fs";
+import { closeSync, constants, lstatSync, openSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import ts from "typescript";
 import { canonicalRelativeSchema } from "./main-sync-contracts.js";
 import { readRegularValidationInput } from "./main-sync-committed-source.js";
 import type { CheckCommand } from "./main-sync-lanes.js";
@@ -10,78 +9,53 @@ import { selectedProducer } from "./main-sync-check-production.js";
 
 type Output = NonNullable<InputProducer["restoreAfterCheck"]>[number];
 const MAX_RESTORE_BYTES = 1024 * 1024;
+const quoted = String.raw`"(?:[^"\\\r\n]|\\.)*"`;
+const entry = String.raw`${quoted}: (?:[$\w]+|\(\) => import\(${quoted}\))`;
+const table = String.raw`\{(?:${entry}(?:, ${entry})*,? *)?\}`;
+const entries = new RegExp(String.raw`(${quoted}): (?:([$\w]+)|\(\) => import\((${quoted})\))`, "g");
 
-/**
- * Recognize only declared keyed call arguments and generated imports. Keep the remainder of
- * the source byte-for-byte and bind every distinct key to its exact imported value.
- */
-function referenceMaps(bytes: Buffer, output: Output) {
-  const text = bytes.toString("utf8");
-  if (!Buffer.from(text).equals(bytes)) return;
-  const source = ts.createSourceFile(output.path, text, ts.ScriptTarget.Latest, true);
-  if ((source as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics.length) return;
-  const segments: { start: number; end: number; replacement: string }[] = [];
-  const definitions = new Map<string, string>();
-  const uses = new Set<string>();
+/** Recognize only the declared single-line import tables. Compare the rest of the source verbatim. */
+function referenceShape(bytes: Buffer, output: Output) {
+  const source = bytes.toString("utf8");
+  if (!Buffer.from(source).equals(bytes)) return;
+  const aliases = new Map<string, string>();
+  const used = new Set<string>();
   const maps: Map<string, string>[] = [];
-
-  for (const statement of source.statements) {
-    if (!output.importPrefix || !ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
-    const importText = statement.getText(source);
-    const match = /^import (\* as|\{ \w+ as) (\w+)( \})? from ("(?:[^"\\]|\\.)*");?$/.exec(importText);
-    if (!match || !match[2]!.startsWith(output.importPrefix)) continue;
-    const alias = match[2]!;
-    if (definitions.has(alias) || Boolean(match[3]) !== match[1]!.startsWith("{")) return;
-    definitions.set(alias, `${match[1]} from ${match[4]}`);
-    const start = statement.getStart(source);
-    const end = statement.end + (/^\r?\n/.exec(text.slice(statement.end))?.[0].length ?? 0);
-    segments.push({ start, end, replacement: "" });
-  }
-
-  function collect(node: ts.Node): boolean {
-    if (ts.isCallExpression(node)) {
-      const positions = Object.hasOwn(output.keyedArguments, node.expression.getText(source))
-        ? output.keyedArguments[node.expression.getText(source)] : undefined;
-      for (const position of positions ?? []) {
-        const argument = node.arguments[position];
-        if (!argument || !ts.isObjectLiteralExpression(argument)) return false;
+  const eager = /^import (\* as|\{ \w+ as) ([$\w]+)( \})? from ("(?:[^"\\]|\\.)*");?\r?\n/gm;
+  const call = output.call.replace(/[.$]/g, "\\$&");
+  const capture = Array.from({ length: output.tables }, () => `(${table})`).join(", ");
+  const invocation = new RegExp(String.raw`^([ \t]*(?:export const [$\w]+ = await |[$\w]+: )${call}\(${quoted}(?:, ${quoted})*, )${capture}(\)[,;]\r?)$`);
+  try {
+    let frame = source.replace(eager, (line, kind: string, alias: string, brace: string | undefined, module: string) => {
+      if (!output.importPrefix || !alias.startsWith(output.importPrefix)) return line;
+      if (aliases.has(alias) || Boolean(brace) !== kind.startsWith("{")) throw new Error("Invalid generated import");
+      aliases.set(alias, `${kind} from ${module}`);
+      return "";
+    });
+    frame = frame.split("\n").map(line => {
+      const match = invocation.exec(line);
+      if (!match) return line;
+      for (const body of match.slice(2, -1)) {
         const map = new Map<string, string>();
-        let cursor = argument.getStart(source) + 1;
-        for (const property of argument.properties) {
-          if (!ts.isPropertyAssignment(property) || !ts.isStringLiteral(property.name) || map.has(property.name.text)
-            || !/^[,\s]*$/.test(text.slice(cursor, property.getStart(source)))) return false;
-          const value = property.initializer.getText(source);
-          if (property.getText(source) !== `${property.name.getText(source)}: ${value}`) return false;
-          if (definitions.has(value)) {
-            if (uses.has(value)) return false;
-            uses.add(value);
-            map.set(property.name.text, definitions.get(value)!);
-          } else if (/^\(\) => import\("(?:[^"\\]|\\.)*"\)$/.test(value)) {
-            map.set(property.name.text, value);
-          } else return false;
-          cursor = property.end;
+        for (const [, key, alias, module] of body.matchAll(entries)) {
+          const name = JSON.parse(key!) as string;
+          const reference = alias ? aliases.get(alias) : `import(${module})`;
+          if (!reference || map.has(name) || alias && used.has(alias)) throw new Error("Invalid generated reference table");
+          if (alias) used.add(alias);
+          map.set(name, reference);
         }
-        if (!/^[,\s]*$/.test(text.slice(cursor, argument.end - 1))) return false;
         maps.push(map);
-        segments.push({ start: argument.getStart(source), end: argument.end, replacement: "{}" });
       }
-    }
-    return !ts.forEachChild(node, child => collect(child) ? undefined : true);
-  }
-
-  if (!collect(source) || !maps.length || uses.size !== definitions.size) return;
-  let remainder = text;
-  for (const { start, end, replacement } of segments.sort((a, b) => b.start - a.start)) {
-    remainder = remainder.slice(0, start) + replacement + remainder.slice(end);
-  }
-  if (output.importPrefix && remainder.includes(output.importPrefix)) return;
-  return { remainder, maps };
+      return match[1]! + Array<string>(output.tables).fill("{}").join(", ") + match.at(-1)!;
+    }).join("\n");
+    if (maps.length && used.size === aliases.size && (!output.importPrefix || !frame.includes(output.importPrefix))) return { frame, maps };
+  } catch { /* An unsupported output shape cannot be restored. */ }
 }
 
 function sameReferences(original: Buffer, current: Buffer, output: Output) {
-  const before = referenceMaps(original, output);
-  const after = referenceMaps(current, output);
-  return Boolean(before && after && before.remainder === after.remainder && before.maps.length === after.maps.length
+  const before = referenceShape(original, output);
+  const after = referenceShape(current, output);
+  return Boolean(before && after && before.frame === after.frame && before.maps.length === after.maps.length
     && before.maps.every((map, index) => {
       const actual = after.maps[index]!;
       return actual.size === map.size && [...map].every(([key, target]) => actual.get(key) === target);
@@ -94,7 +68,7 @@ function readOutput(root: string, output: Output) {
   return { bytes: readRegularValidationInput(root, output.path), mode: stat.mode };
 }
 
-/** Restore the witness bytes only after the owning typecheck proves the same keyed references. */
+/** Restore the witnessed bytes after the owning check, only for identical surviving reference tables. */
 export function captureCheckRestoration(root: string, producers: readonly InputProducer[], command: CheckCommand,
   selection: CheckSelection) {
   const snapshots = producers.flatMap(producer => {
@@ -112,8 +86,8 @@ export function captureCheckRestoration(root: string, producers: readonly InputP
       const current = readOutput(root, output);
       if (!current || current.mode !== original.mode || current.bytes.equals(original.bytes)
         || !sameReferences(original.bytes, current.bytes, output)) continue;
-      writeFileSync(join(root, output.path), original.bytes,
-        { flag: constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW });
+      const fd = openSync(join(root, output.path), constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW);
+      try { writeFileSync(fd, original.bytes); } finally { closeSync(fd); }
     }
   };
 }
