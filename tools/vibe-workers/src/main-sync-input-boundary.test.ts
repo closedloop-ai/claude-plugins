@@ -14,6 +14,7 @@ import { checkPreparationResult } from "./main-sync-preparation.js";
 import { boundPristineReport, pristineInputReport } from "./main-sync-input-origin.js";
 import { digest } from "./main-sync-state.js";
 import { exactTreeReport } from "./main-sync-exact-tree.js";
+import { bindCheckBudgets } from "./main-sync-budget.js";
 import { producerFiles, producerOwnerInputs, producerPackage, presentProducers } from "./main-sync-input-catalog.js";
 import { packPackageOwner } from "./main-sync-package-owner.js";
 import { verifySelectedGeneratedInputs } from "./main-sync-required-generated.js";
@@ -509,7 +510,8 @@ export const docs = await create.docs("docs", "content/docs", {}, {${keys.map((k
     const pkg = packPackageOwner(value.worktree, owner, producer!.package!.name, producerOwnerInputs(value.worktree, producer!));
     const witness = { operation: "main-sync-validate", transactionId: "5eae9d2c-65aa-443c-887c-0ac345bc4956", ...tracked,
       inputSha256: originIdentity(tracked.inputSha256, files, [pkg]), recipeSha256: "a".repeat(64) };
-    const request = { witness, mainSha: value.baseCommit, e2eLimitations: [], commands: [{ argv: ["pnpm", "turbo", "typecheck"] }] };
+    const commands = bindCheckBudgets([{ argv: ["pnpm", "turbo", "typecheck"] }]);
+    const request = { witness, mainSha: value.baseCommit, e2eLimitations: [], commands };
     const validate = () => exactTreeReport(request, {
       dir: value.worktree,
       verify: () => {},
