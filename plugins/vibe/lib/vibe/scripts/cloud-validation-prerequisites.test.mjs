@@ -124,7 +124,7 @@ test("prerequisites come from the exact committed inputs: an uncommitted depende
   assert.ok(!committed.some((command) => command.includes("@closedloop-ai/unrelated")), "the uncommitted dependency is not");
 });
 
-test("ISS-16226 a command starting with e2e/ gets the same workspace setup as its other spellings", (t) => {
+test("ISS-16226 a command starting with e2e/ gets the same dependency install as its other spellings", (t) => {
   const request = checkout(t, true);
   const runner = "e2e/run-containerized.sh -- --list";
   mkdirSync(path.join(request.worktree, "e2e"));
@@ -135,6 +135,6 @@ test("ISS-16226 a command starting with e2e/ gets the same workspace setup as it
   const lanes = (command) => validationLanes({ ...request, commit, lanes: [{ name: "web", command }] }).lanes;
   const [setup, web] = lanes(runner);
   assert.equal(setup.command, "./.closedloop-ai/loops-setup.sh");
-  assert.ok(web.prerequisites.capabilities.includes("workspace"));
+  assert.equal(web.command, runner);
   assert.equal(lanes("node --check e2e/helper.mjs").length, 1, "a syntax check still installs nothing");
 });

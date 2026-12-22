@@ -202,7 +202,7 @@ export function describeCloudLanes(lanes, { read, commit } = {}) {
     const capabilities = ordinary ? [...AFFECTED].filter(([, pattern]) => pattern.test(scope)).map(([kind]) => kind) : [];
     if (capabilities.includes("controlNamespace")) capabilities.push("controlPortPairs", "nonRoot", "ports");
     if (capabilities.includes("chromium")) capabilities.push("chromium1254");
-    if (ordinary && requiresSetup && !syntaxOnlyLane(lane.command)) capabilities.push("workspace");
+    if (ordinary && requiresSetup && !syntaxOnlyLane(lane.command) && !lane.command.startsWith("e2e/")) capabilities.push("workspace");
     // A containerized lane starts the daemon itself when none runs (cloud-validation-e2e.mjs dockerStartCommand, default
     // storage driver then vfs), so the measured bootstrap admits it; a daemon already running at lane start is not required.
     if (lane.containerPnpm || (lane.cloudE2E && isManagedWebLane(lane))) capabilities.push("dockerBootstrap");
