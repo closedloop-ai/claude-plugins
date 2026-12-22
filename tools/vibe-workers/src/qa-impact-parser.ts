@@ -574,6 +574,156 @@ export function topLevelTestCases(
   });
 }
 
+const isAssertionName = (name: string): boolean => /^(?:expect|assert)/.test(name);
+
+/** The source tokens of a node, so that only whitespace and comments between tokens are ignored. */
+function tokenText(node: ts.Node, tree: ts.SourceFile, omit?: ts.Node): string {
+  if (node === omit) return "";
+  const children = node.getChildren(tree);
+  if (children.length === 0) return ts.isJsxText(node) ? node.getFullText(tree) : node.getText(tree);
+  return children.map((child) => tokenText(child, tree, omit)).filter(Boolean).join("\u0000");
+}
+
+/** Whether a node, outside its nested functions, can leave the enclosing test early or mark it skipped. */
+function canLeaveTest(node: ts.Node): boolean {
+  const visit = (child: ts.Node, loops: number, switches: number): boolean => {
+    if (ts.isFunctionLike(child) || ts.isClassLike(child)) return false;
+    if (ts.isReturnStatement(child)) return true;
+    if (ts.isContinueStatement(child)) return child.label !== undefined || loops === 0;
+    if (ts.isBreakStatement(child)) return child.label !== undefined || loops + switches === 0;
+    if (ts.isCallExpression(child)) {
+      const callee = child.expression;
+      const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "";
+      if (["skip", "todo", "fixme", "exit"].includes(name)) return true;
+    }
+    const inLoop = ts.isIterationStatement(child, false) ? 1 : 0;
+    const inSwitch = ts.isSwitchStatement(child) ? 1 : 0;
+    return ts.forEachChild(child, (next) => visit(next, loops + inLoop, switches + inSwitch)) ?? false;
+  };
+  return visit(node, 0, 0);
+}
+
+/** A catch that always throws again, so the assertion inside its try still fails the test. */
+function rethrows(clause: ts.CatchClause): boolean {
+  const last = clause.block.statements.at(-1);
+  return last !== undefined && ts.isThrowStatement(last) && !clause.block.statements.some(canLeaveTest);
+}
+
+type PlacedAssertion = SourceSpan & { key: string; guards: string; exits: string[] };
+
+/**
+ * Where an assertion stands: its named suites and case, whatever around it decides if and how often it runs, and the
+ * earlier statements that could leave the test before it. Null outside a named case.
+ */
+function assertionPlace(assertion: ts.Node, tree: ts.SourceFile): { name: string; guards: string; exits: string[] } | null {
+  const names: string[] = [];
+  const guards: string[] = [];
+  const exits: string[] = [];
+  let inCase = false;
+  for (let node = assertion, parent = node.parent; parent; node = parent, parent = parent.parent) {
+    if (ts.isSourceFile(parent) || ts.isBlock(parent) || ts.isCaseOrDefaultClause(parent)) {
+      for (const sibling of parent.statements) {
+        if (sibling === node) break;
+        if (canLeaveTest(sibling)) exits.push(tokenText(sibling, tree));
+      }
+    }
+    if (ts.isSourceFile(parent)) break;
+    if (ts.isBlock(parent) || ts.isExpressionStatement(parent)) continue;
+    if (ts.isTryStatement(parent)) {
+      const swallowed = node === parent.tryBlock && parent.catchClause !== undefined && !rethrows(parent.catchClause);
+      const replaced = node !== parent.finallyBlock && parent.finallyBlock !== undefined && canLeaveTest(parent.finallyBlock);
+      if (swallowed || replaced) guards.push("try");
+      continue;
+    }
+    if (ts.isCallExpression(parent) && ts.isFunctionLike(node)) {
+      const titled = proofCaseTitle(parent, tree) !== undefined;
+      if ((titled || isSuiteCallee(parent.expression)) && callStatement(parent)) {
+        names.push(tokenText(parent, tree, node));
+        inCase ||= titled;
+        continue;
+      }
+    }
+    // The case's own callback says nothing more than its name; every other wrapper must stay the same.
+    if (ts.isFunctionLike(parent) && ts.isCallExpression(parent.parent)
+      && (proofCaseTitle(parent.parent, tree) !== undefined || isSuiteCallee(parent.parent.expression))) continue;
+    guards.push(`${parent.kind} ${tokenText(parent, tree, node)}`);
+  }
+  return inCase ? { name: names.join("\u0001"), guards: guards.join("\u0001"), exits } : null;
+}
+
+/** Each complete assertion statement in a named case, awaited or returned as written. */
+function placedAssertions(tree: ts.SourceFile): PlacedAssertion[] {
+  const found: PlacedAssertion[] = [];
+  const cases = new Map<string, number>();
+  const visit = (node: ts.Node): void => {
+    const statement = ts.isExpressionStatement(node) || ts.isReturnStatement(node) ? node : null;
+    let root = statement?.expression;
+    if (root && ts.isAwaitExpression(root)) root = root.expression;
+    const called = root && ts.isCallExpression(root);
+    while (root && (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root))) root = root.expression;
+    if (statement && called && root && ts.isIdentifier(root) && isAssertionName(root.text)) {
+      const place = assertionPlace(statement, tree);
+      if (place) {
+        found.push({ start: statement.getStart(tree), end: statement.end,
+          key: `${place.name}\u0001${tokenText(statement, tree).replace(/\u0000;$/, "")}`, guards: place.guards, exits: place.exits });
+      }
+      return;
+    }
+    if (proofCaseTitle(node, tree) !== undefined && ts.isCallExpression(node)) {
+      const callback = node.arguments.find((argument) => ts.isFunctionLike(argument));
+      const names = [tokenText(node, tree, callback)];
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        if (ts.isCallExpression(parent) && (proofCaseTitle(parent, tree) !== undefined || isSuiteCallee(parent.expression))) {
+          names.push(tokenText(parent, tree, parent.arguments.find((argument) => ts.isFunctionLike(argument))));
+        }
+      }
+      const name = names.join("\u0001");
+      cases.set(name, (cases.get(name) ?? 0) + 1);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  // Two cases with one name cannot show which of them kept the assertion.
+  return found.filter(({ key }) => ![...cases].some(([name, count]) => count > 1 && key.startsWith(`${name}\u0001`)));
+}
+
+/**
+ * The assertions of `before` that `after` keeps word for word in the same uniquely named case, wherever they moved,
+ * as spans of `before`. Copies pair one to one. A new place where the assertion might not run, or where its failure
+ * is swallowed, does not count as kept.
+ */
+export function keptAssertionSpans(beforeFile: string, before: string, afterFile: string, after: string): SourceSpan[] {
+  const oldTree = parsedSourceFile(beforeFile, before);
+  const newTree = parsedSourceFile(afterFile, after);
+  if (!oldTree || !newTree) return [];
+  const available = placedAssertions(newTree);
+  return placedAssertions(oldTree).flatMap(({ start, end, key, guards, exits }) => {
+    const index = available.findIndex((next) => next.key === key && next.guards === guards
+      && next.exits.every((exit) => exits.includes(exit)));
+    if (index < 0) return [];
+    available.splice(index, 1);
+    return [{ start, end }];
+  });
+}
+
+/** Spans of import declarations, with the module that supplies `expect` or `assert` when the declaration binds one. */
+export function importSpans(file: string, source: string): Array<SourceSpan & { assertions: string[] }> {
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return [];
+  return tree.statements.filter(ts.isImportDeclaration).map((statement) => {
+    const clause = statement.importClause;
+    const bindings = clause?.namedBindings;
+    const names = [
+      ...(clause?.name ? [`default ${clause.name.text}`] : []),
+      ...(bindings && ts.isNamespaceImport(bindings) ? [`* ${bindings.name.text}`] : []),
+      ...(bindings && ts.isNamedImports(bindings)
+        ? bindings.elements.map((element) => `${(element.propertyName ?? element.name).text} ${element.name.text}`) : []),
+    ];
+    return { start: statement.getStart(tree), end: statement.end,
+      assertions: names.filter((name) => / (?:expect|assert)$/.test(name)).map((name) => `${name} ${statement.moduleSpecifier.getText(tree).slice(1, -1)}`) };
+  });
+}
+
 /** Real comment trivia, excluding comment-like text in JSX, strings and templates. */
 export function sourceComments(file: string, source: string): string[] | null {
   const kind = scriptKind(file);

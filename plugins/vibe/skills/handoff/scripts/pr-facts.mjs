@@ -598,9 +598,13 @@ export function sessionChangeEvidence({ worktree, base, head, changed, evidence,
   const runs = verifyRuns && Array.isArray(evidence?.testRuns) ? evidence.testRuns : [];
   const ran = new Set(runs.filter(run => run?.commit === testedCommit && passedOrMainPreexisting(run)).map(run => run.path));
   const entries = tests.map(entry => ({ ...entry, passed: ran.has(entry.test) }));
+  const indirect = ({ reasons }) => reasons.every(reason => reason.startsWith("reaches "));
+  // A shared module can be behind hundreds of tests, so these share one line.
+  const unrun = entries.filter(entry => !entry.passed && indirect(entry)).map(({ test }) => test);
   const warnings = [
     ...(warning ? [warning] : []),
-    ...entries.filter(entry => !entry.passed).map(({ test }) => `${test}: missing passing targeted test result on ${testedCommit}`),
+    ...entries.filter(entry => !entry.passed && !indirect(entry)).map(({ test }) => `${test}: missing passing targeted test result on ${testedCommit}`),
+    ...(unrun.length ? [`${unrun.length} tests reach a changed file through other modules and have no passing result on ${testedCommit}: ${unrun.slice(0, 10).join(", ")}${unrun.length > 10 ? ", and others in directTestSelection" : ""}`] : []),
   ];
   return { repositoryInstructions, directTestSelection: { tests: entries, warnings }, decisionTableWarnings: decisionTableWarnings(worktree),
     problems: evidence === undefined ? [] : repositoryInstructionProblems(repositoryInstructions, evidence, instructionText),

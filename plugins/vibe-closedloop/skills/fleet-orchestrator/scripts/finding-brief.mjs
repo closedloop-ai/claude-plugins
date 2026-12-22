@@ -15,7 +15,8 @@
 //
 // findings.json: {"head": "<sha>", "findings": [{"id", "summary", "story" or "route",
 //   "viewport", "selector" and/or "screenshots": [paths], "touchedSurface": true|false,
-//   "disposition": "fixed: <sha>"|"ticket: <id>" when touched}]}
+//   "disposition": "fixed: <sha>"|"ticket: <id>" when touched, unless the
+//   critic set "blocking": false}]}
 // Each finding needs a summary, a story id or route, a viewport, and a
 // selector or at least one screenshot that exists; any other finding is
 // refused (exit 1) and nothing is written. Screenshots are copied into
@@ -107,7 +108,7 @@ async function main(argv) {
   }
   const { head, findings } = JSON.parse(readFileSync(values.findings, "utf8"));
   if (values["require-disposition"]) {
-    const problems = dispositionProblems(findings);
+    const problems = dispositionProblems(findings, undefined, { reviewed: true });
     process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, problems })}\n`);
     if (problems.length) policyAdvisory({ code: "FINDINGS_UNVERIFIED", directory: orchDir, found: problems.join('; '),
       suggest: "fill the missing disposition evidence in the findings brief" });

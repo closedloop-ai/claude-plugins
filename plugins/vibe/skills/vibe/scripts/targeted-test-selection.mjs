@@ -4,23 +4,116 @@ import { createImportResolver, importSpecifiers } from "../../handoff/scripts/so
 import { directoryReadReasons, fileReadDependencies, genericGuardReasons, pathReaderFiles, testPathIndex } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
 import { isCollectedTestFile } from "./test-files.mjs";
 
-/** Select direct test importers and changed tests within a fixed PR budget. */
-export function directPrTests({ files, changed, readMany, aliases, now = Date.now, timeout = 5000 }) {
+const SELECTION_TIMEOUT_MS = 5000;
+const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
+// Each batch starts one Git process, so small batches spend the budget on starting them.
+const READ_BATCH = 512;
+
+function checkDeadline(now, deadline) {
+  const remaining = deadline - now();
+  if (remaining <= 0) throw Object.assign(new Error("selection deadline"), { code: "ETIMEDOUT" });
+  return remaining;
+}
+
+/** Read the files that share the most folders with a change first, so a list cut short holds the likeliest tests. */
+function nearestFirst(files, changedPaths) {
+  const folders = file => file.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"));
+  const near = new Set([...changedPaths].flatMap(folders));
+  const depth = new Map(files.map(file => [file, folders(file).filter(folder => near.has(folder)).length]));
+  return [...files].sort((a, b) => depth.get(b) - depth.get(a));
+}
+
+const cutShort = (error, timeout) => error.code === "ETIMEDOUT"
+  ? `Test selection timed out after ${timeout} ms. This list is incomplete.`
+  : "Test selection could not finish reading the outgoing files. This list is incomplete.";
+
+const sortedSelection = (selected) => [...selected].sort(([a], [b]) => a.localeCompare(b))
+  .map(([test, reasons]) => ({ test, reasons: [...reasons].sort() }));
+
+/** Any quoted module after from, import or require, comments and quoted source included: a cheap superset of the real imports. */
+const POSSIBLE_IMPORT = /\b(?:from|import|require)\s*\(?\s*(?:\/\*[\s\S]*?\*\/\s*)?["']([^"']+)["']/g;
+
+const resolved = (file, specifiers, resolve) => new Set(specifiers.map(specifier => resolve(file, specifier)).filter(Boolean));
+const possibleTargets = (file, source, resolve) => resolved(file, [...source.matchAll(POSSIBLE_IMPORT)].map(match => match[1]), resolve);
+/** The exact imports. A module's erased type imports cannot change what it runs. */
+const exactTargets = (file, source, resolve) =>
+  resolved(file, importSpecifiers(file, source, { includeRequire: true, valueOnly: !isCollectedTestFile(file) }), resolve);
+
+/**
+ * Add each test that reaches a changed file only through other modules, with the module it imports on the shortest
+ * way there. `imports` holds the targets the caller already read; those of a file in `sources` are only possible ones
+ * and are parsed exactly when the walk gets to them. Reading stops at four fifths of the budget, so the links read so
+ * far can still be followed. The returned warning says when the list is incomplete.
+ */
+function addIndirectTests({ selected, present, changedPaths, imports, sources, readMany, resolve, now, deadline, timeout }) {
+  if (!changedPaths.size) return undefined;
+  let warning;
+  try {
+    const readBy = deadline - timeout / 5;
+    const unread = nearestFirst([...present].filter(file => SCRIPT_FILE.test(file) && !imports.has(file)), changedPaths);
+    for (let offset = 0; offset < unread.length; offset += READ_BATCH) {
+      for (const [file, source] of readMany(unread.slice(offset, offset + READ_BATCH), checkDeadline(now, readBy))) {
+        checkDeadline(now, readBy);
+        sources.set(file, source ?? "");
+        imports.set(file, possibleTargets(file, source ?? "", resolve));
+      }
+    }
+  } catch (error) {
+    warning = cutShort(error, timeout);
+  }
+  const importers = new Map();
+  for (const [file, targets] of imports) {
+    for (const target of targets) {
+      if (!importers.has(target)) importers.set(target, []);
+      importers.get(target).push(file);
+    }
+  }
+  const reached = new Map([...changedPaths].map(file => [file, file]));
+  try {
+    // The map grows while it is walked, so each module is visited once, nearest first.
+    for (const [file, origin] of reached) {
+      for (const importer of importers.get(file) ?? []) {
+        if (reached.has(importer)) continue;
+        if (sources.has(importer)) {
+          checkDeadline(now, deadline);
+          imports.set(importer, exactTargets(importer, sources.get(importer), resolve));
+          sources.delete(importer);
+        }
+        if (!imports.get(importer).has(file)) continue;
+        reached.set(importer, origin);
+        if (isCollectedTestFile(importer) && !selected.has(importer)) selected.set(importer, new Set([`reaches ${origin} through ${file}`]));
+      }
+    }
+  } catch (error) {
+    warning ??= cutShort(error, timeout);
+  }
+  return warning;
+}
+
+/** Select changed tests, direct importers, then tests that reach a change through other modules, in one PR time budget. */
+export function directPrTests({ files, changed, readMany, aliases, now = Date.now, timeout = SELECTION_TIMEOUT_MS }) {
   const deadline = now() + timeout;
   const present = new Set(files);
   const changedPaths = new Set(changed);
-  const candidates = [...present].filter(isCollectedTestFile);
+  const candidates = nearestFirst([...present].filter(isCollectedTestFile), changedPaths);
   const selected = new Map(candidates.filter(file => changedPaths.has(file)).map(file => [file, new Set(["changed test"])]));
   const resolve = createImportResolver(new Set([...present, ...changedPaths]), aliases && (() => aliases));
+  const imports = new Map();
+  const sources = new Map();
   let warning;
   try {
-    for (let offset = 0; changedPaths.size && offset < candidates.length; offset += 64) {
-      const remaining = deadline - now();
-      if (remaining <= 0) throw Object.assign(new Error("selection deadline"), { code: "ETIMEDOUT" });
-      for (const [file, source] of readMany(candidates.slice(offset, offset + 64), remaining)) {
-        if (now() >= deadline) throw Object.assign(new Error("selection deadline"), { code: "ETIMEDOUT" });
-        for (const specifier of importSpecifiers(file, source ?? "", { includeRequire: true })) {
-          const target = resolve(file, specifier);
+    for (let offset = 0; changedPaths.size && offset < candidates.length; offset += READ_BATCH) {
+      for (const [file, source] of readMany(candidates.slice(offset, offset + READ_BATCH), checkDeadline(now, deadline))) {
+        checkDeadline(now, deadline);
+        const possible = possibleTargets(file, source ?? "", resolve);
+        if (![...possible].some(target => changedPaths.has(target))) {
+          imports.set(file, possible);
+          sources.set(file, source ?? "");
+          continue;
+        }
+        const targets = exactTargets(file, source ?? "", resolve);
+        imports.set(file, targets);
+        for (const target of targets) {
           if (!changedPaths.has(target)) continue;
           if (!selected.has(file)) selected.set(file, new Set());
           selected.get(file).add(`imports ${target}`);
@@ -28,21 +121,24 @@ export function directPrTests({ files, changed, readMany, aliases, now = Date.no
       }
     }
   } catch (error) {
-    warning = error.code === "ETIMEDOUT" ? `Direct test selection timed out after ${timeout} ms.`
-      : "Direct test selection could not finish reading the outgoing tests.";
+    warning = cutShort(error, timeout);
   }
-  return { tests: [...selected].sort(([a], [b]) => a.localeCompare(b))
-    .map(([test, reasons]) => ({ test, reasons: [...reasons].sort() })), warning };
+  warning ??= addIndirectTests({ selected, present, changedPaths, imports, sources, readMany, resolve, now, deadline, timeout });
+  return { tests: sortedSelection(selected), warning };
 }
 
-/** Pick every importer, path reader, and directory scanner of the changed files, retaining the reason for each edge. */
-export function selectTargetedTests({ files, changed, read, importers = {}, aliases }) {
+/**
+ * Pick every importer, path reader, and directory scanner of the changed files, retaining the reason for each edge.
+ * The walk through other modules has its own time limit; `warn` hears when that cuts the list short.
+ */
+export function selectTargetedTests({ files, changed, read, importers = {}, aliases, now = Date.now, timeout = SELECTION_TIMEOUT_MS, warn = () => {} }) {
   const inventory = new Set([...files, ...changed]);
   const resolve = createImportResolver(inventory, aliases && (() => aliases));
   const changedSet = new Set(changed);
   const changedTests = changed.filter(isCollectedTestFile);
   const paths = testPathIndex(inventory, changedSet);
   const tests = new Map();
+  const targets = new Map();
   const add = (test, reason) => {
     if (!tests.has(test)) tests.set(test, new Set());
     tests.get(test).add(reason);
@@ -56,8 +152,8 @@ export function selectTargetedTests({ files, changed, read, importers = {}, alia
     if (changedSet.has(test)) add(test, "changed test");
     const source = read(test);
     const imports = new Set(importSpecifiers(test, source));
-    for (const spec of imports) {
-      const file = resolve(test, spec);
+    targets.set(test, new Set([...imports].map(spec => resolve(test, spec)).filter(Boolean)));
+    for (const file of targets.get(test)) {
       if (changedSet.has(file)) add(test, `imports ${file}`);
     }
     for (const file of pathReaderFiles(source, test, paths, changedSet, [], imports)) add(test, `reads path ${file}`);
@@ -65,12 +161,15 @@ export function selectTargetedTests({ files, changed, read, importers = {}, alia
     for (const reason of directoryReadReasons(dependencies, changed)) add(test, reason);
     for (const reason of genericGuardReasons(test, dependencies, changedTests)) add(test, reason);
   }
-  return [...tests].sort(([a], [b]) => a.localeCompare(b)).map(([test, reasons]) => ({ test, reasons: [...reasons].sort() }));
+  const warning = addIndirectTests({ selected: tests, present: new Set(files), changedPaths: changedSet, imports: targets, sources: new Map(),
+    readMany: batch => batch.map(file => [file, read(file)]), resolve, now, deadline: now() + timeout, timeout });
+  if (warning) warn(warning);
+  return sortedSelection(tests);
 }
 
 /** Read tracked and unignored test sources, including newly added tests in the worktree. */
-export function worktreeTargetedTests(worktree, files, changed, importers) {
-  return selectTargetedTests({ files, changed, importers, read: (file) => {
+export function worktreeTargetedTests(worktree, files, changed, importers, warn) {
+  return selectTargetedTests({ files, changed, importers, warn, read: (file) => {
     try { return readFileSync(path.join(worktree, file), "utf8"); } catch { return ""; }
   } });
 }

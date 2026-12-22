@@ -358,7 +358,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
       reads.length ? "Use only these MCP reads: " + reads.map(read => read.name).join(", ") : "Do not call MCP tools.",
       aliases.length ? "Try a relevant graph read from " + aliases.join(", ") + ". Report any approval refusal." : "",
       "Return one JSON object followed by the exact FINAL line. Supply findings as an array of finding objects and observedToolCalls as an array of strings describing tools used. Use [] for either empty list.",
-      critic ? "Copy the supplied head, runtime, role, workerId, source and completion. Each finding needs boolean touchedSurface. Include a disposition only for an actual fixing commit or follow-up ticket. Preserve unresolved findings for the writer." : "",
+      critic ? "Copy the supplied head, runtime, role, workerId, source and completion. Each finding needs boolean touchedSurface and boolean blocking, false only when the change can merge without a fix. Include a disposition only for an actual fixing commit or follow-up ticket. Preserve unresolved findings for the writer." : "",
       "Use the FINAL line supplied in the follow-up message. Verify and cite every finding's material premises. Make no changes.",
     ].filter(Boolean).join("\n\n");
     const finished = await runTurn({ stateFile, prompt: instruction, deliver: false, timeoutMs: 30 * 60 * 1000 }, {

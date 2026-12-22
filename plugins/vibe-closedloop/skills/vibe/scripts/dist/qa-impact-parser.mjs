@@ -1464,6 +1464,135 @@ function topLevelTestCases(file, source, includeAssertions = false, { includeNod
     }];
   });
 }
+var isAssertionName = (name) => /^(?:expect|assert)/.test(name);
+function tokenText(node, tree, omit) {
+  if (node === omit) return "";
+  const children = node.getChildren(tree);
+  if (children.length === 0) return ts8.isJsxText(node) ? node.getFullText(tree) : node.getText(tree);
+  return children.map((child) => tokenText(child, tree, omit)).filter(Boolean).join("\0");
+}
+function canLeaveTest(node) {
+  const visit = (child, loops, switches) => {
+    if (ts8.isFunctionLike(child) || ts8.isClassLike(child)) return false;
+    if (ts8.isReturnStatement(child)) return true;
+    if (ts8.isContinueStatement(child)) return child.label !== void 0 || loops === 0;
+    if (ts8.isBreakStatement(child)) return child.label !== void 0 || loops + switches === 0;
+    if (ts8.isCallExpression(child)) {
+      const callee = child.expression;
+      const name = ts8.isPropertyAccessExpression(callee) ? callee.name.text : ts8.isIdentifier(callee) ? callee.text : "";
+      if (["skip", "todo", "fixme", "exit"].includes(name)) return true;
+    }
+    const inLoop = ts8.isIterationStatement(child, false) ? 1 : 0;
+    const inSwitch = ts8.isSwitchStatement(child) ? 1 : 0;
+    return ts8.forEachChild(child, (next) => visit(next, loops + inLoop, switches + inSwitch)) ?? false;
+  };
+  return visit(node, 0, 0);
+}
+function rethrows(clause) {
+  const last = clause.block.statements.at(-1);
+  return last !== void 0 && ts8.isThrowStatement(last) && !clause.block.statements.some(canLeaveTest);
+}
+function assertionPlace(assertion, tree) {
+  const names = [];
+  const guards = [];
+  const exits = [];
+  let inCase = false;
+  for (let node = assertion, parent = node.parent; parent; node = parent, parent = parent.parent) {
+    if (ts8.isSourceFile(parent) || ts8.isBlock(parent) || ts8.isCaseOrDefaultClause(parent)) {
+      for (const sibling of parent.statements) {
+        if (sibling === node) break;
+        if (canLeaveTest(sibling)) exits.push(tokenText(sibling, tree));
+      }
+    }
+    if (ts8.isSourceFile(parent)) break;
+    if (ts8.isBlock(parent) || ts8.isExpressionStatement(parent)) continue;
+    if (ts8.isTryStatement(parent)) {
+      const swallowed = node === parent.tryBlock && parent.catchClause !== void 0 && !rethrows(parent.catchClause);
+      const replaced = node !== parent.finallyBlock && parent.finallyBlock !== void 0 && canLeaveTest(parent.finallyBlock);
+      if (swallowed || replaced) guards.push("try");
+      continue;
+    }
+    if (ts8.isCallExpression(parent) && ts8.isFunctionLike(node)) {
+      const titled = proofCaseTitle(parent, tree) !== void 0;
+      if ((titled || isSuiteCallee(parent.expression)) && callStatement(parent)) {
+        names.push(tokenText(parent, tree, node));
+        inCase ||= titled;
+        continue;
+      }
+    }
+    if (ts8.isFunctionLike(parent) && ts8.isCallExpression(parent.parent) && (proofCaseTitle(parent.parent, tree) !== void 0 || isSuiteCallee(parent.parent.expression))) continue;
+    guards.push(`${parent.kind} ${tokenText(parent, tree, node)}`);
+  }
+  return inCase ? { name: names.join(""), guards: guards.join(""), exits } : null;
+}
+function placedAssertions(tree) {
+  const found = [];
+  const cases = /* @__PURE__ */ new Map();
+  const visit = (node) => {
+    const statement = ts8.isExpressionStatement(node) || ts8.isReturnStatement(node) ? node : null;
+    let root = statement?.expression;
+    if (root && ts8.isAwaitExpression(root)) root = root.expression;
+    const called = root && ts8.isCallExpression(root);
+    while (root && (ts8.isCallExpression(root) || ts8.isPropertyAccessExpression(root))) root = root.expression;
+    if (statement && called && root && ts8.isIdentifier(root) && isAssertionName(root.text)) {
+      const place = assertionPlace(statement, tree);
+      if (place) {
+        found.push({
+          start: statement.getStart(tree),
+          end: statement.end,
+          key: `${place.name}${tokenText(statement, tree).replace(/\u0000;$/, "")}`,
+          guards: place.guards,
+          exits: place.exits
+        });
+      }
+      return;
+    }
+    if (proofCaseTitle(node, tree) !== void 0 && ts8.isCallExpression(node)) {
+      const callback = node.arguments.find((argument) => ts8.isFunctionLike(argument));
+      const names = [tokenText(node, tree, callback)];
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        if (ts8.isCallExpression(parent) && (proofCaseTitle(parent, tree) !== void 0 || isSuiteCallee(parent.expression))) {
+          names.push(tokenText(parent, tree, parent.arguments.find((argument) => ts8.isFunctionLike(argument))));
+        }
+      }
+      const name = names.join("");
+      cases.set(name, (cases.get(name) ?? 0) + 1);
+    }
+    ts8.forEachChild(node, visit);
+  };
+  visit(tree);
+  return found.filter(({ key }) => ![...cases].some(([name, count]) => count > 1 && key.startsWith(`${name}`)));
+}
+function keptAssertionSpans(beforeFile, before, afterFile, after) {
+  const oldTree = parsedSourceFile(beforeFile, before);
+  const newTree = parsedSourceFile(afterFile, after);
+  if (!oldTree || !newTree) return [];
+  const available = placedAssertions(newTree);
+  return placedAssertions(oldTree).flatMap(({ start, end, key, guards, exits }) => {
+    const index = available.findIndex((next) => next.key === key && next.guards === guards && next.exits.every((exit) => exits.includes(exit)));
+    if (index < 0) return [];
+    available.splice(index, 1);
+    return [{ start, end }];
+  });
+}
+function importSpans(file, source) {
+  const tree = parsedSourceFile(file, source);
+  if (!tree) return [];
+  return tree.statements.filter(ts8.isImportDeclaration).map((statement) => {
+    const clause = statement.importClause;
+    const bindings = clause?.namedBindings;
+    const names = [
+      ...clause?.name ? [`default ${clause.name.text}`] : [],
+      ...bindings && ts8.isNamespaceImport(bindings) ? [`* ${bindings.name.text}`] : [],
+      ...bindings && ts8.isNamedImports(bindings) ? bindings.elements.map((element) => `${(element.propertyName ?? element.name).text} ${element.name.text}`) : []
+    ];
+    return {
+      start: statement.getStart(tree),
+      end: statement.end,
+      assertions: names.filter((name) => / (?:expect|assert)$/.test(name)).map((name) => `${name} ${statement.moduleSpecifier.getText(tree).slice(1, -1)}`)
+    };
+  });
+}
 function sourceComments(file, source) {
   const kind = scriptKind(file);
   if (kind === null) return null;
@@ -1796,6 +1925,8 @@ export {
   fixedTestWaits,
   hasParameterOfType,
   hasTypeMemberProducer,
+  importSpans,
+  keptAssertionSpans,
   literalTextSpans,
   moduleExportReturnsOnlyNull,
   moduleNamedImport,

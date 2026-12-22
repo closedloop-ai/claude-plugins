@@ -376,22 +376,26 @@ export function visualQaSessionSection(record) {
     `- ${round.id} | ${round.head} | ${round.runtime} | ${round.captures.reduce((sum, capture) => sum + 1 + (capture.overflow?.entries?.length ?? 0), 0)} PNGs | ` +
     round.captures.map((capture) => `${capture.surface}, ${capture.target}, ${capture.viewport}, ${capture.theme}`).join(" / "));
   const findings = record.findings.map((finding, index) =>
-    `- ${finding.id ?? `Finding ${index + 1}`}: ${finding.summary} — ${finding.disposition || "outside touched scope"}`);
+    `- ${finding.id ?? `Finding ${index + 1}`}: ${finding.summary} — ${finding.disposition || (notBlocking(finding) ? "not blocking, per the visual reviewer" : "outside touched scope")}`);
   return ["## Visual QA", "", ...rounds, "", "Findings", ...findings, ...(!findings.length ? ["- None"] : [])].join("\n");
 }
+
+/** Only an explicit mark counts. A finding without one is treated as blocking. */
+const notBlocking = (finding) => finding.touchedSurface === true && finding.blocking === false;
 
 /**
  * Touched-surface findings that have neither a fixing commit nor a follow-up work item of the tracker `binding`
  * names (its ticket key, else a GitHub issue number). A QA pass that found nothing has nothing to dispose of and
- * passes; only a findings value that is not a list is refused.
+ * passes; only a findings value that is not a list is refused. `reviewed` says the critic accepted these exact
+ * findings, so a `blocking: false` mark is the critic's own and needs no disposition.
  */
-export function dispositionProblems(findings, binding = sessionBinding(null)) {
+export function dispositionProblems(findings, binding = sessionBinding(null), { reviewed = false } = {}) {
   if (!Array.isArray(findings)) return ["findings must be a list, [] when QA found nothing"];
   const workItem = new RegExp(`^(?:${providerDataOr(binding, "tickets", "keyPattern", "#\\d+")})$`);
   return findings.flatMap((finding, index) => {
     const name = finding?.id ?? `finding ${index + 1}`;
     if (typeof finding?.touchedSurface !== "boolean") return [`${name}: touchedSurface must say true or false`];
-    if (!finding.touchedSurface) return [];
+    if (!finding.touchedSurface || (reviewed && notBlocking(finding))) return [];
     const disposition = String(finding?.disposition ?? "").trim();
     const ticket = /^ticket:\s*(\S+)$/i.exec(disposition)?.[1];
     if (/^fixed:\s*[0-9a-f]{7,40}$/i.test(disposition) || (ticket && workItem.test(ticket))) return [];
@@ -464,7 +468,9 @@ function parsedFindingsProblems(parsed, file, head, binding, coverage, verificat
   const stale = headProblems(parsed, file, head, verification.git);
   if (stale.length) return stale;
   const current = String(head ?? "").toLowerCase();
-  const problems = dispositionProblems(parsed?.findings, binding);
+  const problems = dispositionProblems(parsed?.findings, binding,
+    // Rendering the section runs before the gate, which then checks the critic's acceptance of the same bytes.
+    { reviewed: verification.reviewed || coverage?.renderSection === true });
   const headOnly = coverage?.remoteHeadOnly === true && verification.git === null && parsed.rounds === undefined;
   // A reasons-only ledger can be rendered before publication. The gate verifies the reasons against changed paths.
   const renderReasonsOnly = coverage?.renderSection

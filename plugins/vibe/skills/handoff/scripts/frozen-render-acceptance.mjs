@@ -1,3 +1,4 @@
+import path from "node:path";
 import { evidenceFingerprint, readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { sessionLiveTicket } from "../../../lib/vibe/scripts/session-record.mjs";
 import { gateReplyVerifier } from "../../../lib/handoff/scripts/gate-override.mjs";
@@ -5,9 +6,24 @@ import { FLAKY_PLAY_RENDER_LIMIT, frozenInputs, frozenStoryIds } from "./frozen-
 import { currentLiveTicket, fingerprintedReader } from "./path-citations.mjs";
 import { FrozenOutcome, passedPairChange, playFailureMessage, playOutcome, repeatedFailureState } from "./frozen-parallel-confirmation.mjs";
 
+/** Remember which input is being read, so a failed read can name the file without its folder. */
+function inputReads() {
+  let current;
+  return {
+    read(file, reader) {
+      current = file;
+      const value = reader(file);
+      current = undefined;
+      return value;
+    },
+    /** The advice for a failed read, with the file's name when a read was under way. */
+    failure: (advice) => typeof current === "string" ? `${advice}. Could not read ${path.basename(current)}` : advice,
+  };
+}
+
 /** Check the saved comparison against the current base, head and selected inputs. */
-function readBlockedResult(row, { worktree, base, head, storyFiles }) {
-  const evidence = readEvidence(row.results?.path, row.results);
+function readBlockedResult(row, { worktree, base, head, storyFiles }, inputs) {
+  const evidence = inputs.read(row.results?.path, (file) => readEvidence(file, row.results));
   const result = JSON.parse(evidence.text);
   if (result.ok !== false || result.base !== base || result.head !== head || result.storyFiles !== storyFiles.length
       || result.inputs !== frozenInputs(worktree, base, storyFiles)) return null;
@@ -28,12 +44,14 @@ export function acceptedFrozenRender(row, { worktree, record, base, head, storyF
   if (row.commit !== head || row.base !== base || !storyFiles?.length) {
     return problem("Use the current comparison base, head and selected frozen stories");
   }
+  const inputs = inputReads();
   try {
     const ticketEvidence = [];
-    const live = currentLiveTicket(worktree, ticket, fingerprintedReader(ticketEvidence));
+    const readTicket = fingerprintedReader(ticketEvidence);
+    const live = currentLiveTicket(worktree, ticket, (file) => inputs.read(file, readTicket));
     const criteria = live?.criteria.filter(({ id }) => id === row.criterion);
     if (criteria?.length !== 1 || row.ticketVersion !== live.doc.latestVersion) return problem("Cite a criterion and version in the saved live ticket");
-    const blocked = readBlockedResult(row, { worktree, base, head, storyFiles });
+    const blocked = readBlockedResult(row, { worktree, base, head, storyFiles }, inputs);
     if (!blocked) {
       return problem("Use the frozen render result for the current comparison and inputs");
     }
@@ -50,14 +68,14 @@ export function acceptedFrozenRender(row, { worktree, record, base, head, storyF
       if (!ids.has(storyId) || reason !== "the render changed" || !crop || expected?.path !== crop) {
         return problem("Acceptance applies to the selected stories with confirmed pixel changes and their exact cropped diffs");
       }
-      const diff = evidenceFingerprint(crop);
+      const diff = inputs.read(crop, (file) => evidenceFingerprint(file));
       if (diff.path !== expected.path || diff.sha256 !== expected.sha256) return problem("The cropped diff changed since it was reviewed");
       accepted.push({ id: storyId, diff });
     }
     return { status: row.status, verdict: "FROZEN BLOCK", commit: head, base, ticket, ticketVersion: live.doc.latestVersion,
       criterion: row.criterion, reason, storyFiles, stories: accepted, results, ticketEvidence };
   } catch {
-    return problem("Save the complete ticket, render result and cropped diffs before recording acceptance");
+    return problem(inputs.failure("Save the complete ticket, render result and cropped diffs before recording acceptance"));
   }
 }
 
@@ -71,8 +89,9 @@ export function acceptedFrozenFlake(row, { worktree, record, base, head, storyFi
   if (record?.status !== "active" || !ticket || row.ticket !== ticket || row.commit !== head || row.base !== base || !storyFiles?.length) {
     return problem("Use the session ticket, current comparison base and head, and selected frozen stories");
   }
+  const inputs = inputReads();
   try {
-    const blocked = readBlockedResult(row, { worktree, base, head, storyFiles });
+    const blocked = readBlockedResult(row, { worktree, base, head, storyFiles }, inputs);
     if (!blocked) return problem("Use the frozen render result for the current comparison and inputs");
     const { result, results } = blocked;
     const ids = Array.isArray(row.stories) ? row.stories.map(({ id }) => id) : [];
@@ -134,6 +153,6 @@ export function acceptedFrozenFlake(row, { worktree, record, base, head, storyFi
     return { status: row.status, verdict: "FROZEN BLOCK", commit: head, base, ticket, storyFiles, stories, results,
       ruling: row.ruling, remainingStories: [...pending] };
   } catch {
-    return problem("Save the complete frozen render result and its repetition evidence before accepting base flakes");
+    return problem(inputs.failure("Save the complete frozen render result and its repetition evidence before accepting base flakes"));
   }
 }

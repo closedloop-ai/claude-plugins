@@ -146,6 +146,8 @@ const { applyInventoryRuleOverrides } = await vibeCore("lib/handoff/scripts/gate
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const GIT_READ_TIMEOUT_MS = 30_000;
+const LS_REMOTE_TIMEOUT_MS = 15_000;
+const LS_REMOTE_ATTEMPTS = 3;
 const BRANCH_PREFIX = "vibe/";
 
 // The sole implementation writer owns frontend and backend changes;
@@ -531,6 +533,20 @@ const result = withStableSource(worktree, (source) => {
     }
   }
 
+  /** A slow remote gets a few bounded attempts. Any other failure, and the last timeout, still reaches the caller. */
+  function lsRemote(ref) {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return git(["ls-remote", "--symref", "origin", ref], LS_REMOTE_TIMEOUT_MS);
+      } catch (error) {
+        if (error.code !== "ETIMEDOUT") throw error;
+        if (attempt === LS_REMOTE_ATTEMPTS) {
+          throw new Error(`git ls-remote timed out on all ${attempt} attempts of ${LS_REMOTE_TIMEOUT_MS / 1000} s`, { cause: error });
+        }
+      }
+    }
+  }
+
   function getComparison() {
     return comparison ??= comparisonBase();
   }
@@ -789,7 +805,7 @@ const result = withStableSource(worktree, (source) => {
     if (verifiedDefault && (!chosen || chosen === verifiedDefault.branch) && (!fresh || verifiedDefault.freshlyFetched)) return verifiedDefault;
     if (chosen) git(["check-ref-format", "--branch", chosen]);
     const advertised = () => {
-      const lines = git(["ls-remote", "--symref", "origin", chosen ? `refs/heads/${chosen}` : "HEAD"], 15_000).split("\n");
+      const lines = lsRemote(chosen ? `refs/heads/${chosen}` : "HEAD").split("\n");
       const branch = chosen ?? lines.map(line => /^ref: refs\/heads\/([^\s]+)\tHEAD$/.exec(line)).find(Boolean)?.[1];
       const ref = chosen ? `refs/heads/${chosen}` : "HEAD";
       const commit = lines.map(line => line.split("\t")).find(([sha, name]) => /^[a-f0-9]{40,64}$/.test(sha) && name === ref)?.[0];

@@ -91,11 +91,20 @@ export function decisionTableProblems(worktree) {
   return problems;
 }
 
+/** The section may sit at any level below the title. A fenced example does not count. */
+const hasCurrentCode = (text) => [...proseLines(text)].some(([, line]) => /^#{2,6}\s+Current Code\b/.test(line));
+
 /** PR publication records decision-table warnings for Vibe sessions without blocking ordinary checkouts. */
 export function decisionTableWarnings(worktree) {
   try {
     if (!existsSync(path.join(worktree, ".git")) || !readSessionRecord(worktree)) return [];
-    return decisionTableProblems(worktree);
+    const problems = decisionTableProblems(worktree);
+    const file = sessionDecisionTable(realpathSync(worktree));
+    // An unreadable table is already one of the problems above.
+    if (!problems.some(problem => /decision table (?:is|could not)/.test(problem)) && !hasCurrentCode(readFileSync(file, "utf8"))) {
+      problems.push(`${path.basename(file)}: Current Code is missing; record what each step does on the base`);
+    }
+    return problems;
   } catch (error) {
     return [`Could not read decision-table evidence (${error.code ?? "read failure"}).`];
   }

@@ -16,16 +16,16 @@ material premise in `data.findings[].premises`.
 ## Inputs
 
 Use phase, requests, local plans and Prep evidence. Ask no technical questions.
-Invoke `closedloop-core:decision-table`. Read the actual table for the session
-decision table's affected and interacting row IDs, executed tests and planned
-coverage.
+Invoke `closedloop-core:decision-table`. Read the session decision table's
+affected and interacting row IDs, executed tests and planned coverage.
 
 ## Existing path comparison
 
-First run `node ../skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`.
+Run `node ../skills/vibe/scripts/session-plan.mjs check-existing-path --worktree "<wt>"`.
 Apply `vibe-guardrails-reviewer.md`'s check. Refuse a flagged plan or diff
 that lacks the comparison or omits one of the five dimensions without a reason.
-Compare copied or production-like data with main on the same input.
+Compare what each failing step does on the base, with the same copied or
+production-like input.
 
 ## Diff
 

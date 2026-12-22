@@ -313,7 +313,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   try {
     const ruling = targetedTestsRuling(runsEvidence, {
       ticketText: proofTicketText(ticket, members.map(member => member.slice(member.indexOf("=") + 1))),
-      rulingsText: rulings ? read(rulings) : undefined,
+      rulingsText: rulings ? readEvidence(rulings).text : undefined,
     });
     const desktopPrefix = ruling.id ? prRulesFor(binding).desktopSpecs : null;
     const ruledDesktopSpecs = desktopPrefix && Array.isArray(runsEvidence.targetedInventory?.entries)

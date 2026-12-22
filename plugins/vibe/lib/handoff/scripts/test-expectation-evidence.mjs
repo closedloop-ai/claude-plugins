@@ -323,8 +323,9 @@ export function mergeExpectationProblem(worktree, view, {
       }
       return stale ? `Stale citation ${stale.originalPath}:${stale.originalLine} in ${stale.originalCommit.slice(0, 10)}. Re-cite the updated assertion with Test expectation source: \`${target}\` — <current authority> in a branch commit.` : null;
     }).filter(Boolean);
-    return [`unsourced test-expectation changes at ${missing.map(row => row.path + ":" + row.line).join(", ")}.`,
-      ...repairs, "The merge guard reads Test expectation source: lines from branch commit messages and checks the session's ticket criteria and program rulings. It does not read the PR body."].join(" ");
+    // A removed block pairs several old lines with one new line, so name each place and repair once.
+    return [`unsourced test-expectation changes at ${[...new Set(missing.map(row => row.path + ":" + row.line))].join(", ")}.`,
+      ...new Set(repairs), "The merge guard reads Test expectation source: lines from branch commit messages and checks the session's ticket criteria and program rulings. It does not read the PR body."].join(" ");
   } catch (error) {
     if (isProviderBroken(error)) {
       if (/\bconnections?\b/i.test(error.message) && !error.message.includes("plugin-version.mjs check --connection")) {

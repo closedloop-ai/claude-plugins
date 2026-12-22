@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.233
 
+Across all plugin Markdown, including eval prompts and graders, v1.1.233 has the same instruction word count as v1.1.232. The count excludes the generated edition.
+
 #### Changed
 
 - Targeted test selection includes tests that reach a changed file through other modules, and names the module each one goes through. It keeps its time limit, and says the list is incomplete when the limit cuts it short.
