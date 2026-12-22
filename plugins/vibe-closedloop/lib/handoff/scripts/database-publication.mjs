@@ -108,11 +108,11 @@ export function databasePublicationProblems({ worktree, git = localGit(worktree)
   if (binding === undefined) binding = sessionBinding(worktree);
   const policy = policyOverride ?? providerGuardRule(binding, "databaseGate") ??
     (existsSync(BUILT_PROVIDER) ? readDatabaseEvidence(BUILT_PROVIDER).data?.guards?.databaseGate : undefined) ?? {};
-  const refuse = values => pullRequestRefusals({ comparison, git, requiredFlag: policy.flag, program, verifyReply, worktree, ...values });
+  const refusalsWith = values => pullRequestRefusals({ comparison, git, requiredFlag: policy.flag, program, verifyReply, worktree, ...values });
   let evidence;
   try { evidence = read(databaseEvidencePath(git)); }
   catch (error) {
-    return { ...comparison, evidence: null, refusals: refuse({ evidence: null }), problems: [`read the workload manifest and cost evidence from the worktree's ${DATABASE_EVIDENCE_FILE}: ${error.message}`] };
+    return { ...comparison, evidence: null, refusals: refusalsWith({ evidence: null }), problems: [`read the workload manifest and cost evidence from the worktree's ${DATABASE_EVIDENCE_FILE}: ${error.message}`] };
   }
   const result = checkDatabaseChange({ comparison, git, workload: evidence.workload, cost: evidence.cost, requiredFlag: policy.flag });
   const advisories = result.advisories ?? [];
@@ -143,7 +143,7 @@ export function databasePublicationProblems({ worktree, git = localGit(worktree)
     notApplicable: result.notApplicable, comparisons, ...(advisories.length ? { advisories } : {}),
     ...(result.indexWriteBlocking ? { indexWriteBlocking: result.indexWriteBlocking } : {}),
     ...(result.costApplicability !== undefined ? { costApplicability: result.costApplicability } : {}),
-    ...(program ? { program } : {}), problems, refusals: refuse({ evidence, reported }) };
+    ...(program ? { program } : {}), problems, refusals: refusalsWith({ evidence, reported }) };
 }
 
 /** Verify that the database member reviewed this exact head and workload evidence. */

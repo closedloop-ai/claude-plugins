@@ -449,9 +449,10 @@ export function createEnvCtl({
     if (directTestSelection?.warnings.length && ok) process.stderr.write(checked.stderr ?? "");
     // The preflight fetched `target`, so the comparison is on this machine.
     const database = run(process.execPath, [DATABASE_CHECK, "check", "--worktree", worktree, "--base", target, "--head", commit]);
+    const databaseClear = database.status === 0;
     const { refusals, findings: databaseFindings = [] } = parseJson(database.stdout, {});
-    if (refusals?.length) return { status: Status.Blocked, error: `No pull request was opened. ${refusals.join("\n")}` };
-    if (database.status !== 0 || databaseFindings.length) {
+    if (!databaseClear && refusals?.length) return { status: Status.Blocked, error: `No pull request was opened. ${refusals.join("\n")}` };
+    if (!databaseClear || databaseFindings.length) {
       advise(worktree, "PR_DATABASE_CHECK", databaseFindings.map(finding => finding.evidence).join("; ") || tailLines(database.stderr, 2) || "The database check returned no result",
         "review the database findings");
     }

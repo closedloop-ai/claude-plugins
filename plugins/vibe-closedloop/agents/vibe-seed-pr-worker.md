@@ -35,10 +35,11 @@ line; push mode gets a new `Walk:` line when the fix re-ran the walk. Include an
   Desktop screen counts, failures, and the result file, exactly as the
   `Walk:` line gives them; with no `Walk:` line, return `BLOCKED` instead of
   opening the PR, and never write a walk the line does not report), and
-  `gh pr create`. Before creating, run
-  `node ../lib/handoff/scripts/database-publication.mjs check --worktree <wt> --base origin/main --head HEAD`
-  (nonzero: `BLOCKED` with its `refusals`) and closedloop-graph `query_collisions` on
+  `gh pr create`. Before creating, run closedloop-graph `query_collisions` on
   the summary and mention any overlapping open PR or ticket in the body.
+  Also run
+  `node ../lib/handoff/scripts/database-publication.mjs check --worktree <wt> --base origin/main --head HEAD`
+  (nonzero: `BLOCKED` with `refusals`).
 - status: `gh pr view <url> --json state,mergeStateStatus,statusCheckRollup,reviewDecision,isInMergeQueue`
   plus unresolved human review threads; return one line: merged, queued,
   green-ready, failing <check names>, review-comments <n>, conflict, or

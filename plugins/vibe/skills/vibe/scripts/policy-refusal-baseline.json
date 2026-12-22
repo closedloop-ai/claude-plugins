@@ -855,6 +855,16 @@
    "key": "plugins/vibe/skills/vibe/scripts/verify-storybook-process.mjs:7998388c832b",
    "class": "ALLOWED-SAFETY",
    "reason": "signals only a Storybook process this session owns (kill safety)"
+  },
+  {
+   "key": "plugins/vibe/skills/vibe/scripts/env-ctl.mjs:303d52383d38",
+   "class": "ALLOWED-SAFETY",
+   "reason": "operator ruling 2026-12-22: a pull request does not open while a query it adds or edits is over the slowdown limit or untimed; the operator's recorded approval clears it"
+  },
+  {
+   "key": "plugins/vibe/lib/handoff/scripts/database-publication.mjs:110941b93219",
+   "class": "ALLOWED-SAFETY",
+   "reason": "operator ruling 2026-12-22: a pull request does not open while a query it adds or edits is over the slowdown limit or untimed; the exit code tells the step that opens it to stop"
   }
  ]
 }
