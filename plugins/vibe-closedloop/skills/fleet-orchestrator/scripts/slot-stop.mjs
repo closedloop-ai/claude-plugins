@@ -6,8 +6,7 @@
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { isEntryPoint } from '../../../shared/plugin-roots.mjs';
-import { readProcessStart } from '../../../shared/process-identity.mjs';
-import { machineSlotLockDir } from '../../../lib/vibe/scripts/owned-state.mjs';
+import { machineSlotLockDir, readSlotProcessStart } from '../../../lib/vibe/scripts/owned-state.mjs';
 
 function regularText(file) {
   const stat = lstatSync(file);
@@ -41,13 +40,13 @@ function ownedSlotRecord(pid, owner, root) {
 }
 
 /** Stop pid with SIGTERM (slot-lock.sh's traps then stop its command and free the slot) once its record proves owner. */
-export function stopOwnedSlotProcess(pid, owner, { root = machineSlotLockDir(), startOf = readProcessStart, signal = process.kill } = {}) {
+export function stopOwnedSlotProcess(pid, owner, { root = machineSlotLockDir(), startOf = readSlotProcessStart, signal = process.kill } = {}) {
   if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('pid must be a whole number above 1');
   if (typeof owner !== 'string' || !/^\S[^\r\n]{0,199}$/.test(owner)) throw new Error('owner label is malformed');
   const record = ownedSlotRecord(pid, owner, root);
-  const started = startOf(pid);
+  const started = startOf(pid, record.startedAt);
   if (!started) throw new Error(`pid ${pid} is not running`);
-  if (started !== record.startedAt || ownedSlotRecord(pid, owner, root).startedAt !== started || startOf(pid) !== started) {
+  if (started !== record.startedAt || ownedSlotRecord(pid, owner, root).startedAt !== started || startOf(pid, started) !== started) {
     throw new Error(`pid ${pid} does not match its slot's process birth witness`);
   }
   signal(pid, 'SIGTERM');
