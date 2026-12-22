@@ -17866,8 +17866,8 @@ var identitySchema2 = external_exports.object({ headSha: commitSchema, treeSha: 
 var measureRequest = external_exports.object({ source: identitySchema2, producers: external_exports.array(external_exports.string().min(1).max(128)).max(16) }).strict();
 var stepSeconds = external_exports.number().finite().nonnegative();
 var captureTimingSchema = external_exports.object({
-  worktree: stepSeconds,
-  bootstrap: stepSeconds,
+  worktree: stepSeconds.optional(),
+  bootstrap: stepSeconds.optional(),
   producers: external_exports.array(external_exports.object({ id: external_exports.string().max(128), seconds: stepSeconds }).strict()).max(16)
 }).strict();
 var measurementSchema = measureRequest.extend({ timing: captureTimingSchema.optional(), rows: external_exports.array(external_exports.object({
@@ -17889,7 +17889,7 @@ function pristineInputReport(root, raw, execute = canonicalRun(root)) {
 function measurePristine(root, before, producers, run) {
   const started = performance.now();
   const secondsSince = (start) => Math.round(performance.now() - start) / 1e3;
-  const timing = { worktree: 0, bootstrap: 0, producers: [] };
+  const timing = { producers: [] };
   const needsCold = producers.some((producer) => producer.argv || producer.package);
   const cold = needsCold ? realpathSync12(mkdtempSync2(join18(tmpdir2(), "vibe-input-origin-"))) : void 0;
   let registered = false;
@@ -18925,7 +18925,7 @@ function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
     const report = join22(temporary, "report");
     const fd = openSync(report, "wx", 384);
     try {
-      const tier = fleetSlotFor({ commands: recipe.commands.map((command) => command.argv) });
+      const tier = fleetSlotFor({ worktree: value.place.root, commands: recipe.commands.map((command) => command.argv) });
       const execution = spawnSync10(
         "bash",
         [

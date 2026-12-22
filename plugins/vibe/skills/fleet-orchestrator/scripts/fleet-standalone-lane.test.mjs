@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { desktopHarnessFixture, git } from "../../vibe/scripts/test-fixtures.mjs";
@@ -110,7 +110,7 @@ exec bash -c "$command"
       `:99|${remote}|--filter desktop test:e2e 1 1`]);
 });
 
-test("a typed recipe shares its coordinator admission across transport nonces", { timeout: 40_000 }, async t => {
+for (const tier of ["heavy", "medium"]) test(`a typed recipe runs through the ${tier} slot`, { timeout: 40_000 }, async t => {
   const f = heavyFixture(t);
   const node = join(f.bin, "node");
   const started = join(f.root, "typed-start"), release = join(f.root, "typed-release");
@@ -123,13 +123,16 @@ fi
 `));
   const request = nonce => Buffer.from(JSON.stringify({ recipe: "native:test-lanes", repository: "fixture/repo", selection: "planned",
     head: "a".repeat(40), tree: "b".repeat(64), base: "c".repeat(40), nonce: `123e4567-e89b-42d3-a456-42661417400${nonce}` })).toString("base64url");
-  const args = nonce => ["local", "slot", "heavy", "fixture-worker", f.repo, "--lane-recipe", request(nonce)];
+  const args = nonce => ["local", "slot", tier, "fixture-worker", f.repo, "--lane-recipe", request(nonce)];
   const first = startFleet(f, args(0), f.linux);
   try {
     await waitFor(() => existsSync(started), 12_000);
-    const duplicate = f.run(args(1), f.linux);
-    assert.equal(duplicate.status, 75, duplicate.stderr + duplicate.stdout);
-    assert.match(duplicate.stderr, /duplicate heavy work/);
+    assert.ok(readdirSync(join(f.root, "locks")).some(name => name.startsWith(tier + "-") && name.endsWith(".lock")));
+    if (tier === "heavy") {
+      const duplicate = f.run(args(1), f.linux);
+      assert.equal(duplicate.status, 75, duplicate.stderr + duplicate.stdout);
+      assert.match(duplicate.stderr, /duplicate heavy work/);
+    }
     assert.equal(readFileSync(started, "utf8").trim(), "typed");
   } finally { writeFileSync(release, ""); }
   assert.equal((await first.exited).code, 0);

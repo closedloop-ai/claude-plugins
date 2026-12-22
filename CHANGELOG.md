@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.229 is abou
 
 #### Fixed
 
-- Use medium fleet slots for targeted handoff checks and pristine input capture. Keep whole suites, stack-dependent runs and unknown lanes in the heavy slot.
+- Use medium fleet slots for targeted handoff checks and pristine input capture. Keep whole suites, stack-dependent runs and unknown lanes in the heavy slot. Targeted remote lanes require the same vibe version on both machines.
 - Record seconds for pristine input worktree creation, bootstrap and each producer in the capture log.
 
 ### vibe v1.1.226

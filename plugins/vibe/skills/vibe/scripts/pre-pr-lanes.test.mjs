@@ -149,19 +149,26 @@ test("the PR-open check refuses a diff naming desktop-renderer with no recorded 
   assert.equal(run("check", "--worktree", worktree, "--impact", selected).status, 2, "an empty lane list for the changed file is refused");
 });
 
-test("ISS-16230 shares a medium tier for targeted handoff checks and pristine input capture", () => {
-  const worktree = "/fixture";
+test("ISS-16230 shares a medium tier for targeted handoff checks and pristine input capture", t => {
+  const { root: worktree, cleanup } = makeHome("vibe-fleet-tier-");
+  t.after(cleanup);
+  writeFileSync(path.join(worktree, "package.json"), JSON.stringify({ name: "next-forge" }));
   const launch = command => fleetLaneInvocation({ worktree, command, "fleet-where": "local",
     "fleet-orch": "/program", "fleet-owner": "fixture" }, { head: "a".repeat(40) });
   const medium = [
     "pnpm exec vitest run src/item.test.ts",
     "pnpm -C packages/app typecheck",
+    "pnpm --filter app typecheck",
     "pnpm exec biome check 'src/item.ts'",
     "node --test tools/item.test.mjs",
   ];
   const heavy = [
     "pnpm exec vitest run",
     "pnpm -r typecheck",
+    "pnpm --filter next-forge typecheck",
+    "pnpm --filter . typecheck",
+    "pnpm --filter e2e typecheck",
+    "pnpm exec vitest run .test.ts",
     "pnpm exec biome check .",
     "pnpm exec vitest run e2e/item.spec.ts",
     "pnpm exec vitest run src/item.test.ts && pnpm build",
@@ -169,8 +176,9 @@ test("ISS-16230 shares a medium tier for targeted handoff checks and pristine in
   ];
   for (const command of medium) assert.equal(launch(command).args[4], "medium", command);
   for (const command of heavy) assert.equal(launch(command).args[4], "heavy", command);
-  assert.equal(fleetSlotFor({ commands: medium }), "medium");
-  assert.equal(fleetSlotFor({ commands: [...medium, heavy[0]] }), "heavy");
+  assert.equal(fleetSlotFor({ worktree, commands: medium }), "medium");
+  assert.equal(fleetSlotFor({ worktree, commands: [...medium, heavy[0]] }), "heavy");
+  assert.equal(fleetSlotFor({ commands: ["pnpm --filter app typecheck"] }), "heavy");
   assert.equal(fleetSlotFor({ pristineInputs: true }), "medium");
   const leg = { surface: "package", packages: ["app"], script: "test", selection: { mode: "targeted", specs: ["part.test.ts"] } };
   assert.equal(fleetSlotFor({ nativeLegs: [leg] }), "medium");

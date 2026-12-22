@@ -259,7 +259,7 @@ export function fleetLaneInvocation(values, source, tree = values.worktree, tick
       "--installed-plugin-script", "lib/vibe/scripts/workflow-lane-replay.mjs", source.head, Buffer.from(values.command.trim()).toString("base64url")],
     receipt: { where: "remote", owner: values["fleet-owner"], head: source.head, replay: "workflow-job" } };
   }
-  const tier = fleetSlotFor({ commands: [values.command], requiresHeavy: Boolean(intent) });
+  const tier = fleetSlotFor({ worktree: tree, commands: [values.command], requiresHeavy: Boolean(intent) });
   const admission = intent ? [intent === "build" ? "--containerized-e2e-build" : "--compose-e2e"] : [];
   admission.push("--expected-head", source.head);
   if (tier === "medium" || values.changedTestLane || fullPackageLaneCommand(values.command.trim())) {
@@ -794,7 +794,7 @@ async function main(argv) {
     return nativeLocalRun(values.worktree, source, recipe);
   }
   const localMedium = command === "run" && values["fleet-where"] === "local"
-    && fleetSlotFor({ commands: [values.command ?? ""], requiresHeavy: Boolean(containerizedIntent("sh", ["-c", values.command ?? ""], values.worktree)) }) === "medium";
+    && fleetSlotFor({ worktree: values.worktree, commands: [values.command ?? ""], requiresHeavy: Boolean(containerizedIntent("sh", ["-c", values.command ?? ""], values.worktree)) }) === "medium";
   const fleetFlag = command === "witness" && ["fleet-where", "fleet-orch", "fleet-owner"].find((key) => values[key] !== undefined);
   if (fleetFlag) throw new Error(`witness runs here and takes no --${fleetFlag}`);
   if ((command === "witness" || (command === "run" && values["fleet-where"] !== "remote")) && !localMedium && values.command?.trim() && fleetHeavyPolicy(process.env, values["fleet-orch"], values.worktree).barred) {

@@ -239,7 +239,7 @@ function witnessSlotLane([action, head, tree, nonce, encoded]) {
   const worktree = process.cwd();
   // Operator ruling (2026-12-11): vibe never blocks work; it warns, records and continues.
   const command = Buffer.from(encoded, "base64url").toString("utf8");
-  const tier = fleetSlotFor({ commands: [command] });
+  const tier = fleetSlotFor({ worktree, commands: [command] });
   if (!hasAdmittedFleetSlot(worktree, tier) && (tier !== "medium" || !hasAdmittedFleetSlot(worktree, "heavy"))) {
     policyAdvisory({ code: "FLEET_LANE_UNADMITTED", worktree,
       found: `the fleet lane worker runs without a verified ${tier}-slot admission`, suggest: `start it through fleet.sh <orchDir> <local|remote> slot ${tier}` });

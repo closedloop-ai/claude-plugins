@@ -328,7 +328,7 @@ clear_waiter() {
 
 acquire() {
   local n candidate critical_reason=
-  if [ "$name" = heavy ] && [ -z "$exclusive" ] && ancestor_holds_slot; then return 0; fi
+  if [[ "$name" == heavy || "$name" == medium ]] && [ -z "$exclusive" ] && ancestor_holds_slot; then return 0; fi
   if [[ "$name" == heavy || "$name" == medium ]]; then
     prune_dead_holder "$exclusive_dir"
     if [ -n "$exclusive" ]; then
