@@ -1,4 +1,5 @@
 import { fleetSlotFor } from "../../../lib/vibe/scripts/fleet-slot-classifier.mjs";
+import { hasAdmittedFleetSlot, readSlotProcessStart } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { compareLaneFailures, laneFailures, matchesRecordedMainFailures } from "./pre-pr-lanes-failures.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -237,6 +238,45 @@ test("ISS-16230 overlapping medium handoff lanes keep their own head, tree, witn
     assert.match(stdout, new RegExp(name + " checked"));
   }));
   for (const result of settled) if (result.status === "rejected") throw result.reason;
+});
+
+function linuxSlotFixture(t) {
+  const { root, cleanup } = makeHome("vibe-linux-slot-birth-");
+  t.after(cleanup);
+  const pid = 4321;
+  const slot = path.join(root, "medium-1.lock");
+  mkdirSync(slot);
+  writeFileSync(path.join(slot, "pid"), `${pid}\n`);
+  writeFileSync(path.join(slot, "cwd"), `${root}\n`);
+  return {
+    record: value => writeFileSync(path.join(slot, "process-start"), `${value}\n`),
+    admitted: (displayTime, ticks) => hasAdmittedFleetSlot(root, "medium", {
+      slotRoot: root,
+      ancestorRecords: () => [{ pid, command: "bash /fixture/slot-lock.sh medium writer node" }],
+      startOf: (holder, identity) => readSlotProcessStart(holder, identity, {
+        readStart: () => displayTime,
+        readStat: () => `${pid} (bash ) worker) S ${"0 ".repeat(18)}${ticks} 0`,
+      }),
+    }),
+  };
+}
+
+test("ISS-16230 Linux slot identity survives a one-second change in ps output", t => {
+  const { record, admitted } = linuxSlotFixture(t);
+  const before = "Mon Dec 21 19:00:00 2026";
+  const after = "Mon Dec 21 19:00:01 2026";
+  record(before);
+  assert.equal(admitted(before, 123450), true);
+  assert.equal(admitted(after, 123450), false, "the legacy record depends on wall time");
+  record("linux-ticks:123450");
+  assert.equal(admitted(before, 123450), true);
+  assert.equal(admitted(after, 123450), true);
+});
+
+test("ISS-16230 Linux slot identity rejects a reused PID in the same displayed second", t => {
+  const { record, admitted } = linuxSlotFixture(t);
+  record("linux-ticks:123450");
+  assert.equal(admitted("Mon Dec 21 19:00:00 2026", 123451), false);
 });
 
 test("ISS-14172 a lane can run through a fleet heavy slot and remote fleet binds exact HEAD", (t) => {

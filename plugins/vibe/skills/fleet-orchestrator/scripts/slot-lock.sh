@@ -52,6 +52,23 @@ start_of() {
   LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//'
 }
 
+# Match Linux holders by /proc field 22. Legacy and macOS records keep their exact ps format.
+slot_start_of() {
+  local stat
+  local -a fields
+  case "${2:-}" in
+    linux-ticks:*) ;;
+    '') [[ "$OSTYPE" == linux* ]] || { start_of "$1"; return; } ;;
+    *) start_of "$1"; return ;;
+  esac
+  stat=$(<"/proc/$1/stat") || return 1
+  # The parenthesized command can contain spaces or closing parentheses.
+  [[ "$stat" == *') '* ]] || return 1
+  IFS=' ' read -ra fields <<< "${stat##*) }"
+  [[ "${fields[19]:-}" =~ ^[0-9]+$ ]] || return 1
+  printf 'linux-ticks:%s\n' "${fields[19]}"
+}
+
 # A matching label alone is insufficient: only descendants can share the live holder's slot.
 ancestor_holds_slot() {
   local candidate holder birth label ancestors parent current=$$ depth=0
@@ -62,7 +79,7 @@ ancestor_holds_slot() {
     IFS= read -r birth <"$candidate/process-start" || continue
     IFS= read -r label <"$candidate/owner" || continue
     [[ "$holder" =~ ^[1-9][0-9]*$ && "$label" == "$owner pid $holder since "* ]] || continue
-    [ -n "$birth" ] && [ "$birth" = "$(start_of "$holder")" ] || continue
+    [ -n "$birth" ] && [ "$birth" = "$(slot_start_of "$holder" "$birth")" ] || continue
     ancestors+="$holder "
   done
   [ "$ancestors" != ' ' ] || return 1
@@ -105,7 +122,7 @@ read_waiter() {
   IFS=$'\t' read -r pid count started scope since cadence label <"$1" || return 1
   [[ "$pid" =~ ^[1-9][0-9]*$ && "$count" =~ ^[1-9][0-9]*$ && -n "$started" ]] || return 1
   [[ "$since" =~ ^[1-9][0-9]*$ && "$cadence" =~ ^[1-9][0-9]*$ ]] || return 1
-  [ "$started" = "$(start_of "$pid")" ]
+  [ "$started" = "$(slot_start_of "$pid" "$started")" ]
 }
 
 queue() {
@@ -199,7 +216,7 @@ if [ "${1:-}" = "--capacity" ]; then
          ! [[ "$pid" =~ ^[1-9][0-9]*$ ]] || [ -z "$born" ]; then
         unknown=1; continue
       fi
-      actual=$(start_of "$pid")
+      actual=$(slot_start_of "$pid" "$born")
       if [ -z "$actual" ] || [ "$actual" != "$born" ]; then unknown=1; fi
     done
     if [ -d "$lock_root/heavy-capture.fence" ]; then echo unknown
@@ -277,7 +294,7 @@ fi
 case "$queue_scope" in *$'\n'* | *$'\t'*) usage ;; esac
 
 mkdir -p "$lock_root"
-slot_born=$(LC_ALL=C ps -o lstart= -p "$$" | sed 's/^ *//;s/ *$//')
+slot_born=$(slot_start_of "$$")
 if [ -z "$slot_born" ]; then
   echo "slot-lock: cannot read its process birth time" >&2
   exit 2

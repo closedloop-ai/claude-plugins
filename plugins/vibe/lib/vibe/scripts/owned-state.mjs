@@ -107,7 +107,7 @@ export function ensureReloadFence(fence, { slotRoot = machineSlotLockDir(), iden
 export function waitsForReloadFence(owner, fence, identityOf = readProcessIdentity) {
   return Boolean(fence && owner?.admission === 'reload-wait' && owner.reloadFence === fence.token
     && owner.worktree === fence.worktree && Number.isSafeInteger(owner.pid) && owner.pid > 1
-    && owner.identity && (owner.identityKind === 'start' ? readProcessStart(owner.pid) : identityOf(owner.pid)) === owner.identity);
+    && owner.identity && (owner.identityKind === 'start' ? readSlotProcessStart(owner.pid, owner.identity) : identityOf(owner.pid)) === owner.identity);
 }
 
 /** Register-before-check admission handshake; finite waits preserve the job's original ownership identity. */
@@ -135,12 +135,26 @@ export async function waitForReloadFence(worktree, { recordFile, owner, slotRoot
   }
 }
 
-/** Confirm live admission for this checkout and the expected slot tier. */
-export function hasAdmittedFleetSlot(worktree, tier) {
+/** Re-read a slot-lock.sh birth record in its original format. Linux tick records never fall back to wall time. */
+export function readSlotProcessStart(pid, identity, { readStat = file => readFileSync(file, 'utf8'), readStart = readProcessStart } = {}) {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || !identity) return null;
+  if (!identity.startsWith('linux-ticks:')) return readStart(pid);
   try {
-    const root = machineSlotLockDir();
+    const stat = readStat(`/proc/${pid}/stat`);
+    const commandEnd = stat.lastIndexOf(') ');
+    if (commandEnd === -1) return null;
+    // Field 22 is the twentieth field after the parenthesized command, which may itself contain ') '.
+    const ticks = stat.slice(commandEnd + 2).split(/\s+/)[19];
+    return /^\d+$/.test(ticks ?? '') ? `linux-ticks:${ticks}` : null;
+  } catch { return null; }
+}
+
+/** Confirm live admission for this checkout and the expected slot tier. */
+export function hasAdmittedFleetSlot(worktree, tier, { slotRoot, ancestorRecords = processAncestorRecords, startOf = readSlotProcessStart } = {}) {
+  try {
+    const root = slotRoot ?? machineSlotLockDir();
     const canonical = canonicalWorktree(worktree);
-    const ancestors = new Set(processAncestorRecords()
+    const ancestors = new Set(ancestorRecords()
       .filter(({ command }) => /^(?:[^\s]+\/)?bash\s+.+\/slot-lock\.sh(?:\s|$)/.test(command))
       .map(({ pid }) => pid));
     return readdirSync(root, { withFileTypes: true }).some(entry => {
@@ -149,7 +163,7 @@ export function hasAdmittedFleetSlot(worktree, tier) {
       try {
         const pid = Number(readFileSync(path.join(slot, 'pid'), 'utf8'));
         const identity = readFileSync(path.join(slot, 'process-start'), 'utf8').trim();
-        if (!identity || !ancestors.has(pid) || readProcessStart(pid) !== identity) return false;
+        if (!identity || !ancestors.has(pid) || startOf(pid, identity) !== identity) return false;
         // Medium uses the lock's own checkout record. Only heavy slots have a reload admission record.
         if (tier === 'medium') return canonicalWorktree(readFileSync(path.join(slot, 'cwd'), 'utf8').trimEnd()) === canonical;
         const owner = regularJson(path.join(slot, 'admission.json'));
@@ -281,7 +295,7 @@ if (isEntryPoint(import.meta.url)) {
     try {
       const result = await waitForReloadFence(process.cwd(), { recordFile: path.join(slot, 'admission.json'),
         owner: { pid, identity, identityKind: 'start', name, token: randomUUID(), cwd: process.cwd() },
-        ownerIdentityOf: readProcessStart, signal: abort.signal });
+        ownerIdentityOf: pid => readSlotProcessStart(pid, identity), signal: abort.signal });
       if (!result.ready) {
         process.stderr.write('slot-lock: reload fence busy; job not started\n');
         process.exitCode = 75;
