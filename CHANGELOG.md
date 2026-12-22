@@ -19,7 +19,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.233 has the
 - `cloud-worker.mjs validate` and `collect` exit 1 when the result did not pass. They still print the result as JSON.
 - The handoff gate checks end-to-end evidence when a rulings file is given. The check failed on reading that file and only warned that it could not run.
 - A shortened copy of the one complete cloud result pointer, with or without trailing punctuation, is no longer read as a second pointer. Two different complete pointers still refuse.
-- A cloud validation command that starts with `e2e/` gets the same dependency install as its other spellings.
+- A cloud validation command that starts with `e2e/` gets the same dependency install as its other spellings. What the cloud machine must provide for it is unchanged.
 - The merge guard no longer reports an unchanged assertion that moved within its test, or an import line that names `expect`. It still reports a changed value, an assertion that can no longer fail its test or that moved ahead of the action it checks, and an assertion function imported from another module. Each line is listed once.
 - Handoff retries a remote default branch lookup that times out, for at most three attempts of 15 seconds.
 - A frozen render acceptance that cannot be read names the missing or unreadable file.
