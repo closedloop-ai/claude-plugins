@@ -34,7 +34,7 @@ import { runOwnedProcess } from "./owned-process.ts";
 import { mergeEvalSuiteResults, statefulInfrastructureInvalidReason,
   SystemUpgradeResumeRunner } from "./upgrade-resume-eval.ts";
 import type { UpgradeResumeRunner } from "./upgrade-resume-eval.ts";
-import { createClaudeEvalIsolation } from "./eval-claude-isolation.ts";
+import { claudeEvalSearchPath, createClaudeEvalIsolation } from "./eval-claude-isolation.ts";
 import { privateReplyDestination, privateReplyProblem, writePrivateReply } from "./private-artifact.ts";
 import { splitCodexArms } from "./eval-codex-arms.ts";
 import type { CodexArm, CodexArmRun } from "./eval-codex-arms.ts";
@@ -665,8 +665,6 @@ export async function runLocalEvals(options: LocalEvalOptions,
     ? await version(commands, options.claudeExecutable, options.runRoot, "claude", deadline, options.signal) : null;
   const claudeVersion = claudeVersionFull?.match(/\d+\.\d+\.\d+/)?.[0] ?? null;
   if (runtimes.includes("claude") && !claudeVersion) throw new Error("eval-claude-version-invalid");
-  const isolatedClaude = runtimes.includes("claude")
-    ? createClaudeEvalIsolation(options.runRoot, options.claudeExecutable, []) : null;
   const codexVersion = runtimes.includes("codex")
     ? await version(commands, options.codexExecutable, options.runRoot, "codex", deadline, options.signal) : null;
   const claudeTemp = join(options.runRoot, "claude-temp");
@@ -798,12 +796,18 @@ export async function runLocalEvals(options: LocalEvalOptions,
     ordinaryRecords.push(mergeOrdinaryRecords(runtime, records, partition.ordinary));
   }
 
+  let claudeLaunch: { executable: string; path: string } | undefined;
   try {
     const launches = [
       claudeVersion ? runGroups("claude", claudeVersion, claudeGroups, async (group) => {
-        group.process = await commands.run(isolatedClaude!.executable, group.args, options.runRoot,
+        if (!claudeLaunch) {
+          const path = claudeEvalSearchPath(process.env.PATH);
+          const { executable } = createClaudeEvalIsolation(options.runRoot, options.claudeExecutable, [], path);
+          claudeLaunch = { executable, path };
+        }
+        group.process = await commands.run(claudeLaunch.executable, group.args, options.runRoot,
           { deadline, signal: siblings.signal,
-            env: { TMPDIR: claudeTemp, TMP: claudeTemp, TEMP: claudeTemp } });
+            env: { PATH: claudeLaunch.path, TMPDIR: claudeTemp, TMP: claudeTemp, TEMP: claudeTemp } });
         return collectClaudeGroup(group, claudeVersion);
       }) : Promise.resolve(),
       codexVersion ? runGroups("codex", codexVersion, codexGroups, async (group) => {

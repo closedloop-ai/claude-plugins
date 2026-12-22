@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
   rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { buildLocalEvalReport, codexCaseId, collectClaudeEval, collectCodexEval,
   finalizeLocalEval } from "./eval-collector.ts";
@@ -1666,13 +1666,60 @@ function createEvalFixtureRepo(root: string, options: { vibeCore?: boolean } = {
   return { repo, sha };
 }
 
+test("the ordinary Claude launch uses the lane's readable PATH and preserves isolation", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-eval-diagnostic-writer-")));
+  const inherited = process.env.PATH;
+  t.after(() => {
+    if (inherited === undefined) delete process.env.PATH;
+    else process.env.PATH = inherited;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const { repo, sha } = createEvalFixtureRepo(root);
+  const first = join(root, "first");
+  const second = join(root, "second");
+  const missing = join(root, "missing");
+  const file = join(root, "file");
+  mkdirSync(first);
+  mkdirSync(second);
+  writeFileSync(file, "");
+  process.env.PATH = [first, missing, ".", "", file, second, inherited ?? ""].join(delimiter);
+  const runRoot = join(root, "run");
+  const launches: Array<{ command: string; args: string[]; env?: NodeJS.ProcessEnv }> = [];
+  const commands = new class extends FakeCommands {
+    override async run(...args: Parameters<FakeCommands["run"]>) {
+      launches.push({ command: args[0], args: args[1], env: args[3]?.env });
+      return super.run(...args);
+    }
+  }();
+  const output = await runLocalEvals({ repo, pluginSha: sha, runRoot,
+    outputDir: join(root, "results"), claudeExecutable: "fixture-claude",
+    codexExecutable: "fixture-codex", uvExecutable: "fixture-uv",
+    selectedCases: [CASE], runtimes: ["claude", "codex"] }, commands);
+  assert.equal(output.result.success, true);
+  const native = launches.find(({ args }) => args[0] === "plugin" && args[1] === "eval");
+  assert.ok(native);
+  const wrapper = join(runRoot, "claude-isolation", "bin", "claude");
+  assert.equal(native.command, wrapper);
+  const directories = native.env?.PATH?.split(delimiter);
+  assert.deepEqual(directories?.slice(0, 2), [first, second]);
+  for (const removed of [missing, file, ".", ""]) assert.ok(!directories?.includes(removed));
+  assert.equal(native.env?.TMPDIR, join(runRoot, "claude-temp"));
+  assert.equal(native.args.includes("--allow-tools"), true);
+  const script = readFileSync(wrapper, "utf8");
+  assert.match(script, /export PATH="\$wrapper_bin:\$source_path"/);
+  assert.match(script, /--strict-mcp-config/);
+  assert.equal(launches.find(({ command }) => command === "fixture-uv")?.env?.PATH, undefined);
+});
+
 test("an unclassified Claude failure emits bounded redacted stderr and real CLI termination details", async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-eval-diagnostic-writer-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const { repo, sha } = createEvalFixtureRepo(root);
   const lines: string[] = [];
   t.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => {
-    lines.push(String(chunk));
+    const line = String(chunk);
+    // Synchronous fixture commands can mirror an empty stderr buffer.
+    if (line !== "") lines.push(line);
     return true;
   });
   const secret = "fixture-only-secret-that-must-be-redacted";

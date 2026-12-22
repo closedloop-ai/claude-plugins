@@ -5,7 +5,17 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
-import { CLAUDE_EVAL_PILLOW_FAILED, createClaudeEvalIsolation } from "./eval-claude-isolation.ts";
+import { CLAUDE_EVAL_PILLOW_FAILED, claudeEvalSearchPath, createClaudeEvalIsolation } from "./eval-claude-isolation.ts";
+
+test("Claude eval PATH keeps readable directories in order and has no fallback", () => {
+  const usable = (path: string) => path === "/bin" || path === "/usr/bin";
+  const inherited = ["/missing", "/bin", "/denied", "", ".", "relative", "/usr/bin", "/bin"].join(delimiter);
+  assert.equal(claudeEvalSearchPath(inherited, usable), ["/bin", "/usr/bin", "/bin"].join(delimiter));
+  for (const unusable of [undefined, "", ["/denied", "/missing", "", "."].join(delimiter)]) {
+    assert.throws(() => claudeEvalSearchPath(unusable, usable),
+      { message: "eval-claude-path-no-readable-directories" });
+  }
+});
 
 // A stand-in python3 at the PATH boundary: `-m pip ...` is logged and answered
 // with the given exit status; any other call reports what the interpreter saw.
