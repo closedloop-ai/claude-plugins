@@ -1058,6 +1058,18 @@ test('duplicate heavy work and full-corpus passes are refused fleet-wide before 
 test('under macOS /bin/bash 3.2, duplicate heavy work and full-corpus passes are refused fleet-wide before queueing twice',
   { timeout: 30_000, skip: !HAS_MAC_BASH32 && 'needs macOS /bin/bash 3.2' }, () => admissionRefusals(true));
 
+test('an admission whose owner pid is still being written is not taken over', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const starting = join(f.orch, '.fleet-admission', 'full-corpus.lock');
+  mkdirSync(starting, { recursive: true });
+  writeFileSync(join(starting, 'pid'), '');
+  const admit = () => spawnSync('bash', [ADMISSION, f.orch, 'eval-b', 'tree-a', 'full-corpus', 'lane-b', 'true'], { encoding: 'utf8' });
+  assert.equal(admit().status, 75);
+  writeFileSync(join(starting, 'pid'), `${spawnSync('true').pid}\n`);
+  assert.equal(admit().status, 0, 'a recorded dead owner is still replaced');
+});
+
 test('different heavy lanes share a tree and local and remote duplicates share an admission key', TIMEOUT, async (t) => {
   const f = fixture();
   const local = join(f.root, 'local');

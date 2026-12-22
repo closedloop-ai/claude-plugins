@@ -331,8 +331,12 @@ heavy_wait_busy() {
 
 # A published capture fence drains the heavy and medium slots before admitting a capture.
 # Ordinary lanes check again after taking their slot so concurrent arrivals cannot cross the fence.
+# The shell creates a pid file empty and then writes it, so only a recorded pid can prove its holder dead.
 prune_dead_holder() {
-  if [ -f "$1/pid" ] && ! kill -0 "$(cat "$1/pid")" 2>/dev/null; then rm -rf "$1"; fi
+  local holder=
+  IFS= read -r holder 2>/dev/null <"$1/pid"
+  [[ "$holder" =~ ^[1-9][0-9]*$ ]] || return 0
+  if ! kill -0 "$holder" 2>/dev/null; then rm -rf "$1"; fi
 }
 
 clear_waiter() {

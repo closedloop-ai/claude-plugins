@@ -282,6 +282,17 @@ test('reclaims a slot whose holder pid is dead', TIMEOUT, () => {
   assert.equal(existsSync(stale), false);
 });
 
+test('a slot whose holder pid is still being written stays held', TIMEOUT, (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const starting = holdSlot(root, 'medium', 1, 'starting');
+  writeFileSync(join(starting, 'pid'), '');
+  const peer = runSync(root, ['--slots', '2', '--wait-seconds', '0', 'medium', 'peer', 'cat', join(root, 'medium-2.lock', 'owner')]);
+  assert.equal(peer.status, 0, peer.stderr);
+  assert.match(peer.stdout, /^peer pid /);
+  assert.equal(readFileSync(join(starting, 'owner'), 'utf8'), 'starting\n');
+});
+
 test('takes a free slot of N without waiting and reports holders with --status', TIMEOUT, () => {
   const root = lockRoot();
   holdSlot(root, 'heavy', 1, 'w1 vitest');

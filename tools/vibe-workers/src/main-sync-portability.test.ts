@@ -83,6 +83,16 @@ function proofCheckout(name: string, withReceipt = true) {
   return { ...captured, proofRoot, metadata };
 }
 
+/** A checkout without the receipt, with a runner that only counts the checks and `report` to replay the request. */
+function countedProof(name: string) {
+  const proof = proofCheckout(name, false);
+  const request = exactTreeRequest(proof.value.metadata, proof.witness);
+  const run = vi.fn(() => ({ exitCode: 0, logText: "checked refreshed inputs" }));
+  vi.stubEnv("PATH", `${proof.value.bin}:${process.env.PATH ?? ""}`);
+  const report = () => exactTreeReport(request, { dir: proof.proofRoot, run });
+  return { ...proof, request, run, report, output: join(proof.proofRoot, proof.husky.output) };
+}
+
 it("preserves byte-identical producer execution evidence in a different Git directory", () => {
   const { value, proofRoot, metadata, inputs } = proofCheckout("logcopy");
   const log = inputs.producers[0]!.log;
@@ -141,8 +151,8 @@ it("runs the exact-tree handoff with a different gzip encoding of identical inst
   expect(run).toHaveBeenCalledTimes(request.commands.length);
 });
 
-it("refreshes stale commit stamps after the proof checkout moves and refuses other output changes", () => {
-  const { value, proofRoot, witness, oldHead, staleStamps, husky } = proofCheckout("stamped", false);
+it("refreshes stale commit stamps after the proof checkout moves", () => {
+  const { value, proofRoot, witness, oldHead, staleStamps, request, run, report } = countedProof("stamped");
   value.git(["-C", proofRoot, "checkout", "--quiet", "--detach", oldHead]);
   for (const { path, body } of staleStamps) writeFileSync(join(proofRoot, path), body);
   value.git(["-C", proofRoot, "checkout", "--quiet", "--detach", witness.headSha]);
@@ -151,23 +161,24 @@ it("refreshes stale commit stamps after the proof checkout moves and refuses oth
     expect(body).not.toEqual(readFileSync(join(value.worktree, path)));
   }
 
-  const request = exactTreeRequest(value.metadata, witness);
-  const run = vi.fn(() => ({ exitCode: 0, logText: "checked refreshed inputs" }));
-  vi.stubEnv("PATH", `${value.bin}:${process.env.PATH ?? ""}`);
-  const report = () => exactTreeReport(request, { dir: proofRoot, run });
   expect(report().validation.inputSha256).toBe(witness.inputSha256);
   for (const { path } of staleStamps) {
     expect(readFileSync(join(proofRoot, path))).toEqual(readFileSync(join(value.worktree, path)));
   }
   expect(run).toHaveBeenCalledTimes(request.commands.length);
+});
 
-  const output = join(proofRoot, husky.output);
+it("refuses a changed output before any check runs and leaves it as it was", () => {
+  const { husky, output, run, report } = countedProof("changed");
   const tampered = husky.body + "\n";
   writeFileSync(output, tampered);
   expect(report).toThrow(/Refreshed producers: desktop-build .*desktop-docs .*Found before any check ran: Changed producer husky \(\.husky\/_\/husky\.sh\): changed \.husky\/_\/husky\.sh\.$/);
   expect(readFileSync(output, "utf8")).toBe(tampered);
-  expect(run).toHaveBeenCalledTimes(request.commands.length);
+  expect(run).not.toHaveBeenCalled();
+});
 
+it("names a missing output before any check runs, with its paths only when the request carries them", () => {
+  const { value, proofRoot, witness, output, request, run, report } = countedProof("missing");
   unlinkSync(output);
   expect(report).toThrow(/Found before any check ran: Missing producer husky \(.*\): missing \.husky\/_\/husky\.sh\./);
   // An older lead sends no producer digests and still gets the earlier refusal; a cloud brief carries them without paths.
@@ -177,12 +188,17 @@ it("refreshes stale commit stamps after the proof checkout moves and refuses oth
   expect(expectedInputs?.paths).toBeDefined();
   expect(cloud.expectedInputs).toEqual({ producers: expectedInputs?.producers });
   expect(() => exactTreeReport(cloud, { dir: proofRoot, run })).toThrow(/Missing producer husky \(\.husky\/_\/husky\.sh\)\./);
-  expect(run).toHaveBeenCalledTimes(request.commands.length);
+  expect(run).not.toHaveBeenCalled();
+});
 
-  writeFileSync(output, husky.body);
+it("accepts an output folder that holds no file", () => {
+  const { proofRoot, witness, report } = countedProof("nofiles");
   mkdirSync(join(proofRoot, "packages/database/generated"), { recursive: true });
   expect(report().validation.inputSha256).toBe(witness.inputSha256);
-  run.mockClear();
+});
+
+it("refuses a missing commit stamp before any check runs and does not create it", () => {
+  const { proofRoot, staleStamps, run, report } = countedProof("nostamp");
   const missing = join(proofRoot, staleStamps[0]!.path);
   unlinkSync(missing);
   expect(report).toThrow(/main-sync-inputs\. Refreshed producers: .*Missing producer desktop-build \(apps\/desktop\/src\/shared\/build-info\.ts\): missing apps\/desktop\/src\/shared\/build-info\.ts\.$/);

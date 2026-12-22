@@ -21,6 +21,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.230 is one 
 - Keep the reviewed database evidence on a review pass whose only database findings are non-blocking.
 - Check every production query when another statement has only a non-blocking migration problem, or when a query also has a migration caller.
 - Treat a `SET` line inside a larger statement as part of that query.
+- Keep a machine slot or fleet admission that another run is still claiming. A second run starting at the same moment could read the unfinished claim as a dead holder, delete it and take the same slot.
 
 ### vibe v1.1.229
 
