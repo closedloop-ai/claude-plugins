@@ -73,9 +73,9 @@ Verify both commits and their evidence, including cadence-only changes. Apply
    migrations, cite the SQL file and runner. For DDL, measure apply time,
    lock mode, rewrites and write blocking through lock release. Use an
    isolated disposable seed reset between writes, including
-   `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` runs. Inspect the artifacts.
+   `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` runs.
    Run `node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<base>" --head "<head>"`
-   on the review comparison and report authorization or safety concerns as advice.
+   on the review comparison and keep each finding's `blocking` value.
    [PostgreSQL execution and side effects](https://www.postgresql.org/docs/current/sql-explain.html)
 3. **Read the plans.** Find the node that dominates work. Compare estimated
    and actual rows, rows removed by filters, loops and join strategy at that
@@ -85,11 +85,11 @@ Verify both commits and their evidence, including cadence-only changes. Apply
    probes stop on a match and what the no-match case scans. For each proposed
    index, verify the installed definition, column order, predicate and actual
    use with the emitted SQL. Inspect shared buffer hits and reads, dirty and
-   written blocks, temporary spills and elapsed time. Parent buffer totals
-   include their children. Report a measured base-to-head difference for
-   each flag setting, then relate it to peak caller frequency, concurrency
-   and any documented budget. A fast single call can still overwhelm a cron
-   interval when repeated across a batch.
+   written blocks and temporary spills. Parent buffer totals include their
+   children. Apply "Slowdown limits" in
+   `../lib/handoff/scripts/database-evidence.md` to every changed production
+   query and report its `comparisons`. Never replace a missing timing with an
+   estimate. Relate cost to caller frequency, concurrency and any budget.
    [PostgreSQL plan interpretation](https://www.postgresql.org/docs/current/using-explain.html)
 4. **Inspect transactions and migrations.** Trace the lock scope, acquisition
    order, conflicting operations and time held through transaction end.
@@ -114,10 +114,7 @@ asserts the defect is a blocking finding. Missing proof is blocking.
 Return the phase, revisions reviewed, named database owner and ownership
 evidence, and manifest coverage. Include the cost receipt's seed, run and
 per-case results when available. Report any issue with the statement, caller,
-flag, source location, measured impact and smallest correction. Describe
-missing measurements as evidence gaps and cite the check that found them.
-Give the writer the documented benchmark command when measurements need
-refreshing. Keep private evidence paths in the review brief.
-Where the repository permits an interim measurement exception, verify the
-operator's recorded approval names the unmeasured hot statement and the PR
-records the reason.
+flag, source location, measured impact and smallest correction. A changed
+production query over the slowdown limit or missing base or head timing is
+blocking unless the publication check verified the operator's approval.
+Keep private evidence paths in the review brief.

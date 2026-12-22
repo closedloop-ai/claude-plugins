@@ -42,14 +42,14 @@ function programFor(worktree, supplied) {
   return programs[0];
 }
 
-function costOverride({ result, evidence, program, verifyReply, policy, worktree }) {
-  const ids = evidence.workload.statements.filter(statement => result.costProblems.some(problem => problem.startsWith(`${statement.id}:`)))
-    .map(statement => statement.id).sort().join(", ");
-  const enforce = policy.receiptRequiredPrograms?.includes(path.basename(program ?? ""));
-  if (enforce) return [`production-scale cost receipt is required for this program. Unmeasured statements: ${ids}`];
-  const prefix = `Approve database cost ${result.base} ${result.head} [${ids}]:`;
-  if (sessionGateOverride(worktree, result.head, "database cost", { program, prefix, verifyReply })) return [];
-  return [`Unmeasured database statements: ${ids}. Record the operator's verbatim "${prefix} <reason>" reply in the session.`];
+/** Clear named statements with the operator's recorded reply, or say which reply is needed. */
+function databaseOverride({ result, problems, check, label, evidence, program, verifyReply, worktree }) {
+  const named = evidence.workload.statements.filter(statement => problems.some(problem => problem.startsWith(`${statement.id}:`)))
+    .map(statement => statement.id).sort();
+  const prefix = `Approve ${check} ${result.base} ${result.head} [${named.join(", ")}]:`;
+  const approved = Boolean(sessionGateOverride(worktree, result.head, check, { program, prefix, verifyReply }));
+  return { named, approved, problems: approved ? []
+    : [`${label}: ${named.join(", ")}. Record the operator's verbatim "${prefix} <reason>" reply in the session.`, ...problems] };
 }
 
 /** Check workload and cost evidence for the selected Git objects. */
@@ -69,12 +69,27 @@ export function databasePublicationProblems({ worktree, git = localGit(worktree)
   const result = checkDatabaseChange({ comparison, git, workload: evidence.workload, cost: evidence.cost, requiredFlag: policy.flag });
   const advisories = result.advisories ?? [];
   const costProblems = result.costProblems.filter(problem => !advisories.includes(problem));
-  const problems = costProblems.length ? costOverride({ result: { ...result, costProblems }, evidence, program, verifyReply, policy, worktree })
-    : result.problems;
-  if (costProblems.length) problems.push(...(problems.length ? costProblems : []), ...advisories);
+  const { slowdownProblems = [], comparisons = [] } = result;
+  const separate = new Set([...costProblems, ...slowdownProblems, ...advisories]);
+  const problems = result.problems.filter(problem => !separate.has(problem));
+  const approval = { result, evidence, program, verifyReply, worktree };
+  if (costProblems.length) {
+    const cost = databaseOverride({ ...approval, problems: costProblems, check: "database cost", label: "Unmeasured database statements" });
+    problems.push(...(policy.receiptRequiredPrograms?.includes(path.basename(program ?? ""))
+      ? [`production-scale cost receipt is required for this program. Unmeasured statements: ${cost.named.join(", ")}`, ...costProblems]
+      : cost.problems));
+  }
+  if (slowdownProblems.length) {
+    const slowdown = databaseOverride({ ...approval, problems: slowdownProblems, check: "database slowdown", label: "Database statements over the slowdown limit" });
+    problems.push(...slowdown.problems);
+    for (const item of comparisons) {
+      if (slowdown.approved && slowdownProblems.some(problem => problem.startsWith(`${item.statement}: flag ${item.flagState} `))) item.approved = true;
+    }
+  }
+  problems.push(...advisories);
   const reviewed = createHash("sha256").update(JSON.stringify([comparison.base, comparison.head, evidence.workload, evidence.cost])).digest("hex");
   return { ...comparison, evidence, reviewFinding: `database-evidence-${reviewed}`,
-    notApplicable: result.notApplicable, ...(advisories.length ? { advisories } : {}),
+    notApplicable: result.notApplicable, comparisons, ...(advisories.length ? { advisories } : {}),
     ...(result.indexWriteBlocking ? { indexWriteBlocking: result.indexWriteBlocking } : {}),
     ...(result.costApplicability !== undefined ? { costApplicability: result.costApplicability } : {}),
     ...(program ? { program } : {}), problems };
@@ -117,6 +132,11 @@ function fixFor(problem) {
   if (/DDL evidence/i.test(problem)) {
     return "Measure apply time, lock mode, table rewrites and blocked writes on the production-scale seed.";
   }
+  if (/slowdown limit/i.test(problem)) {
+    return "Bring the query back within the limit, or record the operator's approval naming it and why the slowdown can't be avoided.";
+  }
+  if (/recorded as a new query/.test(problem)) return "Confirm the query is new, or time the query it replaces on base.";
+  if (/x the base/.test(problem)) return "Report the measured difference. Repeat unresolved runs on a quieter host.";
   if (/cost receipt|unmeasured|EXPLAIN and timing|timing and lockMode/i.test(problem)) {
     return "Run the repository benchmark and record the evidence required for each statement and applicable cell.";
   }
