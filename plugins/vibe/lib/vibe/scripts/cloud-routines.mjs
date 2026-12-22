@@ -34,8 +34,8 @@ import { checkEnvironmentPin, claudeIdentity, currentClaudeIdentity } from "./cl
 import { findRun, LAUNCH_WINDOW_MS, poolReservationRun, rememberPoolTerminal, recoverValidationReservation, routineRunActive, routineRuns, routineValidationReservations } from "./cloud-validation-admission.mjs";
 import { redactedLine, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 
-import { poolInspection } from "./cloud-pool-inspection.mjs";
-export { poolInspection };
+import { NOT_CHECKED, poolInspection } from "./cloud-pool-inspection.mjs";
+export { NOT_CHECKED, poolInspection };
 
 export const ROUTINE_NAME = "vibe cloud worker";
 const LEGACY_LEDGER_SCHEMA = "vibe.cloud-routines/1";
@@ -393,7 +393,7 @@ async function poolSlotStatus(ledger, routine, home, inspect) {
   let observed = { status: "available" };
   const ended = [];
   const mark = (status, runId) => {
-    const priority = { available: 0, deferred: 1, unresolved: 2, occupied: 3 };
+    const priority = { available: 0, deferred: 1, [NOT_CHECKED]: 2, unresolved: 3, occupied: 4 };
     if (priority[status] > priority[observed.status]) observed = { status, ...(runId ? { runId } : {}) };
   };
   const started = ledger.runs.filter(row => row.routineId === routine.id && row.status === "started");
@@ -402,20 +402,23 @@ async function poolSlotStatus(ledger, routine, home, inspect) {
   }));
   const wanted = [...started.map(run => run.runId), ...reservations.filter(r => !r.proof.status && r.proof.runId).map(r => r.proof.runId)];
   const tokens = reservations.flatMap(r => r.proof.inspectToken ? [r.proof.inspectToken] : []);
+  const history = Boolean(tokens.length || routine.unacknowledgedAt);
   let inventory;
+  const unread = () => inventory?.unfinished ? NOT_CHECKED : "unresolved";
   const read = () => {
     if (!inventory && inspect) {
       const binding = JSON.stringify([routine.unacknowledgedAt, started.map(r => [r.runId, r.launchToken]),
         reservations.map(({ entry, alive }) => [entry.key, entry.token, entry.receipt, entry.launch, alive])]);
-      inventory = inspect(routine, binding, wanted, Boolean(tokens.length || routine.unacknowledgedAt), tokens);
+      inventory = inspect(routine, binding, wanted, history, tokens);
     }
     return inventory;
   };
   const runStatus = runId => {
     if (!inspect) { mark("deferred", runId); return; }
-    const { status } = claudeRunState(read()?.runs.get(runId));
+    const run = read()?.runs.get(runId);
+    const { status } = claudeRunState(run);
     if (routineRunActive(status)) mark("occupied", runId);
-    else if (!TERMINAL.has(status)) mark("unresolved", runId);
+    else if (!TERMINAL.has(status)) mark(run ? "unresolved" : unread(), runId);
     return status;
   };
   if (routine.unacknowledgedAt) {
@@ -423,7 +426,7 @@ async function poolSlotStatus(ledger, routine, home, inspect) {
     else if (!inspect) mark("deferred");
     else {
       const result = read();
-      if (!result?.complete) mark("unresolved");
+      if (!result?.complete) mark(unread());
       for (const run of result?.runs.values() ?? []) runStatus(run.id);
     }
   }
@@ -442,6 +445,7 @@ async function poolSlotStatus(ledger, routine, home, inspect) {
       }
       if (!runId && result?.complete && [...result.runs.values()].every(run => TERMINAL.has(claudeRunState(run).status)) &&
           await rememberPoolTerminal(reservation, null, "absent")) continue;
+      if (!runId) { mark(unread(), proof.inspectToken); continue; }
     }
     if (!runId) { mark("unresolved", entry.launch.runId ?? entry.launch.launchToken); continue; }
     const status = proof.status ?? runStatus(runId);
@@ -455,7 +459,7 @@ async function poolSlotStatus(ledger, routine, home, inspect) {
     const status = proof && proof.launchToken === run.launchToken ? proof.status : runStatus(run.runId);
     if (TERMINAL.has(status) || status === "imported") ended.push({ ...run, status });
   }
-  return { ...observed, ended };
+  return { ...observed, ended, history };
 }
 
 function claimActive(claim) {
@@ -472,9 +476,14 @@ function claimSlot(ledger, owner, slot) {
   ledger.launchClaims.push({ ...owner, slot, acquiredAt: new Date().toISOString() });
 }
 
-function firstFreeSlot(ledger, scope, size, blocked, deferred, firstSlot) {
+/**
+ * `deferred` maps each slot that needs the provider to whether it needs the routine's whole history. The slots checked
+ * least often go first, and of those the ones that need one read, so one long history cannot hold back a finished run.
+ */
+function firstFreeSlot(ledger, scope, size, blocked, deferred, checks) {
   const rows = ledger.pool.filter(row => row.environmentId === scope.environmentId && row.slot <= size);
-  const distance = slot => (slot - firstSlot + size) % size;
+  const order = slot => [checks(slot), Number(deferred.get(slot)), slot];
+  const before = (left, right) => { const at = left.findIndex((value, index) => value !== right[index]); return at >= 0 && left[at] < right[at]; };
   let fallback;
   for (const row of rows) {
     if (blocked.has(row.slot)) continue;
@@ -483,7 +492,7 @@ function firstFreeSlot(ledger, scope, size, blocked, deferred, firstSlot) {
     if (holder) blocked.set(row.slot, { status: "launching", holder });
     else if (row.retryAfter > Date.now()) blocked.set(row.slot, { status: "cooling-down", retryAt: new Date(row.retryAfter).toISOString() });
     else if (deferred.has(row.slot)) {
-      if (!fallback || distance(row.slot) < distance(fallback.slot.slot)) fallback = { routine: row, slot };
+      if (!fallback || before(order(row.slot), order(fallback.slot.slot))) fallback = { routine: row, slot };
     }
     else return { routine: row, slot };
   }
@@ -530,14 +539,14 @@ function retirePoolRoutine(ledger, routine, reason, source = "ledger") {
   queueRemoval(ledger, { id, name, reason, source, slot: { accountUuid, environmentId, slot } });
 }
 
-function poolBusy(slots = []) {
+export function poolBusy(slots = []) {
   slots = slots.map(({ holder, ...slot }) => {
     if (!holder) return slot;
     const { program, writer, ticket, pid, acquiredAt } = holder;
     return { ...slot, holder: { program, writer, ticket, pid, acquiredAt } };
   });
   const states = slots.map(({ slot, status, retryAt, attempts, lastError, holder, runId }) =>
-    `slot ${slot} ${status}${retryAt ? " until " + retryAt : ""}${runId ? ` (run ${runId})` : ""}${holder ? ` (${describeHolder(holder)})` : ""}${attempts === undefined ? "" : ` after ${attempts} attempt(s)${lastError ? `: ${lastError}` : ""}`}`).join(", ");
+    `slot ${slot} ${status}${retryAt ? (status === NOT_CHECKED ? ", next retry " : " until ") + retryAt : ""}${runId ? ` (run ${runId})` : ""}${holder ? ` (${describeHolder(holder)})` : ""}${attempts === undefined ? "" : ` after ${attempts} attempt(s)${lastError ? `: ${lastError}` : ""}`}`).join(", ");
   const detail = `Claude routine pool full: no available routine slot${states ? ` (${states})` : ""}. Increase ${CLAUDE_ROUTINE_POOL_CONFIG_KEY} in fleet config or set ${CLAUDE_ROUTINE_POOL_VAR} for this launch if more slots are needed.`;
   return Object.assign(new Error(`CLOUD_ROUTINE_POOL_BUSY: ${detail}`), {
     code: "CLOUD_ROUTINE_POOL_BUSY", validationLaunchRefusal: detail, slots,
@@ -575,9 +584,9 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
   const identity = pool || readLedger(home).environmentPin ? account({ home }) : null;
   const owner = routineOwner(holder);
   const blocked = new Map();
-  const deferred = new Set();
+  const deferred = new Map();
   const skipped = (slot, reason) => inspection.skipped(slot, reason, report);
-  const round = inspection.round(pool?.size ?? 1);
+  const round = inspection.round();
   const inspect = (routine, binding, wanted, complete, tokens) => round.read(routine, owner.token, binding, wanted, complete, tokens, remote);
   if (pool) inspection.start(report);
   const deadline = Date.now() + Math.max(0, waitMs);
@@ -598,7 +607,7 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
       let selection;
       if (pool) {
         const scope = poolScope(ledger, pool, environment, identity);
-        selection = firstFreeSlot(ledger, scope, pool.size, blocked, deferred, round.firstSlot);
+        selection = firstFreeSlot(ledger, scope, pool.size, blocked, deferred, inspection.checks);
         if (selection?.routine && selection.routine.lastSelector !== inspection.selector) {
           inspection.forget(selection.routine.id);
           selection.routine.lastSelector = inspection.selector;
@@ -627,7 +636,7 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
     let failure;
     try {
       if (pool && routine) {
-        const { ended, ...observed } = await poolSlotStatus(ledger, routine, home, deferred.has(slot.slot) ? inspect : null);
+        const { ended, history, ...observed } = await poolSlotStatus(ledger, routine, home, deferred.has(slot.slot) ? inspect : null);
         if (ended?.length) await mutate(current => {
           for (const run of ended) {
             const saved = current.runs.find(row => row.routineId === run.routineId && row.runId === run.runId && row.launchToken === run.launchToken && row.status === "started");
@@ -635,7 +644,7 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
           }
         });
         if (observed.status === "deferred") {
-          deferred.add(slot.slot);
+          deferred.set(slot.slot, history);
           continue;
         }
         if (observed.status !== "available") {
@@ -643,7 +652,7 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
           continue;
         }
       }
-      for (const pending of deferred) {
+      for (const pending of deferred.keys()) {
         if (pending !== slot?.slot) skipped(pending, "provider check required");
       }
       return await runOnRoutine(ledger, routine, input, slot);

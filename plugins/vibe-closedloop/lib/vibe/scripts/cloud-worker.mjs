@@ -78,7 +78,7 @@ import { policyAdvisory } from "./policy-advisory.mjs";
 import { sameSource, sourceIdentity } from "./tested-head.mjs";
 import { checkEnvironmentPin, checkOrganizationPin, currentClaudeIdentity, currentClaudeAccountIdentity, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
 import { checkCloudSetup, cloudSetupError, CloudSetupError, createRefusal, githubTokenMissing, resolveClaudeEnvironment, resolveClaudeRoutinePoolSize, runNotCreated, sessionInitError } from "./cloud-environment.mjs";
-import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, pendingCount, pendingLine, poolInspection, readLedger, recordEnvironmentPin, retireRoutine, runOnStanding, sweepRemovals } from "./cloud-routines.mjs";
+import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, NOT_CHECKED, pendingCount, pendingLine, poolBusy, poolInspection, readLedger, recordEnvironmentPin, retireRoutine, runOnStanding, sweepRemovals } from "./cloud-routines.mjs";
 import { claudeRunState, dispatchReceiptName, RECEIPT_NAME, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, CLOUD_CAPABILITIES_LANE, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
@@ -2215,10 +2215,14 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, l
       lastError = error;
       const observed = now();
       const time = new Date(observed).toISOString();
-      const reason = redactedLine(redactSecrets(error.validationLaunchRefusal));
-      const message = error.slots ? reason : reason.slice(0, 400);
-      refusals.push({ time, message, ...(error.slots ? { slots: error.slots } : {}) });
       const waitMs = Math.min(backoffMs, deadline - observed);
+      // Only this loop knows when the next round starts. A wait that reaches the deadline has no next round.
+      const retryAt = observed + waitMs < deadline ? new Date(observed + waitMs).toISOString() : null;
+      const refusal = error.slots && retryAt
+        ? poolBusy(error.slots.map(slot => slot.status === NOT_CHECKED ? { ...slot, retryAt } : slot)) : error;
+      const reason = redactedLine(redactSecrets(refusal.validationLaunchRefusal));
+      const message = refusal.slots ? reason : reason.slice(0, 400);
+      refusals.push({ time, message, ...(refusal.slots ? { slots: refusal.slots } : {}) });
       const code = error.code === "CLOUD_ROUTINE_POOL_BUSY" ? error.code : "CLOUD_VALIDATION_LAUNCH_LIMIT";
       report(`${code} ${time}: ${message}${waitMs > 0 ? `; retrying in ${Math.ceil(waitMs / 1000)}s` : "; the launch deadline expired"}`);
       await launchRefused?.();

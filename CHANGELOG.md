@@ -6,18 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.234
 
+Across all plugin Markdown, including eval prompts and graders, v1.1.234 has 3 fewer instruction words than v1.1.233. The count excludes the generated edition.
+
 #### Added
 
 - `helpers.mjs scratch-renew` and `fleet.sh <orchDir> remote scratch-renew` extend the lease of a live or just expired scratch database. The recorded owner token is required, and each renewal is limited to 24 hours. A renewal and a cleanup that meet either keep the whole stack or report that it is already being removed.
+- The hook that runs after each tool call shows a note when the installed provider lists one for that call in `guards.toolNotes`. The pull request's repository comes from the call or from the links it returned, never from the current folder. Each pull request gets a note once per session. A vibe with no provider shows nothing.
 
 #### Changed
 
+- `cloud-worker.mjs validate` renews an expired capability proof once, with the same pinned account, environment, tooling commit and ref, then continues. Two requests that find the same expired proof run one renewal. The renewal's time counts against the request's own limit, and a failed renewal stops the request with its own error. A proof still lasts 8 hours.
 - A launch that finds no free cloud slot reports a slot it had no time to check as "not checked yet", with the time of the next retry. "Unresolved" now means the slot was checked and its state could not be proved.
 - Cloud slots that need one provider read are checked before slots that need a routine's whole run history, and slots checked least often go first, so a finished run frees its slot in the first round.
 
 #### Fixed
 
 - An old launch reservation with no receipt is settled as soon as its finished run is found. The search stops once every wanted run is found, and later launches do not read a settled reservation again.
+- A refused second repository fetch says whether the proof is missing, expired and when, or recorded for another commit or ref, and gives the command that fixes it.
+
+### vibe-closedloop-provider v1.0.39
+
+#### Added
+
+- A note for calls that return the comments, reviews or review threads of a `closedloop-ai` pull request. It says that review bots wrote them, that the bots do not have the ticket, the PRD or the rulings, and that each comment needs a check against the code and the requirements.
 
 ### vibe v1.1.233
 

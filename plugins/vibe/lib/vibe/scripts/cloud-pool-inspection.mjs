@@ -6,6 +6,8 @@ import { completeRunLog, launchLogTokens } from "./cloud-validation-admission.mj
 const CALL_MS = 35_000;
 const ROUND_MS = 2 * CALL_MS;
 const MIN_CALL_MS = 25_000;
+/** A slot whose provider check found no time left in its round. A read that failed is "unresolved" instead. */
+export const NOT_CHECKED = "not checked yet";
 
 function inventoryPage(page, id) {
   if (page?.truncated || !Array.isArray(page?.data) || page.data.some(run => !run || typeof run.id !== "string" || !run.id ||
@@ -24,13 +26,16 @@ function newWalk(binding) {
   return { binding, runs: new Map(), logs: new Map(), cursors: new Set(), cursor: null, boundaries: new Map(), verify: null, listed: false };
 }
 
-/** Keep only unfinished pagination or log reads across rounds. A different claimant invalidates both. */
+/**
+ * Keep only unfinished pagination or log reads across rounds. A different claimant invalidates both.
+ * `checks` counts the rounds that read each slot, so the slots a round could not reach go first in the next one.
+ */
 export function poolInspection({ now = Date.now, deadline = Infinity } = {}) {
   const selector = randomUUID();
   const progress = new Map();
   const reported = new Set();
   let started = false;
-  let nextSlot = 1;
+  const checked = new Map();
   return {
     selector,
     forget(id) { progress.delete(id); },
@@ -42,31 +47,28 @@ export function poolInspection({ now = Date.now, deadline = Infinity } = {}) {
       if (!reported.has(slot)) report(`Cloud routine slot ${slot} skipped: ${reason}`);
       reported.add(slot);
     },
-    round(size) {
-      const firstSlot = nextSlot;
-      nextSlot = 1;
+    checks: slot => checked.get(slot) ?? 0,
+    round() {
       let until;
-      let lastSlot;
       const answers = new Map();
-      return { firstSlot, read(routine, claim, binding, wanted, complete, tokens, remote) {
+      return { read(routine, claim, binding, wanted, complete, tokens, remote) {
         const { id, slot } = routine;
         const prior = answers.get(id);
         if (prior) return prior.claim === claim ? prior.answer : null;
         let walk = progress.get(id);
         const continuing = walk?.binding === binding;
         if (!continuing) { walk = newWalk(binding); progress.set(id, walk); }
-        const answer = { runs: new Map(), complete: false, tokens: new Map() };
+        const answer = { runs: new Map(), complete: false, tokens: new Map(), unfinished: false };
         answers.set(id, { claim, answer });
         let steps = 0;
         const call = (action, payload) => {
           until ??= Math.min(deadline, now() + ROUND_MS);
           const remaining = until - now();
           if (remaining < MIN_CALL_MS || steps >= 32) {
-            if (remaining < MIN_CALL_MS) nextSlot = lastSlot ? lastSlot % size + 1 : firstSlot;
+            answer.unfinished = true;
             return;
           }
-          steps++;
-          lastSlot = slot;
+          if (!steps++) checked.set(slot, (checked.get(slot) ?? 0) + 1);
           const timeout = Math.min(CALL_MS, remaining);
           const cutoff = now() + timeout;
           try {
@@ -75,6 +77,14 @@ export function poolInspection({ now = Date.now, deadline = Infinity } = {}) {
           } catch { return undefined; }
         };
         const fresh = new Set();
+        const bindTokens = () => {
+          for (const [runId, markers] of walk.logs) {
+            for (const token of tokens) if (markers.includes(token)) {
+              if (answer.tokens.has(token)) throw new Error("ambiguous launch marker");
+              answer.tokens.set(token, walk.runs.get(runId));
+            }
+          }
+        };
         try {
           while (!walk.listed && (complete || wanted.some(runId => !walk.runs.has(runId)))) {
             const page = call("list_runs", { trigger_id: id, ...(walk.cursor ? { cursor: walk.cursor } : {}) });
@@ -96,16 +106,25 @@ export function poolInspection({ now = Date.now, deadline = Infinity } = {}) {
             return answer;
           }
           if (tokens.length) {
+            // Every listed run has ended here, so the reads stop once each wanted marker has its run.
+            const missing = new Set(tokens);
             const sessions = new Set();
             for (const run of walk.runs.values()) {
               if (typeof run.session_id !== "string" || !run.session_id || sessions.has(run.session_id)) throw new Error("run log lacks a unique session binding");
               sessions.add(run.session_id);
-              if (walk.logs.has(run.id)) continue;
-              const log = call("get_run_log", { session_id: run.session_id });
-              if (!log) return answer;
-              if (!completeRunLog(log, run.session_id) || typeof log.log !== "string" || !log.log.trim() ||
-                  (log.run_id !== undefined && log.run_id !== run.id)) throw new Error("incomplete or mismatched run log");
-              walk.logs.set(run.id, launchLogTokens(log.log));
+              if (!missing.size) continue;
+              if (!walk.logs.has(run.id)) {
+                const log = call("get_run_log", { session_id: run.session_id });
+                if (!log) {
+                  // Run states listed in this round prove the runs already matched, so their reservations settle now.
+                  if ([...walk.boundaries.keys()].every(cursor => fresh.has(cursor))) bindTokens();
+                  return answer;
+                }
+                if (!completeRunLog(log, run.session_id) || typeof log.log !== "string" || !log.log.trim() ||
+                    (log.run_id !== undefined && log.run_id !== run.id)) throw new Error("incomplete or mismatched run log");
+                walk.logs.set(run.id, launchLogTokens(log.log));
+              }
+              for (const marker of walk.logs.get(run.id)) missing.delete(marker);
             }
           }
           // Finish saved work before confirming prior page boundaries. Confirm the newest page last.
@@ -120,15 +139,10 @@ export function poolInspection({ now = Date.now, deadline = Infinity } = {}) {
               walk.verify.shift();
             }
           }
-          if (now() > until) return answer;
+          if (now() > until) { answer.unfinished = true; return answer; }
           answer.runs = walk.runs;
           answer.complete = walk.listed;
-          for (const [runId, markers] of walk.logs) {
-            for (const token of tokens) if (markers.includes(token)) {
-              if (answer.tokens.has(token)) throw new Error("ambiguous launch marker");
-              answer.tokens.set(token, walk.runs.get(runId));
-            }
-          }
+          bindTokens();
           progress.delete(id);
           return answer;
         } catch {
