@@ -4,6 +4,27 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### code-review v3.14.0
+
+#### Changed
+
+- Reviewers report in-scope issues they are unsure of, with lower confidence and the unconfirmed step stated, and leave filtering to validation and the finding verifier. Scope rules and the exclusion of style and linter-catchable issues are unchanged.
+- Bug Hunter A reports plausible findings as well as confirmed ones.
+- Reviewers rate severity by impact and state their doubt in confidence, instead of lowering severity when unsure. An unconfirmed finding is rated HIGH at most.
+- A MEDIUM finding the verifier cannot settle no longer changes the verdict to NEEDS_ATTENTION. Findings on `tentative_on_paths` and `mandatory_human_review_paths` still do at any severity.
+- The default `out_of_hunk_confidence_floor` is 0.5, down from 0.80, so uncertain findings on unchanged lines of changed files reach the verifier. A value set in `.closedloop-ai/settings/code-review.json` still applies.
+- The Design Critic states that its stricter 0.7 threshold replaces the shared rule on uncertain findings, except for flaws the author's comment defends.
+
+#### Fixed
+
+- Reviewers no longer discard a finding because the author's comment addresses it. They report it with a `justification` object, whose shape the shared prompt now documents, so the verifier can audit it.
+- Reviewers no longer receive a rule against edge cases that depend on specific inputs or state, which contradicted the evidence standards.
+- Corrected the notes that said reviewer effort cannot be set per spawn call.
+
+#### Removed
+
+- The Impact Analyzer's five-minute time budget and its `cap_time_budget` deferral reason. Nothing enforced the budget; the symbol, callsite, grep and read caps remain.
+
 ### vibe v1.1.232
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.232 has the same instruction word count as v1.1.231. The count excludes the generated edition.

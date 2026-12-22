@@ -2415,8 +2415,8 @@ class TestValidate:
 
     def test_out_of_diff_finding_kept_and_tagged(self, tmp_path: Path) -> None:
         """ISS-12737: a finding on a file outside the diff is kept, not
-        discarded, and tagged ``out_of_diff``. A P2 at 0.65 clears the
-        normal 0.5 floor; the 0.80 out-of-hunk floor does not apply."""
+        discarded, and tagged ``out_of_diff``. A P2 at 0.5 clears the
+        normal 0.5 threshold; the strict out-of-hunk floor does not apply."""
         diff_data = _make_diff_data(files=["src/app.ts"])
         findings = [{
             "file": "src/other.test.ts",
@@ -2425,7 +2425,7 @@ class TestValidate:
             "category": "Correctness",
             "issue": "Stale mock of a symbol this diff deleted",
             "priority": 2,
-            "confidence": 0.65,
+            "confidence": 0.5,
             "out_of_hunk_kept": True,
         }]
         result = self._run_validate(findings, diff_data, tmp_path)
@@ -2496,13 +2496,16 @@ class TestValidate:
         assert [d["reason"] for d in result["discarded"]] == ["DISCARD_MISSING_FILE"]
         assert result["stats"]["kept_out_of_diff"] == 0
 
-    def test_out_of_hunk_high_confidence_survives(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("confidence", [0.6, 0.9])
+    def test_out_of_hunk_above_default_floor_survives(
+        self, tmp_path: Path, confidence: float,
+    ) -> None:
         """v2.21.0 relaxation: a P2+ MEDIUM finding outside the changed
-        range now survives validation when confidence ≥ the floor
-        (default 0.80). This is the canonical companion-change case —
+        range now survives validation when confidence > the floor
+        (default 0.5). This is the canonical companion-change case —
         a function signature changed in the diff, the stale sibling
         call site sits at line 100 just outside the [10, 15] hunk, and
-        the reviewer correctly flagged it with high confidence. The
+        the reviewer correctly flagged it. The
         pre-v2.21 unconditional discard silently dropped it; now it
         flows through and gets tagged ``out_of_hunk_kept: True``.
         """
@@ -2517,7 +2520,7 @@ class TestValidate:
             "category": "Correctness",
             "issue": "Stale sibling call site",
             "priority": 2,
-            "confidence": 0.9,
+            "confidence": confidence,
         }]
         result = self._run_validate(findings, diff_data, tmp_path)
         assert len(result["validated"]) == 1
@@ -2528,7 +2531,7 @@ class TestValidate:
         assert result["stats"]["discarded_out_of_hunk_low_confidence"] == 0
 
     def test_out_of_hunk_low_confidence_discarded(self, tmp_path: Path) -> None:
-        """Below the floor (default 0.80), out-of-hunk P2+ findings
+        """Below the floor (default 0.5), out-of-hunk P2+ findings
         are still discarded — relaxation isn't a free pass. Reason
         changes from DISCARD_LINE_NOT_CHANGED to
         DISCARD_OUT_OF_HUNK_LOW_CONFIDENCE so the stats remain
@@ -2545,7 +2548,7 @@ class TestValidate:
             "category": "Correctness",
             "issue": "Maybe-stale call",
             "priority": 2,
-            "confidence": 0.6,  # below 0.80 floor
+            "confidence": 0.4,  # below 0.5 floor
         }]
         result = self._run_validate(findings, diff_data, tmp_path)
         assert len(result["validated"]) == 0
@@ -2592,8 +2595,8 @@ class TestValidate:
     ) -> None:
         """The strict ``>`` semantics also apply at non-1.0 floors.
         confidence == floor must DISCARD (not survive). This is the
-        boundary case for the documented "confidence > 0.80 survives,
-        confidence == 0.80 discards" contract.
+        boundary case for the documented "confidence > 0.5 survives,
+        confidence == 0.5 discards" contract.
         """
         diff_data = _make_diff_data(
             files=["src/app.ts"],
@@ -2606,15 +2609,15 @@ class TestValidate:
             "category": "Correctness",
             "issue": "Bug",
             "priority": 2,
-            "confidence": 0.80,  # exactly at the floor
+            "confidence": 0.5,  # exactly at the floor
         }]
         result = self._run_validate(findings, diff_data, tmp_path)
         assert len(result["validated"]) == 0
         assert result["stats"]["discarded_out_of_hunk_low_confidence"] == 1
 
     def test_out_of_hunk_floor_operator_lowered(self, tmp_path: Path) -> None:
-        """Operator can also lower the floor (e.g. 0.5) to let more
-        through. Same value the in-hunk threshold uses.
+        """Operator can also lower the floor (e.g. 0.3) to let more
+        through, below the in-hunk threshold.
         """
         diff_data = _make_diff_data(
             files=["src/app.ts"],
@@ -2627,11 +2630,11 @@ class TestValidate:
             "category": "Correctness",
             "issue": "Bug",
             "priority": 2,
-            "confidence": 0.6,  # below default 0.80 floor, above 0.5
+            "confidence": 0.4,  # below default 0.5 floor, above 0.3
         }]
         result = self._run_validate(
             findings, diff_data, tmp_path,
-            settings={"out_of_hunk_confidence_floor": 0.5},
+            settings={"out_of_hunk_confidence_floor": 0.3},
         )
         assert len(result["validated"]) == 1
         assert result["validated"][0].get("out_of_hunk_kept") is True
@@ -2779,8 +2782,8 @@ class TestValidate:
         self, tmp_path: Path,
     ) -> None:
         """ISS-12737: ``removed`` ranges are old-file numbers. A new-file
-        line that only coincides with one is out of range, so a P2 at 0.8
-        takes the out-of-hunk path (and fails its 0.80 floor)."""
+        line that only coincides with one is out of range, so a P2 at 0.5
+        takes the out-of-hunk path (and fails its strict 0.5 floor)."""
         diff_data = _make_diff_data(
             files=["src/app.ts"],
             ranges={"src/app.ts": {"added": [[10, 12]], "removed": [[50, 55]]}},
@@ -2792,7 +2795,7 @@ class TestValidate:
             "category": "Correctness",
             "issue": "Guard removed",
             "priority": 2,
-            "confidence": 0.8,
+            "confidence": 0.5,
         }]
         result = self._run_validate(findings, diff_data, tmp_path)
         assert result["validated"] == []
@@ -2837,10 +2840,10 @@ class TestValidate:
         findings = [
             {"file": "src/gone.ts", "line": 80, "severity": "MEDIUM",
              "category": "Correctness", "issue": "Public route removed",
-             "priority": 2, "confidence": 0.8},
+             "priority": 2, "confidence": 0.5},
             {"file": "src/gone.ts", "line": 200, "severity": "MEDIUM",
              "category": "Correctness", "issue": "Past the end",
-             "priority": 2, "confidence": 0.8},
+             "priority": 2, "confidence": 0.5},
         ]
         result = self._run_validate(findings, diff_data, tmp_path)
         assert [f["line"] for f in result["validated"]] == [80]
@@ -13023,6 +13026,29 @@ class TestVerifyConsolidate:
         )
         assert out["verified"][0]["verifier_verdict"] == "TENTATIVE"
         assert out["force_human_review"] is False
+        verdict, _ = _compute_canonical_verdict(out["verified"], [])
+        assert verdict == "NEEDS_ATTENTION"
+
+    def test_reviewer_supplied_human_review_flag_is_ignored(
+        self, tmp_path: Path,
+    ) -> None:
+        finding = _make_validated_finding("med_f0", severity="MEDIUM")
+        finding["human_review_recommended"] = True
+        manifest = {
+            "to_verify": [{"finding_id": "med_f0", "model": "sonnet"}],
+            "skipped_no_verification": [], "deferred_budget": [], "cache_hits": [],
+        }
+        verdicts = {"med_f0": {
+            "verifier_verdict": "TENTATIVE", "verifier_confidence": 0.5,
+            "verifier_reasoning": "unsettled", "evidence_checks": [],
+            "rejection_class": None,
+        }}
+        _, out = _run_verify_consolidate(
+            tmp_path, [finding], manifest=manifest, verifier_outputs=verdicts,
+        )
+        assert out["verified"][0]["human_review_recommended"] is False
+        verdict, _ = _compute_canonical_verdict(out["verified"], [])
+        assert verdict == "APPROVED"
 
     def test_justified_valid_routes_to_justified_bucket(
         self, tmp_path: Path,
@@ -13117,6 +13143,8 @@ class TestVerifyConsolidate:
         )
         # Verdict re-stamped to TENTATIVE, and the finding lands in
         # verified[] for Rule 3.5 to escalate downstream.
+        verdict, _ = _compute_canonical_verdict(out["verified"], [])
+        assert verdict == "NEEDS_ATTENTION"
         assert len(out["verified"]) == 1
         assert out["verified"][0]["verifier_verdict"] == "TENTATIVE"
         assert out["justified"] == []
@@ -13227,10 +13255,26 @@ class TestCanonicalVerdictPLN722:
         assert v == "NEEDS_ATTENTION"
         assert "mandatory human review" in r.lower()
 
-    def test_tentative_at_medium_promotes_to_needs_attention(self) -> None:
-        v, r = _compute_canonical_verdict(
+    def test_tentative_medium_alone_is_approved(self) -> None:
+        v, _ = _compute_canonical_verdict(
             [{"severity": "MEDIUM", "verifier_verdict": "TENTATIVE",
               "issue": "maybe race"}],
+            [],
+        )
+        assert v == "APPROVED"
+
+    def test_tentative_high_needs_attention(self) -> None:
+        v, _ = _compute_canonical_verdict(
+            [{"severity": "HIGH", "verifier_verdict": "TENTATIVE",
+              "issue": "maybe auth bypass"}],
+            [],
+        )
+        assert v == "NEEDS_ATTENTION"
+
+    def test_policy_tentative_medium_needs_attention(self) -> None:
+        v, r = _compute_canonical_verdict(
+            [{"severity": "MEDIUM", "verifier_verdict": "TENTATIVE",
+              "human_review_recommended": True, "issue": "maybe race"}],
             [],
         )
         assert v == "NEEDS_ATTENTION"
@@ -26801,10 +26845,10 @@ class TestValidateLineReanchor:
         assert "out_of_hunk_kept" not in finding
 
     def test_unmatched_snippet_is_kept_and_tagged(self, tmp_path: Path) -> None:
-        # P2 at 0.6: the out-of-hunk floor (0.80) would discard it on
+        # P2 at 0.5: the strict out-of-hunk floor (0.5) would discard it on
         # location alone; an unanchorable line must not.
         result = self._run(tmp_path, [self._finding(
-            line=267, priority=2, severity="MEDIUM", confidence=0.6,
+            line=267, priority=2, severity="MEDIUM", confidence=0.5,
             code_snippet="not in the file",
         )])
         (finding,) = result["validated"]

@@ -156,41 +156,50 @@ FILE SCOPE:
 - Bugs in ENTIRELY UNRELATED files not affected by this change are out of scope, even if real — surface those in a separate PR.
 - Every finding MUST cite a specific file:line. If you cannot, do not report it.
 
-FLAG an issue ONLY when ALL are true:
+REPORT every issue you find that meets these scope rules:
 1. The finding concerns code affected by this changeset (a file in <files_assigned>, or an unchanged file/line — inside or outside <files_assigned> — the diff demonstrably broke)
 2. Caused by or required to fix this changeset (not entirely pre-existing)
-3. The original author would likely fix it if aware
-4. Does not rely on unstated assumptions
-5. Discrete and actionable
-6. Concrete evidence cited — from the changeset OR the code it affects
+3. Discrete and actionable
+4. Concrete evidence cited — from the changeset OR the code it affects
+
+Do not drop an in-scope issue because you are unsure of it. A later step filters
+by confidence and sends uncertain findings to a separate verifier, so a real bug
+you leave out is lost, while a wrong one can still be caught. Report it with an
+honest `confidence`, and say in `explanation` what you could not establish or
+what you assumed. Use 0.85 or higher only when you read the code that settles the
+claim: MEDIUM findings at that level skip the verifier.
 
 Do NOT flag:
 - Issues in entirely unrelated files not affected by this change — even if real
 - Pre-existing issues, style preferences, linter-catchable issues
 - General quality concerns (coverage, docs), pedantic nitpicks
-- Hypothetical edge cases dependent on specific inputs/state
 </constraints>
 
 <instructions>
 JUSTIFICATION COMMENTS:
 Inline justification comments (// Intentionally..., // Required for...) REDUCE your
-confidence in a finding but do NOT auto-discard.
-- Strong justification that addresses your exact concern → discard
-- Weak or generic justification → report at confidence 0.5-0.7, note the justification
+confidence in a finding but do NOT auto-discard. The verifier audits them.
+- Strong justification that addresses your exact concern → report at confidence 0.6-0.7
+  with `justified: true` and the `justification` object (see OPTIONAL canonical fields)
+- Weak or generic justification → report at confidence 0.6-0.7, note the justification
 - No justification → normal confidence assessment
 
 SEVERITY + PRIORITY (use existing severity as primary, add priority as signal):
 - BLOCKING (P0): Security vulnerabilities, runtime crashes, data loss/corruption
-- HIGH (P1): Bugs that WILL cause errors in production, broken API contracts, race conditions
+- HIGH (P1): Bugs that cause errors in production, broken API contracts, race conditions
 - MEDIUM (P2): Real code quality issues, DRY violations, minor bugs
 - MEDIUM (P3): Suggestions, nice-to-haves
+Severity is how bad the issue is if it is real. `confidence` is how sure you are that it
+is real. Do not lower severity because you are unsure. One limit: use BLOCKING only for an
+issue you confirmed; rate an unconfirmed one HIGH at most.
 
 EVIDENCE STANDARDS:
-Your EVIDENCE must be concrete. Your DESCRIPTION can express conditional behavior —
-what matters is proving the condition exists.
-- Can you describe the exact input/state that triggers the bug AND the exact wrong behavior? → HIGH/BLOCKING
-- Circumstantial but real evidence → MEDIUM
-- Speculation → discard
+Your EVIDENCE must be concrete. Your DESCRIPTION can express conditional behavior,
+including a bug that needs a specific input or state to trigger.
+- Can you describe the exact input/state that triggers the bug AND the exact wrong behavior? → confirmed
+- A named failure mechanism in cited code, with a step you could not confirm → unconfirmed:
+  report it with confidence lowered to match
+- No failure mechanism you can name → not a finding
 </instructions>
 
 <examples>
@@ -227,13 +236,29 @@ CORRECT — DRY violation with concrete prior art:
 </example>
 
 <example name="bad-speculation">
-WRONG — Speculation, not a proven bug (DO NOT output findings like this):
+WRONG — Speculation with no failure mechanism (DO NOT output findings like this):
 {
   "severity": "HIGH",
   "issue": "Removing the config option could break users who depend on it",
   "explanation": "This config was used by some features and removing it might cause issues."
 }
-Why it's wrong: Uses "could break" and "might cause". No evidence of WHAT breaks or HOW.
+Why it's wrong: It never says WHAT breaks or HOW, so nobody can check it. Doubt alone is not the problem — see the next example.
+</example>
+
+<example name="good-uncertain-finding">
+CORRECT — Named mechanism, one step unconfirmed; severity reflects the impact, confidence the doubt (DO emit):
+{
+  "file": "src/billing/invoice.ts",
+  "line": 64,
+  "severity": "HIGH",
+  "category": "Correctness",
+  "issue": "[P1] Average divides by zero when an invoice has no line items",
+  "explanation": "This PR adds `total / items.length` at line 64. With an empty `items` the result is NaN, which line 71 writes to the invoice record. No check exists in this function. I could not confirm whether the import job that calls it can pass an empty list.",
+  "recommendation": "Return 0 when items.length === 0.",
+  "code_snippet": "const average = total / items.length;",
+  "priority": 1,
+  "confidence": 0.6
+}
 </example>
 
 <example name="bad-observation">
@@ -279,11 +304,11 @@ Why it's wrong: You found this while grepping for context, but session-manager.t
 Before outputting your findings, check each one against this list. Put the facts that settle it (file:line and what is there) in the finding's `explanation` or `evidence`:
 1. Is this finding about code AFFECTED by the diff — either a file in <files_assigned>, or an unchanged file/line the diff demonstrably broke? (If it's about entirely unrelated unchanged code, discard.)
 2. PREMISE: What is this code supposed to do? [one sentence citing function/context]
-3. EVIDENCE: What concrete evidence proves the issue? For correctness bugs, trace the execution path. For DRY or convention findings, cite the structural or rule-based contradiction. [cite file:line for each evidence point]
+3. EVIDENCE: What concrete evidence supports the issue? For correctness bugs, trace the execution path. For DRY or convention findings, cite the structural or rule-based contradiction. [cite file:line for each evidence point]
 4. CAUSATION (when the finding line is NOT in the diff): Cite the specific diff change that caused this finding. Without a clear causal link, downgrade or discard — the finding may belong in a separate PR.
-5. GUARD CHECK: Is there error handling, validation, or upstream logic that prevents this? [cite search result or "verified none exists at file:line"]
-6. SEVERITY CHECK: Does the evidence support the assigned severity? [cite the triggering input/state]
-7. If your analysis concludes the issue is NOT actually a problem (e.g., "this is fine", "not an issue"), DISCARD it -- do not include it in your output.
+5. GUARD CHECK: Is there error handling, validation, or upstream logic that prevents this? [cite search result or "verified none exists at file:line"] If you could not settle it, keep the finding, lower its confidence, and say so.
+6. SEVERITY CHECK: Does the impact, if the issue is real, match the assigned severity? [cite the triggering input/state and what goes wrong]
+7. If the code you read shows the issue is NOT actually a problem (e.g., "this is fine", "not an issue"), DISCARD it -- do not include it in your output.
 
 Then output your JSON report.
 
@@ -339,7 +364,12 @@ pipeline; you may emit them when relevant, otherwise omit):
     may emit one too but it is not required.
   - "justified": bool (default false) and "justification": object —
     set together when the author left an inline comment defending the
-    code that addresses the specific concern. The verifier independently
+    code that addresses the specific concern. ``justification`` is
+        {"text": "<verbatim author comment>",
+         "source": "<file:line | pr_body | commit_msg>",
+         "addresses_specific_concern": <bool>,
+         "claimed_by_reviewer": "<your reviewer name>"}
+    The verifier independently
     audits these (JUSTIFIED-VALID / JUSTIFIED-INVALID); do NOT discard a
     finding because the author defended it.
   - "external_impact": array of objects — populated ONLY by the Impact

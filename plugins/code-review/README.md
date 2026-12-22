@@ -343,8 +343,8 @@ The presenter (local mode: the `present-local` skill, GitHub mode: `github-revie
 
 Reviewer agents (spawned as `code-review:code-review-worker` sub-agents) operate under strict constraints defined in `shared_prompt.txt`:
 
-- May only report findings for files explicitly assigned to their partition
-- May only flag issues on lines present in the diff (added or modified lines)
+- May only report findings for code affected by the change: lines in the diff, or unchanged lines the diff broke, inside or outside their assigned files
+- Must cite the diff line that caused a finding outside their assigned files
 - Must not flag pre-existing issues, style preferences, or linter-catchable issues
 - Must not use Bash — all context gathered via Read, Grep, and Glob tools
-- Must cite concrete evidence; speculation is discarded during validation
+- Must cite concrete evidence and name a failure mechanism; uncertain findings are reported with lower confidence for validation and the verifier to filter

@@ -107,7 +107,7 @@ shape. Producers may emit dicts directly; the Python convenience type lives in
   "rejection_class": "evidence_not_found | evidence_contradicted | guard_exists | unreachable | not_caused_by_diff | out_of_scope | severity_overstated | null",
   // not_caused_by_diff: an out_of_diff finding whose problem the verifier
   // could not trace to any change in the patch (pre-existing, unrelated).
-  "human_review_recommended": <bool>,
+  "human_review_recommended": <bool>,  // set only by verify-consolidate, from operator path policy
 
   // ── Cross-file grouping ───────────────────────────────────
   "other_locations": [
@@ -297,7 +297,7 @@ The `verdict` subcommand applies these rules in order; the first match wins.
 2. Any BLOCKING finding (verified or system-scoped) → **CHANGES_REQUESTED**
 3. Any HIGH finding (verified or system-scoped) → **NEEDS_ATTENTION**
 4. ≥ M BLOCKING/HIGH Impact Analysis findings (plan 06; default M=2) → **NEEDS_ATTENTION**
-5. Any TENTATIVE finding (plan 03) → **NEEDS_ATTENTION**
+5. Any TENTATIVE finding with `human_review_recommended: true` (its file matches an operator's `tentative_on_paths` or `mandatory_human_review_paths`) → **NEEDS_ATTENTION**. Any other TENTATIVE finding counts at its own severity, so an unsettled MEDIUM does not change the verdict
 6. Otherwise → **APPROVED**
 
 `verdict_reason` cites the specific finding(s) that produced the verdict.

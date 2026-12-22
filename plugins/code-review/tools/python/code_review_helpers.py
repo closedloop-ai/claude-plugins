@@ -148,10 +148,10 @@ JACCARD_DEDUP_THRESHOLD = 0.6
 # ``out_of_hunk_confidence_floor`` (range [0.0, 1.0]). Floor 1.0 is a kill
 # switch (reviewer confidence is bounded at 1.0; nothing can clear); floor 0.0
 # lets every non-zero-confidence out-of-hunk P2+ through (leans entirely on the
-# PLN-722 verifier for noise filtering). The default is tighter than the
-# in-hunk floor (CONFIDENCE_DISCARD_THRESHOLD = 0.5) because out-of-hunk
-# findings must demonstrate causation, not just colocation.
-OUT_OF_HUNK_CONFIDENCE_FLOOR = 0.80
+# PLN-722 verifier for noise filtering). The default matches the in-hunk
+# threshold: every survivor is verified (``_needs_verification``), so the
+# verifier judges causation and uncertain findings are not dropped first.
+OUT_OF_HUNK_CONFIDENCE_FLOOR = 0.5
 
 # Number formatting thresholds
 FORMAT_MILLION = 1_000_000
@@ -2478,7 +2478,7 @@ def _filter_scope_and_range(
 
     Out-of-hunk P2+ semantics (files in the diff; in-hunk and P1 paths
     unchanged):
-      - confidence > ``out_of_hunk_confidence_floor`` (default 0.80) →
+      - confidence > ``out_of_hunk_confidence_floor`` (default 0.5) →
         the finding survives and is tagged ``out_of_hunk_kept: True`` so
         presenters can distinguish in-hunk from companion-change findings
         without re-deriving the hunk membership. The validator OWNS this
@@ -2491,11 +2491,10 @@ def _filter_scope_and_range(
         them separable).
 
     Strict ``>`` comparison makes floor 1.0 a kill switch (reviewer
-    confidence is bounded at 1.0; nothing can clear); floor 0.80 means
-    confidence > 0.80 survives, ``confidence == 0.80`` discards. The
-    default (0.80) is tighter than the in-hunk floor
-    (CONFIDENCE_DISCARD_THRESHOLD = 0.5) because out-of-hunk findings
-    must demonstrate causation, not just colocation. Operator-tunable
+    confidence is bounded at 1.0; nothing can clear); floor 0.5 means
+    confidence > 0.5 survives, ``confidence == 0.5`` discards (in-hunk
+    keeps it). Survivors are always verified, so the verifier judges
+    whether the diff caused the problem. Operator-tunable
     via ``.closedloop-ai/settings/code-review.json``.
 
     Low-confidence in-hunk findings (P2+ with confidence < the in-hunk
@@ -3831,7 +3830,7 @@ def _load_code_review_settings(path: Path | None) -> dict[str, Any]:
         whose line is outside the changed-range of the file but whose
         confidence exceeds this floor survive validation (admits
         legitimate companion-change findings). Default
-        :data:`OUT_OF_HUNK_CONFIDENCE_FLOOR` (0.80). Setting to 1.0 is a
+        :data:`OUT_OF_HUNK_CONFIDENCE_FLOOR` (0.5). Setting to 1.0 is a
         kill switch (strict "in-hunk only" behavior).
 
     Unknown keys are ignored. Invalid entries (wrong type, out of range)
@@ -3950,7 +3949,8 @@ def cmd_verify_consolidate(args: argparse.Namespace) -> int:
       * Any finding on tentative_on_paths
           → TENTATIVE (verdict stays as recorded if already non-rejected,
           but the finding lands in verified[] with a TENTATIVE flag so the
-          presenter renders it under "[verifier uncertain]").
+          presenter renders it under "[verifier uncertain]"), with
+          human_review_recommended True so verdict rule 3.5 gates on it.
       * Any finding on mandatory_human_review_paths
           → TENTATIVE + force_human_review True (drives verdict precedence
           to NEEDS_ATTENTION downstream).
@@ -4040,6 +4040,9 @@ def cmd_verify_consolidate(args: argparse.Namespace) -> int:
         if not isinstance(raw, dict):
             continue
         finding = dict(raw)  # shallow copy
+        # This stage owns the flag: verdict rule 3.5 gates on it, so a
+        # reviewer-supplied value must not survive.
+        finding["human_review_recommended"] = False
         fid = str(finding.get("id", ""))
         if not fid:
             # Unkeyed finding — straight to verified[] without a verifier
@@ -4149,6 +4152,10 @@ def cmd_verify_consolidate(args: argparse.Namespace) -> int:
                 if finding.get("verifier_verdict") == "REJECTED":
                     finding["rejection_class"] = None
                 finding["verifier_verdict"] = "TENTATIVE"
+            if finding.get("verifier_verdict") == "TENTATIVE":
+                # Marks the TENTATIVE as operator policy, which gates the
+                # verdict at any severity (rule 3.5).
+                finding["human_review_recommended"] = True
             verified.append(finding)
             continue
 
@@ -11002,7 +11009,8 @@ def _compute_canonical_verdict(
 
     Returns (canonical_verdict, reason). PLN-722 added two rules: the
     ``force_human_review`` short-circuit (rule 2.5 — mandatory_human_review_
-    paths) and the TENTATIVE → NEEDS_ATTENTION fall-through (rule 3.5).
+    paths) and the TENTATIVE → NEEDS_ATTENTION fall-through (rule 3.5,
+    now limited to findings an operator path policy marked).
     PLN-726 (FEA-1401) fills in Rule 6: cumulative Impact gate (≥2
     BLOCKING/HIGH ImpactAnalysis findings → NEEDS_ATTENTION).
 
@@ -11055,13 +11063,16 @@ def _compute_canonical_verdict(
         if str(finding.get("severity", "")) == "HIGH":
             return "NEEDS_ATTENTION", _short(str(finding.get("issue", "")))
 
-    # Rule 3.5 (PLN-722): any TENTATIVE verifier verdict → NEEDS_ATTENTION.
-    # The verifier could not confirm or disprove the underlying claim; the
-    # plan calls this out explicitly: "TENTATIVE counts toward NEEDS_ATTENTION
-    # (not CHANGES_REQUESTED)". Treat it as a signal to the human reviewer,
-    # not a silent approval.
+    # Rule 3.5 (PLN-722): a TENTATIVE finding on an operator-configured path
+    # (``human_review_recommended``, set by verify-consolidate) →
+    # NEEDS_ATTENTION at any severity. Any other TENTATIVE counts at its own
+    # severity: HIGH gates through rule 3, and a MEDIUM does not gate,
+    # because an unsettled MEDIUM must not outweigh a confirmed one.
     for finding in verified:
-        if finding.get("verifier_verdict") == "TENTATIVE":
+        if (
+            finding.get("verifier_verdict") == "TENTATIVE"
+            and finding.get("human_review_recommended") is True
+        ):
             return "NEEDS_ATTENTION", _short(
                 f"verifier uncertain: {finding.get('issue', '')}",
             )
