@@ -1,3 +1,4 @@
+import { fleetSlotFor } from "../../../plugins/vibe/lib/vibe/scripts/fleet-slot-classifier.mjs";
 import { defaultBranchName } from "../../../plugins/vibe/lib/vibe/scripts/fetched-default.mjs";
 import { capturedJson } from "../../../plugins/vibe/lib/vibe/scripts/captured-json.mjs";
 import { spawnSync } from "node:child_process";
@@ -128,7 +129,8 @@ export function runFleetMainSync(raw: unknown, { fleetDir, owner, proofWorktree 
     const report = join(temporary, "report");
     const fd = openSync(report, "wx", 0o600);
     try {
-      const execution = spawnSync("bash", [fleet, fleetDir, "remote", "slot", "heavy", owner, proofWorktree,
+      const tier = fleetSlotFor({ commands: recipe.commands.map(command => command.argv) });
+      const execution = spawnSync("bash", [fleet, fleetDir, "remote", "slot", tier, owner, proofWorktree,
         "--shipped-plugin-script", "fleet-orchestrator/scripts/exact-tree-check.mjs", "main-sync", "--request-base64", request],
       { cwd: value.place.root, stdio: ["ignore", fd, "inherit"], timeout: validationEnvelopeMs(storedRecipe(identity, recipe)) });
       if (execution.error || execution.status !== 0) {
@@ -194,7 +196,8 @@ export function runFleetPristineInputs(raw: unknown, { fleetDir, owner, proofWor
   return prepareMainSyncInputState(raw, value, request => {
     const leadProvider = portableLeadProvider(sessionBinding(root));
     const encoded = Buffer.from(JSON.stringify({ request, leadProvider })).toString("base64");
-    const execution = spawnSync("bash", [fleet, fleetDir, "remote", "slot", "heavy", owner, proofWorktree,
+    const tier = fleetSlotFor({ pristineInputs: true });
+    const execution = spawnSync("bash", [fleet, fleetDir, "remote", "slot", tier, owner, proofWorktree,
       "--expected-head", request.source.headSha, "--shipped-plugin-script", "fleet-orchestrator/scripts/exact-tree-check.mjs",
       "main-sync-inputs", "--request-base64", encoded],
     { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 60 * 60_000, maxBuffer: REMOTE_REPORT_MAX_BYTES });

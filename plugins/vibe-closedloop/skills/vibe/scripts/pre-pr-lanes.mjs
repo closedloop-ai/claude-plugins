@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fleetSlotFor } from "../../../lib/vibe/scripts/fleet-slot-classifier.mjs";
 // Before a pull request opens, every test lane the repository's lane report
 // names for the diff has a passing run recorded for that changed-file scope (operator
 // ruling, 2026-10-22). The repository's own rule said so and was skipped:
@@ -236,7 +237,7 @@ export function lanePreflightProblem(command, env = process.env, recipe) {
     ? containerizedE2eIdentityProblem(env, recipe) : null;
 }
 
-/** The fleet heavy-slot process for a lane run, or null for the direct local path. */
+/** The fleet slot process for a lane run, or null for the direct local path. */
 export function fleetLaneInvocation(values, source, tree = values.worktree, ticket) {
   const any = ["fleet-where", "fleet-orch", "fleet-owner"].some((key) => values[key] !== undefined);
   const intent = containerizedIntent("sh", ["-c", values.command],tree);
@@ -258,18 +259,19 @@ export function fleetLaneInvocation(values, source, tree = values.worktree, tick
       "--installed-plugin-script", "lib/vibe/scripts/workflow-lane-replay.mjs", source.head, Buffer.from(values.command.trim()).toString("base64url")],
     receipt: { where: "remote", owner: values["fleet-owner"], head: source.head, replay: "workflow-job" } };
   }
+  const tier = fleetSlotFor({ commands: [values.command], requiresHeavy: Boolean(intent) });
   const admission = intent ? [intent === "build" ? "--containerized-e2e-build" : "--compose-e2e"] : [];
   admission.push("--expected-head", source.head);
   if (values.changedTestLane || fullPackageLaneCommand(values.command.trim())) {
     const witnessNonce = randomUUID();
-    return { bin: "bash", args: [FLEET_SCRIPT, values["fleet-orch"], values["fleet-where"], "slot", "heavy",
+    return { bin: "bash", args: [FLEET_SCRIPT, values["fleet-orch"], values["fleet-where"], "slot", tier,
       values["fleet-owner"], tree, ...admission, ...(intent && ticket ? ["--stack-ticket", ticket] : []),
       "--installed-plugin-script", "skills/vibe/scripts/lane-run-witness.mjs", "slot-run", source.head, source.treeSha256,
       witnessNonce, Buffer.from(values.command.trim()).toString("base64url")], witnessNonce,
     receipt: { where: values["fleet-where"], owner: values["fleet-owner"], head: source.head } };
   }
 
-  return { bin: "bash", args: [FLEET_SCRIPT, values["fleet-orch"], values["fleet-where"], "slot", "heavy",
+  return { bin: "bash", args: [FLEET_SCRIPT, values["fleet-orch"], values["fleet-where"], "slot", tier,
     values["fleet-owner"], tree, ...admission, ...(intent && ticket ? ["--stack-ticket", ticket] : []), "sh", "-lc", values.command], receipt: { where: values["fleet-where"], owner: values["fleet-owner"], head: source.head } };
 }
 
@@ -791,9 +793,11 @@ async function main(argv) {
     }
     return nativeLocalRun(values.worktree, source, recipe);
   }
+  const localMedium = command === "run" && values["fleet-where"] === "local"
+    && fleetSlotFor({ commands: [values.command ?? ""], requiresHeavy: Boolean(containerizedIntent("sh", ["-c", values.command ?? ""], values.worktree)) }) === "medium";
   const fleetFlag = command === "witness" && ["fleet-where", "fleet-orch", "fleet-owner"].find((key) => values[key] !== undefined);
   if (fleetFlag) throw new Error(`witness runs here and takes no --${fleetFlag}`);
-  if ((command === "witness" || (command === "run" && values["fleet-where"] !== "remote")) && values.command?.trim() && fleetHeavyPolicy(process.env, values["fleet-orch"], values.worktree).barred) {
+  if ((command === "witness" || (command === "run" && values["fleet-where"] !== "remote")) && !localMedium && values.command?.trim() && fleetHeavyPolicy(process.env, values["fleet-orch"], values.worktree).barred) {
     process.stderr.write(`REFUSED-LANE ${values.command.trim()}: ${HEAVY_BAR_MESSAGE}; nothing recorded\n`);
     return HEAVY_BAR_EXIT;
   }

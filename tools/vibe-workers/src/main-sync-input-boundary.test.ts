@@ -451,7 +451,7 @@ describe("production committed-input privacy and origin boundaries", () => {
       })).toThrow(/differs from the pristine locked owner/);
       if (!report) throw new Error("Missing remote Next measurement");
       expect(Buffer.byteLength(JSON.stringify(report))).toBeGreaterThan(1024 * 1024);
-      const measurement = boundPristineReport(report, report.source, producers);
+      const { timing, ...measurement } = boundPristineReport(report, report.source, producers);
       const ready = prepareMainSyncInputs({ context: source.context }, () => report);
       expect(ready.validationWitness).toBeDefined();
       expect(ready.generatedFiles).toBe(next.files.length + 1);
@@ -466,6 +466,9 @@ describe("production committed-input privacy and origin boundaries", () => {
       expect(JSON.parse(body.toString("utf8")).remoteMeasurement).toEqual({
         sha256: digest(JSON.stringify(measurement)), source: measurement.source, producers: measurement.producers,
       });
+      expect(JSON.parse(body.toString("utf8")).timing).toEqual(timing);
+      expect(timing).toEqual({ worktree: expect.any(Number), bootstrap: expect.any(Number),
+        producers: producers.map(producer => ({ id: producer.id, seconds: expect.any(Number) })) });
       expect(committedInputs(value.worktree).inputSha256).toBe(ready.inputSha256);
       writeFileSync(log, Buffer.concat([body, Buffer.from("\n")]));
       expect(() => committedInputs(value.worktree)).toThrow("Actual generated-origin execution evidence changed");

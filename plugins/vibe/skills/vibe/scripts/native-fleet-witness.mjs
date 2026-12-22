@@ -1,3 +1,4 @@
+import { fleetSlotFor } from "../../../lib/vibe/scripts/fleet-slot-classifier.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -9,7 +10,7 @@ import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { sameSource, testedSource, withStableSource } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { finishSlotPayload, slotPayloadArgv } from "../../../lib/fleet-orchestrator/scripts/slot-payload.mjs";
-import { hasAdmittedHeavySlot } from "../../../lib/vibe/scripts/owned-state.mjs";
+import { hasAdmittedFleetSlot } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { WORKFLOW_WITNESS } from "../../../lib/vibe/scripts/workflow-lane-replay.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -38,12 +39,13 @@ function nativeRequest(worktree, source) {
 function readRequest(encoded) {
   if (!/^[a-zA-Z0-9_-]{1,2048}$/.test(encoded ?? "")) throw new Error("invalid fleet lane recipe");
   const value = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
-  const { recipe, repository, head, tree, base, selection, nonce } = value ?? {};
+  const { recipe, repository, head, tree, base, selection, nonce, plannedSha256 } = value ?? {};
   if (recipe !== RECIPE || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(repository ?? "") || !HEAD.test(head ?? "") ||
-      !DIGEST.test(tree ?? "") || !HEAD.test(base ?? "") || selection !== "planned" || !NONCE.test(nonce ?? "")) {
+      !DIGEST.test(tree ?? "") || !HEAD.test(base ?? "") || selection !== "planned" || !NONCE.test(nonce ?? "")
+    || (plannedSha256 !== undefined && !DIGEST.test(plannedSha256))) {
     throw new Error("invalid fleet lane recipe identity or selection");
   }
-  return { recipe, repository, head, tree, base, selection, nonce };
+  return { recipe, repository, head, tree, base, selection, nonce, ...(plannedSha256 ? { plannedSha256 } : {}) };
 }
 
 /** The coordinator deduplicates the recipe, source and selection, independent of its transport nonce. */
@@ -68,21 +70,30 @@ function receiptFrom(stdout, command) {
   return markers[0].slice(RESULT.length);
 }
 
+function planRecipe(worktree, source, request, recipe) {
+  // The planner is repository code. Its subprocess is also isolated before it starts.
+  const planner = runIsolated(worktree, [...recipe.argv.slice(0, -1), "--plan-json"]);
+  if (planner.status !== 0) throw new Error(`cannot resolve the committed lane plan; update the repository runner and run ${recipe.command}`);
+  const plan = capturedJson(planner.stdout.trim().split("\n").at(-1));
+  if (plan?.schema !== "vibe.lane-plan/1" || plan.head !== source.head || plan.base !== request.base
+      || !validNativePlan(plan.planned) || plan.desktop !== plan.planned.some(leg => leg.surface === "desktop")
+      || (request.plannedSha256 && fleetSlotFor({ nativeLegs: plan.planned }) !== "medium")) {
+    throw new Error(`the repository lane plan lacks exact committed legs and selections; update the repository runner and run ${recipe.command}`);
+  }
+  if (request.base !== baseAt(worktree) || !sameSource(source, testedSource(worktree, source.head))) throw new Error("native lane source moved after planning");
+  return plan;
+}
+const plannedDigest = plan => createHash("sha256").update(JSON.stringify(plan.planned)).digest("hex");
+
 /** Resolve and execute the committed recipe on the host that owns the actual checkout. */
 function runRecipe(worktree, source, request, recipe) {
   return withStableSource(worktree, async current => {
     if (!sameSource(current, source) || request.base !== baseAt(worktree)) throw new Error("native lane source moved before planning");
-    // The planner is repository code. Its subprocess is also isolated before it starts.
-    const planner = runIsolated(worktree, [...recipe.argv.slice(0, -1), "--plan-json"]);
-    if (planner.status !== 0) throw new Error(`cannot resolve the committed lane plan; update the repository runner and run ${recipe.command}`);
-    const plan = capturedJson(planner.stdout.trim().split("\n").at(-1));
-    if (plan?.schema !== "vibe.lane-plan/1" || plan.head !== source.head || plan.base !== request.base
-        || !validNativePlan(plan.planned) || plan.desktop !== plan.planned.some(leg => leg.surface === "desktop")) {
-      throw new Error(`the repository lane plan lacks exact committed legs and selections; update the repository runner and run ${recipe.command}`);
+    const plan = planRecipe(worktree, source, request, recipe);
+    const expectedPlan = plannedDigest(plan);
+    if (request.plannedSha256 && request.plannedSha256 !== expectedPlan) {
+      throw new Error("native lane source moved after planning");
     }
-    if (request.base !== baseAt(worktree) || !sameSource(source, testedSource(worktree, source.head))) throw new Error("native lane source moved after planning");
-    // Even when the planner owes no Desktop lane, a package child is opaque.
-    const expectedPlan = createHash("sha256").update(JSON.stringify(plan.planned)).digest("hex");
     const [bin, ...args] = slotPayloadArgv([...recipe.argv, `--expected-plan-sha256=${expectedPlan}`]);
     const launch = displaylessElectronLaunch(bin, args);
     delete launch.env.FLEET_SLOT_RUN_DIR;
@@ -120,8 +131,14 @@ export async function nativeFleetRun(values, source, recipe, fleetScript) {
     throw new Error("native fleet run needs a placement, absolute program/checkout paths and slot owner");
   }
   const request = nativeRequest(worktree, source);
+  let tier = "heavy";
+  try {
+    const plan = planRecipe(worktree, source, request, recipe);
+    tier = fleetSlotFor({ nativeLegs: plan.planned });
+    if (tier === "medium") request.plannedSha256 = plannedDigest(plan);
+  } catch { /* The execution host can still resolve an opaque plan under the heavy slot. */ }
   const encoded = Buffer.from(JSON.stringify(request)).toString("base64url");
-  const invocation = { bin: "bash", args: [fleetScript, program, where, "slot", "heavy", owner, target, "--lane-recipe", encoded],
+  const invocation = { bin: "bash", args: [fleetScript, program, where, "slot", tier, owner, target, "--lane-recipe", encoded],
     witnessNonce: request.nonce };
   const result = await withStableSource(worktree, current => {
     if (!sameSource(current, source)) throw new Error("SOURCE-MOVED before fleet native execution");
@@ -134,13 +151,16 @@ export async function nativeFleetRun(values, source, recipe, fleetScript) {
   return { status: 0, retryable: false };
 }
 
-/** A typed request is accepted only inside a live heavy slot at the intended source. */
+/** Verify admission and execute the typed request at its intended source. */
 async function nativeFleetSlot(encoded) {
   const request = readRequest(encoded);
   const cwd = process.cwd();
   // Operator ruling (2026-12-11): vibe never blocks work; it warns, records and continues.
-  if (!hasAdmittedHeavySlot(cwd)) policyAdvisory({ code: "NATIVE_LANE_UNADMITTED", worktree: cwd,
-    found: "the native worker runs without a verified heavy-slot admission", suggest: "start it through fleet.sh <orchDir> <local|remote> slot heavy" });
+  const tier = request.plannedSha256 ? "medium" : "heavy";
+  if (!hasAdmittedFleetSlot(cwd, tier) && (tier !== "medium" || !hasAdmittedFleetSlot(cwd, "heavy"))) {
+    policyAdvisory({ code: "NATIVE_LANE_UNADMITTED", worktree: cwd,
+      found: `the native worker runs without a verified ${tier}-slot admission`, suggest: `start it through fleet.sh <orchDir> <local|remote> slot ${tier}` });
+  }
   const worktree = git(cwd, ["rev-parse", "--show-toplevel"]);
   const recipe = nativeCiRecipe(worktree);
   if (!recipe || originRepo(worktree) !== request.repository || baseAt(worktree) !== request.base) {

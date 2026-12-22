@@ -1,3 +1,4 @@
+import { fleetSlotFor } from "../../../lib/vibe/scripts/fleet-slot-classifier.mjs";
 import { compareLaneFailures, laneFailures, matchesRecordedMainFailures } from "./pre-pr-lanes-failures.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -145,6 +146,34 @@ test("the PR-open check refuses a diff naming desktop-renderer with no recorded 
   writeFileSync(selected, JSON.stringify({ lastQa: { boundary: head }, evidence: { screens: [] }, graphImporters: { importers: {} },
     featureMap: { entries: [] }, laneSelections: { files: { [testFile]: [] } }, config: { docs: [] } }));
   assert.equal(run("check", "--worktree", worktree, "--impact", selected).status, 2, "an empty lane list for the changed file is refused");
+});
+
+test("ISS-16230 shares a medium tier for targeted handoff checks and pristine input capture", () => {
+  const worktree = "/fixture";
+  const launch = command => fleetLaneInvocation({ worktree, command, "fleet-where": "local",
+    "fleet-orch": "/program", "fleet-owner": "fixture" }, { head: "a".repeat(40) });
+  const medium = [
+    "pnpm exec vitest run src/item.test.ts",
+    "pnpm -C packages/app typecheck",
+    "pnpm exec biome check 'src/item.ts'",
+    "node --test tools/item.test.mjs",
+  ];
+  const heavy = [
+    "pnpm exec vitest run",
+    "pnpm -r typecheck",
+    "pnpm exec biome check .",
+    "pnpm exec vitest run e2e/item.spec.ts",
+    "pnpm exec vitest run src/item.test.ts && pnpm build",
+    "pnpm test:affected",
+  ];
+  for (const command of medium) assert.equal(launch(command).args[4], "medium", command);
+  for (const command of heavy) assert.equal(launch(command).args[4], "heavy", command);
+  assert.equal(fleetSlotFor({ commands: medium }), "medium");
+  assert.equal(fleetSlotFor({ commands: [...medium, heavy[0]] }), "heavy");
+  assert.equal(fleetSlotFor({ pristineInputs: true }), "medium");
+  const leg = { surface: "package", packages: ["app"], script: "test", selection: { mode: "targeted", specs: ["part.test.ts"] } };
+  assert.equal(fleetSlotFor({ nativeLegs: [leg] }), "medium");
+  assert.equal(fleetSlotFor({ nativeLegs: [leg, { ...leg, surface: "web" }] }), "heavy");
 });
 
 test("ISS-14172 a lane can run through a fleet heavy slot and remote fleet binds exact HEAD", (t) => {

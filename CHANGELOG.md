@@ -4,6 +4,13 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.229
+
+#### Fixed
+
+- Use medium fleet slots for targeted handoff checks and pristine input capture. Keep whole suites, stack-dependent runs and unknown lanes in the heavy slot.
+- Record seconds for pristine input worktree creation, bootstrap and each producer in the capture log.
+
 ### vibe v1.1.226
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.226 has the same instruction word count as v1.1.225. The count excludes the generated edition.
