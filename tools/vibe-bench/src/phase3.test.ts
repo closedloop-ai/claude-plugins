@@ -1611,7 +1611,7 @@ class DriftingCommands extends FakeCommands {
  * With vibeCore, vibe also depends on a vibe-core plugin and the ordinary case
  * lists the two plugins every real case manifest lists.
  */
-function createEvalFixtureRepo(root: string, options: { vibeCore?: boolean } = {}): {
+function createEvalFixtureRepo(root: string, options: { vibeCore?: boolean; editionCaseIds?: readonly string[] } = {}): {
   repo: string; sha: string;
 } {
   const repo = join(root, "repo");
@@ -1646,6 +1646,17 @@ function createEvalFixtureRepo(root: string, options: { vibeCore?: boolean } = {
   writeFileSync(join(repo, `plugins/vibe/evals/${CASE}/prompt.md`), options.vibeCore
     ? "---\nplugins: [\"../..\", \"../../../closedloop-core\"]\ntags: []\n---\n/vibe:vibe\nfixture\n"
     : "---\ntags: []\n---\n/vibe:vibe\nfixture\n");
+  if (options.editionCaseIds) {
+    const providerManifestDir = join(repo, "plugins/vibe-closedloop/.claude-plugin");
+    mkdirSync(providerManifestDir, { recursive: true });
+    writeFileSync(join(providerManifestDir, "plugin.json"), JSON.stringify({
+      name: "vibe", version: "2.0.0", dependencies: ["closedloop-core"],
+    }));
+    for (const id of options.editionCaseIds) {
+      const casePath = join("plugins/vibe/evals", id);
+      cpSync(join(REPO_ROOT, casePath), join(repo, casePath), { recursive: true });
+    }
+  }
   writeFileSync(join(repo, "plugins/vibe/evals/upgrade-resume-unchanged-definition/case.yaml"),
     JSON.stringify({ schemaVersion: 1, kind: "upgrade-resume", skill: "vibe", deterministic: true,
       definition: "unchanged", nightlyPrior: { version: "1.1.24", ref: "b".repeat(40),
@@ -1665,6 +1676,47 @@ function createEvalFixtureRepo(root: string, options: { vibeCore?: boolean } = {
   execFileSync("git", ["-C", repo, "update-ref", "refs/remotes/origin/main", sha]);
   return { repo, sha };
 }
+
+test("Claude eval routes provider and generic cases separately and resumes their exact coverage", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-eval-diagnostic-writer-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sampleData = "exec-sample-data-question-is-plain";
+  const generic = "exec-generic-repo-start-describes-change";
+  const providerPlan = "pm-ticket-plan-local-path-refused";
+  const { repo, sha } = createEvalFixtureRepo(root, { editionCaseIds: [sampleData, generic, providerPlan] });
+  const statefulRunner = new FakeStatefulRunner();
+  const input = { repo, pluginSha: sha, runRoot: join(root, "full"), outputDir: join(root, "results"),
+    claudeExecutable: "fixture-claude", codexExecutable: "fixture-codex", uvExecutable: "fixture-uv",
+    checkpointRoot: join(root, "checkpoints"), statefulRunner, runtimes: ["claude"] as EvalRuntime[] };
+  const readSuite = (file: string) => JSON.parse(readFileSync(file, "utf8")) as ReturnType<typeof claudeNative>;
+
+  const full = await runLocalEvals(input, new FakeCommands());
+  const expected = [CASE, sampleData, generic, providerPlan, "upgrade-resume-unchanged-definition"].sort();
+  assert.deepEqual(full.result.selectedCases, expected);
+  assert.deepEqual(full.result.runtimes[0]?.result?.cases.map(({ id }) => id).sort(), expected);
+  assert.equal(full.result.success, true);
+  const genericSuite = readSuite(join(input.runRoot, "claude", "result.json"));
+  const providerSuite = readSuite(join(input.runRoot, "claude-provider", "claude", "result.json"));
+  assert.deepEqual(genericSuite.cases.map(({ name }) => name), [generic]);
+  assert.deepEqual(providerSuite.cases.map(({ name }) => name), [CASE, sampleData, providerPlan].sort());
+  assert.equal(genericSuite.suite.plugins.find(({ name }) => name === "vibe")?.version, "1.2.3");
+  assert.equal(providerSuite.suite.plugins.find(({ name }) => name === "vibe")?.version, "2.0.0");
+
+  const resumedCommands = new FakeCommands();
+  const resumed = await runLocalEvals({ ...input, runRoot: join(root, "resumed"),
+    outputDir: join(root, "resumed-results") }, resumedCommands);
+  assert.deepEqual(resumed.result.runtimes[0]?.result?.cases, full.result.runtimes[0]?.result?.cases);
+  assert.ok(resumedCommands.calls.every(({ args }) => args[0] === "--version"));
+  assert.equal(statefulRunner.calls.length, 1);
+
+  const partialRoot = join(root, "partial");
+  const partial = await runLocalEvals({ ...input, runRoot: partialRoot, outputDir: join(root, "partial-results"),
+    selectedCases: [sampleData] }, new FakeCommands());
+  assert.deepEqual(partial.result.runtimes[0]?.result?.cases.map(({ id }) => id), [sampleData]);
+  const partialSuite = readSuite(join(partialRoot, "claude", "result.json"));
+  assert.equal(partialSuite.suite.plugins.find(({ name }) => name === "vibe")?.version, "2.0.0");
+  assert.equal(statefulRunner.calls.length, 1);
+});
 
 test("the ordinary Claude launch uses the lane's readable PATH and preserves isolation", async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-eval-diagnostic-writer-")));

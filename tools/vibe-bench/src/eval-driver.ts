@@ -590,14 +590,15 @@ export function stageFocusedClaudeEvalCases(vibeDir: string, selectedCases: stri
 
 const CLAUDE_PROVIDER_PLAN_CASE = "pm-ticket-plan-local-path-refused";
 
-/** Stage the ClosedLoop-only plan case separately so existing generic fixtures keep their plugin. */
+/** Stage Claude cases in the same plugin edition as Codex, including the generic opt-in. */
 export function stageClaudeEvalSuites(snapshot: PluginSnapshot, selectedCases: string[], runRoot: string) {
-  const providerCases: string[] = snapshot.builtDir ? splitCodexArms(snapshot.vibeDir, selectedCases).provider
-    .filter((id) => id === CLAUDE_PROVIDER_PLAN_CASE) : [];
-  const regularCases = selectedCases.filter((id) => !providerCases.includes(id));
-  const suites = regularCases.length ? [{ vibeDir: snapshot.vibeDir, ids: regularCases, root: runRoot }] : [];
+  // Before the editions split, the sole plugins/vibe tree was the released plugin.
+  const { provider: providerCases, generic: genericCases } = snapshot.builtDir
+    ? splitCodexArms(snapshot.vibeDir, selectedCases)
+    : { provider: [], generic: selectedCases };
+  const suites = genericCases.length ? [{ vibeDir: snapshot.vibeDir, ids: genericCases, root: runRoot }] : [];
   if (providerCases.length) {
-    const root = regularCases.length ? join(runRoot, "claude-provider") : runRoot;
+    const root = genericCases.length ? join(runRoot, "claude-provider") : runRoot;
     const pluginsRoot = join(root, "provider-snapshot", "plugins");
     const closure = evalPluginClosure(dirname(snapshot.vibeDir), "vibe", basename(snapshot.builtDir!));
     for (const plugin of closure) cpSync(plugin.path, join(pluginsRoot, plugin.name), { recursive: true });
