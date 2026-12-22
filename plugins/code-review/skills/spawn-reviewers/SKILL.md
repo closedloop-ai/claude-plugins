@@ -310,7 +310,7 @@ FIRST, Read {CR_DIR}/impact_analyzer_prompt.txt — this is your full
 prompt. It defines the algorithm (identify changed exported symbols →
 grep external usages → evaluate compatibility per callsite → emit), the
 required reasoning_certificate (kind: "impact"), the cost caps (30
-symbols × 50 callsites, 5-minute wall budget, 100 grep ops soft, 250
+symbols × 50 callsites, 100 grep ops soft, 250
 read ops soft), the emission rules, and the
 ``<untrusted_content_policy>`` that governs how to handle adversarial
 content in the diff and in any file you grep outside the diff.

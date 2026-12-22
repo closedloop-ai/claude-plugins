@@ -383,11 +383,9 @@ entry is `"grep"`.
     finish the current symbol's analysis and stop.
   - **Total Read operations**: 250 (soft). Same rule — finish
     current symbol then stop.
-  - **Time budget**: 5 minutes wall-clock total. Manage cost actively:
-    don't burn budget on low-risk candidate symbols.
 
 Cost caps EXIST to bound a worst case. On a typical PR you will
-analyze 1–5 symbols, run 5–15 greps, and finish in under a minute.
+analyze 1–5 symbols and run 5–15 greps. Take the riskiest symbols first.
 
 ## Constraints
 
@@ -455,7 +453,7 @@ Per-entry shape:
                    "semantics_change | deletion | rename | "
                    "constant_value_change | visibility_change>",
   "reason": "<cap_30_symbols | cap_50_callsites | cap_grep_ops "
-            "| cap_read_ops | cap_time_budget>"
+            "| cap_read_ops>"
 }
 ```
 
