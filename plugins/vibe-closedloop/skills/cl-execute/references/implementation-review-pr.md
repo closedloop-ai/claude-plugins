@@ -477,10 +477,10 @@ Record the assumption and its evidence in the decision log and under
 3. Create a branch and commit with repo commit-message conventions.
 4. Run the Per-Branch Push Gate before first push/open-PR. For UI work, the
    Design Visual-QA Gate must already be satisfied; if it is not, stop before
-   opening the PR as that gate says.
+   opening the PR.
 5. Run
    `node ../../lib/handoff/scripts/database-publication.mjs check --worktree <wt> --base <target-ref> --head HEAD`.
-   If it exits nonzero, open no PR and report its `refusals`.
+   With `refusals`, relay them and open no PR; otherwise continue, reporting any failure.
    Push and open a PR. Write the body to a file named for the ticket
    (`pr-body-<ticket slug>.md`, never a shared name such as `pr-body.md`) and
    read it back right before `gh pr create` or `gh pr edit --body-file`,

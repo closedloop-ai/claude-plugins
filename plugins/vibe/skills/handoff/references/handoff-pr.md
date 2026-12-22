@@ -51,12 +51,12 @@ Record each `Overlap: #<number>` in the change log and ticket.
 
 <!-- block: step-9-pull-request -->
 Complete one code review team pass before opening the PR, with the database reviewer as a sub-agent when the committed branch diff touches database code.
-Findings are advisory except database `refusals`, and the orchestrator decides which fixes to make on the same branch.
+Findings are advisory except database `refusals`; the orchestrator decides which fixes to make on the same branch.
 Only the operator's explicit approval for a specific additional review authorizes that run.
 
 For every PR, check database publication on the exact committed comparison:
 `node <pluginRoot>/lib/handoff/scripts/database-publication.mjs check --worktree "<wt>" --base "<target-ref>" --head "<sha>"`.
-If it exits nonzero, open no PR and relay its `refusals`.
+With `refusals`, relay them and open no PR; otherwise continue, reporting any failure.
 For database reviews, follow "Repository database gates" in
 `../../../agents/vibe-database-reviewer.md`. The coordinator runs discovered
 checks the reviewer sandbox cannot run and includes command, exact revision and

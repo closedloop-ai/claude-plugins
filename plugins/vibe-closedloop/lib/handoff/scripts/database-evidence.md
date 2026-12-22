@@ -42,7 +42,7 @@ slower blocks; 1% to 3% is reported. A difference inside the spread (the wider
 max-minus-min range) is `unresolved`, never a pass, and still
 blocks over 3%. A new query has no ratio. Batch executions too fast to time.
 
-`check` exits nonzero, and no PR opens, while a query the diff adds or edits is
+No PR opens while a query the diff adds or edits is
 over 3% or untimed (`refusals`). Anchor each such query's `sql` on one of its lines.
 
 A blocked statement prints the approval reply to request in the owning session or

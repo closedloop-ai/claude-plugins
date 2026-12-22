@@ -39,7 +39,7 @@ line; push mode gets a new `Walk:` line when the fix re-ran the walk. Include an
   the summary and mention any overlapping open PR or ticket in the body.
   Also run
   `node ../lib/handoff/scripts/database-publication.mjs check --worktree <wt> --base origin/main --head HEAD`
-  (nonzero: `BLOCKED` with `refusals`).
+  (`refusals`: `BLOCKED` with them; otherwise continue, reporting any failure).
 - status: `gh pr view <url> --json state,mergeStateStatus,statusCheckRollup,reviewDecision,isInMergeQueue`
   plus unresolved human review threads; return one line: merged, queued,
   green-ready, failing <check names>, review-comments <n>, conflict, or

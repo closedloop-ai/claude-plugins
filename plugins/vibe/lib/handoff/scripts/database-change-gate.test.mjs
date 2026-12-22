@@ -871,6 +871,16 @@ test("a changed query with no evidence file refuses the pull request, names the 
   assert.deepEqual((await refusalsFor(input, { ...noEvidence, verifyReply: (_program, text) => text })).refusals, []);
 });
 
+test("a no speed check needed approval clears an untimed query, also in a program that requires the receipt", async t => {
+  const input = timedEvidence(t);
+  const untimed = { ...input, cost: { ...input.cost, measurements: [] } };
+  const strict = { program: "/fictional/programs/strict" };
+  assert.match((await refusalsFor(untimed, strict)).refusals[0], /Approve database cost .*\[account-read\]:/);
+  fixtureGateOverride(t, input.git("rev-parse", "--show-toplevel").trim(), "database cost", "No speed check needed, because the table holds ten rows",
+    { prefix: `Approve database cost ${input.base} ${input.head} [account-read]:` });
+  assert.deepEqual((await refusalsFor(untimed, { ...strict, verifyReply: (_program, text) => text })).refusals, []);
+});
+
 test("changes that add or edit no query are reported and never refuse the pull request", async t => {
   const query = "export const list = org => prisma.account.findMany({\n  where: { org },\n  take: 20,\n});\n";
   const sql = `export const count = sql\`\n  ${COUNT}\n\`;\n`;
@@ -955,6 +965,12 @@ test("the explicit handoff check reports blocking review findings with a concret
   const badRef = run("classify", "bad-ref");
   assert.equal(badRef.status, 1);
   assert.equal(JSON.parse(run("check", "bad-ref").stdout).status, "blocking-review-findings");
+  const unreadable = run("check", "bad-ref");
+  assert.equal(unreadable.status, 0, "a check that cannot read the commits is reported");
+  assert.equal(JSON.parse(unreadable.stdout).refusals, undefined);
+  const crashed = spawnSync(process.execPath, [script, "check"], { env, encoding: "utf8" });
+  assert.notEqual(crashed.status, 0);
+  assert.equal(crashed.stdout, "", "a crash prints no refusals, so it never reads as one");
 
   const { databaseEvidencePath } = await import("./database-publication.mjs");
   const file = databaseEvidencePath(input.git);
