@@ -25,10 +25,10 @@ export function boundProgramRulingsFile(chat = commandChat(), home = os.homedir(
   return programs.size === 1 ? path.join([...programs][0], "rulings.md") : null;
 }
 
-/** Read only the program independently bound to this harness conversation. */
-export function boundProgramRulings(chat = commandChat(), home = os.homedir()) {
-  const file = boundProgramRulingsFile(chat, home);
-  return file ? readFileSync(file, "utf8") : null;
+/** Read the rulings of the one program this conversation or, when given, its registered writer worktree names. */
+export function boundProgramRulings(chat = commandChat(), home = os.homedir(), worktree = null) {
+  const file = boundProgramRulingsFile(chat, home, worktree);
+  return file && existsSync(file) ? readFileSync(file, "utf8") : null;
 }
 
 /** Return the complete latest tracker body only when the snapshot identifies the expected ticket. */
@@ -117,7 +117,7 @@ export function hasObservedTrackerRead(worktree, current, read, home = os.homedi
 
 /** A candidate ticket, PR draft, or caller-supplied text cannot create its own settlement authority. */
 export function settlementSources(worktree) {
-  const sources = [boundProgramRulings()];
+  const sources = [boundProgramRulings(undefined, undefined, worktree)];
   if (!worktree) return sources;
   const ticket = sessionLiveTicket(readSessionRecord(worktree) ?? {});
   const file = sessionPlanEvidencePaths(worktree).liveTicketDocument;

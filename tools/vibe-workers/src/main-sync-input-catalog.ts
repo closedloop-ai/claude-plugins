@@ -6,9 +6,10 @@ import { realpathSync } from "node:fs";
 import { z } from "zod";
 import { parse } from "yaml";
 import { MainSyncError, producerInputSchema } from "./main-sync-contracts.js";
-import { originTree } from "./main-sync-input-files.js";
+import { holdsOutput, originTree } from "./main-sync-input-files.js";
 import { digest } from "./main-sync-state.js";
 import { readProducerMetadata, verifyProducerHead } from "./main-sync-producer-read.js";
+import { MAX_REFERENCE_BYTES, canonicalReferences } from "./main-sync-reference-shape.js";
 import { mainSyncRecipe, type MainSyncRecipe } from "./main-sync-recipe.js";
 
 export type InputProducer = { id: string; roots: string[]; inputs: string[]; argv?: string[];
@@ -37,11 +38,19 @@ const workspaceSchema = z.object({ catalog: z.record(z.string()).optional(), cat
 export function producerFor(root: string, path: string) {
   return inputProducers(root).find((producer) => producer.roots.some((root) => path === root || path.startsWith(`${root}/`)));
 }
+/** A producer is present once an output root holds a file; an empty directory is not output. */
 export function presentProducers(root: string, candidates = inputProducers(root)) {
-  return candidates.filter((producer) => producer.roots.some((path) => lstatSync(join(root, path), { throwIfNoEntry: false })));
+  return candidates.filter((producer) => producer.roots.some((path) => holdsOutput(root, path)));
 }
+/** A producer's output tuples. A declared generated index is hashed by its entries, so their order never counts. */
 export function producerFiles(root: string, producer: InputProducer, allowed?: ReadonlySet<string>) {
-  return producer.roots.flatMap((path) => originTree(root, path, allowed));
+  const files = producer.roots.flatMap((path) => originTree(root, path, allowed));
+  const indexes = producer.strategy === "full-write" ? producer.restoreAfterCheck ?? [] : [];
+  return files.map((file) => {
+    const index = indexes.find((output) => output.path === file.path);
+    const text = index && file.bytes <= MAX_REFERENCE_BYTES ? canonicalReferences(readFileSync(join(root, file.path)), index) : undefined;
+    return text ? { ...file, bytes: Buffer.byteLength(text), sha256: digest(text) } : file;
+  });
 }
 
 /** Uses the normal locked installed-package boundary; no config evaluation or default installer.

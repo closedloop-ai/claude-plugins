@@ -1,11 +1,11 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { CheckCommand } from "./main-sync-lanes.js";
 import { MainSyncError, type MainSyncReceipt } from "./main-sync-contracts.js";
 import { inspectInputInventory, verifyOriginProof } from "./main-sync-checks.js";
 import { inputProducers, missingGeneratedInputMessage, presentProducers, producerFiles } from "./main-sync-input-catalog.js";
-import { originIdentity, sameOriginFiles } from "./main-sync-input-files.js";
+import { holdsOutput, originIdentity, sameOriginFiles } from "./main-sync-input-files.js";
 import { samePackageOwner } from "./main-sync-package-owner.js";
 import { prepareInputOrigins } from "./main-sync-input-origin.js";
 import { requireSyncReceipt, saveSyncReceipt, syncContext } from "./main-sync-state.js";
@@ -89,7 +89,7 @@ export function selectedRecoveryReserve(root: string, commands: CheckCommand[]) 
       if (present.has(producer)) eligible.add(producer.id);
       // A selected task can hit cache on the validation checkout without executing its producer.
       for (const path of producer.roots) {
-        if (!lstatSync(join(root, path), { throwIfNoEntry: false })) {
+        if (!holdsOutput(root, path)) {
           process.stderr.write(`Warning: ${missingGeneratedInputMessage(command.argv.join(" "), path, producer)}\n`);
         }
       }

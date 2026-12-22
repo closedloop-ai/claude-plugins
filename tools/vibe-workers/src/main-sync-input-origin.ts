@@ -13,6 +13,7 @@ import { inputProducers, producerFiles, producerPackage, producerOwnerInputs, ve
 import { bootstrapFor, mainSyncRecipe } from "./main-sync-recipe.js";
 import { originIdentity, sameOriginFiles, type OriginFile } from "./main-sync-input-files.js";
 import { isRefreshable, pureOriginFiles, refreshPureOutput } from "./main-sync-input-pure.js";
+import { captureReferenceRestoration } from "./main-sync-proof-restoration.js";
 import { packPackageOwner, samePackageOwner } from "./main-sync-package-owner.js";
 import { verifyReportExecution, verifyReportProducerInputs } from "./main-sync-report-inputs.js";
 import { ReportExecutionOwner } from "./main-sync-report-execution.js";
@@ -177,7 +178,9 @@ export function prepareInputOrigins(value: ReturnType<typeof syncContext>, befor
       }
       if (producer.strategy === "full-write") {
         verifyProducerInputs(root, before.headSha, producers);
+        const restore = captureReferenceRestoration(root, [producer]);
         run(root, producer.argv!);
+        restore();
         assertTracked(root, before);
         if (JSON.stringify(producerOwnerInputs(root, producer, new Set(ownerInputs.map((file) => file.path)))) !== JSON.stringify(ownerInputs)) {
           throw new MainSyncError("Trusted full-write producer changed during preparation", "NEEDS_CHANGE");
