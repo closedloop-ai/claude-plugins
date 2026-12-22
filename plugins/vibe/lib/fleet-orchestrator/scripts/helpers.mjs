@@ -85,8 +85,8 @@ import { LoadBasis, loadedSkillEvidence } from "../../vibe/scripts/loaded-skill.
 import { vibeRoot } from "../../../shared/vibe-install.mjs";
 
 import { requireLaunchRulings } from "./rulings-lookup.mjs";
-import { exportScratchProof, prepareScratchLease, reconcileExpiredScratchHelpers, registerScratchProgram, renewScratchLease,
-  runScratchStack, scratchLeaseTerminal, validScratchTtl } from './scratch-cleanup.mjs';
+import { exportScratchProof, prepareScratchLease, reconcileExpiredScratchHelpers, registerScratchProgram, runScratchStack,
+  scratchLeaseTerminal } from './scratch-cleanup.mjs';
 import { exportProofSession } from '../../vibe/scripts/session-record.mjs';
 import { failScript } from "../../vibe/scripts/provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -724,7 +724,7 @@ async function main(argv) {
       container: { type: "string", multiple: true }, volume: { type: "string", multiple: true }, network: { type: "string", multiple: true },
     },
   });
-  if (!workDir || !["start", "pid", "resources", "final", "accepted", "abandoned", "stopped", "hand", "unhand", "status", "scratch-run", "scratch-renew", "proof-session"].includes(action)) {
+  if (!workDir || !["start", "pid", "resources", "final", "accepted", "abandoned", "stopped", "hand", "unhand", "status", "scratch-run", "proof-session"].includes(action)) {
     throw new Error("Usage: helpers.mjs <orchDir> start <name> [--kind reviewer|verifier|critic --brief <file> --worktree <dir> --worker-id <thread> --role <name> --agent-definition <file> --capabilities <file> [--runtime claude|codex]] | final|accepted|stopped|pid|resources|hand|unhand <name> | status");
   }
   const orchDir = resolveWorkDir(workDir).dir;
@@ -745,12 +745,6 @@ async function main(argv) {
       worktree: values.worktree, ttlSeconds: Number(values["ttl-seconds"]), composeFile: values["compose-file"],
       carriedLease: values["carried-lease"] });
     process.stdout.write(JSON.stringify(result) + '\n');
-    return 0;
-  }
-  if (action === 'scratch-renew') {
-    if (!positionals[0]) throw new Error('Usage: helpers.mjs <orchDir> scratch-renew <name> --owner-token <token> --ttl-seconds <60..86400>');
-    const renewed = await renewScratchLease(orchDir, { name: positionals[0], ownerToken: values["owner-token"], ttlSeconds: Number(values["ttl-seconds"]) });
-    process.stdout.write(JSON.stringify(renewed) + '\n');
     return 0;
   }
   const checksSource = ["start", "final", "accepted", "stopped"].includes(action);
@@ -818,7 +812,7 @@ async function main(argv) {
     if (![...FINAL_KINDS, "other", "scratch"].includes(kind)) throw new Error("helper kind must be reviewer, verifier, critic, scratch or other");
     const ttlSeconds = Number(values["ttl-seconds"]);
     if (kind === "scratch" && (!values.owner || !values.ticket || !values.worktree || !values.project
-      || !validScratchTtl(ttlSeconds))) {
+      || !Number.isSafeInteger(ttlSeconds) || ttlSeconds < 60 || ttlSeconds > 86_400)) {
       throw new Error("Scratch helper needs owner, ticket, worktree, empty project and TTL of 60 to 86400 seconds.");
     }
     if (kind !== "scratch" && values["ttl-seconds"] !== undefined) throw new Error("--ttl-seconds applies only to scratch helpers.");
@@ -989,7 +983,7 @@ async function main(argv) {
         }
       }
       const settled = reconcileExpiredScratchHelpers({ [name]: entry }, now,
-        { onRemoving: () => write(orchDir, ledger), ...(values.owner ? { explicit: true } : {}) });
+        values.owner ? { explicit: true } : {});
       if (!entry.stoppedAt) throw new Error(settled.findings.join('; ') || 'Scratch ownership could not be reconciled');
       if (orphaned) entry.stoppedBy = values.owner;
       write(orchDir, ledger);

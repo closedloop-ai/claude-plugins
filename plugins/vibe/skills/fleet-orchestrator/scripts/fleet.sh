@@ -8,7 +8,6 @@
 #        fleet.sh <orchDir> <local|remote> cleanup | launch-check <tmux-pane-id> | slot-waiters | slot-queue | slot-prioritize <pid> <reason> | local stop-owned <pid> | remote stop-owned <pid> <owner>
 #        fleet.sh <orchDir> remote plugin-update
 #        fleet.sh <orchDir> remote scratch-run <name> <owner> <ticket> <session worktree> <proof worktree> <ttl-seconds> <compose file>
-#        fleet.sh <orchDir> remote scratch-renew <name> <owner token> <ttl-seconds>
 # Heavy and medium slots run load-check.sh and refuse (exit 4) above MAX_LOAD_PER_CORE;
 # a remote call whose shipment fails to unpack or install on REMOTE_HOST exits 74 before any command runs; both are retryable.
 # LOCAL_HEAVY_BARRED=1 refuses every local heavy slot (exit 78), even with FLEET_FORCE_HERE.
@@ -1335,13 +1334,6 @@ scratch_run_remote() {
   run_remote "$(printf '%q ' node "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/helpers.mjs" "$REMOTE_STATE_DIR" scratch-run "$1" --owner "$2" --ticket "$3" --worktree "$5" --ttl-seconds "$6" --compose-file "$7" --carried-lease "$lease")"
 }
 
-# Extend a stack scratch_run_remote started; its ledger lives on REMOTE_HOST.
-scratch_renew_remote() {
-  [ "$#" -eq 3 ] || usage
-  ship+=(skills/fleet-orchestrator/scripts/helpers.mjs)
-  run_remote "$(printf '%q ' node "$remote_dir/plugins/vibe/skills/fleet-orchestrator/scripts/helpers.mjs" "$REMOTE_STATE_DIR" scratch-renew "$1" --owner-token "$2" --ttl-seconds "$3")"
-}
-
 # Ship only the recorded choice. The target discovers both of its installed runtimes.
 remote_plugin_update() {
   [ "$where" = remote ] && [ "$#" -eq 0 ] || usage
@@ -1367,7 +1359,6 @@ case "$action" in
   plugin-update) remote_plugin_update "$@" ;;
   stop-owned) [ "$where" = remote ] || usage; stop_owned_remote "$@" ;;
   scratch-run) [ "$where" = remote ] || usage; scratch_run_remote "$@" ;;
-  scratch-renew) [ "$where" = remote ] || usage; scratch_renew_remote "$@" ;;
   session) session "$@" ;;
   helper) [ "$where" = local ] || usage; exec node "$here/codex-disjoint-helper.mjs" "$orch" "$@" ;;
   slot) slot "$@" ;;

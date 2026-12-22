@@ -789,3 +789,125 @@ test("ISS-16211 an active run's log cannot prove absence after it completes", as
   assert.deepEqual(calls, ["list_runs", "list_runs", "get_run_log"]);
   assert.equal(active().poolTerminal.runId, "r");
 });
+
+/** Provider reads that take `ms` each on a mocked clock. `logs` maps a session to its launch token. */
+function timedReads(t, f, ms, { logs = {}, fail = () => false } = {}) {
+  let clock = Date.now();
+  t.mock.method(Date, "now", () => clock);
+  const reads = [];
+  const remote = (action, payload) => {
+    if (!["list_runs", "get_run_log"].includes(action)) return f.remote(action, payload);
+    const id = payload.trigger_id ?? payload.session_id;
+    reads.push(id);
+    clock += ms;
+    if (fail(id)) throw new Error("provider read failed");
+    if (action === "list_runs") return f.remote(action, payload);
+    return { session_id: id, log: logs[id] ? `VIBE_VALIDATION_LAUNCH ${logs[id]}` : "an unrelated finished run" };
+  };
+  return { reads, remote, clock: () => clock, advance: passed => { clock += passed; } };
+}
+
+const endedRuns = (routineId, count) => Array.from({ length: count }, (_, n) =>
+  ({ id: `${routineId}-run-${n}`, session_id: `${routineId}-session-${n}`, status: "completed" }));
+
+test("ISS-16226 criterion 40: a slot the round never reached reads not checked yet, with the next retry time", async t => {
+  const f = await fixture(t, 3);
+  const ledger = seededPool(f);
+  for (let slot = 1; slot <= 3; slot++) reserve(f, ledger, slot, slot, { status: "started" });
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const { remote, reads, clock } = timedReads(t, f, 34_000, { fail: id => id !== "routine-3" });
+  const lines = [];
+  let observed;
+  const started = await retryValidationLaunch(inspection => f.start("next", { remote, inspection, report() {} }), {
+    timeoutMs: 600_000, report: line => lines.push(line), sleep: async () => { observed ??= clock(); },
+  });
+  const retryAt = new Date(observed + 30_000).toISOString();
+  assert.deepEqual(started.launchRefusals[0].slots, [
+    { slot: 1, status: "unresolved", runId: "run-1" },
+    { slot: 2, status: "unresolved", runId: "run-2" },
+    { slot: 3, status: "not checked yet", runId: "run-3", retryAt },
+  ]);
+  assert.ok(lines[0].includes(`slot 3 not checked yet, next retry ${retryAt}`), lines[0]);
+  assert.equal(started.routineId, "routine-3");
+  assert.deepEqual(reads, ["routine-1", "routine-2", "routine-3"]);
+});
+
+test("ISS-16226 criterion 40: a slot not reached before the deadline promises no retry", async t => {
+  const f = await fixture(t, 3);
+  const ledger = seededPool(f);
+  for (let slot = 1; slot <= 3; slot++) reserve(f, ledger, slot, slot, { status: "started" });
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const { remote, advance } = timedReads(t, f, 34_000, { fail: () => true });
+  await assert.rejects(retryValidationLaunch(inspection => f.start("next", { remote, inspection, report() {} }), {
+    timeoutMs: 95_000, report() {}, sleep: async ms => advance(ms),
+  }), error => {
+    assert.deepEqual(error.slots[2], { slot: 3, status: "not checked yet", runId: "run-3" });
+    assert.doesNotMatch(error.message, /next retry/);
+    return true;
+  });
+});
+
+test("ISS-16226 criterion 41: a finished run frees its slot in the first round, before a slot with a long history", async t => {
+  const f = await fixture(t, 2);
+  const ledger = seededPool(f);
+  expiredReservation(f, ledger, 1, 1);
+  f.remoteRoutines.get("routine-1").runs = endedRuns("routine-1", 30);
+  reserve(f, ledger, 2, 2, { status: "started" });
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const { remote, reads } = timedReads(t, f, 6_000);
+  assert.equal((await f.start("next", { remote })).routineId, "routine-2");
+  assert.deepEqual(reads, ["routine-2"]);
+});
+
+test("ISS-16226 criterion 41: slots that need one read cannot starve a long history", async t => {
+  const f = await fixture(t, 3);
+  const ledger = seededPool(f);
+  const active = expiredReservation(f, ledger, 1, 1);
+  f.remoteRoutines.get("routine-1").runs = endedRuns("routine-1", 1);
+  for (const slot of [2, 3]) reserve(f, ledger, slot, slot, { status: "started" });
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const { remote, reads } = timedReads(t, f, 30_000, { fail: id => ["routine-2", "routine-3"].includes(id) });
+  const inspection = routines.poolInspection();
+  await assert.rejects(f.start("next", { remote, inspection }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  assert.equal((await f.start("next", { remote, inspection })).routineId, "routine-1");
+  assert.deepEqual(reads, ["routine-2", "routine-3", "routine-1", "routine-1-session-0"]);
+  assert.equal(active(), null);
+});
+
+test("ISS-16226 criterion 42: old reservations whose runs are proved finished clear once and are not read again", async t => {
+  const f = await fixture(t, 1);
+  const ledger = seededPool(f);
+  const held = [1, 2, 3, 4].map(index => expiredReservation(f, ledger, 1, index));
+  const runs = endedRuns("routine-1", 30);
+  f.remoteRoutines.get("routine-1").runs = runs;
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const logs = Object.fromEntries([1, 2, 3, 4].map(n => [`routine-1-session-${n - 1}`, `launch-${n}`]));
+  const { remote, reads } = timedReads(t, f, 6_000, { logs });
+  const first = await f.start("first", { remote });
+  assert.deepEqual(reads, ["routine-1", ...runs.slice(0, 4).map(run => run.session_id)]);
+  assert.deepEqual(held.map(active => active().poolTerminal.runId), runs.slice(0, 4).map(run => run.id));
+  await routines.markRun(f.home, first.runId, "completed", 1000, first.routineId);
+  await f.start("later", { remote });
+  assert.equal(reads.length, 5);
+});
+
+test("ISS-16226 criterion 42: a proven reservation is saved when the round ends early, and a live or unreadable one still holds", async t => {
+  const f = await fixture(t, 1);
+  const ledger = seededPool(f);
+  const [proven, other] = [1, 2].map(index => expiredReservation(f, ledger, 1, index));
+  const runs = endedRuns("routine-1", 30);
+  f.remoteRoutines.get("routine-1").runs = runs;
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const { remote } = timedReads(t, f, 20_000, { logs: { "routine-1-session-0": "launch-1" } });
+  await assert.rejects(f.start("next", { remote }), error => {
+    assert.deepEqual(error.slots, [{ slot: 1, status: "not checked yet", runId: "launch-2" }]);
+    return true;
+  });
+  assert.equal(proven().poolTerminal.runId, runs[0].id);
+  assert.equal(other().poolTerminal, undefined);
+  runs[29].status = "running";
+  await assert.rejects(f.start("live", { remote }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  await assert.rejects(f.start("unreadable", { remote: () => { throw new Error("provider unavailable"); } }), { code: "CLOUD_ROUTINE_POOL_BUSY" });
+  assert.equal(other().poolTerminal, undefined);
+  assert.deepEqual(f.launches, []);
+});
