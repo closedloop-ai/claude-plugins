@@ -46,7 +46,9 @@ function fixture(t) {
 
 test("ISS-16226 the e2e evidence check runs when a rulings file is given", (t) => {
   const f = fixture(t);
+  const origin = f.git("remote", "get-url", "origin").trim();
   f.git("remote", "set-url", "origin", SYMPHONY_REMOTE);
+  f.git("config", `url.${origin}.insteadOf`, SYMPHONY_REMOTE);
   mkdirSync(path.join(f.worktree, "apps/web"), { recursive: true });
   f.commit("apps/web/page.tsx", "export const page = 1;\n");
   const rulings = path.join(f.gitDir, "rulings.md");
