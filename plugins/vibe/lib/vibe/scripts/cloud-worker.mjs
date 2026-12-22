@@ -48,7 +48,7 @@
  * the fleet home's config.env) and is refused with a named error without one.
  * `check` reports the environment, the API and its fixes; exit 1 on a failure.
  */
-import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
+import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, partitionPrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
 import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_PERMISSION_DENIED, CODEX_ENV_READ_ONLY, CODEX_ENV_STARTING, codexEnvironmentReadOnly, codexEnvironmentStarting, HOST_BATCH_UNAVAILABLE, logText, permissionDenial } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepTriggerStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
@@ -1025,15 +1025,27 @@ export async function abandonDispatch(request, { confirm = false, home = os.home
 /** End a validation that will not be read: its receipt is abandoned, its queue reservation is released by request key once its launcher is gone, and with a receipt recorded routines are swept. */
 export async function abandonValidation(request, { confirm = false, home = os.homedir(), remote = cliRemote(request.worktree), executor = chromeRemoval(), stderr } = {}) {
   validateValidationRequest(request);
-  const members = splitValidationMembers(request);
+  const options = { confirm, home, remote, executor, stderr };
+  const batch = prePrMembers(request);
+  const members = batch ?? splitValidationMembers(request);
   if (members) {
     const attempts = [];
+    let unheld;
     for (const member of members) {
-      try { attempts.push(await abandonValidation(member, { confirm, home, remote, executor, stderr })); }
-      catch (error) { if (error.message !== "no cloud task exists to poll and no queue reservation holds this request") throw error; }
+      try { attempts.push(await abandonMember(member, options)); }
+      catch (error) {
+        if (error.message !== "no cloud task exists to poll and no queue reservation holds this request") throw error;
+        unheld = error;
+      }
     }
+    if (batch && !attempts.length) throw unheld;
     return confirm ? { status: "abandoned", attempts } : unconfirmed("abandon", { attempts });
   }
+  return abandonMember(request, options);
+}
+
+/** End one submitted request: its own receipt, its own reservation. */
+async function abandonMember(request, { confirm, home, remote, executor, stderr }) {
   const lanes = validationLanes(withRepository(request)).lanes;
   const env = lanes.some(lane => lane.capabilityProbe) ? resolveClaudeEnvironment(request) : null;
   const current = validationAttempt(request, lanes, readLedger(home), env);
@@ -1187,9 +1199,7 @@ async function main(argv) {
       const checked = inspectPrePrRequest(raw, { requirePushed: !collect });
       if (checked.problem) return { passed: false, advisory: checked.problem };
       const run = async (plan, { launchDeadline } = {}) => {
-        const { tests, sourceReaders, reverts, edition, shard } = plan;
-        const result = await validateCommit({ ...raw, batch: { ...raw.batch, tests, sourceReaders, reverts, edition, shard },
-          streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER] },
+        const result = await validateCommit(prePrMember(raw, plan),
           { rerun: false, accountIdentity: currentClaudeAccountIdentity, program, retainStreams: true, launchDeadline, collect });
         const stdout = result.lanes?.find(({ name }) => name === BATCH_LANE)?.streamAttachments?.stdout;
         const batch = readPrePrReceipt(stdout, plan);
@@ -1267,6 +1277,20 @@ async function main(argv) {
     return branchCleanup ? { ...ready, branchCleanup } : ready;
   }
   throw new Error("action must be brief, dispatch, poll, import, import-from-git, complete-from-commit, followup, ready, validate, publish-workflow-receipt, stop, abandon, retire-uncreated, routines or check");
+}
+
+/** The request a pre-PR batch submits for one part of its plan. Its receipt and reservation are keyed by this. */
+function prePrMember(request, { tests, sourceReaders, reverts, edition, shard }) {
+  return { ...request, batch: { ...request.batch, tests, sourceReaders, reverts, edition, shard },
+    streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER] };
+}
+
+/** Every request a saved pre-PR batch request submits, or null for a request that is not a whole batch. */
+function prePrMembers(request) {
+  if (request.batch === undefined || request.batch.shard !== undefined) return null;
+  const { plan, problem } = inspectPrePrRequest(request, { requirePushed: false });
+  if (problem) throw new Error(problem);
+  return partitionPrePrPlan(plan).map(part => prePrMember(request, part));
 }
 
 /** Resolve caller-safe commands or immutable, repository-owned workflow lane recipes. */
