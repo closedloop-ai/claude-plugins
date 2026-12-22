@@ -22,7 +22,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.234 has 3 f
 #### Fixed
 
 - An old launch reservation with no receipt is settled as soon as its finished run is found. The search stops once every wanted run is found, and later launches do not read a settled reservation again.
-- A refused second repository fetch says whether the proof is missing, expired and when, or recorded for another commit or ref, and gives the command that fixes it.
+- A refused fetch of a second repository says whether the proof is missing, expired and when, or recorded for another commit or ref, and gives the command that fixes it.
 
 ### vibe-closedloop-provider v1.0.39
 
