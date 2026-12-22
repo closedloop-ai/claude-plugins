@@ -10,6 +10,7 @@ import { recoverValidationReservation, withCloudValidationAdmission } from "./cl
 import { acquire, release as releaseLock } from "./e2e-lock.mjs";
 import { ledgerPath, NO_EXECUTOR, readLedger, runOnStanding } from "./cloud-routines.mjs";
 import {machineTestReport} from "./cloud-outcome-test-fixture.mjs";
+import { BATCH_MARKER, BATCH_PATCH_MARKER, partitionPrePrPlan, prePrRequest } from "./cloud-pre-pr-batch.mjs";
 import { abandonValidation, pollTask, remoteTrigger, retryValidationLaunch, sha256, validateCommit } from "./cloud-worker.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { markerlessProvider, queueFile, queueState, unreadableProvider } from "./cloud-validation-queue-test-fixture.mjs";
@@ -736,6 +737,46 @@ test("ISS-14476 DT-152R DT-158R abandon releases a receipt-less reservation that
   assert.equal(readLedger(f.home).runs[0].status, "abandoned", "the routine ledger marks the run abandoned, as the receipt path does");
   assert.equal(existsSync(receipt), false, "the release writes no receipt");
 });
+
+for (const [name, count] of [["whole", 2], ["sharded", 13]]) {
+  test(`ISS-16226 criterion 42 abandon finds the reservation of a ${name} pre-PR batch from its original request file`, async (t) => {
+    const tests = Array.from({ length: count }, (_, index) => `plugins/shelf/book-${index}.test.mjs`).reverse();
+    const f = adoptionFixture(t, { ...Object.fromEntries(tests.map(file => [file, "// selected fixture\n"])),
+      ".github/workflows/ci.yml": `on: push\njobs:\n  node-tests:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --test ${tests.join(" ")}\n` });
+    const base = f.request.commit;
+    git(f.request.worktree, ["commit", "--allow-empty", "-m", "candidate"], f.home);
+    const commit = git(f.request.worktree, ["rev-parse", "HEAD"], f.home);
+    const tree = git(f.request.worktree, ["rev-parse", "HEAD^{tree}"], f.home);
+    const { lanes: _lanes, ...rest } = f.request;
+    const request = { ...rest, commit, batch: { tree, base: { release: "1.0.0", commit: base }, tests } };
+    const { plan } = prePrRequest(request, { tree, tracked: new Set(tests), baseExists: true });
+    const shards = partitionPrePrPlan(plan);
+    assert.equal(shards.length, name === "whole" ? 1 : 3);
+    // What `validate` submits for the last shard. Its reservation is keyed by this, not by the request file.
+    const { tests: selected, sourceReaders, reverts, edition, shard } = shards.at(-1);
+    const submitted = { ...request, batch: { ...request.batch, tests: selected, sourceReaders, reverts, edition, shard },
+      streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER] };
+    const key = sha256(JSON.stringify(submitted));
+    await assert.rejects(withCloudValidationAdmission({ home: f.home, key, receipt: gitDirReceipt(submitted, key),
+      timeoutMs: 3000, sleepMs: 5, recover: () => "unknown" }, async ({ launching }) => {
+      await launching({ ...LAUNCH, startedAt: new Date().toISOString() });
+      throw lostLaunch("launcher stopped before its receipt");
+    }), /stopped before its receipt/);
+    const stuck = queueState(f.home).active;
+    assert.equal(stuck.key, key);
+    // Another batch of the same commit releases nothing.
+    const other = { ...request, batch: { ...request.batch, tests: tests.slice(0, 1) } };
+    await assert.rejects(abandonValidation(other, { confirm: true, home: f.home }), /no queue reservation holds this request/);
+    const asked = await abandonValidation(request, { home: f.home });
+    assert.equal(asked.confirmRequired, true);
+    assert.deepEqual(asked.wouldChange.attempts.map(attempt => attempt.wouldChange.releases), [stuck.token]);
+    assert.equal(queueState(f.home).active.token, stuck.token, "without --confirm nothing changes");
+    const done = await abandonValidation(request, { confirm: true, home: f.home });
+    assert.deepEqual([done.status, done.attempts.map(attempt => attempt.released.token)], ["abandoned", [stuck.token]]);
+    assert.equal(queueState(f.home).active, null);
+    await assert.rejects(abandonValidation(request, { confirm: true, home: f.home }), /no queue reservation holds this request/);
+  });
+}
 
 /**
  * A validation request whose acknowledged run lost its launcher (the reservation holds runId, pid null), with its routine

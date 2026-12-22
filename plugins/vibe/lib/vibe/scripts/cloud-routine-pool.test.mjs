@@ -15,6 +15,9 @@ const identity = { accountUuid: "8df1cce1-cdf0-4055-a4a3-6bf28f9ba361", email: "
 const environment = { id: "env_Test" };
 const routineName = slot => `vibe cloud worker · ${identity.email} · ${environment.id} · ${slot}`;
 
+/** The provider lists a finished run as active with an idle worker. */
+const finishRun = run => Object.assign(run, { status: "active", worker_status: "idle" });
+
 async function fixture(t, size = 2) {
   const home = mkdtempSync(path.join(os.tmpdir(), "vibe-routine-pool-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -78,7 +81,7 @@ test("ISS-14766 AC1 AC3 AC6 two active routines preserve their own run and a thi
   assert.equal(f.providerRun(a).session_id, a.sessionId);
   assert.equal(f.providerRun(b).session_id, b.sessionId);
   await assert.rejects(f.start("c"), { code: "CLOUD_ROUTINE_POOL_BUSY" });
-  f.providerRun(a).status = "completed";
+  finishRun(f.providerRun(a));
   await routines.markRun(f.home, a.runId, "completed", 1000, a.routineId);
   assert.equal(routines.readLedger(f.home).runs.find(run => run.routineId === b.routineId).status, "started");
   assert.equal((await f.start("c")).routineId, a.routineId);
@@ -118,7 +121,7 @@ test("ISS-14766 AC4 AC6 an unacknowledged crashed launch is reclaimed without re
   const f = await fixture(t);
   const a = await f.start("a");
   const b = await f.start("b");
-  f.providerRun(a).status = "completed";
+  finishRun(f.providerRun(a));
   await routines.markRun(f.home, a.runId, "completed", 1000, a.routineId);
   const receipt = path.join(f.home, "crashed.json");
   await assert.rejects(withCloudValidationAdmission({ home: f.home, key: "crashed", receipt, timeoutMs: 1000,
@@ -170,12 +173,12 @@ test("ISS-14766 AC6 a one-slot pool waits and a routine limit rotates a two-slot
   const one = await fixture(t, 1);
   const only = await one.start("only");
   await assert.rejects(one.start("waiting"), { code: "CLOUD_ROUTINE_POOL_BUSY" });
-  one.providerRun(only).status = "completed";
+  finishRun(one.providerRun(only));
   await routines.markRun(one.home, only.runId, "completed", 1000, only.routineId);
   assert.equal((await one.start("waiting")).routineId, only.routineId);
   const two = await fixture(t);
   const first = await two.start("first");
-  two.providerRun(first).status = "completed";
+  finishRun(two.providerRun(first));
   await routines.markRun(two.home, first.runId, "completed", 1000, first.routineId);
   two.refusals.set(first.routineId, Object.assign(new Error("This scheduled task has been fired too many times in the past hour"), { httpStatus: 429 }));
   assert.notEqual((await two.start("next")).routineId, first.routineId);
@@ -185,7 +188,7 @@ test("ISS-14766 AC6 a one-slot pool waits and a routine limit rotates a two-slot
 test("an account-wide hourly refusal does not rotate routines", async (t) => {
   const f = await fixture(t);
   const a = await f.start("first");
-  f.providerRun(a).status = "completed";
+  finishRun(f.providerRun(a));
   await routines.markRun(f.home, a.runId, "completed", 1000, a.routineId);
   f.refusals.set(a.routineId, Object.assign(new Error("account API fires hourly rate limit exceeded"), { httpStatus: 429 }));
   await assert.rejects(f.start("next"), /account API fires/);
