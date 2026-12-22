@@ -25,6 +25,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The Impact Analyzer's five-minute time budget and its `cap_time_budget` deferral reason. Nothing enforced the budget; the symbol, callsite, grep and read caps remain.
 
+### vibe v1.1.231
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.231 has the same instruction word count as v1.1.229. The count excludes the generated edition.
+
+#### Fixed
+
+- Allow a seed refresh to change `e2e-vibe-walk/screen-checks.ts` and `e2e-vibe-walk/web-screen-walk.spec.ts`. Continue to refuse every other file in that folder and all other paths outside the seed and walk contract.
+- Read up to 64 MiB of Git output in the seed walk guard, so a large staged file list or file no longer fails the check.
+
 ### vibe v1.1.229
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.229 has the same instruction word count as v1.1.228. The count excludes the generated edition.

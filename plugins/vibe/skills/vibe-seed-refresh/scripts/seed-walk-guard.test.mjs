@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { makeHome } from "../../vibe/scripts/test-fixtures.mjs";
+import { git, gitEnv, makeHome } from "../../vibe/scripts/test-fixtures.mjs";
 import { checkSeedWalkScope, verifySeedWalkWorktree } from "./seed-walk-guard.mjs";
 
 const MAIN = "9".repeat(40);
@@ -13,6 +14,8 @@ const EXCEPTIONS = "packages/control/src/vibe-walk/route-exceptions.ts";
 const WALK_TEST = "packages/control/src/vibe-walk/plan.test.ts";
 const MAP = ".claude/skills/control/FEATURE_MAP.md";
 const REPO = "closedloop-ai/symphony-alpha";
+const SEED_FILE = "apps/api/scripts/vibe-seed/stages/example.ts";
+const WALK_CHECKS = ["e2e-vibe-walk/screen-checks.ts", "e2e-vibe-walk/web-screen-walk.spec.ts"];
 const OLD_ROW = '  "/[orgSlug]/diagnostics": {\n    treatment: RouteExceptionTreatment.AllowEmpty,\n    reason: "web host is empty",\n  },\n';
 const BEFORE = "export const ROUTE_EXCEPTIONS = {\n" + OLD_ROW + '  "/[orgSlug]/stable": { treatment: X },\n};\n';
 const CORRECTED = BEFORE.replace(OLD_ROW, "");
@@ -71,7 +74,7 @@ test("ISS-14476 seed scope permits only the exact route-owned correction through
   mkdirSync(gitDir);
   writeFileSync(path.join(gitDir, "vibe-seed-walk-proof.json"), JSON.stringify(EVIDENCE));
   let staged = CORRECTED;
-  let files = [EXCEPTIONS, "apps/api/scripts/vibe-seed/stages/example.ts"];
+  let files = [EXCEPTIONS, SEED_FILE];
   const open = (worktree, argv) => {
     const [command, value, item] = argv;
     if (command === "rev-parse") return value === "--absolute-git-dir" ? gitDir : MAIN;
@@ -103,4 +106,51 @@ test("ISS-14476 seed scope permits only the exact route-owned correction through
   assert.match(guarded().reason, /FEATURE_MAP/);
   files = ["docs/unrelated.md"];
   assert.match(guarded().reason, /unrelated/);
+});
+
+test("ISS-14642 seed scope allows the two screen walk check files and refuses every neighboring path", () => {
+  for (const files of [...WALK_CHECKS.map((file) => [file]), [...WALK_CHECKS, SEED_FILE]]) {
+    assert.deepEqual(checkSeedWalkScope({ files }), { status: "CONTINUE" }, files.join(", "));
+  }
+  for (const file of [
+    "e2e-vibe-walk/other.spec.ts", "e2e-vibe-walk/screen-checks.test.ts", "e2e-vibe-walk/screen-checks.tsx",
+    "e2e-vibe-walk/web-screen-walk.ts", "e2e-vibe-walk/nested/screen-checks.ts", "apps/e2e-vibe-walk/screen-checks.ts",
+    "e2e/screen-checks.ts", "playwright.vibe-walk.config.ts", PAGE, MAP,
+  ]) {
+    const result = checkSeedWalkScope({ files: [...WALK_CHECKS, file] });
+    assert.equal(result.status, "BLOCKED", file);
+    assert.ok(result.reason.endsWith("unrelated paths: " + file), result.reason);
+  }
+});
+
+test("ISS-14642 a screen walk check edit does not relax the walk contract proof", () => {
+  const files = [...WALK_CHECKS, EXCEPTIONS];
+  assert.equal(checkSeedWalkScope(context({ files })).status, "CONTINUE");
+  assert.equal(checkSeedWalkScope(context({ files, evidence: null })).status, "NEEDS_PERSON");
+  const widened = checkSeedWalkScope(context({ files, candidate: () => CORRECTED.replace("treatment: X", "treatment: Y") }));
+  assert.equal(widened.status, "BLOCKED");
+  assert.match(widened.reason, /exceed the verified/);
+});
+
+test("ISS-14642 the staged check reads real Git, including a file list over 1 MiB", (t) => {
+  const f = makeHome("vibe-seed-walk-git-");
+  t.after(f.cleanup);
+  const worktree = path.join(f.root, "checkout");
+  mkdirSync(worktree);
+  git(worktree, ["init", "-q", "-b", "main"], f.home);
+  git(worktree, ["commit", "-q", "--allow-empty", "-m", "base"], f.home);
+  git(worktree, ["update-ref", "refs/remotes/origin/main", "HEAD"], f.home);
+  const blob = git(worktree, ["hash-object", "-w", "--stdin"], f.home);
+  const stage = (files) => execFileSync("git", ["update-index", "--index-info"], {
+    cwd: worktree, env: gitEnv(f.home), input: files.map((file) => "100644 " + blob + "\t" + file + "\n").join(""),
+  });
+  const guarded = () => verifySeedWalkWorktree(worktree, { staged: true });
+  stage(WALK_CHECKS);
+  assert.deepEqual(guarded(), { status: "CONTINUE" });
+  const many = Array.from({ length: 6000 }, (_, i) => "apps/api/scripts/vibe-seed/" + "x".repeat(180) + i + ".ts");
+  assert.ok(many.join("\0").length > 1024 * 1024);
+  stage(many);
+  assert.deepEqual(guarded(), { status: "CONTINUE" });
+  stage(["e2e-vibe-walk/other.spec.ts"]);
+  assert.match(guarded().reason, /unrelated paths: e2e-vibe-walk\/other\.spec\.ts$/);
 });
