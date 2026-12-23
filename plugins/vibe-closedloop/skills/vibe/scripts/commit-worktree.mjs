@@ -88,7 +88,7 @@ function commitWorktree() {
   if (amend && publishedHead(worktree)) {
     throw new Error('Refusing to amend a commit already published on a remote branch.');
   }
-  const localFixes = localFixPaths(readSessionRecord(worktree));
+  const localFixes = [...localFixPaths(readSessionRecord(worktree)).keys()];
 
   const planPrefix = sessionLocalPlanPrefix(worktree);
   const committedPlans = committedLocalPlans(worktree, planPrefix);

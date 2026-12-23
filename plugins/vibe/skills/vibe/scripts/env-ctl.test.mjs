@@ -1,4 +1,3 @@
-import { localFixPaths } from "../../../lib/vibe/scripts/local-fix-paths.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -105,8 +104,8 @@ test("a run is found by the request id in its title, never by position", () => {
 
 test("uncommitted deliverables leave out local fixes and the files a commit never takes", () => {
   const porcelain = " M apps/app/a.tsx\n?? .env.local\n?? .control/x.png\n M packages/fix.ts\n?? .closedloop-ai/vibe-plans/p.md\n";
-  assert.deepEqual(uncommittedDeliverables(porcelain, localFixPaths({ localFixes: [{ ticket: "ISS-1", paths: ["packages/fix.ts"] }] }), ".closedloop-ai/vibe-plans/"), ["apps/app/a.tsx"]);
-  assert.deepEqual(uncommittedDeliverables(porcelain, localFixPaths({ localFixes: [{ ticket: "ISS-1", paths: ["packages/fix.ts"] }] })), ["apps/app/a.tsx", ".closedloop-ai/vibe-plans/p.md"],
+  assert.deepEqual(uncommittedDeliverables(porcelain, ["packages/fix.ts"], ".closedloop-ai/vibe-plans/"), ["apps/app/a.tsx"]);
+  assert.deepEqual(uncommittedDeliverables(porcelain, ["packages/fix.ts"]), ["apps/app/a.tsx", ".closedloop-ai/vibe-plans/p.md"],
     "with the plans in the git directory, no worktree folder is left out");
 });
 

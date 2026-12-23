@@ -18795,7 +18795,7 @@ function inspectInventory(root, completion) {
   const reads = [];
   const verifyPlan = privateInputVerifier(root, before.headSha);
   const artifactRoot = artifactRootOf(root);
-  const localFixes = localFixPaths(readSessionRecord(root));
+  const localFixes = [...localFixPaths(readSessionRecord(root)).keys()];
   for (const ignored of [false, true]) {
     const args = ["ls-files", "--others", "--exclude-standard", "-z", ...ignored ? ["--ignored"] : []];
     for (const file of readGitInventory(root, args).split("\0").filter(Boolean)) {
@@ -18905,7 +18905,7 @@ function trackedInputs(root) {
   const identity = committedIdentity(root);
   if (git(root, ["write-tree"]) !== identity.treeSha) throw new MainSyncError("Committed validation inputs differ from HEAD: staged source", "NEEDS_CHANGE");
   const hash = createHash8("sha256");
-  const localFixes = localFixPaths(readSessionRecord(root));
+  const localFixes = [...localFixPaths(readSessionRecord(root)).keys()];
   const entries2 = readGitInventory(root, ["ls-tree", "-r", "-z", "HEAD"]);
   for (const entry2 of entries2.split("\0").filter(Boolean)) {
     const tab = entry2.indexOf("	");
@@ -18959,8 +18959,8 @@ function checkRecipe(value, receipt) {
   };
 }
 function adviseLocalFixes(root) {
-  const localFixes = localFixPaths(readSessionRecord(root));
-  if (!localFixes.size) return;
+  const localFixes = [...localFixPaths(readSessionRecord(root)).keys()];
+  if (!localFixes.length) return;
   const listed = readGitInventory(root, ["ls-files", "--modified", "--others", "--exclude-standard", "-z"]).split("\0");
   const changed = [...new Set(listed)].filter((file) => isLocalFix(file, localFixes)).sort();
   if (changed.length) {

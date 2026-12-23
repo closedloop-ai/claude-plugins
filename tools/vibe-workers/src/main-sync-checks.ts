@@ -171,7 +171,7 @@ function inspectInventory(root: string, completion: "standalone" | "origin") {
   const reads: (() => boolean)[] = [];
   const verifyPlan = privateInputVerifier(root, before.headSha);
   const artifactRoot = artifactRootOf(root);
-  const localFixes = localFixPaths(readSessionRecord(root));
+  const localFixes = [...localFixPaths(readSessionRecord(root)).keys()];
   for (const ignored of [false, true]) {
     const args = ["ls-files", "--others", "--exclude-standard", "-z", ...(ignored ? ["--ignored"] : [])];
     for (const file of readGitInventory(root, args).split("\0").filter(Boolean)) {
@@ -298,7 +298,7 @@ export function trackedInputs(root: string) {
   const identity = committedIdentity(root);
   if (git(root, ["write-tree"]) !== identity.treeSha) throw new MainSyncError("Committed validation inputs differ from HEAD: staged source", "NEEDS_CHANGE");
   const hash = createHash("sha256");
-  const localFixes = localFixPaths(readSessionRecord(root));
+  const localFixes = [...localFixPaths(readSessionRecord(root)).keys()];
   const entries = readGitInventory(root, ["ls-tree", "-r", "-z", "HEAD"]);
   for (const entry of entries.split("\0").filter(Boolean)) {
     const tab = entry.indexOf("\t");
@@ -355,8 +355,8 @@ export function checkRecipe(value: Pick<ReturnType<typeof syncContext>, "place" 
 
 /** Name the local fixes the checks are about to run over, since a pass then says nothing about HEAD's own bytes there. */
 function adviseLocalFixes(root: string) {
-  const localFixes = localFixPaths(readSessionRecord(root));
-  if (!localFixes.size) return;
+  const localFixes = [...localFixPaths(readSessionRecord(root)).keys()];
+  if (!localFixes.length) return;
   const listed = readGitInventory(root, ["ls-files", "--modified", "--others", "--exclude-standard", "-z"]).split("\0");
   const changed = [...new Set(listed)].filter((file) => isLocalFix(file, localFixes)).sort();
   if (changed.length) {

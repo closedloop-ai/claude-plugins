@@ -18,7 +18,7 @@ export function localFixPaths(record) {
   return tickets;
 }
 
-/** Whether `file` is one of `localFixes` (localFixPaths), or sits under a folder recorded as one. */
-export function isLocalFix(file, localFixes) {
-  return [...localFixes.keys()].some((fix) => file === fix || file.startsWith(`${fix}/`));
+/** Whether `file` is one of the `paths` recorded as local fixes, or sits under a folder recorded as one. */
+export function isLocalFix(file, paths) {
+  return paths.some((fix) => file === fix || file.startsWith(`${fix}/`));
 }

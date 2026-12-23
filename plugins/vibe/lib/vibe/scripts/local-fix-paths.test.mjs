@@ -22,6 +22,6 @@ test("a missing record, missing localFixes or malformed entries add no path", ()
 test("an old record's plain path counts, and a recorded folder covers the files under it", () => {
   const fixes = localFixPaths({ localFixes: ["scripts/old.sh", { ticket: "ISS-1", paths: ["tools/patched"] }] });
   assert.deepEqual([...fixes], [["scripts/old.sh", null], ["tools/patched", "ISS-1"]]);
-  assert.deepEqual(["scripts/old.sh", "tools/patched", "tools/patched/a.ts", "tools/patched-too.ts", "scripts"].map((file) => isLocalFix(file, fixes)),
+  assert.deepEqual(["scripts/old.sh", "tools/patched", "tools/patched/a.ts", "tools/patched-too.ts", "scripts"].map((file) => isLocalFix(file, [...fixes.keys()])),
     [true, true, true, false, false]);
 });
