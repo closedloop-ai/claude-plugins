@@ -202,7 +202,7 @@ test("orphan detection checks properties and skips method parameters", (t) => {
     },
     head: { [module]: "export const shipment = {};\n" },
   });
-  assert.deepEqual(result.found.filter(([rule]) => rule === "orphaned-type-member")
+  assert.deepEqual(result.blocking.filter(({ rule }) => rule === "orphaned-type-member")
     .map(({ problem }) => problem), ["Shipping.tracking lost its producer but is still part of the exported type"]);
 });
 
