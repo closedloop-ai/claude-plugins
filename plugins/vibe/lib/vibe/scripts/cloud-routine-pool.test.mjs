@@ -684,7 +684,7 @@ test("ISS-16211 only a complete token search across pages and rounds releases a 
     if (action === "get_run_log") { calls.push(payload.session_id); return f.remote(action, payload); }
     const page = Number(payload.cursor ?? 1);
     calls.push(page);
-    return answered(action, payload, runsText([listedRun(`cse_${page}`)], page < 3 ? String(page + 1) : null));
+    return answered(action, payload, runsText([listedRun(`s-${page}`)], page < 3 ? String(page + 1) : null));
   };
   const inspection = routines.poolInspection();
   // Two list pages, then the third and one log, then two logs, then three boundary checks.
@@ -693,7 +693,7 @@ test("ISS-16211 only a complete token search across pages and rounds releases a 
     assert.ok(active());
   }
   assert.equal((await f.start("proven", { remote, inspection })).routineId, "routine-1");
-  assert.deepEqual(calls, [1, 2, 3, "cse_1", "cse_2", "cse_3", 3, 2, 1]);
+  assert.deepEqual(calls, [1, 2, 3, "s-1", "s-2", "s-3", 3, 2, 1]);
   assert.equal(active(), null);
 });
 
@@ -782,8 +782,8 @@ test("ISS-16211 an active run's log cannot prove absence after it completes", as
   const calls = [];
   let ended = false;
   const remote = (action, payload) => {
-    if (action === "list_runs") { calls.push(action); return answered(action, payload, runsText([listedRun("cse_r", { worker: ended ? "idle" : "running" })])); }
-    if (action === "get_run_log") { calls.push(action); return answered(action, payload, logText("cse_r", launchLines("launch-0"))); }
+    if (action === "list_runs") { calls.push(action); return answered(action, payload, runsText([listedRun("r", { worker: ended ? "idle" : "running" })])); }
+    if (action === "get_run_log") { calls.push(action); return answered(action, payload, logText("r", launchLines("launch-0"))); }
     return f.remote(action, payload);
   };
   const inspection = routines.poolInspection();
@@ -791,7 +791,7 @@ test("ISS-16211 an active run's log cannot prove absence after it completes", as
   ended = true;
   await f.start("settled", { remote, inspection });
   assert.deepEqual(calls, ["list_runs", "list_runs", "get_run_log"]);
-  assert.equal(active().poolTerminal.runId, "cse_r");
+  assert.equal(active().poolTerminal.runId, "r");
 });
 
 /** Real provider answers that take `ms` each on a mocked clock. `logs` maps a run to its launch token or its log text. */
