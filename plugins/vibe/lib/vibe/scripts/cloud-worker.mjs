@@ -1983,7 +1983,10 @@ const unrunLane = ({ name, command }, reason) => ({ name, command, passed: false
 
 const refusedLanesFile = request => validationReceiptPath(request, sha256(JSON.stringify(request))) + ".refused";
 
-/** The lanes the runner refuses, as decided when this request launched, so a resume or a stop reads the same split. */
+/**
+ * The lanes the runner refuses, as decided when this request was first launched. The file stays, so a resume, a stop
+ * or an abandon finds the run of the accepted lanes even when its own launch saved nothing.
+ */
 function savedRefusals(request) {
   const file = refusedLanesFile(request);
   return existsSync(file) ? regularJson(file) : null;
@@ -2006,14 +2009,7 @@ function validationMembers(request) {
 
 /** Run the lanes the runner accepts and report each refused one as not run, in the requested order. */
 async function runWithoutRefusedLanes(request, refused, options) {
-  const member = withoutRefusedLanes(request, refused);
-  let result;
-  try { result = await validateCommit(member, { ...options, program: undefined }); }
-  catch (error) {
-    // A launch that saved nothing leaves no split behind, so the next attempt checks the commands again.
-    if (!existsSync(validationReceiptPath(member, sha256(JSON.stringify(member))))) rmSync(refusedLanesFile(request), { force: true });
-    throw error;
-  }
+  const result = await validateCommit(withoutRefusedLanes(request, refused), options);
   const rows = new Map([...(result.lanes ?? []), ...refused.map(lane => unrunLane(lane, lane.reason))].map(lane => [lane.name, lane]));
   const requested = request.lanes.map(({ name }) => name);
   return { ...result, passed: false,
@@ -2025,11 +2021,16 @@ async function runWithoutRefusedLanes(request, refused, options) {
  * Decide a launch whose runner refuses some lanes. With every lane refused nothing starts, unless the operator's
  * recorded reply sends them as written. Returns the request's result, or null to launch it unchanged.
  */
-async function settleRefusedLanes(request, advisories, options, { report, save = () => {} }) {
+async function settleRefusedLanes(request, advisories, options, report) {
+  const save = refusals => writeAtomic(refusedLanesFile(request), refusals);
   const requested = new Set((request.lanes ?? []).map(({ name }) => name));
   const refused = advisories.filter(({ lane }) => requested.has(lane.name) && !lane.prerequisite)
     .map(({ lane: { name, command }, found, suggest }) => ({ name, command, reason: found, fix: suggest }));
   if (!refused.length) return null;
+  if (refused.every(({ name }) => options.approvedLanes?.includes(name))) {
+    save({ approved: true, lanes: refused });
+    return null;
+  }
   const names = refused.map(({ name }) => name).join(", ");
   if (refused.length < requested.size) {
     report(`Not run: ${names}. The runner refuses ${refused.length === 1 ? "this lane" : "these lanes"}; the other ${requested.size - refused.length} will run.`);
@@ -2501,6 +2502,8 @@ async function validateCodexCommit(request, options = {}) {
   const laneKeys = lanes.map(({ command }) => validationCommandKey(command));
   const identities = { requestDigest: digest, commit: request.commit, tree, laneKeys, environmentId: codexEnvironment(request) };
   const save = (receipt) => writeAtomic(file, { ...receipt, ...identities });
+  const saved = savedRefusals(request);
+  if (saved && !saved.approved) return runWithoutRefusedLanes(request, saved.lanes, options);
   return withValidationReportLock(file, async () => {
     let receipt = existsSync(file) ? regularJson(file) : null;
     if (receipt && (receipt.requestDigest !== digest || receipt.provider !== "codex" || receipt.tree !== tree))
@@ -2508,10 +2511,10 @@ async function validateCodexCommit(request, options = {}) {
     const retryableStartup = receipt && !receipt.validationReport && canRetryCodexStartup(receipt, subject, digest);
     if (rerun && !retryableStartup && !codexReadOnly(receipt)) throw new Error("Codex cloud validation does not automatically retry a finished request");
     if (receipt?.validationReport) return receipt.validationReport;
-    if (!receipt && usesPortableHost(subject, lanes, null)) {
+    if (!receipt && !saved && usesPortableHost(subject, lanes, null)) {
       const { refusesCommas } = verifyPortableHost(subject, lanes, portableToolSources(subject, lanes).host,
         (tool, inspect) => inspectPinnedTool(request.worktree, tool, inspect));
-      const settled = await settleRefusedLanes(request, cloudHostArgvAdvisories(lanes, { commas: !refusesCommas }), options, { report: launchNotice });
+      const settled = await settleRefusedLanes(request, cloudHostArgvAdvisories(lanes, { commas: !refusesCommas }), options, launchNotice);
       if (settled) return settled;
     }
     if (!receipt || retryableStartup) {
@@ -2559,8 +2562,12 @@ async function validateCommitResult(request, options) {
     proofCheckout = (tool) => toolCheckout(home, tool, git, COMMAND_MS), validateProbe = validateCommit,
     launchNotice = (line) => process.stderr.write(line + "\n") } = options;
   validateValidationRequest(request);
-  if (splitValidationMembers(request)) return runSplitValidation(request, options);
   const saved = savedRefusals(request);
+  const runSplit = () => {
+    const approval = savedRefusals(request);
+    return runSplitValidation(request, approval?.approved ? { ...options, approvedLanes: approval.lanes.map(({ name }) => name) } : options);
+  };
+  if (splitValidationMembers(request)) return runSplit();
   if (saved && !saved.approved) return runWithoutRefusedLanes(request, saved.lanes, options);
   let approvedRefusals = saved?.lanes ?? [];
   const verified = { ...request, repository: verifyRepository(request.worktree, request.repository) };
@@ -2697,14 +2704,12 @@ async function validateCommitResult(request, options) {
     const host = admission();
     const revisions = verifyPortable(host);
     const runner = host ?? revisions.portableHost;
-    const settled = saved ? null : await settleRefusedLanes(request, preflightArgv(host, revisions.portableHost), options, { report, save(refusals) {
-      writeAtomic(refusedLanesFile(request), refusals);
-      if (refusals.approved) approvedRefusals = refusals.lanes;
-    } });
+    const settled = saved ? null : await settleRefusedLanes(request, preflightArgv(host, revisions.portableHost), options, report);
     if (settled) return settled;
+    approvedRefusals = savedRefusals(request)?.lanes ?? [];
     if (runner?.batch === false && lanes.length > 1) {
       report(`${HOST_BATCH_UNAVAILABLE}: runtimeTool ${host?.tool.commit ?? runner.commit} lacks HOST_BATCH_PROTOCOL = 1. Running one requested lane per session.`);
-      return runSplitValidation(request, options);
+      return runSplit();
     }
     validationBrief(routed, host, null, digest, undefined, revisions); // Before the hold and proof push.
   }

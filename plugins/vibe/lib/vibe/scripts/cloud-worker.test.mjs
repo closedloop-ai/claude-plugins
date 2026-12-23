@@ -1953,7 +1953,8 @@ test('AC-1 and AC-5 (ISS-13998): a validate run adds no routine and the routine 
   const ledger = readLedger(home);
   assert.deepEqual(ledger.removal, []);
   assert.deepEqual(ledger.removed.map((entry) => entry.id), ['trig_old']);
-  assert.deepEqual(lines, [], 'nothing is printed when every recorded routine is removed');
+  assert.equal(lines.length, 1, 'the run start is the only line when every recorded routine is removed');
+  assert.match(lines[0], /^Claude cloud run started: standing routine, run /);
 });
 
 test('AC-3 (ISS-13998): the intent is on record before create is sent, survives a lost create, and a create without one is refused', async (t) => {
@@ -2734,8 +2735,8 @@ test('two executed routine calls are refused as an unexpected action', (t) => {
 /** Capture the timeout and serialized tool input at the validation transport boundary. */
 async function validationUpdate(t, { compact = false, maxWallMs } = {}) {
   const worktree = checkout(t);
-  const request = { ...validationRequest(worktree), maxWallMs, install: 'npm ci',
-    lanes: [{ name: 'node', command: compact ? 'node --check fixture.mjs' : `node --test fixtures/${'界'.repeat(300)}.test.mjs` }],
+  const request = { ...validationRequest(worktree), maxWallMs, install: compact ? 'npm ci' : `npm ci --prefix fixtures/${'界'.repeat(300)}`,
+    lanes: [{ name: 'node', command: 'node --check fixture.mjs' }],
     ...(compact ? { resultArtifact: { branch: 'test-result', path: 'results.json' } } : {}) };
   const stopAtUpdate = new Error('routine update captured');
   const service = routineService();
@@ -3186,4 +3187,44 @@ test('a partly refused validate runs the accepted lanes on an older runner and r
   assert.equal(calls.filter(({ action }) => action === 'run').length, 1, 'a resume reads the same run');
   const stopped = await stopValidation(request, { home, remote, currentAccount: () => ({}) });
   assert.equal(stopped.attempts[0].runId, 'run_v', 'a stop finds the run of the accepted lanes');
+});
+
+test('an approval for several lanes covers each one when an older runner takes one lane per run', async (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  git(worktree, ['commit', '--quiet', '--allow-empty', '-m', 'shelf'], home);
+  const request = { ...validationRequest(worktree), commit: git(worktree, ['rev-parse', 'HEAD'], home), runtimeTool: { commit: 'ca0ba503'.padEnd(40, '0'), ref: 'refs/heads/tooling' },
+    lanes: [{ name: 'shelf', command: REFUSED_WORD }, { name: 'drawer', command: 'node --test drawer~draft.test.mjs' }] };
+  fixtureGateOverride(t, worktree, 'cloud lanes', 'the pinned runner takes them', { home, prefix: `Approve cloud lanes ${request.commit} [shelf, drawer]:` });
+  const oneLane = readFileSync(new URL('./cloud-validation-host.mjs', import.meta.url), 'utf8').replace('export const HOST_BATCH_PROTOCOL = 1;\n', '');
+  const stream = { sha256: sha256(''), bytes: 0 };
+  const reports = request.lanes.map(lane => outcomeLine(encodeOutcomes({ key: sha256(JSON.stringify({ ...request, lanes: [lane] })), commit: request.commit,
+    repository: request.repository, host: 'vm', directory: '/tmp/vibe-lane-results-a1b2c3', lanes: [{ exitCode: 0, privateStreams: { stdout: stream, stderr: stream } }] })));
+  let runs = 0;
+  const remote = (action, payload) => {
+    if (action === 'run') return { run_id: `run_${++runs}`, session_id: `session_${runs}` };
+    if (action === 'list_runs') return { data: [{ id: `run_${runs}`, status: 'active', worker_status: 'idle', session_id: `session_${runs}` }] };
+    return fakeRemote(reports[runs - 1]).remote(action, payload);
+  };
+  const lines = [];
+  const result = await validateCommit(request, { home, remote, executor: NO_EXECUTOR, stderr: line => lines.push(line), sleep: async () => {},
+    toolInspector: (_worktree, _tool, inspect) => inspect(file => file.endsWith('/cloud-validation-host.mjs') ? oneLane : readFileSync(new URL(path.basename(file), import.meta.url), 'utf8')),
+    verifyReply: (program, text, notBefore, scope) => recordedOperatorReply(program, text, notBefore, { ...scope, home }) });
+  assert.equal(runs, 2, lines.join('\n'));
+  assert.deepEqual(result.lanes.map(({ name, exitCode }) => [name, exitCode]), [['shelf', 0], ['drawer', 0]]);
+});
+
+test('a partly refused request whose launch reply is lost can still be abandoned', async (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  const request = { ...validationRequest(worktree), maxWallMs: 60_000, lanes: [LANES[0], { name: 'shelf', command: REFUSED_WORD }] };
+  const fake = fakeRemote('no report');
+  const remote = (action, payload) => {
+    if (action === 'run') throw new Error('RemoteTrigger run timed out');
+    return action === 'list_runs' ? { data: [] } : fake.remote(action, payload);
+  };
+  let clock = Date.now();
+  const options = { home, remote, executor: NO_EXECUTOR, stderr() {} };
+  await assert.rejects(validateCommit(request, { ...options, sleep: async ms => { clock += ms ?? 1000; }, now: () => clock }));
+  await assert.doesNotReject(abandonValidation(request, options));
 });
