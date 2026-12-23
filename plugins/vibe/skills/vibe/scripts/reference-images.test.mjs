@@ -73,6 +73,28 @@ test("decodes the person's latest attached image from a Claude Code transcript, 
   assert.deepEqual(record(metadata).referenceImages.map((entry) => entry.mediaType), ["image/png"]);
 });
 
+test("ISS-16226 AC-65 finds an image the person sent mid-turn, never one from another session, a notice or a tool", (t) => {
+  const { root, home, worktree } = session(t);
+  const transcript = path.join(root, "transcript.jsonl");
+  const parts = (bytes, type) => [{ type: "text", text: "like this" },
+    { type: "image", source: { type: "base64", media_type: type, data: bytes.toString("base64") } }];
+  const queued = (kind, extra, bytes, type) => ({ type: "attachment",
+    attachment: { type: "queued_command", commandMode: "prompt", origin: { kind }, prompt: parts(bytes, type), ...extra } });
+  const others = [
+    queued("peer", { isMeta: true }, GIF, "image/gif"), queued("peer", {}, GIF, "image/gif"),
+    queued("task-notification", {}, GIF, "image/gif"), queued("human", {}, GIF, "image/gif"),
+    { type: "user", origin: { kind: "peer" }, message: { role: "user", content: parts(GIF, "image/gif") } },
+    { type: "user", isMeta: true, message: { role: "user", content: parts(GIF, "image/gif") } },
+    { type: "user", toolUseResult: {}, message: { role: "user", content: parts(GIF, "image/gif") } },
+  ];
+  const write = (lines) => writeFileSync(transcript, lines.map((line) => JSON.stringify(line)).join("\n"));
+  const attached = () => runNode(SCRIPT, ["attached", "--worktree", worktree, "--transcript", transcript, "--all"], home);
+  write(others);
+  assert.match(attached().json.error, /no image the person attached/);
+  write([queued("human", { humanTurn: true }, PNG, "image/png"), ...others]);
+  assert.deepEqual(attached().json.saved?.map((entry) => entry.mediaType), ["image/png"]);
+});
+
 test("decodes attached images from the Codex rollout of this thread, and every message with --all", (t) => {
   const { root, home, worktree, metadata } = session(t);
   const codexHome = path.join(root, "codex");

@@ -160,7 +160,7 @@ function assistantReplyText(row, chat, runtime) {
  * The user row for a message a person typed while a turn was running, else null. Claude Code saves other sessions'
  * messages, task notifications and automatic continuations in the same shape, so both human markers are required.
  */
-function queuedHumanReply(row) {
+export function queuedHumanReply(row) {
   const { attachment } = row ?? {};
   if (row?.type !== "attachment" || attachment?.type !== "queued_command" || attachment.origin?.kind !== "human" ||
       attachment.humanTurn !== true || attachment.isMeta === true) return null;
