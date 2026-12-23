@@ -238,6 +238,8 @@ test('fleet turn attaches the program and host to the saved writer brief', async
   assert.match(brief, /^Continue the current work\./);
   assert.match(brief, /same operator's fleet orchestrator \(orchestrator\)/);
   assert.match(brief, /Program: example\b[\s\S]*Configured remote host: fixture-box\b[\s\S]*Writer: w1\b/);
+  assert.match(brief, /^Final report: end it with the unchanged output of `node ".*pre-pr-lanes\.mjs" list --worktree ".+"`\. It is information only/m,
+    'the brief asks for the lane list whatever its own text says');
   assert.match(brief, /Ticket: fixture-ticket\b[\s\S]*Branch: vibe\/original\b/);
 });
 

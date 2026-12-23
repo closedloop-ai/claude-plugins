@@ -39,7 +39,24 @@ function desktopNodeReplay(tracerPreloadModule) {
 }
 
 /** Resolve a selected test to its repository's existing CI runner. */
-function testLaneResolver(worktree, head, binding) {
+function testLaneResolver(...source) {
+  const resolve = testRunner(...source);
+  return (file, kind) => {
+    const found = resolve(file, kind);
+    return found && { name: found.name, command: found.command };
+  };
+}
+
+/** The package directory and script that run each test file, or null for a test no package script owns. */
+export function testScriptOwner(worktree, head) {
+  const resolve = testRunner(worktree, head, sessionBinding(worktree));
+  return (file) => {
+    const found = resolve(file, ValidationChange.Test);
+    return found && { directory: found.directory, script: found.script };
+  };
+}
+
+function testRunner(worktree, head, binding) {
   const routes = providerDataOr(binding, "recipes", "changedTests", []);
   const manifest = directory => {
     try {
@@ -77,7 +94,7 @@ function testLaneResolver(worktree, head, binding) {
     // These existing CI selectors are set by shard and affected-suite jobs.
     // The positional file is the scope when replaying one of those jobs here.
     const unsharded = ["VITEST_SHARD=", "NODE_TEST_SHARD=", "AFFECTED_SCRIPT_SUITES="];
-    return { name: file, command: [...unsharded, ...argv].map(quoteLaneArgument).join(" ") };
+    return { name: file, command: [...unsharded, ...argv].map(quoteLaneArgument).join(" "), directory, script };
   };
 }
 
@@ -189,6 +206,32 @@ function referenceTargets(reference, testFile, knownPaths) {
   const project = projectRoot(testFile);
   const scoped = project ? candidates.filter(file => file.startsWith(project + "/")) : [];
   return scoped.length ? scoped : candidates;
+}
+
+const MODULE_FILE = /\.(?:[cm]?[jt]sx?|py)$/;
+const isDataPath = file => !MODULE_FILE.test(file) && file.includes("/");
+
+/** The paths and names a module's source holds, and whether it reads files or lists folders. */
+export function sourceNames(source) {
+  return { names: new Set(sourcePathReferences(source).map(reference => path.posix.normalize(reference))),
+    reads: FILE_READ.test(source), scans: DIRECTORY_SCAN.test(source) };
+}
+
+/**
+ * Why a test depends on a changed data file that a helper may read for it: no import shows such a read. It reads the
+ * file when it names the whole path, or names the file or lists a folder while a helper holds that folder. When only
+ * its modules name the file, it "reaches" it, because a helper is also imported for other things.
+ */
+export function helperReadReasons(test, modules, changed) {
+  return [...changed].filter(isDataPath).flatMap(data => {
+    const [folder, name] = [path.posix.dirname(data), path.posix.basename(data)];
+    if (test.names.has(data)) return [`reads path ${data}`];
+    const holder = modules.find(({ names, reads, scans }) => (reads || scans) && (names.has(folder) || names.has(data)));
+    if (!holder) return [];
+    const direct = test.names.has(name) || (test.scans && holder.names.has(folder));
+    if (!direct && !modules.some(module => module.names.has(name) || module.names.has(data))) return [];
+    return [`${direct ? "reads path" : "reaches"} ${data} through ${holder.file}`];
+  });
 }
 
 /** Index the changed basenames alongside their unchanged peers for suffix resolution. */

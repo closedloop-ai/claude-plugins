@@ -195,6 +195,37 @@ test("ISS-13846 review DT-33 comment accepts authenticated ancestor equal-tree c
   assert.throws(() => renderEvidenceComment(evidence, wt), /source|tree|ancestor/i);
 });
 
+test("ISS-16226 AC-61 the PR comment lists each selected lane with its result and the unrun ones with a reason", t => {
+  const wt = mkdtempSync(path.join(tmpdir(), "comment-lane-list-"));
+  t.after(() => rmSync(wt, { recursive: true, force: true }));
+  const run = (...args) => execFileSync("git", ["-C", wt, "-c", "user.email=test@example.com", "-c", "user.name=Test", ...args], { encoding: "utf8" });
+  execFileSync("git", ["init", "-q", "-b", "main", wt]);
+  writeFileSync(path.join(wt, "pnpm-workspace.yaml"), "packages: ['packages/*']\n");
+  writeFileSync(path.join(wt, "turbo.json"), "{}");
+  for (const name of ["alpha", "beta"]) {
+    mkdirSync(path.join(wt, "packages", name), { recursive: true });
+    writeFileSync(path.join(wt, "packages", name, "package.json"), JSON.stringify({ name, scripts: { test: "vitest run" } }));
+  }
+  run("add", ".");
+  run("commit", "-qm", "A");
+  run("update-ref", "refs/remotes/origin/main", "HEAD");
+  for (const name of ["alpha", "beta"]) writeFileSync(path.join(wt, "packages", name, "notes.txt"), "changed\n");
+  run("add", ".");
+  run("commit", "-qm", "B");
+  const source = sourceIdentity(wt);
+  const comment = renderEvidenceComment({ source, touchFlows: [], touchFlowsReason: "fixture",
+    runs: [{ lane: "alpha", command: "pnpm --filter alpha test", status: "passed", commit: source.head }],
+    testSelection: [], testRuns: [], rerunCycles: [], testIntegrityProofs: [],
+    targetedInventory: { actor: "read-only", source: "final-committed-diff", commit: source.head,
+      laneReport: { command: "pnpm test:lanes", matches: [] },
+      entries: [], noTestsReason: "fixture" },
+    e2eCapability: { selectedTier: "A", container: { dockerPresent: true, dockerReachable: true, memoryGiB: 24, diskGiB: 80,
+      minimumMemoryGiB: 20, minimumDiskGiB: 64, command: "repo probe" }, native: { available: false }, remote: { available: false } } }, wt);
+  assert.match(comment, new RegExp(`^## Lanes for \`${source.head.slice(0, 12)}\`$`, "m"));
+  assert.match(comment, /^- Passed on this commit: `alpha#test`$/m);
+  assert.match(comment, /^- Not run \(no run recorded for this commit\): `beta#test`$/m);
+});
+
 const ISS13846_TEST = "packages/api/src/links.test.ts";
 const ISS13846_SELECTED = { targetedInventory: { actor: "read-only", source: "final-committed-diff",
   laneReport: { command: "pnpm test:lanes", matches: [] }, entries: [] } };

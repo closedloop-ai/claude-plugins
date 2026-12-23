@@ -212,3 +212,26 @@ test("ISS-16226 select-tests reports the tests behind other modules beside the o
   assert.deepEqual(indirectTests, [{ test: "test/indirect.test.mjs", reasons: ["reaches src/changed.mjs through src/barrel.mjs"] }]);
   assert.equal(warning, undefined);
 });
+
+test("ISS-16226 AC-62 a test that reads a changed workflow through an imported helper is selected", () => {
+  const workflow = ".github/workflows/ci.yml";
+  const sources = {
+    [workflow]: "on: push\n",
+    "scripts/harness.ts": "import { readFileSync } from 'node:fs';\nexport const WORKFLOWS = path.join(ROOT, '.github', 'workflows');\nexport const load = (file) => readFileSync(file, 'utf8');",
+    "scripts/names.ts": "export const CI = 'ci.yml';",
+    "scripts/repo-file.ts": "import { readFileSync } from 'node:fs';\nexport const readRepoFile = (file) => readFileSync(path.join(ROOT, file), 'utf8');",
+    "scripts/named-path.test.ts": "import { readRepoFile } from './repo-file';\nconst CI = '.github/workflows/ci.yml';\nreadRepoFile(CI);",
+    "scripts/lists-folder.test.ts": "import { readdirSync } from 'node:fs';\nimport { WORKFLOWS, load } from './harness';\nfor (const file of readdirSync(WORKFLOWS)) load(file);",
+    "scripts/names-file.test.ts": "import { WORKFLOWS, load } from './harness';\nload(path.join(WORKFLOWS, 'ci.yml'));",
+    "scripts/name-elsewhere.test.ts": "import { WORKFLOWS, load } from './harness';\nimport { CI } from './names';\nload(path.join(WORKFLOWS, CI));",
+    "scripts/other-workflow.test.ts": "import { WORKFLOWS, load } from './harness';\nload(path.join(WORKFLOWS, 'deploy.yml'));",
+    "scripts/unrelated.test.ts": "import { readRepoFile } from './repo-file';\nreadRepoFile('package.json');",
+  };
+  const files = Object.keys(sources);
+  assert.deepEqual(selectTargetedTests({ files, changed: [workflow], read: file => sources[file] ?? "" }), [
+    { test: "scripts/lists-folder.test.ts", reasons: [`reads path ${workflow} through scripts/harness.ts`] },
+    { test: "scripts/name-elsewhere.test.ts", reasons: [`reaches ${workflow} through scripts/harness.ts`] },
+    { test: "scripts/named-path.test.ts", reasons: [`reads path ${workflow}`] },
+    { test: "scripts/names-file.test.ts", reasons: [`reads path ${workflow} through scripts/harness.ts`] },
+  ]);
+});

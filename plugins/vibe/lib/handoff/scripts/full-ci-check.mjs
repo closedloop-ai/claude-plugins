@@ -260,18 +260,11 @@ function workflowLaneStatus(worktree, head, { branch } = {}) {
       : unrunCiLanes(worktree, head, { exactCommit: Boolean(fetched), declared, records: ledger.records }) };
 }
 
-/** Get the chat decision lanes, or the existing evidence requirement for direct Bitbucket publication. */
-export function prCiLaneStatus(worktree, head, options) {
-  const workflow = workflowLaneStatus(worktree, head, options);
-  if (workflow.bitbucket) {
-    return { problem: workflow.problem ?? packageLaneNotice(worktree, head), missing: [] };
-  }
-  const packages = packageLaneStatus(worktree, head);
-  return {
-    problem: [...new Set([workflow.problem, packages?.problem].filter(Boolean))].join("\n") || null,
-    missing: [...workflow.missing.map((lane) => ({ ...lane, kind: "workflow" })),
-      ...(packages?.missing ?? []).map((lane) => ({ ...lane, kind: "package" }))],
-  };
+/** The package and declared workflow lanes a pull request head selects, and the workflow that declares them. */
+export function prCiLanes(worktree, head) {
+  const packages = packageLaneRequirements(worktree, head);
+  const declared = packages?.targeted ? null : hostCiDefinition(checkoutBitbucket(worktree)?.kind, worktree, head, declaredWorkflowLanes);
+  return { workflowPath: declared?.path, lanes: [...(packages?.lanes ?? []), ...(declared?.lanes ?? [])] };
 }
 
 /** Describe missing CI evidence for a pull request head. Consult an operator exception only when evidence is missing. */

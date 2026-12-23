@@ -218,6 +218,8 @@ test('a Claude writer started through fleet.sh is listed for the watcher, may re
   assert.deepEqual(allowed.filter((tool) => tool.startsWith('mcp__acme__')).sort(),
     [...new Set(readOperations.flatMap((operation) => [`mcp__acme__${operation}`, `mcp__acme__${operation.replaceAll('_', '-')}`]))].sort());
   assert.match(call.input, /When you need an answer from the orchestrator, end your turn with the question as your last message/);
+  assert.match(call.input, /^Final report: end it with the unchanged output of `node ".*pre-pr-lanes\.mjs" list --worktree ".+"`\. It is information only/m,
+    'the brief asks for the lane list whatever its own text says');
   writeFileSync(f.gate, '');
   await waitForExits(state, 'w1', 1);
   // The listed name is what the watcher reads: the finished turn's question is its line.
