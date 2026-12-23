@@ -26,7 +26,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { codexUserMessage } from "../../../hooks/skill-transcript.mjs";
+import { codexUserMessage, queuedHumanReply } from "../../../hooks/skill-transcript.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -96,8 +96,9 @@ export function saveReferenceImage(worktree, bytes, { source, requestId }) {
 
 /**
  * The images in each person-authored message of a Claude Code transcript or a
- * Codex rollout, in order. Tool results (screenshots a tool took) are not the
- * person's attachments and are skipped.
+ * Codex rollout, in order, including a message sent while a turn was running.
+ * Tool results (screenshots a tool took), other sessions' messages and task
+ * notices are not the person's attachments and are skipped.
  */
 export function attachedImageGroups(transcriptText) {
   const groups = [];
@@ -111,7 +112,7 @@ export function attachedImageGroups(transcriptText) {
     } catch {
       continue;
     }
-    const images = claudeUserImages(item) ?? codexUserImages(item);
+    const images = claudeUserImages(queuedHumanReply(item) ?? item) ?? codexUserImages(item);
     if (images?.length) {
       groups.push(images);
     }
@@ -141,7 +142,8 @@ export function findTranscript(env = process.env, harness = {}) {
 }
 
 function claudeUserImages(item) {
-  if (item?.type !== "user" || item.toolUseResult !== undefined || !Array.isArray(item.message?.content)) {
+  if (item?.type !== "user" || item.toolUseResult !== undefined || item.isMeta === true ||
+    (item.origin?.kind ?? "human") !== "human" || !Array.isArray(item.message?.content)) {
     return undefined;
   }
   return item.message.content

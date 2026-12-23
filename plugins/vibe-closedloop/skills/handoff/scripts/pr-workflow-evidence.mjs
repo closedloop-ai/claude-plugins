@@ -22,6 +22,9 @@ export function passedOrMainPreexisting(run) {
 const SETUP_COMMAND = /^(?:corepack\s+enable|(?:pnpm|npm|yarn|bun)\s+(?:install|ci|i|fetch|setup)|uv\s+(?:sync|pip\s+install)|pip\s+install|npx\s+playwright\s+install)(?=\s|$)[^\n;&|]*$/;
 const RUNNER_BOUND = /\$\{?(?:GITHUB|RUNNER)_[A-Z_]+|\$\{\{/;
 
+/** Whether a step only installs dependencies or sets up a tool. */
+export const isSetupCommand = (command) => SETUP_COMMAND.test(command);
+
 /** Read regular workflow files at the candidate commit. */
 export function workflowsAt(worktree, commit) {
   return readGitInventory(worktree, ["ls-tree", "-rz", "--full-tree", commit, "--", ".github/workflows/"]).split("\0")
@@ -51,7 +54,7 @@ export function pathWorkflowProblems(runsFile, changed, workflows, commit, optio
     catch (error) { return [error.message]; }
     return matched.flatMap((workflow) => workflow.jobChecks.flatMap(({ job, command }) => {
       const name = command ?? `${workflow.path} job ${job}`;
-      if (command !== null && SETUP_COMMAND.test(command)) return [];
+      if (command !== null && isSetupCommand(command)) return [];
       if (ran.has(name) || ((command === null || RUNNER_BOUND.test(command)) && leftNotRun.has(name))) return [];
       const how = command === null || RUNNER_BOUND.test(command) ? "a passing run, or a not-run row with its reason," : "a passing run";
       const relevance = options?.includeUnfiltered ? "can run on" : "runs on";

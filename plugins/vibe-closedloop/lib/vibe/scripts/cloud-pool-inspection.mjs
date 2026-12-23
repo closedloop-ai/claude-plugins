@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { boundToOtherLaunch, readLaunchLog } from "./cloud-validation-admission.mjs";
 
 const CALL_MS = 35_000;
-const ROUND_MS = 2 * CALL_MS;
+export const ROUND_MS = 2 * CALL_MS;
 const MIN_CALL_MS = 25_000;
 /** A slot whose provider check found no time left in its round. A read that failed is "unresolved" instead. */
 export const NOT_CHECKED = "not checked yet";
@@ -51,7 +51,7 @@ export function poolInspection({ now = Date.now, deadline = Infinity } = {}) {
     round() {
       let until;
       const answers = new Map();
-      return { read(routine, claim, binding, wanted, complete, tokens, remote, ledgerRuns = []) {
+      return { extend() { until = undefined; }, read(routine, claim, binding, wanted, complete, tokens, remote, ledgerRuns = []) {
         const { id, slot } = routine;
         const prior = answers.get(id);
         if (prior) return prior.claim === claim ? prior.answer : null;

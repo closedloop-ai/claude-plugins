@@ -671,8 +671,7 @@ lanes** locally in their exact job shapes: checkout depth, runtime/toolchain,
 install, lint/typecheck/test commands, matrix jobs, builds, and generated-dist
 checks. Focused subsets never substitute for this full pre-PR verification.
 Each lane runs as a coordinator background job (`pre-pr-lanes.mjs run
---background`), never inside a worker turn; an `INTERRUPTED-LANE` is run again
-and never counts as a pass or a failure, and a `REFUSED-LANE` recorded nothing.
+--background`), never inside a worker turn.
 Use `pre-pr-lanes.mjs check --reuse-unaffected <qa-impact request JSON>` with
 `lastQa.boundary`. Run its printed graph call and pass the saved
 `--graph-session` and `--graph-turn` or `--graph-launcher-result`. Run

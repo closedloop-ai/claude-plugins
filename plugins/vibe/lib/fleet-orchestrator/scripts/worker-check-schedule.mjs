@@ -11,6 +11,11 @@
 // holds the program's lock. The loop runs one pass every WORKER_CHECK_SECONDS (config.env, default 900),
 // writes the timestamped heartbeat worker-check.json, and exits on its own once its program is closed.
 //
+// A loop outlives plugin updates. When its next pass is due it looks for a newer installed release and starts that
+// release's loop with `--predecessor <its lock token>`. The new loop asks for the handoff only once it is running, then
+// waits; the old loop runs no further pass, frees the lock and exits, and the new one takes the lock and runs that
+// pass. Without a handoff request the old loop keeps going, so a release that cannot start never ends the check.
+//
 // workerCheckHeartbeat reads that heartbeat for `fleet-home.mjs resume` (and the compaction hook through
 // resumeLines) and for codex-fleet-monitor's watcher: no heartbeat, an unreadable one, or one older than two
 // of its recorded intervals is `WORKER-CHECK-MISSING`; a fresh one whose pass failed is `WORKER-CHECK-FAILING`.
@@ -20,6 +25,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { currentInstall, pluginInstall, pluginManifest } from "../../../shared/plugin-roots.mjs";
 import { processStartStatus, readProcessStart } from "../../../shared/process-identity.mjs";
 import { ownTree, stopOwnedPid } from "../../../hooks/kill-guard.mjs";
 import { compareSkillVersions } from "../../vibe/scripts/loaded-skill.mjs";
@@ -35,7 +41,10 @@ export const WORKER_CHECK_LOG = "worker-check.log";
 /** How a missing check is brought back: `resume` in the orchestrator chat schedules it again. */
 export const RECREATE = "re-create the schedule: run fleet-home.mjs resume in the orchestrator chat, which starts it again";
 export const WORKER_CHECK_RELEASE = JSON.parse(readFileSync(new URL("../../../.codex-plugin/plugin.json", import.meta.url), "utf8")).version;
-const WORKER_CHECK_SCRIPT = fileURLToPath(new URL("../../../skills/fleet-orchestrator/scripts/worker-check.mjs", import.meta.url));
+const SCRIPT_IN_PLUGIN = "skills/fleet-orchestrator/scripts/worker-check.mjs";
+const WORKER_CHECK_SCRIPT = fileURLToPath(new URL(`../../../${SCRIPT_IN_PLUGIN}`, import.meta.url));
+/** Read once: an update can delete this release while its loop runs. */
+const SELF = pluginInstall(import.meta.url);
 const LEGACY_OBSERVATION_MS = 250;
 const LEGACY_STOP_WAIT_MS = 2_000;
 const PAUSE = new Int32Array(new SharedArrayBuffer(4));
@@ -167,18 +176,29 @@ export function workerCheckLoopPid(programDir, { status = processStartStatus } =
   return lock && status(Number(lock.pid), lock.identity) !== "dead" ? Number(lock.pid) || null : null;
 }
 
-/** Give the exact holder a request it can honor only at the boundary between passes. */
+/** The request a running replacement gives the exact holder, which honors it only at the boundary between passes. */
 export function workerCheckHandoff(programDir, token) {
   return /^[0-9a-f-]{36}$/.test(token ?? "") ? path.join(programDir, WORKER_CHECK_LOCK + ".handoff-" + token) : null;
 }
 
+/** The installed release's worker check, `{ release, script }`, when it is newer than this one, else null. */
+export function newerWorkerCheck(programDir, { self = SELF, release = WORKER_CHECK_RELEASE } = {}) {
+  try {
+    const { root } = currentInstall(self, { cwd: programDir });
+    const installed = pluginManifest(root)?.version;
+    return compareSkillVersions(release, installed) === -1 ? { release: installed, script: path.join(root, SCRIPT_IN_PLUGIN) } : null;
+  } catch { return null; } // Mid-update there may be no readable install. The next pass looks again.
+}
+
 /** Starts `worker-check.mjs loop <programDir>` detached, its output appended to worker-check.log; returns its pid. */
-export function spawnWorkerCheckLoop(programDir, env = process.env, predecessor) {
+export function spawnWorkerCheckLoop(programDir, env = process.env, predecessor, script = WORKER_CHECK_SCRIPT) {
   mkdirSync(programDir, { recursive: true });
   const log = openSync(path.join(programDir, WORKER_CHECK_LOG), "a");
   try {
-    const child = spawn(process.execPath, [WORKER_CHECK_SCRIPT, "loop", programDir, ...(predecessor ? ["--predecessor", predecessor] : [])], { detached: true, stdio: ["ignore", log, log], env });
+    const child = spawn(process.execPath, [script, "loop", programDir, ...(predecessor ? ["--predecessor", predecessor] : [])], { detached: true, stdio: ["ignore", log, log], env });
+    child.once("error", () => {}); // Reported below; unhandled, it would end the caller's process.
     child.unref();
+    if (!child.pid) throw new Error("the worker check loop could not be started");
     return child.pid;
   } finally {
     closeSync(log);
@@ -210,13 +230,7 @@ export function scheduleWorkerCheck(programDir, { env = process.env, spawnLoop =
         const replacement = spawnLoop(programDir, env);
         return `WORKER-CHECK-REPLACED ${holder.pid}: ${replacement} takes over on ${release} after the legacy ${legacy} loop exited between passes`;
       }
-      try {
-        writeAtomic(handoff, { release }, { exclusive: true, createParent: false });
-      } catch (error) {
-        return error.code === "EEXIST"
-          ? `WORKER-CHECK-REPLACING ${holder.pid}: replacement waits for the current pass to finish`
-          : `WORKER-CHECK-LIVE ${holder.pid}: could not record its release handoff; ${help}`;
-      }
+      if (existsSync(handoff)) return `WORKER-CHECK-REPLACING ${holder.pid}: replacement waits for the current pass to finish`;
       try {
         const replacement = spawnLoop(programDir, env, holder.token);
         return `WORKER-CHECK-REPLACING ${holder.pid}: ${replacement} takes over on ${release} at the pass boundary`;

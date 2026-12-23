@@ -357,8 +357,7 @@ for a plugin script the installed release no longer has.
   reopen the same Codex thread. In CLI use `codex resume <thread-id>` from the
   updated client. If the update failed, report which plugin did not update.
   If the update changes the tooling identity, measure capabilities for the new
-  tooling before using protected cloud validation. Follow the `cloud-capabilities`
-  instructions in [Cloud workers](../fleet-orchestrator/SKILL.md#cloud-workers).
+  tooling before using protected cloud validation (`references/cloud.md`, "Gotchas").
 
 
 ### Setup check

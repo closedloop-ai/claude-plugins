@@ -78,7 +78,7 @@ Artifacts for people (tickets, PR bodies, comments, replies) never name a path o
 Fleet board: <orchDir>/board.md shows every writer's PR, head, status and dependencies. Message another writer directly when your work touches theirs: Codex writers and QA guides through the app-server-orchestrator skill's send, Claude workers through SendMessage.
 Program rulings: read <orchDir>/rulings.md before planning, editing or auditing; the ticket carries the applicable per-ticket rulings through handoff's rulings check. My own directions are operational and are recorded as `(orchestrator)`, never as a human ruling; only operator words I quote, with their source, are rulings.
 Declare each push-ready head with `board.mjs <orchDir> writer <you> --ready <sha>` (plus `--visual-qa <findings.json>` for a UI diff). Iterate uncommitted through grader fixes, selected checks, independent review and verification. Only after acceptance: commit once, record the ready head, push once, open the PR. Cadence never authorizes a checkpoint commit.
-Report when done: pushed head SHA, files changed, tests run with HEAD plus diff/tree hashes each ran on and results, open items, anything that needs the operator.
+Report when done: pushed head SHA, files changed, tests run with HEAD plus diff/tree hashes, the unchanged output of `pre-pr-lanes.mjs list --worktree <path>`, open items, anything that needs the operator.
 
 Task:
 <task>
@@ -186,6 +186,7 @@ Recommendation: <one option>
 
 ## Cloud writer brief
 
+Limits: [How cloud runs work](../../vibe/references/cloud.md).
 Add a `Cloud request:` JSON line with `reservedVersion`, the full `codexEnvironment` ID from settings for Codex, and `evidenceSha256` or `evidence` with graph and validation sources. For a new worktree, include its operator and locked `specCard`.
 
 

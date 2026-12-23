@@ -16,7 +16,11 @@ import { fleetSlotFor } from "../../../lib/vibe/scripts/fleet-slot-classifier.mj
 //   pre-pr-lanes.mjs record --ran-on <host> --proof-commit <remote HEAD> --git-tree <remote Git tree> [--merged-main <fetched default SHA>] [--witness <remote witness JSON> --run-log <remote log>; required for a pass] --worktree <path> --head <clean local HEAD> --command "<lane command>" --result pass|fail (--report <initial lane report> | --impact <qa-impact JSON>)
 //   pre-pr-lanes.mjs record --cloud-result <cloud-worker validation JSON> --run-log <the lane's retained output> --worktree <path> --head <clean local HEAD> --command "<exact lane recipe>" --result pass (--report <workflow lane report> | --impact <qa-impact JSON>)
 //   pre-pr-lanes.mjs record --result env-skip --timed-out '<JSON list of test ids>' --outcomes <the run's Playwright JSON report or [{id, status}] JSON> --witness <witness JSON> [--env KEY=VALUE]... --worktree <path> --head <sha> --command "<lane command>" (--report <initial lane report> | --impact <qa-impact JSON>)
+//   pre-pr-lanes.mjs list   --worktree <path> [--report <initial lane report> | --impact <qa-impact JSON>]
 //   pre-pr-lanes.mjs check  --worktree <path> (--report <initial lane report> | --impact <qa-impact JSON>) [--skip <regex> --skip-ruling "<who, when, where>"]
+//
+// `list` prints lane-list.mjs's short Markdown list of HEAD's lanes for a final report. It runs no lane, records nothing
+// and always exits 0; with neither input it reads the lane report the bound provider names.
 //
 // The report's lane commands are its 4-space-indented lines that start with a
 // package runner (pnpm, npm, npx, yarn, node), after any `KEY='value'`
@@ -128,7 +132,7 @@ import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { spawnSync } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
-import { existsSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { credentialLimitation } from "./engineering-limitation.mjs";
@@ -151,13 +155,14 @@ import { E2E_SPEC, graphSelectorFor, observedGraphSelection, relativePath } from
 import { E2eSurface, FULL_LANE, isDesktopE2eLane, isWebE2eLane, missingE2eSpecs, RUN_ELSEWHERE } from "./e2e-requirement.mjs";
 import { commandOnPath, electronLaunchRisk, hasDisplaylessElectronHarness, hostPayloadLaunch, NOT_RUN_NO_DESKTOP_HARNESS } from "./displayless-electron.mjs";
 import { declaredEnvironment, remoteRun, remoteRunLog, streamFleetLane, witnessedLaneRun, witnessProblem, witnessRun, witnessWorkflowRun } from "./lane-run-witness.mjs";
-import { fullPackageLaneCommand, packageLaneNotice } from "../../../lib/handoff/scripts/full-ci-check.mjs";
+import { fullPackageLaneCommand, packageLaneNotice, prCiLanes } from "../../../lib/handoff/scripts/full-ci-check.mjs";
 import { mergedMainProof, mergedMainRecordCheck } from "./merged-main-proof.mjs";
-import { changedTestLanes, fileReaderTestLanes, quoteLaneArgument } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
+import { changedTestLanes, fileReaderTestLanes, quoteLaneArgument, testScriptOwner } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
 import { nativeFleetRun, nativeLocalRun } from "./native-fleet-witness.mjs";
 import { importNativeReceipt, nativeCiRecipe } from "../../../lib/handoff/scripts/native-lane-evidence.mjs";
 export { witnessProblem };
 import { environmentalSkipProblem, interruptedRuns, laneRunOutcome, readLaneOutcomes, rerunOf, retryRemoteAdmission, runningRecord, runRemoteLaneQueue, startLaneInBackground } from "./lane-outcomes.mjs";
+import { laneList, renderLaneList } from "./lane-list.mjs";
 import { writeRunLog } from "./run-log.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -327,6 +332,8 @@ function reuseCachedLanes(values, lanes, records, selected) {
   return covered;
 }
 
+const LANE_REPORT_MS = 120_000;
+const EVIDENCE_RESULT = { passed: "pass", failed: "fail" };
 const NO_DIFF = createHash("sha256").digest("hex");
 const COMMIT = /^[a-f0-9]{40}$/;
 
@@ -758,6 +765,10 @@ async function main(argv) {
     process.stdout.write(`${JSON.stringify({ changedFiles, tests, sourceReaders, indirectTests: indirect.length ? indirect : undefined, warning }, null, 2)}\n`);
     return 0;
   }
+  if (command === "list") {
+    process.stdout.write(commitLaneList(values.worktree, values));
+    return 0;
+  }
   if (["run", "queue", "record", "witness", "native-import"].includes(command)) {
     const refusal = laneWriteRefusal(values.worktree);
     if (refusal) throw new Error(refusal);
@@ -1165,6 +1176,66 @@ async function main(argv) {
     return checked.exitCode;
   }
   throw new Error("Usage: pre-pr-lanes.mjs run|witness|record|check ...");
+}
+
+/** The bound provider's lane report for this worktree, written to a scratch file in its Git folder for selectedScope. */
+function withRepositoryLaneReport(worktree, use) {
+  const recipe = providerDataOr(sessionBinding(worktree), "recipes", "verify", null)?.laneReport;
+  if (!recipe) return use({});
+  const installed = lstatSync(path.join(worktree, "node_modules"), { throwIfNoEntry: false })?.isDirectory();
+  const [bin, ...args] = recipe.command;
+  const run = installed ? spawnSync(bin, args, { cwd: worktree, encoding: "utf8", timeout: LANE_REPORT_MS, maxBuffer: 64 * 1024 * 1024 }) : null;
+  if (run?.status !== 0) return use({ problem: `${recipe.command.join(" ")} ${installed ? "did not finish" : "needs installed dependencies"}` });
+  const directory = mkdtempSync(path.join(path.dirname(recordsFile(worktree)), "vibe-lane-list-"));
+  try {
+    const report = path.join(directory, "report.txt");
+    writeFileSync(report, run.stdout);
+    return use({ report });
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+}
+
+/**
+ * The Markdown list of HEAD's lanes (lane-list.mjs). `matches` are lanes the caller already selected, and `runs` the
+ * runs its evidence holds. Whatever cannot be read becomes a note in the list, never an error.
+ */
+export function commitLaneList(worktree, { report, impact, matches, runs = [], ...values } = {}) {
+  const notes = [];
+  const attempt = (what, read, fallback) => {
+    try { return read(); } catch (error) {
+      notes.push(`${what} could not be read (${error.message.split("\n")[0]}), so this list may be incomplete.`);
+      return fallback;
+    }
+  };
+  const head = git(worktree, ["rev-parse", "HEAD"]);
+  return attempt("The commit's lanes", () => {
+    const scope = (input) => selectedScope({ ...values, worktree, ...input });
+    const selected = matches ? { lanes: matches.map(({ command }) => command) }
+      : attempt("The lane selection", () => report || impact ? scope({ report, impact }) : withRepositoryLaneReport(worktree, (found) => {
+        if (found.problem) notes.push(`The repository's lane report is missing (${found.problem}), so this list may be incomplete.`);
+        return found.report ? scope(found) : { lanes: [] };
+      }), { lanes: [] });
+    const base = targetBase({ ...values, worktree });
+    const ci = attempt("The package lanes", () => prCiLanes(worktree, head), { lanes: [] });
+    const singles = [...(selected.changedTests || changedTestLanes(worktree, base, head) || []), ...(selected.readerLanes ?? fileReaderTestLanes(worktree, base, head))];
+    const { treeSha256 } = committedSourceIdentity(worktree, head);
+    const records = attempt("The lane records", () => readRecords(worktree), []);
+    const verifyMerged = mergedMainRecordCheck(worktree, head);
+    const evidence = runs.filter((run) => run?.commit === head && run.command)
+      .map((run) => ({ command: run.command, head, source: { treeSha256 }, result: EVIDENCE_RESULT[run.status] ?? run.status, reason: run.reason, mainSha: run.mainSha, fromEvidence: true }));
+    const owner = testScriptOwner(worktree, head);
+    const tests = new Map(singles.map(({ name, command }) => [command, { file: name, ...owner(name) }]));
+    const recorded = [...records.filter((record) => record.source?.treeSha256 === treeSha256), ...runs.filter((run) => run?.lane && run.commit === head && run.command)].map(({ command }) => command);
+    const names = new Map(ci.lanes.map(({ name, command }) => [command, name]));
+    const lanes = [...new Set([...selected.lanes, ...names.keys(), ...tests.keys(), ...recorded])]
+      .map((command) => ({ command, name: names.get(command), test: tests.get(command) }));
+    const identity = hasStagingE2eIdentity(worktree);
+    const harness = hasDisplaylessElectronHarness();
+    if (git(worktree, ["status", "--porcelain"])) notes.push("The worktree has uncommitted changes; the list covers the commit only.");
+    return laneList({ worktree, head, lanes, workflowPath: ci.workflowPath, changedFiles: committedChangedFiles(worktree, base, head), notes,
+      records: [...records, ...evidence], treeSha256,
+      problemOf: (record) => record.fromEvidence ? null : record.ranOn?.mergedMain === undefined ? witnessProblem(record) : verifyMerged(record).problem,
+      limitationOf: (command) => notRunLanes([command], [], { source: { head } }, { identity, harness, worktree })[0]?.reason.split("; ")[0] });
+  }, undefined) ?? renderLaneList({ head, groups: [], notes });
 }
 
 function targetedLaneDecision(values, lanes) {

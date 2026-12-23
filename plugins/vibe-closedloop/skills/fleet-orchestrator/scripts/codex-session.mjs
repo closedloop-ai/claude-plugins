@@ -722,6 +722,12 @@ function nextPlanPhase(worktree, ticket, previous) {
   return phased ? { file, ticket, phase: null } : null;
 }
 
+const PRE_PR_LANES = fileURLToPath(new URL('../../vibe/scripts/pre-pr-lanes.mjs', import.meta.url));
+
+/** The brief line that asks a writer's final report for the lane list; it starts no run. */
+export const laneListLine = (worktree) =>
+  `Final report: end it with the unchanged output of \`node "${PRE_PR_LANES}" list --worktree "${worktree}"\`. It is information only and asks for no further run.`;
+
 /** Bind the private brief to this writer's session and the program supplied by its fleet launcher. */
 export function fleetBrief(prompt, options, saved, plan) {
   const { program, remoteHost } = options.fleetContext;
@@ -738,6 +744,7 @@ export function fleetBrief(prompt, options, saved, plan) {
     ticket && `Ticket: ${ticket}`,
     worktree && `Worktree: ${worktree}`,
     branch && `Branch: ${branch}`,
+    worktree && laneListLine(worktree),
     plan && `Bound plan: ${plan.file}`,
     plan?.phase && `Next unfinished phase: ${plan.phase}. It bounds the work only when the brief asks to build from the plan.`,
   ].filter(Boolean).map(line => line.replace(/[\r\n]/g, ' '));

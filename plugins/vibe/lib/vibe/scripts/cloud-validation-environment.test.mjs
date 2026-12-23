@@ -12,6 +12,8 @@ import { ledgerPath, NO_EXECUTOR, readLedger } from "../../../../vibe-closedloop
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
 import { encodeOutcomes, outcomeLine } from "./cloud-outcome-artifact.mjs";
 import { readHostPlan } from "./cloud-outcome-test-fixture.mjs";
+import { fixtureGateOverride } from "../../handoff/scripts/gate-override-test-fixture.mjs";
+import { recordedOperatorReply } from "../../handoff/scripts/operator-reply.mjs";
 
 installPnpmHelpFixture();
 
@@ -583,7 +585,7 @@ test("ISS-15850 exact validation receipt digest and live account identity still 
   }) }), /account, organization or environment identity changed/);
 });
 
-test("falling back reports why the committed bootstrap cannot run before contacting the provider", async (t) => {
+test("ISS-16226 AC-59 AC-60 a refused repository bootstrap starts no run and names the command and the setting to change", async (t) => {
   const f = makeHome("cloud-bootstrap-argv-");
   t.after(f.cleanup);
   const worktree = path.join(f.root, "checkout");
@@ -610,11 +612,51 @@ test("falling back reports why the committed bootstrap cannot run before contact
   assert.match(warning.found, /setup:repo-bootstrap rejected word .* entry point must be on the runner's allowlist/);
   assert.ok(warning.found.includes(bootstrap));
   assert.match(warning.suggest, /managed runner/);
-  await assert.rejects(() => validateCommit(request, { home: f.home, executor: NO_EXECUTOR, stderr: line => messages.push(line), remote(action) {
-    assert.equal(action, "create");
-    assert.ok(messages.some(line => line.includes(warning.found) && line.includes(warning.suggest)));
-    return {};
-  } }), /RemoteTrigger create returned no routine id/);
+  const refused = await validateCommit(request, { home: f.home, executor: NO_EXECUTOR, stderr: line => messages.push(line),
+    remote: action => assert.fail(`a refused setup lane must not reach the provider (${action})`) });
+  assert.equal(refused.passed, false);
+  assert.ok(refused.firstError.startsWith(`No cloud run started: the runner refuses the setup command ${bootstrap}`), refused.firstError);
+  assert.match(refused.firstError, /set runtimeTool\.commit and runtimeTool\.ref/);
+  assert.match(refused.firstError, /Approve cloud lanes [a-f0-9]{40} \[setup:repo-bootstrap\]: <reason>/);
+  assert.deepEqual(refused.lanes.map(({ name, exitCode }) => [name, exitCode]), [["unit", null]]);
+  assert.ok(messages.some(line => line.includes(warning.found) && line.includes(warning.suggest)));
+  const ledger = readLedger(f.home);
+  assert.deepEqual([ledger.runs, ledger.pool, ledger.launchClaims, ledger.intents], [[], [], [], []]);
+
+  // The operator's recorded reply still launches it as written.
+  const launched = remote => validateCommit(request, { home: f.home, executor: NO_EXECUTOR, stderr() {}, remote,
+    verifyReply: (program, text, notBefore, scope) => recordedOperatorReply(program, text, notBefore, { ...scope, home: f.home }) });
+  fixtureGateOverride(t, worktree, "cloud lanes", "start it anyway", { home: f.home, prefix: `Approve cloud lanes ${request.commit} [setup:repo-bootstrap]:` });
+  const actions = [];
+  await assert.rejects(launched(action => { actions.push(action); return {}; }), /RemoteTrigger create returned no routine id/);
+  assert.deepEqual(actions, ["create"]);
+});
+
+test("ISS-16226 AC-59 a setup lane that an older pinned runner accepts still launches", async (t) => {
+  const f = makeHome("cloud-bootstrap-older-");
+  t.after(f.cleanup);
+  const worktree = path.join(f.root, "checkout");
+  const repository = "closedloop-ai/claude-plugins";
+  const bootstrap = installedProviders()[0].contract.data.recipes.bootstrap.command;
+  makeCheckout({ ...f, checkout: worktree, remoteUrl: `https://github.com/${repository}.git`, files: {
+    "pnpm-workspace.yaml": 'packages: ["packages/*"]\n',
+    ".closedloop-ai/vibe-recipes.json": JSON.stringify({ schema: 1, provider: installedProviders()[0].contract.name }),
+    [bootstrap.replace(/^\.\//, "")]: "#!/bin/sh\nexit 0\n",
+  } });
+  const request = { worktree, commit: git(worktree, ["rev-parse", "HEAD"], f.home), branch: "proof", runtimeTool: TOOL,
+    provider: "claude", model: "fixture-model", repository, claudeEnvironment: ENV,
+    lanes: [{ name: "unit", command: "node --test unit.test.mjs" }] };
+  const older = readFileSync(new URL("./cloud-validation-host.mjs", import.meta.url), "utf8")
+    .replace("export const HOST_COMMA_ARGV_PROTOCOL = 1;\n", "");
+  const actions = [];
+  await assert.rejects(validateCommit(request, { home: f.home, executor: NO_EXECUTOR, stderr() {},
+    remote(action) { actions.push(action); return {}; },
+    toolInspector: (_worktree, _tool, inspect) => inspect(file => {
+      if (file.endsWith("/cloud-validation-host.mjs")) return older;
+      if (file.endsWith("/provider/provider.json")) return JSON.stringify({ data: { recipes: { bootstrap: { command: bootstrap } } } });
+      return readFileSync(new URL(path.basename(file), import.meta.url), "utf8");
+    }) }), /RemoteTrigger create returned no routine id/);
+  assert.deepEqual(actions, ["create"]);
 });
 
 test("Desktop mutation admission refuses an environment without a pinned display measurement", async (t) => {

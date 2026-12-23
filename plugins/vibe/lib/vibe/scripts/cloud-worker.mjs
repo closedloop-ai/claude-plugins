@@ -2018,21 +2018,23 @@ async function runWithoutRefusedLanes(request, refused, options) {
 }
 
 /**
- * Decide a launch whose runner refuses some lanes. With every lane refused nothing starts, unless the operator's
- * recorded reply sends them as written. Returns the request's result, or null to launch it unchanged.
+ * Decide a launch whose runner refuses some lanes. With a setup lane or every requested lane refused nothing starts,
+ * because the runner ends the whole run at a refused setup lane, unless the operator's recorded reply sends them as
+ * written. Returns the request's result, or null to launch it unchanged.
  */
 async function settleRefusedLanes(request, advisories, options, report) {
   const save = refusals => writeAtomic(refusedLanesFile(request), refusals);
   const requested = new Set((request.lanes ?? []).map(({ name }) => name));
-  const refused = advisories.filter(({ lane }) => requested.has(lane.name) && !lane.prerequisite)
+  const refused = advisories.filter(({ lane }) => requested.has(lane.name) || lane.prerequisite)
     .map(({ lane: { name, command }, found, suggest }) => ({ name, command, reason: found, fix: suggest }));
+  const setup = refused.filter(({ name }) => !requested.has(name)).map(({ command }) => command);
   if (!refused.length) return null;
   if (refused.every(({ name }) => options.approvedLanes?.includes(name))) {
     save({ approved: true, lanes: refused });
     return null;
   }
   const names = refused.map(({ name }) => name).join(", ");
-  if (refused.length < requested.size) {
+  if (!setup.length && refused.length < requested.size) {
     report(`Not run: ${names}. The runner refuses ${refused.length === 1 ? "this lane" : "these lanes"}; the other ${requested.size - refused.length} will run.`);
     save({ lanes: refused });
     return runWithoutRefusedLanes(request, refused, options);
@@ -2043,11 +2045,12 @@ async function settleRefusedLanes(request, advisories, options, report) {
     save({ approved: true, lanes: refused });
     return null;
   }
-  const firstError = `No cloud run started: the runner refuses every lane. ${refused.map(({ reason, fix }) => `${reason}. ${fix}`).join(". ")}. ` +
+  const firstError = `No cloud run started: the runner refuses ${setup.length ? `the setup command ${setup.join(", ")}, which every lane needs` : "every lane"}. ${refused.map(({ reason, fix }) => `${reason}. ${fix}`).join(". ")}. ` +
     `To launch anyway, only on the operator's word, record their reply "${approval} <reason>" with vibe-sessions.mjs gate-override --worktree <wt> --ticket <ticket> --check "cloud lanes" --quote <reply>.`;
   report(firstError);
   return { provider: request.provider, commit: request.commit, branch: request.branch, repository: verifyRepository(request.worktree, request.repository),
-    code: "CLOUD_HOST_ARGV", hostSha: null, passed: false, firstError, lanes: refused.map(lane => unrunLane(lane, lane.reason)) };
+    code: "CLOUD_HOST_ARGV", hostSha: null, passed: false, firstError, lanes: setup.length ? request.lanes.map(lane => unrunLane(lane, refused.find(({ name }) => name === lane.name)?.reason ?? refused.find(({ name }) => !requested.has(name)).reason))
+      : refused.map(lane => unrunLane(lane, lane.reason)) };
 }
 
 /** Legacy hosts and large mutation requests retain each member's exact evidence and retry state. */
@@ -2322,12 +2325,12 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, l
       // Only this loop knows when the next round starts. A wait that reaches the deadline has no next round.
       const retryAt = observed + waitMs < deadline ? new Date(observed + waitMs).toISOString() : null;
       const refusal = error.slots && retryAt
-        ? poolBusy(error.slots.map(slot => slot.status === NOT_CHECKED ? { ...slot, retryAt } : slot)) : error;
+        ? poolBusy(error.slots.map(slot => slot.status === NOT_CHECKED ? { ...slot, retryAt } : slot), error.capped) : error;
       const reason = redactedLine(redactSecrets(refusal.validationLaunchRefusal));
       const message = refusal.slots ? reason : reason.slice(0, 400);
       refusals.push({ time, message, ...(refusal.slots ? { slots: refusal.slots } : {}) });
       const code = error.code === "CLOUD_ROUTINE_POOL_BUSY" ? error.code : "CLOUD_VALIDATION_LAUNCH_LIMIT";
-      report(`${code} ${time}: ${message}${waitMs > 0 ? `; retrying in ${Math.ceil(waitMs / 1000)}s` : "; the launch deadline expired"}`);
+      report(`${code} ${time}: ${message}${waitMs > 0 ? `; retrying in ${Math.ceil(waitMs / 1000)}s` : "; the launch deadline expired. Repeat the same request after a running cloud run finishes"}`);
       await launchRefused?.();
       if (waitMs <= 0) throw error;
       await sleep(waitMs);

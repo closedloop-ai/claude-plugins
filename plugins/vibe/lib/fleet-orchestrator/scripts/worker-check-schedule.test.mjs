@@ -121,6 +121,7 @@ test('a stale verified loop receives a single handoff tied to its lock identity'
   const started = [];
   const schedule = () => scheduleWorkerCheck(dir, { status: () => 'live', spawnLoop(target, _env, predecessor) {
     started.push([target, predecessor]);
+    writeFileSync(workerCheckHandoff(target, predecessor), JSON.stringify({ release: WORKER_CHECK_RELEASE })); // as the started loop does
     return 6161;
   } });
   assert.match(schedule(), /WORKER-CHECK-REPLACING 5151: 6161 takes over/);

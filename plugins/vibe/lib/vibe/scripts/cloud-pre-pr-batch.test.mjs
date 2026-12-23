@@ -228,7 +228,7 @@ test("a selection over one shard budget fans out, keeps reverts with their tests
   assert.ok(shards.every(shard => (shard.tests.length + shard.reverts.length) * 90 <= 18 * 60));
   let active = 0;
   let peak = 0;
-  const result = await runPrePrShards(plan, 3, async shard => {
+  const result = await runPrePrShards(plan, Infinity, async shard => {
     peak = Math.max(peak, ++active);
     await Promise.resolve();
     active--;

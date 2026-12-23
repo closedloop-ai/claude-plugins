@@ -1,3 +1,4 @@
+import { commitLaneList } from "../../vibe/scripts/pre-pr-lanes.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -20,6 +21,48 @@ const { sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
 // In-process checks resolve the session's binding through this conversation, bound like the repository they model.
 bindProviderInProcess(after);
 const selectionProblemsBound = (runsFile, files, required, commit) => selectionProblems(runsFile, files, required, commit, prRulesFor(PROVIDER_BINDING));
+
+test("ISS-16226 AC-61 the PR comment lists each selected lane with its result and the unrun ones with a reason", t => {
+  const wt = mkdtempSync(path.join(tmpdir(), "comment-lane-list-"));
+  t.after(() => rmSync(wt, { recursive: true, force: true }));
+  const run = (...args) => execFileSync("git", ["-C", wt, "-c", "user.email=test@example.com", "-c", "user.name=Test", ...args], { encoding: "utf8" });
+  execFileSync("git", ["init", "-q", "-b", "main", wt]);
+  writeFileSync(path.join(wt, "pnpm-workspace.yaml"), "packages: ['packages/*']\n");
+  writeFileSync(path.join(wt, "turbo.json"), "{}");
+  for (const name of ["alpha", "beta"]) {
+    mkdirSync(path.join(wt, "packages", name), { recursive: true });
+    writeFileSync(path.join(wt, "packages", name, "package.json"), JSON.stringify({ name, scripts: { test: "vitest run" } }));
+  }
+  run("add", ".");
+  run("commit", "-qm", "A");
+  run("update-ref", "refs/remotes/origin/main", "HEAD");
+  for (const name of ["alpha", "beta"]) writeFileSync(path.join(wt, "packages", name, "notes.txt"), "changed\n");
+  run("add", ".");
+  run("commit", "-qm", "B");
+  const source = sourceIdentity(wt);
+  const comment = renderEvidenceComment({ source, touchFlows: [], touchFlowsReason: "fixture",
+    runs: [{ lane: "alpha", command: "pnpm --filter alpha test", status: "passed", commit: source.head }],
+    testSelection: [], testRuns: [], rerunCycles: [], testIntegrityProofs: [],
+    targetedInventory: { actor: "read-only", source: "final-committed-diff", commit: source.head,
+      laneReport: { command: "pnpm test:lanes", matches: [] },
+      entries: [], noTestsReason: "fixture" },
+    e2eCapability: { selectedTier: "A", container: { dockerPresent: true, dockerReachable: true, memoryGiB: 24, diskGiB: 80,
+      minimumMemoryGiB: 20, minimumDiskGiB: 64, command: "repo probe" }, native: { available: false }, remote: { available: false } } }, wt);
+  assert.match(comment, new RegExp(`^## Lanes for \`${source.head.slice(0, 12)}\`$`, "m"));
+  assert.match(comment, /^- Passed on this commit: `alpha#test`$/m);
+  assert.match(comment, /^- Not run \(no run recorded for this commit\): `beta#test`$/m);
+
+  // A change to one test file selects that file; its run is not a run of the package's lane.
+  run("update-ref", "refs/remotes/origin/main", "HEAD");
+  writeFileSync(path.join(wt, "packages", "alpha", "a.test.ts"), "test('a', () => {});\n");
+  run("add", ".");
+  run("commit", "-qm", "C");
+  const head = sourceIdentity(wt).head;
+  const command = "VITEST_SHARD= NODE_TEST_SHARD= AFFECTED_SCRIPT_SUITES= pnpm --dir packages/alpha run test a.test.ts";
+  const list = commitLaneList(wt, { matches: [], runs: [{ lane: "a.test.ts", command, status: "passed", commit: head }] });
+  assert.match(list, /^- Passed on this commit: `packages\/alpha\/a\.test\.ts`$/m);
+  assert.doesNotMatch(list, /Passed on this commit:.*alpha#test/);
+});
 
 test("the PR comment lists the final SHA, exact cases, command, tier and result SHA", t => {
   const receiptDir = mkdtempSync(path.join(tmpdir(), "comment-proof-receipts-"));

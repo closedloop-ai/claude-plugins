@@ -475,13 +475,11 @@ Throughout:
 <!-- end generic: lane-discovery -->
 > Provider `recipes` (block `lane-discovery` of `agents/vibe-change-worker.md`)
 - Run each lane as a coordinator background job, never inside a worker
-  turn: `pre-pr-lanes.mjs run --background` starts it detached and it records
-  its own result. `pre-pr-lanes.mjs check` reports `RUNNING-LANE` until then,
-  and `INTERRUPTED-LANE` for a run killed mid-run, which is neither a pass nor
-  a failure: run it again. `REFUSED-LANE` is a fleet slot that refused before
-  the lane started; nothing was recorded. An environmental skip names the
+  turn (`pre-pr-lanes.mjs run --background`). An environmental skip names the
   exact timed-out test ids of a run under `pre-pr-lanes.mjs witness --outcomes`
   (`record --result env-skip`), and every other test in that run passed.
+- End your final report with `pre-pr-lanes.mjs list --worktree <wt>`; it asks
+  for no further run.
 - Use `pre-pr-lanes.mjs check --reuse-unaffected <qa-impact request JSON>`
   with the last tested `lastQa.boundary`. Run its printed graph call, then
   supply `--graph-session` and `--graph-turn` or `--graph-launcher-result`.
@@ -630,7 +628,7 @@ Move each `duplicate-helper` and `owner-duplicates` finding to one owner. The ga
 
 Before a ready push or any PR, run the declared source gates on the committed
 head via `guardrails-gate.mjs`. If local runs are barred, add the exact command
-to the approved `cloud-worker.mjs validate` batch. Run `pr-preflight.mjs`.
+to the approved `cloud-worker.mjs validate` batch (`../skills/vibe/references/cloud.md`). Run `pr-preflight.mjs`.
 Share failure lines with the orchestrator, fix failures before
 opening, and cite the result and head in the PR test plan.
 
