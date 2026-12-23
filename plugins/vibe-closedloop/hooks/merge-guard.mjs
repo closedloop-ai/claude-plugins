@@ -225,9 +225,13 @@ function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRe
 function tableOfCommit(checkout, git, head) {
   try {
     if (git("rev-parse", "--verify", "HEAD").trim() !== head) return false;
-    const { mtimeMs, ctimeMs } = statSync(sessionDecisionTable(checkout));
+    const table = sessionDecisionTable(realpathSync(checkout));
+    if (realpathSync(table) !== table) return false;
+    // A renamed folder keeps its files' times, so its own change time counts too.
+    const { mtimeMs, ctimeMs } = statSync(table);
+    const changed = Math.max(mtimeMs, ctimeMs, statSync(path.dirname(table)).ctimeMs);
     // Commit times are whole seconds, so a table saved in the commit's own second may be newer than the commit.
-    return Math.max(mtimeMs, ctimeMs) < Number(git("show", "-s", "--format=%ct", head).trim()) * 1000;
+    return changed < Number(git("show", "-s", "--format=%ct", head).trim()) * 1000;
   } catch {
     return false;
   }

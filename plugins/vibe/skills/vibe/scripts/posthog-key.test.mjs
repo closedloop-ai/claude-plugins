@@ -51,6 +51,13 @@ test("a page that sends events through its own site gives the default PostHog ho
   assert.equal(keyFromPageText('{"apiKey":"pk_123","api_host":"/ingest"}'), null, "a relative host never excuses a bad key");
 });
 
+test("the first usable PostHog host on the page counts, whatever other hosts it names", () => {
+  for (const host of ["http://localhost:1", "https://collect.example.com"]) {
+    assert.deepEqual(keyFromPageText(`{"apiKey":"${KEY}","api_host":"${host}"},{"api_host":"https://eu.i.posthog.com"}`),
+      { key: KEY, host: "https://eu.i.posthog.com" }, host);
+  }
+});
+
 function servePage(t, body, status = 200) {
   const server = createServer((_request, response) => {
     response.writeHead(status, { "content-type": "text/html" });

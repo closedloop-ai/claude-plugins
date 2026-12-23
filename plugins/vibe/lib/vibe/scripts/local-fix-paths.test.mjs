@@ -25,3 +25,8 @@ test("an old record's plain path counts, and a recorded folder covers the files 
   assert.deepEqual(["scripts/old.sh", "tools/patched", "tools/patched/a.ts", "tools/patched-too.ts", "scripts"].map((file) => isLocalFix(file, [...fixes.keys()])),
     [true, true, true, false, false]);
 });
+
+test("a path written with a leading ./ or a trailing slash is the path Git names", () => {
+  const fixes = localFixPaths({ localFixes: ["./scripts/old.sh", { ticket: "ISS-1", paths: ["tools/patched/"] }] });
+  assert.deepEqual([...fixes.keys()], ["scripts/old.sh", "tools/patched"]);
+});

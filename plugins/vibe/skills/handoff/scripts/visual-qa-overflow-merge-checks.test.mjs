@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
 import { visualQaSessionSection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
@@ -352,6 +352,17 @@ test("a table changed after the head commit, a checkout at another commit or no 
   refused(changed, "the table changed after the head commit");
   utimesSync(localPlanPaths(changed.worktree).decisionTable, 1, 1);
   refused(changed, "the table's modified time was set back after the head commit");
+
+  // A link or a renamed folder can bring in another table without touching the file's own times.
+  for (const swap of [
+    (file, other) => { renameSync(file, other); symlinkSync(other, file); },
+    (file, other) => { renameSync(path.dirname(file), other); symlinkSync(other, path.dirname(file)); },
+  ]) {
+    const linked = overflowSession(t, { headDate: LATER() });
+    linked.table("DT-BOARD-2");
+    swap(localPlanPaths(linked.worktree).decisionTable, path.join(linked.root, "elsewhere"));
+    refused(linked, "the table is a link to a file elsewhere");
+  }
 
   const missing = overflowSession(t, { headDate: LATER() });
   refused(missing, "there is no table");

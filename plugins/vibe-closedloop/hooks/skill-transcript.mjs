@@ -109,13 +109,16 @@ export function codexUserMessage(row) {
   return { content };
 }
 
-/** Main-chat text replies after a hook asked a question. Exclude assistant text, tool results and injected context. */
+/**
+ * Main-chat text replies after a hook asked a question. Exclude assistant text, tool results and injected context, and
+ * queued messages too: the caller sees no timestamp, and one typed before the question can be saved after it.
+ */
 export function* userReplies(file, position, chat, runtime) {
-  for (const { text } of userReplyRecords(file, position, chat, runtime)) yield text;
+  for (const { text } of userReplyRecords(file, position, chat, runtime, { queued: false })) yield text;
 }
 
 /** Verified user replies with their harness timestamps and stable references in the supplied transcript. */
-export function* userReplyRecords(file, position, chat, runtime, { interactiveOnly = false, question } = {}) {
+export function* userReplyRecords(file, position, chat, runtime, { interactiveOnly = false, question, queued = !question } = {}) {
   let asked = false;
   for (const { line, byteOffset } of transcriptRows(file, position)) {
     let row;
@@ -132,7 +135,7 @@ export function* userReplyRecords(file, position, chat, runtime, { interactiveOn
       }
     }
     // A queued message is saved after rows newer than it, so its place cannot show which question it answers.
-    const reply = question ? row : queuedHumanReply(row) ?? row;
+    const reply = (queued && queuedHumanReply(row)) || row;
     for (const text of verifiedReplyText(reply, chat, runtime)) {
       if (question && !asked) continue;
       if (question) asked = false;

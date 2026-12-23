@@ -316,6 +316,57 @@ test("concludes an origin/main merge staged by the no-grant fallback", (t) => {
   assert.equal(git(checkout, ["rev-list", "--parents", "-n", "1", "HEAD"], home).split(" ").length, 3);
 });
 
+/** A branch merging a main that changed `files`, staged and not committed, with `localFixes` on the session record. */
+function mergeOver(t, { branch, main, localFixes }) {
+  const { home, checkout } = setup(t);
+  const save = (files, message) => {
+    for (const [file, content] of Object.entries(files)) write(checkout, file, content);
+    git(checkout, ["add", "-A"], home);
+    git(checkout, ["commit", "-q", "-m", message], home);
+  };
+  save({ "tools/patched/a.ts": "one\n", "scripts/fix.sh": "one\n" }, "Start");
+  git(checkout, ["checkout", "-q", "-b", "fix/merge"], home);
+  save(branch, "Branch change");
+  git(checkout, ["checkout", "-q", "main"], home);
+  save(main, "Main change");
+  git(checkout, ["checkout", "-q", "fix/merge"], home);
+  writeRecord(checkout, home, { localFixes });
+  const merge = () => git(checkout, ["merge", "--no-commit", "--no-ff", "main"], home);
+  const commit = () => runNode(SCRIPT, ["--worktree", checkout, "--subject", "Merge main into fix/merge"], home);
+  return { home, checkout, merge, commit, committed: (file) => git(checkout, ["show", `HEAD:${file}`], home) };
+}
+
+test("a merge keeps main's change to a recorded local fix and leaves out only what the fix adds", (t) => {
+  const f = mergeOver(t, { branch: { "apps/api/new.ts": "new\n" }, main: { "tools/patched/a.ts": "main\n", "tools/patched/b.ts": "main\n", "scripts/fix.sh": "main\n" },
+    localFixes: [{ ticket: "ISS-1", paths: ["tools/patched", "scripts/fix.sh"] }] });
+  f.merge();
+  write(f.checkout, "scripts/fix.sh", "local fix\n");
+  write(f.checkout, "tools/patched/c.ts", "local fix\n");
+  const result = f.commit();
+  assert.equal(result.status, 0, JSON.stringify(result.json));
+  assert.deepEqual(["tools/patched/a.ts", "tools/patched/b.ts", "scripts/fix.sh"].map(f.committed), ["main", "main", "main"]);
+  assert.deepEqual(result.json.excluded, ["scripts/fix.sh", "tools/patched/c.ts"], "main's own changes are not reported as left out");
+  assert.equal(readFileSync(path.join(f.checkout, "scripts/fix.sh"), "utf8"), "local fix\n", "the fix stays on disk");
+});
+
+test("a merge conflict in a recorded local fix keeps the resolution", (t) => {
+  const f = mergeOver(t, { branch: { "scripts/fix.sh": "branch\n" }, main: { "scripts/fix.sh": "main\n" }, localFixes: [{ ticket: "ISS-1", paths: ["scripts/fix.sh"] }] });
+  assert.throws(f.merge);
+  write(f.checkout, "scripts/fix.sh", "branch and main\n");
+  const result = f.commit();
+  assert.equal(result.status, 0, JSON.stringify(result.json));
+  assert.equal(f.committed("scripts/fix.sh"), "branch and main", "neither side's change is dropped");
+});
+
+test("a recorded local fix moved to another name keeps its committed file", (t) => {
+  const { home, checkout } = setup(t);
+  writeRecord(checkout, home, { localFixes: [{ ticket: "ISS-1", paths: ["apps/app/page.tsx"] }] });
+  git(checkout, ["mv", "apps/app/page.tsx", "apps/app/moved.tsx"], home);
+  const result = runNode(SCRIPT, ["--worktree", checkout, "--subject", "ISS-7: Move the page"], home);
+  assert.deepEqual([result.json.files, result.json.excluded], [["apps/app/moved.tsx"], ["apps/app/page.tsx"]], JSON.stringify(result.json));
+  assert.equal(git(checkout, ["show", "HEAD:apps/app/page.tsx"], home), "one");
+});
+
 // A person's own untracked files (17 `.agents` skill files) once held a
 // session's commit for 1 h 37 min, because the script staged everything and
 // had no way to leave them out (2026-10-26).

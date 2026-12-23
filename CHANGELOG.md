@@ -18,6 +18,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.235 has 48 
 - An approval of a blocked action still counts after a restart gives the disk a new device number. A replaced session file, or an approval typed before the refusal, still does not count.
 - An approval typed while Claude Code was busy counts. Only a queued message marked as typed by a person is read. Messages from other sessions, task notices and automatic continuations never approve anything.
 - The merge check reads the session decision table and the pull request's base when the head's local checkout is at exactly that commit and the table is older than the commit. A sideways scroll finding the table accepts no longer needs a handoff gate pass. In every other case the gate pass is still required.
+- Committing a merge keeps main's change to a file recorded as a local fix. Before, the merge commit put back the branch's old version of that file. A recorded file moved to a new name keeps its committed copy.
 - `posthog-key.mjs` accepts a page whose `api_host` is a path on its own site and gives the default PostHog host. Another host is still refused.
 - A containerized build keeps an image name that already carries the run's own project, so a harness that retags its images by that name finds them.
 

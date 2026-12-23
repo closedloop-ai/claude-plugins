@@ -425,3 +425,12 @@ test("a queued message neither answers a question nor uses it up", (t) => {
   f.append(claude("yes, run it"));
   assert.deepEqual(replies(), ["yes, run it"]);
 });
+
+test("a reader that checks only a reply's place in the file does not count a queued message", (t) => {
+  const f = fixture(t, "claude");
+  const file = f.event.transcript_path;
+  const position = transcripts.transcriptPosition(file);
+  f.append(queued("typed before the question", CLAUDE, { timestamp: BEFORE }));
+  f.append(claude("typed after it"));
+  assert.deepEqual([...transcripts.userReplies(file, position, CLAUDE, "claude")], ["typed after it"]);
+});
