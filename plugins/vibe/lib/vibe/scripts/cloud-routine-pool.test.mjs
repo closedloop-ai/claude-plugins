@@ -64,10 +64,10 @@ async function fixture(t, size = 2) {
   return { home, remoteRoutines, refusals, launches, start, remote, pool, providerRun };
 }
 
-test("resolves the fleet default 8 and config.env and environment overrides", async (t) => {
+test("sets no routine limit by default and reads one from fleet config or the environment", async (t) => {
   const f = await fixture(t);
   const env = { HOME: f.home, FLEET_HOME: f.home };
-  assert.equal(environmentConfig.resolveClaudeRoutinePoolSize({ env }), 8);
+  assert.equal(environmentConfig.resolveClaudeRoutinePoolSize({ env }), Infinity);
   writeFileSync(path.join(f.home, "config.env"), "CLOUD_CLAUDE_ROUTINE_POOL_SIZE=2\n");
   assert.equal(environmentConfig.resolveClaudeRoutinePoolSize({ env }), 2);
   assert.equal(environmentConfig.resolveClaudeRoutinePoolSize({ env: { ...env, VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE: "1" } }), 1);
@@ -981,4 +981,107 @@ test("ISS-16226 criterion 42: recovery finds a launch in the provider's own answ
   assert.equal(recover(), "terminal");
   const receipt = JSON.parse(readFileSync(entry.receipt, "utf8"));
   assert.deepEqual([receipt.runId, receipt.sessionId], [second.id, second.id]);
+});
+
+/** Save a changed ledger, as an earlier vibe process would have left it. */
+const saveLedger = (f, change) => {
+  const ledger = routines.readLedger(f.home);
+  change(ledger);
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+};
+
+test("ISS-16226 AC-69 without a pool size every run open at once gets a routine, and later runs reuse them", async t => {
+  const f = await fixture(t, Infinity);
+  const open = [];
+  for (let n = 0; n < 9; n++) open.push(await f.start(`run-${n}`));
+  assert.equal(new Set(open.map(run => run.routineId)).size, 9);
+  // The provider ended these runs, and nothing on this machine marked them finished.
+  finishRun(f.providerRun(open[3]));
+  finishRun(f.providerRun(open[7]));
+  const reused = [await f.start("later-1"), await f.start("later-2")];
+  assert.deepEqual(reused.map(run => run.routineId), [open[3].routineId, open[7].routineId]);
+  assert.equal(f.remoteRoutines.size, 9);
+  assert.equal((await f.start("tenth")).routineId, "routine-10");
+});
+
+test("ISS-16226 AC-69 a slot that is not proved in use never causes a new routine", async t => {
+  const cases = {
+    unresolved: { change: (f, ledger) => reserve(f, ledger, 1, 1, { acknowledged: false }), status: "unresolved" },
+    unreadable: { change: (f, ledger) => reserve(f, ledger, 1, 1, { status: "started" }), status: "unresolved", fails: true },
+    cooling: { change: (_, ledger) => { ledger.pool[0].retryAfter = Date.now() + 60_000; }, status: "cooling-down" },
+    retired: { change: (_, ledger) => { const [row] = ledger.pool.splice(0); ledger.removal.push({ id: row.id, name: routineName(1), reason: "retired", slot: row }); }, status: "removal pending" },
+    lost: { change: (_, ledger) => { const [row] = ledger.pool.splice(0); ledger.intents.push({ token: "lost", name: routineName(1), slot: row, requestedAt: new Date().toISOString() }); }, status: "unresolved" },
+    crashed: { change: (_, ledger) => { ledger.launchClaims.push({ pid: 0, token: "dead", launching: true, slot: ledger.pool[0], acquiredAt: new Date().toISOString() }); }, status: "unresolved" },
+  };
+  for (const [name, { change, status, fails }] of Object.entries(cases)) {
+    const f = await fixture(t, 1);
+    const ledger = seededPool(f);
+    change(f, ledger);
+    writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+    const remote = (action, input) => {
+      if (fails && action === "list_runs") throw new Error("provider read failed");
+      return f.remote(action, input);
+    };
+    const uncapped = { remote, pool: { ...f.pool, size: Infinity }, report() {} };
+    await assert.rejects(f.start("held", uncapped), error => {
+      assert.deepEqual(error.slots?.map(slot => slot.status), [status], name);
+      assert.match(error.message, /Repeat the same request to check again.*CLOUD_CLAUDE_ROUTINE_POOL_SIZE/, name);
+      return true;
+    }, name);
+    assert.equal(f.remoteRoutines.size, 1, `${name} created no routine`);
+    // An explicit size still lets vibe add routines up to that number.
+    assert.equal((await f.start("sized", { ...uncapped, pool: { ...f.pool, size: 2 } })).slot, 2, name);
+  }
+});
+
+test("ISS-16226 AC-69 a slow provider can still prove many routines in use", async t => {
+  const f = await fixture(t, 6);
+  const ledger = seededPool(f);
+  for (let slot = 1; slot <= 6; slot++) {
+    reserve(f, ledger, slot, slot, { status: "started" });
+    f.remoteRoutines.get(`routine-${slot}`).runs[0].status = "running";
+  }
+  writeFileSync(routines.ledgerPath(f.home), JSON.stringify(ledger));
+  const { remote, reads } = timedReads(t, f, 24_000);
+  const run = await f.start("seventh", { remote, waitMs: 600_000, pool: { ...f.pool, size: Infinity }, report() {} });
+  assert.equal(run.slot, 7);
+  assert.equal(reads.length, 6);
+});
+
+test("ISS-16226 AC-69 a launch waits for a peer that is still checking the only routine", async t => {
+  const f = await fixture(t, Infinity);
+  const first = await f.start("first");
+  finishRun(f.providerRun(first));
+  saveLedger(f, ledger => ledger.launchClaims.push({ pid: process.pid, token: "peer", launching: false, slot: ledger.pool[0], acquiredAt: new Date().toISOString() }));
+  const waiting = f.start("waiting", { waitMs: 10_000 });
+  setTimeout(() => saveLedger(f, ledger => { ledger.launchClaims = ledger.launchClaims.filter(({ token }) => token !== "peer"); }), 250);
+  assert.equal((await waiting).routineId, first.routineId);
+  assert.equal(f.remoteRoutines.size, 1);
+});
+
+test("ISS-16226 AC-69 an abandoned routine is reused after its run ends, and only while no removal run holds it", async t => {
+  const f = await fixture(t, Infinity);
+  const abandoned = await f.start("abandoned");
+  await routines.markRun(f.home, abandoned.runId, "abandoned", 1000, abandoned.routineId);
+  const sweep = executor => routines.sweepRemovals({ home: f.home, pool: f.pool, environment, remote: f.remote,
+    account: () => identity.accountUuid, stderr: () => {}, executor });
+  let checked = false;
+  await sweep(async () => {
+    await assert.rejects(f.start("during", { report() {} }), error => {
+      assert.deepEqual(error.slots.map(slot => slot.status), ["removal pending"]);
+      return true;
+    });
+    let second = 0;
+    await sweep(() => { second += 1; });
+    assert.equal(second, 0, "a second sweep leaves the routine to the first removal run");
+    checked = true;
+    throw new Error("browser unavailable");
+  });
+  assert.equal(checked, true);
+  // Its run is still open, so the next one needs its own routine.
+  assert.equal((await f.start("beside")).routineId, "routine-2");
+  finishRun(f.providerRun(abandoned));
+  assert.equal((await f.start("after")).routineId, abandoned.routineId);
+  assert.equal(f.remoteRoutines.size, 2);
+  assert.equal(routines.pendingCount(routines.readLedger(f.home)), 0);
 });

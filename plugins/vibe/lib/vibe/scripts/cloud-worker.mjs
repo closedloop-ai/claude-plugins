@@ -2322,12 +2322,12 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, l
       // Only this loop knows when the next round starts. A wait that reaches the deadline has no next round.
       const retryAt = observed + waitMs < deadline ? new Date(observed + waitMs).toISOString() : null;
       const refusal = error.slots && retryAt
-        ? poolBusy(error.slots.map(slot => slot.status === NOT_CHECKED ? { ...slot, retryAt } : slot)) : error;
+        ? poolBusy(error.slots.map(slot => slot.status === NOT_CHECKED ? { ...slot, retryAt } : slot), error.capped) : error;
       const reason = redactedLine(redactSecrets(refusal.validationLaunchRefusal));
       const message = refusal.slots ? reason : reason.slice(0, 400);
       refusals.push({ time, message, ...(refusal.slots ? { slots: refusal.slots } : {}) });
       const code = error.code === "CLOUD_ROUTINE_POOL_BUSY" ? error.code : "CLOUD_VALIDATION_LAUNCH_LIMIT";
-      report(`${code} ${time}: ${message}${waitMs > 0 ? `; retrying in ${Math.ceil(waitMs / 1000)}s` : "; the launch deadline expired"}`);
+      report(`${code} ${time}: ${message}${waitMs > 0 ? `; retrying in ${Math.ceil(waitMs / 1000)}s` : "; the launch deadline expired. Repeat the same request after a running cloud run finishes"}`);
       await launchRefused?.();
       if (waitMs <= 0) throw error;
       await sleep(waitMs);
