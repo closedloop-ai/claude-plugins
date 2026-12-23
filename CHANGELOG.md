@@ -4,6 +4,42 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.236
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.236 has 4 fewer instruction words than v1.1.235. The count excludes the generated edition.
+
+#### Added
+
+- The app-binary guard refuses a command that starts a branch build of the provider's app on that app's default profile. It follows Electron run directly or through pnpm, npm, npx, yarn, bun, node, turbo and just, a package script that ends in such a launch, and `open` on an app bundle inside a checkout. The refusal says how to give the launch its own profile, and a person can override it like any other. A launch with its own profile, a build, packaging and the installed app pass. A command the guard cannot read passes. The provider describes its app in `guards.appProfile`; without that, the guard behaves as before.
+- `cloud-worker.mjs validate` prints one line when a Claude cloud run starts, with the slot, the run, the time and the time limit.
+
+#### Changed
+
+- When the cloud runner would refuse every lane of a request, `cloud-worker.mjs validate` takes no slot, exits 1 and names each lane and the refused word. To launch anyway, a person approves the `cloud lanes` check for that commit with `gate-override`, and the message gives the reply to use.
+- When the runner would refuse only some lanes, the others run. The refused ones are reported as not run, with the word, at launch and in the result.
+- The advice for a refused lane says what to change in its command. It names the managed runner only for the repository's own bootstrap command on the fallback runner.
+- The cloud runner accepts a comma in a literal argument. Shell control characters are still refused, and a request pinned to an older runner still has its comma lanes refused before launch.
+- A cloud slot passed over because another was free says which slot was free, instead of "provider check required".
+
+#### Fixed
+
+- One refused lane no longer ends the cloud runner and stops the good lanes after it, and its result gives the real reason instead of "killed or interrupted".
+- The test title rule blocks only the ticket prefixes the provider's tracker declares, so names such as `GPT-5.5` and `UTF-8` pass. With no tracker, a title that looks like it holds a ticket ID is a warning. The machine slot label reads the declared prefixes first too.
+
+### vibe-closedloop-provider v1.0.41
+
+#### Added
+
+- `guards.appProfile` describes the Desktop app: its folder, default profile, isolation switch, golden mode and the launchers that start it.
+
+#### Changed
+
+- The stale citation check does not read names such as `UTF-8` and `SHA-256` as citations.
+
+#### Fixed
+
+- `recordOperations` lists `create_branch_artifact`, so the environment worker's create action can bind the tool it was already granted.
+
 ### vibe v1.1.235
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.235 has 48 fewer instruction words than v1.1.234. The count excludes the generated edition.

@@ -9,7 +9,9 @@
 
 import path from "node:path";
 import { commandSegments } from "./command-segments.mjs";
-import { deny } from "./hook-dispatch.mjs";
+import { installedProviders } from "../lib/vibe/scripts/provider.mjs";
+import { defaultProfileLaunch } from "./default-profile-launch.mjs";
+import { deny, eventCwd } from "./hook-dispatch.mjs";
 
 const APP_EXECUTABLE = /(?:^|\/)[^/]+\.app\/Contents\/MacOS\/[^/]+$/;
 const VARIABLE = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/;
@@ -92,10 +94,14 @@ const RUNNERS = Object.assign(Object.create(null), {
 });
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
-/** Bash PreToolUse: refuse running an app bundle's executable. */
-export function appBinaryGuard(event) {
+/** Bash PreToolUse: refuse running an app bundle's executable, or a branch build on the app's default profile. */
+export function appBinaryGuard(event, { providers = installedProviders, ...options } = {}) {
   const command = event?.tool_input?.command;
-  if (typeof command !== "string" || !command.includes(".app") && !command.includes("$")) return null;
-  const problem = appBinaryProblem(command);
-  return problem ? deny(problem) : null;
+  if (typeof command !== "string") return null;
+  const problem = command.includes(".app") || command.includes("$") ? appBinaryProblem(command) : null;
+  if (problem) return deny(problem);
+  const found = defaultProfileLaunch(command, eventCwd(event), () => providers().flatMap(({ contract }) => contract.data?.guards?.appProfile ?? []), options);
+  if (!found) return null;
+  const { rule, fix } = found;
+  return deny(`this starts a branch build of ${rule.app} on the default profile (${rule.profile}), which the installed app uses. To give it a profile of its own, ${fix}, or run ${rule.run}.`);
 }

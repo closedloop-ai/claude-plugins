@@ -653,7 +653,7 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
         }
       }
       for (const pending of deferred.keys()) {
-        if (pending !== slot?.slot) skipped(pending, "provider check required");
+        if (pending !== slot?.slot) skipped(pending, `slot ${slot?.slot} is free`);
       }
       return await runOnRoutine(ledger, routine, input, slot);
     } catch (error) {
@@ -777,7 +777,7 @@ async function runOnRoutine(ledger, standing, options, slot) {
     });
   } catch (error) { error.launchUncertain = true; throw error; }
   if (unrecorded) { unrecorded.launchUncertain = true; throw unrecorded; }
-  return { routineId: standing.id, runId, sessionId };
+  return { routineId: standing.id, runId, sessionId, slot: slot?.slot };
 }
 
 /** Restore the nonce-proven launch to the same account ledger before a recovered report is imported. */

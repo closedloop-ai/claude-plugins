@@ -829,7 +829,7 @@
       "slugPattern": "^[A-Z]+-\\d+$",
       "issuePattern": "^(?:ISS|FEA)-\\d+$",
       "referencePattern": "\\b(?:ISS|PRD|PLN|FEA)-\\d+\\b",
-      "citationPattern": "\\b[A-Z]{2,5}-\\d+\\b",
+      "citationPattern": "\\b(?!(?:AES|GPT|ISO|MD|RFC|SHA|UTF)-)[A-Z]{2,5}-\\d+\\b",
       "slugSource": "(?:ISS|PRD|PLN|FEA)-\\d+",
       "criterionSource": "(?:ISS|PRD|FEA)-\\d+",
       "mentionPattern": "\\b(?:ISS|PRD|PLN|FEA|FEAT|PRO)-\\d+\\b",
@@ -902,7 +902,8 @@
         "create_document_version",
         "update_document",
         "upload_attachment",
-        "create_artifact_link"
+        "create_artifact_link",
+        "create_branch_artifact"
       ],
       "roleReads": {
         "vibe-requirements-worker": [
@@ -1127,6 +1128,39 @@
         "refusedFlags": [
           "--source-hash"
         ]
+      },
+      "appProfile": {
+        "app": "Closedloop",
+        "directory": "apps/desktop",
+        "package": "desktop",
+        "identity": {
+          "file": "electron-builder.yml",
+          "text": "productName: Closedloop"
+        },
+        "profile": "~/Library/Application Support/Closedloop",
+        "isolation": "--user-data-dir=",
+        "isolatedMode": {
+          "name": "CLOSEDLOOP_GOLDEN_MODE",
+          "values": [
+            "1",
+            "true",
+            "yes"
+          ]
+        },
+        "launchers": [
+          {
+            "script": "apps/desktop/scripts/dev-launch.mjs",
+            "passes": "--",
+            "unless": [
+              "--prepare-only"
+            ]
+          },
+          {
+            "script": "packages/control/src/control.ts",
+            "when": "\\bup desktop\\b.*--mode[= ]bridge\\b"
+          }
+        ],
+        "run": "`pnpm control up desktop`, which makes a throwaway profile"
       },
       "heavySlot": {
         "refusedScripts": [
