@@ -83,10 +83,11 @@ import { claudeRunState, dispatchReceiptName, RECEIPT_NAME, TERMINAL, validation
 import { CLOUD_CAPABILITIES_COMMAND, CLOUD_CAPABILITIES_LANE, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { renewableTool, renewToolProof, toolCheckout } from "./cloud-proof-renewal.mjs";
-import { boundProbeReceipt, cloudHostArgvAdvisories, cloudHostInstruction, cloudRepositoryProof, describeCloudLanes, executeCloudValidation, recordCloudRepository, recordRuntimeFromValidation, requireCloudRepository, syntaxOnlyLane, TOOL_REPO, toolProofLock, validationRuntimeAdmission, validTool, verifyCloudHostProtocol } from "./cloud-validation-environment.mjs";
+import { boundProbeReceipt, cloudHostArgvAdvisories, cloudHostInstruction, cloudRepositoryProof, describeCloudLanes, executeCloudValidation, localTime, recordCloudRepository, recordRuntimeFromValidation, requireCloudRepository, syntaxOnlyLane, TOOL_REPO, toolProofLock, validationRuntimeAdmission, validTool, verifyCloudHostProtocol } from "./cloud-validation-environment.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
 import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary, withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
+import { sessionGateOverride } from "../../handoff/scripts/gate-override.mjs";
 import { recordCloudBatchProofs } from "../../handoff/scripts/proof-receipts.mjs";
 import { resolveCloudE2ELane } from "./cloud-validation-e2e.mjs";
 import { githubRepository } from "./github-remote.mjs";
@@ -532,7 +533,7 @@ function cloudRoutineHolder(request, program = boundProgramDir()) {
  */
 export async function startClaude(request, brief, { remote = remoteTrigger, env = process.env, home = os.homedir(), label = request.ticket ?? null,
   account = currentClaudeIdentity, requestKey, beforeRun, afterRun, recordDispatch, pool, onRetry, inspection,
-  secondaryRepositories = [], holder = cloudRoutineHolder(request) } = {}) {
+  secondaryRepositories = [], holder = cloudRoutineHolder(request), announce = line => process.stderr.write(line + "\n") } = {}) {
   const environment = resolveClaudeEnvironment(request, { env });
   const sources = [requireRepository(request), ...secondaryRepositories].map(repository =>
     ({ git_repository: { url: `https://github.com/${repository}` } }));
@@ -547,7 +548,10 @@ export async function startClaude(request, brief, { remote = remoteTrigger, env 
     afterRun: recordDispatch ? (run) => recordDispatch(receipt(run)) : afterRun, pool, onRetry, inspection, holder,
     waitMs: request.maxWallMs ?? DEFAULT_WALL_MS, refusal: (error) => createRefusal(error, environment, remote, { home, identity: pool }),
   });
-  return receipt(started);
+  const saved = receipt(started);
+  announce(`Claude cloud run started: ${started.slot === undefined ? "standing routine" : `slot ${started.slot}`}, run ${saved.runId}, at ` +
+    `${localTime(saved.startedAt)}, time limit ${Math.round((request.maxWallMs ?? DEFAULT_WALL_MS) / 60_000)} min`);
+  return saved;
 }
 
 /** Launch the streaming Cloud CLI and preserve the thread once its turn starts. */
@@ -1027,7 +1031,7 @@ export async function abandonValidation(request, { confirm = false, home = os.ho
   validateValidationRequest(request);
   const options = { confirm, home, remote, executor, stderr };
   const batch = prePrMembers(request);
-  const members = batch ?? splitValidationMembers(request);
+  const members = batch ?? validationMembers(request);
   if (members) {
     const attempts = [];
     let unheld;
@@ -1078,7 +1082,7 @@ export async function stopValidation(request, { sessionId, home = os.homedir(), 
   let attempt, env, ledger;
   try {
     validateValidationRequest(request);
-    const members = splitValidationMembers(request);
+    const members = validationMembers(request);
     if (members) {
       const attempts = await Promise.all(members.map(member => stopValidation(member, { sessionId, home, remote, currentAccount })));
       return { status: "readback", attempts };
@@ -1975,6 +1979,77 @@ function splitValidationMembers(request, create = false) {
   }));
 }
 
+const unrunLane = ({ name, command }, reason) => ({ name, command, passed: false, exitCode: null, notRun: reason, firstError: reason });
+
+const refusedLanesFile = request => validationReceiptPath(request, sha256(JSON.stringify(request))) + ".refused";
+
+/**
+ * The lanes the runner refuses, as decided when this request was first launched. The file stays, so a resume, a stop
+ * or an abandon finds the run of the accepted lanes even when its own launch saved nothing.
+ */
+function savedRefusals(request) {
+  const file = refusedLanesFile(request);
+  return existsSync(file) ? regularJson(file) : null;
+}
+
+const withoutRefusedLanes = (request, refused) => {
+  const names = new Set(refused.map(({ name }) => name));
+  return { ...request, lanes: request.lanes.filter(({ name }) => !names.has(name)) };
+};
+
+/** The requests that hold this request's own receipts, or null when it holds them itself. */
+function validationMembers(request) {
+  const split = splitValidationMembers(request);
+  if (split) return split.flatMap(member => validationMembers(member) ?? [member]);
+  const saved = savedRefusals(request);
+  if (!saved || saved.approved) return null;
+  const member = withoutRefusedLanes(request, saved.lanes);
+  return validationMembers(member) ?? [member];
+}
+
+/** Run the lanes the runner accepts and report each refused one as not run, in the requested order. */
+async function runWithoutRefusedLanes(request, refused, options) {
+  const result = await validateCommit(withoutRefusedLanes(request, refused), options);
+  const rows = new Map([...(result.lanes ?? []), ...refused.map(lane => unrunLane(lane, lane.reason))].map(lane => [lane.name, lane]));
+  const requested = request.lanes.map(({ name }) => name);
+  return { ...result, passed: false,
+    lanes: [...(result.lanes ?? []).filter(({ name }) => !requested.includes(name)), ...requested.flatMap(name => rows.get(name) ?? [])],
+    warnings: [...(result.warnings ?? []), ...refused.map(({ reason, fix }) => `CLOUD_HOST_ARGV: ${reason}. ${fix}.`)] };
+}
+
+/**
+ * Decide a launch whose runner refuses some lanes. With every lane refused nothing starts, unless the operator's
+ * recorded reply sends them as written. Returns the request's result, or null to launch it unchanged.
+ */
+async function settleRefusedLanes(request, advisories, options, report) {
+  const save = refusals => writeAtomic(refusedLanesFile(request), refusals);
+  const requested = new Set((request.lanes ?? []).map(({ name }) => name));
+  const refused = advisories.filter(({ lane }) => requested.has(lane.name) && !lane.prerequisite)
+    .map(({ lane: { name, command }, found, suggest }) => ({ name, command, reason: found, fix: suggest }));
+  if (!refused.length) return null;
+  if (refused.every(({ name }) => options.approvedLanes?.includes(name))) {
+    save({ approved: true, lanes: refused });
+    return null;
+  }
+  const names = refused.map(({ name }) => name).join(", ");
+  if (refused.length < requested.size) {
+    report(`Not run: ${names}. The runner refuses ${refused.length === 1 ? "this lane" : "these lanes"}; the other ${requested.size - refused.length} will run.`);
+    save({ lanes: refused });
+    return runWithoutRefusedLanes(request, refused, options);
+  }
+  const approval = `Approve cloud lanes ${request.commit} [${names}]:`;
+  if (sessionGateOverride(request.worktree, undefined, "cloud lanes", { prefix: approval, ...(options.verifyReply ? { verifyReply: options.verifyReply } : {}) })) {
+    report(`The operator approved launching ${names} as written.`);
+    save({ approved: true, lanes: refused });
+    return null;
+  }
+  const firstError = `No cloud run started: the runner refuses every lane. ${refused.map(({ reason, fix }) => `${reason}. ${fix}`).join(". ")}. ` +
+    `To launch anyway, only on the operator's word, record their reply "${approval} <reason>" with vibe-sessions.mjs gate-override --worktree <wt> --ticket <ticket> --check "cloud lanes" --quote <reply>.`;
+  report(firstError);
+  return { provider: request.provider, commit: request.commit, branch: request.branch, repository: verifyRepository(request.worktree, request.repository),
+    code: "CLOUD_HOST_ARGV", hostSha: null, passed: false, firstError, lanes: refused.map(lane => unrunLane(lane, lane.reason)) };
+}
+
 /** Legacy hosts and large mutation requests retain each member's exact evidence and retry state. */
 async function runSplitValidation(request, options) {
   const members = splitValidationMembers(request, true);
@@ -1991,8 +2066,7 @@ async function runSplitValidation(request, options) {
       } catch (error) {
         if (options.signal?.aborted) throw error;
         const firstError = redactedLine(error.message);
-        const stopped = member.lanes.map(({ name, command }) =>
-          ({ name, command, passed: false, exitCode: null, notRun: firstError, firstError }));
+        const stopped = member.lanes.map(lane => unrunLane(lane, firstError));
         let attempt;
         try {
           const current = validationAttempt(member, validationLanes(withRepository(member)).lanes,
@@ -2063,7 +2137,7 @@ export function followupValidation(request, sessionId, message, { home = os.home
   const pin = state.environmentPin;
   const accountProblem = checkOrganizationPin(env, pin, pin?.organizationUuid ? currentAccount({ home }) : null);
   if (accountProblem) throw accountProblem;
-  const candidates = splitValidationMembers(request) ?? [request];
+  const candidates = validationMembers(request) ?? [request];
   const match = candidates.map(member => validationAttempt(member, validationLanes(withRepository(member)).lanes, state, env, undefined, sessionId))
     .find(attempt => attempt.receipt?.sessionId === sessionId);
   const { key, receipt } = match ?? {};
@@ -2415,8 +2489,9 @@ async function launchCodexValidation(subject, digest, { launchCodex, save, sleep
 }
 
 /** The synchronous transport uses a single exact-request receipt for all startup attempts. */
-async function validateCodexCommit(request, { launchCodex = startCodex, rerun = false, sleep = delay, now = Date.now,
-  launchNotice = line => process.stderr.write(`${line}\n`) } = {}) {
+async function validateCodexCommit(request, options = {}) {
+  const { launchCodex = startCodex, rerun = false, sleep = delay, now = Date.now,
+    launchNotice = line => process.stderr.write(`${line}\n`) } = options;
   request = validateValidationRequest(request);
   const repository = verifyRepository(request.worktree, request.repository);
   const tree = git(request.worktree, ["rev-parse", `${request.commit}^{tree}`]);
@@ -2427,6 +2502,8 @@ async function validateCodexCommit(request, { launchCodex = startCodex, rerun = 
   const laneKeys = lanes.map(({ command }) => validationCommandKey(command));
   const identities = { requestDigest: digest, commit: request.commit, tree, laneKeys, environmentId: codexEnvironment(request) };
   const save = (receipt) => writeAtomic(file, { ...receipt, ...identities });
+  const saved = savedRefusals(request);
+  if (saved && !saved.approved) return runWithoutRefusedLanes(request, saved.lanes, options);
   return withValidationReportLock(file, async () => {
     let receipt = existsSync(file) ? regularJson(file) : null;
     if (receipt && (receipt.requestDigest !== digest || receipt.provider !== "codex" || receipt.tree !== tree))
@@ -2434,6 +2511,12 @@ async function validateCodexCommit(request, { launchCodex = startCodex, rerun = 
     const retryableStartup = receipt && !receipt.validationReport && canRetryCodexStartup(receipt, subject, digest);
     if (rerun && !retryableStartup && !codexReadOnly(receipt)) throw new Error("Codex cloud validation does not automatically retry a finished request");
     if (receipt?.validationReport) return receipt.validationReport;
+    if (!receipt && !saved && usesPortableHost(subject, lanes, null)) {
+      const { refusesCommas } = verifyPortableHost(subject, lanes, portableToolSources(subject, lanes).host,
+        (tool, inspect) => inspectPinnedTool(request.worktree, tool, inspect));
+      const settled = await settleRefusedLanes(request, cloudHostArgvAdvisories(lanes, { commas: !refusesCommas }), options, launchNotice);
+      if (settled) return settled;
+    }
     if (!receipt || retryableStartup) {
       receipt = await launchCodexValidation(subject, digest, { launchCodex, save, sleep, now, launchNotice });
     }
@@ -2479,7 +2562,14 @@ async function validateCommitResult(request, options) {
     proofCheckout = (tool) => toolCheckout(home, tool, git, COMMAND_MS), validateProbe = validateCommit,
     launchNotice = (line) => process.stderr.write(line + "\n") } = options;
   validateValidationRequest(request);
-  if (splitValidationMembers(request)) return runSplitValidation(request, options);
+  const saved = savedRefusals(request);
+  const runSplit = () => {
+    const approval = savedRefusals(request);
+    return runSplitValidation(request, approval?.approved ? { ...options, approvedLanes: approval.lanes.map(({ name }) => name) } : options);
+  };
+  if (splitValidationMembers(request)) return runSplit();
+  if (saved && !saved.approved) return runWithoutRefusedLanes(request, saved.lanes, options);
+  let approvedRefusals = saved?.lanes ?? [];
   const verified = { ...request, repository: verifyRepository(request.worktree, request.repository) };
   const { lanes } = validationLanes(verified);
   const env = resolveClaudeEnvironment(verified);
@@ -2564,7 +2654,7 @@ async function validateCommitResult(request, options) {
     return portableRevisions;
   };
   const preflightArgv = (host, portableHost) => {
-    if (!host && !portableHost) return;
+    if (!host && !portableHost) return [];
     const runnerFiles = host?.modules ?? portableHost?.files ?? [];
     if (!runnerFiles.includes("cloud-database-integration.mjs")) {
       for (const lane of lanes.filter(lane => lane.databaseSetup)) {
@@ -2573,11 +2663,13 @@ async function validateCommitResult(request, options) {
         warnings.push(`${warning.code}: the pinned runner cannot apply databaseSetup for lane ${lane.name}.`);
       }
     }
-    for (const advisory of cloudHostArgvAdvisories(lanes, { managed: Boolean(host), bootstrap: host?.bootstrap })) {
+    const argvAdvisories = cloudHostArgvAdvisories(lanes, { managed: Boolean(host), bootstrap: host?.bootstrap, commas: !(host ?? portableHost).refusesCommas });
+    for (const advisory of argvAdvisories) {
       if (advised.has(`${advisory.code}\0${advisory.found}`)) continue;
       advise(advisory);
       warnings.push(`${advisory.code}: ${advisory.found}. ${advisory.suggest}.`);
     }
+    return argvAdvisories;
   };
   const budget = request.maxWallMs ?? DEFAULT_WALL_MS;
   const secondaryProof = (repository, tool) => {
@@ -2612,10 +2704,12 @@ async function validateCommitResult(request, options) {
     const host = admission();
     const revisions = verifyPortable(host);
     const runner = host ?? revisions.portableHost;
-    preflightArgv(host, revisions.portableHost);
+    const settled = saved ? null : await settleRefusedLanes(request, preflightArgv(host, revisions.portableHost), options, report);
+    if (settled) return settled;
+    approvedRefusals = savedRefusals(request)?.lanes ?? [];
     if (runner?.batch === false && lanes.length > 1) {
       report(`${HOST_BATCH_UNAVAILABLE}: runtimeTool ${host?.tool.commit ?? runner.commit} lacks HOST_BATCH_PROTOCOL = 1. Running one requested lane per session.`);
-      return runSplitValidation(request, options);
+      return runSplit();
     }
     validationBrief(routed, host, null, digest, undefined, revisions); // Before the hold and proof push.
   }
@@ -2681,7 +2775,7 @@ async function validateCommitResult(request, options) {
       const started = await retryValidationLaunch(async inspection => {
         await sweepRemovals({ home, remote, worktree: request.worktree, executor, account: currentAccount,
           pool, environment: env, holder, ...(stderr ? { stderr } : {}) });
-        return startClaude({ ...subject, connectorAllowlist: [] }, brief, { remote: launchRemote, home, secondaryRepositories: [...secondary.keys()],
+        return startClaude({ ...subject, connectorAllowlist: [] }, brief, { announce: report, remote: launchRemote, home, secondaryRepositories: [...secondary.keys()],
           account: currentAccount, pool, holder, inspection, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport,...hostIdentity,...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {})}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
       },
       { launchRefused, signal, sleep, now, timeoutMs: Math.max(0, budget - proofRenewalMs), launchDeadline, report });
@@ -2781,7 +2875,12 @@ async function validateCommitResult(request, options) {
     endedDetail: (receipt) => receipt.status === "overdue" ? `${endedDetail(receipt)} at the poll wall budget. To resume, ${resume}.` : endedDetail(receipt),
     artifactReader,
   });
-  return result.then(parsed => !collect && refreshed && parsed.retryLanes === undefined && (parsed.missingPublication || parsed.retryIncomplete)
+  // A runner that predates per-lane refusals stops at the refused lane and calls it interrupted.
+  const withRefusals = parsed => approvedRefusals.length && parsed.lanes ? { ...parsed, lanes: parsed.lanes.map(lane => {
+    const named = lane.notRun === INTERRUPTED_LANE && approvedRefusals.find(({ name }) => name === lane.name);
+    return named ? { ...lane, ...unrunLane(lane, named.reason) } : lane;
+  }) } : parsed;
+  return result.then(withRefusals).then(parsed => !collect && refreshed && parsed.retryLanes === undefined && (parsed.missingPublication || parsed.retryIncomplete)
     ? validateCommit(request, { ...options, rerun: false }) : parsed, error => {
     // Older receipts could record completion but drop the missing-publication flag. Read that log once to
     // establish absence, then continue to the replacement through the same admission path.

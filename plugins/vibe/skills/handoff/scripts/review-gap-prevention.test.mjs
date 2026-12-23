@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
-import { bindProviderInProcess } from "../../vibe/scripts/test-fixtures.mjs";
+import { bindProviderInProcess, makeHome, PROVIDER_BINDING } from "../../vibe/scripts/test-fixtures.mjs";
 import { run } from "./diff-rules-test-fixture.mjs";
 import { runDiffRules } from "./diff-rules.mjs";
 import { exactReplacedMoves } from "./diff-rules-repo.mjs";
@@ -27,6 +27,19 @@ import { checkStoryStateCoverage } from "./story-coverage-rules.mjs";
 bindProviderInProcess(after);
 
 const baseCommit = "b".repeat(40);
+
+/** The shipped provider with another tracker's ticket slugs. */
+function trackerWith(t, slugSource) {
+  const { root, cleanup } = makeHome("vibe-tracker-");
+  t.after(cleanup);
+  const provider = path.join(root, "provider");
+  cpSync(PROVIDER_BINDING.root, provider, { recursive: true });
+  const file = path.join(provider, "provider.json");
+  const contract = JSON.parse(readFileSync(file, "utf8"));
+  contract.data.tickets.slugSource = slugSource;
+  writeFileSync(file, JSON.stringify(contract));
+  return { ...PROVIDER_BINDING, root: provider };
+}
 
 function changed(file, before, after) {
   const lines = (source) => (source ?? "").split("\n").map((text, offset) => ({ text, line: offset + 1 }));
@@ -245,6 +258,7 @@ test("the diff rejects added and retitled ticket names without rechecking existi
   const original = 'test(\n  "SHIP-18 registers the parcel",\n  () => {}\n);\n';
   const retitle = original.replace("registers", "registers again for");
   const result = run(t, {
+    binding: trackerWith(t, "SHIP-\\d+"),
     base: { [file]: existing + original },
     head: {
       [file]: existing.replace('"sent"', '"returned"') + retitle,
@@ -253,6 +267,21 @@ test("the diff rejects added and retitled ticket names without rechecking existi
   });
   const findings = result.blocking.filter(({ rule }) => rule === "test-title-ticket-id");
   assert.deepEqual(findings.map(({ file, line }) => [file, line]).sort(), [[file, 4], [added, 1]]);
+});
+
+test("only a ticket prefix the tracker declares blocks a test title, and with none declared it warns", (t) => {
+  const file = "test/models.test.mjs";
+  const named = (title) => ({ head: { [file]: `test("${title}", () => {});\n` } });
+  const titles = (result) => result.blocking.filter(({ rule }) => rule === "test-title-ticket-id");
+  for (const title of ["GPT-5.5 answers in UTF-8", "hashes with SHA-256", "reads ISO-8601 dates"]) {
+    const result = run(t, named(title));
+    assert.deepEqual(titles(result), [], title);
+    assert.equal(result.warnings, undefined, title);
+  }
+  for (const title of ["ISS-16226 opens the shelf", "opens the shelf (PRD-12)"]) assert.equal(titles(run(t, named(title))).length, 1, title);
+  const unbound = run(t, { ...named("SHIP-20 opens the shelf"), binding: null });
+  assert.deepEqual(titles(unbound), []);
+  assert.match(unbound.warnings?.find((entry) => entry.file === file)?.message ?? "", /line 1: .*may contain a ticket ID/);
 });
 
 test("orphan detection finds literals in callers that never name the type", (t) => {

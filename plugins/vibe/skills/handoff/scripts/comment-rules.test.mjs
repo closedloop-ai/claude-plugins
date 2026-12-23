@@ -113,6 +113,13 @@ test("a guarded constant needs every use guarded and the diff to touch it", () =
   assert.deepEqual(collect((add) => checkGuardedConstants(touched(other, [4]), repo(other), add)), []);
 });
 
+test("replacing a name such as UTF-8 or SHA-256 in a comment is not a stale citation", () => {
+  const swapped = files([`diff --git a/${LEAD} b/${LEAD}`, `--- a/${LEAD}`, `+++ b/${LEAD}`, "@@ -4 +4 @@",
+    "- * Reads UTF-8 text and a SHA-256 digest.", "+ * Reads UTF-16 text (ISS-13897).", ""].join("\n"));
+  const head = () => "// Reads UTF-8 text and a SHA-256 digest.\nconst lead = 1;\n";
+  assert.deepEqual(collect((add) => checkStaleCitations(swapped, { head, rules: RULES }, add)), []);
+});
+
 test("citation and removed-name candidates find the PR #9732 DI-13 lines and leftover names", () => {
   const leadDiff = files([
     `diff --git a/${LEAD} b/${LEAD}`, `--- a/${LEAD}`, `+++ b/${LEAD}`, "@@ -4 +4 @@",

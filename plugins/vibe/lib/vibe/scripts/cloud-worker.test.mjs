@@ -22,6 +22,9 @@ import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER } from './cloud-pre-pr-bat
 import { codexScratchCommand, selectCodexCheckoutScratch, portableHostInstruction, verifyPortableHost } from './cloud-outcome-instruction.mjs';
 import { verifyCloudHostProtocol } from './cloud-validation-environment.mjs';
 import { privateStreamEvidence } from './cloud-validation-report.mjs';
+import { fixtureGateOverride } from '../../handoff/scripts/gate-override-test-fixture.mjs';
+import { recordedOperatorReply } from '../../handoff/scripts/operator-reply.mjs';
+import { INTERRUPTED_LANE } from './cloud-host-lifecycle.mjs';
 import { readProofReceipt } from '../../handoff/scripts/proof-receipts.mjs';
 import { toolingRoot } from './cloud-validation-recipes.mjs';
 import { hostPhaseLanes, runCloudHostPlan, TOOL_REPO, writeHostLaneFiles } from './cloud-validation-host.mjs';
@@ -1950,7 +1953,8 @@ test('AC-1 and AC-5 (ISS-13998): a validate run adds no routine and the routine 
   const ledger = readLedger(home);
   assert.deepEqual(ledger.removal, []);
   assert.deepEqual(ledger.removed.map((entry) => entry.id), ['trig_old']);
-  assert.deepEqual(lines, [], 'nothing is printed when every recorded routine is removed');
+  assert.equal(lines.length, 1, 'the run start is the only line when every recorded routine is removed');
+  assert.match(lines[0], /^Claude cloud run started: standing routine, run cse_1, at \w{3} \d+, \d{4}, [\d:]+.[AP]M \S+, time limit \d+ min$/);
 });
 
 test('AC-3 (ISS-13998): the intent is on record before create is sent, survives a lost create, and a create without one is refused', async (t) => {
@@ -2731,8 +2735,8 @@ test('two executed routine calls are refused as an unexpected action', (t) => {
 /** Capture the timeout and serialized tool input at the validation transport boundary. */
 async function validationUpdate(t, { compact = false, maxWallMs } = {}) {
   const worktree = checkout(t);
-  const request = { ...validationRequest(worktree), maxWallMs, install: 'npm ci',
-    lanes: [{ name: 'node', command: compact ? 'node --check fixture.mjs' : `node --test fixtures/${'界'.repeat(300)}.test.mjs` }],
+  const request = { ...validationRequest(worktree), maxWallMs, install: compact ? 'npm ci' : `npm ci --prefix fixtures/${'界'.repeat(300)}`,
+    lanes: [{ name: 'node', command: 'node --check fixture.mjs' }],
     ...(compact ? { resultArtifact: { branch: 'test-result', path: 'results.json' } } : {}) };
   const stopAtUpdate = new Error('routine update captured');
   const service = routineService();
@@ -3107,4 +3111,120 @@ test('a declared direct measurement routes against the actual batch or lane budg
   const instructions = readFileSync(new URL('../../../skills/fleet-orchestrator/SKILL.md', import.meta.url), 'utf8');
   assert.match(instructions, /database costs in a heavy slot on a disposable production-scale database/);
   assert.match(instructions, /Keep the workload manifest and cost receipt/);
+});
+
+const REFUSED_WORD = 'node --test shelf~draft.test.mjs';
+
+test('a validate whose every lane is refused starts nothing and names each word and the way to launch anyway', async (t) => {
+  const worktree = checkout(t);
+  const request = { ...validationRequest(worktree), lanes: [{ name: 'shelf', command: REFUSED_WORD }, { name: 'drawer', command: 'pnpm test "a (b)"' }] };
+  const lines = [];
+  const result = await validateCommit(request, { home: homeOf(worktree), executor: NO_EXECUTOR, stderr: line => lines.push(line),
+    remote: action => assert.fail(`a refused launch must not reach the provider (${action})`) });
+  assert.equal(result.passed, false);
+  assert.deepEqual(result.lanes.map(({ name, exitCode }) => [name, exitCode]), [['shelf', null], ['drawer', null]]);
+  assert.match(result.lanes[0].notRun, /lane shelf rejected word "shelf~draft\.test\.mjs"/);
+  assert.match(result.lanes[1].notRun, /lane drawer rejected word "a \(b\)"/);
+  for (const lane of result.lanes) assert.doesNotMatch(lane.notRun, /killed|interrupted/);
+  assert.match(result.firstError, /No cloud run started.*plain text.*Approve cloud lanes [a-f0-9]{40} \[shelf, drawer\]: <reason>.*gate-override/s);
+  assert.doesNotMatch(result.firstError + lines.join('\n'), /managed runner/);
+  assert.deepEqual(readLedger(homeOf(worktree)).runs, []);
+});
+
+test('the validate command exits 1 for Codex too when every lane is refused', async (t) => {
+  const { request } = codexValidation(t);
+  const refused = { ...request, lanes: [{ name: 'shelf', command: REFUSED_WORD }] };
+  const file = path.join(path.dirname(request.worktree), 'refused-request.json');
+  writeFileSync(file, JSON.stringify(refused));
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL('./cloud-worker.mjs', import.meta.url)), 'validate', '--request', file],
+    { encoding: 'utf8', env: { ...process.env, HOME: path.join(path.dirname(request.worktree), 'home') }, timeout: 30_000 });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stdout, /lane shelf rejected word/);
+});
+
+test("the operator's recorded reply launches refused lanes as written, and an older runner's stop keeps the real reason", async (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  git(worktree, ['commit', '--quiet', '--allow-empty', '-m', 'shelf'], home);
+  const request = { ...validationRequest(worktree), commit: git(worktree, ['rev-parse', 'HEAD'], home), lanes: [{ name: 'shelf', command: REFUSED_WORD }] };
+  fixtureGateOverride(t, worktree, 'cloud lanes', 'the pinned runner takes it', { home, prefix: `Approve cloud lanes ${request.commit} [shelf]:` });
+  const { calls, remote } = fakeRemote(outcomeLine(encodeOutcomes({ key: sha256(JSON.stringify(request)), commit: request.commit,
+    repository: request.repository, host: 'vm', directory: '/tmp/vibe-lane-results-a1b2c3', lanes: [{ exitCode: null, diagnosis: INTERRUPTED_LANE,
+      privateStreams: { stdout: { sha256: sha256(''), bytes: 0 }, stderr: { sha256: sha256(''), bytes: 0 } } }] })));
+  const options = { home, remote, executor: NO_EXECUTOR, stderr() {}, sleep: async () => {},
+    verifyReply: (program, text, notBefore, scope) => recordedOperatorReply(program, text, notBefore, { ...scope, home }) };
+  const result = await validateCommit(request, options);
+  assert.equal(calls.filter(({ action }) => action === 'run').length, 1);
+  assert.equal(result.passed, false);
+  assert.match(result.lanes[0].notRun, /lane shelf rejected word/);
+});
+
+test('a partly refused validate runs the accepted lanes on an older runner and resumes the same split', async (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  const tool = { commit: 'ca0ba503'.padEnd(40, '0'), ref: 'refs/heads/tooling' };
+  const request = { ...validationRequest(worktree), runtimeTool: tool,
+    lanes: [{ name: 'comma', command: 'node --test shelf.test.mjs --only=a,b' }, LANES[0], { name: 'shelf', command: REFUSED_WORD }] };
+  const older = readFileSync(new URL('./cloud-validation-host.mjs', import.meta.url), 'utf8').replace('export const HOST_COMMA_ARGV_PROTOCOL = 1;\n', '');
+  const toolInspector = (_worktree, _tool, inspect) => inspect(file => file.endsWith('/cloud-validation-host.mjs') ? older
+    : readFileSync(new URL(path.basename(file), import.meta.url), 'utf8'));
+  const member = { ...request, lanes: [request.lanes[1]] };
+  const { calls, remote } = fakeRemote(machineTestReport(member, [0]));
+  const lines = [];
+  const options = { home, remote, toolInspector, executor: NO_EXECUTOR, stderr: line => lines.push(line), sleep: async () => {} };
+  const result = await validateCommit(request, options);
+  const brief = calls.find(({ action }) => action === 'update').payload.body.job_config.ccr.events[0].data.message.content;
+  assert.deepEqual(readHostPlan(brief).lanes.map(({ name }) => name), ['node']);
+  assert.deepEqual(result.lanes.map(({ name, passed, exitCode }) => [name, passed, exitCode]), [['comma', false, null], ['node', true, 0], ['shelf', false, null]]);
+  assert.match(result.lanes[0].notRun, /rejected word "--only=a,b": the pinned runner does not accept a comma/);
+  assert.match(result.lanes[2].notRun, /rejected word "shelf~draft\.test\.mjs"/);
+  assert.equal(result.passed, false);
+  assert.equal(result.sessionId, 'session_v');
+  assert.ok(lines.some(line => /^Not run: comma, shelf\. .* the other 1 will run/.test(line)), lines.join('\n'));
+  assert.equal(lines.filter(line => /^Claude cloud run started: standing routine, run run_v, at \w{3} \d+, \d{4}, [\d:]+.[AP]M \S+, time limit \d+ min$/.test(line)).length, 1, lines.join('\n'));
+  const again = await validateCommit(request, options);
+  assert.deepEqual(again.lanes.map(({ name, exitCode }) => [name, exitCode]), result.lanes.map(({ name, exitCode }) => [name, exitCode]));
+  assert.equal(calls.filter(({ action }) => action === 'run').length, 1, 'a resume reads the same run');
+  const stopped = await stopValidation(request, { home, remote, currentAccount: () => ({}) });
+  assert.equal(stopped.attempts[0].runId, 'run_v', 'a stop finds the run of the accepted lanes');
+});
+
+test('an approval for several lanes covers each one when an older runner takes one lane per run', async (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  git(worktree, ['commit', '--quiet', '--allow-empty', '-m', 'shelf'], home);
+  const request = { ...validationRequest(worktree), commit: git(worktree, ['rev-parse', 'HEAD'], home), runtimeTool: { commit: 'ca0ba503'.padEnd(40, '0'), ref: 'refs/heads/tooling' },
+    lanes: [{ name: 'shelf', command: REFUSED_WORD }, { name: 'drawer', command: 'node --test drawer~draft.test.mjs' }] };
+  fixtureGateOverride(t, worktree, 'cloud lanes', 'the pinned runner takes them', { home, prefix: `Approve cloud lanes ${request.commit} [shelf, drawer]:` });
+  const oneLane = readFileSync(new URL('./cloud-validation-host.mjs', import.meta.url), 'utf8').replace('export const HOST_BATCH_PROTOCOL = 1;\n', '');
+  const stream = { sha256: sha256(''), bytes: 0 };
+  const reports = request.lanes.map(lane => outcomeLine(encodeOutcomes({ key: sha256(JSON.stringify({ ...request, lanes: [lane] })), commit: request.commit,
+    repository: request.repository, host: 'vm', directory: '/tmp/vibe-lane-results-a1b2c3', lanes: [{ exitCode: 0, privateStreams: { stdout: stream, stderr: stream } }] })));
+  let runs = 0;
+  const remote = (action, payload) => {
+    if (action === 'run') return { run_id: `run_${++runs}`, session_id: `session_${runs}` };
+    if (action === 'list_runs') return { data: [{ id: `run_${runs}`, status: 'active', worker_status: 'idle', session_id: `session_${runs}` }] };
+    return fakeRemote(reports[runs - 1]).remote(action, payload);
+  };
+  const lines = [];
+  const result = await validateCommit(request, { home, remote, executor: NO_EXECUTOR, stderr: line => lines.push(line), sleep: async () => {},
+    toolInspector: (_worktree, _tool, inspect) => inspect(file => file.endsWith('/cloud-validation-host.mjs') ? oneLane : readFileSync(new URL(path.basename(file), import.meta.url), 'utf8')),
+    verifyReply: (program, text, notBefore, scope) => recordedOperatorReply(program, text, notBefore, { ...scope, home }) });
+  assert.equal(runs, 2, lines.join('\n'));
+  assert.deepEqual(result.lanes.map(({ name, exitCode }) => [name, exitCode]), [['shelf', 0], ['drawer', 0]]);
+});
+
+test('a partly refused request whose launch reply is lost can still be abandoned', async (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  const request = { ...validationRequest(worktree), maxWallMs: 60_000, lanes: [LANES[0], { name: 'shelf', command: REFUSED_WORD }] };
+  const fake = fakeRemote('no report');
+  const remote = (action, payload) => {
+    if (action === 'run') throw new Error('RemoteTrigger run timed out');
+    return action === 'list_runs' ? { data: [] } : fake.remote(action, payload);
+  };
+  let clock = Date.now();
+  const options = { home, remote, executor: NO_EXECUTOR, stderr() {} };
+  await assert.rejects(validateCommit(request, { ...options, sleep: async ms => { clock += ms ?? 1000; }, now: () => clock }));
+  await assert.doesNotReject(abandonValidation(request, options));
 });

@@ -1462,10 +1462,35 @@ test("host argv diagnostics identify the rejected word and rule without running 
       return PASS;
     } });
   assert.throws(() => report(lane), /setup:repo-bootstrap rejected word "\.\/scripts\/bootstrap.sh": entry point must be on the runner's allowlist/);
-  assert.throws(() => report({ name: "unit", command: "node --test \"unit.test.mjs" }), /unit rejected word "unit.test.mjs": literal argv requires closing quotes/);
-  assert.throws(() => report({ name: "unit", command: "node --test remapped;path" }), /unit rejected word "remapped;path": only literal workspace arguments/);
+  assert.match(report({ name: "unit", command: "node --test \"unit.test.mjs" })[0].notRun, /unit rejected word "unit.test.mjs": literal argv requires closing quotes/);
+  assert.match(report({ name: "unit", command: "node --test remapped;path" })[0].notRun, /unit rejected word "remapped;path": only literal workspace arguments/);
   const contract = { data: { recipes: { bootstrap: { command: lane.command } } } };
   assert.equal(report(lane, contract)[0].exitCode, 0);
+});
+
+test("a refused lane is not run with its reason and the lanes after it still run", (t) => {
+  const calls = [];
+  const ended = [];
+  const results = runCloudHostPlan({ ...fixture(t), uid: 1000, gid: 1000,
+    lanes: [{ name: "first", command: "node first.mjs" }, { name: "piped", command: "node two.mjs | tee out" }, { name: "last", command: "node last.mjs" }],
+    run(program, args) { calls.push([program, ...args]); return PASS; }, onLane: ({ name }) => ended.push(name) });
+  assert.deepEqual(results.map(({ name, exitCode }) => [name, exitCode]), [["first", 0], ["piped", null], ["last", 0]]);
+  assert.match(results[1].notRun, /lane piped rejected word "\|"/);
+  assert.doesNotMatch(results[1].notRun, /killed|interrupted/);
+  assert.deepEqual(calls, [["node", "first.mjs"], ["node", "last.mjs"]]);
+  assert.deepEqual(ended, ["first", "piped", "last"]);
+});
+
+test("a comma reaches the program as one argument and shell control characters are refused", (t) => {
+  const calls = [];
+  const run = command => runCloudHostPlan({ ...fixture(t), uid: 1000, gid: 1000, lanes: [{ name: "unit", command }],
+    run(program, args, options) { calls.push({ argv: [program, ...args], shell: options.shell }); return PASS; } })[0];
+  assert.equal(run("node check.mjs --only=a,b 'c, d'").exitCode, 0);
+  assert.deepEqual(calls, [{ argv: ["node", "check.mjs", "--only=a,b", "c, d"], shell: undefined }]);
+  for (const word of ["a,b;c", "a,$(id)", "a,`id`", "a|b", "a&b", "a>b", "a<b", "$HOME,b", "a,\\b", "'a,\nb'"]) {
+    assert.match(run(`node check.mjs ${word}`).notRun ?? "", /rejected word/, word);
+  }
+  assert.equal(calls.length, 1);
 });
 
 test("managed web identity rejects missing and empty required keys before the container runs", (t) => {

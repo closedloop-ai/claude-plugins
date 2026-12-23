@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { missingMcpTools } from "./claude-preflight.js";
-import { capabilityOperations } from "./contracts.js";
+import { capabilityOperations, unsupportedCapabilities } from "./contracts.js";
+import { recordModes } from "./record-context.js";
 import { PROVIDER_BINDING } from "./test-fixtures.js";
 
 // Read registrations from symphony-alpha e38ced1fbcd3eea403a4187940c52e58633cddee,
@@ -29,5 +30,20 @@ describe("ISS-14476 ClosedLoop tracker reads", () => {
     expect(missingMcpTools(tools, grants)).toEqual([]);
     expect(missingMcpTools(tools.filter((tool) => tool !== "mcp__closedloop__get-me"), grants))
       .toEqual(["mcp__closedloop__get_me"]);
+  });
+});
+
+describe("tracker writes", () => {
+  it("offers every operation a role's record action grants", () => {
+    const offered = capabilityOperations(PROVIDER_BINDING).record;
+    const missing = Object.entries(recordModes(PROVIDER_BINDING)).flatMap(([role, actions]) =>
+      Object.entries(actions).flatMap(([action, operations]) => operations.filter((name) => !offered.has(name)).map((name) => `${role} ${action}: ${name}`)));
+    expect(missing).toEqual([]);
+  });
+
+  it("lets an environment worker launched for create bind the branch artifact tool", () => {
+    expect(recordModes(PROVIDER_BINDING)["vibe-environment-worker"]?.create).toContain("create_branch_artifact");
+    const grant = { name: "mcp__closedloop__create_branch_artifact", service: "tracker", operation: "create_branch_artifact", access: "write" };
+    expect(unsupportedCapabilities([grant], PROVIDER_BINDING)).toEqual([]);
   });
 });

@@ -69,7 +69,7 @@ function proofPath(home, pin) {
 const repositoryProofPath = (home, pin, repository) => path.join(path.dirname(proofDirectory(home)), "repository-proof",
   digest([...pinScopes(pin), repository].join("\0")) + ".json");
 
-const localTime = at => new Date(at).toLocaleString("en-US", {
+export const localTime = at => new Date(at).toLocaleString("en-US", {
   year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
 });
 
@@ -338,18 +338,19 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
 }
 
 /** Preflight the same literal argv contract as the selected host. Workflow and specialized lanes own their own entry points. */
-export function cloudHostArgvAdvisories(lanes, { managed = false, bootstrap } = {}) {
+export function cloudHostArgvAdvisories(lanes, { managed = false, bootstrap, commas = true } = {}) {
   const web = managed && lanes.some(isManagedWebLane);
   return lanes.flatMap(lane => {
     if (lane.mutationSetup || lane.workflow || lane.cloudFrozen || lane.capabilityProbe || lane.mainSync ||
         (web && (isManagedWebLane(lane) || lane.containerPnpm))) return [];
     try {
-      routeArgv(lane.command, managed ? bootstrap : undefined, lane.name, lane.docker === true);
+      routeArgv(lane.command, managed ? bootstrap : undefined, lane.name, lane.docker === true, { commas });
       return [];
     } catch (error) {
       if (error.code !== "CLOUD_HOST_ARGV") throw error;
-      return [{ code: error.code, found: `${managed ? "Managed" : "Fallback"} runner: ${error.message}`,
-        suggest: "use the managed runner with the committed provider recipe and its pinned runtimeTool" }];
+      const recipeBootstrap = !managed && bootstrapCommand !== undefined && lane.command === bootstrapCommand;
+      return [{ code: error.code, lane, found: `${managed ? "Managed" : "Fallback"} runner: ${error.message}`,
+        suggest: recipeBootstrap ? "use the managed runner with the committed provider recipe and its pinned runtimeTool" : error.fix }];
     }
   });
 }
@@ -464,7 +465,7 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
   }
   const reporterModules = reporter && managedReporter
     ? [...cloudToolModules(["cloud-outcome-writer.mjs"], source).keys()] : undefined;
-  return { batch, modules, planFile: /^const HOST_PLAN_FILE = /m.test(host), reporter: managedReporter, reporterModules, ...(bootstrap ? { bootstrap } : {}),
+  return { batch, ...(protocol("HOST_COMMA_ARGV_PROTOCOL") ? {} : { refusesCommas: true }), modules, planFile: /^const HOST_PLAN_FILE = /m.test(host), reporter: managedReporter, reporterModules, ...(bootstrap ? { bootstrap } : {}),
     ...(ciRuntime ? { ciRuntime } : {}), ...(recoverInterrupted ? { recoverInterrupted } : {}) };
 }
 

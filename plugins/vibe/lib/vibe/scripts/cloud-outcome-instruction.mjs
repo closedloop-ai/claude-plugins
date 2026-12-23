@@ -108,10 +108,10 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
         }
         const batch = supportsHostBatches(runner);
         // A split request verifies its own single-lane files before launching.
-        if (pinned && requested > 1 && !batch) return { ...candidate, batch };
+        if (pinned && requested > 1 && !batch) return { ...candidate, batch, ...commaSupport(runner) };
         const sources = hostModules(request, lanes, name => name === HOST_MODULE ? runner : source(name));
         if (!pinned && ![...sources].every(([name, bytes]) => bytes === installedSource(name))) return null;
-        return { ...candidate, batch, recoverInterrupted: supportsInterruptedOutput(runner), planFile: /^const HOST_PLAN_FILE = /m.test(runner), files: [...sources.keys()], sha256: sourceHash(sources.values()) };
+        return { ...candidate, batch, ...commaSupport(runner), recoverInterrupted: supportsInterruptedOutput(runner), planFile: /^const HOST_PLAN_FILE = /m.test(runner), files: [...sources.keys()], sha256: sourceHash(sources.values()) };
       });
       if (verified) return verified;
     } catch (error) {
@@ -120,9 +120,11 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
   }
   const sources = hostModules(request, lanes);
   const runner = sources.get(HOST_MODULE);
-  return { commit: null, batch: supportsHostBatches(runner), recoverInterrupted: supportsInterruptedOutput(runner),
+  return { commit: null, batch: supportsHostBatches(runner), ...commaSupport(runner), recoverInterrupted: supportsInterruptedOutput(runner),
     files: [...sources.keys()], sha256: sourceHash(sources.values()) };
 }
+
+const commaSupport = runner => /^export const HOST_COMMA_ARGV_PROTOCOL = 1;$/m.test(runner) ? {} : { refusesCommas: true };
 
 /** Validating the tooling repository itself: its commit under test serves when it holds exactly these reporter bytes. */
 function commitUnderTest(request, files = reporterFiles()) {

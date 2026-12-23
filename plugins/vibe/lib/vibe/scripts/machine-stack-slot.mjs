@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, rmdirSync, unlinkSync, w
 import { userInfo } from 'node:os';
 import path from 'node:path';
 import { readEvidence } from '../../handoff/scripts/handoff-evidence.mjs';
+import { providerDataOr, sessionBinding } from './provider.mjs';
 
 export const MACHINE_SLOT = '/tmp/cl-e2e.lock';
 
@@ -12,7 +13,9 @@ function recordText(slot, name) {
 
 /** The external wrapper's label is its only ticket input. Write the facts its own busy message displays. */
 export function shellSlotOwner(label, project) {
-  const ticket = /\b[A-Z][A-Z0-9]*-\d+\b/i.exec(label ?? '')?.[0]?.toUpperCase();
+  // A label can also hold names such as `utf-8`, so the bound tracker's own prefix is read first.
+  const declared = providerDataOr(sessionBinding(), 'tickets', 'slugSource', null);
+  const ticket = ((declared && new RegExp(`\\b(?:${declared})\\b`, 'i').exec(label ?? '')) ?? /\b[A-Z][A-Z0-9]*-\d+\b/i.exec(label ?? ''))?.[0].toUpperCase();
   if (!ticket || !project?.trim()) throw new Error('Machine E2E slot needs a ticket in its owner label and a compose project');
   return { owner: userInfo().username, label, ticket, composeProject: project };
 }

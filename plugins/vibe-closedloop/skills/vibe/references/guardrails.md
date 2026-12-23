@@ -76,6 +76,8 @@ These rules bind every worker in both harnesses.
   Never `pkill`, `killall` or `kill` by name or pattern; in Claude Code that
   hook refuses them and a `kill` of a pid of 1 or lower or an unrecorded pid.
   Report what you did not start.
+- Start a branch build only on a profile of its own;
+  `hooks/app-binary-guard.mjs` refuses the default one.
 - Records, writer state, briefs, monitor config and reports a later step
   reads live in the session's Git metadata, `.claude/worktrees/` or
   `~/.codex/vibe/`, never `/tmp` or the system temp folder.
