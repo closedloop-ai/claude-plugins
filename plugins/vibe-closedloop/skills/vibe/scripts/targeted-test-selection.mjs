@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createImportResolver, importSpecifiers } from "../../handoff/scripts/source-imports.mjs";
-import { directoryReadReasons, fileReadDependencies, genericGuardReasons, pathReaderFiles, testPathIndex } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
+import { directoryReadReasons, fileReadDependencies, genericGuardReasons, helperReadReasons, pathReaderFiles, sourceNames, testPathIndex } from "../../../lib/handoff/scripts/changed-test-lanes.mjs";
 import { isCollectedTestFile } from "./test-files.mjs";
 
 const SELECTION_TIMEOUT_MS = 5000;
@@ -143,6 +143,12 @@ export function selectTargetedTests({ files, changed, read, importers = {}, alia
   const paths = testPathIndex(inventory, changedSet);
   const tests = new Map();
   const targets = new Map();
+  const modules = new Map();
+  const moduleNames = (file) => {
+    if (!modules.has(file)) modules.set(file, { file, ...sourceNames(read(file)) });
+    return modules.get(file);
+  };
+  const changesData = changed.some(file => !SCRIPT_FILE.test(file));
   const add = (test, reason) => {
     if (!tests.has(test)) tests.set(test, new Set());
     tests.get(test).add(reason);
@@ -159,6 +165,10 @@ export function selectTargetedTests({ files, changed, read, importers = {}, alia
     targets.set(test, new Set([...imports].map(spec => resolve(test, spec)).filter(Boolean)));
     for (const file of targets.get(test)) {
       if (changedSet.has(file)) add(test, `imports ${file}`);
+    }
+    if (changesData) {
+      const helpers = [...targets.get(test)].filter(file => SCRIPT_FILE.test(file)).map(moduleNames);
+      for (const reason of helperReadReasons(sourceNames(source), helpers, changedSet)) add(test, reason);
     }
     for (const file of pathReaderFiles(source, test, paths, changedSet, [], imports)) add(test, `reads path ${file}`);
     const dependencies = fileReadDependencies(test, source);

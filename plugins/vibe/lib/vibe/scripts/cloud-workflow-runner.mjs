@@ -22,7 +22,7 @@ const JOB_MINUTES = 15;
 // runs slower (2026-11-30: `node-tests`, timeout-minutes 10, was stopped at 10 minutes with CLOUD_HOST_LANE_TIMEOUT), so
 // a lane gets twice its job's budget, at least the default, within this cap.
 export const CLOUD_LANE_MAX_MINUTES = 25;
-const CLOUD_SLOWDOWN = 2;
+export const CLOUD_SLOWDOWN = 2;
 export const CLOUD_LANE_ROUTED = "CLOUD_LANE_ROUTED";
 // GitHub's runner leaves a new file 0644: main's CI passes the tests that require it. The agent's own umask is unknown,
 // and under 077 four Node tests failed (the r12 kit's cloud emulation), so a lane never inherits it.

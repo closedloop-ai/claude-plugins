@@ -175,6 +175,12 @@ export function siblingPluginInstall(name, { from, self = pluginInstall(from), c
     ...(found.scope ? { scope: found.scope } : {}), ...(found.projectPath ? { projectPath: found.projectPath } : {}) };
 }
 
+/** The install a session in `cwd` uses now of the plugin `self` (pluginInstall's) itself, which may be a newer release. */
+export function currentInstall(self, { cwd } = {}) {
+  const { name } = self;
+  return siblingPluginInstall(name, { self, cwd });
+}
+
 /** `siblingPluginInstall` of each of `names` that is installed, in order, each with its `name`. */
 export function siblingInstalls(names, options) {
   return names.flatMap((name) => {

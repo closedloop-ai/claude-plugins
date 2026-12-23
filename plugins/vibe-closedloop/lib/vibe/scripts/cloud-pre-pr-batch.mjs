@@ -20,7 +20,8 @@ export const BATCH_MARKER = { name: "pre-pr-batch", start: "VIBE_PRE_PR_BEGIN", 
 export const BATCH_PATCH_MARKER = { name: "edition-patch", start: "VIBE_EDITION_PATCH_BEGIN", end: "VIBE_EDITION_PATCH_END" };
 const SHA = /^[a-f0-9]{40}$/;
 const MAX_FILES = 250;
-const FILES_PER_SHARD = 12;
+export const FILES_PER_SHARD = 12;
+export const SHARDS_AT_ONCE = 2;
 const SHARD_RUN_BUDGET_SECONDS = 18 * 60;
 const LANE_MS = 360_000;
 const BATCH_MS = 23 * 60_000;
@@ -109,7 +110,7 @@ export async function runPrePrShards(plan, poolSize, execute, { timeoutMs = Infi
   const pending = shards.entries();
   const launchDeadline = now() + timeoutMs;
   // Keep one routine free for another request whenever the configured pool can support it.
-  const parallel = Math.max(1, Math.min(2, poolSize - 1));
+  const parallel = Math.max(1, Math.min(SHARDS_AT_ONCE, poolSize - 1));
   let firstRed = null;
   const workers = Array.from({ length: Math.min(shards.length, parallel) }, async () => {
     for (const [index, shard] of pending) {

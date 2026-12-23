@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { prEvidenceValidationProblems } from "./pr-facts.mjs";
 import { leftByRuling, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
 import { laneReportLabel } from "./ci-job-shape.mjs";
+import { commitLaneList } from "../../vibe/scripts/pre-pr-lanes.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
@@ -62,6 +63,7 @@ function renderValidatedComment(evidence, worktree, options, publishedHead) {
   }
   if ((capability.unavailableSpecs ?? []).length) lines.push("", `Left for CI: ${capability.unavailableSpecs.map((spec) => `\`${spec}\``).join(", ")} via ${(capability.ciCoverage ?? []).join(", ")}.`);
   if ((capability.notRunLocally ?? []).length) lines.push("", `Host-incompatible visual baselines left for CI: ${capability.notRunLocally.map((spec) => `\`${spec}\``).join(", ")}.`);
+  if (worktree) lines.push("", commitLaneList(worktree, { matches: evidence.targetedInventory.laneReport.matches, runs: [...(evidence.runs ?? []), ...(evidence.testRuns ?? [])] }).trimEnd());
   return `${lines.join("\n")}\n`;
 }
 

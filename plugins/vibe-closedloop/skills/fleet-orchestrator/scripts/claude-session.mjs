@@ -27,7 +27,7 @@ import path, { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { activeClaudeProcess, archiveClaudeDirectory, claudeDir, claudeMessages, claudeThreadState, claudeWriterBusy, CLAUDE_RUNTIME, isClaudeState, readEvents, runnerState, turnLogs } from '../../../lib/codex-fleet-monitor/scripts/claude-turns.mjs';
-import { control, DONE_CLAIMS, fleetBrief, loadState, ORCHESTRATOR_PROVENANCE, parseCli, readAppendedFleetClaim, REVERIFY, saveState, settleFleetClaim, verifiedFleetClaim } from './codex-session.mjs';
+import { control, DONE_CLAIMS, fleetBrief, laneListLine, loadState, ORCHESTRATOR_PROVENANCE, parseCli, readAppendedFleetClaim, REVERIFY, saveState, settleFleetClaim, verifiedFleetClaim } from './codex-session.mjs';
 import { requireWorkerStop } from './incident.mjs';
 import { recordFleetPid } from '../../../hooks/kill-guard.mjs';
 import { endProcesses, pendingRecordedProcess } from '../../../lib/fleet-orchestrator/scripts/helpers.mjs';
@@ -419,7 +419,7 @@ function prepareBrief(options, saved, warn) {
   if (DONE_CLAIMS.test(prompt) && !REVERIFY.test(prompt)) {
     warn(`${options.promptFile} hands over "Done:" claims with no "Re-verify:" line; the writer should re-verify each with a test or a measurement before building on it`);
   }
-  if (options.fleetContext && command !== 'steer') prompt = fleetBrief(prompt, options, state);
+  if (command !== 'steer') prompt = options.fleetContext ? fleetBrief(prompt, options, state) : `${prompt.trimEnd()}\n${laneListLine(state.cwd)}`;
   if (!prompt.includes(ORCHESTRATOR_PROVENANCE)) prompt = `${prompt.trimEnd()}\n${ORCHESTRATOR_PROVENANCE}`;
   return { state, prompt, note };
 }

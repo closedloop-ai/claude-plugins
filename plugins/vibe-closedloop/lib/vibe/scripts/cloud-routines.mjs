@@ -51,7 +51,7 @@ const KEEP_RUNS = 200;
  * limits"). Only Claude enforces it: this machine's ledger held 41 runs started on one routine in one hour
  * (2026-11-24), so nothing here counts runs before a launch; a run Claude refuses as rate-limited names this cap.
  */
-const ROUTINE_RUNS_PER_HOUR = 30;
+export const ROUTINE_RUNS_PER_HOUR = 30;
 const RATE_LIMITED = 429;
 const LAUNCH_LIMIT = /temporarily limiting requests|rate[ _-]?limit(?:ed| exceeded)?|(?:concurren\w*|capacity) (?:limit|full|reached|exceeded)|too many (?:requests|(?:concurrent |active )?(?:runs|sessions|tasks))/i;
 
