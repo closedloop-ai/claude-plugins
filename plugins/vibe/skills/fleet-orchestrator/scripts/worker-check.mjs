@@ -72,8 +72,8 @@ import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
-const { DEFAULT_WORKER_CHECK_SECONDS, positiveConfig, workerCheckSeconds, WORKER_CHECK_HEARTBEAT, WORKER_CHECK_LOCK, WORKER_CHECK_RELEASE, workerCheckHandoff, workerCheckLock } = await vibeCore("lib/fleet-orchestrator/scripts/worker-check-schedule.mjs");
-const { currentProgram, programChats, pruneChatBindings } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
+const { DEFAULT_WORKER_CHECK_SECONDS, positiveConfig, workerCheckSeconds, WORKER_CHECK_HEARTBEAT, WORKER_CHECK_LOCK, WORKER_CHECK_RELEASE, workerCheckHandoff, workerCheckLock, newerWorkerCheck, spawnWorkerCheckLoop } = await vibeCore("lib/fleet-orchestrator/scripts/worker-check-schedule.mjs");
+const { currentProgram, programChats, pruneChatBindings, reclaimStaleLock } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
 const { processStartStatus, readProcessStart } = await vibeCore("shared/process-identity.mjs");
 const { exclusiveReservation, EXCLUSIVE_RESERVATION, machineSlotLockDir } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
 const { acquire, release } = await vibeCore("lib/vibe/scripts/e2e-lock.mjs");
@@ -89,6 +89,7 @@ const ERROR_EVENT = path.join("events", "worker-check-error.md");
 const ETA_FINDING = /^(?:- )?ETA-DRIFT (.+?): more than /;
 const POLL_MS = 5_000;
 const LOCK_WRITE_MS = 30_000;
+const REPLACEMENT_START_MS = 30_000;
 const ACTIVITY_FILES = 200;
 const FLEET_SCRIPT = fileURLToPath(new URL("./fleet.sh", import.meta.url));
 
@@ -561,15 +562,17 @@ export function acquireLoopLock(programDir, { pid = process.pid, identity = read
     } catch (error) {
       if (error?.code !== "EEXIST") throw error;
     }
-    let holder = null;
+    let holder = null, seen = null;
     try {
-      holder = JSON.parse(readFileSync(file, "utf8"));
+      seen = readFileSync(file, "utf8");
+      holder = JSON.parse(seen);
     } catch {
       // Another loop may be between creating this lock and writing it; an older unreadable one is replaced.
       try { if (Date.now() - statSync(file).mtimeMs < LOCK_WRITE_MS) return null; } catch { /* Already released. */ }
     }
     if (holder && status(Number(holder.pid), holder.identity) !== "dead") return null;
-    try { unlinkSync(file); } catch { /* Another loop took it first. */ }
+    // Two loops can both find this holder dead. Only the exact lock read here is removed, never one taken since.
+    if (seen !== null && !reclaimStaleLock(file, seen)) return null;
   }
   return null;
 }
@@ -577,14 +580,23 @@ export function acquireLoopLock(programDir, { pid = process.pid, identity = read
 /**
  * The loop: a pass every interval until the program closes (or `passes` passes), polling every 5 seconds. After each
  * pass it runs `cleanup`, the worktree and Docker sweep (cleanup-pass.mjs), which only the `loop` command passes: a
- * caller that names none, a test included, sweeps nothing. A failed sweep never fails the pass.
+ * caller that names none, a test included, sweeps nothing. A failed sweep never fails the pass. When a pass is due and
+ * a newer release is installed, that release's loop is started to take over and run the pass; this loop runs it, and
+ * goes on, unless the new one asks for the handoff.
  */
-export async function workerCheckLoop(programDir, { passes = 0, env = process.env, pollMs = POLL_MS, clock = Date.now, cleanup = null, predecessor } = {}) {
+export async function workerCheckLoop(programDir, { passes = 0, env = process.env, pollMs = POLL_MS, clock = Date.now, cleanup = null, predecessor,
+  newer = newerWorkerCheck, spawnLoop = spawnWorkerCheckLoop, startMs = REPLACEMENT_START_MS } = {}) {
   if (predecessor) {
     let holder;
-    while ((holder = workerCheckLock(programDir))?.token === predecessor && processStartStatus(holder.pid, holder.identity) === "live") {
-      await sleep(pollMs);
+    const request = workerCheckHandoff(programDir, predecessor);
+    // An unreadable identity counts as live: this loop may already have asked the holder to stop.
+    const held = () => (holder = workerCheckLock(programDir))?.token === predecessor && processStartStatus(holder.pid, holder.identity) !== "dead";
+    if (request && held()) {
+      try { writeFileSync(request, JSON.stringify({ release: WORKER_CHECK_RELEASE }), { flag: "wx" }); }
+      catch (error) { if (error?.code !== "EEXIST") throw error; }
     }
+    while (held()) await sleep(pollMs);
+    if (request) rmSync(request, { force: true });
     if (holder && (holder.token !== predecessor || readProcessStart(holder.pid))) return 0;
   }
   const release = acquireLoopLock(programDir);
@@ -592,8 +604,23 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
     process.stdout.write(`worker-check: another loop holds ${path.join(programDir, WORKER_CHECK_LOCK)}\n`);
     return 0;
   }
-  const handoff = workerCheckHandoff(programDir, workerCheckLock(programDir)?.token);
+  const token = workerCheckLock(programDir)?.token;
+  const handoff = workerCheckHandoff(programDir, token);
   const replacing = () => handoff && existsSync(handoff);
+  let replacement = null;
+  /** Start a newer installed release's loop and give it time to ask for the handoff. */
+  const upgrade = async () => {
+    const next = newer(programDir);
+    if (!next || !handoff || (replacement && processStartStatus(replacement.pid, replacement.identity) === "live")) return;
+    const log = line => process.stdout.write(`${new Date(clock()).toISOString()} ${line}\n`);
+    try {
+      const pid = spawnLoop(programDir, env, token, next.script);
+      replacement = { pid, identity: readProcessStart(pid) };
+    } catch (failure) { log(`release ${next.release} could not start: ${oneLine(failure)}`); return; }
+    const deadline = performance.now() + startMs;
+    while (!replacing() && performance.now() < deadline && readProcessStart(replacement.pid)) await sleep(Math.min(pollMs, 250));
+    log(replacing() ? `release ${next.release} takes over` : `release ${next.release} did not start; staying on ${WORKER_CHECK_RELEASE}`);
+  };
   const stop = () => { release(); process.exit(143); };
   process.once("SIGTERM", stop);
   process.once("SIGHUP", stop);
@@ -636,7 +663,9 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
       let seconds = DEFAULT_WORKER_CHECK_SECONDS;
       try { seconds = workerCheckSeconds(programDir); } catch { /* The next pass reports it. */ }
       const due = clock() + seconds * 1000;
-      while (clock() < due && !replacing() && open()) await sleep(Math.min(pollMs, Math.max(0, due - clock())));
+      // A replacement that was slow to start takes over at the next due time: this loop has run the pass before it.
+      while (clock() < due && (replacement || !replacing()) && open()) await sleep(Math.min(pollMs, Math.max(0, due - clock())));
+      if (!replacing() && open()) await upgrade();
     }
     if (!passes || count < passes) pruneBindings(); // The final holder may have exited between scheduled passes.
     return 0;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -796,4 +796,102 @@ test('the outgoing loop drains its cleanup and the replacement sweeps on its fir
   await replacement;
   assert.deepEqual(calls, ['outgoing-finished', 'local', 'remote']);
   assert.equal(workerCheckLock(dir), null);
+});
+
+test('ISS-16226 AC-67 a due pass runs once when a newer release takes over, starts late, or cannot start', async (t) => {
+  const NEXT = { release: '9.9.9', script: '/release/9.9.9/worker-check.mjs' };
+  const exited = () => spawnSync(process.execPath, ['-e', '']).pid;
+  for (const [name, start, expected] of [
+    ['ready', (run) => { run(); return process.pid; }, ['old', 'new']],
+    ['late', (run) => { setTimeout(run, 60); return process.pid; }, ['old', 'old', 'new']],
+    ['dead', () => exited(), ['old', 'old', 'old']],
+    ['throws', () => { throw new Error('no node'); }, ['old', 'old', 'old']],
+  ]) {
+    const { dir, env } = program(t, { config: 'WORKER_CHECK_SECONDS=1\n' });
+    writeBoard(dir, {});
+    const passes = [];
+    let next;
+    const started = [];
+    const old = workerCheckLoop(dir, { env, pollMs: 5, startMs: name === 'late' ? 20 : 2_000, passes: 3, newer: () => NEXT,
+      cleanup: () => passes.push('old'),
+      spawnLoop(target, childEnv, predecessor, script) {
+        started.push(script);
+        assert.equal(predecessor, workerCheckLock(target).token);
+        return start(() => { next = workerCheckLoop(target, { env: childEnv, pollMs: 5, predecessor, passes: 1, newer: () => null,
+          cleanup() { passes.push('new'); assert.notEqual(workerCheckLock(target).token, predecessor); } }); });
+      } });
+    await old;
+    await next;
+    assert.deepEqual(passes, expected, name);
+    assert.ok(started.length > 0 && started.every((script) => script === NEXT.script), name);
+    if (name === 'ready' || name === 'late') assert.equal(started.length, 1, `${name}: one replacement is started`);
+    assert.equal(workerCheckLock(dir), null);
+  }
+});
+
+test('ISS-16226 AC-67 a running loop skips a release that cannot start, then moves to the next one by itself', async (t) => {
+  const { home, dir, env } = program(t, { config: 'WORKER_CHECK_SECONDS=1\n' });
+  writeBoard(dir, {});
+  const plugins = path.join(home, 'claude', 'plugins');
+  const source = fileURLToPath(new URL('../../../', import.meta.url));
+  const name = JSON.parse(readFileSync(path.join(source, '.claude-plugin', 'plugin.json'), 'utf8')).name;
+  const script = (version) => path.join(plugins, 'cache', 'market', name, version, 'skills', 'fleet-orchestrator', 'scripts', 'worker-check.mjs');
+  const install = (version) => {
+    const root = path.join(plugins, 'cache', 'market', name, version);
+    cpSync(source, root, { recursive: true, mode: constants.COPYFILE_FICLONE,
+      filter: (file) => !/(?:\.test\.mjs|\/(?:fixtures|node_modules))$/.test(file) });
+    for (const folder of ['.claude-plugin', '.codex-plugin']) {
+      const file = path.join(root, folder, 'plugin.json');
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), version }));
+    }
+    return () => writeFileSync(path.join(plugins, 'installed_plugins.json'),
+      JSON.stringify({ plugins: { [`${name}@market`]: [{ scope: 'user', installPath: root }] } }));
+  };
+  const until = async (found, what) => {
+    const deadline = Date.now() + 25_000;
+    for (;;) {
+      const value = found();
+      if (value) return value;
+      assert.ok(Date.now() < deadline, `waited too long for ${what}`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  const log = () => { try { return readFileSync(path.join(dir, 'worker-check.log'), 'utf8'); } catch { return ''; } };
+  install('1.0.0')();
+  let output = '';
+  const loop = spawn(process.execPath, [script('1.0.0'), 'loop', dir], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  loop.stdout.on('data', (chunk) => { output += chunk; });
+  const closed = once(loop, 'exit');
+  t.after(() => { loop.kill('SIGKILL'); rmSync(path.join(home, 'current'), { force: true }); });
+  const first = await until(() => workerCheckLock(dir)?.token && workerCheckLock(dir), 'the first loop');
+  assert.deepEqual([first.pid, first.release], [loop.pid, '1.0.0']);
+
+  const broken = install('1.0.1');
+  writeFileSync(script('1.0.1'), 'throw new Error("broken release");\n');
+  broken();
+  await until(() => /release 1\.0\.1 did not start; staying on 1\.0\.0/.test(output), 'the broken release to be passed over');
+  assert.match(log(), /broken release/);
+  assert.equal(workerCheckLock(dir).token, first.token, 'the first loop still holds the program');
+
+  const good = install('1.0.2');
+  rmSync(path.join(plugins, 'cache', 'market', name, '1.0.0'), { recursive: true });
+  good();
+  const second = await until(() => workerCheckLock(dir)?.release === '1.0.2' && workerCheckLock(dir), 'the new release');
+  assert.deepEqual(await closed, [0, null], 'the old loop ended on its own');
+  assert.equal(second.script, script('1.0.2'));
+  await until(() => JSON.parse(readFileSync(path.join(dir, 'worker-check.json'), 'utf8')).pid === second.pid, 'its first pass');
+  rmSync(path.join(home, 'current'));
+  await until(() => workerCheckLock(dir) === null, 'the new loop to end with its program');
+});
+
+test('ISS-16226 AC-67 two loops that find the same dead holder never both take its lock', (t) => {
+  const { dir } = program(t);
+  const file = path.join(dir, 'worker-check.lock');
+  writeFileSync(file, JSON.stringify({ pid: 4242, identity: 'gone', token: 'dead-holder' }));
+  let first;
+  // The second loop takes the lock after the first has judged the holder dead.
+  const second = acquireLoopLock(dir, { status: () => { first ??= acquireLoopLock(dir, { status: () => 'dead' }); return 'dead'; } });
+  assert.equal(typeof first, 'function');
+  assert.equal(second, null);
+  first();
 });

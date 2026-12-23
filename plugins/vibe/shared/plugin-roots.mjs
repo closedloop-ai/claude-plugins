@@ -155,10 +155,10 @@ export function pluginInstall(from) {
  * The install of sibling plugin `name` that a session in `cwd` uses, found from the plugin that holds `from`:
  * { root, layout, home?, marketplace?, scope?, projectPath? }. In Claude Code a local or project install whose
  * project holds `cwd` wins (local first, then the deepest project), else the one user install, as Claude Code
- * loads them. Throws with the plugin's name and install commands when there is none.
+ * loads them. Throws with the plugin's name and install commands when there is none. A process that outlives its own
+ * release passes the `self` (pluginInstall's) it read at startup, since an update can delete the files of `from`.
  */
-export function siblingPluginInstall(name, { from, cwd = process.cwd() }) {
-  const self = pluginInstall(from);
+export function siblingPluginInstall(name, { from, self = pluginInstall(from), cwd = process.cwd() }) {
   if (self.layout === Layout.Checkout) {
     const candidate = checkoutRoot(self.plugins, name);
     if (candidate) return { root: realpathSync(candidate), layout: Layout.Checkout };
