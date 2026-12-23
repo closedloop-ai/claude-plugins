@@ -80,8 +80,9 @@ export function recordBaseline(worktree, sha, id = "base-1") {
  * A vibe worktree whose branch adds one UI file over a pushed main, a findings writer for its head whose head round
  * carries `disposition` (none when null) and cites a base round on `baseRoundHead`,
  * the finding brief and, with `gate`, a session record and review receipts so the handoff gate can record a witness.
+ * `headDate` dates the head commit, so a table the test writes can be older than it.
  */
-export function overflowSession(t, { gate: gated = false } = {}) {
+export function overflowSession(t, { gate: gated = false, headDate } = {}) {
   const { root, cleanup } = makeHome("vibe-qa-session-");
   t.after(cleanup);
   const worktree = path.join(root, "repo");
@@ -104,7 +105,8 @@ export function overflowSession(t, { gate: gated = false } = {}) {
   mkdirSync(path.join(worktree, "apps/app"), { recursive: true });
   writeFileSync(path.join(worktree, FILE), "board\n");
   git("add", ".");
-  git("commit", "-qm", "board");
+  execFileSync("git", ["-C", worktree, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qm", "board"],
+    { env: { ...process.env, ...(headDate ? { GIT_COMMITTER_DATE: headDate } : {}) } });
   const head = git("rev-parse", "HEAD");
   const qa = path.join(root, "qa");
   mkdirSync(qa);

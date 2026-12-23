@@ -44,6 +44,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { NON_BUILD_PATH } from "./area-paths.mjs";
 import { MAIN_SYNC_REQUEST_TIMEOUT_MS } from "./dist/main-sync.mjs";
+import { isLocalFix, localFixPaths } from "../../../lib/vibe/scripts/local-fix-paths.mjs";
 import { isLocalPlanPath, sessionLocalPlanPrefix } from "./local-plans.mjs";
 import { execCommand, parseJson, stdoutOf, tailLines } from "./ws3-exec.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -142,9 +143,8 @@ export function runForRequest(runs, requestId) {
 
 /** Paths in `porcelain` that a commit would still need to take: everything but local fixes and the always-left-out files. */
 export function uncommittedDeliverables(porcelain, localFixes = [], planPrefix = null) {
-  const skip = new Set(localFixes);
   return porcelain.split("\n").filter((line) => line.trim() !== "").map((line) => line.slice(3).replace(/^"|"$/g, ""))
-    .filter((file) => !skip.has(file) && !LEFT_OUT.some((pattern) => pattern.test(file)) && !isLocalPlanPath(file, planPrefix));
+    .filter((file) => !isLocalFix(file, localFixes) && !LEFT_OUT.some((pattern) => pattern.test(file)) && !isLocalPlanPath(file, planPrefix));
 }
 
 /**
@@ -371,7 +371,7 @@ export function createEnvCtl({
     const migrations = node("migration-publish.mjs", ["--worktree", worktree, "--since", baseline]);
     const migrationProblem = findings(worktree, migrations, "MIGRATION_EVIDENCE", "record the migration test and any required scale measurement");
     if (migrationProblem) return migrationProblem;
-    const left = uncommittedDeliverables(stdoutOf(run("git", ["-C", worktree, "status", "--porcelain"]), "git status"), (session.localFixes ?? []).map((fix) => fix.path ?? fix), planPrefixFor(worktree));
+    const left = uncommittedDeliverables(stdoutOf(run("git", ["-C", worktree, "status", "--porcelain", "--untracked-files=all"]), "git status"), [...localFixPaths(session).keys()], planPrefixFor(worktree));
     if (left.length > 0) return { status: Status.NeedsCommit, files: left };
     const child = sessions(["main-sync-push", "--worktree", worktree], { input: stdin });
     const pushed = parseJson(child.stdout, {});

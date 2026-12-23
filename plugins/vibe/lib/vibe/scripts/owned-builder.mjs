@@ -196,6 +196,7 @@ const args=process.argv.slice(2);
 const commands=new Set(['build','up','down','config','ps','images','logs','exec','run','stop','start','rm','pull']);
 const index=args[0]==='compose'?args.findIndex((word,i)=>i>0&&commands.has(word)):-1;
 let selected=[];
+const kept=new Set();
 if(index>=0&&args[index]==='build'){
  const prefix=args.slice(0,index);
  const config=spawnSync(docker,[...prefix,'--profile','*','config','--format','json'],{encoding:'utf8',env:process.env});
@@ -206,6 +207,8 @@ if(index>=0&&args[index]==='build'){
  const overlay=JSON.parse(fs.readFileSync(overlayFile,'utf8'));
  for(const name of selected){
   if(!services[name].build)process.exit(127);
+  // A name that already carries this run's project is private to it, and its harness retags the image by that name.
+  if(String(services[name].image||'').includes(project)){kept.add(name);continue}
   const tag=project+'-'+name;
   if(!allowed.has(tag))process.exit(127);
   overlay.services[name]={image:tag};
@@ -219,6 +222,7 @@ if(index>=0)args.splice(index,0,'-f',overlayFile);
 if(index>=0&&args[index+2]==='build')args.splice(index+3,0,'--builder',builder);
 const result=spawnSync(docker,args,{stdio:'inherit',env:process.env});
 if(result.error){process.stderr.write(result.error.message+'\\n');process.exit(127)}
+selected=selected.filter(name=>!kept.has(name));
 if(selected.length){
  for(const name of selected){
   const tag=project+'-'+name;

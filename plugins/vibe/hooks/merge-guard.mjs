@@ -31,6 +31,7 @@ import { deny, eventCwd } from "./hook-dispatch.mjs";
 import { harnessActor } from "../lib/vibe/scripts/harness-identity.mjs";
 import { isProviderBroken, parseLeadBinding, ProviderState, recordedBinding } from "../lib/vibe/scripts/provider.mjs";
 import { declaresUiPaths, neverRendered, visualQaFindingsProblems, visualQaRequired, VISUAL_QA_STEP } from "../lib/vibe/scripts/required-visual-qa.mjs";
+import { sessionDecisionTable } from "../lib/vibe/scripts/session-artifact-paths.mjs";
 import { comparisonStoryReader, STORY_MODULE } from "../lib/vibe/scripts/validation-diff.mjs";
 import { bitbucketCiDefinition, pipelineEvidenceProblem } from "../lib/vibe/scripts/bitbucket-ci.mjs";
 import { gatePath } from "../lib/handoff/scripts/handoff-gate-check.mjs";
@@ -188,12 +189,17 @@ function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRe
     }
   }
   let base = view?.baseRefOid;
-  if (complete && git && !base && !bitbucket && paths.some(file => STORY_MODULE.test(file))) {
+  let baseRead = Boolean(base) || Boolean(bitbucket);
+  const pullRequestBase = () => {
+    if (baseRead) return base;
+    baseRead = true;
     try {
       const refs = capturedJson(gh([...args.slice(0, -1), "baseRefOid,headRefOid"], { cwd: call.cwd }));
       if (refs?.headRefOid === headRefOid) base = refs.baseRefOid;
-    } catch { /* Keep the original path verdict. */ }
-  }
+    } catch { /* Without a base, the original path verdict and the gate pass still decide. */ }
+    return base;
+  };
+  if (complete && git && paths.some(file => STORY_MODULE.test(file))) pullRequestBase();
   const readStory = comparisonStoryReader(git, base, headRefOid);
   for (const side of declaring.length ? declaring : [binding]) {
     const verdict = complete ? visualQaRequired(side, paths, readStory)
@@ -203,13 +209,43 @@ function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRe
       const retry = bitbucket ? "code-host-cli.mjs merge --findings <findings.json>" : "VISUAL_QA_FINDINGS=<findings.json> gh pr merge ...";
       return `${name} refused: visual QA is required (${verdict.reason}); ${VISUAL_QA_STEP}, then rerun as ${retry} with findings for head ${headRefOid}`;
     }
-    // Only the selected checkout's private gate witness can attest to its verified dispositions.
-    const problems = visualQaFindingsProblems(path.resolve(call.cwd, call.findings), String(headRefOid ?? ""), null, side,
-      { paths: verdict.paths, body: body ?? "", gateWitness, gateBranch: headBranch, decisionTableWorktree: null },
-      checkout, expected);
+    const check = (table) => visualQaFindingsProblems(path.resolve(call.cwd, call.findings), String(headRefOid ?? ""), null, side,
+      { paths: verdict.paths, body: body ?? "", gateWitness, gateBranch: headBranch, ...table }, checkout, expected);
+    // The gate's own record answers first. The decision table answers only while it is the one the PR head was committed with.
+    let problems = check({ decisionTableWorktree: null });
+    if (problems.length && checkout && tableOfCommit(checkout, git, headRefOid)) {
+      problems = check({ decisionTableWorktree: checkout, base: knownCommit(git, pullRequestBase()), baseGit: git });
+    }
     if (problems.length) return `${name} refused: visual QA is required (${verdict.reason}): ${problems.join("; ")}`;
   }
   return null;
+}
+
+/** Whether `checkout` is at exactly `head` and its session decision table was last changed before that commit was made. */
+function tableOfCommit(checkout, git, head) {
+  try {
+    if (git("rev-parse", "--verify", "HEAD").trim() !== head) return false;
+    const table = sessionDecisionTable(realpathSync(checkout));
+    if (realpathSync(table) !== table) return false;
+    // A renamed folder keeps its files' times, so its own change time counts too.
+    const { mtimeMs, ctimeMs } = statSync(table);
+    const changed = Math.max(mtimeMs, ctimeMs, statSync(path.dirname(table)).ctimeMs);
+    // Commit times are whole seconds, so a table saved in the commit's own second may be newer than the commit.
+    return changed < Number(git("show", "-s", "--format=%ct", head).trim()) * 1000;
+  } catch {
+    return false;
+  }
+}
+
+/** `sha` when the checkout holds that commit, else null, so a base it never fetched is not read as a wrong one. */
+function knownCommit(git, sha) {
+  if (!sha) return null;
+  try {
+    git("cat-file", "-e", `${sha}^{commit}`);
+    return sha;
+  } catch {
+    return null;
+  }
 }
 
 /** Every changed file of the pull request from the paginated files API, or null when that listing fails or comes up short. */

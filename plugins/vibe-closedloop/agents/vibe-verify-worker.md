@@ -102,8 +102,7 @@ use your tool's own timeout setting or `node ../skills/vibe/scripts/run-bounded.
 
 Read `environment.md`, "Main-sync before publication", and captured original
 base/synced main/import provenance. Verify actual checked inputs equal committed
-HEAD, including tracked localFix code: commit exclusions do not excuse dirty
-executable input. Preserve/report it to the SAME writer; no stash/copy/deletion
+HEAD outside recorded localFix paths; report those paths, no stash/copy/deletion
 or assumed PASS. Rerun nonwriting checks only, never generators/receipt issuance.
 Flags/Desktop request-only grants are not prepare/push authority. Match exact
 validated-SHA push and handoff no-op to actual proof, not a compact status or

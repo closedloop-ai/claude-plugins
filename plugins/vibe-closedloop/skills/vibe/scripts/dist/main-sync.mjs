@@ -7340,7 +7340,7 @@ var require_dist = __commonJS({
 
 // node_modules/picomatch/lib/constants.js
 var require_constants = __commonJS({
-  "node_modules/picomatch/lib/constants.js"(exports, module19) {
+  "node_modules/picomatch/lib/constants.js"(exports, module20) {
     "use strict";
     var WIN_SLASH = "\\\\/";
     var WIN_NO_SLASH = `[^${WIN_SLASH}]`;
@@ -7411,7 +7411,7 @@ var require_constants = __commonJS({
       word: "A-Za-z0-9_",
       xdigit: "A-Fa-f0-9"
     };
-    module19.exports = {
+    module20.exports = {
       DEFAULT_MAX_EXTGLOB_RECURSION,
       MAX_LENGTH: 1024 * 64,
       POSIX_REGEX_SOURCE,
@@ -7606,7 +7606,7 @@ var require_utils = __commonJS({
 
 // node_modules/picomatch/lib/scan.js
 var require_scan = __commonJS({
-  "node_modules/picomatch/lib/scan.js"(exports, module19) {
+  "node_modules/picomatch/lib/scan.js"(exports, module20) {
     "use strict";
     var utils = require_utils();
     var {
@@ -7938,13 +7938,13 @@ var require_scan = __commonJS({
       }
       return state;
     };
-    module19.exports = scan;
+    module20.exports = scan;
   }
 });
 
 // node_modules/picomatch/lib/parse.js
 var require_parse = __commonJS({
-  "node_modules/picomatch/lib/parse.js"(exports, module19) {
+  "node_modules/picomatch/lib/parse.js"(exports, module20) {
     "use strict";
     var constants3 = require_constants();
     var utils = require_utils();
@@ -8953,13 +8953,13 @@ var require_parse = __commonJS({
       }
       return source;
     };
-    module19.exports = parse5;
+    module20.exports = parse5;
   }
 });
 
 // node_modules/picomatch/lib/picomatch.js
 var require_picomatch = __commonJS({
-  "node_modules/picomatch/lib/picomatch.js"(exports, module19) {
+  "node_modules/picomatch/lib/picomatch.js"(exports, module20) {
     "use strict";
     var scan = require_scan();
     var parse5 = require_parse();
@@ -9093,13 +9093,13 @@ var require_picomatch = __commonJS({
       }
     };
     picomatch4.constants = constants3;
-    module19.exports = picomatch4;
+    module20.exports = picomatch4;
   }
 });
 
 // node_modules/picomatch/index.js
 var require_picomatch2 = __commonJS({
-  "node_modules/picomatch/index.js"(exports, module19) {
+  "node_modules/picomatch/index.js"(exports, module20) {
     "use strict";
     var pico = require_picomatch();
     var utils = require_utils();
@@ -9110,7 +9110,7 @@ var require_picomatch2 = __commonJS({
       return pico(glob, options, returnState);
     }
     Object.assign(picomatch4, pico);
-    module19.exports = picomatch4;
+    module20.exports = picomatch4;
   }
 });
 
@@ -14141,7 +14141,7 @@ var sessionSchema = external_exports.object({
   mode: external_exports.enum(["seeded", "blank"]).nullable(),
   baseCommit: commitSchema,
   operator: external_exports.object({ id: external_exports.string().min(1), email: external_exports.string().email() }).passthrough(),
-  localFixes: external_exports.array(external_exports.object({ ticket: external_exports.string(), paths: external_exports.array(external_exports.string()) }).passthrough()).default([]),
+  localFixes: external_exports.array(external_exports.union([external_exports.string(), external_exports.object({ ticket: external_exports.string(), paths: external_exports.array(external_exports.string()) }).passthrough()])).default([]),
   vercel: external_exports.object({
     lastDeployedCommit: commitSchema.nullable().optional(),
     verifiedAt: external_exports.string().nullable().optional(),
@@ -15401,8 +15401,8 @@ function builtin(expression, names) {
   if (import_typescript.default.isIdentifier(expression)) {
     const declaration2 = localDeclaration(expression);
     if (!declaration2 || !import_typescript.default.isImportSpecifier(declaration2)) return false;
-    const module19 = declaration2.parent.parent.parent;
-    return import_typescript.default.isImportDeclaration(module19) && import_typescript.default.isStringLiteral(module19.moduleSpecifier) && names.includes(module19.moduleSpecifier.text);
+    const module20 = declaration2.parent.parent.parent;
+    return import_typescript.default.isImportDeclaration(module20) && import_typescript.default.isStringLiteral(module20.moduleSpecifier) && names.includes(module20.moduleSpecifier.text);
   }
   if (!import_typescript.default.isPropertyAccessExpression(expression) || !import_typescript.default.isIdentifier(expression.expression)) return false;
   const declaration = localDeclaration(expression.expression);
@@ -15719,8 +15719,8 @@ function importedConstant(root, source, declaration, environment) {
   const name = (declaration.propertyName ?? declaration.name).text;
   for (const file of files) {
     if (!existsSync6(join8(root, file)) || !MODULE_PATH.test(file) || isPlanFile(root, file)) continue;
-    const module19 = readInputModule(root, file, environment);
-    for (const statement of module19.statements) {
+    const module20 = readInputModule(root, file, environment);
+    for (const statement of module20.statements) {
       if (!import_typescript.default.isVariableStatement(statement) || !statement.modifiers?.some((modifier) => modifier.kind === import_typescript.default.SyntaxKind.ExportKeyword) || !(statement.declarationList.flags & import_typescript.default.NodeFlags.Const)) continue;
       const item = statement.declarationList.declarations.find((item2) => import_typescript.default.isIdentifier(item2.name) && item2.name.text === name);
       if (item?.initializer) return { expression: item.initializer, file };
@@ -16350,8 +16350,8 @@ function constant(node) {
 function declares(statement, declaration) {
   return Boolean(statement && import_typescript2.default.isVariableStatement(statement) && statement.declarationList.declarations.length === 1 && statement.declarationList.declarations[0] === declaration);
 }
-function nativeCall(node, name, module19) {
-  return import_typescript2.default.isCallExpression(node) && inputCallName(node.expression) === name && inputBuiltin(node.expression, [`node:${module19}`, module19]);
+function nativeCall(node, name, module20) {
+  return import_typescript2.default.isCallExpression(node) && inputCallName(node.expression) === name && inputBuiltin(node.expression, [`node:${module20}`, module20]);
 }
 function sameIdentifier(expression, declaration) {
   return Boolean(expression && import_typescript2.default.isIdentifier(expression) && inputDeclaration(expression) === declaration);
@@ -16801,16 +16801,20 @@ import { createHash as createHash8 } from "node:crypto";
 import { existsSync as existsSync12, lstatSync as lstatSync10, readFileSync as readFileSync20, readlinkSync, writeFileSync as writeFileSync9 } from "node:fs";
 import { join as join23 } from "node:path";
 
+// vibe-core:lib/vibe/scripts/local-fix-paths.mjs
+var module17 = await vibeCore("lib/vibe/scripts/local-fix-paths.mjs");
+var { isLocalFix, localFixPaths } = module17;
+
 // ../../plugins/vibe/skills/vibe/scripts/pre-pr-lanes-failures.mjs
 import path4 from "node:path";
 
 // vibe-core:lib/handoff/scripts/handoff-evidence.mjs
-var module17 = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
-var { MAX_EVIDENCE_BYTES, boundEvidenceReader, evidenceArray, evidenceFingerprint, evidenceObject, evidenceReaderSource, expectEvidence, readEvidence } = module17;
+var module18 = await vibeCore("lib/handoff/scripts/handoff-evidence.mjs");
+var { MAX_EVIDENCE_BYTES, boundEvidenceReader, evidenceArray, evidenceFingerprint, evidenceObject, evidenceReaderSource, expectEvidence, readEvidence } = module18;
 
 // vibe-core:lib/vibe/scripts/cloud-outcome-artifact.mjs
-var module18 = await vibeCore("lib/vibe/scripts/cloud-outcome-artifact.mjs");
-var { ARTIFACT_MARKER, DIAGNOSTIC_BYTES, DIAGNOSTIC_LABEL, FAILURES_LABEL, FAILURES_LINE_BYTES, FAILURES_MESSAGE_BYTES, FAILURE_WINDOW_BYTES, FAILURE_WINDOW_TRUNCATED, INTERRUPTED_LANE, LANE_FAILURES_LABEL, MACHINE_OUTCOMES, MISSING_RESULT_BRANCH, OUTCOMES_MARKER, OUTCOME_LOG_LIMIT, PUBLICATION_DETAIL_BYTES, PUBLICATION_MARKER, TEST_FAILURES_LABEL, announceFailureWindow, artifactPointer, boundedDiagnostic, boundedDiagnostics, boundedFailureLine, boundedFailureWindows, boundedPlaywrightReports, boundedTestFailures, checkOutcomeArtifact, clipFailureWindow, decodeOutcomes, diagnosticLine, diagnosticSecrets, encodeOutcomes, inlineFailureWindowLine, inlineOutcomeChecksum, inlineOutcomeLimit, inlineOutcomeRecords, inlineTestFailureLine, laneFailureLine, logLaneCapacity, matchesOutcomePath, measuredProbeTranscript, mergeTestFailures, observeProbeLine, outcomeArtifact, outcomeArtifactTarget, outcomeDiagnosticValue, outcomeLine, outcomeRecords, outcomeTransportBytes, probeFailureLine, publicationFailure, readOutcomeReport, requireOutcomeCapacity, testFailureCollector, withCarriedFailures } = module18;
+var module19 = await vibeCore("lib/vibe/scripts/cloud-outcome-artifact.mjs");
+var { ARTIFACT_MARKER, DIAGNOSTIC_BYTES, DIAGNOSTIC_LABEL, FAILURES_LABEL, FAILURES_LINE_BYTES, FAILURES_MESSAGE_BYTES, FAILURE_WINDOW_BYTES, FAILURE_WINDOW_TRUNCATED, INTERRUPTED_LANE, LANE_FAILURES_LABEL, MACHINE_OUTCOMES, MISSING_RESULT_BRANCH, OUTCOMES_MARKER, OUTCOME_LOG_LIMIT, PUBLICATION_DETAIL_BYTES, PUBLICATION_MARKER, TEST_FAILURES_LABEL, announceFailureWindow, artifactPointer, boundedDiagnostic, boundedDiagnostics, boundedFailureLine, boundedFailureWindows, boundedPlaywrightReports, boundedTestFailures, checkOutcomeArtifact, clipFailureWindow, decodeOutcomes, diagnosticLine, diagnosticSecrets, encodeOutcomes, inlineFailureWindowLine, inlineOutcomeChecksum, inlineOutcomeLimit, inlineOutcomeRecords, inlineTestFailureLine, laneFailureLine, logLaneCapacity, matchesOutcomePath, measuredProbeTranscript, mergeTestFailures, observeProbeLine, outcomeArtifact, outcomeArtifactTarget, outcomeDiagnosticValue, outcomeLine, outcomeRecords, outcomeTransportBytes, probeFailureLine, publicationFailure, readOutcomeReport, requireOutcomeCapacity, testFailureCollector, withCarriedFailures } = module19;
 
 // ../../plugins/vibe/skills/vibe/scripts/pre-pr-lanes-failures.mjs
 function tapAssertions(lines, failed, root) {
@@ -17804,10 +17808,10 @@ function referenceShape(bytes, output) {
   const capture = Array.from({ length: output.tables }, () => `(${table})`).join(", ");
   const invocation = new RegExp(String.raw`^([ \t]*(?:export const [$\w]+ = await |[$\w]+: )${call}\(${quoted}(?:, ${quoted})*, )${capture}(\)[,;]\r?)$`);
   try {
-    let frame = source.replace(eager, (line, kind, alias, brace, module19) => {
+    let frame = source.replace(eager, (line, kind, alias, brace, module20) => {
       if (!output.importPrefix || !alias.startsWith(output.importPrefix)) return line;
       if (aliases.has(alias) || Boolean(brace) !== kind.startsWith("{")) throw new Error("Invalid generated import");
-      aliases.set(alias, `${kind} from ${module19}`);
+      aliases.set(alias, `${kind} from ${module20}`);
       return "";
     });
     frame = frame.split("\n").map((line) => {
@@ -17815,9 +17819,9 @@ function referenceShape(bytes, output) {
       if (!match) return line;
       for (const body of match.slice(2, -1)) {
         const map = /* @__PURE__ */ new Map();
-        for (const [, key, alias, module19] of body.matchAll(entries)) {
+        for (const [, key, alias, module20] of body.matchAll(entries)) {
           const name = JSON.parse(key);
-          const reference = alias ? aliases.get(alias) : `import(${module19})`;
+          const reference = alias ? aliases.get(alias) : `import(${module20})`;
           if (!reference || map.has(name) || alias && used.has(alias)) throw new Error("Invalid generated reference table");
           if (alias) used.add(alias);
           map.set(name, reference);
@@ -18791,12 +18795,14 @@ function inspectInventory(root, completion) {
   const reads = [];
   const verifyPlan = privateInputVerifier(root, before.headSha);
   const artifactRoot = artifactRootOf(root);
+  const localFixes = [...localFixPaths(readSessionRecord(root)).keys()];
   for (const ignored of [false, true]) {
     const args = ["ls-files", "--others", "--exclude-standard", "-z", ...ignored ? ["--ignored"] : []];
     for (const file of readGitInventory(root, args).split("\0").filter(Boolean)) {
       if (blocking.has(file) || [...invalidPrivateRoots.keys()].some((parent) => file.startsWith(parent + "/"))) continue;
       untracked.push(file);
       const classified = classifyUntrackedPath(root, file, ignored, before.headSha, reportOutputs, artifactRoot, verifyPlan);
+      if (classified && "offender" in classified && "input" in classified.offender && isLocalFix(file, localFixes)) continue;
       if (classified && "offender" in classified) blocking.set(file, classified.offender);
       else if (classified && "read" in classified) reads.push(classified.read);
     }
@@ -18899,12 +18905,17 @@ function trackedInputs(root) {
   const identity = committedIdentity(root);
   if (git(root, ["write-tree"]) !== identity.treeSha) throw new MainSyncError("Committed validation inputs differ from HEAD: staged source", "NEEDS_CHANGE");
   const hash = createHash8("sha256");
+  const localFixes = [...localFixPaths(readSessionRecord(root)).keys()];
   const entries2 = readGitInventory(root, ["ls-tree", "-r", "-z", "HEAD"]);
   for (const entry2 of entries2.split("\0").filter(Boolean)) {
     const tab = entry2.indexOf("	");
     const [mode, kind, object] = entry2.slice(0, tab).split(" ");
     const file = entry2.slice(tab + 1);
     const target = join23(root, file);
+    if (kind === "blob" && isLocalFix(file, localFixes)) {
+      hash.update(`${mode}\0${object}\0${file}\0`);
+      continue;
+    }
     if (kind !== "blob" || !existsSync12(target)) throw new MainSyncError(`Committed validation inputs differ from HEAD: ${file}`, "NEEDS_CHANGE");
     const stat = lstatSync10(target);
     if (stat.size > MAX_INPUT_BYTES) throw new MainSyncError(`Validation input exceeds the bounded file limit: ${file}`);
@@ -18912,7 +18923,7 @@ function trackedInputs(root) {
     const actual = content && createHash8("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
     const executable = Boolean(stat.mode & 73);
     if (!content || actual !== object || mode !== "120000" && executable !== (mode === "100755")) {
-      throw new MainSyncError(`Committed validation inputs differ from HEAD: ${file}; preserve localFix source and use the same-writer workaround flow`, "NEEDS_CHANGE");
+      throw new MainSyncError(`Committed validation inputs differ from HEAD: ${file}`, "NEEDS_CHANGE");
     }
     hash.update(`${mode}\0${object}\0${file}\0`);
   }
@@ -18947,8 +18958,23 @@ function checkRecipe(value, receipt) {
     comparison: { timeoutMs: comparisonBudgetMs(bound.map((command) => ({ timeoutMs: command.timeoutMs ?? MAX_CHECK_MS }))) }
   };
 }
+function adviseLocalFixes(root) {
+  const localFixes = [...localFixPaths(readSessionRecord(root)).keys()];
+  if (!localFixes.length) return;
+  const listed = readGitInventory(root, ["ls-files", "--modified", "--others", "--exclude-standard", "-z"]).split("\0");
+  const changed = [...new Set(listed)].filter((file) => isLocalFix(file, localFixes)).sort();
+  if (changed.length) {
+    policyAdvisory({
+      code: "LOCAL_FIX_IN_VALIDATION",
+      worktree: root,
+      found: `the checks run with recorded local fixes that the pushed commit does not hold: ${changed.join(", ")}`,
+      suggest: "read the pushed commit's CI for these files before calling it ready"
+    });
+  }
+}
 function executeChecks(value, receipt, preparedRecipe) {
   let before = committedInputs(value.place.root);
+  adviseLocalFixes(value.place.root);
   const recipe = preparedRecipe ?? checkRecipe(value, receipt);
   const spent = recipe.commands.map(() => 0);
   const drySpent = recipe.commands.map(() => 0);

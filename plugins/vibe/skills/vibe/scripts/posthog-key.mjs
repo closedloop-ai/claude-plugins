@@ -32,7 +32,9 @@ const ENV_LINE = /^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*?)\s*$/;
 // The page's RSC payload escapes quotes (`\"apiKey\":\"phc_...\"`); plain
 // JSON does not. Both shapes are matched.
 const PAGE_KEY = /\\?"apiKey\\?"\s*:\s*\\?"(phc_[A-Za-z0-9]+)\\?"/;
-const PAGE_HOST = /\\?"api_host\\?"\s*:\s*\\?"(https:\/\/[^"\\]+)\\?"/;
+const PAGE_HOST = /\\?"api_host\\?"\s*:\s*\\?"([^"\\]+)\\?"/g;
+// A path on the page's own site: the app sends its events through itself. `//host` names another host.
+const OWN_SITE_PATH = /^\/(?!\/)/;
 const FETCH_TIMEOUT_MS = 15_000;
 
 /** The `phc_` key and host from an env file's text, or null when it has no valid key. */
@@ -51,10 +53,10 @@ export function keyFromEnvText(text) {
   return { key, host: normalizeHost(values.NEXT_PUBLIC_POSTHOG_HOST) ?? DEFAULT_POSTHOG_HOST };
 }
 
-/** The `phc_` key and host embedded in the production page, or null when either is missing or invalid. */
+/** The `phc_` key and host embedded in the production page, or null when either is missing or invalid. A relative host gives the default one. */
 export function keyFromPageText(text) {
   const key = PAGE_KEY.exec(text)?.[1];
-  const host = normalizeHost(PAGE_HOST.exec(text)?.[1]);
+  const host = [...text.matchAll(PAGE_HOST)].map(([, found]) => (OWN_SITE_PATH.test(found) ? DEFAULT_POSTHOG_HOST : normalizeHost(found))).find(Boolean);
   if (!POSTHOG_KEY.test(key ?? "") || !host) {
     return null;
   }

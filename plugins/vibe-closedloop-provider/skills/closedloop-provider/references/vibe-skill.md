@@ -189,7 +189,7 @@ Before FIRST publication, register/resume the SAME implementation writer under
 section 5's actual identity/hold/lease rules, not a new bootstrap source actor.
 ROOT commits the checked deliverable LOCALLY under normal hooks, still unpushed,
 before `commit-worktree.mjs --prepare-main-sync`; if no deliverable changed,
-no extra commit is needed. Protected dirty localFix source remains preserved/blocking.
+no extra commit is needed. Recorded localFix source stays uncommitted.
 Apply `references/environment.md`, "Main-sync before publication" (one
 `main-sync-inputs` pass, after the merge commit); no stale interim raw push.
 

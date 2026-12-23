@@ -17,7 +17,8 @@
 // commit for 1 h 37 min while a question about moving them waited
 // (2026-10-26). `--exclude` never drops a tracked change, and a path that
 // names no untracked file is refused, so a typo cannot hide work. A staged
-// merge (MERGE_HEAD) is concluded.
+// merge (MERGE_HEAD) is concluded, and a file left out of it stays as Git
+// merged it, so main's own change to that file is kept.
 // Hooks always run; a refused commit commits nothing and reports the end of
 // the hook output. `--amend` is only for a repaired commit that no remote
 // contains yet; it preserves the message and still runs hooks. Never squashes
@@ -26,6 +27,7 @@
 // exit non-zero.
 
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { isLocalFix, localFixPaths } from "../../../lib/vibe/scripts/local-fix-paths.mjs";
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
@@ -87,7 +89,7 @@ function commitWorktree() {
   if (amend && publishedHead(worktree)) {
     throw new Error('Refusing to amend a commit already published on a remote branch.');
   }
-  const localFixes = (readSessionRecord(worktree)?.localFixes ?? []).flatMap((fix) => fix.paths ?? []);
+  const localFixes = [...localFixPaths(readSessionRecord(worktree)).keys()];
 
   const planPrefix = sessionLocalPlanPrefix(worktree);
   const committedPlans = committedLocalPlans(worktree, planPrefix);
@@ -98,17 +100,20 @@ function commitWorktree() {
   }
 
   const foreign = foreignFiles(worktree, values.exclude);
+  const merging = hasMergeHead(worktree);
+  const { base, conflicts } = merging ? mergeResult(worktree) : { base: "HEAD", conflicts: new Set() };
   git(worktree, ["add", "-A"]);
-  const excluded = stagedFiles(worktree).filter((file) => isLocalFix(file, localFixes) || neverCommitted(file, planPrefix) || foreign.has(file));
+  // Git starts no merge over an uncommitted change to a file it merges, so a conflict's resolution is the merge, not the fix.
+  const excluded = stagedFiles(worktree, base).filter((file) =>
+    (isLocalFix(file, localFixes) && !conflicts.has(file)) || neverCommitted(file, planPrefix) || foreign.has(file));
   for (const file of excluded) {
-    git(worktree, ["restore", "--staged", "--", file]);
+    git(worktree, ["restore", "--staged", `--source=${conflicts.has(file) ? "HEAD" : base}`, "--", file]);
   }
   const files = stagedFiles(worktree);
   if (/^fix\/iss-\d+-vibe-seed$/i.test(git(worktree, ["branch", "--show-current"]))) {
     const scope = verifySeedWalkWorktree(worktree, { staged: true });
     if (scope.status !== "CONTINUE") throw new Error(`${scope.status}: ${scope.reason}`);
   }
-  const merging = hasMergeHead(worktree);
   if (files.length === 0 && !merging) {
     return { committed: false, reason: "Nothing to commit.", excluded };
   }
@@ -178,8 +183,9 @@ function requireSubject(subject) {
   return subject.trim();
 }
 
-function stagedFiles(worktree) {
-  const names = git(worktree, ["diff", "--cached", "--name-only", "-z"]);
+/** The files staged with other content than `base` holds; a moved file counts under both names. */
+function stagedFiles(worktree, base = "HEAD") {
+  const names = git(worktree, ["diff", "--cached", "--name-only", "--no-renames", "-z", base]);
   return names ? names.split("\0").filter(Boolean) : [];
 }
 
@@ -198,6 +204,15 @@ function foreignFiles(worktree, excludes) {
   return foreign;
 }
 
+/** The tree Git merges HEAD and MERGE_HEAD into, and the files it could not merge; HEAD when it cannot compute one. */
+function mergeResult(worktree) {
+  const merged = spawnSync("git", ["-C", worktree, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "HEAD", "MERGE_HEAD"],
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (merged.error || ![0, 1].includes(merged.status)) return { base: "HEAD", conflicts: new Set() };
+  const [base, ...conflicts] = merged.stdout.split("\0").filter(Boolean);
+  return { base, conflicts: new Set(conflicts) };
+}
+
 function hasMergeHead(worktree) {
   try {
     git(worktree, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
@@ -205,10 +220,6 @@ function hasMergeHead(worktree) {
   } catch {
     return false;
   }
-}
-
-function isLocalFix(file, localFixes) {
-  return localFixes.some((fix) => file === fix || file.startsWith(`${fix}/`));
 }
 
 function neverCommitted(file, planPrefix) {

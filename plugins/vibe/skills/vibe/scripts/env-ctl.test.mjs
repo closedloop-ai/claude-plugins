@@ -269,13 +269,27 @@ test("preview creation passes the fleet proof checkout through dispatch-inputs",
 
 function publishRoutes(overrides = {}) {
   return [
-    ["vibe-sessions.mjs show", overrides.show ?? ok({ ok: true, session: { baseCommit: "b".repeat(40), localFixes: [{ path: "fix.ts" }], vercel: {} } })],
+    ["vibe-sessions.mjs show", overrides.show ?? ok({ ok: true, session: { baseCommit: "b".repeat(40), localFixes: [{ ticket: "ISS-1", paths: ["fix.ts"] }], vercel: {} } })],
     ["local-plans.mjs", overrides.plans ?? ok({ ok: true, committedLocalPlans: [] })],
     ["migration-publish.mjs", overrides.migrations ?? ok({ ok: true, problems: [] })],
     ["status --porcelain", overrides.status ?? ok(" M fix.ts\n")],
     ["main-sync-push", overrides.push ?? ok({ ok: true, mainSync: { pushed: true } })],
   ];
 }
+
+test("publish passes over recorded local fixes in either shape and still names every other uncommitted file", () => {
+  const publishing = (localFixes, status) => {
+    const calls = [];
+    const result = createEnvCtl({ ...BOUND, run: router(publishRoutes({ status: ok(status),
+      show: ok({ ok: true, session: { baseCommit: "b".repeat(40), localFixes, vercel: {} } }) }), calls) }).publish({ stdin: CTX, worktree: "/wt" });
+    assert.ok(calls.some((call) => call.line.includes("--untracked-files=all")), "a new folder never hides the files in it");
+    return [result.status, result.files];
+  };
+  const recorded = [{ ticket: "ISS-1", paths: ["scripts/seed.ts", "tools/patched"], recordedAt: "2026-12-21T00:00:00Z" }, "old/fix.sh"];
+  const dirty = " M scripts/seed.ts\n?? tools/patched/a.ts\n M old/fix.sh\n";
+  assert.deepEqual(publishing(recorded, dirty), [Status.Done, undefined]);
+  assert.deepEqual(publishing(recorded, `${dirty} M apps/app/a.tsx\n`), [Status.NeedsCommit, ["apps/app/a.tsx"]]);
+});
 
 test("publish records missing migration evidence and keeps data checks", (t) => {
   const calls = [];
@@ -350,7 +364,7 @@ test("redeploy with no environment stops after the push", async () => {
 
 test("VIBE_REDEPLOY_UI_ONLY=1 skips the environment request only when every changed path cannot change a build", async () => {
   const deployed = "a".repeat(40);
-  const show = ok({ ok: true, session: { baseCommit: "b".repeat(40), localFixes: [{ path: "fix.ts" }], lastRequestId: "r0", vercel: { mode: "create", lastDeployedCommit: deployed } } });
+  const show = ok({ ok: true, session: { baseCommit: "b".repeat(40), localFixes: [{ ticket: "ISS-1", paths: ["fix.ts"] }], lastRequestId: "r0", vercel: { mode: "create", lastDeployedCommit: deployed } } });
   const run = (changed, extra = []) => [...publishRoutes({ show }), [`diff --name-only ${deployed} HEAD`, changed], ["rev-parse --absolute-git-dir", ok("/gd\n")], ...extra];
   const requested = (calls) => calls.some((call) => call.line.includes("workflow view"));
   const on = { VIBE_REDEPLOY_UI_ONLY: "1" };

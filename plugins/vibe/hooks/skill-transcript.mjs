@@ -64,9 +64,10 @@ function* transcriptRows(file, position) {
     const size = Number(stat.size);
     let offset = 0;
     if (position !== undefined) {
-      const [dev, ino, length] = position.split("-");
+      // A restart can renumber the disk, so the saved device number proves nothing. The inode names the file.
+      const [, ino, length] = position.split("-");
       offset = Number(length);
-      if (dev !== String(stat.dev) || ino !== String(stat.ino) || !Number.isSafeInteger(offset) || offset < 0 || offset > size) return;
+      if (ino !== String(stat.ino) || !Number.isSafeInteger(offset) || offset < 0 || offset > size) return;
     }
     const buffer = Buffer.alloc(64 * 1024);
     let byteOffset = offset;
@@ -108,13 +109,16 @@ export function codexUserMessage(row) {
   return { content };
 }
 
-/** Main-chat text replies after a hook asked a question. Exclude assistant text, tool results and injected context. */
+/**
+ * Main-chat text replies after a hook asked a question. Exclude assistant text, tool results and injected context, and
+ * queued messages too: the caller sees no timestamp, and one typed before the question can be saved after it.
+ */
 export function* userReplies(file, position, chat, runtime) {
-  for (const { text } of userReplyRecords(file, position, chat, runtime)) yield text;
+  for (const { text } of userReplyRecords(file, position, chat, runtime, { queued: false })) yield text;
 }
 
 /** Verified user replies with their harness timestamps and stable references in the supplied transcript. */
-export function* userReplyRecords(file, position, chat, runtime, { interactiveOnly = false, question } = {}) {
+export function* userReplyRecords(file, position, chat, runtime, { interactiveOnly = false, question, queued = !question } = {}) {
   let asked = false;
   for (const { line, byteOffset } of transcriptRows(file, position)) {
     let row;
@@ -130,7 +134,9 @@ export function* userReplyRecords(file, position, chat, runtime, { interactiveOn
         asked = answer.includes(question);
       }
     }
-    for (const text of verifiedReplyText(row, chat, runtime)) {
+    // A queued message is saved after rows newer than it, so its place cannot show which question it answers.
+    const reply = (queued && queuedHumanReply(row)) || row;
+    for (const text of verifiedReplyText(reply, chat, runtime)) {
       if (question && !asked) continue;
       if (question) asked = false;
       yield { text, timestamp, recordRef };
@@ -148,6 +154,17 @@ function assistantReplyText(row, chat, runtime) {
     return row.message?.content?.filter(part => part.type === "text").map(part => part.text).join("\n");
   }
   return null;
+}
+
+/**
+ * The user row for a message a person typed while a turn was running, else null. Claude Code saves other sessions'
+ * messages, task notifications and automatic continuations in the same shape, so both human markers are required.
+ */
+function queuedHumanReply(row) {
+  const { attachment } = row ?? {};
+  if (row?.type !== "attachment" || attachment?.type !== "queued_command" || attachment.origin?.kind !== "human" ||
+      attachment.humanTurn !== true || attachment.isMeta === true) return null;
+  return { ...row, type: "user", message: { role: "user", content: attachment.prompt } };
 }
 
 function* verifiedReplyText(row, chat, runtime) {

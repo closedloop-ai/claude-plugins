@@ -43,6 +43,21 @@ test("the production page's key is read only with a PostHog API host", () => {
   assert.equal(keyFromPageText("<html>no key here</html>"), null);
 });
 
+test("a page that sends events through its own site gives the default PostHog host", () => {
+  const found = { key: KEY, host: "https://us.i.posthog.com" };
+  assert.deepEqual(keyFromPageText(`{"apiKey":"${KEY}","api_host":"/ingest"}`), found);
+  assert.deepEqual(keyFromPageText(RSC_PAGE.replace("https://us.i.posthog.com", "/ingest")), found, "in the escaped page payload");
+  assert.equal(keyFromPageText(`{"apiKey":"${KEY}","api_host":"//collect.example.com"}`), null, "two slashes name another host");
+  assert.equal(keyFromPageText('{"apiKey":"pk_123","api_host":"/ingest"}'), null, "a relative host never excuses a bad key");
+});
+
+test("the first usable PostHog host on the page counts, whatever other hosts it names", () => {
+  for (const host of ["http://localhost:1", "https://collect.example.com"]) {
+    assert.deepEqual(keyFromPageText(`{"apiKey":"${KEY}","api_host":"${host}"},{"api_host":"https://eu.i.posthog.com"}`),
+      { key: KEY, host: "https://eu.i.posthog.com" }, host);
+  }
+});
+
 function servePage(t, body, status = 200) {
   const server = createServer((_request, response) => {
     response.writeHead(status, { "content-type": "text/html" });

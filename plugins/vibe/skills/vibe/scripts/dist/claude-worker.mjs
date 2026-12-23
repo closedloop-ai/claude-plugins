@@ -5980,7 +5980,7 @@ var sessionSchema = external_exports.object({
   mode: external_exports.enum(["seeded", "blank"]).nullable(),
   baseCommit: commitSchema,
   operator: external_exports.object({ id: external_exports.string().min(1), email: external_exports.string().email() }).passthrough(),
-  localFixes: external_exports.array(external_exports.object({ ticket: external_exports.string(), paths: external_exports.array(external_exports.string()) }).passthrough()).default([]),
+  localFixes: external_exports.array(external_exports.union([external_exports.string(), external_exports.object({ ticket: external_exports.string(), paths: external_exports.array(external_exports.string()) }).passthrough()])).default([]),
   vercel: external_exports.object({
     lastDeployedCommit: commitSchema.nullable().optional(),
     verifiedAt: external_exports.string().nullable().optional(),

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
 import { visualQaSessionSection } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
@@ -23,21 +23,27 @@ const OVERFLOW = /unintended overflow at \/board 390x550: #board/;
 const recordPath = (file) => `${realpathSync(file)}.dispositions.json`;
 const criticAcceptancePath = ({ worktree, head }) => path.join(absoluteGitDir(worktree), "vibe-accepted-visual-critic", head + ".json");
 
-/** The merge guard, the finding brief and a remote board row read `file` for `head`; each returns its refusal text or "". */
-function laterChecks(session, file, mergeFrom = session.worktree, environment = {}, binding = sessionBinding(session.worktree)) {
+/** The merge guard's refusal of `file` for the pull request on `head` whose base is `base`, or "". */
+function mergeCheck(session, file, { from = session.worktree, environment = {}, binding = sessionBinding(session.worktree), base = session.base, readRemote } = {}) {
   const record = JSON.parse(readFileSync(file, "utf8"));
   const gh = (args) => {
     if (args[0] === "api") return "operator\n";
     if (args.includes("files,changedFiles,headRefOid,body")) {
       return JSON.stringify({ files: [{ path: FILE }], changedFiles: 1, headRefOid: session.head, body: visualQaSessionSection(record) });
     }
+    if (args.includes("baseRefOid,headRefOid")) return JSON.stringify({ baseRefOid: base, headRefOid: session.head });
     return JSON.stringify({ author: { login: "operator" }, headRefName: "vibe/board" });
   };
-  const repository = environment.FLEET_HOME || mergeFrom === session.root ? " --repo org/example" : "";
-  const merge = mergeProblem(`VISUAL_QA_FINDINGS=${file} gh pr merge 7${repository} --squash --auto`, gh,
-    { cwd: mergeFrom, environment, binding }) ?? "";
+  const repository = environment.FLEET_HOME || from === session.root ? " --repo org/example" : "";
+  return mergeProblem(`VISUAL_QA_FINDINGS=${file} gh pr merge 7${repository} --squash --auto`, gh,
+    { cwd: from, environment, binding, readRemote }) ?? "";
+}
+
+/** The merge guard, the finding brief and a remote board row read `file` for `head`; each returns its refusal text or "". */
+function laterChecks(session, file, from = session.worktree, environment = {}, binding = sessionBinding(session.worktree)) {
   const brief = session.brief(file);
-  return { merge, brief: brief.status === 0 ? "" : brief.stderr || `exit ${brief.status}`, board: remoteBoardProblem(session, file) };
+  return { merge: mergeCheck(session, file, { from, environment, binding }), brief: brief.status === 0 ? "" : brief.stderr || `exit ${brief.status}`,
+    board: remoteBoardProblem(session, file) };
 }
 
 function remoteBoardProblem(session, file, helpers = session.acceptedHelpers()) {
@@ -300,4 +306,80 @@ test("ISS-14883 AC-7 a later gate run that refuses withdraws the earlier verdict
   rmSync(localPlanPaths(session.worktree).decisionTable);
   rmSync(path.join(absoluteGitDir(session.worktree), "vibe-accepted-visual-critic"), { recursive: true, force: true });
   assert.match(await session.gate(file), /cannot be verified without the session decision table/, "the gate never accepts an earlier record in place of the decision table");
+});
+
+const LATER = () => new Date(Date.now() + 3_600_000).toISOString();
+
+test("a merge reads the decision table the pull request head was committed with, and needs no gate pass for a finding it accepts", (t) => {
+  const session = overflowSession(t, { headDate: LATER() });
+  recordBaseline(session.worktree, session.base);
+  session.table("DT-BOARD-2");
+  for (const disposition of ["intended: DT-BOARD-2", "pre-existing: base-1"]) {
+    const file = session.findings(session.base, disposition);
+    session.accept(file);
+    assert.equal(mergeCheck(session, file), "", `the table and the pull request's base verify ${disposition}`);
+  }
+  const intended = session.findings(session.base, "intended: DT-BOARD-9");
+  session.accept(intended);
+  assert.match(mergeCheck(session, intended), /DT-BOARD-9, which the session decision table does not hold/, "a row the table does not hold");
+  const undisposed = session.findings(session.base, null);
+  session.accept(undisposed);
+  assert.match(mergeCheck(session, undisposed), OVERFLOW, "a finding with no acceptance");
+  const branchRound = session.findings(session.head);
+  recordBaseline(session.worktree, session.head);
+  session.accept(branchRound);
+  assert.match(mergeCheck(session, branchRound), /whose head is not on the base commit/, "a round taken on the pull request itself");
+  const preExisting = session.findings(session.base);
+  recordBaseline(session.worktree, session.base);
+  session.accept(preExisting);
+  assert.match(mergeCheck(session, preExisting, { base: session.older }), /whose head is not on the base commit/, "a round after the pull request's real base");
+  assert.match(mergeCheck(session, preExisting, { base: "f".repeat(40) }), /recorded no verdict/, "a base this checkout never fetched proves nothing");
+});
+
+test("a table changed after the head commit, a checkout at another commit or no local checkout still needs a gate pass", async (t) => {
+  const refused = (session, why, options) => {
+    recordBaseline(session.worktree, session.base);
+    for (const disposition of ["intended: DT-BOARD-2", "pre-existing: base-1"]) {
+      const file = session.findings(session.base, disposition);
+      session.accept(file);
+      const refusal = mergeCheck(session, file, options);
+      assert.match(refusal, OVERFLOW, `${why}: ${disposition}`);
+      assert.match(refusal, /recorded no verdict/, `${why}: only the gate can answer for ${disposition}`);
+    }
+  };
+  const changed = overflowSession(t);
+  changed.table("DT-BOARD-2");
+  refused(changed, "the table changed after the head commit");
+  utimesSync(localPlanPaths(changed.worktree).decisionTable, 1, 1);
+  refused(changed, "the table's modified time was set back after the head commit");
+
+  // A link or a renamed folder can bring in another table without touching the file's own times.
+  for (const swap of [
+    (file, other) => { renameSync(file, other); symlinkSync(other, file); },
+    (file, other) => { renameSync(path.dirname(file), other); symlinkSync(other, path.dirname(file)); },
+  ]) {
+    const linked = overflowSession(t, { headDate: LATER() });
+    linked.table("DT-BOARD-2");
+    swap(localPlanPaths(linked.worktree).decisionTable, path.join(linked.root, "elsewhere"));
+    refused(linked, "the table is a link to a file elsewhere");
+  }
+
+  const missing = overflowSession(t, { headDate: LATER() });
+  refused(missing, "there is no table");
+
+  const moved = overflowSession(t, { headDate: LATER() });
+  moved.table("DT-BOARD-2");
+  moved.git("commit", "--allow-empty", "-qm", "later work");
+  refused(moved, "the checkout moved past the pull request head");
+
+  const remote = overflowSession(t, { headDate: LATER() });
+  remote.table("DT-BOARD-2");
+  remote.git("remote", "add", "github", "https://github.com/org/example");
+  const program = path.join(remote.root, "programs", "example");
+  mkdirSync(program, { recursive: true });
+  writeFileSync(path.join(program, "board.json"), JSON.stringify({ writers: {
+    remote: { repo: "org/example", branch: "vibe/board", where: "remote", worktree: remote.worktree },
+  } }));
+  refused(remote, "the head is checked out on another machine", { from: remote.root, environment: { FLEET_HOME: remote.root },
+    readRemote: (_from, [command, ...args]) => execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() });
 });

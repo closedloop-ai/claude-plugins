@@ -259,9 +259,8 @@ every conflict/source problem. Do not run a raw merge/commit/push yourself.
    dispatches you again. Never stage or commit anything yourself.
 3. The SAME writer runs the fixed matrix through `main-sync-validate` under
    its source continuation.
-   - Protected localFix code is not a validation exemption: preserve dirty
-     code/records and BLOCK through the same-writer
-     workaround/exclusion/restore flow, never stash/copy/delete them.
+   - Validation passes over recorded localFix paths and names them; never
+     stash/copy/delete them.
    - A build-loop deploy runs only what the commit hooks run: the affected
      typecheck and Biome on the changed source, no test suites.
    - At handoff the matrix adds the source gates, the Storybook catalog check

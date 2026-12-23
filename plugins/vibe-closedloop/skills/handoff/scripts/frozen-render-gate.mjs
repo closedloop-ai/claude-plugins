@@ -44,7 +44,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { chromiumLauncher, frozenInputs, FrozenSlotBusy, prepareBase, renderOptions, runOwnedFrozenComparison, selectFrozenStoryFiles } from "./frozen-render.mjs";
-import { localFixPaths } from "./local-fix-paths.mjs";
+import { localFixPaths } from "../../../lib/vibe/scripts/local-fix-paths.mjs";
 import { frozenStoryMoves } from "./frozen-story-moves.mjs";
 import { frozenLayout } from "../../vibe/scripts/area-paths.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";

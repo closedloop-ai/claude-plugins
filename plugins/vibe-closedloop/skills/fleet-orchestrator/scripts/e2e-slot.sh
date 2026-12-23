@@ -134,18 +134,6 @@ fi
 rm -f "$last_owner"
 if $native_desktop; then
   unset CLOSEDLOOP_API_KEY
-  api_env="$worktree/apps/api/.env.local"
-  if [ ! -f "$api_env" ]; then
-    echo "e2e-slot: native Desktop requires apps/api/.env.local in the checked worktree" >&2
-    exit 1
-  fi
-  liveblocks_secret=$(grep -hE '^(export )?LIVEBLOCKS_SECRET=' "$api_env" 2>/dev/null | tail -1 | sed -E "s/^(export )?LIVEBLOCKS_SECRET=//; s/^[\"']//; s/[\"']$//")
-  if [ -z "$liveblocks_secret" ]; then
-    echo "e2e-slot: native Desktop requires a nonblank LIVEBLOCKS_SECRET in apps/api/.env.local" >&2
-    exit 1
-  fi
-  export LIVEBLOCKS_SECRET="$liveblocks_secret"
-  unset liveblocks_secret
 fi
 keep_up=false
 for arg in "$@"; do
