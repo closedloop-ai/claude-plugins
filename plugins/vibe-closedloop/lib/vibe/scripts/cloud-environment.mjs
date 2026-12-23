@@ -58,16 +58,14 @@ export const CLAUDE_ROUTINE_POOL_VAR = "VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE";
 export const CLAUDE_ROUTINE_POOL_CONFIG_KEY = "CLOUD_CLAUDE_ROUTINE_POOL_SIZE";
 
 /**
- * Eight slots cover three writers launching two shards each and leave two for individual runs.
- * Claude still enforces its independent limits of 30 starts per routine and 100 API starts per
- * account per hour (https://code.claude.com/docs/en/routines, Usage and limits).
- * The existing environment override takes precedence over fleet config.
+ * The most Claude routines vibe may create, or Infinity (the default) for no limit of vibe's own.
+ * The environment override takes precedence over fleet config.
  */
 export function resolveClaudeRoutinePoolSize({ env = process.env } = {}) {
   const file = path.join(defaultHome(env), "config.env");
   const setting = env[CLAUDE_ROUTINE_POOL_VAR]?.trim()
-    || (existsSync(file) ? parseConfig(readFileSync(file, "utf8"))[CLAUDE_ROUTINE_POOL_CONFIG_KEY] : undefined)
-    || "8";
+    || (existsSync(file) ? parseConfig(readFileSync(file, "utf8"))[CLAUDE_ROUTINE_POOL_CONFIG_KEY] : undefined);
+  if (!setting) return Infinity;
   const size = Number(setting);
   if (!/^\d+$/.test(setting) || !Number.isSafeInteger(size) || size < 1) {
     throw new Error(`${CLAUDE_ROUTINE_POOL_VAR} or ${CLAUDE_ROUTINE_POOL_CONFIG_KEY} must be a positive integer`);

@@ -350,7 +350,7 @@ export function cloudHostArgvAdvisories(lanes, { managed = false, bootstrap, com
       if (error.code !== "CLOUD_HOST_ARGV") throw error;
       const recipeBootstrap = !managed && bootstrapCommand !== undefined && lane.command === bootstrapCommand;
       return [{ code: error.code, lane, found: `${managed ? "Managed" : "Fallback"} runner: ${error.message}`,
-        suggest: recipeBootstrap ? "use the managed runner with the committed provider recipe and its pinned runtimeTool" : error.fix }];
+        suggest: recipeBootstrap ? "set runtimeTool.commit and runtimeTool.ref to the commit and ref of a passed capability probe, so the managed runner on Claude cloud uses the committed provider recipe" : error.fix }];
     }
   });
 }

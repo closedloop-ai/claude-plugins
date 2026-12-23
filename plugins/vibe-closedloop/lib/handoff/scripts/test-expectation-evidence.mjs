@@ -126,7 +126,7 @@ function carryCitation(citation, file) {
 function historicalCitations(run, read, base, head, options, files) {
   const fields = run("log", "--reverse", "--topo-order", "-z", "--format=%H%x00%P%x00%B", `${base}..${head}`).split("\0");
   const at = new Map();
-  const pattern = sourcePattern(options.worktree);
+  let pattern;
   for (let index = 0; index + 2 < fields.length; index += 3) {
     const [commit, parents, body] = fields.slice(index, index + 3);
     const rows = new Map();
@@ -146,7 +146,7 @@ function historicalCitations(run, read, base, head, options, files) {
       const match = CHANGE_SOURCE.exec(line);
       if (!match) continue;
       const target = /^(.*):([1-9]\d*)$/.exec(match[1] ?? match[2]);
-      if (!target || !files.has(target[1]) || !citedSource(match[3], options.rulings, pattern)) continue;
+      if (!target || !files.has(target[1]) || !citedSource(match[3], options.rulings, pattern ??= sourcePattern(options.worktree))) continue;
       const file = target[1], number = Number(target[2]);
       if (!statements.has(file)) {
         let assertions = [];
@@ -165,6 +165,24 @@ function historicalCitations(run, read, base, head, options, files) {
   return [...(at.get(head)?.values() ?? [])];
 }
 
+/**
+ * Every changed expectation between two commits with its source: the ticket criteria and rulings on record, and the
+ * source line of any commit on the branch. The push and merge checks both read this, so they cannot disagree.
+ */
+function sourcedExpectations(run, read, base, head, { rulings, worktree, report = "" }) {
+  const diff = run(...expectationDiffArgs(base, head));
+  const options = { readers: { readBase: file => read(base, file), readHead: file => read(head, file) }, rulings, worktree };
+  const changes = testExpectationEvidence(diff, "", options);
+  if (!changes.length) return { changes, citations: [] };
+  const citations = historicalCitations(run, read, base, head, options, new Set(changes.map(row => row.path)));
+  const sources = [recordedExpectationReport(worktree, changes, rulings), ...citations.filter(row => !row.stale)
+    .map(row => `Test expectation source: \`${row.path}:${row.line}\` — ${row.reference}`)].join("\n");
+  // Read apart: an open code fence in the report must not hide the recorded sources.
+  const reported = report ? testExpectationEvidence(diff, report, options) : [];
+  return { citations, changes: testExpectationEvidence(diff, sources, options).map((row, index) =>
+    row.source === "unsourced" && reported[index] ? reported[index] : row) };
+}
+
 /** Compare committed trees and report merge-only hunks even if later commits removed them. */
 export function pushExpectationEvidence(worktree, { base, head = "HEAD", report = "", rulings = [] } = {}) {
   const run = (...args) => git(worktree, args, { timeout: 12_000 });
@@ -174,12 +192,10 @@ export function pushExpectationEvidence(worktree, { base, head = "HEAD", report 
   catch (error) { throw Object.assign(error, { pushRef: "head" }); }
   try { parent = run("merge-base", "--", base ?? comparisonRef(run), tip); }
   catch (error) { throw Object.assign(error, { pushRef: "base" }); }
-  const readers = { readBase: file => gitBlob(worktree, parent, file), readHead: file => gitBlob(worktree, tip, file) };
-  const diff = run(...expectationDiffArgs(parent, tip));
-  const cited = report || run("show", "-s", "--format=%B", tip);
+  const { changes } = sourcedExpectations(run, (ref, file) => gitBlob(worktree, ref, file), parent, tip, { rulings, worktree, report });
   const merges = run("rev-list", "--first-parent", "--merges", `${parent}..${tip}`).split("\n").filter(Boolean);
   return {
-    changes: testExpectationEvidence(diff, cited, { readers, rulings, worktree }),
+    changes,
     mergeHunks: merges.flatMap(commit => mergeResolutionHunks(run("-c", "core.quotePath=false", "show", "--cc", "--format=", "--no-color", "--no-ext-diff", "-U0", commit))
       .map(row => ({ ...row, commit }))),
     approvalClaims: approvalClaimWarnings(report, rulings, worktree),
@@ -299,15 +315,8 @@ export function mergeExpectationProblem(worktree, view, {
     const run = remoteGit ?? ((...args) => git(worktree, args, { timeout: 8_000 }));
     const read = remoteGit ? (ref, file) => remoteGit("show", ref + ":" + file) : (ref, file) => gitBlob(worktree, ref, file);
     const base = run("merge-base", view.baseRefOid, view.headRefOid);
-    const diff = run(...expectationDiffArgs(base, view.headRefOid));
-    const readers = { readBase: file => read(base, file), readHead: file => read(view.headRefOid, file) };
-    const options = { readers, rulings, worktree };
-    const changes = testExpectationEvidence(diff, "", options);
-    if (!changes.length) return null;
-    const citations = historicalCitations(run, read, base, view.headRefOid, options, new Set(changes.map(row => row.path)));
-    const report = [recordedExpectationReport(worktree, changes, rulings), ...citations.filter(row => !row.stale)
-      .map(row => `Test expectation source: \`${row.path}:${row.line}\` — ${row.reference}`)].join("\n");
-    const missing = testExpectationEvidence(diff, report, options).filter(row => row.source === "unsourced");
+    const { changes, citations } = sourcedExpectations(run, read, base, view.headRefOid, { rulings, worktree });
+    const missing = changes.filter(row => row.source === "unsourced");
     if (!missing.length) return null;
     const currentAssertions = new Map();
     const repairs = missing.map(row => {
