@@ -15,11 +15,11 @@ const LIMIT = { timeout: 30_000 };
 const RUN_LIMIT = 20_000;
 
 /** The script with its lock and queue moved into `dir` and its poll shortened. Nothing here runs the live paths. */
-function standIn(dir) {
+function standIn(dir, poll = 0.1) {
   const source = readFileSync(SCRIPT, "utf8");
   assert.deepEqual(source.match(/\/tmp\/\S+/g), [`${LIVE}.lock`, `${LIVE}.queue`]);
   assert.equal(source.split("sleep 30 &").length, 2);
-  const text = source.replaceAll(LIVE, path.join(dir, "slot")).replace("sleep 30 &", "sleep 0.1 &");
+  const text = source.replaceAll(LIVE, path.join(dir, "slot")).replace("sleep 30 &", `sleep ${poll} &`);
   assert.ok(!text.includes(LIVE));
   return text;
 }
@@ -212,6 +212,57 @@ test("a dead holder's lock and a dead waiter's ticket are taken over", LIMIT, as
   writeFileSync(path.join(f.lock, "pid"), dead);
   writeFileSync(path.join(f.queue, `0-${dead}`), "gone");
   assert.equal((await ran(f, f.head)).ran, true);
+  assert.ok(!existsSync(f.lock));
+});
+
+test("ISS-16226 AC-66 a lock whose process ID is not written yet is left to its holder", LIMIT, async (t) => {
+  const f = fixture(t);
+  writeFileSync(f.script, standIn(f.dir, 1));
+  for (const empty of [true, false]) {
+    mkdirSync(f.lock);
+    if (empty) writeFileSync(path.join(f.lock, "pid"), "");
+    const job = f.start("--head", f.head, "waiter", "echo", "RAN");
+    await until(() => job.text.includes("waiting"));
+    writeFileSync(path.join(f.lock, "pid"), `${process.pid}`);
+    writeFileSync(path.join(f.lock, "owner"), "slow-writer");
+    await until(() => job.text.split("slow-writer").length > 3);
+    assert.doesNotMatch(job.text, /^RAN$/m);
+    rmSync(f.lock, { recursive: true });
+    assert.equal(await job.exited, 0);
+  }
+});
+
+test("ISS-16226 AC-66 a lock left without a process ID is cleared after the grace period", LIMIT, async (t) => {
+  const f = fixture(t);
+  for (const empty of [true, false]) {
+    mkdirSync(f.lock);
+    if (empty) writeFileSync(path.join(f.lock, "pid"), "");
+    const result = await ran(f, f.head);
+    assert.equal(result.ran, true, result.text);
+    assert.equal(result.stdout.split("no holder recorded yet").length - 1, 2, "it waited two polls first");
+    assert.ok(!existsSync(f.lock));
+  }
+});
+
+test("ISS-16226 AC-66 two waiters that both see a dead holder never both take its lock", LIMIT, async (t) => {
+  const f = fixture(t);
+  const [bin, paused, go, inside] = ["bin", "paused", "go", "inside"].map(f.file);
+  // The first clearing of the lock stops halfway, and the second run's ticket sorts first, so both are next in line.
+  writeFileSync(path.join(bin, "rm"), `#!/bin/sh
+if [ "$*" = "-rf ${f.lock}" ] && mkdir '${paused}' 2>/dev/null; then until [ -e '${go}' ]; do sleep 0.02; done; fi
+exec /bin/rm "$@"
+`, { mode: 0o755 });
+  mkdirSync(f.lock);
+  writeFileSync(path.join(f.lock, "pid"), spawnSync("sh", ["-c", "echo $$"], { encoding: "utf8" }).stdout.trim());
+  const command = ["sh", "-c", `mkdir '${inside}' || echo OVERLAP; sleep 1; rmdir '${inside}'`];
+  const first = f.start("--head", f.head, "first", ...command);
+  await until(() => existsSync(paused));
+  writeFileSync(path.join(bin, "date"), '#!/bin/sh\ncase "$1" in +%s*) echo 1 ;; *) exec /bin/date "$@" ;; esac\n', { mode: 0o755 });
+  const second = f.start("--head", f.head, "second", ...command);
+  await Promise.race([until(() => /testing/.test(second.text)), delay(1500)]);
+  writeFileSync(go, "");
+  assert.deepEqual([await first.exited, await second.exited], [0, 0], first.text + second.text);
+  assert.doesNotMatch(first.text + second.text, /OVERLAP/);
   assert.ok(!existsSync(f.lock));
 });
 

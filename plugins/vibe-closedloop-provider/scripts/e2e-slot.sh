@@ -9,6 +9,7 @@
 L=/tmp/cl-e2e.lock
 Q=/tmp/cl-e2e.queue
 last_owner="$L.last-owner"
+zmodload zsh/system || exit 1 # flock, which the kernel releases when its process dies
 
 requested_head=
 if [ "$1" = --head ]; then
@@ -99,6 +100,31 @@ published_port_holders() {
   '
 }
 
+# Takes the lock, or returns 1 to wait. One run at a time judges, clears and takes it, and records its process ID
+# before the next run looks, so two waiters never take one cleared lock. A lock with no process ID may belong to a
+# run that is about to write it: it is cleared only when it still has none two polls (60 seconds) later.
+ownerless_lock= ownerless_polls=0
+take_slot() {
+  local guard pid lock
+  : >> "$L.guard"
+  zsystem flock -t 5 -f guard "$L.guard" || return 1
+  {
+    if ! mkdir $L 2>/dev/null; then
+      pid=$(cat $L/pid 2>/dev/null)
+      if [ -n "$pid" ]; then
+        kill -0 $pid 2>/dev/null && return 1
+      else
+        lock=$(ls -di $L 2>/dev/null) || return 1
+        if [ "$lock" != "$ownerless_lock" ]; then ownerless_lock=$lock ownerless_polls=0; return 1; fi
+        (( ++ownerless_polls >= 2 )) || return 1
+      fi
+      rm -rf $L
+      mkdir $L 2>/dev/null || return 1
+    fi
+    echo $$ > $L/pid; echo "$owner since $(date '+%H:%M')" > $L/owner
+  } always { zsystem flock -u $guard }
+}
+
 # Refuse a dirty worktree before it occupies the queue. Recheck after waiting so
 # a checkout or edit made while queued cannot run under the captured SHA.
 check_tested_head || exit 1
@@ -113,14 +139,13 @@ while true; do
   done
   head=$(ls $Q | sort | head -1)
   if [ "$Q/$head" = "$ticket" ]; then
-    if mkdir $L 2>/dev/null; then break; fi
-    if [ -f $L/pid ] && ! kill -0 $(cat $L/pid) 2>/dev/null; then rm -rf $L; continue; fi
+    if take_slot; then break; fi
   fi
-  echo "e2e slot busy: $(cat $L/owner 2>/dev/null); queue position $(ls $Q | sort | grep -n "${ticket##*/}" | cut -d: -f1); waiting"
+  holder=$(cat $L/owner 2>/dev/null)
+  echo "e2e slot busy: ${holder:-no holder recorded yet}; queue position $(ls $Q | sort | grep -n "${ticket##*/}" | cut -d: -f1); waiting"
   sleep 30 & wait $!
 done
 rm -f "$ticket"
-echo $$ > $L/pid; echo "$owner since $(date '+%H:%M')" > $L/owner
 trap 'rm -rf $L' EXIT; trap 'rm -rf $L; exit 143' INT TERM
 check_tested_head || exit 1
 holders=$(published_port_holders) || { echo 'e2e-slot: could not check Docker published ports' >&2; exit 1; }
