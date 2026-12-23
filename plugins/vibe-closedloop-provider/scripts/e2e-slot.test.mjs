@@ -249,6 +249,15 @@ test("one line says this copy differs from the newest installed release, and its
   assert.doesNotMatch((await ran(f, f.head)).text, /differs/);
 });
 
+test("a native Desktop run needs no Liveblocks secret or API env file, and passes none on", LIMIT, async (t) => {
+  const f = fixture(t);
+  f.env.CLOSEDLOOP_API_KEY = "from-the-shell";
+  delete f.env.LIVEBLOCKS_SECRET;
+  const result = await f.run("--head", f.head, "--native-desktop", "owner", "zsh", "-c", 'echo "RAN[${LIVEBLOCKS_SECRET-unset}][${CLOSEDLOOP_API_KEY-unset}]"');
+  assert.equal(result.status, 0, result.text);
+  assert.match(result.stdout, /^RAN\[unset\]\[unset\]$/m);
+});
+
 test("a call with no --head is refused before the queue, so a wrapper named through a variable cannot skip the head check", LIMIT, async (t) => {
   const f = fixture(t);
   for (const args of [["owner", "echo", "RAN"], ["--native-desktop", "owner", "echo", "RAN"]]) {

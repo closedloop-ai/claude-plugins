@@ -791,6 +791,45 @@ process.exit(9);
   assert.equal(record.requiredBuiltTags.includes(project + '-prototypes'), false);
 });
 
+test("a build keeps an image name that already carries this run's project, so its harness can retag that image", () => {
+  const dir = path.join(root, 'harness-image-names');
+  const state = path.join(dir, 'run-state');
+  mkdirSync(state, { recursive: true });
+  const docker = path.join(dir, 'docker');
+  const loadedFile = path.join(dir, 'loaded.json');
+  const project = 'vibe-e2e-' + 'e'.repeat(32);
+  // Loads each built image under the name the merged Compose files give it, as Compose does; api's name is shared.
+  writeFileSync(docker, `#!${process.execPath}
+const fs=require('node:fs');
+const args=process.argv.slice(2);
+const project=process.env.COMPOSE_PROJECT_NAME;
+const loadedFile=${JSON.stringify(loadedFile)};
+const loaded=()=>fs.existsSync(loadedFile)?JSON.parse(fs.readFileSync(loadedFile,'utf8')):[];
+const services={migrate:{build:{context:'.'},image:'cl-e2e-local/migrate:building-'+project},api:{build:{context:'.'},image:'shared/api:local'}};
+if(args[0]==='compose' && args.includes('config')){process.stdout.write(JSON.stringify({services}));process.exit(0)}
+if(args[0]==='compose' && args.includes('build')){
+ if(args[args.indexOf('--builder')+1]!=='vibe-build')process.exit(8);
+ const overlay=JSON.parse(fs.readFileSync(args[args.lastIndexOf('-f')+1],'utf8'));
+ const names=args.slice(args.indexOf('--builder')+2).map(name=>overlay.services[name]?.image??services[name].image);
+ fs.writeFileSync(loadedFile,JSON.stringify([...loaded(),...names]));process.exit(0);
+}
+if(args[0]==='image' && args[1]==='inspect' && loaded().includes(args[2])){
+ process.stdout.write(JSON.stringify([{Id:'sha256:'+'d'.repeat(64),Created:'2099-11-03T00:00:00Z',RepoTags:[args[2]]}]));process.exit(0);
+}
+process.stderr.write('Error response from daemon: No such image: '+args[2]);process.exit(1);
+`, { mode: 0o700 });
+  const record = { project, plannedTags: ['migrate', 'api'].map((name) => project + '-' + name), runState: { path: state },
+    builder: { name: 'vibe-build', container: { id: 'owned' } } };
+  const shim = path.join(installOwnedBuildShim(record, docker), 'docker');
+  const built = spawnSync(shim, ['compose', '-f', 'e2e/compose.yml', 'build', 'migrate', 'api'],
+    { encoding: 'utf8', env: { ...process.env, COMPOSE_PROJECT_NAME: project } });
+  assert.equal(built.status, 0, built.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(loadedFile, 'utf8')), ['cl-e2e-local/migrate:building-' + project, project + '-api'],
+    'the shared name is still replaced by a private one');
+  recordBuiltTags(record);
+  assert.deepEqual(record.requiredBuiltTags, [project + '-api'], "cleanup never owns the harness's image");
+});
+
 test('child gate starts no command until the durable launch handshake is released', async () => {
   const dir = path.join(root, 'child-gate');
   mkdirSync(dir);

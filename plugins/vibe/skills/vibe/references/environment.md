@@ -131,8 +131,7 @@ when no request workflow has started. The root keeps this sequence internal:
 
 ROOT commits the checked deliverable LOCALLY through the existing commit
 script and normal hooks, still unpushed, BEFORE preparation. Private plans stay
-excluded; interfering protected localFix source is preserved and blocks parity,
-not silently included or discarded. A clean result needs no extra local commit.
+excluded; recorded localFix source stays in place, uncommitted. A clean result needs no extra local commit.
 
 1. Stop only the session's owned Desktop through its existing operational
    owner before changing its source. The publishing helper's exact existing
@@ -175,7 +174,7 @@ not silently included or discarded. A clean result needs no extra local commit.
    Run `node <plugin-root>/skills/vibe/scripts/vibe-sessions.mjs main-sync-inputs --worktree "<wt>"`
    once, after this exact committed merge/fix result; no readiness pass
    precedes capture. It proves generated inputs in one pristine checkout;
-   unknown or edited outputs and localFix code block, and
+   unknown or edited outputs block, and
    retained reports are never PASS. A failing producer names its command,
    exit or timeout and private log: fix that cause rather than rerunning
    into the same bound.
@@ -213,11 +212,10 @@ not silently included or discarded. A clean result needs no extra local commit.
    canonical `main-sync-validate` path in this checkout.
 4. Validation checks every tracked/index byte/mode and scoped executable
    overlay against committed input before/between/after checks and again at
-   consumption. Managed `localFixes` remain commit exclusions, NEVER check
-   exclusions: preserve interfering code/records, report their tickets, and
-   BLOCK through the existing same-writer workaround/exclusion/restore flow.
-   Never stash, discard, copy a validation checkout, invent PASS or validate
-   corrected local bytes while deploying different committed source. Private
+   consumption. Only recorded `localFixes` paths may differ: the
+   `LOCAL_FIX_IN_VALIDATION` advisory names them, and the pushed commit's CI is
+   the check of its own bytes there. Never stash, discard, copy a validation
+   checkout or invent PASS. Private
    non-source plans/evidence/logs may remain. Preserve exact actor/lease and
    current registration metadata; a missing or upgraded definition follows
    quality-loop's recorded migration.

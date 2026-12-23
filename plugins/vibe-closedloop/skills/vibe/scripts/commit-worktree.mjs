@@ -26,6 +26,7 @@
 // exit non-zero.
 
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
+import { isLocalFix, localFixPaths } from "../../../lib/vibe/scripts/local-fix-paths.mjs";
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
@@ -87,7 +88,7 @@ function commitWorktree() {
   if (amend && publishedHead(worktree)) {
     throw new Error('Refusing to amend a commit already published on a remote branch.');
   }
-  const localFixes = (readSessionRecord(worktree)?.localFixes ?? []).flatMap((fix) => fix.paths ?? []);
+  const localFixes = localFixPaths(readSessionRecord(worktree));
 
   const planPrefix = sessionLocalPlanPrefix(worktree);
   const committedPlans = committedLocalPlans(worktree, planPrefix);
@@ -205,10 +206,6 @@ function hasMergeHead(worktree) {
   } catch {
     return false;
   }
-}
-
-function isLocalFix(file, localFixes) {
-  return localFixes.some((fix) => file === fix || file.startsWith(`${fix}/`));
 }
 
 function neverCommitted(file, planPrefix) {

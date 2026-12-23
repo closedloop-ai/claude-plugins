@@ -6,6 +6,7 @@
 // `data.recipes.prEvidence`; without it a changed E2E spec cannot be left for
 // CI and must pass locally.
 
+import { localFixPaths } from "../../../lib/vibe/scripts/local-fix-paths.mjs";
 import { carryLaneCommand } from "../../vibe/scripts/pre-pr-lanes-selection.mjs";
 import { comparisonRef, defaultBranchName, FALLBACK_BRANCH } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { hasEvidenceText, isMainPreexisting, passedOrMainPreexisting, pathWorkflowProblems, workflowsAt } from "./pr-workflow-evidence.mjs";
@@ -92,10 +93,9 @@ export function readDiff(worktree, base) {
 function evidenceCandidateFiles(worktree) {
   const record = readSessionRecord(worktree);
   const base = proofCorpusBase(worktree);
-  const localFixPaths = new Set((Array.isArray(record?.localFixes) ? record.localFixes : [])
-    .flatMap(fix => Array.isArray(fix?.paths) ? fix.paths : []).filter(file => typeof file === "string"));
+  const localFixes = localFixPaths(record);
   const planPrefix = sessionLocalPlanPrefix(worktree);
-  return readDiff(worktree, base).filter(file => !localFixPaths.has(file.path) && !isLocalPlanPath(file.path, planPrefix));
+  return readDiff(worktree, base).filter(file => !localFixes.has(file.path) && !isLocalPlanPath(file.path, planPrefix));
 }
 
 /** Open pull requests sharing a changed file, or a file a changed file imports. */

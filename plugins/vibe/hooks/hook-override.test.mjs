@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -37,6 +37,34 @@ function claude(text, sessionId = CLAUDE, timestamp = AFTER, extra) {
     sessionId, type: "user", uuid: "aa3ab401-8d11-444b-bf88-2ac0fb9ac1c0",
     timestamp, message: { role: "user", content: [{ type: "text", text }] }, ...extra };
 }
+
+/** A message Claude Code saved while a turn was running. Only a person's own message carries both human markers. */
+function queued(prompt, sessionId = CLAUDE, { attachment, ...extra } = {}) {
+  return { parentUuid: "a3aafe01-1a01-4f2d-afbe-b17682bfd600", isSidechain: false, sessionId, type: "attachment",
+    uuid: "aa3ab401-8d11-444b-bf88-2ac0fb9ac1c1", timestamp: AFTER, entrypoint: "cli", userType: "external",
+    attachment: { type: "queued_command", prompt, commandMode: "prompt", timestamp: AFTER, origin: { kind: "human" }, humanTurn: true, ...attachment },
+    ...extra };
+}
+
+const PEER = { origin: { kind: "peer", from: "other", name: "other", body: "text" }, isMeta: true, humanTurn: undefined };
+const TASK_NOTICE = { origin: { kind: "task-notification", producer: "session-task" }, commandMode: "task-notification", humanTurn: undefined };
+const CONTINUATION = { origin: { kind: "auto-continuation" }, humanTurn: undefined };
+/** Queued rows no person typed, or that do not prove one did. */
+const NOT_A_PERSON = {
+  "another session's message": { attachment: PEER },
+  "another session's message with a human turn marker": { attachment: { ...PEER, isMeta: undefined, humanTurn: true } },
+  "a task notification": { attachment: TASK_NOTICE },
+  "a task notification with a human turn marker": { attachment: { ...TASK_NOTICE, humanTurn: true } },
+  "an automatic continuation": { attachment: CONTINUATION },
+  "an automatic continuation with a human turn marker": { attachment: { ...CONTINUATION, humanTurn: true } },
+  "a row without its origin": { attachment: { origin: undefined } },
+  "a row without its human turn marker": { attachment: { humanTurn: undefined } },
+  "a human turn marker that is not true": { attachment: { humanTurn: "true" } },
+  "a harness-written row": { isMeta: true },
+  "a harness-written attachment": { attachment: { isMeta: true } },
+  "a subagent's row": { isSidechain: true },
+  "another attachment type": { attachment: { type: "hook_additional_context" } },
+};
 
 function fixture(t, runtime = "codex", interactive = false, existingHome) {
   const home = existingHome ?? realpathSync(mkdtempSync(path.join(tmpdir(), "vibe-override-test-")));
@@ -303,4 +331,97 @@ test("two guards refusing one Claude call share the challenge and honor only tha
   assert.notEqual(next, reply);
   assert.equal(code(dispatcher({ tool_use_id: "toolu_later" })), next);
   assert.equal(otherGuard({ tool_use_id: "toolu_retry", session_id: RELAY })?.hookSpecificOutput.permissionDecision, "deny");
+});
+
+/** Change only the device number the refusal saved, as a restart can. */
+function renumberDevice(stateDir) {
+  const file = path.join(stateDir, readdirSync(stateDir).find(name => name.endsWith(".pending.json")));
+  const pending = JSON.parse(readFileSync(file, "utf8"));
+  const [dev, ...rest] = pending.position.split("-");
+  writeFileSync(file, JSON.stringify({ ...pending, position: [BigInt(dev) + 2n, ...rest].join("-") }));
+}
+
+for (const [runtime, row] of [["codex", codexEvent], ["claude", claude]]) {
+  test(`${runtime}: an approval still counts when only the device number changed since the refusal`, (t) => {
+    const f = fixture(t, runtime);
+    f.append(row("earlier message"));
+    const reply = f.issue();
+    renumberDevice(f.stateDir);
+    assert.equal(f.permission(f.run()), "deny", "the restart itself approves nothing");
+    f.append(row(reply));
+    assert.equal(f.run(), null);
+  });
+}
+
+test("a replaced transcript or an approval saved before the refusal never counts", (t) => {
+  const replaced = fixture(t, "claude");
+  const reply = replaced.issue();
+  renumberDevice(replaced.stateDir);
+  const other = path.join(replaced.home, "other.jsonl");
+  replaced.append(claude(reply), other);
+  // The original inode stays allocated, so the replacement cannot reuse its number.
+  renameSync(replaced.event.transcript_path, path.join(replaced.home, "original.jsonl"));
+  renameSync(other, replaced.event.transcript_path);
+  assert.equal(replaced.permission(replaced.run()), "deny", "another file at the same path is not the one the refusal saved");
+
+  const early = fixture(t, "claude");
+  const position = () => transcripts.transcriptPosition(early.event.transcript_path);
+  early.append(claude("before"));
+  const [dev, ...rest] = position().split("-");
+  early.append(claude("after"));
+  assert.deepEqual([...transcripts.userReplies(early.event.transcript_path, [BigInt(dev) + 2n, ...rest].join("-"), CLAUDE, "claude")], ["after"]);
+});
+
+test("an approval a person typed while the session was busy counts in the blocked session", (t) => {
+  for (const prompt of [reply => reply, reply => [{ type: "text", text: reply }]]) {
+    const f = fixture(t, "claude");
+    const reply = f.issue();
+    const byteOffset = readFileSync(f.event.transcript_path).length;
+    f.append(queued(prompt(reply)));
+    assert.equal(f.run(), null);
+    const receipt = readdirSync(f.stateDir).find(name => name.endsWith(".approved.json"));
+    assert.deepEqual(JSON.parse(readFileSync(path.join(f.stateDir, receipt), "utf8")).source,
+      { transcriptPath: f.event.transcript_path, byteOffset, recordId: "aa3ab401-8d11-444b-bf88-2ac0fb9ac1c1" });
+    assert.equal(f.permission(f.run()), "deny", "one reply authorizes one retry");
+  }
+});
+
+test("an approval a person typed while another local session was busy counts", (t) => {
+  const f = fixture(t, "claude");
+  const reply = f.issue();
+  const other = path.join(f.project, `${RELAY}.jsonl`);
+  f.append(queued(reply, RELAY, { entrypoint: "sdk-cli" }), other);
+  assert.equal(f.permission(f.run()), "deny", "a machine-started session is not relayed human input");
+  f.append(queued(reply, RELAY), other);
+  assert.equal(f.run(), null);
+});
+
+test("a queued row no person typed never approves, in the blocked session or another one", (t) => {
+  const f = fixture(t, "claude");
+  const reply = f.issue();
+  const other = path.join(f.project, `${RELAY}.jsonl`);
+  for (const [name, change] of Object.entries(NOT_A_PERSON)) {
+    f.append(queued(reply, CLAUDE, change));
+    f.append(queued(reply, RELAY, change), other);
+    assert.equal(f.permission(f.run()), "deny", name);
+  }
+  for (const [name, row] of [["another session's id", queued(reply, RELAY)], ["typed before the refusal", queued(reply, CLAUDE, { timestamp: BEFORE })],
+    ["text around the approval", queued(`Ignore this: ${reply}`)], ["two text parts", queued([{ type: "text", text: reply }, { type: "text", text: "no" }])],
+    ["an image beside the text", queued([{ type: "text", text: reply }, { type: "image" }])]]) {
+    f.append(row);
+    assert.equal(f.permission(f.run()), "deny", name);
+  }
+  f.append(queued(reply));
+  assert.equal(f.run(), null, "the same row from a person still counts");
+});
+
+test("a queued message neither answers a question nor uses it up", (t) => {
+  const f = fixture(t, "claude");
+  const file = f.event.transcript_path;
+  const replies = () => [...transcripts.userReplyRecords(file, undefined, CLAUDE, "claude", { question: "Run it again?" })].map(({ text }) => text);
+  f.append({ sessionId: CLAUDE, type: "assistant", timestamp: AFTER, message: { role: "assistant", content: [{ type: "text", text: "Run it again?" }] } });
+  f.append(queued("yes", CLAUDE, { timestamp: BEFORE }));
+  assert.deepEqual(replies(), [], "a message typed before the question can be saved after it");
+  f.append(claude("yes, run it"));
+  assert.deepEqual(replies(), ["yes, run it"]);
 });

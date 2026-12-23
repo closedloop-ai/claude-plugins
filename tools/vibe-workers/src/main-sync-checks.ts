@@ -5,7 +5,8 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
+import { git, readSessionRecord } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
+import { isLocalFix, localFixPaths } from "../../../plugins/vibe/lib/vibe/scripts/local-fix-paths.mjs";
 import { MAX_CHECK_MS, MainSyncError, mainSyncStateSchema, requirePortableOrigin, type MainComparison, type MainSyncReceipt, type OriginProof, type e2eLimitationSchema } from "./main-sync-contracts.js";
 import { committedIdentity, digest, syncContext, readPrivateJson, writePrivateSyncReport, saveSyncReceipt, MAIN_SYNC_FILE } from "./main-sync-state.js";
 import { CapturedMainComparison, comparisonLogs, runBounded } from "./main-sync-main-comparison.js";
@@ -170,12 +171,14 @@ function inspectInventory(root: string, completion: "standalone" | "origin") {
   const reads: (() => boolean)[] = [];
   const verifyPlan = privateInputVerifier(root, before.headSha);
   const artifactRoot = artifactRootOf(root);
+  const localFixes = localFixPaths(readSessionRecord(root));
   for (const ignored of [false, true]) {
     const args = ["ls-files", "--others", "--exclude-standard", "-z", ...(ignored ? ["--ignored"] : [])];
     for (const file of readGitInventory(root, args).split("\0").filter(Boolean)) {
       if (blocking.has(file) || [...invalidPrivateRoots.keys()].some(parent => file.startsWith(parent + "/"))) continue;
       untracked.push(file);
       const classified = classifyUntrackedPath(root, file, ignored, before.headSha, reportOutputs, artifactRoot, verifyPlan);
+      if (classified && "offender" in classified && "input" in classified.offender && isLocalFix(file, localFixes)) continue;
       if (classified && "offender" in classified) blocking.set(file, classified.offender);
       else if (classified && "read" in classified) reads.push(classified.read);
     }
@@ -287,17 +290,25 @@ export function verifyOriginProof(root: string, metadata: string, before: Return
   }
 }
 
-/** Source parity stays absolute even while the same source writer prepares generated dependencies. */
+/**
+ * Every tracked byte and mode must equal HEAD, even while the same source writer prepares generated dependencies. Only
+ * a recorded local fix may differ: no commit takes it, so the identity names HEAD's own bytes for it.
+ */
 export function trackedInputs(root: string) {
   const identity = committedIdentity(root);
   if (git(root, ["write-tree"]) !== identity.treeSha) throw new MainSyncError("Committed validation inputs differ from HEAD: staged source", "NEEDS_CHANGE");
   const hash = createHash("sha256");
+  const localFixes = localFixPaths(readSessionRecord(root));
   const entries = readGitInventory(root, ["ls-tree", "-r", "-z", "HEAD"]);
   for (const entry of entries.split("\0").filter(Boolean)) {
     const tab = entry.indexOf("\t");
     const [mode, kind, object] = entry.slice(0, tab).split(" ");
     const file = entry.slice(tab + 1);
     const target = join(root, file);
+    if (kind === "blob" && isLocalFix(file, localFixes)) {
+      hash.update(`${mode}\0${object}\0${file}\0`);
+      continue;
+    }
     if (kind !== "blob" || !existsSync(target)) throw new MainSyncError(`Committed validation inputs differ from HEAD: ${file}`, "NEEDS_CHANGE");
     const stat = lstatSync(target);
     if (stat.size > MAX_INPUT_BYTES) throw new MainSyncError(`Validation input exceeds the bounded file limit: ${file}`);
@@ -305,7 +316,7 @@ export function trackedInputs(root: string) {
     const actual = content && createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
     const executable = Boolean(stat.mode & 0o111);
     if (!content || actual !== object || (mode !== "120000" && executable !== (mode === "100755"))) {
-      throw new MainSyncError(`Committed validation inputs differ from HEAD: ${file}; preserve localFix source and use the same-writer workaround flow`, "NEEDS_CHANGE");
+      throw new MainSyncError(`Committed validation inputs differ from HEAD: ${file}`, "NEEDS_CHANGE");
     }
     hash.update(`${mode}\0${object}\0${file}\0`);
   }
@@ -342,10 +353,24 @@ export function checkRecipe(value: Pick<ReturnType<typeof syncContext>, "place" 
     comparison: { timeoutMs: comparisonBudgetMs(bound.map((command) => ({ timeoutMs: command.timeoutMs ?? MAX_CHECK_MS }))) } };
 }
 
+/** Name the local fixes the checks are about to run over, since a pass then says nothing about HEAD's own bytes there. */
+function adviseLocalFixes(root: string) {
+  const localFixes = localFixPaths(readSessionRecord(root));
+  if (!localFixes.size) return;
+  const listed = readGitInventory(root, ["ls-files", "--modified", "--others", "--exclude-standard", "-z"]).split("\0");
+  const changed = [...new Set(listed)].filter((file) => isLocalFix(file, localFixes)).sort();
+  if (changed.length) {
+    policyAdvisory({ code: "LOCAL_FIX_IN_VALIDATION", worktree: root,
+      found: `the checks run with recorded local fixes that the pushed commit does not hold: ${changed.join(", ")}`,
+      suggest: "read the pushed commit's CI for these files before calling it ready" });
+  }
+}
+
 /** Runs the fixed matrix; verified producer changes invalidate old evidence and get one bounded clean restart. */
 export function executeChecks(value: ReturnType<typeof syncContext>, receipt: MainSyncReceipt,
   preparedRecipe?: ReturnType<typeof checkRecipe>) {
   let before = committedInputs(value.place.root);
+  adviseLocalFixes(value.place.root);
   const recipe = preparedRecipe ?? checkRecipe(value, receipt);
   const spent = recipe.commands.map(() => 0);
   const drySpent = recipe.commands.map(() => 0);

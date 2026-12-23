@@ -74,6 +74,15 @@ test("commits the session's changes but never its local fixes or files that neve
   assert.deepEqual(leftOver.sort(), [".control/run.json", ".env.local", "apps/app/.env", "scripts/fix.sh", "tools/patched/a.ts"]);
 });
 
+test("a local fix an old record holds as a plain path stays out of the commit", (t) => {
+  const { home, checkout } = setup(t);
+  writeRecord(checkout, home, { localFixes: ["scripts/fix.sh"] });
+  write(checkout, "scripts/fix.sh", "local fix\n");
+  write(checkout, "apps/app/page.tsx", "two\n");
+  const result = runNode(SCRIPT, ["--worktree", checkout, "--subject", "ISS-7: Change the page"], home);
+  assert.deepEqual([result.json.files, result.json.excluded], [["apps/app/page.tsx"], ["scripts/fix.sh"]], JSON.stringify(result.json));
+});
+
 test("reports nothing to commit without creating a commit", (t) => {
   const { home, checkout } = setup(t);
   writeRecord(checkout, home, { localFixes: [{ ticket: "ISS-1", paths: ["scripts/fix.sh"] }] });

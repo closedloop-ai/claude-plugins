@@ -133,7 +133,7 @@ export const sessionSchema = z.object({
   slug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), status: z.literal("active"),
   mode: z.enum(["seeded", "blank"]).nullable(), baseCommit: commitSchema,
   operator: z.object({ id: z.string().min(1), email: z.string().email() }).passthrough(),
-  localFixes: z.array(z.object({ ticket: z.string(), paths: z.array(z.string()) }).passthrough()).default([]),
+  localFixes: z.array(z.union([z.string(), z.object({ ticket: z.string(), paths: z.array(z.string()) }).passthrough()])).default([]),
   vercel: z.object({ lastDeployedCommit: commitSchema.nullable().optional(),
     verifiedAt: z.string().nullable().optional(), verifiedRequestId: z.string().nullable().optional() }).passthrough().nullable().optional(),
   lastRequestId: z.string().nullable().optional(),

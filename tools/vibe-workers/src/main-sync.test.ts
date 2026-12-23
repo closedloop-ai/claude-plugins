@@ -455,30 +455,41 @@ describe("production main-sync publication CLIs", () => {
       turn?.finish();
     }
   }, 10000);
-  it("rejects a dirty excluded source fix before checks can pass bytes different from committed failing code", () => {
+  it("passes over recorded local fixes in either shape and refuses every other difference", () => {
     const value = setup("committed-bad");
+    const committed = inspectInputInventory(value.worktree).inputSha256;
+    value.write("apps/app/probe.ts", "export const answer = 'committed-good';\n");
+    value.write("tools/patched/new.ts", "export {};\n");
+    expect(() => inspectInputInventory(value.worktree)).toThrow("Committed validation inputs differ from HEAD: apps/app/probe.ts");
+    value.record.localFixes.push({ ticket: "ISS-1", paths: ["tools/patched"] }, "apps/app/probe.ts"); value.save();
+    expect(inspectInputInventory(value.worktree).inputSha256).toBe(committed);
+    value.write("apps/app/unrecorded.ts", "export {};\n");
+    expect(() => inspectInputInventory(value.worktree)).toThrow(/^Committed validation inputs differ from HEAD: uncommitted executable apps\/app\/unrecorded\.ts$/);
+    rmSync(join(value.worktree, "apps/app/unrecorded.ts"));
+    value.write("package.json", "{}\n");
+    expect(() => inspectInputInventory(value.worktree)).toThrow(/^Committed validation inputs differ from HEAD: package\.json$/);
+  });
+  it("validates over a recorded local fix, names it in an advisory and pushes a commit without it", () => {
+    const value = setup("committed-bad");
+    value.record.localFixes.push({ ticket: "ISS-1", paths: ["apps/app/probe.ts"] }); value.save();
+    value.write("apps/app/probe.ts", "export const answer = 'committed-good';\n");
     const preparation = value.start("create");
     try { expect(invokeSync(value, "prepare", preparation.context).status).toBe(0); }
     finally { preparation.finish(); }
-    value.record.localFixes.push({ ticket: "ISS-1", paths: ["apps/app/probe.ts"] }); value.save();
-    value.write("apps/app/probe.ts", "export const answer = 'committed-good';\n");
-    const counterfactual = spawnSync(join(value.bin, "pnpm"), ["test:affected", "--continue"],
-      { cwd: value.worktree, encoding: "utf8" });
-    expect(counterfactual.status).toBe(0);
-    writeFileSync(join(value.metadata, "validation-calls.jsonl"), "");
     const source = value.sourceTurn();
     try {
-      const failed = invokeSync(value, "validate", source.context);
-      expect(failed.status, failed.stdout).toBe(1);
-      expect(String(failed.json?.error)).toMatch(/committed.*inputs|differ.*HEAD/i);
-      expect(value.calls()).toBe("");
-      expect(value.git(["show", "HEAD:apps/app/probe.ts"])).toContain("committed-bad");
-      expect(readFileSync(join(value.worktree, "apps/app/probe.ts"), "utf8")).toContain("committed-good");
-      expect(JSON.parse(readFileSync(join(value.metadata, "vibe-session.json"), "utf8")).localFixes).toEqual(value.record.localFixes);
-      expect(existsSync(join(value.metadata, "request.json"))).toBe(false);
-      expect(value.git(["ls-remote", "origin", "refs/heads/vibe/test"])).toBe("");
-      expect(JSON.parse(readFileSync(join(value.metadata, "vibe-main-sync.json"), "utf8")).validation).toBeUndefined();
+      const validated = invokeSync(value, "validate", source.context);
+      expect(validated.status, validated.stdout).toBe(0);
+      expect(validated.stderr).toMatch(/LOCAL_FIX_IN_VALIDATION.*apps\/app\/probe\.ts/);
     } finally { source.finish(); }
+    const publish = value.start("redeploy");
+    try {
+      const pushed = invokeSync(value, "push", publish.context);
+      expect(pushed.status, pushed.stdout).toBe(0);
+    } finally { publish.finish(); }
+    const published = value.git(["ls-remote", "origin", "refs/heads/vibe/test"]).split("\t")[0]!;
+    expect(value.git(["show", `${published}:apps/app/probe.ts`])).toContain("committed-bad");
+    expect(readFileSync(join(value.worktree, "apps/app/probe.ts"), "utf8")).toContain("committed-good");
   }, 10000);
   it("executes actual checks for committed code with private artifacts, pushes its explicit SHA and admits only matching request consumers", () => {
     const value = setup();

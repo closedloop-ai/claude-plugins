@@ -203,8 +203,8 @@ function dispositionUnverified(entry, capture, round, root, context) {
     && before.overflow.entries.some((prior) => entryShape(prior) && prior.path === entry.path && blocks(prior)
       && pngCapture(root, prior.farEndPng) && (!entry.horizontal || (prior.horizontal && width(entry) <= width(prior) + 1))));
   if (!same) return `its pre-existing disposition cites round ${citation}, whose capture of ${capture.target} at ${capture.viewport} does not show the same blocking entry at least as wide`;
-  if (!context.git || !FULL_SHA.test(context.base ?? "")) return recorded("its pre-existing disposition cannot be verified without the repository and its base commit");
-  try { context.git("merge-base", "--is-ancestor", cited.head, context.base); }
+  if (!context.baseGit || !FULL_SHA.test(context.base ?? "")) return recorded("its pre-existing disposition cannot be verified without the repository and its base commit");
+  try { context.baseGit("merge-base", "--is-ancestor", cited.head, context.base); }
   catch { return `its pre-existing disposition cites round ${citation}, whose head is not on the base commit ${context.base}`; }
   const baseline = context.mainBaselines().find((entry) => entry.id === citation && entry.sha === cited.head);
   if (!baseline) {
@@ -416,6 +416,7 @@ export function visualQaFindingsProblems(file, head, git = null, binding = sessi
 /**
  * Authenticate the findings once and return the fingerprint of the bytes used for the verdict, with the overflow
  * dispositions this call verified itself. `coverage.base` is the commit a base-commit disposition's round must sit on,
+ * looked up with `coverage.baseGit` (`git` by default; a caller that must match the head exactly passes only this one),
  * `coverage.decisionTableWorktree` selects the decision table checkout, or null when the caller requires a gate
  * verdict even though it can find the critic's acceptance in `worktree`.
  * `coverage.gateWitness` locates the private handoff gate witness, as a path or a reader supplied by the caller.
@@ -441,7 +442,7 @@ export function readVisualQaFindings(file, head, git, binding, coverage, worktre
     const record = JSON.parse(text);
     let recorded;
     const decisionTableWorktree = coverage?.decisionTableWorktree === undefined ? worktree : coverage.decisionTableWorktree;
-    const verification = { git, reviewed: Boolean(accepted), base: coverage?.base ?? null, worktree: decisionTableWorktree, criteria: coverage?.criteria, criteriaOnly: coverage?.criteriaOnly,
+    const verification = { git, reviewed: Boolean(accepted), base: coverage?.base ?? null, baseGit: coverage?.baseGit ?? git, worktree: decisionTableWorktree, criteria: coverage?.criteria, criteriaOnly: coverage?.criteriaOnly,
       recorded: () => (recorded ??= recordedDispositions(fingerprint, coverage?.gateWitness, head, coverage?.gateBranch)), verified: [] };
     const evidenceHead = accepted?.carriedFrom ?? head;
     const problems = parsedFindingsProblems(record, fingerprint.path, coverage?.renderSection ? record?.head : evidenceHead, binding, coverage, verification);

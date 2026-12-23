@@ -127,7 +127,7 @@ import {
   storybookSchemeOf,
   storyMetaTitle,
 } from "./storybook-taxonomy.mjs";
-import { localFixPaths } from "./local-fix-paths.mjs";
+import { localFixPaths } from "../../../lib/vibe/scripts/local-fix-paths.mjs";
 import { acceptedFrozenFlake, acceptedFrozenRender } from "./frozen-render-acceptance.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { frozenStoryMoves, storyRenames } from "./frozen-story-moves.mjs";

@@ -465,10 +465,8 @@ Then, in order:
 
 Throughout:
 
-- Managed localFix commit exclusions MUST NOT exclude validation input:
-  preserve interfering bytes/records and BLOCK through the existing
-  same-writer workaround/exclusion/restore flow, never stash/copy/discard or
-  claim a pass for different pushed source.
+- Validation passes over recorded localFix paths and names them; never
+  stash/copy/discard them or claim a pass for their pushed source.
 - A generator that changes source returns to your fix/ROOT commit/recheck
   sequence.
 <!-- generic: lane-discovery -->

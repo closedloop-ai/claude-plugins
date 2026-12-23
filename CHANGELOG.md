@@ -4,6 +4,33 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.235
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.235 has 48 fewer instruction words than v1.1.234. The count excludes the generated edition.
+
+#### Changed
+
+- Main sync validation and `env-ctl.mjs` publishing pass over a session's recorded local fixes. Validation names the changed ones in a `LOCAL_FIX_IN_VALIDATION` advisory, because the pushed commit does not hold them. Any other uncommitted difference still stops both.
+- One helper reads recorded local fixes for commits, publishing, main sync and handoff, including an old record that holds a plain path.
+
+#### Fixed
+
+- An approval of a blocked action still counts after a restart gives the disk a new device number. A replaced session file, or an approval typed before the refusal, still does not count.
+- An approval typed while Claude Code was busy counts. Only a queued message marked as typed by a person is read. Messages from other sessions, task notices and automatic continuations never approve anything.
+- The merge check reads the session decision table and the pull request's base when the head's local checkout is at exactly that commit and the table is older than the commit. A sideways scroll finding the table accepts no longer needs a handoff gate pass. In every other case the gate pass is still required.
+- `posthog-key.mjs` accepts a page whose `api_host` is a path on its own site and gives the default PostHog host. Another host is still refused.
+- A containerized build keeps an image name that already carries the run's own project, so a harness that retags its images by that name finds them.
+
+### vibe-closedloop-provider v1.0.40
+
+#### Changed
+
+- The environment, verification and session instructions say that validation passes over recorded local fixes.
+
+#### Fixed
+
+- `e2e-slot.sh --native-desktop` no longer needs a Liveblocks secret or the API's env file.
+
 ### vibe v1.1.234
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.234 has 3 fewer instruction words than v1.1.233. The count excludes the generated edition.

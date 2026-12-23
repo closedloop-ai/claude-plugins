@@ -83,7 +83,7 @@ export function referencedLanes() {return [];}
   // The ClosedLoop provider bound, as in the repository these fixtures model (its plans stay in `.closedloop-ai/`).
   const record = { worktree: value.worktree, branch: "vibe/test", slug: "test", status: "active", mode: "blank", provider: PROVIDER_BINDING,
     baseCommit, createdAt: "2026-10-09T00:00:00Z", operator: { id: "fixture-owner", email: "owner@example.invalid", name: "Fixture" },
-    localFixes: [] as { ticket: string; paths: string[] }[], vercel: { lastDeployedCommit: null },
+    localFixes: [] as (string | { ticket: string; paths: string[] })[], vercel: { lastDeployedCommit: null },
     flagSnapshot: { takenAt: "2026-10-09T00:00:00Z", distinctId: "fixture", flagCount: 0,
       file: join(value.metadata, "vibe-flag-snapshot.json") } };
   const save = () => writeFileSync(join(value.metadata, "vibe-session.json"), JSON.stringify(record));
