@@ -91,7 +91,7 @@ export function directValidationLanes(request, { readCommitted, currentHead, ali
     if (!lane.docker && !runtime.ciRuntime?.services && directDockerCommand(lane.command, readCommitted)) {
       throw Object.assign(new Error(dockerRequestDiagnostic(lane.name)), { code: DOCKER_REQUIRED });
     }
-    if (!isCheckCommand(lane.command) && !(lane.docker && /^docker(?:-compose)? [\w@./: +%=\[\]-]+$/.test(lane.command))) {
+    if (!isCheckCommand(lane.command) && !(lane.docker && /^docker(?:-compose)? [\w@./:, +%=\[\]-]+$/.test(lane.command))) {
       throw new Error(`Lane ${lane.name} command is not a documented check entry point without shell control: ${redactSecrets(lane.command)}`);
     }
     // Preserve a provider's repository-owned equivalent before resolving a generic managed CI step.

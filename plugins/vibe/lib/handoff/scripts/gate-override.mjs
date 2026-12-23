@@ -30,7 +30,7 @@ export function readPrBodyFile(bodyFile, maxBytes) {
 }
 
 
-const CHECKS = new Set([...Object.values(OVERRIDE_CHECKS), "ci lanes", "e2e lane", "database cost", "database slowdown", "unit review"]);
+const CHECKS = new Set([...Object.values(OVERRIDE_CHECKS), "ci lanes", "e2e lane", "database cost", "database slowdown", "unit review", "cloud lanes"]);
 const members = session => new Set([sessionLiveTicket(session), session.ticket, ...(Array.isArray(session.memberTickets) ? session.memberTickets : [])]);
 
 /** Scope a verbatim operator reply to one bound ticket, check and committed head. */

@@ -18,7 +18,7 @@ const NO_INPUT = "ignore";
 const UNPRIVILEGED_FALLBACK = 65534;
 const RANGE = Object.freeze({ first: 20000, last: 39999, width: 32 });
 const READY_CHROMIUM = new Map();
-const WORKSPACE = /^[A-Za-z0-9_@./: +%=\[\]-]+$/;
+const WORKSPACE = /^[A-Za-z0-9_@./:, +%=\[\]-]+$/;
 const BROWSER_VERSION = "1.65.0";
 const BROWSER_STORE = "/opt/pw-browsers";
 const HEADLESS_SHELL = path.join(BROWSER_STORE, "chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell");
@@ -37,6 +37,7 @@ export const HOST_DOCKER_BOOTSTRAP_PROTOCOL = 1;
 export const HOST_MUTATION_SETUP_PROTOCOL = 1;
 export const HOST_PROOF_BASE_PROTOCOL = 1;
 export const HOST_PLAYWRIGHT_REPORT_PROTOCOL = 1;
+export const HOST_COMMA_ARGV_PROTOCOL = 1;
 const E2E_IDENTITY_MISSING = "CLOUD_E2E_IDENTITY_MISSING";
 const WEB_REPORT_FILES = ["playwright-results.json", "playwright-results-quarantine.json"];
 const REPORT_MAX_BYTES = 32 * 1024 * 1024;
@@ -735,10 +736,10 @@ export function prepareHostChromium(cwd, { environment, run = execFile, actor, h
 }
 
 /** One diagnostic format for dispatch and execution. Keep untrusted argv fragments bounded and redacted. */
-function hostArgvError(lane, word, rule) {
+function hostArgvError(lane, word, rule, fix) {
   const label = redactSecrets(String(lane)).replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 100);
   const rejected = redactSecrets(String(word)).slice(0, 140);
-  return Object.assign(new Error(`lane ${label} rejected word ${JSON.stringify(rejected)}: ${rule}`), { code: "CLOUD_HOST_ARGV" });
+  return Object.assign(new Error(`lane ${label} rejected word ${JSON.stringify(rejected)}: ${rule}`), { code: "CLOUD_HOST_ARGV", fix });
 }
 
 /** Decode quotes around literal argv fragments without interpreting shell expansions. */
@@ -755,22 +756,33 @@ export function literalArgv(command, lane = "(unnamed)") {
       current = ""; started = false;
     } else { current += ch; started = true; }
   }
-  if (quote) throw hostArgvError(lane, current, "literal argv requires closing quotes");
+  if (quote) throw hostArgvError(lane, current, "literal argv requires closing quotes", "close the quote");
   if (started) words.push(current);
   return words;
 }
 
-/** Check the decoded program and arguments against the managed host's allowed entry points. */
-export function routeArgv(command, bootstrap, lane = "(unnamed)", docker = false) {
+const ENTRY_POINTS = ["node", "pnpm", "uv", "pytest", "ruff", "pyright"];
+
+/**
+ * Check the decoded program and arguments against the managed host's allowed entry points. The words are spawned as
+ * argv, so a comma is literal. Pass `commas: false` for a pinned runner that predates HOST_COMMA_ARGV_PROTOCOL.
+ */
+export function routeArgv(command, bootstrap, lane = "(unnamed)", docker = false, { commas = true } = {}) {
   const words = literalArgv(command, lane);
   const [program] = words;
   const nodeTest = program === "node" && words.includes("--test");
   const nodeTestGlob = /^[A-Za-z0-9_./*?{},\[\]-]+$/;
-  const rejected = words.find((word) => !WORKSPACE.test(word) && !(nodeTest && nodeTestGlob.test(word)));
-  if (rejected !== undefined) throw hostArgvError(lane, rejected, "only literal workspace arguments and Node test globs are allowed");
+  const rejected = words.find((word) => !(WORKSPACE.test(word) && (commas || !word.includes(","))) && !(nodeTest && nodeTestGlob.test(word)));
+  if (rejected !== undefined) {
+    if (WORKSPACE.test(rejected)) throw hostArgvError(lane, rejected, "the pinned runner does not accept a comma",
+      "pass the values as separate arguments, or pin a runtimeTool whose runner accepts a comma");
+    throw hostArgvError(lane, rejected, "only literal workspace arguments and Node test globs are allowed",
+      "write the argument as plain text, or put the command in a committed script and run that script with node");
+  }
   const dockerCli = docker && ["docker", "docker-compose"].includes(program);
-  if (!dockerCli && (!program || !["node", "pnpm", "uv", "pytest", "ruff", "pyright", bootstrap].includes(program))) {
-    throw hostArgvError(lane, program ?? "", "entry point must be on the runner's allowlist or be its declared bootstrap");
+  if (!dockerCli && (!program || ![...ENTRY_POINTS, bootstrap].includes(program))) {
+    throw hostArgvError(lane, program ?? "", "entry point must be on the runner's allowlist or be its declared bootstrap",
+      `start the command with one of ${ENTRY_POINTS.join(", ")}`);
   }
   return words;
 }
@@ -1408,13 +1420,15 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       let result;
       try { result = runOne(lane, index, streamFiles); }
       catch (error) {
-        if (!lane.ciRuntime) throw error;
-        const { file, job } = lane.ciRuntime;
+        const refused = error.code === "CLOUD_HOST_ARGV" && !lane.prerequisite;
+        if (!lane.ciRuntime && !refused) throw error;
+        const { file, job } = lane.ciRuntime ?? {};
         const route = /^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(file) && /^[\w-]+$/.test(job)
           ? `; use GitHub Actions workflow ${file}, job ${job}` : "";
         let clean = redactSecrets;
         try { clean = runtimeRedactor(readCiRuntime(root, lane, workflowSuiteSteps)); } catch { /* No committed env to apply. */ }
-        result = skipped(lane.name, `${CI_ROUTE}: ${clean(error.message)}${route}`);
+        // One refused command never costs the other lanes their run.
+        result = skipped(lane.name, lane.ciRuntime ? `${CI_ROUTE}: ${clean(error.message)}${route}` : error.message);
         if (streamFiles && Object.values(streamFiles).every(file => existsSync(file))) result.streamFiles = streamFiles;
       }
       const elapsed = (now() - started) / 1000;

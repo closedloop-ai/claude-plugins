@@ -503,6 +503,7 @@ test("ISS-16211 starts on a clean slot without provider recovery for fourteen de
   assert.deepEqual(calls, []);
   assert.equal(lines.length, 4);
   for (const slot of [1,2,3]) assert.equal(lines.filter(line => line.includes(`slot ${slot} `)).length, 1);
+  assert.ok(lines.includes("Cloud routine slot 2 skipped: slot 4 is free"), lines.join("\n"));
 });
 
 test("ISS-16211 checks a routine once and remembers proven terminal reservations", async t => {
