@@ -798,7 +798,7 @@ test('the outgoing loop drains its cleanup and the replacement sweeps on its fir
   assert.equal(workerCheckLock(dir), null);
 });
 
-test('ISS-16226 AC-67 a due pass runs once when a newer release takes over, starts late, or cannot start', async (t) => {
+test('a due pass runs once when a newer release takes over, starts late, or cannot start', async (t) => {
   const NEXT = { release: '9.9.9', script: '/release/9.9.9/worker-check.mjs' };
   const exited = () => spawnSync(process.execPath, ['-e', '']).pid;
   for (const [name, start, expected] of [
@@ -829,7 +829,7 @@ test('ISS-16226 AC-67 a due pass runs once when a newer release takes over, star
   }
 });
 
-test('ISS-16226 AC-67 a running loop skips a release that cannot start, then moves to the next one by itself', async (t) => {
+test('a running loop skips a release that cannot start, then moves to the next one by itself', async (t) => {
   const { home, dir, env } = program(t, { config: 'WORKER_CHECK_SECONDS=1\n' });
   writeBoard(dir, {});
   const plugins = path.join(home, 'claude', 'plugins');
@@ -884,7 +884,7 @@ test('ISS-16226 AC-67 a running loop skips a release that cannot start, then mov
   await until(() => workerCheckLock(dir) === null, 'the new loop to end with its program');
 });
 
-test('ISS-16226 AC-67 two loops that find the same dead holder never both take its lock', (t) => {
+test('two loops that find the same dead holder never both take its lock', (t) => {
   const { dir } = program(t);
   const file = path.join(dir, 'worker-check.lock');
   writeFileSync(file, JSON.stringify({ pid: 4242, identity: 'gone', token: 'dead-holder' }));

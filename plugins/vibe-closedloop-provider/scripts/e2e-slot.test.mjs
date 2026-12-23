@@ -215,7 +215,7 @@ test("a dead holder's lock and a dead waiter's ticket are taken over", LIMIT, as
   assert.ok(!existsSync(f.lock));
 });
 
-test("ISS-16226 AC-66 a lock whose process ID is not written yet is left to its holder", LIMIT, async (t) => {
+test("AC-66 a lock whose process ID is not written yet is left to its holder", LIMIT, async (t) => {
   const f = fixture(t);
   writeFileSync(f.script, standIn(f.dir, 1));
   for (const empty of [true, false]) {
@@ -232,7 +232,7 @@ test("ISS-16226 AC-66 a lock whose process ID is not written yet is left to its 
   }
 });
 
-test("ISS-16226 AC-66 a lock left without a process ID is cleared after the grace period", LIMIT, async (t) => {
+test("AC-66 a lock left without a process ID is cleared after the grace period", LIMIT, async (t) => {
   const f = fixture(t);
   for (const empty of [true, false]) {
     mkdirSync(f.lock);
@@ -244,7 +244,7 @@ test("ISS-16226 AC-66 a lock left without a process ID is cleared after the grac
   }
 });
 
-test("ISS-16226 AC-66 two waiters that both see a dead holder never both take its lock", LIMIT, async (t) => {
+test("AC-66 two waiters that both see a dead holder never both take its lock", LIMIT, async (t) => {
   const f = fixture(t);
   const [bin, paused, go, inside] = ["bin", "paused", "go", "inside"].map(f.file);
   // The first clearing of the lock stops halfway, and the second run's ticket sorts first, so both are next in line.

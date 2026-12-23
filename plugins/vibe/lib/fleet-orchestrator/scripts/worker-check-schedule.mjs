@@ -25,7 +25,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { pluginInstall, pluginManifest, siblingPluginInstall } from "../../../shared/plugin-roots.mjs";
+import { currentInstall, pluginInstall, pluginManifest } from "../../../shared/plugin-roots.mjs";
 import { processStartStatus, readProcessStart } from "../../../shared/process-identity.mjs";
 import { ownTree, stopOwnedPid } from "../../../hooks/kill-guard.mjs";
 import { compareSkillVersions } from "../../vibe/scripts/loaded-skill.mjs";
@@ -184,7 +184,7 @@ export function workerCheckHandoff(programDir, token) {
 /** The installed release's worker check, `{ release, script }`, when it is newer than this one, else null. */
 export function newerWorkerCheck(programDir, { self = SELF, release = WORKER_CHECK_RELEASE } = {}) {
   try {
-    const { root } = siblingPluginInstall(self.name, { self, cwd: programDir });
+    const { root } = currentInstall(self, { cwd: programDir });
     const installed = pluginManifest(root)?.version;
     return compareSkillVersions(release, installed) === -1 ? { release: installed, script: path.join(root, SCRIPT_IN_PLUGIN) } : null;
   } catch { return null; } // Mid-update there may be no readable install. The next pass looks again.
