@@ -11,7 +11,7 @@ const RULE = {
   profile: "~/Profiles/Sample", isolation: "--user-data-dir=", isolatedMode: { name: "SAMPLE_FIXTURE_MODE", values: ["1", "true"] },
   launchers: [
     { script: "apps/shell/scripts/launch.mjs", passes: "--", unless: ["--prepare-only"] },
-    { script: "tools/drive.ts", when: "\\bup shell\\b.*--mode[= ]bridge\\b" },
+    { script: "tools/drive.ts", when: "^(?=.*\\bup\\b)(?=.*\\bshell\\b)(?=.*--mode[= ]bridge\\b)" },
   ],
   run: "`pnpm drive up shell`",
 };
@@ -30,6 +30,7 @@ function checkout(t) {
   put("wt/justfile", [
     "root := justfile_directory()", "", "shell-build:", "    pnpm -C apps/shell build", "", "shell-dev:", "    cd apps/shell && pnpm run dev", "",
     "shell-fixture:", "    cd apps/shell && \\", "    SAMPLE_FIXTURE_MODE=1 \\", "    pnpm run dev", "", "shell-walk *ARGS:", '    "{{justfile_directory()}}/apps/shell/scripts/walk.sh" {{ARGS}}', "",
+    "shell-all: shell-build shell-dev", "", "alias sd := shell-dev", "",
   ].join("\n"));
   put("wt/apps/shell/builder.yml", "appId: x\nproductName: Sample\n");
   put("wt/apps/shell/package.json", { name: "shell", main: "dist/main.js", scripts: {
@@ -65,7 +66,14 @@ test("a branch build started on the default profile is refused in every command 
     "electron apps/shell -- --user-data-dir=/tmp/p", "pnpm -C apps/shell start -- --user-data-dir=/tmp/p", "pnpm -C apps/shell dev --user-data-dir=/tmp/p", "npm --prefix apps/shell start --user-data-dir=/tmp/p",
     "npm --prefix apps/shell run dev -- --user-data-dir=/tmp/p", "electron apps/shell --user-data-dir /tmp/p", "electron apps/shell --user-data-dir=", `electron apps/shell --user-data-dir=${home}/Profiles/sample`,
     "open apps/shell/dist/mac/Sample.app --user-data-dir=/tmp/p", "pnpm drive up shell --mode bridge --user-data-dir=/tmp/p", "SAMPLE_FIXTURE_MODE=0 pnpm -C apps/shell start",
-    "SAMPLE_FIXTURE_MODE=1; pnpm -C apps/shell start",
+    "SAMPLE_FIXTURE_MODE=1; pnpm -C apps/shell start", "pnpm -C apps/shell dev -- -- --user-data-dir=/tmp/p", "node apps/shell/scripts/launch.mjs -- --static -- --user-data-dir=/tmp/p",
+    // A binary run without exec, several recipes, options after the script name, globs and any word order.
+    "pnpm turbo dev", "pnpm turbo dev --filter=shell", "cd apps/shell && yarn turbo dev", "bun turbo dev --filter shell", "pnpm tsx tools/drive.ts up shell --mode bridge",
+    "just shell-build shell-dev", "just shell-all", "just sd", "npm start --prefix apps/shell", "npm run dev -w shell",
+    "pnpm --filter './apps/*' dev", "pnpm --filter 'she*' dev", "npx turbo dev --filter='./apps/**'", "pnpm drive up --mode bridge shell", "pnpm drive --mode=bridge up --name x shell",
+    "corepack pnpm dev", "mise exec -- pnpm dev", "cd apps/shell && node --run start", 'open -n "$(pwd)/apps/shell/dist/mac/Sample.app"', 'cd apps/shell && electron "$PWD"',
+    // turbo passes on only the variables its configuration names.
+    "SAMPLE_FIXTURE_MODE=1 pnpm dev", "SAMPLE_FIXTURE_MODE=1 turbo dev --filter=shell",
   ];
   const named = /branch build of Sample on the default profile \(~\/Profiles\/Sample\).*`pnpm drive up shell`/;
   assert.deepEqual(refused.filter((command) => !named.test(guard(command) ?? "")), []);
@@ -82,7 +90,9 @@ test("isolated launches, builds, other apps and the installed app are left alone
     "yarn --cwd apps/shell start --user-data-dir=/tmp/p", "node apps/shell/scripts/launch.mjs --static -- --user-data-dir='/tmp/a b'", "open -n apps/shell/dist/mac/Sample.app --args --user-data-dir=/tmp/p",
     "SAMPLE_FIXTURE_MODE=1 pnpm -C apps/shell dev", "export SAMPLE_FIXTURE_MODE=true && electron apps/shell", "just shell-fixture", "open --env SAMPLE_FIXTURE_MODE=1 apps/shell/dist/mac/Sample.app",
     "pnpm drive up shell", "pnpm drive up shell --mode e2e --user-data-dir /tmp/p", "apps/shell/scripts/walk.sh", "just shell-walk --keep", "pnpm --filter shell profile launch --profile /tmp/p",
-    "pnpm -C apps/shell build", "pnpm -C apps/shell package", "pnpm -C apps/shell dev:prepare", "just shell-build", "pnpm -C apps/shell test", "pnpm -C apps/shell install", "just --list", "turbo dev --dry",
+    "pnpm -C apps/shell build", "pnpm -C apps/shell package", "pnpm -C apps/shell dev:prepare", "just shell-build", "pnpm -C apps/shell test", "pnpm -C apps/shell install", "just --list", "turbo dev --dry", "just --usage shell-dev", "just shell-walk shell-dev",
+    "npm run dev --prefix apps/web", "npm run dev -w web", "pnpm --filter './packages/*' dev", "pnpm --filter 'web*' dev", "turbo dev --filter='./apps/*' --filter='!shell'",
+    "SAMPLE_FIXTURE_MODE=1 turbo dev --filter=shell --env-mode=loose", "pnpm turbo dev --filter=web", "pnpm turbo build", "pnpm drive up web --mode bridge",
     "electron --version", "pnpm -C apps/shell exec electron --version", "ELECTRON_RUN_AS_NODE=1 electron apps/shell/scripts/x.js", "pnpm rebuild electron", "electron-builder --dir apps/shell",
     "pnpm web", "pnpm -C apps/web dev", "pnpm --filter web dev", "pnpm --filter '!shell' -r dev", "turbo dev --filter=web --filter=api", "cd apps/web && turbo dev", "cd apps/web && pnpm start",
     `cd ${home}/other && pnpm start`, `electron ${home}/other`, "electron", "npx electron",

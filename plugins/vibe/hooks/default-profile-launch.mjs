@@ -27,6 +27,8 @@ const VALUED = {
   electron: new Set(["-r", "--require"]),
   just: new Set(["-f", "--justfile", "-d", "--working-directory", "--set", "--shell", "--dotenv-path"]),
 };
+/** `$PWD` or `$(pwd)` at the start of a word, as commandSegments writes them. */
+const WORKING_DIRECTORY = /^(?:\$PWD|\$\{PWD\}|\0e(?:%24\(pwd\)|%60pwd%60)\0)(?=\/|$)/;
 /** Options that make electron print something or start with no app. */
 const NOT_A_LAUNCH = new Set(["-v", "--version", "-h", "--help", "-a", "--abi", "-i", "--interactive"]);
 
@@ -45,7 +47,7 @@ function inCommand(command, context) {
   for (const call of commandCalls(command, context.cwd, { trackArguments: true, environment: context.environment })) {
     if (call.remote || !call.words?.length) continue;
     // A value the shell alone knows stays as written, so no later step mistakes it for a literal one.
-    const words = call.words.map((word, index) => call.valueAt(index) ?? word);
+    const words = call.words.map((word, index) => call.valueAt(index) ?? (call.uncertainCwd ? word : word.replace(WORKING_DIRECTORY, () => call.cwd)));
     const fix = inWords(words, { ...context, cwd: call.uncertainCwd ? null : call.cwd, environment: { ...context.environment, ...call.exported } });
     if (fix) return fix;
   }
@@ -74,7 +76,9 @@ function withoutPrefix(input, context) {
     if (assignment) {
       context.environment[assignment[1]] = assignment[2];
       words = words.slice(1);
-    } else if (program === "cross-env" || program === "setsid" || program === "env") words = words.slice(1 + optionsEnd(words.slice(1), new Set(["-u", "--unset"])));
+    } else if (program === "corepack") words = words.slice(1);
+    else if (program === "mise" && ["exec", "x"].includes(words[1]) && words.includes("--")) words = words.slice(words.indexOf("--") + 1);
+    else if (program === "cross-env" || program === "setsid" || program === "env") words = words.slice(1 + optionsEnd(words.slice(1), new Set(["-u", "--unset"])));
     else if (program === "timeout" || program === "gtimeout") words = words.slice(2 + optionsEnd(words.slice(1), new Set(["-s", "-k", "--signal", "--kill-after"])));
     else if (["nice", "arch", "caffeinate", "stdbuf", "taskpolicy"].includes(program)) {
       words = words.slice(1 + optionsEnd(words.slice(1), new Set(["-n", "-arch", "-e", "-t", "-w", "-i", "-o", "-c"].filter((option) => program !== "caffeinate" || ["-t", "-w"].includes(option)))));
@@ -93,11 +97,12 @@ function electronLaunch(args, context) {
   if (args.some((word) => NOT_A_LAUNCH.has(word)) || on(context.environment.ELECTRON_RUN_AS_NODE)) return null;
   const app = args[optionsEnd(args, VALUED.electron)];
   if (app === undefined || !appDirectory(app, context)) return null;
-  // Chromium stops reading switches at `--`.
-  const end = args.indexOf("--");
-  return isolated(end === -1 ? args : args.slice(0, end), context) ? null
-    : `add ${context.rule.isolation}<a new temporary folder> right after the app's path${end === -1 ? "" : ", before the `--`"}`;
+  return isolated(switches(args), context) ? null
+    : `add ${context.rule.isolation}<a new temporary folder> right after the app's path${args.includes("--") ? ", before the `--`" : ""}`;
 }
+
+/** The arguments Chromium reads switches from: those before a `--`. */
+const switches = (args) => args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
 
 /** `open` starts a bundle it is given, or the one `-a` names; anything else it opens is a document. */
 function openedBundle(args, context) {
@@ -123,6 +128,12 @@ function openedBundle(args, context) {
 function nodeScript(args, context) {
   const { rule } = context;
   const start = optionsEnd(args, VALUED.node);
+  const run = args.slice(0, start).findIndex((word) => word === "--run" || word.startsWith("--run="));
+  if (run !== -1) {
+    const [name, ...rest] = args[run] === "--run" ? args.slice(run + 1) : [args[run].slice("--run=".length), ...args.slice(run + 1)];
+    const found = context.cwd && packageScripts(context.cwd);
+    return typeof found?.scripts[name] === "string" ? scriptLaunch(found, name, rest[0] === "--" ? rest.slice(1) : rest, context) : null;
+  }
   if (args.slice(0, start).some((word) => ["-e", "--eval", "-p", "--print", "-c", "--check", "--test"].includes(word))) return null;
   const script = located(args[start], context);
   if (!script) return null;
@@ -132,14 +143,14 @@ function nodeScript(args, context) {
   const launcher = checkout && rule.launchers?.find((entry) => path.join(checkout, entry.script) === script);
   if (!launcher || launcher.when && !new RegExp(launcher.when).test(rest.join(" ")) || rest.some((word) => launcher.unless?.includes(word))) return null;
   const at = launcher.passes === undefined ? -1 : rest.indexOf(launcher.passes);
-  if (isolated(at === -1 ? [] : rest.slice(at + 1), context)) return null;
+  if (isolated(at === -1 ? [] : switches(rest.slice(at + 1)), context)) return null;
   return launcher.passes === undefined ? "leave out the option that starts it this way"
     : `end the command with ${launcher.passes} ${rule.isolation}<a new temporary folder>`;
 }
 
 /** `pnpm start`, `npm run dev -- ...`, `yarn workspace <name> start`, `pnpm --filter <name> exec electron .`. */
 function packageCommand(program, input, context) {
-  let words = input;
+  let words = program === "npm" ? optionsFirst(input) : input;
   let { cwd } = context;
   const packages = [];
   let everywhere = false;
@@ -174,7 +185,8 @@ function packageCommand(program, input, context) {
   const [name, ...rest] = words;
   const found = packageScripts(cwd);
   if (typeof found?.scripts[name] !== "string") {
-    return name === "electron" ? electronLaunch(rest, inside) : /\.[cm]?[jt]s$/.test(name) && program === "bun" ? nodeScript(words, inside) : null;
+    // Without a script of that name, pnpm, yarn and bun run the installed program.
+    return program === "bun" && /\.[cm]?[jt]s$/.test(name) ? nodeScript(words, inside) : program === "npm" ? null : inWords(words, inside);
   }
   // npm keeps every option before `--` for itself and drops the `--`; yarn drops it too; pnpm and bun pass it on.
   const at = rest.indexOf("--");
@@ -183,6 +195,21 @@ function packageCommand(program, input, context) {
     : program === "yarn" && at !== -1 ? [...kept, ...rest.slice(at + 1)] : rest;
   const fix = scriptLaunch(found, name, passed, inside);
   return fix && program === "npm" && !fix.startsWith("leave") ? `${fix}; npm passes on only what follows a \`--\` of its own` : fix;
+}
+
+/** npm reads its own options wherever they stand before `--`. */
+function optionsFirst(words) {
+  const end = words.includes("--") ? words.indexOf("--") : words.length;
+  const options = [];
+  const rest = [];
+  for (let index = 0; index < end; index += 1) {
+    if (!words[index].startsWith("-")) rest.push(words[index]);
+    else {
+      options.push(words[index]);
+      if ([DIRECTORY_OPTIONS, PACKAGE_OPTIONS, VALUED.runner].some((valued) => valued.has(words[index])) && index + 1 < end) options.push(words[index += 1]);
+    }
+  }
+  return [...options, ...rest, ...words.slice(end)];
 }
 
 function scriptLaunch({ directory, scripts }, name, args, context) {
@@ -213,9 +240,13 @@ function turboTask(args, context) {
   const directory = packages.length || nearest?.directory === root ? chosenPackage(packages, cwd, rule) : nearest?.directory;
   if (!directory) return null;
   const found = packageScripts(directory);
+  // turbo hands a task only the variables its configuration names, unless told to pass them all.
+  const environment = { ...context.environment };
+  const mode = rule.isolatedMode?.name;
+  if (mode && !own.join(" ").includes("--env-mode=loose") && !own.join(" ").includes("--env-mode loose") && !nearestFile(directory, ["turbo.json"])?.text.includes(mode)) delete environment[mode];
   for (const task of tasks) {
     const name = task.startsWith(`${rule.package}#`) ? task.slice(rule.package.length + 1) : task;
-    const fix = typeof found?.scripts[name] === "string" ? scriptLaunch(found, name, end === -1 ? [] : args.slice(end + 1), { ...context, cwd: directory }) : null;
+    const fix = typeof found?.scripts[name] === "string" ? scriptLaunch(found, name, end === -1 ? [] : args.slice(end + 1), { ...context, environment, cwd: directory }) : null;
     if (fix) return packages.length ? fromScript(fix) : `leave the app out with --filter='!${rule.package}'`;
   }
   return null;
@@ -225,22 +256,49 @@ function turboTask(args, context) {
 function chosenPackage(filters, cwd, rule) {
   const root = checkoutOf(cwd, rule);
   if (!root) return null;
-  const names = new Set([rule.package, rule.directory, `./${rule.directory}`]);
-  const plain = (filter) => filter.replace(/^\^?\.\.\.\^?|\^?\.\.\.$/g, "").replace(/^\{(.*)\}$/, "$1").replace(/\/$/, "");
-  if (filters.some((filter) => filter.startsWith("!") && names.has(plain(filter.slice(1))))) return null;
+  const plain = (filter) => filter.replace(/^\^?\.\.\.\^?|\^?\.\.\.$/g, "").replace(/^\{(.*)\}$/, "$1").replace(/^\.\//, "").replace(/\/$/, "");
+  const names = (filter) => {
+    const glob = plain(filter).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, (stars) => stars.length > 1 ? ".*" : "[^/]*");
+    return [rule.package, rule.directory].some((name) => new RegExp(`^${glob}$`).test(name));
+  };
+  if (filters.some((filter) => filter.startsWith("!") && names(filter.slice(1)))) return null;
   const chosen = filters.filter((filter) => !filter.startsWith("!"));
-  return chosen.length === 0 || chosen.some((filter) => names.has(plain(filter))) ? path.join(root, rule.directory) : null;
+  return chosen.length === 0 || chosen.some(names) ? path.join(root, rule.directory) : null;
 }
 
-/** `just <recipe>`: each line of the recipe, run from the justfile's folder. */
+/** `just <recipe>...`: each named recipe up to one that takes parameters, whose later words are its arguments. */
 function justRecipe(args, context) {
-  if (args.some((word) => ["-n", "--dry-run", "-l", "--list", "-s", "--show"].includes(word))) return null;
-  const recipe = args.slice(optionsEnd(args, VALUED.just)).find((word) => !/^[\w-]+=/.test(word));
-  const file = recipe && context.cwd && nearestFile(context.cwd, ["justfile", "Justfile", ".justfile"]);
+  if (args.some((word) => ["-n", "--dry-run", "-l", "--list", "-s", "--show", "--usage"].includes(word))) return null;
+  const file = context.cwd && nearestFile(context.cwd, ["justfile", "Justfile", ".justfile"]);
   if (!file) return null;
-  const lines = file.text.split("\n");
-  const start = lines.findIndex((line) => line.startsWith(recipe) && /^(?:\s[^:=]*)?:(?!=)/.test(line.slice(recipe.length)));
-  if (start === -1) return null;
+  for (const name of args.slice(optionsEnd(args, VALUED.just)).filter((word) => !/^[\w-]+=/.test(word))) {
+    const recipe = recipeNamed(name, file);
+    if (!recipe) return null;
+    const fix = recipeLaunch(recipe, file, context);
+    if (fix || recipe.parameters) return fix;
+  }
+  return null;
+}
+
+/** A recipe or the one an alias names: its line, parameters and the recipes it depends on. */
+function recipeNamed(name, { text }) {
+  const lines = text.split("\n");
+  const target = lines.map((line) => /^alias\s+([\w-]+)\s*:=\s*([\w-]+)/.exec(line)).find((alias) => alias?.[1] === name)?.[2] ?? name;
+  for (const [start, line] of lines.entries()) {
+    const header = /^@?([\w-]+)((?:\s[^:]*)?):(?!=)(.*)$/.exec(line);
+    if (header?.[1] === target) return { lines, start, parameters: header[2].trim() !== "", needs: header[3].replace(/#.*$/, "").match(/[\w-]+/g) ?? [] };
+  }
+  return null;
+}
+
+/** What a recipe's dependencies or its own lines start, each line run from the justfile's folder. */
+function recipeLaunch({ lines, start, needs }, file, context) {
+  if (context.depth > MAX_DEPTH) return null;
+  for (const need of needs) {
+    const recipe = recipeNamed(need, file);
+    const fix = recipe && recipeLaunch(recipe, file, { ...context, depth: context.depth + 1 });
+    if (fix) return fix;
+  }
   const length = lines.slice(start + 1).findIndex((line) => /^\S/.test(line));
   const body = lines.slice(start + 1, length === -1 ? undefined : start + 1 + length).map((line) => line.trim().replace(/^[@-]+/, ""))
     .join("\n").replaceAll("{{justfile_directory()}}", file.directory);

@@ -1061,7 +1061,7 @@
           },
           {
             "script": "packages/control/src/control.ts",
-            "when": "\\bup desktop\\b.*--mode[= ]bridge\\b"
+            "when": "^(?=.*\\bup\\b)(?=.*\\bdesktop\\b)(?=.*--mode[= ]bridge\\b)"
           }
         ],
         "run": "`pnpm control up desktop`, which makes a throwaway profile"
