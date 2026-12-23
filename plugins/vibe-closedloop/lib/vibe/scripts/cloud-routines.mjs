@@ -533,7 +533,7 @@ function firstFreeSlot(ledger, scope, size, blocked, deferred, checks, allowlist
   const newest = rows.filter(row => Array.isArray(row.connectors)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
   const absent = newest && !suited(newest) && ledger.connectorRefreshes.includes(connectorsKey(allowlist));
   if (absent) {
-    if (!rows.some(suited)) throw connectorAbsent(newest, allowlist);
+    if (!rows.some(suited)) refuseAbsentConnector(newest, allowlist);
     return checking ? { checking } : null;
   }
   const vacant = vacantSlot(ledger, scope, size);
@@ -626,9 +626,9 @@ function allowedConnectors(standing, allowlist) {
 
 const connectorsKey = allowlist => JSON.stringify([...allowlist].sort());
 
-function connectorAbsent(routine, allowlist) {
+function refuseAbsentConnector(routine, allowlist) {
   const missing = allowlist.filter((name) => !routine?.connectors?.some((entry) => entry?.name?.toLowerCase() === name));
-  return new Error(`approved connector ${missing.join(", ")} was not attached to the account; run refused`);
+  throw new Error(`approved connector ${missing.join(", ")} was not attached to the account; run refused`);
 }
 
 /** The update body: this run's job_config plus its connector state. */
@@ -802,7 +802,7 @@ async function runOnRoutine(ledger, standing, options, slot) {
   const connectorsFor = (routine) => {
     if (allowlist.length === 0) return [];
     const allowed = allowedConnectors(routine, allowlist);
-    if (!allowed) throw connectorAbsent(routine, allowlist);
+    if (!allowed) refuseAbsentConnector(routine, allowlist);
     return allowed;
   };
   const owner = slot ?? ledger.environmentPin;
