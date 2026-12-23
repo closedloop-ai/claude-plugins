@@ -145,9 +145,13 @@ export function parseUnifiedDiff(text, planPrefix = null) {
   return files.filter((file) => file.path && !isLocalPlanPath(file.path, planPrefix));
 }
 
-/** Compare runtime case names so multiline retitles count and edits to existing bodies do not. */
-function checkTestTitles(files, repo, add) {
-  const ticketId = /\b[A-Z][A-Z0-9]+-\d+\b/;
+/**
+ * Compare runtime case names so multiline retitles count and edits to existing bodies do not. Only a ticket prefix the
+ * bound tracker declares blocks. With no tracker, a name such as `UTF-8` has the same shape as a ticket, so it warns.
+ */
+function checkTestTitles(files, repo, add, warn) {
+  const declared = repo.rules?.titleTicket;
+  const ticketId = declared ?? /\b[A-Z][A-Z0-9]+-\d+\b/;
   for (const file of files.filter(({ path, added }) => isCollectedTestFile(path) && added.length)) {
     const oldPath = file.oldPath ?? file.path;
     const before = file.status === "A" ? [] : caseSpans(oldPath, repo.base(oldPath) ?? "") ?? [];
@@ -157,7 +161,9 @@ function checkTestTitles(files, repo, add) {
       const remaining = counts.get(name) ?? 0;
       if (remaining) counts.set(name, remaining - 1);
       else if (ticketId.test(name)) {
-        add("test-title-ticket-id", file.path, start, "an added or retitled test name contains a ticket ID", "describe the behavior in the test name");
+        const fix = "describe the behavior in the test name";
+        if (declared) add("test-title-ticket-id", file.path, start, "an added or retitled test name contains a ticket ID", fix);
+        else warn(`line ${start}: an added or retitled test name may contain a ticket ID; if it does, ${fix}`, file.path);
       }
     }
   }
@@ -204,7 +210,7 @@ export function evaluateDiff(changedFiles, changeLog, repo, phase = "pull-reques
   checkTouchLeadCoverage(files, repo, add, requiredTests);
   reportStep("checkRetiredTestDeletions");
   checkRetiredTestDeletions(files, repo, add);
-  if (phase === "pull-request") checkTestTitles(live, repo, add);
+  if (phase === "pull-request") checkTestTitles(live, repo, add, (message, file) => warnings.push({ file, message }));
 
   reportStep("checkMigrations");
   if (repo.rules?.migrations) checkMigrations(live, repo, logged, add, requiredChecks);
@@ -970,6 +976,7 @@ export function compileDiffRules(data, binding = null) {
     ? { server: pattern(data.migrations.server), desktop: pattern(data.migrations.desktop), checks: data.migrations.checks ?? [] } : null;
   const lane = data?.desktopLane;
   const parity = data?.hostParity;
+  const slugSource = providerDataOr(binding, "tickets", "slugSource", null);
   const ownerTests = data?.ownerTestRules;
   return {
     migrations,
@@ -988,7 +995,8 @@ export function compileDiffRules(data, binding = null) {
     docs: data?.docs ?? GENERIC_DOCS,
     ticketed: ticketReference(binding),
     citations: citationPattern(binding),
-    slugSource: providerDataOr(binding, "tickets", "slugSource", null) ?? GENERIC_SOURCE,
+    slugSource: slugSource ?? GENERIC_SOURCE,
+    titleTicket: slugSource && new RegExp(`\\b(?:${slugSource})\\b`),
     criterionSource: providerDataOr(binding, "tickets", "criterionSource", null) ?? GENERIC_SOURCE,
   };
 }
