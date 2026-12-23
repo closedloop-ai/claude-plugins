@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.236 has 4 f
 
 #### Added
 
-- The app-binary guard refuses a command that starts a branch build of the provider's app on that app's default profile. It follows Electron run directly or through pnpm, npm, npx, yarn, bun, corepack, mise, node, turbo and just, a package script that ends in such a launch, and `open` on an app bundle inside a checkout. The refusal says how to give the launch its own profile, and a person can override it like any other. A launch with its own profile, a build, packaging and the installed app pass. A command the guard cannot read passes. The provider describes its app in `guards.appProfile`; without that, the guard behaves as before.
+- The app-binary guard refuses a command that starts a branch build of the provider's app on that app's default profile. It follows Electron run directly or through pnpm, npm, npx, yarn, bun, corepack, mise, node, turbo and just, a package script that ends in such a launch, and `open` on an app bundle inside a checkout. The refusal says how to give the launch its own profile, and a person can override it like any other. A launch with its own profile, a build, packaging, a turbo run of other apps and the installed app pass. A command the guard cannot read passes. The provider describes its app in `guards.appProfile`; without that, the guard behaves as before.
 - `cloud-worker.mjs validate` prints one line when a Claude cloud run starts, with the slot, the run, the time and the time limit.
 
 #### Changed

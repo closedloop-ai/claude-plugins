@@ -92,7 +92,7 @@ test("isolated launches, builds, other apps and the installed app are left alone
     "pnpm drive up shell", "pnpm drive up shell --mode e2e --user-data-dir /tmp/p", "apps/shell/scripts/walk.sh", "just shell-walk --keep", "pnpm --filter shell profile launch --profile /tmp/p",
     "pnpm -C apps/shell build", "pnpm -C apps/shell package", "pnpm -C apps/shell dev:prepare", "just shell-build", "pnpm -C apps/shell test", "pnpm -C apps/shell install", "just --list", "turbo dev --dry", "just --usage shell-dev", "just shell-walk shell-dev",
     "npm run dev --prefix apps/web", "npm run dev -w web", "pnpm --filter './packages/*' dev", "pnpm --filter 'web*' dev", "turbo dev --filter='./apps/*' --filter='!shell'",
-    "SAMPLE_FIXTURE_MODE=1 turbo dev --filter=shell --env-mode=loose", "pnpm turbo dev --filter=web", "pnpm turbo build", "pnpm drive up web --mode bridge",
+    "SAMPLE_FIXTURE_MODE=1 turbo dev --filter=shell --env-mode=loose", "pnpm turbo dev --filter=web", "pnpm turbo dev --filter=web --filter=api", "pnpm turbo build", "pnpm turbo build --filter=shell", "pnpm turbo typecheck --filter=...shell", "pnpm drive up web --mode bridge",
     "electron --version", "pnpm -C apps/shell exec electron --version", "ELECTRON_RUN_AS_NODE=1 electron apps/shell/scripts/x.js", "pnpm rebuild electron", "electron-builder --dir apps/shell",
     "pnpm web", "pnpm -C apps/web dev", "pnpm --filter web dev", "pnpm --filter '!shell' -r dev", "turbo dev --filter=web --filter=api", "cd apps/web && turbo dev", "cd apps/web && pnpm start",
     `cd ${home}/other && pnpm start`, `electron ${home}/other`, "electron", "npx electron",

@@ -1954,7 +1954,7 @@ test('AC-1 and AC-5 (ISS-13998): a validate run adds no routine and the routine 
   assert.deepEqual(ledger.removal, []);
   assert.deepEqual(ledger.removed.map((entry) => entry.id), ['trig_old']);
   assert.equal(lines.length, 1, 'the run start is the only line when every recorded routine is removed');
-  assert.match(lines[0], /^Claude cloud run started: standing routine, run /);
+  assert.match(lines[0], /^Claude cloud run started: standing routine, run cse_1, at \w{3} \d+, \d{4}, [\d:]+.[AP]M \S+, time limit \d+ min$/);
 });
 
 test('AC-3 (ISS-13998): the intent is on record before create is sent, survives a lost create, and a create without one is refused', async (t) => {
