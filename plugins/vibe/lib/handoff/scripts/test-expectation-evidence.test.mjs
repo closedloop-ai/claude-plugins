@@ -164,6 +164,22 @@ test("merge carries an earlier citation through line shifts and names it if the 
   assert.equal(problem(git("rev-parse", "HEAD")), null);
 });
 
+test("ISS-16226 AC-64 a push counts a source line from any branch commit, with or without an open pull request body", t => {
+  const { dir, put, commit } = fixture(t);
+  const spec = "cited.test.ts";
+  put(spec, 'const setup = 1;\nexpect(first).toBe(1);\nexpect(second).toBe(1);\nexpect(third).toBe(1);\n');
+  const base = commit("Record existing expectations");
+  put(spec, 'const setup = 1;\nexpect(first).toBe(2);\nexpect(second).toBe(2);\nexpect(third).toBe(1);\n');
+  commit(`Change two expectations\n\nTest expectation source: ${spec}:2: ISS-55 AC-2\nTest expectation source: ${spec}:3: ISS-55 AC-3`);
+  put(spec, '// note\nconst setup = 1;\nexpect(first).toBe(2);\nexpect(second).toBe(4);\nexpect(third).toBe(2);\n');
+  const head = commit("Shift the first, change the second again and the third without a source");
+  for (const report of ["", "## Summary\nNo sources here.", "\x60\x60\x60\nan open fence"]) {
+    const { changes } = pushExpectationEvidence(dir, { base, head, report });
+    assert.deepEqual(changes.map(row => [row.line, row.source]), [[3, "ISS-55 AC-2"], [4, "unsourced"], [5, "unsourced"]], report);
+  }
+  assert.match(mergeExpectationProblem(dir, { baseRefOid: base, headRefOid: head }), /changes at cited\.test\.ts:4, cited\.test\.ts:5\./);
+});
+
 test("only cited human behavior claims and the existing nonbinding push report pass provenance checks", () => {
   const report = [
     "The approved gate behavior allows closing.",
