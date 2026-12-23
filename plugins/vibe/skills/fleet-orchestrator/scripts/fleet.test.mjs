@@ -456,6 +456,13 @@ test('a remote session ships the scripts and prompt file and runs in the remote 
   assert.match(readFileSync(join(f.root, 'ssh-args'), 'utf8'), /^-o\nConnectTimeout=10\n-o\nServerAliveInterval=15\nbox\n/);
   assert.deepEqual(JSON.parse(readFileSync(join(f.orch, 'sessions', 'w1.remote.json'), 'utf8')),
     { host: 'box', stateDir: join(f.root, 'remote', 'sessions') });
+  // A scratch lease is renewed in the ledger of the machine that runs the stack.
+  const renewal = f.run(['remote', 'scratch-renew', 'lane-db', 'fixture-token', '7200']);
+  assert.equal(renewal.status, 0, renewal.stderr);
+  const renewArgv = f.argv(renewal);
+  assert.ok(renewArgv[0].endsWith('/helpers.mjs'), renewArgv[0]);
+  assert.deepEqual(renewArgv.slice(renewArgv.indexOf('scratch-renew')),
+    ['scratch-renew', 'lane-db', '--owner-token', 'fixture-token', '--ttl-seconds', '7200']);
 });
 
 test("a remote new writer is launched with this lead's binding, since the remote host has no chat of the lead's", TIMEOUT, (t) => {

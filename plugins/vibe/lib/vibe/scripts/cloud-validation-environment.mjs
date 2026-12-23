@@ -36,7 +36,8 @@ export { TOOL_REPO, validTool } from "./cloud-validation-host.mjs";
 export const HOST_MODULE = "cloud-validation-host.mjs";
 const BATCH_PROTOCOL = "^export const HOST_BATCH_PROTOCOL = 1;";
 const INTERRUPTED_OUTPUT_PROTOCOL = /^export const HOST_INTERRUPTED_OUTPUT_PROTOCOL = 1;$/m;
-const PROBE_COMMAND = `node ${toolingRoot}/lib/vibe/scripts/cloud-worker.mjs validate --request cloud-capabilities-request.json`;
+const VALIDATE_COMMAND = `node ${toolingRoot}/lib/vibe/scripts/cloud-worker.mjs validate`;
+const PROBE_COMMAND = `${VALIDATE_COMMAND} --request cloud-capabilities-request.json`;
 const PROBE_REQUEST = 'with `lanes: [{"name":"cloud-capabilities"}]`';
 const CONTROL_PORTS = /(?:--filter(?:=|\s+)|-F\s+)(?:@repo\/)?control\b|\bpkgs-a\b|\bweb-stack-env\b/i;
 const AFFECTED = new Map([
@@ -68,21 +69,46 @@ function proofPath(home, pin) {
 const repositoryProofPath = (home, pin, repository) => path.join(path.dirname(proofDirectory(home)), "repository-proof",
   digest([...pinScopes(pin), repository].join("\0")) + ".json");
 
-/** Require evidence from the pinned Claude environment before asking it to fetch a second repository. */
-export function requireCloudRepository(repository, { home, pin, env, account, tool, now = Date.now() }) {
-  if (pin && !checkEnvironmentPin(env, pin, account)) {
-    if (tool) {
-      const proof = readProof(home, proofPath(home, pin), now);
-      if (proof?.checks?.workspace && now - proof.at <= PROOF_MAX_MS &&
-          proof.tool.commit === tool.commit && proof.tool.ref === tool.ref) return;
-    } else {
-      let prior;
-      try { prior = regularJson(repositoryProofPath(home, pin, repository)); } catch { /* No verified checkout. */ }
-      if (prior?.sessionId && prior.repository === repository && Number.isFinite(prior.at) &&
-          now >= prior.at && now - prior.at <= PROOF_MAX_MS) return;
+const localTime = at => new Date(at).toLocaleString("en-US", {
+  year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
+});
+
+/** One renewal of a pinned tooling proof runs at a time on this machine. */
+export const toolProofLock = (home, pin) => `${proofPath(home, pin)}.renewal.lock`;
+
+/** The proof for a second repository: `current`, `expired` or `unusable`, with the reason. */
+export function cloudRepositoryProof(repository, { home, pin, env, account, tool, now = Date.now() }) {
+  const unusable = reason => ({ state: "unusable", reason });
+  if (!pin) return unusable("the Claude account and environment are not pinned with `cloud-worker.mjs pin`");
+  const problem = checkEnvironmentPin(env, pin, account);
+  if (problem) return unusable(problem.message);
+  const aged = (at, subject) => now - at <= PROOF_MAX_MS ? { state: "current" }
+    : { state: "expired", reason: `${subject} expired at ${localTime(at + PROOF_MAX_MS)}` };
+  if (tool) {
+    const proof = readProof(home, proofPath(home, pin), now);
+    const wanted = `commit ${tool.commit} from ${tool.ref}`;
+    if (!proof) return unusable(`there is no capability proof for tooling ${wanted}`);
+    if (proof.tool.commit !== tool.commit || proof.tool.ref !== tool.ref) {
+      return unusable(`the capability proof is for commit ${proof.tool.commit} from ${proof.tool.ref}, not for ${wanted}`);
     }
+    if (!proof.checks?.workspace) return unusable(`the capability probe of ${localTime(proof.at)} could not use its workspace`);
+    return aged(proof.at, `the capability proof for tooling ${wanted}`);
   }
-  const error = new Error(`CLOUD_GIT_ACCESS_UNAVAILABLE: no verified Claude cloud checkout of ${repository} in the pinned environment. Validate that repository directly on the same pin before requesting a second-repository fetch.`);
+  let prior;
+  try { prior = regularJson(repositoryProofPath(home, pin, repository)); } catch { /* No verified checkout. */ }
+  if (!prior?.sessionId || prior.repository !== repository || !Number.isFinite(prior.at) || now < prior.at) {
+    return unusable("no validation of that repository is recorded there");
+  }
+  return aged(prior.at, "its last recorded validation");
+}
+
+/** Require evidence from the pinned Claude environment before asking it to fetch a second repository. */
+export function requireCloudRepository(repository, options) {
+  const { state, reason } = cloudRepositoryProof(repository, options);
+  if (state === "current") return;
+  const fix = options.tool ? probeRecovery(options.tool)
+    : `Run \`${VALIDATE_COMMAND} --request <request for ${repository}>\` on the same pinned account and environment first`;
+  const error = new Error(`CLOUD_GIT_ACCESS_UNAVAILABLE: no verified Claude cloud checkout of ${repository} in the pinned environment: ${reason}. ${fix}.`);
   error.code = "CLOUD_GIT_ACCESS_UNAVAILABLE";
   throw error;
 }
@@ -261,10 +287,13 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
     advise({ code: CLOUD_PORT_RANGE_UNAVAILABLE, found: `isolated control port pairs unavailable. ${refusedControl.map(({ name }) => name).join(", ")}: ${detail}`,
       suggest: `run in the remote heavy slot (${HEAVY_SLOT}); the cloud lane still runs and fails if the host cannot bind the pair` });
   }
+  const absent = () => exact ? `capability proof expired at ${localTime(expiresAt)}`
+    : bound ? "the recorded capability proof is for different tooling. Match the tooling commit and ref"
+    : missingProof(home, { environmentId, currentAccount, pin, now });
   const desktopMutation = lanes.find(lane => lane.desktopMutation);
   if (desktopMutation && proof?.checks?.display !== true) {
-    const detail = proof ? capabilityRefusal("display", failures) : "no current display proof for the pinned account, environment and tooling";
-    throw new Error(`CLOUD_E2E_UNAVAILABLE: Desktop mutation lane ${desktopMutation.name} needs the displayless Electron capability: ${detail}. Run the cloud-capabilities lane with the pinned tooling.`);
+    const detail = proof ? capabilityRefusal("display", failures) : absent() || "no current display proof for the pinned account, environment and tooling";
+    throw new Error(`CLOUD_E2E_UNAVAILABLE: Desktop mutation lane ${desktopMutation.name} needs the displayless Electron capability: ${detail}. ${probeRecovery(tool)}.`);
   }
   const noDetails = new Set();
   const problems = affected.flatMap(({ name, capabilities }) => {
@@ -284,14 +313,10 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
   }
   if (problems.length && !proof) {
     if (exact) {
-      const localTime = new Date(expiresAt).toLocaleString("en-US", {
-        year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
-      });
-      advise({ code: CLOUD_LANES_UNAVAILABLE, found: `${problems.join("; ")}: capability proof expired at ${localTime}`,
+      advise({ code: CLOUD_LANES_UNAVAILABLE, found: `${problems.join("; ")}: ${absent()}`,
         suggest: `rerun the cloud-capabilities lane. ${probeRecovery(tool)}` });
     } else {
-      const detail = bound ? "the recorded capability proof is for different tooling. Match the tooling commit and ref" :
-        missingProof(home, { environmentId, currentAccount, pin, now });
+      const detail = absent();
       const reason = detail ? `: ${detail}` : " have no current exact environment, account and tooling proof";
       advise({ code: CLOUD_LANES_UNAVAILABLE, found: `${problems.join("; ")}${reason}`,
         suggest: `${probeRecovery(tool)}, or run in the remote heavy slot (${HEAVY_SLOT})` });

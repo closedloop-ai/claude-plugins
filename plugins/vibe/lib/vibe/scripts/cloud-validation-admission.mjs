@@ -347,30 +347,58 @@ export async function visibleRun(remote, receipt, {waitForVisibility, deadline, 
   }
 }
 
-/** Provider metadata must bind the session and account for the events included in a log. */
+/** The provider's own count of the events it left out of a log page. It comes before the first transcript line. */
+function skippedEvents(log) {
+  for (const line of String(log ?? "").split("\n")) {
+    if (line.startsWith("[")) break;
+    const stated = /^\((\d+) non-transcript event\(s\) on this page skipped:/.exec(line);
+    if (stated) return Number(stated[1]);
+  }
+  return 0;
+}
+
+/** A log is whole when it is this session's only page and its shown and skipped events add up to the fetched ones. */
 export function completeRunLog(result, sessionId, allowCondensed = false) {
-  return result && !result.next_cursor && !result.has_more && !result.truncated &&
-    (allowCondensed || result.events_fetched === undefined ||
-      Number.isInteger(result.events_shown) && result.events_shown >= result.events_fetched) &&
+  return Boolean(result) && !result.next_cursor && !result.has_more && !result.truncated &&
+    (allowCondensed || Number.isInteger(result.events_fetched) && Number.isInteger(result.events_shown) &&
+      result.events_shown + skippedEvents(result.log) === result.events_fetched) &&
     (result.session_id === undefined || result.session_id === sessionId);
 }
 
-/** Only complete marker lines identify a launch in a provider log. */
-export function launchLogTokens(log) {
-  return log.split(/\r?\n/).map(line => line.replace(/^\[[^\]\n]+\] assistant:\s*/, "").trim())
-    .filter(line => line.startsWith("VIBE_VALIDATION_LAUNCH ")).map(line => line.slice("VIBE_VALIDATION_LAUNCH ".length));
+/** The launch tokens a run recorded itself. The provider prints each message on one line, so other words can follow. */
+function launchLogTokens(log) {
+  return [...log.matchAll(/^\[[^\]\n]+\] assistant:[ \t]*VIBE_VALIDATION_LAUNCH[ \t]+(\S+)/gm)].map(([, token]) => token);
 }
 
-/** Recover a lost acknowledgement only when a provider log proves the pre-dispatch nonce. */
-function locateLaunch(launch, remote) {
+/** One run's launch tokens and whether its log is whole, or null when the answer is blank or for another run. */
+export function readLaunchLog(result, run) {
+  if (typeof result?.log !== "string" || !result.log.trim() || (result.session_id !== undefined && result.session_id !== run.session_id) ||
+      (result.run_id !== undefined && result.run_id !== run.id)) return null;
+  return { tokens: launchLogTokens(result.log), whole: completeRunLog(result, run.session_id) };
+}
+
+/** Whether the ledger already binds this run to a launch outside `tokens`, so its log cannot hold one of them. */
+export function boundToOtherLaunch(run, runs, routineId, tokens) {
+  const row = runs.find(row => row.routineId === routineId && row.launchToken && (row.runId === run.id || row.sessionId === run.session_id));
+  return Boolean(row) && !tokens.includes(row.launchToken);
+}
+
+/**
+ * Recover a lost acknowledgement only when a provider log proves the pre-dispatch nonce. A run that has not ended,
+ * or whose log is not whole, could still be this launch, so without a match it leaves the launch unreadable.
+ */
+function locateLaunch(launch, remote, runs) {
   if (!launch?.routineId || !launch.launchToken) return null;
+  let undecided = false;
   for (const run of routineRuns(remote,launch.routineId)) {
-    if (!run.id || !run.session_id) continue;
-    const evidence = remote("get_run_log",{session_id:run.session_id});
-    if (typeof evidence?.log === "string" && launchLogTokens(evidence.log).includes(launch.launchToken)) {
+    if (!run.id || !run.session_id || boundToOtherLaunch(run, runs, launch.routineId, [launch.launchToken])) continue;
+    const log = readLaunchLog(remote("get_run_log",{session_id:run.session_id}), run);
+    if (log?.tokens.includes(launch.launchToken)) {
       return {...launch,routineId:launch.routineId,runId:run.id,sessionId:run.session_id,startedAt:launch.startedAt,launchToken:launch.launchToken};
     }
+    if (!log?.whole || !terminalPoolEvidence(claudeRunState(run).status)) undecided = true;
   }
+  if (undecided) throw new Error("a run of this routine could still be the unacknowledged launch");
   return null;
 }
 
@@ -381,7 +409,7 @@ const unproven = (error) => error instanceof IncompleteRunInventory ? "unknown" 
 /**
  * Reconcile a known reservation from its exact local receipt or code-owned routine run entry: `active` or `terminal`
  * from the provider's listing of the run, `unknown` when every provider read succeeded and proved nothing,
- * `unreadable` when a provider read threw.
+ * `unreadable` when a provider read threw or left a run undecided.
  */
 export function recoverValidationReservation(entry, { ledger, remote }) {
   const receipt = existsSync(entry.receipt) ? regularJson(entry.receipt) : null;
@@ -393,7 +421,7 @@ export function recoverValidationReservation(entry, { ledger, remote }) {
   // The reservation records an acknowledged run before the ledger row and the receipt are written.
   if (!run && entry.launch?.runId) run = entry.launch;
   if (!run) {
-    try { run = locateLaunch(entry.launch,remote); } catch (error) { return unproven(error); }
+    try { run = locateLaunch(entry.launch,remote,ledger.runs); } catch (error) { return unproven(error); }
   }
   if (!run?.routineId || !run.runId) return "unknown";
   if (!receipt) writeAtomic(entry.receipt, { ...entry.metadata, ...run, provider: "claude", taskId: run.runId,

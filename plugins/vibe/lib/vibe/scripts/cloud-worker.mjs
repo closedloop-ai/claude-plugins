@@ -48,7 +48,7 @@
  * the fleet home's config.env) and is refused with a named error without one.
  * `check` reports the environment, the API and its fixes; exit 1 on a failure.
  */
-import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
+import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, partitionPrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
 import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_PERMISSION_DENIED, CODEX_ENV_READ_ONLY, CODEX_ENV_STARTING, codexEnvironmentReadOnly, codexEnvironmentStarting, HOST_BATCH_UNAVAILABLE, logText, permissionDenial } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepTriggerStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
@@ -78,11 +78,12 @@ import { policyAdvisory } from "./policy-advisory.mjs";
 import { sameSource, sourceIdentity } from "./tested-head.mjs";
 import { checkEnvironmentPin, checkOrganizationPin, currentClaudeIdentity, currentClaudeAccountIdentity, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
 import { checkCloudSetup, cloudSetupError, CloudSetupError, createRefusal, githubTokenMissing, resolveClaudeEnvironment, resolveClaudeRoutinePoolSize, runNotCreated, sessionInitError } from "./cloud-environment.mjs";
-import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, pendingCount, pendingLine, poolInspection, readLedger, recordEnvironmentPin, retireRoutine, runOnStanding, sweepRemovals } from "./cloud-routines.mjs";
+import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, NOT_CHECKED, pendingCount, pendingLine, poolBusy, poolInspection, readLedger, recordEnvironmentPin, retireRoutine, runOnStanding, sweepRemovals } from "./cloud-routines.mjs";
 import { claudeRunState, dispatchReceiptName, RECEIPT_NAME, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, CLOUD_CAPABILITIES_LANE, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
-import { boundProbeReceipt, cloudHostArgvAdvisories, cloudHostInstruction, describeCloudLanes, executeCloudValidation, recordCloudRepository, recordRuntimeFromValidation, requireCloudRepository, syntaxOnlyLane, TOOL_REPO, validationRuntimeAdmission, validTool, verifyCloudHostProtocol } from "./cloud-validation-environment.mjs";
+import { renewableTool, renewToolProof, toolCheckout } from "./cloud-proof-renewal.mjs";
+import { boundProbeReceipt, cloudHostArgvAdvisories, cloudHostInstruction, cloudRepositoryProof, describeCloudLanes, executeCloudValidation, recordCloudRepository, recordRuntimeFromValidation, requireCloudRepository, syntaxOnlyLane, TOOL_REPO, toolProofLock, validationRuntimeAdmission, validTool, verifyCloudHostProtocol } from "./cloud-validation-environment.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
 import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary, withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
@@ -488,6 +489,10 @@ function triggerAnswer(action, sent, result, timeout, singleTurn = false) {
     const createdId = parsed?.trigger?.id;
     if (action !== "create" || typeof createdId !== "string" || !createdId) throw new Error(echoProblem);
     parsed.echoWarning = echoProblem;
+  }
+  // A listed run's id is the session id get_run_log takes, and the listing has no other field for it.
+  if (action === "list_runs" && Array.isArray(parsed?.data)) {
+    parsed.data = parsed.data.map(row => typeof row?.id === "string" && !row.session_id ? { ...row, session_id: row.id } : row);
   }
   // get_run_log answers with a JSON header line, then the condensed log as text.
   return action === "get_run_log" ? { ...parsed, log: body.split("\n").slice(2).join("\n") } : parsed;
@@ -1020,15 +1025,27 @@ export async function abandonDispatch(request, { confirm = false, home = os.home
 /** End a validation that will not be read: its receipt is abandoned, its queue reservation is released by request key once its launcher is gone, and with a receipt recorded routines are swept. */
 export async function abandonValidation(request, { confirm = false, home = os.homedir(), remote = cliRemote(request.worktree), executor = chromeRemoval(), stderr } = {}) {
   validateValidationRequest(request);
-  const members = splitValidationMembers(request);
+  const options = { confirm, home, remote, executor, stderr };
+  const batch = prePrMembers(request);
+  const members = batch ?? splitValidationMembers(request);
   if (members) {
     const attempts = [];
+    let unheld;
     for (const member of members) {
-      try { attempts.push(await abandonValidation(member, { confirm, home, remote, executor, stderr })); }
-      catch (error) { if (error.message !== "no cloud task exists to poll and no queue reservation holds this request") throw error; }
+      try { attempts.push(await abandonMember(member, options)); }
+      catch (error) {
+        if (error.message !== "no cloud task exists to poll and no queue reservation holds this request") throw error;
+        unheld = error;
+      }
     }
+    if (batch && !attempts.length) throw unheld;
     return confirm ? { status: "abandoned", attempts } : unconfirmed("abandon", { attempts });
   }
+  return abandonMember(request, options);
+}
+
+/** End one submitted request: its own receipt, its own reservation. */
+async function abandonMember(request, { confirm, home, remote, executor, stderr }) {
   const lanes = validationLanes(withRepository(request)).lanes;
   const env = lanes.some(lane => lane.capabilityProbe) ? resolveClaudeEnvironment(request) : null;
   const current = validationAttempt(request, lanes, readLedger(home), env);
@@ -1182,9 +1199,7 @@ async function main(argv) {
       const checked = inspectPrePrRequest(raw, { requirePushed: !collect });
       if (checked.problem) return { passed: false, advisory: checked.problem };
       const run = async (plan, { launchDeadline } = {}) => {
-        const { tests, sourceReaders, reverts, edition, shard } = plan;
-        const result = await validateCommit({ ...raw, batch: { ...raw.batch, tests, sourceReaders, reverts, edition, shard },
-          streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER] },
+        const result = await validateCommit(prePrMember(raw, plan),
           { rerun: false, accountIdentity: currentClaudeAccountIdentity, program, retainStreams: true, launchDeadline, collect });
         const stdout = result.lanes?.find(({ name }) => name === BATCH_LANE)?.streamAttachments?.stdout;
         const batch = readPrePrReceipt(stdout, plan);
@@ -1262,6 +1277,20 @@ async function main(argv) {
     return branchCleanup ? { ...ready, branchCleanup } : ready;
   }
   throw new Error("action must be brief, dispatch, poll, import, import-from-git, complete-from-commit, followup, ready, validate, publish-workflow-receipt, stop, abandon, retire-uncreated, routines or check");
+}
+
+/** The request a pre-PR batch submits for one part of its plan. Its receipt and reservation are keyed by this. */
+function prePrMember(request, { tests, sourceReaders, reverts, edition, shard }) {
+  return { ...request, batch: { ...request.batch, tests, sourceReaders, reverts, edition, shard },
+    streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER] };
+}
+
+/** Every request a saved pre-PR batch request submits, or null for a request that is not a whole batch. */
+function prePrMembers(request) {
+  if (request.batch === undefined || request.batch.shard !== undefined) return null;
+  const { plan, problem } = inspectPrePrRequest(request, { requirePushed: false });
+  if (problem) throw new Error(problem);
+  return partitionPrePrPlan(plan).map(part => prePrMember(request, part));
 }
 
 /** Resolve caller-safe commands or immutable, repository-owned workflow lane recipes. */
@@ -2215,10 +2244,14 @@ export async function retryValidationLaunch(start, { launchRefused, timeoutMs, l
       lastError = error;
       const observed = now();
       const time = new Date(observed).toISOString();
-      const reason = redactedLine(redactSecrets(error.validationLaunchRefusal));
-      const message = error.slots ? reason : reason.slice(0, 400);
-      refusals.push({ time, message, ...(error.slots ? { slots: error.slots } : {}) });
       const waitMs = Math.min(backoffMs, deadline - observed);
+      // Only this loop knows when the next round starts. A wait that reaches the deadline has no next round.
+      const retryAt = observed + waitMs < deadline ? new Date(observed + waitMs).toISOString() : null;
+      const refusal = error.slots && retryAt
+        ? poolBusy(error.slots.map(slot => slot.status === NOT_CHECKED ? { ...slot, retryAt } : slot)) : error;
+      const reason = redactedLine(redactSecrets(refusal.validationLaunchRefusal));
+      const message = refusal.slots ? reason : reason.slice(0, 400);
+      refusals.push({ time, message, ...(refusal.slots ? { slots: refusal.slots } : {}) });
       const code = error.code === "CLOUD_ROUTINE_POOL_BUSY" ? error.code : "CLOUD_VALIDATION_LAUNCH_LIMIT";
       report(`${code} ${time}: ${message}${waitMs > 0 ? `; retrying in ${Math.ceil(waitMs / 1000)}s` : "; the launch deadline expired"}`);
       await launchRefused?.();
@@ -2442,7 +2475,8 @@ async function validateCodexCommit(request, { launchCodex = startCodex, rerun = 
 async function validateCommitResult(request, options) {
   const { remote = cliRemote(request.worktree), sleep, now = Date.now, home = os.homedir(), executor = chromeRemoval(), stderr,
     artifactReader = readValidationArtifact, signal, proofGit = git, collect = false, currentAccount = currentClaudeIdentity,
-    freshProbe = false, rerun = false, accountIdentity, requestFile, retainStreams = false, toolInspector = inspectPinnedTool, launchDeadline,
+    freshProbe = false, rerun = false, accountIdentity, requestFile, retainStreams = false, toolInspector = inspectPinnedTool, launchDeadline, deadline: requestDeadline = Infinity,
+    proofCheckout = (tool) => toolCheckout(home, tool, git, COMMAND_MS), validateProbe = validateCommit,
     launchNotice = (line) => process.stderr.write(line + "\n") } = options;
   validateValidationRequest(request);
   if (splitValidationMembers(request)) return runSplitValidation(request, options);
@@ -2545,7 +2579,36 @@ async function validateCommitResult(request, options) {
       warnings.push(`${advisory.code}: ${advisory.found}. ${advisory.suggest}.`);
     }
   };
+  const budget = request.maxWallMs ?? DEFAULT_WALL_MS;
+  const secondaryProof = (repository, tool) => {
+    const pin = ledger().environmentPin;
+    return [repository, { home, pin, env, account: pin && currentAccount({ home }), tool, now: now() }];
+  };
+  const toolRepository = githubRepository(TOOL_REPO);
+  const needsToolRepository = toolRepository.toLowerCase() !== verified.repository.toLowerCase() &&
+    lanes.some(lane => lane.mutationSetup || lane.desktopMutationSetup);
+  let proofRenewalMs = 0, proofRenewed = false;
+  // An expired proof is the one problem a renewal can fix. The time it takes comes out of this request's own budget.
+  const renewExpiredProof = async () => {
+    const tool = request.runtimeTool;
+    const expired = () => cloudRepositoryProof(...secondaryProof(toolRepository, tool)).state === "expired";
+    if (proofRenewed || !needsToolRepository || !renewableTool(tool) || !expired()) return;
+    proofRenewed = true;
+    const began = now();
+    report(`The capability proof for tooling commit ${tool.commit} expired. Renewing it once before this validation.`);
+    try {
+      await renewToolProof({ lock: toolProofLock(home, ledger().environmentPin), tool, environmentId: env.id, model: request.model, now, signal, expired,
+        deadline: Math.min(began + budget, launchDeadline ?? Infinity, requestDeadline), checkout: () => proofCheckout(tool),
+        validate: async (probe, deadline) => {
+          const result = await validateProbe(probe, { ...options, deadline, launchDeadline: deadline,
+            requestFile: undefined, retainStreams: false, rerun: false, collect: false, freshProbe: false });
+          if (result.passed !== true) throw new Error(`the capability proof renewal did not pass: ${firstFailureLines(result).join("; ") || "no failure line was returned"}`);
+        } });
+    } finally { proofRenewalMs = now() - began; }
+  };
   if (!existsSync(selected)) {
+    // The desktop lane's admission below already needs the proof.
+    if (lanes.some(lane => lane.desktopMutation)) await renewExpiredProof();
     const host = admission();
     const revisions = verifyPortable(host);
     const runner = host ?? revisions.portableHost;
@@ -2575,7 +2638,7 @@ async function validateCommitResult(request, options) {
   const readPoll = (receipt, deadline) => validationPollReader(receipt, routed, { remote, resume, sleep, now, deadline });
   const holder = cloudRoutineHolder(request, options.program);
   const result = executeCloudValidation({ file, digest, originalRequestDigest: digest !== original ? original : undefined,
-    request: routed, env, lanes, laneKeys, home, ledger, currentAccount, pool, remote, signal, warnings, alert: report, freshProbe, resumeCommand, timeoutMs: DEFAULT_WALL_MS,
+    request: routed, env, lanes, laneKeys, home, ledger, currentAccount, pool, remote, signal, warnings, alert: report, freshProbe, resumeCommand, timeoutMs: Math.max(0, Math.min(DEFAULT_WALL_MS, requestDeadline - now())),
     async start(launching, launchRefused) {
       if (collect) throw new Error("Collection cannot dispatch a new cloud run.");
       if (!routed.resultArtifact || outcomeArtifact(routed)) requireOutcomeCapacity(lanes,outcomeArtifact(routed));
@@ -2585,16 +2648,14 @@ async function validateCommitResult(request, options) {
       }
       const secondary = new Map();
       if (request.frozenRender) secondary.set(request.frozenRender.repository, null);
-      if (lanes.some(lane => lane.mutationSetup || lane.desktopMutationSetup)) {
-        secondary.set(githubRepository(TOOL_REPO), request.runtimeTool);
-      }
+      if (needsToolRepository) secondary.set(toolRepository, request.runtimeTool);
+      await renewExpiredProof();
       for (const [repository, tool] of secondary) {
         if (repository.toLowerCase() === verified.repository.toLowerCase()) {
           secondary.delete(repository);
           continue;
         }
-        const pin = ledger().environmentPin;
-        requireCloudRepository(repository, { home, pin, env, account: pin && currentAccount({ home }), tool, now: now() });
+        requireCloudRepository(...secondaryProof(repository, tool));
       }
       const managedHost = admission();
       const revisions = verifyPortable(managedHost);
@@ -2623,16 +2684,16 @@ async function validateCommitResult(request, options) {
         return startClaude({ ...subject, connectorAllowlist: [] }, brief, { remote: launchRemote, home, secondaryRepositories: [...secondary.keys()],
           account: currentAccount, pool, holder, inspection, onRetry: launchRefused, requestKey: digest, beforeRun: launch => launching(launch,{managedHost:Boolean(managedHost),outcomeTransport,...hostIdentity,...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {})}), afterRun: launching, label: `validate ${request.commit.slice(0, 12)}` });
       },
-      { launchRefused, signal, sleep, now, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, launchDeadline, report });
-      return { ...started, ...hostIdentity, ...(launchPayload ? { launchPayload } : {}), outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {}), ...(proof ? {proof} : {}) };
+      { launchRefused, signal, sleep, now, timeoutMs: Math.max(0, budget - proofRenewalMs), launchDeadline, report });
+      return { ...started, ...hostIdentity, ...(proofRenewalMs ? { proofRenewalMs } : {}), ...(launchPayload ? { launchPayload } : {}), outcomeTransport, ...(managedHost ? {managedHost:true} : {}), ...(outcomeTransport === "eval-artifact" ? { keyedPublication: true } : {}), ...(proof ? {proof} : {}) };
     },
     async poll(started, noteSession) {
       for (const checkpoint of started.laneProgress ?? []) progress.set(checkpoint.name, checkpoint);
-      const budget = request.maxWallMs ?? DEFAULT_WALL_MS;
       const began = Date.parse(started.startedAt);
+      const ends = began + budget - (started.proofRenewalMs ?? 0);
       const entered = now();
       const resuming = started.watch || started.status === "overdue";
-      const deadline = resuming && entered >= began + budget ? entered + budget : began + budget;
+      const deadline = Math.min(requestDeadline, resuming && entered >= ends ? entered + budget : ends);
       let quietCompletion;
       const finished = await pollTask(started, routed, { remote, resume, waitForVisibility: true, sleep, now, deadline, noteSession, read: readPoll(started, deadline),
         observeLog: (log) => observeProgress(logText(log)),

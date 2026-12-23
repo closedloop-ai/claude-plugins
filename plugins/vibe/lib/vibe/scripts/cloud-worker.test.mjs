@@ -11,6 +11,7 @@ import test, { after } from 'node:test';
 import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, retryValidationLaunch, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
+import { answered, listedRun, runsText } from './cloud-validation-queue-test-fixture.mjs';
 import { machineTestReport, readHostPlan, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
 import { decodeOutcomes, diagnosticLine, encodeOutcomes, inlineOutcomeChecksum, outcomeLine, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
@@ -615,7 +616,8 @@ test('ISS-14023 interruption rerun keeps the first receipt and refuses active or
   writeFileSync(file, bytes);
   let status = "running";
   let log = "Bash tool invocation interrupted due to session cancellation.";
-  let logMetadata = {};
+  const whole = { session_id: receipt.sessionId, events_fetched: 1, events_shown: 1 };
+  let logMetadata = whole;
   const calls = [];
   const remote = (action) => {
     calls.push(action);
@@ -635,13 +637,14 @@ test('ISS-14023 interruption rerun keeps the first receipt and refuses active or
   log = "[Destructive or Unwanted Actions]";
   await assert.rejects(rerun, /permission review/i);
   log = "";
-  logMetadata = { session_id: receipt.sessionId };
   await assert.rejects(rerun, /missing run log/i);
   log = "Bash tool invocation interrupted due to session cancellation.";
-  logMetadata = { session_id: receipt.sessionId, next_cursor: "more" };
+  logMetadata = { ...whole, next_cursor: "more" };
   await assert.rejects(rerun, /incomplete run log/i);
   logMetadata = { session_id: receipt.sessionId, events_fetched: 8, events_shown: 4 };
   await assert.rejects(rerun, /incomplete run log/i);
+  log = `(4 non-transcript event(s) on this page skipped: rate_limit_event \u00d74)\n${log}`;
+  assert.equal(await rerun(), digest, "skipped events the provider states do not make a log incomplete");
   assert.ok(calls.every(action => ["list_runs", "get_run_log"].includes(action)));
 });
 
@@ -3072,7 +3075,7 @@ test('stop reads the saved run, preserves its evidence, and requires provider ca
   const key = sha256(JSON.stringify(request));
   const file = path.join(gitDir(worktree), validationReceiptName(request.commit, key));
   const receipt = { ...account, requestDigest: key, environment: { id: request.claudeEnvironment }, routineId: 'routine-a',
-    runId: 'run-a', sessionId: 'session-a', status: 'running', laneProgress: [{ name: 'node', exitCode: 0 }] };
+    runId: 'cse_a', sessionId: 'cse_a', status: 'running', laneProgress: [{ name: 'node', exitCode: 0 }] };
   writeFileSync(file, JSON.stringify(receipt));
   let state = 'running';
   let reads = 0;
@@ -3080,7 +3083,7 @@ test('stop reads the saved run, preserves its evidence, and requires provider ca
     assert.equal(action, 'list_runs');
     assert.deepEqual(payload, { trigger_id: 'routine-a' });
     reads++;
-    return { data: [{ id: 'run-a', session_id: 'session-a', status: state }] };
+    return answered(action, payload, runsText([listedRun('cse_a', { status: state, worker: null })]));
   } };
   assert.equal((await stopValidation(request, options)).status, 'stop-unconfirmed');
   assert.equal(existsSync(file + '.stop.json'), false);

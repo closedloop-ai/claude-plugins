@@ -4,6 +4,36 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.234
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.234 has 3 fewer instruction words than v1.1.233. The count excludes the generated edition.
+
+#### Added
+
+- `helpers.mjs scratch-renew` and `fleet.sh <orchDir> remote scratch-renew` extend the lease of a live or just expired scratch database. The recorded owner token is required, and each renewal is limited to 24 hours. A renewal and a cleanup that meet either keep the whole stack or report that it is already being removed.
+- The hook that runs after each tool call shows a note when the installed provider lists one for that call in `guards.toolNotes`. The pull request's repository comes from the call or from the links it returned, never from the current folder. Each pull request gets a note once per session. A vibe with no provider shows nothing.
+
+#### Changed
+
+- `cloud-worker.mjs validate` renews an expired capability proof once, with the same pinned account, environment, tooling commit and ref, then continues. Two requests that find the same expired proof run one renewal. The renewal's time counts against the request's own limit, and a failed renewal stops the request with its own error. A proof still lasts 8 hours.
+- A launch that finds no free cloud slot reports a slot it had no time to check as "not checked yet", with the time of the next retry. "Unresolved" now means the slot was checked and its state could not be proved.
+- Cloud slots that need one provider read are checked before slots that need a routine's whole run history, and slots checked least often go first, so a finished run frees its slot in the first round.
+
+#### Fixed
+
+- An old launch reservation with no receipt is settled as soon as its finished run is found. The search stops once every wanted run is found, and later launches do not read a settled reservation again.
+- Cloud slot checks and lost launch recovery read the provider's real run list and run log. A listed run's id is used as its session id. A log is whole when its shown events and the skipped events it states add up to the fetched ones. A launch marker counts only at the start of the run's own message, and other words can follow it.
+- A found launch marker settles its run even when the log is partial. Only whole logs prove that a launch has no run, and lost launch recovery keeps the launch held while an unrecorded run that is still going or has a partial log could be it, instead of releasing it after 15 minutes. The log of a run already recorded for another launch is not read.
+- `cloud-worker.mjs abandon` finds the reservation of a pre-PR batch from its original request file, including a batch that ran in shards. It looked for the request file's own key, while a launch reserves one key for each request it submits, so it answered that no reservation held the request. Abandoning a batch ends every shard it submitted, including finished ones.
+- `cloud-worker.mjs stop` confirms a saved run from the provider's run list, which names no separate session.
+- A refused fetch of a second repository says whether the proof is missing, expired and when, or recorded for another commit or ref, and gives the command that fixes it. A refused Desktop mutation lane also names its case and that command.
+
+### vibe-closedloop-provider v1.0.39
+
+#### Added
+
+- A note for calls that return the comments, reviews or review threads of a `closedloop-ai` pull request. It says that review bots wrote them, that the bots do not have the ticket, the PRD or the rulings, and that each comment needs a check against the code and the requirements.
+
 ### vibe v1.1.233
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.233 has the same instruction word count as v1.1.232. The count excludes the generated edition.
