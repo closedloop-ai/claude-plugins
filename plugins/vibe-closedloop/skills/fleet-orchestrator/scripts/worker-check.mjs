@@ -591,11 +591,13 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
     const request = workerCheckHandoff(programDir, predecessor);
     // An unreadable identity counts as live: this loop may already have asked the holder to stop.
     const held = () => (holder = workerCheckLock(programDir))?.token === predecessor && processStartStatus(holder.pid, holder.identity) !== "dead";
-    if (request && held()) {
-      try { writeFileSync(request, JSON.stringify({ release: WORKER_CHECK_RELEASE }), { flag: "wx" }); }
+    const asked = JSON.stringify({ release: WORKER_CHECK_RELEASE, pid: process.pid, identity: readProcessStart(process.pid) });
+    // Asked again when the request is gone: the holder drops one left by a replacement that died.
+    while (held()) {
+      try { if (request) writeFileSync(request, asked, { flag: "wx" }); }
       catch (error) { if (error?.code !== "EEXIST") throw error; }
+      await sleep(pollMs);
     }
-    while (held()) await sleep(pollMs);
     if (request) rmSync(request, { force: true });
     if (holder && (holder.token !== predecessor || readProcessStart(holder.pid))) return 0;
   }
@@ -606,7 +608,15 @@ export async function workerCheckLoop(programDir, { passes = 0, env = process.en
   }
   const token = workerCheckLock(programDir)?.token;
   const handoff = workerCheckHandoff(programDir, token);
-  const replacing = () => handoff && existsSync(handoff);
+  /** Whether a replacement waits. A request from one that died is dropped, so this loop never stops for nobody. */
+  const replacing = () => {
+    if (!handoff || !existsSync(handoff)) return false;
+    let asker;
+    try { asker = JSON.parse(readFileSync(handoff, "utf8")); } catch { return true; }
+    if (!asker?.pid || !asker.identity || processStartStatus(asker.pid, asker.identity) !== "dead") return true;
+    rmSync(handoff, { force: true });
+    return false;
+  };
   let replacement = null;
   /** Start a newer installed release's loop and give it time to ask for the handoff. */
   const upgrade = async () => {

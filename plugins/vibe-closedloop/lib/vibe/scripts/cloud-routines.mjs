@@ -482,6 +482,7 @@ function claimSlot(ledger, owner, slot, launching) {
 
 /** Statuses that prove a run holds the slot. Without a pool size, any other status stops vibe from adding a routine. */
 const IN_USE = new Set(["occupied", "launching"]);
+const NO_CONNECTOR = "without the approved connector";
 
 /** A dead claimant proves nothing about its launch, and a claimant still checking may launch nothing. */
 function claimStatus(claim) {
@@ -495,9 +496,12 @@ function claimStatus(claim) {
  * routine is in use, because no API can delete a routine vibe did not need.
  * `deferred` maps each slot that needs the provider to whether it needs the routine's whole history. The slots checked
  * least often go first, and of those the ones that need one read, so one long history cannot hold back a finished run.
+ * Without a size, a launch that needs connectors takes only a routine whose create answer held them. One is added for
+ * it by the same rule, unless the newest routine already proved that the account lacks a connector.
  */
-function firstFreeSlot(ledger, scope, size, blocked, deferred, checks) {
+function firstFreeSlot(ledger, scope, size, blocked, deferred, checks, allowlist = []) {
   const capped = size !== Infinity;
+  const suited = row => capped || allowlist.length === 0 || allowedConnectors(row, allowlist) !== null;
   const rows = ledger.pool.filter(row => row.environmentId === scope.environmentId && row.slot <= size);
   const order = slot => [checks(slot), Number(deferred.get(slot)), slot];
   const before = (left, right) => { const at = left.findIndex((value, index) => value !== right[index]); return at >= 0 && left[at] < right[at]; };
@@ -514,6 +518,10 @@ function firstFreeSlot(ledger, scope, size, blocked, deferred, checks) {
   for (const row of rows) {
     if (blocked.has(row.slot)) continue;
     const slot = { ...scope, slot: row.slot };
+    if (!suited(row)) {
+      blocked.set(row.slot, { status: NO_CONNECTOR });
+      continue;
+    }
     if (claimed(slot)) continue;
     if (row.retryAfter > Date.now()) blocked.set(row.slot, { status: "cooling-down", retryAt: new Date(row.retryAfter).toISOString() });
     else if (deferred.has(row.slot)) {
@@ -522,6 +530,12 @@ function firstFreeSlot(ledger, scope, size, blocked, deferred, checks) {
     else return { routine: row, slot };
   }
   if (fallback) return fallback;
+  const newest = rows.filter(row => Array.isArray(row.connectors)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+  const absent = newest && !suited(newest) && ledger.connectorRefreshes.includes(connectorsKey(allowlist));
+  if (absent) {
+    if (!rows.some(suited)) throw connectorAbsent(newest, allowlist);
+    return checking ? { checking } : null;
+  }
   const vacant = vacantSlot(ledger, scope, size);
   if (capped && vacant) return { routine: null, slot: vacant };
   for (const index of takenSlots(ledger, scope)) {
@@ -536,7 +550,7 @@ function firstFreeSlot(ledger, scope, size, blocked, deferred, checks) {
       lastError: removal.lastError ? firstErrorLine(removal.lastError) : null });
     else blocked.set(index, { status: "unresolved" });
   }
-  if (!capped && [...blocked.values()].every(({ status }) => IN_USE.has(status))) return { routine: null, slot: vacant };
+  if (!capped && [...blocked.values()].every(({ status }) => IN_USE.has(status) || status === NO_CONNECTOR)) return { routine: null, slot: vacant };
   return checking ? { checking } : null;
 }
 
@@ -561,15 +575,14 @@ function vacantSlot(ledger, scope, size) {
 /**
  * Without a pool size, a retired routine that is still on the account goes back to its slot, so it is reused instead
  * of replaced. `unacknowledgedAt` holds it until the provider's whole run list proves its last run ended.
- * A launch that needs connectors cannot use one retired for its connector details.
  */
-function restoreRetired(ledger, scope, allowlist = []) {
+function restoreRetired(ledger, scope) {
   const reusable = ({ slot, reason, handedAt }) => slot && slot.accountUuid === scope.accountUuid && slot.environmentId === scope.environmentId
-    && (reason === "abandoned-run" || (reason === "retired-standing" && allowlist.length === 0))
+    && (reason === "abandoned-run" || reason === "retired-standing")
     && !beingRemoved(handedAt, Date.now()) && !ledger.pool.some(row => sameSlot(row, slot));
   for (const entry of ledger.removal.filter(reusable)) {
     ledger.removal = ledger.removal.filter(row => row !== entry);
-    ledger.pool.push({ ...scope, slot: entry.slot.slot, id: entry.id, name: entry.name, createdAt: entry.recordedAt,
+    ledger.pool.push({ ...scope, slot: entry.slot.slot, id: entry.id, name: entry.name, createdAt: entry.createdAt ?? entry.recordedAt,
       connectors: entry.connectors ?? null, unacknowledgedAt: 1 });
   }
 }
@@ -581,10 +594,10 @@ function dropRoutine(ledger, routine, slot) {
 
 /** Keep the slot reserved until recorded cleanup proves the old routine gone. */
 function retirePoolRoutine(ledger, routine, reason, source = "ledger") {
-  const { id, name, accountUuid, environmentId, slot, connectors } = routine;
+  const { id, name, accountUuid, environmentId, slot, connectors, createdAt } = routine;
   dropRoutine(ledger, routine, routine);
   ledger.removal = ledger.removal.filter(entry => entry.id !== id);
-  queueRemoval(ledger, { id, name, reason, source, connectors, slot: { accountUuid, environmentId, slot } });
+  queueRemoval(ledger, { id, name, reason, source, connectors, createdAt, slot: { accountUuid, environmentId, slot } });
 }
 
 export function poolBusy(slots = [], capped = true) {
@@ -609,6 +622,13 @@ function allowedConnectors(standing, allowlist) {
   if (!Array.isArray(standing?.connectors)) return null;
   const allowed = allowlist.map((name) => standing.connectors.find((entry) => entry?.name?.toLowerCase() === name));
   return allowed.some((entry) => !entry) ? null : allowed;
+}
+
+const connectorsKey = allowlist => JSON.stringify([...allowlist].sort());
+
+function connectorAbsent(routine, allowlist) {
+  const missing = allowlist.filter((name) => !routine?.connectors?.some((entry) => entry?.name?.toLowerCase() === name));
+  return new Error(`approved connector ${missing.join(", ")} was not attached to the account; run refused`);
 }
 
 /** The update body: this run's job_config plus its connector state. */
@@ -660,8 +680,8 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
       let selection;
       if (pool) {
         const scope = poolScope(ledger, pool, environment, identity);
-        if (!capped) restoreRetired(ledger, scope, options.allowlist);
-        selection = firstFreeSlot(ledger, scope, pool.size, blocked, deferred, inspection.checks);
+        if (!capped) restoreRetired(ledger, scope);
+        selection = firstFreeSlot(ledger, scope, pool.size, blocked, deferred, inspection.checks, options.allowlist);
         if (selection?.routine && selection.routine.lastSelector !== inspection.selector) {
           inspection.forget(selection.routine.id);
           selection.routine.lastSelector = inspection.selector;
@@ -750,7 +770,7 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
 async function runOnRoutine(ledger, standing, options, slot) {
   const { remote, mutate, environment, ccr, brief: originalBrief, allowlist = [], label, waitMs, requestKey, beforeRun, afterRun } = options;
   let brief = originalBrief;
-  const wanted = JSON.stringify([...allowlist].sort());
+  const wanted = connectorsKey(allowlist);
   const noDetails = standing && allowlist.length > 0 && !Array.isArray(standing.connectors);
   const staleDetails = standing && allowlist.length > 0 && !noDetails && !allowedConnectors(standing, allowlist) && !ledger.connectorRefreshes.includes(wanted);
   if (noDetails || staleDetails) {
@@ -768,16 +788,21 @@ async function runOnRoutine(ledger, standing, options, slot) {
       standing = null;
     }
   }
-  standing ??= await createStanding(options, slot);
+  const create = async () => {
+    const created = await createStanding(options, slot);
+    // Without a pool size this answer is the proof that keeps the next launch from adding another routine for nothing.
+    if (!options.capped && allowlist.length > 0 && !allowedConnectors(created, allowlist)) await mutate(current => {
+      if (!current.connectorRefreshes.includes(wanted)) current.connectorRefreshes.push(wanted);
+    });
+    return created;
+  };
+  standing ??= await create();
   const changeRoutine = (change) => mutate(current => change(slot ? current.pool.find(row => row.id === standing.id) : current.standing));
   // An allow-listed connector is set on the same routine through update; one a fresh create did not attach is refused.
   const connectorsFor = (routine) => {
     if (allowlist.length === 0) return [];
     const allowed = allowedConnectors(routine, allowlist);
-    if (!allowed) {
-      const missing = allowlist.filter((name) => !routine?.connectors?.some((entry) => entry?.name?.toLowerCase() === name));
-      throw new Error(`approved connector ${missing.join(", ")} was not attached to the account; run refused`);
-    }
+    if (!allowed) throw connectorAbsent(routine, allowlist);
     return allowed;
   };
   const owner = slot ?? ledger.environmentPin;
@@ -800,7 +825,7 @@ async function runOnRoutine(ledger, standing, options, slot) {
       current.removed.push({ id: standing.id, provedAt: new Date().toISOString() });
       dropRoutine(current, standing, slot);
     });
-    standing = await createStanding(options, slot);
+    standing = await create();
     updated = updateStanding();
   }
   confirmConnectors(updated, allowlist);

@@ -25,12 +25,13 @@ async function fixture(t, size = 2) {
   const remoteRoutines = new Map();
   const refusals = new Map();
   const launches = [];
+  const connectors = [];
   let createCount = 0;
   const remote = (action, { trigger_id: id, session_id: sessionId, body }) => {
     switch (action) {
       case "create": {
         assert.ok(routines.readLedger(home).intents.some(intent => intent.name === body.name), "intent precedes create");
-        const trigger = { ...body, id: `routine-${++createCount}`, mcp_connections: [], runs: [] };
+        const trigger = { ...body, id: `routine-${++createCount}`, mcp_connections: [...connectors], runs: [] };
         remoteRoutines.set(trigger.id, trigger);
         return { trigger };
       }
@@ -39,7 +40,7 @@ async function fixture(t, size = 2) {
         return { trigger: remoteRoutines.get(id) };
       }
       case "update": {
-        const trigger = Object.assign(remoteRoutines.get(id), body);
+        const trigger = Object.assign(remoteRoutines.get(id), body, body.clear_mcp_connections ? { mcp_connections: [] } : {});
         return { trigger };
       }
       case "run": {
@@ -61,7 +62,8 @@ async function fixture(t, size = 2) {
     ccr: { environment_id: environment.id }, brief: "Validate the pinned checkout", waitMs: 1000, ...options,
   });
   const providerRun = run => findRun(remote, run.routineId, run.runId);
-  return { home, remoteRoutines, refusals, launches, start, remote, pool, providerRun };
+  const finish = run => { finishRun(providerRun(run)); return routines.markRun(home, run.runId, "completed", 1000, run.routineId); };
+  return { home, remoteRoutines, refusals, launches, connectors, start, finish, remote, pool, providerRun };
 }
 
 test("sets no routine limit by default and reads one from fleet config or the environment", async (t) => {
@@ -72,6 +74,35 @@ test("sets no routine limit by default and reads one from fleet config or the en
   assert.equal(environmentConfig.resolveClaudeRoutinePoolSize({ env }), 2);
   assert.equal(environmentConfig.resolveClaudeRoutinePoolSize({ env: { ...env, VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE: "1" } }), 1);
   assert.throws(() => environmentConfig.resolveClaudeRoutinePoolSize({ env: { ...env, VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE: "0" } }), /positive integer/);
+});
+
+test("ISS-16226 AC-69 a launch that needs a connector uses or adds a routine that holds it, and a missing one never adds more than one", async (t) => {
+  for (const adopted of [false, true]) {
+    const f = await fixture(t, Infinity);
+    const old = await f.start("validate-1");
+    await f.finish(old);
+    if (adopted) {
+      const file = routines.ledgerPath(f.home);
+      const ledger = JSON.parse(readFileSync(file, "utf8"));
+      ledger.pool[0].connectors = null;
+      writeFileSync(file, JSON.stringify(ledger));
+    }
+    f.connectors.push({ name: "tracker", connector_uuid: "c", url: "https://connector.invalid" });
+    const allowlist = ["tracker"];
+    const first = await f.start("connector-1", { allowlist });
+    assert.notEqual(first.routineId, old.routineId);
+    // A launch without connectors still reuses the old routine, and a second connector run beside the first adds one.
+    const plain = await f.start("validate-2");
+    assert.equal(plain.routineId, old.routineId);
+    const second = await f.start("connector-2", { allowlist });
+    assert.equal(f.remoteRoutines.size, 3);
+    for (const run of [first, plain, second]) await f.finish(run);
+    assert.ok([first.routineId, second.routineId].includes((await f.start("connector-3", { allowlist })).routineId));
+    for (const key of ["absent-1", "absent-2", "absent-3"]) {
+      await assert.rejects(f.start(key, { allowlist: ["absent"] }), /approved connector absent was not attached to the account; run refused/);
+    }
+    assert.equal(f.remoteRoutines.size, 4, "one create proves the account lacks the connector");
+  }
 });
 
 test("ISS-14766 AC1 AC3 AC6 two active routines preserve their own run and a third waits for one to finish", async (t) => {

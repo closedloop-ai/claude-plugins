@@ -1216,14 +1216,14 @@ export function commitLaneList(worktree, { report, impact, matches, runs = [], .
       }), { lanes: [] });
     const base = targetBase({ ...values, worktree });
     const ci = attempt("The package lanes", () => prCiLanes(worktree, head), { lanes: [] });
-    const readers = selected.changedTests ?? selected.readerLanes ?? fileReaderTestLanes(worktree, base, head);
+    const singles = [...(selected.changedTests || changedTestLanes(worktree, base, head) || []), ...(selected.readerLanes ?? fileReaderTestLanes(worktree, base, head))];
     const { treeSha256 } = committedSourceIdentity(worktree, head);
     const records = attempt("The lane records", () => readRecords(worktree), []);
     const verifyMerged = mergedMainRecordCheck(worktree, head);
     const evidence = runs.filter((run) => run?.commit === head && run.command)
       .map((run) => ({ command: run.command, head, source: { treeSha256 }, result: EVIDENCE_RESULT[run.status] ?? run.status, reason: run.reason, mainSha: run.mainSha, fromEvidence: true }));
     const owner = testScriptOwner(worktree, head);
-    const tests = new Map(readers.map(({ name, command }) => [command, { file: name, ...owner(name) }]));
+    const tests = new Map(singles.map(({ name, command }) => [command, { file: name, ...owner(name) }]));
     const recorded = [...records.filter((record) => record.source?.treeSha256 === treeSha256), ...runs.filter((run) => run?.lane && run.commit === head && run.command)].map(({ command }) => command);
     const names = new Map(ci.lanes.map(({ name, command }) => [command, name]));
     const lanes = [...new Set([...selected.lanes, ...names.keys(), ...tests.keys(), ...recorded])]

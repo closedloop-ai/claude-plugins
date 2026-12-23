@@ -14,7 +14,7 @@ Marks: **vibe** (vibe's own choice, with its constant), **provider** (documented
 
 - A whole run: 100 minutes (`MAX_WALL_MS`).
 - A workflow lane: twice its CI job's time (`CLOUD_SLOWDOWN`), at most 25 minutes (`CLOUD_LANE_MAX_MINUTES`).
-- Any other lane: 60 minutes (`HOST_TIMEOUT`); a group of short lanes: 25 minutes (`HOST_BATCH_MS`).
+- Any other lane, or a group of short lanes: 25 minutes (`HOST_BATCH_MS`).
 
 ## Long jobs
 

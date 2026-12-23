@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { LaneState, laneState, uncoveredCiChecks } from "./lane-list.mjs";
+import { groupLanes, LaneState, laneState, uncoveredCiChecks } from "./lane-list.mjs";
 import { git, makeHome } from "./test-fixtures.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./pre-pr-lanes.mjs", import.meta.url));
@@ -105,6 +105,18 @@ test("ISS-16226 AC-62 the list groups single tests under their lane and names CI
   const checks = stdout.slice(stdout.indexOf("CI checks this change can trigger that no listed lane covers"));
   assert.match(checks, /^- pr\.yml lint: `check:line-growth`$/m, "check:all already runs check:style, and an install is no check");
   assert.match(checks, /^Note: 1 other triggered CI job has no single check command to name\.$/m);
+});
+
+test("ISS-16226 AC-61 a run of part of a lane never marks the whole lane passed", () => {
+  const packages = new Map([[".", { id: ".", scripts: { test: "pnpm --filter web test src/a.test.ts" } }],
+    ["packages/web", { id: "web", scripts: { test: "vitest run" } }], ["web", { id: "web", scripts: { test: "vitest run" } }]]);
+  const whole = { command: "pnpm --filter web test", state: LaneState.NotRun };
+  const states = (...partial) => groupLanes([...partial.map((command) => ({ command, state: LaneState.Passed })), whole], packages).map(({ lane }) => lane.state);
+  for (const part of ["VITEST_SHARD= pnpm --dir packages/web run test src/list.test.ts", "pnpm --filter web test --shard=1/4",
+    "VITEST_SHARD=1/4 pnpm --filter web test", "pnpm turbo run test --filter=web -- --changed", "pnpm test"]) {
+    assert.deepEqual(states(part), [LaneState.Passed, LaneState.NotRun], part);
+  }
+  assert.deepEqual(states("pnpm turbo run test --filter=web --concurrency=4"), [LaneState.Passed], "the same whole lane in another form is one lane");
 });
 
 test("ISS-16226 AC-62 a job is left out only when a listed lane runs its checks", () => {

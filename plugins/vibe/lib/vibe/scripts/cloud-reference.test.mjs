@@ -5,7 +5,6 @@ import { HOST_BATCH_MS } from "./cloud-host-lifecycle.mjs";
 import { FILES_PER_SHARD, SHARDS_AT_ONCE } from "./cloud-pre-pr-batch.mjs";
 import { ROUTINE_RUNS_PER_HOUR } from "./cloud-routines.mjs";
 import { PROOF_MAX_MS } from "./cloud-validation-environment.mjs";
-import { HOST_TIMEOUT } from "./cloud-validation-host.mjs";
 import { MAX_WALL_MS } from "./cloud-worker.mjs";
 import { CLOUD_LANE_MAX_MINUTES, CLOUD_SLOWDOWN } from "./cloud-workflow-runner.mjs";
 
@@ -17,7 +16,6 @@ const STATED = {
   MAX_WALL_MS: minutes(MAX_WALL_MS),
   CLOUD_SLOWDOWN: `${{ 2: "twice", 3: "three times" }[CLOUD_SLOWDOWN]} its CI job's time`,
   CLOUD_LANE_MAX_MINUTES: `at most ${CLOUD_LANE_MAX_MINUTES} minutes`,
-  HOST_TIMEOUT: minutes(HOST_TIMEOUT),
   HOST_BATCH_MS: minutes(HOST_BATCH_MS),
   FILES_PER_SHARD: `${FILES_PER_SHARD} test files a run`,
   SHARDS_AT_ONCE: `${SHARDS_AT_ONCE} runs at a time`,

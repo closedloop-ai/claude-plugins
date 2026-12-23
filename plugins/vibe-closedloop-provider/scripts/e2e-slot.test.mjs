@@ -56,7 +56,7 @@ function fixture(t) {
   // process's pipes open.
   const start = (...args) => {
     const child = spawn("zsh", [script, ...args], { cwd: worktree, env, detached: true });
-    const job = { text: "", stdout: "", stderr: "" };
+    const job = { pid: child.pid, text: "", stdout: "", stderr: "" };
     for (const name of ["stdout", "stderr"]) child[name].on("data", (chunk) => { job[name] += chunk; job.text += chunk; });
     const stop = () => { try { process.kill(-child.pid, "SIGKILL"); } catch (error) { assert.equal(error.code, "ESRCH"); } };
     const timer = setTimeout(stop, RUN_LIMIT);
@@ -263,6 +263,21 @@ exec /bin/rm "$@"
   writeFileSync(go, "");
   assert.deepEqual([await first.exited, await second.exited], [0, 0], first.text + second.text);
   assert.doesNotMatch(first.text + second.text, /OVERLAP/);
+  assert.ok(!existsSync(f.lock));
+});
+
+test("AC-66 a stopped run removes its lock once, so a lock taken right after it stays", LIMIT, async (t) => {
+  const f = fixture(t);
+  const removals = f.file("removals");
+  writeFileSync(path.join(f.file("bin"), "rm"), `#!/bin/sh
+[ "$*" = "-rf ${f.lock}" ] && echo removed >> '${removals}'
+exec /bin/rm "$@"
+`, { mode: 0o755 });
+  const job = f.start("--head", f.head, "stopped", "sh", "-c", "echo RUNNING; sleep 1");
+  await until(() => job.text.includes("RUNNING"));
+  process.kill(job.pid, "SIGTERM");
+  assert.equal(await job.exited, 143, job.text);
+  assert.equal(readFileSync(removals, "utf8"), "removed\n");
   assert.ok(!existsSync(f.lock));
 });
 

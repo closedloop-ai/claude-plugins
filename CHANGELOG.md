@@ -6,17 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.237
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.237 has the same number of instruction words as v1.1.236. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.237 has 2 fewer instruction words than v1.1.236. The count excludes the generated edition.
 
 #### Added
 
-- `pre-pr-lanes.mjs list --worktree <path>` prints one short list of the lanes selected for the current commit, each marked passed on this commit, reused, failed, or not run with the reason. Single tests that a listed package lane already runs are grouped under that lane. The list also names the CI checks the change triggers that no lane covers, read from the repository's workflow files. It is information only: it writes no record, asks nothing and always exits 0.
+- `pre-pr-lanes.mjs list --worktree <path>` prints one short list of the lanes selected for the current commit, each marked passed on this commit, reused, failed, or not run with the reason. Single tests that a listed package lane already runs are grouped under that lane, and a run of one test file or one shard never shows as its whole lane passing. The list also names the CI checks the change triggers that no lane covers, read from the repository's workflow files. It is information only: it writes no record, asks nothing and always exits 0.
 - Fleet writer briefs, the change worker's instructions and the pull request evidence comment include that list, so lanes a brief left out show as not run.
 - `references/cloud.md` in the vibe skill explains how Claude cloud and Codex cloud runs work: runs at once, start limits, time limits, long jobs, what each is good for and the gotchas. It marks what is vibe's choice, documented, measured or unknown. A test ties each number that is a constant in the code to that constant.
 
 #### Changed
 
-- Claude cloud runs have no default cap. A new routine is created only when every existing one is in use. `CLOUD_CLAUDE_ROUTINE_POOL_SIZE`, or its `VIBE_` environment form, still sets a cap for anyone who wants one. Before, the default was eight.
+- Claude cloud runs have no default cap. A new routine is created only when every existing one is in use. A launch that needs a connector uses a routine that has it, or adds one by the same rule, and at most one routine is added when the account lacks the connector. `CLOUD_CLAUDE_ROUTINE_POOL_SIZE`, or its `VIBE_` environment form, still sets a cap for anyone who wants one. Before, the default was eight.
 - When the provider refuses a cloud launch, the message says what to do next.
 - `select-tests` also picks a test that reads a changed data file, such as a workflow, through an imported helper, and marks those picks as indirect.
 - The fleet setup, template and skill text about cloud limits is replaced by links to the new page.
@@ -26,13 +26,14 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.237 has the
 - `cloud-worker.mjs validate` refuses a request whose setup command the pinned runner would reject, before it takes a slot or starts a run. It names the command and the setting to change, and lists the lane in the existing `cloud lanes` approval. A setup command the pinned runner accepts still launches.
 - The push check counts a `Test expectation source` line in any commit on the branch, so a later commit no longer hides an earlier source.
 - `reference-images.mjs attached` finds images a person sends while a turn is running.
-- The worker-check loop moves to a newly installed release by itself, between passes, and stays on its own release when the new one cannot start. A loop already running v1.1.236 or older needs one more resume.
+- The worker-check loop moves to a newly installed release by itself, between passes, and stays on its own release when the new one cannot start or dies before it takes over. A loop already running v1.1.236 or older needs one more resume.
 
 ### vibe-closedloop-provider v1.0.42
 
 #### Fixed
 
 - The e2e slot never treats a lock with no process ID yet as abandoned. A lock left without one is cleared only after a 60 second grace period, and two waiting runs never both take a cleared lock.
+- A stopped run removes its slot lock once, so it cannot remove a lock that another run has just taken.
 
 ### vibe v1.1.236
 

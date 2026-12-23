@@ -20,6 +20,10 @@ const SINGLE_TESTS_NAMED = 8;
 const ASSIGNMENTS = /^(?:[A-Za-z_][\w]*=(?:'[^']*'|"[^"]*"|\S*)\s+)+/;
 const FILTER = /\s(?:--filter|-F)[= ](\S+)/g;
 const DIRECTORY = /\s(?:--dir|-C|--prefix)[= ](\S+)/;
+/** Options that change how a script runs, never what it covers. Any other option may narrow it. */
+const SAME_SCOPE_OPTION = /^(?:-s|-w|--(?:silent|workspace-root|if-present|force|continue|stream|parallel|no-daemon|no-cache))$/;
+const SAME_SCOPE_SETTING = /\s--(?:concurrency|workspace-concurrency|output-logs|log-order|ui|reporter)[= ]\S+/g;
+const SAME_SCOPE_VARIABLE = /^(?:CI|NODE_OPTIONS|FORCE_COLOR|NO_COLOR)=|^\w+=(?:''|"")?$/;
 /** One command with no shell operator; a workflow expression counts as an argument. */
 const SIMPLE = /^(?:cd [^\s;&|<>]+ && )?(?:(?:pnpm|npm|npx|yarn|bun|node|uvx?|python[\d.]*|pytest|cargo|go|make|bash|sh)\s|pytest$)(?:[^;&|<>$`]|\$\{\{[^}]*\}\})*$/;
 const CHECK_WORD = /(?:^|[\s:/_.-])(?:checks?|lint|tests?|typecheck|tsc|verify|validate|audit|guards?|gates?|ruff|pyright|pytest|smoke|coverage)(?=$|[\s:/_.@-])/;
@@ -31,6 +35,16 @@ const scriptName = (key) => key.replace(/^\.#/, "").replace(/^\*#(.+)$/, "$1 (ev
 /** The list is published, so an absolute path keeps only its last part. */
 const withoutLocalPaths = (text) => text.replace(/(^|[\s"'`(=:])\/(?:[^\s"'`/]+\/)+([^\s"'`/]*)/g, "$1$2");
 const plain = (command) => command.trim().replace(ASSIGNMENTS, "").replace(/\s+/g, " ");
+/** The leading variables that can narrow a command. Only a short plain value is shown, because the list is published. */
+const narrowing = (command) => (ASSIGNMENTS.exec(command.trim())?.[0].match(/\w+=(?:'[^']*'|"[^"]*"|\S*)/g) ?? [])
+  .filter((variable) => !SAME_SCOPE_VARIABLE.test(variable)).map((variable) => /^\w+=[\d/]{1,9}$/.test(variable) ? variable : variable.replace(/=.*/s, "=..."));
+const asWritten = (command) => [...narrowing(command), plain(command)].join(" ");
+/** Each command of an `&&` chain, with the folder a leading `cd` sets. */
+function steps(command) {
+  const text = command.trim();
+  const inside = /^cd \S+ && /.exec(text)?.[0] ?? "";
+  return text.slice(inside.length).split(/\s*&&\s*/).map((step) => inside + step);
+}
 
 /** The committed package scripts, by package name and by directory; the root package is `.`. */
 export function committedScripts(worktree, head) {
@@ -50,6 +64,16 @@ export function committedScripts(worktree, head) {
 
 /** The `package#script` a package-runner command starts, or null when it names no committed script. */
 export function scriptOf(command, packages, owner = ROOT) {
+  return scriptRun(command, packages, owner)?.key ?? null;
+}
+
+/** The same, but null for a command that may run only part of the script, such as one test file or one shard. */
+function wholeScriptOf(command, packages, owner = ROOT) {
+  const run = scriptRun(command, packages, owner);
+  return run?.whole ? run.key : null;
+}
+
+function scriptRun(command, packages, owner) {
   let text = plain(command);
   const inside = /^cd (\S+) && /.exec(text);
   if (inside) text = text.slice(inside[0].length);
@@ -58,32 +82,34 @@ export function scriptOf(command, packages, owner = ROOT) {
   if (filters.length > 1) return null;
   const at = filters[0] ?? DIRECTORY.exec(text)?.[1] ?? inside?.[1];
   const turbo = /^(?:pnpm (?:exec )?)?turbo\s/.test(text);
-  const words = text.replace(FILTER, " ").replace(DIRECTORY, " ")
-    .replace(/^\S+\s/, "").split(" ").filter((word) => word && !word.startsWith("-"));
+  const rest = text.replace(FILTER, " ").replace(DIRECTORY, " ").replace(SAME_SCOPE_SETTING, " ")
+    .replace(/^\S+\s/, "").split(" ").filter((word) => word && !SAME_SCOPE_OPTION.test(word));
+  const words = rest.filter((word) => !word.startsWith("-"));
   while (["exec", "turbo", "run"].includes(words[0])) {
     if (words[0] === "exec" && !turbo) return null;
     words.shift();
   }
   const [script] = words;
   if (!script) return null;
-  if (at === undefined && turbo) return `${EVERY_PACKAGE}#${script}`;
+  const whole = words.length === 1 && !rest.some((word) => word.startsWith("-")) && !narrowing(command).length;
+  if (at === undefined && turbo) return { key: `${EVERY_PACKAGE}#${script}`, whole };
   const found = packages.get(at === undefined ? owner : at.replace(/^\.\//, "").replace(/\/$/, ""));
-  return found && (turbo || Object.hasOwn(found.scripts, script)) ? `${found.id}#${script}` : null;
+  return found && (turbo || Object.hasOwn(found.scripts, script)) ? { key: `${found.id}#${script}`, whole } : null;
 }
 
-/** Every `package#script` a command runs, following `&&` chains through the committed manifests. */
+/** Every `package#script` a command runs in full, following `&&` chains through the committed manifests. */
 export function scriptsRunBy(command, packages) {
   const byId = new Map([...packages.values()].map((entry) => [entry.id, entry]));
   const seen = new Set();
   const visit = (text, owner) => {
-    const key = scriptOf(text, packages, owner);
+    const key = wholeScriptOf(text, packages, owner);
     if (!key || seen.has(key)) return;
     seen.add(key);
     const at = key.indexOf("#");
     const entry = byId.get(key.slice(0, at));
-    for (const step of entry?.scripts[key.slice(at + 1)]?.split(/\s*&&\s*/) ?? []) visit(step, entry.id);
+    for (const step of steps(entry?.scripts[key.slice(at + 1)] ?? "")) visit(step, entry.id);
   };
-  visit(command, ROOT);
+  for (const step of steps(command)) visit(step, ROOT);
   return seen;
 }
 
@@ -124,11 +150,14 @@ export function laneState(command, { records, head, treeSha256, problemOf = () =
 
 const RANK = [LaneState.Failed, LaneState.Passed, LaneState.Reused, LaneState.NotRun];
 
-/** One entry per lane, with each single test placed under the listed lane that already runs its script. */
+/**
+ * One entry per lane, with each single test placed under the listed lane that already runs its script. A run of
+ * part of a script stays its own entry, because its result says nothing about the rest.
+ */
 export function groupLanes(lanes, packages) {
   const whole = [];
   for (const lane of lanes.filter((item) => !item.test)) {
-    const own = scriptOf(lane.command, packages);
+    const own = wholeScriptOf(lane.command, packages);
     const same = whole.find((item) => item.lane.command === lane.command || (own !== null && item.own === own));
     if (!same) whole.push({ lane, own, keys: scriptsRunBy(lane.command, packages), tests: [] });
     else if (RANK.indexOf(lane.state) < RANK.indexOf(same.lane.state)) same.lane = lane;
@@ -149,7 +178,7 @@ export function groupLanes(lanes, packages) {
  */
 export function uncoveredCiChecks({ workflows, changedFiles, lanes, packages, workflowPath }) {
   const covered = new Set(lanes.flatMap(({ keys }) => [...keys]));
-  const commands = lanes.map(({ lane }) => plain(lane.command));
+  const commands = new Set(lanes.flatMap(({ lane }) => [lane.command, ...steps(lane.command)].map(asWritten)));
   const seen = new Set();
   const jobs = new Map();
   const unread = new Set();
@@ -168,7 +197,7 @@ export function uncoveredCiChecks({ workflows, changedFiles, lanes, packages, wo
         if (!jobs.has(label)) jobs.set(label, []);
         if (seen.has(name) || runs(seen, key)) continue;
         seen.add(name);
-        if (!runs(covered, key) && !commands.some((lane) => lane.includes(check))) jobs.get(label).push(key ? scriptName(key) : check);
+        if (!runs(covered, key) && !commands.has(check)) jobs.get(label).push(key ? scriptName(key) : check);
       }
     }
   }
@@ -197,7 +226,7 @@ export function renderLaneList({ head, groups, ci, notes = [] }) {
     if (!byOutcome.has(outcome)) byOutcome.set(outcome, { names: [], single: [] });
     const { names, single } = byOutcome.get(outcome);
     if (lane.test) single.push(code(lane.test.file));
-    else names.push(`${code(own ? scriptName(own) : lane.name ?? plain(lane.command))}${inside}`);
+    else names.push(`${code(own ? scriptName(own) : lane.name ?? asWritten(lane.command))}${inside}`);
   }
   for (const [outcome, { names, single }] of byOutcome) {
     const more = single.length - SINGLE_TESTS_NAMED;

@@ -146,7 +146,7 @@ while true; do
   sleep 30 & wait $!
 done
 rm -f "$ticket"
-trap 'rm -rf $L' EXIT; trap 'rm -rf $L; exit 143' INT TERM
+trap 'rm -rf $L' EXIT; trap 'exit 143' INT TERM
 check_tested_head || exit 1
 holders=$(published_port_holders) || { echo 'e2e-slot: could not check Docker published ports' >&2; exit 1; }
 if [ -n "$holders" ]; then

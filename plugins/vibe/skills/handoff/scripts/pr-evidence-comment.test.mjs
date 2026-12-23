@@ -1,3 +1,4 @@
+import { commitLaneList } from "../../vibe/scripts/pre-pr-lanes.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -50,6 +51,17 @@ test("ISS-16226 AC-61 the PR comment lists each selected lane with its result an
   assert.match(comment, new RegExp(`^## Lanes for \`${source.head.slice(0, 12)}\`$`, "m"));
   assert.match(comment, /^- Passed on this commit: `alpha#test`$/m);
   assert.match(comment, /^- Not run \(no run recorded for this commit\): `beta#test`$/m);
+
+  // A change to one test file selects that file; its run is not a run of the package's lane.
+  run("update-ref", "refs/remotes/origin/main", "HEAD");
+  writeFileSync(path.join(wt, "packages", "alpha", "a.test.ts"), "test('a', () => {});\n");
+  run("add", ".");
+  run("commit", "-qm", "C");
+  const head = sourceIdentity(wt).head;
+  const command = "VITEST_SHARD= NODE_TEST_SHARD= AFFECTED_SCRIPT_SUITES= pnpm --dir packages/alpha run test a.test.ts";
+  const list = commitLaneList(wt, { matches: [], runs: [{ lane: "a.test.ts", command, status: "passed", commit: head }] });
+  assert.match(list, /^- Passed on this commit: `packages\/alpha\/a\.test\.ts`$/m);
+  assert.doesNotMatch(list, /Passed on this commit:.*alpha#test/);
 });
 
 test("the PR comment lists the final SHA, exact cases, command, tier and result SHA", t => {

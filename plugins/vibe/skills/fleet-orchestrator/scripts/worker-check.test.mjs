@@ -803,9 +803,17 @@ test('a due pass runs once when a newer release takes over, starts late, or cann
   const exited = () => spawnSync(process.execPath, ['-e', '']).pid;
   for (const [name, start, expected] of [
     ['ready', (run) => { run(); return process.pid; }, ['old', 'new']],
-    ['late', (run) => { setTimeout(run, 60); return process.pid; }, ['old', 'old', 'new']],
+    ['late', (run, _request, passes) => {
+      const waiting = setInterval(() => { if (passes.length === 2) { clearInterval(waiting); run(); } }, 5);
+      return process.pid;
+    }, ['old', 'old', 'new']],
     ['dead', () => exited(), ['old', 'old', 'old']],
     ['throws', () => { throw new Error('no node'); }, ['old', 'old', 'old']],
+    ['asks, then dies', (_run, request, passes) => {
+      const pid = exited();
+      if (passes.length === 1) setTimeout(() => writeFileSync(request, JSON.stringify({ release: NEXT.release, pid, identity: 'gone' })), 60);
+      return pid;
+    }, ['old', 'old', 'old']],
   ]) {
     const { dir, env } = program(t, { config: 'WORKER_CHECK_SECONDS=1\n' });
     writeBoard(dir, {});
@@ -818,7 +826,7 @@ test('a due pass runs once when a newer release takes over, starts late, or cann
         started.push(script);
         assert.equal(predecessor, workerCheckLock(target).token);
         return start(() => { next = workerCheckLoop(target, { env: childEnv, pollMs: 5, predecessor, passes: 1, newer: () => null,
-          cleanup() { passes.push('new'); assert.notEqual(workerCheckLock(target).token, predecessor); } }); });
+          cleanup() { passes.push('new'); assert.notEqual(workerCheckLock(target).token, predecessor); } }); }, workerCheckHandoff(target, predecessor), passes);
       } });
     await old;
     await next;
