@@ -1230,18 +1230,21 @@ describe("production Claude CLI adapter", () => {
     expect(hung.status).toBe(1);
     expect(JSON.parse(hung.stdout).code).toBe("TURN_TIMEOUT");
   });
-  it("ISS-14106 a refusing load gate neither uses up the turn cap nor outlives a cut-off turn", () => {
+  it("ISS-14106 the wait for a refusing load gate does not use up the turn cap", () => {
     const waiting = setup();
-    const waited = run(waiting, { input: "LOAD_GATE_1000x4", timeoutMs: 2500 });
+    // Three refused calls of 600 ms outlast the 1.5 second cap together; the fourth finds the machine idle.
+    const waited = run(waiting, { input: "LOAD_GATE_600x4", timeoutMs: 1500 });
     expect(waited.status, waited.stdout).toBe(0);
     expect(readFileSync(join(waiting.metadata, "gate-exits"), "utf8")).toBe("4\n4\n4\n0\n");
+  });
+  it("ISS-14106 a refusing load gate does not outlive a cut-off turn", () => {
     const stuck = setup();
     const cut = run(stuck, { input: "LOAD_GATE_60000x1", timeoutMs: 1500 });
     expect(JSON.parse(cut.stdout).code).toBe("TURN_TIMEOUT");
     const chain = readFileSync(join(stuck.metadata, "gate-pids"), "utf8").trim().split("\n").map(Number);
     expect(chain.length).toBeGreaterThan(0);
     for (const pid of chain) expect(() => process.kill(pid, 0), `process ${pid} outlived the turn`).toThrow(/ESRCH/);
-  }, 30000);
+  });
   it("relaunches a queued request with its own input through the production launcher (item 30(c))", () => {
     const value = setup();
     expect(run(value, { input: "First request" }).status).toBe(0);

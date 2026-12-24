@@ -424,7 +424,7 @@ describe("production committed-input privacy and origin boundaries", () => {
       expect(second.stdout).toContain("Generated input differs from canonical committed production: shared-prisma");
       expect(readFileSync(receipt, "utf8")).toBe(prior);
     }
-  }, 30000);
+  });
 
   it("ISS-16249 AC-4 names an unrecorded generated directory and says to capture again", () => {
     const value = setup();
