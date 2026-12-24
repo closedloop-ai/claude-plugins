@@ -4,6 +4,20 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.238
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.238 has the same number of instruction words as v1.1.237. The count excludes the generated edition.
+
+#### Changed
+
+- The helper calls that only talk to the cloud routine service load no user, project or plugin settings, so they run no plugin hooks and start no connectors. They keep the stored sign-in and the model and effort set in the person's settings.
+- `list_runs`, `get_run_log` and `list` use a small model, named once by its alias. When it is refused, the process says so once and uses the default model from then on. When it gives one unusable answer, only that read is repeated on the default model. `create`, `update` and `run` keep their model.
+- Waiting for a cloud run reads its state every 30 seconds for the first 10 minutes, then once a minute. A finish that needs its second read is still confirmed after 30 seconds. `pollMs` in the request still sets the interval, and the request's identity is unchanged.
+
+#### Added
+
+- A setup whose settings hold a proxy, a certificate, a gateway, a sign-in value or a rule against the routine tool keeps loading its settings, and one line names the setting without its value. When a helper fails without settings before it calls the service, it is started once more with them; a call that may have reached the service is never repeated this way.
+
 ### vibe v1.1.237
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.237 has 2 fewer instruction words than v1.1.236. The count excludes the generated edition.
