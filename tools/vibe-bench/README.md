@@ -55,6 +55,12 @@ Use a dedicated Git results checkout to retain accepted baseline artifacts and t
 
 Prepare the Claude worker request with `eval-cloud-claude-request <tooling-checkout> <source-branch> <sha> <result-branch> <case>`. Pass its JSON to the pinned cloud worker's `validate --request` command. Prepare the Codex lane with `eval-cloud-codex-command <sha> <vibe-nightly-half-name.json> <case>` and run it in the pinned Codex cloud environment. Pass `--all` in place of case names for a complete half when its measured duration fits the provider limit. The runtime command uses the provider's own signed-in CLI and writes the normalized case and grader results to its result file. Pass the verified files back through the runtime-specific adapters for `eval-cloud-run`.
 
+`eval-cloud-run` holds a lock in the results checkout, so a second run for it stops with `eval-cloud-run-already-running` until the first ends. A lock left by an ended process is taken over. A provider worker may set `CI`; named CI services stay refused.
+
+### Resume a stopped nightly
+
+Run the same nightly command again with the same results store. Completed results are saved under `<results-store>/.nightly-checkpoints/<plugin-sha>/<baseline-hash or first>/<wave>/`, so a new commit or a new accepted baseline starts over. A local group matches on commit, runtime, exact case list and CLI version; a cloud half matches on its Central date and runtime. A saved group's verdicts are reused and never run again. A group that stopped before finishing has no checkpoint, so all its cases rerun.
+
 After both dispatches settle, use `eval-cloud-combine <clean-main-checkout> <sha> <scheduled-at-utc> <wall-ms> <claude-result> <codex-result> <results-checkout>`. Pass the UTC schedule time including milliseconds, such as `2026-12-01T08:00:00.000Z`. A provider result is the existing full `eval-local` JSON for that runtime and commit. A missing file or an explicit `timed-out` or `failed` argument gives that runtime a failed row and preserves the other runtime's result. The combined JSON uses the Central date and commit in its filename. Only complete runtime results can enter the accepted baseline; a failed transport still leaves a combined diagnostic result for publication.
 
 ## Local scheduled task installation

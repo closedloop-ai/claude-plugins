@@ -124,7 +124,7 @@ async function settleGroup(pid, signalGroup) {
   if (!(pid > 1)) return;
   const started = Date.now();
   let forced = false;
-  while (runningInGroup(pid)) {
+  while (groupRunning(pid)) {
     const elapsed = Date.now() - started;
     if (elapsed >= 2 * GRACE_MS) throw new Error(`owned process group ${pid} did not stop after cancellation`);
     if (elapsed >= GRACE_MS && !forced) {
@@ -135,11 +135,11 @@ async function settleGroup(pid, signalGroup) {
   }
 }
 
-/** Zombies can keep a process group addressable after its last runnable process has stopped. */
-function runningInGroup(pid) {
+/** Zombies can keep a process group addressable after its last runnable process has stopped; macOS then answers EPERM. */
+export function groupRunning(pid) {
   if (!(pid > 1)) return false;
   try { process.kill(-pid, 0); }
-  catch (error) { if (error.code === "ESRCH") return false; throw error; }
+  catch (error) { if (error.code === "ESRCH") return false; if (error.code !== "EPERM") throw error; }
   const ps = spawnSync("ps", ["-Ao", "pgid=,stat="], { encoding: "utf8", timeout: 500 });
   if (ps.status !== 0) return true;
   return ps.stdout.split("\n").some((line) => {

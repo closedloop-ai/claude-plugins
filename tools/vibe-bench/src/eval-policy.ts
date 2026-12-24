@@ -24,8 +24,10 @@ export const EVAL_POLICY = {
 } as const;
 
 /** Refuse every paid eval path in hosted automation environments. */
-export function requireDeveloperMachine(env: NodeJS.ProcessEnv = process.env): void {
-  const hosted = ["CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL",
+export function requireDeveloperMachine(env: NodeJS.ProcessEnv = process.env,
+  { providerWorker = false } = {}): void {
+  // Claude and Codex cloud workers may set a bare CI; every named CI service stays refused.
+  const hosted = [...(providerWorker ? [] : ["CI"]), "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL",
     "TEAMCITY_VERSION", "TF_BUILD"];
   if (hosted.some((name) => {
     const value = env[name]?.trim().toLowerCase();

@@ -68,6 +68,9 @@ test("model evals are local-only and use two failure retries", () => {
   assert.equal(EVAL_POLICY.failureReruns, 2);
   assert.throws(() => requireDeveloperMachine({ GITHUB_ACTIONS: "true" }), /forbidden-in-ci/);
   assert.doesNotThrow(() => requireDeveloperMachine({ CI: "false" }));
+  assert.throws(() => requireDeveloperMachine({ CI: "1" }), /forbidden-in-ci/);
+  assert.doesNotThrow(() => requireDeveloperMachine({ CI: "1" }, { providerWorker: true }));
+  assert.throws(() => requireDeveloperMachine({ CI: "1", GITHUB_ACTIONS: "true" }, { providerWorker: true }), /forbidden-in-ci/);
 });
 
 test("ISS-14072 vibe-bench reruns only disagreements and supports explicit full repeats", async (t) => {
@@ -2784,7 +2787,7 @@ test("ISS-14142 AC-1 staging refuses a case manifest with two plugins lines or a
   }
 });
 
-import { cloudNightlyCommand, cloudNightlySuite, runCloudNightlyHalf } from "./eval-cloud-coordinator.ts";
+import { cloudNightlyCommand, cloudNightlySuite, runCloudNightlyHalf, withCloudNightlyLock } from "./eval-cloud-coordinator.ts";
 
 test("the system cloud dispatcher preserves exit-one artifacts and marks exit one without an artifact failed", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "vibe-cloud-diagnostic-writer-"));
@@ -2853,6 +2856,25 @@ test("the cloud coordinator persists each runtime outcome and resumes only the m
 });
 
 
+test("ISS-16221 one coordinator dispatches per results checkout and a failed run frees the next one", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-cloud-run-lock-"));
+  try {
+    const dispatched: string[] = [];
+    let finish = () => {};
+    const first = withCloudNightlyLock(root, () => new Promise<void>((_resolve, reject) => {
+      dispatched.push("first");
+      finish = () => reject(new Error("provider failed"));
+    }));
+    while (!dispatched.length) await new Promise((resolve) => setTimeout(resolve, 10));
+    await assert.rejects(withCloudNightlyLock(root, async () => { dispatched.push("second"); }, 300), /eval-cloud-run-already-running/);
+    finish();
+    await assert.rejects(first, /provider failed/);
+    await withCloudNightlyLock(root, async () => { dispatched.push("third"); }, 300);
+    assert.deepEqual(dispatched, ["first", "third"]);
+    assert.deepEqual(readdirSync(root), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("cloud half preserves an incomplete result and refuses to run over it", async () => {
   const root = mkdtempSync(join(tmpdir(), "vibe-cloud-half-outcome-"));
   let scratch: string | undefined;
@@ -2866,6 +2888,7 @@ test("cloud half preserves an incomplete result and refuses to run over it", asy
     let attempts = 0;
     const run = async (options: Parameters<typeof runLocalEvals>[0]) => {
       attempts += 1;
+      assert.equal(options.providerWorker, true);
       scratch = dirname(options.runRoot);
       return { result };
     };

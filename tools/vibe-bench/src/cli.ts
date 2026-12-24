@@ -16,7 +16,7 @@ import { CLOUD_NIGHTLY_SCHEDULE, cloudNightlyDate, combineCloudNightlyHalves, re
   writeCloudNightlyResult } from "./eval-cloud-nightly.ts";
 import { publishNightlyStore, stageNightlyStoreMigration } from "./eval-nightly-store.ts";
 import { claudeNightlyRequest, cloudNightlyCommand, cloudNightlyHalfCommand,
-  cloudNightlySuite, runCloudNightlyHalf } from "./eval-cloud-coordinator.ts";
+  cloudNightlySuite, runCloudNightlyHalf, withCloudNightlyLock } from "./eval-cloud-coordinator.ts";
 import { requireDeveloperMachine } from "./eval-policy.ts";
 import { evalCaseCatalog, evalChangedFiles } from "./eval-selection.ts";
 import { classifyVibeWorkingTreeScope } from "./vibe-change-scope.ts";
@@ -62,7 +62,7 @@ export async function main(args: string[], baselineRepo = fileURLToPath(new URL(
   const [command, ...rest] = args;
   if (["run-local", "baseline", "eval-local", "eval-t2", "eval-upgrade-resume", "eval-cloud-run",
     "eval-cloud-half"].includes(command ?? "")) {
-    requireDeveloperMachine();
+    requireDeveloperMachine(process.env, { providerWorker: command === "eval-cloud-half" });
   }
   if (command === "collect" && (rest.length >= 3 && rest.length <= 5)) {
     const output = collectLocalProbe(rest[0], rest[1], rest[2], rest[3], rest[4]);
@@ -203,9 +203,8 @@ export async function main(args: string[], baselineRepo = fileURLToPath(new URL(
     const runSuite = cloudNightlySuite(scheduledAt, {
       claude: cloudNightlyCommand(claudeDispatch), codex: cloudNightlyCommand(codexDispatch),
     });
-    const output = await runT2Evals({ repo, pluginSha, runRoot, outputDir, claudeExecutable,
-      codexExecutable: "codex", uvExecutable: "uv", ghExecutable }, undefined, undefined, undefined, runSuite);
-    return nightlyOutput(output);
+    return nightlyOutput(await withCloudNightlyLock(outputDir, () => runT2Evals({ repo, pluginSha, runRoot, outputDir,
+      claudeExecutable, codexExecutable: "codex", uvExecutable: "uv", ghExecutable }, undefined, undefined, undefined, runSuite)));
   }
   if (command === "eval-publish" && rest.length === 7) {
     const [repo, runRootParent, outputDir, resultPath, runAt, uv, gh] = rest;

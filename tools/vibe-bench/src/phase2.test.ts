@@ -1,6 +1,7 @@
 import "./no-model-overrides.ts";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,7 +16,7 @@ import { BENCHMARK_TASK } from "./contract.ts";
 import { cleanupRecordedProof, GithubProofPr, PROOF_LIFECYCLE_FILE, PROOF_REMOTE } from "./github-pr.ts";
 import type { PrCommands } from "./github-pr.ts";
 import { snapshotMainPlugins } from "./plugin-snapshot.ts";
-import { runOwnedProcess } from "./owned-process.ts";
+import { runOwnedProcess, terminateProcessGroup } from "./owned-process.ts";
 import { sourceMain } from "./phase2-driver.ts";
 import { checkVibeVersion } from "./session-preflight.ts";
 import { processGone } from "../../../plugins/vibe/skills/vibe/scripts/process-gone-test-support.mjs";
@@ -179,6 +180,16 @@ test("batch deadline kills the owned child process group", async () => {
     const grandchild = Number(readFileSync(pidFile, "utf8"));
     assert.ok(await processGone(grandchild));
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("ISS-16221 AC-8 stopping a group whose members have exited but are not reaped is not a cleanup failure", async () => {
+  const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+  const exited = once(child, "exit");
+  process.kill(child.pid!, "SIGKILL");
+  // Node reaps only between ticks, so the group holds just a zombie when the teardown first looks at it.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+  await terminateProcessGroup(child.pid!);
+  await exited;
 });
 
 test("an already-aborted owner never spawns a child", async () => {
