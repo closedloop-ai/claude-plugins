@@ -421,7 +421,7 @@ function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, hom
       noteLaunch(helper, launch, failed);
       return answer;
     } catch (error) {
-      const next = nextLaunch(launches, index, error, result, CloudCallError.Timeout);
+      const next = nextLaunch(helper, launches, index, error, result, CloudCallError.Timeout);
       remaining = timeout - (Date.now() - startedAt);
       if (next >= 0 && remaining > 0) {
         failed.push({ launch, result, error });
@@ -672,9 +672,10 @@ function validationPollReader(receipt, request, { remote, resume, sleep = delay,
   };
 }
 
-/** How long to wait before the next read. A finish that still needs its second read keeps the short interval. */
-function pollInterval(request, elapsed, confirming) {
-  return request.pollMs ?? (elapsed >= SETTLED_AFTER_MS && !confirming ? SETTLED_POLL_MS : DEFAULT_POLL_MS);
+/** How long to wait before the next read: short again for a finish that needs its second read, and near the deadline. */
+function pollInterval(request, { elapsed, remaining, confirming }) {
+  const settled = elapsed >= SETTLED_AFTER_MS && remaining > 2 * SETTLED_POLL_MS && !confirming;
+  return request.pollMs ?? (settled ? SETTLED_POLL_MS : DEFAULT_POLL_MS);
 }
 
 /** Poll one active task until it ends; after the budget, return an overdue receipt that a later poll can reconcile. */
@@ -728,7 +729,7 @@ async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitF
     }
     if (state.status !== "pending" && state.status !== "queued" && state.status !== "running" && state.status !== "in_progress") throw new Error(`unknown cloud task state: ${state.status}`);
     const remaining = deadline - now();
-    if (remaining > 0) await sleep(Math.min(pollInterval(request, now() - started, idleEvent !== undefined), remaining));
+    if (remaining > 0) await sleep(Math.min(pollInterval(request, { elapsed: now() - started, remaining, confirming: idleEvent !== undefined }), remaining));
     const observedAt = now();
     if (observedAt >= deadline) {
       return { ...receipt, status: "overdue", remoteStatus: state.status, ...(sessionId ? { sessionId } : {}), idleEventAt: idleEvent,

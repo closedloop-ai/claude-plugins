@@ -154,6 +154,30 @@ test("ISS-16226 AC-71 a refused small model falls back to the default one withou
   }
 });
 
+test("ISS-16226 AC-71 an overloaded small model costs one read, and a network blip does not bring the settings back", (t) => {
+  const overloaded = refused('API Error: 529 {"type":"overloaded_error"}');
+  const f = helpers(t);
+  f.call("get", () => ok("get"));
+  assert.deepEqual(f.call("list_runs", (args) => modelOf(args) === READ_MODEL ? overloaded : ok("list_runs")).data, []);
+  f.call("list_runs", () => ok("list_runs"));
+  assert.deepEqual(f.launches.map(modelOf), [null, READ_MODEL, null, READ_MODEL]);
+  const first = helpers(t);
+  first.call("get", (args) => isolated(args) ? refused("API Error: Unable to connect (ECONNRESET)") : ok("get"));
+  first.call("get", () => ok("get"));
+  assert.deepEqual(first.launches.map(isolated), [true, false, true]);
+  assert.deepEqual([...f.notices, ...first.notices], []);
+});
+
+test("ISS-16226 AC-71 a refused small model is not tried again when its fallback fails too", (t) => {
+  const f = helpers(t);
+  f.call("get", () => ok("get"));
+  const timeout = { status: null, stdout: "", stderr: "", error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) };
+  assert.throws(() => f.call("list_runs", (args) => modelOf(args) === READ_MODEL ? refused("The selected model may not exist") : timeout, { singleAttempt: true }),
+    { code: "CLOUD_CALL_TIMEOUT" });
+  f.call("list_runs", () => ok("list_runs"));
+  assert.deepEqual(f.launches.map(modelOf), [null, READ_MODEL, null, null]);
+});
+
 test("ISS-16226 AC-71 a small model that mishandles one read costs that read only", (t) => {
   const twice = events(use({ action: "list_runs", ...SENT.list_runs }), answer("HTTP 200\n{}"), answer("HTTP 200\n{}"), DONE);
   for (const slip of [
@@ -172,6 +196,9 @@ test("ISS-16226 AC-71 a provider answer or a timeout is not repeated on another 
   const http = helpers(t);
   assert.throws(() => http.call("list_runs", () => ({ ...ok("list_runs"), stdout: events(use({ action: "list_runs", ...SENT.list_runs }), answer("HTTP 404\n{}"), DONE) })), { httpStatus: 404 });
   assert.equal(http.launches.length, 1);
+  const mute = helpers(t);
+  assert.throws(() => mute.call("list_runs", () => ({ status: 2, stdout: "", stderr: "" })), /list_runs failed/);
+  assert.equal(mute.launches.length, 1, "a Claude that ends without a word is not started again");
   const slow = helpers(t);
   const timeout = { status: null, stdout: "", stderr: "", error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) };
   assert.throws(() => slow.call("list_runs", () => timeout, { singleAttempt: true }), { code: "CLOUD_CALL_TIMEOUT" });
@@ -239,6 +266,14 @@ test("ISS-16226 AC-72 polls every 30 seconds at first, then every minute, and st
   assert.ok(long.reads.length < 55, `${long.reads.length} reads in 40 minutes`);
   const short = await pollRun({ finishAt: 4 * MINUTE });
   assert.ok(short.gaps.every((gap) => gap === 30_000));
+});
+
+test("ISS-16226 AC-72 a run that finishes shortly before the deadline is still read as finished", async () => {
+  // Reads drift off the whole minute, so every offset of the read times is tried against every finish.
+  for (let offset = 0; offset < MINUTE; offset += 10_000) for (let before = 65_000; before <= 150_000; before += 5_000) {
+    await pollRun({ from: 15 * MINUTE + offset, finishAt: 100 * MINUTE - before });
+    await pollRun({ from: 15 * MINUTE + offset, finishAt: 30 * MINUTE - before, request: { maxWallMs: 30 * MINUTE } });
+  }
 });
 
 test("ISS-16226 AC-72 a rejoined long run starts slow, an explicit pollMs wins, and the request identity does not change", async () => {

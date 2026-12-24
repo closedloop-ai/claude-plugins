@@ -65,9 +65,12 @@ export function helperLaunches(action, { cwd, home, env, state }) {
   ];
 }
 
+/** Claude ended without a word, so nothing says that another launch would differ. */
+const silent = (result) => !`${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
+
 /** True only when Claude itself ended with an error and its stream shows no RemoteTrigger call, so nothing was sent. */
 function endedBeforeCall(result) {
-  if (result.error || !Number.isInteger(result.status)) return false;
+  if (result.error || !Number.isInteger(result.status) || silent(result)) return false;
   let stream;
   try { stream = remoteTriggerStream(result.stdout ?? ""); } catch { return false; }
   // An option Claude refuses ends it before it prints any event.
@@ -75,30 +78,33 @@ function endedBeforeCall(result) {
   return (result.status !== 0 || stream.terminal?.is_error === true) && stream.executed.length === 0 && stream.unanswered === 0;
 }
 
+const isTransient = (error, result) => isTransientNetworkError(error) || isTransientNetworkError(result);
+
 /**
  * The next launch after a failed one, or -1 to report the failure. A read is repeated on the person's own model when the
- * read model gave no usable answer. Any call is repeated with settings only while no helper has worked without them, and only
- * when nothing was sent. A timeout and an answer from the service are never repeated here.
+ * read model gave no usable answer, and a refusal ends its use in this process. Any call is repeated with settings only
+ * while no helper has worked without them, and only when nothing was sent. A timeout and an answer from the service are
+ * never repeated here.
  */
-export function nextLaunch(launches, index, error, result, timeoutCode) {
+export function nextLaunch(state, launches, index, error, result, timeoutCode) {
   if (error?.code === timeoutCode || error?.code === "CLOUD_RESULT_TOO_LARGE" || Number.isInteger(error?.httpStatus)) return -1;
+  if (launches[index].readModel) {
+    if (endedBeforeCall(result) && !isTransient(error, result)) state.readModel = false;
+    return silent(result) ? -1 : index + 1;
+  }
   const settings = launches.findIndex((launch) => launch.settings);
-  const mayLoadSettings = settings > index && endedBeforeCall(result);
-  if (isTransientNetworkError(error) || isTransientNetworkError(result)) return mayLoadSettings ? settings : -1;
-  if (launches[index].readModel) return index + 1;
-  return mayLoadSettings ? settings : -1;
+  return settings > index && endedBeforeCall(result) ? settings : -1;
 }
 
 /** Remember what this successful call proved. `failed` holds the launches that failed before it, with their results. */
 export function noteLaunch(state, launch, failed) {
   if (!launch.settings) state.isolatedWorks = true;
-  else if (failed.length > 0) {
+  else if (failed.length > 0 && !failed.some(({ error, result }) => isTransient(error, result))) {
     state.loadSettings = true;
     state.say("Cloud helper calls load your Claude settings, because one failed without them.");
   }
-  const refused = failed.find((entry) => entry.launch.readModel && endedBeforeCall(entry.result));
-  if (refused && !launch.settings) {
-    state.readModel = false;
-    state.say(`Cloud status reads use your default model, because ${READ_MODEL} was refused: ${redactedLine(refused.error.message).slice(0, 200)}`);
+  const [first] = failed;
+  if (first?.launch.readModel && !state.readModel && !launch.settings) {
+    state.say(`Cloud status reads use your default model, because ${READ_MODEL} was refused: ${redactedLine(first.error.message).slice(0, 200)}`);
   }
 }
