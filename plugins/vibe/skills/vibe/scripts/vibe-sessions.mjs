@@ -13,7 +13,7 @@
 //   vibe-sessions.mjs prototype-result --worktree <path> --file <canonical result.json>
 //   vibe-sessions.mjs touch           --worktree <path> [--summary <text>] [--ticket <slug>]
 //                                     [--status active|handed-off] [--live-ticket <slug>]
-//                                     [--created-live-ticket] [--member-ticket <slug> ...]
+//                                     [--created-live-ticket] [--member-ticket <slug> ...] [--remove-member-ticket <slug> ...]
 //                                     [--cite-path <literal file> --criterion <AC-n>]
 //                                     [--live-plan <plan slug>] [--live-plan-status DRAFT|APPROVED|EXECUTED]
 //                                     [--mode seeded|blank] [--stack <json>] [--main-merge deferred|final]
@@ -70,7 +70,7 @@
 // record's `handoffTicket` are read as the same field for sessions started
 // before it. `liveTicketCreatedBySession` distinguishes a ticket create mode
 // made from a pre-existing issue that the session only bound. `memberTickets`
-// (`touch --member-ticket`, only ever added to) are the other tickets a
+// (`touch --member-ticket`, `--remove-member-ticket`) are the other tickets a
 // fleet unit delivers in this session's one PR; handoff audits each
 // one's criteria and the scope checks count them as asked for. `livePlan` is the session plan's implementation plan document
 // that the ticket worker publishes from the local plans and links from
@@ -170,7 +170,7 @@ const { positionals, values } = parseArgs({
     "live-ticket": { type: "string" },
     "created-live-ticket": { type: "boolean", default: false },
     "handoff-ticket": { type: "string" },
-    "member-ticket": { type: "string", multiple: true },
+    "member-ticket": { type: "string", multiple: true }, "remove-member-ticket": { type: "string", multiple: true },
     "cite-path": { type: "string" },
     criterion: { type: "string" },
     "body-stale": { type: "string" },

@@ -96,6 +96,14 @@ test("ISS-14476 seed scope permits only the exact route-owned correction through
   };
   const guarded = () => verifySeedWalkWorktree(f.root, { staged: true, git: open, pull: () => PR });
   assert.equal(guarded().status, "CONTINUE");
+  const onMaster = (worktree, argv) => {
+    if (argv[0] === "symbolic-ref") return "refs/remotes/origin/master";
+    assert.doesNotMatch(argv.join(" "), /(?:origin|heads)\/main\b/, "a master repository never reads main");
+    return open(worktree, argv);
+  };
+  const master = (ref) => verifySeedWalkWorktree(f.root, { staged: true, git: onMaster, pull: () => ({ ...PR, base: { ...PR.base, ref } }) });
+  assert.equal(master("master").status, "CONTINUE", "ISS-14022: the walk source merged into the repository's default branch");
+  assert.equal(master("main").status, "NEEDS_PERSON");
   staged = CORRECTED.replace("treatment: X", "treatment: Y");
   assert.match(guarded().reason, /exceed the verified/);
   staged = "";

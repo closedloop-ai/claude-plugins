@@ -999,7 +999,8 @@ function parseConnections(args) {
  * generic, a bound one stays bound), except that a provider that was bound but disconnected, or bound with a connection
  * missing, rebinds when this chat bound the same provider with more capabilities, and one whose recorded provider folder a
  * plugin update removed rebinds to this chat's binding of the same provider where it is installed now (a harness switch
- * or an update otherwise strands the session). A session with none takes this chat's, unless it is a provider session from before
+ * or an update otherwise strands the session). One this chat bound at a newer release with every capability the session
+ * has rebinds too, so an operation that release added can be granted. A session with none takes this chat's, unless it is a provider session from before
  * bindings were recorded and this chat bound nothing: it then waits for a chat that binds, and is never written as
  * generic.
  */
@@ -1011,7 +1012,10 @@ export function adoptedProvider(session, chat) {
     const partial = current.state === "bound-disconnected" || (current.state === "bound" && (current.missing?.length ?? 0) > 0 && more);
     const stranded = current.state === "bound" && typeof current.root === "string" && !existsSync(current.root)
       && typeof chat?.root === "string" && existsSync(chat.root);
-    const rebinds = (partial || stranded) && chat?.state === "bound" && chat.name === current.name;
+    const newer = current.state === "bound" && (compareVersions(chat?.version, current.version) ?? 0) > 0
+      && typeof chat.root === "string" && existsSync(chat.root)
+      && (current.capabilities ?? []).every((capability) => chat.capabilities?.includes(capability));
+    const rebinds = (partial || stranded || newer) && chat?.state === "bound" && chat.name === current.name;
     return rebinds ? chat : current;
   }
   if (!chat) return null;

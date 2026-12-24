@@ -126,12 +126,12 @@ __export(code_review_pass_exports, {
   reviewPassFor: () => reviewPassFor,
   warnReview: () => warnReview
 });
-var module21, beginReviewPass, branchReviewPasses, claimReviewMember, finishReviewPass, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview;
+var module22, beginReviewPass, branchReviewPasses, claimReviewMember, finishReviewPass, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview;
 var init_code_review_pass = __esm({
   async "vibe-core:lib/handoff/scripts/code-review-pass.mjs"() {
     init_vibe_core();
-    module21 = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
-    ({ beginReviewPass, branchReviewPasses, claimReviewMember, finishReviewPass, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview } = module21);
+    module22 = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
+    ({ beginReviewPass, branchReviewPasses, claimReviewMember, finishReviewPass, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview } = module22);
   }
 });
 
@@ -6370,6 +6370,11 @@ function checkSharedHostGuards(worktree, { env = process.env, home = homedir2() 
   if (problem) throw new LaunchPrecheckError("GUARDS_DISABLED", problem);
 }
 
+// vibe-core:lib/vibe/scripts/process-group.mjs
+init_vibe_core();
+var module20 = await vibeCore("lib/vibe/scripts/process-group.mjs");
+var { groupRunning } = module20;
+
 // src/owned-process.ts
 var OwnedCleanupError = class extends Error {
 };
@@ -6385,17 +6390,23 @@ async function finishOwnedGroup(child) {
   if (process.platform === "win32") {
     throw new OwnedCleanupError("Owned descendant cleanup is unsupported on this platform; writer lease retained for stopped-turn proof");
   }
-  signalOwnedChild(child, "SIGTERM");
-  for (let attempt = 0; attempt < 50; attempt++) {
-    try {
-      process.kill(-child.pid, 0);
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
-      throw signalFailure(child.pid, error);
+  try {
+    signalOwnedChild(child, "SIGTERM");
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try {
+        process.kill(-child.pid, 0);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
+        throw signalFailure(child.pid, error);
+      }
+      if (attempt === 5) signalOwnedChild(child, "SIGKILL");
+      await new Promise((resolve3) => setTimeout(resolve3, 20));
     }
-    if (attempt === 5) signalOwnedChild(child, "SIGKILL");
-    await new Promise((resolve3) => setTimeout(resolve3, 20));
+  } catch (error) {
+    if (error instanceof OwnedSignalRefusal && !groupRunning(child.pid)) return;
+    throw error;
   }
+  if (!groupRunning(child.pid)) return;
   throw new OwnedCleanupError("Owned process group is still present; writer lease retained for stopped-turn proof");
 }
 function escalateOwnedStop(send, schedule) {
@@ -6422,8 +6433,8 @@ function signalFailure(pid, error) {
 
 // vibe-core:lib/handoff/scripts/review-context.mjs
 init_vibe_core();
-var module20 = await vibeCore("lib/handoff/scripts/review-context.mjs");
-var { advisoryCriticQuestions, boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module20;
+var module21 = await vibeCore("lib/handoff/scripts/review-context.mjs");
+var { advisoryCriticQuestions, boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module21;
 
 // src/claude-worker.ts
 var MAX_WORKER_TIMEOUT_MS = 30 * 60 * 1e3;

@@ -5,12 +5,11 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { defaultBranchName, FALLBACK_BRANCH } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { regularJson } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
-const MAIN_REF = "refs/heads/main";
-const CAPTURED = "refs/remotes/origin/main";
 const SHA = /^[a-f0-9]{40}$/;
 const WALK = /^packages\/control\/src\/vibe-walk\/(?:route-exceptions|plan|[\w-]+\.test)\.ts$/;
 const SEED = /^(?:apps\/api\/scripts\/(?:vibe-seed\/|__tests__\/[\w.-]*vibe-seed[\w.-]*\.test\.ts$)|packages\/database\/prisma\/seeds\/|apps\/desktop\/prisma\/(?:seeds?|seed-coverage)\/)/;
@@ -49,20 +48,20 @@ function reviewedRoute(body, route) {
   return (body ?? "").includes("`" + route + "`");
 }
 
-function humanPull(pr, repo) {
+function humanPull(pr, repo, branch) {
   return pr?.merged === true && typeof pr.merged_at === "string" && pr.user?.type === "User" &&
     typeof pr.user.login === "string" && !/\b(?:bot|agent|orchestrator|claude|codex)\b/i.test(pr.user.login) &&
-    pr.base?.repo?.full_name?.toLowerCase() === repo.toLowerCase() && pr.base.ref === "main" && SHA.test(pr.merge_commit_sha ?? "");
+    pr.base?.repo?.full_name?.toLowerCase() === repo.toLowerCase() && pr.base.ref === branch && SHA.test(pr.merge_commit_sha ?? "");
 }
 
-function approvedSource(evidence, repo, main, page, read, pull, ancestor) {
+function approvedSource({ evidence, repo, main, branch, page, read, pull, ancestor }) {
   if (evidence.source?.kind === "feature-map") {
     return retiredMapRoute(read(main, MAP), evidence.route) ? { url: `https://github.com/${repo}/blob/${main}/${MAP}`, main } : null;
   }
   const number = evidence.source?.number;
   if (evidence.source?.kind !== "merged-pr" || !Number.isSafeInteger(number) || number <= 0) return null;
   const pr = pull(repo, number);
-  if (!humanPull(pr, repo) || !ancestor(pr.merge_commit_sha, main)) return null;
+  if (!humanPull(pr, repo, branch) || !ancestor(pr.merge_commit_sha, main)) return null;
   const atMerge = read(pr.merge_commit_sha, page);
   const parent = read(`${pr.merge_commit_sha}^`, page);
   // A matching merge actually retired the route. For a deleted page require a
@@ -97,12 +96,12 @@ function routeRepairOnly(file, before, after, route) {
 }
 
 /** Check the proposed seed transaction against current main and bind any route-only contract retirement to verified authority. */
-export function checkSeedWalkScope({ files, captured, advertised, repo, evidence, read, candidate, pull, ancestor }) {
+export function checkSeedWalkScope({ files, captured, advertised, repo, evidence, read, candidate, pull, ancestor, branch = FALLBACK_BRANCH }) {
   const outside = files.filter((file) => !SEED.test(file) && !WALK.test(file) && !WALK_CHECKS.test(file));
   if (outside.length) return block(`seed refresh cannot edit product, FEATURE_MAP or unrelated paths: ${outside.join(", ")}`);
   const contract = files.filter((file) => WALK.test(file));
   if (!contract.length) return { status: "CONTINUE" };
-  if (!SHA.test(captured ?? "") || captured !== advertised || evidence && evidence.main !== captured) return block("refresh exact current origin/main and the walk proof before changing the contract");
+  if (!SHA.test(captured ?? "") || captured !== advertised || evidence && evidence.main !== captured) return block(`refresh exact current origin/${branch} and the walk proof before changing the contract`);
   if (!evidence?.source || !repo) return person("no verified human product source for this walk contract change");
   if (typeof evidence?.route !== "string" || !ROUTE.test(evidence.route)) return block("name the exact stale web route in the walk proof");
   const route = evidence.route;
@@ -112,7 +111,7 @@ export function checkSeedWalkScope({ files, captured, advertised, repo, evidence
   const catchAll = read(captured, APP + "/[orgSlug]/[...unmatched]/page.tsx");
   if (!(exact ? NOT_FOUND.test(exact) : !legacy && NOT_FOUND.test(catchAll))) return block(`current main does not prove a 404 for ${route}`);
   let source;
-  try { source = approvedSource(evidence, repo, captured, page, read, pull, ancestor); }
+  try { source = approvedSource({ evidence, repo, main: captured, branch, page, read, pull, ancestor }); }
   catch { return person("the GitHub product source could not be verified"); }
   if (!source) return person(`no verified human product source retires ${route}`);
   const unrelated = contract.filter((file) => !routeRepairOnly(file, read(captured, file), candidate(file), route));
@@ -123,7 +122,8 @@ export function checkSeedWalkScope({ files, captured, advertised, repo, evidence
 /** Validate the working tree before the walk or the effective index before the seed orchestrator commits. */
 export function verifySeedWalkWorktree(worktree, { staged = false, git = gitText, pull = githubPull } = {}) {
   const g = (args) => git(worktree, args);
-  const captured = g(["rev-parse", "--verify", CAPTURED]).trim();
+  const branch = defaultBranchName((...args) => g(args));
+  const captured = g(["rev-parse", "--verify", `refs/remotes/origin/${branch}`]).trim();
   const files = [...new Set([
     ...g(["diff", ...(staged ? ["--cached"] : []), "--name-only", "-z", captured, "--"]).split("\0"),
     ...(staged ? [] : readGitInventory(worktree, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0")),
@@ -133,8 +133,8 @@ export function verifySeedWalkWorktree(worktree, { staged = false, git = gitText
   const evidence = optional(regularJson, path.join(gitDir, "vibe-seed-walk-proof.json"));
   const remote = g(["remote", "get-url", "origin"]).trim();
   const repo = githubRepository(remote);
-  const advertised = g(["ls-remote", "--exit-code", "origin", MAIN_REF]).trim().split("\t")[0];
-  return checkSeedWalkScope({ files, captured, advertised, repo, evidence,
+  const advertised = g(["ls-remote", "--exit-code", "origin", `refs/heads/${branch}`]).trim().split("\t")[0];
+  return checkSeedWalkScope({ files, captured, advertised, repo, evidence, branch,
     read: (ref, file) => optional(g, ["show", `${ref}:${file}`]),
     candidate: (file) => staged ? optional(g, ["show", `:${file}`]) : optional(readFileSync, path.join(worktree, file), "utf8"),
     pull: (repository, number) => pull(worktree, repository, number),

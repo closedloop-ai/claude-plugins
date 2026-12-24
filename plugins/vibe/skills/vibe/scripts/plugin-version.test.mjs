@@ -768,6 +768,11 @@ test("adopting rebinds a session whose recorded provider folder a plugin update 
     "never to a binding whose own folder is missing");
   assert.deepEqual(adoptedProvider({ provider: { ...recorded, root: installed } }, { ...chat, root: removed }),
     { ...recorded, root: installed }, "a session whose folder is still there keeps it");
+  const old = { ...recorded, root: installed, version: "1.1.97" };
+  const newer = { ...old, version: "1.1.103", capabilities: ["tickets", "graph"] };
+  assert.deepEqual(adoptedProvider({ provider: old }, newer), newer, "ISS-14438 item 17: a newer release's operations reach the session");
+  assert.deepEqual(adoptedProvider({ provider: newer }, old), newer, "never to an older release");
+  assert.deepEqual(adoptedProvider({ provider: newer }, { ...newer, version: "1.1.104", capabilities: ["graph"] }), newer, "never to fewer capabilities");
 });
 
 const PROVIDER = "vibe-closedloop-provider";

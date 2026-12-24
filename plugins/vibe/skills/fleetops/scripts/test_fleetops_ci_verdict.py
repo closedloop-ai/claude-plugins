@@ -171,6 +171,25 @@ class RepoResolution(unittest.TestCase):
             cfg = fleet_dir(self, f"- PROGRAM_REPO: {self.git_checkout(origin)}\n")
             self.assertEqual(ci_verdict.resolve_repo(cfg), ("example-org/example-repo", None), origin)
 
+    def test_auto_watch_without_a_branch_uses_the_program_repo_default(self):
+        checkout = self.git_checkout("https://github.com/example-org/example-repo.git")
+        cfg = fleet_dir(self, f"- PROGRAM_REPO: {checkout}\n- CI_AUTO_WATCH: rel.yml\n")
+        self.assertEqual(ci_verdict.default_branch(cfg), "main")
+        subprocess.run(["git", "-C", checkout, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master"], check=True)
+        asked, real = [], ci_verdict.run
+
+        def fake_run(cmd, timeout=20, shell=False):
+            if cmd[0] == "gh":
+                asked.append(cmd[cmd.index("--branch") + 1])
+                return (0, "", "")
+            return real(cmd, timeout)
+
+        with mock.patch.object(ci_verdict, "run", fake_run):
+            ci_verdict.poll(cfg)
+            subprocess.run(["git", "-C", checkout, "config", "vibe.baseRef", "origin/release"], check=True)
+            ci_verdict.poll(cfg)
+        self.assertEqual(asked, ["master", "release"])
+
     def test_no_repo_is_a_probe_failure_not_a_guess(self):
         cfg = fleet_dir(self)
         fc.save_json(os.path.join(cfg.state_dir, "ci.json"), {"runs": {"7": {"head": "abc", "jobs": {}}}})

@@ -22,10 +22,11 @@
 // everything it started, then exits 124, the code GNU `timeout` uses, and
 // prints one line to stderr. Otherwise it exits with the command's own code.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import os from "node:os";
 import { budgetDisabled, createBudget, isHeavyCommand } from "./heavy-budget.mjs";
 import { runAdmitted } from "./load-admission.mjs";
+import { groupRunning } from "../../../lib/vibe/scripts/process-group.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 export const TIMED_OUT_EXIT = 124;
@@ -133,19 +134,6 @@ async function settleGroup(pid, signalGroup) {
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-}
-
-/** Zombies can keep a process group addressable after its last runnable process has stopped; macOS then answers EPERM. */
-export function groupRunning(pid) {
-  if (!(pid > 1)) return false;
-  try { process.kill(-pid, 0); }
-  catch (error) { if (error.code === "ESRCH") return false; if (error.code !== "EPERM") throw error; }
-  const ps = spawnSync("ps", ["-Ao", "pgid=,stat="], { encoding: "utf8", timeout: 500 });
-  if (ps.status !== 0) return true;
-  return ps.stdout.split("\n").some((line) => {
-    const [group, state] = line.trim().split(/\s+/, 2);
-    return Number(group) === pid && state && !state.startsWith("Z");
-  });
 }
 
 /**

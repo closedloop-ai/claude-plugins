@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { groupRunning } from "../../../plugins/vibe/skills/vibe/scripts/run-bounded.mjs";
+import { groupRunning } from "../../../plugins/vibe/lib/vibe/scripts/process-group.mjs";
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

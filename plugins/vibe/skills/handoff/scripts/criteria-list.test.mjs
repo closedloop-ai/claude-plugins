@@ -346,3 +346,9 @@ test("ISS-15204 reads a numbered checkbox and keeps its criterion text", () => {
   assert.deepEqual(ticketCriteria(ticket), [{ id: "AC-1", text: "**C1** Cover the change." }]);
   assert.deepEqual(unreadCriteriaProblems(ticket), []);
 });
+
+test("ISS-14438 item 18: plain bullets under an acceptance criteria heading are read in order when the ticket has no boxes or numbers", () => {
+  assert.deepEqual(auditedCriteria("## Scope\n\n- not a criterion\n\n## Acceptance criteria\n\n- The hook runs first.\n  It covers both runtimes.\n* AC-7: the inbox shows it\n  - in the CLI\n\nNote for reviewers.\n\n## Notes\n\n- also not one\n"),
+    { criteria: [{ id: "AC-1", text: "The hook runs first. It covers both runtimes." }, { id: "AC-7", text: "AC-7: the inbox shows it - in the CLI" }], problems: [] });
+  assert.deepEqual(auditedCriteria("## Acceptance criteria\n\n- [ ] boxed\n- plain note\n").criteria, [{ id: "AC-1", text: "boxed" }], "a boxed list keeps its reading");
+});

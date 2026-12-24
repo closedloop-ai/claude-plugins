@@ -1,6 +1,7 @@
+import { spawn } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import { safeFailure } from "./claude-worker.js";
-import { escalateOwnedStop, signalOwnedChild } from "./owned-process.js";
+import { escalateOwnedStop, finishOwnedGroup, OwnedSignalRefusal, signalOwnedChild } from "./owned-process.js";
 
 describe("AC-42 owned-child stop under a host signal refusal", () => {
   const refusal = (code: string) => Object.assign(new Error(`kill ${code}`), { code });
@@ -41,5 +42,19 @@ describe("AC-42 owned-child stop under a host signal refusal", () => {
     signalOwnedChild({ pid: 0, kill: vi.fn() }, "SIGTERM");
     expect(never).not.toHaveBeenCalled();
     never.mockRestore();
+  });
+  it.skipIf(process.platform === "win32")("takes a group of exited, unreaped processes as stopped and still reports a refused live one", async () => {
+    // The parent outside the group never reaps its child, so the child's whole group stays a zombie.
+    const parent = spawn("python3", ["-c",
+      "import os,sys,time\npid=os.fork()\nif pid==0:\n os.setpgid(0,0)\n os._exit(0)\ntime.sleep(0.3)\nprint(pid,flush=True)\ntime.sleep(60)"]);
+    const live = spawn("sleep", ["60"], { detached: true });
+    try {
+      const zombie = Number(await new Promise<string>((resolve) => parent.stdout.once("data", (chunk) => resolve(String(chunk)))));
+      expect(zombie).toBeGreaterThan(1);
+      await expect(finishOwnedGroup({ pid: zombie } as never)).resolves.toBeUndefined();
+      const kill = vi.spyOn(process, "kill").mockImplementation(() => { throw refusal("EPERM"); });
+      try { await expect(finishOwnedGroup(live as never)).rejects.toBeInstanceOf(OwnedSignalRefusal); }
+      finally { kill.mockRestore(); }
+    } finally { parent.kill("SIGKILL"); live.kill("SIGKILL"); }
   });
 });
