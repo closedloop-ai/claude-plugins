@@ -16,8 +16,12 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.240 has the
 
 #### Changed
 
-- The fleet monitor's Claude usage reading, taken every 10 minutes, starts without the person's settings and on the small model, so it runs no plugin hooks. It loads the settings when they decide how Claude connects, or when the reading fails without them.
+- The fleet monitor's Claude usage reading, taken every 10 minutes, starts without the person's settings and on the small model, so it runs no plugin hooks. It loads the settings when they decide how Claude connects, or when the launches without them fail. An answer that came but cannot be read is not asked again.
 - Removing old cloud routines in the browser asks Claude for JSON output, so its cost is counted.
+
+#### Fixed
+
+- The fleet monitor reads Claude's usage again when a part such as "day 4 of 7" stands between the percentage and the reset time. Every such reading was reported as unreadable.
 
 ### vibe v1.1.239
 
