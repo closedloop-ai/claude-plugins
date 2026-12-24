@@ -431,9 +431,12 @@ release() {
   clear_waiter
 }
 trap release EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+exit_on_signals() {
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+}
+exit_on_signals
 
 waiting_at=$SECONDS
 until acquire; do
@@ -498,6 +501,11 @@ fi
 # The command runs in the background so a signal reaches the traps at once instead of after it exits;
 # the explicit <&0 keeps its stdin, which bash would otherwise point at /dev/null for a background job.
 started=$SECONDS
+# A signal between the start of the command and the record of its pid waits for that record, or the command would outlive its slot.
+signalled=
+trap 'signalled=130' INT
+trap 'signalled=143' TERM
+trap 'signalled=129' HUP
 # Codex exec with a prompt argument must see EOF even when the slot's parent still has stdin open.
 # A lone dash explicitly selects stdin and retains the usual pipe.
 if codex_prompt_argument "$@"; then
@@ -506,6 +514,8 @@ else
   "$@" <&0 &
 fi
 child=$!
+exit_on_signals
+[ -z "$signalled" ] || exit "$signalled"
 wait "$child"
 status=$?
 child=

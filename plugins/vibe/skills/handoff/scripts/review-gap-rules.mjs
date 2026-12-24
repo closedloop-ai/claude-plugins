@@ -83,11 +83,11 @@ export function checkParserLayoutProof(files, repo, changeLog, add, requiredTest
 }
 
 const PARSER_FILE = /(?:pars|scan|transcript)[^/]*(?:\/[^/]+)*\.[cm]?[jt]s$/i;
-const MERGE_RULE = /dedup|merge|precedence|supersede|coalesce|\bseen[A-Z]?\w*/i;
+// Code identifiers, so their exact case is part of the match.
+const MERGE_RULE = /[dD]edup|[mM]erge|[pP]recedence|[sS]upersede|[cC]oalesce|\bseen[A-Z]?\w*/;
 const TEST_PATH = /[\w@./-]+\.(?:test|spec)\.[cm]?[jt]sx?\b|[\w@./-]*fixture[\w@./-]*/i;
-const NO_TIMESTAMP = /\b(?:null|no|without|missing)[ -](?:a )?timestamps?\b|\btimestamp[- ](?:free|less|null|missing)\b/i;
-const UNEQUAL = /\b(?:unequal|different|not equal|differs?)\b/i;
-const EQUAL = /\b(?:equal|same|identical)\b/i;
+/** The names a decision-table row gives its input case. The report prints them, so a writer copies one instead of guessing a word. */
+const MERGE_CASES = ["without a timestamp", "equal", "unequal"];
 
 /**
  * Parser files whose changed code merges or drops duplicate records, and the input cases their decision-table rows
@@ -100,10 +100,8 @@ export function parserMergeCaseGaps(files, rows) {
     if (!rule) return [];
     const cases = rows.map(({ text }) => text).filter((text) => text.includes(file.path))
       .filter((text) => TEST_PATH.test(text.replaceAll(file.path, "")));
-    const missing = [
-      ["without a timestamp", NO_TIMESTAMP], ["equal", { test: (text) => EQUAL.test(text.replace(/\bnot equal\b/gi, "")) }], ["unequal", UNEQUAL],
-    ].filter(([, pattern]) => !cases.some((text) => pattern.test(text))).map(([name]) => name);
-    return missing.length ? [`${file.path}:${rule.line ?? 1} changes how a parser merges or drops duplicate records. Its decision-table rows name no test for these inputs: ${missing.join(", ")}`] : [];
+    const missing = MERGE_CASES.filter((name) => !cases.some((text) => new RegExp(`(?<!\\bnot )\\b${name}\\b`).test(text)));
+    return missing.length ? [`${file.path}:${rule.line ?? 1} changes how a parser merges or drops duplicate records. Its decision-table rows name no test for these inputs, in these words: ${missing.join(", ")}`] : [];
   });
 }
 

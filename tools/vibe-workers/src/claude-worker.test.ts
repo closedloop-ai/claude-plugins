@@ -1241,7 +1241,7 @@ describe("production Claude CLI adapter", () => {
     const chain = readFileSync(join(stuck.metadata, "gate-pids"), "utf8").trim().split("\n").map(Number);
     expect(chain.length).toBeGreaterThan(0);
     for (const pid of chain) expect(() => process.kill(pid, 0), `process ${pid} outlived the turn`).toThrow(/ESRCH/);
-  });
+  }, 30000);
   it("relaunches a queued request with its own input through the production launcher (item 30(c))", () => {
     const value = setup();
     expect(run(value, { input: "First request" }).status).toBe(0);

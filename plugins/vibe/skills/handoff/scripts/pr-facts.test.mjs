@@ -117,7 +117,7 @@ test("the PR check warns for missed direct tests and requires the parent collect
   assert.equal(gaps.proofWarnings.length, 2);
   assert.match(gaps.proofWarnings[0], /^1 new or changed tests have no current red proof: test .*golden\.test\.ts case "keeps one result" has no mutation proof/);
   assert.match(gaps.proofWarnings[1], /subagent-scanner\.ts:1 changes how a parser merges .*: without a timestamp, unequal$/);
-  assert.equal(decide(["timestamped result, then an equal one with no timestamp", "two unequal results"]).proofWarnings.length, 1);
+  assert.equal(decide(["timestamped result, then an equal one without a timestamp", "two unequal results"]).proofWarnings.length, 1);
 });
 
 test('a path-filtered pull_request workflow needs a receipt for every step of its jobs on the tested commit: a passing run, or a reasoned not-run row for a step that cannot run locally as written', () => {

@@ -159,7 +159,7 @@ test('a same-owner descendant uses its ancestor slot when the second heavy slot 
   assert.equal(different.status, 75, different.stderr);
 });
 
-test('ISS-16226 a capture fence from an earlier release still holds medium lanes back', TIMEOUT, (t) => {
+test('a capture fence from an earlier release still holds medium lanes back', TIMEOUT, (t) => {
   const root = lockRoot();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'heavy-capture.fence'));
@@ -167,7 +167,7 @@ test('ISS-16226 a capture fence from an earlier release still holds medium lanes
   assert.equal(runSync(root, ['--wait-seconds', '0', 'medium', 'tests', 'true']).status, 75);
 });
 
-test('ISS-16226 a capture waiting for a heavy lane lets medium lanes start, then drains them', TIMEOUT, async (t) => {
+test('a capture waiting for a heavy lane lets medium lanes start, then drains them', TIMEOUT, async (t) => {
   const root = lockRoot();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const medium = () => runSync(root, ['--wait-seconds', '0', 'medium', 'tests', 'printf', 'medium ran']);
@@ -373,6 +373,26 @@ test('SIGTERM stops the command and frees the slot', TIMEOUT, async () => {
   assert.equal(existsSync(join(root, 'e2e-1.lock')), false);
   const childPid = Number(readFileSync(marker, 'utf8'));
   assert.ok(await processGone(childPid));
+});
+
+test('a SIGTERM that lands before the command pid is recorded still stops the command', TIMEOUT, async (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const marker = join(root, 'child-pid');
+  const script = join(root, 'slot-lock.sh');
+  const source = readFileSync(SCRIPT, 'utf8');
+  const recording = join(root, 'recording');
+  const early = source.replace(/^child=\$!$/m, (line) => `until [ -e '${recording}' ]; do sleep 0.05; done\n${line}`);
+  assert.notEqual(early, source);
+  writeFileSync(script, early, { mode: 0o755 });
+  const run = spawn('bash', [script, 'e2e', 'w1', 'sh', '-c', `echo $$ > '${marker}'; exec sleep 30`], { env: env(root), stdio: 'ignore' });
+  const exited = new Promise((resolve) => run.on('exit', resolve));
+  while (!existsSync(marker) || !readFileSync(marker, 'utf8').trim()) await new Promise((resolve) => setTimeout(resolve, 20));
+  run.kill('SIGTERM');
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  writeFileSync(recording, '');
+  assert.equal(await exited, 143);
+  assert.ok(await processGone(Number(readFileSync(marker, 'utf8'))), 'the command does not outlive its slot');
 });
 
 test('rejects bad arguments with usage and exit 2', TIMEOUT, () => {

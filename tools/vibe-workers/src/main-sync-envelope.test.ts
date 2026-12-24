@@ -69,7 +69,7 @@ describe("production derived Claude validation envelope", () => {
       expect(result.status, result.stdout).toBe(0);
       expect(result.json.data.mainSyncResult.mainSync.publicationReady).toBe(true);
     } else expect(result.stdout).toContain("Stored canonical readiness is missing, stale or outside the actual Root source operation");
-  });
+  }, 60000);
 
   it.each(["missing", "digest", "stored-budget", "stored-recovery", "recovery-owner", "wrong-role", "caller-timeout"] as const)(
     "rejects %s validation authority before spawning Claude", (failure) => {

@@ -52,7 +52,7 @@
    "reason": "rethrow"
   },
   {
-   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:5b366484663e",
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:80bef3428bcd",
    "class": "ALLOWED-SAFETY",
    "reason": "The routine service did not attach the approved connector, so dispatch cannot use the requested connector set."
   },

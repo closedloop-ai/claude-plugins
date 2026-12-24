@@ -34,6 +34,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.241 has 2 f
 - A named remote proof checkout is used, or main sync stops and names the option it could not resolve, where it could validate locally without saying so. Listing its inputs skips installed packages and caches.
 - A connector added after a refused cloud launch is found an hour later. One that stays missing is then looked for once a day, so repeated launches stop adding routines.
 - The evidence comment shows a lane that has neither a pass nor a ruling, where it failed to post at all.
+- A command stopped at the moment it starts in a slot no longer keeps running after the slot is free.
 - An older pinned remote runner gets a lane and its setup lane as one run, so it no longer reports itself busy.
 - The merge guard reads the same recorded visual QA exception as the board, resolves a leading `~` or `$HOME` in `cd`, and names the checkout it read.
 - A stopped worker or benchmark run on macOS is no longer reported as still running when its processes have ended but are not collected yet.

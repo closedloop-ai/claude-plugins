@@ -128,7 +128,7 @@ for (const exclusion of ['a staffed ticket', 'a cited hold', 'an open BLOCKS lin
   });
 }
 
-test('ISS-16219 a remote host that never answers is asked once, and a ruling recorded meanwhile is the named reason', t => {
+test('a remote host that never answers is asked once, and a ruling recorded meanwhile is the named reason', t => {
   const { home, dir, env } = program(t, { config: 'REMOTE_HOST=box\nREMOTE_STATE_DIR=/srv/state\n' });
   const bin = path.join(home, 'bin');
   const calls = path.join(home, 'ssh-calls');
