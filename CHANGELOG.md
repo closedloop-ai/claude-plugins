@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.242 has 1 f
 
 #### Added
 
-- The worktree cleanup report starts with one count per reason. Worktrees with no pull request and worktrees with no creation record have their own lines, which say that the cleanup never removes them and that a person decides.
+- The worktree cleanup report starts with one count per reason. Worktrees with no pull request and worktrees with no creation record have their own lines, which say that the cleanup never removes them and that a person decides. Lookups that failed are counted apart from commits that differ from the pull request.
 - Every vibe script that creates a worktree saves the creation record itself: new sessions, ticket worktrees, handoff and cloud renders, and the main-sync comparison checkouts. A record that cannot be saved is reported and never stops the creation. A record alone never makes a worktree removable.
 - A repository can mark folders of its own build output with the Git attribute `vibe-rebuildable` in a committed `.gitattributes`, and the cleanup then treats them as rebuildable. The mark is read from the default branch, so a branch cannot mark its own data, and it needs no provider. A mark never covers decision tables or plans. This repository marks `tools/vibe-closedloop-build/.out`. Git 2.40 or newer is needed; with an older Git the folder is kept.
 

@@ -29,9 +29,10 @@ function program(t) {
 const kept = (reasons) => Object.entries(reasons).map(([tree, reason]) => `KEPT ${tree}: ${reason}`);
 const temporaryPass = (reasons) => ({ leftover: kept(reasons), temporary: kept(reasons) });
 const unvisitedPass = (reasons) => ({ leftover: kept(reasons), unvisited: kept(reasons) });
+const pr = (number) => `o/r#${number}`;
 const count = (text, needle) => text.split(needle).length - 1;
 
-test('ISS-16226 AC-86 a pass with only temporary reasons leaves the report byte for byte and untouched', (t) => {
+test('a pass with only temporary reasons leaves the report byte for byte and untouched', (t) => {
   const { pass } = program(t);
   const first = pass({ leftover: kept({ '/w/a': UNKNOWN, '/w/b': 'no PR for branch b' }) });
   assert.equal(first.rewritten, true);
@@ -43,7 +44,7 @@ test('ISS-16226 AC-86 a pass with only temporary reasons leaves the report byte 
   ]) assert.deepEqual(pass(sweep), { text: first.text, rewritten: false });
 });
 
-test('ISS-16226 AC-86 a worktree no pass has reached is left out until its reason is known, then shown once', (t) => {
+test('a worktree no pass has reached is left out until its reason is known, then shown once', (t) => {
   const { pass } = program(t);
   assert.equal(pass(unvisitedPass({ '/w/new': QUEUED })).text, null, 'nothing to say yet');
   const known = pass({ leftover: kept({ '/w/new': UNKNOWN }) });
@@ -52,12 +53,12 @@ test('ISS-16226 AC-86 a worktree no pass has reached is left out until its reaso
   assert.equal(pass({ leftover: kept({ '/w/new': UNKNOWN }) }).rewritten, false);
 });
 
-test('ISS-16226 AC-86 a removal, a new kept worktree, a changed lasting reason and a failed host each show once', (t) => {
+test('a removal, a new kept worktree, a changed lasting reason and a failed host each show once', (t) => {
   const { pass } = program(t);
-  const trees = { '/w/a': UNKNOWN, '/w/b': 'PR o/r#2 is open' };
+  const trees = { '/w/a': UNKNOWN, '/w/b': `PR ${pr(2)} is open` };
   pass({ leftover: kept(trees) });
 
-  const removal = pass({ removed: ['/w/a'], removedReasons: { '/w/a': 'PR o/r#1 is merged' }, leftover: kept({ '/w/b': trees['/w/b'] }) });
+  const removal = pass({ removed: ['/w/a'], removedReasons: { '/w/a': `PR ${pr(1)} is merged` }, leftover: kept({ '/w/b': trees['/w/b'] }) });
   assert.equal(removal.rewritten, true);
   assert.match(removal.text, /^- local: REMOVED \/w\/a: PR o\/r#1 is merged$/m);
   assert.doesNotMatch(removal.text, /KEPT \/w\/a/);
@@ -85,9 +86,9 @@ test('ISS-16226 AC-86 a removal, a new kept worktree, a changed lasting reason a
   assert.doesNotMatch(pass({ leftover: kept({ ...after, '/w/d': 'locked' }) }).text, /CLEANUP-FAILED/);
 });
 
-test('ISS-16226 AC-86 a line the bounded sweep leaves out for some passes stays, and one gone for a day is dropped quietly', (t) => {
+test('a line the bounded sweep leaves out for some passes stays, and one gone for a day is dropped quietly', (t) => {
   const { pass } = program(t);
-  const row = { leftover: ['LEFTOVER w1: PR o/r#1 remains open'] };
+  const row = { leftover: [`LEFTOVER w1: PR ${pr(1)} remains open`] };
   pass(row);
   for (let index = 0; index < 12; index += 1) assert.equal(pass({}).rewritten, false);
   assert.equal(pass(row).rewritten, false, 'the same line back in its turn is no news');
@@ -95,9 +96,9 @@ test('ISS-16226 AC-86 a line the bounded sweep leaves out for some passes stays,
   assert.doesNotMatch(pass({ leftover: kept({ '/w/a': 'locked' }) }).text, /LEFTOVER w1/);
 });
 
-test('ISS-16226 AC-86 a board row whose worktree was removed leaves no stale line and no second notice', (t) => {
+test('a board row whose worktree was removed leaves no stale line and no second notice', (t) => {
   const { pass } = program(t);
-  pass({ leftover: ['LEFTOVER w1: PR o/r#1 remains open', 'LEFTOVER w2: PR o/r#2 remains open'] });
+  pass({ leftover: [`LEFTOVER w1: PR ${pr(1)} remains open`, `LEFTOVER w2: PR ${pr(2)} remains open`] });
   const removal = pass({ removed: ['/w/one'], settled: ['LEFTOVER w1'] });
   assert.doesNotMatch(removal.text, /LEFTOVER w1/);
   assert.equal(pass({ leftover: ['RETIRED w1: worktree /w/one no longer exists, so nothing is left to remove'] }).rewritten, false);
@@ -106,28 +107,28 @@ test('ISS-16226 AC-86 a board row whose worktree was removed leaves no stale lin
   assert.doesNotMatch(byHand.text, /LEFTOVER w2/);
 });
 
-test('ISS-16226 AC-86 a settled tree loses its old reason, quietly when it is gone and with its new reason when it is not', (t) => {
+test('a settled tree loses its old reason, quietly when it is gone and with its new reason when it is not', (t) => {
   const { pass } = program(t);
-  pass({ leftover: kept({ '/w/a': 'PR o/r#1 is open', '/w/b': 'no PR for branch b' }) });
-  assert.equal(pass({ settled: ['KEPT /w/b'], leftover: kept({ '/w/a': 'PR o/r#1 is open' }) }).rewritten, false);
+  pass({ leftover: kept({ '/w/a': `PR ${pr(1)} is open`, '/w/b': 'no PR for branch b' }) });
+  assert.equal(pass({ settled: ['KEPT /w/b'], leftover: kept({ '/w/a': `PR ${pr(1)} is open` }) }).rewritten, false);
   const busy = pass({ settled: ['KEPT /w/a'], ...temporaryPass({ '/w/a': 'session, process or lock remains active' }) });
   assert.match(busy.text, /^- local: KEPT \/w\/a: session, process or lock remains active$/m);
   assert.doesNotMatch(busy.text, /is open|\/w\/b/);
 });
 
-test('ISS-16226 AC-89 a failed lookup is not counted as commits that differ from the pull request', (t) => {
+test('a failed lookup is not counted as commits that differ from the pull request', (t) => {
   const { text } = program(t).pass({ leftover: kept({ '/w/a': 'Command failed: gh pr list -R o/r --head b/a --state all',
     '/w/b': 'the primary host could not read branch b of o/r: HTTP 502', '/w/c': 'the primary host sent no verdict for branch c',
     '/w/d': 'worktree head is not the PR head or an ancestor of it', '/w/e': 'remote branch changed head' }) });
   assert.match(text, /^- 3: a lookup failed\n- 2: commits or branch differ from the pull request$/m);
 });
 
-test('ISS-16226 AC-89 the report starts with one count per reason and marks those a person decides', (t) => {
+test('the report starts with one count per reason and marks those a person decides', (t) => {
   const { pass } = program(t);
   const { text } = pass({ leftover: [...kept({
     '/w/a': 'no PR for branch proof/a', '/w/b': 'no PR for branch helper/b', '/w/c': 'detached head whose creation record names no PR',
     '/w/d': 'detached head with no creation record', '/w/e': 'detached head with no creation record',
-    '/w/f': UNKNOWN, '/w/g': 'PR o/r#7 is open', '/w/h': 'something new' }), 'LEFTOVER w1: PR o/r#1 remains open'] });
+    '/w/f': UNKNOWN, '/w/g': `PR ${pr(7)} is open`, '/w/h': 'something new' }), `LEFTOVER w1: PR ${pr(1)} remains open`] });
   assert.deepEqual(text.split('\n').slice(0, 10), ['# Worktree cleanup', '', 'Kept worktrees by reason:', '',
     "- 3: no pull request (never removed automatically; removing them is a person's decision)",
     "- 2: no creation record (never removed automatically; removing them is a person's decision)",
