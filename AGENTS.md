@@ -10,7 +10,7 @@ This repository is a plugin monorepo under `plugins/`.
 - Where a vibe change goes: generic behavior goes in `plugins/vibe` (published as `vibe-generic`) and carries no ClosedLoop or symphony-alpha words, which `plugins/vibe/tools/python/vibe_generic_scan.py check` (`test_vibe_generic_scan.py`) enforces. ClosedLoop text and data go in `plugins/vibe-closedloop-provider` (provider blocks, `provider.json`, `build.json`). `plugins/vibe-closedloop` (published as `vibe`) is the output of `npm run build` in `tools/vibe-closedloop-build`: never edit it by hand; rebuild and commit it, and CI's `TypeScript (vibe-closedloop-build)` job fails when it differs from the build.
 - Running vibe evals off the laptop (operator ruling, 2026-11-16): use `codex exec --cloud --env <full published environment config ID> --json -o <result file> "<brief>" </dev/null`. In the brief, pin the pushed commit and run `plugins/vibe/evals/codex/run.py` in the task.
   Push a fresh result branch containing only `results.json` and failed-run rollouts, excluding `auth.json`. Verify the result branch against the pinned commit before importing.
-  Everything inside that task is Codex; Claude evals run in a Claude cloud session. Never mix runtimes. The environment must allow `chatgpt.com` and `api.openai.com`.
+  Everything inside that task is Codex; Claude evals run in a Claude cloud session (`eval-cloud-claude-request`, `tools/vibe-bench/README.md`). Never mix runtimes. The environment must allow `chatgpt.com` and `api.openai.com`.
   Repo memory: **Run Codex vibe evals as a Codex cloud task**.
 
 ## Build, Test, and Development Commands

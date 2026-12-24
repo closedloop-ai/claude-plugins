@@ -62,7 +62,7 @@ function writeImportWitness(request, receipt, result, extra = {}) {
 }
 
 // The reviews that count as independent of a Claude writer, as the import tells them and the check below requires them.
-const CLAUDE_IMPORT_REVIEW = "Codex or Fable 5.2";
+const CLAUDE_IMPORT_REVIEW = "Codex, Opus or explicitly opted-in Fable";
 
 /** What an import reports: the changed files, the witness and the handoff step that comes next. */
 function importedResult(request, gitRead) {
