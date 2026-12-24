@@ -53,6 +53,7 @@ import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_P
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepTriggerStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, OUTCOMES_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
+import { helperLaunches, nextLaunch, noteLaunch, processHelpers } from "./cloud-helper-launch.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { mutationToolDirectory, HOST_SETUP_WARNING, HOST_TIMEOUT, pnpmLauncherCause, redactSecrets, routeArgv } from "./cloud-validation-host.mjs";
 import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
@@ -121,6 +122,9 @@ export const MAX_WALL_MS = 100 * 60 * 1000;
 const DEFAULT_WALL_MS = MAX_WALL_MS;
 const CODEX_STARTUP_PAUSES_MS = [10_000, 20_000];
 const DEFAULT_POLL_MS = 30 * 1000;
+/** A run this old has settled in: it is read once a minute, unless the request sets `pollMs`. */
+const SETTLED_AFTER_MS = 10 * 60 * 1000;
+const SETTLED_POLL_MS = 60 * 1000;
 export const COMMAND_MS = 90 * 1000;
 // A 34.5 KB routine update took up to 222 s to write. Allow about 345 s for that size.
 const VALIDATION_UPDATE_MS_PER_BYTE = 10;
@@ -402,17 +406,34 @@ export function remoteTrigger(action, payload, { pause = pauseSync, timeout, ret
   }
 }
 
-function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, home = os.homedir(), timeout, singleTurn = false, killSignal }) {
+function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, home = os.homedir(), timeout, singleTurn = false, killSignal, env = process.env, helper = processHelpers }) {
   if (action === "create" && !hasIntent(home, intent)) throw new Error(`RemoteTrigger ${action} called an unexpected action`);
   const sent = JSON.parse(JSON.stringify({ action, ...payload }));
-  const result = run("claude", ["-p", remoteTriggerPrompt(sent), "--no-session-persistence", "--tools", "RemoteTrigger", "--allowedTools", "RemoteTrigger", "--max-turns", action === "create" || singleTurn ? "1" : "3", "--output-format", "stream-json", "--verbose"], { cwd, timeout, ...(killSignal ? { killSignal } : {}) });
-  try { return triggerAnswer(action, sent, result, timeout, singleTurn && action !== "create"); }
-  catch (error) {
-    if (action === "create" || error?.code === CloudCallError.NoToolCall) {
-      const saved = keepTriggerStream({ home, action, intent, result });
-      if (saved) error.message += ` [stream kept at ${saved}]`;
+  const args = ["-p", remoteTriggerPrompt(sent), "--no-session-persistence", "--tools", "RemoteTrigger", "--allowedTools", "RemoteTrigger", "--max-turns", action === "create" || singleTurn ? "1" : "3", "--output-format", "stream-json", "--verbose"];
+  const launches = helperLaunches(action, { cwd, home, env, state: helper });
+  const failed = [];
+  const startedAt = Date.now();
+  for (let index = 0, remaining = timeout; ;) {
+    const launch = launches[index];
+    const result = run("claude", [...args, ...launch.args], { cwd, timeout: remaining, ...(killSignal ? { killSignal } : {}) });
+    try {
+      const answer = triggerAnswer(action, sent, result, remaining, singleTurn && action !== "create");
+      noteLaunch(helper, launch, failed);
+      return answer;
+    } catch (error) {
+      const next = nextLaunch(helper, launches, index, error, result, CloudCallError.Timeout);
+      remaining = timeout - (Date.now() - startedAt);
+      if (next >= 0 && remaining > 0) {
+        failed.push({ launch, result, error });
+        index = next;
+        continue;
+      }
+      if (action === "create" || error?.code === CloudCallError.NoToolCall) {
+        const saved = keepTriggerStream({ home, action, intent, result });
+        if (saved) error.message += ` [stream kept at ${saved}]`;
+      }
+      throw error;
     }
-    throw error;
   }
 }
 
@@ -651,6 +672,12 @@ function validationPollReader(receipt, request, { remote, resume, sleep = delay,
   };
 }
 
+/** How long to wait before the next read: short again for a finish that needs its second read, and near the deadline. */
+function pollInterval(request, { elapsed, remaining, confirming }) {
+  const settled = elapsed >= SETTLED_AFTER_MS && remaining > 2 * SETTLED_POLL_MS && !confirming;
+  return request.pollMs ?? (settled ? SETTLED_POLL_MS : DEFAULT_POLL_MS);
+}
+
 /** Poll one active task until it ends; after the budget, return an overdue receipt that a later poll can reconcile. */
 export async function pollTask(receipt, request, { codex = codexStatus, remote = remoteTrigger, sleep = delay, now = Date.now,
   resume = "run the same cloud-worker.mjs command with the same request again; its saved receipt resumes this poll", waitForVisibility = false,
@@ -702,7 +729,7 @@ async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitF
     }
     if (state.status !== "pending" && state.status !== "queued" && state.status !== "running" && state.status !== "in_progress") throw new Error(`unknown cloud task state: ${state.status}`);
     const remaining = deadline - now();
-    if (remaining > 0) await sleep(Math.min(request.pollMs ?? DEFAULT_POLL_MS, remaining));
+    if (remaining > 0) await sleep(Math.min(pollInterval(request, { elapsed: now() - started, remaining, confirming: idleEvent !== undefined }), remaining));
     const observedAt = now();
     if (observedAt >= deadline) {
       return { ...receipt, status: "overdue", remoteStatus: state.status, ...(sessionId ? { sessionId } : {}), idleEventAt: idleEvent,
