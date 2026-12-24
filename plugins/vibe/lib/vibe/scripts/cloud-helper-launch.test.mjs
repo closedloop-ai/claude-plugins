@@ -15,6 +15,7 @@ const SENT = {
   create: { body: { name: "routine" } }, update: { trigger_id: "trig_a", body: { enabled: false } }, run: { trigger_id: "trig_a" },
 };
 const READS = ["list", "list_runs", "get_run_log"];
+const SETTINGS_ACTIONS = ["get", "create", "update", "run"];
 const events = (...items) => items.map((item) => JSON.stringify(item)).join("\n");
 const use = (input) => ({ type: "assistant", message: { content: [{ type: "tool_use", name: "RemoteTrigger", id: "one", input }] } });
 const answer = (content, extra = {}) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "one", content }] }, ...extra });
@@ -47,10 +48,10 @@ function helpers(t, { settings, project, env = {} } = {}) {
 const isolated = (args) => ISOLATED_ARGS.every((flag, index) => args[args.indexOf(ISOLATED_ARGS[0]) + index] === flag);
 const modelOf = (args) => args.includes("--model") ? args[args.indexOf("--model") + 1] : null;
 
-test("ISS-16226 AC-70 every routine helper call loads no settings, hooks or connectors", (t) => {
+test("ISS-16226 AC-70 the three reads load no settings, hooks or connectors", (t) => {
   const f = helpers(t);
-  for (const action of Object.keys(SENT)) f.call(action, () => ok(action));
-  assert.equal(f.launches.length, 7);
+  for (const action of READS) f.call(action, () => ok(action));
+  assert.equal(f.launches.length, 3);
   for (const args of f.launches) {
     assert.equal(args[args.indexOf("--setting-sources") + 1], "", args.join(" "));
     assert.ok(args.includes("--strict-mcp-config"), args.join(" "));
@@ -58,6 +59,31 @@ test("ISS-16226 AC-70 every routine helper call loads no settings, hooks or conn
     assert.ok(BASE.every((flag) => args.includes(flag)));
   }
   assert.deepEqual(f.notices, []);
+});
+
+test("ISS-16226 AC-70 create, update, run and get start with the person's settings and no added argument", (t) => {
+  // The settings decide whether the call is approved: defaultMode "auto" lets a headless write through, the default mode cannot.
+  const f = helpers(t, { settings: { permissions: { defaultMode: "auto" }, model: "opus", effortLevel: "xhigh" } });
+  f.call("list_runs", () => ok("list_runs"));
+  for (const action of SETTINGS_ACTIONS) {
+    f.call(action, () => ok(action));
+    const args = f.launches.at(-1);
+    assert.match(args[1], /^Call RemoteTrigger exactly once/);
+    assert.deepEqual(args.toSpliced(1, 1), ["-p", "--no-session-persistence", "--tools", "RemoteTrigger", "--allowedTools", "RemoteTrigger",
+      "--max-turns", action === "create" ? "1" : "3", "--output-format", "stream-json", "--verbose"], action);
+  }
+});
+
+test("ISS-16226 AC-70 a write refused for approval is reported with that message and is not sent again", (t) => {
+  const approval = "Creating, changing or running a cloud scheduled task needs your approval: it runs Claude under your claude.ai account.";
+  for (const action of ["create", "update", "run"]) for (const end of [DONE, { type: "result", subtype: "error_max_turns", is_error: true }]) {
+    const f = helpers(t);
+    f.call("list_runs", () => ok("list_runs"));
+    assert.throws(() => f.call(action, () => ({ status: end.is_error ? 1 : 0, stderr: "", stdout: events(use({ action, ...SENT[action] }), answer(approval), end) })),
+      (error) => error.message.includes(approval));
+    assert.equal(f.launches.length, 2, `${action} is started once`);
+    assert.deepEqual(f.launches.map(isolated), [true, false]);
+  }
 });
 
 test("ISS-16226 AC-70 a setup that needs its settings to connect keeps them, and is told once", (t) => {
@@ -70,7 +96,7 @@ test("ISS-16226 AC-70 a setup that needs its settings to connect keeps them, and
     for (const source of ["settings", "project"]) {
       const f = helpers(t, { [source]: settings });
       f.call("list_runs", () => ok("list_runs"));
-      f.call("update", () => ok("update"));
+      f.call("list_runs", () => ok("list_runs"));
       for (const args of f.launches) {
         assert.equal(args.includes("--setting-sources"), false, name);
         assert.equal(modelOf(args), null, "today's launch names no model");
@@ -90,19 +116,22 @@ test("ISS-16226 AC-70 settings that do not affect the connection, or that the pr
   assert.deepEqual(f.notices, []);
 });
 
-test("ISS-16226 AC-70 a helper that starts only with its settings loaded gets them, without sending a write twice", (t) => {
-  for (const action of ["get", "create", "update", "run"]) {
+test("ISS-16226 AC-70 a read that starts only with its settings loaded gets them, and the process remembers it", (t) => {
+  for (const action of READS) {
     const f = helpers(t);
     const sends = (args) => isolated(args) ? refused("Invalid API key") : ok(action);
     f.call(action, sends);
-    assert.deepEqual(f.launches.map(isolated), [true, false], action);
+    assert.deepEqual(f.launches.map(isolated), [true, true, false], action);
     f.call(action, sends);
-    assert.equal(f.launches.length, 3, "the process remembers it");
+    assert.equal(f.launches.length, 4);
     assert.equal(f.notices.length, 1);
   }
-  // Anything that may have reached the service is never sent again.
+});
+
+test("ISS-16226 AC-70 a failed write is never sent again", (t) => {
   for (const action of ["create", "update", "run"]) {
     for (const reply of [
+      refused("Invalid API key"),
       { status: 1, stderr: "", stdout: events(use({ action, ...SENT[action] }), { type: "result", subtype: "error_during_execution", is_error: true }) },
       { status: 1, stderr: "", stdout: events(use({ action, ...SENT[action] }), answer("HTTP 500\n{}"), { type: "result", subtype: "success", is_error: true }) },
       { status: null, signal: "SIGKILL", stderr: "", stdout: "" },
@@ -116,28 +145,28 @@ test("ISS-16226 AC-70 a helper that starts only with its settings loaded gets th
   }
 });
 
-test("ISS-16226 AC-70 once a helper worked without settings, a later failure is reported as it is", (t) => {
+test("ISS-16226 AC-70 once a read worked without settings, a later failure is reported as it is", (t) => {
   const f = helpers(t);
-  f.call("get", () => ok("get"));
-  assert.throws(() => f.call("update", () => refused("OAuth session expired")), /OAuth session expired/);
-  assert.equal(f.launches.length, 2);
+  f.call("list_runs", () => ok("list_runs"));
+  assert.throws(() => f.call("list_runs", () => refused("OAuth session expired")), /OAuth session expired/);
+  assert.equal(f.launches.length, 3, "the small model, then the default one, and no launch with settings");
 });
 
-test("ISS-16226 AC-71 the three reads use the small model; every other action keeps the person's own", (t) => {
+test("ISS-16226 AC-71 only the three reads name a model, and their fallback is the person's own", (t) => {
   assert.match(READ_MODEL, /^[a-z]+$/, "an alias, not a dated model id");
-  const plain = helpers(t);
   const chosen = helpers(t, { settings: { model: "opus", effortLevel: "medium" }, project: { model: "sonnet" } });
   for (const action of Object.keys(SENT)) {
-    plain.call(action, () => ok(action));
     chosen.call(action, () => ok(action));
-    const small = READS.includes(action);
-    assert.equal(modelOf(plain.launches.at(-1)), small ? READ_MODEL : null, action);
-    assert.equal(modelOf(chosen.launches.at(-1)), small ? READ_MODEL : "sonnet", `${action} keeps the configured model`);
-    assert.equal(chosen.launches.at(-1).includes("--effort"), !small);
+    assert.equal(modelOf(chosen.launches.at(-1)), READS.includes(action) ? READ_MODEL : null, action);
+    assert.equal(chosen.launches.at(-1).includes("--effort"), false);
   }
+  const small = (args) => modelOf(args) === READ_MODEL ? refused("The selected model may not exist") : ok("list_runs");
+  chosen.call("list_runs", small);
+  assert.equal(modelOf(chosen.launches.at(-1)), "sonnet");
+  assert.ok(chosen.launches.at(-1).includes("--effort"));
   const shell = helpers(t, { settings: { model: "opus" }, env: { ANTHROPIC_MODEL: "sonnet" } });
-  shell.call("update", () => ok("update"));
-  assert.equal(modelOf(shell.launches[0]), null, "a model set in the environment still wins");
+  shell.call("list_runs", small);
+  assert.equal(modelOf(shell.launches[1]), null, "a model set in the environment still wins");
 });
 
 test("ISS-16226 AC-71 a refused small model falls back to the default one without losing the poll, once per process", (t) => {
@@ -157,25 +186,23 @@ test("ISS-16226 AC-71 a refused small model falls back to the default one withou
 test("ISS-16226 AC-71 an overloaded small model costs one read, and a network blip does not bring the settings back", (t) => {
   const overloaded = refused('API Error: 529 {"type":"overloaded_error"}');
   const f = helpers(t);
-  f.call("get", () => ok("get"));
   assert.deepEqual(f.call("list_runs", (args) => modelOf(args) === READ_MODEL ? overloaded : ok("list_runs")).data, []);
   f.call("list_runs", () => ok("list_runs"));
-  assert.deepEqual(f.launches.map(modelOf), [null, READ_MODEL, null, READ_MODEL]);
+  assert.deepEqual(f.launches.map(modelOf), [READ_MODEL, null, READ_MODEL]);
   const first = helpers(t);
-  first.call("get", (args) => isolated(args) ? refused("API Error: Unable to connect (ECONNRESET)") : ok("get"));
-  first.call("get", () => ok("get"));
-  assert.deepEqual(first.launches.map(isolated), [true, false, true]);
+  first.call("list_runs", (args) => isolated(args) ? refused("API Error: Unable to connect (ECONNRESET)") : ok("list_runs"));
+  first.call("list_runs", () => ok("list_runs"));
+  assert.deepEqual(first.launches.map(isolated), [true, true, false, true]);
   assert.deepEqual([...f.notices, ...first.notices], []);
 });
 
 test("ISS-16226 AC-71 a refused small model is not tried again when its fallback fails too", (t) => {
   const f = helpers(t);
-  f.call("get", () => ok("get"));
   const timeout = { status: null, stdout: "", stderr: "", error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) };
   assert.throws(() => f.call("list_runs", (args) => modelOf(args) === READ_MODEL ? refused("The selected model may not exist") : timeout, { singleAttempt: true }),
     { code: "CLOUD_CALL_TIMEOUT" });
   f.call("list_runs", () => ok("list_runs"));
-  assert.deepEqual(f.launches.map(modelOf), [null, READ_MODEL, null, null]);
+  assert.deepEqual(f.launches.map(modelOf), [READ_MODEL, null, null]);
 });
 
 test("ISS-16226 AC-71 a small model that mishandles one read costs that read only", (t) => {

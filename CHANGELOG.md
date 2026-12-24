@@ -4,6 +4,18 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.239
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.239 has the same number of instruction words as v1.1.238. The count excludes the generated edition.
+
+#### Fixed
+
+- Version 1.1.238 could not launch cloud runs for people whose settings approve them. It started `create`, `update` and `run` without the person's settings, so their permission mode was not read and Claude Code refused the call with "needs your approval". Those calls, and `get`, load the person's settings again, exactly as before 1.1.238.
+
+#### Changed
+
+- Only the repeated reads (`list_runs`, `get_run_log` and `list`) start without settings and on the small model. The cost of waiting for a run stays as low as in 1.1.238.
+
 ### vibe v1.1.238
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.238 has the same number of instruction words as v1.1.237. The count excludes the generated edition.
