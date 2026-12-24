@@ -151,7 +151,7 @@ function managedCriticFindings(helper, lines, input, warn = () => {}) {
   let result, recorded;
   try { result = advisoryCriticQuestions(capturedJson(body), helper.reviewCriteria); } catch { result = null; }
   try { recorded = JSON.parse(input.text); } catch { recorded = null; }
-  if (!result || result.head !== helper.source?.head || !isDeepStrictEqual(recorded, managedFindingsRecord(result))) {
+  if (!result || !isDeepStrictEqual(recorded, managedFindingsRecord({ ...result, head: helper.source?.head }))) {
     throw new Error("managed critic findings differ from its finalized result");
   }
   for (const warning of result.reviewWarnings ?? []) warn(`${helper.role}: ${warning}`);
@@ -856,8 +856,8 @@ async function main(argv) {
       if (!values.worktree) requireEmptyProject(values.project);
     }
     const prepared = checkedInput();
-    if (values["managed-final"] && (prepared.loadedSkill?.runtime !== "codex" || !codeReviewHelper({ ...prepared, kind }))) {
-      throw new Error("--managed-final is for a managed Codex code review");
+    if (values["managed-final"] && (prepared.loadedSkill?.runtime !== "codex" || !(codeReviewHelper({ ...prepared, kind }) || kind === "critic"))) {
+      throw new Error("--managed-final is for a managed Codex review");
     }
     // Consult current rulings before registering the helper.
     const lookup = requireLaunchRulings({ orchDir, action: FINAL_KINDS.has(kind) ? "review" : "worker", launch: "helper", cwd: values.worktree,

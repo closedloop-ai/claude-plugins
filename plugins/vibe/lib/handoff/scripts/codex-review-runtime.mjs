@@ -340,7 +340,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     const kind = critic ? "critic" : input.role === "vibe-verify-worker" ? "verifier" : "reviewer";
     helperAction(orchDir, "start", input.helper, "--kind", kind,
       "--runtime", "codex", "--role", input.role, "--agent-definition", definitionPath, "--worker-id", threadId,
-      ...(critic ? [] : ["--managed-final"]), "--worktree", worktree, "--brief", input.brief, "--capabilities", capabilities.fingerprint.path,
+      "--managed-final", "--worktree", worktree, "--brief", input.brief, "--capabilities", capabilities.fingerprint.path,
       ...(pass?.file ? ["--review-pass", pass.file] : []));
     const registered = readHelpers(orchDir)[input.helper];
     if (registered?.workerId !== threadId) throw new Error("Managed reviewer registration changed after start");
@@ -358,7 +358,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
       reads.length ? "Use only these MCP reads: " + reads.map(read => read.name).join(", ") : "Do not call MCP tools.",
       aliases.length ? "Try a relevant graph read from " + aliases.join(", ") + ". Report any approval refusal." : "",
       "Return one JSON object followed by the exact FINAL line. Supply findings as an array of finding objects and observedToolCalls as an array of strings describing tools used. Use [] for either empty list.",
-      critic ? "Copy the supplied head, runtime, role, workerId, source and completion. Each finding needs boolean touchedSurface and boolean blocking, false only when the change can merge without a fix. Include a disposition only for an actual fixing commit or follow-up ticket. Preserve unresolved findings for the writer." : "",
+      critic ? "Each finding needs boolean touchedSurface and boolean blocking, false only when the change can merge without a fix. Include a disposition only for an actual fixing commit or follow-up ticket. Preserve unresolved findings for the writer." : "",
       "Use the FINAL line supplied in the follow-up message. Verify and cite every finding's material premises. Make no changes.",
     ].filter(Boolean).join("\n\n");
     const finished = await runTurn({ stateFile, prompt: instruction, deliver: false, timeoutMs: 30 * 60 * 1000 }, {
@@ -366,11 +366,8 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
       afterRemoteTurnStart: async ({ turn }) => {
         activeTurn = { threadId, turnId: turn.id };
         const completion = { sessionId: threadId, turnId: turn.id, status: "completed" };
-        const fields = critic ? `Use these fields: ${JSON.stringify({
-          runtime: "codex", role: input.role, workerId: threadId, source: helper.source, completion, head: helper.source.head,
-        })}\n` : "";
         const result = await client.request("turn/steer", { threadId, expectedTurnId: turn.id,
-          input: [{ type: "text", text: fields + "Last line: " + finalMarker(helper, completion) }] });
+          input: [{ type: "text", text: "Last line: " + finalMarker(helper, completion) }] });
         if (result.turnId !== turn.id) throw new Error("App Server steered another review turn");
       },
       parseEvent(message, context) {
@@ -390,9 +387,6 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     if (critic) {
       const completion = { sessionId: threadId, turnId: finished.turnId, status: "completed" };
       const result = nativeReviewResult(finalBodyLines(readFileSync(deliverable, "utf8"), helper, completion), helper, completion);
-      if (result.head !== helper.source.head || !isDeepStrictEqual(result.source, helper.source) ||
-          result.role !== input.role || result.runtime !== "codex" || result.workerId !== threadId ||
-          !isDeepStrictEqual(result.completion, completion)) throw new Error("Critic findings differ from the registered head or completed turn");
       if (!Array.isArray(result.findings) || result.findings.some(finding => typeof finding?.touchedSurface !== "boolean")) {
         throw new Error("Critic findings must be a list with a boolean touchedSurface on each entry");
       }
@@ -400,7 +394,7 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
         const problems = findingProblems(result.findings);
         if (problems.length) throw new Error("Critic findings need actionable evidence: " + problems.join("; "));
       }
-      findings = managedFindingsRecord(result);
+      findings = managedFindingsRecord({ ...result, head: helper.source.head });
       reviewWarnings = result.reviewWarnings ?? [];
     }
     // A critic's findings file exists before finalization, so the final report fingerprints it (and the turn that

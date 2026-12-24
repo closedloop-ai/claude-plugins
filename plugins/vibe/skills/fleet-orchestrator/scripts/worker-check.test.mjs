@@ -128,6 +128,37 @@ for (const exclusion of ['a staffed ticket', 'a cited hold', 'an open BLOCKS lin
   });
 }
 
+test('ISS-16219 a remote host that never answers is asked once, and a ruling recorded meanwhile is the named reason', t => {
+  const { home, dir, env } = program(t, { config: 'REMOTE_HOST=box\nREMOTE_STATE_DIR=/srv/state\n' });
+  const bin = path.join(home, 'bin');
+  const calls = path.join(home, 'ssh-calls');
+  const rulings = path.join(dir, 'rulings.md');
+  mkdirSync(bin);
+  const ssh = extra => writeFileSync(path.join(bin, 'ssh'), `#!/bin/sh\necho call >> '${calls}'\n${extra}\nexit 255\n`, { mode: 0o700 });
+  env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
+  const tracker = path.join(dir, 'tracker.json');
+  writeFileSync(tracker, JSON.stringify({ documents: { 'TASK-1': { id: 'fruit', slug: 'TASK-1', repo: 'flock/nest', status: 'TODO', assigneeId: 'lark' } },
+    children: { fruit: [] }, blockers: { fruit: [] } }));
+  const writers = Object.fromEntries(['finch', 'wren', 'robin'].map(name =>
+    [name, { repo: 'flock/nest', tickets: ['TASK-1'], worktree: `/srv/${name}`, runtime: 'claude', where: 'remote' }]));
+  writeBoard(dir, { scope: { namespace: 'orchard', operatorId: 'lark', repositories: ['flock/nest'], tickets: ['TASK-1'], roots: [] },
+    priority: { order: ['assigned-existing'], baseline: ['flock/nest#fruit'], version: 1 }, writers });
+  ssh('');
+  assert.doesNotMatch(cli(env, 'run', dir, '--tracker-fixture', tracker).stdout, /TRACKER-READ-FAILED/);
+  const note = () => {
+    writeFileSync(calls, '');
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('./board.mjs', import.meta.url)), dir, 'priority-note', 'finch'], { encoding: 'utf8', env });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stderr;
+  };
+  assert.match(note(), /^PRIORITY-SNAPSHOT finch/m);
+  assert.equal(readFileSync(calls, 'utf8'), 'call\n');
+  ssh(`echo '- Note: added meanwhile' >> '${rulings}'`);
+  const changed = note();
+  assert.match(changed, /^PRIORITY-UNVERIFIED finch: the board or the rulings changed during this check, so nothing was compared$/m);
+  assert.doesNotMatch(changed, /no readable worker-check snapshot/);
+});
+
 test('worker check publishes an over-budget measurement from the run ledger', async t => {
   const { dir, env } = program(t);
   const subject = { ticket: 'TASK-1', attempt: 1 };
