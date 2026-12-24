@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -38,10 +38,12 @@ test('the usage probe runs claude without saving a session', (t) => {
   writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(join(dir, 'args.txt'))}\nprintf '%s\\n' ${JSON.stringify(REAL)}\n`);
   chmodSync(fake, 0o755);
   const script = fileURLToPath(new URL('./claude-usage.mjs', import.meta.url));
-  const result = spawnSync(process.execPath, [script, dir, 'local'], { encoding: 'utf8', env: { ...process.env, CLAUDE_BIN: fake } });
+  const result = spawnSync(process.execPath, [script, dir, 'local'], { encoding: 'utf8', env: { ...process.env, HOME: dir, CLAUDE_BIN: fake } });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout.trim(), /^claude-usage local session=.* read=\S+ source=claude-usage$/);
-  assert.deepEqual(readFileSync(join(dir, 'args.txt'), 'utf8').trim().split('\n'), ['-p', '--no-session-persistence', '/usage']);
+  // The probe repeats, so it loads no settings and names the small model (ISS-16226 AC-74).
+  assert.deepEqual(readFileSync(join(dir, 'args.txt'), 'utf8').trim().split('\n'),
+    ['--strict-mcp-config', '--setting-sources', '', '--model', 'haiku', '-p', '--no-session-persistence', '/usage']);
   const persisted = readUsageReadings(dir).find((reading) => reading.runtime === 'claude');
   assert.equal(persisted.runtime, 'claude');
   assert.equal(persisted.source, 'claude-usage');
@@ -91,4 +93,28 @@ test('a good reading already older than twice the interval cannot mask a failure
     env: { ...process.env, CLAUDE_BIN: fake, CLAUDE_USAGE_SECONDS: '30' } });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /unreadable READFAIL/);
+});
+
+test('ISS-16226 AC-74 the usage probe loads settings only when it gives no usage without them', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'claude-usage-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fake = join(dir, 'claude');
+  const log = join(dir, 'calls.txt');
+  const probe = (label) => {
+    rmSync(log, { force: true });
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('./claude-usage.mjs', import.meta.url)), dir, label],
+      { encoding: 'utf8', env: { ...process.env, HOME: dir, CLAUDE_CONFIG_DIR: join(dir, '.claude'), CLAUDE_BIN: fake } });
+    assert.match(result.stdout, new RegExp(`^claude-usage ${label} session=under80% `), result.stderr);
+    return readFileSync(log, 'utf8').trim().split('\n').map((line) => [line.includes('--setting-sources'), line.includes('haiku')]);
+  };
+  const script = (refusal) => writeFileSync(fake,
+    `#!/bin/sh\nprintf '%s ' "$@" >> "${log}"\necho >> "${log}"\n${refusal}\ncat "${dir}/usage"\n`, { mode: 0o700 });
+  writeFileSync(join(dir, 'usage'), REAL);
+  script('');
+  assert.deepEqual(probe('first'), [[true, true]]);
+  script('case "$*" in *setting-sources*) exit 1;; esac');
+  assert.deepEqual(probe('second'), [[true, true], [true, false], [false, false]]);
+  mkdirSync(join(dir, '.claude'));
+  writeFileSync(join(dir, '.claude', 'settings.json'), JSON.stringify({ apiKeyHelper: 'helper' }));
+  assert.deepEqual(probe('third'), [[false, false]], 'a setting that decides the sign-in is kept');
 });

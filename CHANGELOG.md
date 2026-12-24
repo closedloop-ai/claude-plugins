@@ -4,6 +4,21 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.240
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.240 has the same number of instruction words as v1.1.239. The count excludes the generated edition.
+
+#### Added
+
+- A cloud run's result has one line, `helperCost`, with the number of Claude helper calls vibe started for that run, their cost at list price and the models they used. A call that reported no cost is shown as unknown, never as zero. A resumed poll adds to the same run, and a run that ends in an error prints the line too.
+- When the helper calls of one cloud run pass $5 at list price, one warning names the calls that cost the most, their model, and whether they load the person's settings. It stops, refuses and delays nothing. A healthy 100 minute run stays below about $3.40.
+- A test finds every place vibe and its provider start a Claude or Codex session by themselves, and fails when one is not on a short list that gives its reason, whether it repeats, its model and whether it loads the person's settings. A launch that repeats, or that only fetches a mechanical answer, must use the shared isolated launch and the small model.
+
+#### Changed
+
+- The fleet monitor's Claude usage reading, taken every 10 minutes, starts without the person's settings and on the small model, so it runs no plugin hooks. It loads the settings when they decide how Claude connects, or when the reading fails without them.
+- Removing old cloud routines in the browser asks Claude for JSON output, so its cost is counted.
+
 ### vibe v1.1.239
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.239 has the same number of instruction words as v1.1.238. The count excludes the generated edition.

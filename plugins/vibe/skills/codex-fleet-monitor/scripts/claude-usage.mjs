@@ -15,18 +15,20 @@
 
 import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { highUsagePercent, usageBand } from './ratelimit.mjs';
 import { claudeFallback, DEFAULT_CLAUDE_USAGE_INTERVAL_SECONDS, recordUsageReading, writeUsageText } from './usage-state.mjs';
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { readLaunches } from "../../../lib/vibe/scripts/isolated-launch.mjs";
 
 const { resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/scripts/work-dir.mjs");
 
 const LINE = /^\s*Current (session|week \(all models\)):\s*(\d+(?:\.\d+)?)%\s*used(?:\s*·\s*resets\s+(.+?))?\s*$/gim;
 export const DEFAULT_INTERVAL_SECONDS = DEFAULT_CLAUDE_USAGE_INTERVAL_SECONDS;
-export const USAGE_ARGS = Object.freeze(['-p', '--no-session-persistence', '/usage']);
+const USAGE_ARGS = ['-p', '--no-session-persistence', '/usage'];
 
 /** The session and all-models weekly percentages and reset times in `/usage` output, or null when absent. */
 export function parseUsage(text) {
@@ -70,6 +72,22 @@ function cachedLine(file, label, maxAgeSeconds, now = Date.now()) {
   return null;
 }
 
+/** Ask for the usage without the person's settings, and with them only when that gives no usage. One timeout covers it all. */
+function probeUsage() {
+  const deadline = Date.now() + usageTimeoutMilliseconds(process.env.CLAUDE_USAGE_TIMEOUT_SECONDS);
+  for (const launch of readLaunches({ home: homedir(), env: process.env }).launches) {
+    const timeout = deadline - Date.now();
+    if (timeout <= 0) return null;
+    try {
+      const usage = parseUsage(execFileSync(process.env.CLAUDE_BIN || 'claude', [...launch.args, ...USAGE_ARGS], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout, killSignal: 'SIGKILL',
+      }));
+      if (usage) return usage;
+    } catch {}
+  }
+  return null;
+}
+
 function main() {
   const { values, positionals } = parseArgs({
     args: process.argv.slice(2), allowPositionals: true,
@@ -87,14 +105,7 @@ function main() {
   let line = cachedLine(file, label, interval);
   let reading = null;
   if (!line) {
-    let output = '';
-    try {
-      output = execFileSync(process.env.CLAUDE_BIN || 'claude', USAGE_ARGS, {
-        encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: usageTimeoutMilliseconds(process.env.CLAUDE_USAGE_TIMEOUT_SECONDS), killSignal: 'SIGKILL',
-      });
-    } catch {}
-    const usage = parseUsage(output);
+    const usage = probeUsage();
     const readAt = new Date().toISOString();
     const source = values.source ?? 'claude-usage';
     const raw = claudeUsageLine(label, usage, highUsagePercent(), { readAt, source });

@@ -11,6 +11,7 @@ import test, { after } from 'node:test';
 import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, retryValidationLaunch, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
+import { helperState } from './cloud-helper-launch.mjs';
 import { answered, listedRun, runsText } from './cloud-validation-queue-test-fixture.mjs';
 import { machineTestReport, readHostPlan, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
 import { decodeOutcomes, diagnosticLine, encodeOutcomes, inlineOutcomeChecksum, outcomeLine, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
@@ -731,6 +732,33 @@ test('a validate request starts a Claude session bound to the branch and the exa
   assert.equal(result.passed, false);
   assert.ok(existsSync(result.receipt));
   assert.equal(JSON.parse(readFileSync(result.receipt, 'utf8')).commit, COMMIT);
+});
+
+test('ISS-16226 AC-75 a whole validation reports what its helper calls cost, and keeps it with the receipt', async (t) => {
+  const worktree = checkout(t);
+  const home = homeOf(worktree);
+  const request = validationRequest(worktree);
+  const { calls, remote: provider } = fakeRemote(machineTestReport(request, [0, 0]));
+  const helper = helperState(() => {});
+  /** The real helper launch, answered by a fake Claude whose stream carries a price. */
+  const remote = (action, input, extra = {}) => remoteTrigger(action, input, { ...extra, home, cwd: worktree, env: {}, helper, run() {
+    const { log, ...reply } = provider(action, input, extra);
+    const frames = [
+      { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'RemoteTrigger', id: 'one', input: JSON.parse(JSON.stringify({ action, ...input })) }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'one', content: `HTTP 200\n${JSON.stringify(reply)}${log === undefined ? '' : `\n${log}`}` }] } },
+      { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.25, modelUsage: { 'claude-haiku-5-5': {} } },
+    ];
+    return { status: 0, stderr: '', stdout: frames.map((frame) => JSON.stringify(frame)).join('\n') };
+  } });
+  const validate = () => validateCommit(request, { home, remote, executor: NO_EXECUTOR, sleep: async () => {}, stderr() {} });
+  const result = await validate();
+  assert.equal(result.passed, true);
+  const line = `${calls.length} helper calls, $${(calls.length / 4).toFixed(2)} at list price, claude-haiku-5-5`;
+  assert.equal(result.helperCost, line);
+  assert.equal(JSON.parse(readFileSync(`${result.receipt}.helper-cost`, 'utf8')).total.calls, calls.length);
+  const again = await validate();
+  assert.equal(again.helperCost, line, 'the saved result keeps its line');
+  assert.equal(again.sessionId, result.sessionId);
 });
 
 test('validation returns a private stream file when the caller requests local attachments', async (t) => {
@@ -2391,7 +2419,9 @@ test('ISS-13998 q5: the Chrome removal is given only the routine ids on the ledg
   assert.deepEqual(spawned[0].args, ['-p', '--no-session-persistence', '--chrome', '--strict-mcp-config', '--setting-sources', '', '--tools', '',
     '--permission-mode', 'dontAsk',
     '--allowedTools', 'mcp__claude-in-chrome__tabs_context_mcp,mcp__claude-in-chrome__tabs_create_mcp,mcp__claude-in-chrome__tabs_close_mcp,mcp__claude-in-chrome__list_connected_browsers,mcp__claude-in-chrome__select_browser,mcp__claude-in-chrome__navigate,mcp__claude-in-chrome__read_page,mcp__claude-in-chrome__find,mcp__claude-in-chrome__computer',
-    '--disallowedTools', 'mcp__claude-in-chrome__javascript_tool,mcp__claude-in-chrome__browser_batch,mcp__claude-in-chrome__form_input,mcp__claude-in-chrome__file_upload,mcp__claude-in-chrome__upload_image,mcp__claude-in-chrome__gif_creator,mcp__claude-in-chrome__get_page_text,mcp__claude-in-chrome__read_console_messages,mcp__claude-in-chrome__read_network_requests,mcp__claude-in-chrome__resize_window,mcp__claude-in-chrome__switch_browser']);
+    '--disallowedTools', 'mcp__claude-in-chrome__javascript_tool,mcp__claude-in-chrome__browser_batch,mcp__claude-in-chrome__form_input,mcp__claude-in-chrome__file_upload,mcp__claude-in-chrome__upload_image,mcp__claude-in-chrome__gif_creator,mcp__claude-in-chrome__get_page_text,mcp__claude-in-chrome__read_console_messages,mcp__claude-in-chrome__read_network_requests,mcp__claude-in-chrome__resize_window,mcp__claude-in-chrome__switch_browser',
+    // ISS-16226 AC-75: the JSON result carries the call's cost.
+    '--output-format', 'json']);
   assert.equal(spawned[0].options.cwd, tmpdir(), 'run from the temp folder, not a repository');
   assert.equal(spawned[0].options.timeout, 5000, 'the spawn is bounded by its own timeout');
   const brief = spawned[0].options.input;
