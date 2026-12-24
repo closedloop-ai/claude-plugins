@@ -52,7 +52,7 @@ export function resolveRepository(requested, origin) {
   return actual;
 }
 
-/** The installs of packages a lane selects by directory and that carry their own committed lockfile. */
+/** The installs of packages a lane selects by directory and that carry their own committed lockfile. One that fails warns and leaves its lanes to report it. */
 export function nestedInstalls(lanes, readCommitted) {
   const selected = lanes.flatMap(({ command }) => [...String(command).matchAll(/(?<=\s)(?:--dir|--prefix|-C)(?:=|\s+)["']?([\w@./-]+)/g)])
     .map(([, directory]) => path.posix.normalize(directory).replace(/\/$/, ""))
@@ -60,7 +60,7 @@ export function nestedInstalls(lanes, readCommitted) {
   const committed = file => { try { return readCommitted(file) !== null; } catch { return false; } };
   return [...new Set(selected)].flatMap((directory) => {
     const rule = INSTALL_RULES.find(([lockfile]) => committed(`${directory}/${lockfile}`));
-    return rule ? [`(cd ${directory} && ${rule[1]})`] : [];
+    return rule ? [`{ (cd ${directory} && ${rule[1]}) || echo "warning: ${rule[1]} failed in ${directory}; lanes that use it can fail" >&2; }`] : [];
   });
 }
 

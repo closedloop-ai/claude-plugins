@@ -547,7 +547,8 @@ function reporterCaseNames(proof, source) {
     .filter(match => matchingParenthesis(source, source.indexOf("(", match.index)) > at)
     .map(match => match[2]);
   const parts = [...suites, proof.case];
-  return { text: parts.join(" > "), json: parts.join(" ") };
+  return { text: parts.join(" > "), json: parts.join(" "), title: proof.case,
+    siblings: (caseSpans(proof.path, source) ?? []).map(({ name }) => name) };
 }
 
 /** The first runner error must be the assertion itself. */
@@ -581,7 +582,7 @@ function exactAssertionFailure(proof, source, receipt, readSource) {
   const report = vitestEvidence(proof?.mutationRun?.assertionFailure ?? "");
   const identity = reporterCaseNames(proof, source);
   const expectedName = identity?.[report.json ? "json" : "text"];
-  const matching = expectedName ? report.cases.filter(row => reportedAs(expectedName, row.name)
+  const matching = expectedName ? report.cases.filter(row => reportedAs(expectedName, row.name, identity)
     && diagnosticPathMatches(row.file, proof.path, readSource).bound) : [];
   // One failing row proves a parameterized case; a title without placeholders must be reported once.
   const failing = matching.filter(row => row.status === "failed");
@@ -618,6 +619,7 @@ function rawProofReceipt(proof, receiptDir, readSource) {
     return { output: null, problems: [`${label} needs a private raw runner receipt and SHA-256`] };
   }
   try {
+    const identity = reporterCaseNames(proof, readSource?.(proof.path)) ?? undefined;
     const file = path.join(receiptDir, proof.rawReceipt);
     if (!lstatSync(file).isFile()) throw new Error("receipt is not a regular file");
     const bytes = readFileSync(file);
@@ -630,7 +632,7 @@ function rawProofReceipt(proof, receiptDir, readSource) {
       || typeof receipt.restoredOutput !== "string"
       || (!/\b(?:Test Files?\s+\d+\s+passed|\d+\s+passed)\b/i.test(stripAnsi(receipt.restoredOutput))
         && !vitestEvidence(receipt.restoredOutput).cases.some(row => row.status === "passed"
-          && reportedAs(reporterCaseNames(proof, readSource?.(proof.path))?.json ?? "", row.name)
+          && reportedAs(identity?.json ?? "", row.name, identity)
           && diagnosticPathMatches(row.file, proof.path, readSource).bound))
       || !/^[a-f0-9]{64}$/.test(receipt.beforeSha256 ?? "")
       || !/^[a-f0-9]{64}$/.test(receipt.mutatedSha256 ?? "")

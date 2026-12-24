@@ -1,7 +1,6 @@
 import "./no-model-overrides.ts";
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -19,7 +18,7 @@ import { snapshotMainPlugins } from "./plugin-snapshot.ts";
 import { runOwnedProcess, terminateProcessGroup } from "./owned-process.ts";
 import { sourceMain } from "./phase2-driver.ts";
 import { checkVibeVersion } from "./session-preflight.ts";
-import { processGone } from "../../../plugins/vibe/skills/vibe/scripts/process-gone-test-support.mjs";
+import { processGone, unreapedGroup } from "../../../plugins/vibe/skills/vibe/scripts/process-gone-test-support.mjs";
 import type { PreparedFixture } from "./fixture.ts";
 import type { BenchmarkShape, ClaudeRunIdentity } from "./result-schema.ts";
 
@@ -183,13 +182,8 @@ test("batch deadline kills the owned child process group", async () => {
 });
 
 test("ISS-16221 AC-8 stopping a group whose members have exited but are not reaped is not a cleanup failure", async () => {
-  const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
-  const exited = once(child, "exit");
-  process.kill(child.pid!, "SIGKILL");
-  // Node reaps only between ticks, so the group holds just a zombie when the teardown first looks at it.
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
-  await terminateProcessGroup(child.pid!);
-  await exited;
+  const zombie = await unreapedGroup();
+  try { await terminateProcessGroup(zombie.pid); } finally { zombie.release(); }
 });
 
 test("an already-aborted owner never spawns a child", async () => {

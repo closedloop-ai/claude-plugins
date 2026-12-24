@@ -137,9 +137,11 @@ test('a lane that selects a package with its own lockfile installs that package 
   const read = (file) => { if (!(file in files)) throw new Error('not committed'); return files[file]; };
   const select = (...commands) => nestedInstalls(commands.map((command) => ({ command })), read);
   const nested = select('pnpm --dir tools/widget exec vitest run', 'npm --prefix=./tools/widget/ test', 'pnpm -C tools/plain test');
-  assert.deepEqual(nested, ['(cd tools/widget && npm ci)']);
+  assert.equal(nested.length, 1);
   assert.deepEqual(select('pnpm --dir ../tools/widget test', 'pnpm --dir /tools/widget test', 'pnpm --dir . test'), []);
   assert.equal(installIn(t, files, nested), 'uv sync --frozen\nnpm ci');
+  assert.equal(installIn(t, files, nested.map((command) => command.replace('npm ci', 'exit 1'))), 'uv sync --frozen',
+    'one failed package install warns and never stops the other lanes');
 });
 
 test('an install named in the request replaces the detection in the brief', () => {

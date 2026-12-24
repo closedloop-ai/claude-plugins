@@ -49,6 +49,16 @@ test("a killed web lane keeps each completed case's first error and restores its
     reporter.onTestBegin(suite[0]);
     for (const test of suite.slice(0, 2)) reporter.onTestEnd(test, { status: "passed", retry: 0, errors: [] });
     reporter.onTestBegin(suite[2]);
+    // A serial group reruns whole, so its file is unfinished until the test the failure skipped has run too.
+    const serial = ["pass", "fail", "never"].map((id) => ({ ...suiteTest(id, "e2e/serial.spec.ts"), retries: 1 }));
+    const group = new Reporter();
+    group.onBegin({}, { allTests: () => serial });
+    const attempt = (test, status, retry) => { group.onTestBegin(test); group.onTestEnd(test, { status, retry, errors: [] }); };
+    attempt(serial[0], "passed", 0);
+    attempt(serial[1], "failed", 0);
+    attempt(serial[2], "skipped", 0);
+    attempt(serial[0], "passed", 1);
+    attempt(serial[1], "passed", 1);
     for (const [id, message] of [["opens a shelf", "Shelf count differs" + " ".repeat(6500) + "end"],
         ["sorts a list", "List order differs"]]) {
       reporter.onTestEnd({ id, expectedStatus: "passed", titlePath: () => ["", id] }, {
@@ -86,8 +96,8 @@ test("a killed web lane keeps each completed case's first error and restores its
   assert.deepEqual(failures.lane0.failures.map(({ test }) => test), ["opens a shelf", "sorts a list"]);
   assert.match(failures.lane0.failures[0].error, /^Shelf count differs/);
   assert.equal(failures.lane0.failures[1].error, "List order differs");
-  assert.deepEqual(failures.lane0.files, { finished: [{ file: "e2e/first.spec.ts", passed: 2, failed: 0 }], running: ["e2e/second.spec.ts"] },
-    "the receipt names the finished files and the one that was running");
+  assert.deepEqual(failures.lane0.files, { finished: [{ file: "e2e/first.spec.ts", passed: 2, failed: 0 }], running: ["e2e/second.spec.ts", "e2e/serial.spec.ts"] },
+    "the receipt names the finished files and the ones still running");
 });
 
 test("a stopped lane's report names the Vitest files it finished and a completed lane's does not", async () => {
@@ -137,6 +147,17 @@ test("an inline receipt preserves all five failed test names and their assertion
   const report = { failed: 5, total: 187, partial: false, truncated: false, failures };
   const transcript = outcomeLine(encoded) + "\n" + inlineTestFailureLine({ lane0: report }, encoded);
   assert.deepEqual(parseValidationResult(transcript, request).lanes[0].testFailures, report);
+
+  // A stopped lane lists its finished files too. They give way before any failure's name does.
+  const stopped = { failed: 8, total: null, partial: true, truncated: false,
+    failures: Array.from({ length: 8 }, (_, index) => ({ test: `checks/shelves.spec.ts > the shelf list keeps every row ${index}`,
+      error: `AssertionError: expected the shelf report to name row ${index} and keep its measured output` })),
+    files: { running: ["e2e/last.spec.ts"], finished: Array.from({ length: 200 }, (_, index) => ({ file: `e2e/${createHash("sha256").update(String(index)).digest("hex")}.spec.ts`, passed: 3, failed: 0 })) } };
+  const stoppedLog = outcomeLine(encoded) + "\n" + inlineTestFailureLine({ lane0: stopped }, encoded);
+  const kept = parseValidationResult(stoppedLog, request).lanes[0].testFailures;
+  assert.deepEqual(kept.failures, stopped.failures);
+  assert.deepEqual(kept.files.running, ["e2e/last.spec.ts"]);
+  assert.equal(kept.truncated, true);
 });
 test("oversized unapproved validation refuses before dispatch with the exact split capacity", () => {
   assert.throws(() => validationBrief(subject), /resolves to 11 lanes, and the log holds at most 2; send at most 2 caller lanes per request or authorize a validation-outcomes resultArtifact/);

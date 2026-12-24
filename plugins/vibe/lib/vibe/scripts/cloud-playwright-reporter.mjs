@@ -15,8 +15,8 @@ module.exports = class {
   onBegin(config, suite) {
     for (const test of suite.allTests()) {
       const file = this.name(test);
-      const entry = this.files.get(file) ?? { left: 0, passed: 0, failed: 0, started: false };
-      entry.left++;
+      const entry = this.files.get(file) ?? { total: 0, done: new Map(), started: false };
+      entry.total++;
       this.files.set(file, entry);
     }
   }
@@ -28,10 +28,11 @@ module.exports = class {
   }
   count(test, result) {
     const file = this.name(test), entry = this.files.get(file);
-    if (!entry || (result.status !== test.expectedStatus && result.status !== "skipped" && result.retry < test.retries)) return;
-    if (result.status === test.expectedStatus) { if (result.status !== "skipped") entry.passed++; }
-    else if (result.status !== "skipped") entry.failed++;
-    if (--entry.left === 0) this.emit({ file, passed: entry.passed, failed: entry.failed });
+    if (!entry || (result.status !== test.expectedStatus && result.retry < test.retries)) return;
+    entry.done.set(test.id, result.status === "skipped" ? null : result.status === test.expectedStatus);
+    if (entry.done.size !== entry.total) return;
+    const count = (passed) => [...entry.done.values()].filter((value) => value === passed).length;
+    this.emit({ file, passed: count(true), failed: count(false) });
   }
   onTestEnd(test, result) {
     this.count(test, result);

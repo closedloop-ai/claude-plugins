@@ -376,7 +376,8 @@ export function criticCaptureGaps(file, worktree, head, git) {
   if (!base) return [];
   const { required, paths } = visualQaRequired(binding, changedPaths(git, base, head), comparisonStoryReader(git, base, head));
   return required ? captureProblems(JSON.parse(readEvidence(file).text), path.dirname(file), head, paths,
-    { git, reviewed: true, base, baseGit: git, worktree, recorded: () => new Set(), verified: [] }) : [];
+    // The handoff gate checks a cited ticket criterion later, so only what a capture can still fix is a gap here.
+    { git, reviewed: true, base, baseGit: git, worktree, criteriaOnly: true, recorded: () => ({ has: () => true }), verified: [] }) : [];
 }
 
 /** Render the private session report without local capture paths. */

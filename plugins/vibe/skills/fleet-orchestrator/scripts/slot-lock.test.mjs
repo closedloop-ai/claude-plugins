@@ -159,6 +159,14 @@ test('a same-owner descendant uses its ancestor slot when the second heavy slot 
   assert.equal(different.status, 75, different.stderr);
 });
 
+test('ISS-16226 a capture fence from an earlier release still holds medium lanes back', TIMEOUT, (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'heavy-capture.fence'));
+  writeFileSync(join(root, 'heavy-capture.fence', 'pid'), `${process.pid}\n`);
+  assert.equal(runSync(root, ['--wait-seconds', '0', 'medium', 'tests', 'true']).status, 75);
+});
+
 test('ISS-16226 a capture waiting for a heavy lane lets medium lanes start, then drains them', TIMEOUT, async (t) => {
   const root = lockRoot();
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -174,8 +182,8 @@ test('ISS-16226 a capture waiting for a heavy lane lets medium lanes start, then
     assert.equal(runSync(root, ['--slots', '2', '--wait-seconds', '0', 'medium', 'tests', 'printf', 'medium ran']).stdout, 'medium ran');
     assert.equal(runSync(root, ['--slots', '2', '--wait-seconds', '0', 'heavy', 'other', 'true']).status, 75, 'new heavy lanes wait');
     heavy.child.stdin.end('done\n');
-    const closed = join(root, 'heavy-capture.fence', 'medium');
-    for (let n = 0; n < 100 && !existsSync(closed); n++) await new Promise((resolve) => setTimeout(resolve, 100));
+    const open = join(root, 'heavy-capture.fence', 'medium-open');
+    for (let n = 0; n < 100 && existsSync(open); n++) await new Promise((resolve) => setTimeout(resolve, 100));
     assert.equal(runSync(root, ['--slots', '2', '--wait-seconds', '0', 'medium', 'tests', 'true']).status, 75, 'a steady flow of medium lanes cannot hold the capture back');
     assert.equal(timing.seen.stdout, '');
     running.child.stdin.end('done\n');

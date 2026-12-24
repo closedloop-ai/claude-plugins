@@ -529,7 +529,7 @@ function triggerAnswer(action, sent, result, timeout, singleTurn = false) {
  */
 export function programSelection(worktree, env = process.env) {
   if (env.FLEET_HOME && fleetHomeOf(env.FLEET_HOME) !== path.resolve(env.FLEET_HOME)) return env.FLEET_HOME;
-  const registered = worktree ? worktreePrograms(worktree, env) : [];
+  const registered = worktree ? worktreePrograms(worktree, env, { active: true }) : [];
   return registered.length === 1 ? registered[0] : env.FLEET_HOME;
 }
 

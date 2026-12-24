@@ -199,6 +199,7 @@ for (const [name, writesPid] of [['is still being taken by another start', true]
     const child = spawn('zsh', [WATCH, dir, '600'], { stdio: 'ignore', detached: true });
     const exited = new Promise((resolve) => child.on('exit', resolve));
     t.after(() => {
+      if (!(child.pid > 1)) return;
       try {
         process.kill(-child.pid, 'SIGKILL');
       } catch {
@@ -227,6 +228,7 @@ test('several starts that find the same dead lock leave exactly one watcher', { 
   const starts = Array.from({ length: 6 }, () => spawn('zsh', [WATCH, dir, '600'], { stdio: 'ignore', detached: true }));
   t.after(() => {
     for (const start of starts) {
+      if (!(start.pid > 1)) continue;
       try {
         process.kill(-start.pid, 'SIGKILL');
       } catch {

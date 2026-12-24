@@ -383,7 +383,6 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     const graphWarning = setupProblem || (aliases.length && !observed.toolCalls.some(name => aliases.includes(name)))
       ? reviewGraphAdvisory({ role: input.role, worktree, problem: setupProblem ?? undefined }) : null;
     let findings;
-    let reviewWarnings = [];
     if (critic) {
       const completion = { sessionId: threadId, turnId: finished.turnId, status: "completed" };
       const result = nativeReviewResult(finalBodyLines(readFileSync(deliverable, "utf8"), helper, completion), helper, completion);
@@ -395,7 +394,6 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
         if (problems.length) throw new Error("Critic findings need actionable evidence: " + problems.join("; "));
       }
       findings = managedFindingsRecord({ ...result, head: helper.source.head });
-      reviewWarnings = result.reviewWarnings ?? [];
     }
     // A critic's findings file exists before finalization, so the final report fingerprints it (and the turn that
     // the App Server confirmed completed in this checkout) for the accepted critic record the visual QA gate reads.
@@ -408,7 +406,8 @@ export async function runManagedReviewer(input, openClient = managedReviewClient
     }
     helperAction(orchDir, "final", input.helper, "--deliverable", deliverable, "--session-id", threadId,
       "--turn-id", finished.turnId, "--out", report, ...(critic ? ["--findings", visualQa, "--completion-event", completionEvent] : []));
-    for (const warning of reviewWarnings) warnReview(`${input.role}: ${warning}`);
+    // Finalization runs in its own process, so its warnings (capture gaps included) come from the report it wrote.
+    for (const warning of JSON.parse(readFileSync(report, "utf8")).reviewWarnings ?? []) warnReview(warning);
     // The accept step names this report: `helpers.mjs <orchDir> accepted <name> --report <report>`.
     const advisories = graphWarning ? { advisories: [graphWarning] } : {};
     if (critic) return { threadId, visualQa, report, ...advisories };

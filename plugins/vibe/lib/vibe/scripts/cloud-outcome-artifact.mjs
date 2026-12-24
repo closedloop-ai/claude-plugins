@@ -409,14 +409,19 @@ export function boundedPlaywrightReports(value) {
   return reports;
 }
 
+const withoutFinishedFiles = (reports) => Object.fromEntries(Object.entries(reports ?? {}).map(([key, lane]) => [key,
+  lane?.files?.finished?.length ? { ...lane, truncated: true, files: { ...lane.files, finished: [] } } : lane]));
+
 /** Bind a bounded supplementary log line to the exact inline machine record. */
 export function inlineTestFailureLine(reports, encoded, budget = 900) {
   const prefix = `${TEST_FAILURES_LABEL} ${createHash("sha256").update(encoded).digest("hex")} `;
-  const full = boundedTestFailures(reports);
-  if (!Object.keys(full).length) return "";
+  if (!Object.keys(boundedTestFailures(reports)).length) return "";
   // Compress the redacted report before dropping fields. Test paths and assertion prefixes often repeat.
-  const compressed = "z." + deflateRawSync(JSON.stringify(full)).toString("base64url");
-  if (Buffer.byteLength(prefix + compressed) <= budget) return prefix + compressed;
+  // Finished files go first: they are never worth a failure's name.
+  for (const report of [reports, withoutFinishedFiles(reports)]) {
+    const compressed = "z." + deflateRawSync(JSON.stringify(boundedTestFailures(report))).toString("base64url");
+    if (Buffer.byteLength(prefix + compressed) <= budget) return prefix + compressed;
+  }
   const compact = boundedTestFailures(reports, Math.floor((budget - prefix.length) * 3 / 4));
   return Object.keys(compact).length ? prefix + Buffer.from(JSON.stringify(compact)).toString("base64url") : "";
 }

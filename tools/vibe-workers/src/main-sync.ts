@@ -239,11 +239,12 @@ const failedCloudRunSchema = z.object({ sessionId: z.string().nullish(), advisor
   lanes: z.array(z.object({ passed: z.boolean().optional(), firstError: z.string().optional(), notRun: z.string().optional(),
     stderrTail: z.string().optional(), stdoutTail: z.string().optional() })).default([]) });
 
-/** The run and the cloud's own failure from a validate result that did not pass; a run that printed none explained itself on stderr. */
-function cloudFailureSummary(stdout: string): string {
+/** The run and the cloud's own failure from a validate result that did not pass; a run that printed none was stopped, or explained itself on stderr. */
+function cloudFailureSummary(stdout: string, stopped?: Error): string {
+  const unread = stopped ? `: ${stopped.message}` : "; its own error is printed above";
   let parsed;
-  try { parsed = failedCloudRunSchema.safeParse(capturedJson(stdout)); } catch { return "; its own error is printed above"; }
-  if (!parsed.success) return "; its own error is printed above";
+  try { parsed = failedCloudRunSchema.safeParse(capturedJson(stdout)); } catch { return unread; }
+  if (!parsed.success) return unread;
   const { sessionId, advisory, firstError, lanes } = parsed.data;
   const lane = lanes.find(({ passed }) => passed !== true);
   const cause = lane?.firstError ?? lane?.notRun ?? firstError ?? advisory;
@@ -283,7 +284,7 @@ export function runCloudMainSync(raw: unknown, cloudOptions: unknown, execute = 
       cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 105 * 60_000, maxBuffer: REMOTE_REPORT_MAX_BYTES,
     });
     if (execution.error || execution.status !== 0) {
-      throw new MainSyncError(`Claude validation did not return a completed main-sync report${cloudFailureSummary(String(execution.stdout ?? ""))}`, "NEEDS_CHANGE");
+      throw new MainSyncError(`Claude validation did not return a completed main-sync report${cloudFailureSummary(String(execution.stdout ?? ""), execution.error)}`, "NEEDS_CHANGE");
     }
     const exported = z.object({ provider: z.literal("claude"), commit: z.literal(witness.headSha), sessionId: z.string().min(1),
       passed: z.literal(true), lanes: z.array(z.object({ name: z.literal("main-sync"), ranOn: z.literal("claude-cloud"),

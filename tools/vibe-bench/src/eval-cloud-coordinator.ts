@@ -115,7 +115,10 @@ export async function withCloudNightlyLock<T>(outputDir: string, run: () => Prom
   mkdirSync(outputDir, { recursive: true });
   let release: () => void;
   try { release = await acquireLedgerLock(outputDir, { file: ".eval-cloud-run.lock", waitMs }); }
-  catch (error) { throw new Error("eval-cloud-run-already-running", { cause: error }); }
+  catch (error) {
+    if (!/lock remained active/.test(String(error))) throw error;
+    throw new Error("eval-cloud-run-already-running", { cause: error });
+  }
   try { return await run(); } finally { release(); }
 }
 

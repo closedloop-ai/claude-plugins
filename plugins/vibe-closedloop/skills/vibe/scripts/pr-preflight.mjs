@@ -146,17 +146,17 @@ export function pullRequestChangeFacts(worktree, target, head) {
   const runs = path.join(gitDir, "vibe-pr-evidence.json");
   const evidence = saved ? evidenceObject(readEvidence(saved.path, saved))
     : existsSync(runs) ? JSON.parse(readFileSync(runs, "utf8")) : {};
-  return { ...publishedChangeEvidence(worktree, base, head, changed, evidence), proofWarnings: proofWarnings(worktree, base, head) };
+  return { ...publishedChangeEvidence(worktree, base, head, changed, evidence), proofWarnings: proofWarnings(worktree, base, head, evidence) };
 }
 
 /** Changed tests with no red proof, and parser merge rules with untested input cases. Reported only; nothing is refused. */
-function proofWarnings(worktree, base, head) {
+function proofWarnings(worktree, base, head, runs) {
   const report = (name, read) => {
     try { return read(); } catch (error) { return [`${name} could not be checked: ${String(error.message).split("\n")[0]}`]; }
   };
   return [
     ...report("Red proofs", () => {
-      const problems = unprovenTests(worktree, { base, head });
+      const problems = unprovenTests(worktree, { base, head, runs });
       return problems.length ? [`${problems.length} new or changed tests have no current red proof: ${problems.slice(0, 5).join("; ")}${problems.length > 5 ? "; and others" : ""}`] : [];
     }),
     ...report("Parser input cases", () => parserMergeCaseGaps(

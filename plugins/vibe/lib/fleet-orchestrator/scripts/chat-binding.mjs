@@ -199,8 +199,8 @@ export function boundWriterProgram(worktree, chat, env = process.env, { requireB
   return matches.size === 1 ? matches.values().next().value : null;
 }
 
-/** Every fleet program whose board registers the checkout. */
-export function worktreePrograms(worktree, env = process.env) {
+/** Every fleet program whose board registers the checkout, or only those where that writer is not retired. */
+export function worktreePrograms(worktree, env = process.env, { active = false } = {}) {
   let top;
   try {
     top = realpathSync(execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: worktree, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
@@ -209,6 +209,7 @@ export function worktreePrograms(worktree, env = process.env) {
   }
   const programs = new Set();
   for (const { program, writer } of fleetWriterRegistrations(env)) {
+    if (active && writer.retiredAt) continue;
     try {
       if (realpathSync(writer.worktree) === top) programs.add(program);
     } catch { /* A missing or remote-only path does not own this checkout. */ }

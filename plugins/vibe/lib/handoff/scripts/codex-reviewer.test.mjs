@@ -913,6 +913,24 @@ test("a managed critic finalizes a head-bound record with uncaptured reasons", a
   assert.equal(JSON.parse(readFileSync(report)).findings.path, realpathSync(visualQa));
 });
 
+test("ISS-16244 a managed critic prints the capture gaps its finalization found", async t => {
+  const { input, client, readHelper } = criticFixture(t);
+  const git = (...args) => execFileSync("git", ["-C", input.worktree, "-c", "user.name=Fixture", "-c", "user.email=test@example.org", ...args]);
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  mkdirSync(path.join(input.worktree, "apps/app"), { recursive: true });
+  writeFileSync(path.join(input.worktree, "apps/app/header.tsx"), "export const Header = () => null;\n");
+  git("add", "apps");
+  git("commit", "-qm", "header");
+  writeFileSync(path.join(input.worktree, ".git", "vibe-session.json"), JSON.stringify({ branch: "review", flagKeys: { surfaces: [] }, provider: { state: "bound",
+    name: "vibe-closedloop-provider", capabilities: ["recipes"], root: fileURLToPath(new URL("../../../../vibe-closedloop-provider", import.meta.url)) } }));
+  const warnings = [];
+  t.mock.method(console, "warn", message => warnings.push(message));
+  await runManagedReviewer(input, async () => client);
+  assert.ok(readHelper().finalizedAt, "a gap never stops the critic");
+  assert.equal(warnings.filter(message => /visual-qa-critic: visual QA needs captured rounds[^]*capture it before accepting this report/.test(message)).length, 1, warnings.join("\n"));
+});
+
 test("AC-10 W-09: a managed critic's findings are fingerprinted at finalization, pass the gate once accepted, and are refused when changed", async t => {
   const helpersCli = fileURLToPath(new URL("../../fleet-orchestrator/scripts/helpers.mjs", import.meta.url));
   const accept = (input, report) => spawnSync(process.execPath, [helpersCli, input.orchDir, "accepted", input.helper, "--report", report], { encoding: "utf8" });

@@ -118,6 +118,8 @@ describe("ISS-15803 cloud main-sync import", () => {
         firstError: "main-sync check failed with exit 1: pnpm vibe storybook-diff", stderrTail: "story one\n2 stories differ" }] })))
         .toThrow(/\(session cse_fixture\): main-sync check failed with exit 1: pnpm vibe storybook-diff\nLast output:\nstory one\n2 stories differ$/);
       expect(run("")).toThrow(/report; its own error is printed above$/);
+      const stopped = (() => ({ status: null, stdout: "", error: new Error("spawnSync node ETIMEDOUT") })) as unknown as typeof spawnSync;
+      expect(() => runCloudMainSync({ context: turn.context }, opts, stopped)).toThrow(/report: spawnSync node ETIMEDOUT$/);
     } finally { turn.finish(); }
   });
 });

@@ -161,6 +161,9 @@ test("ISS-16244 a leading ~ or $HOME in cd resolves to the home folder the shell
   }
   assert.deepEqual([...new Set(views)], ["acme/plugins#413"], "only the named checkout's repository was asked");
   assert.match(problem("cd ~other/claude-plugins && gh pr merge 413") ?? "", /cannot tell which repository/, "another account's home is not known");
+  for (const operand of ['"~/claude-plugins"', "'~/claude-plugins'", "\\~/claude-plugins", "'$HOME/claude-plugins'"]) {
+    assert.match(problem(`cd ${operand}; gh pr merge 413`) ?? "", /cannot tell which repository/, `${operand} is not the home folder`);
+  }
 });
 
 test("parsed merge uses the actual PR target and inline author option", (t) => {

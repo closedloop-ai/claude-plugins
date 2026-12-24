@@ -79,7 +79,9 @@ assertions in repaired tests and new exports another file already owns. Report
 each finding it lists, confirmed by reading the line. The findings file adds
 findings and replaces none of the numbered checks below: run every one of them
 whether or not the script ran, and treat a check the file does not name as not
-checked, even with an empty `findings` list or when `checks_skipped` omits it.
+checked; an empty `findings` list proves nothing about a check that did not run,
+and `checks_skipped` only names the ones it knows it skipped. Without the
+script, run the checks below unchanged.
 
 ## Check, for added or changed lines only
 

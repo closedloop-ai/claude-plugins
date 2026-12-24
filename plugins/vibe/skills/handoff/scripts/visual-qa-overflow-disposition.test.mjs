@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test, { after } from "node:test";
-import { visualQaFindingsProblems } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
+import { criticCaptureGaps, visualQaFindingsProblems } from "../../../lib/vibe/scripts/required-visual-qa.mjs";
 import { localPlanPaths } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { bindProviderInProcess, makeHome } from "../../vibe/scripts/test-fixtures.mjs";
 import { FILE, overflowEntry as entry, overflowRound as round, recordBaseline, writeCapturePngs } from "./visual-qa-overflow-test-fixture.mjs";
@@ -82,6 +82,22 @@ test("ISS-14883 AC-7 AC-8 a missing or unverifiable overflow citation stays bloc
   }
   const blankFarEnd = entry("head-far.png", 1200, { disposition: "intended: DT-BOARD-2", farEndCoverage: { height: 550, bands: 8, filled: [0] } });
   assert.match(check(fixture, blankFarEnd, { worktree: fixture.repo }), /blank far-end viewport/, "a disposition never clears a blank far end");
+});
+
+test("ISS-16244 a critic is told only the gaps a capture can still fix, never a citation the handoff gate checks later", (t) => {
+  const fixture = session(t);
+  fixture.git("update-ref", "refs/remotes/origin/main", fixture.base);
+  fixture.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  const table = localPlanPaths(fixture.repo).decisionTable;
+  mkdirSync(path.dirname(table), { recursive: true });
+  writeFileSync(table, "# Table\n\n| Row ID | Outcome |\n| --- | --- |\n| DT-BOARD-2 | the board rail scrolls by design |\n");
+  const gaps = (disposition) => {
+    check(fixture, entry("head-far.png", 1200, { disposition }));
+    return criticCaptureGaps(path.join(fixture.qa, "findings.json"), fixture.repo, fixture.head, fixture.git).join("\n");
+  };
+  assert.equal(gaps("intended: AC-7"), "", "the gate checks the ticket's criterion");
+  assert.match(gaps("intended: DT-BOARD-9"), /unintended overflow.*DT-BOARD-9/, "a row the table does not hold is still named");
+  assert.match(gaps(undefined), /unintended overflow/);
 });
 
 test("ISS-14883 AC-7 AC-8 a pre-existing round on an older main commit verifies only when it shows the same entry, since the main baseline is never retaken", (t) => {

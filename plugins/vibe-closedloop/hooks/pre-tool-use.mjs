@@ -41,6 +41,16 @@ export const PRE_TOOL_USE_ROUTES = Object.freeze({
   Skill: Object.freeze([{ name: "skill-start", run: observeSkillStart }]),
 });
 
+/** The literal value of one option, written `--name value`, `--name=value`, `-n value` or `-nvalue`. */
+function literalOption(words, valueAt, long, short) {
+  for (const [index, word] of words.entries()) {
+    if (word === long || word === short) return valueAt(index + 1);
+    if (word.startsWith(`${long}=`)) return valueAt(index, word.slice(long.length + 1));
+    if (word.startsWith(short) && !word.startsWith("--")) return valueAt(index, word.slice(short.length));
+  }
+  return null;
+}
+
 /** Raw Git push and `gh pr create` paths receive the same read-only expectation report as the owned publisher. */
 export function pushExpectationAdvice(event, advise = advisePushExpectations) {
   const command = event?.tool_input?.command;
@@ -49,7 +59,8 @@ export function pushExpectationAdvice(event, advise = advisePushExpectations) {
   for (const { cwd, words, remote, valueAt } of commandCalls(command, eventCwd(event), { trackArguments: true })) {
     if (remote || !cwd || !words) continue;
     if (ghPrAt(words, "create") >= 0) {
-      try { messages.push(...advise(cwd, { head: "HEAD" })); }
+      const base = literalOption(words, valueAt, "--base", "-B");
+      try { messages.push(...advise(cwd, { head: "HEAD", ...(base ? { base: `origin/${base}` } : {}) })); }
       catch { messages.push("Test-expectation advice unavailable for this pull request"); }
       continue;
     }

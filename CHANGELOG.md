@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.241
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.241 has 22 fewer instruction words than v1.1.240. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.241 has 2 fewer instruction words than v1.1.240. The count excludes the generated edition.
 
 #### Added
 
@@ -14,7 +14,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.241 has 22 
 - Finalizing a visual critic warns about each capture the merge guard would refuse, and opening a pull request reports changed test expectations with no named source, so neither is first heard at the merge.
 - A proof for a test whose title is filled in per row carries the name filter that selects its rows, and binds to a failing row of that test, never to another test.
 - `vibe-sessions.mjs touch --remove-member-ticket <slug>` drops one named member ticket. Other updates never drop one.
-- Before a cloud validation starts, a notice says when its lanes will not fit the run's time and how many shards would.
+- When a cloud routine limit is set, a notice before a pre-PR batch says when that limit keeps its lanes from fitting the run's time and how many shards would.
 
 #### Changed
 
@@ -31,7 +31,8 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.241 has 22 
 - The cloud environment and the run record are found when the fleet home names a program folder. A missing environment names the files that were read.
 - Cloud lanes install the packages they select and can fetch from the repository's origin. A stopped lane reports the files it finished and the one it was running, and changed packages are type-checked and built.
 - A main-sync capture includes canonical output created while it runs, never waits for the Git index lock, and stays valid after a recorded writer takeover. A proof checkout removes output that a check created and the capture did not hold.
-- A named remote proof checkout is always used, where main sync could validate locally without saying so. Listing its inputs skips installed packages and caches.
+- A named remote proof checkout is used, or main sync stops and names the option it could not resolve, where it could validate locally without saying so. Listing its inputs skips installed packages and caches.
+- A connector added after a refused cloud launch is found an hour later. One that stays missing is then looked for once a day, so repeated launches stop adding routines.
 - The evidence comment shows a lane that has neither a pass nor a ruling, where it failed to post at all.
 - An older pinned remote runner gets a lane and its setup lane as one run, so it no longer reports itself busy.
 - The merge guard reads the same recorded visual QA exception as the board, resolves a leading `~` or `$HOME` in `cd`, and names the checkout it read.

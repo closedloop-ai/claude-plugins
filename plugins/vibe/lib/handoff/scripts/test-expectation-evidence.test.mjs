@@ -204,7 +204,11 @@ test("only cited human behavior claims and the existing nonbinding push report p
   assert.deepEqual(redirected, { context: '{"head":"HEAD","branch":"writer"}' });
   const opened = pushExpectationAdvice({ cwd: "/repo", tool_input: { command: "cd /repo/child && gh pr create --base main --title T --body-file b.md" } },
     (worktree, ref) => [`${worktree} ${JSON.stringify(ref)}`]);
-  assert.deepEqual(opened, { context: '/repo/child {"head":"HEAD"}' }, "ISS-16244 opening a pull request directly gets the same report");
+  assert.deepEqual(opened, { context: '/repo/child {"head":"HEAD","base":"origin/main"}' }, "ISS-16244 opening a pull request directly gets the same report");
+  for (const [flags, base] of [["--base=stack/one", "stack/one"], ["-B stack/one", "stack/one"], ["-Bstack/one", "stack/one"], ["--base $NAMED", undefined], ["", undefined]]) {
+    const report = pushExpectationAdvice({ cwd: "/repo", tool_input: { command: `gh pr create ${flags} --title T` } }, (_worktree, ref) => [JSON.stringify(ref)]);
+    assert.deepEqual(JSON.parse(report.context), { head: "HEAD", ...(base ? { base: `origin/${base}` } : {}) }, flags || "no base");
+  }
 });
 
 test("the stop-hook provenance check records an advisory even when no question is pending", () => {

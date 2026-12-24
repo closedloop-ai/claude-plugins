@@ -247,4 +247,11 @@ test("ISS-14742 a title filled in per row carries its runner filter and binds to
   assert.match(run(rows("passed", "passed"), rows("passed", "passed")).join("\n"), /named Vitest case passed/);
   assert.deepEqual(run(dagger(failed("route > loading > hides the draft row", false))), []);
   assert.match(run(dagger(failed("route > loading > shows the draft row", false))).join("\n"), /does not prove the named Vitest assertion/);
+  const beside = [...titled.slice(0, 5), '    test("hides the sent row", () => { expect(sent).toBe(1); });', ...titled.slice(5)];
+  const reportOf = (source, output, restored) => framedProof(wrappedFile, source, 4, () => output, raw => ({ output: raw, restored })).join("\n");
+  assert.match(reportOf(beside, rows("passed", "failed"), rows("passed", "passed")), /the named Vitest case passed/, "the failing row is a sibling's own title");
+  assert.match(reportOf(beside, dagger(failed("route > loading > hides the sent row", false))), /does not prove the named Vitest assertion/);
+  assert.equal(reportOf(beside, rows("failed", "passed"), rows("passed", "passed")), "", "its own row still proves it");
+  const untitled = titled.map(line => line.replace('"hides the %s row"', '"%s"'));
+  assert.match(reportOf(untitled, dagger(failed("route > loading > hides the sent row", false))), /does not prove the named Vitest assertion/, "a suite name alone never names the case");
 });

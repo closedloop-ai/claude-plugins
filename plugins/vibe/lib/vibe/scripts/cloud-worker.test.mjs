@@ -46,7 +46,7 @@ test("an unbound chat's validation is recorded for the program whose board regis
   makeCheckout({ ...fixture, checkout: worktree });
   const fleet = path.join(realpathSync(fixture.root), 'fleet');
   const program = (slug) => path.join(fleet, 'programs', slug);
-  for (const [slug, writers] of [['mine', { one: { worktree } }], ['other', { two: { worktree: fixture.root } }]]) {
+  for (const [slug, writers] of [['mine', { one: { worktree } }], ['other', { two: { worktree: fixture.root } }], ['past', { three: { worktree, retiredAt: '2026-12-01T00:00:00Z' } }]]) {
     mkdirSync(program(slug), { recursive: true });
     writeFileSync(path.join(program(slug), 'board.json'), JSON.stringify({ writers }));
   }
@@ -2202,7 +2202,7 @@ test('G3: recorded connector details that lack the requested connector are refre
   await startClaude(dispatchRequest(), 'brief', { remote: service.remote, home: other });
   attached = [];
   created = 0;
-  await assert.rejects(startClaude(allowListed, 'brief', { remote: account, home: other }), /^Error: approved connector closedloop was not attached to the account; run refused$/);
+  await assert.rejects(startClaude(allowListed, 'brief', { remote: account, home: other }), /^Error: approved connector closedloop was not attached to the account; run refused\. Connect it in Claude's connector settings, then launch again after .+, when vibe looks for it again$/);
   assert.equal(created, 1, 'a fresh create that still lacks the connector makes the refusal true');
   calls.length = 0;
   await assert.rejects(startClaude(allowListed, 'brief', { remote: account, home: other }), /approved connector closedloop was not attached to the account; run refused/);

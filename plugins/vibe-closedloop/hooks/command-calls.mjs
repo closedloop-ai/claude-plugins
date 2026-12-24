@@ -135,7 +135,7 @@ export function segmentCalls(input, initialCwd, { environment = process.env, exp
         state.unresolvedTarget = 'conditional or loop cwd';
         continue;
       }
-      const destination = words.length === 2 ? resolveDirectory(words[1], state.variables, base, environment.HOME) : null;
+      const destination = words.length === 2 ? resolveDirectory(words[1], state.variables, base, environment.HOME, argumentInfo?.[1]) : null;
       if (!destination) { state.uncertainCwd = true; state.unresolvedTarget = words[1] ?? words[0]; }
       else {
         if (words[0] === "pushd") state.directoryStack.push(state.cwd);
@@ -410,15 +410,16 @@ function decodeLiteralEscape(value, index) {
 }
 
 
-/** Expand the home folder a shell would put at the start of a cd or chdir operand. */
-function expandHome(raw, variables, home) {
+/** Expand the home folder a shell would put at the start of a cd operand. Quotes stop `~` and single quotes stop `$HOME`, so the quoting must be known. */
+function expandHome(raw, variables, home, info) {
   const set = Object.hasOwn(variables, "HOME") ? variables.HOME : home;
-  return typeof raw === "string" && typeof set === "string" && path.isAbsolute(set)
-    ? raw.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, () => set) : raw;
+  if (typeof raw !== "string" || typeof set !== "string" || !path.isAbsolute(set)) return raw;
+  if (info?.bare.startsWith("~")) return raw.replace(/^~(?=\/|$)/, () => set);
+  return info?.expandable && !info.literalExpansion ? raw.replace(/^(?:\$HOME|\$\{HOME\})(?=\/|$)/, () => set) : raw;
 }
 
-function resolveDirectory(word, variables, environment, home) {
-  const raw = expandHome(word, variables, home);
+function resolveDirectory(word, variables, environment, home, info) {
+  const raw = expandHome(word, variables, home, info);
   const variable = VARIABLE_WORD.exec(raw ?? "");
   const value = variable ? variableValue(variable[1] ?? variable[2], variables, environment) : raw;
   return typeof value === "string" && value && !/[$`*?]/.test(value) && !value.startsWith("~") ? value : null;

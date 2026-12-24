@@ -87,11 +87,11 @@ test("publish hands main-sync-push the exact stdin bytes: key order, whitespace 
 
 test("ISS-16226 AC-4 a push to an open pull request reports proof gaps and still succeeds", (t) => {
   const { context } = realContext(t);
-  const push = (pullRequest) => {
+  const push = (pullRequest, checked = { status: 1, stdout: "{}", stderr: 'VIBE_POLICY_ADVISORY {"code":"PR_PROOF_GAPS"}\n' }) => {
     const lines = [];
     t.mock.method(process.stderr, "write", (line) => { lines.push(String(line)); return true; });
     const session = { baseCommit: "b".repeat(40), pullRequest };
-    const rec = recorder([["pr-preflight.mjs", { status: 1, stdout: "{}", stderr: 'VIBE_POLICY_ADVISORY {"code":"PR_PROOF_GAPS"}\n' }],
+    const rec = recorder([["pr-preflight.mjs", checked],
       ["symbolic-ref", ok("refs/remotes/origin/main\n")], ["vibe-sessions.mjs show", ok({ ok: true, session })], ...routesFor()]);
     const result = createEnvCtl({ ...BOUND, run: rec.run }).publish({ worktree: "/wt", stdin: envelope(context) });
     t.mock.restoreAll();
@@ -100,6 +100,8 @@ test("ISS-16226 AC-4 a push to an open pull request reports proof gaps and still
   };
   assert.match(push({ repo: "example/app", number: 7 }), /PR_PROOF_GAPS/);
   assert.doesNotMatch(push(null), /PR_PROOF_GAPS/);
+  const crashed = push({ repo: "example/app", number: 7 }, { status: 2, stdout: "", stderr: "error: bad revision\n" });
+  assert.match(crashed, /PR_PROOF_GAPS[\s\S]*could not be checked: error: bad revision/, "a check that did not run is never silent");
 });
 
 test("request hands dispatch-inputs the same exact bytes", async (t) => {

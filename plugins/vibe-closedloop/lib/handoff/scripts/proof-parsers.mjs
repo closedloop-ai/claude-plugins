@@ -281,10 +281,17 @@ export function caseFilter(name) {
   return template?.literal ? template.body : null;
 }
 
-/** Whether a runner reported exactly this full name, with each placeholder filled in by its row. */
-export function reportedAs(name, reported) {
-  const filter = caseFilter(name);
-  return reported === name || (filter !== null && new RegExp(`^${filter}$`).test(reported));
+/**
+ * Whether a runner reported exactly this full name, with each placeholder filled in by its row. The case's own `title`,
+ * the end of `name`, needs text of its own, and a name that one of its `siblings` reports is that sibling's row.
+ */
+export function reportedAs(name, reported, { title = name, siblings = [] } = {}) {
+  if (reported === name) return true;
+  const fills = (full) => new RegExp(`^${titleTemplate(full)?.body ?? "(?!)"}$`).test(reported);
+  const bare = (text) => titleTemplate(text)?.literal === false;
+  if (bare(title) || !fills(name)) return false;
+  const suite = name.slice(0, name.length - title.length);
+  return !siblings.some((other) => other !== title && !bare(other) && (reported === suite + other || fills(suite + other)));
 }
 
 /** The index of the `}` that closes the `${` the text starts with, or -1. */

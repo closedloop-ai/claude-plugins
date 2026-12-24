@@ -330,7 +330,8 @@ heavy_wait_busy() {
 }
 
 # A published capture fence drains the heavy slots, then the medium ones, before admitting a capture. Medium lanes
-# keep starting while a heavy lane or the e2e stack still holds the capture back, and stop once $exclusive_dir/medium exists.
+# keep starting while a heavy lane or the e2e stack still holds the capture back: $exclusive_dir/medium-open says so. A fence
+# without it, such as one an earlier release published, holds medium lanes back too.
 # Ordinary lanes check again after taking their slot so concurrent arrivals cannot cross the fence.
 # The shell creates a pid file empty and then writes it, so only a recorded pid can prove its holder dead.
 prune_dead_holder() {
@@ -352,7 +353,7 @@ clear_waiter() {
 fenced() {
   case "$name" in
     heavy) [ -d "$exclusive_dir" ] ;;
-    medium) [ -e "$exclusive_dir/medium" ] ;;
+    medium) [ -d "$exclusive_dir" ] && [ ! -e "$exclusive_dir/medium-open" ] ;;
     *) return 1 ;;
   esac
 }
@@ -366,15 +367,16 @@ acquire() {
       if [ -z "$exclusive_held" ]; then
         mkdir "$exclusive_dir" 2>/dev/null || return 1
         exclusive_held=1
+        : >"$exclusive_dir/medium-open"
         printf '%s\n' "$$" >"$exclusive_dir/pid"
       fi
       for candidate in "$lock_root"/heavy-[0-9]*.lock; do
         prune_dead_holder "$candidate"
         [ ! -d "$candidate" ] || return 1
       done
-      if [ ! -e "$exclusive_dir/medium" ]; then
+      if [ -e "$exclusive_dir/medium-open" ]; then
         heavy_wait_busy --stack && return 1
-        : >"$exclusive_dir/medium"
+        rm -f "$exclusive_dir/medium-open"
       fi
       for candidate in "$lock_root"/medium-[0-9]*.lock; do
         prune_dead_holder "$candidate"

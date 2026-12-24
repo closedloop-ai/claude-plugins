@@ -371,7 +371,7 @@ function laneToolsCheck(measured, setup, env) {
     const what = failed.length ? `The last capability run on this account and environment measured ${names(failed)} missing.`
       : `Missing current account/environment measurements for ${setup.checks.join(", ")}.`;
     return { check: "lane-tools", ok: false, code: "CLOUD_SETUP_UNVERIFIED",
-      detail: `${what} At https://claude.ai/code open the environment selector, select the cloud environment's settings (or New environment), paste the setup script below (from ${setup.file}) into Setup script and save. Set CLOUD_CLAUDE_ENV=<that environment ID> in ${path.join(fleetHomeOf(defaultHome(env)), "config.env")}. Re-pin with cloud-worker.mjs pin, run the cloud-capabilities lane on a pushed tooling head, then run check.`,
+      detail: `${what} At https://claude.ai/code open the environment selector, select the cloud environment's settings (or New environment), paste the setup script below (from ${setup.file}) into Setup script and save. Set CLOUD_CLAUDE_ENV=<that environment ID> in ${fleetSetting(CLAUDE_ENV_CONFIG_KEY, env).file ?? path.join(fleetHomeOf(defaultHome(env)), "config.env")}. Re-pin with cloud-worker.mjs pin, run the cloud-capabilities lane on a pushed tooling head, then run check.`,
       setupScript: setup.text };
   }
   const unmeasured = setup.checks.filter((key) => measured.checks[key] !== true);

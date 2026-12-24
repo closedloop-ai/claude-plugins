@@ -2872,7 +2872,9 @@ test("ISS-16221 one coordinator dispatches per results checkout and a failed run
     await withCloudNightlyLock(root, async () => { dispatched.push("third"); }, 300);
     assert.deepEqual(dispatched, ["first", "third"]);
     assert.deepEqual(readdirSync(root), []);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+    chmodSync(root, 0o500);
+    await assert.rejects(withCloudNightlyLock(root, async () => {}, 300), /EACCES/, "only a held lock reads as a running coordinator");
+  } finally { chmodSync(root, 0o700); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("cloud half preserves an incomplete result and refuses to run over it", async () => {

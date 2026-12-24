@@ -75,6 +75,8 @@ test("a FLEET_HOME that names a program folder uses its own setting first, then 
   writeFileSync(path.join(program, 'config.env'), `CLOUD_CLAUDE_ENV=${VAR_ENV}\nCLOUD_CLAUDE_ROUTINE_POOL_SIZE=5\n`);
   assert.equal(resolveClaudeEnvironment({}, { env }).id, VAR_ENV);
   assert.equal(resolveClaudeRoutinePoolSize({ env }), 5);
+  const advice = checkCloudSetup({}, { remote: fakeRemote().remote, env }).checks.find((row) => row.check === 'lane-tools').detail;
+  assert.ok(advice.includes(` in ${path.join(program, 'config.env')}.`), `the advice names the file that sets it: ${advice}`);
 });
 
 test('a missing environment names each file read and only the fixes the caller accepts', (t) => {

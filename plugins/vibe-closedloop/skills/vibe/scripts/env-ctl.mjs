@@ -392,7 +392,8 @@ export function createEnvCtl({
     // A push to an open pull request reports the same test and proof gaps as opening it. It never undoes the push.
     if (session.pullRequest && !sync.alreadyPublished) {
       try {
-        reportAdvisories(node("pr-preflight.mjs", ["--check-change-evidence", "--worktree", worktree, "--base", `refs/remotes/origin/${defaultBranch(worktree)}`]));
+        const checked = node("pr-preflight.mjs", ["--check-change-evidence", "--worktree", worktree, "--base", `refs/remotes/origin/${defaultBranch(worktree)}`]);
+        if (!reportAdvisories(checked) && ![0, 1].includes(checked.status)) throw new Error(tailLines(checked.stderr, 2) || `exit ${checked.status}`);
       } catch (error) { advise(worktree, "PR_PROOF_GAPS", `The pushed change could not be checked: ${error.message}`, "run pr-preflight.mjs --check-change-evidence"); }
     }
     return { status: Status.Done, pushed: sync.pushed ?? null, alreadyPublished: sync.alreadyPublished ?? false, ...(sync.sha ? { sha: sync.sha } : {}) };

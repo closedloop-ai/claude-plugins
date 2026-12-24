@@ -115,13 +115,24 @@ test("ISS-16226 AC-69 a connector added after a refusal works once the recorded 
   const allowlist = ["tracker"];
   for (const options of [{ allowlist }, { allowlist, pool: undefined }]) {
     const f = await fixture(t, Infinity);
-    for (const key of ["absent-1", "absent-2"]) await assert.rejects(f.start(key, options), /run refused\. Connect it .* launch again after \d{4}-/);
+    for (const key of ["absent-1", "absent-2"]) await assert.rejects(f.start(key, options), /run refused\. Connect it .* launch again after \w+ \d+, \d{4}, .*, when vibe looks for it again$/);
     const before = f.remoteRoutines.size;
     f.connectors.push({ name: "tracker", connector_uuid: "c", url: "https://connector.invalid" });
     age(f);
     const run = await f.start("connected", options);
     assert.equal(f.remoteRoutines.size, before + 1);
     assert.deepEqual(f.remoteRoutines.get(run.routineId).mcp_connections.map(({ name }) => name), allowlist);
+  }
+  // Each look adds a routine, so a connector that stays absent is looked for once more after an hour, then daily.
+  for (const options of [{ allowlist }, { allowlist, pool: undefined }]) {
+    const f = await fixture(t, Infinity);
+    await assert.rejects(f.start("absent-1", options), /run refused/);
+    age(f);
+    await assert.rejects(f.start("absent-2", options), /run refused/);
+    const looked = f.remoteRoutines.size;
+    age(f);
+    await assert.rejects(f.start("absent-3", options), /run refused\. Connect it .* launch again after \w+ \d+, \d{4}, .*, when vibe looks for it again$/);
+    assert.equal(f.remoteRoutines.size, looked, "a third hourly launch adds no routine");
   }
   // A sized pool cannot replace its routines again and again, so its refusal names the setting to remove.
   const sized = await fixture(t, 2);
@@ -130,7 +141,7 @@ test("ISS-16226 AC-69 a connector added after a refusal works once the recorded 
   age(sized);
   const count = () => routines.readLedger(sized.home).removal.length;
   const retired = count();
-  await assert.rejects(sized.start("absent-2", { allowlist }), /remove CLOUD_CLAUDE_ROUTINE_POOL_SIZE from fleet config/);
+  await assert.rejects(sized.start("absent-2", { allowlist }), /remove CLOUD_CLAUDE_ROUTINE_POOL_SIZE from fleet config, or unset VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE/);
   age(sized);
   await assert.rejects(sized.start("absent-3", { allowlist }), /remove CLOUD_CLAUDE_ROUTINE_POOL_SIZE from fleet config/);
   assert.equal(count(), retired);

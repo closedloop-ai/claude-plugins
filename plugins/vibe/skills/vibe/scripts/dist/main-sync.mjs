@@ -19678,14 +19678,15 @@ var failedCloudRunSchema = external_exports.object({
     stdoutTail: external_exports.string().optional()
   })).default([])
 });
-function cloudFailureSummary(stdout) {
+function cloudFailureSummary(stdout, stopped) {
+  const unread = stopped ? `: ${stopped.message}` : "; its own error is printed above";
   let parsed;
   try {
     parsed = failedCloudRunSchema.safeParse(capturedJson(stdout));
   } catch {
-    return "; its own error is printed above";
+    return unread;
   }
-  if (!parsed.success) return "; its own error is printed above";
+  if (!parsed.success) return unread;
   const { sessionId, advisory, firstError, lanes } = parsed.data;
   const lane = lanes.find(({ passed }) => passed !== true);
   const cause = lane?.firstError ?? lane?.notRun ?? firstError ?? advisory;
@@ -19743,7 +19744,7 @@ function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
       maxBuffer: REMOTE_REPORT_MAX_BYTES
     });
     if (execution.error || execution.status !== 0) {
-      throw new MainSyncError(`Claude validation did not return a completed main-sync report${cloudFailureSummary(String(execution.stdout ?? ""))}`, "NEEDS_CHANGE");
+      throw new MainSyncError(`Claude validation did not return a completed main-sync report${cloudFailureSummary(String(execution.stdout ?? ""), execution.error)}`, "NEEDS_CHANGE");
     }
     const exported = external_exports.object({
       provider: external_exports.literal("claude"),

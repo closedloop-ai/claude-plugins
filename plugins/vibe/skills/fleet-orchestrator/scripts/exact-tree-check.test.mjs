@@ -6,6 +6,7 @@ import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { cloudFailureDetail } from "../../../lib/vibe/scripts/cloud-validation-log.mjs";
 import { shippedFiles } from "../../../shared/ship-plugins.mjs";
 
 const PLUGIN = fileURLToPath(new URL("../../..", import.meta.url));
@@ -82,9 +83,10 @@ test("the check prints only its own refusal or report line, also through a symli
     assert.deepEqual(validation, { headSha: head, treeSha: tree, inputSha256, e2eLimitations: [] });
     assert.deepEqual(command, { argv: COMMAND, timeoutMs: 60_000, exitCode: 0, log: "remote-0.log", sha256: sha256("ran\n"), logText: "ran\n" });
   }
-  const failing = [process.execPath, "-e", "console.log('story one'); console.error('2 stories differ'); process.exit(3)"];
+  const failing = [process.execPath, "-e", "console.log('story one'); console.error('2 stories differ'); process.exit(3)", "x".repeat(300)];
   const failed = node([path.join(folders[0], CHECK), "main-sync-artifact", "--request-base64",
     request({ inputSha256: sha256(`100644\0${git("rev-parse", "HEAD:a.txt")}\0a.txt\0`) }, failing)], proof);
   assert.equal(failed.status, 1);
   assert.match(failed.stderr, /^exact-tree-check: main-sync check failed with exit 3: [^\n]+\. Last output: [^\n]*2 stories differ[^\n]*\n$/);
+  assert.match(cloudFailureDetail(failed.stderr), /2 stories differ$/, "a long command never pushes the output out of the cloud report");
 });
