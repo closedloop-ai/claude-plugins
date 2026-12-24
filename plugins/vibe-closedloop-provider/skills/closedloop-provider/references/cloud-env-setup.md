@@ -4,17 +4,14 @@ The Setup script for the Claude cloud environment that runs ClosedLoop's vibe cl
 claude-plugins). `cloud-worker.mjs check` prints this script when the pinned environment lacks a tool it installs;
 paste the whole block below into the environment's **Setup script** at https://claude.ai/code and save.
 
-The script logs individual provisioning failures and exits successfully. Ubuntu mirror errors or partial package setup
-can leave a tool missing. Keeping the session alive lets the capability probe report the affected tool and lets
-unrelated lanes run. The managed validation host still verifies package integrity and lane prerequisites.
+The script logs each provisioning failure and exits successfully, so the capability probe can report a missing tool
+and unrelated lanes run. The managed validation host verifies package integrity and lane prerequisites.
 
 Run `cloud-worker.mjs pin` while the Claude CLI is signed in to the organization owning this environment.
 Older account-only pins need to be re-recorded before a new dispatch. Ordinary `check` reports historical
-setup evidence and marks the archive state unverified. The signed-in CLI only accepts an exact environment ID
-on `--environment` for self-hosted pools. For a hosted environment, `check --probe` reports the unavailable
-transport before mutating any routine. Use the Claude Code environment selector to inspect archive state and
-start a session in the configured environment. Use the canonical `cloud-capabilities` lane through `validate`
-when a standing-routine validation is appropriate.
+setup evidence and marks the archive state unverified; the Claude Code environment selector shows it.
+`validate` with the `cloud-capabilities` lane returns a saved passing result while it is current.
+`check --probe` with the same request launches a new one.
 
 For an interrupted local poll, repeat `cloud-worker.mjs validate --request <original request>`. When the provider
 has ended the attempt and it failed, ran no lanes or produced no publication, the next identical request starts
@@ -72,8 +69,7 @@ repositories' own needs:
 ## Publishing a validation receipt
 
 The hosted GitHub proxy can authenticate `gh api user` and still deny a commit-status write with HTTP 403 and
-`Write access to this GitHub API path is not permitted through this proxy.` That response identifies a proxy
-route restriction. GitHub also requires the publisher to have Commit statuses write permission on the repository.
+`Write access to this GitHub API path is not permitted through this proxy.` GitHub also requires the publisher's Commit statuses write permission on the repository.
 Keep credentials outside the setup script.
 
 For a declared GitHub workflow, include the fetched default-branch commit as `laneSource.base` in each

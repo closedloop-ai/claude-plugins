@@ -16,6 +16,10 @@ const SAVED_NAME = /^\d{8}T\d{6}\d{3}Z-[\w-]+\.json$/;
  * reached the routine service): nothing was created, changed or run.
  */
 export const TOOL_NOT_EXECUTED = "CLOUD_TOOL_NOT_EXECUTED";
+/** A create, update or run that Claude Code refused because nobody could approve it: nothing reached the routine service. */
+export const APPROVAL_REFUSED = "CLOUD_APPROVAL_REFUSED";
+/** Whether this error proves Claude Code stopped the call before the routine service saw it. */
+export const nothingSent = (error) => error?.code === TOOL_NOT_EXECUTED || error?.code === APPROVAL_REFUSED;
 
 /** One line of reported text with credential strings (URL and proxy userinfo included) removed, or "" for a non-string. */
 export function redactedLine(value, preserveFormatting = false) {
@@ -55,7 +59,7 @@ export function remoteTriggerStream(stdout) {
       if (item?.type === "tool_result" && proposed.has(item.tool_use_id)) {
         const raw = typeof item.content === "string" ? item.content : Array.isArray(item.content)
           ? item.content.map((entry) => entry?.text ?? "").join("\n") : "";
-        executed.push({ input: proposed.get(item.tool_use_id), raw, structured: event.tool_use_result });
+        executed.push({ id: item.tool_use_id, input: proposed.get(item.tool_use_id), raw, structured: event.tool_use_result });
         answered.add(item.tool_use_id);
       }
     }
@@ -70,6 +74,13 @@ export function remoteTriggerStream(stdout) {
 export function rejectedBeforeRun(frames) {
   return frames.executed.length > 0 && frames.unanswered === 0 && frames.executed.every(({ input, raw }) =>
     Boolean(input) && Object.hasOwn(input, "__unparsedToolInput") && raw.trimStart().startsWith("<tool_use_error>"));
+}
+
+/** True only when Claude Code's final event lists every RemoteTrigger call in the stream as denied. */
+export function refusedForApproval(frames) {
+  const denials = Array.isArray(frames.terminal?.permission_denials) ? frames.terminal.permission_denials : [];
+  const denied = new Set(denials.map((denial) => denial?.tool_use_id));
+  return frames.executed.length > 0 && frames.unanswered === 0 && frames.executed.every(({ id }) => denied.has(id));
 }
 
 /** Where vibe keeps the Claude stream of each failed RemoteTrigger create: private, outside any worktree. */

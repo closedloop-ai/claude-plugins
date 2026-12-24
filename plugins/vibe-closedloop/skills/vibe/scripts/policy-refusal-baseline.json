@@ -102,6 +102,11 @@
    "reason": "The tool rejected its input before the routine operation ran."
   },
   {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:81b9a8479406",
+   "class": "ERROR",
+   "reason": "Claude Code refused the call and nothing started. vibe passes its text on and adds who decides."
+  },
+  {
    "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:3ea3cef6765b",
    "class": "ALLOWED-SAFETY",
    "reason": "A Codex outcome whose request binding or checksum fails cannot establish a verified lane result."

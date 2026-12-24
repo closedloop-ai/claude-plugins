@@ -685,10 +685,13 @@ test('ISS-14023 interruption rerun keeps the first receipt and refuses active or
   assert.ok(calls.every(action => ["list_runs", "get_run_log"].includes(action)));
 });
 
-test("ISS-14023 check --probe requires an exact organization pin before provider I/O", (t) => {
-  const worktree = checkout(t);
-  const home = homeOf(worktree);
-  const request = { ...validationRequest(worktree), lanes: [{ name: "cloud-capabilities" }] };
+test("ISS-14023 check --probe requires an exact organization pin before provider I/O, then launches like any other run", (t) => {
+  const f = makeHome("cloud-probe-launch-");
+  t.after(f.cleanup);
+  const { home } = f;
+  const { checkout: worktree } = makeCheckout({ ...f, checkout: path.join(f.root, "checkout"), remoteUrl: "https://github.com/closedloop-ai/claude-plugins.git",
+    files: Object.fromEntries(["cloud-capability-probe.mjs", "cloud-capability-electron.cjs"].map(name => [`${toolingRoot}/lib/vibe/scripts/${name}`, "fixture\n"])) });
+  const request = { ...validationRequest(worktree), branch: "main", commit: git(worktree, ["rev-parse", "HEAD"], home), lanes: [{ name: "cloud-capabilities" }] };
   const accountUuid = "a0a01111-1111-4111-a111-111111111111";
   const organizationUuid = "b0b01111-1111-4111-a111-111111111111";
   const otherOrganization = "c0c01111-1111-4111-a111-111111111111";
@@ -700,7 +703,7 @@ test("ISS-14023 check --probe requires an exact organization pin before provider
 if (process.argv[2] === "auth") console.log(process.env.TEST_CLAUDE_AUTH);
 else {
   const action = process.argv[3]?.match(/"action":\\s*"([^"]+)"/)?.[1] ?? "unknown";
-  require("node:fs").appendFileSync(process.env.TEST_CLAUDE_CALLS, action + "\\n");
+  require("node:fs").appendFileSync(process.env.TEST_CLAUDE_CALLS, action + (process.argv[3]?.includes("operator@example.com") ? " in the account pool" : "") + "\\n");
   process.exitCode = 2;
 }
 `, { mode: 0o755 });
@@ -712,19 +715,20 @@ else {
     [{ accountUuid }, undefined, "CLOUD_ACCOUNT_PIN_REQUIRED"],
     [{ accountUuid, organizationUuid }, undefined, "CLOUD_ACCOUNT_UNVERIFIED"],
     [{ accountUuid, organizationUuid }, otherOrganization, "CLOUD_ACCOUNT_PIN_MISMATCH"],
-    [{ accountUuid, organizationUuid }, organizationUuid, "CLOUD_ENV_PROBE_TRANSPORT_UNAVAILABLE"],
+    [{ accountUuid, organizationUuid }, organizationUuid, "CLOUD_ENV_PROBE_FAILED"],
   ]) {
     if (pin) writeFileSync(ledger, JSON.stringify({ ...readLedger(home), environmentPin: { ...pin, environmentId: request.claudeEnvironment } }));
     const run = spawnSync(process.execPath, [new URL("./cloud-worker.mjs", import.meta.url).pathname, "check", "--probe", "--request", requestFile], {
       encoding: "utf8", timeout: 10_000, env: { ...process.env, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-        TEST_CLAUDE_CALLS: calls, TEST_CLAUDE_AUTH: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", storedClaudeAiLogin: true, accountUuid, orgId }) },
+        TEST_CLAUDE_CALLS: calls, TEST_CLAUDE_AUTH: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", storedClaudeAiLogin: true, accountUuid, orgId, email: "operator@example.com" }) },
     });
     assert.equal(run.status, 1, run.stderr);
     const rows = JSON.parse(run.stdout).checks;
     if (orgId === organizationUuid && pin?.organizationUuid) {
       assert.equal(rows.find(row => row.check === "account-pin")?.ok, true);
       assert.equal(rows.find(row => row.check === "environment-setup")?.code, code);
-      assert.equal(readFileSync(calls, "utf8"), "list\n", "a matching pin permits passive reads only");
+      assert.match(rows.find(row => row.check === "environment-setup")?.detail, /RemoteTrigger create failed/, "the provider's own answer");
+      assert.equal(readFileSync(calls, "utf8"), "create in the account pool\nlist\n", "a matching pin launches through the ordinary path");
       continue;
     }
     for (const name of ["account-pin", "environment-setup"]) {

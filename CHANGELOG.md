@@ -14,6 +14,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.241 has 2 f
 - Finalizing a visual critic warns about each capture the merge guard would refuse, and opening a pull request reports changed test expectations with no named source, so neither is first heard at the merge.
 - A proof for a test whose title is filled in per row carries the name filter that selects its rows, and binds to a failing row of that test, never to another test.
 - `vibe-sessions.mjs touch --remove-member-ticket <slug>` drops one named member ticket. Other updates never drop one.
+- The cloud reference page says how a cloud launch gets approved: whose settings decide, what to check first and what to do when it is refused. The fleet setup page links to it.
 - When a cloud routine limit is set, a notice before a pre-PR batch says when that limit keeps its lanes from fitting the run's time and how many shards would.
 
 #### Changed
@@ -23,6 +24,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.241 has 2 f
 - A remote host that does not answer is asked once per priority check, not once per writer.
 - Medium lanes keep starting while a timing capture still waits for its heavy slot, and close once it is next.
 - A session moves its provider to a newer release of the same provider when that release keeps every capability the session uses.
+- `cloud-worker.mjs check --probe --request` launches the capability probe the way every other cloud run starts. It always answered `CLOUD_ENV_PROBE_TRANSPORT_UNAVAILABLE`.
 - One cloud nightly at a time runs for a results checkout, and the benchmark README explains how to resume a stopped one.
 
 #### Fixed
@@ -30,6 +32,9 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.241 has 2 f
 - A refused cloud validation or main sync names the run, the failed command and its last output. It said only "invalid lane count or mixed report formats".
 - The cloud environment and the run record are found when the fleet home names a program folder. A missing environment names the files that were read.
 - Cloud lanes install the packages they select and can fetch from the repository's origin. A stopped lane reports the files it finished and the one it was running, and changed packages are type-checked and built.
+- Capability proofs for different tooling commits and branches are kept side by side, so checking a pull request's tooling no longer ends the proof for main's. When a proof is missing but its passing result is saved, repeating the request puts it back with its original time. The 8 hour limit is unchanged, an older vibe can still read the newest proof, and proofs are removed a week after they were measured.
+- A refused cloud proof names a command that fixes that case: `check --probe` when the current proof itself is the problem.
+- When Claude Code refuses to create, change or run a cloud task for approval, the error keeps its text, says that nothing started and that the person's Claude settings decide, and names what to read. The slot and the unfinished routine record are released.
 - A main-sync capture includes canonical output created while it runs, never waits for the Git index lock, and stays valid after a recorded writer takeover. A proof checkout removes output that a check created and the capture did not hold.
 - A named remote proof checkout is used, or main sync stops and names the option it could not resolve, where it could validate locally without saying so. Listing its inputs skips installed packages and caches.
 - A connector added after a refused cloud launch is found an hour later. One that stays missing is then looked for once a day, so repeated launches stop adding routines.
@@ -48,6 +53,10 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.241 has 2 f
 #### Removed
 
 - The verify worker text no longer names a secret the app stopped using.
+
+#### Changed
+
+- The cloud environment page says when to use `validate` and when to use `check --probe` for a capability measurement.
 
 ### vibe v1.1.240
 

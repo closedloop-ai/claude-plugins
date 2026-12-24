@@ -51,7 +51,7 @@
 import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, partitionPrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
 import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_PERMISSION_DENIED, CODEX_ENV_READ_ONLY, CODEX_ENV_STARTING, codexEnvironmentReadOnly, codexEnvironmentStarting, HOST_BATCH_UNAVAILABLE, logText, permissionDenial } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
-import { keepTriggerStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
+import { APPROVAL_REFUSED, keepTriggerStream, redactedLine, refusedForApproval, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, OUTCOMES_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { helperLaunches, nextLaunch, noteLaunch, processHelpers } from "./cloud-helper-launch.mjs";
 import { bindHelperCost, recordHelperCall, withHelperCost } from "./cloud-helper-cost.mjs";
@@ -460,6 +460,11 @@ function triggerAnswer(action, sent, result, timeout, singleTurn = false) {
   }
   if (frames && !result.error && rejectedBeforeRun(frames)) {
     throw Object.assign(new Error(`Claude Code refused the RemoteTrigger ${action} input before running it, so nothing reached the routine service (${diagnostic})`), { code: TOOL_NOT_EXECUTED });
+  }
+  if (frames && !result.error && ["create", "update", "run"].includes(action) && refusedForApproval(frames)) {
+    const text = redactedLine(redactSecrets(last.raw));
+    throw Object.assign(new Error(`Claude Code refused the RemoteTrigger ${action} for approval: ${text}${/[.!?]$/.test(text) ? "" : "."} Nothing started. The person's Claude settings decide this: show them this message, and read "Approval to launch" in vibe's references/cloud.md`),
+      { code: APPROVAL_REFUSED });
   }
   const details = diagnostic ? ` (${diagnostic})` : "";
   const processFailed = result.status !== 0 || terminal?.is_error === true || String(terminal?.subtype ?? "").startsWith("error_");
@@ -1198,10 +1203,9 @@ async function main(argv) {
       if (!surface.ok) policyAdvisory({ code: "CODEX_CLOUD_SURFACE", found: surface.detail, suggest: "use a CLI with codex exec --cloud" });
       return surface;
     }
-    const probe = values.probe ? await probeEnvironmentSetup(request, { validate(raw) {
+    const probe = values.probe ? await probeEnvironmentSetup(request, { validate(raw, options) {
       requireOrganizationPin(raw);
-      throw cloudSetupError(CloudSetupError.ProbeTransportUnavailable,
-        "The signed-in Claude CLI cannot launch a one-shot session for an exact hosted environment. Use the environment selector in Claude Code to verify startup.");
+      return validateCommit(raw, { ...options, accountIdentity: currentClaudeAccountIdentity, requestFile: values.request });
     } }) : null;
     let account;
     try {
@@ -2745,7 +2749,7 @@ async function validateCommitResult(request, options) {
     const began = now();
     report(`The capability proof for tooling commit ${tool.commit} expired. Renewing it once before this validation.`);
     try {
-      await renewToolProof({ lock: toolProofLock(home, ledger().environmentPin), tool, environmentId: env.id, model: request.model, now, signal, expired,
+      await renewToolProof({ lock: toolProofLock(home, ledger().environmentPin, tool), tool, environmentId: env.id, model: request.model, now, signal, expired,
         deadline: Math.min(began + budget, launchDeadline ?? Infinity, requestDeadline), checkout: () => proofCheckout(tool),
         validate: async (probe, deadline) => {
           const result = await validateProbe(probe, { ...options, deadline, launchDeadline: deadline,

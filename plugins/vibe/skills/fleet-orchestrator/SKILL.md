@@ -245,7 +245,7 @@ Pushback applies principle 2; more patterns: [references/judgment.md](./referenc
 
 A writer goes where its placement says.
 
-Limits, long jobs and gotchas: [How cloud runs work](../vibe/references/cloud.md).
+Launch approval, limits and gotchas: [How cloud runs work](../vibe/references/cloud.md).
 
 Use the same brief with `fleet.sh <program> cloud session turn <writer> --runtime codex|claude --prompt-file <brief>`. The brief can carry `Placement: {"codeOnly":true,"needsRunningApp":false,"localEvidence":[]}` and a `Cloud request:` JSON line with the reserved version, environment, and recorded evidence or its source inputs. Keep-local rulings still use `board.mjs placement --keep-local`. Use `cloud session last` and `cloud session import` with the same writer name. The cloud dispatch receipt owns any result ref.
 - After [setup](./references/setup.md#checklist) step 6 passes, validate selected tests and both E2E surfaces in Claude. Route only pre-dispatch refusals to laptop2 (`remote slot heavy`) and keep the reason code. Run the frozen-render lane from its exact proof checkout with separately pinned application inputs.

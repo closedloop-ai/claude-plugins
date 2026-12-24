@@ -90,7 +90,6 @@ export const CloudSetupError = Object.freeze({
   EnvInvalid: "CLOUD_ENV_INVALID",
   EnvUnknown: "CLOUD_ENV_UNKNOWN",
   EnvArchived: "CLOUD_ENV_ARCHIVED",
-  ProbeTransportUnavailable: "CLOUD_ENV_PROBE_TRANSPORT_UNAVAILABLE",
   SetupFailed: "CLOUD_ENV_SETUP_FAILED",
   AuthRefused: "CLOUD_AUTH_REFUSED",
   GitHubTokenMissing: "CLOUD_GITHUB_TOKEN_MISSING",

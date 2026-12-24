@@ -35,7 +35,7 @@ import { findRun, LAUNCH_WINDOW_MS, poolReservationRun, rememberPoolTerminal, re
 import { capturedJson, firstLine } from "./captured-json.mjs";
 import { recordHelperCall } from "./cloud-helper-cost.mjs";
 import { ISOLATED_ARGS } from "./isolated-launch.mjs";
-import { redactedLine, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
+import { nothingSent, redactedLine, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 
 import { NOT_CHECKED, poolInspection, ROUND_MS } from "./cloud-pool-inspection.mjs";
 export { NOT_CHECKED, poolInspection };
@@ -282,7 +282,7 @@ function retireStanding(ledger) {
 /**
  * Create the standing routine with its intent on record first. A refused (4xx) create drops the intent. A create
  * Claude Code refused before running (TOOL_NOT_EXECUTED) made nothing either: its intent is dropped and one fresh
- * create, with a new intent, is sent; a second such refusal is thrown.
+ * create, with a new intent, is sent; a second such refusal is thrown. One refused for approval is thrown at once.
  */
 async function createStanding({ home, remote, ccr, environment, refusal, mutate }, slot) {
   let created;
@@ -298,14 +298,13 @@ async function createStanding({ home, remote, ccr, environment, refusal, mutate 
       } }, { intent: token, home });
       break;
     } catch (error) {
-      const notSent = error?.code === TOOL_NOT_EXECUTED;
-      if (notSent || (error?.httpStatus >= 400 && error.httpStatus < 500)) {
+      if (nothingSent(error) || (error?.httpStatus >= 400 && error.httpStatus < 500)) {
         await mutate(ledger => {
           ledger.intents = ledger.intents.filter((intent) => intent.token !== token);
           if (error?.code === CloudSetupError.GitHubTokenMissing) ledger.githubTokenMissingAt = new Date().toISOString();
         });
       }
-      if (notSent && attempt < CREATE_ATTEMPTS) continue;
+      if (error?.code === TOOL_NOT_EXECUTED && attempt < CREATE_ATTEMPTS) continue;
       if (error.httpStatus === RATE_LIMITED) throw noteLaunchRefusal(error);
       throw refusal ? refusal(error) : error;
     }
@@ -862,7 +861,7 @@ async function runOnRoutine(ledger, standing, options, slot) {
   let started;
   try { started = remote("run", { trigger_id: standing.id }); }
   catch (error) {
-    if (trackDispatch && ([400,401,403,404,429].includes(error.httpStatus) || isLaunchLimit(error))) {
+    if (trackDispatch && (nothingSent(error) || [400,401,403,404,429].includes(error.httpStatus) || isLaunchLimit(error))) {
       await changeRoutine(row => { delete row.unacknowledgedAt; });
     }
     if (error.httpStatus === RATE_LIMITED && (!slot || isRoutineLimit(error))) throw hourlyLimit(error, standing.id);
@@ -870,7 +869,7 @@ async function runOnRoutine(ledger, standing, options, slot) {
     if (error.httpStatus === RATE_LIMITED) throw noteLaunchRefusal(error);
     // A recognizable provider refusal proves no run was accepted. An ambiguous transport failure still needs recovery.
     if (isLaunchLimit(error)) throw noteLaunchRefusal(error);
-    if (![400,401,403,404].includes(error.httpStatus)) error.launchUncertain = true;
+    if (!nothingSent(error) && ![400,401,403,404].includes(error.httpStatus)) error.launchUncertain = true;
     throw error;
   }
   const runId = started?.run_id ?? started?.run?.id ?? started?.session_id;
