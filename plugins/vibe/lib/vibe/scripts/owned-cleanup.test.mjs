@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { sessionPlanEvidencePaths } from '../../../skills/vibe/scripts/session-plan.mjs';
 import { fixture, git } from './owned-cleanup-test-fixture.mjs';
 import { hasPendingOwnedCleanups, pendingOwnedCleanups, registerFleetWriterRetirements,
   registerWorktreeRetirement, remainingCleanupBudget, sweepOwnedCleanups } from './owned-cleanup.mjs';
@@ -61,6 +62,9 @@ test('bootstrapped symphony outputs are regenerable while unknown ignored conten
   }
   mkdirSync(path.join(f.worktree, 'node_modules'));
   writeFileSync(path.join(f.worktree, 'node_modules', 'package'), 'generated');
+  const evidence = sessionPlanEvidencePaths(f.worktree, f.home);
+  mkdirSync(evidence.root, { recursive: true });
+  writeFileSync(evidence.published, 'generated');
   assert.ok(f.register());
   const retired = await f.sweep();
   assert.deepEqual(retired.removed, [f.worktree], JSON.stringify(retired));

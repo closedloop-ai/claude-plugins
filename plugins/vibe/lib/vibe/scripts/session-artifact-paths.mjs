@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { readGitInventory } from "./git-inventory.mjs";
 import { knownProviderContracts, providerDataOr, sessionBinding } from "./provider.mjs";
@@ -90,6 +90,24 @@ export function sessionDecisionTable(worktree, binding = sessionBinding(worktree
   const { decisionTable, inWorktree } = localPlanPaths(worktree, { binding });
   if (inWorktree) return decisionTable;
   return worktreeCopy(worktree, `decision-tables/${path.basename(decisionTable)}`, binding) ?? decisionTable;
+}
+
+/**
+ * Whether `relative` is a decision table vibe wrote in `worktree`: a regular file directly in the
+ * `decision-tables/` of a known provider's folder, reached through no link, named after the session or a document its
+ * record names, that holds a table. The worktree itself often binds no provider.
+ */
+export function isSessionDecisionTable(worktree, relative) {
+  const [root, folder, name, ...deeper] = relative.split("/");
+  if (deeper.length || folder !== "decision-tables" || !name?.endsWith(".md")) return false;
+  const record = readSessionRecord(worktree);
+  const names = [record?.slug ?? path.basename(path.resolve(worktree)), record?.ticket, record?.liveTicket, record?.livePlan,
+    ...(record?.memberTickets ?? [])].filter(Boolean).map((own) => own.toLowerCase());
+  if (!names.includes(name.slice(0, -3).toLowerCase())) return false;
+  if (!knownLocalPlanPrefixes(sessionBinding(worktree)).some((prefix) => path.posix.dirname(prefix) === root)) return false;
+  const file = path.join(realpathSync(worktree), relative);
+  try { return lstatSync(file).isFile() && realpathSync(file) === file && decisionTableRows(readFileSync(file, "utf8")).length > 0; }
+  catch { return false; }
 }
 
 /**

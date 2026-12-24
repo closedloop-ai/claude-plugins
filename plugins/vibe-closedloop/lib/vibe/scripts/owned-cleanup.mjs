@@ -10,6 +10,7 @@ import path from 'node:path';
 import { readProcessIdentity } from '../../../shared/process-identity.mjs';
 import { readSessionRecord } from './session-record.mjs';
 import { providerDataOr, sessionBinding } from './provider.mjs';
+import { isSessionDecisionTable } from './session-artifact-paths.mjs';
 import { reclaimOrphanRunState, reconcileGeneratedE2E } from './owned-docker.mjs';
 import { cleanupDir, dockerRun, e2eLockDir as defaultLockDir, markPending, orphanRunStates, OWNERSHIP_VERSION as VERSION,
   refreshMarker, regularJson, writeAtomic } from './owned-state.mjs';
@@ -328,15 +329,15 @@ function setupEnvTargets(worktree) {
 
 /**
  * The repository's own generated paths, from the session provider's recipe (`recipes.cleanup.generated`), the exact
- * report files its main-sync recipe retains (`recipes.mainSync.reportOutputs`), plus its published plan folder
- * (`recipes.cleanup.publishedPlans`) once the session's plan is published; none without one.
+ * report files its main-sync recipe retains (`recipes.mainSync.reportOutputs`), plus the files of `published`, the plans
+ * proved published, that are in its plan folder (`recipes.cleanup.publishedPlans`); none without one.
  */
-export function repositoryGenerated(binding, publishedPlans = false) {
+function repositoryGenerated(binding, published) {
   const cleanup = providerDataOr(binding, 'recipes', 'cleanup', null) ?? {};
   const reports = providerDataOr(binding, 'recipes', 'mainSync', null)?.reportOutputs ?? [];
-  return [...(cleanup.generated ?? []), ...(publishedPlans && cleanup.publishedPlans ? [cleanup.publishedPlans] : [])]
-    .map((source) => new RegExp(source))
-    .concat(reports.map((report) => ({ test: (relative) => relative === report })));
+  const plans = cleanup.publishedPlans ? new RegExp(cleanup.publishedPlans) : null;
+  return (cleanup.generated ?? []).map((source) => new RegExp(source))
+    .concat({ test: (relative) => reports.includes(relative) || Boolean(plans?.test(relative) && published.has(relative)) });
 }
 
 // What each Python tool writes at the top of its own cache folder. A folder that holds anything else is not only a cache
@@ -385,21 +386,26 @@ function holdsWork(folder) {
     || entries.some((entry) => entry.isDirectory() && holdsWork(path.join(folder, entry.name))));
 }
 
-/** `relative`, or the decision tables and plans in it: git lists a wholly ignored folder as one path that hides them. */
-function namedUnknown(relative, worktree) {
+/**
+ * `relative`, or what in it keeps the worktree: git lists a wholly ignored folder as one path that hides that. Decision
+ * tables and plans come first; a folder that also holds entries `allowed` accepts is named by the others.
+ */
+function namedUnknown(relative, worktree, allowed) {
   const folder = relative.replace(/\/$/, '');
-  const list = (name) => { try { return readdirSync(path.join(worktree, name)).sort(); } catch { return []; } };
-  const work = KEPT_WORK.test(path.basename(folder)) ? [folder]
-    : list(folder).filter((name) => KEPT_WORK.test(name)).map((name) => path.join(folder, name));
-  const files = work.flatMap((name) => list(name).map((file) => path.join(name, file)));
-  return files.length ? { work: files, more: work[0] !== folder && list(folder).length > work.length } : { other: [relative] };
+  const list = (name) => { try { return readdirSync(path.join(worktree, name)).sort().map((entry) => path.join(name, entry)); } catch { return []; } };
+  const all = list(folder);
+  const keeping = all.filter((name) => !allowed(name));
+  const work = KEPT_WORK.test(path.basename(folder)) ? [folder] : keeping.filter((name) => KEPT_WORK.test(path.basename(name)));
+  const files = work.flatMap(list).filter((name) => !allowed(name));
+  if (files.length) return { work: files, more: work[0] !== folder && keeping.length > work.length };
+  return { other: keeping.length && keeping.length < all.length ? keeping : [relative] };
 }
 
 /** The refusal for `unknown`: decision tables and plans first, then the rest; at most three names. */
-function unknownDataReason(unknown, worktree) {
+function unknownDataReason(unknown, worktree, allowed) {
   // git lists a folder and also the ignored paths in it; the inner ones say more.
   const inner = [...unknown].sort().filter((relative, index, sorted) => !(relative.endsWith('/') && sorted[index + 1]?.startsWith(relative)));
-  const named = inner.map((relative) => namedUnknown(relative, worktree));
+  const named = inner.map((relative) => namedUnknown(relative, worktree, allowed));
   const names = [...named.flatMap(({ work = [] }) => work), ...named.flatMap(({ other = [] }) => other)];
   return `worktree has unknown ignored data: ${names.slice(0, 3).join(', ')}${names.length > 3 || named.some(({ more }) => more) ? ' and more' : ''}`;
 }
@@ -539,8 +545,9 @@ function pendingScratchForWorktree(record, home) {
   return false;
 }
 
+/** Refuse unless nothing in the worktree would be lost; `prState` is the PR state read in this same pass. */
 function verifyWorktree(record, processAlive, lockHeld, home, { processCwds = defaultProcessCwds,
-  slotHeld = defaultSlotHeld, deadline = Infinity, clock = Date.now } = {}) {
+  slotHeld = defaultSlotHeld, deadline = Infinity, clock = Date.now, prState, publishedPlans } = {}) {
   if (!SHA.test(record.head ?? '') || !existsSync(record.worktree)) throw new Error('worktree witness missing');
   const root = realpathSync(record.worktree);
   if (root !== record.worktree || realpathSync(record.repo) === root) throw new Error('worktree identity changed');
@@ -563,16 +570,19 @@ function verifyWorktree(record, processAlive, lockHeld, home, { processCwds = de
   const ignored = ignoredPaths(root, commandOptions());
   const envTargets = setupEnvTargets(root);
   const session = readSessionRecord(root);
-  const publishedPlans = Boolean(session?.livePlan && ['APPROVED', 'EXECUTED'].includes(session.livePlanStatus));
-  const repository = repositoryGenerated(sessionBinding(root), publishedPlans);
-  const unknownWith = (patterns) => ignored.filter((relative) => !generatedIgnoredTree(relative, root, envTargets, patterns));
+  const published = session?.livePlan && ['APPROVED', 'EXECUTED'].includes(session.livePlanStatus) ? publishedPlans(root, home) : new Set();
+  const repository = repositoryGenerated(sessionBinding(root), published);
+  // Once the PR is merged, a decision table vibe wrote no longer keeps the worktree (operator ruling, 2026-12-24).
+  if (prState === 'MERGED') repository.push({ test: (relative) => isSessionDecisionTable(root, relative) });
+  const allowed = (relative, patterns = repository) => generatedIgnoredTree(relative, root, envTargets, patterns);
+  const unknownWith = (patterns) => ignored.filter((relative) => !allowed(relative, patterns));
   let unknown = unknownWith(repository);
   if (unknown.length) {
     // A mark never covers decision tables or plans, however broad its pattern.
     const declared = new Set([...repositoryRebuildable(record.repo, unknown, commandOptions())].filter((folder) => !holdsWork(path.join(root, folder))));
     if (declared.size) unknown = unknownWith([...repository, { test: (relative) => declared.has(relative) }]);
   }
-  if (unknown.length) throw new Error(unknownDataReason(unknown, root));
+  if (unknown.length) throw new Error(unknownDataReason(unknown, root, (relative) => allowed(relative)));
   for (const relative of ignored) {
     const absolute = path.resolve(root, relative);
     const clean = relative.replace(/\/$/, '');
@@ -693,9 +703,12 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
         result.settled?.push(`KEPT ${record.worktree}`);
       }
       verifyOrigin(record, live.state, { timeoutMs: remainingTimeout(deadline, clock) });
-      verifyWorktree(record, processAlive, lockHeld, home, { processCwds, slotHeld, deadline, clock });
+      const { publishedPlanFiles: publishedPlans } = await import('../../../skills/vibe/scripts/session-plan.mjs');
+      const verify = (prState) => verifyWorktree(record, processAlive, lockHeld, home,
+        { processCwds, slotHeld, deadline, clock, prState, publishedPlans });
+      verify(live.state);
       await beforeRemove(record);
-      verifyWorktree(record, processAlive, lockHeld, home, { processCwds, slotHeld, deadline, clock });
+      verify(live.state);
       if (findPr && record.branch && !record.pr.host) {
         const matches = await findPr(record.pr.repo, record.branch, { timeoutMs: remainingTimeout(deadline, clock) });
         if (matches.length !== 1 || matches[0].crossRepository || !matchPr(record.pr, matches[0])) {
@@ -706,7 +719,7 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
       const latest = await currentRetirementPr(record, readPr, deadline - clock());
       if (!matchPr(record.pr, latest) || !['MERGED', 'CLOSED'].includes(latest.state)) throw new Error('PR changed before removal');
       verifyOrigin(record, latest.state, { timeoutMs: remainingTimeout(deadline, clock) });
-      const ignored = verifyWorktree(record, processAlive, lockHeld, home, { processCwds, slotHeld, deadline, clock });
+      const ignored = verify(latest.state);
       for (const relative of ignored) rmSync(path.join(record.worktree, relative), { recursive: true, force: true });
       try { git(record.repo, ['worktree', 'remove', record.worktree], { timeoutMs: remainingTimeout(deadline, clock) }); }
       catch (error) { throw Object.assign(error, { temporary: isTemporaryFailure({ code: error?.code }) }); }
