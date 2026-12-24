@@ -54,6 +54,7 @@ import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { keepTriggerStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, OUTCOMES_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { helperLaunches, nextLaunch, noteLaunch, processHelpers } from "./cloud-helper-launch.mjs";
+import { bindHelperCost, recordHelperCall, withHelperCost } from "./cloud-helper-cost.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { mutationToolDirectory, HOST_SETUP_WARNING, HOST_TIMEOUT, pnpmLauncherCause, redactSecrets, routeArgv } from "./cloud-validation-host.mjs";
 import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
@@ -417,6 +418,7 @@ function remoteTriggerOnce(action, payload, { run = runCommand, cwd, intent, hom
   for (let index = 0, remaining = timeout; ;) {
     const launch = launches[index];
     const result = run("claude", [...args, ...launch.args], { cwd, timeout: remaining, ...(killSignal ? { killSignal } : {}) });
+    recordHelperCall({ action, settings: launch.settings === true, result });
     try {
       const answer = triggerAnswer(action, sent, result, remaining, singleTurn && action !== "create");
       noteLaunch(helper, launch, failed);
@@ -1270,6 +1272,7 @@ async function main(argv) {
   const routed = { ...request, repository: verifyRepository(request.worktree, request.repository),
     baseBranch: defaultBranchName((...args) => git(request.worktree, args)) };
   if (action === "brief") return { brief: generateBrief(routed, record), placement: decideCloudPlacement(request.placement) };
+  if (request.provider === "claude") bindHelperCost(receiptPath(request.worktree, request.ticket));
   if (["dispatch", "poll", "followup"].includes(action)) {
     const remote = cliRemote(request.worktree);
     const holder = cloudRoutineHolder(request);
@@ -2125,7 +2128,7 @@ async function runSplitValidation(request, options) {
             readLedger(options.home ?? os.homedir()), resolveClaudeEnvironment(member));
           attempt = current.receipt ? current : current.previous;
         } catch { /* A preflight failure may have no receipt. */ }
-        attempts.push({ passed: false, lanes: stopped, hostSha: error.hostSha ?? attempt?.receipt?.hostSha ?? null, ...(error.code ? { code: error.code } : {}),
+        attempts.push({ passed: false, lanes: stopped, ...(error.helperCost ? { helperCost: error.helperCost } : {}), hostSha: error.hostSha ?? attempt?.receipt?.hostSha ?? null, ...(error.code ? { code: error.code } : {}),
           ...(attempt?.receipt ? { receipt: attempt.selected, sessionId: attempt.receipt.sessionId, taskId: attempt.receipt.taskId } : {}) });
         lanes.push(...stopped);
       }
@@ -2448,7 +2451,7 @@ export async function validateCommit(request, options = {}) {
       }
     }
     const result = await (candidate.provider === "codex"
-      ? validateCodexCommit(candidate, options) : validateCommitResult(candidate, options));
+      ? validateCodexCommit(candidate, options) : withHelperCost(() => validateCommitResult(candidate, options), { say: options.stderr }));
     if (program) {
       const lanes = result.lanes ?? [];
       recordRun(program, { id: result.sessionId ? runIdentity("cloud", result.sessionId) : undefined,
@@ -2643,6 +2646,7 @@ async function validateCommitResult(request, options) {
     else if (attempt.previous) attempt = attempt.previous;
   }
   const { key: digest, file, selected, receipt } = attempt;
+  bindHelperCost(selected, receipt);
   if (collect && !receipt) return { passed: false, firstError: "This shard has no saved dispatch receipt." };
   // The CLI returns local attachments. Preserve inline transport for callers
   // that only request lane outcomes, except where an artifact is already needed.
@@ -2948,7 +2952,7 @@ async function validateCommitResult(request, options) {
 const RESULT_ACTIONS = new Set(["validate", "collect"]);
 
 if (isEntryPoint(import.meta.url)) {
-  main(process.argv.slice(2)).then((result) => {
+  withHelperCost(() => main(process.argv.slice(2))).then((result) => {
     for (const line of firstFailureLines(result)) process.stderr.write(`${line}\n`);
     for (const { name, testFailures } of result?.lanes ?? []) {
       if (!testFailures) continue;
@@ -2960,6 +2964,7 @@ if (isEntryPoint(import.meta.url)) {
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (result?.confirmRequired || (RESULT_ACTIONS.has(process.argv[2]) && result?.passed !== true)) process.exitCode = 1;
   }).catch((error) => {
+    if (error.helperCost) process.stderr.write(`${error.helperCost}\n`);
     if (error.code === HOST_BATCH_UNAVAILABLE && error.lanes) {
       const { code, exitCode, hostSha, sessionId, lanes } = error;
       process.stdout.write(`${JSON.stringify({ passed: false, code, exitCode, hostSha, sessionId, lanes })}\n`);

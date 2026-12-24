@@ -32,7 +32,9 @@ import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { CLAUDE_ROUTINE_POOL_CONFIG_KEY, CLAUDE_ROUTINE_POOL_VAR, CloudSetupError } from "./cloud-environment.mjs";
 import { checkEnvironmentPin, claudeIdentity, currentClaudeIdentity } from "./cloud-account-pin.mjs";
 import { findRun, LAUNCH_WINDOW_MS, poolReservationRun, rememberPoolTerminal, recoverValidationReservation, routineRunActive, routineRuns, routineValidationReservations } from "./cloud-validation-admission.mjs";
-import { ISOLATED_ARGS } from "./cloud-helper-launch.mjs";
+import { capturedJson, firstLine } from "./captured-json.mjs";
+import { recordHelperCall } from "./cloud-helper-cost.mjs";
+import { ISOLATED_ARGS } from "./isolated-launch.mjs";
 import { redactedLine, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 
 import { NOT_CHECKED, poolInspection, ROUND_MS } from "./cloud-pool-inspection.mjs";
@@ -1116,6 +1118,14 @@ function removalBrief(entries) {
   ].join("\n\n") + "\n";
 }
 
+/** What Claude said in its JSON output, or the output itself. */
+function reportedText(stdout) {
+  try {
+    const { result, errors } = capturedJson(stdout);
+    return String(result ?? errors?.join("; ") ?? stdout);
+  } catch { return stdout; }
+}
+
 /**
  * The removal executor (operator ruling q5, option B): one headless `claude -p --chrome` confined to the Claude in
  * Chrome tools removal needs (see CHROME above), run from the system temp folder, given only the recorded ids on
@@ -1127,10 +1137,11 @@ export function chromeRemoval({ claude = "claude", cwd = os.tmpdir(), run = spaw
     const recorded = entries.filter((entry) => ROUTINE_ID.test(entry?.id ?? ""));
     if (recorded.length === 0) return;
     const args = ["-p", "--no-session-persistence", "--chrome", ...ISOLATED_ARGS, "--tools", "",
-      "--permission-mode", "dontAsk", "--allowedTools", CHROME_ALLOWED, "--disallowedTools", CHROME_DENIED];
+      "--permission-mode", "dontAsk", "--allowedTools", CHROME_ALLOWED, "--disallowedTools", CHROME_DENIED, "--output-format", "json"];
     const result = run(claude, args, { cwd, input: removalBrief(recorded), encoding: "utf8", timeout: timeoutMs, killSignal: "SIGTERM", maxBuffer: 8 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"] });
+    recordHelperCall({ action: "routine removal", result });
     if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(`claude --chrome exited ${result.status ?? result.signal}: ${String(result.stderr || result.stdout || "").trim().split("\n")[0]}`);
+    if (result.status !== 0) throw new Error(`claude --chrome exited ${result.status ?? result.signal}: ${firstLine(result.stderr || reportedText(result.stdout))}`);
   };
 }
 

@@ -133,7 +133,7 @@ export async function runPrePrShards(plan, poolSize, execute, { timeoutMs = Infi
         continue;
       }
       try { ordered[index] = await execute(shard, { launchDeadline }); }
-      catch (error) { ordered[index] = { passed: false, firstError: redactSecrets(error.message).slice(0, 1500) }; }
+      catch (error) { ordered[index] = { passed: false, firstError: redactSecrets(error.message).slice(0, 1500), ...(error.helperCost ? { helperCost: error.helperCost } : {}) }; }
       if (!ordered[index].passed) firstRed ??= index;
     }
   });
