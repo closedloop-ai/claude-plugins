@@ -4,6 +4,26 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.242
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.242 has 1 fewer instruction word than v1.1.241. The count excludes the generated edition.
+
+#### Added
+
+- The worktree cleanup report starts with one count per reason. Worktrees with no pull request and worktrees with no creation record have their own lines, which say that the cleanup never removes them and that a person decides. Lookups that failed are counted apart from commits that differ from the pull request.
+- Every vibe script that creates a worktree saves the creation record itself: new sessions, ticket worktrees, handoff and cloud renders, and the main-sync comparison checkouts. A record that cannot be saved is reported and never stops the creation. A record alone never makes a worktree removable.
+- A repository can mark folders of its own build output with the Git attribute `vibe-rebuildable` in a committed `.gitattributes`, and the cleanup then treats them as rebuildable. The mark is read from the default branch, so a branch cannot mark its own data, and it needs no provider. A mark never covers decision tables or plans. This repository marks `tools/vibe-closedloop-build/.out`. Git 2.40 or newer is needed; with an older Git the folder is kept.
+
+#### Changed
+
+- The cleanup treats `.pytest_cache`, `.ruff_cache`, `.venv` and `__pycache__` as rebuildable when they are real folders that hold only what their tool writes. Anything else unknown still keeps the worktree.
+- A worktree kept for unknown ignored data names decision tables and plans first, also when Git lists only the folder around them, and says when there is more than the three names shown.
+
+#### Fixed
+
+- The worktree cleanup report is rewritten, and the orchestrator woken, only for a removal, a newly kept worktree, a changed lasting reason or a failed host. A pass that ran out of time, a failed lookup or a worktree in use at that moment no longer replaces the last known reason.
+- The report no longer lists a running e2e stack as a leftover.
+
 ### vibe v1.1.241
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.241 has 2 fewer instruction words than v1.1.240. The count excludes the generated edition.

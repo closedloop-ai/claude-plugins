@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CreationKind, noteCreatedWorktree } from "../../../plugins/vibe/lib/vibe/scripts/created-worktrees.mjs";
 import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
 import { MAX_CHECK_MS, MainSyncError, type MainComparison, type MainSyncReceipt } from "./main-sync-contracts.js";
 import { failureCause } from "./main-sync-failure.js";
@@ -86,6 +87,7 @@ export class CapturedMainComparison {
       this.checkout = realpathSync(mkdtempSync(join(tmpdir(), "vibe-captured-main-")));
       git(this.root, ["worktree", "add", "--detach", this.checkout, mainSha], { timeout: CLEANUP_MS });
       this.registered = true;
+      noteCreatedWorktree({ worktree: this.checkout, repo: this.root, kind: CreationKind.QaMain });
     } catch (error) {
       if (error instanceof MainSyncError) throw error;
       this.bootstrap = { ok: false, reason: `a checkout of captured main could not be created: ${failureCause(error)}`.slice(0, 512) };

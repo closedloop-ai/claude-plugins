@@ -5,9 +5,10 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { fixture, git } from './owned-cleanup-test-fixture.mjs';
+import { CreationKind, createdWorktrees, recordCreatedWorktree } from './created-worktrees.mjs';
 import { registerFleetWriterRetirements, sweepOwnedCleanups } from './owned-cleanup.mjs';
-import { CreationKind, createdWorktrees, discoverWorktreeRetirements, primaryVerdicts, recordCreatedWorktree,
-  VERDICT_MAX_AGE_MS, verdictReaders } from './worktree-sweep.mjs';
+import { readProcessIdentity } from '../../../shared/process-identity.mjs';
+import { discoverWorktreeRetirements, primaryVerdicts, VERDICT_MAX_AGE_MS, verdictReaders } from './worktree-sweep.mjs';
 import "./test-slot-isolation.mjs";
 
 const E2E_LOCK = fileURLToPath(new URL('./e2e-lock.mjs', import.meta.url));
@@ -368,4 +369,112 @@ test('ISS-15026 AC-1 a kept record or board row repeats its reason during its ba
   const rowFirst = await registerFleetWriterRetirements(orchDir, { home: g.home, now: 0, readPr: async () => ({ ...g.pr, state: 'OPEN' }) });
   const rowSecond = await registerFleetWriterRetirements(orchDir, { home: g.home, now: 15 * 60_000, readPr: async () => assert.fail('backoff') });
   assert.deepEqual(rowSecond.leftover, rowFirst.leftover);
+});
+
+test('ISS-16226 AC-86 a sweep that does not reach a tree repeats its last lasting reason and never replaces it with a temporary one', (t) => {
+  const f = fixture(t);
+  const trees = Array.from({ length: 12 }, (_, index) => extraTree(f, `done-${index}`, `done/${index}`, { publish: false }));
+  for (const { worktree } of trees) writeFileSync(path.join(worktree, 'README.md'), 'edited\n');
+  const cli = cleanupCli(f, trees.map(({ head }, index) => githubPull(61 + index, `done/${index}`, head, 'MERGED')));
+  const first = cli.sweepLocal();
+  assert.ok(first.unvisited.length > 0, 'one pass cannot reach every tree');
+  assert.ok(first.unvisited.every((line) => first.leftover.includes(line)));
+  const lasting = (result) => new Set(result.leftover.filter((line) => line.endsWith(': worktree has dirty or untracked files')));
+  let known = lasting(first);
+  let last = first;
+  for (let pass = 0; pass < 3; pass += 1) {
+    last = cli.sweepLocal();
+    for (const line of known) assert.ok(last.leftover.includes(line), 'a known reason stands whether or not this pass visits the tree');
+    known = lasting(last);
+  }
+  assert.equal(known.size, trees.length);
+  assert.deepEqual(last.unvisited, []);
+  assert.equal(last.leftover.some((line) => line.includes('retirement queued')), false);
+});
+
+test('ISS-16226 AC-86 a failed lookup, a deadline or a busy tree is temporary and leaves the last known reason in place', async (t) => {
+  const f = fixture(t);
+  f.register();
+  writeFileSync(path.join(f.worktree, 'README.md'), 'edited\n');
+  const sweep = (minutes, options) => sweepOwnedCleanups({ home: f.home, now: minutes * 60_000, worktreeReports: new Map(),
+    readPr: async () => ({ ...f.pr, state: 'MERGED' }), ...idle, ...options });
+  const failedLookup = async () => { throw Object.assign(new Error('Command failed: gh api'), { status: 1 }); };
+  const unknownYet = await sweep(0, { readPr: failedLookup });
+  assert.deepEqual(unknownYet.temporary, unknownYet.leftover, 'with no known reason the failure itself is shown, marked temporary');
+  const dirty = [`KEPT ${f.worktree}: worktree has dirty or untracked files`];
+  const lasting = await sweep(31, {});
+  assert.deepEqual([lasting.leftover, lasting.temporary], [dirty, []]);
+  writeFileSync(f.sessionFile, JSON.stringify({ ...JSON.parse(readFileSync(f.sessionFile, 'utf8')), stack: { storybookPid: 4242 } }));
+  let late = false;
+  const passing = [{ readPr: failedLookup }, { processCwds: () => [4242] }, { lockHeld: () => true }, { processAlive: () => true },
+    { deadline: 5_000, clock: () => (late ? 10_000 : 0), readPr: async () => { late = true; return { ...f.pr, state: 'MERGED' }; } }];
+  for (const [index, options] of passing.entries()) {
+    assert.deepEqual((await sweep(62 + 31 * index, options)).leftover, dirty, `temporary case ${index}`);
+  }
+  assert.ok(late, 'the last pass ran into its deadline');
+
+  const g = fixture(t);
+  const pass = (minutes, findPr) => discover(g, { now: minutes * 60_000, findPr });
+  const none = await pass(0, async () => []);
+  const failed = await pass(31, failedLookup);
+  assert.deepEqual([failed.kept, failed.temporary], [none.kept, []]);
+});
+
+test('ISS-16226 AC-86 a reason that ended with its pull request or its tree is settled, not repeated', async (t) => {
+  const open = async (pr) => ({ ...pr, state: 'OPEN' });
+  const failedLookup = async () => { throw Object.assign(new Error('Command failed: gh api'), { status: 1 }); };
+  const f = fixture(t);
+  f.register();
+  const sweep = (minutes, options) => sweepOwnedCleanups({ home: f.home, now: minutes * 60_000, worktreeReports: new Map(), ...idle, ...options });
+  assert.match((await sweep(0, { readPr: () => open(f.pr) })).leftover[0], /PR remains open$/);
+  const ended = await sweep(31, { readPr: async () => ({ ...f.pr, state: 'MERGED' }), findPr: failedLookup });
+  assert.deepEqual([ended.leftover, ended.settled], [[`KEPT ${f.worktree}: Command failed: gh api`], [`KEPT ${f.worktree}`]]);
+  git(f.repo, 'worktree', 'remove', f.worktree);
+  assert.deepEqual((await sweep(62, {})).settled, [`KEPT ${f.worktree}`], 'a person removed the tree');
+
+  const g = fixture(t);
+  const byHand = extraTree(g, 'by-hand', 'b/by-hand');
+  const pass = (minutes, state) => discover(g, { now: minutes * 60_000,
+    findPr: async (_repo, branch) => (branch === 'vibe/test' ? [{ ...g.pr, state }] : []) });
+  assert.deepEqual((await pass(0, 'OPEN')).settled, []);
+  git(g.repo, 'worktree', 'remove', byHand.worktree);
+  const merged = await pass(31, 'MERGED');
+  assert.deepEqual(merged.registered, [g.worktree]);
+  assert.deepEqual(new Set(merged.settled), new Set([g.worktree, byHand.worktree].map((tree) => `KEPT ${tree}`)));
+
+  const h = fixture(t);
+  const orchDir = staleBoard(h);
+  const row = (minutes, readPr) => registerFleetWriterRetirements(orchDir, { home: h.home, now: minutes * 60_000, readPr });
+  await row(0, () => open(h.pr));
+  const done = await row(31, async () => ({ ...h.pr, state: 'MERGED' }));
+  assert.deepEqual([...new Set(done.settled)], ['LEFTOVER w1', `KEPT ${h.worktree}`]);
+});
+
+test('ISS-16226 AC-86 a board row that registers its tree again keeps the reason the last sweep found', async (t) => {
+  const f = fixture(t);
+  const orchDir = staleBoard(f);
+  const row = (minutes) => registerFleetWriterRetirements(orchDir, { home: f.home, now: minutes * 60_000, readPr: async () => ({ ...f.pr, state: 'MERGED' }) });
+  await row(0);
+  writeFileSync(path.join(f.worktree, 'README.md'), 'edited\n');
+  const sweep = (options) => sweepOwnedCleanups({ home: f.home, worktreeReports: new Map(), readPr: async () => ({ ...f.pr, state: 'MERGED' }), ...idle, ...options });
+  const dirty = [`KEPT ${f.worktree}: worktree has dirty or untracked files`];
+  assert.deepEqual((await sweep({})).leftover, dirty);
+  const again = await row(31);
+  assert.deepEqual([again.registered, again.settled], [[f.worktree], ['LEFTOVER w1']]);
+  assert.deepEqual((await sweep({ lockHeld: () => true })).leftover, dirty);
+});
+
+test('ISS-16226 AC-86 a running e2e stack is marked as not news, a broken e2e record is not', async (t) => {
+  const f = fixture(t);
+  const locks = path.join(f.home, '.codex', 'vibe', 'locks');
+  mkdirSync(locks, { recursive: true });
+  const record = (token, extra) => writeFileSync(path.join(locks, `e2e-cleanup-${token}.json`), JSON.stringify({ version: 1, kind: 'e2e',
+    absentAtReservation: true, token: token.replaceAll('-', ''), project: `vibe-e2e-${token.replaceAll('-', '')}`,
+    startedAt: new Date().toISOString(), plannedTags: [], launchPending: false, owner: { token, pid: process.pid, identity: readProcessIdentity(process.pid) }, ...extra }));
+  record('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+  record('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', { absentAtReservation: false });
+  const swept = await sweepOwnedCleanups({ home: f.home, forceDiscovery: true, worktreeReports: new Map(), ...idle });
+  assert.equal(swept.leftover.length, 2);
+  assert.deepEqual(swept.unvisited, swept.leftover.filter((line) => line.includes('Live E2E owner')));
+  assert.equal(swept.unvisited.length, 1);
 });

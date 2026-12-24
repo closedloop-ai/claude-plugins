@@ -67,6 +67,7 @@
 // Prints per-story outcomes and records unchanged frozen renders for handoff on a pass.
 // Artifacts stay under --out. Exit 1 blocks; exit 2 is a usage or setup error.
 
+import { CreationKind, noteCreatedWorktree } from "../../../lib/vibe/scripts/created-worktrees.mjs";
 import { parseNameStatus, readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -892,6 +893,7 @@ export function prepareBase({ repo, base, storyFiles, dir }) {
   }
   const changes = storyFileChanges(repo, base, [...new Set(storyFiles)]);
   execFileSync("git", ["-C", repo, "worktree", "add", "--detach", dir, base], { stdio: ["ignore", "pipe", "pipe"] });
+  noteCreatedWorktree({ worktree: dir, repo, kind: CreationKind.Scratch });
   const repaired = changes.filter((change) => change.change === StoryFileChange.Repaired);
   for (const change of repaired) {
     writeFileSync(path.join(dir, change.file), change.headText);

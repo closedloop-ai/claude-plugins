@@ -11,68 +11,25 @@
 // lookups; a verdict that is missing, failed or older than VERDICT_MAX_AGE_MS keeps the worktree.
 
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { capturedJson } from './captured-json.mjs';
-import { currentPr, hasRetirementRecord, pendingWorktreePulls, registerWorktreeRetirement } from './owned-cleanup.mjs';
+import { createdWorktrees } from './created-worktrees.mjs';
+import { currentPr, hasRetirementRecord, isTemporaryFailure, pendingWorktreePulls, registerWorktreeRetirement, temporaryFailure } from './owned-cleanup.mjs';
 import { cleanupDir, regularJson, writeAtomic } from './owned-state.mjs';
 import { githubRepository } from './github-remote.mjs';
 import { readVibeUserConfig } from './vibe-user-config.mjs';
 
-export const CreationKind = Object.freeze({ Proof: 'proof', QaMain: 'qa-main', LaneRun: 'lane-run', Takeover: 'takeover', Scratch: 'scratch', Writer: 'writer' });
 export const VERDICT_MAX_AGE_MS = 30 * 60_000;
 const KEPT_BACKOFF_MS = 30 * 60_000;
 const MAX_LOOKUPS = 8;
-const PR_REF = /^([\w.-]+\/[\w.-]+)#(\d+)$/;
 const BRANCH_BATCH = 25;
 
-const createdDir = (home) => path.join(cleanupDir(home), 'created');
 const discoveryFile = (home) => path.join(cleanupDir(home), 'discovery.json');
-const digest = (value) => createHash('sha256').update(value).digest('hex');
 
 function git(cwd, args, { timeoutMs = 20_000 } = {}) {
   return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs }).trim();
-}
-
-/** `{ repo, number }` for an `owner/repo#n` reference; throws on anything else. */
-export function parsePrRef(value) {
-  const match = PR_REF.exec(value ?? '');
-  if (!match) throw new Error('a PR is named as owner/repo#number');
-  return { repo: match[1], number: Number(match[2]) };
-}
-
-/**
- * Record a worktree an orchestrator or worker just created (a proof, QA main, lane run, takeover, scratch or writer
- * tree) with its ticket or PR, so the sweep can tie it to a PR later, a detached one included.
- */
-export function recordCreatedWorktree({ worktree, repo, kind, ticket = null, pr = null }, { home = os.homedir() } = {}) {
-  if (!Object.values(CreationKind).includes(kind)) throw new Error(`--kind is one of ${Object.values(CreationKind).join(', ')}`);
-  if (!ticket && !pr) throw new Error('a created worktree is recorded with its ticket or its PR');
-  const root = realpathSync(worktree);
-  const retained = realpathSync(repo);
-  if (root === retained) throw new Error('the retained checkout is not a created worktree');
-  if (git(root, ['rev-parse', '--show-toplevel']) !== root) throw new Error('the path is not a worktree root');
-  const common = (cwd) => realpathSync(git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
-  if (common(root) !== common(retained)) throw new Error('the worktree belongs to another repository');
-  const record = { worktree: root, repo: retained, kind, ticket, pr: pr ? parsePrRef(pr) : null, createdAt: new Date().toISOString() };
-  writeAtomic(path.join(createdDir(home), `${digest(root)}.json`), record);
-  return record;
-}
-
-/** Every creation record, by worktree path; an unreadable one is skipped. */
-export function createdWorktrees({ home = os.homedir() } = {}) {
-  const dir = createdDir(home);
-  const records = new Map();
-  if (!existsSync(dir)) return records;
-  for (const name of readdirSync(dir).filter((item) => item.endsWith('.json'))) {
-    try {
-      const record = regularJson(path.join(dir, name));
-      if (name === `${digest(record.worktree)}.json`) records.set(record.worktree, { ...record, file: path.join(dir, name) });
-    } catch { /* A malformed record ties nothing. */ }
-  }
-  return records;
 }
 
 /** The entries of `git worktree list --porcelain` for `repo`: path, head, branch (empty when detached) and lock. */
@@ -105,7 +62,7 @@ export function branchPrs(repo, branch, { timeoutMs = 30_000 } = {}) {
     '--json', 'number,state,headRefOid,headRefName,isCrossRepository'],
   { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: Math.min(30_000, Math.max(1, timeoutMs)) });
   const rows = capturedJson(raw);
-  if (!Array.isArray(rows)) throw new Error('gh returned no PR list');
+  if (!Array.isArray(rows)) throw temporaryFailure('gh returned no PR list');
   return rows.map((row) => branchPull(repo, row));
 }
 
@@ -144,13 +101,20 @@ function worktreeInventory(repos, created, slugOf) {
   return { entries, kept };
 }
 
-/** Register eligible trees in bounded rotation and collect a reason for each deferred or ineligible tree. */
+/**
+ * Register eligible trees in bounded rotation and collect a reason for each deferred or ineligible tree. `temporary`
+ * names the kept lines that say nothing lasting about their tree (a failed lookup), `unvisited` those of trees no pass has looked up,
+ * and `settled` the trees whose earlier line no longer stands: registered now, gone from disk, or their PR has ended.
+ */
 export async function discoverWorktreeRetirements({ home = os.homedir(), repos = [], readPr = currentPr, findPr = branchPrs, slugOf = originSlug,
   now = Date.now(), deadline = Date.now() + 30_000, clock = Date.now, maxLookups = MAX_LOOKUPS } = {}) {
   const created = createdWorktrees({ home });
   const { entries, kept } = worktreeInventory(repos, created, slugOf);
   const registered = [];
   const pending = [];
+  const temporary = [];
+  const unvisited = [];
+  const settled = [];
   let cache = {};
   try { cache = regularJson(discoveryFile(home)); } catch { /* First pass or malformed cache: check everything. */ }
   const next = {};
@@ -166,25 +130,34 @@ export async function discoverWorktreeRetirements({ home = os.homedir(), repos =
     const position = (offset + index) % candidates.length;
     const { repo, slug, lookupError, entry } = candidates[position];
     const worktree = entry.worktree;
-    const cached = cache[worktree];
-    const keep = (reason, retry = true) => {
-      const line = `KEPT ${worktree}: ${reason}`;
-      kept.push(line);
-      if (retry) next[worktree] = { until: new Date(now + KEPT_BACKOFF_MS).toISOString(), line };
+    let cached = cache[worktree];
+    const report = (saved) => {
+      kept.push(saved.line);
+      if (saved.temporary) temporary.push(saved.line);
+    };
+    const keep = (reason, passing = false) => {
+      // A failed lookup never replaces the last known reason; it only waits as long before the next one.
+      const saved = passing && cached ? cached : { line: `KEPT ${worktree}: ${reason}`, ...(passing ? { temporary: true } : {}) };
+      report(saved);
+      next[worktree] = { ...saved, until: new Date(now + KEPT_BACKOFF_MS).toISOString() };
     };
     if (entry.locked) { keep('locked'); continue; }
     if (entry.prunable || !existsSync(worktree)) { keep('listed by git but missing on disk'); continue; }
     if (lookupError) { keep(lookupError); continue; }
     if (cached && now < Date.parse(cached.until)) {
-      kept.push(cached.line);
+      report(cached);
       next[worktree] = cached;
       continue;
     }
     if (visited >= maxLookups || clock() >= deadline) {
       if (cached) {
-        kept.push(cached.line);
+        report(cached);
         next[worktree] = cached;
-      } else keep('not looked up yet (lookup budget used this pass)', false);
+      } else {
+        const line = `KEPT ${worktree}: not looked up yet (lookup budget used this pass)`;
+        kept.push(line);
+        unvisited.push(line);
+      }
       continue;
     }
     visited += 1;
@@ -194,19 +167,27 @@ export async function discoverWorktreeRetirements({ home = os.homedir(), repos =
       if (tied.kept) { keep(tied.kept); continue; }
       const { pr } = tied;
       if (!['MERGED', 'CLOSED'].includes(pr.state)) { keep(`PR ${pr.repo}#${pr.number} is open`); continue; }
+      if (/: (?:no PR for branch |PR .* is open$)/.test(cached?.line)) {
+        cached = undefined;
+        settled.push(`KEPT ${worktree}`);
+      }
       registerWorktreeRetirement({ worktree, repo, pr: { repo: pr.repo, number: Number(pr.number), head: pr.head,
         branch: pr.branch, state: pr.state }, proof: { kind: 'merged' }, ticket: created.get(worktree)?.ticket ?? null }, { home });
       registered.push(worktree);
+      settled.push(`KEPT ${worktree}`);
     } catch (error) {
-      keep(oneLine(error));
+      keep(oneLine(error), isTemporaryFailure(error));
     }
   }
   for (const record of created.values()) {
     if (!existsSync(record.worktree)) rmSync(record.file, { force: true });
   }
+  for (const worktree of Object.keys(cache)) {
+    if (worktree !== '__cursor' && !next[worktree] && !existsSync(worktree)) settled.push(`KEPT ${worktree}`);
+  }
   next.__cursor = lastLooked >= 0 ? lastLooked + 1 : offset;
   writeAtomic(discoveryFile(home), next);
-  return { registered, kept, pending, visited };
+  return { registered, kept, pending, visited, temporary, unvisited, settled };
 }
 
 /** The host's configured checkout and retained clones identifiable from the board. */
@@ -328,13 +309,13 @@ function branchPull(repo, row) {
 export function verdictReaders(verdicts, { now = Date.now(), maxAgeMs = VERDICT_MAX_AGE_MS } = {}) {
   const checked = Date.parse(verdicts?.checkedAt ?? '');
   const fresh = () => {
-    if (!Number.isFinite(checked) || now - checked > maxAgeMs || checked > now + 60_000) throw new Error('the primary host\'s PR verdicts are missing or stale');
+    if (!Number.isFinite(checked) || now - checked > maxAgeMs || checked > now + 60_000) throw temporaryFailure('the primary host\'s PR verdicts are missing or stale');
   };
   const answer = (table, key, entry = key) => {
     fresh();
     const value = verdicts[table]?.[entry];
-    if (value === undefined || value === null) throw new Error(`the primary host sent no verdict for ${key}`);
-    if (value.error) throw new Error(`the primary host could not read ${key}: ${value.error}`);
+    if (value === undefined || value === null) throw temporaryFailure(`the primary host sent no verdict for ${key}`);
+    if (value.error) throw temporaryFailure(`the primary host could not read ${key}: ${value.error}`);
     return value;
   };
   return {

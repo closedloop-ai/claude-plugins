@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { CreationKind, noteCreatedWorktree } from "../../../plugins/vibe/lib/vibe/scripts/created-worktrees.mjs";
 import { readGitInventory } from "../../../plugins/vibe/lib/vibe/scripts/git-inventory.mjs";
 import { git } from "../../../plugins/vibe/lib/vibe/scripts/session-record.mjs";
 import { MainSyncError, commitSchema, originFileSchema, producerInputSchema, type OriginProof } from "./main-sync-contracts.js";
@@ -57,6 +58,7 @@ function measurePristine(root: string, before: SourceIdentity, producers: InputP
     if (cold) {
       git(root, ["worktree", "add", "--detach", cold, before.headSha], { timeout: OWNER_MS });
       registered = true;
+      noteCreatedWorktree({ worktree: cold, repo: root, kind: CreationKind.Scratch });
       timing.worktree = secondsSince(started);
       assertTracked(cold, before);
       for (const producer of producers) {

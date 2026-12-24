@@ -16,6 +16,7 @@ import { exportProofSession, git, proofSession, readSessionRecord, readSessionRe
 import { acquireLedgerLock, helperEntries, isAlive, pendingRecordedProcess, read, readIdentity, write } from './helpers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const BUSY = 'LEFTOVER scratch helper ledger is busy';
 const WRITER_NAME = /^[a-zA-Z0-9_.-]+$/;
 
 /** Capture the exact live vibe or fleet writer lease that authorizes a scratch stack. */
@@ -249,7 +250,7 @@ export async function sweepScratchHelpers(orchDir, { now = Date.now(), deadline 
   }
   let release;
   try { release = await acquireLedgerLock(orchDir, { waitMs: Math.min(1_000, Math.max(1, deadline - clock())), clock }); }
-  catch { return { removed: [], leftover: ['LEFTOVER scratch helper ledger is busy'], visited: 0 }; }
+  catch { return { removed: [], leftover: [BUSY], unvisited: [BUSY], visited: 0 }; }
   try {
     const ledger = read(orchDir);
     const names = helperEntries(ledger).filter(([, helper]) => helper.kind === 'scratch' && !helper.stoppedAt
