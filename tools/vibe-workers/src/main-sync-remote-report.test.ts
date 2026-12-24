@@ -106,6 +106,20 @@ describe("ISS-15803 cloud main-sync import", () => {
       }
     } finally { turn.finish(); }
   });
+
+  it("a failed cloud check reaches the caller with its run, command and last output", () => {
+    const turn = value.sourceTurn("build", undefined, { validation: witness });
+    const opts = { branch: "vibe/test", model: "fixture-model", resultBranch: "proof/cloud-main-sync",
+      tool: { commit: "a".repeat(40), ref: "refs/heads/main" } };
+    const answer = (stdout: string) => (() => ({ status: 1, stdout })) as unknown as typeof spawnSync;
+    try {
+      const run = (stdout: string) => () => runCloudMainSync({ context: turn.context }, opts, answer(stdout));
+      expect(run(JSON.stringify({ passed: false, sessionId: "cse_fixture", lanes: [{ name: "main-sync", passed: false, exitCode: 1,
+        firstError: "main-sync check failed with exit 1: pnpm vibe storybook-diff", stderrTail: "story one\n2 stories differ" }] })))
+        .toThrow(/\(session cse_fixture\): main-sync check failed with exit 1: pnpm vibe storybook-diff\nLast output:\nstory one\n2 stories differ$/);
+      expect(run("")).toThrow(/report; its own error is printed above$/);
+    } finally { turn.finish(); }
+  });
 });
 
 // The remote-slot report cases, moved whole from main-sync.test.ts (ISS-14882: that file stays under its line count).

@@ -203,6 +203,9 @@ test("ISS-14476 admits only current exact full env/account/tool proof and preser
   assert.match(warned({ currentAccount: "other-actor" }).text, /the signed-in account differs from the pinned account/);
   assert.match(warned({ tool: { ...TOOL, ref: "refs/heads/other" } }).text, /the recorded capability proof is for different tooling.*commit and ref/);
   assert.match(warned({ tool: { ...TOOL, commit: "b".repeat(40) } }).text, /the recorded capability proof is for different tooling/);
+  const mutation = { name: "desktop-proof", command: "pnpm test", desktopMutation: true, prerequisites: { packages: [], capabilities: ["display"], env: null } };
+  assert.throws(() => admitCloudEnvironment([mutation], { ...inputs, currentAccount: PIN.accountUuid, tool: { ...TOOL, commit: "b".repeat(40) } }),
+    /proof is for different tooling.*validate --request cloud-capabilities-request\.json/);
   const released = warned({ tool: { commit: "b".repeat(40), ref: "refs/heads/new-release" } });
   assert.ok(released.host, "the validation continues on the new tooling");
   assert.match(released.text, /https:\/\/github\.com\/closedloop-ai\/claude-plugins\.git/);

@@ -1,4 +1,4 @@
-import { PLAYWRIGHT_FAILURE } from "./cloud-playwright-reporter.mjs";
+import { PLAYWRIGHT_FAILURE, PLAYWRIGHT_FILE } from "./cloud-playwright-reporter.mjs";
 import { e2eIdentityMeasurement } from "./cloud-e2e-identity.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { createHash } from "node:crypto";
@@ -251,9 +251,24 @@ const FAILURE_FIELD_BYTES = 320;
 const FAILURE_REPORT_BYTES = 64 * 1024;
 const FAILURE_COUNT = Number.isSafeInteger;
 
+const COUNT_TEXT = /^[✓❯×]\s+(?:\|[^|]+\|\s+)?(\S+\.[cm]?[jt]sx?)\s+\((\d+) tests?((?: \| \d+ \w+)*)\)/;
+
+/** A test file one output line reports as started (no counts) or finished, or null. */
+function testFileProgress(text) {
+  if (text.startsWith(PLAYWRIGHT_FILE)) {
+    const event = jsonValueAt(text, PLAYWRIGHT_FILE.length);
+    return typeof event?.file === "string" ? event : null;
+  }
+  const vitest = COUNT_TEXT.exec(text);
+  if (!vitest) return null;
+  const counted = kind => Number(new RegExp(` (\\d+) ${kind}`).exec(vitest[3])?.[1] ?? 0);
+  const failed = counted("failed");
+  return { file: vitest[1], passed: Number(vitest[2]) - failed - counted("skipped") - counted("todo"), failed };
+}
+
 /** Accumulate named failures and summary counts without retaining a test runner's raw stream. */
 export function testFailureCollector(secrets = []) {
-  const named = new Map();
+  const named = new Map(), files = new Map();
   let truncated = false, detail, detailLines = 0, failed = null, total = null;
   const field = value => {
     const clean = cleanDiagnostic(value, secrets).replaceAll("\r", "");
@@ -273,6 +288,11 @@ export function testFailureCollector(secrets = []) {
             named.set(name, { test: name, error: field(event.error) });
           } else if (!named.has(name)) truncated = true;
         }
+        return;
+      }
+      const progress = testFileProgress(text);
+      if (progress) {
+        files.set(field(progress.file), FAILURE_COUNT(progress.failed) ? { passed: progress.passed, failed: progress.failed } : null);
         return;
       }
       const vitest = /^Tests\s+(?:(\d+) failed\b.*)?\((\d+)\)\s*$/.exec(text);
@@ -301,8 +321,17 @@ export function testFailureCollector(secrets = []) {
         detail.error = field(text);
       }
     },
-    report() { return { failed, total, truncated, failures: [...named.values()] }; },
+    report() { return { failed, total, truncated, failures: [...named.values()], files: [...files] }; },
   };
+}
+
+/** The files a stopped lane finished, with their counts, and the ones it was running. */
+function stoppedFiles(entries) {
+  const files = new Map();
+  for (const [file, counts] of entries) if (counts || !files.has(file)) files.set(file, counts);
+  const all = [...files];
+  return all.length ? { finished: all.flatMap(([file, counts]) => counts ? [{ file, ...counts }] : []),
+    running: all.flatMap(([file, counts]) => counts ? [] : [file]) } : null;
 }
 
 /** Merge the lane's streams and keep the richer fully qualified names when a runner repeats a case. */
@@ -318,9 +347,27 @@ export function mergeTestFailures(reports, partial) {
     const last = qualified.split(" > ").at(-1);
     if (last !== qualified) rows.delete(last);
   }
-  if (!rows.size && !counts.failed && !reports.some(report => report?.truncated)) return null;
+  const files = partial ? stoppedFiles(reports.flatMap(report => report?.files ?? [])) : null;
+  if (!rows.size && !counts.failed && !files && !reports.some(report => report?.truncated)) return null;
   const truncated = reports.some(report => report?.truncated) || rows.size > FAILURE_ROWS || (counts.failed ?? 0) > rows.size;
-  return { ...counts, failed: counts.failed ?? (truncated ? null : rows.size), partial, truncated, failures: [...rows.values()].slice(0, FAILURE_ROWS) };
+  return { ...counts, failed: counts.failed ?? (truncated ? null : rows.size), partial, truncated, failures: [...rows.values()].slice(0, FAILURE_ROWS), ...(files ? { files } : {}) };
+}
+
+/** Copy the file progress that fits: what was running first, then finished files with failures, then the rest. */
+function addStoppedFiles(row, { finished, running }, fits) {
+  const name = file => truncateDiagnostic(boundedDiagnostic(file), FAILURE_FIELD_BYTES);
+  row.files = { finished: [], running: [] };
+  const add = (list, item) => {
+    list.push(item);
+    if (fits()) return;
+    list.pop();
+    row.truncated = true;
+  };
+  for (const file of Array.isArray(running) ? running : []) if (typeof file === "string") add(row.files.running, name(file));
+  const counted = (Array.isArray(finished) ? finished : []).filter(({ file, passed, failed } = {}) =>
+    typeof file === "string" && [passed, failed].every(count => FAILURE_COUNT(count) && count >= 0));
+  for (const { file, passed, failed } of counted.sort((a, b) => b.failed - a.failed)) add(row.files.finished, { file: name(file), passed, failed });
+  if (!row.files.finished.length && !row.files.running.length) delete row.files;
 }
 
 /** Keep lane counts even when report transport can carry only a prefix of the named failures. */
@@ -341,6 +388,7 @@ export function boundedTestFailures(value, maxBytes = FAILURE_REPORT_BYTES) {
       row.failures.push({ test: clean(item.test), ...(typeof item.error === "string" ? { error: clean(item.error) } : {}) });
       if (size() > room) { row.failures.pop(); row.truncated = true; break; }
     }
+    if (lane.partial === true && lane.files) addStoppedFiles(row, lane.files, () => size() <= room);
     remaining -= size();
     reports[key] = row;
   }

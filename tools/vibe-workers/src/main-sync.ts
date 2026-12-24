@@ -214,6 +214,23 @@ export function runFleetPristineInputs(raw: unknown, { fleetDir, owner, proofWor
   });
 }
 
+const failedCloudRunSchema = z.object({ sessionId: z.string().nullish(), advisory: z.string().optional(), firstError: z.string().optional(),
+  lanes: z.array(z.object({ passed: z.boolean().optional(), firstError: z.string().optional(), notRun: z.string().optional(),
+    stderrTail: z.string().optional(), stdoutTail: z.string().optional() })).default([]) });
+
+/** The run and the cloud's own failure from a validate result that did not pass; a run that printed none explained itself on stderr. */
+function cloudFailureSummary(stdout: string): string {
+  let parsed;
+  try { parsed = failedCloudRunSchema.safeParse(capturedJson(stdout)); } catch { return "; its own error is printed above"; }
+  if (!parsed.success) return "; its own error is printed above";
+  const { sessionId, advisory, firstError, lanes } = parsed.data;
+  const lane = lanes.find(({ passed }) => passed !== true);
+  const cause = lane?.firstError ?? lane?.notRun ?? firstError ?? advisory;
+  const output = (lane?.stderrTail || lane?.stdoutTail || "").trim().split("\n").slice(-10).join("\n");
+  return [sessionId ? ` (session ${sessionId})` : "", cause ? `: ${cause}` : "",
+    output && output !== cause ? `\nLast output:\n${output}` : ""].join("");
+}
+
 /** Run the owned witness via Claude validate and accept only the report imported by that same invocation. */
 export function runCloudMainSync(raw: unknown, cloudOptions: unknown, execute = spawnSync) {
   const options = z.object({ branch: z.string(), model: z.string(), resultBranch: z.string().regex(/^proof\/[\w.-]+$/),
@@ -244,7 +261,9 @@ export function runCloudMainSync(raw: unknown, cloudOptions: unknown, execute = 
     const execution = execute(process.execPath, [worker, "validate", "--request", file], {
       cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 105 * 60_000, maxBuffer: REMOTE_REPORT_MAX_BYTES,
     });
-    if (execution.error || execution.status !== 0) throw new MainSyncError("Claude validation did not return a completed main-sync report", "NEEDS_CHANGE");
+    if (execution.error || execution.status !== 0) {
+      throw new MainSyncError(`Claude validation did not return a completed main-sync report${cloudFailureSummary(String(execution.stdout ?? ""))}`, "NEEDS_CHANGE");
+    }
     const exported = z.object({ provider: z.literal("claude"), commit: z.literal(witness.headSha), sessionId: z.string().min(1),
       passed: z.literal(true), lanes: z.array(z.object({ name: z.literal("main-sync"), ranOn: z.literal("claude-cloud"),
         exitCode: z.literal(0) })).length(1),

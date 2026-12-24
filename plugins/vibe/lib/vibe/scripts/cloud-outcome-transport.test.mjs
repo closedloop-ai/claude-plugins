@@ -43,6 +43,12 @@ test("a killed web lane keeps each completed case's first error and restores its
     const config = readFileSync("playwright.config.ts", "utf8");
     const Reporter = require(config.match(/"([^"]+reporter[.]cjs)"/)[1]);
     const reporter = new Reporter();
+    const suiteTest = (id, file) => ({ id, expectedStatus: "passed", retries: 0, location: { file: process.cwd() + "/" + file }, titlePath: () => ["", id] });
+    const suite = [suiteTest("one", "e2e/first.spec.ts"), suiteTest("two", "e2e/first.spec.ts"), suiteTest("three", "e2e/second.spec.ts")];
+    reporter.onBegin({}, { allTests: () => suite });
+    reporter.onTestBegin(suite[0]);
+    for (const test of suite.slice(0, 2)) reporter.onTestEnd(test, { status: "passed", retry: 0, errors: [] });
+    reporter.onTestBegin(suite[2]);
     for (const [id, message] of [["opens a shelf", "Shelf count differs" + " ".repeat(6500) + "end"],
         ["sorts a list", "List order differs"]]) {
       reporter.onTestEnd({ id, expectedStatus: "passed", titlePath: () => ["", id] }, {
@@ -80,6 +86,19 @@ test("a killed web lane keeps each completed case's first error and restores its
   assert.deepEqual(failures.lane0.failures.map(({ test }) => test), ["opens a shelf", "sorts a list"]);
   assert.match(failures.lane0.failures[0].error, /^Shelf count differs/);
   assert.equal(failures.lane0.failures[1].error, "List order differs");
+  assert.deepEqual(failures.lane0.files, { finished: [{ file: "e2e/first.spec.ts", passed: 2, failed: 0 }], running: ["e2e/second.spec.ts"] },
+    "the receipt names the finished files and the one that was running");
+});
+
+test("a stopped lane's report names the Vitest files it finished and a completed lane's does not", async () => {
+  const { boundedTestFailures, mergeTestFailures, testFailureCollector } = await import("./cloud-outcome-artifact.mjs");
+  const collector = testFailureCollector();
+  for (const line of [" ✓ src/shelf.test.ts (4 tests) 35ms", " ❯ |unit| src/list.test.ts (5 tests | 2 failed | 1 skipped) 80ms"]) collector.add(line);
+  const stopped = boundedTestFailures({ lane0: mergeTestFailures([collector.report()], true) }).lane0;
+  assert.deepEqual(stopped.files, { running: [], finished: [
+    { file: "src/list.test.ts", passed: 2, failed: 2 }, { file: "src/shelf.test.ts", passed: 4, failed: 0 },
+  ] });
+  assert.equal(mergeTestFailures([collector.report()], false), null);
 });
 
 test("a filesystem error names the failed outcome step and whether anything was recorded", async (t) => {

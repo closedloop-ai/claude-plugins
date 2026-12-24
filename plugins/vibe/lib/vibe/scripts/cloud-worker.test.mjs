@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test, { after } from 'node:test';
-import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, retryValidationLaunch, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
+import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, programSelection, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, retryValidationLaunch, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
 import { answered, listedRun, runsText } from './cloud-validation-queue-test-fixture.mjs';
@@ -37,6 +37,23 @@ import "./test-slot-isolation.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
+
+test("an unbound chat's validation is recorded for the program whose board registers its checkout", (t) => {
+  const fixture = makeHome('vibe-cloud-program-');
+  t.after(fixture.cleanup);
+  const worktree = path.join(fixture.root, 'checkout');
+  makeCheckout({ ...fixture, checkout: worktree });
+  const fleet = path.join(realpathSync(fixture.root), 'fleet');
+  const program = (slug) => path.join(fleet, 'programs', slug);
+  for (const [slug, writers] of [['mine', { one: { worktree } }], ['other', { two: { worktree: fixture.root } }]]) {
+    mkdirSync(program(slug), { recursive: true });
+    writeFileSync(path.join(program(slug), 'board.json'), JSON.stringify({ writers }));
+  }
+  const select = (checkout, home) => programSelection(checkout, { HOME: fixture.home, FLEET_HOME: home });
+  assert.equal(select(worktree, fleet), program('mine'));
+  assert.equal(select(worktree, program('other')), program('other'), 'a named program wins');
+  assert.equal(select(fixture.home, fleet), fleet, 'an unregistered checkout keeps the home');
+});
 
 function proofBatchFixture(t) {
   const fixture = makeHome("vibe-proof-batch-cli-");
@@ -2693,7 +2710,7 @@ test('exhausted update retries name the last helper stream', (t) => {
     }),
   }), error => {
     assert.equal(error.code, 'CLOUD_REMOTE_TRIGGER_NO_TOOL_CALL');
-    assert.match(error.message, /never called the tool.*nothing reached the routine service/);
+    assert.match(error.message, /never called the tool.*nothing reached the routine service.*result Finished/, "the helper's own reply is shown");
     const saved = /\[stream kept at (.+)\]/.exec(error.message)?.[1];
     assert.equal(JSON.parse(readFileSync(saved, 'utf8')).stderr, 'attempt 3');
     return true;

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { actorNetworkEnvironment, ownTree, prepareValidationCheckout, stageBatchGit, stageLaneGitTrust, validationHostActor } from "./cloud-validation-host.mjs";
+import { actorNetworkEnvironment, ownTree, prepareLaneCheckout, prepareValidationCheckout, stageLaneGit, stageLaneGitTrust, validationHostActor } from "./cloud-validation-host.mjs";
 import { batchEdition, batchInstalls, batchTestInvocation, batchTestResult, criterionRevert, partitionPrePrPlan, prePrRequest, runPrePrBatch, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
 import { cloudToolModules } from "./cloud-tool-modules.mjs";
 
@@ -93,7 +93,7 @@ test("a pre-PR batch fetches a pinned release that its shallow host checkout lac
   git(directory, "clone", "-q", "--no-hardlinks", "--no-checkout", checkout, clone);
   git(clone, "checkout", "-q", "--detach", head);
   assert.throws(() => git(clone, "rev-parse", "--verify", "--quiet", `${release}^{commit}`));
-  stageBatchGit(home, checkout, clone);
+  stageLaneGit(home, checkout, clone);
   git(clone, "fetch", "-q", "--no-tags", "--depth=1", "origin", release);
   assert.equal(git(clone, "rev-parse", `${release}^{commit}`), release);
   assert.equal(git(clone, "rev-parse", "HEAD"), head);
@@ -182,7 +182,7 @@ test("the batch actor fetches a missing pinned release without trusting an unrel
   commit("candidate");
   git(directory, "clone", "-q", "--depth=1", pathToFileURL(source).href, target);
   const actor = validationHostActor();
-  stageBatchGit(home, target, target);
+  stageLaneGit(home, target, target);
   assert.equal(git(target, "remote", "get-url", "origin"), path.join(target, ".git", "vibe-release-origin"));
   if (process.getuid() === 0) {
     ownTree(target, actor);
@@ -198,6 +198,19 @@ test("the batch actor fetches a missing pinned release without trusting an unrel
   const unrelated = spawnSync("git", ["-C", source, "status", "--short"], { ...actor, env, encoding: "utf8" });
   assert.notEqual(unrelated.status, 0);
   assert.match(unrelated.stderr, /dubious ownership/);
+});
+
+test("an ordinary lane's actor fetches an older commit from its checkout's origin", (t) => {
+  const { directory, git, host, head, mutationBase } = proofBaseCheckout(t);
+  const work = path.join(directory, "work");
+  mkdirSync(work);
+  const target = prepareLaneCheckout({ commit: head, lanes: [{ name: "vitest" }] }, host, work);
+  assert.equal(git(target, "rev-parse", "HEAD"), head);
+  const home = path.join(work, "home");
+  const fetched = spawnSync("git", ["fetch", "-q", "--no-tags", "--depth=1", "origin", mutationBase], { cwd: target, encoding: "utf8",
+    env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig"), GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" } });
+  assert.equal(fetched.status, 0, fetched.stderr);
+  assert.equal(git(target, "rev-parse", "FETCH_HEAD"), mutationBase);
 });
 
 test("the Python CI job provides both installs and the Python version", () => {
@@ -419,4 +432,76 @@ test("collecting shards also reads finished parts after an unfinished part", asy
     ? { passed: false, firstError: "launcher stopped before dispatch" }
     : { passed: true, batch: { steps: [{ kind: "fixture", outcome: "pass" }] } }, { collect: true });
   assert.deepEqual(result.batch.steps.map(step => step.outcome), ["pass", "unrun", "pass", "pass"]);
+});
+
+test("a 22-shard plan runs enough shards together for the last one to start inside the launch window", async () => {
+  const tests = Array.from({ length: 252 }, (_, index) => `plugins/sample/${index}.test.mjs`);
+  const plan = { commit, tree, base, tests, reverts: [] };
+  const shards = partitionPrePrPlan(plan).length;
+  assert.equal(shards, 22);
+  const minutes = 100;
+  const settle = async (poolSize) => {
+    const clock = { now: 0, waiting: [] };
+    const notices = [];
+    const run = runPrePrShards(plan, poolSize, () => new Promise(done => clock.waiting.push(done)),
+      { timeoutMs: minutes * 60_000, now: () => clock.now, notice: line => notices.push(line) });
+    for (let round = 0; round < shards; round++) {
+      await new Promise(setImmediate);
+      if (!clock.waiting.length) break;
+      clock.now += 18 * 60_000;
+      for (const done of clock.waiting.splice(0)) done({ passed: true, batch: { steps: [{ kind: "fixture", outcome: "pass" }] } });
+    }
+    return { result: await run, notices };
+  };
+  const open = await settle(Infinity);
+  assert.equal(open.result.passed, true, JSON.stringify(open.result.batch.steps));
+  assert.deepEqual(open.notices, []);
+  const capped = await settle(3);
+  assert.equal(capped.result.passed, false);
+  assert.match(capped.notices[0], /^22 shards at 2 in parallel may not all start within the 100 minute launch window; 4 in parallel would/);
+});
+
+test("a batch type-checks and rebuilds each changed TypeScript package and no unchanged one", t => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "vibe-batch-package-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...argv) => execFileSync("git", argv, { cwd: directory, encoding: "utf8" }).trim();
+  const write = (name, text) => {
+    mkdirSync(path.dirname(path.join(directory, name)), { recursive: true });
+    writeFileSync(path.join(directory, name), text);
+  };
+  git("init", "--quiet");
+  git("config", "user.email", "fixture@example.test");
+  git("config", "user.name", "Fixture");
+  write(".github/workflows/ci.yml", readFileSync(workflow));
+  write("plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs", 'console.log("added 0 removed 1 net -1");\n');
+  write(".gitignore", "node_modules\n");
+  write(file, 'import test from "node:test";\ntest("passes", () => {});\n');
+  const bundle = "plugins/vibe/skills/vibe/scripts/dist/one.mjs";
+  write(bundle, "built 1\n");
+  for (const name of ["vibe-workers", "design-inventory"]) {
+    write(`tools/${name}/package.json`, JSON.stringify({ name, version: "1.0.0", scripts: { typecheck: "node typecheck.cjs", build: "node build.cjs" } }));
+    write(`tools/${name}/package-lock.json`, JSON.stringify({ name, version: "1.0.0", lockfileVersion: 3, requires: true, packages: { "": { name, version: "1.0.0" } } }));
+    write(`tools/${name}/typecheck.cjs`, "");
+    write(`tools/${name}/build.cjs`, `require("node:fs").writeFileSync("../../${bundle}", "built 1\\n");\n`);
+  }
+  git("add", ".");
+  git("commit", "--quiet", "-m", "base fixture");
+  const parent = git("rev-parse", "HEAD");
+  const packageSteps = () => runPrePrBatch({ commit: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}"),
+    base: { release: "1.0.0", commit: parent }, tests: [file], reverts: [] }, git("rev-parse", "--show-toplevel"))
+    .steps.filter(step => step.kind === "package-check").map(step => [step.package, step.script, step.outcome, step.firstError]);
+  write("tools/vibe-workers/typecheck.cjs", 'console.log("src/qa-impact-parser.ts(135,7): error TS2345: Argument of type string"); process.exit(2);\n');
+  git("commit", "--quiet", "-am", "a type error");
+  assert.deepEqual(packageSteps(), [
+    ["tools/vibe-workers", "typecheck", "fail", "src/qa-impact-parser.ts(135,7): error TS2345: Argument of type string"],
+    ["tools/vibe-workers", "build", "pass", undefined],
+  ]);
+  write("tools/vibe-workers/typecheck.cjs", "");
+  write("tools/vibe-workers/build.cjs", `require("node:fs").writeFileSync("../../${bundle}", "built 2\\n");\n`);
+  git("commit", "--quiet", "-am", "a stale bundle");
+  assert.deepEqual(packageSteps(), [
+    ["tools/vibe-workers", "typecheck", "pass", undefined],
+    ["tools/vibe-workers", "build", "drift", "the committed build differs from npm run build in tools/vibe-workers"],
+  ]);
+  assert.equal(git("status", "--porcelain"), "", "the rebuilt bundle is put back");
 });

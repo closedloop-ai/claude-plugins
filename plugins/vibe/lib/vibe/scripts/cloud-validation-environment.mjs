@@ -488,7 +488,7 @@ export function recordRuntimeFromValidation({ lanes, ledger, currentAccount, hom
 /** Render the fixed immutable runtime plan with no caller-supplied shell commands. */
 export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRuntime, reporterModules, planFile = true,
   modules = [...cloudToolModules([HOST_MODULE], name => readFileSync(new URL(name, import.meta.url), "utf8")).keys()].slice(1) },
-{ lanes, commit, reporter = null, key = reporter?.key ?? digest(JSON.stringify({ commit, lanes })), laneSeconds }) {
+{ lanes, commit, reporter = null, key = reporter?.key ?? digest(JSON.stringify({ commit, lanes })), laneSeconds, install = null }) {
   const capability = (name, kind) => affected.some((entry) => entry.name === name && entry.capabilities.includes(kind));
   const managedWeb = lanes.some(isManagedWebLane);
   const batches = hostLaneBatches(lanes, laneSeconds);
@@ -503,6 +503,7 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRun
       ...(managedWeb && (lane.containerPnpm || isManagedWebLane(lane)) ? { container: true } : {}),
       browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), apiTest: !(lane.ciRuntime && ciRuntime) && affected.some(({ name, env }) => name === lane.name && env?.kind === "api-test") })),
     ...(batches.length > 1 || batches[0]?.length > 1 || (recoverInterrupted && batches.length) ? { batches, batchKey: key } : {}),
+    ...(install ? { install } : {}),
     ...(reporter ? { reporter: { tool: tool.commit, root: toolingRoot, ...reporter, files: reporterModules ?? reporter.files } } : {}),
   };
   const dir = `/tmp/vibe-validation-host-${key.slice(0, 16)}`;

@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { CloudRepoError, codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, resolveRepository } from './cloud-repository.mjs';
+import { CloudRepoError, codexEnvironment, installInstruction, installScript, nestedInstalls, PROVENANCE_COMMAND, resolveRepository } from './cloud-repository.mjs';
 import { fileURLToPath } from 'node:url';
 import { machineTestReport, readHostPlan } from "./cloud-outcome-test-fixture.mjs";
 import { githubRepository } from './github-remote.mjs';
@@ -99,7 +99,7 @@ test('implementation dispatch still needs a tracker ticket; validate does not', 
 });
 
 /** Run the install command in a tree holding `files`, with each installer stubbed to print its arguments. */
-function installIn(t, files) {
+function installIn(t, files, nested) {
   const root = mkdtempSync(path.join(tmpdir(), 'cloud-install-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = path.join(root, 'bin');
@@ -110,8 +110,11 @@ function installIn(t, files) {
     writeFileSync(path.join(bin, tool), `#!/bin/sh\necho "${tool} $*"\n`);
     chmodSync(path.join(bin, tool), 0o755);
   }
-  for (const [name, text] of Object.entries(files)) writeFileSync(path.join(tree, name), text);
-  const run = spawnSync('sh', ['-c', installScript()], { cwd: tree, encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin` } });
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(tree, name)), { recursive: true });
+    writeFileSync(path.join(tree, name), text);
+  }
+  const run = spawnSync('sh', ['-c', installScript(nested)], { cwd: tree, encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin` } });
   assert.equal(run.status, 0, run.stderr);
   return run.stdout.trim();
 }
@@ -127,6 +130,16 @@ test('the install comes from the checked-out lockfile, with the dev group only w
   assert.equal(installIn(t, { 'yarn.lock': '' }), 'yarn install --frozen-lockfile');
   assert.equal(installIn(t, { 'README.md': '' }), 'no lockfile: no install');
   assert.equal(installIn(t, { 'pnpm-lock.yaml': '', 'uv.lock': '', 'package-lock.json': '{}' }), 'pnpm install --frozen-lockfile', 'the first rule wins');
+});
+
+test('a lane that selects a package with its own lockfile installs that package after the root', (t) => {
+  const files = { 'uv.lock': '', 'tools/widget/package-lock.json': '{}', 'tools/plain/package.json': '{}' };
+  const read = (file) => { if (!(file in files)) throw new Error('not committed'); return files[file]; };
+  const select = (...commands) => nestedInstalls(commands.map((command) => ({ command })), read);
+  const nested = select('pnpm --dir tools/widget exec vitest run', 'npm --prefix=./tools/widget/ test', 'pnpm -C tools/plain test');
+  assert.deepEqual(nested, ['(cd tools/widget && npm ci)']);
+  assert.deepEqual(select('pnpm --dir ../tools/widget test', 'pnpm --dir /tools/widget test', 'pnpm --dir . test'), []);
+  assert.equal(installIn(t, files, nested), 'uv sync --frozen\nnpm ci');
 });
 
 test('an install named in the request replaces the detection in the brief', () => {
