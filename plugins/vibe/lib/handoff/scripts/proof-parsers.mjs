@@ -255,7 +255,7 @@ function failedCases({ text, cases, json }) {
 const PRINTF = /^%[sdifjoOp#$%]/;
 const FIELD = /^\$[A-Za-z_]\w*(?:\.\w+)*/;
 
-/** A case title's runtime form: { pattern, literal } when it has a placeholder, else null. */
+/** A case title's runtime form: { body, pattern, literal } when it has a placeholder, else null. */
 function titleTemplate(name) {
   let pattern = "";
   let literal = false;
@@ -272,7 +272,19 @@ function titleTemplate(name) {
     if (name[at].trim()) literal = true;
     at += 1;
   }
-  return placeholder ? { pattern: new RegExp(`^(?:[^\\n]* [>›] )?${pattern}$`), literal } : null;
+  return placeholder ? { body: pattern, pattern: new RegExp(`^(?:[^\\n]* [>›] )?${pattern}$`), literal } : null;
+}
+
+/** A name filter that selects the rows of a title with placeholders, or null when the title is the one the runner reports. */
+export function caseFilter(name) {
+  const template = titleTemplate(name);
+  return template?.literal ? template.body : null;
+}
+
+/** Whether a runner reported exactly this full name, with each placeholder filled in by its row. */
+export function reportedAs(name, reported) {
+  const filter = caseFilter(name);
+  return reported === name || (filter !== null && new RegExp(`^${filter}$`).test(reported));
 }
 
 /** The index of the `}` that closes the `${` the text starts with, or -1. */

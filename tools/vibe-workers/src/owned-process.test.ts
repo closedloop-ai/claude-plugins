@@ -43,7 +43,7 @@ describe("AC-42 owned-child stop under a host signal refusal", () => {
     expect(never).not.toHaveBeenCalled();
     never.mockRestore();
   });
-  it.skipIf(process.platform === "win32")("takes a group of exited, unreaped processes as stopped and still reports a refused live one", async () => {
+  it("takes a group of exited, unreaped processes as stopped and still reports a refused live one", async () => {
     // The parent outside the group never reaps its child, so the child's whole group stays a zombie.
     const parent = spawn("python3", ["-c",
       "import os,sys,time\npid=os.fork()\nif pid==0:\n os.setpgid(0,0)\n os._exit(0)\ntime.sleep(0.3)\nprint(pid,flush=True)\ntime.sleep(60)"]);

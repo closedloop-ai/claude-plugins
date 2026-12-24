@@ -1015,7 +1015,7 @@ export function adoptedProvider(session, chat) {
     const newer = current.state === "bound" && (compareVersions(chat?.version, current.version) ?? 0) > 0
       && typeof chat.root === "string" && existsSync(chat.root)
       && (current.capabilities ?? []).every((capability) => chat.capabilities?.includes(capability));
-    const rebinds = (partial || stranded) && chat?.state === "bound" && chat.name === current.name;
+    const rebinds = (partial || stranded || newer) && chat?.state === "bound" && chat.name === current.name;
     return rebinds ? chat : current;
   }
   if (!chat) return null;

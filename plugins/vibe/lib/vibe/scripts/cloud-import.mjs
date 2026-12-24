@@ -61,13 +61,16 @@ function writeImportWitness(request, receipt, result, extra = {}) {
   writeFileSync(importWitnessPath(request.worktree), `${JSON.stringify(witness, null, 2)}\n`, { mode: 0o600, flag: "wx" });
 }
 
+// The reviews that count as independent of a Claude writer, as the import tells them and the check below requires them.
+const CLAUDE_IMPORT_REVIEW = "Codex, Opus or explicitly opted-in Fable";
+
 /** What an import reports: the changed files, the witness and the handoff step that comes next. */
 function importedResult(request, gitRead) {
   const tableProblems = decisionTableProblems(request.worktree);
   return { provider: request.provider, worktree: request.worktree, changed: gitRead(request.worktree, ["status", "--short"]), witness: importWitnessPath(request.worktree),
     handoff: { decisionTableCurrent: tableProblems.length === 0, decisionTableProblems: tableProblems },
     next: tableProblems.length ? "Reconcile the session decision table against the imported code before handoff."
-      : "Run Vibe handoff, the independent review (Codex or Fable 5.2 for a Claude import, Claude for a Codex import) and full local lanes before ready or PR." };
+      : `Run Vibe handoff, the independent review (${CLAUDE_IMPORT_REVIEW} for a Claude import, Claude for a Codex import) and full local lanes before ready or PR.` };
 }
 
 /**
@@ -198,7 +201,7 @@ function independentReviewProblem(worktree, provider, reviews) {
     && (!FABLE_REVIEW_MODELS.includes(review.model) || review.optedIn === true)) ? null : "independent Claude review is missing";
   const accepted = found.some((review) => review.runtime === "codex" || (review.runtime === "claude"
     && (isDefaultClaudeReviewModel(review.model) || (review.optedIn === true && FABLE_REVIEW_MODELS.includes(review.model)))));
-  return accepted ? null : "independent Codex, Opus or explicitly opted-in Fable review is missing";
+  return accepted ? null : `independent ${CLAUDE_IMPORT_REVIEW} review is missing`;
 }
 
 /** Report missing publication evidence while leaving provider and source identity checks to the caller. */
