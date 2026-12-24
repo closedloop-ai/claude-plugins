@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -14,12 +14,30 @@ const REAL = [
   'Current week (all models): 69% used · resets Oct 27 at 9am (America/Chicago)',
 ].join('\n');
 
+// The real lines of Claude Code 2.1.357, which had no session line at that moment.
+const WITH_DAY = [
+  'Current week (all models): 4% used · day 4 of 7 · resets Dec 27 at 8am (America/Chicago)',
+  'Current week (Fable): 0% used · resets Dec 27 at 8am (America/Chicago)',
+].join('\n');
+
 test('parses the session and all-models weekly usage from the real /usage output', () => {
   assert.deepEqual(parseUsage(REAL), {
     session: { used: 51, resets: 'Oct 22 at 12:39pm (America/Chicago)' },
     week: { used: 69, resets: 'Oct 27 at 9am (America/Chicago)' },
   });
   assert.equal(parseUsage('Usage is not available in this mode.'), null);
+});
+
+test('ISS-16226 AC-77 reads the percentage and the reset time whatever parts stand between them', () => {
+  const week = { used: 4, resets: 'Dec 27 at 8am (America/Chicago)' };
+  assert.deepEqual(parseUsage(WITH_DAY), { week }, 'no session line, and a per-model week is never the all-models week');
+  assert.deepEqual(parseUsage(WITH_DAY.split('\n').reverse().join('\r\n')), { week });
+  assert.equal(parseUsage(WITH_DAY.split('\n')[1]), null, 'only a per-model week');
+  assert.deepEqual(parseUsage(WITH_DAY.replace('day 4 of 7', 'day 4 of 7 · on pace')), { week });
+  assert.deepEqual(parseUsage(`Current session: 51% used · hour 2 of 5\n${WITH_DAY}`), { session: { used: 51, resets: null }, week });
+  assert.equal(claudeUsageLine('local', parseUsage(WITH_DAY), 80), 'claude-usage local session=unknown week=under80%');
+  assert.equal(claudeUsageLine('local', parseUsage(WITH_DAY.replace('4%', '92%')), 80),
+    'claude-usage local session=unknown week=HIGH(90%) resets=Dec_27_at_8am_(America/Chicago)');
 });
 
 test('the line uses the Codex bands: one band below the threshold, HIGH with the reset time from it', () => {
@@ -38,10 +56,12 @@ test('the usage probe runs claude without saving a session', (t) => {
   writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(join(dir, 'args.txt'))}\nprintf '%s\\n' ${JSON.stringify(REAL)}\n`);
   chmodSync(fake, 0o755);
   const script = fileURLToPath(new URL('./claude-usage.mjs', import.meta.url));
-  const result = spawnSync(process.execPath, [script, dir, 'local'], { encoding: 'utf8', env: { ...process.env, CLAUDE_BIN: fake } });
+  const result = spawnSync(process.execPath, [script, dir, 'local'], { encoding: 'utf8', env: { ...process.env, HOME: dir, CLAUDE_BIN: fake } });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout.trim(), /^claude-usage local session=.* read=\S+ source=claude-usage$/);
-  assert.deepEqual(readFileSync(join(dir, 'args.txt'), 'utf8').trim().split('\n'), ['-p', '--no-session-persistence', '/usage']);
+  // The probe repeats, so it loads no settings and names the small model (ISS-16226 AC-74).
+  assert.deepEqual(readFileSync(join(dir, 'args.txt'), 'utf8').trim().split('\n'),
+    ['--strict-mcp-config', '--setting-sources', '', '--model', 'haiku', '-p', '--no-session-persistence', '/usage']);
   const persisted = readUsageReadings(dir).find((reading) => reading.runtime === 'claude');
   assert.equal(persisted.runtime, 'claude');
   assert.equal(persisted.source, 'claude-usage');
@@ -91,4 +111,32 @@ test('a good reading already older than twice the interval cannot mask a failure
     env: { ...process.env, CLAUDE_BIN: fake, CLAUDE_USAGE_SECONDS: '30' } });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /unreadable READFAIL/);
+});
+
+test('ISS-16226 AC-74 the usage probe loads settings only when the launches without them fail', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'claude-usage-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fake = join(dir, 'claude');
+  const log = join(dir, 'calls.txt');
+  const probe = (label, reading = 'session=under80%') => {
+    rmSync(log, { force: true });
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('./claude-usage.mjs', import.meta.url)), dir, label],
+      { encoding: 'utf8', env: { ...process.env, HOME: dir, CLAUDE_CONFIG_DIR: join(dir, '.claude'), CLAUDE_BIN: fake } });
+    assert.match(result.stdout, new RegExp(`^claude-usage ${label} ${reading} `), result.stderr);
+    return readFileSync(log, 'utf8').trim().split('\n').map((line) => [line.includes('--setting-sources'), line.includes('haiku')]);
+  };
+  const script = (refusal) => writeFileSync(fake,
+    `#!/bin/sh\nprintf '%s ' "$@" >> "${log}"\necho >> "${log}"\n${refusal}\ncat "${dir}/usage"\n`, { mode: 0o700 });
+  writeFileSync(join(dir, 'usage'), REAL);
+  script('');
+  assert.deepEqual(probe('first'), [[true, true]]);
+  script('case "$*" in *setting-sources*) exit 1;; esac');
+  assert.deepEqual(probe('second'), [[true, true], [true, false], [false, false]]);
+  script('');
+  writeFileSync(join(dir, 'usage'), 'Usage, worded in a way nobody has seen yet');
+  assert.deepEqual(probe('unread', 'unreadable READFAIL'), [[true, true]], 'AC-78: an answer that cannot be read is not asked again');
+  writeFileSync(join(dir, 'usage'), REAL);
+  mkdirSync(join(dir, '.claude'));
+  writeFileSync(join(dir, '.claude', 'settings.json'), JSON.stringify({ apiKeyHelper: 'helper' }));
+  assert.deepEqual(probe('third'), [[false, false]], 'a setting that decides the sign-in is kept');
 });

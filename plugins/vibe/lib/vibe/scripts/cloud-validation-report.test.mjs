@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { makeHome, makeCheckout, git } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { validationReportInstruction } from "./cloud-validation-report.mjs";
+import { recordHelperCall } from "./cloud-helper-cost.mjs";
 import { NO_EXECUTOR } from "./cloud-routines.mjs";
 import { parseValidationResult, validateCommit } from "./cloud-worker.mjs";
 
@@ -124,6 +125,7 @@ for (const [label, recovers, rerun] of [
     if (action === "run") {
       launches++;
       activity.push(`launch ${launches}`);
+      recordHelperCall({ action, result: { stdout: JSON.stringify({ type: "result", total_cost_usd: launches }) } });
       return { run_id: `run-report-${launches}`, session_id: `session-report-${launches}` };
     }
     if (action === "list_runs") return { data: Array.from({ length: launches }, (_, index) =>
@@ -150,6 +152,7 @@ for (const [label, recovers, rerun] of [
   const result = await validate({ rerun });
   assert.equal(result.passed, true);
   assert.equal(result.sessionId, `session-report-${recovers ? 1 : 2}`);
+  assert.equal(result.helperCost, `1 helper call, $${recovers ? 1 : 2}.00 at list price, model unknown`, "ISS-16226 AC-75 a replacement run shows its own cost");
   assert.equal(activity.filter(entry => entry === "session-report-1").length, 1, "one read of the previous session");
   assert.equal(activity[0], "session-report-1");
   assert.deepEqual(activity.filter(entry => entry.startsWith("launch ")), recovers ? [] : ["launch 2"]);
