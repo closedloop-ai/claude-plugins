@@ -85,6 +85,23 @@ test("publish hands main-sync-push the exact stdin bytes: key order, whitespace 
   assert.ok(Buffer.from(rec.inputs("main-sync-push")[0]).equals(Buffer.from(bytes)));
 });
 
+test("ISS-16226 AC-4 a push to an open pull request reports proof gaps and still succeeds", (t) => {
+  const { context } = realContext(t);
+  const push = (pullRequest) => {
+    const lines = [];
+    t.mock.method(process.stderr, "write", (line) => { lines.push(String(line)); return true; });
+    const session = { baseCommit: "b".repeat(40), pullRequest };
+    const rec = recorder([["pr-preflight.mjs", { status: 1, stdout: "{}", stderr: 'VIBE_POLICY_ADVISORY {"code":"PR_PROOF_GAPS"}\n' }],
+      ["symbolic-ref", ok("refs/remotes/origin/main\n")], ["vibe-sessions.mjs show", ok({ ok: true, session })], ...routesFor()]);
+    const result = createEnvCtl({ ...BOUND, run: rec.run }).publish({ worktree: "/wt", stdin: envelope(context) });
+    t.mock.restoreAll();
+    assert.equal(result.status, Status.Done);
+    return lines.join("");
+  };
+  assert.match(push({ repo: "example/app", number: 7 }), /PR_PROOF_GAPS/);
+  assert.doesNotMatch(push(null), /PR_PROOF_GAPS/);
+});
+
 test("request hands dispatch-inputs the same exact bytes", async (t) => {
   const { context } = realContext(t);
   const bytes = envelope(context);

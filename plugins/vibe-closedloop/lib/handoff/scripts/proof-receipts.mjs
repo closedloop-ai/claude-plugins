@@ -1044,6 +1044,14 @@ export function proofGateProblems(worktree, { base, head, bodyText = "", ticketT
   return problems;
 }
 
+/** Each added or changed test at a committed head with no current red proof, for reports that never refuse. */
+export function unprovenTests(worktree, { base, head }) {
+  const receipt = readProofReceipt(worktree);
+  const current = committedSourceIdentity(worktree, head);
+  const snapshots = acceptedSnapshots(worktree, { comparisonBase: base, head, passed: passedGateHeads(worktree) });
+  return testProofProblems(worktree, base, head, receipt, current, {}, sourceView(worktree, head, current), snapshots);
+}
+
 /** Each operator command with no passing run of its exact text on this tree, unless an accepted record says it is quoted. */
 function commandProblems(receipt, commands, current, ticket) {
   const problems = [];

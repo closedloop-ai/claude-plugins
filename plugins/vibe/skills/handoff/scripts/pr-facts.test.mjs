@@ -21,7 +21,7 @@ import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { PLAYS, ROUTE, TEST, SOURCES, SELECTED, selectionProblemsBound, siblingCarry, pairedMainFailure } from "./pr-facts-test-fixtures.mjs";
 import { sessionPlanEvidencePaths } from "../../vibe/scripts/session-plan.mjs";
 import { readSessionRecord, writeSessionRecord } from "../../../lib/vibe/scripts/session-record.mjs";
-import { sessionChangeLog } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
+import { localPlanPaths, sessionChangeLog } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { SETTLED_BY_ORCHESTRATOR } from "./settlement-test-fixture.mjs";
 import { pullRequestChangeFacts } from "../../vibe/scripts/pr-preflight.mjs";
 
@@ -100,6 +100,24 @@ test("the PR check warns for missed direct tests and requires the parent collect
   const approved = evidence([], [{ ...answer, paths: [scanner, revision] }], additionalReviews);
   assert.deepEqual(approved.problems, []);
   assert.ok(approved.directTestSelection.warnings[0].startsWith(tests[0]));
+  assert.deepEqual(approved.proofWarnings, []);
+
+  // AC-4 and AC-5: a guard test with no red proof and a merge rule with untested input cases are reported, not refused.
+  writeFileSync(path.join(worktree, scanner), "export const dedupeResults = (rows) => rows.filter((row, at) => rows.findIndex(({ id }) => id === row.id) === at);\n");
+  writeFileSync(path.join(worktree, tests[0]), "import { test } from 'node:test';\nimport '../src/main/collectors/parsing/subagent-scanner.js';\ntest('keeps one result', () => {});\n");
+  head = commit();
+  const table = localPlanPaths(worktree).decisionTable;
+  const decide = rows => {
+    mkdirSync(path.dirname(table), { recursive: true });
+    writeFileSync(table, `# Table\n\n## Rows\n\n| ID | Case | Test |\n| --- | --- | --- |\n${rows.map((row, at) => `| DT-${at + 1} | ${scanner}: ${row} | ${tests[0]} |\n`).join("")}`);
+    return evidence([], [{ ...answer, paths: [scanner, revision] }], additionalReviews);
+  };
+  const gaps = decide(["timestamped result, then an equal one"]);
+  assert.ok(gaps.problems.every(problem => !/red proof|changes how a parser/.test(problem)), "proof gaps never refuse");
+  assert.equal(gaps.proofWarnings.length, 2);
+  assert.match(gaps.proofWarnings[0], /^1 new or changed tests have no current red proof: test .*golden\.test\.ts case "keeps one result" has no mutation proof/);
+  assert.match(gaps.proofWarnings[1], /subagent-scanner\.ts:1 changes how a parser merges .*: without a timestamp, unequal$/);
+  assert.equal(decide(["timestamped result, then an equal one with no timestamp", "two unequal results"]).proofWarnings.length, 1);
 });
 
 test('a path-filtered pull_request workflow needs a receipt for every step of its jobs on the tested commit: a passing run, or a reasoned not-run row for a step that cannot run locally as written', () => {

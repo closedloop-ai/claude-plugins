@@ -159,6 +159,34 @@ test('a same-owner descendant uses its ancestor slot when the second heavy slot 
   assert.equal(different.status, 75, different.stderr);
 });
 
+test('ISS-16226 a capture waiting for a heavy lane lets medium lanes start, then drains them', TIMEOUT, async (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const medium = () => runSync(root, ['--wait-seconds', '0', 'medium', 'tests', 'printf', 'medium ran']);
+  const heavy = start(root, ['heavy', 'suite', 'sh', '-c', 'echo heavy-ready; read -r line']);
+  const running = start(root, ['--slots', '2', 'medium', 'long', 'sh', '-c', 'echo medium-ready; read -r line']);
+  let timing;
+  try {
+    await heavy.waitFor('stdout', 'heavy-ready');
+    await running.waitFor('stdout', 'medium-ready');
+    timing = start(root, ['--wait-seconds', '20', '--exclusive', 'heavy', 'timing', 'printf', 'timing ran']);
+    await timing.waitFor('stderr', 'busy');
+    assert.equal(runSync(root, ['--slots', '2', '--wait-seconds', '0', 'medium', 'tests', 'printf', 'medium ran']).stdout, 'medium ran');
+    assert.equal(runSync(root, ['--slots', '2', '--wait-seconds', '0', 'heavy', 'other', 'true']).status, 75, 'new heavy lanes wait');
+    heavy.child.stdin.end('done\n');
+    const closed = join(root, 'heavy-capture.fence', 'medium');
+    for (let n = 0; n < 100 && !existsSync(closed); n++) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(runSync(root, ['--slots', '2', '--wait-seconds', '0', 'medium', 'tests', 'true']).status, 75, 'a steady flow of medium lanes cannot hold the capture back');
+    assert.equal(timing.seen.stdout, '');
+    running.child.stdin.end('done\n');
+    assert.equal((await timing.exited).code, 0, timing.seen.stderr);
+    assert.equal(timing.seen.stdout, 'timing ran');
+    assert.equal(medium().status, 0);
+  } finally {
+    for (const lane of [heavy, running, timing]) if (lane && lane.child.exitCode === null) lane.child.kill();
+  }
+});
+
 test('a same-owner medium descendant runs in its heavy ancestor while the timing fence drains', TIMEOUT, async (t) => {
   const root = lockRoot();
   t.after(() => rmSync(root, { recursive: true, force: true }));

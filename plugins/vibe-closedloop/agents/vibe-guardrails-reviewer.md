@@ -68,9 +68,7 @@ assertions in repaired tests and new exports another file already owns. Report
 each finding it lists, confirmed by reading the line. The findings file adds
 findings and replaces none of the numbered checks below: run every one of them
 whether or not the script ran, and treat a check the file does not name as not
-checked; an empty `findings` list proves nothing about a check that did not run,
-and `checks_skipped` only names the ones it knows it skipped. Without the
-script, run the checks below unchanged.
+checked, even with an empty `findings` list or when `checks_skipped` omits it.
 
 ## Check, for added or changed lines only
 
@@ -154,9 +152,11 @@ path merely because another rule describes how its content should look.
    feature's ownership boundary; importing another slice's private component
    is blocking even when the Storybook file sits beside a valid component.
    For sibling children, compare failure alerts, reset/dismiss behavior,
-   defaults, owner fields and confirmation UI as well as state handlers; the
-   shared parent owns identical mechanics, with distinct copy/data adapters
-   left in the children. Cite both children and the parent slot.
+   defaults, owner fields, confirmation UI and state handlers; the shared
+   parent owns identical mechanics, children keep distinct copy/data adapters.
+   Cite both children and the parent slot. Report a teardown or shutdown order
+   that differs from its sibling path, and an uncited new time constant when an
+   existing one covers the same wait.
    Run and quote:
    - Same capability component: treat every `shared-capability-owner` diff
    finding as blocking when two or more page-level adapters compose it

@@ -83,10 +83,16 @@ function proofCheckout(name: string, withReceipt = true) {
   return { ...captured, proofRoot, metadata };
 }
 
+/** The request with one check. Every check measures all inputs twice, and these tests are about the inputs, not the matrix. */
+function oneCheckRequest({ value, witness }: Pick<typeof captured, "value" | "witness">) {
+  const request = exactTreeRequest(value.metadata, witness);
+  return { ...request, commands: request.commands.slice(0, 1) };
+}
+
 /** A checkout without the receipt, with a runner that only counts the checks and `report` to replay the request. */
 function countedProof(name: string) {
   const proof = proofCheckout(name, false);
-  const request = exactTreeRequest(proof.value.metadata, proof.witness);
+  const request = oneCheckRequest(proof);
   const run = vi.fn(() => ({ exitCode: 0, logText: "checked refreshed inputs" }));
   vi.stubEnv("PATH", `${proof.value.bin}:${process.env.PATH ?? ""}`);
   const report = () => exactTreeReport(request, { dir: proof.proofRoot, run });
@@ -135,7 +141,7 @@ it("runs the exact-tree handoff with a different gzip encoding of identical inst
     expect(identity({ ...owner, files: changed.length, names: zlib.gzipSync(JSON.stringify(changed)).toString("base64") }))
       .not.toBe(inputs.inputSha256);
   }
-  const request = exactTreeRequest(value.metadata, witness);
+  const request = oneCheckRequest({ value, witness });
   const run = vi.fn(() => ({ exitCode: 0, logText: "checked exact inputs" }));
   vi.stubEnv("PATH", `${value.bin}:${process.env.PATH ?? ""}`);
   const report = exactTreeReport(request, { dir: proofRoot, run });

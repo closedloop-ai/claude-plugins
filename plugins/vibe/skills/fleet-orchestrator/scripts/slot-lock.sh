@@ -329,7 +329,8 @@ heavy_wait_busy() {
   return 1
 }
 
-# A published capture fence drains the heavy and medium slots before admitting a capture.
+# A published capture fence drains the heavy slots, then the medium ones, before admitting a capture. Medium lanes
+# keep starting while a heavy lane or the e2e stack still holds the capture back, and stop once $exclusive_dir/medium exists.
 # Ordinary lanes check again after taking their slot so concurrent arrivals cannot cross the fence.
 # The shell creates a pid file empty and then writes it, so only a recorded pid can prove its holder dead.
 prune_dead_holder() {
@@ -347,6 +348,15 @@ clear_waiter() {
   wait_dir=
 }
 
+# Whether a published capture fence holds this lane back.
+fenced() {
+  case "$name" in
+    heavy) [ -d "$exclusive_dir" ] ;;
+    medium) [ -e "$exclusive_dir/medium" ] ;;
+    *) return 1 ;;
+  esac
+}
+
 acquire() {
   local n candidate critical_reason=
   if [[ "$name" == heavy || "$name" == medium ]] && [ -z "$exclusive" ] && ancestor_holds_slot; then return 0; fi
@@ -358,11 +368,19 @@ acquire() {
         exclusive_held=1
         printf '%s\n' "$$" >"$exclusive_dir/pid"
       fi
-      for candidate in "$lock_root"/heavy-[0-9]*.lock "$lock_root"/medium-[0-9]*.lock; do
+      for candidate in "$lock_root"/heavy-[0-9]*.lock; do
         prune_dead_holder "$candidate"
         [ ! -d "$candidate" ] || return 1
       done
-    elif [ -d "$exclusive_dir" ]; then
+      if [ ! -e "$exclusive_dir/medium" ]; then
+        heavy_wait_busy --stack && return 1
+        : >"$exclusive_dir/medium"
+      fi
+      for candidate in "$lock_root"/medium-[0-9]*.lock; do
+        prune_dead_holder "$candidate"
+        [ ! -d "$candidate" ] || return 1
+      done
+    elif fenced; then
       return 1
     fi
   fi
@@ -377,7 +395,7 @@ acquire() {
     prune_dead_holder "$candidate"
     if mkdir "$candidate" 2>/dev/null; then
       if [ -z "$exclusive" ] &&
-          { { [[ "$name" == heavy || "$name" == medium ]] && [ -d "$exclusive_dir" ]; } ||
+          { fenced ||
             { [ "$name" = heavy ] && critical_precedes "$n"; }; }; then
         rmdir "$candidate"
         return 1

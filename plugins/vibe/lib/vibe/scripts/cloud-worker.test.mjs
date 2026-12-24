@@ -148,6 +148,22 @@ test("the batch collect command credits the named revert from a verified artifac
   ]);
 });
 
+test("ISS-16226 stop and follow-up find a pre-PR batch from its original request", async (t) => {
+  const { home, request: { codexEnvironment: _codex, ...rest } } = proofBatchFixture(t);
+  const request = { ...rest, provider: "claude", claudeEnvironment: "env_fixture" };
+  const account = { accountUuid: "11111111-1111-4111-8111-111111111111", organizationUuid: "22222222-2222-4222-8222-222222222222" };
+  await recordEnvironmentPin({ home, environmentId: request.claudeEnvironment, ...account });
+  const key = sha256(JSON.stringify({ ...request, streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER] }));
+  const receipt = { ...account, requestDigest: key, environment: { id: request.claudeEnvironment }, commit: request.commit, provider: "claude",
+    routineId: "routine-a", runId: "cse_batch", sessionId: "cse_batch", status: "completed" };
+  writeFileSync(path.join(gitDir(request.worktree), validationReceiptName(request.commit, key)), JSON.stringify(receipt));
+  const options = { home, currentAccount: () => account };
+  assert.deepEqual(followupValidation(request, "cse_batch", "Which test failed?", { ...options, followup: id => ({ id }) }), { id: "cse_batch" });
+  const stopped = await stopValidation(request, { ...options,
+    remote: (action, payload) => answered(action, payload, runsText([listedRun("cse_batch", { status: "cancelled", worker: null })])) });
+  assert.deepEqual(stopped.attempts.map(({ status, sessionId }) => ({ status, sessionId })), [{ status: "cancelled", sessionId: "cse_batch" }]);
+});
+
 test("validate and collect exit nonzero for a failed result and still print it", (t) => {
   const { home, root, request } = proofBatchFixture(t);
   const requestFile = path.join(root, "failed-request.json");
@@ -1526,9 +1542,11 @@ test("ISS-16226 Codex read-only refusal is retained without retrying or recordin
   const options = { ...clock.options, launchCodex: async () => ({ ...receipt(message), commandExecutionObserved: false }) };
   const problem = { code: "CLOUD_CODEX_ENV_READ_ONLY", message: "The Codex cloud environment is read-only. No test ran. Use Claude cloud." };
   await assert.rejects(validateCommit(request, options), problem);
+  await assert.rejects(validateCommit(request, options), problem);
+  assert.equal(clock.notices.length, 1, "an ordinary repeat reads the saved refusal");
   await assert.rejects(validateCommit(request, { ...options, rerun: true }), problem);
+  assert.equal(clock.notices.length, 2, "--rerun asks the environment again after it was repaired");
   assert.deepEqual(clock.pauses, []);
-  assert.equal(clock.notices.length, 1);
   const directory = gitDir(request.worktree);
   const [file] = readdirSync(directory).filter(name => name.startsWith("cloud-validate-"));
   const saved = JSON.parse(readFileSync(path.join(directory, file), "utf8"));

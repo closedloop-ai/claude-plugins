@@ -1120,7 +1120,7 @@ export async function stopValidation(request, { sessionId, home = os.homedir(), 
   let attempt, env, ledger;
   try {
     validateValidationRequest(request);
-    const members = validationMembers(request);
+    const members = prePrMembers(request) ?? validationMembers(request);
     if (members) {
       const attempts = await Promise.all(members.map(member => stopValidation(member, { sessionId, home, remote, currentAccount })));
       return { status: "readback", attempts };
@@ -1330,7 +1330,7 @@ function prePrMember(request, { tests, sourceReaders, reverts, edition, shard })
 
 /** Every request a saved pre-PR batch request submits, or null for a request that is not a whole batch. */
 function prePrMembers(request) {
-  if (request.batch === undefined || request.batch.shard !== undefined) return null;
+  if (request.batch === undefined || request.batch.shard !== undefined || request.streamMarkers) return null;
   const { plan, problem } = inspectPrePrRequest(request, { requirePushed: false });
   if (problem) throw new Error(problem);
   return partitionPrePrPlan(plan).map(part => prePrMember(request, part));
@@ -2189,7 +2189,7 @@ export function followupValidation(request, sessionId, message, { home = os.home
   const pin = state.environmentPin;
   const accountProblem = checkOrganizationPin(env, pin, pin?.organizationUuid ? currentAccount({ home }) : null);
   if (accountProblem) throw accountProblem;
-  const candidates = validationMembers(request) ?? [request];
+  const candidates = prePrMembers(request) ?? validationMembers(request) ?? [request];
   const match = candidates.map(member => validationAttempt(member, validationLanes(withRepository(member)).lanes, state, env, undefined, sessionId))
     .find(attempt => attempt.receipt?.sessionId === sessionId);
   const { key, receipt } = match ?? {};
@@ -2569,7 +2569,7 @@ async function validateCodexCommit(request, options = {}) {
       const settled = await settleRefusedLanes(request, cloudHostArgvAdvisories(lanes, { commas: !refusesCommas }), options, launchNotice);
       if (settled) return settled;
     }
-    if (!receipt || retryableStartup) {
+    if (!receipt || retryableStartup || (rerun && codexReadOnly(receipt))) {
       receipt = await launchCodexValidation(subject, digest, { launchCodex, save, sleep, now, launchNotice });
     }
     const readOnly = codexReadOnly(receipt);

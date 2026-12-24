@@ -1078,13 +1078,22 @@ function finalFileHash(inventory, worktree, file) {
 
 /**
  * The one session diff base for proof candidates, shared by inventory and the PR comment: the recorded
- * main-sync main, else the merge-base with the comparison branch. Inventory passes its verified remote
+ * main-sync main, or the merge-base when main was merged again after that record, else the merge-base with the comparison branch. Inventory passes its verified remote
  * comparison; other callers use the configured `vibe.baseRef` or the clone's recorded remote default.
  */
 export function proofCorpusBase(worktree, comparisonOperand = () => localComparisonOperand(worktree)) {
   const record = readSessionRecord(worktree);
   const synced = record?.status === "active" && record?.operator ? readMainSyncProvenance(worktree) : undefined;
-  return synced?.mainSha ?? git(worktree, ["merge-base", "HEAD", comparisonOperand()]);
+  return synced?.mainSha ? latestMergedMain(worktree, synced.mainSha) : git(worktree, ["merge-base", "HEAD", comparisonOperand()]);
+}
+
+/** The newer main this branch holds when it was merged again, for example with plain git, after `recorded`; else `recorded`. */
+export function latestMergedMain(worktree, recorded) {
+  try {
+    const merged = git(worktree, ["merge-base", "HEAD", localComparisonOperand(worktree)]);
+    git(worktree, ["merge-base", "--is-ancestor", recorded, merged]);
+    return merged;
+  } catch { return recorded; }
 }
 
 function localComparisonOperand(worktree) {

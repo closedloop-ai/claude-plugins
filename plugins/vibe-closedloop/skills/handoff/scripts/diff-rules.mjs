@@ -944,9 +944,8 @@ export function runDiffRules({ worktree, base, changeLog, exclude = new Set(), i
   return evaluateDiff(files, log, repo, phase, fileRuleCache, reportStep);
 }
 
-/** The private row ids (decision tables, change log) the copy rules treat as session-internal. */
 /** Each session decision-table row as its id and full line, so a rule can see which rows name a file. */
-function sessionTableRows(worktree) {
+export function sessionTableRows(worktree) {
   const directory = path.dirname(localPlanPaths(worktree).decisionTable);
   try {
     return readdirSync(directory).filter((entry) => entry.endsWith(".md")).flatMap((name) =>
@@ -955,6 +954,7 @@ function sessionTableRows(worktree) {
   } catch { return []; }
 }
 
+/** The private row ids (decision tables, change log) the copy rules treat as session-internal. */
 export function sessionInternalIds(worktree, changeLog) {
   const texts = [changeLog];
   const directory = path.dirname(localPlanPaths(worktree).decisionTable);

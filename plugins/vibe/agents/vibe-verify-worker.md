@@ -23,9 +23,9 @@ source's verifier failures: `{id, blocking, evidence, premises}` entries, or
 `[]` after all required checks pass. An unfinished or unverified result cannot
 clear handoff by reporting only a narrative summary.
 "Read-only" here means no product source, test, or live record mutations.
-Write the private `<gitdir>/vibe-pr-evidence.json`. Use
-`pr-evidence-schema.mjs --example` for the cited owning-rule answers and
-PR preflight records changed tests and direct importers.
+Write the cited owning-rule answers to the private
+`<gitdir>/vibe-pr-evidence.json`, shaped like `pr-evidence-schema.mjs --example`.
+PR preflight itself records changed tests and importers.
 Use `pre-pr-lanes.mjs check` to read lane receipts. Send missing lanes to the
 writer, who runs, witnesses and records them.
 Save the repository-declared lane report as `<gitdir>/vibe-lane-report.txt`.

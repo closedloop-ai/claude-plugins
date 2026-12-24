@@ -40,7 +40,8 @@ from this deliverable file list; read those private plans only for context.
 
 Use `diffRules.requiredTests` from `handoff-inventory.mjs`, the consumer pack
 from `shared-consumers.mjs`, and the gate table in `.vibe/path-gates.json`.
-Verify every sibling entry point in source, including forwarding and gate host.
+Verify every sibling entry point in source, including forwarding, gate host,
+teardown order and new waits an existing constant covers.
 
 <!-- generic: graph-required -->
 Research per `../skills/vibe/references/repository-intelligence.md`: every consumer of a changed component or hook from its importers, and the tests that should still hold from the test files that import it.
@@ -98,9 +99,8 @@ Research per `../skills/vibe/references/repository-intelligence.md`: every consu
    callback ignores `null`; trace the real callback or show that Clear is
    absent when the field cannot be cleared. For a dialog's discard guard,
    change each editable field alone and trace whether that change prompts
-   before close. For a confirmed omission, the fix column must say to compute
-   `dirty` across every editable field against its starting values, so one
-   property edit prompts and untouched defaults do not. Also check `focus()`
+   before close. The fix column says to compute `dirty` across every editable
+   field against its starting values. Also check `focus()`
    from a promise without an ownership
    check, a disclosure or expand control that also selects its row, and a new
    layout mode whose selection is color only (WCAG 1.4.1) or whose targets
