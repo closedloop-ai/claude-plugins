@@ -7340,7 +7340,7 @@ var require_dist = __commonJS({
 
 // node_modules/picomatch/lib/constants.js
 var require_constants = __commonJS({
-  "node_modules/picomatch/lib/constants.js"(exports, module20) {
+  "node_modules/picomatch/lib/constants.js"(exports, module21) {
     "use strict";
     var WIN_SLASH = "\\\\/";
     var WIN_NO_SLASH = `[^${WIN_SLASH}]`;
@@ -7411,7 +7411,7 @@ var require_constants = __commonJS({
       word: "A-Za-z0-9_",
       xdigit: "A-Fa-f0-9"
     };
-    module20.exports = {
+    module21.exports = {
       DEFAULT_MAX_EXTGLOB_RECURSION,
       MAX_LENGTH: 1024 * 64,
       POSIX_REGEX_SOURCE,
@@ -7606,7 +7606,7 @@ var require_utils = __commonJS({
 
 // node_modules/picomatch/lib/scan.js
 var require_scan = __commonJS({
-  "node_modules/picomatch/lib/scan.js"(exports, module20) {
+  "node_modules/picomatch/lib/scan.js"(exports, module21) {
     "use strict";
     var utils = require_utils();
     var {
@@ -7938,13 +7938,13 @@ var require_scan = __commonJS({
       }
       return state;
     };
-    module20.exports = scan;
+    module21.exports = scan;
   }
 });
 
 // node_modules/picomatch/lib/parse.js
 var require_parse = __commonJS({
-  "node_modules/picomatch/lib/parse.js"(exports, module20) {
+  "node_modules/picomatch/lib/parse.js"(exports, module21) {
     "use strict";
     var constants3 = require_constants();
     var utils = require_utils();
@@ -8953,13 +8953,13 @@ var require_parse = __commonJS({
       }
       return source;
     };
-    module20.exports = parse5;
+    module21.exports = parse5;
   }
 });
 
 // node_modules/picomatch/lib/picomatch.js
 var require_picomatch = __commonJS({
-  "node_modules/picomatch/lib/picomatch.js"(exports, module20) {
+  "node_modules/picomatch/lib/picomatch.js"(exports, module21) {
     "use strict";
     var scan = require_scan();
     var parse5 = require_parse();
@@ -9093,13 +9093,13 @@ var require_picomatch = __commonJS({
       }
     };
     picomatch4.constants = constants3;
-    module20.exports = picomatch4;
+    module21.exports = picomatch4;
   }
 });
 
 // node_modules/picomatch/index.js
 var require_picomatch2 = __commonJS({
-  "node_modules/picomatch/index.js"(exports, module20) {
+  "node_modules/picomatch/index.js"(exports, module21) {
     "use strict";
     var pico = require_picomatch();
     var utils = require_utils();
@@ -9110,7 +9110,7 @@ var require_picomatch2 = __commonJS({
       return pico(glob, options, returnState);
     }
     Object.assign(picomatch4, pico);
-    module20.exports = picomatch4;
+    module21.exports = picomatch4;
   }
 });
 
@@ -15408,8 +15408,8 @@ function builtin(expression, names) {
   if (import_typescript.default.isIdentifier(expression)) {
     const declaration2 = localDeclaration(expression);
     if (!declaration2 || !import_typescript.default.isImportSpecifier(declaration2)) return false;
-    const module20 = declaration2.parent.parent.parent;
-    return import_typescript.default.isImportDeclaration(module20) && import_typescript.default.isStringLiteral(module20.moduleSpecifier) && names.includes(module20.moduleSpecifier.text);
+    const module21 = declaration2.parent.parent.parent;
+    return import_typescript.default.isImportDeclaration(module21) && import_typescript.default.isStringLiteral(module21.moduleSpecifier) && names.includes(module21.moduleSpecifier.text);
   }
   if (!import_typescript.default.isPropertyAccessExpression(expression) || !import_typescript.default.isIdentifier(expression.expression)) return false;
   const declaration = localDeclaration(expression.expression);
@@ -15726,8 +15726,8 @@ function importedConstant(root, source, declaration, environment) {
   const name = (declaration.propertyName ?? declaration.name).text;
   for (const file of files) {
     if (!existsSync6(join8(root, file)) || !MODULE_PATH.test(file) || isPlanFile(root, file)) continue;
-    const module20 = readInputModule(root, file, environment);
-    for (const statement of module20.statements) {
+    const module21 = readInputModule(root, file, environment);
+    for (const statement of module21.statements) {
       if (!import_typescript.default.isVariableStatement(statement) || !statement.modifiers?.some((modifier) => modifier.kind === import_typescript.default.SyntaxKind.ExportKeyword) || !(statement.declarationList.flags & import_typescript.default.NodeFlags.Const)) continue;
       const item = statement.declarationList.declarations.find((item2) => import_typescript.default.isIdentifier(item2.name) && item2.name.text === name);
       if (item?.initializer) return { expression: item.initializer, file };
@@ -16357,8 +16357,8 @@ function constant(node) {
 function declares(statement, declaration) {
   return Boolean(statement && import_typescript2.default.isVariableStatement(statement) && statement.declarationList.declarations.length === 1 && statement.declarationList.declarations[0] === declaration);
 }
-function nativeCall(node, name, module20) {
-  return import_typescript2.default.isCallExpression(node) && inputCallName(node.expression) === name && inputBuiltin(node.expression, [`node:${module20}`, module20]);
+function nativeCall(node, name, module21) {
+  return import_typescript2.default.isCallExpression(node) && inputCallName(node.expression) === name && inputBuiltin(node.expression, [`node:${module21}`, module21]);
 }
 function sameIdentifier(expression, declaration) {
   return Boolean(expression && import_typescript2.default.isIdentifier(expression) && inputDeclaration(expression) === declaration);
@@ -16996,6 +16996,10 @@ import { tmpdir } from "node:os";
 import { join as join11 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 
+// vibe-core:lib/vibe/scripts/created-worktrees.mjs
+var module20 = await vibeCore("lib/vibe/scripts/created-worktrees.mjs");
+var { CreationKind, createdWorktrees, noteCreatedWorktree, parsePrRef, recordCreatedWorktree } = module20;
+
 // src/main-sync-failure.ts
 import { basename as basename3 } from "node:path";
 var PRESERVE = "preserve the operation and inspect its owned evidence";
@@ -17183,6 +17187,7 @@ var CapturedMainComparison = class {
       this.checkout = realpathSync9(mkdtempSync(join11(tmpdir(), "vibe-captured-main-")));
       git(this.root, ["worktree", "add", "--detach", this.checkout, mainSha], { timeout: CLEANUP_MS });
       this.registered = true;
+      noteCreatedWorktree({ worktree: this.checkout, repo: this.root, kind: CreationKind.QaMain });
     } catch (error) {
       if (error instanceof MainSyncError) throw error;
       this.bootstrap = { ok: false, reason: `a checkout of captured main could not be created: ${failureCause(error)}`.slice(0, 512) };
@@ -17823,10 +17828,10 @@ function referenceShape(bytes, output) {
   const capture = Array.from({ length: output.tables }, () => `(${table})`).join(", ");
   const invocation = new RegExp(String.raw`^([ \t]*(?:export const [$\w]+ = await |[$\w]+: )${call}\(${quoted}(?:, ${quoted})*, )${capture}(\)[,;]\r?)$`);
   try {
-    let frame = source.replace(eager, (line, kind, alias, brace, module20) => {
+    let frame = source.replace(eager, (line, kind, alias, brace, module21) => {
       if (!output.importPrefix || !alias.startsWith(output.importPrefix)) return line;
       if (aliases.has(alias) || Boolean(brace) !== kind.startsWith("{")) throw new Error("Invalid generated import");
-      aliases.set(alias, `${kind} from ${module20}`);
+      aliases.set(alias, `${kind} from ${module21}`);
       return "";
     });
     frame = frame.split("\n").map((line) => {
@@ -17834,9 +17839,9 @@ function referenceShape(bytes, output) {
       if (!match) return line;
       for (const body of match.slice(2, -1)) {
         const map = /* @__PURE__ */ new Map();
-        for (const [, key, alias, module20] of body.matchAll(entries)) {
+        for (const [, key, alias, module21] of body.matchAll(entries)) {
           const name = JSON.parse(key);
-          const reference = alias ? aliases.get(alias) : `import(${module20})`;
+          const reference = alias ? aliases.get(alias) : `import(${module21})`;
           if (!reference || map.has(name) || alias && used.has(alias)) throw new Error("Invalid generated reference table");
           if (alias) used.add(alias);
           map.set(name, reference);
@@ -18320,6 +18325,7 @@ function measurePristine(root, before, producers, run) {
     if (cold) {
       git(root, ["worktree", "add", "--detach", cold, before.headSha], { timeout: OWNER_MS });
       registered = true;
+      noteCreatedWorktree({ worktree: cold, repo: root, kind: CreationKind.Scratch });
       timing.worktree = secondsSince(started);
       assertTracked(cold, before);
       for (const producer of producers) {

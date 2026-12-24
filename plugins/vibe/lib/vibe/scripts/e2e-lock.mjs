@@ -65,8 +65,9 @@ import { testedSource, sameSource, withStableSource } from "./tested-head.mjs";
 
 import { buildsComposeImages, certifiesComposeImages, explicitComposeProject, isContainerizedBuild, isContainerizedStack, measureDockerDisk, requireDockerDisk } from './docker-disk-admission.mjs';
 import { installOwnedBuildShim, ownedBuildEnvironment, prepareRunOwnedBuild, recordBuiltTags } from './owned-builder.mjs';
-import { boardRepos, branchPrs, cleanupRequests, discoverWorktreeRetirements, primaryVerdicts, recordCreatedWorktree, verdictReaders } from './worktree-sweep.mjs';
-import { hasPendingOwnedCleanups, pendingOwnedCleanups, registerFleetWriterRetirements,
+import { recordCreatedWorktree } from './created-worktrees.mjs';
+import { boardRepos, branchPrs, cleanupRequests, discoverWorktreeRetirements, primaryVerdicts, verdictReaders } from './worktree-sweep.mjs';
+import { hasPendingOwnedCleanups, lastKeptReason, pendingOwnedCleanups, registerFleetWriterRetirements,
   registerWorktreeRetirement, remainingCleanupBudget, sweepOwnedCleanups } from './owned-cleanup.mjs';
 import { captureOwnedDockerResources, plannedLocalTags, reconcileGeneratedE2E, recordE2EChild,
   removeOwnedDockerResources, reserveGeneratedE2E } from './owned-docker.mjs';
@@ -611,6 +612,9 @@ async function runChildGate([gate, command, ...args]) {
  * Bounded cleanup CLI entry shared by root handoff and fleet terminal events. With --orch-dir it also finds, through
  * `git worktree list`, finished worktrees no board row names (worktree-sweep.mjs). `record` saves a worktree an
  * orchestrator or worker created. The far host's `requests` feed the primary's `verdicts` for the far sweep.
+ * `leftover` holds every kept line. `temporary` repeats those that say nothing lasting about their tree and `unvisited`
+ * those of trees no pass has reached, so the recurring report (cleanup-pass.mjs) can keep a tree's last known reason.
+ * `settled` names the rows and trees whose earlier line no longer stands.
  */
 async function runCleanupSweep(argv) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true,
@@ -635,18 +639,27 @@ async function runCleanupSweep(argv) {
   // Leave part of the visit budget for sweeping registered worktrees even on a full board.
   const fleet = values['orch-dir'] ? await registerFleetWriterRetirements(values['orch-dir'],
     { deadline, where, maxRecords: 8, ...(values['state-dir'] ? { stateDir: values['state-dir'] } : {}), ...(readers.readPr ? { readPr: readers.readPr } : {}) })
-    : { registered: [], leftover: [], visited: 0 };
+    : { registered: [], leftover: [], visited: 0, temporary: [], settled: [] };
   const found = values['orch-dir'] ? await discoverWorktreeRetirements({ deadline, ...readers, repos: boardRepos(board, where) })
-    : { registered: [], kept: [], pending: [], visited: 0 };
+    : { registered: [], kept: [], pending: [], visited: 0, temporary: [], unvisited: [], settled: [] };
   const worktreeReports = new Map();
   const result = await sweepOwnedCleanups({ forceDiscovery: true, deadline,
     maxRecords: Math.max(0, remainingCleanupBudget(fleet.visited) - found.visited),
     record: values.record ?? null, ...readers, ...(values['orch-dir'] ? { worktreeReports, findPr: readers.findPr ?? branchPrs } : {}) });
-  const deferred = found.pending.concat(found.registered).filter((tree) => !worktreeReports.has(tree))
-    .map((tree) => `KEPT ${tree}: ${existsSync(tree) ? 'retirement queued for a later pass' : 'missing on disk'}`);
+  const temporary = [...fleet.temporary, ...found.temporary, ...(result.temporary ?? [])];
+  const unvisited = [...found.unvisited, ...(result.unvisited ?? [])];
+  const deferred = found.pending.concat(found.registered).filter((tree) => !worktreeReports.has(tree)).map((tree) => {
+    if (!existsSync(tree)) return `KEPT ${tree}: missing on disk`;
+    const known = lastKeptReason(tree);
+    const line = `KEPT ${tree}: ${known?.reason ?? 'retirement queued for a later pass'}`;
+    if (!known) unvisited.push(line);
+    else if (known.temporary) temporary.push(line);
+    return line;
+  });
   const removedReasons = Object.fromEntries([...worktreeReports].filter(([, reason]) => reason));
   return { ...result, removedReasons, registered: [...fleet.registered, ...found.registered],
-    leftover: [...fleet.leftover, ...found.kept, ...result.leftover, ...deferred] };
+    leftover: [...fleet.leftover, ...found.kept, ...result.leftover, ...deferred], temporary, unvisited,
+    settled: [...fleet.settled, ...found.settled, ...(result.settled ?? [])] };
 }
 
 /** A JSON file's value, or null when it does not exist (or, with `quiet`, cannot be read). */

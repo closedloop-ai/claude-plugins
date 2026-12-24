@@ -250,6 +250,9 @@ function removeWitnessedTag(image, run, checkContainers) {
   return true;
 }
 
+/** A run still going on: the sweep reports nothing about it, because its record goes when it ends. */
+const liveRun = (message) => Object.assign(new Error(message), { temporary: true });
+
 /** Reconcile reserved project resources and exact built tags; partial retries stay idempotent. */
 export function reconcileGeneratedE2E(record, { run = dockerRun, ownerAlive = () => false, childAlive = defaultChildAlive,
   lockHeld = () => false,
@@ -263,7 +266,7 @@ export function reconcileGeneratedE2E(record, { run = dockerRun, ownerAlive = ()
     throw new Error('Legacy E2E reservation has no exact ownership proof');
   }
   if (record.state === 'complete') return { removed: [] };
-  if (!allowCurrentOwner && (ownerAlive(record.owner) || lockHeld(record.owner))) throw new Error('Live E2E owner or lock retains resources');
+  if (!allowCurrentOwner && (ownerAlive(record.owner) || lockHeld(record.owner))) throw liveRun('Live E2E owner or lock retains resources');
   if (record.launchPending && !record.child) {
     // No release file could have been written before the birth witness. A
     // stranded gate times out without starting the command.
@@ -271,7 +274,7 @@ export function reconcileGeneratedE2E(record, { run = dockerRun, ownerAlive = ()
       throw new Error('E2E launch handshake is unproved');
     }
   }
-  if (childAlive(record.child)) throw new Error('Live E2E command tree retains resources');
+  if (childAlive(record.child)) throw liveRun('Live E2E command tree retains resources');
   const current = projectResources(record.project, run);
   projectHasRunningContainers(current, run);
   // The full random project, absent at reservation, labels only this launch's resources; the engine's Created comes

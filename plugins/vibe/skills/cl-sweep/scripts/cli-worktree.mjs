@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
+import { CreationKind, noteCreatedWorktree } from "../../../lib/vibe/scripts/created-worktrees.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -141,6 +142,7 @@ function create(args) {
     added = true;
     const result = inspect(repo, worktree, branch, true);
     if (result.head !== expectedHead) fail('Created worktree HEAD does not match requested base');
+    noteCreatedWorktree({ worktree, repo, kind: CreationKind.Writer });
     return result;
   } catch (error) {
     if (added) {

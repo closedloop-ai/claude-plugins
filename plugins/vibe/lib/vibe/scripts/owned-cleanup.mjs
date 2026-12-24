@@ -1,5 +1,6 @@
 import { capturedJson } from "./captured-json.mjs";
 import { checkoutBitbucket } from "./code-host.mjs";
+import { comparisonRef } from "./fetched-default.mjs";
 import { readGitInventory } from "./git-inventory.mjs";
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -15,6 +16,7 @@ import { cleanupDir, dockerRun, e2eLockDir as defaultLockDir, markPending, orpha
 import { sameWorktreeEntry } from './e2e-lock.mjs';
 
 const MAX_RECORDS = 20;
+const PR_OPEN = 'PR remains open';
 const MAX_MS = 30_000;
 const OPEN_PR_BACKOFF_MS = 30 * 60_000;
 const SHA = /^[a-f0-9]{40}$/i;
@@ -52,6 +54,16 @@ function cleanupDeadline(message) {
   const error = new Error(message);
   error.code = 'CLEANUP_DEADLINE';
   return error;
+}
+
+/** A failure that says nothing lasting about the worktree it stopped on: a lookup, a deadline or a tree in use now. */
+export function temporaryFailure(message) {
+  return Object.assign(new Error(message), { temporary: true });
+}
+
+/** Whether `error` is temporary. A command that failed or could not start (git, gh, lsof) is, unless its caller says otherwise. */
+export function isTemporaryFailure(error) {
+  return error?.temporary ?? (['CLEANUP_DEADLINE', 'ETIMEDOUT'].includes(error?.code) || Boolean(error && ('status' in error || 'spawnargs' in error)));
 }
 
 function acquireSweepLock(home, { waitMs = 2_000, clock = Date.now } = {}) {
@@ -98,6 +110,14 @@ export function hasRetirementRecord(worktree, { home = os.homedir() } = {}) {
   return existsSync(recordPath(home, worktree));
 }
 
+/** Why the last sweep that reached `worktree` kept it, as `{ reason, temporary }`; null when none has reached it. */
+export function lastKeptReason(worktree, { home = os.homedir() } = {}) {
+  try {
+    const { lastError, temporary = false } = regularJson(recordPath(home, worktree));
+    return lastError ? { reason: lastError, temporary } : null;
+  } catch { return null; }
+}
+
 /** Cheap marker used by the always-on supervisor before any ledger or PR read; an orphan run-state needs no marker. */
 export function hasPendingOwnedCleanups({ home = os.homedir() } = {}) {
   return existsSync(marker(home)) || orphanRunStates(home).length > 0;
@@ -138,8 +158,13 @@ export function registerWorktreeRetirement({ worktree, repo, pr, proof, ticket =
     worktree: root, repo: retained, commonDir, branch, head, pr: { repo: pr.repo, number: pr.number, head: pr.head, branch: merged ? pr.branch : branch,
       ...(pr.host === 'bitbucket' ? { host: pr.host } : {}) },
     proof, ticket, createdAt: new Date().toISOString(), nextCheckAt: null };
+  // A board row registers its tree again on every pass; what the last sweep found still stands.
+  const known = lastKeptReason(root, { home });
+  if (known && (known.reason !== PR_OPEN || !['MERGED', 'CLOSED'].includes(pr.state))) {
+    Object.assign(record, { lastError: known.reason }, known.temporary && { temporary: true });
+  }
   const release = acquireSweepLock(home);
-  if (!release) throw new Error('cleanup sweep holds the retirement ledger');
+  if (!release) throw temporaryFailure('cleanup sweep holds the retirement ledger');
   try {
     markPending(home);
     writeAtomic(file, record);
@@ -172,10 +197,12 @@ export async function registerFleetWriterRetirements(orchDir, { home = os.homedi
   now = Date.now(), where = 'local', stateDir = process.env.LOCAL_STATE_DIR || path.join(orchDir, 'sessions'),
   deadline = Date.now() + MAX_MS, clock = Date.now, maxRecords = MAX_RECORDS } = {}) {
   const boardFile = path.join(orchDir, 'board.json');
-  if (!existsSync(boardFile)) return { registered: [], leftover: [], visited: 0 };
+  if (!existsSync(boardFile)) return { registered: [], leftover: [], visited: 0, temporary: [], settled: [] };
   const board = regularJson(boardFile);
   const registered = [];
   const leftover = [];
+  const temporary = [];
+  const settled = [];
   const cacheFile = path.join(cleanupDir(home), 'board-checks.json');
   let checks = {};
   try { checks = regularJson(cacheFile); } catch { /* First run or malformed cache retries conservatively. */ }
@@ -203,18 +230,27 @@ export async function registerFleetWriterRetirements(orchDir, { home = os.homedi
       if (reasons[name]) leftover.push(reasons[name]);
       continue;
     }
+    let known = reasons[name];
     delete reasons[name];
     try {
       let sessionProof = null;
       try { sessionProof = finishedWriterProof(name, row, stateDir); }
       catch { /* A stale session state gives way to the merged-PR proof below, which needs a terminal PR. */ }
-      if (clock() >= deadline) { visits -= 1; break; }
+      if (clock() >= deadline) {
+        if (known) reasons[name] = known;
+        visits -= 1;
+        break;
+      }
       const live = await readPr(row.repo, Number(row.pr), { timeoutMs: deadline - clock() });
       if (!['MERGED', 'CLOSED'].includes(live.state)) {
         checks[key] = new Date(now + OPEN_PR_BACKOFF_MS).toISOString();
         reasons[name] = `LEFTOVER ${name}: PR ${key} remains open`;
         leftover.push(reasons[name]);
         continue;
+      }
+      if (known?.endsWith(' remains open')) {
+        known = undefined;
+        settled.push(`LEFTOVER ${name}`);
       }
       const head = git(row.worktree, ['rev-parse', 'HEAD']);
       if (live.repo !== row.repo || Number(live.number) !== Number(row.pr)
@@ -224,14 +260,22 @@ export async function registerFleetWriterRetirements(orchDir, { home = os.homedi
       }
       const commonDir = git(row.worktree, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
       const proof = sessionProof && head === live.head && live.head === row.head ? sessionProof : { kind: 'merged' };
+      const before = lastKeptReason(realpathSync(row.worktree), { home });
       const record = registerWorktreeRetirement({ worktree: row.worktree, repo: path.dirname(commonDir),
         pr: { repo: row.repo, number: Number(row.pr), head: live.head, branch: live.branch, state: live.state },
         proof, ticket: row.ticket ?? null }, { home });
       registered.push(record.worktree);
+      settled.push(`LEFTOVER ${name}`);
+      if (!before || before.reason === PR_OPEN) settled.push(`KEPT ${record.worktree}`);
       delete checks[key];
     } catch (error) {
-      reasons[name] = `LEFTOVER ${name}: ${String(error instanceof Error ? error.message : error).slice(0, 160)}`;
-      leftover.push(reasons[name]);
+      const failed = `LEFTOVER ${name}: ${String(error instanceof Error ? error.message : error).slice(0, 160)}`;
+      const passing = isTemporaryFailure(error);
+      // Only a lasting reason is saved for the backoff; a failed read leaves the last known one in place.
+      if (!passing) reasons[name] = failed;
+      else if (known) reasons[name] = known;
+      else temporary.push(failed);
+      leftover.push(reasons[name] ?? failed);
       checks[key] = new Date(now + OPEN_PR_BACKOFF_MS).toISOString();
     }
   }
@@ -239,7 +283,7 @@ export async function registerFleetWriterRetirements(orchDir, { home = os.homedi
   checks.__retiredRows = Object.fromEntries(Object.entries(retiredRows).filter(([name]) => board.writers?.[name]));
   checks.__reasons = Object.fromEntries(Object.entries(reasons).filter(([name]) => board.writers?.[name]));
   writeAtomic(cacheFile, checks);
-  return { registered, leftover, visited: visits };
+  return { registered, leftover, visited: visits, temporary, settled };
 }
 
 /** The session proof of a fleet writer that finished: an ended, archived Codex thread or a handed-off Claude session. */
@@ -295,10 +339,75 @@ export function repositoryGenerated(binding, publishedPlans = false) {
     .concat(reports.map((report) => ({ test: (relative) => relative === report })));
 }
 
+// What each Python tool writes at the top of its own cache folder. A folder that holds anything else is not only a cache
+// (`.venv/src`, for one, holds editable checkouts), so it is kept.
+const CACHE_ENTRIES = new Map([
+  ['__pycache__', /\.py[co](?:\.\d+)?$/],
+  ['.pytest_cache', /^(?:v|d|README\.md|CACHEDIR\.TAG|\.gitignore)$/],
+  ['.ruff_cache', /^(?:\d+\.\d+\.\d+|content|CACHEDIR\.TAG|\.gitignore)$/],
+  ['.venv', /^(?:bin|include|lib|lib64|share|etc|man|pyvenv\.cfg|\.lock|CACHEDIR\.TAG|\.gitignore)$/],
+]);
+
+function pythonCache(relative, worktree) {
+  const entries = CACHE_ENTRIES.get(path.basename(relative));
+  if (!entries) return false;
+  const folder = path.join(worktree, relative);
+  try { return lstatSync(folder).isDirectory() && readdirSync(folder).every((name) => entries.test(name)); }
+  catch { return false; }
+}
+
+const REBUILDABLE = 'vibe-rebuildable';
+
+/**
+ * The folders in `relatives` the repository itself marks as rebuildable output, with the `vibe-rebuildable` attribute
+ * in a committed .gitattributes. No provider has to be bound for it, and a proof checkout has none. It is read from the
+ * retained checkout's default branch, so a branch cannot mark its own data, and a tree older than the mark is covered.
+ * Nothing is marked when git cannot answer (`check-attr --source` needs git 2.40).
+ */
+function repositoryRebuildable(repo, relatives, { timeoutMs }) {
+  const folders = relatives.filter((relative) => relative.endsWith('/')).map((relative) => relative.slice(0, -1));
+  if (!folders.length) return new Set();
+  const source = comparisonRef((...args) => git(repo, args, { timeoutMs }), { useConfigured: false });
+  const listed = spawnSync('git', ['-C', repo, 'check-attr', `--source=${source}`, '--stdin', '-z', REBUILDABLE],
+    { input: folders.join('\0'), encoding: 'utf8', timeout: timeoutMs });
+  if (listed.error || listed.status !== 0) return new Set();
+  const fields = listed.stdout.split('\0');
+  return new Set(folders.filter((folder, index) => fields[index * 3] === folder && fields[index * 3 + 2] === 'set'));
+}
+
+const KEPT_WORK = /^(?:decision-tables|(?:[\w-]+-)?plans)$/;
+
+/** Whether `folder` is, or holds at any depth, a decision table or plan folder with something in it. */
+function holdsWork(folder) {
+  let entries;
+  try { entries = readdirSync(folder, { withFileTypes: true }); } catch { return true; }
+  return entries.length > 0 && (KEPT_WORK.test(path.basename(folder))
+    || entries.some((entry) => entry.isDirectory() && holdsWork(path.join(folder, entry.name))));
+}
+
+/** `relative`, or the decision tables and plans in it: git lists a wholly ignored folder as one path that hides them. */
+function namedUnknown(relative, worktree) {
+  const folder = relative.replace(/\/$/, '');
+  const list = (name) => { try { return readdirSync(path.join(worktree, name)).sort(); } catch { return []; } };
+  const work = KEPT_WORK.test(path.basename(folder)) ? [folder]
+    : list(folder).filter((name) => KEPT_WORK.test(name)).map((name) => path.join(folder, name));
+  const files = work.flatMap((name) => list(name).map((file) => path.join(name, file)));
+  return files.length ? { work: files, more: work[0] !== folder && list(folder).length > work.length } : { other: [relative] };
+}
+
+/** The refusal for `unknown`: decision tables and plans first, then the rest; at most three names. */
+function unknownDataReason(unknown, worktree) {
+  // git lists a folder and also the ignored paths in it; the inner ones say more.
+  const inner = [...unknown].sort().filter((relative, index, sorted) => !(relative.endsWith('/') && sorted[index + 1]?.startsWith(relative)));
+  const named = inner.map((relative) => namedUnknown(relative, worktree));
+  const names = [...named.flatMap(({ work = [] }) => work), ...named.flatMap(({ other = [] }) => other)];
+  return `worktree has unknown ignored data: ${names.slice(0, 3).join(', ')}${names.length > 3 || named.some(({ more }) => more) ? ' and more' : ''}`;
+}
+
 function generatedIgnored(relative, worktree, envTargets = setupEnvTargets(worktree), repository = []) {
   const clean = relative.replace(/\/$/, '');
   if (envTargets.has(clean)) return true;
-  if (repository.some((pattern) => pattern.test(clean))) return true;
+  if (repository.some((pattern) => pattern.test(clean)) || pythonCache(clean, worktree)) return true;
   return /^(?:coverage|\.perf|tsconfig\.tsbuildinfo)$/.test(clean)
     || /(?:^|\/)(?:node_modules|\.turbo|\.next|\.cache)$/.test(clean)
     || /^(?:\.husky\/_)(?:\/.*)?$/.test(clean)
@@ -342,7 +451,7 @@ function defaultProcessCwds(worktree, { deadline = Infinity, clock = Date.now } 
   const listed = spawnSync('lsof', ['-n', '-a', '-d', 'cwd', '-Fpn'],
     { encoding: 'utf8', timeout: remainingTimeout(deadline, clock, 5_000) });
   if (listed.error?.code === 'ETIMEDOUT') throw cleanupDeadline('cleanup deadline reached during process cwd inventory');
-  if (listed.error || listed.status !== 0) throw new Error('process cwd inventory is unreadable');
+  if (listed.error || listed.status !== 0) throw temporaryFailure('process cwd inventory is unreadable');
   let pid = null;
   for (const line of listed.stdout.split('\n')) {
     if (line.startsWith('p')) pid = Number(line.slice(1));
@@ -365,7 +474,7 @@ function defaultSlotHeld(worktree, home) {
   });
 }
 
-function savedSessionSafe(record, processAlive) {
+function savedSessionSafe(record) {
   const { worktree } = record;
   if (record.proof?.kind === 'fleet') {
     try {
@@ -378,17 +487,19 @@ function savedSessionSafe(record, processAlive) {
   try { session = readSessionRecord(worktree); }
   catch { return false; }
   if (!session) return record.proof.kind !== 'vibe';
-  // A merged-PR proof stands in for a stale session status; the session's own recorded processes still keep the tree.
-  if (record.proof.kind === 'merged') return ![session.stack?.storybookPid, session.stack?.desktopPid]
-    .some((pid) => pid !== undefined && pid !== null && processAlive(Number(pid)));
+  // A merged-PR proof stands in for a stale session status; sessionProcessAlive still keeps the tree.
+  if (record.proof.kind === 'merged') return true;
   if (session.status !== 'handed-off') return false;
   if (record.proof.kind === 'vibe' && (session.pullRequest?.repo !== record.pr.repo
     || session.pullRequest?.number !== record.pr.number || session.pullRequest?.head !== record.pr.head
     || session.pullRequest?.host !== record.pr.host)) return false;
-  for (const pid of [session.stack?.storybookPid, session.stack?.desktopPid]) {
-    if (pid !== undefined && pid !== null && processAlive(Number(pid))) return false;
-  }
   return true;
+}
+
+/** Whether the session's own Storybook or Desktop still runs. */
+function sessionProcessAlive(worktree, processAlive) {
+  const stack = readSessionRecord(worktree)?.stack;
+  return [stack?.storybookPid, stack?.desktopPid].some((pid) => pid !== undefined && pid !== null && processAlive(Number(pid)));
 }
 
 function matchPr(saved, live) {
@@ -444,10 +555,9 @@ function verifyWorktree(record, processAlive, lockHeld, home, { processCwds = de
   const entry = listed.split('\n\n').find((item) => item.startsWith(`worktree ${root}\n`));
   if (!entry) throw new Error('worktree is not registered with retained clone');
   if (entry.split('\n').some((line) => /^locked(?: |$)/.test(line))) throw new Error('worktree is locked');
-  if (!savedSessionSafe(record, processAlive) || lockHeld(root)
-    || processCwds(root, { deadline, clock }).length || slotHeld(root, home)) {
-    throw new Error('session, process or lock remains active');
-  }
+  const inUse = 'session, process or lock remains active';
+  if (!savedSessionSafe(record)) throw new Error(inUse);
+  if (sessionProcessAlive(root, processAlive) || lockHeld(root) || processCwds(root, { deadline, clock }).length || slotHeld(root, home)) throw temporaryFailure(inUse);
   if (pendingScratchForWorktree(record, home)) throw new Error('registered scratch stack must retire before its worktree');
   if (!cleanGit(root, commandOptions())) throw new Error('worktree has dirty or untracked files');
   const ignored = ignoredPaths(root, commandOptions());
@@ -455,8 +565,14 @@ function verifyWorktree(record, processAlive, lockHeld, home, { processCwds = de
   const session = readSessionRecord(root);
   const publishedPlans = Boolean(session?.livePlan && ['APPROVED', 'EXECUTED'].includes(session.livePlanStatus));
   const repository = repositoryGenerated(sessionBinding(root), publishedPlans);
-  const unknown = ignored.filter((relative) => !generatedIgnoredTree(relative, root, envTargets, repository));
-  if (unknown.length) throw new Error('worktree has unknown ignored data: ' + unknown.slice(0, 3).join(', '));
+  const unknownWith = (patterns) => ignored.filter((relative) => !generatedIgnoredTree(relative, root, envTargets, patterns));
+  let unknown = unknownWith(repository);
+  if (unknown.length) {
+    // A mark never covers decision tables or plans, however broad its pattern.
+    const declared = new Set([...repositoryRebuildable(record.repo, unknown, commandOptions())].filter((folder) => !holdsWork(path.join(root, folder))));
+    if (declared.size) unknown = unknownWith([...repository, { test: (relative) => declared.has(relative) }]);
+  }
+  if (unknown.length) throw new Error(unknownDataReason(unknown, root));
   for (const relative of ignored) {
     const absolute = path.resolve(root, relative);
     const clean = relative.replace(/\/$/, '');
@@ -509,12 +625,16 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
   processCwds = defaultProcessCwds, slotHeld = defaultSlotHeld,
   docker = dockerRun, now = Date.now(), maxRecords = MAX_RECORDS, forceDiscovery = false,
   deadline = Date.now() + MAX_MS, clock = Date.now, scratchSweep, record: only = null } = {}) {
-  const result = { removed: [], leftover: [] };
+  const result = { removed: [], leftover: [], ...(worktreeReports ? { temporary: [], unvisited: [], settled: [] } : {}) };
   const dir = recordsDir(home);
   if (!forceDiscovery && !hasPendingOwnedCleanups({ home })) return result;
   if (clock() >= deadline || maxRecords <= 0) return result;
   const release = acquireSweepLock(home, { waitMs: 0, clock });
-  if (!release) return { removed: [], leftover: ['LEFTOVER sweep lock is held'] };
+  if (!release) {
+    result.leftover.push('LEFTOVER sweep lock is held');
+    result.unvisited?.push('LEFTOVER sweep lock is held');
+    return result;
+  }
   try {
   const names = existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith('.json')).sort().filter((name) => {
     const file = path.join(dir, name);
@@ -538,13 +658,15 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
     if (record.version !== VERSION || record.kind !== 'worktree') {
       result.leftover.push(`LEFTOVER ${name}: unsupported ownership record`); continue;
     }
-    const keep = (reason) => {
+    const keep = () => {
       worktreeReports?.set(record.worktree, null);
-      result.leftover.push(worktreeReports ? `KEPT ${record.worktree}: ${reason}` : `LEFTOVER ${name}: ${reason}`);
+      const line = `${worktreeReports ? `KEPT ${record.worktree}` : `LEFTOVER ${name}`}: ${record.lastError}`;
+      result.leftover.push(line);
+      if (record.temporary) result.temporary?.push(line);
     };
     if (!only && record.nextCheckAt && now < Date.parse(record.nextCheckAt)) {
       // The reason stands until the next check, so a recurring report keeps the same line between checks.
-      if (record.lastError) keep(record.lastError);
+      if (record.lastError) keep();
       continue;
     }
     try {
@@ -552,6 +674,7 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
         const listed = git(record.repo, ['worktree', 'list', '--porcelain'], { timeoutMs: remainingTimeout(deadline, clock) });
         if (listed.split('\n').includes(`worktree ${record.worktree}`)) throw new Error('missing worktree is still registered');
         rmSync(file);
+        result.settled?.push(`KEPT ${record.worktree}`);
         continue;
       }
       if (clock() >= deadline) { worktreeVisits -= 1; break; }
@@ -559,10 +682,15 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
       if (!matchPr(record.pr, live)) throw new Error('live PR identity changed');
       if (!['MERGED', 'CLOSED'].includes(live.state)) {
         record.nextCheckAt = new Date(now + OPEN_PR_BACKOFF_MS).toISOString();
-        record.lastError = 'PR remains open';
+        record.lastError = PR_OPEN;
+        delete record.temporary;
         writeAtomic(file, record);
-        keep(record.lastError);
+        keep();
         continue;
+      }
+      if (record.lastError === PR_OPEN) {
+        delete record.lastError;
+        result.settled?.push(`KEPT ${record.worktree}`);
       }
       verifyOrigin(record, live.state, { timeoutMs: remainingTimeout(deadline, clock) });
       verifyWorktree(record, processAlive, lockHeld, home, { processCwds, slotHeld, deadline, clock });
@@ -580,17 +708,23 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
       verifyOrigin(record, latest.state, { timeoutMs: remainingTimeout(deadline, clock) });
       const ignored = verifyWorktree(record, processAlive, lockHeld, home, { processCwds, slotHeld, deadline, clock });
       for (const relative of ignored) rmSync(path.join(record.worktree, relative), { recursive: true, force: true });
-      git(record.repo, ['worktree', 'remove', record.worktree], { timeoutMs: remainingTimeout(deadline, clock) });
+      try { git(record.repo, ['worktree', 'remove', record.worktree], { timeoutMs: remainingTimeout(deadline, clock) }); }
+      catch (error) { throw Object.assign(error, { temporary: isTemporaryFailure({ code: error?.code }) }); }
       rmSync(file);
       result.removed.push(record.worktree);
       worktreeReports?.set(record.worktree, `PR ${latest.repo}#${latest.number} is ${latest.state.toLowerCase()} and the worktree is clean and idle`);
     } catch (error) {
       record.state = 'leftover';
-      record.lastError = String(error instanceof Error ? error.message : error).slice(0, 200);
+      const passing = isTemporaryFailure(error);
+      // A failed lookup, a deadline or a tree in use now never replaces the last known reason.
+      if (!passing || !record.lastError) {
+        record.lastError = String(error instanceof Error ? error.message : error).slice(0, 200);
+        if (passing) record.temporary = true; else delete record.temporary;
+      }
       const deadlineHit = error?.code === 'CLEANUP_DEADLINE' || error?.code === 'ETIMEDOUT' || clock() >= deadline;
       record.nextCheckAt = deadlineHit ? null : new Date(now + OPEN_PR_BACKOFF_MS).toISOString();
       writeAtomic(file, record);
-      keep(record.lastError);
+      keep();
       if (deadlineHit) break;
     }
   }
@@ -622,6 +756,7 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
       scratchVisits += outcome.visited;
       result.removed.push(...(outcome.removed ?? []));
       result.leftover.push(...(outcome.leftover ?? []));
+      result.unvisited?.push(...(outcome.unvisited ?? []));
     } catch (error) { result.leftover.push('LEFTOVER scratch program ' + name + ': ' + error.message); }
   }
   if (scratchNames.length) writeAtomic(path.join(cleanupDir(home), 'scratch.cursor'),
@@ -666,7 +801,10 @@ export async function sweepOwnedCleanups({ home = os.homedir(), readPr = current
       result.removed.push(...cleaned.removed.map((entry) => entry.id));
       delete e2eBackoff[key];
     } catch (error) {
-      result.leftover.push('LEFTOVER ' + name + ': ' + String(error instanceof Error ? error.message : error).slice(0, 160));
+      const line = 'LEFTOVER ' + name + ': ' + String(error instanceof Error ? error.message : error).slice(0, 160);
+      result.leftover.push(line);
+      // A live run is no news: its record is removed when it ends.
+      if (error?.temporary) result.unvisited?.push(line);
       e2eBackoff[key] = new Date(now + OPEN_PR_BACKOFF_MS).toISOString();
     }
   }

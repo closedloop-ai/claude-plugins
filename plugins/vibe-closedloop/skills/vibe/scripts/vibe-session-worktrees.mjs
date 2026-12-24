@@ -1,5 +1,6 @@
 import { importedBranchState } from "../../../lib/vibe/scripts/cloud-import.mjs";
 import { trackerArtifacts } from "../../../lib/vibe/scripts/tracker-artifacts.mjs";
+import { CreationKind, noteCreatedWorktree } from "../../../lib/vibe/scripts/created-worktrees.mjs";
 import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
@@ -337,6 +338,7 @@ async function newSession(values, { prototype = false } = {}) {
     }
     throw error;
   }
+  if (!values.recover) noteCreatedWorktree({ worktree, repo, kind: CreationKind.Writer, ticket: values.ticket });
   const now = new Date().toISOString();
   const record = {
     slug,

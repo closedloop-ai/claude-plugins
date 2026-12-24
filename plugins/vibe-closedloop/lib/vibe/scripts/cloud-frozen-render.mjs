@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { capturedJson } from "./captured-json.mjs";
+import { CreationKind, noteCreatedWorktree } from "./created-worktrees.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -50,6 +51,7 @@ export function frozenCloudCheckouts({ request, root, script, run = exec }) {
   }
   git("checkout", "--quiet", "--detach", application.head);
   git("worktree", "add", "--quiet", "--detach", base, application.base);
+  noteCreatedWorktree({ worktree: base, repo: head, kind: CreationKind.Scratch });
   for (const revision of [application.head, application.base]) {
     let file;
     try { file = git("show", `${revision}:${optInPath}`); }
