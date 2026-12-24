@@ -37,6 +37,7 @@ import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { decisionTableRows, sessionDecisionTable } from "../../../lib/vibe/scripts/session-artifact-paths.mjs";
 import { proseLines } from "../../../shared/markdown-lines.mjs";
 import { existingPathComparisonProblems } from "../../../lib/vibe/scripts/existing-path-comparison.mjs";
+import { withoutProductionSection } from "../../handoff/scripts/executed-check.mjs";
 
 const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { scriptExitCode } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -120,11 +121,25 @@ function legacyPlanNames(folder) {
   return planNames(folder);
 }
 
+function normalizedPlan(body) {
+  return body.replace(/\r\n/g, "\n").split("\n").map((line) => line.trimEnd()).join("\n")
+    .replace(/\n{3,}/g, "\n\n").trim();
+}
+
 /** Whitespace-insensitive identity of a plan body; equal digests mean no material change. */
 export function planDigest(body) {
-  const normalized = body.replace(/\r\n/g, "\n").split("\n").map((line) => line.trimEnd()).join("\n")
-    .replace(/\n{3,}/g, "\n\n").trim();
-  return createHash("sha256").update(normalized).digest("hex");
+  return createHash("sha256").update(normalizedPlan(body)).digest("hex");
+}
+
+/** One local plan as it is published: its text, and the problems that refuse it. */
+function publishablePlan(worktree, file, { roots, privateWords, comparisonOnly = false }) {
+  const absolute = path.isAbsolute(file) ? file : path.join(worktree, file);
+  if (lstatSync(absolute).isSymbolicLink()) return { text: "", problems: [{ file, line: 0, kind: "plan is a symlink" }] };
+  const text = readFileSync(absolute, "utf8");
+  const problems = existingPathComparisonProblems(text);
+  if (comparisonOnly) return { text: "", problems: problems.map((problem) => ({ file, ...problem })) };
+  const checked = checkPublishableText(text, { roots, privateWords });
+  return { text: checked.text.trim(), problems: [...problems, ...checked.problems].map((problem) => ({ file, ...problem })) };
 }
 
 /**
@@ -136,19 +151,32 @@ export function renderSessionPlan(worktree, { roots, privateWords, comparisonOnl
   const plans = localPlanFiles(worktree);
   const problems = [];
   const bodies = plans.map((file) => {
-    const absolute = path.isAbsolute(file) ? file : path.join(worktree, file);
-    if (lstatSync(absolute).isSymbolicLink()) {
-      problems.push({ file, line: 0, kind: "plan is a symlink" });
-      return "";
-    }
-    const text = readFileSync(absolute, "utf8");
-    problems.push(...existingPathComparisonProblems(text).map((problem) => ({ file, ...problem })));
-    if (comparisonOnly) return "";
-    const checked = checkPublishableText(text, { roots, privateWords });
-    problems.push(...checked.problems.map((problem) => ({ file, ...problem })));
-    return checked.text.trim();
+    const plan = publishablePlan(worktree, file, { roots, privateWords, comparisonOnly });
+    problems.push(...plan.problems);
+    return plan.text;
   });
   return { plans, body: plans.length && !comparisonOnly ? `${SELF_APPROVED_MARKER}\n\n${bodies.join(PLAN_SEPARATOR)}\n` : "", problems };
+}
+
+/**
+ * The session's local plans in the worktree that make up, in order, the whole plan document text the ticket worker last
+ * saved from the tracker. A plan never published is not proved. When any of that text has no local plan, one was edited
+ * or removed since, and nothing is proved.
+ */
+export function publishedPlanFiles(worktree, home = os.homedir()) {
+  const { published } = sessionPlanEvidencePaths(worktree, home);
+  if (!lstatSync(published, { throwIfNoEntry: false })?.isFile()) return new Set();
+  const saved = withoutProductionSection(readFileSync(published, "utf8").replace(SELF_APPROVED_MARKER, "").replace(/\r\n/g, "\n"));
+  let rest = `${normalizedPlan(saved)}${PLAN_SEPARATOR}`;
+  const context = { roots: checkoutRoots(worktree), privateWords: [os.userInfo().username] };
+  const proved = localPlanFiles(worktree).filter((file) => {
+    const plan = publishablePlan(worktree, file, context);
+    const own = `${normalizedPlan(plan.text)}${PLAN_SEPARATOR}`;
+    if (plan.problems.length || !plan.text || !rest.startsWith(own)) return false;
+    rest = rest.slice(own.length);
+    return true;
+  });
+  return new Set(rest ? [] : proved);
 }
 
 /** Identify the exact bytes the launcher's design finding must cover. */

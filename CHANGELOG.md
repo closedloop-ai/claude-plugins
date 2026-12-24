@@ -4,6 +4,19 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.243
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.243 has the same number of instruction words as v1.1.242. The count excludes the generated edition.
+
+#### Changed
+
+- After its pull request is merged, a finished worktree is removed when only decision tables and published plans are left in it. The merged state is read again just before the removal, and every other check stays. A decision table that was never attached to its ticket is deleted with the worktree. A closed, open or unreadable pull request still keeps it. Only a table vibe itself wrote counts: a regular Markdown file with a table, directly in the decision table folder, named after the session or a document its record names. No provider is needed.
+- A worktree kept for unknown ignored data names only what keeps it, not the tables, published plans or generated files beside it.
+
+#### Fixed
+
+- The cleanup no longer deletes a plan that was never published or was edited after publishing. It used to accept the whole plan folder once the session's plan document was approved. Now the plans must match the plan document text last saved from the tracker; any other file in the folder keeps the worktree.
+
 ### vibe v1.1.242
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.242 has 1 fewer instruction word than v1.1.241. The count excludes the generated edition.

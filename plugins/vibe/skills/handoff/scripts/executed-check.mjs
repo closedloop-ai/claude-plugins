@@ -43,6 +43,16 @@ const FOLLOW_UP = /\bFollow-up:\s*[A-Z][A-Z0-9]+-\d+/;
 const EXCLUDED = /\bExcluded:\s*(?:operator ruling|[A-Z][\w'.-]+(?:\s+[A-Z][\w'.-]+)+),\s*\d{4}-\d{2}-\d{2}/;
 const FINISHED = new Set(["DONE", "CANCELED"]);
 
+/** `body` without a leading production visual-QA section, which the ticket worker adds to the tracker's copy only. */
+export function withoutProductionSection(body) {
+  const lines = body.split("\n");
+  const first = lines.findIndex((line) => HEADING.test(line));
+  if (first < 0 || HEADING.exec(lines[first])[1] !== SECTION) return body;
+  const next = lines.findIndex((line, index) => index > first && /^#{1,6}\s/.test(line));
+  const checked = lines.findIndex((line, index) => index > first && (next < 0 || index < next) && CHECKED.test(line));
+  return checked < 0 ? body : [...lines.slice(0, first), ...lines.slice(checked + 1)].join("\n");
+}
+
 /** Problems with a PRD's children: each one not DONE or CANCELED. */
 export function childProblems(children) {
   if (!Array.isArray(children)) {

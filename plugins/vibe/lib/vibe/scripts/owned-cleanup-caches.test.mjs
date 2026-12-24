@@ -42,11 +42,11 @@ test('ISS-16226 AC-87 a finished worktree that holds only Python caches is remov
   assert.equal(existsSync(f.worktree), false);
 });
 
-test('ISS-16226 AC-87 caches never hide a decision table or an unpublished plan, and the reason names it', async (t) => {
+test('ISS-16226 AC-87 caches never hide an unknown file in a table folder or an unpublished plan, and the reason names it', async (t) => {
   const f = finished(t);
   put(f.worktree, ...CACHES, 'a1.log', 'a2.log', 'a3.log', '.closedloop-ai/decision-tables/session.md');
   const reason = await kept(f, /unknown ignored data: \.closedloop-ai\/decision-tables\/session\.md, a1\.log, a2\.log and more$/m,
-    'the table is named first, and the whole list was read');
+    'a file vibe did not write is named first, and the whole list was read');
   assert.doesNotMatch(reason, /cache|venv/);
   const g = finished(t);
   put(g.worktree, ...CACHES, '.closedloop-ai/vibe-plans/plan.md');
