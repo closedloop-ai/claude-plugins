@@ -32,6 +32,7 @@ import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { CLAUDE_ROUTINE_POOL_CONFIG_KEY, CLAUDE_ROUTINE_POOL_VAR, CloudSetupError } from "./cloud-environment.mjs";
 import { checkEnvironmentPin, claudeIdentity, currentClaudeIdentity } from "./cloud-account-pin.mjs";
 import { findRun, LAUNCH_WINDOW_MS, poolReservationRun, rememberPoolTerminal, recoverValidationReservation, routineRunActive, routineRuns, routineValidationReservations } from "./cloud-validation-admission.mjs";
+import { ISOLATED_ARGS } from "./cloud-helper-launch.mjs";
 import { redactedLine, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 
 import { NOT_CHECKED, poolInspection, ROUND_MS } from "./cloud-pool-inspection.mjs";
@@ -87,7 +88,7 @@ const RUN_WALL_MS = 100 * 60 * 1000;
 /**
  * The removal run's confinement, from Claude Code 2.1.323 (`claude --help` and its bundle): `--chrome` wires the
  * Claude in Chrome server into the dynamic MCP config, which `--strict-mcp-config` keeps while dropping every
- * configured server; `--setting-sources ""` loads no user, project or local settings (no allow rules, default mode
+ * configured server; `--setting-sources ""` (both in ISOLATED_ARGS) loads no user, project or local settings (no allow rules, default mode
  * or hooks; flag and managed settings still apply); `--tools ""` removes every built-in tool; `--permission-mode
  * dontAsk` denies anything not allowed. `--restricted` and `--safe-mode` are not used: both skip the Chrome wiring.
  */
@@ -1110,7 +1111,7 @@ export function chromeRemoval({ claude = "claude", cwd = os.tmpdir(), run = spaw
   return async (entries) => {
     const recorded = entries.filter((entry) => ROUTINE_ID.test(entry?.id ?? ""));
     if (recorded.length === 0) return;
-    const args = ["-p", "--no-session-persistence", "--chrome", "--strict-mcp-config", "--setting-sources", "", "--tools", "",
+    const args = ["-p", "--no-session-persistence", "--chrome", ...ISOLATED_ARGS, "--tools", "",
       "--permission-mode", "dontAsk", "--allowedTools", CHROME_ALLOWED, "--disallowedTools", CHROME_DENIED];
     const result = run(claude, args, { cwd, input: removalBrief(recorded), encoding: "utf8", timeout: timeoutMs, killSignal: "SIGTERM", maxBuffer: 8 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"] });
     if (result.error) throw result.error;
