@@ -4,6 +4,49 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.241
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.241 has 22 fewer instruction words than v1.1.240. The count excludes the generated edition.
+
+#### Added
+
+- Opening a pull request, or pushing a fix to it, lists changed tests with no failing-first proof and parser merge rules with untested input cases. The list refuses nothing.
+- Finalizing a visual critic warns about each capture the merge guard would refuse, and opening a pull request reports changed test expectations with no named source, so neither is first heard at the merge.
+- A proof for a test whose title is filled in per row carries the name filter that selects its rows, and binds to a failing row of that test, never to another test.
+- `vibe-sessions.mjs touch --remove-member-ticket <slug>` drops one named member ticket. Other updates never drop one.
+- Before a cloud validation starts, a notice says when its lanes will not fit the run's time and how many shards would.
+
+#### Changed
+
+- A managed visual critic no longer copies the commit, source hashes and completion ids; the launcher supplies them. A checkout that changed since launch is still refused.
+- Reviewers are asked about teardown order and new wait times.
+- A remote host that does not answer is asked once per priority check, not once per writer.
+- Medium lanes keep starting while a timing capture still waits for its heavy slot, and close once it is next.
+- A session moves its provider to a newer release of the same provider when that release keeps every capability the session uses.
+- One cloud nightly at a time runs for a results checkout, and the benchmark README explains how to resume a stopped one.
+
+#### Fixed
+
+- A refused cloud validation or main sync names the run, the failed command and its last output. It said only "invalid lane count or mixed report formats".
+- The cloud environment and the run record are found when the fleet home names a program folder. A missing environment names the files that were read.
+- Cloud lanes install the packages they select and can fetch from the repository's origin. A stopped lane reports the files it finished and the one it was running, and changed packages are type-checked and built.
+- A main-sync capture includes canonical output created while it runs, never waits for the Git index lock, and stays valid after a recorded writer takeover. A proof checkout removes output that a check created and the capture did not hold.
+- A named remote proof checkout is always used, where main sync could validate locally without saying so. Listing its inputs skips installed packages and caches.
+- The evidence comment shows a lane that has neither a pass nor a ruling, where it failed to post at all.
+- An older pinned remote runner gets a lane and its setup lane as one run, so it no longer reports itself busy.
+- The merge guard reads the same recorded visual QA exception as the board, resolves a leading `~` or `$HOME` in `cd`, and names the checkout it read.
+- A stopped worker or benchmark run on macOS is no longer reported as still running when its processes have ended but are not collected yet.
+- The seed walk guard and the CI auto watch use the repository's default branch instead of `main`.
+- Plain bullets count as acceptance criteria when a ticket has no checkboxes or numbers.
+- An imported cloud result names the reviews the pull request check accepts: Codex, Opus or explicitly opted-in Fable.
+- `cloud-worker.mjs validate --rerun` asks a repaired Codex cloud environment again, and stop and follow-up commands find a pre-PR batch from its request.
+
+### vibe-closedloop-provider v1.0.43
+
+#### Removed
+
+- The verify worker text no longer names a secret the app stopped using.
+
 ### vibe v1.1.240
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.240 has the same number of instruction words as v1.1.239. The count excludes the generated edition.
