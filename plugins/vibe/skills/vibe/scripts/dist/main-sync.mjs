@@ -9222,7 +9222,7 @@ var { capturedJson, capturedJsonDocuments, firstLine, jsonValueAt } = module3;
 // src/main-sync.ts
 import { spawnSync as spawnSync10 } from "node:child_process";
 import { randomUUID as randomUUID4 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync13, lstatSync as lstatSync12, mkdtempSync as mkdtempSync3, openSync as openSync3, readFileSync as readFileSync21, realpathSync as realpathSync16, rmSync as rmSync6, writeFileSync as writeFileSync10 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync13, lstatSync as lstatSync12, mkdtempSync as mkdtempSync3, openSync as openSync3, readFileSync as readFileSync21, realpathSync as realpathSync17, rmSync as rmSync7, writeFileSync as writeFileSync10 } from "node:fs";
 import { hostname as hostname2, tmpdir as tmpdir3 } from "node:os";
 import { isAbsolute as isAbsolute7, join as join25 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
@@ -13490,6 +13490,9 @@ var migrationSchema = external_exports.object({
   harnessSwitch: harnessSwitchSchema.extend({ from: external_exports.enum(["codex", "claude"]) }).strict().optional()
 }).strict();
 var ledgerSchema = ledgerStateSchema.extend({ migrations: external_exports.array(migrationSchema).default([]) }).strict();
+function recordsWriter(ledger, writer) {
+  return [ledger, ...ledger.migrations.map(({ previous }) => previous)].some((recorded) => recorded.runtime === writer.runtime && recorded.workerId === writer.workerId);
+}
 async function readInput(stream = process.stdin, emptyError) {
   const buffers = [];
   let size = 0;
@@ -13699,6 +13702,10 @@ function readWriterSummary(worktree) {
   if (!existsSync2(place.file)) return void 0;
   const ledger = readLedger(place);
   return { ...summary(ledger), recordedDefinition: recordedDefinitionState(ledger) };
+}
+function isRecordedWriter(worktree, writer) {
+  const place = writerLocation(worktree);
+  return existsSync2(place.file) && recordsWriter(readLedger(place), writer);
 }
 function recordedDefinitionState(ledger) {
   try {
@@ -17501,7 +17508,15 @@ function privateInputVerifier(root, head, bounds = {}) {
   return (file) => {
     verifyEvidencePath(root, file);
     if (scanned) return;
-    const paths = readGitInventory(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]);
+    const paths = readGitInventory(root, [
+      "ls-files",
+      "--others",
+      "--ignored",
+      "--exclude-standard",
+      "-z",
+      "--",
+      ...planPrefixesOf(root).map((prefix) => `:(literal)${prefix.slice(0, -1)}`)
+    ]);
     const privatePaths = paths.split("\0").filter((path5) => isPlanFile(root, path5));
     if (referencesPrivateInputs(root, privatePaths, { ...bounds, head })) {
       throw new MainSyncError("Private planning evidence is consumed by a committed import, reader or collector; preserve it and correct the same-writer input boundary", "NEEDS_CHANGE");
@@ -17932,24 +17947,21 @@ function producerOwnerInputs(root, producer, allowed) {
   walk(owner.directory);
   return result;
 }
-function verifyProducerInputs(root, head, producers, untracked) {
-  verifyProducerInputPaths(root, producers, untracked);
+function verifyProducerInputs(root, head, producers) {
+  verifyProducerInputPaths(root, producers);
   verifyProducerHead(root, head);
 }
-function verifyProducerInputsForOrigin(root, head, producers, untracked) {
-  verifyProducerInputPaths(root, producers, untracked);
+function verifyProducerInputsForOrigin(root, head, producers) {
+  verifyProducerInputPaths(root, producers);
   return readProducerMetadata(root, head);
 }
-function producerInputProblems(producers, files) {
+function producerInputProblems(root, producers) {
   const inputs = producers.flatMap((producer) => producer.inputs);
-  return files.filter((file) => inputs.some((input) => file === input || file.startsWith(input + "/"))).map((path5) => ({ path: path5, reason: "Untracked canonical producer input cannot be consumed: " + path5 }));
+  if (!inputs.length) return [];
+  return readGitInventory(root, ["ls-files", "--others", "-z", "--", ...inputs.map((input) => `:(literal)${input}`)]).split("\0").filter(Boolean).map((path5) => ({ path: path5, reason: "Untracked canonical producer input cannot be consumed: " + path5 }));
 }
-function verifyProducerInputPaths(root, producers, untracked) {
-  const all = untracked ?? [
-    ...readGitInventory(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0"),
-    ...readGitInventory(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]).split("\0")
-  ].filter(Boolean);
-  const [problem] = producerInputProblems(producers, all);
+function verifyProducerInputPaths(root, producers) {
+  const [problem] = producerInputProblems(root, producers);
   if (problem) throw new MainSyncError(problem.reason, "NEEDS_CHANGE");
   for (const producer of producers) {
     for (const input of producer.inputs) {
@@ -18134,7 +18146,7 @@ import { join as join21 } from "node:path";
 // src/main-sync-input-origin.ts
 import { spawnSync as spawnSync7 } from "node:child_process";
 import { randomUUID as randomUUID3 } from "node:crypto";
-import { lstatSync as lstatSync8, mkdtempSync as mkdtempSync2, readFileSync as readFileSync17, realpathSync as realpathSync14, rmSync as rmSync5, writeFileSync as writeFileSync8 } from "node:fs";
+import { lstatSync as lstatSync8, mkdtempSync as mkdtempSync2, readFileSync as readFileSync17, realpathSync as realpathSync15, rmSync as rmSync6, writeFileSync as writeFileSync8 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join20 } from "node:path";
 
@@ -18227,12 +18239,21 @@ function huskyBody(root, producer) {
 }
 
 // src/main-sync-proof-restoration.ts
-import { closeSync as closeSync2, constants as constants2, lstatSync as lstatSync7, openSync as openSync2, writeFileSync as writeFileSync7 } from "node:fs";
-import { join as join19 } from "node:path";
+import { closeSync as closeSync2, constants as constants2, lstatSync as lstatSync7, openSync as openSync2, realpathSync as realpathSync14, rmSync as rmSync5, writeFileSync as writeFileSync7 } from "node:fs";
+import { dirname as dirname10, join as join19 } from "node:path";
 function readOutput(root, output) {
   const stat = lstatSync7(join19(root, output.path), { throwIfNoEntry: false });
   if (!stat?.isFile() || stat.size > MAX_REFERENCE_BYTES) return;
   return { bytes: readRegularValidationInput(root, output.path), mode: stat.mode };
+}
+function removeCreatedOutputs(root, present, command) {
+  for (const producer of inputProducers(root)) {
+    if (present.some(({ id }) => id === producer.id)) continue;
+    const created = producer.roots.filter((path5) => holdsOutput(root, path5) && realpathSync14(dirname10(join19(root, path5))) === dirname10(join19(root, path5)));
+    for (const path5 of created) rmSync5(join19(root, path5), { recursive: true });
+    if (created.length) process.stderr.write(`main-sync: removed ${created.join(", ")}, which ${command.argv.join(" ")} created and the captured inputs do not hold.
+`);
+  }
 }
 function captureCheckRestoration(root, producers, command, selection) {
   return captureReferenceRestoration(root, producers.filter((producer) => producer.restoreAfterCheck?.length && selectedProducer(root, producer.id, command, selection)));
@@ -18293,7 +18314,7 @@ function measurePristine(root, before, producers, run) {
   const secondsSince = (start) => Math.round(performance.now() - start) / 1e3;
   const timing = { producers: [] };
   const needsCold = producers.some((producer) => producer.argv || producer.package);
-  const cold = needsCold ? realpathSync14(mkdtempSync2(join20(tmpdir2(), "vibe-input-origin-"))) : void 0;
+  const cold = needsCold ? realpathSync15(mkdtempSync2(join20(tmpdir2(), "vibe-input-origin-"))) : void 0;
   let registered = false;
   try {
     if (cold) {
@@ -18335,7 +18356,7 @@ function measurePristine(root, before, producers, run) {
       } catch {
         throw new MainSyncError("Owned validation checkout cleanup is unproven; preserve its operation evidence");
       }
-    } else if (cold) rmSync5(cold, { recursive: true });
+    } else if (cold) rmSync6(cold, { recursive: true });
   }
 }
 function boundPristineReport(raw, source, producers) {
@@ -18582,7 +18603,7 @@ function selectedRecoveryReserve(root, commands) {
 
 // src/main-sync-required-generated.ts
 var import_typescript6 = __toESM(require_typescript(), 1);
-import { lstatSync as lstatSync9, readFileSync as readFileSync19, realpathSync as realpathSync15 } from "node:fs";
+import { lstatSync as lstatSync9, readFileSync as readFileSync19, realpathSync as realpathSync16 } from "node:fs";
 import { join as join22, posix as posix2 } from "node:path";
 var MAX_MODULES = 128;
 var MAX_SOURCE_BYTES = 256 * 1024;
@@ -18593,7 +18614,7 @@ function sourceText(root, path5) {
   const target = join22(root, path5);
   try {
     const stat = lstatSync9(target);
-    if (stat.isFile() && stat.size <= MAX_SOURCE_BYTES && realpathSync15(target) === target) return readFileSync19(target, "utf8");
+    if (stat.isFile() && stat.size <= MAX_SOURCE_BYTES && realpathSync16(target) === target) return readFileSync19(target, "utf8");
   } catch {
   }
   return void 0;
@@ -18689,6 +18710,7 @@ var BIOME_PATHS_PER_COMMAND = 120;
 var SOURCE_PATH = /\.(?:[cm]?js|tsx?|jsx|py|sh|jsonc?|ya?ml|toml|css|scss)$/;
 var PRIVATE_ARTIFACT = /\.(?:md|json|log|txt|png|webp)$/;
 var CACHE_SEGMENTS = /* @__PURE__ */ new Set(["node_modules", ".next", ".turbo", "dist", "storybook-static", ".cache"]);
+var WITHOUT_CACHES = ["--", ...[...CACHE_SEGMENTS].map((segment) => `:(exclude,glob)**/${segment}/**`)];
 var LOCAL_CONFIG_DIRS = /* @__PURE__ */ new Set([".codex", ".claude", ".agents", ".vscode", ".idea"]);
 function committedInputs(root) {
   const inspected = inspectInventory(root, "origin");
@@ -18717,7 +18739,7 @@ function runLeftovers(root) {
   const artifactRoot = artifactRootOf(root);
   const headSha = git(root, ["rev-parse", "HEAD"]).trim();
   const verifyPlan = privateInputVerifier(root, headSha);
-  return readGitInventory(root, ["ls-files", "--others", "--exclude-standard", "-z", "--ignored"]).split("\0").filter((file) => {
+  return readGitInventory(root, ["ls-files", "--others", "--exclude-standard", "-z", "--ignored", ...WITHOUT_CACHES]).split("\0").filter((file) => {
     const classified = file && inScope(file) ? classifyUntrackedPath(root, file, true, headSha, reportOutputs, artifactRoot, verifyPlan) : null;
     return classified !== null && "unclaimed" in classified;
   }).sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)));
@@ -18791,16 +18813,14 @@ function inspectInventory(root, completion) {
     blocking.set(GENERATED_BIOME_PATH, { message: `Generated-input verification requires a bounded canonical regular file: ${GENERATED_BIOME_PATH}` });
   }
   let recognizedDerivative = false;
-  const untracked = [];
   const reads = [];
   const verifyPlan = privateInputVerifier(root, before.headSha);
   const artifactRoot = artifactRootOf(root);
   const localFixes = [...localFixPaths(readSessionRecord(root)).keys()];
   for (const ignored of [false, true]) {
-    const args = ["ls-files", "--others", "--exclude-standard", "-z", ...ignored ? ["--ignored"] : []];
+    const args = ["ls-files", "--others", "--exclude-standard", "-z", ...ignored ? ["--ignored"] : [], ...WITHOUT_CACHES];
     for (const file of readGitInventory(root, args).split("\0").filter(Boolean)) {
       if (blocking.has(file) || [...invalidPrivateRoots.keys()].some((parent) => file.startsWith(parent + "/"))) continue;
-      untracked.push(file);
       const classified = classifyUntrackedPath(root, file, ignored, before.headSha, reportOutputs, artifactRoot, verifyPlan);
       if (classified && "offender" in classified && "input" in classified.offender && isLocalFix(file, localFixes)) continue;
       if (classified && "offender" in classified) blocking.set(file, classified.offender);
@@ -18815,7 +18835,7 @@ function inspectInventory(root, completion) {
     });
     return presentProducers(root, [{ ...producer, roots }]).length > 0;
   });
-  for (const { path: path5, reason } of producerInputProblems(producers, untracked)) {
+  for (const { path: path5, reason } of producerInputProblems(root, producers)) {
     if (!blocking.has(path5)) blocking.set(path5, { message: reason });
   }
   if (blocking.size) refuseInputPaths(root, Array.from(blocking, ([path5, offender]) => ({ path: path5, offender })));
@@ -18829,8 +18849,8 @@ function inspectInventory(root, completion) {
     }
   }
   let metadata;
-  if (completion === "origin" && producers.length) metadata = verifyProducerInputsForOrigin(root, before.headSha, producers, untracked);
-  else verifyProducerInputs(root, before.headSha, producers, untracked);
+  if (completion === "origin" && producers.length) metadata = verifyProducerInputsForOrigin(root, before.headSha, producers);
+  else verifyProducerInputs(root, before.headSha, producers);
   return { inventory: { ...before, producers }, metadata };
 }
 function offendersMessage(offenders) {
@@ -18840,8 +18860,7 @@ function offendersMessage(offenders) {
 }
 function verifyOriginProof(root, metadata, before, proof, changed = /* @__PURE__ */ new Set()) {
   requirePortableOrigin(proof);
-  const writer = readWriterSummary(root);
-  if (proof.headSha !== before.headSha || proof.treeSha !== before.treeSha || proof.trackedInputSha256 !== before.inputSha256 || writer?.workerId !== proof.source.workerId || writer.runtime !== proof.source.runtime) {
+  if (proof.headSha !== before.headSha || proof.treeSha !== before.treeSha || proof.trackedInputSha256 !== before.inputSha256 || !isRecordedWriter(root, proof.source)) {
     throw new MainSyncError("Canonical generated input origin is stale or belongs to another source actor", "NEEDS_CHANGE");
   }
   const allowed = new Set(proof.files.map((file) => file.path));
@@ -18903,7 +18922,7 @@ function verifyOriginProof(root, metadata, before, proof, changed = /* @__PURE__
 }
 function trackedInputs(root) {
   const identity = committedIdentity(root);
-  if (git(root, ["write-tree"]) !== identity.treeSha) throw new MainSyncError("Committed validation inputs differ from HEAD: staged source", "NEEDS_CHANGE");
+  if (git(root, ["diff-index", "--cached", "--ita-invisible-in-index", "--name-only", "HEAD"])) throw new MainSyncError("Committed validation inputs differ from HEAD: staged source", "NEEDS_CHANGE");
   const hash = createHash8("sha256");
   const localFixes = [...localFixPaths(readSessionRecord(root)).keys()];
   const entries2 = readGitInventory(root, ["ls-tree", "-r", "-z", "HEAD"]);
@@ -19201,6 +19220,7 @@ function exactTreeReport(raw, {
     const { exitCode, logText } = run(command, checkCwd(dir, command), checkEnvironment(env, command));
     assertCleanProof(git5, dir);
     restore();
+    if (inputs.producers) removeCreatedOutputs(dir, inputs.producers, command);
     assertInputs((measure ?? proofInputs)(dir), `after ${command.argv.join(" ")} ran`);
     return { ...command, exitCode, log: `remote-${index}.log`, sha256: digest(logText), logText };
   });
@@ -19426,7 +19446,7 @@ async function readMainSyncInput(worktree, stream = process.stdin) {
     stream,
     "Main-sync operation context on stdin is missing; relaunch the prepare action through the owned vibe worker record turn so it pipes the granted context; do not run a plain git merge"
   ));
-  if (realpathSync16(input.context.worktree) !== realpathSync16(worktree)) throw new MainSyncError("CLI worktree and owned operation context differ");
+  if (realpathSync17(input.context.worktree) !== realpathSync17(worktree)) throw new MainSyncError("CLI worktree and owned operation context differ");
   return input;
 }
 function readFleetMainSyncReport(file) {
@@ -19443,7 +19463,7 @@ function fleetRouteFor(worktree, options, branch) {
   const local = active2.filter(({ writer }) => {
     if (!writer?.worktree || writer.where === "remote") return false;
     try {
-      return realpathSync16(writer.worktree) === worktree;
+      return realpathSync17(writer.worktree) === worktree;
     } catch {
       return false;
     }
@@ -19475,6 +19495,14 @@ function adviseFleetRoute(worktree, options, operation) {
   });
   return completeFleetRoute(route) ? route : null;
 }
+function selectedRoute(worktree, options, operation) {
+  const route = heavyWorkBarred(process.env, worktree) ? adviseFleetRoute(worktree, options, operation) : options.proofWorktree ? fleetRouteFor(worktree, options) : null;
+  if (route && completeFleetRoute(route)) return route;
+  if (!options.proofWorktree) return null;
+  const resolved = fleetRouteFor(worktree, options);
+  const missing = [...resolved.fleetDir ? [] : ["--fleet-dir"], ...resolved.owner ? [] : ["--fleet-owner"]];
+  throw new MainSyncError(`--proof-worktree names a remote checkout, but ${missing.length ? `no fleet program registers this worktree, so ${missing.join(" and ")} could not be found` : "the program, owner or proof checkout is not usable (both paths must be absolute)"}. Pass the missing option, or leave out --proof-worktree to run here`, "NEEDS_CHANGE");
+}
 function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
   if (!isAbsolute7(fleetDir) || !isAbsolute7(proofWorktree) || !/^[a-zA-Z0-9_.-]+$/.test(owner)) {
     throw new MainSyncError("Main-sync fleet validation needs an absolute program and proof path and a fleet owner");
@@ -19482,15 +19510,6 @@ function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
   const input = mainSyncInputSchema.parse(raw);
   const value = syncContext(input, "validate");
   const receipt = requireSyncReceipt(value);
-  if (!heavyWorkBarred(process.env, value.place.root)) {
-    policyAdvisory({
-      code: "MAIN_SYNC_LOCAL_ROUTE",
-      worktree: value.place.root,
-      found: "This host can run canonical validation",
-      suggest: "Use vibe-sessions.mjs main-sync-validate in this checkout"
-    });
-    return validateMainSync(raw);
-  }
   if (!isAncestor(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
   const identity = committedInputs(value.place.root);
   const recipe = selectedRecipe(value, receipt, identity);
@@ -19539,21 +19558,21 @@ function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
     } finally {
       closeSync3(fd);
     }
-    return recordRemoteMainSync({ ...input, report: readFleetMainSyncReport(report) });
+    return recordRemoteMainSync({ ...input, report: readFleetMainSyncReport(report) }, "own-fleet-call");
   } finally {
-    rmSync6(temporary, { recursive: true, force: true });
+    rmSync7(temporary, { recursive: true, force: true });
   }
 }
 function prepareMainSyncInputs(raw, capture, fleet = {}) {
   const value = syncContext(raw, "inputs");
   if (!capture) {
-    const route = heavyWorkBarred(process.env, value.place.root) ? adviseFleetRoute(value.place.root, fleet, "main-sync-inputs") : completeFleetRoute(fleet) ? fleet : null;
+    const route = selectedRoute(value.place.root, fleet, "main-sync-inputs");
     if (route) return runFleetPristineInputs(raw, route);
   }
   return prepareMainSyncInputState(raw, value, capture);
 }
 function prepareMainSyncInputState(raw, value, capture) {
-  const identity = inspectInputInventory(value.place.root);
+  let identity = inspectInputInventory(value.place.root);
   const file = join25(value.place.dir, MAIN_SYNC_FILE);
   const prior = existsSync13(file) ? mainSyncStateSchema.parse(readPrivateJson(file)) : void 0;
   if (prior && (prior.worktree !== value.place.root || prior.branch !== value.place.branch || prior.operator.id !== value.place.session.operator.id || prior.operator.email !== value.place.session.operator.email || prior.originalBase !== value.place.session.baseCommit)) throw new MainSyncError("Input readiness belongs to another owned session");
@@ -19562,7 +19581,20 @@ function prepareMainSyncInputState(raw, value, capture) {
     throw new MainSyncError("Input readiness requires the current captured transaction", "NEEDS_CHANGE");
   }
   const selection = previous && previous.purpose === value.purpose && isAncestor(value.place.root, previous.mainSha) ? checkRecipe(value, previous) : void 0;
-  const inputs = reusableInputOrigin(value, identity, prior?.inputs) ?? prepareInputOrigins(value, identity, identity.producers, capture);
+  const appeared = () => presentProducers(value.place.root).some(({ id }) => !identity.producers.some((known) => known.id === id));
+  const captureInputs = () => {
+    if (appeared()) identity = inspectInputInventory(value.place.root);
+    const origin = reusableInputOrigin(value, identity, prior?.inputs) ?? prepareInputOrigins(value, identity, identity.producers, capture);
+    verifyInputReadiness(value.place.root, value.place.dir, origin);
+    return origin;
+  };
+  let inputs;
+  try {
+    inputs = captureInputs();
+  } catch (error) {
+    if (!(error instanceof MainSyncError) || !appeared()) throw error;
+    inputs = captureInputs();
+  }
   const state = {
     version: 1,
     phase: "input-readiness",
@@ -19583,7 +19615,6 @@ function prepareMainSyncInputState(raw, value, capture) {
     witness = { operation: "main-sync-validate", transactionId: previous.transactionId, ...source, recipeSha256: recipe.recipeSha256 };
   }
   syncContext(raw, "inputs");
-  verifyInputReadiness(value.place.root, value.place.dir, inputs);
   saveSyncReceipt(value.place.dir, state);
   return {
     status: "DONE",
@@ -19732,7 +19763,7 @@ function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
     }
     return recordRemoteMainSync({ ...input, report: result.data.artifact.result }, "claude-cloud");
   } finally {
-    rmSync6(temporary, { recursive: true, force: true });
+    rmSync7(temporary, { recursive: true, force: true });
   }
 }
 function prepareMainSync(raw) {
@@ -19830,10 +19861,8 @@ function validateMainSync(raw, fleet = {}) {
   let validation = receipt.validation;
   const reuse = validation && validationMatches(value, receipt, identity) && (value.context.mainSyncCiRun || validation.commands.some((command) => command.remote));
   if (!validation || !reuse) {
-    if (heavyWorkBarred(process.env, value.place.root)) {
-      const route = adviseFleetRoute(value.place.root, fleet, "main-sync-record-remote");
-      if (route) return runFleetMainSync(raw, route);
-    }
+    const route = selectedRoute(value.place.root, fleet, "main-sync-record-remote");
+    if (route) return runFleetMainSync(raw, route);
     validation = executeChecks(value, receipt, selectedRecipe(value, receipt, identity));
     identity = { headSha: validation.headSha, treeSha: validation.treeSha, inputSha256: validation.inputSha256 };
   } else {

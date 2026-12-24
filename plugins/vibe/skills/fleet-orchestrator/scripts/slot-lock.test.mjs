@@ -199,9 +199,11 @@ test('a same-owner medium descendant runs in its heavy ancestor while the timing
       await timing.waitFor('stderr', 'busy');
       assert.equal(existsSync(join(root, 'heavy-capture.fence')), true);
       assert.equal(timing.seen.stdout, '');
+      const others = [1, 2].map((n) => holdSlot(root, 'medium', n, 'another writer'));
       outer.child.stdin.end('run nested\n');
-      assert.equal((await outer.exited).code, 0, outer.seen.stderr);
+      assert.equal((await outer.exited).code, 0, 'full medium slots never hold back a lane inside its own heavy one');
       assert.match(outer.seen.stdout, /nested ran/);
+      for (const other of others) rmSync(other, { recursive: true });
       assert.equal((await timing.exited).code, 0, timing.seen.stderr);
       assert.equal(timing.seen.stdout, 'timing ran');
     } finally {

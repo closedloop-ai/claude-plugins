@@ -54,6 +54,23 @@ describe("production derived Claude validation envelope", () => {
     expect(existsSync(join(value.metadata, "vibe-record-turn.lock"))).toBe(false);
   }, 60000);
 
+  it.each([true, false])("ISS-16249 lets the writer after a takeover validate the earlier capture (recorded=%s)", (recorded) => {
+    const value = setup();
+    const { transactionId, witness } = prepared(value);
+    const file = join(value.metadata, "vibe-writer.json");
+    const { migrations, ...previous } = JSON.parse(readFileSync(file, "utf8"));
+    const workerId = "22222222-2222-4222-8222-222222222222";
+    const takeover = { id: "33333333-3333-4333-8333-333333333333", at: new Date().toISOString(), reason: "definition-upgraded",
+      observedDigest: null, previous, workerId, binding: previous.binding };
+    writeFileSync(file, JSON.stringify({ ...previous, workerId, started: false, migrations: [...migrations, ...(recorded ? [takeover] : [])] }));
+    const result = launch(value, { requestId: "after-takeover", input: "MAIN_SYNC_VALIDATE",
+      mainSyncTransactionId: transactionId, mainSyncValidation: witness });
+    if (recorded) {
+      expect(result.status, result.stdout).toBe(0);
+      expect(result.json.data.mainSyncResult.mainSync.publicationReady).toBe(true);
+    } else expect(result.stdout).toContain("Stored canonical readiness is missing, stale or outside the actual Root source operation");
+  });
+
   it.each(["missing", "digest", "stored-budget", "stored-recovery", "recovery-owner", "wrong-role", "caller-timeout"] as const)(
     "rejects %s validation authority before spawning Claude", (failure) => {
     const value = setup();

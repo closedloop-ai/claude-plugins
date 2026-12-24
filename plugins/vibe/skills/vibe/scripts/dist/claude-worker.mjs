@@ -4366,6 +4366,9 @@ var migrationSchema = external_exports.object({
   harnessSwitch: harnessSwitchSchema.extend({ from: external_exports.enum(["codex", "claude"]) }).strict().optional()
 }).strict();
 var ledgerSchema = ledgerStateSchema.extend({ migrations: external_exports.array(migrationSchema).default([]) }).strict();
+function recordsWriter(ledger, writer) {
+  return [ledger, ...ledger.migrations.map(({ previous }) => previous)].some((recorded) => recorded.runtime === writer.runtime && recorded.workerId === writer.workerId);
+}
 async function readInput(stream = process.stdin, emptyError) {
   const buffers = [];
   let size = 0;
@@ -6170,8 +6173,9 @@ async function deriveValidationEnvelope(context, dir, branch, canceled) {
   const state = mainSyncStateSchema.parse(await privateData(join9(dir, "vibe-main-sync.json")));
   if (canceled()) throw new Error("Owned worker turn canceled before Claude spawn");
   const session = sessionSchema.parse(await privateData(join9(dir, "vibe-session.json")));
+  const ledger = ledgerSchema.parse(await privateData(join9(dir, "vibe-writer.json")));
   const receipt = state.phase === "input-readiness" ? state.previous : state;
-  if (!receipt?.recipe || receipt.worktree !== context.worktree || receipt.branch !== branch || session.branch !== branch || receipt.operator.id !== session.operator.id || receipt.operator.email !== session.operator.email || receipt.originalBase !== session.baseCommit || receipt.purpose !== context.publicationPurpose || receipt.transactionId !== context.mainSyncTransactionId || !state.inputs || state.inputs.source.runtime !== context.runtime || state.inputs.source.workerId !== context.workerId || state.inputs.headSha !== witness.headSha || state.inputs.treeSha !== witness.treeSha || state.inputs.inputSha256 !== witness.inputSha256) {
+  if (!receipt?.recipe || receipt.worktree !== context.worktree || receipt.branch !== branch || session.branch !== branch || receipt.operator.id !== session.operator.id || receipt.operator.email !== session.operator.email || receipt.originalBase !== session.baseCommit || receipt.purpose !== context.publicationPurpose || receipt.transactionId !== context.mainSyncTransactionId || !state.inputs || !recordsWriter(ledger, context) || !recordsWriter(ledger, state.inputs.source) || state.inputs.headSha !== witness.headSha || state.inputs.treeSha !== witness.treeSha || state.inputs.inputSha256 !== witness.inputSha256) {
     throw new MainSyncError("Stored canonical readiness is missing, stale or outside the actual Root source operation", "NEEDS_CHANGE");
   }
   verifyRecipeWitness(receipt.recipe, witness, receipt.transactionId);

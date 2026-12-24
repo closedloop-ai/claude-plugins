@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
-import { actionSchema, capabilityIdentity, dropPendingSchema, ledgerSchema, migrateSchema, registerSchema, requireSupportedCapabilities, type Capability, type Ledger, type RetainedRecord } from "./contracts.js";
+import { actionSchema, capabilityIdentity, dropPendingSchema, ledgerSchema, migrateSchema, recordsWriter, registerSchema, requireSupportedCapabilities, type Capability, type Ledger, type RetainedRecord } from "./contracts.js";
 import { recordModes } from "./record-context.js";
 import { isVibePlugin } from "../../../plugins/vibe/shared/plugin-roots.mjs";
 import { sessionBinding } from "../../../plugins/vibe/lib/vibe/scripts/provider.mjs";
@@ -49,6 +49,12 @@ export function readWriterSummary(worktree: string) {
   if (!existsSync(place.file)) return undefined;
   const ledger = readLedger(place);
   return { ...summary(ledger), recordedDefinition: recordedDefinitionState(ledger) };
+}
+
+/** Whether this checkout's current writer, or one it took over from, is `writer`. */
+export function isRecordedWriter(worktree: string, writer: { runtime: string; workerId: string }) {
+  const place = writerLocation(worktree);
+  return existsSync(place.file) && recordsWriter(readLedger(place), writer);
 }
 
 /**

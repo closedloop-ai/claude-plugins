@@ -21,7 +21,7 @@ import { isOwnedPrototypeSession } from "../../../plugins/vibe/skills/vibe/scrip
 import { checkSteps, reportOutputsFor, runLeftoverScope, type MainSyncStep } from "./main-sync-recipe.js";
 import { originIdentity, sameOriginFiles } from "./main-sync-input-files.js";
 import { capturedProducers, compareProducers, type MeasuredProducer } from "./main-sync-input-differences.js";
-import { checkoutLocation, readWriterSummary } from "./ledger.js";
+import { checkoutLocation, isRecordedWriter } from "./ledger.js";
 import { bindCheckBudgets } from "./main-sync-budget.js";
 import { verifyReportRecipe } from "./main-sync-report-inputs.js";
 import { checkCwd, checkEnvironment, checkSelection, verifyCheckExecution } from "./main-sync-check-command.js";
@@ -36,6 +36,8 @@ const BIOME_PATHS_PER_COMMAND = 120;
 const SOURCE_PATH = /\.(?:[cm]?js|tsx?|jsx|py|sh|jsonc?|ya?ml|toml|css|scss)$/;
 const PRIVATE_ARTIFACT = /\.(?:md|json|log|txt|png|webp)$/;
 const CACHE_SEGMENTS = new Set(["node_modules", ".next", ".turbo", "dist", "storybook-static", ".cache"]);
+/** Git leaves these out of a listing: nothing below reads them, and naming every installed file took about 190 MB a time. */
+const WITHOUT_CACHES = ["--", ...[...CACHE_SEGMENTS].map((segment) => `:(exclude,glob)**/${segment}/**`)];
 /** A person's own agent and editor config: ignored files here are never a validation input. */
 const LOCAL_CONFIG_DIRS = new Set([".codex", ".claude", ".agents", ".vscode", ".idea"]);
 
@@ -78,7 +80,7 @@ export function runLeftovers(root: string): string[] {
   const artifactRoot = artifactRootOf(root);
   const headSha = git(root, ["rev-parse", "HEAD"]).trim();
   const verifyPlan = privateInputVerifier(root, headSha);
-  return readGitInventory(root, ["ls-files", "--others", "--exclude-standard", "-z", "--ignored"]).split("\0")
+  return readGitInventory(root, ["ls-files", "--others", "--exclude-standard", "-z", "--ignored", ...WITHOUT_CACHES]).split("\0")
     .filter((file) => {
       const classified = file && inScope(file) ? classifyUntrackedPath(root, file, true, headSha, reportOutputs, artifactRoot, verifyPlan) : null;
       return classified !== null && "unclaimed" in classified;
@@ -166,17 +168,15 @@ function inspectInventory(root: string, completion: "standalone" | "origin") {
     blocking.set(GENERATED_BIOME_PATH, { message: `Generated-input verification requires a bounded canonical regular file: ${GENERATED_BIOME_PATH}` });
   }
   let recognizedDerivative = false;
-  const untracked: string[] = [];
   // Both listings are classified first, so one refusal reports every offender; files are read only after none.
   const reads: (() => boolean)[] = [];
   const verifyPlan = privateInputVerifier(root, before.headSha);
   const artifactRoot = artifactRootOf(root);
   const localFixes = [...localFixPaths(readSessionRecord(root)).keys()];
   for (const ignored of [false, true]) {
-    const args = ["ls-files", "--others", "--exclude-standard", "-z", ...(ignored ? ["--ignored"] : [])];
+    const args = ["ls-files", "--others", "--exclude-standard", "-z", ...(ignored ? ["--ignored"] : []), ...WITHOUT_CACHES];
     for (const file of readGitInventory(root, args).split("\0").filter(Boolean)) {
       if (blocking.has(file) || [...invalidPrivateRoots.keys()].some(parent => file.startsWith(parent + "/"))) continue;
-      untracked.push(file);
       const classified = classifyUntrackedPath(root, file, ignored, before.headSha, reportOutputs, artifactRoot, verifyPlan);
       if (classified && "offender" in classified && "input" in classified.offender && isLocalFix(file, localFixes)) continue;
       if (classified && "offender" in classified) blocking.set(file, classified.offender);
@@ -191,7 +191,7 @@ function inspectInventory(root: string, completion: "standalone" | "origin") {
     });
     return presentProducers(root, [{ ...producer, roots }]).length > 0;
   });
-  for (const { path, reason } of producerInputProblems(producers, untracked)) {
+  for (const { path, reason } of producerInputProblems(root, producers)) {
     if (!blocking.has(path)) blocking.set(path, { message: reason });
   }
   if (blocking.size) refuseInputPaths(root, Array.from(blocking, ([path, offender]) => ({ path, offender })));
@@ -205,8 +205,8 @@ function inspectInventory(root: string, completion: "standalone" | "origin") {
     }
   }
   let metadata: string | undefined;
-  if (completion === "origin" && producers.length) metadata = verifyProducerInputsForOrigin(root, before.headSha, producers, untracked);
-  else verifyProducerInputs(root, before.headSha, producers, untracked);
+  if (completion === "origin" && producers.length) metadata = verifyProducerInputsForOrigin(root, before.headSha, producers);
+  else verifyProducerInputs(root, before.headSha, producers);
   return { inventory: { ...before, producers }, metadata };
 }
 
@@ -224,9 +224,8 @@ function offendersMessage(offenders: readonly Offender[]) {
 export function verifyOriginProof(root: string, metadata: string, before: ReturnType<typeof inspectInputInventory>, proof: OriginProof,
   changed: ReadonlySet<string> = new Set()) {
   requirePortableOrigin(proof);
-  const writer = readWriterSummary(root);
   if (proof.headSha !== before.headSha || proof.treeSha !== before.treeSha || proof.trackedInputSha256 !== before.inputSha256
-    || writer?.workerId !== proof.source.workerId || writer.runtime !== proof.source.runtime) {
+    || !isRecordedWriter(root, proof.source)) {
     throw new MainSyncError("Canonical generated input origin is stale or belongs to another source actor", "NEEDS_CHANGE");
   }
   const allowed = new Set(proof.files.map((file) => file.path));
@@ -296,7 +295,8 @@ export function verifyOriginProof(root: string, metadata: string, before: Return
  */
 export function trackedInputs(root: string) {
   const identity = committedIdentity(root);
-  if (git(root, ["write-tree"]) !== identity.treeSha) throw new MainSyncError("Committed validation inputs differ from HEAD: staged source", "NEEDS_CHANGE");
+  // `write-tree` compares the same thing but takes the index lock, so another git process's lock failed a whole capture.
+  if (git(root, ["diff-index", "--cached", "--ita-invisible-in-index", "--name-only", "HEAD"])) throw new MainSyncError("Committed validation inputs differ from HEAD: staged source", "NEEDS_CHANGE");
   const hash = createHash("sha256");
   const localFixes = [...localFixPaths(readSessionRecord(root)).keys()];
   const entries = readGitInventory(root, ["ls-tree", "-r", "-z", "HEAD"]);

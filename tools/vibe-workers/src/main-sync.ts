@@ -21,6 +21,7 @@ import { desktopE2ePostMergeCoverage, isDesktopE2eLimitation } from "./main-sync
 import { mainSyncRecipe, uncheckedReason } from "./main-sync-recipe.js";
 import { isPublisherContext } from "./record-context.js";
 import { committedInputs, executeChecks, checkRecipe, inspectInputInventory, trackedInputs, verifyInputReadiness } from "./main-sync-checks.js";
+import { presentProducers } from "./main-sync-input-catalog.js";
 import { verifySelectedGeneratedInputs } from "./main-sync-required-generated.js";
 import { prepareInputOrigins, reusableInputOrigin, type PristineRequest } from "./main-sync-input-origin.js";
 export { pristineInputReport } from "./main-sync-input-origin.js";
@@ -102,6 +103,20 @@ function adviseFleetRoute(worktree: string, options: Partial<FleetRoute>, operat
   return completeFleetRoute(route) ? route : null;
 }
 
+/** The remote route a barred host or a named proof checkout selects. A named one never falls back to a local run. */
+function selectedRoute(worktree: string, options: Partial<FleetRoute>, operation: "main-sync-record-remote" | "main-sync-inputs") {
+  const route = heavyWorkBarred(process.env, worktree) ? adviseFleetRoute(worktree, options, operation)
+    : options.proofWorktree ? fleetRouteFor(worktree, options) : null;
+  if (route && completeFleetRoute(route)) return route;
+  if (!options.proofWorktree) return null;
+  const resolved = fleetRouteFor(worktree, options);
+  const missing = [...(resolved.fleetDir ? [] : ["--fleet-dir"]), ...(resolved.owner ? [] : ["--fleet-owner"])];
+  throw new MainSyncError(`--proof-worktree names a remote checkout, but ${missing.length
+    ? `no fleet program registers this worktree, so ${missing.join(" and ")} could not be found`
+    : "the program, owner or proof checkout is not usable (both paths must be absolute)"}. `
+    + "Pass the missing option, or leave out --proof-worktree to run here", "NEEDS_CHANGE");
+}
+
 /**
  * The publication route owns both ends of the fleet call. Only the report from the
  * authenticated SSH child can reach the recorder; a detached caller file is diagnostic.
@@ -113,11 +128,6 @@ export function runFleetMainSync(raw: unknown, { fleetDir, owner, proofWorktree 
   const input = mainSyncInputSchema.parse(raw);
   const value = syncContext(input, "validate");
   const receipt = requireSyncReceipt(value);
-  if (!heavyWorkBarred(process.env, value.place.root)) {
-    policyAdvisory({ code: "MAIN_SYNC_LOCAL_ROUTE", worktree: value.place.root, found: "This host can run canonical validation",
-      suggest: "Use vibe-sessions.mjs main-sync-validate in this checkout" });
-    return validateMainSync(raw);
-  }
   if (!isAncestor(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
   const identity = committedInputs(value.place.root);
   const recipe = selectedRecipe(value, receipt, identity);
@@ -140,7 +150,7 @@ export function runFleetMainSync(raw: unknown, { fleetDir, owner, proofWorktree 
         throw new MainSyncError(`Fleet main-sync validation did not finish (${execution.error?.message ?? execution.status})`, "NEEDS_CHANGE");
       }
     } finally { closeSync(fd); }
-    return recordRemoteMainSync({ ...input, report: readFleetMainSyncReport(report) });
+    return recordRemoteMainSync({ ...input, report: readFleetMainSyncReport(report) }, "own-fleet-call");
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 }
 
@@ -148,16 +158,14 @@ export function runFleetMainSync(raw: unknown, { fleetDir, owner, proofWorktree 
 export function prepareMainSyncInputs(raw: unknown, capture?: (request: PristineRequest) => unknown, fleet: Partial<FleetRoute> = {}) {
   const value = syncContext(raw, "inputs");
   if (!capture) {
-    const route = heavyWorkBarred(process.env, value.place.root)
-      ? adviseFleetRoute(value.place.root, fleet, "main-sync-inputs")
-      : completeFleetRoute(fleet) ? fleet : null;
+    const route = selectedRoute(value.place.root, fleet, "main-sync-inputs");
     if (route) return runFleetPristineInputs(raw, route);
   }
   return prepareMainSyncInputState(raw, value, capture);
 }
 
 function prepareMainSyncInputState(raw: unknown, value: ReturnType<typeof syncContext>, capture?: (request: PristineRequest) => unknown) {
-  const identity = inspectInputInventory(value.place.root);
+  let identity = inspectInputInventory(value.place.root);
   const file = join(value.place.dir, MAIN_SYNC_FILE);
   const prior = existsSync(file) ? mainSyncStateSchema.parse(readPrivateJson(file)) : undefined;
   if (prior && (prior.worktree !== value.place.root || prior.branch !== value.place.branch
@@ -169,7 +177,21 @@ function prepareMainSyncInputState(raw: unknown, value: ReturnType<typeof syncCo
   }
   const selection = previous && previous.purpose === value.purpose && isAncestor(value.place.root, previous.mainSha)
     ? checkRecipe(value, previous) : undefined;
-  const inputs = reusableInputOrigin(value, identity, prior?.inputs) ?? prepareInputOrigins(value, identity, identity.producers, capture);
+  const appeared = () => presentProducers(value.place.root).some(({ id }) => !identity.producers.some((known) => known.id === id));
+  const captureInputs = () => {
+    // Selecting the checks can run the repository's own tools; output they made belongs in this capture.
+    if (appeared()) identity = inspectInputInventory(value.place.root);
+    const origin = reusableInputOrigin(value, identity, prior?.inputs) ?? prepareInputOrigins(value, identity, identity.producers, capture);
+    verifyInputReadiness(value.place.root, value.place.dir, origin);
+    return origin;
+  };
+  let inputs;
+  try { inputs = captureInputs(); }
+  catch (error) {
+    // Output that appeared during the capture gets one more; a set that keeps changing is refused with its paths.
+    if (!(error instanceof MainSyncError) || !appeared()) throw error;
+    inputs = captureInputs();
+  }
   const state = { version: 1 as const, phase: "input-readiness" as const,
     transactionId: previous?.transactionId ?? prior?.transactionId ?? randomUUID(), worktree: value.place.root,
     branch: value.place.branch, operator: { id: value.place.session.operator.id, email: value.place.session.operator.email },
@@ -182,7 +204,6 @@ function prepareMainSyncInputState(raw: unknown, value: ReturnType<typeof syncCo
     witness = { operation: "main-sync-validate", transactionId: previous.transactionId, ...source, recipeSha256: recipe.recipeSha256 };
   }
   syncContext(raw, "inputs");
-  verifyInputReadiness(value.place.root, value.place.dir, inputs);
   saveSyncReceipt(value.place.dir, state);
   return { status: "DONE", phase: state.phase, transactionId: state.transactionId,
     headSha: identity.headSha, treeSha: identity.treeSha, inputSha256: inputs.inputSha256, generatedFiles: inputs.files.length,
@@ -356,10 +377,8 @@ export function validateMainSync(raw: unknown, fleet: Partial<FleetRoute> = {}) 
   const reuse = validation && validationMatches(value, receipt, identity)
     && (value.context.mainSyncCiRun || validation.commands.some(command => command.remote));
   if (!validation || !reuse) {
-    if (heavyWorkBarred(process.env, value.place.root)) {
-      const route = adviseFleetRoute(value.place.root, fleet, "main-sync-record-remote");
-      if (route) return runFleetMainSync(raw, route);
-    }
+    const route = selectedRoute(value.place.root, fleet, "main-sync-record-remote");
+    if (route) return runFleetMainSync(raw, route);
     validation = executeChecks(value, receipt, selectedRecipe(value, receipt, identity));
     identity = { headSha: validation.headSha, treeSha: validation.treeSha, inputSha256: validation.inputSha256 };
   } else {
@@ -396,9 +415,10 @@ export function validateMainSync(raw: unknown, fleet: Partial<FleetRoute> = {}) 
  * Validate a remote report's claimed scope. Only on a host whose heavy work is barred (heavy-bar.mjs: the fleet config's
  * LOCAL_HEAVY_BARRED, else the environment's), a report
  * that ran this exact commit under this transaction's validation witness, with each command's log matching its digest,
- * becomes the validation receipt (AC-1); anywhere else it is refused as before (AC-2).
+ * becomes the validation receipt (AC-1); anywhere else it is refused as before (AC-2). A report this process read from
+ * its own fleet call needs no barred host: the person named the remote checkout and no caller handled the report.
  */
-export function recordRemoteMainSync(raw: unknown, transport: "fleet" | "claude-cloud" = "fleet") {
+export function recordRemoteMainSync(raw: unknown, transport: "fleet" | "own-fleet-call" | "claude-cloud" = "fleet") {
   const { report, ...input } = mainSyncRemoteInputSchema.parse(raw);
   const remote = report.validation;
   const failing = remote.commands.find((command) => command.exitCode !== 0);

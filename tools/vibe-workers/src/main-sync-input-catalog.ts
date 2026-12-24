@@ -121,28 +121,28 @@ export function producerOwnerInputs(root: string, producer: InputProducer, allow
 }
 
 /** Existing committed producer collection roots cannot silently consume an ignored or untracked input. */
-export function verifyProducerInputs(root: string, head: string, producers: InputProducer[], untracked?: string[]) {
-  verifyProducerInputPaths(root, producers, untracked);
+export function verifyProducerInputs(root: string, head: string, producers: InputProducer[]) {
+  verifyProducerInputPaths(root, producers);
   verifyProducerHead(root, head);
 }
 
 /** Internal generated-origin completion; never used by standalone inventory callers. */
-export function verifyProducerInputsForOrigin(root: string, head: string, producers: InputProducer[], untracked: string[]) {
-  verifyProducerInputPaths(root, producers, untracked);
+export function verifyProducerInputsForOrigin(root: string, head: string, producers: InputProducer[]) {
+  verifyProducerInputPaths(root, producers);
   return readProducerMetadata(root, head);
 }
 
-/** Enumerate all untracked files under the active producer's canonical inputs. */
-export function producerInputProblems(producers: InputProducer[], files: string[]) {
+/** Enumerate all untracked files, ignored or not, under the active producers' canonical inputs. */
+export function producerInputProblems(root: string, producers: InputProducer[]) {
   const inputs = producers.flatMap(producer => producer.inputs);
-  return files.filter(file => inputs.some(input => file === input || file.startsWith(input + "/")))
+  // Without a path, git would list the whole checkout.
+  if (!inputs.length) return [];
+  return readGitInventory(root, ["ls-files", "--others", "-z", "--", ...inputs.map(input => `:(literal)${input}`)]).split("\0").filter(Boolean)
     .map(path => ({ path, reason: "Untracked canonical producer input cannot be consumed: " + path }));
 }
 
-function verifyProducerInputPaths(root: string, producers: InputProducer[], untracked?: string[]) {
-  const all = untracked ?? [...readGitInventory(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0"),
-    ...readGitInventory(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]).split("\0")].filter(Boolean);
-  const [problem] = producerInputProblems(producers, all);
+function verifyProducerInputPaths(root: string, producers: InputProducer[]) {
+  const [problem] = producerInputProblems(root, producers);
   if (problem) throw new MainSyncError(problem.reason, "NEEDS_CHANGE");
   for (const producer of producers) {
     for (const input of producer.inputs) {

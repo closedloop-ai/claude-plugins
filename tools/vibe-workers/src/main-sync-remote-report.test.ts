@@ -393,14 +393,15 @@ describe("ISS-14225 preview creation with no local transaction", () => {
 });
 
 describe("main-sync route advice", () => {
-  it.each(["validate", "inputs", "automatic-remote", "capture-remote", "remote-on-unbarred"] as const)("uses the supported continuation for %s", (action) => {
+  it.each(["validate", "inputs", "automatic-remote", "capture-remote", "remote-on-unbarred", "unregistered"] as const)("uses the supported continuation for %s", (action) => {
     const value = syncFixture();
     const oldHome = process.env.FLEET_HOME;
     const oldPath = process.env.PATH;
     const home = fleetHome("");
     const fleetDir = join(home, "programs", "feature");
     mkdirSync(fleetDir, { recursive: true });
-    writeFileSync(join(fleetDir, "board.json"), JSON.stringify({ writers: { writer: { worktree: value.worktree } } }));
+    writeFileSync(join(fleetDir, "board.json"), JSON.stringify({ writers: { writer: {
+      worktree: action === "unregistered" ? join(home, "earlier-ticket") : value.worktree } } }));
     writeFileSync(join(fleetDir, "config.env"), `LOCAL_HEAVY_BARRED=${action === "remote-on-unbarred" ? "0" : "1"}\n`);
     process.env.FLEET_HOME = home;
     writeFileSync(join(home, "current"), "feature\n");
@@ -413,7 +414,13 @@ describe("main-sync route advice", () => {
         const context = { context: turn.context };
         if (action === "inputs") expect(prepareMainSyncInputs(context).validationWitness).toBeTruthy();
         else if (action === "validate") expect(validateMainSync(context).publicationReady).toBe(true);
-        else if (action === "automatic-remote" || action === "capture-remote") {
+        else if (action === "unregistered") {
+          const proofWorktree = join(fleetDir, "proof");
+          for (const run of [() => validateMainSync(context, { proofWorktree }), () => prepareMainSyncInputs(context, undefined, { proofWorktree })]) {
+            expect(run).toThrow(/no fleet program registers this worktree, so --fleet-dir and --fleet-owner could not be found/);
+          }
+          return;
+        } else if (action !== "remote-on-unbarred") {
           const argvFile = join(home, "remote-argv");
           const proofWorktree = join(fleetDir, "proof");
           writeFileSync(join(value.bin, "bash"), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2))); process.exit(19);\n`,
@@ -427,18 +434,24 @@ describe("main-sync route advice", () => {
             expect(JSON.parse(readFileSync(argvFile, "utf8")).slice(1, 7)).toEqual([fleetDir, "remote", "slot", "heavy", "writer", proofWorktree]);
           }
         }
-        else expect(runFleetMainSync(context, { fleetDir, owner: "writer", proofWorktree: join(fleetDir, "proof") }).publicationReady).toBe(true);
+        else {
+          // The fake child answers like the proof checkout, so the report must be recorded without a barred host.
+          writeFileSync(join(value.bin, "bash"), `#!${process.execPath}\nconst r = JSON.parse(Buffer.from(process.argv.at(-1), "base64").toString());
+const digest = require("node:crypto").createHash("sha256").update("remote log").digest("hex");
+const { headSha, treeSha, inputSha256 } = r.witness;
+console.log(${JSON.stringify(REPORT_PREFIX)} + " " + JSON.stringify({ host: "fleet-remote", witness: r.witness, validation: { headSha, treeSha, inputSha256,
+  checkedAt: new Date().toISOString(), e2eLimitations: r.e2eLimitations,
+  commands: r.commands.map((c, i) => ({ ...c, exitCode: 0, log: "remote-" + i + ".log", sha256: digest, logText: "remote log" })) } }));\n`, { mode: 0o700 });
+          expect(runFleetMainSync(context, { fleetDir, owner: "writer", proofWorktree: join(fleetDir, "proof") }).publicationReady).toBe(true);
+          expect(JSON.parse(readFileSync(join(value.metadata, "vibe-main-sync.json"), "utf8")).validation.commands[0].remote.host).toBe("fleet-remote");
+          return;
+        }
       } finally { turn.finish(); }
       const saved = readFileSync(join(value.metadata, "vibe-policy-advisories.jsonl"), "utf8");
-      if (action === "remote-on-unbarred") {
-        expect(saved).toContain("MAIN_SYNC_LOCAL_ROUTE");
-        expect(saved).toContain("vibe-sessions.mjs main-sync-validate");
-      } else {
-        const operation = action === "inputs" || action === "capture-remote" ? "main-sync-inputs" : "main-sync-record-remote";
-        const proof = action === "automatic-remote" || action === "capture-remote" ? join(fleetDir, "proof") : "<proof-worktree>";
-        expect(saved).toContain("MAIN_SYNC_REMOTE_ROUTE");
-        expect(saved).toContain(`vibe-sessions.mjs ${operation} --worktree '${value.worktree}' --fleet-dir '${fleetDir}' --fleet-owner 'writer' --proof-worktree '${proof}'`);
-      }
+      const operation = action === "inputs" || action === "capture-remote" ? "main-sync-inputs" : "main-sync-record-remote";
+      const proof = action === "automatic-remote" || action === "capture-remote" ? join(fleetDir, "proof") : "<proof-worktree>";
+      expect(saved).toContain("MAIN_SYNC_REMOTE_ROUTE");
+      expect(saved).toContain(`vibe-sessions.mjs ${operation} --worktree '${value.worktree}' --fleet-dir '${fleetDir}' --fleet-owner 'writer' --proof-worktree '${proof}'`);
     } finally {
       if (oldHome === undefined) delete process.env.FLEET_HOME; else process.env.FLEET_HOME = oldHome;
       process.env.PATH = oldPath;

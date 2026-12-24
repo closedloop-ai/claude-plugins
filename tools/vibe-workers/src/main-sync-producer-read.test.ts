@@ -119,15 +119,15 @@ describe("same-assessment producer metadata completion", () => {
     const generated = buildInfoInputFixture(value);
     const producer = catalog.presentProducers(value.worktree)[0]!;
     const head = git(value.worktree, ["rev-parse", "HEAD"]);
-    let overlays: string[] = [];
-    if (kind === "overlay") overlays = [producer.inputs[0]! + "/untracked.ts"];
+    const input = kind === "overlay" ? { ...producer, inputs: ["fixture-inputs"] } : producer;
+    if (kind === "overlay") value.write("fixture-inputs/untracked.ts", "export {};\n");
     else {
       const target = join(value.worktree, producer.inputs[0]!);
       const saved = target + ".fixture-original";
       const body = readFileSync(target); writeFileSync(saved, body); rmSync(target); symlinkSync(saved, target);
     }
     control.calls.length = 0;
-    expect(() => catalog.verifyProducerInputsForOrigin(value.worktree, head, [producer], overlays)).toThrow(MainSyncError);
+    expect(() => catalog.verifyProducerInputsForOrigin(value.worktree, head, [input])).toThrow(MainSyncError);
     expect(control.calls).toEqual([]);
     expect(existsSync(join(value.worktree, generated.output))).toBe(true);
   }, 30000);
