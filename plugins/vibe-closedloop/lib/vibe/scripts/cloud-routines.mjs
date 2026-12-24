@@ -498,7 +498,7 @@ function claimStatus(claim) {
  * `deferred` maps each slot that needs the provider to whether it needs the routine's whole history. The slots checked
  * least often go first, and of those the ones that need one read, so one long history cannot hold back a finished run.
  * Without a size, a launch that needs connectors takes only a routine whose create answer held them. One is added for
- * it by the same rule, unless the newest routine already proved that the account lacks a connector.
+ * it by the same rule, unless the newest routine recently proved that the account lacks a connector.
  */
 function firstFreeSlot(ledger, scope, size, blocked, deferred, checks, allowlist = []) {
   const capped = size !== Infinity;
@@ -532,7 +532,7 @@ function firstFreeSlot(ledger, scope, size, blocked, deferred, checks, allowlist
   }
   if (fallback) return fallback;
   const newest = rows.filter(row => Array.isArray(row.connectors)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
-  const absent = newest && !suited(newest) && ledger.connectorRefreshes.includes(connectorsKey(allowlist));
+  const absent = newest && !suited(newest) && connectorAbsent(ledger, newest, allowlist);
   if (absent) {
     if (!rows.some(suited)) refuseAbsentConnector(newest, allowlist);
     return checking ? { checking } : null;
@@ -627,9 +627,24 @@ function allowedConnectors(standing, allowlist) {
 
 const connectorsKey = allowlist => JSON.stringify([...allowlist].sort());
 
-function refuseAbsentConnector(routine, allowlist) {
+/**
+ * Only a create answer shows the account's connectors, so a recorded absence holds for this long after that create.
+ * Then one more create looks again, because the person may have connected it since.
+ */
+const CONNECTOR_RECHECK_MS = 60 * 60_000;
+const connectorRecheckAt = routine => Date.parse(routine?.createdAt) + CONNECTOR_RECHECK_MS;
+
+/** A sized pool looks once: its retired routine keeps the slot until a person deletes it, so looking again would empty the pool. */
+function connectorAbsent(ledger, routine, allowlist, once = false) {
+  return ledger.connectorRefreshes.includes(connectorsKey(allowlist)) && (once || connectorRecheckAt(routine) > Date.now());
+}
+
+function refuseAbsentConnector(routine, allowlist, once = false) {
   const missing = allowlist.filter((name) => !routine?.connectors?.some((entry) => entry?.name?.toLowerCase() === name));
-  throw new Error(`approved connector ${missing.join(", ")} was not attached to the account; run refused`);
+  const recheckAt = connectorRecheckAt(routine);
+  const next = once ? `then remove ${CLAUDE_ROUTINE_POOL_CONFIG_KEY} from fleet config so vibe can add a routine that holds it`
+    : `then launch again${recheckAt > Date.now() ? ` after ${new Date(recheckAt).toISOString()}, when vibe looks for it again` : ""}`;
+  throw new Error(`approved connector ${missing.join(", ")} was not attached to the account; run refused. Connect it in Claude's connector settings, ${next}`);
 }
 
 /** The update body: this run's job_config plus its connector state. */
@@ -772,14 +787,16 @@ async function runOnRoutine(ledger, standing, options, slot) {
   const { remote, mutate, environment, ccr, brief: originalBrief, allowlist = [], label, waitMs, requestKey, beforeRun, afterRun } = options;
   let brief = originalBrief;
   const wanted = connectorsKey(allowlist);
+  const recordRefresh = current => { if (!current.connectorRefreshes.includes(wanted)) current.connectorRefreshes.push(wanted); };
   const noDetails = standing && allowlist.length > 0 && !Array.isArray(standing.connectors);
-  const staleDetails = standing && allowlist.length > 0 && !noDetails && !allowedConnectors(standing, allowlist) && !ledger.connectorRefreshes.includes(wanted);
+  const lookOnce = Boolean(slot && options.capped);
+  const staleDetails = standing && allowlist.length > 0 && !noDetails && !allowedConnectors(standing, allowlist) && !connectorAbsent(ledger, standing, allowlist, lookOnce);
   if (noDetails || staleDetails) {
     // Only a create answer carries the account's connector details: make one replacement with them attached and
-    // queue the old routine. Recorded details that lack a connector are refreshed once per allow list.
+    // queue the old routine. Recorded details that lack a connector are refreshed as `connectorAbsent` allows.
     const retired = await mutate(current => {
-      if (staleDetails && current.connectorRefreshes.includes(wanted)) return false;
-      if (staleDetails) current.connectorRefreshes.push(wanted);
+      if (staleDetails && connectorAbsent(current, standing, allowlist, lookOnce)) return false;
+      if (staleDetails) recordRefresh(current);
       if (slot) retirePoolRoutine(current, standing, "retired-standing");
       else retireStanding(current);
       return true;
@@ -792,9 +809,7 @@ async function runOnRoutine(ledger, standing, options, slot) {
   const create = async () => {
     const created = await createStanding(options, slot);
     // Without a pool size this answer is the proof that keeps the next launch from adding another routine for nothing.
-    if (!options.capped && allowlist.length > 0 && !allowedConnectors(created, allowlist)) await mutate(current => {
-      if (!current.connectorRefreshes.includes(wanted)) current.connectorRefreshes.push(wanted);
-    });
+    if (!options.capped && allowlist.length > 0 && !allowedConnectors(created, allowlist)) await mutate(recordRefresh);
     return created;
   };
   standing ??= await create();
@@ -803,7 +818,7 @@ async function runOnRoutine(ledger, standing, options, slot) {
   const connectorsFor = (routine) => {
     if (allowlist.length === 0) return [];
     const allowed = allowedConnectors(routine, allowlist);
-    if (!allowed) refuseAbsentConnector(routine, allowlist);
+    if (!allowed) refuseAbsentConnector(routine, allowlist, lookOnce);
     return allowed;
   };
   const owner = slot ?? ledger.environmentPin;

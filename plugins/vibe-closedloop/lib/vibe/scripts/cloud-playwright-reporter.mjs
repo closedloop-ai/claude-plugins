@@ -2,11 +2,39 @@ import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import path from "node:path";
 
 export const PLAYWRIGHT_FAILURE = "VIBE_PLAYWRIGHT_FAILURE ";
+export const PLAYWRIGHT_FILE = "VIBE_PLAYWRIGHT_FILE ";
 
-// Write failure details as soon as Playwright finishes a test, before its final summary.
-const reporter = `module.exports = class {
+// Write failure details as soon as Playwright finishes a test, and each file as it starts and finishes, before the
+// final summary, so a run stopped at its deadline still shows how far it got.
+const reporter = `const path = require("node:path");
+module.exports = class {
   seen = new Set();
+  files = new Map();
+  name(test) { return test.location?.file && path.relative(process.cwd(), test.location.file); }
+  emit(event) { process.stderr.write(${JSON.stringify(PLAYWRIGHT_FILE)} + JSON.stringify(event) + "\\n"); }
+  onBegin(config, suite) {
+    for (const test of suite.allTests()) {
+      const file = this.name(test);
+      const entry = this.files.get(file) ?? { left: 0, passed: 0, failed: 0, started: false };
+      entry.left++;
+      this.files.set(file, entry);
+    }
+  }
+  onTestBegin(test) {
+    const file = this.name(test), entry = this.files.get(file);
+    if (!entry || entry.started) return;
+    entry.started = true;
+    this.emit({ file });
+  }
+  count(test, result) {
+    const file = this.name(test), entry = this.files.get(file);
+    if (!entry || (result.status !== test.expectedStatus && result.status !== "skipped" && result.retry < test.retries)) return;
+    if (result.status === test.expectedStatus) { if (result.status !== "skipped") entry.passed++; }
+    else if (result.status !== "skipped") entry.failed++;
+    if (--entry.left === 0) this.emit({ file, passed: entry.passed, failed: entry.failed });
+  }
   onTestEnd(test, result) {
+    this.count(test, result);
     if (result.status === test.expectedStatus || !result.errors.length || this.seen.has(test.id)) return;
     this.seen.add(test.id);
     const title = test.titlePath().filter(Boolean).join(" › ");

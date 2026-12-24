@@ -827,6 +827,13 @@ export function restoreBinding(snapshot, env = process.env) {
   });
 }
 
+/** The fleet home `dir` belongs to: the home around a program folder, else `dir` itself. */
+export function fleetHomeOf(dir) {
+  const resolved = path.resolve(dir);
+  const parent = path.dirname(resolved);
+  return path.basename(parent) === "programs" ? path.dirname(parent) : resolved;
+}
+
 /** A chat's fleet home comes from FLEET_HOME, its binding or takeover record, then the default home. */
 export function chatHome(chat, env = process.env) {
   if (env.FLEET_HOME) return path.resolve(env.FLEET_HOME);

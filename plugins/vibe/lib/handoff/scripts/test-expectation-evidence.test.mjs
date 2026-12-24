@@ -234,6 +234,21 @@ test("push advice uses the open pull request base even when main already has the
   assert.ok(notes.some(note => note.includes(file + ":5 changed-expectation — unsourced")));
 });
 
+test("ISS-16226 a test inserted after fixture text that holds an assertion is not a changed expectation", () => {
+  const head = 'import assert from "node:assert/strict";\nimport test from "node:test";\n';
+  const added = 'test("new", () => {\n  assert.equal(2, 2);\n});\n\n';
+  const old = 'test("old", () => {\n  assert.equal(1, 1);\n});\n';
+  const changes = (fixture, line) => testExpectationEvidence(
+    `diff --git a/a.test.mjs b/a.test.mjs\n--- a/a.test.mjs\n+++ b/a.test.mjs\n@@ -${line - 1},0 +${line},4 @@\n${added.trimEnd().split("\n").map(text => `+${text}`).join("\n")}\n+`,
+    "", { readers: { readBase: () => head + fixture + old, readHead: () => head + fixture + added + old } });
+  for (const fixture of [`const SOURCE = 'expect(a).toBe(1)';\n\n`, `const SOURCE = 'expect(screen.getByRole("button"';\n\n`, 'const SOURCE = "expect(a, \\"x\\")";\n\n']) {
+    assert.deepEqual(changes(fixture, 5), [], fixture);
+  }
+  const nested = testExpectationEvidence("diff --git a/a.test.mjs b/a.test.mjs\n--- a/a.test.mjs\n+++ b/a.test.mjs\n@@ -2,0 +3 @@\n+  .not",
+    "", { readers: { readBase: () => 'test("a", () => {\nexpect(a)\n  .toBe(1);\n});\n', readHead: () => 'test("a", () => {\nexpect(a)\n  .not\n  .toBe(1);\n});\n' } });
+  assert.deepEqual(nested.map(({ line, kind }) => [line, kind]), [[2, "changed-expectation"]], "a real assertion changed by an insertion is still reported");
+});
+
 test("a matcher chain and a Python assertion can change on a continuation line", t => {
   const { dir, put, commit } = fixture(t);
   put("chain.test.mjs", "expect(value)\n  .toBe(1);\n");

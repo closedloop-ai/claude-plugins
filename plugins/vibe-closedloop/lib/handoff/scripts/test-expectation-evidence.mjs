@@ -345,7 +345,7 @@ export function mergeExpectationProblem(worktree, view, {
     const detail = String(error.stderr || error.message || error).trim();
     const missing = detail.split("\n").find(line => /(?:not a valid commit name|bad object|bad revision|unknown revision|invalid object name)\b/i.test(line)
       && [view.baseRefOid, view.headRefOid].some(ref => line.includes(ref)));
-    if (missing) return `the pull request's test expectations could not be checked. Fetch base ${view.baseRefOid} and head ${view.headRefOid} in this checkout and retry`;
+    if (missing) return `the pull request's test expectations could not be checked. Fetch base ${view.baseRefOid} and head ${view.headRefOid} in ${worktree ?? "the registered checkout"} and retry, or run from a checkout of the pull request's repository`;
     return `the pull request's test expectations could not be checked: ${detail.split("\n")[0]}`;
   }
 }

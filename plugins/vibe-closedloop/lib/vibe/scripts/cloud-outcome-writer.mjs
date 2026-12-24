@@ -23,7 +23,7 @@ import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { retainPrivateStream, streamMarkers } from "./cloud-private-streams.mjs";
 import { jsonValueAt } from "./captured-json.mjs";
-import { PLAYWRIGHT_FAILURE } from "./cloud-playwright-reporter.mjs";
+import { PLAYWRIGHT_FAILURE, PLAYWRIGHT_FILE } from "./cloud-playwright-reporter.mjs";
 import { runDesktopOutcomes } from "./cloud-desktop-outcomes.mjs";
 import { githubRepository } from "./github-remote.mjs";
 import { e2eIdentityEnvironment } from "./cloud-e2e-identity.mjs";
@@ -241,6 +241,8 @@ function checkedStream(file, probe, commit, frozenLane, secrets = null, countTes
     }
     if (secrets) {
       const source = discard && !final ? "[output line exceeded the diagnostic limit]" : Buffer.from(final, "latin1").toString("utf8");
+      // File progress is collected as data. It must not displace the lane's own last lines.
+      if (!discard && source.startsWith(PLAYWRIGHT_FILE)) return tests.add(boundedDiagnostic(source, secrets, 4096));
       const event = !source.startsWith(PLAYWRIGHT_FAILURE) ? null : discard
         ? clippedPlaywrightEvent(source, secrets)
         : jsonValueAt(source, PLAYWRIGHT_FAILURE.length);

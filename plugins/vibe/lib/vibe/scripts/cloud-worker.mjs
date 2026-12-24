@@ -2759,7 +2759,7 @@ async function validateCommitResult(request, options) {
     const settled = saved ? null : await settleRefusedLanes(request, preflightArgv(host, revisions.portableHost), options, report);
     if (settled) return settled;
     approvedRefusals = savedRefusals(request)?.lanes ?? [];
-    if (runner?.batch === false && lanes.length > 1) {
+    if (runner?.batch === false && lanes.filter(lane => !lane.prerequisite).length > 1) {
       report(`${HOST_BATCH_UNAVAILABLE}: runtimeTool ${host?.tool.commit ?? runner.commit} lacks HOST_BATCH_PROTOCOL = 1. Running one requested lane per session.`);
       return runSplit();
     }

@@ -105,6 +105,37 @@ test("ISS-16226 AC-69 a launch that needs a connector uses or adds a routine tha
   }
 });
 
+test("ISS-16226 AC-69 a connector added after a refusal works once the recorded absence is an hour old", async (t) => {
+  const age = f => {
+    const file = routines.ledgerPath(f.home);
+    const ledger = JSON.parse(readFileSync(file, "utf8"));
+    for (const row of [...ledger.pool, ledger.standing]) if (row) row.createdAt = new Date(Date.now() - 61 * 60_000).toISOString();
+    writeFileSync(file, JSON.stringify(ledger));
+  };
+  const allowlist = ["tracker"];
+  for (const options of [{ allowlist }, { allowlist, pool: undefined }]) {
+    const f = await fixture(t, Infinity);
+    for (const key of ["absent-1", "absent-2"]) await assert.rejects(f.start(key, options), /run refused\. Connect it .* launch again after \d{4}-/);
+    const before = f.remoteRoutines.size;
+    f.connectors.push({ name: "tracker", connector_uuid: "c", url: "https://connector.invalid" });
+    age(f);
+    const run = await f.start("connected", options);
+    assert.equal(f.remoteRoutines.size, before + 1);
+    assert.deepEqual(f.remoteRoutines.get(run.routineId).mcp_connections.map(({ name }) => name), allowlist);
+  }
+  // A sized pool cannot replace its routines again and again, so its refusal names the setting to remove.
+  const sized = await fixture(t, 2);
+  await sized.finish(await sized.start("plain"));
+  await assert.rejects(sized.start("absent-1", { allowlist }), /CLOUD_ROUTINE_POOL_BUSY/);
+  age(sized);
+  const count = () => routines.readLedger(sized.home).removal.length;
+  const retired = count();
+  await assert.rejects(sized.start("absent-2", { allowlist }), /remove CLOUD_CLAUDE_ROUTINE_POOL_SIZE from fleet config/);
+  age(sized);
+  await assert.rejects(sized.start("absent-3", { allowlist }), /remove CLOUD_CLAUDE_ROUTINE_POOL_SIZE from fleet config/);
+  assert.equal(count(), retired);
+});
+
 test("ISS-14766 AC1 AC3 AC6 two active routines preserve their own run and a third waits for one to finish", async (t) => {
   const f = await fixture(t);
   const [a, b] = await Promise.all([f.start("a"), f.start("b")]);

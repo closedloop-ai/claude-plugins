@@ -13278,7 +13278,7 @@ var { fleetConfig, heavyWorkBarred } = module5;
 
 // vibe-core:lib/fleet-orchestrator/scripts/chat-binding.mjs
 var module6 = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
-var { OwningFleetBoardError, ambiguousHome, bindChat, bindingHome, bindingInHome, boundPrograms, boundWriterProgram, canonicalHome, canonicalProgram, captureBinding, chatBinding, chatHome, commandChat, currentProgram, fleetWriterRegistrations, programChats, programFor, programWorktrees, pruneChatBindings, readFleetBoard, reclaimStaleLock, refuseHeld, releaseLeftoverClaims, restoreBinding, takenOver, unbindChat, unboundLine, validChat, worktreePrograms } = module6;
+var { OwningFleetBoardError, ambiguousHome, bindChat, bindingHome, bindingInHome, boundPrograms, boundWriterProgram, canonicalHome, canonicalProgram, captureBinding, chatBinding, chatHome, commandChat, currentProgram, fleetHomeOf, fleetWriterRegistrations, programChats, programFor, programWorktrees, pruneChatBindings, readFleetBoard, reclaimStaleLock, refuseHeld, releaseLeftoverClaims, restoreBinding, takenOver, unbindChat, unboundLine, validChat, worktreePrograms } = module6;
 
 // vibe-core:lib/vibe/scripts/policy-advisory.mjs
 var module7 = await vibeCore("lib/vibe/scripts/policy-advisory.mjs");
@@ -19635,6 +19635,38 @@ function runFleetPristineInputs(raw, { fleetDir, owner, proofWorktree }) {
     return capturedJson(lines[0].slice("PRISTINE-INPUT-REPORT ".length));
   });
 }
+var failedCloudRunSchema = external_exports.object({
+  sessionId: external_exports.string().nullish(),
+  advisory: external_exports.string().optional(),
+  firstError: external_exports.string().optional(),
+  lanes: external_exports.array(external_exports.object({
+    passed: external_exports.boolean().optional(),
+    firstError: external_exports.string().optional(),
+    notRun: external_exports.string().optional(),
+    stderrTail: external_exports.string().optional(),
+    stdoutTail: external_exports.string().optional()
+  })).default([])
+});
+function cloudFailureSummary(stdout) {
+  let parsed;
+  try {
+    parsed = failedCloudRunSchema.safeParse(capturedJson(stdout));
+  } catch {
+    return "; its own error is printed above";
+  }
+  if (!parsed.success) return "; its own error is printed above";
+  const { sessionId, advisory, firstError, lanes } = parsed.data;
+  const lane = lanes.find(({ passed }) => passed !== true);
+  const cause = lane?.firstError ?? lane?.notRun ?? firstError ?? advisory;
+  const output = (lane?.stderrTail || lane?.stdoutTail || "").trim().split("\n").slice(-10).join("\n");
+  return [
+    sessionId ? ` (session ${sessionId})` : "",
+    cause ? `: ${cause}` : "",
+    output && output !== cause ? `
+Last output:
+${output}` : ""
+  ].join("");
+}
 function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
   const options = external_exports.object({
     branch: external_exports.string(),
@@ -19679,7 +19711,9 @@ function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
       timeout: 105 * 6e4,
       maxBuffer: REMOTE_REPORT_MAX_BYTES
     });
-    if (execution.error || execution.status !== 0) throw new MainSyncError("Claude validation did not return a completed main-sync report", "NEEDS_CHANGE");
+    if (execution.error || execution.status !== 0) {
+      throw new MainSyncError(`Claude validation did not return a completed main-sync report${cloudFailureSummary(String(execution.stdout ?? ""))}`, "NEEDS_CHANGE");
+    }
     const exported = external_exports.object({
       provider: external_exports.literal("claude"),
       commit: external_exports.literal(witness.headSha),

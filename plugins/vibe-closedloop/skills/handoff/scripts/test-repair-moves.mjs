@@ -2,7 +2,7 @@ import { lineIndex } from "./line-index.mjs";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { isCollectedTestFile, isTestFile } from "../../vibe/scripts/test-files.mjs";
-import { importSpans, keptAssertionSpans, topLevelTestCases } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
+import { importSpans, keptAssertionSpans, literalTextSpans, topLevelTestCases } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 import { regexEnd } from "./source-imports.mjs";
 
 const ASSERTION = /\b(?:expect|assert)\s*[.(]|\.(?:toBe|toEqual|toStrictEqual|toMatch|toThrow|toContain|toHave\w*)\b/;
@@ -71,13 +71,16 @@ function statementEnd(source, start, literals) {
   return source.length;
 }
 
-/** The assertion statements of `source` (`expect(...)...;` across lines), each with its starting line and whitespace-free form. */
-export function assertionStatements(source, { preserveSource = false } = {}) {
+/**
+ * The assertion statements of `source` (`expect(...)...;` across lines), each with its starting line and whitespace-free
+ * form. One that starts inside a `texts` span is fixture text.
+ */
+export function assertionStatements(source, { preserveSource = false, texts = [] } = {}) {
   const found = [];
   let resume = 0;
   const lineOf = lineIndex(source);
   for (const match of source.matchAll(ASSERTION_START)) {
-    if (match.index < resume) continue;
+    if (match.index < resume || texts.some(({ start, end }) => start <= match.index && match.index < end)) continue;
     let end = statementEnd(source, match.index, true);
     // JSX text can look like a comment or a regex; read plainly, what follows it stays a statement of its own.
     const plain = statementEnd(source, match.index, false);
@@ -380,8 +383,10 @@ export function expectationChanges(files, readers) {
     const before = readers?.readBase(file.oldPath ?? file.path);
     const after = readers?.readHead(file.path);
     const moves = readers ? movedDiffCases(file, files, readers) : [];
-    const previous = typeof before === "string" ? assertionStatements(before, { preserveSource: true }) : [];
-    const next = typeof after === "string" ? assertionStatements(after, { preserveSource: true }) : [];
+    const statements = (name, source) => typeof source === "string"
+      ? assertionStatements(source, { preserveSource: true, texts: literalTextSpans(name, source) ?? [] }) : [];
+    const previous = statements(file.oldPath ?? file.path, before);
+    const next = statements(file.path, after);
     const renamed = renamedFixtureAssertions(file, before, after);
     let unchanged;
     for (const hunk of file.hunks) {

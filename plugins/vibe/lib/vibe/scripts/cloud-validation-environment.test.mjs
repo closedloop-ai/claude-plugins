@@ -649,17 +649,21 @@ test("ISS-16226 AC-59 a setup lane that an older pinned runner accepts still lau
   const request = { worktree, commit: git(worktree, ["rev-parse", "HEAD"], f.home), branch: "proof", runtimeTool: TOOL,
     provider: "claude", model: "fixture-model", repository, claudeEnvironment: ENV,
     lanes: [{ name: "unit", command: "node --test unit.test.mjs" }] };
-  const older = readFileSync(new URL("./cloud-validation-host.mjs", import.meta.url), "utf8")
-    .replace("export const HOST_COMMA_ARGV_PROTOCOL = 1;\n", "");
-  const actions = [];
-  await assert.rejects(validateCommit(request, { home: f.home, executor: NO_EXECUTOR, stderr() {},
-    remote(action) { actions.push(action); return {}; },
-    toolInspector: (_worktree, _tool, inspect) => inspect(file => {
-      if (file.endsWith("/cloud-validation-host.mjs")) return older;
-      if (file.endsWith("/provider/provider.json")) return JSON.stringify({ data: { recipes: { bootstrap: { command: bootstrap } } } });
-      return readFileSync(new URL(path.basename(file), import.meta.url), "utf8");
-    }) }), /RemoteTrigger create returned no routine id/);
-  assert.deepEqual(actions, ["create"]);
+  // A runner that takes one lane per run also takes its setup lane, so nothing is split.
+  for (const missing of ["HOST_COMMA_ARGV_PROTOCOL", "HOST_BATCH_PROTOCOL"]) {
+    const current = readFileSync(new URL("./cloud-validation-host.mjs", import.meta.url), "utf8");
+    const older = current.replace(`export const ${missing} = 1;\n`, "");
+    assert.notEqual(older, current);
+    const actions = [];
+    await assert.rejects(validateCommit(request, { home: f.home, executor: NO_EXECUTOR, stderr() {},
+      remote(action) { actions.push(action); return {}; },
+      toolInspector: (_worktree, _tool, inspect) => inspect(file => {
+        if (file.endsWith("/cloud-validation-host.mjs")) return older;
+        if (file.endsWith("/provider/provider.json")) return JSON.stringify({ data: { recipes: { bootstrap: { command: bootstrap } } } });
+        return readFileSync(new URL(path.basename(file), import.meta.url), "utf8");
+      }) }), /RemoteTrigger create returned no routine id/);
+    assert.deepEqual(actions, ["create"], missing);
+  }
 });
 
 test("Desktop mutation admission refuses an environment without a pinned display measurement", async (t) => {
