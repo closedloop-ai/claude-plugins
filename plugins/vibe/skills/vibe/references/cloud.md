@@ -10,6 +10,13 @@ Marks: **vibe** (vibe's own choice, with its constant), **provider** (documented
 | One command | Moves to the background after 10 minutes, ends at about 30 (measured). | unknown |
 | Good for | Tests, package lanes, web and displayless Desktop e2e. | Code changes that need no running app. |
 
+## Approval to launch
+
+- Claude Code asks for approval to create, change or run a cloud task (provider, from Claude Code 2.1.317). vibe's headless call cannot answer, so the person's Claude settings decide (provider).
+- Check that vibe is 1.1.239 or later, then the permission mode in the person's user settings. Project or managed settings can outrank it (provider).
+- User mode `auto` launched on 1.1.239. 1.1.238, which loaded no settings, was refused although vibe passes the same `--allowedTools` (measured). Whether a settings allow rule is enough: unknown.
+- If refused, stop and show the person the exact text. Changing the mode or rules is the person's step: never pass a permission mode, copy a rule or edit settings to get past it.
+
 ## Time limits (vibe)
 
 - A whole run: 100 minutes (`MAX_WALL_MS`).
@@ -34,4 +41,4 @@ vibe reuses a free routine before creating one. Only `CLOUD_CLAUDE_ROUTINE_POOL_
 - After an interrupted wait, resend the same `validate` request; it rejoins the run.
 - Codex cloud `validate` returns no usable per-file results yet; test in Claude cloud.
 
-Sources, read December 2026: [Claude routines](https://code.claude.com/docs/en/routines), [Claude Code on the web](https://code.claude.com/docs/en/claude-code-on-the-web), [Codex cloud](https://learn.chatgpt.com/docs/cloud).
+Sources, read December 2026: [Claude routines](https://code.claude.com/docs/en/routines), [Claude Code on the web](https://code.claude.com/docs/en/claude-code-on-the-web), [tools](https://code.claude.com/docs/en/tools-reference), [permission modes](https://code.claude.com/docs/en/permission-modes), [Codex cloud](https://learn.chatgpt.com/docs/cloud).

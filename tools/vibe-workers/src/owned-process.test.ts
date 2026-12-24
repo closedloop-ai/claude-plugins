@@ -1,6 +1,8 @@
+import { spawn } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
+import { unreapedGroup } from "../../../plugins/vibe/skills/vibe/scripts/process-gone-test-support.mjs";
 import { safeFailure } from "./claude-worker.js";
-import { escalateOwnedStop, signalOwnedChild } from "./owned-process.js";
+import { escalateOwnedStop, finishOwnedGroup, OwnedSignalRefusal, signalOwnedChild } from "./owned-process.js";
 
 describe("AC-42 owned-child stop under a host signal refusal", () => {
   const refusal = (code: string) => Object.assign(new Error(`kill ${code}`), { code });
@@ -41,5 +43,16 @@ describe("AC-42 owned-child stop under a host signal refusal", () => {
     signalOwnedChild({ pid: 0, kill: vi.fn() }, "SIGTERM");
     expect(never).not.toHaveBeenCalled();
     never.mockRestore();
+  });
+  it("takes a group of exited, unreaped processes as stopped and still reports a refused live one", async () => {
+    const zombie = await unreapedGroup();
+    const live = spawn("sleep", ["60"], { detached: true });
+    try {
+      expect(zombie.pid).toBeGreaterThan(1);
+      await expect(finishOwnedGroup({ pid: zombie.pid } as never)).resolves.toBeUndefined();
+      const kill = vi.spyOn(process, "kill").mockImplementation(() => { throw refusal("EPERM"); });
+      try { await expect(finishOwnedGroup(live as never)).rejects.toBeInstanceOf(OwnedSignalRefusal); }
+      finally { kill.mockRestore(); }
+    } finally { zombie.release(); live.kill("SIGKILL"); }
   });
 });

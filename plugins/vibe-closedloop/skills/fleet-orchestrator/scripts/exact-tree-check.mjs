@@ -46,7 +46,13 @@ if (isEntryPoint(import.meta.url)) {
         });
         writeFileSync('vibe-main-sync-report.json', JSON.stringify(report), { mode: 0o600, flag: 'wx' });
         console.log('main-sync report saved for the exact validation witness');
-        if (failure) throw new Error(`main-sync check failed with exit ${failure.exitCode}: ${failure.argv.join(' ')}`);
+        if (failure) {
+          // One line, so the run log and every caller keep the command and its output together. The cloud report keeps
+          // 400 characters, so a long command gives way to the output.
+          const tail = redactSecrets(failure.logText).split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(-6).join(' | ').slice(-220);
+          const command = failure.argv.join(' ');
+          throw new Error(`main-sync check failed with exit ${failure.exitCode}: ${command.length > 100 ? `${command.slice(0, 99)}…` : command}${tail ? `. Last output: ${tail}` : ''}`);
+        }
       }
     } else {
       throw new Error(usage);

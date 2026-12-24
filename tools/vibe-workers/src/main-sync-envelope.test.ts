@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { syncFixture } from "./main-sync-test-fixtures.js";
 import { bundleDirectory, graph, recordWrite } from "./test-fixtures.js";
 import { storedRecipe, validationEnvelopeMs } from "./main-sync-validation-recipe.js";
@@ -53,6 +53,32 @@ describe("production derived Claude validation envelope", () => {
     expect(proof.at(-1).payload.operationContext.mainSyncValidation.recipeSha256).toBe(witness.recipeSha256);
     expect(existsSync(join(value.metadata, "vibe-record-turn.lock"))).toBe(false);
   }, 60000);
+
+  describe("ISS-16249 a writer takeover after the capture", () => {
+    let value: ReturnType<typeof syncFixture>;
+    let capture: ReturnType<typeof prepared>;
+    beforeAll(() => { value = syncFixture(); capture = prepared(value); });
+    afterAll(() => value?.cleanup());
+    // The refused case comes first: it leaves the prepared capture unused for the accepted one.
+    it.each([false, true])("lets the next writer validate the earlier capture only when it is recorded (recorded=%s)", (recorded) => {
+      const file = join(value.metadata, "vibe-writer.json");
+      const saved = readFileSync(file, "utf8");
+      const { migrations, ...previous } = JSON.parse(saved);
+      const workerId = "22222222-2222-4222-8222-222222222222";
+      const takeover = { id: "33333333-3333-4333-8333-333333333333", at: new Date().toISOString(), reason: "definition-upgraded",
+        observedDigest: null, previous, workerId, binding: previous.binding };
+      writeFileSync(file, JSON.stringify({ ...previous, workerId, started: false, migrations: [...migrations, ...(recorded ? [takeover] : [])] }));
+      const result = launch(value, { requestId: `after-takeover-${recorded}`, input: "MAIN_SYNC_VALIDATE",
+        mainSyncTransactionId: capture.transactionId, mainSyncValidation: capture.witness });
+      if (recorded) {
+        expect(result.status, result.stdout).toBe(0);
+        expect(result.json.data.mainSyncResult.mainSync.publicationReady).toBe(true);
+      } else {
+        expect(result.stdout).toContain("Stored canonical readiness is missing, stale or outside the actual Root source operation");
+        writeFileSync(file, saved);
+      }
+    });
+  });
 
   it.each(["missing", "digest", "stored-budget", "stored-recovery", "recovery-owner", "wrong-role", "caller-timeout"] as const)(
     "rejects %s validation authority before spawning Claude", (failure) => {

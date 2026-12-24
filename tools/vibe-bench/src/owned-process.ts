@@ -1,15 +1,8 @@
 import { spawn } from "node:child_process";
+import { groupRunning } from "../../../plugins/vibe/lib/vibe/scripts/process-group.mjs";
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function groupAlive(pid: number): boolean {
-  try { process.kill(-pid, 0); return true; }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-    throw error;
-  }
 }
 
 /** Stop an owned detached process group, escalating until no descendant remains. */
@@ -17,16 +10,17 @@ export async function terminateProcessGroup(pid: number,
   firstSignal: NodeJS.Signals = "SIGINT", graceMs = 1_000): Promise<void> {
   if (!Number.isInteger(pid) || pid <= 0) throw new Error("benchmark-process-group-pid-invalid");
   for (const signal of [firstSignal, "SIGTERM", "SIGKILL"] as NodeJS.Signals[]) {
-    if (!groupAlive(pid)) return;
+    if (!groupRunning(pid)) return;
     try { process.kill(-pid, signal); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+      // macOS answers EPERM when the group's last members have exited and are not reaped yet.
+      if (["ESRCH", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
       throw error;
     }
     const deadline = Date.now() + graceMs;
-    while (Date.now() < deadline && groupAlive(pid)) await delay(20);
+    while (Date.now() < deadline && groupRunning(pid)) await delay(50);
   }
-  if (groupAlive(pid)) throw new Error("benchmark-process-group-survived-kill");
+  if (groupRunning(pid)) throw new Error("benchmark-process-group-survived-kill");
 }
 
 export interface OwnedProcessResult {
@@ -72,7 +66,7 @@ export function runOwnedProcess(command: string, args: string[], options: {
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onAbort);
       try { await terminateProcessGroup(pid); }
-      catch (error) { reject(new AggregateError([reason, error], "benchmark-child-cleanup-failed")); return; }
+      catch (error) { reject(new AggregateError([reason, error], `benchmark-child-cleanup-failed:${reason.message}`)); return; }
       reject(reason);
     }
     child.once("error", (error) => void stop(error));
@@ -82,7 +76,7 @@ export function runOwnedProcess(command: string, args: string[], options: {
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onAbort);
       try {
-        if (groupAlive(pid)) await terminateProcessGroup(pid, "SIGTERM");
+        if (groupRunning(pid)) await terminateProcessGroup(pid, "SIGTERM");
         resolve({ stdout, stderr, exitCode, signal });
       } catch (error) {
         reject(new AggregateError([error], "benchmark-child-exit-cleanup-failed"));

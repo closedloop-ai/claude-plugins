@@ -159,6 +159,42 @@ test('a same-owner descendant uses its ancestor slot when the second heavy slot 
   assert.equal(different.status, 75, different.stderr);
 });
 
+test('a capture fence from an earlier release still holds medium lanes back', TIMEOUT, (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'heavy-capture.fence'));
+  writeFileSync(join(root, 'heavy-capture.fence', 'pid'), `${process.pid}\n`);
+  assert.equal(runSync(root, ['--wait-seconds', '0', 'medium', 'tests', 'true']).status, 75);
+});
+
+test('a capture waiting for a heavy lane lets medium lanes start, then drains them', TIMEOUT, async (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const medium = () => runSync(root, ['--wait-seconds', '0', 'medium', 'tests', 'printf', 'medium ran']);
+  const heavy = start(root, ['heavy', 'suite', 'sh', '-c', 'echo heavy-ready; read -r line']);
+  const running = start(root, ['--slots', '2', 'medium', 'long', 'sh', '-c', 'echo medium-ready; read -r line']);
+  let timing;
+  try {
+    await heavy.waitFor('stdout', 'heavy-ready');
+    await running.waitFor('stdout', 'medium-ready');
+    timing = start(root, ['--wait-seconds', '20', '--exclusive', 'heavy', 'timing', 'printf', 'timing ran']);
+    await timing.waitFor('stderr', 'busy');
+    assert.equal(runSync(root, ['--slots', '2', '--wait-seconds', '0', 'medium', 'tests', 'printf', 'medium ran']).stdout, 'medium ran');
+    assert.equal(runSync(root, ['--slots', '2', '--wait-seconds', '0', 'heavy', 'other', 'true']).status, 75, 'new heavy lanes wait');
+    heavy.child.stdin.end('done\n');
+    const open = join(root, 'heavy-capture.fence', 'medium-open');
+    for (let n = 0; n < 100 && existsSync(open); n++) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(runSync(root, ['--slots', '2', '--wait-seconds', '0', 'medium', 'tests', 'true']).status, 75, 'a steady flow of medium lanes cannot hold the capture back');
+    assert.equal(timing.seen.stdout, '');
+    running.child.stdin.end('done\n');
+    assert.equal((await timing.exited).code, 0, timing.seen.stderr);
+    assert.equal(timing.seen.stdout, 'timing ran');
+    assert.equal(medium().status, 0);
+  } finally {
+    for (const lane of [heavy, running, timing]) if (lane && lane.child.exitCode === null) lane.child.kill();
+  }
+});
+
 test('a same-owner medium descendant runs in its heavy ancestor while the timing fence drains', TIMEOUT, async (t) => {
   const root = lockRoot();
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -171,9 +207,11 @@ test('a same-owner medium descendant runs in its heavy ancestor while the timing
       await timing.waitFor('stderr', 'busy');
       assert.equal(existsSync(join(root, 'heavy-capture.fence')), true);
       assert.equal(timing.seen.stdout, '');
+      const others = [1, 2].map((n) => holdSlot(root, 'medium', n, 'another writer'));
       outer.child.stdin.end('run nested\n');
-      assert.equal((await outer.exited).code, 0, outer.seen.stderr);
+      assert.equal((await outer.exited).code, 0, 'full medium slots never hold back a lane inside its own heavy one');
       assert.match(outer.seen.stdout, /nested ran/);
+      for (const other of others) rmSync(other, { recursive: true });
       assert.equal((await timing.exited).code, 0, timing.seen.stderr);
       assert.equal(timing.seen.stdout, 'timing ran');
     } finally {
@@ -335,6 +373,26 @@ test('SIGTERM stops the command and frees the slot', TIMEOUT, async () => {
   assert.equal(existsSync(join(root, 'e2e-1.lock')), false);
   const childPid = Number(readFileSync(marker, 'utf8'));
   assert.ok(await processGone(childPid));
+});
+
+test('a SIGTERM that lands before the command pid is recorded still stops the command', TIMEOUT, async (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const marker = join(root, 'child-pid');
+  const script = join(root, 'slot-lock.sh');
+  const source = readFileSync(SCRIPT, 'utf8');
+  const recording = join(root, 'recording');
+  const early = source.replace(/^child=\$!$/m, (line) => `until [ -e '${recording}' ]; do sleep 0.05; done\n${line}`);
+  assert.notEqual(early, source);
+  writeFileSync(script, early, { mode: 0o755 });
+  const run = spawn('bash', [script, 'e2e', 'w1', 'sh', '-c', `echo $$ > '${marker}'; exec sleep 30`], { env: env(root), stdio: 'ignore' });
+  const exited = new Promise((resolve) => run.on('exit', resolve));
+  while (!existsSync(marker) || !readFileSync(marker, 'utf8').trim()) await new Promise((resolve) => setTimeout(resolve, 20));
+  run.kill('SIGTERM');
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  writeFileSync(recording, '');
+  assert.equal(await exited, 143);
+  assert.ok(await processGone(Number(readFileSync(marker, 'utf8'))), 'the command does not outlive its slot');
 });
 
 test('rejects bad arguments with usage and exit 2', TIMEOUT, () => {

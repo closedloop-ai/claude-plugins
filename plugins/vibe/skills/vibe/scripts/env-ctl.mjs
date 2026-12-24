@@ -343,6 +343,12 @@ export function createEnvCtl({
   }
 
   const advise = (worktree, code, found, suggest) => advisory({ worktree, code, found, suggest });
+  /** Pass on the advisories a check printed. False when it printed none. */
+  const reportAdvisories = ({ stderr }) => {
+    if (!stderr?.includes("VIBE_POLICY_ADVISORY ")) return false;
+    process.stderr.write(stderr);
+    return true;
+  };
   const findings = (worktree, result, code, suggest) => {
     const checked = parseJson(result.stdout, {});
     if (result.status !== 0) {
@@ -350,8 +356,7 @@ export function createEnvCtl({
     }
     if (checked.ok === true) return null;
     if (checked.ok === false && Array.isArray(checked.problems) && checked.problems.length > 0) {
-      if (result.stderr?.includes("VIBE_POLICY_ADVISORY ")) process.stderr.write(result.stderr);
-      else advise(worktree, code, checked.problems.join("; "), suggest);
+      if (!reportAdvisories(result)) advise(worktree, code, checked.problems.join("; "), suggest);
       return null;
     }
     return failureStatus({ error: checked.error ?? "The publication check did not return a usable result." });
@@ -384,6 +389,13 @@ export function createEnvCtl({
       });
     }
     const sync = pushed.mainSync ?? {};
+    // A push to an open pull request reports the same test and proof gaps as opening it. It never undoes the push.
+    if (session.pullRequest && !sync.alreadyPublished) {
+      try {
+        const checked = node("pr-preflight.mjs", ["--check-change-evidence", "--worktree", worktree, "--base", `refs/remotes/origin/${defaultBranch(worktree)}`]);
+        if (!reportAdvisories(checked) && ![0, 1].includes(checked.status)) throw new Error(tailLines(checked.stderr, 2) || `exit ${checked.status}`);
+      } catch (error) { advise(worktree, "PR_PROOF_GAPS", `The pushed change could not be checked: ${error.message}`, "run pr-preflight.mjs --check-change-evidence"); }
+    }
     return { status: Status.Done, pushed: sync.pushed ?? null, alreadyPublished: sync.alreadyPublished ?? false, ...(sync.sha ? { sha: sync.sha } : {}) };
   }
 
@@ -445,8 +457,7 @@ export function createEnvCtl({
       ...(base ? ["--base", base] : []), "--check-change-evidence", "--target-ref", targetRef, "--head", commit, "--target-base", target]);
     const preflightProblem = findings(worktree, checked, "PR_PREFLIGHT", "review and address the pull request preflight findings");
     if (preflightProblem) return preflightProblem;
-    const { directTestSelection, ok } = parseJson(checked.stdout, {});
-    if (directTestSelection?.warnings.length && ok) process.stderr.write(checked.stderr ?? "");
+    if (parseJson(checked.stdout, {}).ok) reportAdvisories(checked);
     // The preflight fetched `target`, so the comparison is on this machine.
     const database = run(process.execPath, [DATABASE_CHECK, "check", "--worktree", worktree, "--base", target, "--head", commit]);
     const databaseClear = database.status === 0;

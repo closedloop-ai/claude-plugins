@@ -73,7 +73,7 @@ export function logText(value) {
   return "";
 }
 const EVENT = /^(?:\[[^\]\n]+\]\s+)?(?:tool_result:|assistant:|result:|env\[error\]:)\s*/;
-const MEASURED_FAILURE = /(?:^|\s)((?:CLOUD_[A-Z0-9_]*(?:UNAVAILABLE|FAILED|REFUSED|TIMEOUT|ERROR|NOT_RUN)|VIBE_[A-Z0-9_]*(?:FAILED|REFUSED|ERROR))\b[^\n]*|control-lane:\s*[^\n]*)/;
+const MEASURED_FAILURE = /(?:^|\s)((?:CLOUD_[A-Z0-9_]*(?:UNAVAILABLE|FAILED|REFUSED|TIMEOUT|ERROR|NOT_RUN)|VIBE_[A-Z0-9_]*(?:FAILED|REFUSED|ERROR))\b[^\n]*|(?:control-lane|exact-tree-check):\s*[^\n]*)/;
 const EXIT = /\b(?:exit(?:ed)? (?:with (?:exit )?)?(?:code |status )?[1-9]\d*|(?:failed|refused|denied|timed out|command not found|no such file or directory|killed by signal)\b|(?:fatal|[A-Za-z]*Error):)/i;
 const STATUS_ONLY = /^(?:(?:status|state)\s*[:=]\s*)?\[?(?:failed|error|cancell?ed)\]?$/i;
 

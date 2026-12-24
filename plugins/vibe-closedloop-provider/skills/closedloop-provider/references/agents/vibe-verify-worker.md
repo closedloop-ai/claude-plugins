@@ -161,8 +161,7 @@ for `CLERK_SECRET_KEY`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, and
 `DEVOPS_CLOSEDLOOP_APP_PWD` without printing values. Name every missing
 required key in `container.notRunnableReason` and in each web spec's exact
 `missingPrerequisites` array; each spec-level not-run item also names
-`selectedTier: "A"`. `LIVEBLOCKS_SECRET` is optional in the repository's
-container instructions and never counts as a missing required key. For a
+`selectedTier: "A"`. For a
 Desktop spec with no supported displayless Linux Electron harness, record
 `desktopHarness: { available: false, reason: "no supported displayless Linux
 Electron harness", probe: "<actual platform and harness check>" }` and

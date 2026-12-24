@@ -768,9 +768,9 @@ it has not already researched.
    question, one at a time with full context. Asking means running
    `session-questions.mjs ask` first and sending the question only when it
    returns `"ask": true` ("Questions are asked once"). Its answer continues this active request in the SAME
-   writer, not a new source author. Technical blockers stay internal, and a
-   test or other engineering choice is never a question for the person.
-6. Record scope/progress/backend facts through the writer's explicit serial
+   writer, not a new source author. Technical blockers stay internal; a
+   test or engineering choice is never a question for the person.
+6. Record scope/progress/backend facts and operator rulings through the writer's explicit serial
    record continuation or the authorized ticket helper, never simultaneously.
    Once the writer's turn ends with a plan written for the request (`DONE`,
    or a stop such as `NEEDS_PERSON` or `BLOCKED` before the build finished),

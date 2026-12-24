@@ -10,7 +10,7 @@ import { e2eIdentityEnvironment, e2eIdentityKeys, missingE2eIdentity } from "./c
 import { dockerRequestDiagnostic, dockerStartCommand, isManagedWebLane, missingDockerDaemon } from "./cloud-validation-container.mjs";
 import { databaseIntegrationArgv } from "./cloud-database-integration.mjs";
 import { installMutationTool, mutationToolDirectory } from "./cloud-mutation-install.mjs";
-import { stagePlaywrightReporter } from "./cloud-playwright-reporter.mjs";
+import { PLAYWRIGHT_FILE, stagePlaywrightReporter } from "./cloud-playwright-reporter.mjs";
 export { TOOL_REPO, validTool, mutationToolDirectory } from "./cloud-mutation-install.mjs";
 export { redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
 
@@ -166,22 +166,33 @@ export function laneOrigin(checkout) {
   return !url || /^(?:\/\/|[^/]+:)/.test(url) ? checkout : path.resolve(checkout, url);
 }
 
-/** Let a batch fetch fixture commits beyond the host's shallow checkout. */
-export function stageBatchGit(home, checkout, target) {
+/** Let a lane fetch commits beyond the host's shallow checkout. */
+export function stageLaneGit(home, checkout, target) {
   const origin = laneOrigin(checkout);
   const source = origin.startsWith("file://") ? fileURLToPath(origin) : path.isAbsolute(origin) ? origin : null;
-  // A local upload-pack does its own ownership check. Give it an actor-owned mirror inside the batch checkout.
+  // A local upload-pack does its own ownership check. Give it an actor-owned mirror inside the lane checkout.
   const mirror = source ? path.join(target, ".git", "vibe-release-origin") : null;
   if (mirror) {
     const copied = execFile("git", ["clone", "--quiet", "--mirror", "--no-hardlinks", source, mirror],
       { cwd: checkout, env: stepGitEnvironment(process.env, [source, path.join(source, ".git")]) });
     if (copied.exitCode !== 0) {
-      throw new Error(`could not stage the batch release remote: ${redactSecrets(copied.stderrTail || copied.diagnosis)}`);
+      throw new Error(`could not stage the lane's release remote: ${redactSecrets(copied.stderrTail || copied.diagnosis)}`);
     }
   }
   const configured = execFile("git", ["remote", "set-url", "origin", mirror ?? origin], { cwd: target });
-  if (configured.exitCode !== 0) throw new Error("could not set the pre-PR batch clone's origin");
+  if (configured.exitCode !== 0) throw new Error("could not set the lane clone's origin");
   stageLaneGitTrust(home, target, ...(mirror ? [mirror] : []));
+}
+
+/** The isolated checkout, private home and Git remote every lane of a plan shares. */
+export function prepareLaneCheckout(plan, checkout, directory) {
+  const target = path.join(directory, "checkout");
+  prepareValidationCheckout(checkout, target, plan.commit, plan.lanes.flatMap(lane => lane.proofBase === undefined ? [] : [lane.proofBase]));
+  chmodSync(directory, 0o711);
+  const home = path.join(directory, "home");
+  mkdirSync(home, { mode: 0o700 });
+  stageLaneGit(home, checkout, target);
+  return target;
 }
 
 /**
@@ -1704,7 +1715,8 @@ export const hostTimeLine = (result, seconds) =>
 /** Keep the reason for a failed or unstarted lane available even if the reporter stops. */
 export function hostFailureLine(result) {
   if (result.exitCode === 0) return null;
-  const tail = redactSecrets(result.stderrTail?.trim() || result.stdoutTail?.trim() || "").slice(-220);
+  const errors = result.stderrTail?.split("\n").filter(line => !line.startsWith(PLAYWRIGHT_FILE)).join("\n");
+  const tail = redactSecrets(errors?.trim() || result.stdoutTail?.trim() || "").slice(-220);
   const detail = [...new Set([result.notRun, result.diagnosis, tail]
     .filter(Boolean))].join(" ").replace(/[\x00-\x1f\x7f]+/g, " ");
   return "CLOUD_HOST_LANE_FAILED " + redactSecrets(`${result.name} (exit ${result.exitCode ?? "none"})${detail ? `: ${detail}` : ""}`).slice(0, 332);
@@ -1804,13 +1816,7 @@ if (runsAsScript(import.meta.url)) {
       try { mkdirSync(directory, { mode: 0o711 }); }
       catch (error) { throw new Error(`CLOUD_HOST_SETUP_UNAVAILABLE: cannot create ${directory} (${error.code ?? "mkdir failed"})`); }
       try {
-        prepareValidationCheckout(checkout, target, plan.commit, plan.lanes.flatMap(lane => lane.proofBase === undefined ? [] : [lane.proofBase]));
-        chmodSync(directory, 0o711);
-        if (plan.lanes.some(lane => lane.name === "pre-pr-batch")) {
-          const home = path.join(directory, "home");
-          mkdirSync(home, { mode: 0o700 });
-          stageBatchGit(home, checkout, target);
-        }
+        prepareLaneCheckout(plan, checkout, directory);
         const setupLanes = hostPhaseLanes(plan, "setup");
         const probeOnly = codex && plan.lanes.every(lane => lane.capabilityProbe);
         const results = runCloudHostPlan({ checkout: target, directory, lanes: setupLanes, leaseDirectory: ports, contract,

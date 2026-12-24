@@ -104,9 +104,19 @@ watch_visible() {
 }
 # One watcher per work dir. A second copy (one started with `&` in a foreground shell, then started again)
 # double-reports every event and outlives the turn that started it, so it is refused, not run.
+# The guard file is held while a start judges, clears and takes the lock, so two starts never both take it.
 lock=$W/watch.lock
+zmodload zsh/system && : >> $lock.guard && zsystem flock -t 10 -f guard $lock.guard || {
+  print -u2 "watch.sh: another watcher start for $W holds $lock.guard; start this one again in a few seconds"
+  exit 3
+}
 if ! mkdir $lock 2>/dev/null; then
-  other=$(cat $lock/pid 2>/dev/null)
+  # A lock without a pid may belong to a start that has not written it yet, so it gets a second to appear.
+  for _ in {1..10}; do
+    other=$(cat $lock/pid 2>/dev/null)
+    [ -n "$other" ] && break
+    sleep 0.1
+  done
   if [ -n "$other" ] && [ "$other" -gt 1 ] && kill -0 $other 2>/dev/null; then
     print -u2 "watch.sh: watcher pid $other already runs for $W; read its events when it exits, then start it again with your harness's background option (run_in_background), never with &. A detached copy reports to nobody: stop it with 'node <vibe plugin>/hooks/kill-guard.mjs own $other' and 'kill $other' as two steps, then wait out its sleep tick before starting it again"
     exit 3
@@ -114,6 +124,7 @@ if ! mkdir $lock 2>/dev/null; then
   rm -rf $lock; mkdir $lock || exit 3
 fi
 print $$ > $lock/pid
+zsystem flock -u $guard
 trap 'if [[ $(cat "$lock/pid" 2>/dev/null) == $$ ]]; then rm -f "$lock/pid" "$lock/last-snapshot.tmp" && rmdir "$lock"; fi' EXIT
 trap 'exit 143' TERM HUP INT
 # watcher.json records this watcher's pid and last tick, and its exit, so watcher.mjs can tell a lapsed watcher.

@@ -82,6 +82,29 @@ export function checkParserLayoutProof(files, repo, changeLog, add, requiredTest
   }
 }
 
+const PARSER_FILE = /(?:pars|scan|transcript)[^/]*(?:\/[^/]+)*\.[cm]?[jt]s$/i;
+// Code identifiers, so their exact case is part of the match.
+const MERGE_RULE = /[dD]edup|[mM]erge|[pP]recedence|[sS]upersede|[cC]oalesce|\bseen[A-Z]?\w*/;
+const TEST_PATH = /[\w@./-]+\.(?:test|spec)\.[cm]?[jt]sx?\b|[\w@./-]*fixture[\w@./-]*/i;
+/** The names a decision-table row gives its input case. The report prints them, so a writer copies one instead of guessing a word. */
+const MERGE_CASES = ["without a timestamp", "equal", "unequal"];
+
+/**
+ * Parser files whose changed code merges or drops duplicate records, and the input cases their decision-table rows
+ * still leave out. A row counts when it names the file and a test or replay fixture. The answer is a report, never a refusal.
+ */
+export function parserMergeCaseGaps(files, rows) {
+  return sources(files).flatMap((file) => {
+    const rule = PARSER_FILE.test(file.path) && file.hunks.flatMap(({ removed, added }) => [...added, ...removed])
+      .find(({ text }) => MERGE_RULE.test(text.replace(/^\s*(?:\/\/|\*|import\b).*/, "")));
+    if (!rule) return [];
+    const cases = rows.map(({ text }) => text).filter((text) => text.includes(file.path))
+      .filter((text) => TEST_PATH.test(text.replaceAll(file.path, "")));
+    const missing = MERGE_CASES.filter((name) => !cases.some((text) => new RegExp(`(?<!\\bnot )\\b${name}\\b`).test(text)));
+    return missing.length ? [`${file.path}:${rule.line ?? 1} changes how a parser merges or drops duplicate records. Its decision-table rows name no test for these inputs, in these words: ${missing.join(", ")}`] : [];
+  });
+}
+
 /** Refuse tests whose text locator gets its expected copy from the helper under test. */
 export function checkRenderedCopyAssertions(files, repo, add) {
   const locator = /\b(?:get|query|find)(?:All)?ByText\s*\(\s*([^,\n]+)/g;

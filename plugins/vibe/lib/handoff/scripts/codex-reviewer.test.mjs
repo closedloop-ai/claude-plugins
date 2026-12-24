@@ -913,6 +913,24 @@ test("a managed critic finalizes a head-bound record with uncaptured reasons", a
   assert.equal(JSON.parse(readFileSync(report)).findings.path, realpathSync(visualQa));
 });
 
+test("ISS-16244 a managed critic prints the capture gaps its finalization found", async t => {
+  const { input, client, readHelper } = criticFixture(t);
+  const git = (...args) => execFileSync("git", ["-C", input.worktree, "-c", "user.name=Fixture", "-c", "user.email=test@example.org", ...args]);
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  mkdirSync(path.join(input.worktree, "apps/app"), { recursive: true });
+  writeFileSync(path.join(input.worktree, "apps/app/header.tsx"), "export const Header = () => null;\n");
+  git("add", "apps");
+  git("commit", "-qm", "header");
+  writeFileSync(path.join(input.worktree, ".git", "vibe-session.json"), JSON.stringify({ branch: "review", flagKeys: { surfaces: [] }, provider: { state: "bound",
+    name: "vibe-closedloop-provider", capabilities: ["recipes"], root: fileURLToPath(new URL("../../../../vibe-closedloop-provider", import.meta.url)) } }));
+  const warnings = [];
+  t.mock.method(console, "warn", message => warnings.push(message));
+  await runManagedReviewer(input, async () => client);
+  assert.ok(readHelper().finalizedAt, "a gap never stops the critic");
+  assert.equal(warnings.filter(message => /visual-qa-critic: visual QA needs captured rounds[^]*capture it before accepting this report/.test(message)).length, 1, warnings.join("\n"));
+});
+
 test("AC-10 W-09: a managed critic's findings are fingerprinted at finalization, pass the gate once accepted, and are refused when changed", async t => {
   const helpersCli = fileURLToPath(new URL("../../fleet-orchestrator/scripts/helpers.mjs", import.meta.url));
   const accept = (input, report) => spawnSync(process.execPath, [helpersCli, input.orchDir, "accepted", input.helper, "--report", report], { encoding: "utf8" });
@@ -972,8 +990,27 @@ test("AC-10 W-09: final binds a managed critic's findings file only when it is e
   assert.match(bound.reviewWarnings.join(" "), /QUESTION quotes no bound criterion or ruling/);
 });
 
-test("DT-10 AC-10 rejects mismatched heads and malformed findings before publishing", async t => {
-  for (const [change, message] of [[{ head: "0".repeat(40) }, /registered head/], [{ findings: [{}] }, /boolean touchedSurface/],
+test("ISS-16215 AC-8 a managed critic's identity comes from its launch, and a checkout changed since then is refused", async t => {
+  const { input, client, readHelper } = criticFixture(t, { finalBody: result => JSON.stringify({ ...result, head: "0".repeat(39),
+    source: { diffSha256: "short" }, workerId: "copied-wrong" }) });
+  const { visualQa } = await runManagedReviewer(input, async () => client);
+  const { head } = readHelper().source;
+  assert.deepEqual(JSON.parse(readFileSync(visualQa, "utf8")), { head, findings: [] });
+  const cli = fileURLToPath(new URL("../../fleet-orchestrator/scripts/helpers.mjs", import.meta.url));
+  const accepted = spawnSync(process.execPath, [cli, input.orchDir, "accepted", input.helper, "--report", readHelper().finalReportPath], { encoding: "utf8" });
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.deepEqual(visualQaFindingsProblems(visualQa, head, null, null, null, input.worktree), []);
+
+  const moved = criticFixture(t, { finalBody: result => {
+    writeFileSync(path.join(moved.input.worktree, "orchard.txt"), "changed after launch\n");
+    return JSON.stringify(result);
+  } });
+  await assert.rejects(runManagedReviewer(moved.input, async () => moved.client), /helper source changed since start/);
+  assert.equal(moved.readHelper().finalizedAt, undefined);
+});
+
+test("DT-10 AC-10 rejects malformed findings before publishing", async t => {
+  for (const [change, message] of [[{ findings: [{}] }, /boolean touchedSurface/],
     [{ findings: [{ touchedSurface: true }] }, /no summary/]]) {
     const { input, client, readHelper } = criticFixture(t, { finalBody: result => JSON.stringify({ ...result, ...change }) });
     await assert.rejects(runManagedReviewer(input, async () => client), message);

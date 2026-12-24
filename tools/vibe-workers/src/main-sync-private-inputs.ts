@@ -15,7 +15,8 @@ export function privateInputVerifier(root: string, head: string, bounds: Omit<Re
   return (file: string) => {
     verifyEvidencePath(root, file);
     if (scanned) return;
-    const paths = readGitInventory(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]);
+    const paths = readGitInventory(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--",
+      ...planPrefixesOf(root).map((prefix) => `:(literal)${prefix.slice(0, -1)}`)]);
     const privatePaths = paths.split("\0").filter(path => isPlanFile(root, path));
     if (referencesPrivateInputs(root, privatePaths, { ...bounds, head })) {
       throw new MainSyncError("Private planning evidence is consumed by a committed import, reader or collector; preserve it and correct the same-writer input boundary", "NEEDS_CHANGE");

@@ -1,4 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { groupRunning } from "../../../plugins/vibe/lib/vibe/scripts/process-group.mjs";
 
 /** The owned Claude child's stop and its proof: a turn is not a free writer slot until its process group is gone. */
 export class OwnedCleanupError extends Error {}
@@ -14,16 +15,23 @@ export async function finishOwnedGroup(child: ChildProcessWithoutNullStreams) {
   if (process.platform === "win32") {
     throw new OwnedCleanupError("Owned descendant cleanup is unsupported on this platform; writer lease retained for stopped-turn proof");
   }
-  signalOwnedChild(child, "SIGTERM");
-  for (let attempt = 0; attempt < 50; attempt++) {
-    try { process.kill(-child.pid, 0); }
-    catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
-      throw signalFailure(child.pid, error);
+  try {
+    signalOwnedChild(child, "SIGTERM");
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try { process.kill(-child.pid, 0); }
+      catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
+        throw signalFailure(child.pid, error);
+      }
+      if (attempt === 5) signalOwnedChild(child, "SIGKILL");
+      await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    if (attempt === 5) signalOwnedChild(child, "SIGKILL");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+  } catch (error) {
+    // macOS answers EPERM for a group whose members have all exited but are not reaped; that is not a refusal.
+    if (error instanceof OwnedSignalRefusal && !groupRunning(child.pid)) return;
+    throw error;
   }
+  if (!groupRunning(child.pid)) return;
   throw new OwnedCleanupError("Owned process group is still present; writer lease retained for stopped-turn proof");
 }
 

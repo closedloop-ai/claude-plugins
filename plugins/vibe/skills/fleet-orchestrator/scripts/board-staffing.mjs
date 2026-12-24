@@ -24,7 +24,7 @@ function sessionProbe(stateDir, script, name, checkout) {
   return output.split("\n").find(line => line.startsWith(name + " ")) ?? "unknown";
 }
 
-function observeSession(dir, name, row, config) {
+function observeSession(dir, name, row, config, silentHosts) {
   if (row.retiredAt || row.status?.toUpperCase() === "DONE" || abandonedWriter(dir, name, row)) return "absent";
   if (!writerName(name) || !path.isAbsolute(row.worktree ?? "") || row.where === "cloud") return "unknown";
   let output;
@@ -32,14 +32,18 @@ function observeSession(dir, name, row, config) {
   try {
     if (row.where === "remote") {
       const stateDir = config.REMOTE_STATE_DIR;
-      if (!stateDir) return "unknown";
+      if (!stateDir || silentHosts.has(config.REMOTE_HOST)) return "unknown";
       const script = path.join(stateDir, ".fleet-orchestrator.current", "plugins/vibe", LIVENESS);
       output = remoteWriterRead(config.REMOTE_HOST, ["node", "-e", source, stateDir, script, name, row.worktree], 25_000);
     } else {
       output = execFileSync(process.execPath, ["-e", source, config.LOCAL_STATE_DIR ?? path.join(dir, "sessions"),
         LOCAL_LIVENESS, name, row.worktree], { encoding: "utf8", timeout: 25_000 });
     }
-  } catch { return "unknown"; }
+  } catch (error) {
+    // ssh exits 255 when the host never answered; every other writer there would wait out the same limit.
+    if (row.where === "remote" && (error.status === 255 || error.code === "ETIMEDOUT")) silentHosts.add(config.REMOTE_HOST);
+    return "unknown";
+  }
   const lines = output.trim().split("\n");
   if (lines.at(-1) === "absent") return "absent";
   const [, status, , flag] = (lines.find(line => line.startsWith(name + " ")) ?? "").split(" ");
@@ -77,6 +81,7 @@ export function observeStaffing(dir, board, tickets, { readSession = observeSess
   const diagnostics = [];
   let idle = false;
   let siblingUnknown = false;
+  const silentHosts = new Set();
   const { home } = resolveWorkDir(dir);
   function scan(program, data, localProgram) {
     const config = readConfig(resolveWorkDir(program));
@@ -96,7 +101,7 @@ export function observeStaffing(dir, board, tickets, { readSession = observeSess
     const names = localProgram ? new Set([...Object.keys(data.writers ?? {}), ...claims.keys()]) : claims.keys();
     for (const name of names) {
       const row = data.writers?.[name];
-      const state = row ? readSession(program, name, row, config) : "absent";
+      const state = row ? readSession(program, name, row, config, silentHosts) : "absent";
       if (state === "unknown") diagnostics.push(`WRITER-STAFFING-UNKNOWN ${name}`);
       if (localProgram && state === "idle") {
         const related = [...holders, ...remoteHolders].some(holder => holder.owner?.split(/\s+/)[0] === name || holder.cwd === row.worktree);

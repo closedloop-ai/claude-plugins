@@ -42,6 +42,7 @@ import { githubRepository } from "../lib/vibe/scripts/github-remote.mjs";
 import { fleetCriticFindings, remoteCriticFindings } from "../lib/vibe/scripts/visual-critic-evidence.mjs";
 import { read as readHelpers } from "../lib/fleet-orchestrator/scripts/helpers.mjs";
 import { readConfig, resolveWorkDir } from "../lib/codex-fleet-monitor/scripts/work-dir.mjs";
+import { visualQaException } from "../skills/handoff/scripts/rulings-check.mjs";
 import { remoteWriterRead } from "../skills/fleet-orchestrator/scripts/writer-retirement.mjs";
 
 const VALUE_FLAGS = new Set(["-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--subject", "--match-head-commit", "-A", "--author-email"]);
@@ -201,11 +202,13 @@ function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRe
   };
   if (complete && git && paths.some(file => STORY_MODULE.test(file))) pullRequestBase();
   const readStory = comparisonStoryReader(git, base, headRefOid);
+  const excepted = () => operatorException(call, headBranch, headRefOid, environment);
   for (const side of declaring.length ? declaring : [binding]) {
     const verdict = complete ? visualQaRequired(side, paths, readStory)
       : { required: true, reason: "GitHub listed only part of its changed files, so it is treated as changing UI" };
     if (!verdict.required) continue;
     if (!call.findings) {
+      if (excepted()) continue;
       const retry = bitbucket ? "code-host-cli.mjs merge --findings <findings.json>" : "VISUAL_QA_FINDINGS=<findings.json> gh pr merge ...";
       return `${name} refused: visual QA is required (${verdict.reason}); ${VISUAL_QA_STEP}, then rerun as ${retry} with findings for head ${headRefOid}`;
     }
@@ -216,9 +219,25 @@ function mergeVisualQaProblem(call, gh, binding, headBranch, environment, readRe
     if (problems.length && checkout && tableOfCommit(checkout, git, headRefOid)) {
       problems = check({ decisionTableWorktree: checkout, base: knownCommit(git, pullRequestBase()), baseGit: git });
     }
-    if (problems.length) return `${name} refused: visual QA is required (${verdict.reason}): ${problems.join("; ")}`;
+    if (problems.length && !excepted()) return `${name} refused: visual QA is required (${verdict.reason}): ${problems.join("; ")}`;
   }
   return null;
+}
+
+/** Whether the program of the writer registered for this repository and branch records the operator's exception for `head`. */
+function operatorException(call, branch, head, environment) {
+  const repo = callRepository(call);
+  return fleetWriterRegistrations(environment).some(({ program, writer }) => {
+    if (writer.retiredAt || writer.branch !== branch || (repo && String(writer.repo ?? "").toLowerCase() !== repo)) return false;
+    try { return Boolean(visualQaException(readFileSync(path.join(program, "rulings.md"), "utf8"), writer.tickets, head)); }
+    catch { return false; }
+  });
+}
+
+/** The lowercase `owner/repo` the merge names, or "" when it only names a pull request of its directory. */
+function callRepository(call) {
+  return String(call.repo ?? githubRepository(String(call.target ?? "").split("/pull/")[0]) ?? "")
+    .replace(/^github\.com\//i, "").toLowerCase();
 }
 
 /** Whether `checkout` is at exactly `head` and its session decision table was last changed before that commit was made. */
@@ -315,8 +334,7 @@ function remoteMergeEvidence(remote, branch, head, readRemote) {
  */
 function headBranchCheckout(call, branch, environment) {
   if (!branch) return {};
-  const repo = String(call.repo ?? githubRepository(String(call.target ?? "").split("/pull/")[0]) ?? "")
-    .replace(/^github\.com\//i, "").toLowerCase();
+  const repo = callRepository(call);
   const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args],
     { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
   const matchesRepo = (cwd) => {

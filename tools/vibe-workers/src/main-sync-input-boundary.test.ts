@@ -394,7 +394,7 @@ describe("production committed-input privacy and origin boundaries", () => {
     try { expect(invokeSync(value, "prepare", publisher.context).status).toBe(0); } finally { publisher.finish(); }
   }, 30000);
 
-  it("ISS-16249 AC-2 refuses a producer that appears during capture before replacing the receipt", () => {
+  it.each(["canonical", "unknown"] as const)("ISS-16249 AC-2 AC-3 captures canonical output that appears during a capture and refuses %s output otherwise", (kind) => {
     const value = setup();
     const generated = prismaInputFixture(value);
     const output = join(value.worktree, generated.output);
@@ -411,12 +411,19 @@ describe("production committed-input privacy and origin boundaries", () => {
     const receipt = join(value.metadata, "vibe-main-sync.json");
     const prior = readFileSync(receipt, "utf8");
 
-    mutateOnSecondBiomeProbe(value, output, generated.body);
+    const body = kind === "canonical" ? generated.body : generated.body + "// not what the producer writes";
+    mutateOnSecondBiomeProbe(value, output, body);
     const second = capture();
-    expect(second.status, second.stdout).toBe(1);
-    expect(second.stdout).toContain("Unknown generated directory must be preserved: packages/database/generated. Capture inputs again with main-sync-inputs");
-    expect(readFileSync(receipt, "utf8")).toBe(prior);
-    expect(readFileSync(output, "utf8")).toBe(generated.body);
+    expect(readFileSync(output, "utf8")).toBe(body);
+    if (kind === "canonical") {
+      expect(second.status, second.stdout).toBe(0);
+      expect(second.json?.mainSync).toMatchObject({ generatedFiles: 1 });
+      expect(JSON.parse(readFileSync(receipt, "utf8")).inputs.files).toMatchObject([{ path: generated.output }]);
+    } else {
+      expect(second.status, second.stdout).toBe(1);
+      expect(second.stdout).toContain("Generated input differs from canonical committed production: shared-prisma");
+      expect(readFileSync(receipt, "utf8")).toBe(prior);
+    }
   });
 
   it("ISS-16249 AC-4 names an unrecorded generated directory and says to capture again", () => {
@@ -433,6 +440,60 @@ describe("production committed-input privacy and origin boundaries", () => {
         "Unknown generated directory must be preserved: packages/database/generated. Capture inputs again with main-sync-inputs");
       expect(readFileSync(join(value.worktree, generated.output), "utf8")).toBe(generated.body);
     } finally { source.finish(); }
+  });
+
+  it("ISS-16249 reads the committed inputs while another git process holds the index lock", () => {
+    const value = setup();
+    const before = trackedInputs(value.worktree);
+    const lock = join(value.metadata, "index.lock");
+    writeFileSync(lock, "");
+    try { expect(trackedInputs(value.worktree)).toEqual(before); } finally { rmSync(lock); }
+    value.write("staged.ts", "export {};\n");
+    value.git(["add", "staged.ts"]);
+    expect(() => trackedInputs(value.worktree)).toThrow("staged source");
+  });
+
+  it("ISS-16230 never lists installed packages or caches while it checks the inputs", () => {
+    const value = setup();
+    value.write("node_modules/listed/index.js", "module.exports = 1;\n");
+    value.write(".vibe-listing-control/ignored.ts", "export {};\n");
+    const listing = join(value.metadata, "listed");
+    const git = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+    writeFileSync(join(value.bin, "git"), `#!/bin/sh
+case " $* " in *" --others "*) ${git} "$@" | tee -a ${JSON.stringify(listing)};; *) exec ${git} "$@";; esac\n`, { mode: 0o700 });
+    writeFileSync(join(value.metadata, "info", "exclude"), ".vibe-listing-control/\nnode_modules/\n");
+    const path = process.env.PATH;
+    process.env.PATH = `${value.bin}:${path}`;
+    try { inspectInputInventory(value.worktree); } finally { process.env.PATH = path; }
+    const listed = readFileSync(listing, "utf8");
+    expect(listed).toContain(".vibe-listing-control/ignored.ts");
+    expect(listed).not.toContain("node_modules/");
+  });
+
+  it("ISS-16249 a proof checkout drops output a check created for a producer the capture did not hold", () => {
+    const value = setup();
+    const generated = prismaInputFixture(value);
+    const output = join(value.worktree, generated.output);
+    rmSync(dirname(output), { recursive: true });
+    const witness = { operation: "main-sync-validate" as const, transactionId: "11111111-1111-4111-8111-111111111111",
+      ...trackedInputs(value.worktree), recipeSha256: "0".repeat(64) };
+    const seen: boolean[] = [];
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const report = exactTreeReport({ witness, mainSha: value.baseCommit, e2eLimitations: [],
+        commands: bindCheckBudgets([{ argv: ["pnpm", "typecheck:affected"] }, { argv: ["pnpm", "vibe", "storybook-diff"] }]) }, {
+        dir: value.worktree, verify: () => {}, select: () => ({ tasks: [{ taskId: "api#typecheck", package: "api" }] }),
+        run: () => {
+          seen.push(existsSync(output));
+          value.write(generated.output, generated.body);
+          return { exitCode: 0, logText: "synthetic check" };
+        },
+      });
+      expect(report.validation.commands).toHaveLength(2);
+      expect(stderr.mock.calls.map(([line]) => String(line)).join("")).toContain("which pnpm typecheck:affected created and the captured inputs do not hold");
+    } finally { stderr.mockRestore(); }
+    expect(seen).toEqual([false, false]);
+    expect(existsSync(output)).toBe(false);
   });
 
   it.each(["build", "handoff"] as const)(

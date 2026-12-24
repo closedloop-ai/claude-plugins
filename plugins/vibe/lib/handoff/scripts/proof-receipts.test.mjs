@@ -14,6 +14,7 @@ import { boundReviewContext } from "./review-context.mjs";
 import { changedTestCases } from "./proof-parsers.mjs";
 import { reviewBrief } from "./review-context-test-support.mjs";
 import { localPlanPaths, sessionDecisionTable } from "../../vibe/scripts/session-artifact-paths.mjs";
+import { pullRequestChangeFacts } from "../../../skills/vibe/scripts/pr-preflight.mjs";
 import { exportProofSession } from "../../vibe/scripts/session-record.mjs";
 import { testIntegrityCandidates, testIntegrityProblems, valueProofStillHolds } from "../../../skills/handoff/scripts/test-integrity.mjs";
 
@@ -816,6 +817,12 @@ test("ISS-14881 AC-10 a verifier substitute is read from the branch's own lines 
     assert.deepEqual(gate(f, { base, head: at, ticketText: "" }), ['test src/card.test.mjs case "renders one summary card" has no mutation proof (proof-receipts.mjs mutation)']);
     assert.deepEqual(gate(f, { base, head: at, ticketText: "", runs: { testIntegrityProofs: [layout] } }), []);
   }
+  const pushed = (runs) => {
+    writeFileSync(path.join(f.git("rev-parse", "--absolute-git-dir").trim(), "vibe-pr-evidence.json"), JSON.stringify(runs));
+    return pullRequestChangeFacts(f.worktree, common, head).proofWarnings;
+  };
+  assert.match(pushed({}).join(), /"renders one summary card" has no mutation proof/, "ISS-16226 AC-4 the push report names the unproven test");
+  assert.deepEqual(pushed({ testIntegrityProofs: [layout] }), [], "and accepts the verifier's proof");
 });
 
 test("AC-6 a mutation the test survives is not a proof", (t) => {

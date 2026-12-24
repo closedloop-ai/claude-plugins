@@ -25,7 +25,10 @@ import { sourceGatePreflight } from "./source-gates.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { mergeExpectationProblem } from "../../../lib/handoff/scripts/test-expectation-evidence.mjs";
-import { publishedChangeEvidence } from "../../handoff/scripts/pr-facts.mjs";
+import { parseDiff, publishedChangeEvidence } from "../../handoff/scripts/pr-facts.mjs";
+import { sessionTableRows } from "../../handoff/scripts/diff-rules.mjs";
+import { parserMergeCaseGaps } from "../../handoff/scripts/review-gap-rules.mjs";
+import { unprovenTests } from "../../../lib/handoff/scripts/proof-receipts.mjs";
 import { readSessionRecord } from "../../../lib/vibe/scripts/session-record.mjs";
 import { evidenceObject, readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 
@@ -97,9 +100,11 @@ function main(argv) {
   const change = values["check-change-evidence"] ? pullRequestChangeFacts(values.worktree, target, head) : { problems: [] };
   const changeProblems = change.problems;
   const selection = change.directTestSelection;
-  const changeFacts = selection ? { directTestSelection: selection, decisionTableWarnings: change.decisionTableWarnings } : {};
+  const changeFacts = selection ? { directTestSelection: selection, decisionTableWarnings: change.decisionTableWarnings, proofWarnings: change.proofWarnings } : {};
   if (selection?.warnings.length) policyAdvisory({ code: "PR_TEST_SELECTION", worktree: values.worktree,
     found: selection.warnings.join("\n"), suggest: "record the available targeted results in the pull request facts" });
+  if (change.proofWarnings?.length) policyAdvisory({ code: "PR_PROOF_GAPS", worktree: values.worktree,
+    found: change.proofWarnings.join("\n"), suggest: "break each guarded line once and record that the test fails, and give each parser input case a decision-table row and a test" });
   if (changeOnly) {
     process.stdout.write(`${JSON.stringify({ ok: changeProblems.length === 0, problems: changeProblems, ...changeFacts })}\n`);
     return changeProblems.length ? 1 : 0;
@@ -141,7 +146,23 @@ export function pullRequestChangeFacts(worktree, target, head) {
   const runs = path.join(gitDir, "vibe-pr-evidence.json");
   const evidence = saved ? evidenceObject(readEvidence(saved.path, saved))
     : existsSync(runs) ? JSON.parse(readFileSync(runs, "utf8")) : {};
-  return publishedChangeEvidence(worktree, base, head, changed, evidence);
+  return { ...publishedChangeEvidence(worktree, base, head, changed, evidence), proofWarnings: proofWarnings(worktree, base, head, evidence) };
+}
+
+/** Changed tests with no red proof, and parser merge rules with untested input cases. Reported only; nothing is refused. */
+function proofWarnings(worktree, base, head, runs) {
+  const report = (name, read) => {
+    try { return read(); } catch (error) { return [`${name} could not be checked: ${String(error.message).split("\n")[0]}`]; }
+  };
+  return [
+    ...report("Red proofs", () => {
+      const problems = unprovenTests(worktree, { base, head, runs });
+      return problems.length ? [`${problems.length} new or changed tests have no current red proof: ${problems.slice(0, 5).join("; ")}${problems.length > 5 ? "; and others" : ""}`] : [];
+    }),
+    ...report("Parser input cases", () => parserMergeCaseGaps(
+      parseDiff(execFileSync("git", ["-C", worktree, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", base, head, "--"],
+        { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })), sessionTableRows(worktree))),
+  ];
 }
 
 if (isEntryPoint(import.meta.url)) {

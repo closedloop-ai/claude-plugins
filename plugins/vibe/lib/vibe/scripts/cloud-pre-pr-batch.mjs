@@ -103,14 +103,26 @@ export function partitionPrePrPlan(plan) {
   }));
 }
 
+/**
+ * How many shards run together: enough that the last one starts inside the launch window when each earlier one uses its
+ * whole budget. Only a pool size the person set caps it, keeping one routine free for another request where it can.
+ */
+export function shardParallelism(shards, poolSize, timeoutMs) {
+  const rounds = Math.max(1, Math.ceil(timeoutMs / (SHARD_RUN_BUDGET_SECONDS * 1000)));
+  const needed = Math.max(SHARDS_AT_ONCE, Math.ceil(shards / rounds));
+  const parallel = Math.max(1, Math.min(needed, poolSize - 1));
+  return { parallel, ...(parallel < needed && shards > parallel * rounds ? { short:
+    `${shards} shards at ${parallel} in parallel may not all start within the ${Math.round(timeoutMs / 60_000)} minute launch window; ${needed} in parallel would. Raise the Claude routine pool size to ${needed + 1} or select fewer files` } : {}) };
+}
+
 /** Use the provisioned pool concurrently and retain every member's receipt in plan order. */
-export async function runPrePrShards(plan, poolSize, execute, { timeoutMs = Infinity, now = Date.now, collect = false } = {}) {
+export async function runPrePrShards(plan, poolSize, execute, { timeoutMs = Infinity, now = Date.now, collect = false, notice = () => {} } = {}) {
   const shards = partitionPrePrPlan(plan);
   const ordered = new Array(shards.length);
   const pending = shards.entries();
   const launchDeadline = now() + timeoutMs;
-  // Keep one routine free for another request whenever the configured pool can support it.
-  const parallel = Math.max(1, Math.min(SHARDS_AT_ONCE, poolSize - 1));
+  const { parallel, short } = shardParallelism(shards.length, poolSize, timeoutMs);
+  if (short && !collect) notice(short);
   let firstRed = null;
   const workers = Array.from({ length: Math.min(shards.length, parallel) }, async () => {
     for (const [index, shard] of pending) {
@@ -189,6 +201,24 @@ export function batchInstalls(ci, { job, tool }) {
     if (!SAFE.test(directory) || directory.split("/").includes("..")) return [];
     const env = argv[0] === "uv" && /^\d+(?:\.\d+)*$/.test(python ?? "") ? { UV_PYTHON: python } : {};
     return [{ argv, directory, env }];
+  });
+}
+
+/** The typecheck and committed-build commands the CI job that owns each changed TypeScript package runs. */
+export function batchPackageChecks(ci, changed) {
+  const lanes = workflowLaneDefinitions(ci);
+  const tools = new Set(changed.flatMap(file => /^tools\/([\w.-]+)\//.exec(file)?.[1] ?? []));
+  return [...tools].sort().flatMap(tool => {
+    const directory = "tools/" + tool;
+    const { job } = batchTestRoute(directory + "/package.json") ?? {};
+    const lane = lanes.find(row => row.job === job && (row.matrix.tool === undefined || row.matrix.tool === tool));
+    if (!lane) return [];
+    const recipe = JSON.parse(lane.command);
+    const scripts = recipe.job.steps.flatMap(step =>
+      (step["working-directory"] ?? recipe.job.defaults?.run?.["working-directory"]) === directory
+        ? [...(step.run ?? "").matchAll(/^\s*npm run (typecheck|build)\s*$/gm)].map(([, script]) => script) : []);
+    return [...new Set(scripts)].filter(script => script === "typecheck" || lane.matrix.dist)
+      .map(script => ({ job, tool, directory, script }));
   });
 }
 
@@ -385,6 +415,34 @@ export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
         if (generated.length) git(["clean", "-f", "--", ...generated]);
       }
     });
+    if ((!plan.shard || plan.shard.index === 0) && (plan.edition !== "prepare" || plan.tests.length)) {
+      const changed = git(["diff", "--name-only", "--no-renames", plan.base.commit, plan.commit, "--", "tools"]).split("\n").filter(Boolean);
+      const edition = plan.edition && batchEdition(ci)?.tool;
+      for (const check of batchPackageChecks(ci, changed)) {
+        const { tool, directory, script } = check;
+        if (script === "build" && tool === edition) continue; // The edition step above already compared this build.
+        record({ kind: "package-check", package: directory, script }, () => {
+          if (!install(check)) return { outcome: "unrun", firstError: "required CI installs did not finish" };
+          const state = () => git(["status", "--porcelain", "--", "plugins"]);
+          const before = script === "build" ? state() : "";
+          const result = run(["npm", "run", script], directory);
+          const after = script === "build" ? state() : "";
+          if (after !== before) {
+            git(["restore", "--source=HEAD", "--worktree", "--", "plugins"]);
+            const made = untracked("plugins");
+            if (made.length) git(["clean", "-f", "--", ...made]);
+          }
+          if (result.timeoutBudgetSeconds !== undefined) return { outcome: "timeout", firstError: result.diagnosis };
+          if (result.exitCode) {
+            const lines = redactSecrets([result.stdoutTail, result.stderrTail, result.diagnosis].filter(Boolean).join("\n")).split("\n");
+            const at = Math.max(0, lines.findIndex(line => /\berror\b/i.test(line)));
+            return { outcome: "fail", firstError: (lines[at] || "command failed").slice(0, 500), failureWindow: lines.slice(at, at + 20).join("\n").slice(0, 2000) };
+          }
+          return after === before ? { outcome: "pass" }
+            : { outcome: "drift", firstError: `the committed build differs from npm run build in ${directory}`, failureWindow: after.slice(0, 2000) };
+        });
+      }
+    }
     const groups = Map.groupBy(plan.tests, file => JSON.stringify(batchTestRoute(file)));
     const results = new Map();
     const execute = (file, until, caseName) => {

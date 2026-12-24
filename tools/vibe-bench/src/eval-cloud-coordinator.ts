@@ -12,6 +12,7 @@ import type { LocalEvalResult } from "./eval-collector.ts";
 import type { EvalRuntime } from "./eval-policy.ts";
 import { EVAL_POLICY } from "./eval-policy.ts";
 import { runOwnedProcess } from "./owned-process.ts";
+import { acquireLedgerLock } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/helpers.mjs";
 
 const DISPATCH_DEADLINE_MS = 100 * 60_000;
 
@@ -66,7 +67,7 @@ run: (options: LocalEvalOptions) => Promise<{ result: LocalEvalResult }> = runLo
   const runRoot = join(scratch, "run");
   let temp: Stats | undefined;
   try {
-    const { result } = await run({ repo: input.repo, pluginSha: input.pluginSha,
+    const { result } = await run({ providerWorker: true, repo: input.repo, pluginSha: input.pluginSha,
       runRoot, outputDir: join(scratch, "result"),
       claudeExecutable: "claude", codexExecutable: "codex", uvExecutable: "uv",
       runtimes: [input.runtime], selectedCases: input.cases.join(" ") === "--all" ? undefined : input.cases,
@@ -107,6 +108,18 @@ function nativeClaudeGraders(runRoot: string, id: string): Array<{ name: string;
     return graders.filter(({ name, passed, scored }) => typeof name === "string" && /^[a-z0-9-]{1,64}$/.test(name) &&
       typeof passed === "boolean" && scored !== false).map(({ name, passed }) => ({ name, passed }));
   } catch { return []; }
+}
+
+/** One coordinator at a time dispatches for a results checkout. A lock whose owner has ended is taken over. */
+export async function withCloudNightlyLock<T>(outputDir: string, run: () => Promise<T>, waitMs = 5_000): Promise<T> {
+  mkdirSync(outputDir, { recursive: true });
+  let release: () => void;
+  try { release = await acquireLedgerLock(outputDir, { file: ".eval-cloud-run.lock", waitMs }); }
+  catch (error) {
+    if (!/lock remained active/.test(String(error))) throw error;
+    throw new Error("eval-cloud-run-already-running", { cause: error });
+  }
+  try { return await run(); } finally { release(); }
 }
 
 /** Call only the requested provider for each runtime and retain every combined wave. */

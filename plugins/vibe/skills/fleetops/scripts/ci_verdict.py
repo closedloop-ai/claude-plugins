@@ -8,7 +8,7 @@
 
 The repository is CI_REPO (owner/repo) from assignment.md, else the origin remote of PROGRAM_REPO. With neither,
 poll raises PROBE_FAILED instead of guessing.
-assignment.md CI_AUTO_WATCH: workflow[,workflow] | branch   optional; runs that exist when first seen are a baseline
+assignment.md CI_AUTO_WATCH: workflow[,workflow] | branch   optional; the branch defaults to PROGRAM_REPO's; runs that exist when first seen are a baseline
 and never alert; later runs alert RUN_FAILED only on failure (success is silent).
 assignment.md CI_CHECK_ONLY: job name | job name   optional; exact names whose logs need no test summary.
 
@@ -135,12 +135,22 @@ def resolve_repo(cfg):
     return f"{m.group(1)}/{m.group(2)}", None
 
 
+def default_branch(cfg):
+    """PROGRAM_REPO's configured base (vibe.baseRef), else its origin default branch, else main."""
+    checkout = Config.path(cfg.one("PROGRAM_REPO") or "")
+    for args in (["config", "--get", "vibe.baseRef"], ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) if checkout else ():
+        rc, out, _ = run(["git", "-C", checkout, *args], timeout=10)
+        if rc == 0 and out.strip():
+            return re.sub(r"^(?:refs/heads/|refs/remotes/origin/|origin/)", "", out.strip())
+    return "main"
+
+
 def auto_watch(cfg, st, repo, found):
     """CI_AUTO_WATCH: workflow[,workflow] | branch. Newest runs are judged by job conclusions (badge mode)."""
     for line in cfg.all("CI_AUTO_WATCH"):
         p = Config.parts(line)
         for wf in [w.strip() for w in p[0].split(",") if w.strip()]:
-            rc, out, err = run(["gh", "run", "list", "--repo", repo, "--workflow", wf, "--branch", p[1] if len(p) > 1 else "main",
+            rc, out, err = run(["gh", "run", "list", "--repo", repo, "--workflow", wf, "--branch", p[1] if len(p) > 1 else default_branch(cfg),
                                 "--limit", "2", "--json", "databaseId,headSha", "--jq", '.[]|"\\(.databaseId) \\(.headSha)"'], timeout=30)
             if rc != 0:
                 found.append(("PROBE_FAILED", f"ci auto-watch {wf}", "warn", f"gh run list rc={rc} {err.strip()[:150]}"))

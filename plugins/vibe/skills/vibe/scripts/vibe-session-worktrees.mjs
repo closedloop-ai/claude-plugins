@@ -588,6 +588,7 @@ async function touchSession(values, requireOption) {
   }
   const members = values["member-ticket"] ?? [];
   for (const slug of members) requireTrackerSlug(worktree, slug, "member-ticket", "tickets", "slugPattern");
+  const dropped = values["remove-member-ticket"] ?? [];
   const livePlan = values["live-plan"];
   if (livePlan !== undefined) requireTrackerSlug(worktree, livePlan, "live-plan", "plans", "planPattern");
   const livePlanStatus = values["live-plan-status"];
@@ -647,7 +648,7 @@ async function touchSession(values, requireOption) {
     operator: operatorFromArgs(values, { required: false, cwd: worktree }) ?? record.operator,
     liveTicket: liveTicket ?? record.liveTicket,
     liveTicketCreatedBySession: values["created-live-ticket"] || record.liveTicketCreatedBySession,
-    ...(members.length || record.memberTickets ? { memberTickets: [...new Set([...(record.memberTickets ?? []), ...members])] } : {}),
+    ...(members.length || record.memberTickets ? { memberTickets: [...new Set([...(record.memberTickets ?? []), ...members])].filter((slug) => !dropped.includes(slug)) } : {}),
     livePlan: livePlan ?? record.livePlan,
     livePlanStatus: livePlanStatus ?? record.livePlanStatus,
     environmentOrgId: orgId ? requireEnvironmentOrgId(orgId, environmentRecipe(worktree)) : record.environmentOrgId,

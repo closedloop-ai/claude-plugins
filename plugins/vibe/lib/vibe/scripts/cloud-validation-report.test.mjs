@@ -98,6 +98,32 @@ test("ISS-14476 preserves missing or partial lanes and errors on ambiguous ident
 
 });
 
+test("a refused main-sync report still names its run and the cloud's own error", async (t) => {
+  const fixture = makeHome("vibe-cloud-main-sync-refusal-");
+  t.after(fixture.cleanup);
+  const worktree = path.join(fixture.root, "checkout");
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: `https://github.com/${REPOSITORY}.git` });
+  const req = { ...request(git(worktree, ["rev-parse", "HEAD"], fixture.home), worktree), lanes: SPECS.slice(0, 1),
+    resultArtifact: { path: "eval/result.json", branch: "vibe-eval-results/fixture" } };
+  const refusal = "exact-tree-check: main-sync inputs differ from the witness: docs/index.json";
+  const report = `[2026-11-19T21:29:59Z] tool_result: ${refusal}\n` + log(transcript(req, outcomes.slice(0, 1), { count: 5 }));
+  const remote = (action, payload) => {
+    if (action === "create" || action === "update") return { trigger: { id: "standing-refusal", mcp_connections: [] } };
+    if (action === "run") return { run_id: "run-refusal", session_id: "session-refusal" };
+    if (action === "list_runs") return { data: [{ id: "run-refusal", status: "active", worker_status: "idle", session_id: "session-refusal" }] };
+    if (action === "get_run_log") return { session_id: payload.session_id, log: report };
+    return assert.fail("unexpected cloud action " + action);
+  };
+  capturePolicyStderr(t);
+  await assert.rejects(validateCommit(req, { remote, executor: NO_EXECUTOR, sleep: async () => {}, home: fixture.home }), (error) => {
+    assert.match(error.message, /reported 5 lanes where 1 was requested/);
+    assert.ok(error.message.includes(refusal), error.message);
+    assert.match(error.message, /Session session-refusal\./);
+    return true;
+  });
+  assert.match(validationReportInstruction(undefined, 1), /"laneCount" \(1, the number of requested lanes, never the number of checks a lane ran\)/);
+});
+
 for (const [label, recovers, rerun] of [
   ["repairs from the same log", true, false],
   ["replaces a still-partial run", false, false],

@@ -52,13 +52,26 @@ export function resolveRepository(requested, origin) {
   return actual;
 }
 
-/** One shell command that installs from the tree's lockfile, or prints that there is none. */
-export function installScript() {
+/** The installs of packages a lane selects by directory and that carry their own committed lockfile. One that fails warns and leaves its lanes to report it. */
+export function nestedInstalls(lanes, readCommitted) {
+  const selected = lanes.flatMap(({ command }) => [...String(command).matchAll(/(?<=\s)(?:--dir|--prefix|-C)(?:=|\s+)["']?([\w@./-]+)/g)])
+    .map(([, directory]) => path.posix.normalize(directory).replace(/\/$/, ""))
+    .filter(directory => directory !== "." && !/^(?:\/|-|\.\.(?:\/|$))/.test(directory));
+  const committed = file => { try { return readCommitted(file) !== null; } catch { return false; } };
+  return [...new Set(selected)].flatMap((directory) => {
+    const rule = INSTALL_RULES.find(([lockfile]) => committed(`${directory}/${lockfile}`));
+    return rule ? [`{ (cd ${directory} && ${rule[1]}) || echo "warning: ${rule[1]} failed in ${directory}; lanes that use it can fail" >&2; }`] : [];
+  });
+}
+
+/** One shell command that installs from the tree's lockfile, or prints that there is none, then runs `nested` installs. */
+export function installScript(nested = []) {
   const branches = INSTALL_RULES.map(([lockfile, command]) => {
     const run = lockfile === "uv.lock" ? `if ${DEV_GROUP}; then ${command} --group dev; else ${command}; fi` : command;
     return `[ -f ${lockfile} ]; then ${run}`;
   });
-  return `if ${branches.join("; elif ")}; else echo "no lockfile: no install"; fi`;
+  const root = `if ${branches.join("; elif ")}; else echo "no lockfile: no install"; fi`;
+  return [root, ...nested].join(" && ");
 }
 
 /** A validated install override, or null when the shipped lockfile recipe applies. */
@@ -73,10 +86,10 @@ export function validationInstallOverride(request) {
 }
 
 /** The brief's install instruction: the request's override, else the lockfile detection. */
-export function installInstruction(request) {
+export function installInstruction(request, nested = []) {
   const override = validationInstallOverride(request);
   if (override) return `Install dependencies with \`${override}\`.`;
-  return `Install dependencies by running this command from the repository root after checkout, as one call, exactly as written, with nothing added to it; it picks the install from the lockfile and installs nothing when there is none: \`${installScript()}\``;
+  return `Install dependencies by running this command from the repository root after checkout, as one call, exactly as written, with nothing added to it; it picks the install from the lockfile and installs nothing when there is none: \`${installScript(nested)}\``;
 }
 
 const CODEX_ENV = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}~asenvcfg_[A-Za-z0-9_-]+$/i;

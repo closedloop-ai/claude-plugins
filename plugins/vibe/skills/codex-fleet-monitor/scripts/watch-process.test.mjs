@@ -189,3 +189,55 @@ test("ISS-15204 bash starts the watcher from its own script directory", (t) => {
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /^HEARTBEAT /m);
 });
+
+for (const [name, writesPid] of [['is still being taken by another start', true], ['was abandoned', false]]) {
+  test(`a lock with no pid yet that ${name} ${writesPid ? 'is left alone' : 'is taken over'}`, { timeout: 30_000 }, async (t) => {
+    const dir = workDir(t);
+    writeFileSync(join(dir, 'last-snapshot.txt'), 'session local a RUN\n');
+    const lock = join(dir, 'watch.lock');
+    mkdirSync(lock);
+    const child = spawn('zsh', [WATCH, dir, '600'], { stdio: 'ignore', detached: true });
+    const exited = new Promise((resolve) => child.on('exit', resolve));
+    t.after(() => {
+      if (!(child.pid > 1)) return;
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    });
+    // The guard file shows the start has begun judging the lock.
+    for (let i = 0; i < 100 && !existsSync(`${lock}.guard`); i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    if (writesPid) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      writeFileSync(join(lock, 'pid'), `${process.pid}\n`);
+      assert.equal(await exited, 3);
+      assert.equal(readFileSync(join(lock, 'pid'), 'utf8').trim(), String(process.pid));
+      return;
+    }
+    for (let i = 0; i < 100 && !existsSync(join(dir, 'watcher.json')); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(readFileSync(join(lock, 'pid'), 'utf8').trim(), String(child.pid));
+  });
+}
+
+test('several starts that find the same dead lock leave exactly one watcher', { timeout: 60_000 }, async (t) => {
+  const dir = workDir(t);
+  writeFileSync(join(dir, 'last-snapshot.txt'), 'session local a RUN\n');
+  mkdirSync(join(dir, 'watch.lock'));
+  writeFileSync(join(dir, 'watch.lock', 'pid'), `${spawnSync('true').pid}\n`);
+  const starts = Array.from({ length: 6 }, () => spawn('zsh', [WATCH, dir, '600'], { stdio: 'ignore', detached: true }));
+  t.after(() => {
+    for (const start of starts) {
+      if (!(start.pid > 1)) continue;
+      try {
+        process.kill(-start.pid, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    }
+  });
+  const refused = [];
+  for (const start of starts) start.on('exit', (code) => refused.push(code));
+  for (let i = 0; i < 300 && refused.length < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(refused, [3, 3, 3, 3, 3]);
+});

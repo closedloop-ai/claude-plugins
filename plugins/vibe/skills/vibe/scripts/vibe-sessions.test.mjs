@@ -1197,6 +1197,13 @@ test("touch records a fleet unit's member tickets, only ever adding, and refuses
   assert.notEqual(runNode(SCRIPT, ["touch", "--worktree", worktree, "--member-ticket", "iss-1"], home).status, 0);
 });
 
+test("ISS-14438 a member ticket is dropped only when it is named", (t) => {
+  const { home, worktree } = newSession(t, "unit-member-removed");
+  runNode(SCRIPT, ["touch", "--worktree", worktree, "--member-ticket", "ISS-124", "--member-ticket", "ISS-125"], home);
+  const removed = runNode(SCRIPT, ["touch", "--worktree", worktree, "--remove-member-ticket", "ISS-124", "--remove-member-ticket", "ISS-999"], home);
+  assert.deepEqual(removed.json.session.memberTickets, ["ISS-125"]);
+});
+
 test("with no provider bound a session has no hosted environment or tracker, and its operator is the GitHub user", (t) => {
   const { root, home, checkout } = setup(t);
   rememberRepo(home, checkout);

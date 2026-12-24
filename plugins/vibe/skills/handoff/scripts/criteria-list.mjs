@@ -8,7 +8,7 @@
 // interpret are reported, including unsupported list forms and positions.
 // The criteria audit reads through auditedCriteria, which adds to
 // these boxes their own ids (AC-6a, bold or not), the lines nested under them,
-// and a ticket's numbered list when it has no boxes, and reports what it cannot
+// and a ticket's numbered or plain bullet list when it has no boxes, and reports what it cannot
 // read there (a line inside the list or a stray lettered box); the readers
 // above keep their outputs.
 
@@ -40,6 +40,8 @@ const NUMBERED_ITEM = /^(\d+)([a-z]?)[.)]\s+(?!\[[ xX]\])(\S.*)/;
 const OWN_ID = /^(?:\*\*)?(?:AC-(\d+[a-zA-Z]?)(?![\w-])|(\d+[a-zA-Z]?)[.)](?=[\s*]))/;
 // The audit's numbered item: up to three spaces in, a letter of either case kept as written (2A. is AC-2A).
 const AUDIT_ITEM = /^ {0,3}(\d+)([a-zA-Z]?)[.)]\s+(?!\[[ xX]\])(\S.*)/;
+// A bullet up to one space in that is not a box; a deeper one belongs to the bullet above it.
+const PLAIN_BULLET = /^ ?[-*+]\s+(?!\[[ xX]\])(\S.*)/;
 // A line that starts its own list item, so it never continues the item above it.
 const LIST_MARKER = /^\s*(?:[-*+]|\d+[.)]|[a-zA-Z][.)])(?:\s|$)/;
 // A box outside the sections whose text leads with a criterion id, lettered or bold included.
@@ -118,13 +120,32 @@ function numberedCriteria(ticket, checkboxLines) {
   return { items: items.map(({ id, parts }) => ({ id, text: parts.join(" ") })), unread };
 }
 
+/**
+ * The plain bullets under the ticket's `Acceptance criteria` headings, for a ticket with neither boxes nor numbered
+ * items: each keeps its own id or takes its position, and its text takes the lines indented under it.
+ */
+function bulletCriteria(ticket) {
+  const items = [];
+  let open = null;
+  for (const [line, boundary] of criteriaSectionLines(proseLines(ticket))) {
+    const bullet = boundary ? null : PLAIN_BULLET.exec(line);
+    if (bullet) items.push(open = [bullet[1].trim()]);
+    else if (boundary || /^\S/.test(line)) open = null;
+    else if (open && line.trim()) open.push(line.trim());
+  }
+  return items.map((parts, index) => {
+    const own = OWN_ID.exec(parts[0]);
+    return { id: `AC-${own ? own[1] ?? own[2] : index + 1}`, text: parts.join(" ") };
+  });
+}
+
 /** The problem for checkboxes under `name` that read as criteria but that the reader does not read. */
 const unreadBoxesProblem = (name) => `the ticket has checkboxes under "${name}" that read as acceptance criteria in a form or place this audit does not read; write each as a "- [ ]" box directly in the "Acceptance criteria" section or the "- Acceptance criteria:" list`;
 
 /**
  * The criteria the criteria audit reads, and the problems with them. Each box keeps an explicit id (AC-6, 6a.) or
  * uses its position when unlabelled. Its text includes the lines it owns. With no box read, the numbered items under an `Acceptance criteria`
- * heading, each with its own id. Unread boxes, numbered items beside read boxes and an id given twice are problems, so
+ * heading, each with its own id, and with neither, its plain bullets. Unread boxes, numbered items beside read boxes and an id given twice are problems, so
  * nothing is dropped silently.
  */
 export function auditedCriteria(ticket) {
@@ -138,7 +159,7 @@ export function auditedCriteria(ticket) {
   const boxes = all.filter((box) => box.read).map((box) => ({ ...box, nested: nestedLines(lines, box.line) }));
   const checkboxLines = new Set(boxes.flatMap((box) => [box.line, ...box.nested.map(([index]) => index)]));
   const { items: numbered, unread } = numberedCriteria(ticket, checkboxLines);
-  let criteria = numbered;
+  let criteria = numbered.length || boxes.length ? numbered : bulletCriteria(ticket);
   if (boxes.length) {
     criteria = boxes.map((box, index) => {
       const own = OWN_ID.exec(box.text);

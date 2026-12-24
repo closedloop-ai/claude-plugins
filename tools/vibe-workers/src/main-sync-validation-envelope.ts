@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { mainSyncStateSchema, sessionSchema, MainSyncError, type OperationContext } from "./main-sync-contracts.js";
+import { ledgerSchema, recordsWriter } from "./contracts.js";
 import { verifyRecipeWitness, validationEnvelopeMs } from "./main-sync-validation-recipe.js";
 import { assertIsolatedTestRead } from "../../../plugins/vibe/lib/vibe/scripts/test-state-isolation.mjs";
 
@@ -15,12 +16,13 @@ export async function deriveValidationEnvelope(context: OperationContext, dir: s
   const state = mainSyncStateSchema.parse(await privateData(join(dir, "vibe-main-sync.json")));
   if (canceled()) throw new Error("Owned worker turn canceled before Claude spawn");
   const session = sessionSchema.parse(await privateData(join(dir, "vibe-session.json")));
+  const ledger = ledgerSchema.parse(await privateData(join(dir, "vibe-writer.json")));
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   if (!receipt?.recipe || receipt.worktree !== context.worktree || receipt.branch !== branch
     || session.branch !== branch || receipt.operator.id !== session.operator.id || receipt.operator.email !== session.operator.email
     || receipt.originalBase !== session.baseCommit || receipt.purpose !== context.publicationPurpose
     || receipt.transactionId !== context.mainSyncTransactionId || !state.inputs
-    || state.inputs.source.runtime !== context.runtime || state.inputs.source.workerId !== context.workerId
+    || !recordsWriter(ledger, context) || !recordsWriter(ledger, state.inputs.source)
     || state.inputs.headSha !== witness.headSha || state.inputs.treeSha !== witness.treeSha || state.inputs.inputSha256 !== witness.inputSha256) {
     throw new MainSyncError("Stored canonical readiness is missing, stale or outside the actual Root source operation", "NEEDS_CHANGE");
   }

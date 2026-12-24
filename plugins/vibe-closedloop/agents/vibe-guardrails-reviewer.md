@@ -154,9 +154,11 @@ path merely because another rule describes how its content should look.
    feature's ownership boundary; importing another slice's private component
    is blocking even when the Storybook file sits beside a valid component.
    For sibling children, compare failure alerts, reset/dismiss behavior,
-   defaults, owner fields and confirmation UI as well as state handlers; the
-   shared parent owns identical mechanics, with distinct copy/data adapters
-   left in the children. Cite both children and the parent slot.
+   defaults, owner fields, confirmation UI and state handlers; the shared
+   parent owns identical mechanics, children keep distinct copy/data adapters.
+   Cite both children and the parent slot. Report a teardown or shutdown order
+   that differs from its sibling path, and an uncited new time constant when an
+   existing one covers the same wait.
    Run and quote:
    - Same capability component: treat every `shared-capability-owner` diff
    finding as blocking when two or more page-level adapters compose it

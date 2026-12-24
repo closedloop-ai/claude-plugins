@@ -52,7 +52,7 @@
    "reason": "rethrow"
   },
   {
-   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:5b366484663e",
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-routines.mjs:80bef3428bcd",
    "class": "ALLOWED-SAFETY",
    "reason": "The routine service did not attach the approved connector, so dispatch cannot use the requested connector set."
   },
@@ -100,6 +100,11 @@
    "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:243c07158121",
    "class": "ERROR",
    "reason": "The tool rejected its input before the routine operation ran."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:81b9a8479406",
+   "class": "ERROR",
+   "reason": "Claude Code refused the call and nothing started. vibe passes its text on and adds who decides."
   },
   {
    "key": "plugins/vibe/lib/vibe/scripts/cloud-worker.mjs:3ea3cef6765b",

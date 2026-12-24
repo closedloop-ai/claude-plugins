@@ -33,7 +33,8 @@ not other ClosedLoop artifacts; read those private plans only for context.
 
 Use `diffRules.requiredTests` from `handoff-inventory.mjs`, the consumer pack
 from `shared-consumers.mjs`, and the gate table in `.vibe/path-gates.json`.
-Verify every sibling entry point in source, including forwarding and gate host.
+Verify every sibling entry point in source, including forwarding, gate host,
+teardown order and new waits an existing constant covers.
 
 closedloop-graph is required, per `../skills/vibe/references/closedloop-graph.md`: `code_callers` / `code_importers` to find every consumer of a changed component or hook, `code_tests_for` to find the tests that should still hold, and `blast_radius_tickets` to spot in-flight work on the same files. End with the Graph block.
 If graph reads are unavailable, report the Graph fallback before continuing.
@@ -86,9 +87,8 @@ If graph reads are unavailable, report the Graph fallback before continuing.
    callback ignores `null`; trace the real callback or show that Clear is
    absent when the field cannot be cleared. For a dialog's discard guard,
    change each editable field alone and trace whether that change prompts
-   before close. For a confirmed omission, the fix column must say to compute
-   `dirty` across every editable field against its starting values, so one
-   property edit prompts and untouched defaults do not. Also check `focus()`
+   before close. The fix column says to compute `dirty` across every editable
+   field against its starting values. Also check `focus()`
    from a promise without an ownership
    check, a disclosure or expand control that also selects its row, and a new
    layout mode whose selection is color only (WCAG 1.4.1) or whose targets

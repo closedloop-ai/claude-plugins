@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test, { after } from 'node:test';
-import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, retryValidationLaunch, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
+import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, programSelection, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, retryValidationLaunch, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
 import { helperState } from './cloud-helper-launch.mjs';
@@ -38,6 +38,23 @@ import "./test-slot-isolation.mjs";
 
 // Tracker checks run only with a tracker bound, so these run bound to the provider this repository ships (spawned scripts inherit it).
 bindProviderInProcess(after);
+
+test("an unbound chat's validation is recorded for the program whose board registers its checkout", (t) => {
+  const fixture = makeHome('vibe-cloud-program-');
+  t.after(fixture.cleanup);
+  const worktree = path.join(fixture.root, 'checkout');
+  makeCheckout({ ...fixture, checkout: worktree });
+  const fleet = path.join(realpathSync(fixture.root), 'fleet');
+  const program = (slug) => path.join(fleet, 'programs', slug);
+  for (const [slug, writers] of [['mine', { one: { worktree } }], ['other', { two: { worktree: fixture.root } }], ['past', { three: { worktree, retiredAt: '2026-12-01T00:00:00Z' } }]]) {
+    mkdirSync(program(slug), { recursive: true });
+    writeFileSync(path.join(program(slug), 'board.json'), JSON.stringify({ writers }));
+  }
+  const select = (checkout, home) => programSelection(checkout, { HOME: fixture.home, FLEET_HOME: home });
+  assert.equal(select(worktree, fleet), program('mine'));
+  assert.equal(select(worktree, program('other')), program('other'), 'a named program wins');
+  assert.equal(select(fixture.home, fleet), fleet, 'an unregistered checkout keeps the home');
+});
 
 function proofBatchFixture(t) {
   const fixture = makeHome("vibe-proof-batch-cli-");
@@ -130,6 +147,22 @@ test("the batch collect command credits the named revert from a verified artifac
   assert.deepEqual(readProofReceipt(worktree).cloudReverts, [
     { head: commit, tree, path: testFile, case: revert.case, target: revert.file },
   ]);
+});
+
+test("ISS-16226 stop and follow-up find a pre-PR batch from its original request", async (t) => {
+  const { home, request: { codexEnvironment: _codex, ...rest } } = proofBatchFixture(t);
+  const request = { ...rest, provider: "claude", claudeEnvironment: "env_fixture" };
+  const account = { accountUuid: "11111111-1111-4111-8111-111111111111", organizationUuid: "22222222-2222-4222-8222-222222222222" };
+  await recordEnvironmentPin({ home, environmentId: request.claudeEnvironment, ...account });
+  const key = sha256(JSON.stringify({ ...request, streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER] }));
+  const receipt = { ...account, requestDigest: key, environment: { id: request.claudeEnvironment }, commit: request.commit, provider: "claude",
+    routineId: "routine-a", runId: "cse_batch", sessionId: "cse_batch", status: "completed" };
+  writeFileSync(path.join(gitDir(request.worktree), validationReceiptName(request.commit, key)), JSON.stringify(receipt));
+  const options = { home, currentAccount: () => account };
+  assert.deepEqual(followupValidation(request, "cse_batch", "Which test failed?", { ...options, followup: id => ({ id }) }), { id: "cse_batch" });
+  const stopped = await stopValidation(request, { ...options,
+    remote: (action, payload) => answered(action, payload, runsText([listedRun("cse_batch", { status: "cancelled", worker: null })])) });
+  assert.deepEqual(stopped.attempts.map(({ status, sessionId }) => ({ status, sessionId })), [{ status: "cancelled", sessionId: "cse_batch" }]);
 });
 
 test("validate and collect exit nonzero for a failed result and still print it", (t) => {
@@ -652,10 +685,13 @@ test('ISS-14023 interruption rerun keeps the first receipt and refuses active or
   assert.ok(calls.every(action => ["list_runs", "get_run_log"].includes(action)));
 });
 
-test("ISS-14023 check --probe requires an exact organization pin before provider I/O", (t) => {
-  const worktree = checkout(t);
-  const home = homeOf(worktree);
-  const request = { ...validationRequest(worktree), lanes: [{ name: "cloud-capabilities" }] };
+test("ISS-14023 check --probe requires an exact organization pin before provider I/O, then launches like any other run", (t) => {
+  const f = makeHome("cloud-probe-launch-");
+  t.after(f.cleanup);
+  const { home } = f;
+  const { checkout: worktree } = makeCheckout({ ...f, checkout: path.join(f.root, "checkout"), remoteUrl: "https://github.com/closedloop-ai/claude-plugins.git",
+    files: Object.fromEntries(["cloud-capability-probe.mjs", "cloud-capability-electron.cjs"].map(name => [`${toolingRoot}/lib/vibe/scripts/${name}`, "fixture\n"])) });
+  const request = { ...validationRequest(worktree), branch: "main", commit: git(worktree, ["rev-parse", "HEAD"], home), lanes: [{ name: "cloud-capabilities" }] };
   const accountUuid = "a0a01111-1111-4111-a111-111111111111";
   const organizationUuid = "b0b01111-1111-4111-a111-111111111111";
   const otherOrganization = "c0c01111-1111-4111-a111-111111111111";
@@ -667,7 +703,7 @@ test("ISS-14023 check --probe requires an exact organization pin before provider
 if (process.argv[2] === "auth") console.log(process.env.TEST_CLAUDE_AUTH);
 else {
   const action = process.argv[3]?.match(/"action":\\s*"([^"]+)"/)?.[1] ?? "unknown";
-  require("node:fs").appendFileSync(process.env.TEST_CLAUDE_CALLS, action + "\\n");
+  require("node:fs").appendFileSync(process.env.TEST_CLAUDE_CALLS, action + (process.argv[3]?.includes("operator@example.com") ? " in the account pool" : "") + "\\n");
   process.exitCode = 2;
 }
 `, { mode: 0o755 });
@@ -679,19 +715,20 @@ else {
     [{ accountUuid }, undefined, "CLOUD_ACCOUNT_PIN_REQUIRED"],
     [{ accountUuid, organizationUuid }, undefined, "CLOUD_ACCOUNT_UNVERIFIED"],
     [{ accountUuid, organizationUuid }, otherOrganization, "CLOUD_ACCOUNT_PIN_MISMATCH"],
-    [{ accountUuid, organizationUuid }, organizationUuid, "CLOUD_ENV_PROBE_TRANSPORT_UNAVAILABLE"],
+    [{ accountUuid, organizationUuid }, organizationUuid, "CLOUD_ENV_PROBE_FAILED"],
   ]) {
     if (pin) writeFileSync(ledger, JSON.stringify({ ...readLedger(home), environmentPin: { ...pin, environmentId: request.claudeEnvironment } }));
     const run = spawnSync(process.execPath, [new URL("./cloud-worker.mjs", import.meta.url).pathname, "check", "--probe", "--request", requestFile], {
       encoding: "utf8", timeout: 10_000, env: { ...process.env, HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-        TEST_CLAUDE_CALLS: calls, TEST_CLAUDE_AUTH: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", storedClaudeAiLogin: true, accountUuid, orgId }) },
+        TEST_CLAUDE_CALLS: calls, TEST_CLAUDE_AUTH: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", storedClaudeAiLogin: true, accountUuid, orgId, email: "operator@example.com" }) },
     });
     assert.equal(run.status, 1, run.stderr);
     const rows = JSON.parse(run.stdout).checks;
     if (orgId === organizationUuid && pin?.organizationUuid) {
       assert.equal(rows.find(row => row.check === "account-pin")?.ok, true);
       assert.equal(rows.find(row => row.check === "environment-setup")?.code, code);
-      assert.equal(readFileSync(calls, "utf8"), "list\n", "a matching pin permits passive reads only");
+      assert.match(rows.find(row => row.check === "environment-setup")?.detail, /RemoteTrigger create failed/, "the provider's own answer");
+      assert.equal(readFileSync(calls, "utf8"), "create in the account pool\nlist\n", "a matching pin launches through the ordinary path");
       continue;
     }
     for (const name of ["account-pin", "environment-setup"]) {
@@ -1537,9 +1574,11 @@ test("ISS-16226 Codex read-only refusal is retained without retrying or recordin
   const options = { ...clock.options, launchCodex: async () => ({ ...receipt(message), commandExecutionObserved: false }) };
   const problem = { code: "CLOUD_CODEX_ENV_READ_ONLY", message: "The Codex cloud environment is read-only. No test ran. Use Claude cloud." };
   await assert.rejects(validateCommit(request, options), problem);
+  await assert.rejects(validateCommit(request, options), problem);
+  assert.equal(clock.notices.length, 1, "an ordinary repeat reads the saved refusal");
   await assert.rejects(validateCommit(request, { ...options, rerun: true }), problem);
+  assert.equal(clock.notices.length, 2, "--rerun asks the environment again after it was repaired");
   assert.deepEqual(clock.pauses, []);
-  assert.equal(clock.notices.length, 1);
   const directory = gitDir(request.worktree);
   const [file] = readdirSync(directory).filter(name => name.startsWith("cloud-validate-"));
   const saved = JSON.parse(readFileSync(path.join(directory, file), "utf8"));
@@ -2167,7 +2206,7 @@ test('G3: recorded connector details that lack the requested connector are refre
   await startClaude(dispatchRequest(), 'brief', { remote: service.remote, home: other });
   attached = [];
   created = 0;
-  await assert.rejects(startClaude(allowListed, 'brief', { remote: account, home: other }), /^Error: approved connector closedloop was not attached to the account; run refused$/);
+  await assert.rejects(startClaude(allowListed, 'brief', { remote: account, home: other }), /^Error: approved connector closedloop was not attached to the account; run refused\. Connect it in Claude's connector settings, then launch again after .+, when vibe looks for it again$/);
   assert.equal(created, 1, 'a fresh create that still lacks the connector makes the refusal true');
   calls.length = 0;
   await assert.rejects(startClaude(allowListed, 'brief', { remote: account, home: other }), /approved connector closedloop was not attached to the account; run refused/);
@@ -2723,7 +2762,7 @@ test('exhausted update retries name the last helper stream', (t) => {
     }),
   }), error => {
     assert.equal(error.code, 'CLOUD_REMOTE_TRIGGER_NO_TOOL_CALL');
-    assert.match(error.message, /never called the tool.*nothing reached the routine service/);
+    assert.match(error.message, /never called the tool.*nothing reached the routine service.*result Finished/, "the helper's own reply is shown");
     const saved = /\[stream kept at (.+)\]/.exec(error.message)?.[1];
     assert.equal(JSON.parse(readFileSync(saved, 'utf8')).stderr, 'attempt 3');
     return true;

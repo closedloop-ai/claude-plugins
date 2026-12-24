@@ -1,10 +1,11 @@
-import { closeSync, constants, lstatSync, openSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants, lstatSync, openSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { canonicalRelativeSchema } from "./main-sync-contracts.js";
 import { readRegularValidationInput } from "./main-sync-committed-source.js";
 import type { CheckCommand } from "./main-sync-lanes.js";
 import type { CheckSelection } from "./main-sync-check-command.js";
-import type { InputProducer } from "./main-sync-input-catalog.js";
+import { inputProducers, type InputProducer } from "./main-sync-input-catalog.js";
+import { holdsOutput } from "./main-sync-input-files.js";
 import { selectedProducer } from "./main-sync-check-production.js";
 import { MAX_REFERENCE_BYTES, canonicalReferences, type ReferenceOutput } from "./main-sync-reference-shape.js";
 
@@ -12,6 +13,19 @@ function readOutput(root: string, output: ReferenceOutput) {
   const stat = lstatSync(join(root, output.path), { throwIfNoEntry: false });
   if (!stat?.isFile() || stat.size > MAX_REFERENCE_BYTES) return;
   return { bytes: readRegularValidationInput(root, output.path), mode: stat.mode };
+}
+
+/**
+ * Remove output a check made for a declared producer the witnessed inputs do not hold (a typecheck generates its types
+ * on a cache miss). Only for a proof checkout whose inputs matched before the check, so none of it was there before.
+ */
+export function removeCreatedOutputs(root: string, present: readonly InputProducer[], command: CheckCommand) {
+  for (const producer of inputProducers(root)) {
+    if (present.some(({ id }) => id === producer.id)) continue;
+    const created = producer.roots.filter(path => holdsOutput(root, path) && realpathSync(dirname(join(root, path))) === dirname(join(root, path)));
+    for (const path of created) rmSync(join(root, path), { recursive: true });
+    if (created.length) process.stderr.write(`main-sync: removed ${created.join(", ")}, which ${command.argv.join(" ")} created and the captured inputs do not hold.\n`);
+  }
 }
 
 /** Restore the witnessed bytes after the owning check. */

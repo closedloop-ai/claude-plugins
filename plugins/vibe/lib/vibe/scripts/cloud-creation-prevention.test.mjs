@@ -88,7 +88,17 @@ function rejectedCreateStream(sent) {
   ].map((event) => JSON.stringify(event)).join("\n");
 }
 
-function cloudFixture(t, { refused = false, duplicate = false, rejected = 0, listTimesOut = false } = {}) {
+const APPROVAL_TEXT = "Creating, changing or running a cloud scheduled task needs your approval: it runs Claude under your claude.ai account.";
+/** The stream Claude Code 2.1.357 printed for a call nobody could approve, cut to the fields vibe reads. */
+function approvalStream(sent, terminal) {
+  return [
+    { type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_denied", name: "RemoteTrigger", input: sent }] } },
+    { type: "user", message: { content: [{ type: "tool_result", content: APPROVAL_TEXT, is_error: true, tool_use_id: "toolu_denied" }] }, tool_use_result: `Error: ${APPROVAL_TEXT}` },
+    { ...terminal, permission_denials: [{ tool_name: "RemoteTrigger", tool_use_id: "toolu_denied", tool_input: sent }] },
+  ].map((event) => JSON.stringify(event)).join("\n");
+}
+
+function cloudFixture(t, { refused = false, duplicate = false, rejected = 0, listTimesOut = false, person = {} } = {}) {
   const fixture = makeHome("vibe-confirm-create-");
   t.after(fixture.cleanup);
   const worktree = path.join(fixture.root, "repo");
@@ -104,6 +114,9 @@ function cloudFixture(t, { refused = false, duplicate = false, rejected = 0, lis
       const sent = JSON.parse(args[1].split("complete tool input:")[1].split("Do not call")[0]);
       const maxTurns = Number(args[args.indexOf("--max-turns") + 1]);
       calls.push({ action, maxTurns, sent, intents: readLedger(fixture.home).intents.map(({ token }) => token) });
+      if (action === person.refuses) return action === "create"
+        ? { status: 1, stdout: approvalStream(sent, { type: "result", subtype: "error_max_turns", is_error: true }), stderr: "" }
+        : { status: 0, stdout: approvalStream(sent, { type: "result", subtype: "success", is_error: false }), stderr: "" };
       if (action === "create" && (creates += 1) <= rejected) return { status: 1, stdout: rejectedCreateStream(sent), stderr: "" };
       let value;
       let head = "HTTP 200";
@@ -168,6 +181,41 @@ test("ISS-14476 clears a confirmed environment refusal and never retries the cre
     "the refusal allows one read-only lookup and never resends create");
   assert.deepEqual(readLedger(f.home).intents, []);
   assert.equal(readLedger(f.home).standing, null);
+});
+
+for (const [action, before] of [["create", []], ["update", ["create"]], ["run", ["create", "update"]]]) {
+  test(`ISS-16226 AC-80 ${action} refused for approval keeps Claude Code's text, says who decides and holds nothing back`, async (t) => {
+    const person = { refuses: action };
+    const f = cloudFixture(t, { person });
+    await assert.rejects(f.validate(), (error) => {
+      assert.equal(error.code, "CLOUD_APPROVAL_REFUSED");
+      assert.notEqual(error.launchUncertain, true, "nothing holds the slot for a run that never started");
+      for (const part of [APPROVAL_TEXT, "Nothing started.", "The person's Claude settings decide this", "show them this message", '"Approval to launch" in vibe\'s references/cloud.md']) {
+        assert.ok(error.message.includes(part), `${part}\n${error.message}`);
+      }
+      return true;
+    });
+    assert.deepEqual(f.calls.map((call) => call.action), [...before, action], "one try and no retry");
+    assert.deepEqual(readLedger(f.home).intents, []);
+    // Once the person allows it, the same request starts at once.
+    person.refuses = null;
+    assert.equal((await f.validate()).passed, true);
+  });
+}
+
+test("ISS-16226 AC-80 a call Claude Code did run is never reported as refused for approval", (t) => {
+  const { home, cleanup } = makeHome("vibe-approval-");
+  t.after(cleanup);
+  const sent = { action: "run", trigger_id: "trig_a" };
+  const denied = approvalStream(sent, { type: "result", subtype: "success", is_error: false }).split("\n");
+  const ran = [
+    { type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_ran", name: "RemoteTrigger", input: sent }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_ran", content: 'HTTP 200\n{"run_id":"run-1"}' }] } },
+  ].map((event) => JSON.stringify(event));
+  const run = (lines) => () => remoteTrigger("run", { trigger_id: "trig_a" }, { home, run: () => ({ status: 0, stdout: lines.join("\n"), stderr: "" }) });
+  assert.throws(run(denied), { code: "CLOUD_APPROVAL_REFUSED" });
+  assert.throws(run([...denied.slice(0, 2), ...ran, denied[2]]), (error) => error.code !== "CLOUD_APPROVAL_REFUSED");
+  assert.throws(run([...denied.slice(0, 2), ran[0], denied[2]]), (error) => error.code !== "CLOUD_APPROVAL_REFUSED");
 });
 
 test("ISS-14476 leaves an ambiguous duplicate create result for intent reconciliation", async (t) => {

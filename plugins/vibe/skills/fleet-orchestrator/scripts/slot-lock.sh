@@ -329,7 +329,9 @@ heavy_wait_busy() {
   return 1
 }
 
-# A published capture fence drains the heavy and medium slots before admitting a capture.
+# A published capture fence drains the heavy slots, then the medium ones, before admitting a capture. Medium lanes
+# keep starting while a heavy lane or the e2e stack still holds the capture back: $exclusive_dir/medium-open says so. A fence
+# without it, such as one an earlier release published, holds medium lanes back too.
 # Ordinary lanes check again after taking their slot so concurrent arrivals cannot cross the fence.
 # The shell creates a pid file empty and then writes it, so only a recorded pid can prove its holder dead.
 prune_dead_holder() {
@@ -347,6 +349,15 @@ clear_waiter() {
   wait_dir=
 }
 
+# Whether a published capture fence holds this lane back.
+fenced() {
+  case "$name" in
+    heavy) [ -d "$exclusive_dir" ] ;;
+    medium) [ -d "$exclusive_dir" ] && [ ! -e "$exclusive_dir/medium-open" ] ;;
+    *) return 1 ;;
+  esac
+}
+
 acquire() {
   local n candidate critical_reason=
   if [[ "$name" == heavy || "$name" == medium ]] && [ -z "$exclusive" ] && ancestor_holds_slot; then return 0; fi
@@ -356,13 +367,22 @@ acquire() {
       if [ -z "$exclusive_held" ]; then
         mkdir "$exclusive_dir" 2>/dev/null || return 1
         exclusive_held=1
+        : >"$exclusive_dir/medium-open"
         printf '%s\n' "$$" >"$exclusive_dir/pid"
       fi
-      for candidate in "$lock_root"/heavy-[0-9]*.lock "$lock_root"/medium-[0-9]*.lock; do
+      for candidate in "$lock_root"/heavy-[0-9]*.lock; do
         prune_dead_holder "$candidate"
         [ ! -d "$candidate" ] || return 1
       done
-    elif [ -d "$exclusive_dir" ]; then
+      if [ -e "$exclusive_dir/medium-open" ]; then
+        heavy_wait_busy --stack && return 1
+        rm -f "$exclusive_dir/medium-open"
+      fi
+      for candidate in "$lock_root"/medium-[0-9]*.lock; do
+        prune_dead_holder "$candidate"
+        [ ! -d "$candidate" ] || return 1
+      done
+    elif fenced; then
       return 1
     fi
   fi
@@ -377,7 +397,7 @@ acquire() {
     prune_dead_holder "$candidate"
     if mkdir "$candidate" 2>/dev/null; then
       if [ -z "$exclusive" ] &&
-          { { [[ "$name" == heavy || "$name" == medium ]] && [ -d "$exclusive_dir" ]; } ||
+          { fenced ||
             { [ "$name" = heavy ] && critical_precedes "$n"; }; }; then
         rmdir "$candidate"
         return 1
@@ -411,9 +431,12 @@ release() {
   clear_waiter
 }
 trap release EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+exit_on_signals() {
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+}
+exit_on_signals
 
 waiting_at=$SECONDS
 until acquire; do
@@ -478,6 +501,11 @@ fi
 # The command runs in the background so a signal reaches the traps at once instead of after it exits;
 # the explicit <&0 keeps its stdin, which bash would otherwise point at /dev/null for a background job.
 started=$SECONDS
+# A signal between the start of the command and the record of its pid waits for that record, or the command would outlive its slot.
+signalled=
+trap 'signalled=130' INT
+trap 'signalled=143' TERM
+trap 'signalled=129' HUP
 # Codex exec with a prompt argument must see EOF even when the slot's parent still has stdin open.
 # A lone dash explicitly selects stdin and retains the usual pipe.
 if codex_prompt_argument "$@"; then
@@ -486,6 +514,8 @@ else
   "$@" <&0 &
 fi
 child=$!
+exit_on_signals
+[ -z "$signalled" ] || exit "$signalled"
 wait "$child"
 status=$?
 child=

@@ -2,7 +2,7 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { prEvidenceValidationProblems } from "./pr-facts.mjs";
+import { prEvidenceValidationProblems, unrunEvidence } from "./pr-facts.mjs";
 import { leftByRuling, targetedTestsRuling } from "./targeted-tests-ruling.mjs";
 import { laneReportLabel } from "./ci-job-shape.mjs";
 import { commitLaneList } from "../../vibe/scripts/pre-pr-lanes.mjs";
@@ -15,7 +15,7 @@ function tableCell(value) {
   return String(value).replace(/\|/g, "\\|").replace(/\r\n?|\n/g, "<br>");
 }
 
-/** Render a reviewable comment only from complete pre-PR evidence. */
+/** Render a reviewable comment from valid pre-PR evidence. A lane or test with no passing run is named, never hidden or refused. */
 export function renderEvidenceComment(evidence, worktree, options = {}) {
   return worktree ? withStableSource(worktree, current => ({ comment: renderValidatedComment(evidence, worktree, options, current.head) })).comment
     : renderValidatedComment(evidence, worktree, options, null);
@@ -23,7 +23,7 @@ export function renderEvidenceComment(evidence, worktree, options = {}) {
 
 function renderValidatedComment(evidence, worktree, options, publishedHead) {
   const commit = evidence?.targetedInventory?.commit;
-  const problems = prEvidenceValidationProblems(evidence, commit, { ...options, worktree });
+  const { names: unrun, other: problems } = unrunEvidence(prEvidenceValidationProblems(evidence, commit, { ...options, worktree }));
   if (problems.length) throw new Error(`pre-PR evidence is incomplete:\n${problems.map((problem) => `- ${problem}`).join("\n")}`);
   const capability = evidence.e2eCapability;
   const probe = capability.container;
@@ -41,7 +41,7 @@ function renderValidatedComment(evidence, worktree, options, publishedHead) {
   ];
   for (const entry of evidence.targetedInventory.entries) {
     const run = (evidence.testRuns ?? []).find((candidate) => candidate.path === entry.path && candidate.command === entry.command && candidate.status === "passed");
-    const result = run ? `passed at \`${run.commit}\`` : `not run locally, covered by CI`;
+    const result = run ? `passed at \`${run.commit}\`` : unrun.has(entry.path) ? "no passing run" : "not run locally, covered by CI";
     lines.push(`| ${entry.kind} | \`${entry.path}\`: ${entry.cases.join(", ")} | \`${entry.command}\` | ${result} |`);
   }
   if (evidence.targetedInventory.laneReport.matches.length) {
@@ -56,6 +56,7 @@ function renderValidatedComment(evidence, worktree, options, publishedHead) {
       lines.push(`| ${tableCell(proof.class)} | \`${tableCell(proof.path)}\`: ${tableCell(proof.case)} | ${tableCell(proof.mutation)} | ${tableCell(failure)}; passed after restore with \`${tableCell(proof.command)}\` at \`${tableCell(proof.commit)}\` |`);
     }
   }
+  if (unrun.size) lines.push("", `No passing run, and no ruling leaves them out: ${[...unrun].map((name) => `\`${name}\``).join(", ")}.`);
   const ruling = targetedTestsRuling(evidence, options).id;
   const ruled = [...(evidence.testRuns ?? []), ...(evidence.runs ?? [])].filter((run) => leftByRuling(run, ruling));
   if (ruled.length) {

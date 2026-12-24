@@ -508,7 +508,7 @@ test('ISS-13998 AC-5: abandon ends the old attempt and its routine, and redispat
   assert.deepEqual([ledger.removal, ledger.removed.map((entry) => entry.id)], [[], ['trig_old_dispatch']]);
   const file = path.join(gitDir, 'cloud-request.json');
   writeFileSync(file, JSON.stringify(request));
-  const again = spawnSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), 'cloud-worker.mjs'), 'dispatch', '--request', file], { cwd: worktree, encoding: 'utf8', env: { ...process.env, HOME: home, VIBE_CLOUD_CLAUDE_ENV: '', ...bindProvider(home) } });
+  const again = spawnSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), 'cloud-worker.mjs'), 'dispatch', '--request', file], { cwd: worktree, encoding: 'utf8', env: { ...process.env, HOME: home, FLEET_HOME: '', VIBE_CLOUD_CLAUDE_ENV: '', ...bindProvider(home) } });
   assert.equal(again.status, 2);
   assert.match(again.stderr, /CLOUD_ENV_MISSING/, 'a replacement requires a fresh provider launch');
   assert.equal(JSON.parse(readFileSync(receiptFile, 'utf8')).status, 'abandoned', 'an unacknowledged replacement preserves the old receipt');
@@ -570,11 +570,14 @@ test('ISS-14116 item 41: import-from-git records the witness only when the workt
   assert.throws(() => importFromGit(request, receipt, { commit, confirm: true }), /is not .* diff/, 'an extra change is not the commit');
   gitAt(worktree, 'rm', '--cached', '--quiet', 'extra.txt');
   rmSync(path.join(worktree, 'extra.txt'));
+  seedAlignedDecisionTable(worktree);
   const dry = importFromGit(request, receipt, { commit });
   assert.equal(dry.confirmRequired, true);
   assert.equal(existsSync(witnessFile), false);
   const imported = importFromGit(request, receipt, { commit, confirm: true });
   assert.match(imported.changed, /existing.txt/);
+  assert.match(imported.next, /independent review \(Codex, Opus or explicitly opted-in Fable for a Claude import/,
+    'ISS-14154: the next step names the reviews the pull request check accepts');
   const witness = JSON.parse(readFileSync(witnessFile, 'utf8'));
   assert.deepEqual([witness.importedBy, witness.result.commit, witness.schema], ['git', commit, 'vibe.cloud-import/1']);
   assert.equal(cloudPrProblem(worktree, { gate: () => null, reviews: () => [{ runtime: 'codex' }] }), null, 'the exact imported source is usable before handoff');

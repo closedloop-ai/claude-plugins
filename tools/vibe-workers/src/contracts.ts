@@ -150,6 +150,11 @@ export const migrationSchema = z.object({
 }).strict();
 export const ledgerSchema = ledgerStateSchema.extend({ migrations: z.array(migrationSchema).default([]) }).strict();
 export type Ledger = z.infer<typeof ledgerSchema>;
+/** Whether the ledger names this writer now, or as one a recorded takeover replaced. */
+export function recordsWriter(ledger: Ledger, writer: { runtime: string; workerId: string }) {
+  return [ledger, ...ledger.migrations.map(({ previous }) => previous)]
+    .some((recorded) => recorded.runtime === writer.runtime && recorded.workerId === writer.workerId);
+}
 
 /** Limits parent input before JSON parsing; `emptyError` distinguishes a missing owned envelope from malformed JSON. */
 export async function readInput(stream: NodeJS.ReadableStream = process.stdin, emptyError?: string): Promise<unknown> {

@@ -161,6 +161,21 @@ process.stdin.on('end', () => {
     fs.writeSync(1, JSON.stringify({ type: 'user', session_id: id,
       message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_fixture_' + call, content: 'ok' }] } }) + '\n');
   }
+  // LOAD_GATE_<ms>x<count>: that many tool calls, each polling the real load gate at load 75 on 8 cores for up to <ms>.
+  // The last call finds the machine idle when the count is over one.
+  const gate = /LOAD_GATE_(\d+)x(\d+)/.exec(payload.input);
+  for (let call = 1; gate && call <= Number(gate[2]); call += 1) {
+    const load = call > 1 && call === Number(gate[2]) ? 1 : 75;
+    fs.writeSync(1, JSON.stringify({ type: 'assistant', session_id: id,
+      message: { content: [{ type: 'tool_use', id: 'toolu_gate_' + call, name: 'Bash', input: {} }] } }) + '\n');
+    const waited = require('node:child_process').spawnSync('bash', ['-c',
+      'echo $$ >> .git/gate-pids; (sh -c "echo \\\\$PPID" >> .git/gate-pids; until bash "$1" --evaluate "$3" 8 >/dev/null 2>&1; do '
+        + '[ "$2" -gt 0 ] || exit 4; set -- "$1" $(($2 - 1)) "$3"; sleep 0.2; done); code=$?; exit $code',
+      'gate', ${JSON.stringify(resolve(bundleDirectory, "../../../fleet-orchestrator/scripts/load-check.sh"))}, String(Number(gate[1]) / 200), String(load)]);
+    fs.appendFileSync(path.join(process.cwd(), '.git', 'gate-exits'), waited.status + '\n');
+    fs.writeSync(1, JSON.stringify({ type: 'user', session_id: id,
+      message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_gate_' + call, content: String(waited.status) }] } }) + '\n');
+  }
   if (payload.input.includes('USAGE_')) {
     const overage = payload.input.includes('USAGE_OVERAGE');
     const rejected = payload.input.includes('USAGE_REJECTED');

@@ -197,3 +197,22 @@ test("AC-1: the PR evidence comment names the ruling and what it left not run", 
   assert.ok(comment.includes(`\`${TARGET}\``) && comment.includes(`passed at \`${COMMIT}\``), "the targeted run is still listed as passed");
   assert.throws(() => renderEvidenceComment(ruledEvidence(), undefined, { candidateFiles: FILES, receiptDir }), /pass the rulings file with --rulings/);
 });
+
+test("ISS-16226 the PR evidence comment renders and names each selected lane and test with neither a pass nor a ruling", (t) => {
+  const receiptDir = mkdtempSync(path.join(tmpdir(), "unrun-comment-"));
+  t.after(() => rmSync(receiptDir, { recursive: true, force: true }));
+  const { targetedTestsRuling: _, ...uncited } = ruledEvidence();
+  const render = (evidence) => renderEvidenceComment(evidence, undefined, { candidateFiles: FILES, receiptDir });
+  const unrunLine = (comment) => comment.split("\n").find((text) => text.startsWith("No passing run, and no ruling leaves them out:"));
+  const rows = uncited.testRuns.filter((run) => run.status === "passed");
+  for (const evidence of [uncited, { ...uncited, runs: [], testRuns: rows }]) {
+    const line = unrunLine(render(evidence));
+    for (const item of [SELECTED_ONLY, LANE.name, "web-host", "desktop-host"]) assert.ok(line?.includes(`\`${item}\``), item);
+    assert.ok(!line.includes(TARGET), "a passed test is not listed");
+  }
+  const failed = render({ ...uncited, testRuns: uncited.testRuns.map((run) => ({ ...run, status: "failed" })) });
+  assert.ok(unrunLine(failed).includes(`\`${TARGET}\``));
+  assert.ok(failed.includes("| no passing run |"), "an unrun target is never called covered by CI");
+  assert.throws(() => render({ ...uncited, rerunCycles: undefined }), /rerunCycles must record isolated reruns/, "evidence that is wrong is still refused");
+  assert.throws(() => render({ ...uncited, runs: [{ lane: "web-host", command: "control web", status: "passed", commit: COMMIT }, uncited.runs[1]] }), /web-host: command or visible outcome missing/);
+});

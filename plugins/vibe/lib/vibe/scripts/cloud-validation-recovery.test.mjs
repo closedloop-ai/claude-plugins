@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { recordEnvironmentPin, readLedger, runOnStanding } from "./cloud-routines.mjs";
-import { executeCloudValidation, lastSetupMeasurement, recordRuntimeFromValidation } from "./cloud-validation-environment.mjs";
+import { confirmCloudEnvironment, executeCloudValidation, lastSetupMeasurement, recordRuntimeFromValidation } from "./cloud-validation-environment.mjs";
 import { CLOUD_CAPABILITIES_COMMAND } from "./cloud-check-command.mjs";
 import { remoteTrigger } from "./cloud-worker.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
@@ -74,6 +75,56 @@ test("a completed capability request replays within its validity window and refr
   assert.equal(starts,1);assert.equal(regularJson(f.file).runId,"fresh");
   writeAtomic(f.file,{...expired,status:"running",validationReport:undefined});
   await go(); assert.equal(starts,1);
+});
+
+test("ISS-16226 AC-82: a saved passing result puts its missing proof back with the original measurement time",async t=>{
+  const f=runtime(t);
+  await recordEnvironmentPin({home:f.home,...pin});
+  const hour=60*60_000, proofs=path.join(f.home,".codex","vibe","cloud","runtime-proof");
+  const last=()=>lastSetupMeasurement(f.home,pin,accountUuid,environmentId);
+  // The run is no longer in the ledger, so the receipt is the only record of it.
+  const saved=(age,passed=true)=>{
+    const startedAt=new Date(Date.now()-age).toISOString();
+    writeAtomic(f.file,{accountUuid,requestDigest:"fixture-digest",commit,environment:env,status:"completed",runId:"old",taskId:"old",sessionId:"old",startedAt,validationReport:{...f.result,passed}});
+    return Date.parse(startedAt);
+  };
+  const go=overrides=>f.run({start:()=>assert.fail("a saved result needs no new run"),remote:()=>assert.fail("unexpected lookup"),...overrides});
+  const at=saved(2*hour);
+  assert.equal(last(),null);
+  await go();
+  assert.equal(last().at,at);
+  assert.equal(last().checks.node24,true);
+  rmSync(proofs,{recursive:true});
+  await go(); await go();
+  assert.equal(last().at,at,"returning it again never makes it newer");
+  assert.equal(readdirSync(proofs).length,2);
+  // A newer measurement of the same tooling stays.
+  const newer=Date.now()-hour;
+  confirmCloudEnvironment({home:f.home,pin,environmentId,tool:{commit,ref:"refs/heads/main"},sessionId:"newer",completed:true,now:newer,outcome:f.result.lanes[0]});
+  await go();
+  assert.equal(last().at,newer);
+  rmSync(proofs,{recursive:true});
+  // Another account's result proves nothing for this one, and a result past 8 hours is measured again.
+  await assert.rejects(go({currentAccount:()=>"b0b02222-2222-4222-b222-222222222222"}),/account/i);
+  assert.equal(last(),null);
+  saved(9*hour);
+  let starts=0;
+  await go({start:async()=>{starts++;return {status:"running",startedAt:new Date().toISOString(),taskId:"new",runId:"new",environment:env};},onReport:()=>{}});
+  assert.equal(starts,1);
+  assert.equal(last(),null);
+});
+
+test("ISS-16226 AC-84: check --probe measures again while a passing result is saved, and keeps that result",async t=>{
+  const f=runtime(t);
+  await recordEnvironmentPin({home:f.home,...pin,organizationUuid:"b0b01111-1111-4111-a111-111111111111"});
+  const currentAccount=()=>({accountUuid,organizationUuid:"b0b01111-1111-4111-a111-111111111111"});
+  let starts=0;
+  const go=freshProbe=>f.run({freshProbe,currentAccount,onReport:()=>{},remote:()=>assert.fail("unexpected lookup"),
+    start:async()=>({status:"running",startedAt:new Date().toISOString(),taskId:"run"+(++starts),runId:"run"+starts,environment:env}),parse:()=>({...f.result,passed:true})});
+  await go(false); await go(false);
+  assert.equal(starts,1,"an ordinary request answers from the saved result");
+  assert.equal((await go(true)).taskId,"run2");
+  assert.equal(readdirSync(path.dirname(f.file)).filter(name=>name.includes(".previous.")).length,1);
 });
 
 test("a failed probe outcome is never replayed: an identical resend measures again",async t=>{

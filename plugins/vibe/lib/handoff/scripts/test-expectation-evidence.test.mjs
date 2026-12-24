@@ -202,6 +202,13 @@ test("only cited human behavior claims and the existing nonbinding push report p
   const redirected = pushExpectationAdvice({ cwd: "/repo", tool_input: { command: "git push origin HEAD:refs/heads/writer" } },
     (_worktree, ref) => [JSON.stringify(ref)]);
   assert.deepEqual(redirected, { context: '{"head":"HEAD","branch":"writer"}' });
+  const opened = pushExpectationAdvice({ cwd: "/repo", tool_input: { command: "cd /repo/child && gh pr create --base main --title T --body-file b.md" } },
+    (worktree, ref) => [`${worktree} ${JSON.stringify(ref)}`]);
+  assert.deepEqual(opened, { context: '/repo/child {"head":"HEAD","base":"origin/main"}' }, "ISS-16244 opening a pull request directly gets the same report");
+  for (const [flags, base] of [["--base=stack/one", "stack/one"], ["-B stack/one", "stack/one"], ["-Bstack/one", "stack/one"], ["--base $NAMED", undefined], ["", undefined]]) {
+    const report = pushExpectationAdvice({ cwd: "/repo", tool_input: { command: `gh pr create ${flags} --title T` } }, (_worktree, ref) => [JSON.stringify(ref)]);
+    assert.deepEqual(JSON.parse(report.context), { head: "HEAD", ...(base ? { base: `origin/${base}` } : {}) }, flags || "no base");
+  }
 });
 
 test("the stop-hook provenance check records an advisory even when no question is pending", () => {
@@ -229,6 +236,21 @@ test("push advice uses the open pull request base even when main already has the
   const notes = advisePushExpectations(dir, { head: "vibe/fixture" }, { findPullRequest, advisory: () => {} });
   assert.ok(notes.some(note => note.includes(file + ":1 changed-expectation — ISS-55 AC-2")));
   assert.ok(notes.some(note => note.includes(file + ":5 changed-expectation — unsourced")));
+});
+
+test("ISS-16226 a test inserted after fixture text that holds an assertion is not a changed expectation", () => {
+  const head = 'import assert from "node:assert/strict";\nimport test from "node:test";\n';
+  const added = 'test("new", () => {\n  assert.equal(2, 2);\n});\n\n';
+  const old = 'test("old", () => {\n  assert.equal(1, 1);\n});\n';
+  const changes = (fixture, line) => testExpectationEvidence(
+    `diff --git a/a.test.mjs b/a.test.mjs\n--- a/a.test.mjs\n+++ b/a.test.mjs\n@@ -${line - 1},0 +${line},4 @@\n${added.trimEnd().split("\n").map(text => `+${text}`).join("\n")}\n+`,
+    "", { readers: { readBase: () => head + fixture + old, readHead: () => head + fixture + added + old } });
+  for (const fixture of [`const SOURCE = 'expect(a).toBe(1)';\n\n`, `const SOURCE = 'expect(screen.getByRole("button"';\n\n`, 'const SOURCE = "expect(a, \\"x\\")";\n\n']) {
+    assert.deepEqual(changes(fixture, 5), [], fixture);
+  }
+  const nested = testExpectationEvidence("diff --git a/a.test.mjs b/a.test.mjs\n--- a/a.test.mjs\n+++ b/a.test.mjs\n@@ -2,0 +3 @@\n+  .not",
+    "", { readers: { readBase: () => 'test("a", () => {\nexpect(a)\n  .toBe(1);\n});\n', readHead: () => 'test("a", () => {\nexpect(a)\n  .not\n  .toBe(1);\n});\n' } });
+  assert.deepEqual(nested.map(({ line, kind }) => [line, kind]), [[2, "changed-expectation"]], "a real assertion changed by an insertion is still reported");
 });
 
 test("a matcher chain and a Python assertion can change on a continuation line", t => {
@@ -286,6 +308,7 @@ test("merge expectation failures distinguish missing commits from provider repai
   put(file, 'expect(result).toBe("ready");\n');
   const head = commit("Change the assertion");
   assert.match(mergeExpectationProblem(dir, { baseRefOid: "0".repeat(40), headRefOid: head }), /Fetch base .* and head/);
+  assert.ok(mergeExpectationProblem(dir, { baseRefOid: "0".repeat(40), headRefOid: head }).includes(` in ${dir} and retry, or run from a checkout of the pull request's repository`), "ISS-16244 the refusal names the checkout it read");
   assert.throws(() => mergeExpectationProblem(dir, { baseRefOid: base, headRefOid: head }, {
     remoteGit: (...args) => {
       if (args[0] === "log") throw new ProviderBroken("the plugin version check ran without connection states", "example");

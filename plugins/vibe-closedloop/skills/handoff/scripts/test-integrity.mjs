@@ -12,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import { createImportClosure, escapeRegExp } from "./source-imports.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { workspacePackages } from "../../../lib/vibe/scripts/workflow-lane-definitions.mjs";
-import { caseSpans, vitestEvidence } from "../../../lib/handoff/scripts/proof-parsers.mjs";
+import { caseFilter, caseSpans, reportedAs, vitestEvidence } from "../../../lib/handoff/scripts/proof-parsers.mjs";
 import { assertedRenderedValues, expectArgumentSpan, moduleExportReturnsOnlyNull, moduleNamedImport, responsiveTestRanges, viewportWidthMutation } from "../../vibe/scripts/dist/qa-impact-parser.mjs";
 
 const STORY_FILE = /\.stories\.[cm]?[jt]sx?$/;
@@ -285,8 +285,10 @@ function nearestCase(spans, line) {
   return spans.findLast(span => span.start <= line && line <= span.end)?.name ?? `line ${line}`;
 }
 
+/** One proof to give. `caseFilter` is what `-t` or `--grep` takes when the runner fills in the title's placeholders. */
 function candidate(kind, path, line, caseName, claim, assertionLine, suffix = "", assertionLocation) {
-  return { id: `${kind}:${path}:${line}${suffix}`, kind, path, line, case: caseName, claim,
+  const filter = caseFilter(caseName);
+  return { id: `${kind}:${path}:${line}${suffix}`, kind, path, line, case: caseName, ...(filter ? { caseFilter: filter } : {}), claim,
     ...(assertionLine === undefined ? {} : { assertionLine }),
     ...(assertionLocation === undefined ? {} : { assertionLocation }) };
 }
@@ -545,7 +547,8 @@ function reporterCaseNames(proof, source) {
     .filter(match => matchingParenthesis(source, source.indexOf("(", match.index)) > at)
     .map(match => match[2]);
   const parts = [...suites, proof.case];
-  return { text: parts.join(" > "), json: parts.join(" ") };
+  return { text: parts.join(" > "), json: parts.join(" "), title: proof.case,
+    siblings: (caseSpans(proof.path, source) ?? []).map(({ name }) => name) };
 }
 
 /** The first runner error must be the assertion itself. */
@@ -579,8 +582,11 @@ function exactAssertionFailure(proof, source, receipt, readSource) {
   const report = vitestEvidence(proof?.mutationRun?.assertionFailure ?? "");
   const identity = reporterCaseNames(proof, source);
   const expectedName = identity?.[report.json ? "json" : "text"];
-  const targets = expectedName ? report.cases.filter(row => row.name === expectedName
+  const matching = expectedName ? report.cases.filter(row => reportedAs(expectedName, row.name, identity)
     && diagnosticPathMatches(row.file, proof.path, readSource).bound) : [];
+  // One failing row proves a parameterized case; a title without placeholders must be reported once.
+  const failing = matching.filter(row => row.status === "failed");
+  const targets = caseFilter(expectedName ?? "") && failing.length ? failing.slice(0, 1) : matching;
   if (report.json) {
     if (targets.length === 1 && targets[0].status === "failed") return { bound: true };
     return { bound: false, reason: targets.some(row => row.status === "passed")
@@ -613,6 +619,7 @@ function rawProofReceipt(proof, receiptDir, readSource) {
     return { output: null, problems: [`${label} needs a private raw runner receipt and SHA-256`] };
   }
   try {
+    const identity = reporterCaseNames(proof, readSource?.(proof.path)) ?? undefined;
     const file = path.join(receiptDir, proof.rawReceipt);
     if (!lstatSync(file).isFile()) throw new Error("receipt is not a regular file");
     const bytes = readFileSync(file);
@@ -625,7 +632,7 @@ function rawProofReceipt(proof, receiptDir, readSource) {
       || typeof receipt.restoredOutput !== "string"
       || (!/\b(?:Test Files?\s+\d+\s+passed|\d+\s+passed)\b/i.test(stripAnsi(receipt.restoredOutput))
         && !vitestEvidence(receipt.restoredOutput).cases.some(row => row.status === "passed"
-          && row.name === reporterCaseNames(proof, readSource?.(proof.path))?.json
+          && reportedAs(identity?.json ?? "", row.name, identity)
           && diagnosticPathMatches(row.file, proof.path, readSource).bound))
       || !/^[a-f0-9]{64}$/.test(receipt.beforeSha256 ?? "")
       || !/^[a-f0-9]{64}$/.test(receipt.mutatedSha256 ?? "")

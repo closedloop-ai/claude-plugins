@@ -263,6 +263,8 @@ test("file arguments do not turn lint typecheck or unit tests into E2E", async (
   const commands = [
     "pnpm exec biome check e2e/helpers/auth.ts",
     "pnpm exec biome check apps/desktop/test/e2e/foo.ts",
+    "pnpm exec biome check apps/desktop/test/e2e/iss-7194-dashboard-pricing-capture.spec.ts",
+    "pnpm exec biome check apps/api/__tests__/support/dashboard-price-capture-fixture.ts e2e/helpers/dashboard-price-capture.ts e2e/iss-7194-dashboard-pricing-capture.local-trusted.spec.ts",
     "pnpm exec tsc apps/desktop/test/e2e/foo.spec.ts",
     "pnpm exec eslint e2e/foo.spec.ts",
     "pnpm exec vitest run apps/desktop/test/e2e/foo.spec.ts",

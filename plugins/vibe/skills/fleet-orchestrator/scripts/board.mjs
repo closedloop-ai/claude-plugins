@@ -599,8 +599,9 @@ function adviseAssignmentStatus(orchDir, tickets) {
 /** Compare new work with the highest-ranked startable tickets before saving its assignment. */
 function recordPriorityAssignment(board, writer, repo, tickets, reason, at, context, { record = true } = {}) {
   if (!board.priority || !writer || !tickets.length) return;
-  if (!context?.queue.complete) {
-    process.stderr.write(`PRIORITY-UNVERIFIED ${writer}: no readable worker-check snapshot for the current tracker scope\n`);
+  if (!context?.queue?.complete) {
+    process.stderr.write(`PRIORITY-UNVERIFIED ${writer}: ${context?.changed ? "the board or the rulings changed during this check, so nothing was compared"
+      : "no readable worker-check snapshot for the current tracker scope"}\n`);
     return;
   }
   const { queue, staffing } = context;
@@ -642,7 +643,7 @@ function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, 
   const repositories = programRepositories(orchDir, board);
   const row = board.writers[writer] ?? {};
   const candidates = repositoryCandidates(board, scopeTickets, repositories);
-  const scoped = [...new Set((values.priorityContext?.queue.tickets ?? [])
+  const scoped = [...new Set((values.priorityContext?.queue?.tickets ?? [])
     .filter(ticket => scopeTickets.includes(ticket.slug)).map(ticket => ticket.repo))];
   repo = repositoryKey(repo) ?? repositoryKey(row.repo) ?? localWriterRepository(row) ?? soleRepository(candidates) ?? soleRepository(scoped);
   if (!placementOnly) recordPriorityAssignment(board, writer, repo, tickets, values["priority-reason"], at, values.priorityContext);
@@ -888,7 +889,9 @@ async function main(argv) {
   const release = readOnly ? null : await acquireLedgerLock(orchDir, { file: "board.lock" });
   try {
     const board = readBoard(orchDir);
-    if (priorityContext && observedInputs === priorityInputs(board, programRulings(orchDir))) values.priorityContext = priorityContext;
+    if (priorityContext) {
+      values.priorityContext = observedInputs === priorityInputs(board, programRulings(orchDir)) ? priorityContext : { changed: true };
+    }
     if (action === "priority-note") {
       if (!board.priority) return 0;
       const [writer] = positionals;

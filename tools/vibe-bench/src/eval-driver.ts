@@ -57,6 +57,8 @@ export interface LocalEvalOptions {
   snapshotMode?: "head" | "worktree";
   runtimes?: EvalRuntime[];
   concurrency?: number;
+  /** Set by a Claude or Codex cloud worker, whose environment may carry a bare CI. */
+  providerWorker?: boolean;
   deadline?: number;
   signal?: AbortSignal;
   statefulRunner?: UpgradeResumeRunner;
@@ -641,7 +643,7 @@ export async function runLocalEvals(options: LocalEvalOptions,
     result: LocalEvalResult; jsonFile: string; reportFile: string;
     claudeKeptFolders: ClaudeKeptFolders;
   }> {
-  if (commands.localModelExecution) requireDeveloperMachine();
+  if (commands.localModelExecution) requireDeveloperMachine(process.env, { providerWorker: options.providerWorker });
   if (existsSync(options.runRoot)) throw new Error("eval-run-root-exists");
   mkdirSync(options.runRoot, { recursive: true, mode: 0o700 });
   const started = Date.now();

@@ -9,7 +9,7 @@ import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { renderEvidenceComment } from "./pr-evidence-comment.mjs";
 import { EVIDENCE_GUIDE } from "./pr-evidence-guide.mjs";
-import { prEvidenceValidationProblems, proofCorpusBase, prRulesFor, selectionProblems, targetedEvidenceProblems } from "./pr-facts.mjs";
+import { latestMergedMain, prEvidenceValidationProblems, proofCorpusBase, prRulesFor, selectionProblems, targetedEvidenceProblems } from "./pr-facts.mjs";
 import { NOT_RUN_NO_DESKTOP_HARNESS, NOT_RUN_NO_IDENTITY } from "../../vibe/scripts/pre-pr-lanes.mjs";
 import { bindProviderInProcess, git, makeHome, PROVIDER_BINDING } from "../../vibe/scripts/test-fixtures.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -409,6 +409,25 @@ test("ISS-13846 review F3 inventory and comment share one proof-candidate base",
   run("config", "vibe.baseRef", "preview");
   assert.equal(proofCorpusBase(repo), preview, "a configured vibe.baseRef wins, as in the inventory");
   assert.equal(proofCorpusBase(repo, () => "origin/main"), root, "the inventory's verified comparison is used when it supplies one");
+});
+
+test("ISS-16226 a main merged with plain git after the recorded sync is the comparison base", t => {
+  const repo = mkdtempSync(path.join(tmpdir(), "latest-merged-main-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const run = (...args) => execFileSync("git", ["-C", repo, "-c", "user.email=test@example.com", "-c", "user.name=test", ...args], { encoding: "utf8" }).trim();
+  const commit = (message) => { run("commit", "-q", "--allow-empty", "-m", message); return run("rev-parse", "HEAD"); };
+  run("init", "-q", "-b", "main");
+  const recorded = commit("recorded main");
+  run("checkout", "-q", "-b", "work");
+  commit("work");
+  run("checkout", "-q", "main");
+  const newer = commit("newer main");
+  run("update-ref", "refs/remotes/origin/main", newer);
+  run("checkout", "-q", "work");
+  assert.equal(latestMergedMain(repo, recorded), recorded, "a main that is only fetched changes nothing");
+  assert.equal(latestMergedMain(repo, newer), newer, "a merge still being committed keeps its recorded main");
+  run("merge", "-q", "--no-ff", "-m", "merge main", "main");
+  assert.equal(latestMergedMain(repo, recorded), newer);
 });
 
 test("Decision 17 (operator ruling, 2026-11-18): pr-evidence-schema.mjs --example prints the evidence field guide, and a refused file points at it", () => {

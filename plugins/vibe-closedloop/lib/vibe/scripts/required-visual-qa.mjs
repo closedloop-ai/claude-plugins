@@ -24,7 +24,8 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
 import { crc32, inflateSync } from "node:zlib";
-import { validationChange, ValidationChange } from "./validation-diff.mjs";
+import { comparisonStoryReader, validationChange, ValidationChange } from "./validation-diff.mjs";
+import { fetchedDefaultBranch } from "./fetched-default.mjs";
 import { providerDataOr, sessionBinding } from "./provider.mjs";
 import { writeAtomic } from "./owned-state.mjs";
 import { decisionTableRows, sessionDecisionTable } from "./session-artifact-paths.mjs";
@@ -366,6 +367,17 @@ function captureProblems(record, root, current, changed, verification) {
       + (verdicts.has(file) ? ", and the visual reviewer has not accepted a reason for it" : ""));
   }
   return defects;
+}
+
+/** What board readiness and the merge guard would refuse in the critic findings at `file`, known before they are accepted. */
+export function criticCaptureGaps(file, worktree, head, git) {
+  const binding = sessionBinding(worktree);
+  const base = declaresUiPaths(binding) && fetchedDefaultBranch(git)?.oid;
+  if (!base) return [];
+  const { required, paths } = visualQaRequired(binding, changedPaths(git, base, head), comparisonStoryReader(git, base, head));
+  return required ? captureProblems(JSON.parse(readEvidence(file).text), path.dirname(file), head, paths,
+    // The handoff gate checks a cited ticket criterion later, so only what a capture can still fix is a gap here.
+    { git, reviewed: true, base, baseGit: git, worktree, criteriaOnly: true, recorded: () => ({ has: () => true }), verified: [] }) : [];
 }
 
 /** Render the private session report without local capture paths. */

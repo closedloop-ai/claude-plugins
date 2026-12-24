@@ -126,12 +126,12 @@ __export(code_review_pass_exports, {
   reviewPassFor: () => reviewPassFor,
   warnReview: () => warnReview
 });
-var module21, beginReviewPass, branchReviewPasses, claimReviewMember, finishReviewPass, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview;
+var module22, beginReviewPass, branchReviewPasses, claimReviewMember, finishReviewPass, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview;
 var init_code_review_pass = __esm({
   async "vibe-core:lib/handoff/scripts/code-review-pass.mjs"() {
     init_vibe_core();
-    module21 = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
-    ({ beginReviewPass, branchReviewPasses, claimReviewMember, finishReviewPass, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview } = module21);
+    module22 = await vibeCore("lib/handoff/scripts/code-review-pass.mjs");
+    ({ beginReviewPass, branchReviewPasses, claimReviewMember, finishReviewPass, recordReviewFollowUp, recordReviewRegistration, reviewApprovalQuestion, reviewCandidate, reviewFollowUpRecorded, reviewMemberRecorded, reviewPassFor, warnReview } = module22);
   }
 });
 
@@ -4366,6 +4366,9 @@ var migrationSchema = external_exports.object({
   harnessSwitch: harnessSwitchSchema.extend({ from: external_exports.enum(["codex", "claude"]) }).strict().optional()
 }).strict();
 var ledgerSchema = ledgerStateSchema.extend({ migrations: external_exports.array(migrationSchema).default([]) }).strict();
+function recordsWriter(ledger, writer) {
+  return [ledger, ...ledger.migrations.map(({ previous }) => previous)].some((recorded) => recorded.runtime === writer.runtime && recorded.workerId === writer.workerId);
+}
 async function readInput(stream = process.stdin, emptyError) {
   const buffers = [];
   let size = 0;
@@ -6170,8 +6173,9 @@ async function deriveValidationEnvelope(context, dir, branch, canceled) {
   const state = mainSyncStateSchema.parse(await privateData(join9(dir, "vibe-main-sync.json")));
   if (canceled()) throw new Error("Owned worker turn canceled before Claude spawn");
   const session = sessionSchema.parse(await privateData(join9(dir, "vibe-session.json")));
+  const ledger = ledgerSchema.parse(await privateData(join9(dir, "vibe-writer.json")));
   const receipt = state.phase === "input-readiness" ? state.previous : state;
-  if (!receipt?.recipe || receipt.worktree !== context.worktree || receipt.branch !== branch || session.branch !== branch || receipt.operator.id !== session.operator.id || receipt.operator.email !== session.operator.email || receipt.originalBase !== session.baseCommit || receipt.purpose !== context.publicationPurpose || receipt.transactionId !== context.mainSyncTransactionId || !state.inputs || state.inputs.source.runtime !== context.runtime || state.inputs.source.workerId !== context.workerId || state.inputs.headSha !== witness.headSha || state.inputs.treeSha !== witness.treeSha || state.inputs.inputSha256 !== witness.inputSha256) {
+  if (!receipt?.recipe || receipt.worktree !== context.worktree || receipt.branch !== branch || session.branch !== branch || receipt.operator.id !== session.operator.id || receipt.operator.email !== session.operator.email || receipt.originalBase !== session.baseCommit || receipt.purpose !== context.publicationPurpose || receipt.transactionId !== context.mainSyncTransactionId || !state.inputs || !recordsWriter(ledger, context) || !recordsWriter(ledger, state.inputs.source) || state.inputs.headSha !== witness.headSha || state.inputs.treeSha !== witness.treeSha || state.inputs.inputSha256 !== witness.inputSha256) {
     throw new MainSyncError("Stored canonical readiness is missing, stale or outside the actual Root source operation", "NEEDS_CHANGE");
   }
   verifyRecipeWitness(receipt.recipe, witness, receipt.transactionId);
@@ -6366,6 +6370,11 @@ function checkSharedHostGuards(worktree, { env = process.env, home = homedir2() 
   if (problem) throw new LaunchPrecheckError("GUARDS_DISABLED", problem);
 }
 
+// vibe-core:lib/vibe/scripts/process-group.mjs
+init_vibe_core();
+var module20 = await vibeCore("lib/vibe/scripts/process-group.mjs");
+var { groupRunning } = module20;
+
 // src/owned-process.ts
 var OwnedCleanupError = class extends Error {
 };
@@ -6381,17 +6390,23 @@ async function finishOwnedGroup(child) {
   if (process.platform === "win32") {
     throw new OwnedCleanupError("Owned descendant cleanup is unsupported on this platform; writer lease retained for stopped-turn proof");
   }
-  signalOwnedChild(child, "SIGTERM");
-  for (let attempt = 0; attempt < 50; attempt++) {
-    try {
-      process.kill(-child.pid, 0);
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
-      throw signalFailure(child.pid, error);
+  try {
+    signalOwnedChild(child, "SIGTERM");
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try {
+        process.kill(-child.pid, 0);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
+        throw signalFailure(child.pid, error);
+      }
+      if (attempt === 5) signalOwnedChild(child, "SIGKILL");
+      await new Promise((resolve3) => setTimeout(resolve3, 20));
     }
-    if (attempt === 5) signalOwnedChild(child, "SIGKILL");
-    await new Promise((resolve3) => setTimeout(resolve3, 20));
+  } catch (error) {
+    if (error instanceof OwnedSignalRefusal && !groupRunning(child.pid)) return;
+    throw error;
   }
+  if (!groupRunning(child.pid)) return;
   throw new OwnedCleanupError("Owned process group is still present; writer lease retained for stopped-turn proof");
 }
 function escalateOwnedStop(send, schedule) {
@@ -6418,8 +6433,8 @@ function signalFailure(pid, error) {
 
 // vibe-core:lib/handoff/scripts/review-context.mjs
 init_vibe_core();
-var module20 = await vibeCore("lib/handoff/scripts/review-context.mjs");
-var { advisoryCriticQuestions, boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module20;
+var module21 = await vibeCore("lib/handoff/scripts/review-context.mjs");
+var { advisoryCriticQuestions, boundReviewContext, formatReviewContext, reviewDoctrine, reviewQuestions, unmatchedQuestionProblems } = module21;
 
 // src/claude-worker.ts
 var MAX_WORKER_TIMEOUT_MS = 30 * 60 * 1e3;

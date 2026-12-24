@@ -437,7 +437,7 @@ export function evidenceProblems(runsFile, changed, commit, worktree, rulingId =
     return runs.flatMap((run) => acceptsEngineeringLimitation(run, runsFile, worktree) ? [] : follows.has(run) || RULING_HOST_LANES.includes(lane) && leftByRuling(run, rulingId, commit)
       ? (run.command ? [] : [`${lane}: command missing`]) : [
       ...(passedOrMainPreexisting(run) ? [] : [`${lane}: ${run.status ?? "no status"}; a pull request never opens on an unfinished or failed run`]),
-      ...(run.command && run.outcome ? [] : [`${lane}: command or visible outcome missing`]),
+      ...(run.command && run.outcome ? [] : [`${lane}${NO_OUTCOME}`]),
       ...(impactKey && run.commit !== commit && run.laneKey !== impactKey && !recomputed?.allowedRuns?.some(record => isDeepStrictEqual(record, run)) ? [`${lane}: changed-file scope ${run.laneKey ?? "missing"} does not match recomputed ${impactKey}`] : []),
       ...(run.commit !== commit && !verifiedLaneCarry(run, commit, worktree, recomputed) ? [`${lane}: no verified tree carry receipt for the recorded run`] : []),
       ...(lane === "storybook-plays" ? playVerdictProblems(run) : []),
@@ -696,6 +696,16 @@ export function capabilityProbeProblems(evidence, worktree, commit, probeCapabil
     return ["Desktop displayless probe differs from the current machine; rerun the read-only capability probe"];
   }
   return [];
+}
+
+const UNRUN = /^(?:lane )?(.+?): (?:no run recorded$|.+; a pull request never opens on an unfinished or failed run$|no passing run of its lane command |selected but no passing or carried run |selected test is absent from the targeted inventory$|no passing targeted run with )/;
+const NO_OUTCOME = ": command or visible outcome missing";
+
+/** Split validation problems into the lanes and tests that only lack a passing run, by name, and every other problem. */
+export function unrunEvidence(problems) {
+  const names = new Set(problems.flatMap(problem => UNRUN.exec(problem)?.[1] ?? []));
+  return { names, other: problems.filter(problem => !UNRUN.test(problem)
+    && !(problem.endsWith(NO_OUTCOME) && names.has(problem.slice(0, -NO_OUTCOME.length)))) };
 }
 
 /** One source-backed carry and mutation-proof decision for inventory and PR comment. */
@@ -1068,13 +1078,22 @@ function finalFileHash(inventory, worktree, file) {
 
 /**
  * The one session diff base for proof candidates, shared by inventory and the PR comment: the recorded
- * main-sync main, else the merge-base with the comparison branch. Inventory passes its verified remote
+ * main-sync main, or the merge-base when main was merged again after that record, else the merge-base with the comparison branch. Inventory passes its verified remote
  * comparison; other callers use the configured `vibe.baseRef` or the clone's recorded remote default.
  */
 export function proofCorpusBase(worktree, comparisonOperand = () => localComparisonOperand(worktree)) {
   const record = readSessionRecord(worktree);
   const synced = record?.status === "active" && record?.operator ? readMainSyncProvenance(worktree) : undefined;
-  return synced?.mainSha ?? git(worktree, ["merge-base", "HEAD", comparisonOperand()]);
+  return synced?.mainSha ? latestMergedMain(worktree, synced.mainSha) : git(worktree, ["merge-base", "HEAD", comparisonOperand()]);
+}
+
+/** The newer main this branch holds when it was merged again, for example with plain git, after `recorded`; else `recorded`. */
+export function latestMergedMain(worktree, recorded) {
+  try {
+    const merged = git(worktree, ["merge-base", "HEAD", localComparisonOperand(worktree)]);
+    git(worktree, ["merge-base", "--is-ancestor", recorded, merged]);
+    return merged;
+  } catch { return recorded; }
 }
 
 function localComparisonOperand(worktree) {

@@ -22,6 +22,7 @@ import { lastSetupMeasurement } from "./cloud-validation-environment.mjs";
 import { e2eIdentityPresence } from "./cloud-e2e-identity.mjs";
 import { cloudRecipe, e2eRecipe } from "./cloud-validation-recipes.mjs";
 import { parseConfig } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
+import { fleetHomeOf } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
 import { defaultHome } from "../../fleet-orchestrator/scripts/fleet-home.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 
@@ -57,14 +58,23 @@ export const CLAUDE_ENV_CONFIG_KEY = "CLOUD_CLAUDE_ENV";
 export const CLAUDE_ROUTINE_POOL_VAR = "VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE";
 export const CLAUDE_ROUTINE_POOL_CONFIG_KEY = "CLOUD_CLAUDE_ROUTINE_POOL_SIZE";
 
+/** A fleet config value with the file that sets it; `files` are the ones read, a program folder's own before its home's. */
+function fleetSetting(key, env) {
+  const home = defaultHome(env);
+  const files = [...new Set([home, fleetHomeOf(home)])].map((dir) => path.join(dir, "config.env"));
+  for (const file of files) {
+    const value = existsSync(file) ? parseConfig(readFileSync(file, "utf8"))[key]?.trim() : "";
+    if (value) return { value, file, files };
+  }
+  return { files };
+}
+
 /**
  * The most Claude routines vibe may create, or Infinity (the default) for no limit of vibe's own.
  * The environment override takes precedence over fleet config.
  */
 export function resolveClaudeRoutinePoolSize({ env = process.env } = {}) {
-  const file = path.join(defaultHome(env), "config.env");
-  const setting = env[CLAUDE_ROUTINE_POOL_VAR]?.trim()
-    || (existsSync(file) ? parseConfig(readFileSync(file, "utf8"))[CLAUDE_ROUTINE_POOL_CONFIG_KEY] : undefined);
+  const setting = env[CLAUDE_ROUTINE_POOL_VAR]?.trim() || fleetSetting(CLAUDE_ROUTINE_POOL_CONFIG_KEY, env).value;
   if (!setting) return Infinity;
   const size = Number(setting);
   if (!/^\d+$/.test(setting) || !Number.isSafeInteger(size) || size < 1) {
@@ -80,7 +90,6 @@ export const CloudSetupError = Object.freeze({
   EnvInvalid: "CLOUD_ENV_INVALID",
   EnvUnknown: "CLOUD_ENV_UNKNOWN",
   EnvArchived: "CLOUD_ENV_ARCHIVED",
-  ProbeTransportUnavailable: "CLOUD_ENV_PROBE_TRANSPORT_UNAVAILABLE",
   SetupFailed: "CLOUD_ENV_SETUP_FAILED",
   AuthRefused: "CLOUD_AUTH_REFUSED",
   GitHubTokenMissing: "CLOUD_GITHUB_TOKEN_MISSING",
@@ -93,7 +102,7 @@ import { checkOrganizationPin, CLOUD_ACCOUNT_PIN_MISMATCH, REPIN_CLAUDE_ENV } fr
 
 const ENV_ID = /^env_[A-Za-z0-9]+$/;
 const REFUSED = new Set([401, 403]);
-const SET_IT = `set ${CLAUDE_ENV_VAR}=<env id>, or ${CLAUDE_ENV_CONFIG_KEY}=<env id> in the fleet home's config.env, or "claudeEnvironment" in the request, to an environment of this account (Claude Code cloud environments on claude.ai); cloud-worker.mjs check lists the ones its routines use`;
+const setEnvironment = (inRequest = true) => `set ${CLAUDE_ENV_VAR}=<env id>, or ${CLAUDE_ENV_CONFIG_KEY}=<env id> in the fleet home's config.env${inRequest ? ', or "claudeEnvironment" in the request' : ""}, to an environment of this account (Claude Code cloud environments on claude.ai); cloud-worker.mjs check lists the ones its routines use`;
 const SIGN_IN = "sign in to Claude Code again with /login, using the claude.ai account that owns the cloud environment, then run cloud-worker.mjs check";
 const CONNECT_GITHUB = "Connect GitHub to your claude.ai account before saving a scheduled task using a GitHub repository.";
 
@@ -110,17 +119,18 @@ export function githubTokenMissing(diagnostic = "") {
 
 /** The environment id and where it came from; refuses a missing or malformed one with its fix. */
 export function resolveClaudeEnvironment(request, { env = process.env } = {}) {
-  const config = path.join(defaultHome(env), "config.env");
-  const configured = existsSync(config) ? parseConfig(readFileSync(config, "utf8"))[CLAUDE_ENV_CONFIG_KEY] : undefined;
+  const { value: configured, file: config, files } = fleetSetting(CLAUDE_ENV_CONFIG_KEY, env);
+  // Main sync builds its own request, which takes no environment field.
+  const fix = setEnvironment(request?.mainSync === undefined);
   const found = [
     ["request claudeEnvironment", request?.claudeEnvironment],
     [CLAUDE_ENV_VAR, env[CLAUDE_ENV_VAR]],
     [`${CLAUDE_ENV_CONFIG_KEY} in ${config}`, configured],
   ].find(([, value]) => typeof value === "string" && value.trim() !== "");
-  if (!found) throw cloudSetupError(CloudSetupError.EnvMissing, `no Claude cloud environment is configured, and none is sent by default. Fix: ${SET_IT}.`);
+  if (!found) throw cloudSetupError(CloudSetupError.EnvMissing, `no Claude cloud environment is configured, and none is sent by default. Fix: ${fix}. Looked in ${files.join(" and ")}.`);
   const [source, value] = found;
   const id = value.trim();
-  if (!ENV_ID.test(id)) throw cloudSetupError(CloudSetupError.EnvInvalid, `${id} (${source}) is not an environment id, which is env_ followed by letters and digits. Fix: ${SET_IT}.`);
+  if (!ENV_ID.test(id)) throw cloudSetupError(CloudSetupError.EnvInvalid, `${id} (${source}) is not an environment id, which is env_ followed by letters and digits. Fix: ${fix}.`);
   return { id, source };
 }
 
@@ -171,7 +181,7 @@ function routineEnvironmentIds(routines) {
 /** Report in-use alternatives with measurements scoped to the signed-in account and organization. */
 function environmentGuidance(routines, selected, { home, identity } = {}) {
   const ids = routineEnvironmentIds(routines ?? []).filter((id) => id !== selected);
-  if (!ids.length) return `${REPIN_CLAUDE_ENV} Fix: ${SET_IT}.`;
+  if (!ids.length) return `${REPIN_CLAUDE_ENV} Fix: ${setEnvironment()}.`;
   const accountUuid = identity?.accountUuid;
   const organizationUuid = identity?.organizationUuid;
   const setup = cloudSetupScript();
@@ -360,7 +370,7 @@ function laneToolsCheck(measured, setup, env) {
     const what = failed.length ? `The last capability run on this account and environment measured ${names(failed)} missing.`
       : `Missing current account/environment measurements for ${setup.checks.join(", ")}.`;
     return { check: "lane-tools", ok: false, code: "CLOUD_SETUP_UNVERIFIED",
-      detail: `${what} At https://claude.ai/code open the environment selector, select the cloud environment's settings (or New environment), paste the setup script below (from ${setup.file}) into Setup script and save. Set CLOUD_CLAUDE_ENV=<that environment ID> in ${path.join(defaultHome(env), "config.env")}. Re-pin with cloud-worker.mjs pin, run the cloud-capabilities lane on a pushed tooling head, then run check.`,
+      detail: `${what} At https://claude.ai/code open the environment selector, select the cloud environment's settings (or New environment), paste the setup script below (from ${setup.file}) into Setup script and save. Set CLOUD_CLAUDE_ENV=<that environment ID> in ${fleetSetting(CLAUDE_ENV_CONFIG_KEY, env).file ?? path.join(fleetHomeOf(defaultHome(env)), "config.env")}. Re-pin with cloud-worker.mjs pin, run the cloud-capabilities lane on a pushed tooling head, then run check.`,
       setupScript: setup.text };
   }
   const unmeasured = setup.checks.filter((key) => measured.checks[key] !== true);

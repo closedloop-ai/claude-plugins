@@ -4,7 +4,7 @@ import { capturedJson } from "./captured-json.mjs";
 import { ARTIFACT_MARKER, DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, MACHINE_OUTCOMES, MISSING_RESULT_BRANCH, OUTCOMES_MARKER, PUBLICATION_MARKER, TEST_FAILURES_LABEL, probeFailureLine } from "./cloud-outcome-artifact.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import { recoverValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
 import { withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
@@ -28,6 +28,8 @@ const HEAVY_SLOT = "fleet.sh <orchDir> remote slot heavy";
 const PROOF_SCHEMA = "vibe.cloud-runtime-proof/1";
 // Reuse a probe across a workday's validations while allowing for changes within the same environment ID.
 export const PROOF_MAX_MS = 8 * 60 * 60_000;
+// An expired proof still lets validate renew it and lets a refusal name its expiry, so its file goes only after a week.
+const PROOF_KEEP_MS = 7 * 24 * 60 * 60_000;
 const SHA = /^[a-f0-9]{40}$/;
 const PROOF_KEYS = ["workspace", "nonRoot", "ports", "chromium", "gitUtc"];
 const OPTIONAL_PROOF_KEYS = ["controlNamespace", "controlPortPairs", "chromium1254", "docker", "dockerBootstrap", "display", "zsh", "uv", "python313", "node24", "pnpm"];
@@ -37,7 +39,10 @@ export const HOST_MODULE = "cloud-validation-host.mjs";
 const BATCH_PROTOCOL = "^export const HOST_BATCH_PROTOCOL = 1;";
 const INTERRUPTED_OUTPUT_PROTOCOL = /^export const HOST_INTERRUPTED_OUTPUT_PROTOCOL = 1;$/m;
 const VALIDATE_COMMAND = `node ${toolingRoot}/lib/vibe/scripts/cloud-worker.mjs validate`;
-const PROBE_COMMAND = `${VALIDATE_COMMAND} --request cloud-capabilities-request.json`;
+const PROBE_REQUEST_FILE = "--request cloud-capabilities-request.json";
+const PROBE_COMMAND = `${VALIDATE_COMMAND} ${PROBE_REQUEST_FILE}`;
+// `validate` answers from a saved passing result while it is current. This one always measures.
+const MEASURE_AGAIN_COMMAND = `node ${toolingRoot}/lib/vibe/scripts/cloud-worker.mjs check --probe ${PROBE_REQUEST_FILE}`;
 const PROBE_REQUEST = 'with `lanes: [{"name":"cloud-capabilities"}]`';
 const CONTROL_PORTS = /(?:--filter(?:=|\s+)|-F\s+)(?:@repo\/)?control\b|\bpkgs-a\b|\bweb-stack-env\b/i;
 const AFFECTED = new Map([
@@ -51,20 +56,26 @@ const AFFECTED = new Map([
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
-/** Name the requested tooling source and the inputs for a replacement capability run. */
-function probeRecovery(tool) {
+/** Name the requested tooling source and the inputs for a replacement capability run. `again` replaces a proof that is still current. */
+function probeRecovery(tool, { again = false } = {}) {
   const checkout = validTool(tool)
     ? `the ${TOOL_REPO} checkout at commit ${tool.commit} from ${tool.ref}`
     : "the exact tooling checkout";
-  return `Run \`${PROBE_COMMAND}\` ${PROBE_REQUEST} using ${checkout} as the request's worktree and the same pinned account and environment`;
+  return `Run \`${again ? MEASURE_AGAIN_COMMAND : PROBE_COMMAND}\` ${PROBE_REQUEST} using ${checkout} as the request's worktree and the same pinned account and environment`;
 }
 
 const proofDirectory = (home) => path.join(home, ".codex", "vibe", "cloud", "runtime-proof");
 const pinScopes = ({ environmentId, accountUuid, organizationUuid }) => [environmentId, accountUuid, organizationUuid ?? ""];
-function proofPath(home, pin) {
-  const scope = [pin.environmentId, pin.accountUuid, pin.organizationUuid].filter(Boolean).join("\0");
-  return path.join(proofDirectory(home), `${digest(scope)}.json`);
-}
+const proofScope = (pin) => digest([pin.environmentId, pin.accountUuid, pin.organizationUuid].filter(Boolean).join("\0"));
+const PROOF_FILE = /^[a-f0-9]{64}(?:\.[a-f0-9]{64})?\.json$/;
+const sameTool = (left, right) => left.commit === right?.commit && left.ref === right?.ref;
+
+/** The newest proof of an account and environment. It is the only file a vibe before 1.1.241 reads and writes. */
+const latestProofPath = (home, pin) => path.join(proofDirectory(home), `${proofScope(pin)}.json`);
+
+/** The proof of one tooling commit and ref. An older vibe skips this file name. */
+const toolProofPath = (home, pin, tool) =>
+  path.join(proofDirectory(home), `${proofScope(pin)}.${digest([tool.commit, tool.ref].join("\0"))}.json`);
 
 const repositoryProofPath = (home, pin, repository) => path.join(path.dirname(proofDirectory(home)), "repository-proof",
   digest([...pinScopes(pin), repository].join("\0")) + ".json");
@@ -73,10 +84,10 @@ export const localTime = at => new Date(at).toLocaleString("en-US", {
   year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short",
 });
 
-/** One renewal of a pinned tooling proof runs at a time on this machine. */
-export const toolProofLock = (home, pin) => `${proofPath(home, pin)}.renewal.lock`;
+/** One renewal of a pinned tooling proof runs at a time on this machine. Another tooling commit does not wait for it. */
+export const toolProofLock = (home, pin, tool) => `${toolProofPath(home, pin, tool)}.renewal.lock`;
 
-/** The proof for a second repository: `current`, `expired` or `unusable`, with the reason. */
+/** The proof for a second repository: `current`, `expired` or `unusable`, with the reason. `again`: only a new measurement helps. */
 export function cloudRepositoryProof(repository, { home, pin, env, account, tool, now = Date.now() }) {
   const unusable = reason => ({ state: "unusable", reason });
   if (!pin) return unusable("the Claude account and environment are not pinned with `cloud-worker.mjs pin`");
@@ -85,13 +96,15 @@ export function cloudRepositoryProof(repository, { home, pin, env, account, tool
   const aged = (at, subject) => now - at <= PROOF_MAX_MS ? { state: "current" }
     : { state: "expired", reason: `${subject} expired at ${localTime(at + PROOF_MAX_MS)}` };
   if (tool) {
-    const proof = readProof(home, proofPath(home, pin), now);
+    const proofs = proofsFor(home, pin, now);
+    const proof = proofs.find(row => sameTool(row.tool, tool));
     const wanted = `commit ${tool.commit} from ${tool.ref}`;
-    if (!proof) return unusable(`there is no capability proof for tooling ${wanted}`);
-    if (proof.tool.commit !== tool.commit || proof.tool.ref !== tool.ref) {
-      return unusable(`the capability proof is for commit ${proof.tool.commit} from ${proof.tool.ref}, not for ${wanted}`);
+    if (!proof) {
+      const [other] = proofs;
+      return unusable(other ? `the capability proof is for commit ${other.tool.commit} from ${other.tool.ref}, not for ${wanted}`
+        : `there is no capability proof for tooling ${wanted}`);
     }
-    if (!proof.checks?.workspace) return unusable(`the capability probe of ${localTime(proof.at)} could not use its workspace`);
+    if (!proof.checks?.workspace) return { ...unusable(`the capability probe of ${localTime(proof.at)} could not use its workspace`), again: true };
     return aged(proof.at, `the capability proof for tooling ${wanted}`);
   }
   let prior;
@@ -104,9 +117,9 @@ export function cloudRepositoryProof(repository, { home, pin, env, account, tool
 
 /** Require evidence from the pinned Claude environment before asking it to fetch a second repository. */
 export function requireCloudRepository(repository, options) {
-  const { state, reason } = cloudRepositoryProof(repository, options);
+  const { state, reason, again } = cloudRepositoryProof(repository, options);
   if (state === "current") return;
-  const fix = options.tool ? probeRecovery(options.tool)
+  const fix = options.tool ? probeRecovery(options.tool, { again })
     : `Run \`${VALIDATE_COMMAND} --request <request for ${repository}>\` on the same pinned account and environment first`;
   const error = new Error(`CLOUD_GIT_ACCESS_UNAVAILABLE: no verified Claude cloud checkout of ${repository} in the pinned environment: ${reason}. ${fix}.`);
   error.code = "CLOUD_GIT_ACCESS_UNAVAILABLE";
@@ -127,17 +140,48 @@ export function recordCloudRepository({ home, pin, account }, result, receipt) {
 function readProof(home, file, now) {
   let record;
   try { record = regularJson(file); } catch { return null; }
-  if (record?.schema !== PROOF_SCHEMA || typeof record.environmentId !== "string" || typeof record.accountUuid !== "string" || proofPath(home, record) !== file ||
-    !validTool(record.tool) || typeof record.sessionId !== "string" || !record.sessionId ||
+  if (record?.schema !== PROOF_SCHEMA || typeof record.environmentId !== "string" || typeof record.accountUuid !== "string" ||
+    !validTool(record.tool) || ![latestProofPath(home, record), toolProofPath(home, record, record.tool)].includes(file) || typeof record.sessionId !== "string" || !record.sessionId ||
     !Number.isFinite(record.at) || record.at > now) return null;
   return record;
+}
+
+const proofFiles = (home) => readdirSync(proofDirectory(home)).filter((name) => PROOF_FILE.test(name));
+
+/** Every readable proof of this account and environment, newest first. Each caller picks its tooling commit and ref. */
+function proofsFor(home, pin, now) {
+  let files;
+  try { files = proofFiles(home); } catch { return []; }
+  const scope = proofScope(pin) + ".";
+  return files.filter((name) => name.startsWith(scope)).map((name) => readProof(home, path.join(proofDirectory(home), name), now))
+    .filter(Boolean).sort((left, right) => right.at - left.at);
+}
+
+/** Store a measurement beside the proofs of other tooling. Only a measurement of the same tooling replaces one that is newer. */
+function storeProof(home, record) {
+  const now = Math.max(Date.now(), record.at);
+  const latest = latestProofPath(home, record);
+  const held = readProof(home, latest, now);
+  const same = held && sameTool(held.tool, record.tool);
+  // An older vibe has its proof only in this file, so give that proof its own file before replacing it.
+  if (held && !same && now - held.at <= PROOF_KEEP_MS) {
+    const own = toolProofPath(home, held, held.tool);
+    if (!(readProof(home, own, now)?.at >= held.at)) writeAtomic(own, held);
+  }
+  writeAtomic(toolProofPath(home, record, record.tool), record);
+  if (!held || same || held.at <= record.at) writeAtomic(latest, record);
+  // The newest measurement of each environment stays at any age: the setup check reads which tools it found.
+  for (const name of proofFiles(home).filter((file) => file.split(".").length === 3)) {
+    const file = path.join(proofDirectory(home), name);
+    if (now - readProof(home, file, now)?.at > PROOF_KEEP_MS) rmSync(file, { force: true });
+  }
 }
 
 /** Inspect other records only for a refusal reason. They cannot admit a lane. */
 function missingProof(home, { environmentId, currentAccount, pin, now }) {
   const directory = proofDirectory(home);
   let files;
-  try { files = readdirSync(directory).filter((name) => /^[a-f0-9]{64}\.json$/.test(name)); }
+  try { files = proofFiles(home); }
   catch (error) { return error.code === "ENOENT" ? null : "the capability proof records could not be read"; }
   if (!files.length) return null;
   if (!pin) return "the requested environment and Claude account are not pinned";
@@ -161,8 +205,7 @@ function missingProof(home, { environmentId, currentAccount, pin, now }) {
  */
 export function lastSetupMeasurement(home, pin, accountUuid, environmentId, now = Date.now()) {
   if (!pin || pin.environmentId !== environmentId || pin.accountUuid !== accountUuid) return null;
-  const record = readProof(home, proofPath(home, pin), now);
-  const proof = record && record.environmentId === environmentId && record.accountUuid === accountUuid ? record : null;
+  const [proof] = proofsFor(home, pin, now);
   return proof ? { checks: proof.checks ?? {}, at: proof.at, fresh: now - proof.at <= PROOF_MAX_MS, ...(proof.nodeMajor ? { nodeMajor: proof.nodeMajor } : {}), ...(proof.e2eIdentity ? { e2eIdentity: proof.e2eIdentity } : {}) } : null;
 }
 
@@ -271,9 +314,10 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
   const affected = requiredCloudEnvironment(lanes);
   if (affected.length === 0) return lanes.some(lane => lane.mutationSetup) ? { tool, affected } : null;
   const pinned = pin && pin.environmentId === environmentId && pin.accountUuid === currentAccount;
-  const record = pinned ? readProof(home, proofPath(home, pin), now) : null;
-  const bound = record && record.environmentId === environmentId && record.accountUuid === currentAccount;
-  const exact = bound && record.tool.commit === tool?.commit && record.tool.ref === tool?.ref;
+  const proofs = pinned ? proofsFor(home, pin, now) : [];
+  const bound = proofs.length > 0;
+  const record = proofs.find(row => sameTool(row.tool, tool));
+  const exact = record !== undefined;
   const expiresAt = exact ? record.at + PROOF_MAX_MS : null;
   const proof = exact && now <= expiresAt ? record : null;
   const line = probeFailureLine(proof?.failureLine, { redact: redactSecrets });
@@ -293,7 +337,7 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
   const desktopMutation = lanes.find(lane => lane.desktopMutation);
   if (desktopMutation && proof?.checks?.display !== true) {
     const detail = proof ? capabilityRefusal("display", failures) : absent() || "no current display proof for the pinned account, environment and tooling";
-    throw new Error(`CLOUD_E2E_UNAVAILABLE: Desktop mutation lane ${desktopMutation.name} needs the displayless Electron capability: ${detail}. ${probeRecovery(tool)}.`);
+    throw new Error(`CLOUD_E2E_UNAVAILABLE: Desktop mutation lane ${desktopMutation.name} needs the displayless Electron capability: ${detail}. ${probeRecovery(tool, { again: Boolean(proof) })}.`);
   }
   const noDetails = new Set();
   const problems = affected.flatMap(({ name, capabilities }) => {
@@ -322,7 +366,7 @@ export function admitCloudEnvironment(lanes, { home, environmentId, pin, current
         suggest: `${probeRecovery(tool)}, or run in the remote heavy slot (${HEAVY_SLOT})` });
     }
   } else if (problems.length) {
-    const detail = noDetails.size ? `. The capability probe did not return command details for ${[...noDetails].join(", ")}. ${probeRecovery(tool)} to collect them` : "";
+    const detail = noDetails.size ? `. The capability probe did not return command details for ${[...noDetails].join(", ")}. ${probeRecovery(tool, { again: true })} to collect them` : "";
     advise({ code: CLOUD_LANES_UNAVAILABLE, found: `${problems.join("; ")}${detail}`, suggest: `run in the remote heavy slot (${HEAVY_SLOT})` });
   }
   // The host owns the container lifecycle. Desktop keeps its separate committed workflow and displayless pre-suite steps.
@@ -386,7 +430,7 @@ export function confirmCloudEnvironment({ home, pin, environmentId, tool, sessio
   const checks = valid ? evidence.checks : Object.fromEntries([...PROOF_KEYS, ...OPTIONAL_PROOF_KEYS].map((key) => [key, false]));
   const failureLine = probeFailureLine(outcome?.stdoutTail, { redact: redactSecrets });
   const e2eIdentity = valid ? e2eIdentityMeasurement(evidence.e2eIdentity) : null;
-  writeAtomic(proofPath(home, pin), { schema: PROOF_SCHEMA, ...pin, tool, sessionId, at: now, checks,
+  storeProof(home, { schema: PROOF_SCHEMA, ...pin, tool, sessionId, at: now, checks,
     ...(valid && Number.isSafeInteger(evidence.nodeMajor) && evidence.nodeMajor > 0 ? { nodeMajor: evidence.nodeMajor } : {}),
     ...(e2eIdentity ? { e2eIdentity } : {}), ...(failureLine ? { failureLine } : {}) });
   return Boolean(valid);
@@ -470,25 +514,29 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
 }
 
 /** Save measured capability output in the current account without treating a different login as evidence. */
-export function recordRuntimeFromValidation({ lanes, ledger, currentAccount, home, branch }, result, finished) {
+export function recordRuntimeFromValidation({ lanes, ledger, currentAccount, home, branch, restore = false }, result, finished) {
   if (!canonicalProbe(lanes)) return;
   const outcome = result.lanes.find(({ name }) => name === "cloud-capabilities");
   if (!outcome) return;
   const { environmentPin: pin, runs } = ledger();
-  const launch = runs.find((run) => run.runId === finished.runId && run.routineId === finished.routineId);
+  // The run ledger keeps only recent runs. A saved receipt names its own account, environment and start time.
+  const launch = runs.find((run) => run.runId === finished.runId && run.routineId === finished.routineId)
+    ?? (restore ? { ...finished, environmentId: finished.environment?.id } : undefined);
   const at = Date.parse(launch?.startedAt);
   if (!pin || launch?.accountUuid !== pin.accountUuid || launch?.environmentId !== pin.environmentId ||
     launch.organizationUuid !== pin.organizationUuid ||
     finished.status !== "completed" || (launch.sessionId && launch.sessionId !== finished.sessionId) ||
     !Number.isFinite(at) || checkEnvironmentPin({ id: pin.environmentId }, pin, currentAccount({ home }))) return;
-  confirmCloudEnvironment({ home, pin, environmentId: finished.environment?.id, sessionId: finished.sessionId, completed: true, now: at,
-    tool: { commit: result.commit, ref: finished.proof?.ref ?? `refs/heads/${branch}` }, outcome });
+  const tool = { commit: result.commit, ref: finished.proof?.ref ?? `refs/heads/${branch}` };
+  if (restore && (result.passed !== true || result.verification === "unverified" || Date.now() - at > PROOF_MAX_MS ||
+    proofsFor(home, pin, Date.now()).some((proof) => sameTool(proof.tool, tool) && proof.at >= at))) return;
+  confirmCloudEnvironment({ home, pin, environmentId: finished.environment?.id, sessionId: finished.sessionId, completed: true, now: at, tool, outcome });
 }
 
 /** Render the fixed immutable runtime plan with no caller-supplied shell commands. */
 export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRuntime, reporterModules, planFile = true,
   modules = [...cloudToolModules([HOST_MODULE], name => readFileSync(new URL(name, import.meta.url), "utf8")).keys()].slice(1) },
-{ lanes, commit, reporter = null, key = reporter?.key ?? digest(JSON.stringify({ commit, lanes })), laneSeconds }) {
+{ lanes, commit, reporter = null, key = reporter?.key ?? digest(JSON.stringify({ commit, lanes })), laneSeconds, install = null }) {
   const capability = (name, kind) => affected.some((entry) => entry.name === name && entry.capabilities.includes(kind));
   const managedWeb = lanes.some(isManagedWebLane);
   const batches = hostLaneBatches(lanes, laneSeconds);
@@ -503,6 +551,7 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRun
       ...(managedWeb && (lane.containerPnpm || isManagedWebLane(lane)) ? { container: true } : {}),
       browser: capability(lane.name, "chromium"), isolateControlPorts: capability(lane.name,"controlNamespace"), apiTest: !(lane.ciRuntime && ciRuntime) && affected.some(({ name, env }) => name === lane.name && env?.kind === "api-test") })),
     ...(batches.length > 1 || batches[0]?.length > 1 || (recoverInterrupted && batches.length) ? { batches, batchKey: key } : {}),
+    ...(install ? { install } : {}),
     ...(reporter ? { reporter: { tool: tool.commit, root: toolingRoot, ...reporter, files: reporterModules ?? reporter.files } } : {}),
   };
   const dir = `/tmp/vibe-validation-host-${key.slice(0, 16)}`;
@@ -708,6 +757,9 @@ export async function executeCloudValidation({ file, digest, originalRequestDige
       await onReport(result, finished);
       delete finished.partialValidation;
       writeAtomic(file, { ...finished, laneKeys, validationReport: result });
+    } else {
+      // The proof can be gone while the result it came from is still answered here.
+      recordRuntimeFromValidation({ lanes, ledger, currentAccount, home, branch: request.branch, restore: true }, result, finished);
     }
     let artifact;
     try { artifact = result.artifact ? artifactReader(request, result.artifact, { requestKey: digest }) : null; }

@@ -398,6 +398,17 @@ export function readOperatorRuling(line, { operator = null } = {}) {
   return { ruling: { date, channel, source, decision, quote, ...(exchange ? { question: exchange.question } : {}) } };
 }
 
+/** The program ruling that records the operator's exact-head visual QA exception for one of `tickets`, or null. */
+export function visualQaException(rulings, tickets, head) {
+  if (!/^[a-f0-9]{40}$/.test(head ?? "")) return null;
+  for (const line of String(rulings ?? "").split(/\r?\n/)) {
+    const { ruling } = readOperatorRuling(line);
+    if (ruling?.decision.endsWith(`visual QA override: ${head}`) &&
+        tickets?.some(ticket => rulingNamesScope(ruling.decision.slice(ruling.quote.length + 2), [ticket], { exact: true }))) return line;
+  }
+  return null;
+}
+
 /** Read a ruling from a live ticket body, including dated legacy records with a named chat source. */
 export function readRecordedTicketRuling(line, { operator } = {}) {
   const parsed = readOperatorRuling(line, { operator });

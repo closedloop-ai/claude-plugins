@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { CLAUDE_ENV_VAR, checkCloudSetup, CloudSetupError, createRefusal, resolveClaudeEnvironment } from './cloud-environment.mjs';
+import { CLAUDE_ENV_VAR, checkCloudSetup, CloudSetupError, createRefusal, resolveClaudeEnvironment, resolveClaudeRoutinePoolSize } from './cloud-environment.mjs';
 import { measureE2eIdentity } from './cloud-e2e-identity.mjs';
 import { confirmCloudEnvironment } from './cloud-validation-environment.mjs';
 import { pollTask, remoteTrigger, startClaude } from './cloud-worker.mjs';
@@ -64,6 +64,31 @@ test('the environment comes from the request, then the variable, then the fleet 
     assert.equal(calls[0].payload.body.job_config.ccr.environment_id, expected);
     assert.equal(started.environment.id, expected, 'the receipt records the environment used');
   }
+});
+
+test("a FLEET_HOME that names a program folder uses its own setting first, then its fleet home's", (t) => {
+  const home = fleetHome(t, REQUEST_ENV);
+  const program = path.join(home, 'programs', 'demo');
+  mkdirSync(program, { recursive: true });
+  const env = { FLEET_HOME: program };
+  assert.equal(resolveClaudeEnvironment({}, { env }).id, REQUEST_ENV);
+  writeFileSync(path.join(program, 'config.env'), `CLOUD_CLAUDE_ENV=${VAR_ENV}\nCLOUD_CLAUDE_ROUTINE_POOL_SIZE=5\n`);
+  assert.equal(resolveClaudeEnvironment({}, { env }).id, VAR_ENV);
+  assert.equal(resolveClaudeRoutinePoolSize({ env }), 5);
+  const advice = checkCloudSetup({}, { remote: fakeRemote().remote, env }).checks.find((row) => row.check === 'lane-tools').detail;
+  assert.ok(advice.includes(` in ${path.join(program, 'config.env')}.`), `the advice names the file that sets it: ${advice}`);
+});
+
+test('a missing environment names each file read and only the fixes the caller accepts', (t) => {
+  const home = fleetHome(t);
+  const program = path.join(home, 'programs', 'demo');
+  mkdirSync(program, { recursive: true });
+  const refusal = (request) => {
+    try { return resolveClaudeEnvironment(request, { env: { FLEET_HOME: program } }); } catch (error) { return error.message; }
+  };
+  assert.ok(refusal({}).endsWith(`Looked in ${path.join(program, 'config.env')} and ${path.join(home, 'config.env')}.`), refusal({}));
+  assert.match(refusal({}), /or "claudeEnvironment" in the request/);
+  assert.doesNotMatch(refusal({ mainSync: { witness: {} } }), /claudeEnvironment/);
 });
 
 test('with no environment configured, or a malformed one, nothing is sent and the named error carries the fix', async (t) => {

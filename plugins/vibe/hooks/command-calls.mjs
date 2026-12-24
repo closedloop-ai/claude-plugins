@@ -135,7 +135,7 @@ export function segmentCalls(input, initialCwd, { environment = process.env, exp
         state.unresolvedTarget = 'conditional or loop cwd';
         continue;
       }
-      const destination = words.length === 2 ? resolveDirectory(words[1], state.variables, base) : null;
+      const destination = words.length === 2 ? resolveDirectory(words[1], state.variables, base, environment.HOME, argumentInfo?.[1]) : null;
       if (!destination) { state.uncertainCwd = true; state.unresolvedTarget = words[1] ?? words[0]; }
       else {
         if (words[0] === "pushd") state.directoryStack.push(state.cwd);
@@ -164,7 +164,7 @@ export function segmentCalls(input, initialCwd, { environment = process.env, exp
       : argumentValue(operand, argumentInfo?.[index], variables, base, true);
     for (const [name, raw] of Object.entries(env)) exported[name] = hasSubstitution || appended.includes(name) ? UNKNOWN_VALUE : valueOfAssignment(raw, assignmentInfo?.[name]) ?? UNKNOWN_VALUE;
     calls.push({ env, words: [executable, ...words.slice(1)], remote, substituted: substitutions.length > 0,
-      exported, value, valueAt, ...commandCwd(state, chdir, chdirPayload, base) });
+      exported, value, valueAt, ...commandCwd(state, chdir, chdirPayload, base, environment.HOME) });
   }
   return calls;
 }
@@ -203,11 +203,11 @@ export function bktPrAt(words = [], action) {
 }
 
 /** The directory one command runs in: its shell's, moved by an env -C or sudo -D prefix. */
-function commandCwd(state, chdir, chdirPayload, base) {
+function commandCwd(state, chdir, chdirPayload, base, home) {
   const shell = { cwd: state.cwd, uncertainCwd: state.uncertainCwd, unresolvedTarget: state.unresolvedTarget };
   if (chdirPayload !== undefined) return { ...shell, uncertainCwd: true, unresolvedTarget: `a shell started in ${chdirPayload}` };
   if (chdir === undefined) return shell;
-  const destination = resolveDirectory(chdir, state.variables, base);
+  const destination = resolveDirectory(chdir, state.variables, base, home);
   if (!destination) return { ...shell, uncertainCwd: true, unresolvedTarget: chdir };
   if (path.isAbsolute(destination)) return { cwd: path.resolve(destination), uncertainCwd: false, unresolvedTarget: null };
   return shell.uncertainCwd ? shell : { ...shell, cwd: path.resolve(state.cwd, destination) };
@@ -410,7 +410,16 @@ function decodeLiteralEscape(value, index) {
 }
 
 
-function resolveDirectory(raw, variables, environment) {
+/** Expand the home folder a shell would put at the start of a cd operand. Quotes stop `~` and single quotes stop `$HOME`, so the quoting must be known. */
+function expandHome(raw, variables, home, info) {
+  const set = Object.hasOwn(variables, "HOME") ? variables.HOME : home;
+  if (typeof raw !== "string" || typeof set !== "string" || !path.isAbsolute(set)) return raw;
+  if (info?.bare.startsWith("~")) return raw.replace(/^~(?=\/|$)/, () => set);
+  return info?.expandable && !info.literalExpansion ? raw.replace(/^(?:\$HOME|\$\{HOME\})(?=\/|$)/, () => set) : raw;
+}
+
+function resolveDirectory(word, variables, environment, home, info) {
+  const raw = expandHome(word, variables, home, info);
   const variable = VARIABLE_WORD.exec(raw ?? "");
   const value = variable ? variableValue(variable[1] ?? variable[2], variables, environment) : raw;
   return typeof value === "string" && value && !/[$`*?]/.test(value) && !value.startsWith("~") ? value : null;

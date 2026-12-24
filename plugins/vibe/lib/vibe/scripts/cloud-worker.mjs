@@ -51,7 +51,7 @@
 import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, partitionPrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
 import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_PERMISSION_DENIED, CODEX_ENV_READ_ONLY, CODEX_ENV_STARTING, codexEnvironmentReadOnly, codexEnvironmentStarting, HOST_BATCH_UNAVAILABLE, logText, permissionDenial } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
-import { keepTriggerStream, redactedLine, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
+import { APPROVAL_REFUSED, keepTriggerStream, redactedLine, refusedForApproval, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, OUTCOMES_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { helperLaunches, nextLaunch, noteLaunch, processHelpers } from "./cloud-helper-launch.mjs";
 import { bindHelperCost, recordHelperCall, withHelperCost } from "./cloud-helper-cost.mjs";
@@ -71,7 +71,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { recordCloudCheck } from "../../fleet-orchestrator/scripts/cloud-slot-routing.mjs";
 import { boundProgramDir } from "../../fleet-orchestrator/scripts/rulings-lookup.mjs";
-import { fleetWriterRegistrations } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
+import { fleetHomeOf, fleetWriterRegistrations, worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.mjs";
 import { recordRun, runIdentity } from "../../fleet-orchestrator/scripts/run-ledger.mjs";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { decideCloudPlacement } from "../../fleet-orchestrator/scripts/cloud-placement.mjs";
@@ -93,7 +93,7 @@ import { sessionGateOverride } from "../../handoff/scripts/gate-override.mjs";
 import { recordCloudBatchProofs } from "../../handoff/scripts/proof-receipts.mjs";
 import { resolveCloudE2ELane } from "./cloud-validation-e2e.mjs";
 import { githubRepository } from "./github-remote.mjs";
-import { codexEnvironment, installInstruction, installScript, PROVENANCE_COMMAND, provenanceProblem, recordCodexEnvironmentPin, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
+import { codexEnvironment, installInstruction, installScript, nestedInstalls, PROVENANCE_COMMAND, provenanceProblem, recordCodexEnvironmentPin, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
 import { completeRunLog, findRun, recoverCollectionReceipt, releaseValidationReservation, visibleRun } from "./cloud-validation-admission.mjs";
 import { LANE_INDEX } from "./cloud-validation-e2e.mjs";
 import { dockerRequestDiagnostic, missingDockerDaemon, isManagedWebLane } from "./cloud-validation-container.mjs";
@@ -376,8 +376,9 @@ function triggerDiagnostic(result, terminal, last) {
   const clean = (value) => redactedLine(value).slice(0, 400);
   const errors = Array.isArray(terminal?.errors) ? terminal.errors.slice(0, 3).map((error) => clean(error?.message ?? error)).filter(Boolean) : [];
   // A failed `claude -p` (an OAuth refresh that failed over ssh) can end with subtype "success" and the cause in `result`.
+  // A helper that called no tool explains itself there too.
   const failed = terminal?.is_error === true || (Number.isInteger(result.status) && result.status !== 0);
-  const cause = failed && typeof terminal?.result === "string" ? clean(terminal.result) : "";
+  const cause = (failed || last === undefined) && typeof terminal?.result === "string" ? clean(terminal.result) : "";
   const subtype = clean(terminal?.subtype);
   const end = [cause && subtype === "success" ? "" : subtype, cause, ...errors].filter(Boolean).join(": ");
   const tool = clean(last?.raw);
@@ -460,6 +461,11 @@ function triggerAnswer(action, sent, result, timeout, singleTurn = false) {
   if (frames && !result.error && rejectedBeforeRun(frames)) {
     throw Object.assign(new Error(`Claude Code refused the RemoteTrigger ${action} input before running it, so nothing reached the routine service (${diagnostic})`), { code: TOOL_NOT_EXECUTED });
   }
+  if (frames && !result.error && ["create", "update", "run"].includes(action) && refusedForApproval(frames)) {
+    const text = redactedLine(redactSecrets(last.raw));
+    throw Object.assign(new Error(`Claude Code refused the RemoteTrigger ${action} for approval: ${text}${/[.!?]$/.test(text) ? "" : "."} Nothing started. The person's Claude settings decide this: show them this message, and read "Approval to launch" in vibe's references/cloud.md`),
+      { code: APPROVAL_REFUSED });
+  }
   const details = diagnostic ? ` (${diagnostic})` : "";
   const processFailed = result.status !== 0 || terminal?.is_error === true || String(terminal?.subtype ?? "").startsWith("error_");
   if (!result.error && !processFailed && terminal?.subtype === "success" && executed.length === 0 && frames.unanswered === 0) {
@@ -520,6 +526,16 @@ function triggerAnswer(action, sent, result, timeout, singleTurn = false) {
   }
   // get_run_log answers with a JSON header line, then the condensed log as text.
   return action === "get_run_log" ? { ...parsed, log: body.split("\n").slice(2).join("\n") } : parsed;
+}
+
+/**
+ * The program an unbound chat's run belongs to: the one FLEET_HOME names, else the one whose board registers this
+ * checkout, else whatever the fleet home itself resolves.
+ */
+export function programSelection(worktree, env = process.env) {
+  if (env.FLEET_HOME && fleetHomeOf(env.FLEET_HOME) !== path.resolve(env.FLEET_HOME)) return env.FLEET_HOME;
+  const registered = worktree ? worktreePrograms(worktree, env, { active: true }) : [];
+  return registered.length === 1 ? registered[0] : env.FLEET_HOME;
 }
 
 /** Use the fleet board's writer identity when a local checkout belongs to a program. */
@@ -1111,7 +1127,7 @@ export async function stopValidation(request, { sessionId, home = os.homedir(), 
   let attempt, env, ledger;
   try {
     validateValidationRequest(request);
-    const members = validationMembers(request);
+    const members = prePrMembers(request) ?? validationMembers(request);
     if (members) {
       const attempts = await Promise.all(members.map(member => stopValidation(member, { sessionId, home, remote, currentAccount })));
       return { status: "readback", attempts };
@@ -1187,10 +1203,9 @@ async function main(argv) {
       if (!surface.ok) policyAdvisory({ code: "CODEX_CLOUD_SURFACE", found: surface.detail, suggest: "use a CLI with codex exec --cloud" });
       return surface;
     }
-    const probe = values.probe ? await probeEnvironmentSetup(request, { validate(raw) {
+    const probe = values.probe ? await probeEnvironmentSetup(request, { validate(raw, options) {
       requireOrganizationPin(raw);
-      throw cloudSetupError(CloudSetupError.ProbeTransportUnavailable,
-        "The signed-in Claude CLI cannot launch a one-shot session for an exact hosted environment. Use the environment selector in Claude Code to verify startup.");
+      return validateCommit(raw, { ...options, accountIdentity: currentClaudeAccountIdentity, requestFile: values.request });
     } }) : null;
     let account;
     try {
@@ -1219,7 +1234,7 @@ async function main(argv) {
     if (collect && raw.batch === undefined) throw new Error("collect needs the saved pre-PR batch request.");
     if (raw.provider === "claude") requireOrganizationPin(raw);
     let program = boundProgramDir();
-    const selectedProgram = values["fleet-dir"] ?? (!program ? process.env.FLEET_HOME : null);
+    const selectedProgram = values["fleet-dir"] ?? (!program ? programSelection(raw.worktree) : null);
     if (selectedProgram) {
       try { program = resolveWorkDir(selectedProgram).dir; }
       catch (error) {
@@ -1240,7 +1255,8 @@ async function main(argv) {
         return batch ? { ...result, batch } : { ...result, passed: false, advisory: "A complete receipt for this batch was not available." };
       };
       if (raw.batch.edition === "prepare" && checked.plan.tests.length === 0) return run(checked.plan);
-      return runPrePrShards(checked.plan, resolveClaudeRoutinePoolSize(), run, { timeoutMs: raw.maxWallMs ?? DEFAULT_WALL_MS, collect });
+      return runPrePrShards(checked.plan, resolveClaudeRoutinePoolSize(), run, { timeoutMs: raw.maxWallMs ?? DEFAULT_WALL_MS, collect,
+        notice: line => process.stderr.write(`CLOUD_BATCH_WINDOW: ${line}.\n`) });
     }
     return validateCommit(raw, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity,
       requestFile: values.request, program, retainStreams: true });
@@ -1321,7 +1337,7 @@ function prePrMember(request, { tests, sourceReaders, reverts, edition, shard })
 
 /** Every request a saved pre-PR batch request submits, or null for a request that is not a whole batch. */
 function prePrMembers(request) {
-  if (request.batch === undefined || request.batch.shard !== undefined) return null;
+  if (request.batch === undefined || request.batch.shard !== undefined || request.streamMarkers) return null;
   const { plan, problem } = inspectPrePrRequest(request, { requirePushed: false });
   if (problem) throw new Error(problem);
   return partitionPrePrPlan(plan).map(part => prePrMember(request, part));
@@ -1573,7 +1589,8 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     throw Object.assign(new Error(`${HOST_BATCH_UNAVAILABLE}: runtimeTool ${host.commit} lacks HOST_BATCH_PROTOCOL = 1. Submit one requested lane per session.`),
       { code: HOST_BATCH_UNAVAILABLE });
   }
-  const portableBrief = portable ? portableHostInstruction(subject, resolved.lanes, request.batch ? null : validationInstallOverride(request) ?? installScript(),
+  const nested = nestedInstalls(resolved.lanes, file => committedFile(request.worktree, request.commit, file));
+  const portableBrief = portable ? portableHostInstruction(subject, resolved.lanes, request.batch ? null : validationInstallOverride(request) ?? installScript(nested),
     legacyArtifact ? artifact.path : undefined, { key: requestKey, laneSeconds, host }) : null;
   const finish = legacyArtifact
     ? [
@@ -1597,8 +1614,9 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     request.provider === "codex"
       ? `Require git rev-parse HEAD^{tree} to print ${request.tree} before starting any lane. Return the reporter's complete outcome and diagnostic lines verbatim in your final answer, without code fences or a summary. If setup or the environment refuses, return its exact error instead.`
       : `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
-    ...(managedHost || compact || portable || resolved.lanes.some(lane => lane.desktopMutation) ? [] : [installInstruction(request)]),
-    desktop ? null : (mainSync ? cloudMainSyncInstruction(mainSync) : null) ?? compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact || !attachedReporter ? null : hostReporter(subject, resolved.lanes, requestKey), key: requestKey, laneSeconds })
+    ...(managedHost || compact || portable || resolved.lanes.some(lane => lane.desktopMutation) ? [] : [installInstruction(request, nested)]),
+    desktop ? null : (mainSync ? cloudMainSyncInstruction(mainSync) : null) ?? compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact || !attachedReporter ? null : hostReporter(subject, resolved.lanes, requestKey), key: requestKey, laneSeconds,
+        install: request.laneSource || validationInstallOverride(request) ? null : nested.join(" && ") })
       : "Run each lane once, in order, from the repository root, and record its exit code. A failing lane does not stop the others:\n" + resolved.lanes.map((lane) => `- ${lane.name}: ${lane.cloudFrozen ?? lane.cloudE2E ?? lane.command}`).join("\n")),
     ...(resolved.lanes.some((lane) => lane.capabilityProbe || lane.cloudFrozen) ? [
       "For the capability probe, redirect full stdout and stderr to private session files and preserve the exit code. Read the CLOUD_CAPABILITY_STATUS, CLOUD_CAPABILITY_FAILURES and CLOUD_HOST_RUNTIME lines from that file into stdoutTail as separate lines, including on success. Preserve exact redacted errors on failure. For frozen-render lanes include complete output in stdoutTail and stderrTail. Keep the named evidence in the private session files.",
@@ -1618,7 +1636,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     desktop ? null : LANE_DISCIPLINE,
     ...finish,
     "Do not open a pull request or trigger a review.",
-    legacyArtifact ? validationReportInstruction(artifact) : outcomeInstruction(subject, resolved.lanes, requestKey, attachedReporter,
+    legacyArtifact ? validationReportInstruction(artifact, resolved.lanes.length) : outcomeInstruction(subject, resolved.lanes, requestKey, attachedReporter,
       compact, portable || Boolean(managedHost && !attachedReporter), reporterCommit, desktop),
   ].filter(Boolean).join("\n\n") + "\n";
 }
@@ -1969,6 +1987,14 @@ function unpublishedResult(error, log) {
   return error;
 }
 
+/** A refused report never hides the run it came from or what the cloud itself said went wrong. */
+function refusedReport(error, log, sessionId) {
+  const cause = cloudFailureDetail(log);
+  if (cause && !error.message.includes(cause)) error.message += ` Cloud session failure: ${cause}`;
+  if (sessionId && !error.message.includes(sessionId)) error.message += ` Session ${sessionId}.`;
+  return error;
+}
+
 /**
  * A request whose resolved lanes, setup lanes validate adds included, overflow the run log's record gets a fresh
  * outcomes artifact named from its commit and request digest, so the same request resumes the same branch. One
@@ -2170,7 +2196,7 @@ export function followupValidation(request, sessionId, message, { home = os.home
   const pin = state.environmentPin;
   const accountProblem = checkOrganizationPin(env, pin, pin?.organizationUuid ? currentAccount({ home }) : null);
   if (accountProblem) throw accountProblem;
-  const candidates = validationMembers(request) ?? [request];
+  const candidates = prePrMembers(request) ?? validationMembers(request) ?? [request];
   const match = candidates.map(member => validationAttempt(member, validationLanes(withRepository(member)).lanes, state, env, undefined, sessionId))
     .find(attempt => attempt.receipt?.sessionId === sessionId);
   const { key, receipt } = match ?? {};
@@ -2550,7 +2576,7 @@ async function validateCodexCommit(request, options = {}) {
       const settled = await settleRefusedLanes(request, cloudHostArgvAdvisories(lanes, { commas: !refusesCommas }), options, launchNotice);
       if (settled) return settled;
     }
-    if (!receipt || retryableStartup) {
+    if (!receipt || retryableStartup || (rerun && codexReadOnly(receipt))) {
       receipt = await launchCodexValidation(subject, digest, { launchCodex, save, sleep, now, launchNotice });
     }
     const readOnly = codexReadOnly(receipt);
@@ -2723,7 +2749,7 @@ async function validateCommitResult(request, options) {
     const began = now();
     report(`The capability proof for tooling commit ${tool.commit} expired. Renewing it once before this validation.`);
     try {
-      await renewToolProof({ lock: toolProofLock(home, ledger().environmentPin), tool, environmentId: env.id, model: request.model, now, signal, expired,
+      await renewToolProof({ lock: toolProofLock(home, ledger().environmentPin, tool), tool, environmentId: env.id, model: request.model, now, signal, expired,
         deadline: Math.min(began + budget, launchDeadline ?? Infinity, requestDeadline), checkout: () => proofCheckout(tool),
         validate: async (probe, deadline) => {
           const result = await validateProbe(probe, { ...options, deadline, launchDeadline: deadline,
@@ -2741,7 +2767,7 @@ async function validateCommitResult(request, options) {
     const settled = saved ? null : await settleRefusedLanes(request, preflightArgv(host, revisions.portableHost), options, report);
     if (settled) return settled;
     approvedRefusals = savedRefusals(request)?.lanes ?? [];
-    if (runner?.batch === false && lanes.length > 1) {
+    if (runner?.batch === false && lanes.filter(lane => !lane.prerequisite).length > 1) {
       report(`${HOST_BATCH_UNAVAILABLE}: runtimeTool ${host?.tool.commit ?? runner.commit} lacks HOST_BATCH_PROTOCOL = 1. Running one requested lane per session.`);
       return runSplit();
     }
@@ -2898,7 +2924,7 @@ async function validateCommitResult(request, options) {
         if (absent && settledValidationTranscript(text)) {
           error.message += ` The provider ended without a verified final publication. ${finished.laneProgress?.length ?? 0} lane checkpoint(s) are recorded in the validation receipt.`;
         }
-        throw error;
+        throw absent ? error : refusedReport(error, text, finished.sessionId);
       }
     },
     onReport: (result, finished) => {
@@ -2934,9 +2960,10 @@ if (isEntryPoint(import.meta.url)) {
     for (const line of firstFailureLines(result)) process.stderr.write(`${line}\n`);
     for (const { name, testFailures } of result?.lanes ?? []) {
       if (!testFailures) continue;
-      const { failed, total, partial, truncated, failures } = testFailures;
+      const { failed, total, partial, truncated, failures, files } = testFailures;
       const notes = [partial && "partial output", truncated && `truncated, ${failures.length} names shown`].filter(Boolean);
       process.stderr.write(`TEST-FAILURES ${name}: ${failed ?? "unknown"} failed, ${total ?? "unknown"} total${notes.length ? ` (${notes.join("; ")})` : ""}\n`);
+      if (files) process.stderr.write(`STOPPED-LANE ${name}: finished ${files.finished.map(({ file, passed, failed }) => `${file} (${passed} passed, ${failed} failed)`).join(", ") || "no file"}; running ${files.running.join(", ") || "no reported file"}\n`);
     }
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (result?.confirmRequired || (RESULT_ACTIONS.has(process.argv[2]) && result?.passed !== true)) process.exitCode = 1;

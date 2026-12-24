@@ -15,10 +15,10 @@ import { BENCHMARK_TASK } from "./contract.ts";
 import { cleanupRecordedProof, GithubProofPr, PROOF_LIFECYCLE_FILE, PROOF_REMOTE } from "./github-pr.ts";
 import type { PrCommands } from "./github-pr.ts";
 import { snapshotMainPlugins } from "./plugin-snapshot.ts";
-import { runOwnedProcess } from "./owned-process.ts";
+import { runOwnedProcess, terminateProcessGroup } from "./owned-process.ts";
 import { sourceMain } from "./phase2-driver.ts";
 import { checkVibeVersion } from "./session-preflight.ts";
-import { processGone } from "../../../plugins/vibe/skills/vibe/scripts/process-gone-test-support.mjs";
+import { processGone, unreapedGroup } from "../../../plugins/vibe/skills/vibe/scripts/process-gone-test-support.mjs";
 import type { PreparedFixture } from "./fixture.ts";
 import type { BenchmarkShape, ClaudeRunIdentity } from "./result-schema.ts";
 
@@ -179,6 +179,11 @@ test("batch deadline kills the owned child process group", async () => {
     const grandchild = Number(readFileSync(pidFile, "utf8"));
     assert.ok(await processGone(grandchild));
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("ISS-16221 AC-8 stopping a group whose members have exited but are not reaped is not a cleanup failure", async () => {
+  const zombie = await unreapedGroup();
+  try { await terminateProcessGroup(zombie.pid); } finally { zombie.release(); }
 });
 
 test("an already-aborted owner never spawns a child", async () => {
