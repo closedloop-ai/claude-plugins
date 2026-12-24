@@ -17,7 +17,7 @@ import { observeSkillStart } from "./skill-start.mjs";
 import { gitPushTargets, runsE2eScript, shellSafetyGuard } from "./shell-safety-guard.mjs";
 import { conversationSkill } from "./hook-session-scope.mjs";
 import { commandSegments } from "./command-segments.mjs";
-import { commandCalls } from "./command-calls.mjs";
+import { commandCalls, ghPrAt } from "./command-calls.mjs";
 import { advisePushExpectations } from "../lib/handoff/scripts/test-expectation-evidence.mjs";
 import path from "node:path";
 import { isEntryPoint } from "../shared/plugin-roots.mjs";
@@ -41,13 +41,18 @@ export const PRE_TOOL_USE_ROUTES = Object.freeze({
   Skill: Object.freeze([{ name: "skill-start", run: observeSkillStart }]),
 });
 
-/** Raw Git push paths receive the same read-only expectation report as the owned publisher. */
+/** Raw Git push and `gh pr create` paths receive the same read-only expectation report as the owned publisher. */
 export function pushExpectationAdvice(event, advise = advisePushExpectations) {
   const command = event?.tool_input?.command;
-  if (typeof command !== "string" || !/\b(?:git|push)\b/.test(command)) return null;
+  if (typeof command !== "string" || !/\b(?:git|push|create)\b/.test(command)) return null;
   const messages = [];
   for (const { cwd, words, remote, valueAt } of commandCalls(command, eventCwd(event), { trackArguments: true })) {
     if (remote || !cwd || !words) continue;
+    if (ghPrAt(words, "create") >= 0) {
+      try { messages.push(...advise(cwd, { head: "HEAD" })); }
+      catch { messages.push("Test-expectation advice unavailable for this pull request"); }
+      continue;
+    }
     const targets = gitPushTargets(words.map((word, index) => valueAt(index) ?? word));
     if (!targets) continue;
     const worktree = targets.directories.reduce((root, directory) => path.resolve(root, directory), cwd);

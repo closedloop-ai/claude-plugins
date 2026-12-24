@@ -151,6 +151,18 @@ test("a directory the guard cannot prove is refused with a request for -R, and g
   assert.equal(problem('cd "$WT" && gh pr merge https://github.com/acme/plugins/pull/413'), null, "a URL names its repository");
 });
 
+test("ISS-16244 a leading ~ or $HOME in cd resolves to the home folder the shell uses", (t) => {
+  const { app, plugins, gh, views } = twoCheckouts(t);
+  const home = path.dirname(plugins);
+  const problem = (command, environment = { HOME: home }) => mergeProblem(command, gh, { cwd: app, environment });
+  for (const command of ["cd ~/claude-plugins && gh pr merge 413", "cd $HOME/claude-plugins && gh pr merge 413",
+    'cd "${HOME}/claude-plugins" && gh pr merge 413', `HOME=${home}; cd ~/claude-plugins && gh pr merge 413`]) {
+    assert.equal(problem(command), null, command);
+  }
+  assert.deepEqual([...new Set(views)], ["acme/plugins#413"], "only the named checkout's repository was asked");
+  assert.match(problem("cd ~other/claude-plugins && gh pr merge 413") ?? "", /cannot tell which repository/, "another account's home is not known");
+});
+
 test("parsed merge uses the actual PR target and inline author option", (t) => {
   const { app, gh, views } = twoCheckouts(t);
   const problem = (command) => mergeProblem(command, gh, { cwd: app, environment: {} });
@@ -408,6 +420,35 @@ test("AC-10 W-15: the merge guard reads findings only with the merge worktree's 
   writeFileSync(findings, JSON.stringify({ ...record, findings: [{ id: "F9", summary: "edited", touchedSurface: false }] }));
   assert.match(problem() ?? "", /visual QA findings \S+findings\.json changed after the visual-qa-critic accepted them: have the visual-qa-critic review these findings at this head/,
     "findings changed after acceptance are refused");
+});
+
+test("ISS-16244 the merge guard honors a quoted operator visual QA exception for the exact head and ticket", (t) => {
+  const { worktree, binding } = uiBinding(t);
+  const head = "c".repeat(40);
+  const home = path.join(worktree, "fleet");
+  const program = path.join(home, "programs", "ui");
+  mkdirSync(program, { recursive: true });
+  const board = (writer) => writeFileSync(path.join(program, "board.json"),
+    JSON.stringify({ writers: { ui: { tickets: ["ISS-7"], branch: "vibe/ui", repo: "acme/app", ...writer } } }));
+  const gh = (args) => {
+    if (args[0] === "api") return "operator\n";
+    if (args.includes("files,changedFiles,headRefOid,body")) return JSON.stringify({ files: [{ path: "apps/app/header.tsx" }], changedFiles: 1, headRefOid: head, body: "" });
+    return JSON.stringify({ author: { login: "operator" }, headRefName: "vibe/ui" });
+  };
+  const problem = (ruling, prefix = "") => {
+    writeFileSync(path.join(program, "rulings.md"), `${ruling}\n`);
+    return mergeProblem(`${prefix}gh pr merge 7 -R acme/app --squash`, gh, { cwd: worktree, environment: { HOME: worktree, FLEET_HOME: home }, binding });
+  };
+  const ruling = `- Ruling 2026-12-10 (operator message): "Merge it, disclose the missing capture." ISS-7 visual QA override: ${head}`;
+  board({});
+  assert.equal(problem(ruling), null, "the recorded exception lets the merge through without findings");
+  assert.equal(problem(ruling, "VISUAL_QA_FINDINGS=missing.json "), null, "and with findings the guard would refuse");
+  for (const [reason, line] of [["another head", ruling.replace(head, "d".repeat(40))], ["another ticket", ruling.replace("ISS-7", "ISS-70")],
+    ["an unquoted line", ruling.replaceAll('"', "")], ["an orchestrator's line", ruling.replace("operator message", "orchestrator message")]]) {
+    assert.match(problem(line) ?? "", /visual QA is required/, reason);
+  }
+  board({ repo: "acme/other" });
+  assert.match(problem(ruling) ?? "", /visual QA is required/, "a writer of another repository");
 });
 
 test("the hook reads the session's binding and refuses a UI pull request without findings through the PreToolUse contract", (t) => {

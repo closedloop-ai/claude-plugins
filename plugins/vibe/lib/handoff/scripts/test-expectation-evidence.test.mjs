@@ -202,6 +202,9 @@ test("only cited human behavior claims and the existing nonbinding push report p
   const redirected = pushExpectationAdvice({ cwd: "/repo", tool_input: { command: "git push origin HEAD:refs/heads/writer" } },
     (_worktree, ref) => [JSON.stringify(ref)]);
   assert.deepEqual(redirected, { context: '{"head":"HEAD","branch":"writer"}' });
+  const opened = pushExpectationAdvice({ cwd: "/repo", tool_input: { command: "cd /repo/child && gh pr create --base main --title T --body-file b.md" } },
+    (worktree, ref) => [`${worktree} ${JSON.stringify(ref)}`]);
+  assert.deepEqual(opened, { context: '/repo/child {"head":"HEAD"}' }, "ISS-16244 opening a pull request directly gets the same report");
 });
 
 test("the stop-hook provenance check records an advisory even when no question is pending", () => {
@@ -286,6 +289,7 @@ test("merge expectation failures distinguish missing commits from provider repai
   put(file, 'expect(result).toBe("ready");\n');
   const head = commit("Change the assertion");
   assert.match(mergeExpectationProblem(dir, { baseRefOid: "0".repeat(40), headRefOid: head }), /Fetch base .* and head/);
+  assert.ok(mergeExpectationProblem(dir, { baseRefOid: "0".repeat(40), headRefOid: head }).includes(` in ${dir} and retry, or run from a checkout of the pull request's repository`), "ISS-16244 the refusal names the checkout it read");
   assert.throws(() => mergeExpectationProblem(dir, { baseRefOid: base, headRefOid: head }, {
     remoteGit: (...args) => {
       if (args[0] === "log") throw new ProviderBroken("the plugin version check ran without connection states", "example");

@@ -16,7 +16,7 @@ const run = (args) => spawnSync(process.execPath, [path.join(HERE, 'helpers.mjs'
 const ledger = (dir) => JSON.parse(readFileSync(path.join(dir, 'helpers.json'), 'utf8'));
 
 /** A registered review helper in a fresh program, with its brief, worktree, definition and capabilities. */
-function registered(t, { name = 'reviewer', kind = 'reviewer', role = kind, runtime = 'claude', workerId = 'native-reviewer-1', research = false } = {}) {
+function registered(t, { name = 'reviewer', kind = 'reviewer', role = kind, runtime = 'claude', workerId = 'native-reviewer-1', research = false, change = null } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'fleet-receipts-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const load = loadedSkillEvidence('test', 'claude', vibeRoot(), 'fleet-orchestrator', LoadBasis.HookObserved);
@@ -27,6 +27,14 @@ function registered(t, { name = 'reviewer', kind = 'reviewer', role = kind, runt
   writeFileSync(path.join(worktree, 'app.txt'), 'source\n');
   execFileSync('git', ['-C', worktree, 'add', '.']);
   execFileSync('git', ['-C', worktree, '-c', 'user.email=fixture.invalid', '-c', 'user.name=Test', 'commit', '-qm', 'base']);
+  if (change) {
+    const git = (...args) => execFileSync('git', ['-C', worktree, '-c', 'user.email=fixture.invalid', '-c', 'user.name=Test', ...args]);
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    mkdirSync(path.dirname(path.join(worktree, change)), { recursive: true });
+    writeFileSync(path.join(worktree, change), 'export {};\n');
+    git('add', '.');
+    git('commit', '-qm', 'change');
+  }
   const file = (base, text) => { const target = path.join(dir, base); writeFileSync(target, text); return target; };
   const started = run([dir, 'start', name, '--kind', kind, '--runtime', runtime, '--brief', file('brief.md', reviewBrief(dir, 'Review the current diff.')), '--worktree', worktree,
     ...(research ? ['--research'] : []), '--worker-id', workerId, '--role', role, '--agent-definition', file('definition.md', `---\nname: ${role}\n---\n`), '--capabilities', file('capabilities.json', '[]\n')]);
@@ -87,6 +95,23 @@ test('a Claude visual critic can finalize and accept its exact findings from a c
   const accepted = run([h.dir, 'accepted', h.name, '--report', finalized.out]);
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.match(ledger(h.dir)[h.name].report.path, /\/final\.json$/);
+});
+
+test('ISS-16244 finalizing a visual critic warns about each capture the merge guard would refuse', (t) => {
+  const h = registered(t, { kind: 'critic', role: 'visual-qa-critic', runtime: 'claude', workerId: 'critic-session', change: 'apps/app/header.tsx' });
+  writeFileSync(path.join(h.dir, 'source', '.git', 'vibe-session.json'), JSON.stringify({ branch: 'review',
+    provider: { state: 'bound', name: 'vibe-closedloop-provider', capabilities: ['recipes'], root: path.resolve(HERE, '../../../../vibe-closedloop-provider') } }));
+  const finish = (record, out) => {
+    const findings = h.file('findings.json', JSON.stringify(record));
+    const event = h.file('completed.json', JSON.stringify({ type: 'result', subtype: 'success', is_error: false, permission_denials: [],
+      result: findings, session_id: 'critic-session', uuid: out }));
+    return h.final(findings + '\n', { sessionId: 'critic-session', turnId: out, event, out }).result;
+  };
+  const uncaptured = finish({ head: h.helper.source.head, findings: [] }, 'uncaptured.json');
+  assert.equal(uncaptured.status, 0, 'a gap never stops the critic: ' + uncaptured.stderr);
+  assert.match(uncaptured.stderr, /Warning: visual-qa-critic: visual QA needs captured rounds[\s\S]*capture it before accepting this report/);
+  const read = JSON.parse(readFileSync(path.join(h.dir, 'uncaptured.json'), 'utf8'));
+  assert.match(read.reviewWarnings.join(), /needs captured rounds/, 'the report keeps the warning');
 });
 
 test('AC-88 R27 a Codex helper finalizes only with a completed turn from its own registered thread', (t) => {

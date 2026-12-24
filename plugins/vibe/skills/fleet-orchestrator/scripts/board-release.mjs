@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
-import { readOperatorRuling, rulingNamesScope } from "../../handoff/scripts/rulings-check.mjs";
+import { visualQaException } from "../../handoff/scripts/rulings-check.mjs";
 import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.mjs";
 
 const { fleetCriticFindings, remoteCriticFindings } = await vibeCore("lib/vibe/scripts/visual-critic-evidence.mjs");
@@ -52,16 +52,6 @@ export function branchComparisonBase(git, trusted, head) {
   } catch { return trusted; }
 }
 
-/** Read an exact-head visual exception from the program's operator rulings. */
-function readyVisualOverride(rulings, row, head) {
-  if (!/^[a-f0-9]{40}$/.test(head ?? "")) return null;
-  for (const line of rulings.split(/\r?\n/)) {
-    const ruling = readOperatorRuling(line).ruling;
-    if (ruling?.decision.endsWith(`visual QA override: ${head}`) &&
-        row.tickets?.some(ticket => rulingNamesScope(ruling.decision.slice(ruling.quote.length + 2), [ticket], { exact: true }))) return line;
-  }
-  return null;
-}
 /**
  * The visual QA verdict for a writer's ready head ({ head, required, reason, findings }), or a thrown refusal
  * naming the visual QA step. The diff is the ready head against the row's trusted base in its local worktree. A
@@ -85,7 +75,7 @@ export function readyVisualQa(row, ready, findings, helpers = {}, { readRemote, 
   }
   verdict ??= { required: true, reason: "no local tree to diff, so the ready head is treated as user-visible", paths: [] };
   if (!verdict.required) return { head: ready, required: false, reason: verdict.reason, findings: null };
-  const override = !findings && readyVisualOverride(rulings, row, ready);
+  const override = !findings && visualQaException(rulings, row.tickets, ready);
   if (override) return { head: ready, required: true, reason: verdict.reason, findings: null, override };
   const coverage = local ? { paths: verdict.paths.length ? verdict.paths : null, base, criteriaOnly: true, gateWitness: gatePath(row.worktree), gateBranch: git("branch", "--show-current") }
     : { paths: [], remoteHeadOnly: true };

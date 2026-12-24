@@ -69,6 +69,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { captureOwnedDockerResources, defaultLockDir, readHolder, removeOwnedDockerResources, sameWorktreeEntry } from "../../vibe/scripts/e2e-lock.mjs";
 import { readProcessIdentity } from "../../../shared/process-identity.mjs";
+import { criticCaptureGaps } from "../../vibe/scripts/required-visual-qa.mjs";
 import { criticFindings, managedFindingsRecord, recordAcceptedCritic } from "../../vibe/scripts/visual-critic-evidence.mjs";
 import { EVENT_PREFIX } from "../../../skills/cl-sweep/scripts/native-app-server-orchestrator.mjs";
 import { reclaimStaleLock } from "./chat-binding.mjs";
@@ -155,6 +156,14 @@ function managedCriticFindings(helper, lines, input, warn = () => {}) {
   }
   for (const warning of result.reviewWarnings ?? []) warn(`${helper.role}: ${warning}`);
   return input.fingerprint;
+}
+
+/** Capture gaps that readiness and the merge guard would refuse, while the critic can still capture them. Never blocks. */
+function captureWarnings(helper, findings, head) {
+  try {
+    return criticCaptureGaps(findings.path, helper.worktree, head, (...args) => git(helper.worktree, args))
+      .map(gap => `${helper.role}: ${gap}; capture it before accepting this report, or the merge guard will refuse it`);
+  } catch (error) { return [`${helper.role}: the captures could not be checked (${error.message.split("\n")[0]})`]; }
 }
 
 /** Relative briefs belong to the orchestration directory and may link to a shared brief. */
@@ -593,6 +602,7 @@ function prepareTransition(action, entry, values, orchDir, readAcceptance) {
       const current = readSource(entry.worktree);
       const codeReview = codeReviewHelper(entry);
       if (!codeReview && !sameSource(entry.source ?? {}, current)) throw new Error("helper source changed since start");
+      if (findings) reviewWarnings.push(...captureWarnings(entry, findings, current.head));
       result = { helper: entry.name, token: entry.finalToken, status: "FINAL", workerId: entry.workerId, source: codeReview ? entry.source : current,
         completion, ...(findings ? { findings } : {}), ...(reviewWarnings.length ? { reviewWarnings } : {}),
         ...(event ? { completionEvidence: event.fingerprint } : {}), deliverable: deliverable.fingerprint };
