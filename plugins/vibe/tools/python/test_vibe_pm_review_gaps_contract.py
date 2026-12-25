@@ -1,3 +1,6 @@
+# @vibe-test-reads plugins/vibe/agents/*.md
+# @vibe-test-reads plugins/vibe/skills/handoff/references/handoff-pr.md
+# @vibe-test-reads plugins/vibe/skills/handoff/references/handoff-ui.md
 """Contract checks for the 2026-10-16 operator ruling on a product manager's vibe pull request.
 
 A product manager built a static Desktop sign-in return page with vibe and took

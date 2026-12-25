@@ -1,3 +1,5 @@
+// @vibe-test-reads plugins/vibe/
+// @vibe-test-reads plugins/vibe-core/
 // The version-skew rows that are about where code lives rather than what a hook prints: rows 11 to 14 of the
 // slimming plan and the Codex approval-pending row. A new vibe loads nothing from vibe-core; a vibe from before the
 // slim core, loading its old modules from a slim vibe-core, reaches a stub that says how to fix it and exits 1 (the

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { z } from "zod";
 import type { OriginProof, PackageOwner } from "./main-sync-contracts.js";
@@ -90,6 +91,60 @@ function expectedPaths({ paths }: ExpectedInputs) {
     const parsed = pathsSchema.parse(JSON.parse(gunzipSync(Buffer.from(paths, "base64"), { maxOutputLength: MAX_PATHS_BYTES }).toString("utf8")));
     return new Map(Object.entries(parsed).map(([id, files]) => [id, new Map(files)]));
   } catch { return; }
+}
+
+// A cloud run's log keeps about 1,500 characters of a failed command: room for two bytes per file, not for its names.
+const MARK_BYTES = 2;
+const MAX_MARKED_FILES = 320;
+const MARKED_FILES = "EXACT-TREE-FILES";
+
+function shortMark({ path, sha256 }: OriginFile) {
+  return createHash("sha256").update(`${path}\0${sha256}`).digest().subarray(0, MARK_BYTES).toString("hex");
+}
+
+/** One line marking every file of each producer whose outputs differ, for a request that carries no names. */
+export function markedFiles(expected: ExpectedInputs, actual: readonly MeasuredProducer[]) {
+  if (expectedPaths(expected)) return;
+  let room = MAX_MARKED_FILES;
+  const rows = actual.flatMap(producer => {
+    const before = expected.producers.find(({ id }) => id === producer.id);
+    if (!before || before.sha256 === summary(producer).sha256 || producer.files.length > room) return [];
+    room -= producer.files.length;
+    return [`${producer.id}:${producer.files.length}:${Buffer.from(producer.files.map(shortMark).join(""), "hex").toString("base64url")}`];
+  });
+  return rows.length ? `${MARKED_FILES} ${rows.join(" ")}` : undefined;
+}
+
+/** `log` with the captured files that a cloud refusal could only count named beside the count. A cut line names nothing. */
+export function nameMarkedFiles(log: string, proof: CapturedInputs) {
+  const captured = new Map(capturedProducers(proof).map(({ id, files }) => [id, files]));
+  let text = log;
+  for (const [, rows = ""] of log.matchAll(new RegExp(`\\b${MARKED_FILES} ([^\\r\\n]+)`, "g"))) {
+    for (const row of rows.split(" ")) {
+      const [id = "", count, encoded = ""] = row.split(":");
+      const files = captured.get(id);
+      const marks = Buffer.from(encoded, "base64url").toString("hex").match(new RegExp(`.{${MARK_BYTES * 2}}`, "g")) ?? [];
+      if (!files || String(marks.length) !== count) continue;
+      const names = differingNames(files, marks);
+      const at = `producer ${id} (`;
+      text = text.split("\n").map(line => {
+        const start = line.indexOf(at);
+        return start === -1 ? line : line.slice(0, start) + line.slice(start)
+          .replace(/outputs differ, \d+ files here and \d+ expected(?!:)/, counts => `${counts}: ${names}`);
+      }).join("\n");
+    }
+  }
+  return text;
+}
+
+function differingNames(files: readonly OriginFile[], marks: readonly string[]) {
+  const known = new Set(files.map(shortMark));
+  const present = new Set(marks);
+  const absent = files.filter(file => !present.has(shortMark(file))).map(file => file.path);
+  const unknown = marks.filter(mark => !known.has(mark)).length;
+  return [...named(unknown ? "changed or missing" : "missing", absent),
+    ...(unknown ? [`${unknown} of the files here ${unknown === 1 ? "matches" : "match"} no captured file`] : [])].join("; ")
+    || "the names could not be told apart";
 }
 
 function fileMarks(files: readonly OriginFile[]) {

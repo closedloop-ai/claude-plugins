@@ -1,3 +1,4 @@
+# @vibe-test-reads plugins/vibe*/**/*.md
 """Contract checks for the engineer PR takeover skill in both harnesses."""
 
 from __future__ import annotations

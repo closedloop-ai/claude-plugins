@@ -62,11 +62,14 @@ export function successfulRemoteWriter(f, exitStatus = 0) {
   return join(f.root, 'future-worktree');
 }
 
-/** Install a fake remote Codex CLI for fleet shell tests without using the developer's CLI. */
+/** Install fake remote Codex and Claude CLIs for fleet shell tests without using the developer's. Claude lists no plugin unless FAKE_REMOTE_CLAUDE_ROOT names one. */
 export function writeRemoteCodexStub(bin, pluginRoot) {
   const target = join(bin, 'codex');
   writeFileSync(target, `#!${process.execPath}\nconst root=process.env.FAKE_REMOTE_PLUGIN_ROOT||${JSON.stringify(pluginRoot)}; console.log(JSON.stringify({installed:[{name:${JSON.stringify(OWN_PLUGIN)},installed:true,enabled:true,source:{path:root}}]}));\n`);
   chmodSync(target, 0o755);
+  const claude = join(bin, 'claude');
+  writeFileSync(claude, `#!${process.execPath}\nconst root=process.env.FAKE_REMOTE_CLAUDE_ROOT; console.log(JSON.stringify(root?[{id:${JSON.stringify(`${OWN_PLUGIN}@fixture`)},enabled:true,installPath:root}]:[]));\n`);
+  chmodSync(claude, 0o755);
 }
 
 /**

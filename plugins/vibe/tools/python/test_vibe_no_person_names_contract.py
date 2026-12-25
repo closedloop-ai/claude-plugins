@@ -1,3 +1,7 @@
+# @vibe-test-reads plugins/vibe-closedloop-provider/.claude-plugin/plugin.json
+# @vibe-test-reads plugins/vibe-closedloop-provider/.codex-plugin/plugin.json
+# @vibe-test-reads plugins/vibe/.claude-plugin/plugin.json
+# @vibe-test-reads plugins/vibe/.codex-plugin/plugin.json
 """Contract check for the 2026-10-14 operator ruling that plugin text never names people.
 
 Skills, agents, references, scripts, tests and comments state the rule itself;

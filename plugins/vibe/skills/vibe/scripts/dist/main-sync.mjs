@@ -16804,7 +16804,7 @@ function isDesktopE2eLimitation(root, item) {
 
 // src/main-sync-checks.ts
 import { spawnSync as spawnSync8 } from "node:child_process";
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 import { existsSync as existsSync12, lstatSync as lstatSync10, readFileSync as readFileSync20, readlinkSync, writeFileSync as writeFileSync9 } from "node:fs";
 import { join as join23 } from "node:path";
 
@@ -17977,6 +17977,7 @@ function verifyProducerInputPaths(root, producers) {
 }
 
 // src/main-sync-input-differences.ts
+import { createHash as createHash7 } from "node:crypto";
 import { gunzipSync as gunzipSync2, gzipSync as gzipSync2 } from "node:zlib";
 var MAX_PATHS_BASE64 = 24 * 1024;
 var MAX_PATHS_BYTES = 4 * 1024 * 1024;
@@ -18051,6 +18052,52 @@ function expectedPaths({ paths }) {
     return;
   }
 }
+var MARK_BYTES = 2;
+var MAX_MARKED_FILES = 320;
+var MARKED_FILES = "EXACT-TREE-FILES";
+function shortMark({ path: path5, sha256: sha2562 }) {
+  return createHash7("sha256").update(`${path5}\0${sha2562}`).digest().subarray(0, MARK_BYTES).toString("hex");
+}
+function markedFiles(expected, actual) {
+  if (expectedPaths(expected)) return;
+  let room = MAX_MARKED_FILES;
+  const rows = actual.flatMap((producer) => {
+    const before = expected.producers.find(({ id }) => id === producer.id);
+    if (!before || before.sha256 === summary2(producer).sha256 || producer.files.length > room) return [];
+    room -= producer.files.length;
+    return [`${producer.id}:${producer.files.length}:${Buffer.from(producer.files.map(shortMark).join(""), "hex").toString("base64url")}`];
+  });
+  return rows.length ? `${MARKED_FILES} ${rows.join(" ")}` : void 0;
+}
+function nameMarkedFiles(log, proof) {
+  const captured = new Map(capturedProducers(proof).map(({ id, files }) => [id, files]));
+  let text = log;
+  for (const [, rows = ""] of log.matchAll(new RegExp(`\\b${MARKED_FILES} ([^\\r\\n]+)`, "g"))) {
+    for (const row of rows.split(" ")) {
+      const [id = "", count, encoded = ""] = row.split(":");
+      const files = captured.get(id);
+      const marks = Buffer.from(encoded, "base64url").toString("hex").match(new RegExp(`.{${MARK_BYTES * 2}}`, "g")) ?? [];
+      if (!files || String(marks.length) !== count) continue;
+      const names = differingNames(files, marks);
+      const at = `producer ${id} (`;
+      text = text.split("\n").map((line) => {
+        const start = line.indexOf(at);
+        return start === -1 ? line : line.slice(0, start) + line.slice(start).replace(/outputs differ, \d+ files here and \d+ expected(?!:)/, (counts) => `${counts}: ${names}`);
+      }).join("\n");
+    }
+  }
+  return text;
+}
+function differingNames(files, marks) {
+  const known = new Set(files.map(shortMark));
+  const present = new Set(marks);
+  const absent = files.filter((file) => !present.has(shortMark(file))).map((file) => file.path);
+  const unknown = marks.filter((mark) => !known.has(mark)).length;
+  return [
+    ...named(unknown ? "changed or missing" : "missing", absent),
+    ...unknown ? [`${unknown} of the files here ${unknown === 1 ? "matches" : "match"} no captured file`] : []
+  ].join("; ") || "the names could not be told apart";
+}
 function fileMarks(files) {
   return new Map(files.map((file) => [file.path, file.sha256.slice(0, 8)]));
 }
@@ -18065,7 +18112,7 @@ function sentence(kind, producer, details) {
 
 // src/main-sync-budget.ts
 import { spawnSync as spawnSync5 } from "node:child_process";
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 var GENERAL_CHECK_MS = 15 * 60 * 1e3;
 var tasksSchema = external_exports.object({ tasks: external_exports.array(external_exports.object({ taskId: external_exports.string().min(1), package: external_exports.string().min(1) }).passthrough()).max(5e4) }).passthrough();
 var affectedFilterSchema = external_exports.string().regex(/^\.\.\.\[[a-f0-9]{40}\]$/);
@@ -18092,7 +18139,7 @@ function verifyAffectedTypecheckOwner(root, headSha) {
   const manifest = readVerifiedCommittedInput(root, headSha, "package.json");
   const wrapper = readVerifiedCommittedInput(root, headSha, AFFECTED_WRAPPER);
   const pkg = wrapperSchema.parse(JSON.parse(manifest.toString("utf8")));
-  const program = createHash7("sha256").update(affectedProgram(wrapper.toString("utf8"))).digest("hex");
+  const program = createHash8("sha256").update(affectedProgram(wrapper.toString("utf8"))).digest("hex");
   if (pkg.scripts["typecheck:affected"] !== `sh ${AFFECTED_WRAPPER}` || !REVIEWED_AFFECTED_PROGRAMS.has(program)) {
     throw new MainSyncError("Affected typecheck wrapper owner changed; no selected producer authority", "NEEDS_CHANGE");
   }
@@ -18929,7 +18976,7 @@ function verifyOriginProof(root, metadata, before, proof, changed = /* @__PURE__
 function trackedInputs(root) {
   const identity = committedIdentity(root);
   if (git(root, ["diff-index", "--cached", "--ita-invisible-in-index", "--name-only", "HEAD"])) throw new MainSyncError("Committed validation inputs differ from HEAD: staged source", "NEEDS_CHANGE");
-  const hash = createHash8("sha256");
+  const hash = createHash9("sha256");
   const localFixes = [...localFixPaths(readSessionRecord(root)).keys()];
   const entries2 = readGitInventory(root, ["ls-tree", "-r", "-z", "HEAD"]);
   for (const entry2 of entries2.split("\0").filter(Boolean)) {
@@ -18945,7 +18992,7 @@ function trackedInputs(root) {
     const stat = lstatSync10(target);
     if (stat.size > MAX_INPUT_BYTES) throw new MainSyncError(`Validation input exceeds the bounded file limit: ${file}`);
     const content = mode === "120000" && stat.isSymbolicLink() ? Buffer.from(readlinkSync(target)) : stat.isFile() ? readFileSync20(target) : void 0;
-    const actual = content && createHash8("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+    const actual = content && createHash9("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
     const executable = Boolean(stat.mode & 73);
     if (!content || actual !== object || mode !== "120000" && executable !== (mode === "100755")) {
       throw new MainSyncError(`Committed validation inputs differ from HEAD: ${file}`, "NEEDS_CHANGE");
@@ -19153,22 +19200,34 @@ var requestSchema2 = external_exports.object({
   pristineProducers: external_exports.array(external_exports.string().min(1).max(128)).max(16).optional(),
   recipeReserves: storedValidationRecipeSchema.pick({ recovery: true, comparison: true }).strict().optional()
 }).strict();
-function exactTreeRequest(gitDir, witness, { cloud = false } = {}) {
+function witnessReceipt(gitDir, witness) {
   const state = mainSyncStateSchema.parse(readPrivateJson(join24(gitDir, MAIN_SYNC_FILE)));
   requirePortableOrigin(state.inputs);
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   if (!receipt?.recipe) throw new MainSyncError("The main-sync receipt holds no stored recipe; run main-sync-inputs first", "NEEDS_CHANGE");
   const checked = validationWitnessSchema.parse(witness);
   verifyRecipeWitness(receipt.recipe, checked, receipt.transactionId);
+  return { receipt, recipe: receipt.recipe, checked };
+}
+function nameCloudDifferences(gitDir, witness, log) {
+  try {
+    const { inputs } = witnessReceipt(gitDir, witness).receipt;
+    return inputs ? nameMarkedFiles(log, inputs) : log;
+  } catch {
+    return log;
+  }
+}
+function exactTreeRequest(gitDir, witness, { cloud = false } = {}) {
+  const { receipt, recipe, checked } = witnessReceipt(gitDir, witness);
   return {
     mainSha: receipt.mainSha,
     witness: checked,
-    commands: receipt.recipe.commands,
-    e2eLimitations: receipt.recipe.e2eLimitations,
+    commands: recipe.commands,
+    e2eLimitations: recipe.e2eLimitations,
     // A cloud brief quotes its request twice, so it carries the producer digests without the file names.
     ...receipt.inputs ? { expectedInputs: expectedInputs(receipt.inputs, { paths: !cloud }) } : {},
     ...cloud ? {
-      recipeReserves: { recovery: receipt.recipe.recovery, comparison: receipt.recipe.comparison },
+      recipeReserves: { recovery: recipe.recovery, comparison: recipe.comparison },
       pristineProducers: receipt.inputs?.producers.map((row) => row.id) ?? []
     } : {}
   };
@@ -19322,7 +19381,10 @@ function assertProofInputs(inputs, { witness, expectedInputs: expected }, refres
     return producer ? producerLabel(producer) : id;
   }) : [];
   const details = differences.length ? `. Refreshed producers: ${describe(refreshed)}. Found ${when}: ${differences.join(" ")}` : refreshed.length || remaining.length || missing.length ? `. Refreshed producers: ${describe(refreshed)}. Remaining present producers: ${describe(remaining)}.${absent} The combined witness cannot identify individual differences.` : "";
-  throw new MainSyncError(`The proof worktree does not reproduce the witness's validation inputs. For an older receipt, capture inputs again with main-sync-inputs${details}`);
+  throw Object.assign(
+    new MainSyncError(`The proof worktree does not reproduce the witness's validation inputs. For an older receipt, capture inputs again with main-sync-inputs${details}`),
+    { markedFiles: expected && inputs.measured ? markedFiles(expected, inputs.measured) : void 0 }
+  );
 }
 function producerLabel(producer) {
   return `${producer.id} (${producer.roots.join(", ")})`;
@@ -20345,6 +20407,7 @@ export {
   exactTreeRequest,
   gitLines,
   mainSyncFailure,
+  nameCloudDifferences,
   pathFilteredPullRequestWorkflows,
   portableLeadProvider,
   prepareExactTreeCloudInputs,

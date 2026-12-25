@@ -26,7 +26,7 @@ import os from 'node:os';
 import path, { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { activeClaudeProcess, archiveClaudeDirectory, claudeDir, claudeMessages, claudeThreadState, claudeWriterBusy, CLAUDE_RUNTIME, isClaudeState, readEvents, runnerState, turnLogs } from '../../../lib/codex-fleet-monitor/scripts/claude-turns.mjs';
+import { activeClaudeProcess, archiveClaudeDirectory, claudeDir, claudeInbox, claudeMessages, claudeThreadState, claudeWriterBusy, CLAUDE_RUNTIME, inboxEntries, isClaudeState, readEvents, runnerState, turnLogs, waitingMessages } from '../../../lib/codex-fleet-monitor/scripts/claude-turns.mjs';
 import { control, DONE_CLAIMS, fleetBrief, laneListLine, loadState, ORCHESTRATOR_PROVENANCE, parseCli, readAppendedFleetClaim, REVERIFY, saveState, settleFleetClaim, verifiedFleetClaim } from './codex-session.mjs';
 import { requireWorkerStop } from './incident.mjs';
 import { recordFleetPid } from '../../../hooks/kill-guard.mjs';
@@ -51,7 +51,6 @@ export const DEFAULT_ALLOWED_TOOLS = Object.freeze(['Read', 'Write', 'Edit', 'Gr
 export const ASK_BY_ENDING_TURN = 'When you need an answer from the orchestrator, end your turn with the question as your last message: it reads your messages only when a turn ends, and its answer reaches you as your next turn.';
 const PERMISSION_MODE = /^[A-Za-z]{1,32}$/;
 const TOOL = /^[A-Za-z0-9_:*().-]+$/;
-const INBOX_ENTRY = /^\d{13}-[A-Za-z0-9-]+\.json$/;
 const RUNNER_WAIT_MS = 10_000;
 const UNOWNED_LOCK_GRACE_MS = 60_000;
 const WARNINGS_KEPT = 20;
@@ -125,30 +124,19 @@ export function claudeArgs(state, name, resume) {
     ...(state.effort ? ['--effort', state.effort] : [])];
 }
 
-function inboxDir(stateDir, name) {
-  return path.join(claudeDir(stateDir, name), 'inbox');
-}
-
 function lockDir(stateDir, name) {
   return path.join(claudeDir(stateDir, name), 'run.lock');
 }
 
-function inboxEntries(stateDir, name) {
-  try { return readdirSync(inboxDir(stateDir, name)).filter((entry) => INBOX_ENTRY.test(entry)).sort(); } catch (error) {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  }
-}
-
 /** Queue one brief for the runner. */
 export function enqueue(stateDir, name, entry) {
-  writeAtomic(path.join(inboxDir(stateDir, name), `${Date.now()}-${entry.id}.json`), entry, { exclusive: true });
+  writeAtomic(path.join(claudeInbox(stateDir, name), `${Date.now()}-${entry.id}.json`), entry, { exclusive: true });
 }
 
 /** Take every queued brief, oldest first. */
 function takeInbox(stateDir, name) {
   return inboxEntries(stateDir, name).flatMap((entry) => {
-    const file = path.join(inboxDir(stateDir, name), entry);
+    const file = path.join(claudeInbox(stateDir, name), entry);
     let value;
     try { value = JSON.parse(readFileSync(file, 'utf8')); } catch { return []; }
     rmSync(file, { force: true });
@@ -403,6 +391,7 @@ function prepareBrief(options, saved, warn) {
     if (ended) warn(`${name} was ended (${ended.reason}); this ${command} reopens it`);
     if (command === 'steer' && !live) warn('no turn is running; the steer starts the next turn');
     if (command === 'turn' && live) warn('a turn is running; this brief is queued and reaches the writer when that turn ends');
+    if (command === 'steer' && live) note = `a turn is running, and Claude takes no message in the middle of one: this steer is queued until that turn ends; session last lists it under "waiting" until then`;
     state = { ...open, ...newState(saved, options), threadId: saved.threadId, turns: saved.turns ?? [] };
   }
   if (options.leadBinding) useLeadBinding(options.leadBinding);
@@ -488,14 +477,18 @@ async function sendBrief(options, dependencies = {}) {
   return `${name} ${kind} ${state.threadId} ${id}`;
 }
 
-/** The status line codex-fleet-monitor prints for this writer, then its last `count` assistant messages. */
+const firstLine = (text) => text.split('\n').find((line) => line.trim())?.trim().slice(0, 200) ?? '';
+
+/** The status line codex-fleet-monitor prints for this writer, its last `count` assistant messages, then each message still waiting for the running turn to end. */
 export function lastClaude(stateDir, name, count = 1) {
   const saved = loadState(stateDir, name);
   if (!saved) throw new Error(`no session ${name} in ${stateDir}`);
   if (!isClaudeState(saved)) throw new Error(`${name} is a Codex writer; read it without --runtime claude`);
   const { thread, turn, progress, lastItem } = claudeThreadState(stateDir, name);
   const messages = claudeMessages(stateDir, name, count);
-  return [summarize(name, thread, turn, progress, lastItem), ...messages.map(({ turn: of, item }) => `--- turn ${of.id} ${of.status}\n${item.text}`)].join('\n');
+  const waiting = waitingMessages(stateDir, name);
+  return [summarize(name, thread, turn, progress, lastItem), ...messages.map(({ turn: of, item }) => `--- turn ${of.id} ${of.status}\n${item.text}`),
+    ...waiting.map(({ kind, at, text }) => `--- waiting ${kind} queued ${at}, not delivered yet: ${firstLine(text)}`)].join('\n');
 }
 
 /** Record the writer stopped or merged. A running turn finishes; no queued brief starts after it. */
@@ -548,7 +541,7 @@ async function interruptClaude(options, { authorizeStop = requireWorkerStop, end
     const remaining = await end([target], 2);
     if (remaining.length || pendingRecordedProcess(target)) throw new Error('Claude stop is unconfirmed; retry the same interrupt');
   }
-  const inbox = inboxDir(stateDir, name);
+  const inbox = claudeInbox(stateDir, name);
   if (existsSync(inbox)) renameSync(inbox, inbox + '.stopped-' + state.interrupt.turnId);
   state.interrupt.completedAt = new Date().toISOString();
   state.archivedAt = state.interrupt.completedAt;

@@ -1,3 +1,5 @@
+// @vibe-test-reads plugins/vibe*/**/*.md
+// @vibe-test-reads plugins/*-provider/**
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";

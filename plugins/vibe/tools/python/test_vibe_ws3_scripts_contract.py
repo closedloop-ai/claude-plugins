@@ -1,3 +1,7 @@
+# @vibe-test-reads plugins/vibe/agents/*.md
+# @vibe-test-reads plugins/vibe/skills/handoff/scripts/guardrails-gate.mjs
+# @vibe-test-reads plugins/vibe/skills/handoff/scripts/inventory-bundle.mjs
+# @vibe-test-reads plugins/vibe/skills/vibe/scripts/*.mjs
 """Contract checks for the WS3 deterministic scripts (PRD-823, ISS-13343 to ISS-13351).
 
 1. Each script wraps what already exists and never copies it: the wrapped scripts and the target

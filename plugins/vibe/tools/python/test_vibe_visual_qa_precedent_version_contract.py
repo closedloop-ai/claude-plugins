@@ -1,3 +1,4 @@
+# @vibe-test-reads plugins/vibe*/**/*.md
 """Contract checks for the 2026-10-16 operator rulings from a product meeting.
 
 1. Visual QA checks the change against the acceptance criteria when the ticket

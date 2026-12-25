@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { expect, it } from "vitest";
-import { expectedInputs, expectedInputsSchema, inputDifferences } from "./main-sync-input-differences.js";
+import { expectedInputs, expectedInputsSchema, inputDifferences, markedFiles, nameMarkedFiles } from "./main-sync-input-differences.js";
 import { digest } from "./main-sync-state.js";
 
 const file = (path: string, text = path) => ({ path, bytes: text.length, sha256: digest(text), mode: "100644" as const });
@@ -48,4 +48,25 @@ it("ISS-16249 AC-5 drops a path list over its limit and ignores one it cannot re
   for (const paths of ["AAAA", gzipSync("not json").toString("base64"), gzipSync(Buffer.alloc(8 * 1024 * 1024)).toString("base64")]) {
     expect(inputDifferences({ ...expected, paths }, [], label)).toEqual(["Missing producer out (root)."]);
   }
+});
+
+it("ISS-16226 AC-111 marks a differing producer's files in the room a failed command's log leaves", () => {
+  const proof = captured({ client: Array.from({ length: 233 }, (_, index) => file(`client/generated/${index}.ts`)), same: [file("same/a")] });
+  const expected = expectedInputs(proof);
+  const files = proof.files.filter(({ path }) => path.startsWith("client/"));
+  const refused = (here: typeof files) => {
+    const actual = [{ id: "client", files: here }, { id: "same", files: [file("same/a")] }];
+    return `exact-tree-check: ${inputDifferences(expected, actual, label).join(" ")}\n${markedFiles(expected, actual)}\n`;
+  };
+  const missing = refused(files.slice(1));
+  expect(missing.length).toBeLessThan(800);
+  expect(nameMarkedFiles(missing, proof)).toContain("232 files here and 233 expected: missing client/generated/0.ts.");
+  expect(nameMarkedFiles(refused([...files, file("client/new.ts")]), proof))
+    .toContain("234 files here and 233 expected: 1 of the files here matches no captured file.");
+  // The provider cut the line, or the request already carried the names: nothing is guessed.
+  const cut = `${missing.slice(0, -40)}\u2026 [+40 chars]`;
+  expect(nameMarkedFiles(cut, proof)).toBe(cut);
+  const actual = [{ id: "client", files: files.slice(1) }];
+  expect(markedFiles(expectedInputs(proof, { paths: true }), actual)).toBeUndefined();
+  expect(markedFiles(expected, [{ id: "client", files: Array.from({ length: 321 }, (_, index) => file(`${index}`)) }])).toBeUndefined();
 });

@@ -111,7 +111,7 @@ import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-pro
 import { cleanImportedResultBranch, cleanUnimportedResultBranch, cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, retireUncreatedDispatch, unconfirmed } from "./cloud-import.mjs";
 import { declaredWorkflowLanes } from "../../handoff/scripts/full-ci-check.mjs";
 import { publishWorkflowReceipt } from "../../handoff/scripts/native-lane-evidence.mjs";
-import { cloudMainSyncInstruction, cloudMainSyncLane } from "./cloud-main-sync.mjs";
+import { cloudMainSyncInstruction, cloudMainSyncLane, namedCloudLog } from "./cloud-main-sync.mjs";
 import { defaultClaudeAgentModel, resolveWorkerModel } from "../../../skills/vibe/scripts/agent-models.mjs";
 import { ticketOwnerModel } from "../../../skills/cl-sweep/scripts/model-policy.mjs";
 import { branchName, defaultBranchName } from "./fetched-default.mjs";
@@ -694,7 +694,7 @@ function validationPollFailure(error, receipt, resume, budgetExhausted) {
 }
 
 /** Retry only reads of the existing run. A later invocation can still reconcile an overdue receipt with one read attempt. */
-function validationPollReader(receipt, request, { remote, resume, sleep = delay, now = Date.now,
+export function validationPollReader(receipt, request, { remote, resume, sleep = delay, now = Date.now,
   deadline = Date.parse(receipt.startedAt) + (request.maxWallMs ?? DEFAULT_WALL_MS) }) {
   const enteredAt = now();
   const readDeadline = enteredAt >= deadline ? enteredAt + COMMAND_MS : deadline;
@@ -703,7 +703,8 @@ function validationPollReader(receipt, request, { remote, resume, sleep = delay,
     if (remaining < 0) {
       throw Object.assign(new Error("the validation wall budget expired before the provider read"), { code: CloudCallError.Timeout });
     }
-    return remote(action, payload, { timeout: Math.max(1, Math.min(RETRIED_MS, remaining)), retryTimeouts: false });
+    const answer = remote(action, payload, { timeout: Math.max(1, Math.min(RETRIED_MS, remaining)), retryTimeouts: false });
+    return action === "get_run_log" ? namedCloudLog(request, answer) : answer;
   };
   return async (read) => {
     let backoff = 1000;

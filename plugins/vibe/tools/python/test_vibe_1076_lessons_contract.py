@@ -1,3 +1,16 @@
+# @vibe-test-reads plugins/vibe-core/hooks/dispatch.mjs
+# @vibe-test-reads plugins/vibe-core/hooks/hooks.json
+# @vibe-test-reads plugins/vibe/agents/*.md
+# @vibe-test-reads plugins/vibe/hooks/pre-tool-use.mjs
+# @vibe-test-reads plugins/vibe/hooks/runtime.mjs
+# @vibe-test-reads plugins/vibe/skills/cl-execute/references/monitoring-merge-completion.md
+# @vibe-test-reads plugins/vibe/skills/cl-sweep/references/open-pr-lifecycle.md
+# @vibe-test-reads plugins/vibe/skills/codex-fleet-monitor/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/references/templates.md
+# @vibe-test-reads plugins/vibe/skills/handoff/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/vibe/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/vibe/references/guardrails.md
 """Contract coverage for the vibe 1.0.76 lessons release: each new check is wired where its mistake happens."""
 
 from pathlib import Path

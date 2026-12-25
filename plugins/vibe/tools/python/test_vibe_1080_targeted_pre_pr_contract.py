@@ -1,3 +1,7 @@
+# @vibe-test-reads plugins/vibe/agents/vibe-environment-worker.md
+# @vibe-test-reads plugins/vibe/agents/vibe-verify-worker.md
+# @vibe-test-reads plugins/vibe/skills/handoff/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/vibe/references/quality-loop.md
 """Contracts for the vibe 1.0.80 targeted pre-PR evidence gate."""
 
 from __future__ import annotations

@@ -548,10 +548,18 @@ if(result.status!==0) process.exit(result.status||6);
   writeFileSync(path.join(dir, "df"), "#!/bin/sh\nprintf '%s\\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' '/dev/disk 100000000 1 62500000 1% /'\n", { mode: 0o700 });
   const env = { ...process.env, VIBE_E2E_DOCKER: docker, PATH: dir + path.delimiter + process.env.PATH };
   delete env.COMPOSE_PROJECT_NAME;
-  const result = spawnSync(process.execPath, [SCRIPT, "run", "--head", SHA, "--lock-dir", path.join(dir, "lock"), runner],
-    { encoding: "utf8", env });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(existsSync(imageFile), false, "the exact generated tag is removed");
+  // The runner refuses any image builder but vibe's. The second run is the same build as a fleet slot starts it: behind the head check, the slot's payload runner and the display harness.
+  const fleet = path.join(path.dirname(SCRIPT), "../../../skills/fleet-orchestrator/scripts");
+  const slot = ["sh", "-c", 'shift; exec "$@"', "fleet-verify-head", SHA, "bash", path.join(fleet, "slot-lock.sh"), "--run-payload",
+    process.execPath, path.join(fleet, "heavy-payload.mjs")];
+  // The last one names its Compose file under a folder nobody can read from the command: it still runs, judged by its wrapper.
+  const unreadable = 'cd "$(pwd)" && test ! -f missing || docker compose -f e2e/compose.yml up --build';
+  for (const [index, command] of [[runner], [...slot, "env", "SEED=", runner], [...slot, unreadable]].entries()) {
+    const result = spawnSync(process.execPath, [SCRIPT, "run", "--head", SHA, "--lock-dir", path.join(dir, `lock-${index}`), ...command],
+      { encoding: "utf8", env });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(existsSync(imageFile), false, "the exact generated tag is removed");
+  }
 });
 
 test('generated projects discover images from direct scripts, pnpm wrappers, and node wrappers', () => {

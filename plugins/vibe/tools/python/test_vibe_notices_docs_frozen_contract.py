@@ -1,3 +1,4 @@
+# @vibe-test-reads plugins/vibe/agents/vibe-guardrails-reviewer.md
 """Contract checks for the 2026-10-13 operator decisions from the 2026-10-09 stakeholder meeting.
 
 1. New Storybook components are built first and the person is pointed to their

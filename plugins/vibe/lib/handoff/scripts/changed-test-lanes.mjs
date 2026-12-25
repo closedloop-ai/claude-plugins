@@ -247,9 +247,9 @@ export function testPathIndex(files, changed) {
   return byName;
 }
 
-/** Return changed files read or executed by a test, including its declared source-tree scan. */
+/** Return changed files read or executed by a test, including the files it declares and its source-tree scan. */
 export function pathReaderFiles(source, testFile, knownPaths, changed, scripts = [], imports = new Set()) {
-  const paths = new Set();
+  const paths = new Set(declaredReads(source).map(({ target }) => target).filter(target => changed.has(target)));
   for (const reference of loadedPathReferences(source)) {
     if (imports.has(reference)) continue;
     for (const file of referenceTargets(reference, testFile, knownPaths)) {
@@ -279,12 +279,36 @@ const GIT_FILE_LIST = /\[\s*['"]ls-files['"]([\s\S]*?)\]/g;
 const MODULE_URL = /\bnew URL\(\s*['"]([^'"\n]+)['"]\s*,\s*import\.meta\.url\s*\)/g;
 const READ_LITERAL = /\b(?:readFileSync|readFile|readdirSync|readdir|opendirSync|opendir)\s*\(\s*['"]([^'"\n]+)['"]/g;
 
-/** A file reader can declare a dynamic dependency with a repo-relative
- * `@vibe-test-reads path/` comment. Use a trailing slash for a directory. */
+/**
+ * What a test says it reads, one repo-relative `@vibe-test-reads path` comment per target. A trailing slash names a
+ * directory, and a pattern such as `docs/*.md` the files it matches.
+ */
+function declaredReads(text) {
+  if (!text.includes("@vibe-test-reads")) return [];
+  return insideRepository([...text.matchAll(/(?:\/\/|#)\s*@vibe-test-reads\s+([^\r\n]+?)[ \t]*$/gm)]
+    .map(([, target]) => ({ target, directory: /\/$|[*?{[]/.test(target) })));
+}
+
+/** Why a test that declares its reads belongs with a change: the changed files it names and the scans that hold one. */
+export function declaredReadReasons(text, changed) {
+  const dependencies = declaredReads(text);
+  return [...dependencies.filter(({ target }) => changed.includes(target)).map(({ target }) => `reads path ${target}`),
+    ...directoryReadReasons(dependencies, changed)];
+}
+
+/** Normalize each target, dropping one that leaves the repository. */
+function insideRepository(dependencies) {
+  return dependencies.flatMap(({ target, directory }) => {
+    const resolved = path.posix.normalize(target).replace(/\/$/, "");
+    return path.posix.isAbsolute(resolved) || resolved === ".." || resolved.startsWith("../") || resolved.includes("\\")
+      ? [] : [{ target: resolved, directory }];
+  });
+}
+
+/** The files and directories a test reads: the ones it declares and the ones its source shows. */
 export function fileReadDependencies(test, text) {
   const scans = DIRECTORY_SCAN.test(text);
-  const dependencies = [...text.matchAll(/(?:\/\/|#)\s*@vibe-test-reads\s+([^\r\n]+?)[ \t]*$/gm)]
-    .map(([, target]) => ({ target, directory: target.endsWith("/") }));
+  const dependencies = declaredReads(text);
   if (scans || FILE_READ.test(text)) {
     for (const [, target] of text.matchAll(MODULE_URL)) {
       if (target.startsWith(".")) dependencies.push({
@@ -316,11 +340,7 @@ export function fileReadDependencies(test, text) {
     for (const target of roots) dependencies.push({ target, directory: true });
     if (!roots.length && /^\s*$/.test(scope)) dependencies.push({ target: ".", directory: true });
   }
-  return dependencies.flatMap(({ target, directory }) => {
-    const resolved = path.posix.normalize(target).replace(/\/$/, "");
-    return path.posix.isAbsolute(resolved) || resolved === ".." || resolved.startsWith("../") || resolved.includes("\\")
-      ? [] : [{ target: resolved, directory }];
-  });
+  return insideRepository(dependencies);
 }
 
 /** Match directory scans once per scope, and honor a scan's glob when it declares one. */

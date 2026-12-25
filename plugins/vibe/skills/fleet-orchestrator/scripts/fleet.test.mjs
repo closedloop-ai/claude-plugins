@@ -10,6 +10,7 @@ import { bindProvider, makeHome, PROVIDER_BINDING } from '../../vibe/scripts/tes
 import { OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
 import { importSpecifiers } from "../../handoff/scripts/source-imports.mjs";
 import { both, fakeCli, mainFiles, marketplace, run as runVersion, sandbox, SCRIPT as VERSION_SCRIPT } from "../../vibe/scripts/plugin-version-test-support.mjs";
+import { slotPayloadCommand } from '../../../lib/vibe/scripts/slot-payload-argv.mjs';
 
 const SCRIPTS = fileURLToPath(new URL('.', import.meta.url));
 const FLEET = join(SCRIPTS, 'fleet.sh');
@@ -1218,6 +1219,27 @@ test('typed local and remote E2E build slots route a post-acquisition disk prefl
     'node', 'e2e/run-containerized.sh'], { FAKE_REMOTE_PLUGIN_ROOT: join(f.root, 'missing-vibe') });
   assert.equal(refused.status, 78);
   assert.match(refused.stderr, /remote vibe plugin is missing or not version/);
+  // e2e-lock.mjs decides which image builder a run gets from the build itself, so it must see past every wrapper made here.
+  for (const argv of [f.argv(local), f.argv(remote)]) {
+    assert.deepEqual(slotPayloadCommand(argv.slice(argv.indexOf('fleet-verify-head') - 3)), ['node', 'e2e/run-containerized.sh']);
+  }
+  // Either harness's install can hold the matching version; a refusal names what each one has.
+  const version = JSON.parse(readFileSync(join(PLUGIN_ROOT, '.codex-plugin', 'plugin.json'))).version;
+  const [older, oldest, matching] = [['older', '0.0.2'], ['oldest', '0.0.1'], ['matching one', version]].map(([name, found]) => {
+    remotePlugin(join(f.root, name), found, true);
+    return join(f.root, name);
+  });
+  const launch = (codex, claude) => f.run(['remote', 'slot', 'heavy', 'writer', f.root, '--expected-head', head, '--containerized-e2e-build',
+    'node', 'e2e/run-containerized.sh'], { FAKE_REMOTE_PLUGIN_ROOT: codex, FAKE_REMOTE_CLAUDE_ROOT: claude });
+  for (const [codex, claude] of [[older, matching], [matching, older], [join(f.root, 'none'), matching]]) {
+    const started = launch(codex, claude);
+    assert.equal(started.status, 0, started.stderr);
+    assert.ok(f.argv(started).includes(join(matching, 'skills', 'vibe', 'scripts', 'e2e-lock.mjs')), started.stdout);
+  }
+  const neither = launch(older, oldest);
+  assert.equal(neither.status, 78);
+  assert.ok(neither.stderr.includes(`not version ${version} (found Codex 0.0.2, Claude 0.0.1); heavy build not started`), neither.stderr);
+  assert.deepEqual(f.argv(neither), []);
 });
 
 test('deterministic runner and Dagger e-2-e build shapes get preflight; --no-build skips it', TIMEOUT, () => {

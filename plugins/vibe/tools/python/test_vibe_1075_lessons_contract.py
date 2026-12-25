@@ -1,3 +1,12 @@
+# @vibe-test-reads plugins/vibe-closedloop-provider/skills/closedloop-provider/references/agents/vibe-ticket-worker.md
+# @vibe-test-reads plugins/vibe-closedloop-provider/skills/closedloop-provider/references/fleet-skill.md
+# @vibe-test-reads plugins/vibe/agents/vibe-change-worker.md
+# @vibe-test-reads plugins/vibe/agents/vibe-ticket-worker.md
+# @vibe-test-reads plugins/vibe/skills/codex-fleet-monitor/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/references/templates.md
+# @vibe-test-reads plugins/vibe/skills/handoff/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/vibe/SKILL.md
 """Contract coverage for the vibe 1.0.75 lessons release."""
 
 import re

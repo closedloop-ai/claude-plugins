@@ -1,3 +1,7 @@
+# @vibe-test-reads plugins/vibe-core/hooks/dispatch.mjs
+# @vibe-test-reads plugins/vibe-core/hooks/hooks.json
+# @vibe-test-reads plugins/vibe/hooks/pre-tool-use.mjs
+# @vibe-test-reads plugins/vibe/hooks/runtime.mjs
 """Contract coverage for the vibe 1.0.79 prevention lessons."""
 
 from pathlib import Path

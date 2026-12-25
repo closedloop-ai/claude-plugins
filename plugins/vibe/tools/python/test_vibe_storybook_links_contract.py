@@ -1,3 +1,5 @@
+# @vibe-test-reads plugins/vibe/.claude-plugin/plugin.json
+# @vibe-test-reads plugins/vibe/.codex-plugin/plugin.json
 """Contract checks for the 2026-10-14 operator ruling on Storybook links.
 
 1. Every Storybook link vibe or handoff gives the person, or writes on the live

@@ -45,7 +45,7 @@ test("replays #522 by selecting the skill-contract test when the Vibe skill chan
   const source = readFileSync(new URL("../../cl-sweep/scripts/skill-contract.test.mjs", import.meta.url), "utf8");
   assert.deepEqual(selectTargetedTests({
     files: [changed, reader, "plugins/vibe/skills/cl-sweep/SKILL.md"], changed: [changed], read: () => source,
-  }), [{ test: reader, reasons: [`reads path ${changed}`] }]);
+  }), [{ test: reader, reasons: [`reads path ${changed}`, "scans directory plugins/vibe/skills"] }]);
 });
 
 test("resolves a reader's directory before matching relative paths in its calls", () => {
@@ -234,4 +234,49 @@ test("ISS-16226 AC-62 a test that reads a changed workflow through an imported h
     { test: "scripts/named-path.test.ts", reasons: [`reads path ${workflow}`] },
     { test: "scripts/names-file.test.ts", reasons: [`reads path ${workflow} through scripts/harness.ts`] },
   ]);
+});
+
+test("ISS-16226 AC-116: a test that declares a file or a scan is selected when a changed file is among them, before a pull request and at one", () => {
+  const sources = {
+    "test/docs.test.mjs": "// @vibe-test-reads docs/**/*.md\n// @vibe-test-reads tools/a/\n// @vibe-test-reads docs/b.json\n",
+    "test/outside.test.py": "# @vibe-test-reads ../elsewhere/\n# @vibe-test-reads other/\n",
+  };
+  const files = [...Object.keys(sources), "docs/guide/a.md", "docs/a.mjs", "docs/b.json", "tools/a/x.ts", "tools/ab/x.ts"];
+  const select = changed => {
+    const early = selectTargetedTests({ files, changed, read: file => sources[file] ?? "" });
+    assert.deepEqual(directPrTests({ files, changed, readMany: batch => batch.map(file => [file, sources[file] ?? ""]) }).tests, early);
+    return early;
+  };
+  assert.deepEqual(select(["docs/guide/a.md"]), [{ test: "test/docs.test.mjs", reasons: ["scans directory docs"] }]);
+  assert.deepEqual(select(["tools/a/x.ts"]), [{ test: "test/docs.test.mjs", reasons: ["scans directory tools/a"] }]);
+  assert.deepEqual(select(["docs/b.json"]), [{ test: "test/docs.test.mjs", reasons: ["reads path docs/b.json"] }]);
+  assert.deepEqual(select(["docs/a.mjs", "tools/ab/x.ts"]), []);
+});
+
+test("ISS-16226 AC-116: this repository's scanning tests are selected for a change to one file each of them scans", () => {
+  const root = fileURLToPath(new URL("../../../../../", import.meta.url));
+  const vibe = "plugins/vibe/", fleet = `${vibe}skills/fleet-orchestrator/`, tools = "tools/";
+  const [code, page, agent] = [`${vibe}lib/vibe/scripts/cloud-worker.mjs`, `${fleet}references/setup.md`, `${vibe}agents/vibe-change-worker.md`];
+  const scanned = {
+    [code]: ["lib/vibe/scripts/fetched-default", "shared/vibe-core-skew-static", "shared/vibe-core", "skills/codex-fleet-monitor/scripts/thread-sidebar",
+      "skills/vibe/scripts/default-branch-source", "skills/vibe/scripts/displayless-electron", "skills/vibe/scripts/git-inventory-guard",
+      "skills/vibe/scripts/review-class-guards", "skills/vibe/scripts/stdout-exit"].map(name => `${vibe}${name}.test.mjs`)
+      .concat([`${vibe}tools/python/test_vibe_generic_scan.py`],
+        ["vibe-workers/src/reader-ownership", "vibe-workers/src/session-launches", "vibe-workers/src/main-sync-portability", "vibe-workers/src/main-sync-remote-report", "vibe-closedloop-build/src/build",
+          "vibe-closedloop-build/src/pr-body-instructions", "vibe-closedloop-build/src/references", "vibe-closedloop-build/src/tool-note"].map(name => `${tools}${name}.test.ts`)),
+    [page]: ["lib/vibe/scripts/cloud-reference", "lib/vibe/scripts/provider", "lib/handoff/scripts/codex-qa-guide", "skills/cl-sweep/scripts/skill-contract",
+      "skills/fleet-orchestrator/scripts/generic", "skills/fleet-orchestrator/scripts/skill-freshness-docs", "skills/fleet-orchestrator/scripts/storybook-release-contract",
+      "skills/vibe/scripts/push-ready-contract", "skills/vibe/scripts/skill-split"].map(name => `${vibe}${name}.test.mjs`)
+      .concat(["test_vibe_role_neutral_contract", "test_vibe_session_endings_contract"].map(name => `${vibe}tools/python/${name}.py`)),
+    [agent]: [`${tools}vibe-workers/src/runtime-contract.test.ts`,
+      ...["test_vibe_failure_mode_contract", "test_vibe_1074_lessons_contract"].map(name => `${vibe}tools/python/${name}.py`)],
+    [`${vibe}.claude-plugin/plugin.json`]: [`${vibe}skills/fleetops/scripts/test_fleetops_monitor.py`,
+      ...["catalog-names", "hook-registrations", "manifest-versions"].map(name => `${tools}plugin-manifests/src/${name}.test.ts`)],
+    "plugins/vibe-core/hooks/hooks.json": [`${tools}plugin-manifests/src/vibe-core-bundle.test.ts`],
+  };
+  for (const [changed, tests] of Object.entries(scanned)) {
+    const picked = selectTargetedTests({ files: [changed, ...tests], changed: [changed], read: file => readFileSync(join(root, file), "utf8") })
+      .map(({ test: file }) => file);
+    assert.deepEqual(tests.filter(file => !picked.includes(file)), [], `${changed} selects every test that scans it`);
+  }
 });

@@ -58,7 +58,7 @@ if (isEntryPoint(import.meta.url)) {
       throw new Error(usage);
     }
   } catch (error) {
-    process.stderr.write(`exact-tree-check: ${error.message}\n`);
+    process.stderr.write(`exact-tree-check: ${error.message}\n${error.markedFiles ? `${error.markedFiles}\n` : ''}`);
     process.exitCode = 1;
   }
 }

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { claudeMessages, claudeThreadState } from './claude-turns.mjs';
+import { claudeMessages, claudeThreadState, waitingMessages } from './claude-turns.mjs';
 import { claudeSessionLine, readSessions, summarize } from './liveness.mjs';
 
 /** A Claude writer's state dir with one process log per entry of `turns`. */
@@ -44,6 +44,20 @@ test('ISS-15852 a Claude writer reads as the Codex liveness line: running, finis
   assert.equal(line(limited, dead), 'w1 failed 2 LIMIT');
   const crashed = writer([{ events: [], exit: { exitCode: 127, status: 'failed', error: 'spawn claude ENOENT' } }]);
   assert.equal(line(crashed, dead), 'w1 failed 0 ERROR');
+});
+
+test('ISS-16226 AC-113 the status line counts the messages that wait for the running turn to end', () => {
+  const dir = writer([{ events: [said('Reading.')], exit: { exitCode: 0 } }]);
+  const before = claudeSessionLine(dir, 'w1');
+  const inbox = join(dir, 'w1.claude', 'inbox');
+  mkdirSync(inbox);
+  assert.equal(claudeSessionLine(dir, 'w1'), before);
+  writeFileSync(join(inbox, '1700000000001-b.json'), JSON.stringify({ id: 'b', kind: 'steer', text: 'Second.', at: '2026-01-01T00:00:00Z' }));
+  writeFileSync(join(inbox, '1700000000000-a.json'), JSON.stringify({ id: 'a', text: 'First.' }));
+  writeFileSync(join(inbox, 'note.txt'), 'not a message');
+  assert.equal(claudeSessionLine(dir, 'w1'), `${before} WAITING(2)`);
+  assert.deepEqual(waitingMessages(dir, 'w1'), [{ kind: 'turn', at: '2023-11-14T22:13:20.000Z', text: 'First.' },
+    { kind: 'steer', at: '2026-01-01T00:00:00Z', text: 'Second.' }]);
 });
 
 test('ISS-15852 last messages come from the newest logs, oldest first, each with its own turn', () => {

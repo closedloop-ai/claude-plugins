@@ -1,3 +1,11 @@
+# @vibe-test-reads plugins/vibe/agents/*.md
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/scripts/review-chain.mjs
+# @vibe-test-reads plugins/vibe/skills/handoff/references/handoff-pr.md
+# @vibe-test-reads plugins/vibe/skills/handoff/scripts/*.mjs
+# @vibe-test-reads plugins/vibe/skills/handoff/scripts/fixtures/guardrails-findings.partial.json
+# @vibe-test-reads plugins/vibe/skills/vibe/scripts/lane-cache.mjs
+# @vibe-test-reads plugins/vibe/skills/vibe/scripts/pre-pr-lanes.mjs
 """Contracts for WS4 review consolidation (PRD-823: ISS-13352, ISS-13353, ISS-13354, ISS-13355)."""
 
 from __future__ import annotations

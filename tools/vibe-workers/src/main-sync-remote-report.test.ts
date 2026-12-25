@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/vibe/lib/vibe/scripts/cloud-worker.mjs
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

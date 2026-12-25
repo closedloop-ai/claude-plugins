@@ -1,3 +1,12 @@
+# @vibe-test-reads plugins/vibe-core/hooks/dispatch.mjs
+# @vibe-test-reads plugins/vibe-core/hooks/hooks.json
+# @vibe-test-reads plugins/vibe/agents/*.md
+# @vibe-test-reads plugins/vibe/hooks/pre-tool-use.mjs
+# @vibe-test-reads plugins/vibe/hooks/runtime.mjs
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/handoff/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/handoff/scripts/parallel-prep.mjs
+# @vibe-test-reads plugins/vibe/skills/handoff/scripts/pr-facts.mjs
 """Contracts for the vibe 1.0.81 prevention lessons (2026-10-23 and 2026-10-24)."""
 
 from __future__ import annotations

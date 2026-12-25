@@ -1,11 +1,12 @@
-import { execFileSync } from "node:child_process";
+// @vibe-test-reads plugins/vibe/lib/vibe/scripts/cloud-worker.mjs
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { committedInputs } from "./main-sync-checks.js";
 import { mainSyncStateSchema } from "./main-sync-contracts.js";
-import { exactTreeReport, exactTreeRequest } from "./main-sync-exact-tree.js";
+import { exactTreeReport, exactTreeRequest, nameCloudDifferences } from "./main-sync-exact-tree.js";
 import { originIdentity } from "./main-sync-input-files.js";
 import { buildInfoInputFixture, docsInputFixture, huskyInputFixture } from "./main-sync-input-test-fixtures.js";
 import { digest, MAIN_SYNC_FILE } from "./main-sync-state.js";
@@ -195,6 +196,33 @@ it("names a missing output before any check runs, with its paths only when the r
   expect(cloud.expectedInputs).toEqual({ producers: expectedInputs?.producers });
   expect(() => exactTreeReport(cloud, { dir: proofRoot, run })).toThrow(/Missing producer husky \(\.husky\/_\/husky\.sh\)\./);
   expect(run).not.toHaveBeenCalled();
+});
+
+it("ISS-16226 AC-111 names, from the captured inputs, the files a cloud refusal could only count", () => {
+  const { value, proofRoot, witness, output, husky, run } = countedProof("counted");
+  const cloud = exactTreeRequest(value.metadata, witness, { cloud: true });
+  expect(JSON.stringify(cloud)).not.toContain(husky.output);
+  writeFileSync(output, "other\n");
+  let refusal: (Error & { markedFiles?: string }) | undefined;
+  try { exactTreeReport(cloud, { dir: proofRoot, run }); } catch (error) { refusal = error as Error & { markedFiles?: string }; }
+  expect(refusal?.message).toMatch(/Changed producer husky \(\.husky\/_\/husky\.sh\): outputs differ, 1 files here and 1 expected\.$/);
+  expect(refusal?.markedFiles).toMatch(/^EXACT-TREE-FILES husky:1:[\w-]{3}$/);
+  const log = `tool_result ERROR: Exit code 1\nexact-tree-check: ${refusal?.message}\n${refusal?.markedFiles}\n`;
+  const named = nameCloudDifferences(value.metadata, witness, log);
+  expect(named).toContain("1 files here and 1 expected: changed or missing .husky/_/husky.sh; 1 of the files here matches no captured file.");
+  expect(nameCloudDifferences(value.metadata, witness, named)).toBe(named);
+  const polled = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `import { validationPollReader } from "./plugins/vibe/lib/vibe/scripts/cloud-worker.mjs";
+    const [log, request] = JSON.parse(process.argv[1]);
+    const read = validationPollReader({ startedAt: new Date().toISOString() }, request, { remote: () => ({ log }) });
+    process.stdout.write(JSON.stringify(await read(remote => [remote("get_run_log").log, remote("list_runs").log])));`,
+    JSON.stringify([log, { worktree: value.worktree, mainSync: { witness } }])],
+  { cwd: resolve(import.meta.dirname, "../../.."), encoding: "utf8", timeout: 20_000 });
+  expect(polled.status, polled.stderr).toBe(0);
+  expect(JSON.parse(polled.stdout)).toEqual([named, log]);
+  const other = { ...witness, transactionId: "11111111-1111-4111-8111-111111111111" };
+  expect(nameCloudDifferences(value.metadata, other, log)).toBe(log);
+  expect(nameCloudDifferences(proofRoot, witness, log)).toBe(log);
 });
 
 it("accepts an output folder that holds no file", () => {

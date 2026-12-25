@@ -63,6 +63,29 @@ export function turnLogs(stateDir, name) {
   });
 }
 
+const INBOX_ENTRY = /^(\d{13})-[A-Za-z0-9-]+\.json$/;
+
+export function claudeInbox(stateDir, name) {
+  return path.join(claudeDir(stateDir, name), 'inbox');
+}
+
+/** The file names of this writer's queued messages, oldest first. */
+export function inboxEntries(stateDir, name) {
+  try { return readdirSync(claudeInbox(stateDir, name)).filter((entry) => INBOX_ENTRY.test(entry)).sort(); } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+/** The messages the writer has not received yet, oldest first: `{ kind, at, text }`. */
+export function waitingMessages(stateDir, name) {
+  return inboxEntries(stateDir, name).flatMap((entry) => {
+    const saved = readJson(path.join(claudeInbox(stateDir, name), entry));
+    if (typeof saved?.text !== 'string') return [];
+    return [{ kind: saved.kind ?? 'turn', at: saved.at ?? new Date(Number(INBOX_ENTRY.exec(entry)[1])).toISOString(), text: saved.text }];
+  });
+}
+
 /** The runner that owns this writer's turns: `{ owner, status }`, status `live`, `dead`, `unknown` or `none`. */
 export function runnerState(stateDir, name, identityStatus = processIdentityStatus) {
   const owner = readJson(path.join(claudeDir(stateDir, name), 'run.lock', 'owner.json'));

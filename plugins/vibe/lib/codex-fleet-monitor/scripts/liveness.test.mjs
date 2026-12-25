@@ -234,6 +234,13 @@ test('a finished writer whose thread the App Server unloaded (notLoaded) still r
   });
 });
 
+test('the monitor line keeps how many messages wait for a Claude turn to end, whatever the state', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-'));
+  const classified = spawnSync('zsh', [CLASSIFY, join(dir, 'history.txt'), '720'], { encoding: 'utf8',
+    input: 'local a inProgress 3 - WAITING(2)\nlocal b completed i-1 - LAST "Done." WAITING(1)\nlocal c inProgress 4 - MODEL(x/high!=y/high) WAITING(1)\n' });
+  assert.equal(classified.stdout, 'session local a RUN WAITING(2)\nsession local b IDLE LAST "Done." WAITING(1)\nsession local c RUN MODEL(x/high!=y/high) WAITING(1)\n');
+});
+
 test('NEEDS-REPLY catches a question or permission request anywhere in the final lines, not only at the end', () => {
   const asks = [
     '1. Should the depth limit apply within one project only? / 2. May I use the plain-push fallback here? Publication was refused. / The PR has not been opened yet.',

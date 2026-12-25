@@ -1,4 +1,4 @@
-import { exactTreeRequest, portableLeadProvider, requestArgument } from "../../../skills/vibe/scripts/dist/main-sync.mjs";
+import { exactTreeRequest, nameCloudDifferences, portableLeadProvider, requestArgument } from "../../../skills/vibe/scripts/dist/main-sync.mjs";
 import { absoluteGitDir, git } from "./session-record.mjs";
 import { sessionBinding } from "./provider.mjs";
 import { validTool, TOOL_REPO } from "./cloud-validation-environment.mjs";
@@ -36,4 +36,10 @@ export function cloudMainSyncInstruction(lane) {
     `node ${entry} main-sync-artifact --request-base64 ${request}`,
     `The shipped command writes ${MAIN_SYNC_ARTIFACT} after all bound checks finish. Use its process exit status. Do not edit the report or run replacement checks.`,
   ].join("\n");
+}
+
+/** Name the files a cloud refusal could only count, from the inputs this checkout captured. */
+export function namedCloudLog(request, log) {
+  if (!request.mainSync || typeof log?.log !== "string") return log;
+  return { ...log, log: nameCloudDifferences(absoluteGitDir(request.worktree), request.mainSync.witness, log.log) };
 }

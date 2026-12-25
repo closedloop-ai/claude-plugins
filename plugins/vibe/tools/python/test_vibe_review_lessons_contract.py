@@ -1,3 +1,6 @@
+# @vibe-test-reads plugins/vibe-closedloop-provider/skills/closedloop-provider/references/ticket-template.md
+# @vibe-test-reads plugins/vibe/README.md
+# @vibe-test-reads plugins/vibe/agents/vibe-ticket-worker.md
 """Contract checks for the 2026-10-16 operator ruling on the reviews of the first
 two vibe feature pull requests in symphony-alpha (#8885 grouped list sections,
 #8886 bulk add tag).

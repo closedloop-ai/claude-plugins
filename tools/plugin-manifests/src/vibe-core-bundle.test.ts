@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/vibe-core/
 import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";

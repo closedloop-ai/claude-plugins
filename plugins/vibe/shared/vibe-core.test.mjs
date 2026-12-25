@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/vibe/**/*.mjs
 // vibe's hooks and the modules they run live in vibe (lib/**, hooks/**); vibe-core only loads vibe's hook runtime.
 // These pin that each such module has one home in vibe, that vibeCore() asks only for what exists, that it never
 // needs vibe-core, and that the setup check still names a missing or too old vibe-core.
