@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/vibe/evals/
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

@@ -1,3 +1,5 @@
+// @vibe-test-reads plugins/vibe/{lib,skills,hooks}/**/*.{mjs,mts,ts,sh}
+// @vibe-test-reads tools/vibe-workers/src/
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";

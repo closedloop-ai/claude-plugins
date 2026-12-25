@@ -1,3 +1,5 @@
+// @vibe-test-reads plugins/**/*.{mjs,cjs,js,ts}
+// @vibe-test-reads tools/*/src/**/*.{mjs,cjs,js,ts}
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';

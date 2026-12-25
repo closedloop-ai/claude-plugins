@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/**/*.{js,cjs,mjs,ts,cts,mts}
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";

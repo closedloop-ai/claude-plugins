@@ -1,3 +1,7 @@
+# @vibe-test-reads plugins/vibe/
+# @vibe-test-reads plugins/vibe-core/
+# @vibe-test-reads plugins/vibe-closedloop-provider/
+# @vibe-test-reads tools/**/*.{mjs,js,ts,sh}
 """Tests for the generic-vibe regression check and inventory (vibe_generic_scan.py)."""
 
 from __future__ import annotations

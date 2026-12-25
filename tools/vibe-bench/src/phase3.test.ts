@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/vibe/evals/
 import "./no-model-overrides.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";

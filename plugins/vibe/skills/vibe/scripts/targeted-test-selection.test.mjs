@@ -273,10 +273,20 @@ test("ISS-16226 AC-116: this repository's scanning tests are selected for a chan
     [`${vibe}.claude-plugin/plugin.json`]: [`${vibe}skills/fleetops/scripts/test_fleetops_monitor.py`,
       ...["catalog-names", "hook-registrations", "manifest-versions"].map(name => `${tools}plugin-manifests/src/${name}.test.ts`)],
     "plugins/vibe-core/hooks/hooks.json": [`${tools}plugin-manifests/src/vibe-core-bundle.test.ts`],
+    [`${tools}vibe-workers/src/main-sync-remote-report.test.ts`]: [`${tools}vibe-workers/src/test-budget.test.ts`],
+    [`${vibe}evals/checkers/manifest.json`]: ["eval-codex-arms", "phase3", "reply-checker", "upgrade-resume-eval", "upgrade-resume-premise", "vibe-change-scope"]
+      .map(name => `${tools}vibe-bench/src/${name}.test.ts`),
+    ".github/workflows/ci.yml": ["vibe-bench/src/phase4", "vibe-workers/src/session-launches"].map(name => `${tools}${name}.test.ts`),
+    "plugins/closedloop-core/skills/guided-manual-qa/SKILL.md": [`${tools}guided-manual-qa/src/skill-contract.test.ts`],
+    "plugins/closedloop-core/skills/erd-diagram/SKILL.md": [`${tools}erd-diagram/src/skill-contract.test.ts`],
   };
   for (const [changed, tests] of Object.entries(scanned)) {
-    const picked = selectTargetedTests({ files: [changed, ...tests], changed: [changed], read: file => readFileSync(join(root, file), "utf8") })
-      .map(({ test: file }) => file);
-    assert.deepEqual(tests.filter(file => !picked.includes(file)), [], `${changed} selects every test that scans it`);
+    const read = file => readFileSync(join(root, file), "utf8");
+    const input = { files: [changed, ...tests], changed: [changed] };
+    for (const [when, selection] of [["before a pull request", selectTargetedTests({ ...input, read })],
+      ["at a pull request", directPrTests({ ...input, readMany: batch => batch.map(file => [file, read(file)]) }).tests]]) {
+      const picked = selection.map(({ test: file }) => file);
+      assert.deepEqual(tests.filter(file => !picked.includes(file)), [], `${changed} selects every test that scans it ${when}`);
+    }
   }
 });

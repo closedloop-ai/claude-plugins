@@ -1,3 +1,4 @@
+# @vibe-test-reads plugins/vibe/agents/
 """Contracts for planning, proving, and reviewing failure-mode coverage."""
 
 from vibe_contract_text import AGENTS, paragraph, section

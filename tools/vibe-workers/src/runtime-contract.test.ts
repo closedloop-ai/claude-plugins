@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/vibe/agents/
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
