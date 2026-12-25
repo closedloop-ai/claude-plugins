@@ -30,6 +30,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.246 has 2 f
 - The operator's full name and email are no longer sent to the cloud. The brief named both, and a ticket text, session summary, fleet brief or follow-up that contained them passed them on.
 - An import keeps the bytes of a text file that is not UTF-8. The default import used to replace each such character without an error.
 - When the worktree of a fleet Claude session moves to another branch, its session record follows before the next turn, as a Codex session's does. Main sync used to refuse because the record kept the old branch.
+- A cloud validation result is no longer refused when the run log shows the same lane line twice, such as once from a command and once in a message. An exact repeat counts once. A repeat with other bytes or another part count is still refused.
 
 ### vibe v1.1.245
 

@@ -74,7 +74,9 @@ export function validationReportLanes(log, summary, commit, count, advise) {
   for (const [, raw] of String(log ?? "").matchAll(LANE_LINE)) {
     const { index, part, parts, bytes } = lanePart(raw, commit, count);
     const group = groups[index];
-    if ((group.size !== null && group.size !== parts) || group.chunks.has(part)) {
+    // The log can hold one line twice: a command prints it, then a message repeats it.
+    const saved = group.chunks.get(part);
+    if ((group.size !== null && group.size !== parts) || (saved && !saved.equals(bytes))) {
       throw new Error(`cloud validation lane ${index + 1} has duplicate or inconsistent parts; result refused`);
     }
     group.size = parts;

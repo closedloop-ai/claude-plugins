@@ -93,10 +93,30 @@ test("ISS-14476 preserves missing or partial lanes and errors on ambiguous ident
     }
     assertPolicyAdvisory(stderr(), "CLOUD_VALIDATION_UNVERIFIED", finding, /recover the outcome/);
   }
-  assert.throws(() => parseValidationResult(log({ ...records, parts: [...records.parts, part] }), req), /duplicate/);
   assert.throws(() => parseValidationResult(log({ ...records, parts: [{ ...part, commit: "b".repeat(40) }, ...records.parts.slice(1)] }), req), /another commit/);
   assert.throws(() => parseValidationResult(log(transcript(req, [outcomes[1], outcomes[0], ...outcomes.slice(2)])), req), /lane-2 where lane-1/);
 
+});
+
+test("ISS-16226 AC-114 a result line the log shows twice counts once, and a differing repeat is refused", (t) => {
+  capturePolicyStderr(t);
+  const req = request();
+  const records = transcript(req);
+  const once = log(records);
+  const expected = parseValidationResult(once, req);
+  assert.notEqual(expected.verification, "unverified");
+  const printed = once.replaceAll("assistant: ", "tool_result: ");
+  assert.deepEqual(parseValidationResult(`${printed}\n${once}`, req), expected, "every line, first from a command and then as a message");
+  assert.deepEqual(parseValidationResult(log({ ...records, parts: [...records.parts, records.parts[0]] }), req), expected, "one line");
+  const [part] = records.parts;
+  assert.ok(part.parts > 1);
+  const bytes = Buffer.from(part.data, "base64");
+  bytes[bytes.length - 1] ^= 1;
+  for (const [name, repeat] of [["other bytes", { ...part, data: bytes.toString("base64") }],
+    ["fewer bytes", { ...part, data: bytes.subarray(0, -3).toString("base64") }], ["another part count", { ...part, parts: part.parts + 1 }]]) {
+    assert.throws(() => parseValidationResult(log({ ...records, parts: [...records.parts, repeat] }), req),
+      { message: "cloud validation lane 1 has duplicate or inconsistent parts; result refused" }, name);
+  }
 });
 
 test("a refused main-sync report still names its run and the cloud's own error", async (t) => {
