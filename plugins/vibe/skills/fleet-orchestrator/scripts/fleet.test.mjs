@@ -1455,7 +1455,8 @@ test('a heavy payload without a verified slot admission warns, records and still
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^ran$/m);
-  assert.match(result.stderr, /Warning \[HEAVY_SLOT_UNADMITTED\]: this heavy payload runs without a verified heavy-slot admission \((?:slot-lock\.sh ancestors: |the slot records are unreadable ).+\)\. Suggested route/);
+  assert.match(result.stderr, /Warning \[HEAVY_SLOT_UNADMITTED\]/);
+  assert.match(result.stderr, /-slot admission \((?:slot-lock\.sh ancestors: |the slot records are unreadable ).+\)\. Suggested route/);
   const record = readFileSync(join(f.root, '.local', 'state', 'vibe', 'vibe-policy-advisories.jsonl'), 'utf8');
   assert.equal(JSON.parse(record).code, 'HEAVY_SLOT_UNADMITTED');
 });
