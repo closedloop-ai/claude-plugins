@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { processGone } from '../../vibe/scripts/process-gone-test-support.mjs';
+import { lostRaceMkdirPath } from './fleet-test-support.mjs';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { defaultLockDir, release, tryAcquire } from '../../../lib/vibe/scripts/e2e-lock.mjs';
@@ -329,6 +330,34 @@ test('a slot whose holder pid is still being written stays held', TIMEOUT, (t) =
   assert.equal(peer.status, 0, peer.stderr);
   assert.match(peer.stdout, /^peer pid /);
   assert.equal(readFileSync(join(starting, 'owner'), 'utf8'), 'starting\n');
+});
+
+test('a slot that another lane created at the same moment is not shared', TIMEOUT, (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const PATH = lostRaceMkdirPath(root);
+  const held = holdSlot(root, 'medium', 1, 'first');
+  const lane = (slots, ...command) => runSync(root, ['--slots', slots, '--wait-seconds', '0', 'medium', 'second', ...command], undefined, { PATH });
+  const full = lane('1', 'echo', 'ran');
+  assert.equal(full.status, 75, full.stderr);
+  assert.equal(full.stdout, '');
+  const next = lane('2', 'cat', join(root, 'medium-2.lock', 'owner'));
+  assert.equal(next.status, 0, next.stderr);
+  assert.match(next.stdout, /^second pid /);
+  assert.equal(readFileSync(join(held, 'owner'), 'utf8'), 'first\n');
+  assert.equal(readFileSync(join(held, 'pid'), 'utf8'), `${process.pid}\n`);
+});
+
+test('a capture fence that another capture created at the same moment is not shared', TIMEOUT, (t) => {
+  const root = lockRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fence = join(root, 'heavy-capture.fence');
+  mkdirSync(fence);
+  writeFileSync(join(fence, 'pid'), `${process.pid}\n`);
+  const second = runSync(root, ['--exclusive', '--wait-seconds', '0', 'heavy', 'second', 'echo', 'ran'], undefined, { PATH: lostRaceMkdirPath(root) });
+  assert.equal(second.status, 75, second.stderr);
+  assert.equal(second.stdout, '');
+  assert.equal(readFileSync(join(fence, 'pid'), 'utf8'), `${process.pid}\n`);
 });
 
 test('takes a free slot of N without waiting and reports holders with --status', TIMEOUT, () => {

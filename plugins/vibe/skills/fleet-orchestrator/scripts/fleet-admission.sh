@@ -33,7 +33,8 @@ for lock in "${locks[@]}"; do
   holder=
   IFS= read -r holder 2>/dev/null <"$lock/pid" || true
   if [[ "$holder" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$holder" 2>/dev/null; then rm -rf "$lock"; fi
-  if ! mkdir "$lock" 2>/dev/null; then
+  # Rust coreutils' mkdir can exit 0 for a directory another process just created; -v prints only for a created one.
+  if [ -z "$(mkdir -v "$lock" 2>/dev/null)" ]; then
     case "$lock" in
       */full-corpus.lock) echo "fleet admission: another full-corpus pass is queued or running" >&2 ;;
       *) echo "fleet admission: duplicate heavy work for owner $owner, source tree $tree and lane $lane_key" >&2 ;;

@@ -122,3 +122,15 @@ export async function waitFor(check, ms = 15_000) {
 export function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 }
+
+/** A PATH whose mkdir answers as Rust coreutils does when another process creates the directory first: exit 0, no line for -v. */
+export function lostRaceMkdirPath(root) {
+  const bin = join(root, 'lost-race-bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'mkdir'), `#!/bin/sh
+for last; do :; done
+[ -d "$last" ] && exit 0
+exec /bin/mkdir "$@"
+`, { mode: 0o755 });
+  return `${bin}:${process.env.PATH}`;
+}

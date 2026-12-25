@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { fixture, HAS_MAC_BASH32, loadEvidence, pinMacBash, PLUGIN_ROOT, remoteConfig, remotePluginLookup, startFleet, successfulRemoteWriter, TIMEOUT, waitFor, writeLoopbackSsh, writeRemoteCodexStub } from './fleet-test-support.mjs';
+import { fixture, HAS_MAC_BASH32, loadEvidence, lostRaceMkdirPath, pinMacBash, PLUGIN_ROOT, remoteConfig, remotePluginLookup, startFleet, successfulRemoteWriter, TIMEOUT, waitFor, writeLoopbackSsh, writeRemoteCodexStub } from './fleet-test-support.mjs';
 import { readAssembled } from '../../vibe/scripts/skill-split.mjs';
 import { bindProvider, makeHome, PROVIDER_BINDING } from '../../vibe/scripts/test-fixtures.mjs';
 import { OWN_PLUGIN } from "../../vibe/scripts/plugin-cli.mjs";
@@ -1076,6 +1076,19 @@ test('an admission whose owner pid is still being written is not taken over', TI
   assert.equal(admit().status, 75);
   writeFileSync(join(starting, 'pid'), `${spawnSync('true').pid}\n`);
   assert.equal(admit().status, 0, 'a recorded dead owner is still replaced');
+});
+
+test('an admission that another launch created at the same moment is refused', TIMEOUT, (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const held = join(f.orch, '.fleet-admission', 'full-corpus.lock');
+  mkdirSync(held, { recursive: true });
+  writeFileSync(join(held, 'pid'), `${process.pid}\n`);
+  const second = spawnSync('bash', [ADMISSION, f.orch, 'eval-b', 'tree-a', 'full-corpus', 'lane-b', 'echo', 'ran'],
+    { encoding: 'utf8', env: { ...process.env, PATH: lostRaceMkdirPath(f.root) } });
+  assert.equal(second.status, 75, second.stderr);
+  assert.equal(second.stdout, '');
+  assert.equal(readFileSync(join(held, 'pid'), 'utf8'), `${process.pid}\n`);
 });
 
 test('different heavy lanes share a tree and local and remote duplicates share an admission key', TIMEOUT, async (t) => {

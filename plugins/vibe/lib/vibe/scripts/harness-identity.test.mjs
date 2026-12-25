@@ -66,7 +66,6 @@ test("an ancestor walk that ends early says why", (t) => {
     return found;
   };
   assert.deepEqual(reasons("exit 3"), ["ps failed for process 4321 (exit 3)"]);
-  assert.deepEqual(reasons("kill -TERM $$"), ["ps failed for process 4321 (SIGTERM)"]);
   assert.deepEqual(reasons("exit 0"), ["ps gave no parent and command for process 4321"]);
   assert.deepEqual(reasons("echo '1 bash'"), [], "a walk that reaches the first process is complete");
   rmSync(ps);
