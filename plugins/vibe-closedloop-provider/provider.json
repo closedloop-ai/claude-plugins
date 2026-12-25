@@ -375,16 +375,17 @@
               "apps/desktop/prisma",
               "apps/desktop/prisma.config.ts",
               "apps/desktop/package.json",
+              "apps/desktop/scripts/generate-prisma-client.mjs",
               "apps/desktop/scripts/generate-prisma-client-lib.mjs",
+              "pnpm-lock.yaml",
               "pnpm-workspace.yaml"
             ],
             "argv": [
               "pnpm",
               "--dir",
               "apps/desktop",
-              "exec",
-              "prisma",
-              "generate"
+              "run",
+              "db:generate"
             ],
             "package": {
               "dir": "apps/desktop",

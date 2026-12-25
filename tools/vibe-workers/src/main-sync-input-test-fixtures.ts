@@ -43,18 +43,23 @@ if (args[0] === '--dir' && args[1] === 'packages/database' && args[2] === 'run' 
   return { output, body };
 }
 
-/** Synthetic Desktop emitter includes the separate fingerprint; that marker is never treated as body origin. */
+/**
+ * Synthetic Desktop emitter. The app's own db:generate script writes the client and its fingerprint; plain prisma
+ * generate writes only the client. That marker is never treated as body origin.
+ */
 export function desktopPrismaInputFixture(value: ReturnType<typeof syncFixture>) {
   const output = "apps/desktop/src/main/database/generated/client.ts";
   const fingerprint = "apps/desktop/src/main/database/generated/.prisma-generate-fingerprint";
   const body = "export const canonicalDesktopClient = true;\n";
   value.write(".gitignore", `${readFileSync(join(value.worktree, ".gitignore"), "utf8")}\napps/desktop/src/main/database/generated/\n`);
-  value.write("apps/desktop/package.json", JSON.stringify({ name: "desktop", devDependencies: { prisma: "7.10.0" } }));
+  value.write("apps/desktop/package.json", JSON.stringify({ name: "desktop", scripts: { "db:generate": "node scripts/generate-prisma-client.mjs" },
+    devDependencies: { prisma: "7.10.0" } }));
+  value.write("apps/desktop/scripts/generate-prisma-client.mjs", "import './generate-prisma-client-lib.mjs';\n");
   value.write("apps/desktop/prisma/schema.prisma", 'generator client {provider="prisma-client" output="../src/main/database/generated"}\n');
   value.write("apps/desktop/scripts/generate-prisma-client-lib.mjs", "export const fingerprintOnly = false;\n");
   value.write("scripts/fixture-desktop-prisma.cjs", `const fs=require('node:fs');const path=require('node:path');
 fs.mkdirSync('node_modules/prisma',{recursive:true});fs.writeFileSync('node_modules/prisma/package.json',JSON.stringify({name:'prisma',version:'7.10.0'}));
-fs.mkdirSync(path.dirname(${JSON.stringify(output)}),{recursive:true});fs.writeFileSync(${JSON.stringify(output)},${JSON.stringify(body)});fs.writeFileSync(${JSON.stringify(fingerprint)},'current input fingerprint');\n`);
+fs.mkdirSync(path.dirname(${JSON.stringify(output)}),{recursive:true});fs.writeFileSync(${JSON.stringify(output)},${JSON.stringify(body)});if(!process.argv.includes('--plain'))fs.writeFileSync(${JSON.stringify(fingerprint)},'current input fingerprint');\n`);
   value.write(".closedloop-ai/loops-setup.sh", "#!/bin/sh\nset -eu\nnode scripts/fixture-desktop-prisma.cjs\n");
   value.git(["add", "."]); value.git(["add", "-f", ".closedloop-ai/loops-setup.sh"]);
   value.git(["commit", "-m", "Synthetic Desktop client and separate fingerprint"]);
@@ -62,8 +67,9 @@ fs.mkdirSync(path.dirname(${JSON.stringify(output)}),{recursive:true});fs.writeF
   if (created.error || created.status !== 0) throw new Error("Synthetic Desktop generation failed");
   const original = readFileSync(join(value.bin, "pnpm"), "utf8");
   const dispatch = String.raw`
-if(args[0]==='--dir'&&args[1]==='apps/desktop'&&args[2]==='exec'&&args[3]==='prisma'&&args[4]==='generate') {
-const run=require('node:child_process').spawnSync(process.execPath,['scripts/fixture-desktop-prisma.cjs'],{cwd:process.cwd(),encoding:'utf8'});process.stdout.write(run.stdout||'');process.stderr.write(run.stderr||'');process.exit(run.status??1);
+const desktopCommand=args.join(' ');
+if(desktopCommand==='--dir apps/desktop run db:generate'||desktopCommand==='--dir apps/desktop exec prisma generate') {
+const run=require('node:child_process').spawnSync(process.execPath,['scripts/fixture-desktop-prisma.cjs',...(desktopCommand.includes(' exec ')?['--plain']:[])],{cwd:process.cwd(),encoding:'utf8'});process.stdout.write(run.stdout||'');process.stderr.write(run.stderr||'');process.exit(run.status??1);
 }
 `;
   value.write("../bin/pnpm", original.replace("if (args[0] === 'exec' && args[1] === 'node') {", `${dispatch}\nif (args[0] === 'exec' && args[1] === 'node') {`)

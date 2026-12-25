@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { git, makeCheckout, makeHome } from "../../../skills/vibe/scripts/test-fixtures.mjs";
+import { cloudSessionTools } from "./cloud-outcome-test-fixture.mjs";
 import { parseValidationResult, validationBrief } from "./cloud-worker.mjs";
 
 const commit = "a".repeat(40);
@@ -1425,14 +1426,7 @@ function desktopPhases(t, setup = [], proof) {
   const { checkout, origin, directory, spec } = outcomeStreamFixture(t);
   const bin = join(directory, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "timeout"), '#!/bin/sh\nshift 2\nexec "$@"\n', { mode: 0o755 });
-  const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
-  writeFileSync(join(bin, "git"), `#!/bin/sh
-for word in "$@"; do
-  case "$word" in ls-remote|push) exec "${realGit}" -c "url.${origin}.insteadOf=https://github.com/${spec.repository}.git" "$@" ;; esac
-done
-exec "${realGit}" "$@"
-`, { mode: 0o755 });
+  const realGit = cloudSessionTools(bin, { origin, repository: spec.repository });
   const runner = join(directory, "selection.mjs");
   writeFileSync(runner, `
     import assert from "node:assert/strict";

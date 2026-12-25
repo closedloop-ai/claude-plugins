@@ -6,8 +6,10 @@ import path from "node:path";
 import test from "node:test";
 import { makeHome, makeCheckout, git } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { validationReportInstruction } from "./cloud-validation-report.mjs";
+import { cloudMainSyncInstruction } from "./cloud-main-sync.mjs";
 import { recordHelperCall } from "./cloud-helper-cost.mjs";
 import { NO_EXECUTOR } from "./cloud-routines.mjs";
+import { cloudFailureDetail } from "./cloud-validation-log.mjs";
 import { parseValidationResult, validateCommit } from "./cloud-worker.mjs";
 
 const REPOSITORY = "closedloop-ai/claude-plugins";
@@ -122,6 +124,30 @@ test("a refused main-sync report still names its run and the cloud's own error",
     return true;
   });
   assert.match(validationReportInstruction(undefined, 1), /"laneCount" \(1, the number of requested lanes, never the number of checks a lane ran\)/);
+});
+
+test("ISS-16226 AC-111: a refusal that names the files that differ is kept whole", () => {
+  const event = "[2026-12-24T21:29:59Z] tool_result ERROR: Exit code 1\n";
+  const refreshed = Array.from({ length: 6 }, (_, index) => `producer-${index} (apps/desktop/src/generated-${index}/output.ts)`).join(", ");
+  const refusal = "exact-tree-check: The proof worktree does not reproduce the witness's validation inputs. For an older receipt, " +
+    `capture inputs again with main-sync-inputs. Refreshed producers: ${refreshed}. Found before any check ran: Changed producer ` +
+    "client (apps/desktop/src/database/generated): missing apps/desktop/src/database/generated/.generate-fingerprint.";
+  assert.ok(refusal.length > 400, String(refusal.length));
+  assert.equal(cloudFailureDetail(event + refusal), refusal);
+  assert.equal(cloudFailureDetail(event + "exact-tree-check: " + "x".repeat(500)).length, 400, "any other failure keeps its limit");
+});
+
+test("ISS-16226 AC-111: a cloud brief quotes the captured file names once, in the command that compares them", () => {
+  const encode = value => Buffer.from(JSON.stringify(value)).toString("base64");
+  const digest = "0".repeat(64);
+  const request = { mainSha: SHA, witness: { operation: "main-sync-validate", transactionId: "11111111-1111-4111-8111-111111111111",
+    headSha: SHA, treeSha: SHA, inputSha256: digest, recipeSha256: digest }, commands: [{ argv: ["node", "check.mjs"], timeoutMs: 60_000 }],
+  e2eLimitations: [], leadProvider: { state: "none" }, pristineProducers: ["client"], recipeReserves: {} };
+  const compared = { ...request, expectedInputs: { producers: [{ id: "client", files: 1, sha256: digest.slice(0, 16) }], paths: "AAAA" } };
+  const brief = cloudMainSyncInstruction({ mainSync: { tool: { commit: SHA, ref: "refs/heads/main" }, request: encode(compared) } });
+  const sent = command => JSON.parse(Buffer.from(new RegExp(`${command} --request-base64 (\\S+)`).exec(brief)[1], "base64"));
+  assert.deepEqual(sent("main-sync-cloud-inputs"), request);
+  assert.deepEqual(sent("main-sync-artifact"), compared);
 });
 
 for (const [label, recovers, rerun] of [

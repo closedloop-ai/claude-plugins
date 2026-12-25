@@ -1,4 +1,4 @@
-import { exactTreeRequest, portableLeadProvider, requestArgument } from "../../../skills/vibe/scripts/dist/main-sync.mjs";
+import { exactTreeRequest, portableLeadProvider, preparationArgument, requestArgument } from "../../../skills/vibe/scripts/dist/main-sync.mjs";
 import { absoluteGitDir, git } from "./session-record.mjs";
 import { sessionBinding } from "./provider.mjs";
 import { validTool, TOOL_REPO } from "./cloud-validation-environment.mjs";
@@ -32,7 +32,7 @@ export function cloudMainSyncInstruction(lane) {
   return [
     "Run these commands in separate Bash calls. If the tool checkout or setup fails, report that the validation lane did not start.",
     `git init ${owner} && git -C ${owner} fetch --no-tags ${TOOL_REPO} ${tool.ref} && git -C ${owner} merge-base --is-ancestor ${tool.commit} FETCH_HEAD && git -C ${owner} checkout --detach ${tool.commit}`,
-    `node ${entry} main-sync-cloud-inputs --request-base64 ${request}`,
+    `node ${entry} main-sync-cloud-inputs --request-base64 ${preparationArgument(request)}`,
     `node ${entry} main-sync-artifact --request-base64 ${request}`,
     `The shipped command writes ${MAIN_SYNC_ARTIFACT} after all bound checks finish. Use its process exit status. Do not edit the report or run replacement checks.`,
   ].join("\n");

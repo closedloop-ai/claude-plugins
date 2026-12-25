@@ -183,17 +183,17 @@ it("refuses a changed output before any check runs and leaves it as it was", () 
   expect(run).not.toHaveBeenCalled();
 });
 
-it("names a missing output before any check runs, with its paths only when the request carries them", () => {
+it("names a missing output before any check runs, also from a cloud request", () => {
   const { value, proofRoot, witness, output, request, run, report } = countedProof("missing");
   unlinkSync(output);
   expect(report).toThrow(/Found before any check ran: Missing producer husky \(.*\): missing \.husky\/_\/husky\.sh\./);
-  // An older lead sends no producer digests and still gets the earlier refusal; a cloud brief carries them without paths.
+  // An older lead sends no producer digests and still gets the earlier refusal.
   const { expectedInputs, ...older } = request;
   expect(() => exactTreeReport(older, { dir: proofRoot, run })).toThrow(/combined witness cannot identify individual differences/);
   const cloud = exactTreeRequest(value.metadata, witness, { cloud: true });
   expect(expectedInputs?.paths).toBeDefined();
-  expect(cloud.expectedInputs).toEqual({ producers: expectedInputs?.producers });
-  expect(() => exactTreeReport(cloud, { dir: proofRoot, run })).toThrow(/Missing producer husky \(\.husky\/_\/husky\.sh\)\./);
+  expect(cloud.expectedInputs).toEqual(expectedInputs);
+  expect(() => exactTreeReport(cloud, { dir: proofRoot, run })).toThrow(/Missing producer husky \(.*\): missing \.husky\/_\/husky\.sh\./);
   expect(run).not.toHaveBeenCalled();
 });
 
