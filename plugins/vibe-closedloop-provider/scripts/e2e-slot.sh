@@ -100,26 +100,33 @@ published_port_holders() {
   '
 }
 
+# Take a directory that only one process may create. The mkdir of Rust coreutils 0.10 (Ubuntu 26.04) can exit 0 for a
+# directory that another process created at the same moment, so the line that -v prints for a created one decides.
+create_once() { [ -n "$(mkdir -v "$1" 2>/dev/null)" ]; }
+
 # Takes the lock, or returns 1 to wait. One run at a time judges, clears and takes it, and records its process ID
 # before the next run looks, so two waiters never take one cleared lock. A lock with no process ID may belong to a
 # run that is about to write it: it is cleared only when it still has none two polls (60 seconds) later.
 ownerless_lock= ownerless_polls=0
 take_slot() {
-  local guard pid lock
+  local guard pid lock lease
   : >> "$L.guard"
   zsystem flock -t 5 -f guard "$L.guard" || return 1
   {
-    if ! mkdir $L 2>/dev/null; then
+    if ! create_once $L; then
       pid=$(cat $L/pid 2>/dev/null)
       if [ -n "$pid" ]; then
         kill -0 $pid 2>/dev/null && return 1
       else
+        # Vibe's own e2e lock takes the same directory and names its process only in this file.
+        lease=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' $L/vibe-lease.json 2>/dev/null)
+        [ -n "$lease" ] && kill -0 $lease 2>/dev/null && return 1
         lock=$(ls -di $L 2>/dev/null) || return 1
         if [ "$lock" != "$ownerless_lock" ]; then ownerless_lock=$lock ownerless_polls=0; return 1; fi
         (( ++ownerless_polls >= 2 )) || return 1
       fi
       rm -rf $L
-      mkdir $L 2>/dev/null || return 1
+      create_once $L || return 1
     fi
     echo $$ > $L/pid; echo "$owner since $(date '+%H:%M')" > $L/owner
   } always { zsystem flock -u $guard }

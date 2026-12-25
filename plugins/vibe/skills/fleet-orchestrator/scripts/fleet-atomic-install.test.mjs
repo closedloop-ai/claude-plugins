@@ -134,6 +134,7 @@ test("an interrupted lock waiter leaves no ownerless ship lock", async () => {
 const DAY = 86_400;
 const now = () => Math.floor(Date.now() / 1000);
 
+let made = 0;
 /** A target whose generations were created `ages` seconds ago, oldest first, the last one current. */
 function copies(t, ages) {
   const root = mkdtempSync(path.join(realpathSync(tmpdir()), "fleet-atomic-cleanup-"));
@@ -143,8 +144,8 @@ function copies(t, ages) {
   });
   const target = path.join(root, "target");
   const folder = `${target}.generations`;
-  // Another run of this file at the same time would see equal names in the process list and count them as in use.
-  const names = ages.map((age, index) => `generation-${now() - age}-${process.pid * 100 + index}`);
+  // A name is used once: a process of another run or test that still names an equal one would keep this copy in use.
+  const names = ages.map((age) => `generation-${now() - age}-${process.pid * 10_000 + made++}`);
   for (const [index, name] of names.entries()) {
     const file = path.join(folder, name, RELATIVES[0]);
     mkdirSync(path.dirname(file), { recursive: true });
@@ -161,6 +162,12 @@ function copies(t, ages) {
   const waiting = () => (existsSync(path.join(folder, ".removed")) ? readdirSync(path.join(folder, ".removed")).sort() : []);
   return { root, target, folder, names, run, kept, waiting };
 }
+
+test("tests that start in the same second share no copy name", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const names = [copies(t, [DAY]), copies(t, [DAY])].flatMap((f) => f.names);
+  assert.notEqual(names[0], names[1]);
+});
 
 /** Eight copies weeks old. An install adds one, so the four oldest are past both the newest few and the minimum age. */
 const OLD = [30, 29, 28, 27, 26, 25, 24, 23].map((days) => days * DAY);
@@ -248,7 +255,8 @@ test("a cleanup that fails leaves one line and the install succeeds", (t) => {
   assert.match(f.run("A").stderr, /^fleet atomic install: old copies were kept: they could not be moved aside[^\n]*\n$/);
   assert.equal(f.kept().length, OLD.length + 1);
   rmSync(path.join(f.folder, ".removed"));
-  f.run("A");
+  const { stderr } = f.run("A");
+  assert.deepEqual({ stderr, waiting: f.waiting() }, { stderr: "", waiting: f.names.slice(0, 4) });
   if (process.getuid?.() === 0) return; // root can delete from a read-only folder
   chmodSync(path.join(f.folder, ".removed", f.names[0], path.dirname(RELATIVES[0])), 0o555);
   assert.match(f.run("A").stderr, /^fleet atomic install: 1 old copies could not be deleted[^\n]*\n$/);

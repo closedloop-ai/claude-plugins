@@ -1638,7 +1638,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
       : `After checkout, run \`${PROVENANCE_COMMAND}\` as one call, exactly as written, and keep its five lines.`,
     ...(managedHost || compact || portable || resolved.lanes.some(lane => lane.desktopMutation) ? [] : [installInstruction(request, nested)]),
     desktop ? null : (mainSync ? cloudMainSyncInstruction(mainSync) : null) ?? compact?.start ?? portableBrief ?? (managedHost ? cloudHostInstruction(managedHost, { lanes: resolved.lanes, commit: request.commit, reporter: legacyArtifact || !attachedReporter ? null : hostReporter(subject, resolved.lanes, requestKey), key: requestKey, laneSeconds,
-        install: request.laneSource || validationInstallOverride(request) ? null : nested.join(" && ") })
+        legacyPath: legacyArtifact ? artifact.path : undefined, install: request.laneSource || validationInstallOverride(request) ? null : nested.join(" && ") })
       : "Run each lane once, in order, from the repository root, and record its exit code. A failing lane does not stop the others:\n" + resolved.lanes.map((lane) => `- ${lane.name}: ${lane.cloudFrozen ?? lane.cloudE2E ?? lane.command}`).join("\n")),
     ...(resolved.lanes.some((lane) => lane.capabilityProbe || lane.cloudFrozen) ? [
       "For the capability probe, redirect full stdout and stderr to private session files and preserve the exit code. Read the CLOUD_CAPABILITY_STATUS, CLOUD_CAPABILITY_FAILURES and CLOUD_HOST_RUNTIME lines from that file into stdoutTail as separate lines, including on success. Preserve exact redacted errors on failure. For frozen-render lanes include complete output in stdoutTail and stderrTail. Keep the named evidence in the private session files.",

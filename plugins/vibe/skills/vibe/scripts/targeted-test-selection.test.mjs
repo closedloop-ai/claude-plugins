@@ -253,6 +253,24 @@ test("ISS-16226 AC-116: a test that declares a file or a scan is selected when a
   assert.deepEqual(select(["docs/a.mjs", "tools/ab/x.ts"]), []);
 });
 
+test("a test whose source scans a folder is selected without a declaration, before a pull request and at one", () => {
+  const sources = {
+    "tests/test_all.py": "for path in ROOT.rglob('*'):\n    path.read_text()\n",
+    "tests/test_docs.py": "for path in ROOT.rglob('*.md'):\n    path.read_text()\n",
+    "tests/folder.test.mjs": "for (const file of readdirSync(new URL('./cases/', import.meta.url))) load(file);",
+    "tests/none.test.mjs": "export {};",
+  };
+  const files = Object.keys(sources);
+  const picked = (changed) => {
+    const early = selectTargetedTests({ files, changed, read: file => sources[file] ?? "" });
+    assert.deepEqual(directPrTests({ files, changed, readMany: batch => batch.map(file => [file, sources[file] ?? ""]) }).tests, early);
+    return early.map(({ test: file }) => file);
+  };
+  assert.deepEqual(picked(["src/a.mjs"]), ["tests/test_all.py"]);
+  assert.deepEqual(picked(["docs/a.md"]), ["tests/test_all.py", "tests/test_docs.py"]);
+  assert.deepEqual(picked(["tests/cases/one.json"]), ["tests/folder.test.mjs", "tests/test_all.py"]);
+});
+
 test("ISS-16226 AC-116: this repository's scanning tests are selected for a change to one file each of them scans", () => {
   const root = fileURLToPath(new URL("../../../../../", import.meta.url));
   const vibe = "plugins/vibe/", fleet = `${vibe}skills/fleet-orchestrator/`, tools = "tools/";

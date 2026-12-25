@@ -7,7 +7,7 @@ import { tmpdir as osTmpDir } from "node:os";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { git, gitEnv, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
-import { actorNetworkEnvironment, canonicalGitTimestamp, cloudHostEnvironment, laneGroupSpawn, pinnedPnpmVersion, probeCloudHostRuntime, runLaneGroup, prepareHostChromium, reserveCloudPorts, runCloudHostPlan, hostFailureLine, hostLanesLine, hostPhaseLanes, hostResultLines, hostTimeLine, mergeHostPhases, runHostReporter, validationHostActor, writeHostRunFiles } from "./cloud-validation-host.mjs";
+import { actorNetworkEnvironment, canonicalGitTimestamp, cloudHostEnvironment, copyLegacyResult, laneGroupSpawn, pinnedPnpmVersion, probeCloudHostRuntime, runLaneGroup, prepareHostChromium, reserveCloudPorts, runCloudHostPlan, hostFailureLine, hostLanesLine, hostPhaseLanes, hostResultLines, hostTimeLine, mergeHostPhases, runHostReporter, validationHostActor, writeHostRunFiles } from "./cloud-validation-host.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
 import { readHostPlan } from "./cloud-outcome-test-fixture.mjs";
 import { cloudToolModules } from "./cloud-tool-modules.mjs";
@@ -45,6 +45,28 @@ test("pinned cloud setup uses direct commands without shell control operators", 
   assert.match(install?.replace(/'[^']*'/g, "''"), /^node -e ''(?: [^\s|&;<>()`$]+)+$/);
   assert.ok(brief.includes(digest));
   assert.match(install, /SHA-256 differs/);
+});
+
+test("a lane's result file is copied into a new folder and over a committed file, and never through a link", (t) => {
+  const { root, cleanup } = makeHome("vibe-legacy-result-");
+  t.after(cleanup);
+  const [checkout, target, outside] = ["checkout", "target", "outside"].map(name => path.join(root, name));
+  for (const folder of [checkout, path.join(target, "results/new"), path.join(target, "linked/new"), outside]) mkdirSync(folder, { recursive: true });
+  const copy = file => copyLegacyResult({ checkout, target, file, actor: {} });
+  const result = JSON.stringify({ passed: 1 });
+  for (const file of ["results/new/docker.json", "committed.json", "link.json", "linked/new/docker.json"]) writeFileSync(path.join(target, file), result);
+  copy("results/new/docker.json");
+  assert.equal(readFileSync(path.join(checkout, "results/new/docker.json"), "utf8"), result);
+  writeFileSync(path.join(checkout, "committed.json"), "{}");
+  copy("committed.json");
+  assert.equal(readFileSync(path.join(checkout, "committed.json"), "utf8"), result);
+  writeFileSync(path.join(outside, "private.json"), "{}");
+  symlinkSync(path.join(outside, "private.json"), path.join(checkout, "link.json"));
+  copy("link.json");
+  assert.equal(readFileSync(path.join(outside, "private.json"), "utf8"), "{}");
+  symlinkSync(outside, path.join(checkout, "linked"));
+  assert.throws(() => copy("linked/new/docker.json"), /leaves its checkout/);
+  assert.deepEqual(readdirSync(outside), ["private.json"]);
 });
 
 test("durations split a lane set over the background limit into ordered bounded calls", async () => {

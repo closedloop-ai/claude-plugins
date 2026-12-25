@@ -1244,6 +1244,14 @@ test('ISS-14355 validation returns the complete JSON result from a result-only b
   assert.throws(() => validateValidationRequest({ ...request, resultArtifact: { path: 'result.json', branch: request.branch } }), /distinct pushed result branch/);
 });
 
+test('a Docker lane on the managed host copies its result file into the checkout that publishes it', (t) => {
+  const resultArtifact = { path: 'eval-results/docker.json', branch: 'vibe-eval-results/docker' };
+  const request = { ...validationRequest(checkout(t)), lanes: [{ name: 'compose', command: 'node compose-check.mjs', docker: true }] };
+  const host = { tool: { commit: 'a'.repeat(40), ref: 'refs/heads/tooling' }, affected: [] };
+  assert.equal(readHostPlan(validationBrief({ ...request, resultArtifact }, host)).legacyPath, resultArtifact.path);
+  assert.equal(Object.hasOwn(readHostPlan(validationBrief(request, host)), 'legacyPath'), false);
+});
+
 test('ISS-14355 result branch is a one-file direct child with the recorded full-file hash', (t) => {
   const fixture = makeHome('cloud-result-artifact-');
   t.after(fixture.cleanup);

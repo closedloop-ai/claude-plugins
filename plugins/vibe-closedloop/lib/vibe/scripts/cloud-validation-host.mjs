@@ -907,6 +907,26 @@ export function validationHostActor({ uid = process.getuid?.(), gid = process.ge
   return uid === 0 ? { uid: UNPRIVILEGED_FALLBACK, gid: UNPRIVILEGED_FALLBACK } : { uid, gid: gid || uid };
 }
 
+/** Copy the JSON result that a lane wrote in its own checkout into the checkout that publishes it. */
+export function copyLegacyResult({ checkout, target, file, actor }) {
+  const source = realpathSync(path.join(target, file));
+  const output = path.join(checkout, file);
+  const folder = path.dirname(output);
+  let present = folder;
+  while (!existsSync(present)) present = path.dirname(present);
+  if (!source.startsWith(target + path.sep) || realpathSync(present) !== present) {
+    throw new Error("the legacy result artifact leaves its checkout");
+  }
+  // Parse the authorized file as the actor before sending its bytes across the process boundary.
+  const readJson = 'const body = require("node:fs").readFileSync(process.argv[1], "utf8"); JSON.parse(body); process.stdout.write(body)';
+  const artifact = execFile("node", ["-e", readJson, "--", source], { cwd: target, ...actor });
+  if (artifact.exitCode !== 0) throw new Error("the non-root runner could not read a valid legacy JSON result artifact");
+  mkdirSync(folder, { recursive: true });
+  // Remove a committed copy or link first, so the exclusive write never follows a link.
+  rmSync(output, { force: true });
+  writeFileSync(output, artifact.stdoutTail, { flag: "wx", mode: 0o600 });
+}
+
 function skipped(name, why) { return { name, exitCode: null, notRun: why, stdoutTail: "", stderrTail: "", diagnosis: why }; }
 
 /** Snapshot only Playwright JSON written by this lane, before another lane can replace it. */
@@ -1880,17 +1900,7 @@ if (runsAsScript(import.meta.url)) {
             onLane: (result, seconds) => { if (requestedNames.has(result.name)) lifecycle?.recordManagedLaneEnd(directory, result); onLane(result, seconds); },
           }));
         if (phase !== "report-interrupted" && plan.legacyPath && lanes.every(lane => lane.exitCode === 0)) {
-          const source = realpathSync(path.join(target, plan.legacyPath));
-          const output = path.join(checkout, plan.legacyPath);
-          if (!source.startsWith(target + path.sep) || realpathSync(path.dirname(output)) !== path.dirname(output)) {
-            throw new Error("the legacy result artifact leaves its checkout");
-          }
-          const actor = validationHostActor();
-          // Parse the authorized file as the actor before sending its bytes across the process boundary.
-          const readJson = 'const body = require("node:fs").readFileSync(process.argv[1], "utf8"); JSON.parse(body); process.stdout.write(body)';
-          const artifact = execFile("node", ["-e", readJson, "--", source], { cwd: target, ...actor });
-          if (artifact.exitCode !== 0) throw new Error("the non-root runner could not read a valid legacy JSON result artifact");
-          writeFileSync(output, artifact.stdoutTail, { flag: "wx", mode: 0o600 });
+          copyLegacyResult({ checkout, target, file: plan.legacyPath, actor: validationHostActor() });
         }
         const planned = new Map(plan.lanes.map(lane => [lane.name, lane]));
         const laneDirectory = writeHostLaneFiles(os.tmpdir(), lanes, name => {
