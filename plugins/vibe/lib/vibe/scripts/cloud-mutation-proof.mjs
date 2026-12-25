@@ -57,7 +57,8 @@ export function cloudMutationLane(lane, input, { commit, tree, tools, argv, desk
 /** What the host runs when Git still refuses a checkout's owner. The host's GIT_ variables go by name, never by value. */
 function ownershipRefusal(error) {
   if (!error.message.includes("dubious ownership")) return null;
-  const version = spawnSync("git", ["--version"], { encoding: "utf8" }).stdout?.trim() || "git version unknown";
+  const git = spawnSync("git", ["--version"], { encoding: "utf8" });
+  const version = git.status === 0 ? git.stdout.trim() : "git version unknown";
   const names = Object.keys(process.env).filter(name => name.startsWith("GIT_")).sort().join(", ") || "none";
   return new Error(`CLOUD_DESKTOP_PREPARATION: Git refused the checkout's owner: ${version}, Node ${process.version}, GIT_ variables: ${names}`);
 }
