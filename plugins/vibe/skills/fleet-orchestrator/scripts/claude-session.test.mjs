@@ -380,7 +380,7 @@ test('a Claude runner delivers a queued brief when the previous runner releases 
 
 const REFUSED_BRANCH = /exact active owned session branch/;
 for (const [label, moved] of [['whose worktree moved to another branch', true], ['whose worktree did not move', false]]) {
-  test(`ISS-16226 AC-112 a Claude session ${label} starts each turn with a current record`, LONG, async t => {
+  test(`a Claude session ${label} starts each turn with a current record`, LONG, async t => {
     const { dir, worktree, recordPath, record } = linkedVibeWorktreeFixture(t);
     const saved = JSON.stringify({ ...record, mode: null });
     writeFileSync(recordPath, saved, { mode: 0o600 });

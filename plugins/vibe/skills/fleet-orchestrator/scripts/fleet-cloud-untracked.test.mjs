@@ -87,7 +87,7 @@ test("a fleet cloud turn passes on the base branch, the files, the branch prefix
   const { dir, home, checkout, worktree, script, prompt, writeBrief, useGitHubUrl } = untrackedFleet(t);
   git(checkout, ["push", "-q", "origin", "HEAD:refs/heads/combined"], home);
   git(checkout, ["config", "vibe.cloudBranchPrefix", "claude/ci-"], home);
-  writeBrief("ENG-123 Fix the widget", "ENG-123", { baseBranch: "combined", files: ["widget.txt", "lib/"] });
+  writeBrief("ENG-1 Fix the widget", "ENG-1", { baseBranch: "combined", files: ["widget.txt", "lib/"] });
   const calls = [];
   const advisories = [];
   const options = { advisory: row => advisories.push(row), run(relative, args) {
