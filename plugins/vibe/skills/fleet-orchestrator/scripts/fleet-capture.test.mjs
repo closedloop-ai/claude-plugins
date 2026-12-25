@@ -72,6 +72,40 @@ test('a failed --capture command is recorded failed and never blocks the retry',
   assert.deepEqual(f.entries().map((entry) => entry.status), ['failed', 'ok']);
 });
 
+for (const where of ['local', 'remote']) {
+  test(`a ${where} --capture whose command records its own capture gives one record, and a further capture in it another`, TIMEOUT, (t) => {
+    const f = captureFixture();
+    t.after(() => rmSync(f.root, { recursive: true, force: true }));
+    if (where === 'remote') writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
+    const guard = fileURLToPath(new URL('../../vibe/scripts/capture-guard.mjs', import.meta.url));
+    const command = join(f.root, 'capture-command');
+    writeFileSync(command, `#!/usr/bin/env bash
+set -e
+for ((n = 0; n < $1; n++)); do
+  begun=$("${process.execPath}" "${guard}" begin --spec "$2" --repo "$PWD")
+  "${process.execPath}" "${guard}" end --repo "$PWD" --ticket ISS-1 --id "$(jq -r .id <<<"$begun")" --status "$3"
+done
+`, { mode: 0o755 });
+    const clone = () => JSON.parse(readFileSync(join(f.wt, '.git', 'vibe-captures', 'ISS-1.json'), 'utf8')).captures;
+    const capture = (times, status = 0) => {
+      const spec = f.spec({});
+      const result = f.run([where, 'slot', 'heavy', 'w1 shots', f.wt, '--capture', spec, command, String(times), spec, String(status)]);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.doesNotMatch(result.stderr, /could not be mirrored/);
+    };
+    capture(1);
+    const [entry] = f.entries();
+    assert.deepEqual(f.entries().map(({ status }) => status), ['ok']);
+    assert.deepEqual(clone().map(({ id, status }) => [id, status]), [[entry.id, 'ok']], 'the clone holds the same one record');
+    capture(2);
+    assert.deepEqual(clone().map(({ status }) => status), ['ok', 'ok', 'ok'], 'each further capture of the same pages counts');
+    assert.equal(new Set(clone().map(({ id }) => id)).size, 3);
+    capture(1, 1);
+    assert.equal(f.entries().at(-1).status, 'failed', 'a failure only the command recorded');
+    assert.deepEqual([clone().at(-1).id, clone().at(-1).status], [f.entries().at(-1).id, 'failed']);
+  });
+}
+
 test('an unbound writer shell can record a tracker capture through fleet.sh', TIMEOUT, () => {
   const f = captureFixture();
   const result = f.run(['local', 'slot', 'heavy', 'w1', f.wt, '--capture', f.spec({}), 'true'],

@@ -594,3 +594,82 @@ test("ISS-16244 F-4 reports completed main baselines and warns only about possib
   advised(begin(labeled, { ref: "origin/main", runtime: "electron" }), /main commit already captured/);
   advised(begin(labeled, { ref: "origin/main" }), /Runtime unknown/);
 });
+
+/** Runs the guard as a command inside the fleet capture `run` does: with that capture's identity in its environment. */
+function inside(run, ...args) {
+  return spawnSync(process.execPath, [GUARD, ...args], { encoding: "utf8",
+    env: { ...process.env, VIBE_CAPTURE_RUN: typeof run === "string" ? run : JSON.stringify(run) } });
+}
+
+test("a command's own begin and end inside a fleet capture are that capture, and only once", TIMEOUT, () => {
+  const r = repository();
+  const place = (fields = {}) => ["--spec", spec(r, { ref: "origin/main", ...fields }), "--repo", r.worktree, "--ledger", r.ledger];
+  const finish = (id, status) => ["end", "--ledger", r.ledger, "--repo", r.worktree, "--ticket", "ISS-1", "--id", id, "--status", String(status)];
+  const outer = JSON.parse(guard("begin", ...place()).stdout);
+  const joined = inside(outer.run, "begin", ...place());
+  assert.equal(joined.status, 0, joined.stderr);
+  assert.doesNotMatch(joined.stderr, /CAPTURE_LIMIT/, "the same capture is no repeat of itself");
+  assert.equal(JSON.parse(joined.stdout).id, outer.id);
+  assert.equal(inside(outer.run, ...finish(outer.id, 0)).status, 0);
+  assert.deepEqual(ledger(r).captures.map(({ id, status }) => [id, status]), [[outer.id, "running"]], "the outer end finishes the entry");
+  const second = advised(inside(outer.run, "begin", ...place()), /main commit already captured/);
+  assert.notEqual(second.id, outer.id, "a second begin in the same command is a capture of its own");
+  assert.equal(inside(outer.run, ...finish(second.id, 0)).status, 0);
+  assert.equal(guard(...finish(outer.id, 0)).status, 0);
+  assert.deepEqual(ledger(r).captures.map(({ status }) => status), ["ok", "ok"]);
+  const clone = JSON.parse(readFileSync(join(r.worktree, ".git", "vibe-captures", "ISS-1.json"), "utf8"));
+  assert.deepEqual(clone.captures.map(({ id, status }) => [id, status]), [[outer.id, "ok"], [second.id, "ok"]], "the clone's ledger agrees");
+  assert.notEqual(JSON.parse(inside(outer.run, "begin", ...place()).stdout).id, outer.id, "a finished capture is not taken over");
+});
+
+test("a begin inside a fleet capture that is not that capture still counts", TIMEOUT, () => {
+  const r = repository();
+  const place = (fields = {}) => ["begin", "--spec", spec(r, { ref: "origin/main", ...fields }), "--repo", r.worktree, "--ledger", r.ledger];
+  const outer = JSON.parse(guard(...place()).stdout);
+  git(r.worktree, "checkout", "-q", "-b", "feature");
+  r.commit("branch work");
+  const others = [
+    ["other pages", outer.run, { pages: 3 }], ["other states", outer.run, { states: 1 }], ["another runtime", outer.run, { runtime: "web" }],
+    ["another commit", outer.run, { ref: "HEAD" }], ["no capture", "", {}], ["unreadable", "{", {}], ["no identity", "{}", {}],
+  ];
+  for (const [index, [why, run, fields]] of others.entries()) {
+    const result = inside(run, ...place(fields));
+    assert.equal(result.status, 0, why + ": " + result.stderr);
+    assert.notEqual(JSON.parse(result.stdout).id, outer.id, why);
+    assert.equal(ledger(r).captures.length, index + 2, why);
+  }
+  assert.equal(ledger(r).captures[0].nested, undefined, "the fleet capture is still free to be joined");
+});
+
+test("a fleet capture whose own capture command failed is recorded failed", TIMEOUT, () => {
+  const r = repository();
+  const finish = id => ["end", "--ledger", r.ledger, "--ticket", "ISS-1", "--id", id, "--status"];
+  const outer = JSON.parse(begin(r, { ref: "origin/main" }).stdout);
+  const joined = inside(outer.run, "begin", "--spec", spec(r, { ref: "origin/main" }), "--repo", r.worktree, "--ledger", r.ledger);
+  assert.equal(JSON.parse(joined.stdout).id, outer.id);
+  assert.equal(inside(outer.run, ...finish(outer.id), "1").status, 0);
+  assert.equal(guard(...finish(outer.id), "0").status, 0);
+  assert.deepEqual(ledger(r).captures.map(({ status }) => status), ["failed"]);
+});
+
+test("a remote capture's own begin keeps the fleet capture's identity in its clone, finished or not", TIMEOUT, () => {
+  for (const ended of [true, false]) {
+    // The lead's ledger is another directory the capture host's clone does not know, as over ssh.
+    const host = repository();
+    const lead = join(host.root, "lead-captures");
+    const facts = guard("facts", "--repo", host.worktree, "--ref", "origin/main").stdout.trim();
+    const outer = JSON.parse(guard("begin", "--spec", spec(host, { ref: "origin/main" }), "--facts", facts, "--ledger", lead).stdout);
+    const direct = (...args) => spawnSync(process.execPath, [GUARD, ...args, "--repo", host.worktree],
+      { cwd: host.worktree, encoding: "utf8", env: { ...process.env, VIBE_CAPTURE_RUN: JSON.stringify(outer.run) } });
+    const started = direct("begin", "--spec", spec(host, { ref: "origin/main" }));
+    assert.equal(started.status, 0, started.stderr);
+    assert.equal(JSON.parse(started.stdout).id, outer.id);
+    if (ended) assert.equal(direct("end", "--ticket", "ISS-1", "--id", outer.id, "--status", "0").status, 0);
+    const done = JSON.parse(guard("end", "--ledger", lead, "--ticket", "ISS-1", "--id", outer.id, "--status", "0").stdout);
+    const mirrored = spawnSync(process.execPath, [GUARD, "mirror-main", "--repo", host.worktree, "--ticket", "ISS-1"],
+      { input: JSON.stringify(done.mainEntry), encoding: "utf8" });
+    assert.equal(mirrored.status, 0, mirrored.stderr);
+    const clone = JSON.parse(readFileSync(join(host.worktree, ".git", "vibe-captures", "ISS-1.json"), "utf8"));
+    assert.deepEqual(clone.captures.map(({ id, status }) => [id, status]), [[outer.id, "ok"]]);
+  }
+});

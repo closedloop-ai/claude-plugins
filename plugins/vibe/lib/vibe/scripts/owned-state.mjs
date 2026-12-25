@@ -149,29 +149,60 @@ export function readSlotProcessStart(pid, identity, { readStat = file => readFil
   } catch { return null; }
 }
 
-/** Confirm live admission for this checkout and the expected slot tier. */
-export function hasAdmittedFleetSlot(worktree, tier, { slotRoot, ancestorRecords = processAncestorRecords, startOf = readSlotProcessStart } = {}) {
+const readFailure = error => error?.code ?? error?.message ?? 'unknown error';
+
+/** Why one slot does not admit this checkout, or null when it does. */
+function slotRefusal(slot, tier, canonical, ancestors, startOf) {
+  let reading = 'pid';
+  try {
+    const pid = Number(readFileSync(path.join(slot, 'pid'), 'utf8'));
+    reading = 'process-start';
+    const identity = readFileSync(path.join(slot, 'process-start'), 'utf8').trim();
+    if (!identity) return 'its process-start is empty';
+    if (!ancestors.has(pid)) return `its holder ${pid} is not one of them`;
+    const actual = startOf(pid, identity);
+    if (actual !== identity) return `its holder ${pid} started at ${actual ?? 'an unreadable time'}, not the recorded ${identity}`;
+    // Medium uses the lock's own checkout record. Only heavy slots have a reload admission record.
+    if (tier === 'medium') {
+      reading = 'cwd';
+      return canonicalWorktree(readFileSync(path.join(slot, 'cwd'), 'utf8').trimEnd()) === canonical ? null : 'its cwd is another checkout';
+    }
+    reading = 'admission.json';
+    const owner = regularJson(path.join(slot, 'admission.json'));
+    return owner.admission === 'admitted' && owner.worktree === canonical &&
+      owner.identityKind === 'start' && owner.pid === pid && owner.identity === identity ? null : 'its admission.json does not admit this checkout and holder';
+  } catch (error) { return `its ${reading} is unreadable (${readFailure(error)})`; }
+}
+
+/** Why no slot of these tiers is a live admission of this checkout, or null when one is. */
+export function fleetSlotRefusal(worktree, tiers, { slotRoot, ancestorRecords = processAncestorRecords, startOf = readSlotProcessStart } = {}) {
   try {
     const root = slotRoot ?? machineSlotLockDir();
     const canonical = canonicalWorktree(worktree);
-    const ancestors = new Set(ancestorRecords()
+    let stopped = '';
+    const records = ancestorRecords(undefined, { stopped: reason => { stopped = `; ${reason}`; } });
+    const ancestors = new Set(records
       .filter(({ command }) => /^(?:[^\s]+\/)?bash\s+.+\/slot-lock\.sh(?:\s|$)/.test(command))
       .map(({ pid }) => pid));
-    return readdirSync(root, { withFileTypes: true }).some(entry => {
-      if (!entry.isDirectory() || !/^(?:heavy|medium)-[1-9][0-9]*\.lock$/.test(entry.name) || !entry.name.startsWith(tier + "-")) return false;
-      const slot = path.join(root, entry.name);
-      try {
-        const pid = Number(readFileSync(path.join(slot, 'pid'), 'utf8'));
-        const identity = readFileSync(path.join(slot, 'process-start'), 'utf8').trim();
-        if (!identity || !ancestors.has(pid) || startOf(pid, identity) !== identity) return false;
-        // Medium uses the lock's own checkout record. Only heavy slots have a reload admission record.
-        if (tier === 'medium') return canonicalWorktree(readFileSync(path.join(slot, 'cwd'), 'utf8').trimEnd()) === canonical;
-        const owner = regularJson(path.join(slot, 'admission.json'));
-        return owner.admission === 'admitted' && owner.worktree === canonical &&
-          owner.identityKind === 'start' && owner.pid === pid && owner.identity === identity;
-      } catch { return false; }
-    });
-  } catch { return false; }
+    // Only program names: a command line can carry private arguments.
+    const programs = records.slice(0, 4).map(({ pid, command }) => `${pid} ${path.basename(command.trim().split(/\s+/)[0])}`).join(', ');
+    const walk = `slot-lock.sh ancestors: ${[...ancestors].join(', ') || 'none'} of ${records.length} read (${programs || 'no process'})${stopped}`;
+    const slots = readdirSync(root, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && /^(?:heavy|medium)-[1-9][0-9]*\.lock$/.test(entry.name))
+      .map(({ name }) => ({ name, tier: name.slice(0, name.indexOf('-')) })).filter(({ tier }) => tiers.includes(tier));
+    const refusals = [];
+    for (const { name, tier } of slots) {
+      const refusal = slotRefusal(path.join(root, name), tier, canonical, ancestors, startOf);
+      if (refusal === null) return null;
+      refusals.push(`${name}: ${refusal}`);
+    }
+    return [walk, ...(refusals.length ? refusals : [`no ${tiers.join(' or ')} slot is held`])].join('; ');
+  } catch (error) { return `the slot records are unreadable (${readFailure(error)})`; }
+}
+
+/** Confirm live admission for this checkout and the expected slot tier. */
+export function hasAdmittedFleetSlot(worktree, tier, options) {
+  return fleetSlotRefusal(worktree, [tier], options) === null;
 }
 
 export function hasAdmittedHeavySlot(worktree) {

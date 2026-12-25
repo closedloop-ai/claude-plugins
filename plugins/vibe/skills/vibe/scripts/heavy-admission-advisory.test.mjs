@@ -14,6 +14,8 @@ import { LAUNCHED_AGENT_ENV } from "./agent-models.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
+const REFUSED_PART = /-slot admission \((?:slot-lock\.sh ancestors: |the slot records are unreadable ).+\)\. Suggested route/;
+
 function repository(t) {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "heavy-admission-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -32,6 +34,7 @@ test("a fleet lane worker outside a heavy slot warns, records and continues to i
   const result = spawnSync(process.execPath, [path.join(HERE, "lane-run-witness.mjs"), "slot-run", repo.head, "f".repeat(64),
     "00000000-0000-4000-8000-000000000000", Buffer.from("true").toString("base64url")], { cwd: repo.dir, encoding: "utf8" });
   assert.match(result.stderr, /Warning \[FLEET_LANE_UNADMITTED\]: the fleet lane worker runs without a verified heavy-slot admission/);
+  assert.match(result.stderr, REFUSED_PART);
   assert.match(result.stderr, /^VIBE_POLICY_ADVISORY .*"code":"FLEET_LANE_UNADMITTED"/m);
   assert.match(result.stderr, /fleet lane source differs from the requested tree/, "the work went past the admission check");
   assert.deepEqual(recorded(repo.gitDir).map((event) => event.code), ["FLEET_LANE_UNADMITTED"]);
@@ -44,6 +47,7 @@ test("a native lane worker outside a heavy slot warns, records and continues to 
   const result = spawnSync(process.execPath, [path.join(HERE, "native-fleet-witness.mjs"), request], { cwd: repo.dir, encoding: "utf8" });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Warning \[NATIVE_LANE_UNADMITTED\]: the native worker runs without a verified heavy-slot admission/);
+  assert.match(result.stderr, REFUSED_PART);
   assert.match(result.stderr, /fleet native lane: the fleet native recipe, base or repository differs/, "the work went past the admission check");
   assert.deepEqual(recorded(repo.gitDir).map((event) => event.code), ["NATIVE_LANE_UNADMITTED"]);
 });

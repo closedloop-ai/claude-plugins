@@ -4961,7 +4961,7 @@ import { join as join5 } from "node:path";
 // vibe-core:lib/vibe/scripts/owned-state.mjs
 init_vibe_core();
 var module7 = await vibeCore("lib/vibe/scripts/owned-state.mjs");
-var { EXCLUSIVE_RESERVATION, OWNERSHIP_VERSION, canonicalWorktree, cleanupDir, dockerResult, dockerRun, e2eLockDir, e2eWaitersDir, ensureReloadFence, exclusiveReservation, hasAdmittedFleetSlot, hasAdmittedHeavySlot, machineSlotLockDir, markPending, orphanRunStates, readE2eWaiters, readSlotProcessStart, refreshMarker, regularJson, releaseReloadFence, reloadFenceStatus, waitForReloadFence, waitsForReloadFence, writeAtomic } = module7;
+var { EXCLUSIVE_RESERVATION, OWNERSHIP_VERSION, canonicalWorktree, cleanupDir, dockerResult, dockerRun, e2eLockDir, e2eWaitersDir, ensureReloadFence, exclusiveReservation, fleetSlotRefusal, hasAdmittedFleetSlot, hasAdmittedHeavySlot, machineSlotLockDir, markPending, orphanRunStates, readE2eWaiters, readSlotProcessStart, refreshMarker, regularJson, releaseReloadFence, reloadFenceStatus, waitForReloadFence, waitsForReloadFence, writeAtomic } = module7;
 
 // vibe-core:shared/process-identity.mjs
 init_vibe_core();
@@ -7009,7 +7009,8 @@ async function runWorker(rawInput) {
     if (prelaunchCanceled) throw new Error("Owned worker turn canceled before Claude spawn");
     if (isCodeReviewRole(input.agentName) && (input.agentName.endsWith("-reviewer") || input.reviewPass)) {
       const { claimReviewMember: claimReviewMember2 } = await init_code_review_pass().then(() => code_review_pass_exports);
-      claimReviewMember2(place.root, input.reviewPass, input.agentName, input.requestId);
+      const pass = claimReviewMember2(place.root, input.reviewPass, input.agentName, input.requestId);
+      input.reviewPass ??= pass.file;
     }
     if (persistent && lease) resume = markClaudeStarted(input.worktree, workerId, lease).resume;
     const args = [

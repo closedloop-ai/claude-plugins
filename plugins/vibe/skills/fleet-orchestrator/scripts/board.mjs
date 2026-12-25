@@ -115,7 +115,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { unwatchedWriters, watcherState } from "../../codex-fleet-monitor/scripts/watcher.mjs";
 import { configuredStaleSeconds, readUsageReadings, usageProblems, usageStatuses } from "../../codex-fleet-monitor/scripts/usage-state.mjs";
-import { abandonedWriter, remoteWriterRead, retirementExclusions, writerRetirement } from "./writer-retirement.mjs";
+import { abandonedWriter, deliveredWriter, ownMergedPull, remoteWriterRead, retirementExclusions, writerRetirement } from "./writer-retirement.mjs";
 import { runtimeMixLine } from "./fleet-capacity.mjs";
 import { readThreads } from "../../vibe/scripts/pr-threads.mjs";
 import { freeUnitName, joinReasons, prNameProblems, repositoryKey, unitMemberProblems, unitRepository, validTickets } from "./ticket-units.mjs";
@@ -219,10 +219,10 @@ function writerLocation({ runtime, where, worktree }) {
 }
 
 /** Read the verified GitHub state for exactly the repository and PR on the writer row. */
-function readPull(row, delivery = false) {
+function readPull(row, delivery = false, timeout = 30_000) {
   return capturedJson(execFileSync(process.env.BOARD_GH || "gh",
-    ["pr", "view", String(row.pr), "--repo", row.repo, "--json", "number,url,state,isDraft,headRefName,headRefOid" + (delivery ? ",title,body" : "")],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 }));
+    ["pr", "view", String(row.pr), "--repo", row.repo, "--json", "number,url,state,isDraft,headRefName,headRefOid,mergedAt" + (delivery ? ",title,body" : "")],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout }));
 }
 
 /** Whether GitHub verified that this exact repository and pull request merged. */
@@ -232,15 +232,27 @@ function isMergedPull(pull, repo, pr) {
     && String(pull.url).toLowerCase() === expected.toLowerCase();
 }
 
+/** The writer's own pull in the shape `mergedPulls` keeps, or null unless GitHub verified that it merged. Throws when it cannot be read. */
+function readMergedPull(row, repo, timeout) {
+  if (!repositoryKey(repo) || !/^[1-9]\d*$/.test(String(row.pr))) return null;
+  const pull = readPull({ ...row, repo }, false, timeout);
+  if (!isMergedPull(pull, repo, row.pr)) return null;
+  return { repo, number: Number(row.pr), url: pull.url, state: pull.state, branch: pull.headRefName ?? row.branch, head: pull.headRefOid ?? row.head,
+    ...(pull.mergedAt ? { mergedAt: pull.mergedAt } : {}) };
+}
+
+/** `mergedPulls` with `merged` in it once. */
+function withMergedPull(row, merged) {
+  return [...(row.mergedPulls ?? []).filter(pull => pull.url !== merged.url), merged];
+}
+
 /** Archive the exact merged pull before moving a writer to a different PR and branch in the same assignment. */
 function mergedFollowUp(row, pr, branch) {
-  const repo = repositoryKey(row.repo);
-  if (!repo || !/^[1-9]\d*$/.test(String(row.pr)) || !/^[1-9]\d*$/.test(pr ?? "") || pr === String(row.pr)
-      || !branch || branch === row.branch) return null;
-  let pull;
-  try { pull = readPull(row); } catch { return null; }
-  if (!isMergedPull(pull, repo, row.pr) || branch === pull.headRefName) return null;
-  return { repo: row.repo, number: Number(row.pr), url: pull.url, state: pull.state, branch: pull.headRefName ?? row.branch, head: pull.headRefOid ?? row.head };
+  if (!/^[1-9]\d*$/.test(pr ?? "") || pr === String(row.pr) || !branch || branch === row.branch) return null;
+  try {
+    const merged = readMergedPull(row, row.repo);
+    return merged?.branch === branch ? null : merged;
+  } catch { return null; }
 }
 
 /** A held PR keeps its identity until GitHub verifies that this exact pull is terminal. */
@@ -569,6 +581,25 @@ function programRepositories(orchDir, board) {
   return knownRepositories(repositories);
 }
 
+/**
+ * Whether a finished writer gave up the tickets it still lists, because its pull request merged. A merge the row does not
+ * record yet costs one GitHub read and is then kept on the row. An open or unreadable pull request leaves it the owner,
+ * and `reads` stops asking once GitHub does not answer in time.
+ */
+function releasedOwner(board, { unit, writer }, reads) {
+  const row = board.writers[writer];
+  if (unit || row?.status?.trim().toUpperCase() !== "DONE") return false;
+  if (ownMergedPull(row) || reads.timedOut) return deliveredWriter(row);
+  try {
+    const merged = readMergedPull(row, row.repo ?? localWriterRepository(row), 10_000);
+    if (merged) row.mergedPulls = withMergedPull(row, merged);
+    return deliveredWriter(row);
+  } catch (error) {
+    reads.timedOut = error.code === "ETIMEDOUT";
+    return false;
+  }
+}
+
 /** Open units claim their members in their PR repository. Writers retain any separate repository assignment. */
 function activeOwners(orchDir, board, repositories = []) {
   const inferred = tickets => soleRepository(repositoryCandidates(board, tickets, repositories));
@@ -577,7 +608,7 @@ function activeOwners(orchDir, board, repositories = []) {
   }]);
   const owners = units.filter(([, unit]) => !unit.closed).map(([name, unit]) => ({ ...unit, unit: name, label: "unit " + name }));
   for (const [writer, row] of Object.entries(board.writers)) {
-    if (row.retiredAt || abandonedWriter(orchDir, writer, row)) continue;
+    if (row.retiredAt || deliveredWriter(row) || abandonedWriter(orchDir, writer, row)) continue;
     const repo = repositoryKey(row.repo) ?? localWriterRepository(row) ?? inferred(row.tickets ?? []);
     const ownedUnits = units.filter(([, unit]) => unit.writer === writer && (!repo || !unit.repo || repo === unit.repo));
     const tickets = (row.tickets ?? []).filter(ticket => !ownedUnits.some(([, unit]) => unit.tickets.includes(ticket)));
@@ -644,7 +675,7 @@ function sideBySide(mine, theirs) {
 }
 
 /** Authorize only concrete conflicts covered by an operator decision and return the repository used to compare them. */
-function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, repo, placementOnly = false, changes = [], assignment }, values, at) {
+function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, repo, placementOnly = false, changes = [], assignment, reads = {} }, values, at) {
   const conflicts = [...changes];
   const overlaps = [];
   const unreadOverlap = [];
@@ -663,6 +694,7 @@ function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, 
     if (unit && owner.unit === unit || writer && owner.writer === writer && (!unit || !owner.unit)) continue;
     // With either repository unknown, run the ordinary ownership and grouping checks.
     if (repo && owner.repo && repo !== owner.repo) continue;
+    if (tickets.some(ticket => owner.tickets.includes(ticket)) && releasedOwner(board, owner, reads)) continue;
     if (!placementOnly && owner.unresolved) {
       unreadOverlap.push(`reconcile the tickets of ${owner.label} before assigning ${tickets.join(", ")}; fold into ${owner.label} if related`);
     }
@@ -1189,9 +1221,10 @@ async function boardAction({ workDir, action, values, positionals, orchDir, home
     const decision = recordPlacement(board.placements, name, {
       directory: orchDir, evidence, keepLocal: values["keep-local"], rulingSource: values["ruling-source"], rulings: programRulings(orchDir), imported,
     }, at);
-    const owner = activeOwners(orchDir, board).find(current => current.tickets.includes(name));
+    const reads = {};
+    const owner = activeOwners(orchDir, board).find(current => current.tickets.includes(name) && !releasedOwner(board, current, reads));
     if (values.writer || !owner) {
-      admit(orchDir, board, { writer: values.writer, tickets: [name], repo: values.repo, placementOnly: !values.writer }, values, at);
+      admit(orchDir, board, { writer: values.writer, tickets: [name], repo: values.repo, placementOnly: !values.writer, reads }, values, at);
     }
     write(orchDir, board, `placement ${name}: ${decision.placement}${decision.keepLocal ? `, kept local: ${decision.keepLocal.reason}` : ""} (${decision.reason})`, at);
     process.stdout.write(`PLACEMENT ${name} ${decision.placement}: ${decision.reason}\n`);
@@ -1302,9 +1335,9 @@ async function boardAction({ workDir, action, values, positionals, orchDir, home
     const merged = sameAssignment && mergedFollowUp(row, values.pr, branch);
     if (merged) {
       await closeRecordedDecisions(orchDir, { repo: merged.repo, pr: merged.number, state: merged.state }, now);
-      row = { ...row, mergedPulls: [...(row.mergedPulls ?? []), merged] };
+      row = { ...row, mergedPulls: withMergedPull(row, merged) };
       // A follow-up needs its own head, readiness, QA, base and merge admission.
-      for (const key of ["pr", "branch", "head", "headAt", "ready", "readyHeads", "visualQa", "trustedBase", "status", "doneAt", "mergeListed", "mergeHold"]) {
+      for (const key of ["pr", "branch", "head", "headAt", "ready", "readyHeads", "visualQa", "trustedBase", "status", "doneAt", "resumedAt", "mergeListed", "mergeHold"]) {
         delete row[key];
       }
     }
@@ -1376,6 +1409,10 @@ async function boardAction({ workDir, action, values, positionals, orchDir, home
     if (values.ready) update.readyHeads = [...new Set([...(row.readyHeads ?? []), row.ready, values.ready].filter(Boolean))];
     if (values.status !== undefined) {
       update.doneAt = values.status.trim().toUpperCase() === "DONE" ? (row.doneAt ?? at) : null;
+      if (row.resumedAt) update.resumedAt = null;
+    } else if (!isNew && (taking.length || brief !== null) && row.status?.trim().toUpperCase() === "DONE") {
+      // New work or a new turn: a merge from before it no longer shows that this writer is finished.
+      update.resumedAt = at;
     }
     const replacedPull = (update.pr !== undefined && String(update.pr) !== String(row.pr))
       || (update.repo !== undefined && update.repo.toLowerCase() !== row.repo?.toLowerCase());

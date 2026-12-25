@@ -561,7 +561,9 @@ export async function runWorker(rawInput: unknown) {
     // during the build. They join code review only with a team pass.
     if (isCodeReviewRole(input.agentName) && (input.agentName.endsWith("-reviewer") || input.reviewPass)) {
       const { claimReviewMember } = await import("../../../plugins/vibe/lib/handoff/scripts/code-review-pass.mjs");
-      claimReviewMember(place.root, input.reviewPass, input.agentName, input.requestId);
+      // A launch without a pass file names the pass it joined or started.
+      const pass = claimReviewMember(place.root, input.reviewPass, input.agentName, input.requestId);
+      input.reviewPass ??= pass.file;
     }
     if (persistent && lease) resume = markClaudeStarted(input.worktree, workerId, lease).resume;
     const args = ["--print", "--verbose", "--output-format", "stream-json", "--agent", definition.name,

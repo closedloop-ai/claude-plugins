@@ -349,3 +349,13 @@ test('AC-6 D-09: --board reports a unit whose recorded review holds an undispose
   assert.doesNotMatch(passed, /UNIT-UNREVIEWED/, 'disposed gaps do not hold the unit');
   assert.match(passed, /^MISMATCH ISS-2 IN_PROGRESS, expected IN_REVIEW /m, 'once the review passes, the open unit PR rules its members');
 });
+
+test('a ticket held only by a delivered writer is not reported as held', () => {
+  const snapshot = { prds: [{ slug: 'P1', children: [{ slug: 'ISS-1', status: 'TODO' }] }] };
+  const row = { tickets: ['ISS-1'], status: 'DONE', repo: 'o/r', pr: '7' };
+  const held = (writers, units = {}) => auditStatuses(snapshot, units, writers).findings.filter(({ kind }) => kind === 'TICKET-NOT-IN-PROGRESS').length;
+  const delivered = { ...row, mergedPulls: [{ repo: 'o/r', number: 7 }] };
+  assert.equal(held({ w1: row }), 1);
+  assert.equal(held({ w1: delivered }), 0);
+  assert.equal(held({ w1: delivered }, { u1: { writer: 'w1', tickets: ['ISS-1'] } }), 1, 'its open unit still holds the ticket');
+});

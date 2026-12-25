@@ -67,6 +67,7 @@ import { parseArgs } from "node:util";
 import { ticketProblems } from "../../handoff/scripts/executed-check.mjs";
 import { readOperatorRuling, rulingNamesScope, sequencingRequirements } from "../../handoff/scripts/rulings-check.mjs";
 import { readBoard } from "./ticket-units.mjs";
+import { deliveredWriter } from "./writer-retirement.mjs";
 import { commitCheckpoint, progressReport } from "./progress-report.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -412,7 +413,7 @@ export function liveTicketStatusFindings(snapshot, units, writers) {
   for (const [name, row] of Object.entries(writers ?? {})) {
     if (row.retiredAt) continue;
     const assigned = Object.values(units).filter(unit => unit.writer === name);
-    for (const slug of row.tickets ?? []) {
+    for (const slug of deliveredWriter(row) ? [] : row.tickets ?? []) {
       if (!assigned.some(unit => unit.closed && unit.tickets.includes(slug))) held.add(slug);
     }
     for (const unit of assigned.filter(unit => !unit.closed)) for (const slug of unit.tickets) held.add(slug);

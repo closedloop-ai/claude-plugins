@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { runBoundedDetailed } from "../../vibe/scripts/run-bounded.mjs";
 import { codexHasPositionalPrompt } from "../../../lib/fleet-orchestrator/scripts/codex-argv.mjs";
-import { hasAdmittedFleetSlot } from "../../../lib/vibe/scripts/owned-state.mjs";
+import { fleetSlotRefusal } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { electronLaunchRisk, hasDisplaylessElectronHarness, hostPayloadLaunch, nativeElectronRefusal } from "../../vibe/scripts/displayless-electron.mjs";
 import { finishSlotPayload, slotPayloadArgv } from "../../../lib/fleet-orchestrator/scripts/slot-payload.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
@@ -36,8 +36,9 @@ function preflight([flag, directory, ...argv]) {
 async function run(argv, measurement, tier) {
   if (!argv.length) throw new Error("heavy payload needs a command to run");
   // Operator ruling (2026-12-11): vibe never blocks work; it warns, records and continues.
-  if (!hasAdmittedFleetSlot(process.cwd(), tier)) policyAdvisory({ code: "HEAVY_SLOT_UNADMITTED",
-    found: `this ${tier} payload runs without a verified ${tier}-slot admission`, suggest: `start it through fleet.sh <orchDir> <local|remote> slot ${tier}` });
+  const unadmitted = fleetSlotRefusal(process.cwd(), [tier]);
+  if (unadmitted) policyAdvisory({ code: "HEAVY_SLOT_UNADMITTED",
+    found: `this ${tier} payload runs without a verified ${tier}-slot admission (${unadmitted})`, suggest: `start it through fleet.sh <orchDir> <local|remote> slot ${tier}` });
   const directory = mkdtempSync(path.join(os.tmpdir(), "vibe-heavy-exit-"));
   try {
     const statusFile = path.join(directory, "status");

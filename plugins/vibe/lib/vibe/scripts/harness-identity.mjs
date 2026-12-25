@@ -29,8 +29,8 @@ export function harnessOfCommand(command) {
   return null;
 }
 
-/** Process IDs and command lines of this process's ancestors, nearest first. */
-export function processAncestorRecords(pid = process.ppid, { ps = "ps" } = {}) {
+/** Process IDs and command lines of this process's ancestors, nearest first. `stopped` is told why a walk ended early. */
+export function processAncestorRecords(pid = process.ppid, { ps = "ps", stopped = () => {} } = {}) {
   const records = [];
   let current = pid;
   try {
@@ -39,12 +39,16 @@ export function processAncestorRecords(pid = process.ppid, { ps = "ps" } = {}) {
         encoding: "utf8", timeout: PS_TIMEOUT_MS, maxBuffer: PS_MAX_BUFFER, stdio: ["ignore", "pipe", "ignore"],
       }).trim();
       const match = /^(\d+)\s+(.*)$/.exec(line);
-      if (!match) break;
+      if (!match) {
+        stopped(`ps gave no parent and command for process ${current}`);
+        break;
+      }
       records.push({ pid: current, command: match[2] });
       current = Number(match[1]);
     }
-  } catch {
+  } catch (error) {
     // A sandbox that refuses `ps` leaves the ancestry it read so far.
+    stopped(`ps failed for process ${current} (${error.code ?? error.signal ?? `exit ${error.status}`})`);
   }
   return records;
 }

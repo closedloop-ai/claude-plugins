@@ -3,7 +3,7 @@ import test from "node:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Harness, harnessActor, harnessOfCommand, processAncestry } from "./harness-identity.mjs";
+import { Harness, harnessActor, harnessOfCommand, processAncestorRecords, processAncestry } from "./harness-identity.mjs";
 
 const CLAUDE_ID = "1bc84ae5-e27b-4e2c-b779-34be38c3a70b";
 const CODEX_ID = "01a1b313-e78f-7951-afd9-b55267389d9b";
@@ -53,6 +53,25 @@ test("an unreadable ps leaves no ancestry, and the Codex thread then wins", (t) 
   assert.deepEqual(processAncestry(process.ppid, { ps: refused }), []);
   assert.deepEqual(processAncestry(process.ppid, { ps: path.join(dir, "missing") }), []);
   assert.deepEqual(harnessActor(INHERITED, { ancestry: () => processAncestry(process.ppid, { ps: refused }) }), { runtime: Harness.Codex, id: CODEX_ID });
+});
+
+test("an ancestor walk that ends early says why", (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "harness-ps-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ps = path.join(dir, "ps");
+  const reasons = (body) => {
+    const found = [];
+    writeFileSync(ps, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    processAncestorRecords(4321, { ps, stopped: (reason) => found.push(reason) });
+    return found;
+  };
+  assert.deepEqual(reasons("exit 3"), ["ps failed for process 4321 (exit 3)"]);
+  assert.deepEqual(reasons("exit 0"), ["ps gave no parent and command for process 4321"]);
+  assert.deepEqual(reasons("echo '1 bash'"), [], "a walk that reaches the first process is complete");
+  rmSync(ps);
+  const missing = [];
+  processAncestorRecords(4321, { ps, stopped: (reason) => missing.push(reason) });
+  assert.deepEqual(missing, ["ps failed for process 4321 (ENOENT)"]);
 });
 
 test("the real ancestry walk reads this process's parents", () => {

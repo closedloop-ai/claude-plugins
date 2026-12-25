@@ -639,6 +639,7 @@ ship_remote_experiment() {
 }
 
 capture_id=''
+capture_run=''
 capture_ticket=''
 capture_commit=''
 capture_timing=''
@@ -657,20 +658,22 @@ capture_stop_remote() {
 # Records how an admitted capture ended, with the seconds its command ran inside the slot (never the queue wait).
 capture_end() {
   [ -n "$capture_id" ] || return 0
-  local seconds='' timed=() ended baseline report_file=''
+  local seconds='' timed=() ended baseline report_file='' outcome=$1
   if [ -n "$capture_timing" ]; then
     if [ "$where" = local ]; then
       seconds=$(cat "$capture_timing" 2>/dev/null) || seconds=''
       rm -f "$capture_timing"
     else
-      seconds=$(run_remote "cat $(printf %q "$capture_timing") 2>/dev/null; rm -f $(printf %q "$capture_timing") $(printf %q "${capture_remote_pid:-$capture_timing}") $(printf %q "${capture_remote_pid:-$capture_timing}.stop")" 2>/dev/null) || seconds=''
+      # A capture command that recorded this same capture there may have recorded a failure.
+      seconds=$(run_remote "node $(printf %q "$remote_dir/plugins/vibe/skills/vibe/scripts/capture-guard.mjs") status --repo $(printf %q "$capture_dir") --ticket $(printf %q "$capture_ticket") --id $(printf %q "$capture_id") 2>/dev/null; cat $(printf %q "$capture_timing") 2>/dev/null; rm -f $(printf %q "$capture_timing") $(printf %q "${capture_remote_pid:-$capture_timing}") $(printf %q "${capture_remote_pid:-$capture_timing}.stop")" 2>/dev/null) || seconds=''
+      case "$seconds" in *'"status":"failed"'*) [ "$outcome" != 0 ] || outcome=1 ;; esac
       seconds=${seconds##*$'\n'}
     fi
   fi
   if [[ "$seconds" =~ ^[0-9]+$ ]]; then timed=(--seconds "$seconds"); fi
   # A local capture's entry is mirrored in its clone's own ledger, so end updates both.
   if [ "$where" = local ]; then timed+=(--repo "$capture_dir"); fi
-  ended=$(node "$skills/vibe/scripts/capture-guard.mjs" end --fleet-dir "$orch" --ledger "$orch/captures" --ticket "$capture_ticket" --id "$capture_id" --status "$1" ${timed[@]+"${timed[@]}"}) || ended=''
+  ended=$(node "$skills/vibe/scripts/capture-guard.mjs" end --fleet-dir "$orch" --ledger "$orch/captures" --ticket "$capture_ticket" --id "$capture_id" --status "$outcome" ${timed[@]+"${timed[@]}"}) || ended=''
   if [ "$where" = remote ] && baseline=$(jq -ec '.mainEntry // empty' <<<"$ended"); then
     run_remote "printf '%s' $(printf %q "$baseline") | node $(printf %q "$remote_dir/plugins/vibe/skills/vibe/scripts/capture-guard.mjs") mirror-main --repo $(printf %q "$capture_dir") --ticket $(printf %q "$capture_ticket")" >/dev/null ||
       echo "fleet: the completed main capture for $capture_ticket could not be mirrored to its writer clone" >&2
@@ -700,6 +703,8 @@ capture_begin() {
   admitted=$(node "$skills/vibe/scripts/capture-guard.mjs" begin --fleet-dir "$orch" --spec "$spec" --ledger "$orch/captures" --rulings "$orch/rulings.md" --owner "$owner" --pid "$$" "${facts_args[@]}") || return
   capture_ticket=$(jq -er '.ticket' <<<"$admitted") || return 2
   capture_id=$(jq -er '.id' <<<"$admitted") || return 2
+  # The command gets this capture's identity, so a capture-guard.mjs call of its own does not count it again.
+  capture_run=$(jq -c '.run // empty' <<<"$admitted") || capture_run=
   capture_commit=$(jq -r '.sha // empty' <<<"$admitted") || capture_commit=
   capture_dir=$dir
   trap 'capture_end $?' EXIT
@@ -1011,7 +1016,7 @@ slot() {
     fi
     slot_args+=(--drain-command)
     # Kept as a child so a signal to this script stops slot-lock (which stops the command and frees the slot) before the entry is recorded failed.
-    bash "$here/slot-lock.sh" ${slot_args[@]+"${slot_args[@]}"} "$slot_name" "$owner" "${command_args[@]}" <&0 &
+    VIBE_CAPTURE_RUN=$capture_run bash "$here/slot-lock.sh" ${slot_args[@]+"${slot_args[@]}"} "$slot_name" "$owner" "${command_args[@]}" <&0 &
     local slot_pid=$!
     trap 'kill -TERM "$slot_pid" 2>/dev/null; wait "$slot_pid"; exit 143' TERM
     trap 'kill -TERM "$slot_pid" 2>/dev/null; wait "$slot_pid"; exit 130' INT
@@ -1085,6 +1090,7 @@ slot() {
   fi
   if [ -n "$capture" ]; then
     slot_args+=(--drain-command)
+    present+="export VIBE_CAPTURE_RUN=$(printf %q "$capture_run"); "
     remote_command_args=(node "$remote_scripts/capture-command.mjs" "$capture_timing" "$capture_remote_pid" "${remote_command_args[@]}")
   fi
   if [ -n "$lock_option" ]; then

@@ -341,6 +341,10 @@ prune_dead_holder() {
   if ! kill -0 "$holder" 2>/dev/null; then rm -rf "$1"; fi
 }
 
+# Take a directory that only one process may create. The mkdir of Rust coreutils 0.10 (Ubuntu 26.04) can exit 0 for a
+# directory that another process created at the same moment, so the line that -v prints for a created one decides.
+create_once() { [ -n "$(mkdir -v "$1" 2>/dev/null)" ]; }
+
 clear_waiter() {
   [ -n "$wait_dir" ] || return 0
   rm -f "$wait_dir/queue" "$wait_dir/critical"
@@ -365,7 +369,7 @@ acquire() {
     prune_dead_holder "$exclusive_dir"
     if [ -n "$exclusive" ]; then
       if [ -z "$exclusive_held" ]; then
-        mkdir "$exclusive_dir" 2>/dev/null || return 1
+        create_once "$exclusive_dir" || return 1
         exclusive_held=1
         : >"$exclusive_dir/medium-open"
         printf '%s\n' "$$" >"$exclusive_dir/pid"
@@ -395,7 +399,7 @@ acquire() {
     if [ "$name" = heavy ] && [ -z "$exclusive" ] && critical_precedes "$n"; then continue; fi
     candidate="$lock_root/$name-$n.lock"
     prune_dead_holder "$candidate"
-    if mkdir "$candidate" 2>/dev/null; then
+    if create_once "$candidate"; then
       if [ -z "$exclusive" ] &&
           { fenced ||
             { [ "$name" = heavy ] && critical_precedes "$n"; }; }; then
