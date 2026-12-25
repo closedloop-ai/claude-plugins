@@ -54,6 +54,7 @@ import { acceptanceProblem, acceptanceRecord } from "./proof-acceptance.mjs";
 import { release, tryAcquire } from "../../vibe/scripts/e2e-lock.mjs";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
 import { gitOwner } from "../../vibe/scripts/git-owner.mjs";
+import { REDACTED, redactLines } from "../../vibe/scripts/secret-redaction.mjs";
 import { committedFile, committedSourceIdentity, sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { evidenceFingerprint } from "./handoff-evidence.mjs";
 import { addedLineNumbers, canonicalCaseTitle, caseDependencies, caseFailed, caseText, caseTitles, changedTestCases, mutantInventoryRows, operatorCommands, parameterizedCase, unreadableTest, withMutantInventory } from "./proof-parsers.mjs";
@@ -573,9 +574,25 @@ function checkFields(actual, expected, label) {
   if (Object.keys(actual).length !== Object.keys(expected).length) throw new Error(`${label}: unexpected fields`);
 }
 
+const intactBatch = ({ sha256: checksum, ...batch }) => checksum === sha256(JSON.stringify(batch));
+
+/**
+ * A cloud record as its run wrote it. The publication's filter can take the manifest's own words for a secret; those are
+ * put back, and the checksum shows whether anything else was removed.
+ */
+function publishedBatch(artifact, { cases }) {
+  if (!artifact || intactBatch(artifact) || !JSON.stringify(artifact).includes(REDACTED)) return artifact;
+  const known = cases.flatMap(({ path: file, case: name, target, mutation, find, replace, command }) => [file, name, target, mutation, find, replace, command])
+    .filter((text) => typeof text === "string" && redactLines(text) !== text).sort((a, b) => b.length - a.length);
+  const restored = JSON.parse(JSON.stringify(artifact), (_key, value) =>
+    typeof value === "string" ? known.reduce((text, own) => text.replaceAll(redactLines(own), () => own), value) : value);
+  if (!intactBatch(restored)) throw new Error("the mutation proof record had a secret removed when it was published, so its checksums no longer match and it can't be imported");
+  return restored;
+}
+
 /** Check against independently supplied case inputs and the worktree's immutable files before accepting any entries. */
 function checkedMutationBatch(worktree, artifact, binding, manifest) {
-  const { sha256: checksum, ...batch } = artifact ?? {};
+  const { sha256: checksum, ...batch } = publishedBatch(artifact, manifest) ?? {};
   const { version, binding: recorded, offset, mutationLog, proofs } = batch;
   checkFields(recorded, binding, "mutation proof binding mismatch");
   if (version !== 1 || !Array.isArray(mutationLog) || !Array.isArray(proofs)
@@ -672,6 +689,16 @@ function runDetachedShard(worktree, binding, requested, out, desktop, actor, pha
     if (out) checkpointMutationBatch(out, batch);
   }
   return checkpointMutationBatch(null, batch);
+}
+
+/** The one-case record a cloud lane returned as `line`, checked as an import checks it, with its outcome. */
+export function checkPublishedMutation(worktree, line, { binding, case: spec, offset, base }) {
+  if (line === null) throw new Error("the run returned no complete mutation proof record");
+  let artifact;
+  try { artifact = JSON.parse(line); }
+  catch { throw new Error("the returned mutation proof record is not readable JSON, so it can't be imported"); }
+  const batch = checkedMutationBatch(worktree, artifact, binding, mutationManifest({ cases: [spec], offset, base }));
+  return { artifact: checkpointMutationBatch(null, batch), outcome: batch.mutationLog[0].outcome };
 }
 
 /** Import a verified shard atomically. A repeated import leaves both the log and current proofs as they were. */

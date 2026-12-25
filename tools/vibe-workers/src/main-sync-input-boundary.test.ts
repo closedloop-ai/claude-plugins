@@ -36,8 +36,8 @@ fs.writeFileSync(${JSON.stringify(paths[2])}, ${JSON.stringify(index.server)});
   value.git(["commit", "-am", "Generate the docs indexes"]);
 }
 
-/** The witness and captured inputs of a lead checkout holding the docs outputs as they are now. */
-function leadDocs(value: ReturnType<typeof setup>) {
+/** The witness and captured inputs of a lead checkout holding its first producer's outputs as they are now. */
+function leadInputs(value: ReturnType<typeof setup>) {
   const tracked = trackedInputs(value.worktree);
   const producer = presentProducers(value.worktree)[0]!;
   const files = producerFiles(value.worktree, producer);
@@ -619,7 +619,7 @@ export const marker: Missing | undefined = undefined;
     const originals = ["one.mdx", "two.mdx"];
     value.write(paths[0]!, browser(originals));
     value.write(paths[2]!, server(originals));
-    const { producer, witness, captured } = leadDocs(value);
+    const { producer, witness, captured } = leadInputs(value);
     const commands = bindCheckBudgets([{ argv: ["pnpm", "turbo", "typecheck"] }]);
     const request = { witness, mainSha: value.baseCommit, e2eLimitations: [], commands, expectedInputs: expectedInputs(captured, { paths: true }) };
     let checks = 0;
@@ -712,7 +712,7 @@ export const marker: Missing | undefined = undefined;
     const lead = docsIndexes(["one.mdx", change === "reordered" ? "two.mdx" : "three.mdx"]);
     value.write(paths[0]!, lead.browser);
     value.write(paths[2]!, lead.server);
-    const { producer, witness, captured } = leadDocs(value);
+    const { producer, witness, captured } = leadInputs(value);
     const recipe = { commands: bindCheckBudgets([{ argv: ["pnpm", "vibe"] }]), e2eLimitations: [] };
     const request = { ...recipe, mainSha: value.baseCommit, witness: { ...witness, recipeSha256: recipeIdentity(recipe) },
       recipeReserves: {}, pristineProducers: [producer.id], expectedInputs: expectedInputs(captured) };
@@ -730,6 +730,23 @@ export const marker: Missing | undefined = undefined;
       expect(report).toThrow(`Found before any check ran: Changed producer ${producer.id} (apps/web/.source): outputs differ, 4 files here and 4 expected.`);
       expect(run).not.toHaveBeenCalled();
     }
+  });
+
+  it("ISS-16226 AC-110 cloud preparation runs the app's own Desktop client script and reproduces the capture", () => {
+    const value = setup();
+    const generated = desktopPrismaInputFixture(value);
+    const { producer, witness, captured } = leadInputs(value);
+    expect(captured.files.map(file => file.path)).toContain(generated.fingerprint);
+    const recipe = { commands: bindCheckBudgets([{ argv: ["pnpm", "vibe"] }]), e2eLimitations: [] };
+    const request = { ...recipe, mainSha: value.baseCommit, witness: { ...witness, recipeSha256: recipeIdentity(recipe) },
+      recipeReserves: {}, pristineProducers: [producer.id], expectedInputs: expectedInputs(captured) };
+    // A cloud checkout starts without generated outputs.
+    rmSync(join(value.worktree, producer.roots[0]!), { recursive: true });
+    vi.stubEnv("PATH", `${value.bin}:${process.env.PATH}`);
+    try { prepareExactTreeCloudInputs(request, value.worktree); } finally { vi.unstubAllEnvs(); }
+    const run = vi.fn(() => ({ exitCode: 0, logText: "checked" }));
+    expect(exactTreeReport(request, { dir: value.worktree, verify: () => {}, run }).validation.inputSha256).toBe(witness.inputSha256);
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it("verifies canonical generated dependencies against a pristine committed producer before capture", () => {

@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { desktopStop, runDesktopOutcomes } from "./cloud-desktop-outcomes.mjs";
 import { INTERRUPTED_LANE, readHostLaneProgress } from "./cloud-host-lifecycle.mjs";
-import { materializePrivateStreams, retainPrivateStream } from "./cloud-private-streams.mjs";
+import { markedLine, materializePrivateStreams, retainPrivateStream } from "./cloud-private-streams.mjs";
 import { unfinishedValidation } from "./cloud-worker.mjs";
 
 test("the Desktop supervisor retains completed and interrupted lanes when the Electron step stops", t => {
@@ -127,4 +127,36 @@ test("caller receives teardown beyond the failure window and early named section
   assert.equal(exact.sha256, small.sha256);
   assert.equal(Buffer.from(exact.data, "base64").toString("utf8"), smaller);
   assert.equal(full.truncated, true);
+});
+
+test("ISS-16226 AC-102: a marked record keeps its JSON and loses its secrets, and other output is redacted as before", (t) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "private-record-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const marker = { name: "record", start: "BEGIN RECORD", end: "END RECORD" };
+  const token = "ghp_" + "a1B2".repeat(9);
+  const retained = (record, options = {}) => {
+    const line = typeof record === "string" ? record : JSON.stringify(record);
+    const output = [line, marker.start, line, marker.end, ""].join("\n");
+    const file = path.join(directory, "cloud.stdout");
+    writeFileSync(file, output);
+    const entry = retainPrivateStream({ file, bytes: Buffer.byteLength(output), sha256: createHash("sha256").update(output).digest("hex") },
+      { markers: [marker], ...options });
+    const text = Buffer.from(entry.data, "base64").toString("utf8");
+    return { outside: text.split("\n")[0], inside: markedLine(text, marker) };
+  };
+  const record = { authoring: { requestId: "r1", at: "2026-12-24" }, title: "a failed read leaves no row busy", exit: 1 };
+  const clean = retained(record);
+  assert.equal(clean.inside, JSON.stringify(record));
+  assert.equal(clean.outside, '{"authoring":<redacted> failed read leaves no row busy","exit":1}', "ordinary output stays as strict");
+
+  const kept = { find: "row", exit: 0 };
+  const secret = retained({ ...kept, output: `first line\nsent ${token} to the shelf`, authoring: "Basic", note: "session known-value-7",
+    api_token: { value: "hunter2", parts: [31337] }, [token]: "named by it" }, { secrets: ["known-value-7"] });
+  assert.deepEqual(JSON.parse(secret.inside), { ...kept, output: "first line\nsent <redacted> to the shelf", authoring: "<redacted>",
+    note: "session <redacted>", api_token: { value: "<redacted>", parts: ["<redacted>"] }, "<redacted>": "named by it" });
+
+  const repeated = retained(`{"api_token":"hunter2","api_token":null,"exit":0}`);
+  assert.deepEqual(JSON.parse(repeated.inside), { api_token: null, exit: 0 }, "a repeated name hides no value");
+  assert.doesNotMatch(repeated.inside, /hunter2/);
+  assert.equal(retained(`{"api_token":"hunter2", cut`).inside, '{"api_token":<redacted>, cut', "a damaged line gets the ordinary filter");
 });

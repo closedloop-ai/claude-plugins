@@ -43,6 +43,15 @@ describe("main-sync recipe", () => {
     expect(recipe.ci?.workflow).toBe(".github/workflows/e2e-test.yml");
   });
 
+  it("ISS-16226 AC-110 generates each database client through its app's own script and tracks what that script reads", () => {
+    const producers = inputProducers(boundSession().worktree);
+    const desktop = producers.find(({ id }) => id === "desktop-prisma");
+    expect(desktop?.argv).toEqual(["pnpm", "--dir", "apps/desktop", "run", "db:generate"]);
+    expect(desktop?.inputs).toEqual(["apps/desktop/prisma", "apps/desktop/prisma.config.ts", "apps/desktop/package.json",
+      "apps/desktop/scripts/generate-prisma-client.mjs", "apps/desktop/scripts/generate-prisma-client-lib.mjs", "pnpm-lock.yaml", "pnpm-workspace.yaml"]);
+    expect(producers.filter(({ argv }) => argv?.includes("prisma")), "plain prisma generate skips what the app's script writes").toEqual([]);
+  });
+
   it("without a provider recipe has no generated inputs, Desktop lane or CI producer, and runs the AGENTS.md test command at handoff", () => {
     const { worktree } = genericSession();
     expect(inputProducers(worktree)).toEqual([]);

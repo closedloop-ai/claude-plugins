@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, write
 import path from "node:path";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import { parseValidationResult, validateValidationRequest, validationBrief, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
+import { parseValidationResult, readValidationArtifact, validateValidationRequest, validationBrief, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
 import { LANE_DISCIPLINE, outcomeInstruction, outcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-outcome-instruction.mjs";
 import { hostOutcomeSpec, runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { cloudRecipe } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-recipes.mjs";
@@ -16,7 +16,8 @@ import { desktopSuiteCommand, dockerStartCommand } from "./cloud-validation-e2e.
 import { managedWebContainerCommand, webContainerArgv } from "./cloud-validation-container.mjs";
 import { claimInterruptedReport, claimManagedPhase, containerLaneResult, interruptedManagedLanes, recordManagedLaneEnd, recordManagedLaneStart } from "./cloud-host-lifecycle.mjs";
 import { encodeOutcomes, MACHINE_OUTCOMES, outcomeLine } from "./cloud-outcome-artifact.mjs";
-import { readHostPlan } from "./cloud-outcome-test-fixture.mjs";
+import { readProofReceipt } from "../../handoff/scripts/proof-receipts.mjs";
+import { cloudSessionTools, readHostPlan } from "./cloud-outcome-test-fixture.mjs";
 
 const desktopPath = "apps/desktop/test/e2e/approved.spec.ts";
 const desktop = "pnpm --dir apps/desktop test:e2e test/e2e/approved.spec.ts";
@@ -190,7 +191,7 @@ function fixture(t, workflowFile = ".github/workflows/desktop-e2e-validation.yml
   const f = makeHome("vibe-cloud-e2e-");
   t.after(f.cleanup);
   const worktree = path.join(f.root, "repo");
-  makeCheckout({ ...f, checkout: worktree, files: {
+  const { origin } = makeCheckout({ ...f, checkout: worktree, files: {
     "package.json": JSON.stringify({ scripts: { "docker:ensure": "node scripts/docker.mjs", "e2e:containerized": "bash e2e/run-containerized.sh" } }),
     "e2e/small.spec.ts": "export {};\n",
     "e2e/checks/other.spec.ts": "export {};\n",
@@ -216,7 +217,7 @@ function fixture(t, workflowFile = ".github/workflows/desktop-e2e-validation.yml
   const run = (shell, timeout = 8_000) => spawnSync("/bin/bash", ["-c", shell], {
     cwd: worktree, encoding: "utf8", env: { ...process.env, PATH: bin + ":" + process.env.PATH }, timeout,
   });
-  return { request, command, run, root: f.root, home: f.home };
+  return { request, command, run, bin, origin, root: f.root, home: f.home };
 }
 
 /**
@@ -950,4 +951,151 @@ test("a Desktop mutation whose executions fill the request wall time is refused"
   const request = desktopMutationRequest(t);
   assert.throws(() => validationLanes({ ...request, maxWallMs: 3_000_000 }),
     /Desktop mutation declares 3000 seconds; the request wall time is 3000 seconds.*launch and publish/);
+});
+
+const EDITION = path.resolve(import.meta.dirname, "../../../../vibe-closedloop/lib");
+
+/**
+ * A Desktop proof from its request to its published result: the shipped lanes, brief commands, reporter and runner. The
+ * Linux tools, the pinned tool's folder and the application's own test run are local stand-ins. `output` is what a
+ * passing run prints before its count, and a `blind` test passes with the mutant too.
+ */
+function publishedDesktopProof(t, { title = "opens the shelf", output = "", blind = false } = {}) {
+  const f = fixture(t);
+  const base = f.request(desktop);
+  const lead = base.worktree;
+  const run = (...args) => git(lead, args, f.home);
+  const target = "apps/desktop/src/shelf.mjs";
+  run("checkout", "--quiet", "-b", "vibe/shelf");
+  mkdirSync(path.dirname(path.join(lead, target)), { recursive: true });
+  writeFileSync(path.join(lead, target), "export const open = true;\n");
+  writeFileSync(path.join(lead, desktopPath), `test(${JSON.stringify(title)}, () => {});\n`);
+  run("add", "--all");
+  run("commit", "--quiet", "-m", "add the shelf");
+  run("push", "--quiet", "origin", "HEAD");
+  writeFileSync(path.join(run("rev-parse", "--absolute-git-dir"), "vibe-session.json"),
+    JSON.stringify({ status: "active", slug: "shelf", baseCommit: base.commit }));
+  const [commit, tree] = run("rev-parse", "HEAD", "HEAD^{tree}").split("\n");
+  const spec = { path: desktopPath, case: title, target, mutation: "a closed shelf", find: "open = true", replace: "open = false",
+    command: desktop, grant: "tests-required", requestId: "r1-build", timeoutSeconds: 1100 };
+  const subject = { ...base, commit, maxWallMs: 3_500_000, runtimeTool: webHost.tool, lanes: [{ name: "desktop-case", command: desktop,
+    expectedMinutes: 50, mutationProof: { binding: { sessionId: "shelf", head: commit, tree }, base: base.commit, case: spec } }] };
+  const requestKey = createHash("sha256").update(JSON.stringify(subject)).digest("hex");
+  const request = { ...subject, resultArtifact: { kind: "validation-outcomes", branch: `vibe-validation-results/${requestKey.slice(0, 12)}`,
+    path: `.vibe-validation-outcomes-${requestKey.slice(0, 16)}.json` } };
+
+  const cloud = path.join(f.root, "cloud");
+  git(f.root, ["clone", "--quiet", f.origin, cloud], f.home);
+  git(cloud, ["checkout", "--quiet", "--detach", commit], f.home);
+  git(cloud, ["remote", "set-url", "origin", `https://github.com/${request.repository}.git`], f.home);
+  cloudSessionTools(f.bin, { origin: f.origin, repository: request.repository });
+  f.command("uname", "echo Linux");
+  for (const tool of ["Xvfb", "xauth", "sudo"]) f.command(tool, "exit 0");
+  f.command("gnome-keyring-daemon", "cat >/dev/null");
+  f.command("xvfb-run", 'while [ "$1" != pnpm ]; do shift; done; exec "$@"');
+  const printed = path.join(f.root, "printed");
+  writeFileSync(printed, output);
+  f.command("pnpm", `case "$*" in *test:e2e*) ;; *) exit 0 ;; esac
+echo "Running 1 test using 1 worker"
+if ${blind ? "false" : "grep -q 'open = false' src/shelf.mjs"}; then
+  echo '  ✘  1 [electron] › test/e2e/approved.spec.ts:1:1 › ${title} (1ms)'; exit 1
+fi
+cat "${printed}"
+echo "  1 passed"`);
+  const lanes = validationLanes(request).lanes.map(({ desktopMutationSetup: _pinned, ...lane }) => lane.desktopMutation
+    ? { ...lane, cloudE2E: lane.cloudE2E.replace(/^node \S+(?=\/lib\/vibe\/)/, `node ${path.dirname(EDITION)}`) } : lane);
+  const encoded = Buffer.from(JSON.stringify(outcomeSpec(request, lanes, requestKey, false))).toString("base64url");
+  const reporter = `node ${EDITION}/vibe/scripts/cloud-outcome-writer.mjs ${encoded}`;
+  const calls = outcomeInstruction(request, lanes, requestKey, null, { install: "true", reporter: `${reporter} "$d"` }, false, undefined, true)
+    .split("\n").filter(line => line.startsWith(reporter));
+  assert.deepEqual(calls.map(line => line.split(" ").at(-1)), ["mutant", "restored"]);
+  const linux = "data:text/javascript," + encodeURIComponent('Object.defineProperty(process, "platform", { value: "linux" })');
+  const log = calls.map((call) => {
+    const result = spawnSync("/bin/bash", ["-c", call], { cwd: cloud, encoding: "utf8", timeout: 60_000,
+      env: { ...process.env, CLAUDE_CODE_REMOTE: "true", TMPDIR: f.root, NODE_OPTIONS: `--import=${linux}`, PATH: f.bin + ":" + process.env.PATH } });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout + result.stderr;
+  }).join("\n");
+  const validate = (options) => {
+    const report = parseValidationResult(log, request, { requestKey, streamDirectory: path.join(f.root, "streams"), ...options });
+    return { report, lane: report.lanes.at(-1) };
+  };
+  const importProof = (file) => {
+    const cases = path.join(f.root, "cases.json");
+    writeFileSync(cases, JSON.stringify({ cases: [spec], base: base.commit }));
+    const result = spawnSync(process.execPath, [`${EDITION}/handoff/scripts/proof-receipts.mjs`, "import-mutation",
+      "--worktree", lead, "--cases", cases, "--from", file], { encoding: "utf8" });
+    return JSON.parse(result.stdout);
+  };
+  return { request, requestKey, spec, lead, validate, importProof };
+}
+
+test("ISS-16226 AC-102: a Desktop proof's published record comes back whole and imports into the lead worktree", (t) => {
+  // The filter takes "token: shelf" in this title for a secret, and the record's "authoring" for a secret's name.
+  const proof = publishedDesktopProof(t, { title: "keeps the auth token: shelf key" });
+  const { report, lane } = proof.validate();
+  assert.equal(report.passed, true, JSON.stringify(lane));
+  const published = readFileSync(lane.streamAttachments.stdout.file, "utf8");
+  assert.match(published, /"authoring":\{"requestId":"r1-build"/);
+  assert.match(published, /auth token: ?<redacted>/, "the filter still ran on the record's text");
+  assert.equal(lane.mutationProof.outcome, "killed");
+  assert.deepEqual(proof.importProof(lane.mutationProof.file), { ok: true, result: { imported: 1 } });
+  assert.deepEqual(readProofReceipt(proof.lead).mutationLog.map(({ case: name, outcome }) => [name, outcome]), [[proof.spec.case, "killed"]]);
+});
+
+/** Validation of the same published result with its mutation record's line changed, as a damaged publication returns it. */
+const damaged = (change) => ({ artifactReader: (...args) => {
+  const artifact = readValidationArtifact(...args);
+  const entry = Object.values(artifact.result.streams).at(-1).stdout;
+  const data = Buffer.from(change(Buffer.from(entry.data, "base64").toString("utf8")));
+  Object.assign(entry, { data: data.toString("base64"), sha256: createHash("sha256").update(data).digest("hex"), redacted: true });
+  return artifact;
+} });
+
+test("ISS-16226 AC-102: a mutation record that is missing or damaged is not a pass", (t) => {
+  const proof = publishedDesktopProof(t);
+  for (const [change, problem] of [
+    // The shape cse_01H58iadjG7CSy5HDvogGqyA returned.
+    [text => text.replaceAll(/"authoring":\S+/g, '"authoring":<redacted>'), "the returned mutation proof record is not readable JSON, so it can't be imported"],
+    [text => text.replace("VIBE_MUTATION_PROOF_END", ""), "the run returned no complete mutation proof record"],
+    [() => "", "the run returned no complete mutation proof record"],
+    [text => text.replace('"outcome":"killed"', '"outcome":"unattributed"'), /tampered mutation/],
+  ]) {
+    const { report, lane } = proof.validate(damaged(change));
+    assert.deepEqual([report.passed, lane.passed, lane.exitCode], [false, false, 0]);
+    (typeof problem === "string" ? assert.equal : assert.match)(lane.firstError, problem);
+    assert.deepEqual(lane.mutationProof, { problem: lane.firstError }, "no file is offered for import");
+  }
+  assert.equal(proof.validate().report.passed, true, "the undamaged result passes");
+  const { resultArtifact: _published, ...request } = proof.request;
+  const text = "VIBE_VALIDATION_RESULT " + JSON.stringify({ commit: request.commit, status: [],
+    provenance: { host: "worker", remote: "true", origin: `https://github.com/${request.repository}`, commit: request.commit },
+    lanes: validationLanes(request).lanes.map(({ name }) => ({ name, exitCode: 0 })) });
+  const typed = parseValidationResult(text, request);
+  assert.deepEqual([typed.passed, typed.lanes.map(({ passed }) => passed).indexOf(false), typed.lanes.at(-1).firstError],
+    [false, typed.lanes.length - 1, "the run returned no complete mutation proof record"], "a typed report carries no record");
+});
+
+test("ISS-16226 AC-102: a secret in a mutation record is removed, and the result and the import both say so", (t) => {
+  const token = "ghp_" + "a1B2".repeat(9);
+  const proof = publishedDesktopProof(t, { output: `signed in with ${token}\n` });
+  const { report, lane } = proof.validate();
+  const removed = "the mutation proof record had a secret removed when it was published, so its checksums no longer match and it can't be imported";
+  assert.deepEqual([report.passed, lane.passed, lane.firstError], [false, false, removed]);
+  const returned = readFileSync(lane.streamAttachments.stdout.file, "utf8");
+  assert.doesNotMatch(returned, new RegExp(token));
+  const record = returned.split("\n").find(line => line.startsWith("{"));
+  assert.match(JSON.parse(record).mutationLog[0].observedRestore, /signed in with <redacted>\n/);
+  const file = path.join(path.dirname(lane.streamAttachments.stdout.file), "record.json");
+  writeFileSync(file, record);
+  assert.deepEqual(proof.importProof(file), { ok: false, error: removed });
+  assert.deepEqual(readProofReceipt(proof.lead).mutationLog, []);
+});
+
+test("ISS-16226 AC-102: a mutant the test did not kill is named as the lane's failure, and its record imports", (t) => {
+  const proof = publishedDesktopProof(t, { blind: true });
+  const { report, lane } = proof.validate();
+  assert.deepEqual([report.passed, lane.passed, lane.firstError], [false, false, "the mutation proof's outcome is survived, not killed"]);
+  assert.equal(lane.mutationProof.outcome, "survived");
+  assert.deepEqual(proof.importProof(lane.mutationProof.file), { ok: true, result: { imported: 1 } });
 });

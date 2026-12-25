@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, mkdirSync, openSync, readSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { redactSecrets } from "./cloud-redaction.mjs";
+import { REDACTED, redactLines, redactRecord, redactSecrets } from "./cloud-redaction.mjs";
 
 const LIMIT = 4 * 1024 * 1024;
 const TAIL_MAX = 128 * 1024;
@@ -21,6 +21,13 @@ export function streamMarkers(markers = []) {
   return markers.map(({ name, start, end }) => ({ name, start, end }));
 }
 
+/** The one line that a marked section of a retained stream holds, or null when the section is missing or incomplete. */
+export function markedLine(text, { start, end }) {
+  const rows = text.split("\n");
+  const begin = rows.indexOf(start);
+  return begin >= 0 && rows[begin + 2] === end ? rows[begin + 1] : null;
+}
+
 /** Retain a whole redacted stream, or its tail plus complete named sections within the artifact limit. */
 export function retainPrivateStream(stream, { markers = [], secrets = [], count = 1 } = {}) {
   const allowance = Math.floor(LIMIT / (2 * count));
@@ -36,14 +43,17 @@ export function retainPrivateStream(stream, { markers = [], secrets = [], count 
   const buffer = Buffer.alloc(64 * 1024);
   function consume(raw, ended) {
     const plain = raw.replace(/\r?\n$/, "");
-    const clean = text => redactSecrets(secrets.reduce((value, secret) => value.replaceAll(secret, "<redacted>"), text));
+    const withoutKnown = text => secrets.reduce((value, secret) => value.replaceAll(secret, REDACTED), text);
+    const clean = text => redactSecrets(withoutKnown(text));
+    // A record has to come back as JSON, so a marked JSON line is redacted value by value.
+    const record = active.size ? redactRecord(plain, text => redactLines(withoutKnown(text))) : null;
     let sanitized;
     if (plain.startsWith(PLAYWRIGHT_FAILURE)) {
       try {
         const { title, error } = JSON.parse(plain.slice(PLAYWRIGHT_FAILURE.length));
         sanitized = PLAYWRIGHT_FAILURE + JSON.stringify({ title: clean(String(title)), error: clean(String(error)) }) + "\n";
       } catch { sanitized = "[incomplete Playwright diagnostic]\n"; }
-    } else sanitized = clean(raw);
+    } else sanitized = record === null ? clean(raw) : record + raw.slice(plain.length);
     const data = Buffer.from(sanitized);
     total += data.length;
     if (full && total <= allowance) full.push(data);
