@@ -42,12 +42,12 @@ const hostMkdir = run("bash", [path.join(here, "mkdir-race.sh"), run("bash", ["-
 const digest = run("docker", ["image", "inspect", "--format", "{{join .RepoDigests \" \"}}", image]).stdout?.trim();
 const loads = Object.fromEntries(readdirSync(out).filter(name => name.startsWith("load-")).map(name => [name, text(name)?.slice(-900)]));
 const alone = json("alone.json"), loaded = json("loaded.json");
-const failures = [alone, loaded].flatMap(report => report?.failures ?? []);
 // Small enough to publish: the first calls of a few refusals, without the tests' own output.
 for (const report of [alone, loaded]) {
   if (!report) continue;
-  report.failures = report.failures.slice(0, 6).map(({ trace, ...failure }) => ({ ...failure, ppid: trace?.ppid, slotsAtExit: trace?.slotsAtExit, calls: trace?.calls.slice(0, 7) }));
+  report.failures = report.failures.map(({ trace, ...failure }) => ({ ...failure, ppid: trace?.ppid, slotsAtExit: trace?.slotsAtExit, calls: trace?.calls.slice(0, 7) }));
 }
+const failures = [alone, loaded].flatMap(report => report?.failures ?? []);
 const result = { hostMkdir, containerMkdir: text("mkdir.txt")?.split("\n"), hostVersions: hostVersions.split("\n"), containerVersions: text("versions-container.txt")?.split("\n") ?? null, image: digest,
   steps, alone, aloneText: text("alone.txt")?.slice(-1500), loaded, loadedText: text("loaded.txt")?.slice(-1500), loads,
   setupTail: alone ? undefined : [text("apt.log")?.slice(-1500), text("clone.log")?.slice(-600)] };
@@ -58,4 +58,14 @@ console.log(`RESULT ${say("alone", alone)}; ${say("loaded", loaded)}`);
 const parts = Object.entries(Object.groupBy(failures, ({ part }) => part)).map(([part, list]) => `${part}=${list.length}`).join(" ");
 console.log(`MKDIR host ${hostMkdir}; container ${text("mkdir.txt")?.replaceAll("\n", "; ")}`);
 console.log(`PARTS ${parts || "none"} ${String(failures[0]?.warning ?? "").replace(/^.*slot admission /, "").slice(0, 180)}`);
-// The numbers are the result. A refusal must not stop the publication of the result file.
+// A failed lane returns only the last 220 characters of its stderr, so the verdict is one short line there.
+const mkdirs = (text("mkdir.txt") ?? "").split("\n").map(line => /^(\S+) (\d+) rounds: (\d+) with .*?, (\d+) with/.exec(line)).filter(Boolean).map(([, tool, rounds, exits, prints]) => `${tool} ${exits}/${prints} of ${rounds}`).join(", ");
+const shared = failures.filter(({ calls, ppid }) => {
+  const list = calls?.find(({ call }) => call === "readdirSync")?.value ?? [];
+  const pid = calls?.find(({ target }) => /\/pid$/.test(target))?.value;
+  return list.length === 1 && Number(pid) > 1 && Number(pid) !== ppid;
+}).length;
+const count = report => { const s = report?.summaries.find(({ kind }) => kind === "lane"); return s ? `${s.refused}+${s.errors}e/${s.pairs}` : "none"; };
+const version = (name, pattern) => pattern.exec((result.containerVersions ?? []).find(line => line.startsWith(name)) ?? "")?.[0] ?? "?";
+console.error(`V bash ${version("bash:", /\d+\.\d+\.\d+/)} ${version("os:", /\d+\.\d+(?:\.\d+)?/)} node ${version("node:", /[\d.]+$/)}; two winners exit/print: ${mkdirs}; alone ${count(alone)}, loaded ${count(loaded)}; ${parts || "no part"}; ${shared} shared slot`);
+process.exitCode = 1;
