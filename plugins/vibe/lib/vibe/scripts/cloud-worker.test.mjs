@@ -1070,6 +1070,7 @@ test('dispatch and poll replace terminal or empty attempts, while follow-up repl
     },
     poll: async saved => ({ ...saved, status: state }),
     followup: () => assert.fail('replacement instructions belong in the new session'),
+    resolveBase: () => ({}),
     hasResult: () => completedResult,
   };
   const run = (action, extra) => runCloudDispatch(action, request, { ...options, ...extra });
@@ -1104,7 +1105,7 @@ test('dispatch records the acknowledged result ref before local routine bookkeep
       throw new Error('local bookkeeping interrupted');
     },
     poll: async (saved) => ({ ...saved, status: 'completed' }),
-    hasResult: () => true,
+    hasResult: () => true, resolveBase: () => ({}),
   };
   await assert.rejects(runCloudDispatch('dispatch', request, options), /local bookkeeping interrupted/);
   const resumed = await runCloudDispatch('poll', request, options);
@@ -1170,6 +1171,10 @@ test('validation follow-up uses the exact finished validation receipt without a 
   writeFileSync(file, JSON.stringify({ ...receipt, status: 'running' }));
   assert.throws(() => followupValidation(request, receipt.sessionId, 'Which test failed?', options), /matching finished Claude validation/);
   assert.equal(seen.length, 1);
+  writeFileSync(file, JSON.stringify(receipt));
+  writeFileSync(path.join(worktree, '.git', 'vibe-session.json'), JSON.stringify({ operator: { name: 'Dana Example', email: 'dana@example.test' } }));
+  followupValidation(request, receipt.sessionId, 'Dana Example (dana@example.test) asks which test failed.', options);
+  assert.match(seen[1][1], /the operator \(<operator email>\) asks which test failed\.$/, 'ISS-16226 AC-108: a follow-up does not name the operator');
 });
 
 test('validations wait for the worker to go idle and its last event to stop changing before completing', async (t) => {
@@ -3077,7 +3082,7 @@ test("start-only records one cloud writer, returns before polling and resumes th
   const options = {
     async start() { starts++; return { provider: "codex", taskId: "task_fixture", status: "running" }; },
     async poll(saved) { polls++; return { ...saved, status: "completed" }; },
-    hasResult: () => true,
+    hasResult: () => true, resolveBase: () => ({}),
   };
   const started = await runCloudDispatch("dispatch", request, { ...options, startOnly: true });
   assert.equal(started.taskId, "task_fixture");

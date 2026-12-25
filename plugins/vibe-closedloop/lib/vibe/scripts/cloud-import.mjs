@@ -3,9 +3,9 @@
 // (`complete-from-commit`), and verify the import witness for PR progression.
 // Handoff and independent review coverage are advisory. cloud-worker.mjs re-exports every entry point here and owns the CLI.
 
-import { defaultBranchName } from "./fetched-default.mjs";
+import { branchName, defaultBranchName } from "./fetched-default.mjs";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { firstLine } from "./captured-json.mjs";
@@ -25,14 +25,18 @@ import { worktreePrograms } from "../../fleet-orchestrator/scripts/chat-binding.
 import { exactOperatorRuling } from "../../../skills/handoff/scripts/rulings-check.mjs";
 import { committedSourceIdentity, sameSource, sourceIdentity, validSourceIdentity } from "./tested-head.mjs";
 import { COMMAND_MS, MAX_WALL_MS, dispatchResultBranch, evidencePath, git, gitDir, hydrateCloudRequest, importWitnessPath, readReceipt, receiptPath, requestDigest, requireVibeSession,
-  runCommand, saveReceipt, sha256, verifyAuthor, verifyRepository } from "./cloud-worker.mjs";
+  runCommand, saveReceipt, sha256, verifyRepository } from "./cloud-worker.mjs";
+import { isSafeResultBranch } from "./cloud-branch.mjs";
+import { keepCommits } from "./cloud-commits.mjs";
+import { verifyAuthor } from "./cloud-identity.mjs";
+import { isAncestor } from "./git-inventory.mjs";
 
 function requireClean(worktree) {
   if (git(worktree, ["status", "--porcelain"])) throw new Error("Vibe worktree must be clean before cloud import");
 }
 
-/** Import only the cloud delta as local uncommitted changes for Vibe's normal commit and gate. */
-export function importResult(request, receipt, { run = runCommand, gitRead = git } = {}) {
+/** Import the cloud delta as local uncommitted changes for Vibe's normal commit and gate, or with `keep` as its own commits. */
+export function importResult(request, receipt, { run = runCommand, gitRead = git, keep = false } = {}) {
   const record = requireVibeSession(request.worktree, request.ticket);
   request = hydrateCloudRequest(request, { requireCurrentSource: false });
   verifyRepository(request.worktree, request.repository);
@@ -41,10 +45,27 @@ export function importResult(request, receipt, { run = runCommand, gitRead = git
   if (!isDeepStrictEqual(saved, receipt) || receipt.requestDigest !== requestDigest(request) || !/^[a-f0-9]{64}$/.test(receipt.requestDigest ?? "")) throw new Error("cloud import requires the exact completed dispatch receipt");
   if (existsSync(importWitnessPath(request.worktree))) throw new Error("cloud result was already imported into this Vibe session");
   requireClean(request.worktree);
-  const base = request.provider === "codex" ? dispatchHead(request) : null;
-  if (base && receipt.baseCommit !== base) throw new Error("cloud result base differs from the requested commit");
-  const branch = verifiedCloudBranch(request, receipt, record, { run, gitRead, base });
+  // Receipts from before 1.1.246 recorded no base branch, and their Codex runs started at the local HEAD.
+  if (request.provider === "codex" && !receipt.baseBranch && receipt.baseCommit !== dispatchHead(request)) {
+    throw new Error("cloud result base differs from the requested commit");
+  }
+  const branch = verifiedCloudBranch(request, receipt, { run, gitRead });
   const result = { commit: branch.tip, diffSha256: sha256(branch.patch) };
+  if (keep) {
+    const merge = gitRead(request.worktree, ["rev-list", "--merges", "--max-count=1", `${branch.base}..${branch.tip}`]);
+    if (merge) throw new Error(`cloud commit ${merge} is a merge, which cannot be kept as one commit; import without --keep-commits`);
+    const from = gitRead(request.worktree, ["rev-parse", "HEAD"]);
+    const commits = keepCommits(request.worktree, branch.commits, record.operator);
+    try {
+      writeImportWitness(request, receipt, result, { commits });
+      return { ...importedResult(request, gitRead), changed: gitRead(request.worktree, ["diff", "--name-status", from, "HEAD"]), commits };
+    } catch (error) {
+      // Without its evidence the import did not happen: the branch and files go back to where they were.
+      gitRead(request.worktree, ["reset", "--quiet", "--keep", from]);
+      rmSync(importWitnessPath(request.worktree), { force: true });
+      throw error;
+    }
+  }
   const applied = spawnSync("git", ["-C", request.worktree, "apply", "--index", "-"], { cwd: request.worktree, input: branch.patch, encoding: "utf8", timeout: COMMAND_MS, maxBuffer: 8 * 1024 * 1024 });
   if (applied.status !== 0) throw new Error(`cloud result diff did not apply: ${firstLine(applied.stderr || applied.error?.message)}`);
   writeImportWitness(request, receipt, result);
@@ -75,25 +96,46 @@ function importedResult(request, gitRead) {
 }
 
 /**
- * The Claude cloud branch, fetched and checked as `import` checks it: from `base` (the merge base with HEAD when not
- * given), its commits stay within the one-commit-per-turn bound and each is the operator's. Returns the branch tip and
- * the binary diff from `base` to it.
+ * This run's cloud branch, fetched and checked: it holds at least one commit and starts at the commit the dispatch
+ * recorded, however far the base branch has moved since. A receipt with no recorded base uses the merge base with
+ * `baseFrom`. Returns the tip, its commits (oldest first) and the binary diff from the base.
  */
-function verifiedCloudBranch(request, receipt, record, { run, gitRead, base = null, baseFrom = "HEAD" }) {
+function verifiedCloudBranch(request, receipt, { run, gitRead, baseFrom = "HEAD" }) {
   const branch = receipt.resultBranch ?? request.branch;
+  if (receipt.resultBranch && branch !== dispatchResultBranch(request.branch, receipt.requestDigest, receipt.replacesRun, receipt.resultNonce)) {
+    throw new Error(`cloud branch ${branch} is not the one this run was given`);
+  }
   const ref = `refs/remotes/origin/${branch}`;
   const fetched = run("git", ["-C", request.worktree, "fetch", "origin", `refs/heads/${branch}:${ref}`], { cwd: request.worktree, timeout: COMMAND_MS });
   if (fetched.status !== 0) throw new Error(`cloud branch fetch failed: ${firstLine(fetched.stderr || fetched.error?.message)}`);
-  const from = base ?? gitRead(request.worktree, ["merge-base", baseFrom, ref]);
-  if (base && gitRead(request.worktree, ["merge-base", base, ref]) !== base) {
-    throw new Error("cloud branch did not start at the requested commit");
+  const tip = gitRead(request.worktree, ["rev-parse", ref]);
+  const recorded = receipt.baseCommit ?? receipt.completedFrom?.base;
+  const base = recorded ?? gitRead(request.worktree, ["merge-base", baseFrom, ref]);
+  if (recorded && !isAncestor(request.worktree, base, tip)) throw new Error("cloud branch did not start at the requested commit");
+  requireRecordedStart(request.worktree, { base, tip, run, gitRead,
+    baseBranch: branchName(receipt.baseBranch ?? defaultBranchName((...args) => gitRead(request.worktree, args), { useConfigured: false })) });
+  const commits = gitRead(request.worktree, ["rev-list", "--reverse", "--topo-order", `${base}..${ref}`]).split("\n").filter(Boolean);
+  if (commits.length < 1) throw new Error(`cloud branch ${branch} has no commits after ${base}`);
+  // The bytes stay as they are: a text file need not be UTF-8.
+  const patch = run("git", ["-C", request.worktree, "diff", "--binary", base, ref], { cwd: request.worktree, timeout: COMMAND_MS, encoding: "buffer" });
+  if (patch.status !== 0 || !patch.stdout.length) throw new Error("cloud branch has no readable diff");
+  return { branch, base, tip, commits, patch: patch.stdout };
+}
+
+/** Refuse a result built on later base commits: its diff would carry other people's work as this job's. */
+function requireRecordedStart(worktree, { baseBranch, base, tip, run, gitRead }) {
+  const ref = `refs/remotes/origin/${baseBranch}`;
+  const fetched = run("git", ["-C", worktree, "fetch", "--quiet", "origin", `+refs/heads/${baseBranch}:${ref}`], { cwd: worktree, timeout: COMMAND_MS });
+  if (fetched.status !== 0 && !/couldn't find remote ref/i.test(fetched.stderr)) {
+    throw new Error(`could not read base branch ${baseBranch} from origin: ${firstLine(fetched.stderr || fetched.error?.message)}`);
   }
-  const commits = gitRead(request.worktree, ["rev-list", "--reverse", `${from}..${ref}`]).split("\n").filter(Boolean);
-  if (commits.length < 1 || commits.length > 1 + (receipt.followups ?? 0)) throw new Error(`Claude cloud branch has ${commits.length} commits, outside the one-commit-per-turn bound`);
-  for (const commit of commits) verifyAuthor(request.worktree, commit, record.operator, { gitRead });
-  const patch = run("git", ["-C", request.worktree, "diff", "--binary", from, ref], { cwd: request.worktree, timeout: COMMAND_MS });
-  if (patch.status !== 0 || !patch.stdout) throw new Error("Claude cloud branch has no readable diff");
-  return { branch, base: from, tip: gitRead(request.worktree, ["rev-parse", ref]), patch: patch.stdout };
+  let fork;
+  // When origin deleted the base, its last fetched commit still shows a later start.
+  try { fork = gitRead(worktree, ["merge-base", ref, tip]); }
+  catch { return; }
+  if (fork !== base && fork !== tip && isAncestor(worktree, base, fork)) {
+    throw new Error(`cloud branch started at ${fork} of ${baseBranch}, not the requested commit ${base}`);
+  }
 }
 
 /** The local HEAD recorded with the request's cloud evidence, before dispatch: a merge base taken with it stays put when the result is brought in. */
@@ -112,10 +154,10 @@ const COMPLETABLE = new Set([undefined, "pending", "queued", "running", "in_prog
 
 /**
  * Mark a Claude cloud receipt completed from its commit when poll could not: the cloud branch's tip is exactly
- * `commit`, its commits pass import's bound and author checks, and the receipt belongs to this request.
+ * `commit`, it passes import's base check, and the receipt belongs to this request.
  */
 export function completeFromCommit(request, { commit, confirm = false, run = runCommand, gitRead = git, now = Date.now } = {}) {
-  const record = requireVibeSession(request.worktree, request.ticket);
+  requireVibeSession(request.worktree, request.ticket);
   request = hydrateCloudRequest(request, { requireCurrentSource: false });
   verifyRepository(request.worktree, request.repository);
   if (request.provider !== "claude") throw new Error("complete-from-commit reads a Claude cloud branch; a Codex task completes through poll");
@@ -124,7 +166,7 @@ export function completeFromCommit(request, { commit, confirm = false, run = run
   if (receipt.requestDigest !== requestDigest(request) || receipt.provider !== request.provider) throw new Error("cloud receipt belongs to another request");
   if (!COMPLETABLE.has(receipt.status)) throw new Error(`cloud receipt is ${receipt.status}; only a running, overdue or abandoned receipt completes from its commit`);
   if (existsSync(importWitnessPath(request.worktree))) throw new Error("cloud result was already imported into this Vibe session");
-  const branch = verifiedCloudBranch(request, receipt, record, { run, gitRead, baseFrom: dispatchHead(request) });
+  const branch = verifiedCloudBranch(request, receipt, { run, gitRead, baseFrom: dispatchHead(request) });
   if (branch.tip !== commit) throw new Error(`cloud branch ${branch.branch} is at ${branch.tip}, not ${commit}; complete from the commit the branch holds`);
   const completed = { ...receipt, status: "completed", finishedAt: new Date(now()).toISOString(),
     completedFrom: { commit, branch: branch.branch, base: branch.base, priorStatus: receipt.status ?? null } };
@@ -141,7 +183,7 @@ export function completeFromCommit(request, { commit, confirm = false, run = run
  * `commit`'s diff from it, and `commit` is the verified cloud branch tip. Writes the witness `import` writes.
  */
 export function importFromGit(request, receipt, { commit, confirm = false, run = runCommand, gitRead = git } = {}) {
-  const record = requireVibeSession(request.worktree, request.ticket);
+  requireVibeSession(request.worktree, request.ticket);
   request = hydrateCloudRequest(request, { requireCurrentSource: false });
   verifyRepository(request.worktree, request.repository);
   if (request.provider !== "claude") throw new Error("import-from-git reads a Claude cloud branch; a Codex result imports through import");
@@ -149,12 +191,12 @@ export function importFromGit(request, receipt, { commit, confirm = false, run =
   if (receipt.requestDigest !== requestDigest(request) || receipt.provider !== request.provider) throw new Error("cloud receipt belongs to another request");
   if (receipt.status !== "completed") throw new Error(`cloud receipt is ${receipt.status ?? "still running"}; record the completion first (poll, or complete-from-commit --commit ${commit})`);
   if (existsSync(importWitnessPath(request.worktree))) throw new Error("cloud result was already imported into this Vibe session");
-  // The base the commit's diff is read from: the one complete-from-commit recorded, else the merge base with the
+  // The base the commit's diff is read from: the one the dispatch or complete-from-commit recorded, else the merge base with the
   // dispatch-time HEAD, which bringing the commit in by git does not move.
-  const branch = verifiedCloudBranch(request, receipt, record, { run, gitRead, base: receipt.completedFrom?.base ?? null, baseFrom: dispatchHead(request) });
+  const branch = verifiedCloudBranch(request, receipt, { run, gitRead, baseFrom: dispatchHead(request) });
   const base = branch.base;
   if (branch.tip !== commit) throw new Error(`cloud branch ${branch.branch} is at ${branch.tip}, not ${commit}`);
-  const local = run("git", ["-C", request.worktree, "diff", "--binary", base], { cwd: request.worktree, timeout: COMMAND_MS });
+  const local = run("git", ["-C", request.worktree, "diff", "--binary", base], { cwd: request.worktree, timeout: COMMAND_MS, encoding: "buffer" });
   if (local.status !== 0) throw new Error(`worktree diff failed: ${firstLine(local.stderr || local.error?.message)}`);
   if (sha256(local.stdout) !== sha256(branch.patch)) throw new Error(`the worktree's diff from ${base} is not ${commit}'s diff; bring in exactly that commit (staged or committed) and nothing else`);
   const result = { commit, diffSha256: sha256(branch.patch) };
@@ -257,7 +299,8 @@ export function cleanImportedResultBranch(request, receipt, { run = runCommand, 
   if (!["claude", "codex"].includes(receipt?.provider) || !existsSync(importWitnessPath(request.worktree))) return null;
   const branch = receipt.resultBranch;
   if (branch !== dispatchResultBranch(request.branch, receipt.requestDigest, receipt.replacesRun, receipt.resultNonce) ||
-      !/^(?:cloud|codex-cloud)\/[a-z0-9][a-z0-9-]*$/.test(branch)) return null;
+      // The run's own nonce in the name proves this dispatch created it; a name without one keeps the original pattern.
+      !(/^[0-9a-f]{32}$/.test(receipt.resultNonce ?? "") ? isSafeResultBranch(branch) : /^(?:cloud|codex-cloud)\/[a-z0-9][a-z0-9-]*$/.test(branch))) return null;
   const dispatchRepository = receipt.resultRepository ?? request.repository;
   if (!dispatchRepository) return { branch, status: "pending", reason: "the dispatch did not record its repository" };
   let commit;
@@ -496,7 +539,7 @@ export function retireUncreatedDispatch(request, { confirm = false, remote, now 
     verifyRepository(worktree, original.repository);
     branch = original.branch;
   }
-  if (!/^cloud\/[a-z0-9][a-z0-9-]*$/.test(branch ?? "")) throw new Error("cannot verify the abandoned dispatch's cloud result branch");
+  if (!isSafeResultBranch(branch)) throw new Error("cannot verify the abandoned dispatch's cloud result branch");
   if (git(worktree, ["ls-remote", "--refs", "origin", `refs/heads/${branch}`])) throw new Error("the cloud result branch exists; keep its cloud import protection");
   if (!confirm) return unconfirmed("retire-uncreated", { receipt: file, errorCode: CloudSetupError.RunNotCreated });
   if (readFileSync(file, "utf8") !== bytes || existsSync(importWitnessPath(worktree))) throw new Error("the cloud dispatch changed during verification");

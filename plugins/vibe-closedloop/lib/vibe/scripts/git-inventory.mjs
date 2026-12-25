@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { gitOwner } from "./git-owner.mjs";
 
 const INVENTORY_COMMANDS = new Set(["ls-tree", "ls-files"]);
@@ -41,4 +41,14 @@ export function parseNameStatus(fields) {
     }
   }
   return entries;
+}
+
+const COMMIT = /^[a-f0-9]{40}$/i;
+
+/** Whether commit `ancestor` is an ancestor of `descendant` in `cwd`'s repository; a commit this clone lacks is not. */
+export function isAncestor(cwd, ancestor, descendant, { timeoutMs = 20_000 } = {}) {
+  if (!COMMIT.test(ancestor ?? "") || !COMMIT.test(descendant ?? "")) return false;
+  const result = spawnSync("git", ["-C", cwd, "merge-base", "--is-ancestor", ancestor, descendant], { stdio: "ignore", timeout: timeoutMs });
+  if (result.error) throw result.error;
+  return result.status === 0;
 }

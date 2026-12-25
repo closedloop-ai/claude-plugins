@@ -24,7 +24,8 @@ import { COMMIT as RULED_COMMIT, FILES as RULED_FILES, RULINGS, ruledEvidence } 
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 const { decideCloudPlacement } = await vibeCore("lib/fleet-orchestrator/scripts/cloud-placement.mjs");
-const { abandonDispatch, cloudPrProblem, codexStatus, completeFromCommit, followupClaude, generateBrief, hydrateCloudRequest, importFromGit, importResult, pollTask, readyForPr, recordCloudEvidence, refreshImportWitness, remoteTrigger, startClaude, startCodex, validateRequest, verifyAuthor } = await vibeCore("lib/vibe/scripts/cloud-worker.mjs");
+const { abandonDispatch, cloudPrProblem, codexStatus, completeFromCommit, followupClaude, generateBrief, hydrateCloudRequest, importFromGit, importResult, pollTask, readyForPr, recordCloudEvidence, refreshImportWitness, remoteTrigger, startClaude, startCodex, validateRequest } = await vibeCore("lib/vibe/scripts/cloud-worker.mjs");
+const { verifyAuthor } = await vibeCore("lib/vibe/scripts/cloud-identity.mjs");
 const { readSessionRecord, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { captureReviewReceipt, REVIEW_ROLES } = await vibeCore("lib/handoff/scripts/review-receipts.mjs");
 const { sourceIdentity } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
@@ -284,7 +285,7 @@ test('AC-9: route and dispatcher share the cloud placement corpus and name local
 test('AC-2: generated brief embeds sourced criteria, local graph findings and reserved version', () => {
   const request = cloudRequest();
   const brief = generateBrief(request, { operator: OPERATOR });
-  for (const phrase of ['ISS-13804 v2', 'Dispatch autonomously.', 'No active duplicate', 'dispatch-route.mjs owns routing', 'fleet skill and tests', '1.1.61', request.validationCommands[0], 'exactly one commit']) assert.ok(brief.includes(phrase), phrase);
+  for (const phrase of ['ISS-13804 v2', 'Dispatch autonomously.', 'No active duplicate', 'dispatch-route.mjs owns routing', 'fleet skill and tests', '1.1.61', request.validationCommands[0], 'as many commits as the work needs']) assert.ok(brief.includes(phrase), phrase);
   assert.match(brief, /no local Vibe record/);
   assert.throws(() => generateBrief({ ...request, reservedVersion: '' }, { operator: OPERATOR }), /reserved semantic version/);
   assert.throws(() => validateRequest({ ...request, graph: { ownership: 'x', collisions: 'y' } }), /blastRadius/);
@@ -708,7 +709,7 @@ test('AC-4 AC-5 AC-019: Claude import preserves source and reports stale-table h
   assert.throws(() => verifyAuthor(worktree, 'HEAD', { name: 'Unrelated Author', email: 'unrelated@example.test' }), /not the Vibe operator/);
 });
 
-test('AC-5: Claude branch with an AI-authored commit is refused before applying its diff', () => {
+test('ISS-16226 AC-108: a cloud commit imports whatever identity made it, and the local commit must be the operator\'s', () => {
   const { worktree, gitDir } = vibeFixture();
   gitAt(worktree, 'switch', '-c', 'cloud/iss-13804-cloud');
   writeFileSync(path.join(worktree, 'existing.txt'), 'AI edit\n');
@@ -719,8 +720,14 @@ test('AC-5: Claude branch with an AI-authored commit is refused before applying 
   gitAt(worktree, 'switch', 'vibe/iss-13804-cloud-dispatch');
   const request = { ...sourcedCloudRequest(worktree), provider: 'claude', branch: 'cloud/iss-13804-cloud' };
   const receipt = completedReceipt(request, gitDir, 'run_1');
-  assert.throws(() => importResult(request, receipt), /not the Vibe operator/);
-  assert.equal(readFileSync(path.join(worktree, 'existing.txt'), 'utf8'), 'old\n');
+  importResult(request, receipt);
+  assert.equal(readFileSync(path.join(worktree, 'existing.txt'), 'utf8'), 'AI edit\n');
+  const evidence = { gate: () => null, reviews: () => [{ runtime: 'codex' }] };
+  const byAnother = spawnSync('git', ['commit', '-m', 'import'], { cwd: worktree, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'Someone', GIT_AUTHOR_EMAIL: 'someone@example.test', GIT_COMMITTER_NAME: 'Someone', GIT_COMMITTER_EMAIL: 'someone@example.test' } });
+  assert.equal(byAnother.status, 0, byAnother.stderr);
+  assert.match(cloudPrProblem(worktree, evidence), /not the Vibe operator/);
+  gitAt(worktree, 'config', 'vibe.cloudAuthor', 'Someone <someone@example.test>');
+  assert.equal(cloudPrProblem(worktree, evidence), null, 'the configured identity is accepted too');
 });
 
 test('ISS-14154: a Claude import recognizes independent Opus or explicitly opted-in Fable evidence', () => {

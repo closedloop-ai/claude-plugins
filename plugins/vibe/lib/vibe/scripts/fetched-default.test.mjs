@@ -29,7 +29,6 @@ test("generic delivery source delegates default branch resolution to fetched-def
   // Existing remote-SHA verification in handoff inventory is tracked separately from fallback selection.
   const strictComparison = "plugins/vibe/skills/handoff/scripts/handoff-inventory.mjs";
   const existingRemoteProof = new Set([
-    'try { configured = git(["config", "--get", "vibe.baseRef"]); } catch {}',
     'const lines = git(["ls-remote", "--symref", "origin", chosen ? `refs/heads/${chosen}` : "HEAD"], 15_000).split("\\n");',
   ]);
   const violations = [];

@@ -444,6 +444,23 @@ test("a pre-declaration session reads the fetched default branch policy after it
   assert.match(staleFallback.json.pathPolicyProblem, /does not match the remote's advertised HEAD/);
 });
 
+test("ISS-16226 AC-106 a session started from another branch lists only its own changes", (t) => {
+  const { home, checkout, worktree } = setup(t, "session-base");
+  git(checkout, ["checkout", "-b", "combined"], home);
+  write(checkout, "apps/app/combined.tsx", "export const combined = 1;\n");
+  git(checkout, ["add", "."], home);
+  git(checkout, ["commit", "-m", "Someone else's part"], home);
+  git(checkout, ["push", "origin", "combined"], home);
+  git(worktree, ["fetch", "origin", "combined"], home);
+  git(worktree, ["merge", "--ff-only", "origin/combined"], home);
+  write(worktree, "apps/app/own.tsx", "export const own = 1;\n");
+  const touched = runNode(SESSIONS, ["touch", "--worktree", worktree, "--base", "combined"], home);
+  assert.equal(touched.status, 0, touched.stderr);
+  const result = runNode(INVENTORY, ["--worktree", worktree], home);
+  assert.equal(result.json.baseCommit, git(worktree, ["rev-parse", "origin/combined"], home), JSON.stringify(result.json).slice(0, 400));
+  assert.deepEqual(result.json.changedFiles.map(file => file.path ?? file), ["apps/app/own.tsx"]);
+});
+
 test("a nondefault comparison base cannot supply fallback policy", (t) => {
   const { home, checkout, worktree } = setup(t, "nondefault-policy", {}, { declared: false });
   write(checkout, "vibe-handoff-paths.json", SYMPHONY_PATH_POLICY);

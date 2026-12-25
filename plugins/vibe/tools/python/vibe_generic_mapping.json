@@ -1032,5 +1032,6 @@
  "0a86e919082684639c59": "handoff-gate-members.test.mjs retains the grouped acceptance case and verifies the passing review state separately.",
  "a9b13dbcdeccf7307ba0": "flag-keys.test.mjs verifies the pending flag read warning and preserved inventory.",
  "2996f92084d2e56e9d51": "cloud-repository.test.mjs uses a real temporary Git checkout for the same requested repository and checks that incomplete provenance records its advisory there.",
- "312afa02012304ab7439": "cloud-repository.test.mjs still rejects the same conflicting repository, matching the repository identity diagnostic and separately checking incomplete provenance."
+ "312afa02012304ab7439": "cloud-repository.test.mjs still rejects the same conflicting repository, matching the repository identity diagnostic and separately checking incomplete provenance.",
+ "6aa1e27846adb83d31dc": "vibe-triage.test.mjs checks the same brief phrases, with the one-commit rule replaced by any number of commits."
 }

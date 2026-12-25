@@ -8,6 +8,7 @@ import { readBoard } from "./board.mjs";
 import { briefTickets, briefWords, worktreeOwnerCheckout, VIBE_PROMPT } from "./writer-launch.mjs";
 import { fleetBriefField } from "./writer-placement.mjs";
 import { LINK_REFERENCE, untrackedTicket } from "../../../lib/vibe/scripts/recorded-ticket.mjs";
+import { cloudBranchPrefix, declaredFiles } from "../../../lib/vibe/scripts/cloud-branch.mjs";
 import { readSessionRecord } from "../../../lib/vibe/scripts/session-record.mjs";
 import { redactSecrets } from "../../../lib/vibe/scripts/cloud-redaction.mjs";
 import { acquireLedgerLock } from "../../../lib/fleet-orchestrator/scripts/helpers.mjs";
@@ -70,7 +71,8 @@ export async function fleetCloudWriter(dir, operation, name, provider, argv, opt
     const worker = "../../vibe/scripts/cloud-worker.mjs";
     if (operation === "last" || operation === "import") {
       const action = operation === "last" ? "poll" : "import";
-      return capturedJson(invoke(worker, [action, "--request", requestFile], { env }));
+      const { values } = parseArgs({ args: argv, options: { "keep-commits": { type: "boolean" } } });
+      return capturedJson(invoke(worker, [action, "--request", requestFile, ...(values["keep-commits"] ? ["--keep-commits"] : [])], { env }));
     }
     if (operation !== "turn") return launchAdvisory(dir, name, new Error("cloud session supports turn, last and import"), options);
     const { values } = parseArgs({ args: argv, options: { "prompt-file": { type: "string" }, cwd: { type: "string" }, ticket: { type: "string" },
@@ -106,11 +108,13 @@ export async function fleetCloudWriter(dir, operation, name, provider, argv, opt
       const operator = metadata.operator;
       invoke("../../vibe/scripts/vibe-sessions.mjs", ["new", "--worktree", worktree, "--repo", repo, "--slug", slug,
         "--summary", metadata.summary ?? `Cloud writer for ${ticket}`, "--ticket", ticket,
+        ...(metadata.baseBranch ? ["--base", metadata.baseBranch] : []),
         ...(operator?.id && operator?.email ? ["--operator-id", operator.id, "--operator-email", operator.email,
           ...(operator.name ? ["--operator-name", operator.name] : [])] : [])], { env });
     }
     const nodeArgs = [dir, "writer", name, "--launch-brief", values["prompt-file"], "--where", "cloud",
-      "--runtime", provider, "--worktree", worktree, "--tickets", ticket];
+      "--runtime", provider, "--worktree", worktree, "--tickets", ticket,
+      ...(metadata.files ? ["--files", declaredFiles(metadata.files).join(",")] : [])];
     if (values["priority-reason"] !== undefined) nodeArgs.push("--priority-reason", values["priority-reason"]);
     // Keep the existing board admission and record the placement for this launch before contacting the host.
     if (!saved) invoke("./board.mjs", nodeArgs, { env });
@@ -125,8 +129,9 @@ export async function fleetCloudWriter(dir, operation, name, provider, argv, opt
     // The path pattern would cut a link that names the work item, so its text stays as it is.
     const sent = (LINK_REFERENCE.test(ticket) ? text.split(ticket) : [text])
       .map(part => part.replace(/(^|[\s"'=:(])(?:~?\/|[a-z]:[\\])[^\s"'\x60)]+/gi, "$1<local path>")).join(ticket);
-    const request = { worktree, ticket, provider, branch: metadata.branch ?? `cloud/${name.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`,
+    const request = { worktree, ticket, provider, branch: metadata.branch ?? cloudBranchPrefix(worktree) + name.toLowerCase().replace(/[^a-z0-9-]+/g, "-"),
       reservedVersion: metadata.reservedVersion, connectorAllowlist: metadata.connectorAllowlist ?? [], placement,
+      ...(metadata.baseBranch ? { baseBranch: metadata.baseBranch } : {}), ...(metadata.files ? { files: declaredFiles(metadata.files) } : {}),
       ...(metadata.codexEnvironment ? { codexEnvironment: metadata.codexEnvironment } : {}),
       ...(metadata.claudeEnvironment ? { claudeEnvironment: metadata.claudeEnvironment } : {}),
       ...(values.model ? { model: values.model } : {}), fleetBrief: sent, fleetBriefSource: briefSource };
