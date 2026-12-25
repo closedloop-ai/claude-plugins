@@ -1,0 +1,51 @@
+// Runs the pairs in an ubuntu:26.04 container with the CI job's Node, alone and beside other test files.
+import { spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const NODE = "22.24.0";
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(here, "../..");
+const out = mkdtempSync(path.join(os.tmpdir(), "slot-admission-container-"));
+chmodSync(out, 0o777);
+const run = (command, args, options) => spawnSync(command, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...options });
+const text = file => { try { return readFileSync(path.join(out, file), "utf8").trim(); } catch { return null; } };
+const json = file => { try { return JSON.parse(text(file)); } catch { return null; } };
+const steps = [];
+const step = (name, result) => { steps.push({ name, status: result.status, error: result.error?.message, tail: result.status ? `${result.stdout}${result.stderr}`.slice(-600) : undefined }); return result.status === 0; };
+const hostVersions = run("bash", [path.join(here, "versions.sh")]).stdout.trim();
+
+// The proxy and certificates of this machine, by name: apt and the tests use the same network as the host.
+const NETWORK = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];
+const network = NETWORK.filter(name => process.env[name]).flatMap(name => ["--env", name]);
+const arch = process.arch;
+const fetched = path.join(out, "node.tgz");
+let ready = step("node from nodejs.org", run("curl", ["-fsSL", "--retry", "3", "-m", "120", "-o", fetched, `https://nodejs.org/dist/v${NODE}/node-v${NODE}-linux-${arch}.tar.gz`]))
+  && step("unpack node", run("tar", ["-xzf", fetched, "-C", out, "--strip-components=2", `node-v${NODE}-linux-${arch}/bin/node`]));
+if (!ready) {
+  ready = step("node from npm", run("npm", ["pack", "--silent", "--pack-destination", out, `node-linux-${arch}@${NODE}`]))
+    && step("unpack npm node", run("tar", ["-xzf", path.join(out, `node-linux-${arch}-${NODE}.tgz`), "-C", out, "--strip-components=2", "package/bin/node"]));
+}
+if (!ready && process.version.startsWith("v22.")) { copyFileSync(process.execPath, path.join(out, "node")); ready = true; }
+const env = { ...process.env, ALONE: "550", SECONDS_ALONE: "240", LOADED: "700", SECONDS_LOADED: "300" };
+const image = "ubuntu:26.04";
+if (ready && existsSync(path.join(out, "node"))) {
+  chmodSync(path.join(out, "node"), 0o755);
+  step("pull", run("docker", ["pull", "--quiet", image], { timeout: 180_000 }));
+  step("container", run("docker", ["run", "--rm", "--init", "--network", "host", ...network, "--env", "ALONE", "--env", "SECONDS_ALONE",
+    "--env", "LOADED", "--env", "SECONDS_LOADED", "--volume", `${repo}:/src:ro`, "--volume", `${out}:/out`, image, "bash", "/src/scripts/slot-admission-repro/inner.sh"],
+  { env, timeout: 900_000 }));
+}
+const digest = run("docker", ["image", "inspect", "--format", "{{join .RepoDigests \" \"}}", image]).stdout?.trim();
+const loads = Object.fromEntries(readdirSync(out).filter(name => name.startsWith("load-")).map(name => [name, text(name)?.slice(-3000)]));
+const alone = json("alone.json"), loaded = json("loaded.json");
+const result = { hostVersions: hostVersions.split("\n"), containerVersions: text("versions-container.txt")?.split("\n") ?? null, image: digest,
+  steps, alone, aloneText: text("alone.txt")?.slice(-1500), loaded, loadedText: text("loaded.txt")?.slice(-1500), loads,
+  setupTail: alone ? undefined : [text("apt.log")?.slice(-1500), text("clone.log")?.slice(-600)] };
+writeFileSync(path.join(here, "result.json"), `${JSON.stringify(result, null, 1)}\n`);
+const say = (name, report) => { const s = report?.summaries.find(({ kind }) => kind === "lane"); return s ? `${name} ${s.pairs} pairs ${s.refused} refused ${s.errors} errors` : `${name} missing`; };
+console.log(result.hostVersions.concat(result.containerVersions ?? []).join("\n"));
+console.log(`RESULT ${say("alone", alone)}; ${say("loaded", loaded)}`);
+process.exitCode = !alone || !loaded ? 2 : [alone, loaded].some(({ failures }) => failures.length) ? 1 : 0;
