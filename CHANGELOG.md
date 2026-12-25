@@ -11,7 +11,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.251 has the
 #### Fixed
 
 - A Claude cloud lane that returns a plain result file is reported with the exit code that the lane runner recorded. Before, vibe needed a copy of that outcome which the cloud session had to write in several messages. The session log kept only the last of them, so a lane that passed was reported as "lane outcome is missing".
-- Such a lane that failed is reported as failed, also when it left no result file. Before, the run ended with an error about the missing file. A lane that was killed, never ran, or has no clear record is still never reported as passed.
+- Such a lane that failed is reported as failed, also when it left no result file. Before, the run ended with an error about the missing file. A lane that was killed or never ran is still never reported as passed, and neither is a lane without a record that it passed.
 
 ### vibe v1.1.250
 

@@ -38,9 +38,7 @@ export function validationReportSummary(log) {
   return jsonRecord(lines.at(-1)[1], "result line");
 }
 
-function lanePart(raw, commit, count) {
-  const entry = jsonRecord(raw, "lane record");
-  if (entry.commit !== commit) throw new Error("cloud validation lane record belongs to another commit; result refused");
+function lanePart(entry, count) {
   if (!Number.isSafeInteger(entry.index) || entry.index < 0 || entry.index >= count
     || !Number.isSafeInteger(entry.parts) || entry.parts < 1
     || !Number.isSafeInteger(entry.part) || entry.part < 0 || entry.part >= entry.parts
@@ -51,10 +49,13 @@ function lanePart(raw, commit, count) {
   if (bytes.length === 0 || bytes.length > ARCHIVED_CHUNK_BYTES || bytes.toString("base64") !== entry.data) {
     throw new Error("cloud validation lane record has an invalid base64 payload; result refused");
   }
-  return { ...entry, bytes };
+  return bytes;
 }
 
-/** Rebuild every exact lane from the canonical run log or consume an archived inline receipt. `known` lanes need no record here. */
+/**
+ * Rebuild every exact lane from the canonical run log or consume an archived inline receipt. A `known` lane
+ * needs no record here, so a missing or damaged one costs nothing.
+ */
 export function validationReportLanes(log, summary, commit, count, advise, known = () => false) {
   if (summary.laneCount === undefined) {
     if (summary.lanes !== undefined && !Array.isArray(summary.lanes)) throw new Error("cloud validation inline lanes must be an array");
@@ -71,25 +72,38 @@ export function validationReportLanes(log, summary, commit, count, advise, known
   const incomplete = summary.laneCount !== count;
   if (incomplete) advise("cloud validation did not report every requested lane");
   const groups = Array.from({ length: count }, () => ({ size: null, chunks: new Map() }));
-  for (const [, raw] of String(log ?? "").matchAll(LANE_LINE)) {
-    const { index, part, parts, bytes } = lanePart(raw, commit, count);
-    const group = groups[index];
-    // The log can hold one line twice: a command prints it, then a message repeats it.
-    const saved = group.chunks.get(part);
-    if ((group.size !== null && group.size !== parts) || (saved && !saved.equals(bytes))) {
-      throw new Error(`cloud validation lane ${index + 1} has duplicate or inconsistent parts; result refused`);
+  const damaged = new Set();
+  const unlessKnown = (index, read) => {
+    try { return read(); }
+    catch (error) {
+      if (!known(index)) throw error;
+      damaged.add(index);
     }
-    group.size = parts;
-    group.chunks.set(part, bytes);
+  };
+  for (const [, raw] of String(log ?? "").matchAll(LANE_LINE)) {
+    const entry = jsonRecord(raw, "lane record");
+    if (entry.commit !== commit) throw new Error("cloud validation lane record belongs to another commit; result refused");
+    const { index, part, parts } = entry;
+    unlessKnown(index, () => {
+      const bytes = lanePart(entry, count);
+      const group = groups[index];
+      // The log can hold one line twice: a command prints it, then a message repeats it.
+      const saved = group.chunks.get(part);
+      if ((group.size !== null && group.size !== parts) || (saved && !saved.equals(bytes))) {
+        throw new Error(`cloud validation lane ${index + 1} has duplicate or inconsistent parts; result refused`);
+      }
+      group.size = parts;
+      group.chunks.set(part, bytes);
+    });
   }
   const lanes = groups.map(({ size, chunks }, index) => {
+    if (damaged.has(index)) return undefined;
     if (size === null || chunks.size !== size) {
       if (!known(index)) advise(`cloud validation lane ${index + 1} is missing or incomplete`);
       return undefined;
     }
     const buffers = Array.from({ length: size }, (_, part) => chunks.get(part));
-    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(buffers));
-    return jsonRecord(decoded, `lane ${index + 1}`);
+    return unlessKnown(index, () => jsonRecord(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(buffers)), `lane ${index + 1}`));
   });
   return { structured: true, lanes, incomplete };
 }

@@ -1704,13 +1704,18 @@ function withMutationProof(request, lanes, streams, directory) {
 /**
  * The runner's own exit of each lane whose exit is its whole verdict, by lane name. The runner starts a requested lane
  * only after every setup lane exited 0, so a requested lane that ran vouches for the setup lanes, which get no record.
+ * A lane that did not exit 0 also carries the reason the runner printed for it.
  */
 function runnerOutcomes(log, requestKey, lanes) {
   const rows = new Map(readHostLaneProgress(log, requestKey, lanes).map(row => [row.name, row]));
   const ran = [...rows.values()].some(({ exitCode }) => exitCode !== null);
   return new Map(lanes.flatMap(lane => {
     const row = lane.prerequisite ? ran && { name: lane.name, exitCode: 0 } : ordinaryLane(lane) && rows.get(lane.name);
-    return row ? [[lane.name, row]] : [];
+    if (!row || row.exitCode === 0) return row ? [[lane.name, row]] : [];
+    const label = `${lane.name} (exit ${row.exitCode ?? "none"})`.replace(/[^\w ]/g, "\\$&");
+    const reason = new RegExp(`\\bCLOUD_HOST_LANE_FAILED ${label}: (.+?)(?= CLOUD_HOST_|$)`, "m").exec(log)?.[1];
+    return [[lane.name, row.exitCode === null
+      ? { ...row, notRun: reason ?? "the runner recorded no exit code for this lane" } : { ...row, diagnosis: reason }]];
   }));
 }
 
@@ -1720,7 +1725,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   const expected = request.resultArtifact && !outcomeArtifact(request) ? "eval-artifact" : MACHINE_OUTCOMES;
   if (outcomeTransport !== undefined && outcomeTransport !== expected) throw new Error("saved validation transport differs from the request; result refused");
   const runner = expected === "eval-artifact" ? runnerOutcomes(text, requestKey, resolved.lanes) : new Map();
-  const known = index => runner.has(resolved.lanes[index].name);
+  const known = index => runner.has(resolved.lanes[index]?.name);
   const advise = (found) => policyAdvisory({ code: "CLOUD_VALIDATION_UNVERIFIED", worktree: request.worktree, found,
     suggest: "recover the outcome from the same cloud session or rerun the missing validation at the requested commit" });
   const withoutReport = (error) => {
@@ -1897,9 +1902,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
  * The `runner` record stands in for a missing worker record, and overrules one that hides a failure.
  */
 function reportedLane(lane, reported, structured, index, managedHost, advise, { codexMachine = false, runner } = {}) {
-  if (runner && (!reported || runner.exitCode !== 0) && reported?.exitCode !== runner.exitCode) {
-    reported = runner.exitCode === null ? { ...runner, notRun: INTERRUPTED_LANE } : runner;
-  }
+  if (runner && (!reported || runner.exitCode !== 0) && reported?.exitCode !== runner.exitCode) reported = runner;
   const recorded = runner !== undefined && reported.exitCode === runner.exitCode;
   if (reported === undefined || reported === null) {
     return { name: lane.name, command: lane.command, exitCode: null, passed: false, verification: "unverified", notRun: "lane outcome is missing" };

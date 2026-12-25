@@ -272,7 +272,7 @@ test("one managed host invocation owns all lane stream files",()=>{
 });
 
 /** The run log of a plain result file: the provider kept only each lane's last part, and the runner's lines are folded. */
-function plainResult(lanes, rows, { artifact = true, parts = "last", record = {}, key, checkout = {}, setup = [] } = {}) {
+function plainResult(lanes, rows, { artifact = true, parts = "last", record = {}, key, checkout = {}, setup = [], failure = "", damage = (sent) => sent } = {}) {
   const req = { ...request(checkout.commit, checkout.worktree), lanes, resultArtifact: { path: "eval/result.json", branch: "vibe-eval-results/fixture" } };
   const digest = key ?? createHash("sha256").update(JSON.stringify(req)).digest("hex");
   const names = [...setup, ...lanes.map(({ name }) => name)];
@@ -282,7 +282,7 @@ function plainResult(lanes, rows, { artifact = true, parts = "last", record = {}
   if (artifact === true) sent.summary.artifact = { ...req.resultArtifact, commit: "b".repeat(40), sha256: "c".repeat(64) };
   else if (artifact !== false) sent.summary.artifact = artifact;
   const runner = rows.map(row => `CLOUD_HOST_LANE_FINISHED ${digest} ${row}`).join(" ");
-  const text = `[2026-12-25T21:14:02Z] tool_result: exit 0 ${runner} CLOUD_HOST_LANE_TIME lane\n[2026-12-25T21:14:20Z] assistant: [thinking]\n${log(sent)}`;
+  const text = `[2026-12-25T21:14:02Z] tool_result: exit 0 ${runner} ${failure} CLOUD_HOST_LANE_TIME lane\n[2026-12-25T21:14:20Z] assistant: [thinking]\n${log(damage(sent))}`;
   return parseValidationResult(text, req, { managedHost: true, outcomeTransport: "eval-artifact" });
 }
 const ONE_LANE = [{ name: "plain", command: "node write-result.mjs" }];
@@ -330,7 +330,10 @@ test("ISS-16226 AC-125: a lane the runner saw fail is a failed lane, with or wit
   }
   const killed = plainResult(ONE_LANE, ["0 unrun 3"], { artifact: false, parts: "all" });
   assert.deepEqual([killed.passed, killed.lanes[0].exitCode, killed.lanes[0].passed], [false, null, false]);
-  assert.match(killed.lanes[0].notRun, /killed or interrupted/);
+  assert.equal(killed.lanes[0].notRun, "the runner recorded no exit code for this lane");
+  const named = (exit) => ({ artifact: false, failure: `CLOUD_HOST_LANE_FAILED plain (exit ${exit}): result-writer: input missing` });
+  assert.equal(plainResult(ONE_LANE, ["0 1 3"], named(1)).lanes[0].firstError, "result-writer: input missing");
+  assert.equal(plainResult(ONE_LANE, ["0 unrun 3"], named("none")).lanes[0].notRun, "result-writer: input missing");
   const partly = plainResult([...ONE_LANE, { name: "second", command: "node --test second.test.mjs" }], ["0 0 11", "1 2 4"], { artifact: false });
   assert.deepEqual(partly.lanes.map(summaryOf), [[0, true, undefined], [2, false, undefined]]);
   assert.equal(partly.passed, false);
@@ -338,7 +341,22 @@ test("ISS-16226 AC-125: a lane the runner saw fail is a failed lane, with or wit
     "a passed lane still owes its file");
 });
 
-test("ISS-16226 AC-125: a lane without one clear runner record is never reported as passed", (t) => {
+test("ISS-16226 AC-125: a worker record copied wrong does not cost the outcome the runner recorded", (t) => {
+  capturePolicyStderr(t);
+  const only = (part) => (sent) => ({ ...sent, parts: [{ ...sent.parts[0], part: 0, parts: 1, ...part }] });
+  for (const [label, damage, problem] of [
+    ["not base64", only({ data: "!" }), /invalid base64 payload/],
+    ["not JSON", only({ data: Buffer.from("{").toString("base64") }), /lane 1 is not a JSON object/],
+    ["two part counts", (sent) => ({ ...sent, parts: [sent.parts[0], { ...sent.parts[0], parts: 9 }] }), /inconsistent parts/],
+  ]) {
+    assert.equal(plainResult(ONE_LANE, ["0 0 11"], { damage }).passed, true, label);
+    assert.deepEqual(plainResult(ONE_LANE, ["0 1 11"], { damage }).lanes.map(summaryOf), [[1, false, undefined]], label);
+    assert.throws(() => plainResult(ONE_LANE, [], { damage }), problem, label);
+  }
+  assert.throws(() => plainResult(ONE_LANE, ["0 0 11"], { damage: only({ commit: "e".repeat(40) }) }), /another commit/);
+});
+
+test("ISS-16226 AC-125: a lane with no record that it passed is never reported as passed", (t) => {
   capturePolicyStderr(t);
   const checkout = plainCheckout(t, Object.fromEntries(["cloud-capability-probe.mjs", "cloud-capability-electron.cjs"]
     .map(name => ["plugins/vibe/lib/vibe/scripts/" + name, "fixture\n"])));
