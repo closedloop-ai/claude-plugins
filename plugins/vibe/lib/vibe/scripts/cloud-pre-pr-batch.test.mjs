@@ -7,7 +7,8 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { actorNetworkEnvironment, ownTree, prepareLaneCheckout, prepareValidationCheckout, stageLaneGit, stageLaneGitTrust, validationHostActor } from "./cloud-validation-host.mjs";
-import { batchEdition, batchInstalls, batchTestInvocation, batchTestResult, criterionRevert, partitionPrePrPlan, prePrRequest, runPrePrBatch, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
+import { BATCH_MARKER, batchEdition, batchInstalls, batchTestInvocation, batchTestResult, criterionRevert, encodePrePrPlan, partitionPrePrPlan, prePrRequest, readPrePrReceipt, runPrePrBatch, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
+import { materializePrivateStreams, retainPrivateStream } from "./cloud-private-streams.mjs";
 import { cloudToolModules } from "./cloud-tool-modules.mjs";
 
 const commit = "a".repeat(40);
@@ -366,20 +367,26 @@ test("a criterion restores just its path after a real failure or a runner error"
   assert.deepEqual(calls, [restore(base.commit), restore(commit), restore(base.commit), restore(commit)]);
 });
 
-test("the batch uses normal fixture permissions, scopes Git trust and returns counts", (t) => {
+/** A repository that a batch can run in: the committed CI workflow and an instruction count that never grows. */
+function batchRepository(t) {
   const directory = mkdtempSync(path.join(os.tmpdir(), "pre-pr-batch-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const git = (...argv) => execFileSync("git", argv, { cwd: directory, encoding: "utf8" }).trim();
+  const write = (name, text) => {
+    mkdirSync(path.dirname(path.join(directory, name)), { recursive: true });
+    writeFileSync(path.join(directory, name), text);
+  };
   git("init", "--quiet");
   git("config", "user.email", "fixture@example.test");
   git("config", "user.name", "Fixture");
-  mkdirSync(path.join(directory, ".github/workflows"), { recursive: true });
-  writeFileSync(path.join(directory, ".github/workflows/ci.yml"), readFileSync(workflow));
-  const words = "plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs";
-  mkdirSync(path.dirname(path.join(directory, words)), { recursive: true });
-  writeFileSync(path.join(directory, words), 'console.log("added 0 removed 1 net -1");\n');
-  mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
-  writeFileSync(path.join(directory, file), `
+  write(".github/workflows/ci.yml", readFileSync(workflow));
+  write("plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs", 'console.log("added 0 removed 1 net -1");\n');
+  return { directory, git, write };
+}
+
+test("the batch uses normal fixture permissions, scopes Git trust and returns counts", (t) => {
+  const { git, write } = batchRepository(t);
+  write(file, `
     import test from "node:test";
     import assert from "node:assert/strict";
     import { execFileSync } from "node:child_process";
@@ -462,18 +469,7 @@ test("a 22-shard plan runs enough shards together for the last one to start insi
 });
 
 test("a batch type-checks and rebuilds each changed TypeScript package and no unchanged one", t => {
-  const directory = mkdtempSync(path.join(os.tmpdir(), "vibe-batch-package-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const git = (...argv) => execFileSync("git", argv, { cwd: directory, encoding: "utf8" }).trim();
-  const write = (name, text) => {
-    mkdirSync(path.dirname(path.join(directory, name)), { recursive: true });
-    writeFileSync(path.join(directory, name), text);
-  };
-  git("init", "--quiet");
-  git("config", "user.email", "fixture@example.test");
-  git("config", "user.name", "Fixture");
-  write(".github/workflows/ci.yml", readFileSync(workflow));
-  write("plugins/vibe/skills/fleet-orchestrator/scripts/instruction-words.mjs", 'console.log("added 0 removed 1 net -1");\n');
+  const { git, write } = batchRepository(t);
   write(".gitignore", "node_modules\n");
   write(file, 'import test from "node:test";\ntest("passes", () => {});\n');
   const bundle = "plugins/vibe/skills/vibe/scripts/dist/one.mjs";
@@ -504,4 +500,35 @@ test("a batch type-checks and rebuilds each changed TypeScript package and no un
     ["tools/vibe-workers", "build", "drift", "the committed build differs from npm run build in tools/vibe-workers"],
   ]);
   assert.equal(git("status", "--porcelain"), "", "the rebuilt bundle is put back");
+});
+
+test("ISS-16226 AC-102: a batch record survives publication with a case title that looks like a secret", (t) => {
+  const { directory, git, write } = batchRepository(t);
+  const target = "plugins/example/shelf.mjs";
+  const titles = ["keeps the auth token: shelf", "finds the authoring row"];
+  write(target, "export const kept = false;\n");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "base fixture");
+  const parent = git("rev-parse", "HEAD");
+  write(target, "export const kept = true;\n");
+  write(file, `import assert from "node:assert/strict";\nimport test from "node:test";\nimport { kept } from "./shelf.mjs";\n` +
+    titles.map(title => `test(${JSON.stringify(title)}, () => assert.equal(kept, true));\n`).join(""));
+  git("add", ".");
+  git("commit", "--quiet", "-m", "candidate fixture");
+  const reverts = titles.map(title => ({ file: target, test: file, case: title }));
+  const plan = { commit: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}"), base: { release: "1.0.0", commit: parent }, tests: [file], reverts };
+  const script = new URL("./cloud-pre-pr-batch.mjs", import.meta.url).pathname;
+  const run = spawnSync(process.execPath, [script, encodePrePrPlan(plan)], { cwd: git("rev-parse", "--show-toplevel") });
+  assert.equal(run.status, 0, run.stderr.toString() + run.stdout);
+  const stdout = path.join(directory, "0.stdout");
+  writeFileSync(stdout, run.stdout);
+  const source = { file: stdout, bytes: run.stdout.length, sha256: createHash("sha256").update(run.stdout).digest("hex") };
+  const retained = { lane0: { stdout: retainPrivateStream(source, { markers: [BATCH_MARKER] }) } };
+  const [{ streamAttachments }] = materializePrivateStreams(path.join(directory, "returned"), [{ privateStreams: { stdout: source } }], retained);
+  assert.match(readFileSync(streamAttachments.stdout.file, "utf8"), /auth token: ?<redacted>/);
+  const receipt = readPrePrReceipt(streamAttachments.stdout, plan);
+  assert.deepEqual(receipt?.steps.filter(step => step.kind === "revert").map(step => [step.case, step.outcome]),
+    titles.map(title => [title, "expected-failure"]));
+  assert.equal(readPrePrReceipt(streamAttachments.stdout, { ...plan, reverts: [{ ...reverts[0], case: "another auth token: shelf" }, reverts[1]] }), null,
+    "a redacted title is credited to its own case only");
 });

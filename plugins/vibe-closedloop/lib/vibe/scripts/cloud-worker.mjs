@@ -92,7 +92,7 @@ import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
 import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary, withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
 import { sessionGateOverride } from "../../handoff/scripts/gate-override.mjs";
-import { recordCloudBatchProofs } from "../../handoff/scripts/proof-receipts.mjs";
+import { checkPublishedMutation, recordCloudBatchProofs } from "../../handoff/scripts/proof-receipts.mjs";
 import { resolveCloudE2ELane } from "./cloud-validation-e2e.mjs";
 import { githubRepository } from "./github-remote.mjs";
 import { codexEnvironment, installInstruction, installScript, nestedInstalls, PROVENANCE_COMMAND, provenanceProblem, recordCodexEnvironmentPin, resolveRepository, validationInstallOverride } from "./cloud-repository.mjs";
@@ -103,7 +103,7 @@ import { workflowLaneDefinitions, workflowServiceJobs } from "./workflow-lane-de
 import { serviceWarning } from "./cloud-validation-ci.mjs";
 import { CLOUD_LANE_ROUTED, workflowLaneLimit } from "./cloud-workflow-runner.mjs";
 import { databaseIntegrationWarning } from "./cloud-database-integration.mjs";
-import { cloudMutationLane, MUTATION_CLOUD_SCRIPT } from "./cloud-mutation-proof.mjs";
+import { cloudMutationLane, MUTATION_CLOUD_SCRIPT, MUTATION_STREAM } from "./cloud-mutation-proof.mjs";
 import { connectionLabel, failScript, providerDataOr, sessionBinding } from "./provider.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { isTransientNetworkError } from "../../../shared/transient-network.mjs";
@@ -118,7 +118,7 @@ import { branchName, defaultBranchName } from "./fetched-default.mjs";
 import { cloudBranchPrefix, declaredFiles, isCloudBranch, isSafeResultBranch, PREFIX_KEY, resolveDispatchBase } from "./cloud-branch.mjs";
 import { withoutIdentity } from "./cloud-identity.mjs";
 import { codexCloudCanResume, codexCloudEvents, codexCloudSurface, runCodexCloud } from "./codex-cloud-exec.mjs";
-import { materializePrivateStreams, streamMarkers } from "./cloud-private-streams.mjs";
+import { markedLine, materializePrivateStreams, streamMarkers } from "./cloud-private-streams.mjs";
 import { desktopStop } from "./cloud-desktop-outcomes.mjs";
 import { HOST_BATCH_MS, hostLaneBatches, INTERRUPTED_LANE, readHostLaneProgress, UNSTARTED_LANE } from "./cloud-host-lifecycle.mjs";
 
@@ -1673,6 +1673,33 @@ export function unfinishedValidation(request, lanes, observed, stop = null) {
   };
 }
 
+/**
+ * Read each returned mutation proof as an import does. A lane whose record can't be imported, or whose mutant was not
+ * killed, did not pass. A record that can be imported is saved beside the lane's streams for `import-mutation`.
+ */
+function withMutationProof(request, lanes, streams, directory) {
+  return lanes.map((lane, index) => {
+    const input = request.lanes?.find(({ name }) => name === lane.name)?.mutationProof;
+    if (input === undefined || !Number.isInteger(lane.exitCode)) return lane;
+    const failed = (mutationProof, firstError) => ({ ...lane, passed: false, mutationProof, firstError });
+    let proof;
+    try {
+      const { data, sections } = streams?.["lane" + index]?.stdout ?? {};
+      const section = sections?.find(({ name }) => name === MUTATION_STREAM.name)?.data ?? data ?? "";
+      proof = checkPublishedMutation(request.worktree, markedLine(Buffer.from(section, "base64").toString("utf8"), MUTATION_STREAM), input);
+    } catch (error) {
+      const problem = redactedLine(error.message);
+      // A run that failed on its own already says why.
+      return failed({ problem }, lane.exitCode === 0 ? problem : lane.firstError ?? problem);
+    }
+    const file = directory && path.join(directory, `${index}.mutation-proof.json`);
+    if (file) writeFileSync(file, JSON.stringify(proof.artifact), { mode: 0o600 });
+    const mutationProof = { outcome: proof.outcome, ...(file ? { file } : {}) };
+    return proof.outcome === "killed" ? { ...lane, mutationProof }
+      : failed(mutationProof, `the mutation proof's outcome is ${proof.outcome}, not killed`);
+  });
+}
+
 /** Bind the worker's last result line to the requested commit and lanes; refuse any changed file. */
 export function parseValidationResult(text, request, {managedHost = false, outcomeTransport, requestKey = sha256(JSON.stringify(request)), artifactReader=readValidationArtifact, sessionId, hostSha = null, legacyRecovery, streamDirectory} = {}) {
   const resolved = validationLanes(request);
@@ -1831,16 +1858,18 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   if (validatedTree && gitTree !== undefined && gitTree !== validatedTree) throw new Error("cloud validation reported a different Git tree; result refused");
   const stop = machine?.stop ?? desktopStop(text, requestKey);
   const interrupted = stop || (machine && lanes.some(lane => [INTERRUPTED_LANE, UNSTARTED_LANE].includes(lane.notRun)));
+  const attached = machine && streamDirectory ? materializePrivateStreams(streamDirectory, lanes, machine.streams) : lanes;
+  const proven = withMutationProof(request, attached, machine?.streams, streamDirectory);
+  const returned = machine ? proven.map(lane => withFailureDiagnosticStatus(lane, sessionId)) : proven;
   return { commit: request.commit, branch: request.branch, repository: request.repository,
     ...(setupWarnings.length ? { warnings: setupWarnings } : {}),
     ...(provenance ? { provenance: { host, remote, origin, commit: provenance.commit, ...(!unproven && validatedTree ? { gitTree: validatedTree } : {}) } } : {}),
     ...(reportGaps.length || report.incomplete || lanes.some(lane => lane.verification === "unverified") ? { verification: "unverified" } : {}),
     ...(reportGaps.length ? { verificationReasons: reportGaps } : {}),
-    lanes: machine ? (streamDirectory ? materializePrivateStreams(streamDirectory, lanes, machine.streams) : lanes)
-      .map(lane => withFailureDiagnosticStatus(lane, sessionId)) : lanes,
+    lanes: returned,
     ...(interrupted ? { partial: true, ...unfinishedValidation(request, resolved.lanes, lanes, stop) } : {}),
     ...(resolved.laneSource ? { laneSource: resolved.laneSource } : {}), hostSha,
-    passed: reportGaps.length === 0 && !report.incomplete && lanes.every((lane) => lane.passed),
+    passed: reportGaps.length === 0 && !report.incomplete && returned.every((lane) => lane.passed),
     ...(artifact ? { artifact } : {}), ...(machine?.publication ? { publication: machine.publication } : {}) };
 }
 

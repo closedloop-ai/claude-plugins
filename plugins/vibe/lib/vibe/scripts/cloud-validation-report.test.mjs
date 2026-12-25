@@ -8,6 +8,7 @@ import { makeHome, makeCheckout, git } from "../../../../vibe/skills/vibe/script
 import { validationReportInstruction } from "./cloud-validation-report.mjs";
 import { recordHelperCall } from "./cloud-helper-cost.mjs";
 import { NO_EXECUTOR } from "./cloud-routines.mjs";
+import { cloudFailureDetail } from "./cloud-validation-log.mjs";
 import { parseValidationResult, validateCommit } from "./cloud-worker.mjs";
 
 const REPOSITORY = "closedloop-ai/claude-plugins";
@@ -122,6 +123,17 @@ test("a refused main-sync report still names its run and the cloud's own error",
     return true;
   });
   assert.match(validationReportInstruction(undefined, 1), /"laneCount" \(1, the number of requested lanes, never the number of checks a lane ran\)/);
+});
+
+test("ISS-16226 AC-111: a refusal of captured inputs is kept whole", () => {
+  const event = "[2026-12-24T21:29:59Z] tool_result ERROR: Exit code 1\n";
+  const refreshed = Array.from({ length: 6 }, (_, index) => `producer-${index} (apps/desktop/src/generated-${index}/output.ts)`).join(", ");
+  const refusal = "exact-tree-check: The proof worktree does not reproduce the witness's validation inputs. For an older receipt, " +
+    `capture inputs again with main-sync-inputs. Refreshed producers: ${refreshed}. Found before any check ran: Changed producer ` +
+    "client (apps/desktop/src/database/generated): outputs differ, 74 files here and 75 expected.";
+  assert.ok(refusal.length > 400, String(refusal.length));
+  assert.equal(cloudFailureDetail(event + refusal), refusal);
+  assert.equal(cloudFailureDetail(event + "exact-tree-check: " + "x".repeat(500)).length, 400, "any other failure keeps its limit");
 });
 
 for (const [label, recovers, rerun] of [

@@ -2,7 +2,8 @@ import { caseFailed } from "../../handoff/scripts/proof-parsers.mjs";
 import { runLaneGroup, rootSetupGitEnvironment } from "./cloud-validation-host.mjs";
 import { workflowLaneDefinitions } from "./workflow-lane-definitions.mjs";
 import { isCollectedTestFile, isE2ePath } from "../../../skills/vibe/scripts/test-files.mjs";
-import { redactSecrets } from "./cloud-redaction.mjs";
+import { redactLines, redactSecrets } from "./cloud-redaction.mjs";
+import { markedLine } from "./cloud-private-streams.mjs";
 import { readGitInventory } from "./git-inventory.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -157,13 +158,16 @@ export function encodePrePrPlan(plan) {
 export function readPrePrReceipt(stream, plan) {
   try {
     const source = stream.sections?.find(({ name }) => name === BATCH_MARKER.name)?.file ?? stream.file;
-    const rows = readFileSync(source, "utf8").split("\n");
-    const begin = rows.indexOf(BATCH_MARKER.start);
-    if (begin < 0 || rows[begin + 2] !== BATCH_MARKER.end) return null;
-    const receipt = JSON.parse(rows[begin + 1]);
+    const receipt = JSON.parse(markedLine(readFileSync(source, "utf8"), BATCH_MARKER));
     const identity = step => JSON.stringify([step.file, step.test, step.case]);
     const allowed = new Set(plan.reverts.map(identity));
-    const reverts = receipt.steps.filter(step => step.kind === "revert").map(identity);
+    const steps = receipt.steps.filter(step => step.kind === "revert");
+    // The publication's filter can take part of a case title for a secret. The plan holds the title itself.
+    if (steps.length === plan.reverts.length) for (const [index, step] of steps.entries()) {
+      const { case: title } = plan.reverts[index];
+      if (title && step.case === redactLines(title)) step.case = title;
+    }
+    const reverts = steps.map(identity);
     return receipt.commit === plan.commit && receipt.tree === plan.tree &&
       receipt.base.commit === plan.base.commit && receipt.base.release === plan.base.release &&
       JSON.stringify(receipt.sourceReaders) === JSON.stringify(plan.sourceReaders) &&

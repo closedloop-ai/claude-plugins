@@ -14,6 +14,7 @@ concurrency:
 jobs:
   vibe-core-change:
     name: Vibe Core Change
+    if: github.event.pull_request.state == 'open'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

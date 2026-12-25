@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.246
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.246 has 2 fewer instruction words than v1.1.244. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.246 has 2 fewer instruction words than v1.1.245. The count excludes the generated edition.
 
 #### Added
 
@@ -30,6 +30,29 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.246 has 2 f
 - The operator's full name and email are no longer sent to the cloud. The brief named both, and a ticket text, session summary, fleet brief or follow-up that contained them passed them on.
 - An import keeps the bytes of a text file that is not UTF-8. The default import used to replace each such character without an error.
 - When the worktree of a fleet Claude session moves to another branch, its session record follows before the next turn, as a Codex session's does. Main sync used to refuse because the record kept the old branch.
+
+### vibe v1.1.245
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.245 has the same number of instruction words as v1.1.244. The count excludes the generated edition.
+
+#### Changed
+
+- Cloud validation reads a returned mutation proof the way an import does. A lane whose record is missing, damaged, had a secret removed or does not match its commit is not a pass, and the result says why. A mutant that the test did not kill is not a pass either, and the result names the outcome.
+- A record that can be imported is saved beside the lane's output, and the lane's result gives the file to pass to `import-mutation --from`.
+
+#### Fixed
+
+- The record of a cloud mutation proof comes back as valid JSON. The secret filter took its `authoring` field for a secret and removed the text up to the next space, so a proof that had passed could not be imported. Inside a marked section, a JSON line now has its values filtered one by one and keeps its structure. Known tokens, secret-named fields and the run's own secrets are still removed, and all other output is filtered as before.
+- A test title, mutation text or command that only looks like a secret no longer blocks an import. The import puts back the wording its own case list holds, and the record's checksum has to match.
+- A record that had a real secret removed is refused for that reason. It was reported as tampered.
+- The record of a pre-PR batch gets the same treatment. A case title such as `keeps the auth token: shelf` used to break the record.
+- When a cloud main sync refuses captured inputs, the saved report keeps the whole message. It was cut at 400 characters, before the part that says which folder differs. The message still names the folder and the file counts, not the files.
+
+### vibe-closedloop-provider v1.0.44
+
+#### Fixed
+
+- A cloud main sync rebuilds the Desktop database client with the app's own `db:generate` script, as the capture does. It ran plain `prisma generate`, which does not write `.prisma-generate-fingerprint`, so every main sync that included that folder was refused with 74 files against 75. The recipe's inputs now include that script and `pnpm-lock.yaml`, which the script reads.
 
 ### vibe v1.1.244
 

@@ -76,3 +76,34 @@ export function redactSecrets(text) {
     .replace(/(?<![\w-])((?=([\w-]*?--))\2(?=[\w-]*(?:TOKEN|PASSWORD))[\w-]+\s+)("[^"]*"|'[^']*'|\S+)/gi, "$1<redacted>")
     .replace(SECRET_VALUE, "$1$2<redacted>");
 }
+
+export const REDACTED = "<redacted>";
+
+/** Text of several lines, each redacted as the same line of ordinary output is. */
+export const redactLines = text => text.split("\n").map(redactSecrets).join("\n");
+
+/** A record field of vibe's own whose name only looks like a secret's. */
+const RECORD_FIELD = "authoring";
+
+/**
+ * One line of JSON with its text redacted by `clean` and its structure kept, or null when it is not a JSON object or
+ * list. A secret-named field loses every value below it. A line with nothing to redact keeps its exact bytes.
+ */
+export function redactRecord(line, clean = redactLines) {
+  if (!/^\s*[[{]/.test(line)) return null;
+  const walk = (value, secret) => {
+    if (typeof value === "string" || typeof value === "number") {
+      const text = secret ? REDACTED : clean(String(value));
+      return text === String(value) ? value : text;
+    }
+    if (value === null || typeof value !== "object") return value;
+    if (Array.isArray(value)) return value.map(item => walk(item, secret));
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [clean(key), walk(item,
+      secret || (/cookie/i.test(key) || SECRET_NAME.test(key)) && !(key === RECORD_FIELD && typeof item === "object"))]));
+  };
+  try {
+    const record = JSON.parse(line);
+    const redacted = JSON.stringify(walk(record, false));
+    return redacted === JSON.stringify(record) && clean(line) === line ? line : redacted;
+  } catch { return null; }
+}
