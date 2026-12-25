@@ -1,7 +1,7 @@
 import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { makeHome, makeCheckout, git } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
@@ -269,4 +269,108 @@ test("one managed host invocation owns all lane stream files",()=>{
   const read=roots=>parseValidationResult(log(transcript(req,req.lanes.map(({name},index)=>({name,exitCode:0,privateStreams:Object.fromEntries(["stdout","stderr"].map(channel=>[channel,{file:"/tmp/vibe-lane-results-"+roots[index]+"/"+index+"."+channel,bytes:0,sha256:"a".repeat(64)}]))})),{count:2})),req,{managedHost:true});
   assert.equal(read(["AAA111","AAA111"]).passed,true);
   assert.throws(()=>read(["AAA111","BBB222"]),/private stream/);
+});
+
+/** The run log of a plain result file: the provider kept only each lane's last part, and the runner's lines are folded. */
+function plainResult(lanes, rows, { artifact = true, parts = "last", record = {}, key, checkout = {}, setup = [], failure = "", damage = (sent) => sent } = {}) {
+  const req = { ...request(checkout.commit, checkout.worktree), lanes, resultArtifact: { path: "eval/result.json", branch: "vibe-eval-results/fixture" } };
+  const digest = key ?? createHash("sha256").update(JSON.stringify(req)).digest("hex");
+  const names = [...setup, ...lanes.map(({ name }) => name)];
+  const sent = transcript(req, names.map(name => ({ name, exitCode: 0, stdoutTail: EVIDENCE, stderrTail: "", diagnosis: "", ...record })),
+    { count: names.length });
+  if (parts === "last") sent.parts = sent.parts.filter(({ part, parts: size }) => part === size - 1);
+  if (artifact === true) sent.summary.artifact = { ...req.resultArtifact, commit: "b".repeat(40), sha256: "c".repeat(64) };
+  else if (artifact !== false) sent.summary.artifact = artifact;
+  const runner = rows.map(row => `CLOUD_HOST_LANE_FINISHED ${digest} ${row}`).join(" ");
+  const text = `[2026-12-25T21:14:02Z] tool_result: exit 0 ${runner} ${failure} CLOUD_HOST_LANE_TIME lane\n[2026-12-25T21:14:20Z] assistant: [thinking]\n${log(damage(sent))}`;
+  return parseValidationResult(text, req, { managedHost: true, outcomeTransport: "eval-artifact" });
+}
+const ONE_LANE = [{ name: "plain", command: "node write-result.mjs" }];
+/** A committed checkout for lanes that read the tree. */
+function plainCheckout(t, files) {
+  const fixture = makeHome("vibe-cloud-plain-result-");
+  t.after(fixture.cleanup);
+  const worktree = path.join(fixture.root, "checkout");
+  makeCheckout({ ...fixture, checkout: worktree, remoteUrl: `https://github.com/${REPOSITORY}.git` });
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(worktree, file)), { recursive: true });
+    writeFileSync(path.join(worktree, file), text);
+  }
+  git(worktree, ["add", "--all"], fixture.home);
+  git(worktree, ["commit", "--quiet", "-m", "fixture files"], fixture.home);
+  return { worktree, commit: git(worktree, ["rev-parse", "HEAD"], fixture.home) };
+}
+const summaryOf = ({ exitCode, passed, verification }) => [exitCode, passed, verification];
+
+test("ISS-16226 AC-125: a plain result file's lane takes its outcome from the runner when the log lost the worker's record", (t) => {
+  const stderr = capturePolicyStderr(t);
+  for (const lane of [ONE_LANE[0], { name: "compose", command: "docker compose run check", docker: true }]) {
+    const result = plainResult([lane], ["0 0 11"]);
+    assert.deepEqual(result.lanes.map(summaryOf), [[0, true, undefined]], lane.name);
+    assert.deepEqual([result.passed, result.verification, result.artifact.path], [true, undefined, "eval/result.json"], lane.name);
+  }
+  // The runner starts a lane only after its setup lanes passed, and records only the lane.
+  const checkout = plainCheckout(t, { "pnpm-workspace.yaml": "packages: []\n", "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
+  const setup = plainResult(ONE_LANE, ["1 0 11"], { checkout, setup: ["setup:lockfile"] });
+  assert.deepEqual(setup.lanes.map(({ name, passed }) => [name, passed]), [["setup:lockfile", true], ["plain", true]]);
+  assert.equal(setup.passed, true);
+  assert.equal(stderr(), "", "a lane the runner recorded is not called missing");
+  const unstarted = plainResult(ONE_LANE, [], { checkout, setup: ["setup:lockfile"] });
+  assert.deepEqual([unstarted.passed, ...unstarted.lanes.map(lane => lane.passed)], [false, false, false]);
+});
+
+test("ISS-16226 AC-125: a lane the runner saw fail is a failed lane, with or without its result file", (t) => {
+  capturePolicyStderr(t);
+  for (const [label, options] of [["no file", { artifact: false }], ["an empty file entry", { artifact: null }],
+    ["a file entry without a commit", { artifact: { path: "eval/result.json", commit: null } }], ["a published file", {}],
+    ["a worker record that says it passed", { artifact: false, parts: "all" }]]) {
+    const result = plainResult(ONE_LANE, ["0 1 3"], options);
+    assert.deepEqual(result.lanes.map(summaryOf), [[1, false, undefined]], label);
+    assert.equal(result.passed, false, label);
+  }
+  const killed = plainResult(ONE_LANE, ["0 unrun 3"], { artifact: false, parts: "all" });
+  assert.deepEqual([killed.passed, killed.lanes[0].exitCode, killed.lanes[0].passed], [false, null, false]);
+  assert.equal(killed.lanes[0].notRun, "the runner recorded no exit code for this lane");
+  const named = (exit) => ({ artifact: false, failure: `CLOUD_HOST_LANE_FAILED plain (exit ${exit}): result-writer: input missing` });
+  assert.equal(plainResult(ONE_LANE, ["0 1 3"], named(1)).lanes[0].firstError, "result-writer: input missing");
+  assert.equal(plainResult(ONE_LANE, ["0 unrun 3"], named("none")).lanes[0].notRun, "result-writer: input missing");
+  const partly = plainResult([...ONE_LANE, { name: "second", command: "node --test second.test.mjs" }], ["0 0 11", "1 2 4"], { artifact: false });
+  assert.deepEqual(partly.lanes.map(summaryOf), [[0, true, undefined], [2, false, undefined]]);
+  assert.equal(partly.passed, false);
+  assert.throws(() => plainResult(ONE_LANE, ["0 0 11"], { artifact: false }), /without a result artifact publication record/,
+    "a passed lane still owes its file");
+});
+
+test("ISS-16226 AC-125: a worker record copied wrong does not cost the outcome the runner recorded", (t) => {
+  capturePolicyStderr(t);
+  const only = (part) => (sent) => ({ ...sent, parts: [{ ...sent.parts[0], part: 0, parts: 1, ...part }] });
+  for (const [label, damage, problem] of [
+    ["not base64", only({ data: "!" }), /invalid base64 payload/],
+    ["not JSON", only({ data: Buffer.from("{").toString("base64") }), /lane 1 is not a JSON object/],
+    ["two part counts", (sent) => ({ ...sent, parts: [sent.parts[0], { ...sent.parts[0], parts: 9 }] }), /inconsistent parts/],
+  ]) {
+    assert.equal(plainResult(ONE_LANE, ["0 0 11"], { damage }).passed, true, label);
+    assert.deepEqual(plainResult(ONE_LANE, ["0 1 11"], { damage }).lanes.map(summaryOf), [[1, false, undefined]], label);
+    assert.throws(() => plainResult(ONE_LANE, [], { damage }), problem, label);
+  }
+  assert.throws(() => plainResult(ONE_LANE, ["0 0 11"], { damage: only({ commit: "e".repeat(40) }) }), /another commit/);
+});
+
+test("ISS-16226 AC-125: a lane with no record that it passed is never reported as passed", (t) => {
+  capturePolicyStderr(t);
+  const checkout = plainCheckout(t, Object.fromEntries(["cloud-capability-probe.mjs", "cloud-capability-electron.cjs"]
+    .map(name => ["plugins/vibe/lib/vibe/scripts/" + name, "fixture\n"])));
+  for (const [label, lanes, rows, options] of [
+    ["no runner line", ONE_LANE, []],
+    ["another request's line", ONE_LANE, ["0 0 11"], { key: "d".repeat(64) }],
+    ["conflicting lines", ONE_LANE, ["0 0 11", "0 1 11"]],
+    ["a second lane that never ran", [...ONE_LANE, { name: "second", command: "node --test second.test.mjs" }], ["0 0 11"]],
+    ["a worker record that claims the runner", ONE_LANE, [], { parts: "all", record: { recorded: true, runner: true } }],
+    ["a worker record that says it failed", ONE_LANE, ["0 0 11"], { parts: "all", record: { exitCode: 1 } }],
+    ["a lane whose output is its verdict", [{ name: "cloud-capabilities" }], ["0 0 11"], { checkout }],
+  ]) {
+    const result = plainResult(lanes, rows, options);
+    assert.equal(result.passed, false, label);
+    assert.equal(result.lanes.at(-1).passed, false, label);
+  }
 });
