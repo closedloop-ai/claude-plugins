@@ -7,10 +7,11 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { fixture, PLUGIN_ROOT, remoteConfig, TIMEOUT, waitFor } from './fleet-test-support.mjs';
+import { remotePreviewEvidence } from '../../vibe/scripts/dist/main-sync.mjs';
 import { MARKETPLACE, OWN_PLUGIN } from '../../vibe/scripts/plugin-cli.mjs';
 import { recordUsageReading } from '../../codex-fleet-monitor/scripts/usage-state.mjs';
 import { PROVIDER_ROOT } from '../../vibe/scripts/test-fixtures.mjs';
-import { parseClaudeCli, providerReadTools, runClaude } from './claude-session.mjs';
+import { enqueue, parseClaudeCli, providerReadTools, runClaude, runQueue } from './claude-session.mjs';
 import { parseCli as parseCodexCli, run as runCodex } from './codex-session.mjs';
 import { processInfo } from '../../vibe/scripts/session-processes.mjs';
 import { activeClaudeProcess, runnerState } from '../../../lib/codex-fleet-monitor/scripts/claude-turns.mjs';
@@ -376,6 +377,52 @@ test('a Claude runner delivers a queued brief when the previous runner releases 
   assert.deepEqual(f.claudeCalls().map(call => call.input), ['Deliver this brief.']);
   assert.equal(exitRecords(stateDir, name), 1);
 });
+
+const REFUSED_BRANCH = /exact active owned session branch/;
+for (const [label, moved] of [['whose worktree moved to another branch', true], ['whose worktree did not move', false]]) {
+  test(`ISS-16226 AC-112 a Claude session ${label} starts each turn with a current record`, LONG, async t => {
+    const { dir, worktree, recordPath, record } = linkedVibeWorktreeFixture(t);
+    const saved = JSON.stringify({ ...record, mode: null });
+    writeFileSync(recordPath, saved, { mode: 0o600 });
+    const stateDir = join(dir, 'sessions');
+    mkdirSync(stateDir);
+    writeFileSync(join(stateDir, 'aster.json'), JSON.stringify({ runtime: 'claude', threadId: 'aster-session', cwd: worktree, turns: [] }));
+    // Each turn logs the record its writer would read.
+    const seen = join(dir, 'seen.jsonl');
+    const bin = join(dir, 'claude');
+    writeFileSync(bin, `#!${process.execPath}
+const fs = require('fs');
+const input = fs.readFileSync(0, 'utf8');
+fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ input, record: fs.readFileSync(${JSON.stringify(recordPath)}, 'utf8') }) + '\\n');
+console.log(JSON.stringify({ type: 'result', session_id: 'aster-session' }));
+`, { mode: 0o755 });
+    const syncProblem = () => { try { remotePreviewEvidence(worktree); return ''; } catch (error) { return error.message; } };
+    const turn = async id => {
+      enqueue(stateDir, 'aster', { id, text: id });
+      assert.equal(await runQueue(stateDir, 'aster', { bin }), 0);
+      const last = readFileSync(seen, 'utf8').trim().split('\n').map(line => JSON.parse(line)).at(-1);
+      assert.equal(last.input, id);
+      return last.record;
+    };
+    assert.equal(await turn('first'), saved, 'a turn on the recorded branch writes nothing');
+    if (moved) {
+      assert.equal(spawnSync('git', ['-C', worktree, 'switch', '-qc', 'claude/ci-next']).status, 0);
+      assert.match(syncProblem(), REFUSED_BRANCH);
+    }
+    const next = await turn('second');
+    if (!moved) return assert.equal(next, saved);
+    const current = JSON.parse(next);
+    assert.equal(current.branch, 'claude/ci-next');
+    assert.deepEqual(current.branchHistory.map(({ from, to }) => [from, to]), [['vibe/example', 'claude/ci-next']]);
+    assert.equal(current.liveTicket, 'ISS-1');
+    assert.doesNotMatch(syncProblem(), REFUSED_BRANCH, 'main sync accepts the moved session');
+    // The function's own checks stay: a record of another worktree is left alone, and the brief is still delivered.
+    const foreign = JSON.stringify({ ...current, worktree: dir });
+    writeFileSync(recordPath, foreign);
+    assert.equal(spawnSync('git', ['-C', worktree, 'switch', '-qc', 'claude/ci-third']).status, 0);
+    assert.equal(await turn('third'), foreign);
+  });
+}
 
 test('a remote Codex-to-Claude takeover keeps the worktree in place and sends the preamble plus the saved brief', LONG, async (t) => {
   const f = claudeFixture(t, '');

@@ -34,6 +34,7 @@ import { endProcesses, pendingRecordedProcess } from '../../../lib/fleet-orchest
 import { archiveEndedWorker, assertWorkerNotLive, endRecord, workerThreadName } from '../../codex-fleet-monitor/scripts/thread-sidebar.mjs';
 import { briefProviderProblem, briefWithProviderLine, threadCwd } from './writer-launch.mjs';
 import { findCli, listPlugins, MARKETPLACE, OWN_PLUGIN } from '../../vibe/scripts/plugin-cli.mjs';
+import { followSessionWork } from '../../vibe/scripts/vibe-session-worktrees.mjs';
 import { vibeCore } from '../../../shared/vibe-core.mjs';
 import { isEntryPoint } from '../../../shared/plugin-roots.mjs';
 
@@ -235,11 +236,23 @@ async function runProcess(stateDir, name, state, batch, bin, program) {
   if (!ended.error) rmSync(childFile(stateDir, name), { force: true });
 }
 
+/** Bring the session record to the worktree's current branch before a turn starts, as a Codex turn does. */
+async function followWorktreeBranch(stateDir, name) {
+  const state = loadState(stateDir, name);
+  if (!isClaudeState(state) || state.ended || !existsSync(state.cwd) || !inboxEntries(stateDir, name).length) return;
+  // The queued brief still reaches the writer; the record stays as it was, and the reason goes to runner.log.
+  try { await followSessionWork(state.cwd); } catch (error) {
+    process.stderr.write(`claude-session: WARN the session record was not updated to the worktree's branch: ${error.message}\n`);
+  }
+}
+
 /** The detached runner: deliver the queue until it is empty or the writer is ended, then give up the lock. */
 export async function runQueue(stateDir, name, { bin = claudeBin(), program = path.dirname(stateDir), controlOptions } = {}) {
   if (!acquireRunner(stateDir, name, program)) return 0;
   try {
     for (;;) {
+      // Before the control lock: once a brief is taken, its process must start under that same lock.
+      await followWorktreeBranch(stateDir, name);
       let next;
       try {
         next = control(stateDir, name, () => {

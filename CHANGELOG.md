@@ -23,11 +23,13 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.246 has 2 f
 - Kept commit messages lose `Co-authored-by` and similar lines, tool attribution lines and tool tags. A subject that names a tool because the commit is about it stays.
 - Dispatches saved by v1.1.241 to v1.1.244 still poll and import after the update.
 - The cloud reference page has a "Cloud coding" section with these options in one place.
+- The refusal that asks for `Approve vibe override <code>` says the line must be the whole message. When a person's reply holds the line beside other text, the next refusal says that reply did not count and why. The match itself is unchanged.
 
 #### Fixed
 
 - The operator's full name and email are no longer sent to the cloud. The brief named both, and a ticket text, session summary, fleet brief or follow-up that contained them passed them on.
 - An import keeps the bytes of a text file that is not UTF-8. The default import used to replace each such character without an error.
+- When the worktree of a fleet Claude session moves to another branch, its session record follows before the next turn, as a Codex session's does. Main sync used to refuse because the record kept the old branch.
 
 ### vibe v1.1.244
 

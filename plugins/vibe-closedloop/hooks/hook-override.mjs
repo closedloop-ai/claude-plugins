@@ -104,15 +104,26 @@ function writeReceipt(state, pending, source, messageTimestamp, via) {
   });
 }
 
+/**
+ * The person's reply that approves this block: the approval line as the whole message, so a pasted log or a quoted
+ * refusal approves nothing. `mixed` says a reply after the block held that line beside other text.
+ */
 function verifiedApproval(state, pending) {
   const after = Date.parse(pending.time);
   const reply = `Approve vibe override ${pending.code}`;
-  const approved = (record) => Date.parse(record.timestamp) > after && record.text === reply;
+  const line = new RegExp(`\\b${reply}\\b`);
+  let mixed = false;
+  const approved = (record) => {
+    if (!(Date.parse(record.timestamp) > after)) return false;
+    if (record.text === reply) return true;
+    mixed ||= line.test(record.text);
+    return false;
+  };
   // File mtimes can lag the harness timestamp on a coarse filesystem. The
   // native record timestamp and the saved byte boundary decide ordering.
   if (pending.position && pending.transcript === state.current && safeTranscript(state.current, 0)) {
     for (const record of userReplyRecords(state.current, pending.position, state.chat, state.runtime)) {
-      if (approved(record)) return record;
+      if (approved(record)) return { approval: record };
     }
   }
   for (const { runtime, chat, file } of nativeReplyTranscripts({ env: state.env, home: state.home, notBefore: after - 2000 })) {
@@ -124,20 +135,20 @@ function verifiedApproval(state, pending) {
     // current transcript it must still identify this invocation's session.
     if (file === state.current && (chat !== state.chat || runtime !== state.runtime)) continue;
     for (const record of userReplyRecords(file, original ? pending.position : undefined, chat, runtime, { interactiveOnly: true })) {
-      if (approved(record)) return record;
+      if (approved(record)) return { approval: record };
     }
   }
-  return null;
+  return { mixed };
 }
 
-function refusal(output, code, interactive) {
+function refusal(output, code, interactive, mixed = false) {
   const detail = output.hookSpecificOutput;
   const permission = detail.hookEventName === "PermissionRequest";
   const instructions = interactive
     ? "Decide whether to proceed in this permission prompt."
-    : `Present this block and code to the user and ask them to reply with “Approve vibe override ${code}”. Retry only the exact tool call after they approve. The reply can be in this session or another local session.`;
+    : `Present this block and code to the user and ask them to reply with “Approve vibe override ${code}” as the whole message, with no other text. Retry only the exact tool call after they approve. The reply can be in this session or another local session.`;
   const approval = code
-    ? `Override code: ${code}. ${instructions}`
+    ? `Override code: ${code}. ${mixed ? "A reply with this approval line did not count, because the message also had other text. " : ""}${instructions}`
     : "The hook could not save its approval state. Restore access to the session state and retry the tool call.";
   const reason = `${permission ? detail.decision.message : detail.permissionDecisionReason}\n${approval}`;
   return {
@@ -207,7 +218,7 @@ export function applyHookOverride(event, output, options = {}) {
     if (active.pending) {
       const { pending } = active;
       code = pending.code;
-      const approval = verifiedApproval(state, pending);
+      const { approval, mixed } = verifiedApproval(state, pending);
       if (approval) {
         const written = writeReceipt(state, pending, approval.recordRef, approval.timestamp, "transcript");
         // The protected-write hook and core dispatcher may see the same
@@ -216,7 +227,7 @@ export function applyHookOverride(event, output, options = {}) {
           return permitted(output, options.allowClaudeTool);
         }
       }
-      return refusal(output, code, false);
+      return refusal(output, code, false, mixed);
     }
     code = hash(state.request + code).slice(0, 12);
     const created = publishOnce(state, active.file, {
