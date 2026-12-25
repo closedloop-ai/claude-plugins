@@ -7,6 +7,7 @@
 // Usage: board.mjs <orchDir> writer <name> [--tickets <a,b>] [--pr <n>] [--repo <owner/repo>] [--head <sha>] [--ready <sha> [--visual-qa <findings.json>]] [--base <trusted remote ref or OID>] [--status <text>] [--deps <a,b>] [--runtime codex|claude] [--where local|remote] [--worktree <path>] [--writer-kind <kind>]
 //        board.mjs <orchDir> writer <name> --pr <follow-up PR> --branch <new branch> [--head <sha>]
 //        board.mjs <orchDir> writer <name> --tickets <a,b> --separate-reason='<quoted ruling line>'
+//        board.mjs <orchDir> writer <name> --tickets <a> --where cloud --worktree <path> --files <a,b> (several cloud writers can share a ticket)
 //        board.mjs <orchDir> writer <name> --retired --pr <its terminal PR>
 //        board.mjs <orchDir> writer <name> --scope-locked <operator words> --ruling-source <citation>
 //        board.mjs <orchDir> move <writer> [--worktree <path>] [--runtime codex|claude] [--where local|remote|cloud]
@@ -103,6 +104,7 @@
 
 import { ghHead, unreadyCommits, repositoryGit, trustedBaseOid, readyVisualQa, readyVisualQaProblem } from "./board-release.mjs";
 export { unreadyCommits, readyVisualQaProblem };
+import { declaredFiles, overlappingFiles } from "../../../lib/vibe/scripts/cloud-branch.mjs";
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { checkoutCodeHost } from "../../../lib/vibe/scripts/code-host-remote.mjs";
@@ -634,8 +636,15 @@ function recordPriorityAssignment(board, writer, repo, tickets, reason, at, cont
   board.priorityOverrides[id] ??= { id, at, ...decision };
 }
 
+/** How two cloud writers in worktrees of their own share a ticket: `{ files }` both change, `{ undeclared }`, or null when they cannot. */
+function sideBySide(mine, theirs) {
+  if (mine?.where !== "cloud" || theirs?.where !== "cloud" || !mine.worktree || !theirs.worktree || mine.worktree === theirs.worktree) return null;
+  if (!mine.files?.length || !theirs.files?.length) return { undeclared: true, files: [] };
+  return { files: overlappingFiles(mine.files, theirs.files) };
+}
+
 /** Authorize only concrete conflicts covered by an operator decision and return the repository used to compare them. */
-function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, repo, placementOnly = false, changes = [] }, values, at) {
+function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, repo, placementOnly = false, changes = [], assignment }, values, at) {
   const conflicts = [...changes];
   const overlaps = [];
   const unreadOverlap = [];
@@ -659,7 +668,12 @@ function admit(orchDir, board, { unit, writer, tickets, scopeTickets = tickets, 
     }
     for (const ticket of tickets) for (const member of owner.tickets) {
       if (ticket === member) {
-        conflicts.push(`${ticket} already belongs to ${owner.label}; fold into ${owner.label}`);
+        const shared = owner.unit ? null : sideBySide(assignment, board.writers[owner.writer]);
+        if (shared?.undeclared) {
+          unreadOverlap.push(`${owner.label} also works on ${ticket}; declare the files each job changes to check that they do not overlap`);
+        } else if (!shared || shared.files.length) {
+          conflicts.push(`${ticket} already belongs to ${owner.label}${shared ? ` and both change ${shared.files.join(", ")}` : ""}; fold into ${owner.label}`);
+        }
         continue;
       }
       const candidate = board.surfaces?.[ticket];
@@ -841,7 +855,7 @@ async function main(argv) {
       evidence: { type: "string" }, "keep-local": { type: "string" }, "ruling-source": { type: "string" },
       "scope-locked": { type: "string" },
       "import-request": { type: "string" }, "lane-receipt": { type: "string" },
-      candidates: { type: "string" }, branch: { type: "string" }, "separate-reason": { type: "string" }, "fold-reason": { type: "string" },
+      candidates: { type: "string" }, branch: { type: "string" }, files: { type: "string" }, "separate-reason": { type: "string" }, "fold-reason": { type: "string" },
       "launch-brief": { type: "string" }, "cloud-command": { type: "string" }, experiment: { type: "string" }, "writer-kind": { type: "string" },
       reason: { type: "string" }, "visual-qa": { type: "string" }, retired: { type: "boolean" }, body: { type: "string" },
       "operator-id": { type: "string" }, order: { type: "string" }, "priority-reason": { type: "string" },
@@ -1303,12 +1317,15 @@ async function boardAction({ workDir, action, values, positionals, orchDir, home
     for (const [key, next] of Object.entries({ worktree, repo: values.repo })) {
       if (row[key] && next && next !== row[key]) changes.push(`writer ${name} already owns ${key} ${row[key]}; requested ${next}`);
     }
-    const admittedRepo = taking.length || changes.length ? admit(orchDir, board, { writer: name,
-      tickets: changes.length ? writerTickets(board, name, { tickets: [...(row.tickets ?? []), ...named] }) : taking,
+    const files = values.files === undefined ? row.files : declaredFiles(list(values.files));
+    const refiled = !isNew && values.files !== undefined && files.join() !== row.files?.join();
+    const admittedRepo = taking.length || changes.length || refiled ? admit(orchDir, board, { writer: name,
+      assignment: { where: where ?? row.where, worktree: worktree ?? row.worktree, files },
+      tickets: changes.length || refiled ? writerTickets(board, name, { tickets: [...(row.tickets ?? []), ...named] }) : taking,
       scopeTickets: [...(row.tickets ?? []), ...taking], repo, changes }, values, at) : undefined;
     adviseAssignmentStatus(orchDir, [...new Set([...named, ...taking])]);
     const update = Object.fromEntries(Object.entries({ pr: values.pr, repo: values.repo ?? (board.scope ? admittedRepo ?? repo ?? undefined : undefined), branch: branch === row.branch ? undefined : branch,
-      head: values.head, ready: values.ready, status: values.status, runtime, worktree, where })
+      head: values.head, ready: values.ready, status: values.status, runtime, worktree, where, files: files === row.files ? undefined : files })
       .filter(([, value]) => value !== undefined));
     if (named.length > 0 || ticket) update.tickets = [...new Set([...(row.tickets ?? []), ...named, ...(ticket ? [ticket] : [])])];
     if (values["scope-locked"] !== undefined) {

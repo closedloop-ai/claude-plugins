@@ -9213,7 +9213,7 @@ var { fleetSlotFor } = module;
 
 // vibe-core:lib/vibe/scripts/fetched-default.mjs
 var module2 = await vibeCore("lib/vibe/scripts/fetched-default.mjs");
-var { FALLBACK_BRANCH, comparisonRef, defaultBranchName, fetchedDefaultBranch } = module2;
+var { FALLBACK_BRANCH, GONE_BASE, branchName, chosenBase, comparisonRef, defaultBranchName, fetchedDefaultBranch } = module2;
 
 // vibe-core:lib/vibe/scripts/captured-json.mjs
 var module3 = await vibeCore("lib/vibe/scripts/captured-json.mjs");
@@ -14754,7 +14754,7 @@ import { spawnSync as spawnSync2 } from "node:child_process";
 
 // vibe-core:lib/vibe/scripts/git-inventory.mjs
 var module15 = await vibeCore("lib/vibe/scripts/git-inventory.mjs");
-var { parseNameStatus, readGitInventory } = module15;
+var { isAncestor, parseNameStatus, readGitInventory } = module15;
 
 // src/main-sync-report-execution.ts
 var REPLAY = /(?:^|[\s=])--(?:merge-reports|last-failed)(?:\b|=)|(?:^|[\s/])assert-e2e-results(?:\.mjs)?\b/;
@@ -19516,7 +19516,7 @@ function runFleetMainSync(raw, { fleetDir, owner, proofWorktree }) {
   const input = mainSyncInputSchema.parse(raw);
   const value = syncContext(input, "validate");
   const receipt = requireSyncReceipt(value);
-  if (!isAncestor(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
+  if (!isAncestor2(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
   const identity = committedInputs(value.place.root);
   const recipe = selectedRecipe(value, receipt, identity);
   const witness = {
@@ -19586,7 +19586,7 @@ function prepareMainSyncInputState(raw, value, capture) {
   if (previous && (!value.context.mainSyncTransactionId || previous.transactionId !== value.context.mainSyncTransactionId)) {
     throw new MainSyncError("Input readiness requires the current captured transaction", "NEEDS_CHANGE");
   }
-  const selection = previous && previous.purpose === value.purpose && isAncestor(value.place.root, previous.mainSha) ? checkRecipe(value, previous) : void 0;
+  const selection = previous && previous.purpose === value.purpose && isAncestor2(value.place.root, previous.mainSha) ? checkRecipe(value, previous) : void 0;
   const appeared = () => presentProducers(value.place.root).some(({ id }) => !identity.producers.some((known) => known.id === id));
   const captureInputs = () => {
     if (appeared()) identity = inspectInputInventory(value.place.root);
@@ -19718,7 +19718,7 @@ function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
   const root = value.place.root;
   const stored = receipt.recipe;
   const witness = value.context.mainSyncValidation;
-  if (!stored || !witness || !isAncestor(root, receipt.mainSha)) {
+  if (!stored || !witness || !isAncestor2(root, receipt.mainSha)) {
     throw new MainSyncError("Claude main-sync validation requires the current committed transaction and readiness witness", "NEEDS_CHANGE");
   }
   verifyRecipeWitness(stored, witness, receipt.transactionId);
@@ -19786,7 +19786,7 @@ function prepareMainSync(raw) {
     scanned = true;
   };
   const advertisedMain = remoteMainSha(root);
-  if (!advertisedMain || !isAncestor(root, advertisedMain)) scan();
+  if (!advertisedMain || !isAncestor2(root, advertisedMain)) scan();
   if (previous && (previous.worktree !== root || previous.branch !== value.place.branch || previous.originalBase !== value.place.session.baseCommit || previous.operator.id !== value.place.session.operator.id || previous.operator.email !== value.place.session.operator.email)) {
     throw new MainSyncError("Previous main-sync provenance belongs to another session; preserve it and inspect the owned evidence");
   }
@@ -19804,7 +19804,7 @@ function prepareMainSync(raw) {
     throw new MainSyncError("Fresh main fetch failed; nothing was published");
   }
   const fetchedMain = git(root, ["rev-parse", "FETCH_HEAD^{commit}"]);
-  if (!scanned && !isAncestor(root, fetchedMain)) scan();
+  if (!scanned && !isAncestor2(root, fetchedMain)) scan();
   const startingHead = git(root, ["rev-parse", "HEAD"]);
   const common = git(root, ["merge-base", startingHead, fetchedMain]);
   const decision = mainMergeDecision(root, value.place.session, fetchedMain);
@@ -19839,7 +19839,7 @@ function prepareMainSync(raw) {
     ...decision.merge ? {} : { deferredMain: { mainSha: fetchedMain, reason: decision.reason } }
   };
   saveSyncReceipt(value.place.dir, receipt);
-  if (!isAncestor(root, mainSha)) {
+  if (!isAncestor2(root, mainSha)) {
     try {
       git(root, ["merge", "--no-commit", "--no-ff", mainSha], { timeout: GIT_NETWORK_MS });
     } catch {
@@ -19863,7 +19863,7 @@ function prepareMainSync(raw) {
 function validateMainSync(raw, fleet = {}) {
   const value = syncContext(raw, "validate");
   const receipt = requireSyncReceipt(value);
-  if (!isAncestor(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
+  if (!isAncestor2(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
   let identity = committedInputs(value.place.root);
   let validation = receipt.validation;
   const reuse = validation && validationMatches(value, receipt, identity) && (value.context.mainSyncCiRun || validation.commands.some((command) => command.remote));
@@ -19905,7 +19905,7 @@ function recordRemoteMainSync(raw, transport = "fleet") {
   if (failing) throw new MainSyncError(`Remote check report has a failing check: ${failing.argv.join(" ")}`, "NEEDS_CHANGE");
   const value = syncContext(input, "validate");
   const receipt = requireSyncReceipt(value);
-  if (!isAncestor(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
+  if (!isAncestor2(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
   const identity = committedInputs(value.place.root);
   if (remote.treeSha !== identity.treeSha) throw new MainSyncError("Remote check report names another tree than committed HEAD", "NEEDS_CHANGE");
   if (remote.inputSha256 !== identity.inputSha256) throw new MainSyncError("Remote check report names other committed inputs", "NEEDS_CHANGE");
@@ -20107,7 +20107,7 @@ function admitMainSyncRequest(raw, readRemote = readFleetPreview) {
     const identity2 = trackedInputs(root);
     if (!isAbsolute7(remoteWorktree)) throw new MainSyncError("Remote preview evidence needs an absolute proof checkout");
     const proof = remotePreviewSchema.parse(readRemote(value, remoteWorktree, identity2.headSha));
-    if (proof.branch !== branch || proof.owner !== previewOwner(session.operator) || proof.originalBase !== session.baseCommit || value.context.mainSyncTransactionId && proof.transactionId !== value.context.mainSyncTransactionId || value.input.transactionId && proof.transactionId !== value.input.transactionId || proof.headSha !== identity2.headSha || proof.treeSha !== identity2.treeSha || proof.trackedInputSha256 !== identity2.inputSha256 || !proof.generatedInputs && proof.inputSha256 !== identity2.inputSha256 || !isAncestor(root, proof.mainSha)) throw new MainSyncError("Remote preview validation names another session or committed result", "NEEDS_CHANGE");
+    if (proof.branch !== branch || proof.owner !== previewOwner(session.operator) || proof.originalBase !== session.baseCommit || value.context.mainSyncTransactionId && proof.transactionId !== value.context.mainSyncTransactionId || value.input.transactionId && proof.transactionId !== value.input.transactionId || proof.headSha !== identity2.headSha || proof.treeSha !== identity2.treeSha || proof.trackedInputSha256 !== identity2.inputSha256 || !proof.generatedInputs && proof.inputSha256 !== identity2.inputSha256 || !isAncestor2(root, proof.mainSha)) throw new MainSyncError("Remote preview validation names another session or committed result", "NEEDS_CHANGE");
     if (remoteHead(root, branch) !== identity2.headSha) throw new MainSyncError("Remote preview validation does not match the published branch head", "NEEDS_CHANGE");
     const current = trackedInputs(root);
     syncContext(raw, "request");
@@ -20151,7 +20151,7 @@ function readMainSyncProvenance(worktree) {
   if (value.worktree !== place.root || value.branch !== place.branch || value.originalBase !== place.session.baseCommit || value.operator.id !== place.session.operator.id || value.operator.email !== place.session.operator.email) return void 0;
   const merge = join25(place.dir, "MERGE_HEAD");
   const pendingMerge = existsSync13(merge) && git(place.root, ["rev-parse", "MERGE_HEAD"]) === value.mainSha;
-  if (!pendingMerge && !isAncestor(place.root, value.mainSha)) return void 0;
+  if (!pendingMerge && !isAncestor2(place.root, value.mainSha)) return void 0;
   return {
     mainSha: value.mainSha,
     originalBase: value.originalBase,
@@ -20174,7 +20174,7 @@ function admitted(raw, operation, value = syncContext(raw, operation)) {
 }
 function validationMatches(value, receipt, identity) {
   const proof = receipt.validation;
-  if (!proof || proof.headSha !== identity.headSha || proof.treeSha !== identity.treeSha || proof.inputSha256 !== identity.inputSha256 || !isAncestor(value.place.root, receipt.mainSha)) {
+  if (!proof || proof.headSha !== identity.headSha || proof.treeSha !== identity.treeSha || proof.inputSha256 !== identity.inputSha256 || !isAncestor2(value.place.root, receipt.mainSha)) {
     return false;
   }
   const expected = checkRecipe(value, receipt);
@@ -20225,11 +20225,11 @@ function consumeRequestContinuation(value, receipt) {
   saveSyncReceipt(value.place.dir, { ...receipt, requestContinuations: continuations });
 }
 function mainMergeDecision(root, session, mainSha) {
-  if (isAncestor(root, mainSha)) return { merge: true, reason: "main is already merged" };
+  if (isAncestor2(root, mainSha)) return { merge: true, reason: "main is already merged" };
   if (session.mainMerge === "final") return { merge: true, reason: "final-merge mode" };
   return { merge: false, reason: "main waits for final-merge mode" };
 }
-function isAncestor(root, commit) {
+function isAncestor2(root, commit) {
   try {
     git(root, ["merge-base", "--is-ancestor", commit, "HEAD"]);
     return true;

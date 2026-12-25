@@ -8,10 +8,11 @@
 //   vibe-sessions.mjs new             [--repo <checkout>] [--worktree <checkout>/.claude/worktrees/vibe-<slug>]
 //                                     --slug <slug> --summary <text>
 //                                     [--mode seeded|blank] [--ticket <tracker slug>]
+//                                     [--base <branch on origin to start from and compare with>]
 //                                     [--operator-id <id> --operator-email <email> [--operator-name <name>]]
 //   vibe-sessions.mjs new-prototype   same ownership/summary options, without --mode
 //   vibe-sessions.mjs prototype-result --worktree <path> --file <canonical result.json>
-//   vibe-sessions.mjs touch           --worktree <path> [--summary <text>] [--ticket <slug>]
+//   vibe-sessions.mjs touch           --worktree <path> [--summary <text>] [--ticket <slug>] [--base <branch>]
 //                                     [--status active|handed-off] [--live-ticket <slug>]
 //                                     [--created-live-ticket] [--member-ticket <slug> ...] [--remove-member-ticket <slug> ...]
 //                                     [--cite-path <literal file> --criterion <AC-n>]
@@ -159,6 +160,7 @@ const { positionals, values } = parseArgs({
     workspace: { type: "string" },
     worktree: { type: "string" },
     recover: { type: "boolean" },
+    base: { type: "string" },
     check: { type: "string" },
     quote: { type: "string" },
     "delivery-placement": { type: "string" },

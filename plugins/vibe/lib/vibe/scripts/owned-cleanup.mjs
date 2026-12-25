@@ -1,7 +1,7 @@
 import { capturedJson } from "./captured-json.mjs";
 import { checkoutBitbucket } from "./code-host.mjs";
 import { comparisonRef } from "./fetched-default.mjs";
-import { readGitInventory } from "./git-inventory.mjs";
+import { isAncestor, readGitInventory } from "./git-inventory.mjs";
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
@@ -299,14 +299,6 @@ function finishedWriterProof(name, row, stateDir) {
     return { kind: 'vibe' };
   }
   throw new Error('fleet writer runtime cannot be verified');
-}
-
-/** Whether commit `ancestor` is an ancestor of `descendant` in `cwd`'s repository; a commit this clone lacks is not. */
-export function isAncestor(cwd, ancestor, descendant, { timeoutMs = 20_000 } = {}) {
-  if (!SHA.test(ancestor ?? '') || !SHA.test(descendant ?? '')) return false;
-  const result = spawnSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', ancestor, descendant], { stdio: 'ignore', timeout: timeoutMs });
-  if (result.error) throw result.error;
-  return result.status === 0;
 }
 
 function activePid(pid) {

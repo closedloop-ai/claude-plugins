@@ -1,7 +1,8 @@
 import { importedBranchState } from "../../../lib/vibe/scripts/cloud-import.mjs";
 import { trackerArtifacts } from "../../../lib/vibe/scripts/tracker-artifacts.mjs";
 import { CreationKind, noteCreatedWorktree } from "../../../lib/vibe/scripts/created-worktrees.mjs";
-import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
+import { fetchBase } from "../../../lib/vibe/scripts/cloud-branch.mjs";
+import { branchName, defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
 import { randomUUID } from "node:crypto";
@@ -291,7 +292,7 @@ async function newSession(values, { prototype = false } = {}) {
   const givenOperator = operatorFromArgs(values, { required: false });
   const operator = givenOperator ?? operatorFromArgs(values, { required: true, cwd: repo, binding: startBinding });
   const worktree = path.join(git(repo, ["rev-parse", "--show-toplevel"]), WORKTREE_DIR, worktreeName);
-  const base = baseBranch(repo);
+  const base = values.base === undefined ? baseBranch(repo) : requestedBase(repo, values.base);
   let baseCommit;
   let createdBranch = false;
   if (values.recover) {
@@ -354,6 +355,7 @@ async function newSession(values, { prototype = false } = {}) {
     livePlan: null,
     livePlanStatus: null,
     baseCommit,
+    ...(values.base === undefined ? {} : { baseBranch: base }),
     createdAt: now,
     lastActiveAt: now,
     vercel: prototype ? null : vercelDefaults(branch, environment),
@@ -372,6 +374,16 @@ async function newSession(values, { prototype = false } = {}) {
   if (adopted && provider) writeVibeSessionRecord(worktree, { ...readSessionRecord(worktree), provider });
   const questions = adoptStartupQuestions(worktree);
   return { worktree, ...record, ...(questions.length ? { questions } : {}), ...deferredForSession(worktree, record) };
+}
+
+/** The branch `--base` names, once origin has it and its tracking ref is current. */
+function requestedBase(repo, given) {
+  const base = branchName(given.trim());
+  try {
+    git(repo, ["check-ref-format", `refs/heads/${base}`]);
+    fetchBase(repo, base);
+  } catch { throw new Error(`--base ${base} is not a branch on origin; push it first.`); }
+  return base;
 }
 
 /** Surface carried review comments at startup or when the session first attaches its ticket. */
@@ -655,6 +667,7 @@ async function touchSession(values, requireOption) {
     environmentOrgId: orgId ? requireEnvironmentOrgId(orgId, environmentRecipe(worktree)) : record.environmentOrgId,
     stack: values.stack ? captureSessionProcessIdentities(worktree, JSON.parse(values.stack), { previous: record.stack }) : record.stack,
     pullRequest,
+    ...(values.base === undefined ? {} : { baseBranch: requestedBase(worktree, values.base) }),
     ...(mainMerge ?? record.mainMerge ? { mainMerge: mainMerge ?? record.mainMerge } : {}),
     lastActiveAt: now,
   };
@@ -791,9 +804,8 @@ function requireOwnedSession(worktree, record, action) {
 }
 
 /**
- * The branch new sessions start from: `main`, unless the checkout sets git
- * config `vibe.baseRef` during the environment rollout. Unset it when the
- * default branch carries that environment.
+ * The branch new sessions start from and compare with: the one `--base` named,
+ * else git config `vibe.baseRef` of the checkout, else the default branch.
  */
 export function baseBranch(cwd) {
   return defaultBranchName((...args) => git(cwd, args));

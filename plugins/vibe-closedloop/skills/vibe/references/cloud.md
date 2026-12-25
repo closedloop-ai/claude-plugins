@@ -12,10 +12,19 @@ Marks: **vibe** (vibe's own choice, with its constant), **provider** (documented
 
 ## Approval to launch
 
-- Claude Code asks for approval to create, change or run a cloud task (provider, from Claude Code 2.1.317). vibe's headless call cannot answer, so the person's Claude settings decide (provider).
-- Check that vibe is 1.1.239 or later, then the permission mode in the person's user settings. Project or managed settings can outrank it (provider).
-- User mode `auto` launched on 1.1.239. 1.1.238, which loaded no settings, was refused although vibe passes the same `--allowedTools` (measured). Whether a settings allow rule is enough: unknown.
-- If refused, stop and show the person the exact text. Changing the mode or rules is the person's step: never pass a permission mode, copy a rule or edit settings to get past it.
+- Claude Code asks for approval to create, change or run a cloud task (provider, from Claude Code 2.1.317). vibe's headless call cannot answer, so the permission mode in the person's user settings decides; project or managed settings can outrank it (provider). Mode `auto` launches from vibe 1.1.239 (measured).
+- If refused, show the person the exact text and stop. Only the person changes the mode, rules or settings.
+
+## Cloud coding
+
+`files` and `baseBranch` are request fields; a fleet brief's `Cloud request:` line takes them too.
+
+- **Branch prefix**: `git config vibe.cloudBranchPrefix claude/ci-` (default `cloud/`).
+- **Commits**: a job may push any number.
+- **Side by side**: give each job its own worktree, branch and `files` (`board.mjs writer --files`). An overlap needs `--separate-reason`; undeclared files only warn.
+- **Base**: `vibe-sessions.mjs new --base <branch>` starts from a branch on origin; `baseBranch` sets it for one request. The branch may move after dispatch.
+- **Keep commits**: `import --keep-commits` adds them in order, or changes nothing. It refuses merge commits and skips local commit hooks. By default an import is one uncommitted change.
+- **Author**: the cloud never receives the operator's name or email. Kept commits get the operator's, or `git config vibe.cloudAuthor "Name <email>"`.
 
 ## Time limits (vibe)
 
@@ -25,14 +34,13 @@ Marks: **vibe** (vibe's own choice, with its constant), **provider** (documented
 
 ## Long jobs
 
-Send a job in one piece when it fits those limits; otherwise split it into lanes or runs.
-vibe splits a pre-PR batch itself: 12 test files a run (`FILES_PER_SHARD`), 2 runs at a time (`SHARDS_AT_ONCE`).
+Split a job that exceeds those limits into lanes or runs. vibe splits a pre-PR batch itself: 12 test files a run (`FILES_PER_SHARD`), 2 runs at a time (`SHARDS_AT_ONCE`).
 Keep timing benchmarks and open-ended database measurements off the cloud.
 
 ## When a limit is hit
 
-Keep the other runs going. vibe reports the refusal and retries until the request's time ends; then repeat the same request once a run finishes or the hour passes.
-vibe reuses a free routine before creating one. Only `CLOUD_CLAUDE_ROUTINE_POOL_SIZE` (fleet home configuration) or `VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE` (environment, wins) caps them.
+vibe retries until the request's time ends; then repeat the same request once a run finishes or the hour passes.
+vibe reuses free routines. Only `CLOUD_CLAUDE_ROUTINE_POOL_SIZE` (fleet home configuration) or `VIBE_CLOUD_CLAUDE_ROUTINE_POOL_SIZE` (environment, wins) caps them.
 
 ## Gotchas
 

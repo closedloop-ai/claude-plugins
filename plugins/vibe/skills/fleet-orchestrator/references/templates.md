@@ -199,7 +199,7 @@ Recommendation: <one option>
 
 ## Cloud writer brief
 
-Limits: [How cloud runs work](../../vibe/references/cloud.md).
+Options and limits: [How cloud runs work](../../vibe/references/cloud.md).
 Add a `Cloud request:` JSON line with `reservedVersion`, the full `codexEnvironment` ID from settings for Codex, and `evidenceSha256` or `evidence` with graph and validation sources. For a new worktree, include its operator and locked `specCard`.
 
 

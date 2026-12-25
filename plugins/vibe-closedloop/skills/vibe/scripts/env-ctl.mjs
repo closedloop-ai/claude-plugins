@@ -36,7 +36,7 @@
 // the object, and the script wrote no words for the person.
 
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
-import { defaultBranchName } from "../../../lib/vibe/scripts/fetched-default.mjs";
+import { defaultBranchName, GONE_BASE } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { ciSecretRedactor } from "../../../lib/vibe/scripts/secret-redaction.mjs";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -452,7 +452,7 @@ export function createEnvCtl({
     const targetRef = `refs/heads/${destination}`;
     const target = host ? host.branchHead(destination)
       : stdoutOf(run("git", ["-C", worktree, "ls-remote", "origin", targetRef]), "git ls-remote").split(/\s+/)[0];
-    if (!/^[a-f0-9]{40}$/.test(target ?? "")) return failureStatus({ error: `Could not verify the commit at destination branch ${destination}.` });
+    if (!/^[a-f0-9]{40}$/.test(target ?? "")) return failureStatus({ error: `Could not verify the commit at destination branch ${destination}. If origin no longer has it, ${GONE_BASE}.` });
     const checked = node("pr-preflight.mjs", ["--title", title, "--body-file", bodyFile, "--worktree", worktree,
       ...(base ? ["--base", base] : []), "--check-change-evidence", "--target-ref", targetRef, "--head", commit, "--target-base", target]);
     const preflightProblem = findings(worktree, checked, "PR_PREFLIGHT", "review and address the pull request preflight findings");

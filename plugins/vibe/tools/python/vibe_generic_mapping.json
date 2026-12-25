@@ -1033,6 +1033,7 @@
  "a9b13dbcdeccf7307ba0": "flag-keys.test.mjs verifies the pending flag read warning and preserved inventory.",
  "2996f92084d2e56e9d51": "cloud-repository.test.mjs uses a real temporary Git checkout for the same requested repository and checks that incomplete provenance records its advisory there.",
  "312afa02012304ab7439": "cloud-repository.test.mjs still rejects the same conflicting repository, matching the repository identity diagnostic and separately checking incomplete provenance.",
+ "6aa1e27846adb83d31dc": "vibe-triage.test.mjs checks the same brief phrases, with the one-commit rule replaced by any number of commits.",
  "b0f9f69319261514e194": "tools/vibe-workers/src/main-sync-input-test-fixtures.ts writes the same Desktop package fixture, now with its db:generate script.",
  "6eedec19cc0126f381c5": "tools/vibe-workers/src/main-sync-input-test-fixtures.ts answers the same Desktop prisma generate command, and the app's db:generate script beside it."
 }

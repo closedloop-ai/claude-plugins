@@ -96,6 +96,7 @@
 //   [--ticket <file>] [--live-ticket] [--rulings <file>] [--body-only] [--overlap] [--prs-json <file>] [--body <file>] [--runs <file> --commit <sha>]
 
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
+import { chosenBase } from "../../../lib/vibe/scripts/fetched-default.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { laneSourceBootstrap } from "./ci-job-shape.mjs";
 import { laneSourceShapeProblems } from "./pr-evidence-schema.mjs";
@@ -780,8 +781,7 @@ const result = withStableSource(worktree, (source) => {
         bootstrap = !Object.hasOwn(before, "laneSource");
       }
     } catch { /* Normal repositories keep their existing comparison path. */ }
-    let configured;
-    try { configured = git(["config", "--get", "vibe.baseRef"]); } catch {}
+    const configured = chosenBase((...args) => git(args)) || undefined;
     if (configured && !bootstrap) return { branch: configured, operand: `origin/${configured}` };
     try {
       const advertised = advertisedRemoteDefault({ fresh: bootstrap, branch: configured });

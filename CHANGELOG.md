@@ -4,6 +4,34 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.246
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.246 has 2 fewer instruction words than v1.1.245. The count excludes the generated edition.
+
+#### Added
+
+- `git config vibe.cloudBranchPrefix` sets the prefix of every cloud result branch, such as `claude/ci-`. The default stays `cloud/`, which also accepts `codex-cloud/`. Dispatch refuses the default branch, the base branch and a branch that already exists and is not this run's. A run that already started keeps its branch name when the prefix changes.
+- Several cloud jobs can work on one ticket side by side, each in its own worktree and on its own branch. A job declares the files it changes with `files` in its cloud request or `board.mjs writer --files`. When two jobs may change the same file, the refusal names the files and the other job, and `--separate-reason` still overrides it. A job without a declaration gets a warning.
+- `vibe-sessions.mjs new --base <branch>` starts a session from any branch on origin, and `baseBranch` sets the base of one cloud request. The dispatch records the base commit, both providers' briefs have the cloud check out exactly that commit, and the import uses it, so a base branch that moves in the meantime does not break the import. Later comparisons of that session, the handoff inventory included, use the same base. When a merged base is deleted from origin, the error says to set another one with `vibe-sessions.mjs touch --base <branch>`.
+- `cloud-worker.mjs import --keep-commits` adds a cloud job's commits to the session branch one by one, in order, with their messages and author dates. If one does not apply, or the import cannot save its evidence, the worktree stays as it was. The error names a commit that did not apply. The import record lists each kept commit, and the pull request check accepts them. Merge commits cannot be kept, and local commit hooks do not run for kept commits. One uncommitted change stays the default.
+- `git config vibe.cloudAuthor "Name <email>"` sets the author of kept cloud commits. Without it the author is the operator. The pull request check accepts a commit by either.
+
+#### Changed
+
+- A cloud job can push any number of commits. Import checks that the branch belongs to this run and starts at the requested commit, instead of counting one commit for each turn. A result built on later commits of the base branch is refused.
+- The cloud commits under the identity of its own environment. Import no longer requires the operator's name and email on every cloud commit. The local commit still needs the operator or the configured author.
+- Kept commit messages lose `Co-authored-by` and similar lines, tool attribution lines and tool tags. A subject that names a tool because the commit is about it stays.
+- Dispatches saved by v1.1.241 to v1.1.244 still poll and import after the update.
+- The cloud reference page has a "Cloud coding" section with these options in one place.
+- The refusal that asks for `Approve vibe override <code>` says the line must be the whole message. When a person's reply holds the line beside other text, the next refusal says that reply did not count and why. The match itself is unchanged.
+
+#### Fixed
+
+- The operator's full name and email are no longer sent to the cloud. The brief named both, and a ticket text, session summary, fleet brief or follow-up that contained them passed them on.
+- An import keeps the bytes of a text file that is not UTF-8. The default import used to replace each such character without an error.
+- When the worktree of a fleet Claude session moves to another branch, its session record follows before the next turn, as a Codex session's does. Main sync used to refuse because the record kept the old branch.
+- A cloud validation result is no longer refused when the run log shows the same lane line twice, for example once from a command and once in a message. An exact repeat counts once. A repeat with other bytes or another part count is still refused.
+
 ### vibe v1.1.245
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.245 has the same number of instruction words as v1.1.244. The count excludes the generated edition.
