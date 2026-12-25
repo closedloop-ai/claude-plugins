@@ -32,7 +32,7 @@ export function hostLaneProgress(key, index, { exitCode, seconds }) {
   return `${HOST_LANE_PROGRESS} ${key} ${index} ${exitCode ?? "unrun"} ${seconds}`;
 }
 
-/** Discard clipped, conflicting and foreign records. Checkpoints are never proof of validation success. */
+/** Discard clipped, conflicting and foreign records. A checkpoint is one lane's exit, never proof that the whole validation passed. */
 export function readHostLaneProgress(log, key, lanes) {
   const records = new Map();
   for (const [, digest, position, code, elapsed] of String(log ?? "").matchAll(

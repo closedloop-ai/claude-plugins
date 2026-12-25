@@ -54,8 +54,8 @@ function lanePart(raw, commit, count) {
   return { ...entry, bytes };
 }
 
-/** Rebuild every exact lane from the canonical run log or consume an archived inline receipt. */
-export function validationReportLanes(log, summary, commit, count, advise) {
+/** Rebuild every exact lane from the canonical run log or consume an archived inline receipt. `known` lanes need no record here. */
+export function validationReportLanes(log, summary, commit, count, advise, known = () => false) {
   if (summary.laneCount === undefined) {
     if (summary.lanes !== undefined && !Array.isArray(summary.lanes)) throw new Error("cloud validation inline lanes must be an array");
     if (summary.lanes?.length > count) throw new Error("cloud validation reported extra inline lanes");
@@ -84,7 +84,7 @@ export function validationReportLanes(log, summary, commit, count, advise) {
   }
   const lanes = groups.map(({ size, chunks }, index) => {
     if (size === null || chunks.size !== size) {
-      advise(`cloud validation lane ${index + 1} is missing or incomplete`);
+      if (!known(index)) advise(`cloud validation lane ${index + 1} is missing or incomplete`);
       return undefined;
     }
     const buffers = Array.from({ length: size }, (_, part) => chunks.get(part));

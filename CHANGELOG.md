@@ -4,6 +4,15 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.251
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.251 has the same number of instruction words as v1.1.250. The count excludes the generated edition.
+
+#### Fixed
+
+- A Claude cloud lane that returns a plain result file is reported with the exit code that the lane runner recorded. Before, vibe needed a copy of that outcome which the cloud session had to write in several messages. The session log kept only the last of them, so a lane that passed was reported as "lane outcome is missing".
+- Such a lane that failed is reported as failed, also when it left no result file. Before, the run ended with an error about the missing file. A lane that was killed, never ran, or has no clear record is still never reported as passed.
+
 ### vibe v1.1.250
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.250 has the same number of instruction words as v1.1.249. The count excludes the generated edition.
