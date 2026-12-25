@@ -22,6 +22,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.247 has the
 #### Fixed
 
 - A containerized web test build that starts through a fleet slot builds with vibe's own image builder. The slot wraps the command, and the lock did not recognize the wrapped command as an image build, so its layers went to Docker's shared builder.
+- A finished cloud main sync check is read whatever name the cloud worker gave its lane. The brief did not say what the lane is called, so a worker made up a name and the finished run was refused. The brief now names the lane, which adds 9 characters to the launch request, and a main sync request takes its single reported lane as the requested one. A report for another commit, for other inputs or with another file hash is still refused, and so is more than one lane. Every other cloud validation keeps the exact name check.
 - Test selection for this repository includes the tests that read or scan a changed file without importing it. Those tests now declare what they read. Selection also honors a declared single file, which only one of its three readers did before. The list of tests a pull request shows includes them too.
 
 ### vibe v1.1.246

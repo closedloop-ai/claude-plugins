@@ -1658,7 +1658,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     desktop ? null : LANE_DISCIPLINE,
     ...finish,
     "Do not open a pull request or trigger a review.",
-    legacyArtifact ? validationReportInstruction(artifact, resolved.lanes.length) : outcomeInstruction(subject, resolved.lanes, requestKey, attachedReporter,
+    legacyArtifact ? validationReportInstruction(artifact, resolved.lanes.length, mainSync?.name) : outcomeInstruction(subject, resolved.lanes, requestKey, attachedReporter,
       compact, portable || Boolean(managedHost && !attachedReporter), reporterCommit, desktop),
   ].filter(Boolean).join("\n\n") + "\n";
 }
@@ -1882,7 +1882,8 @@ function reportedLane(lane, reported, structured, index, managedHost, advise, co
   if (reported === undefined || reported === null) {
     return { name: lane.name, command: lane.command, exitCode: null, passed: false, verification: "unverified", notRun: "lane outcome is missing" };
   }
-  if (reported?.name !== lane.name) throw new Error(`cloud validation reported lane ${redactedLine(String(reported?.name ?? "none")).slice(0, 80)} where ${lane.name} was requested; result refused`);
+  // A main sync request has one lane, and its report is bound to the commit, the inputs and the file hash, not to this name.
+  if (!lane.mainSync && reported?.name !== lane.name) throw new Error(`cloud validation reported lane ${redactedLine(String(reported?.name ?? "none")).slice(0, 80)} where ${lane.name} was requested; result refused`);
   const clean = (value, limit) => structured ? redactedLine(value, true) : redactedLine(value).slice(...limit);
   const incomplete = structured && (!Number.isInteger(reported.exitCode) && (reported.exitCode !== null || typeof reported.notRun !== "string" || !reported.notRun.trim())
     || reported.exitCode !== 0 && ["stdoutTail", "stderrTail", "diagnosis"].some((field) => typeof reported[field] !== "string"));
