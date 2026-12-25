@@ -1,5 +1,5 @@
 import { fleetSlotFor } from "../../../lib/vibe/scripts/fleet-slot-classifier.mjs";
-import { hasAdmittedFleetSlot, readSlotProcessStart } from "../../../lib/vibe/scripts/owned-state.mjs";
+import { fleetSlotRefusal, hasAdmittedFleetSlot, readSlotProcessStart } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { compareLaneFailures, laneFailures, matchesRecordedMainFailures } from "./pre-pr-lanes-failures.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -277,6 +277,38 @@ test("ISS-16230 Linux slot identity rejects a reused PID in the same displayed s
   const { record, admitted } = linuxSlotFixture(t);
   record("linux-ticks:123450");
   assert.equal(admitted("Mon Dec 21 19:00:00 2026", 123451), false);
+});
+
+test("a refused slot admission names the part of the check that failed", t => {
+  const { root, cleanup } = makeHome("vibe-slot-refusal-");
+  t.after(cleanup);
+  const locks = path.join(root, "locks");
+  const slot = path.join(locks, "medium-1.lock");
+  const holder = { pid: 4321, command: "/usr/bin/bash /fixture/slot-lock.sh medium writer node --token private" };
+  const birth = "linux-ticks:123450";
+  const refusal = ({ records = [holder], stopped, started = birth, tiers = ["medium", "heavy"] } = {}) => fleetSlotRefusal(root, tiers, {
+    slotRoot: locks, startOf: () => started,
+    ancestorRecords: (_pid, options) => { if (stopped) options.stopped(stopped); return records; },
+  });
+  assert.equal(refusal(), "the slot records are unreadable (ENOENT)");
+  mkdirSync(slot, { recursive: true });
+  assert.match(refusal(), /^slot-lock\.sh ancestors: 4321 of 1 read \(4321 bash\); medium-1\.lock: its pid is unreadable \(ENOENT\)$/);
+  writeFileSync(path.join(slot, "pid"), `${holder.pid}\n`);
+  assert.match(refusal(), /its process-start is unreadable \(ENOENT\)$/);
+  writeFileSync(path.join(slot, "process-start"), `${birth}\n`);
+  assert.match(refusal(), /its cwd is unreadable \(ENOENT\)$/);
+  writeFileSync(path.join(slot, "cwd"), `${root}\n`);
+  assert.equal(refusal(), null);
+  assert.equal(refusal({ records: [], stopped: "ps failed for process 4321 (ETIMEDOUT)" }),
+    "slot-lock.sh ancestors: none of 0 read (no process); ps failed for process 4321 (ETIMEDOUT); medium-1.lock: its holder 4321 is not one of them");
+  assert.match(refusal({ records: [{ pid: 4321, command: "[bash]" }] }), /^slot-lock\.sh ancestors: none of 1 read \(4321 \[bash\]\); /);
+  assert.match(refusal({ started: "linux-ticks:9" }), /its holder 4321 started at linux-ticks:9, not the recorded linux-ticks:123450$/);
+  assert.match(refusal({ started: null }), /its holder 4321 started at an unreadable time, /);
+  assert.match(refusal({ tiers: ["heavy"] }), /; no heavy slot is held$/);
+  mkdirSync(path.join(root, "other", ".git"), { recursive: true });
+  writeFileSync(path.join(slot, "cwd"), `${path.join(root, "other")}\n`);
+  assert.match(refusal(), /its cwd is another checkout$/);
+  assert.doesNotMatch(refusal(), /private/, "a command line's arguments stay out of the warning");
 });
 
 test("ISS-14172 a lane can run through a fleet heavy slot and remote fleet binds exact HEAD", (t) => {

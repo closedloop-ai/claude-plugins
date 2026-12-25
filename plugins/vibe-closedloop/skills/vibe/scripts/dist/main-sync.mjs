@@ -13638,7 +13638,7 @@ function observeDefinitionDigest(agentRoot, agentName, capabilities) {
 
 // vibe-core:lib/vibe/scripts/owned-state.mjs
 var module11 = await vibeCore("lib/vibe/scripts/owned-state.mjs");
-var { EXCLUSIVE_RESERVATION, OWNERSHIP_VERSION, canonicalWorktree, cleanupDir, dockerResult, dockerRun, e2eLockDir, e2eWaitersDir, ensureReloadFence, exclusiveReservation, hasAdmittedFleetSlot, hasAdmittedHeavySlot, machineSlotLockDir, markPending, orphanRunStates, readE2eWaiters, readSlotProcessStart, refreshMarker, regularJson, releaseReloadFence, reloadFenceStatus, waitForReloadFence, waitsForReloadFence, writeAtomic } = module11;
+var { EXCLUSIVE_RESERVATION, OWNERSHIP_VERSION, canonicalWorktree, cleanupDir, dockerResult, dockerRun, e2eLockDir, e2eWaitersDir, ensureReloadFence, exclusiveReservation, fleetSlotRefusal, hasAdmittedFleetSlot, hasAdmittedHeavySlot, machineSlotLockDir, markPending, orphanRunStates, readE2eWaiters, readSlotProcessStart, refreshMarker, regularJson, releaseReloadFence, reloadFenceStatus, waitForReloadFence, waitsForReloadFence, writeAtomic } = module11;
 
 // vibe-core:shared/process-identity.mjs
 var module12 = await vibeCore("shared/process-identity.mjs");

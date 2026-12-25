@@ -4961,7 +4961,7 @@ import { join as join5 } from "node:path";
 // vibe-core:lib/vibe/scripts/owned-state.mjs
 init_vibe_core();
 var module7 = await vibeCore("lib/vibe/scripts/owned-state.mjs");
-var { EXCLUSIVE_RESERVATION, OWNERSHIP_VERSION, canonicalWorktree, cleanupDir, dockerResult, dockerRun, e2eLockDir, e2eWaitersDir, ensureReloadFence, exclusiveReservation, hasAdmittedFleetSlot, hasAdmittedHeavySlot, machineSlotLockDir, markPending, orphanRunStates, readE2eWaiters, readSlotProcessStart, refreshMarker, regularJson, releaseReloadFence, reloadFenceStatus, waitForReloadFence, waitsForReloadFence, writeAtomic } = module7;
+var { EXCLUSIVE_RESERVATION, OWNERSHIP_VERSION, canonicalWorktree, cleanupDir, dockerResult, dockerRun, e2eLockDir, e2eWaitersDir, ensureReloadFence, exclusiveReservation, fleetSlotRefusal, hasAdmittedFleetSlot, hasAdmittedHeavySlot, machineSlotLockDir, markPending, orphanRunStates, readE2eWaiters, readSlotProcessStart, refreshMarker, regularJson, releaseReloadFence, reloadFenceStatus, waitForReloadFence, waitsForReloadFence, writeAtomic } = module7;
 
 // vibe-core:shared/process-identity.mjs
 init_vibe_core();

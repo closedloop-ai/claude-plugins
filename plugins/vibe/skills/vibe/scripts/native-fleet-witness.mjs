@@ -10,7 +10,7 @@ import { fetchedDefaultBranch } from "../../../lib/vibe/scripts/fetched-default.
 import { capturedJson } from "../../../lib/vibe/scripts/captured-json.mjs";
 import { sameSource, testedSource, withStableSource } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { finishSlotPayload, slotPayloadArgv } from "../../../lib/fleet-orchestrator/scripts/slot-payload.mjs";
-import { hasAdmittedFleetSlot } from "../../../lib/vibe/scripts/owned-state.mjs";
+import { fleetSlotRefusal } from "../../../lib/vibe/scripts/owned-state.mjs";
 import { readEvidence } from "../../../lib/handoff/scripts/handoff-evidence.mjs";
 import { WORKFLOW_WITNESS } from "../../../lib/vibe/scripts/workflow-lane-replay.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
@@ -157,9 +157,10 @@ async function nativeFleetSlot(encoded) {
   const cwd = process.cwd();
   // Operator ruling (2026-12-11): vibe never blocks work; it warns, records and continues.
   const tier = request.plannedSha256 ? "medium" : "heavy";
-  if (!hasAdmittedFleetSlot(cwd, tier) && (tier !== "medium" || !hasAdmittedFleetSlot(cwd, "heavy"))) {
+  const unadmitted = fleetSlotRefusal(cwd, tier === "medium" ? ["medium", "heavy"] : [tier]);
+  if (unadmitted) {
     policyAdvisory({ code: "NATIVE_LANE_UNADMITTED", worktree: cwd,
-      found: `the native worker runs without a verified ${tier}-slot admission`, suggest: `start it through fleet.sh <orchDir> <local|remote> slot ${tier}` });
+      found: `the native worker runs without a verified ${tier}-slot admission (${unadmitted})`, suggest: `start it through fleet.sh <orchDir> <local|remote> slot ${tier}` });
   }
   const worktree = git(cwd, ["rev-parse", "--show-toplevel"]);
   const recipe = nativeCiRecipe(worktree);

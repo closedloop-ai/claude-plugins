@@ -13,7 +13,7 @@ import { replayedJobStatus, WORKFLOW_WITNESS } from "../../../lib/vibe/scripts/w
 
 import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { LANE_LOG_MAX_BYTES } from "./lane-witness-check.mjs";
-import { hasAdmittedFleetSlot } from "../../../lib/vibe/scripts/owned-state.mjs";
+import { fleetSlotRefusal } from "../../../lib/vibe/scripts/owned-state.mjs";
 export { witnessProblem } from "./lane-witness-check.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { hostPayloadLaunch } from "./displayless-electron.mjs";
@@ -240,9 +240,10 @@ function witnessSlotLane([action, head, tree, nonce, encoded]) {
   // Operator ruling (2026-12-11): vibe never blocks work; it warns, records and continues.
   const command = Buffer.from(encoded, "base64url").toString("utf8");
   const tier = fleetSlotFor({ worktree, commands: [command] });
-  if (!hasAdmittedFleetSlot(worktree, tier) && (tier !== "medium" || !hasAdmittedFleetSlot(worktree, "heavy"))) {
+  const unadmitted = fleetSlotRefusal(worktree, tier === "medium" ? ["medium", "heavy"] : [tier]);
+  if (unadmitted) {
     policyAdvisory({ code: "FLEET_LANE_UNADMITTED", worktree,
-      found: `the fleet lane worker runs without a verified ${tier}-slot admission`, suggest: `start it through fleet.sh <orchDir> <local|remote> slot ${tier}` });
+      found: `the fleet lane worker runs without a verified ${tier}-slot admission (${unadmitted})`, suggest: `start it through fleet.sh <orchDir> <local|remote> slot ${tier}` });
   }
   const source = sourceIdentity(worktree, head);
   if (source.head !== head || source.treeSha256 !== tree) throw new Error("fleet lane source differs from the requested tree");
