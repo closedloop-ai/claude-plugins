@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { makeHome } from "../../vibe/scripts/test-fixtures.mjs";
-import { worktreePresence, writerRetirement } from "./writer-retirement.mjs";
+import { deliveredWriter, worktreePresence, writerRetirement } from "./writer-retirement.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./board.mjs", import.meta.url));
 const REPO = "acme/app";
@@ -95,5 +95,16 @@ test("watcher retains held pull protection signals for historical writers",async
   for(const label of ["PR-HELD-NOT-DRAFT","PR-HOLD-UNKNOWN"]){
     const line="board "+label+" w "+row.repo+"#"+row.pr+": QA";
     assert.equal(filterRetiredSnapshot(line,{w:row}),line);
+  }
+});
+
+test("a delivered writer is DONE, has its own pull request recorded as merged and has taken no work since", () => {
+  const row = { status: "done", pr: "7", repo: "Acme/App", mergedPulls: [{ repo: "acme/app", number: 7 }] };
+  assert.equal(deliveredWriter(row), true);
+  assert.equal(deliveredWriter({ ...row, repo: undefined }), true);
+  assert.equal(deliveredWriter({ ...row, resumedAt: NOW, mergedPulls: [{ ...row.mergedPulls[0], mergedAt: LATER }] }), true, "merged after its last turn");
+  for (const change of [{ status: "building" }, { status: undefined }, { pr: "8" }, { pr: undefined }, { repo: "acme/web" },
+    { mergedPulls: undefined }, { resumedAt: NOW }]) {
+    assert.equal(deliveredWriter({ ...row, ...change }), false, JSON.stringify(change));
   }
 });

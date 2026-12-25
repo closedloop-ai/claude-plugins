@@ -8,7 +8,7 @@
 //                     [--ledger <dir>] [--owner <label>] [--pid <owning process>] [--rulings <file>]
 //   capture-guard.mjs end --ticket <slug> --id <entry id> --status <exit code> [--seconds <n>]
 //                     (--ledger <dir> | --repo <worktree>)
-//   capture-guard.mjs status --ticket <slug> (--ledger <dir> | --repo <worktree>)
+//   capture-guard.mjs status --ticket <slug> [--id <entry id>] (--ledger <dir> | --repo <worktree>)
 //   capture-guard.mjs mirror-main --repo <worktree> --ticket <slug> < completed-entry.json
 //
 // The spec is {"ticket", "ref", "pages", "states", "runtime"?, "override"?}; the caller
@@ -49,7 +49,12 @@
 // admitted in <orchDir>/captures. Fleet mirrors a completed main baseline to the capture clone.
 // `begin` appends a
 // running entry and `end` marks it ok (exit 0) or failed, once: `end` refuses
-// an entry that is no longer running. A running entry counts while its owning
+// an entry that is no longer running. `fleet.sh --capture` hands its own capture to the
+// command it runs (VIBE_CAPTURE_RUN, the `run` that `begin` prints). The first `begin` in that
+// command with the same commit, runtime, pages and states is that capture: it takes the
+// entry over instead of adding one, and its `end` leaves the entry for fleet.sh to finish,
+// failed if either side failed. On a remote host, whose ledger has no such entry, it records its own under
+// the same id. Any other `begin` is a capture of its own. A running entry counts while its owning
 // process lives or until its own estimated minutes, never fewer than the
 // budget's, have passed since it began, so a direct call whose shell exits at
 // once still holds its place, and a killed run frees it after that bound.
@@ -64,7 +69,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { completedMainCaptures, defaultLedgerDir, fleetLedgerFor, isCaptureRuntime, mergedCaptureLedger, readCaptureLedger } from "../../../lib/vibe/scripts/capture-ledger.mjs";
 import { captureWorkItem } from "./tracker-key.mjs";
@@ -73,6 +78,8 @@ const CAPTURE_BUDGET = Object.freeze({ maxShots: 240, maxMinutes: 20, floorSecon
 const REFUSED_EXIT = 79;
 const USAGE_EXIT = 2;
 const EntryStatus = Object.freeze({ Running: "running", Ok: "ok", Failed: "failed" });
+/** How a command inside a fleet capture used that capture: it joined the entry fleet.sh made, or recorded it in its own ledger. */
+const Nested = Object.freeze({ Joined: "joined", Recorded: "recorded" });
 
 const SHA = /^[0-9a-f]{40}$/;
 const SPEC_KEYS = new Set(["ticket", "ref", "pages", "states", "runtime", "override"]);
@@ -332,8 +339,43 @@ function withLedger(dir, ticket, change) {
   }
 }
 
+/** The fleet capture this command runs in, or null when there is none or it cannot be read. */
+function enclosingCapture(text = process.env.VIBE_CAPTURE_RUN) {
+  try {
+    const run = JSON.parse(text);
+    return typeof run?.id === "string" && run.id ? run : null;
+  } catch {
+    return null;
+  }
+}
+
+function captureRun(id, spec, facts) {
+  return { id, ticket: spec.ticket, sha: facts.sha, runtime: spec.runtime ?? null, pages: spec.pages, states: spec.states };
+}
+
+/** Take over the enclosing fleet capture's running entry in every ledger that holds it. Only one `begin` can. */
+function joinCapture(run, dirs) {
+  let joined = null;
+  for (const dir of dirs) {
+    if (!readCaptureLedger(dir, run.ticket).captures.some((entry) => entry.id === run.id)) continue;
+    const taken = withLedger(dir, run.ticket, (ledger) => {
+      const entry = ledger.captures.find((candidate) => candidate.id === run.id);
+      if (!joined && (entry.status !== EntryStatus.Running || entry.nested)) return null;
+      entry.nested = Nested.Joined;
+      return entry;
+    });
+    if (!taken) return null;
+    joined ??= { id: run.id, ticket: run.ticket, sha: taken.sha, main: taken.main, shots: taken.shots,
+      estimatedMinutes: taken.estimatedMinutes, ledger: ledgerFile(dir, run.ticket), run };
+  }
+  return joined;
+}
+
 /** Record a running capture in the ledger and its mirrors, with any budget or baseline advisories. */
-async function beginCapture({ spec, facts, dir, mirrors = [], owner = "", pid = process.ppid, rulings, now = new Date(), alive = processAlive }) {
+async function beginCapture({ spec, facts, dir, mirrors = [], owner = "", pid = process.ppid, rulings, now = new Date(), alive = processAlive, enclosing = enclosingCapture() }) {
+  const same = enclosing && isDeepStrictEqual(enclosing, captureRun(enclosing.id, spec, facts));
+  const joined = same && joinCapture(enclosing, [dir, ...mirrors]);
+  if (joined) return joined;
   const found = spec.override ? await findOverride(spec.override, spec.ticket, rulings) : null;
   let admitted;
   const result = withLedger(dir, spec.ticket, (ledger) => {
@@ -348,30 +390,42 @@ async function beginCapture({ spec, facts, dir, mirrors = [], owner = "", pid = 
         suggest: finding.kind === RefusalKind.Baseline ? "reuse the recorded main baseline" : "capture only the reachable states" });
     }
     const override = overridden.length ? { rulings: path.basename(found.rulings), quote: found.quote, kinds: [...new Set(overridden.map(({ kind }) => kind))] } : null;
+    const recorded = same && !seen.captures.some((entry) => entry.id === enclosing.id);
     const entry = {
-      id: randomUUID(), sha: facts.sha, main: facts.main, pages: spec.pages, states: spec.states, shots,
+      id: recorded ? enclosing.id : randomUUID(), ...(recorded ? { nested: Nested.Recorded } : {}), sha: facts.sha, main: facts.main, pages: spec.pages, states: spec.states, shots,
       ...(spec.runtime ? { runtime: spec.runtime } : {}),
       estimatedMinutes, owner, pid, startedAt: now.toISOString(), status: EntryStatus.Running,
       ...(override ? { override } : {}),
     };
     ledger.captures.push(entry);
     admitted = entry;
-    return { id: entry.id, ticket: spec.ticket, sha: facts.sha, main: facts.main, shots, estimatedMinutes, ledger: ledgerFile(dir, spec.ticket) };
+    return { id: entry.id, ticket: spec.ticket, sha: facts.sha, main: facts.main, shots, estimatedMinutes, ledger: ledgerFile(dir, spec.ticket),
+      run: captureRun(entry.id, spec, facts) };
   });
   for (const mirror of mirrors) withLedger(mirror, spec.ticket, (ledger) => { ledger.captures.push({ ...admitted }); });
   return result;
 }
 
-/** Marks a running entry ok (exit 0) or failed in `dir` and every mirror that holds it; a finished entry is never rewritten. */
-function endCapture({ dir, mirrors = [], ticket, id, status, seconds, now = new Date() }) {
-  const holders = [dir, ...mirrors].filter((candidate) => readCaptureLedger(candidate, ticket).captures.some((entry) => entry.id === id));
+/**
+ * Marks a running entry ok (exit 0) or failed in `dir` and every mirror that holds it; a finished entry is never rewritten.
+ * A command that joined its enclosing capture only notes its failure there: that capture's own `end` finishes the entry.
+ */
+function endCapture({ dir, mirrors = [], ticket, id, status, seconds, now = new Date(), enclosing = enclosingCapture() }) {
+  const held = [dir, ...mirrors].map((holder) => [holder, readCaptureLedger(holder, ticket).captures.find((entry) => entry.id === id)]).filter(([, entry]) => entry);
+  const holders = held.map(([holder]) => holder);
   if (holders.length === 0) throw invalid("id");
+  // The joined command may know only one of these ledgers.
+  const ok = status === 0 && !held.some(([, entry]) => entry.nestedFailed);
   let result;
   for (const holder of holders) {
     result = withLedger(holder, ticket, (ledger) => {
       const entry = ledger.captures.find((candidate) => candidate.id === id);
       if (entry.status !== EntryStatus.Running) throw invalid("id");
-      entry.status = status === 0 ? EntryStatus.Ok : EntryStatus.Failed;
+      if (enclosing?.id === id && entry.nested === Nested.Joined) {
+        if (status !== 0) entry.nestedFailed = true;
+        return { id, ticket, status: entry.status };
+      }
+      entry.status = ok ? EntryStatus.Ok : EntryStatus.Failed;
       entry.endedAt = now.toISOString();
       if (seconds !== undefined) entry.seconds = seconds;
       return { id, ticket, status: entry.status, ...(entry.main && entry.status === EntryStatus.Ok ? { mainEntry: entry } : {}) };
@@ -391,6 +445,8 @@ function mirrorMainCapture(repo, ticket, input) {
   if (!captureFacts(repo, entry.sha).main) throw refused("the mirrored capture is not on this clone's default branch");
   return withLedger(defaultLedgerDir(repo), ticket, (ledger) => {
     const existing = ledger.captures.find((candidate) => candidate.id === entry.id);
+    // A capture command that never called `end` left this same capture running here.
+    if (existing?.nested === Nested.Recorded && existing.status === EntryStatus.Running && existing.sha === entry.sha) Object.assign(existing, entry);
     if (existing && (existing.sha !== entry.sha || !existing.main || existing.status !== EntryStatus.Ok)) {
       throw refused("the mirrored main capture conflicts with the clone's ledger");
     }
@@ -483,7 +539,11 @@ async function main(argv) {
   if (command === "status") {
     if (!values.ticket) throw invalid("arguments");
     validateTicket(values.ticket, ticketKey);
-    return captureStatus(await dirFor(), values.ticket, await mirrorsFor());
+    const dir = await dirFor();
+    const mirrors = await mirrorsFor();
+    if (values.id === undefined) return captureStatus(dir, values.ticket, mirrors);
+    const entry = mergedCaptureLedger([dir, ...mirrors], values.ticket).captures.find((candidate) => candidate.id === values.id);
+    return { id: values.id, status: entry?.status ?? null };
   }
   throw invalid("command");
 }

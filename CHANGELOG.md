@@ -4,6 +4,20 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.249
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.249 has the same number of instruction words as v1.1.248. The count excludes the generated edition.
+
+#### Changed
+
+- The result of a Claude reviewer that was launched without a pass file names the review pass it ran in, so its receipt can count for that pass.
+
+#### Fixed
+
+- A reviewer role that has not run in the latest review pass joins that pass while the source is unchanged, also when the launch names no pass file. Roles launched together on a branch without a pass share the one that the first of them starts. Before, such a launch asked the operator to approve another code review pass. The same role a second time, or a changed source, still asks.
+- A capture that runs under `fleet.sh --capture` and calls `capture-guard.mjs` itself gives one record. Before, the same capture was recorded twice, and the second record brought a warning about a repeated main baseline. `fleet.sh` now gives its command the identity of the capture. Only the first `begin` with that identity and the same commit, runtime, pages and states counts as that capture. Every other `begin` is still a capture of its own, and none is stopped. If the command records a failure, the capture is recorded as failed on every machine that keeps it.
+- A writer marked DONE whose pull request has merged no longer owns its tickets on the fleet board, so new work on the same ticket is not matched to it. The first command that names such a ticket reads the pull request from GitHub once, waits at most 10 seconds for it, and keeps a merge on the board. A writer whose pull request is open, closed without a merge, or unreadable stays the owner, and so does a writer that took new work after its merge. The audit of ticket statuses follows the recorded merge as well.
+
 ### vibe v1.1.248
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.248 has the same number of instruction words as v1.1.247. The count excludes the generated edition.

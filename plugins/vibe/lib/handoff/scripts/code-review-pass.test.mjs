@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { beginReviewPass, branchReviewPasses, claimReviewMember, recordReviewRegistration, reviewApprovalQuestion } from "./code-review-pass.mjs";
 import { recordedOperatorReply } from "./operator-reply.mjs";
 
@@ -96,4 +97,63 @@ test("a review pass keeps its database evidence only when every finding is non-b
   };
   assert.equal(evidenceFor(["account-read: 2% slower"]), "current-evidence");
   assert.equal(evidenceFor(undefined), null);
+});
+
+test("a role that has not run joins the latest pass on an unchanged source without its pass file", t => {
+  const { worktree, dependencies } = fixture(t);
+  const claim = (role, owner) => claimReviewMember(worktree, undefined, role, owner, "launch", {}, dependencies);
+  const asks = { message: reviewApprovalQuestion("feature/review", 2) };
+  const first = claim("vibe-adversarial-reviewer", "one");
+  assert.equal(first.number, 1);
+  assert.equal(claim("vibe-verify-worker", "two").file, first.file);
+  assert.equal(claim("vibe-guardrails-reviewer", "three").file, first.file);
+  assert.equal(branchReviewPasses(worktree).length, 1);
+  assert.throws(() => claim("vibe-adversarial-reviewer", "four"), asks, "the role that started the pass ran already");
+  assert.throws(() => claim("vibe-guardrails-reviewer", "five"), asks, "a role that joined ran already");
+  writeFileSync(path.join(worktree, "file.txt"), "changed since\n");
+  assert.throws(() => claim("vibe-storybook-decomposer", "six"), asks, "another source is another pass");
+  assert.equal(branchReviewPasses(worktree).length, 1);
+});
+
+/** Each launch claims a pass in a process of its own, all at once; the answers are pass files or approval questions. */
+async function racingLaunches(worktree, roles) {
+  const script = `const { claimReviewMember } = await import(process.argv[1]);
+    try { console.log(claimReviewMember(process.argv[2], undefined, process.argv[3], process.argv[4]).file); }
+    catch (error) { console.log(error.message); }`;
+  const launch = (role, index) => promisify(execFile)(process.execPath,
+    ["--input-type=module", "-e", script, new URL("./code-review-pass.mjs", import.meta.url).href, worktree, role, "owner-" + index]);
+  return (await Promise.all(roles.map(launch))).map(({ stdout }) => stdout.trim());
+}
+
+test("different roles launched together on a branch without a pass share the one that the first of them starts", async t => {
+  const { worktree } = fixture(t);
+  const answers = await racingLaunches(worktree, ["vibe-adversarial-reviewer", "vibe-guardrails-reviewer", "vibe-verify-worker"]);
+  assert.deepEqual(answers, Array(3).fill(branchReviewPasses(worktree)[0].file));
+  assert.equal(branchReviewPasses(worktree).length, 1);
+});
+
+test("a role whose look came before another role started the pass joins it", t => {
+  const { worktree, dependencies } = fixture(t);
+  let other;
+  // The other role starts the pass between this launch's first look and its own reservation.
+  const start = role => claimReviewMember(worktree, undefined, role, role, "launch", {}, dependencies);
+  const options = { get base() { other ??= start("vibe-adversarial-reviewer"); return undefined; } };
+  const joined = claimReviewMember(worktree, undefined, "vibe-guardrails-reviewer", "late", "launch", options, dependencies);
+  assert.equal(joined.file, other.file);
+  assert.equal(branchReviewPasses(worktree).length, 1);
+});
+
+test("the role that starts a pass cannot join it before its own launch record is written", t => {
+  const { worktree, dependencies } = fixture(t);
+  beginReviewPass({ worktree, starter: "vibe-guardrails-reviewer" }, dependencies);
+  assert.throws(() => claimReviewMember(worktree, undefined, "vibe-guardrails-reviewer", "second", "launch", {}, dependencies),
+    { message: reviewApprovalQuestion("feature/review", 2) });
+});
+
+test("only one of two launches of a role that race for the open pass joins it", async t => {
+  const { worktree, dependencies } = fixture(t);
+  const pass = beginReviewPass({ worktree }, dependencies);
+  const answers = await racingLaunches(worktree, Array(2).fill("vibe-guardrails-reviewer"));
+  assert.equal(answers.filter(answer => answer === pass.file).length, 1, answers.join("\n"));
+  assert.equal(answers.filter(answer => answer === reviewApprovalQuestion("feature/review", 2)).length, 1, answers.join("\n"));
 });

@@ -589,6 +589,118 @@ test('a writer that ran, whose worktree and session are both gone, no longer blo
   }
 });
 
+/** A board whose writer `old` holds ISS-1 with pull request 7, and a GitHub that answers `reply` and logs each read. */
+function finishedOwner(t, row = {}) {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'board.json');
+  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+  const gh = path.join(dir, 'gh-owner');
+  const calls = path.join(dir, 'gh-calls');
+  const saved = { ...read(), writers: { old: { tickets: ['ISS-1'], where: 'remote', repo: 'o/r', pr: '7', branch: 'pear', status: 'DONE', ...row } } };
+  const merged = { number: 7, url: 'https://github.com/o/r/pull/7', state: 'MERGED', headRefName: 'pear', headRefOid: 'a'.repeat(40), mergedAt: '2026-12-01T10:00:00Z' };
+  return {
+    dir, read, merged,
+    reads: () => existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').length : 0,
+    command: (args, reply = merged) => {
+      const answer = reply ? `printf '%s\\n' '${JSON.stringify(reply)}'` : 'exit 1';
+      writeFileSync(gh, `#!/bin/sh\necho read >> '${calls}'\n${answer}\n`, { mode: 0o700 });
+      return run([dir, ...args], { BOARD_GH: gh });
+    },
+    reset: (change = {}) => {
+      rmSync(calls, { force: true });
+      writeFileSync(file, JSON.stringify({ ...saved, writers: { old: { ...saved.writers.old, ...change } } }));
+    },
+  };
+}
+const TAKE = ['writer', 'new', '--tickets', 'ISS-1', '--repo', 'o/r'];
+
+test('a DONE writer whose pull request merged no longer owns its tickets, and its merge is read once', t => {
+  const f = finishedOwner(t);
+  f.reset();
+  const taken = f.command(TAKE);
+  assert.equal(taken.status, 0, taken.stderr);
+  assert.doesNotMatch(taken.stderr, /writer old/);
+  assert.deepEqual(f.read().writers.new.tickets, ['ISS-1']);
+  assert.deepEqual(f.read().writers.old.mergedPulls,
+    [{ repo: 'o/r', number: 7, url: f.merged.url, state: 'MERGED', branch: 'pear', head: 'a'.repeat(40), mergedAt: f.merged.mergedAt }]);
+  assert.equal(f.reads(), 1);
+  assert.match(f.command(['writer', 'third', '--tickets', 'ISS-1', '--repo', 'o/r'], null).stderr, /ISS-1 already belongs to writer new/);
+  assert.equal(f.reads(), 1, 'the recorded merge needs no second read');
+});
+
+test('a ticket is placed for new work once its DONE writer has a merged pull request', t => {
+  const f = finishedOwner(t);
+  const evidence = path.join(f.dir, 'placement.json');
+  writeFileSync(evidence, JSON.stringify({ codeOnly: false, needsRunningApp: true, localEvidence: ['web screenshots'] }));
+  f.reset();
+  const placed = f.command(['placement', 'ISS-1', '--evidence', evidence]);
+  assert.equal(placed.status, 0, placed.stderr);
+  assert.equal(f.reads(), 1);
+  assert.equal(f.read().writers.old.mergedPulls.length, 1);
+});
+
+test('a DONE writer whose pull request is open, closed or unreadable, and one that is not DONE, still owns its tickets', t => {
+  const f = finishedOwner(t);
+  const open = { ...f.merged, state: 'OPEN' };
+  const owned = {
+    open: [{}, open], closed: [{}, { ...f.merged, state: 'CLOSED' }], unreadable: [{}, null],
+    'another pull request': [{}, { ...f.merged, url: 'https://github.com/o/other/pull/7' }],
+    'no pull request number': [{ pr: 'none' }, f.merged], 'not DONE': [{ status: 'building' }, f.merged],
+    'an earlier pull request merged': [{ mergedPulls: [{ repo: 'o/r', number: 6, url: 'https://github.com/o/r/pull/6' }] }, open],
+  };
+  for (const [why, [change, reply]] of Object.entries(owned)) {
+    f.reset(change);
+    const refused = f.command(TAKE, reply);
+    assert.equal(refused.status, 2, why);
+    assert.match(refused.stderr, /ISS-1 already belongs to writer old/, why);
+    assert.equal(f.read().writers.new, undefined, why);
+  }
+  f.reset();
+  assert.equal(f.command(['writer', 'new', '--tickets', 'ISS-2', '--repo', 'o/r']).status, 0);
+  assert.equal(f.reads(), 0, 'a ticket the writer does not list costs no read');
+});
+
+test('a delivered writer that takes new work owns its tickets again until it is marked DONE', t => {
+  const f = finishedOwner(t);
+  f.reset({ mergedPulls: [{ repo: 'o/r', number: 7, url: f.merged.url, state: 'MERGED' }] });
+  const more = f.command(['writer', 'old', '--tickets', 'ISS-2']);
+  assert.equal(more.status, 0, more.stderr);
+  for (const ticket of ['ISS-1', 'ISS-2']) {
+    const refused = f.command(['writer', 'new', '--tickets', ticket, '--repo', 'o/r']);
+    assert.match(refused.stderr, new RegExp(ticket + ' already belongs to writer old'));
+  }
+  assert.equal(f.command(['writer', 'old', '--status', 'DONE']).status, 0);
+  assert.equal(f.command(TAKE).status, 0);
+  assert.equal(f.reads(), 0);
+});
+
+test('a DONE writer that took a turn before its pull request merged is released by the merge, one that took it after is not', t => {
+  const f = finishedOwner(t);
+  for (const [turn, status] of [['2026-12-01T09:00:00Z', 0], ['2026-12-01T11:00:00Z', 2]]) {
+    f.reset();
+    assert.equal(f.command(['writer', 'old', '--tickets', 'ISS-2', '--now', turn]).status, 0);
+    const result = f.command(TAKE);
+    assert.equal(result.status, status, turn + ': ' + result.stderr);
+  }
+});
+
+test('a GitHub that does not answer is asked once in a command, and the writers stay owners', { timeout: 60_000 }, t => {
+  const f = finishedOwner(t);
+  f.reset();
+  const file = path.join(f.dir, 'board.json');
+  const board = f.read();
+  board.writers.older = { ...board.writers.old, pr: '8' };
+  writeFileSync(file, JSON.stringify(board));
+  const gh = path.join(f.dir, 'gh-silent');
+  writeFileSync(gh, `#!/bin/sh\necho read >> '${path.join(f.dir, 'gh-calls')}'\nexec sleep 40\n`, { mode: 0o700 });
+  const started = Date.now();
+  const refused = run([f.dir, ...TAKE], { BOARD_GH: gh });
+  assert.equal(refused.status, 2, refused.stderr);
+  assert.match(refused.stderr, /ISS-1 already belongs to writer old/);
+  assert.equal(f.reads(), 1);
+  assert.ok(Date.now() - started < 25_000, 'the read is bounded well under the wait for the board lock');
+});
+
 test('DT 09 AC-9 concurrent owners cannot both claim an unowned ticket', async t => {
   const dir = tempDir(t);
   const lock = path.join(dir, 'board.lock');

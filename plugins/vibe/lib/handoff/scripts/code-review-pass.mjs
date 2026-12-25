@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { git, readSessionRecord } from "../../vibe/scripts/session-record.mjs";
 import { sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
@@ -96,7 +96,7 @@ export function warnReview(message) {
 }
 
 /** Reserve the next pass on a branch. Only the absence of operator approval for an additional pass can deny admission. */
-export function beginReviewPass({ worktree, base, program, approval, followUp = false, team = false, legacyPrior = null, candidate },
+export function beginReviewPass({ worktree, base, program, approval, followUp = false, team = false, legacyPrior = null, candidate, starter },
   { check, verifyReply = recordedOperatorReply, now = Date.now, warn = warnReview } = {}) {
   let store, recorded, ticket;
   try {
@@ -130,7 +130,7 @@ export function beginReviewPass({ worktree, base, program, approval, followUp = 
 
   const { source, target, database, warnings } = candidate ?? reviewCandidate({ worktree, base }, { check });
   warnings.forEach(message => warn(message));
-  const pass = reviewPass({ branch, number, source, target, startedAt: now(), database, decision, team, followUp, warnings });
+  const pass = reviewPass({ branch, number, source, target, startedAt: now(), database, decision, team, followUp, warnings, starter });
   const file = recordPath(directory, attempt);
   try {
     if (writeOnce(file, pass)) return { ...pass, attempt, file };
@@ -140,14 +140,14 @@ export function beginReviewPass({ worktree, base, program, approval, followUp = 
   }
   // A competing launcher now owns this attempt. Re-read its reservation so the
   // same operator reply cannot authorize both attempts.
-  return beginReviewPass({ worktree, base, program, approval, followUp, team, legacyPrior, candidate },
+  return beginReviewPass({ worktree, base, program, approval, followUp, team, legacyPrior, candidate, starter },
     { check, verifyReply, now, warn });
 }
 
-function reviewPass({ branch, number, source, target, startedAt, database, decision = null, team = false, followUp = false, warnings = [] }) {
+function reviewPass({ branch, number, source, target, startedAt, database, decision = null, team = false, followUp = false, warnings = [], starter }) {
   return { branch, number, source, base: target, startedAt, roles: followUp ? [] : [
     ...REVIEW_ROLES, ...(database?.changes.length ? [DATABASE_REVIEW_ROLE] : []),
-  ], databaseEvidence: database?.problems.every(problem => database.advisories?.includes(problem)) ? database.reviewFinding ?? null : null, decision, team, followUp, warnings };
+  ], databaseEvidence: database?.problems.every(problem => database.advisories?.includes(problem)) ? database.reviewFinding ?? null : null, decision, team, followUp, warnings, starter };
 }
 
 /** Keep launch evidence per attempt so a pre-turn failure cannot occupy a role's receipt slot. */
@@ -198,7 +198,24 @@ export function recordReviewRegistration({ worktree, file, role, owner, source }
   }
 }
 
-/** Claim a launch or join a team pass. Registration records membership without deciding admission. */
+/**
+ * The latest pass when it reviews this same source and `role` neither started it nor has a record in it.
+ * The claim lets one of two racing launches in.
+ */
+function openPassFor(worktree, role, owner, warn) {
+  try {
+    const pass = readBranchPasses(worktree).findLast(record => !record.followUp);
+    if (!pass?.source || pass.starter === role || !sameSource(pass.source, sourceIdentity(worktree))) return null;
+    const member = memberPath(pass, role);
+    if (readdirSync(path.dirname(pass.file)).some(name => name.startsWith(path.basename(member)))) return null;
+    return writeOnce(member + ".join.json", { owner }) ? pass : null;
+  } catch (error) {
+    warn("Could not read review membership: " + error.message);
+    return null;
+  }
+}
+
+/** Claim a launch or join a pass its role has not run in. Registration records membership without deciding admission. */
 export function claimReviewMember(worktree, file, role, owner, stage = "launch", options = {}, dependencies = {}) {
   const warn = dependencies.warn ?? warnReview;
   if (stage === "register") {
@@ -211,7 +228,14 @@ export function claimReviewMember(worktree, file, role, owner, stage = "launch",
       pass = selectReviewPass(readBranchPasses(worktree), file, sourceIdentity(worktree), warn);
     }
   } catch (error) { warn("Could not read review membership: " + error.message); }
-  pass ??= beginReviewPass({ worktree, ...options }, dependencies);
+  const join = () => file ? null : openPassFor(worktree, role, owner, warn);
+  pass ??= join();
+  try { pass ??= beginReviewPass({ worktree, ...options, starter: role }, dependencies); }
+  catch (error) {
+    // Another role can have started this pass since the first look.
+    pass = join();
+    if (!pass) throw error;
+  }
   try { writeReviewMember(pass, role, owner, stage, pass.source ? sourceIdentity(worktree) : undefined, warn); }
   catch (error) { warn("Could not record review membership: " + error.message); }
   return pass;

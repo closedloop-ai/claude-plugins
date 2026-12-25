@@ -7009,7 +7009,8 @@ async function runWorker(rawInput) {
     if (prelaunchCanceled) throw new Error("Owned worker turn canceled before Claude spawn");
     if (isCodeReviewRole(input.agentName) && (input.agentName.endsWith("-reviewer") || input.reviewPass)) {
       const { claimReviewMember: claimReviewMember2 } = await init_code_review_pass().then(() => code_review_pass_exports);
-      claimReviewMember2(place.root, input.reviewPass, input.agentName, input.requestId);
+      const pass = claimReviewMember2(place.root, input.reviewPass, input.agentName, input.requestId);
+      input.reviewPass ??= pass.file;
     }
     if (persistent && lease) resume = markClaudeStarted(input.worktree, workerId, lease).resume;
     const args = [

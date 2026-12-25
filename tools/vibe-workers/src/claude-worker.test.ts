@@ -274,6 +274,23 @@ describe("production Claude CLI adapter", () => {
     expect(readProof(value.metadata).at(-1)?.launchedAgent).toBe(agentName);
   });
 
+  it("a reviewer launched without a pass file joins the pass another role started, and its result names it", () => {
+    const value = setup();
+    const launch = (agentName: string, requestId = agentName) => {
+      writeAgent(value.agentRoot, agentName, "Read, Grep, Glob, Bash, Skill");
+      const result = run(value, { agentName, input: "inspect", requestId });
+      return { status: result.status, text: result.stdout + result.stderr, output: JSON.parse(result.stdout) as { reviewPass?: string } };
+    };
+    const [first, second] = ["vibe-adversarial-reviewer", "vibe-guardrails-reviewer"].map(role => launch(role));
+    expect(first?.status, first?.text).toBe(0);
+    expect(second?.status, second?.text).toBe(0);
+    expect(first?.output.reviewPass).toMatch(/pass\.json$/);
+    expect(second?.output.reviewPass).toBe(first?.output.reviewPass);
+    const repeated = launch("vibe-guardrails-reviewer", "again");
+    expect(repeated.status).not.toBe(0);
+    expect(repeated.text).toMatch(/Do you explicitly approve code review pass 2/);
+  });
+
   it("takes one launch's model for any role over the chosen one, and still accepts reviewModel (ISS-14109, ISS-14039)", () => {
     const value = setup();
     const env = { VIBE_MODELS_FILE: join(value.base, "models.json") };

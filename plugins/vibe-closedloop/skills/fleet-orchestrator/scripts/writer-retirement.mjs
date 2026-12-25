@@ -88,6 +88,18 @@ export function abandonedWriter(dir, name, row) {
     && worktreePresence(row) === "absent" && !activeWriterSession(dir, name, row);
 }
 
+/** The recorded merge (`mergedPulls`) of the writer's own pull request. */
+export function ownMergedPull(row) {
+  return (row.mergedPulls ?? []).find((pull) => String(pull.number) === String(row.pr)
+    && (!row.repo || pull.repo?.toLowerCase() === row.repo.toLowerCase()));
+}
+
+/** Whether a writer marked DONE has its own pull request recorded as merged and has taken no work since the merge: it owns no ticket. */
+export function deliveredWriter(row) {
+  const merged = row.status?.trim().toUpperCase() === "DONE" && ownMergedPull(row);
+  return Boolean(merged) && (!row.resumedAt || Date.parse(merged.mergedAt) > Date.parse(row.resumedAt));
+}
+
 /** Form a retirement record only when the board row, verified PR and owning worktree agree. */
 export function writerRetirement({ dir, name, row, pr, at, readPull, remoteHost, remoteStateDir,
   presence = worktreePresence, active = activeWriterSession }) {
