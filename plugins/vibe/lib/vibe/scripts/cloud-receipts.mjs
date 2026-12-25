@@ -19,8 +19,14 @@ export function claudeRunState(run) {
   return { status, remoteStatus, ...(Number.isFinite(eventTime) ? { lastEventAt: new Date(eventTime).toISOString() } : {}) };
 }
 
-/** A dispatch receipt's file name for one ticket. */
-export function dispatchReceiptName(ticket) { return `cloud-worker-${ticket.toLowerCase()}.json`; }
+const PLAIN_TICKET = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** A dispatch receipt's file name for one ticket. A reference such as a link or `#42` gets a readable slug and its digest. */
+export function dispatchReceiptName(ticket) {
+  if (PLAIN_TICKET.test(ticket)) return `cloud-worker-${ticket.toLowerCase()}.json`;
+  const slug = ticket.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(-40).replace(/^-|-$/g, "");
+  return `cloud-worker-${slug ? `${slug}-` : ""}${createHash("sha256").update(ticket).digest("hex").slice(0, 12)}.json`;
+}
 
 /** A validation receipt's file name for one commit and request digest. */
 export function validationReceiptName(commit, digest) { return `cloud-validate-${commit.slice(0, 12)}-${digest.slice(0, 12)}.json`; }

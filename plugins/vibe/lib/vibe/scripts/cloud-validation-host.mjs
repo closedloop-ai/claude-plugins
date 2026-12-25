@@ -344,6 +344,18 @@ export function pinnedPnpmVersion(checkout) {
   return /^pnpm@(\d+\.\d+\.\d+(?:-[\w.]+)?)(?:\+.+)?$/.exec(pin)?.[1] ?? null;
 }
 
+/**
+ * Fetch the pinned pnpm into the actor's home as root, with the host's own network settings; the caller then gives the
+ * home to the actor.
+ */
+export function fetchActorPnpm(pin, { checkout, home, environment, timeout = 300_000 }, run = (command, args, options) =>
+  runLaneGroup(command, args, { ...options, encoding: "utf8", stdio: [NO_INPUT, "pipe", "pipe"] }, { timeout: options.timeout })) {
+  const fetched = run("pnpm", ["--version"], { cwd: checkout,
+    env: rootSetupEnvironment(cloudHostEnvironment(environment, home, home), environment, checkout), timeout });
+  const exitCode = fetched.exitCode === 0 && String(fetched.stdoutTail).trim().split("\n").at(-1) === pin ? 0 : 1;
+  return { exitCode, detail: exitCode === 0 ? "" : setupFailureDetail(fetched) };
+}
+
 // One package repair for the environment's setup template and for root setup before any validation lane (team-lead,
 // 2026-11-25: "so a stale cached image self-heals on every validate whether or not the environment script was
 // re-pasted"). A cached image can hold packages dpkg unpacked but never configured: r24 left zsh and zsh-common there
@@ -1209,13 +1221,10 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
   const pinned = pinnedPnpmVersion(root);
   if (pinned && asRoot && !provisioned && !prerequisiteFailure) {
     const started = now();
-    const options = { cwd: root, env: rootSetupEnvironment(cloudHostEnvironment(environment, home, home), environment, root), timeout: Math.min(300_000, limits().timeout) };
-    const fetched = run === execFile
-      ? runLaneGroup("pnpm", ["--version"], { ...options, encoding: "utf8", stdio: [NO_INPUT, "pipe", "pipe"] }, { timeout: options.timeout })
-      : run("pnpm", ["--version"], options);
+    const { exitCode, detail } = fetchActorPnpm(pinned, { checkout: root, home, environment, timeout: Math.min(300_000, limits().timeout) },
+      run === execFile ? undefined : run);
     provision(home, actor);
-    const exitCode = fetched.exitCode === 0 && String(fetched.stdoutTail).trim().split("\n").at(-1) === pinned ? 0 : 1;
-    if (exitCode !== 0) { prerequisiteFailure = `root setup: pnpm ${pinned}`; prerequisiteDetail = setupFailureDetail(fetched); }
+    if (exitCode !== 0) { prerequisiteFailure = `root setup: pnpm ${pinned}`; prerequisiteDetail = detail; }
     onLane({ name: `root pnpm ${pinned}`, exitCode }, (now() - started) / 1000);
   }
   const actorEnv = { ...cloudHostEnvironment(laneEnvironment, home, home), ...actorNetwork,

@@ -6,6 +6,7 @@
 // test, and its result carries HEAD plus the uncommitted diff and tree hashes.
 
 import { readGitInventory } from "./git-inventory.mjs";
+import { gitOwner } from "./git-owner.mjs";
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
@@ -36,7 +37,7 @@ function resolvedHead(worktree, intended) {
 /** Tracked changes and untracked inputs, as repository-relative paths. */
 function changedPaths(worktree) {
   const names = (output) => output.toString('utf8').split('\0').filter(Boolean);
-  const run = (args) => execFileSync('git', ['-C', worktree, ...args], { maxBuffer: 128 * 1024 * 1024 });
+  const run = (args) => execFileSync('git', ['-C', worktree, ...args], { maxBuffer: 128 * 1024 * 1024, ...gitOwner() });
   return [...new Set([...names(run(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', 'HEAD', '--'])),
     ...names(readGitInventory(worktree, ['ls-files', '--others', '--exclude-standard', '-z']))])].sort();
 }
@@ -151,7 +152,7 @@ export function treeIdentity(root) {
 export function sourceIdentity(worktree, intended = git(worktree, ['rev-parse', 'HEAD']), { strictHead = false } = {}) {
   worktree = git(worktree, ['rev-parse', '--show-toplevel']);
   const { head, matched } = strictHead ? { head: matchedHead(worktree, intended), matched: true } : resolvedHead(worktree, intended);
-  const run = (args) => execFileSync('git', ['-C', worktree, ...args], { maxBuffer: 128 * 1024 * 1024 });
+  const run = (args) => execFileSync('git', ['-C', worktree, ...args], { maxBuffer: 128 * 1024 * 1024, ...gitOwner() });
   const names = (output) => output.toString('utf8').split('\0').filter(Boolean);
   const untracked = names(readGitInventory(worktree, ['ls-files', '--others', '--exclude-standard', '-z']));
   const files = [...names(readGitInventory(worktree, ['ls-tree', '-r', '--name-only', '-z', 'HEAD'])),
@@ -174,7 +175,7 @@ export function sourceIdentity(worktree, intended = git(worktree, ['rev-parse', 
 /** Read one regular committed file by literal path, rejecting links, gitlinks and unverified commits. */
 export function committedFile(worktree, commit, file) {
   if (!/^[a-f0-9]{40}$/.test(commit ?? "") || typeof file !== 'string' || !file || file.includes('\0')) throw new Error('unverified committed file');
-  const run = args => execFileSync('git', ['-C', worktree, ...args], { maxBuffer: 128 * 1024 * 1024, timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const run = args => execFileSync('git', ['-C', worktree, ...args], { maxBuffer: 128 * 1024 * 1024, timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'], ...gitOwner() });
   if (run(['rev-parse', '--verify', `${commit}^{commit}`]).toString().trim() !== commit) throw new Error('unverified commit');
   const entry = run(['ls-tree', '-z', commit, '--', `:(literal)${file}`]).toString();
   const match = /^(100644|100755) blob ([a-f0-9]{40})\t([^\0]+)\0$/.exec(entry);
@@ -194,7 +195,7 @@ export function committedSourceIdentity(worktree, commit) {
 export function gitTreeSha256(worktree, tree) {
   if (!/^[a-f0-9]{40}$/.test(tree ?? "") || git(worktree, ['cat-file', '-t', tree]) !== 'tree') throw new Error('unverified Git tree');
   const run = (args, input) => execFileSync('git', ['-C', worktree, ...args], {
-    input, maxBuffer: COMMITTED_READ_BYTES, timeout: 30_000, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+    input, maxBuffer: COMMITTED_READ_BYTES, timeout: 30_000, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], ...gitOwner(),
   });
   // Path remains primary; blob identity and mode also order duplicate-path tree entries.
   const entries = readGitInventory(worktree, ['ls-tree', '-rz', '--full-tree', tree]).split('\0').filter(Boolean).map(line => {

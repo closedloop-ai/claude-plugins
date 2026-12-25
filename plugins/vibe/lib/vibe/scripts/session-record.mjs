@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { gitOwner } from "./git-owner.mjs";
 import { assertIsolatedTestRead } from "./test-state-isolation.mjs";
 
 /** Executes bounded git reads and operations for the session's exact worktree. */
 export function git(cwd, args, options = {}) {
   return execFileSync("git", args, {
     cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "pipe"], timeout: options.timeout, env: options.env,
+    stdio: ["ignore", "pipe", "pipe"], timeout: options.timeout, env: options.env, ...gitOwner(),
   }).trim();
 }
 

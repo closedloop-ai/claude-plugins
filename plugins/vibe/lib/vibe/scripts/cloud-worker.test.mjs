@@ -1824,13 +1824,14 @@ test('dispatch rules come from the session provider: its tracker key, connectors
   assert.equal(bound.graphTools.ownership, 'code_symbols');
   assert.equal(bound.graphLabel, 'closedloop-graph');
   const generic = cloudRules(null);
-  assert.equal(generic.ticket, null);
+  assert.ok(['ENG-123', '#42', 'https://tracker.example.test/issue/42'].every(ticket => generic.ticket.test(ticket)), 'any reference a session records');
+  assert.ok(!generic.ticket.test('two words'));
   assert.equal(generic.connectors.size, 0);
   assert.equal(generic.graphTools, null);
   assert.equal(generic.graphLabel, null);
 });
 
-test('without a provider no ticket dispatches, and a request may omit graph research and attach no connector', () => {
+test('without a provider the recorded reference dispatches, and a request may omit graph research and attach no connector', () => {
   const request = {
     worktree: '/tmp/vibe-example', ticket: 'ISS-13804', provider: 'claude', model: 'claude-sonnet-5-5', reservedVersion: '1.0.3', branch: 'cloud/iss-13804-cloud',
     placement: { codeOnly: true, needsRunningApp: false, localEvidence: [] },
@@ -1838,7 +1839,8 @@ test('without a provider no ticket dispatches, and a request may omit graph rese
     validationCommands: ['node --test x.test.mjs'], connectorAllowlist: [], repository: 'acme/widgets',
   };
   const generic = cloudRules(null);
-  assert.throws(() => validateRequest(request, generic), /a live tracker ticket is required/);
+  assert.equal(validateRequest(request, generic).ticket, 'ISS-13804');
+  assert.throws(() => validateRequest({ ...request, ticket: undefined }, generic), /the work item this session recorded is required/);
   const tracked = { ...generic, ticket: /^#\d+$/ };
   const accepted = validateRequest({ ...request, ticket: '#42' }, tracked);
   assert.equal(accepted.ticket, '#42', 'graph research is optional with no graph bound');
@@ -3036,7 +3038,7 @@ test('ISS-14116 item 24: an archived validation names its session and the init e
   assert.match(JSON.parse(readFileSync(path.join(worktree, '.git', receipt), 'utf8')).initError, /^Setup script failed with exit code 100/);
   const other = checkout(t);
   await assert.rejects(validateCommit(validationRequest(other), { remote: archivedRemote(() => { throw new Error('log read failed'); }), sleep: async () => {}, home: homeOf(other) }),
-    /^Error: cloud validation ended archived \(session session_v\)$/);
+    /^Error: cloud validation ended archived \(session session_v\): the cause is unknown$/);
   const missingExit = checkout(t);
   await assert.rejects(validateCommit(validationRequest(missingExit), {
     remote: archivedRemote(() => ({ log: archivedLog.split('\n').slice(0, -1).join('\n') })),

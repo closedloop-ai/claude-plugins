@@ -21,7 +21,8 @@ export function cloudHostSetupFailure(text) {
   return match ? redactSecrets(match[1]).trim().slice(0, match[1].includes("no writable scratch folder: [") ? 16_384 : 400) : null;
 }
 
-const TOOL_EVENT = /^(?:\[[^\]\n]+\]\s+)?(tool_use(?: [\w.-]+)?|tool_result(?: ERROR)?|permission_denied [\w.-]+ \[classifier\]|assistant|user|result|env\[error\]):\s*/;
+const TOOL_EVENT = /^(?:\[[^\]\n]+\]\s+)?(tool_use(?: [\w.-]+)?|tool_result(?: ERROR)?|permission_denied [\w.-]+ \[classifier\]|assistant|user|result|env\[\w+\]):\s*/;
+const STAMPED = /^\[\d{4}-\d{2}-\d{2}T[^\]\n]+\]\s/;
 const CLASSIFIER = /^(?:Permission for this action (?:has been denied|was denied by the Claude Code auto mode classifier)\. Reason:\s*|permission_denied\s+\S+\s+\[classifier\]:\s*|(?=\[Destructive or Unwanted Actions\]))/i;
 const TRUNCATED = /[…]|\[\+\d+ chars\]|\[truncated\]/i;
 
@@ -32,20 +33,41 @@ function completeField(value) {
   return Buffer.byteLength(safe) <= 16 * 1024 ? safe : null;
 }
 
-/** Pair an explicit permission result with its immediately preceding tool call in the provider transcript. */
-export function permissionDenial(text) {
+/**
+ * A run log's events in order. In a provider log every event carries a time, so an unlabelled line belongs to the
+ * event before it, and lines ahead of the first event are the provider's own preface. Plain output has neither.
+ */
+function logEvents(text) {
+  const lines = String(text ?? "").split(/\r?\n/);
+  const provider = lines.some(line => STAMPED.test(line) && TOOL_EVENT.test(line));
   const entries = [];
-  for (const line of String(text ?? "").split(/\r?\n/)) {
-    const event = TOOL_EVENT.exec(line);
+  for (const line of lines) {
+    const event = !provider || STAMPED.test(line) ? TOOL_EVENT.exec(line) : null;
+    const last = entries.at(-1);
     if (event) {
       const label = event[1];
       const kind = label.split(" ")[0];
       const content = line.slice(event[0].length);
-      entries.push({ kind, label, text: kind === "permission_denied" ? `${label}: ${content}` : content });
-    }
-    else if (entries.length) entries.at(-1).text += "\n" + line;
-    else if (line.trim()) entries.push({ kind: "tool_result", text: line });
+      entries.push({ kind, label, provider, raw: line, text: kind === "permission_denied" ? `${label}: ${content}` : content });
+    } else if (provider && STAMPED.test(line)) {
+      entries.push({ kind: "event", raw: line, text: line.replace(STAMPED, "") });
+    } else if (last && (provider || last.kind !== "user")) {
+      last.text += "\n" + line;
+      last.raw += "\n" + line;
+    } else if (line.trim()) entries.push({ kind: provider ? "preface" : "tool_result", raw: line, text: line });
   }
+  return entries;
+}
+
+/** What the session printed or said. Its prompt and the commands copied from it are vibe's own text, which names errors and steps. */
+const sessionEvents = text => logEvents(text).filter(({ kind }) => !["user", "tool_use", "preface"].includes(kind));
+
+/** The run log without vibe's own text, for every reader that looks for a cause. */
+export const sessionOutput = text => sessionEvents(text).map(({ raw }) => raw).join("\n");
+
+/** Pair an explicit permission result with its immediately preceding tool call in the provider transcript. */
+export function permissionDenial(text) {
+  const entries = logEvents(text);
   for (const [index, entry] of entries.entries()) {
     if (!["tool_result", "permission_denied"].includes(entry.kind) || !CLASSIFIER.test(entry.text)) continue;
     const preceding = entries[index - 1];
@@ -72,9 +94,13 @@ export function logText(value) {
   if (value && typeof value === "object") return Object.values(value).map(logText).join("\n");
   return "";
 }
-const EVENT = /^(?:\[[^\]\n]+\]\s+)?(?:tool_result:|assistant:|result:|env\[error\]:)\s*/;
-const MEASURED_FAILURE = /(?:^|\s)((?:CLOUD_[A-Z0-9_]*(?:UNAVAILABLE|FAILED|REFUSED|TIMEOUT|ERROR|NOT_RUN)|VIBE_[A-Z0-9_]*(?:FAILED|REFUSED|ERROR))\b[^\n]*|(?:control-lane|exact-tree-check):\s*[^\n]*)/;
-const EXIT = /\b(?:exit(?:ed)? (?:with (?:exit )?)?(?:code |status )?[1-9]\d*|(?:failed|refused|denied|timed out|command not found|no such file or directory|killed by signal)\b|(?:fatal|[A-Za-z]*Error):)/i;
+const MEASURED_FAILURE = /(?:^|\s)((?:CLOUD_[A-Z0-9_]*(?:UNAVAILABLE|FAILED|REFUSED|TIMEOUT|ERROR|NOT_RUN)|VIBE_[A-Z0-9_]*(?:FAILED|REFUSED|ERROR))\b[^\n]*|(?:control-lane|exact-tree-check|cloud outcome writer):\s*[^\n]*)/;
+// A nonzero exit or an error's own prefix. A test count such as "0 failed" is neither.
+const STATED_ERROR = /\b(?:exit(?:ed)? (?:with (?:exit )?)?(?:code |status )?[1-9]\d*|(?:fatal|[A-Za-z]*Error):)/i;
+const EXIT = new RegExp(STATED_ERROR.source +
+  "|\\b(?:failed|refused|denied|timed out|command not found|no such file or directory|killed by signal)\\b", "i");
+// The provider's own fields ahead of a session's final message.
+const RESULT_HEADER = /^(?:success|error_\w+) is_error=(?:true|false)(?: \w+=[^\s:]+)*(?::| \u2014)?\s*/;
 const STATUS_ONLY = /^(?:(?:status|state)\s*[:=]\s*)?\[?(?:failed|error|cancell?ed)\]?$/i;
 
 /** Identify the emitted batch guard or a legacy tooling-check summary, ignoring commands that quote the guard. */
@@ -89,18 +115,31 @@ export function batchToolingFailure(text) {
   return { exitCode: 78, hostSha: sha ?? null };
 }
 
-/** Recover the earliest actionable tool failure ahead of assistant summaries and result-event headers. */
+/** The failure one event reports: one vibe named, else the first line that reads like one. */
+function eventFailure({ label = "", text, provider }) {
+  const refused = /(?:^tool_result ERROR|^env\[error\])$/.test(label);
+  // The provider marks a failed call, so its other output needs more than a word such as "failed".
+  const error = provider && !refused ? STATED_ERROR : EXIT;
+  const lines = text.split("\n").filter(line => line.trim());
+  const named = lines.map(line => MEASURED_FAILURE.exec(line)?.[1]).find(Boolean);
+  const failed = lines.findIndex(line => !STATUS_ONLY.test(line.trim()) &&
+    !/^CLOUD_HOST_(?:SETUP_DONE|LANE_TIME|LANES)\b/.test(line) && error.test(line));
+  const failure = failed === -1 ? null : lines[failed].trim();
+  const following = failure && /^exit(?:ed)?\b/i.test(failure) && lines[failed + 1];
+  const detail = named ?? (following ? `${failure}: ${following.trim()}` : failure) ?? (refused ? lines[0] : null);
+  return { detail, named: Boolean(named), refused };
+}
+
+/**
+ * The session's last real error, or null: the last failure vibe named, else the last the provider marked, else the last
+ * its output states. With none of these, the final message when it reports a failure.
+ */
 export function cloudFailureDetail(text) {
-  const lines = String(text ?? "").split(/\r?\n/).filter(Boolean);
-  const output = lines.filter(line => !/^(?:\[[^\]\n]+\]\s+)?(?:tool_use\b|(?:assistant|result):)/.test(line));
-  const measured = output.map(line => MEASURED_FAILURE.exec(line.replace(EVENT, ""))?.[1]).find(Boolean);
-  const failedTool = output.findIndex(line => {
-    const detail = line.replace(EVENT, "");
-    return !STATUS_ONLY.test(detail.trim()) && !/^CLOUD_HOST_(?:SETUP_DONE|LANE_TIME|LANES)\b/.test(detail) && EXIT.test(detail);
-  });
-  const failure = failedTool === -1 ? null : output[failedTool].replace(EVENT, "").trim();
-  const following = failure && /^exit(?:ed)?\b/i.test(failure) && output[failedTool + 1];
-  const summary = lines.find(line => /(?:assistant:|result:)/.test(line) && EXIT.test(line.replace(EVENT, "")));
-  const detail = measured ?? (following && !EVENT.test(following) ? `${failure}: ${following.trim()}` : failure) ?? summary?.replace(EVENT, "");
+  const events = sessionEvents(text);
+  const spoken = ({ kind }) => kind === "assistant" || kind === "result";
+  const failures = events.filter(event => !spoken(event)).map(eventFailure).filter(({ detail }) => detail);
+  const final = events.filter(spoken).at(-1)?.text.replace(RESULT_HEADER, "");
+  const failure = failures.findLast(({ named }) => named) ?? failures.findLast(({ refused }) => refused) ?? failures.at(-1);
+  const detail = failure?.detail ?? final?.split("\n").find(line => EXIT.test(line));
   return detail ? redactSecrets(detail).trim().slice(0, 400) : null;
 }

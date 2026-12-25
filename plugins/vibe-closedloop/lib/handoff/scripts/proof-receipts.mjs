@@ -53,6 +53,7 @@ import { absoluteGitDir, exportProofSession, git, proofSession, readSessionRecor
 import { acceptanceProblem, acceptanceRecord } from "./proof-acceptance.mjs";
 import { release, tryAcquire } from "../../vibe/scripts/e2e-lock.mjs";
 import { writeAtomic } from "../../vibe/scripts/owned-state.mjs";
+import { gitOwner } from "../../vibe/scripts/git-owner.mjs";
 import { committedFile, committedSourceIdentity, sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { evidenceFingerprint } from "./handoff-evidence.mjs";
 import { addedLineNumbers, canonicalCaseTitle, caseDependencies, caseFailed, caseText, caseTitles, changedTestCases, mutantInventoryRows, operatorCommands, parameterizedCase, unreadableTest, withMutantInventory } from "./proof-parsers.mjs";
@@ -304,6 +305,12 @@ function runShell(worktree, command, timeoutSeconds = 600, actor) {
   return { exitCode: result.status ?? 128, output };
 }
 
+/** Write a source file. An actor's checkout is written by the actor, so the file stays its own and no link there leads root elsewhere. */
+function writeSource(file, content, actor) {
+  if (!actor) return writeFileSync(file, content);
+  return execFileSync("/bin/sh", ["-c", 'cat > "$1"', "sh", file], { ...actor, input: content, stdio: ["pipe", "ignore", "pipe"] });
+}
+
 function tail(output) {
   return output.length > OUTPUT_TAIL ? output.slice(-OUTPUT_TAIL) : output;
 }
@@ -421,9 +428,9 @@ function runMutant(worktree, spec, detached) {
   let mutated = detached?.previous;
   if (!mutated) {
     try {
-      writeFileSync(targetFile, original.toString("utf8").replace(find, () => replace));
+      writeSource(targetFile, original.toString("utf8").replace(find, () => replace), detached?.actor);
       mutated = runShell(worktree, execution, spec.timeoutSeconds, detached?.actor);
-    } finally { writeFileSync(targetFile, original); }
+    } finally { writeSource(targetFile, original, detached?.actor); }
   }
   if (!readFileSync(targetFile).equals(original)) throw new Error(`${target} was not restored`);
   if (detached?.save) {
@@ -785,13 +792,13 @@ function reproductionProblems(receipt, current, ticketText, ticket) {
 
 /** One file's bytes at `head`, or in the worktree; throws when it is not there. */
 function sourceBytes(worktree, head, file) {
-  return head ? execFileSync("git", ["-C", worktree, "show", `${head}:${file}`], { maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] })
+  return head ? execFileSync("git", ["-C", worktree, "show", `${head}:${file}`], { maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], ...gitOwner() })
     : readFileSync(path.join(worktree, file));
 }
 
 /** Files changed against `base` (at `head`, or in the worktree with its untracked files), deletions left out, with a reader for each. */
 function changedFiles(worktree, base, head, file) {
-  const git = (...args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const git = (...args) => execFileSync("git", ["-C", worktree, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...gitOwner() });
   const range = head ? [base, head] : [base];
   const scope = file ? ["--", `:(literal)${file}`] : [];
   const entries = git("diff", "--name-status", "-z", "--no-renames", ...range, ...scope).split("\0").filter(Boolean);

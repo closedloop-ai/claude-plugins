@@ -5,8 +5,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { readBoard } from "./board.mjs";
-import { briefTickets, worktreeOwnerCheckout, VIBE_PROMPT } from "./writer-launch.mjs";
+import { briefTickets, briefWords, worktreeOwnerCheckout, VIBE_PROMPT } from "./writer-launch.mjs";
 import { fleetBriefField } from "./writer-placement.mjs";
+import { LINK_REFERENCE, untrackedTicket } from "../../../lib/vibe/scripts/recorded-ticket.mjs";
+import { readSessionRecord } from "../../../lib/vibe/scripts/session-record.mjs";
 import { redactSecrets } from "../../../lib/vibe/scripts/cloud-redaction.mjs";
 import { acquireLedgerLock } from "../../../lib/fleet-orchestrator/scripts/helpers.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
@@ -46,6 +48,12 @@ export function cloudWriterFailureDetail(error) {
   return redactSecrets(error.stderr?.trim().split("\n").at(-1) || firstLine(error.stdout) || error.message);
 }
 
+/** The work item a session with no tracker connected already recorded in `worktree`, or null. */
+function sessionTicket(worktree) {
+  try { return untrackedTicket(worktree, readSessionRecord(worktree)); }
+  catch { return null; } // No session yet, or its provider is still connecting: the brief names the ticket.
+}
+
 /** Adapt a shared fleet launch brief to the canonical cloud writer and its private request. */
 export async function fleetCloudWriter(dir, operation, name, provider, argv, options = {}) {
   const invoke = options.run ?? run;
@@ -74,8 +82,10 @@ export async function fleetCloudWriter(dir, operation, name, provider, argv, opt
     const brief = readFileSync(values["prompt-file"], "utf8");
     const tickets = briefTickets(brief);
     const briefSource = createHash("sha256").update(brief).update(JSON.stringify(values.experiment ?? null)).digest("hex");
-    const ticket = tickets[0] ?? values.ticket ?? row.tickets?.[0];
     const cwd = values.cwd ?? row.worktree;
+    const recorded = cwd && sessionTicket(path.resolve(cwd));
+    const ticket = recorded && briefWords(brief).includes(recorded) ? recorded
+      : tickets[0] ?? values.ticket ?? row.tickets?.[0] ?? recorded;
     if (!cwd || !ticket || !VIBE_PROMPT.test(brief)) {
       return launchAdvisory(dir, name, new Error("the cloud writer needs the same $vibe brief, ticket and worktree as a laptop writer"), options);
     }
@@ -104,13 +114,17 @@ export async function fleetCloudWriter(dir, operation, name, provider, argv, opt
     if (values["priority-reason"] !== undefined) nodeArgs.push("--priority-reason", values["priority-reason"]);
     // Keep the existing board admission and record the placement for this launch before contacting the host.
     if (!saved) invoke("./board.mjs", nodeArgs, { env });
-    const placement = readBoard(dir).placements[ticket]?.evidence;
+    const { placements } = readBoard(dir);
+    // The board can hold the key from the link that this session recorded.
+    const placement = placements[ticket]?.evidence ?? (recorded ? placements[tickets[0]]?.evidence : undefined);
     const prepared = prepareExperimentBrief(brief, values.experiment, dir);
     const experiment = experimentBriefProblem(prepared.prompt, prepared.evidence);
     if (experiment) (options.advisory ?? policyAdvisory)({ code: "EXPERIMENT_BRIEF", directory: dir, found: experiment,
       suggest: "restore both search sources and retry the experiment; ordinary work can continue" });
-    const sent = redactSecrets(prepared.prompt.split(/\r?\n/).filter(line => !/^(?:Placement|Cloud request): /.test(line)).join("\n"))
-      .replace(/(^|[\s"'=:(])(?:~?\/|[a-z]:[\\])[^\s"'\x60)]+/gi, "$1<local path>");
+    const text = redactSecrets(prepared.prompt.split(/\r?\n/).filter(line => !/^(?:Placement|Cloud request): /.test(line)).join("\n"));
+    // The path pattern would cut a link that names the work item, so its text stays as it is.
+    const sent = (LINK_REFERENCE.test(ticket) ? text.split(ticket) : [text])
+      .map(part => part.replace(/(^|[\s"'=:(])(?:~?\/|[a-z]:[\\])[^\s"'\x60)]+/gi, "$1<local path>")).join(ticket);
     const request = { worktree, ticket, provider, branch: metadata.branch ?? `cloud/${name.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`,
       reservedVersion: metadata.reservedVersion, connectorAllowlist: metadata.connectorAllowlist ?? [], placement,
       ...(metadata.codexEnvironment ? { codexEnvironment: metadata.codexEnvironment } : {}),

@@ -135,12 +135,13 @@ import {
   renderRecordSections,
   validateFlagSnapshot,
 } from "./vibe-session-data.mjs";
-import { baseBranch, createSessionWorktreeCommands, environmentRecipe, recordedTicketOk, requireRecord, trackerPattern, writeVibeSessionRecord } from "./vibe-session-worktrees.mjs";
+import { baseBranch, createSessionWorktreeCommands, environmentRecipe, requireRecord, trackerPattern, writeVibeSessionRecord } from "./vibe-session-worktrees.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { STORY_FILE } from "../../handoff/scripts/diff-rules.mjs";
 import { liveTicketCriteria, moveCriterion, storyNames } from "../../handoff/scripts/frozen-story-moves.mjs";
 
 const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+const { recordedTicketOk } = await vibeCore("lib/vibe/scripts/recorded-ticket.mjs");
 
 const SNAPSHOT_FILE = "vibe-flag-snapshot.json";
 const DESKTOP_AUTH_FILE = "vibe-desktop-auth.json";

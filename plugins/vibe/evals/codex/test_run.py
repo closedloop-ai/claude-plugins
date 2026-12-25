@@ -245,11 +245,17 @@ def test_active_process_cleanup_stops_nested_model_group(tmp_path: Path) -> None
     assert not runner.ACTIVE_PROCESSES
 
 
+IDENTITY_MODULES = (
+    "tested-head.mjs", "session-record.mjs", "test-state-isolation.mjs", "git-inventory.mjs", "git-owner.mjs",
+    "policy-advisory-deferred.mjs",
+)
+
+
 def copied_identity_helper(output: Path) -> Path:
     """Place real runtime helper bytes in the fixture's installed payload (vibe's lib holds them)."""
     target = output / "market/plugins/vibe/lib/vibe/scripts"
     target.mkdir(parents=True, exist_ok=True)
-    for name in ("tested-head.mjs", "session-record.mjs", "test-state-isolation.mjs", "git-inventory.mjs", "policy-advisory-deferred.mjs"):
+    for name in IDENTITY_MODULES:
         (target / name).write_bytes((runner.IDENTITY_SCRIPTS / name).read_bytes())
     return target / "tested-head.mjs"
 
@@ -262,7 +268,7 @@ def test_receipts_use_copied_helper_after_live_helper_mutates(tmp_path: Path, mo
     live = tmp_path / "live"
     live_scripts = live / "vibe/lib/vibe/scripts"
     live_scripts.mkdir(parents=True)
-    for name in ("tested-head.mjs", "session-record.mjs", "test-state-isolation.mjs", "git-inventory.mjs", "policy-advisory-deferred.mjs"):
+    for name in IDENTITY_MODULES:
         (live_scripts / name).write_bytes((copied.parent / name).read_bytes())
     monkeypatch.setattr(runner, "IDENTITY_SCRIPTS", live_scripts)
     monkeypatch.setattr(runner, "IDENTITY", live_scripts / "tested-head.mjs")

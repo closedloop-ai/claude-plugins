@@ -4,6 +4,7 @@ import { stagePlaywrightReporter } from "./cloud-playwright-reporter.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { hostLaneProgress, INTERRUPTED_LANE, UNSTARTED_LANE } from "./cloud-host-lifecycle.mjs";
 
 export const DESKTOP_STOP = "CLOUD_DESKTOP_STOP";
@@ -14,6 +15,7 @@ export const DESKTOP_WORK_MS = 510_000;
 // 1,800 seconds after auto-backgrounding. Keep 90 seconds for cleanup/publication.
 const DESKTOP_CALL_SECONDS = 600 + 1800 - 90;
 const MUTATION_DEFAULT_SECONDS = 600;
+export const INSTALL_STEP = "CLOUD_E2E_STEP Install isolated Desktop dependencies";
 
 /** Budget each execution separately and keep cold preparation in the first call. */
 export function desktopMutationBudget(expectedMinutes, timeoutSeconds = MUTATION_DEFAULT_SECONDS) {
@@ -43,6 +45,18 @@ function lastStep(file) {
   return [...bytes.toString("utf8").matchAll(/^CLOUD_E2E_STEP ([^\r\n]{1,150})$/gm)].at(-1)?.[1];
 }
 
+/** The preparation failure a mutation lane named; a failed install has its last output on the same line. */
+function preparationFailure(text) {
+  const failure = /^CLOUD_(?:DESKTOP_PREPARATION|PROOF_BASE_UNAVAILABLE): [^\r\n]+$/m.exec(text);
+  if (!failure) return null;
+  const started = text.lastIndexOf(INSTALL_STEP + "\n", failure.index);
+  if (started < 0 || !failure[0].includes(": pnpm install ")) return failure[0];
+  // The published diagnosis keeps 320 bytes. The lane's whole stream is published beside it.
+  const output = redactSecrets(stripVTControlCharacters(text.slice(started + INSTALL_STEP.length, failure.index))
+    .replaceAll("CLOUD_HOST_LANE_TIMEOUT", "")).replace(/[^\x21-\x7e]+/g, " ").trim();
+  return `${failure[0]}; last output: ${output.slice(-180) || "none"}`;
+}
+
 function copyPlaywrightReport(relative, target) {
   if (!relative) return;
   try {
@@ -56,6 +70,8 @@ function copyPlaywrightReport(relative, target) {
 /**
  * Run the already-resolved Desktop workflow and its prerequisites in the reporter's own process lifetime.
  * A shared deadline leaves time for Git publication before the provider ends its background task.
+ * A proof split over two calls runs its setup lanes in the mutant call only; the restored call adds to the mutation
+ * lane's own streams and record.
  */
 export function runDesktopOutcomes(spec, plan, directory, {
   run = spawnSync, now = Date.now, emit = console.error, budgetMs = DESKTOP_WORK_MS, phase,
@@ -69,15 +85,17 @@ export function runDesktopOutcomes(spec, plan, directory, {
   const deadline = now() + (mutation ? budgets[phase === "restored" ? 1 : 0] * 1000 : budgetMs);
   let stopped, stop;
   for (const [index, lane] of plan.entries()) {
+    const lanePhase = lane === mutation ? phase : undefined;
+    if (phase === "restored" && !lanePhase) continue;
     const base = path.join(directory, String(index));
-    const mode = phase === "restored" ? "a" : "wx";
+    const mode = lanePhase === "restored" ? "a" : "wx";
     const stdout = openSync(base + ".stdout", mode, 0o600);
     const stderr = openSync(base + ".stderr", mode, 0o600);
     const started = now();
     let result, setupError;
     try {
       const remaining = deadline - started;
-      if (!stopped && remaining > 0 && lane.desktopMutationSetup && phase !== "restored") {
+      if (!stopped && remaining > 0 && lane.desktopMutationSetup && lanePhase !== "restored") {
         const setup = installMutationTool(lane.desktopMutationSetup, { cwd: process.cwd(), env: process.env }, (binary, argv, options) => {
           const result = run(binary, argv, { ...options, encoding: "utf8", timeout: Math.max(1, deadline - now()) });
           return { exitCode: result.status ?? 1, stderrTail: result.stderr, diagnosis: result.error?.code };
@@ -88,7 +106,7 @@ export function runDesktopOutcomes(spec, plan, directory, {
         let restore;
         try {
           restore = stagePlaywrightReporter(realpathSync(process.cwd()), lane.playwrightConfig);
-          const command = phase ? `${lane.command} ${phase} '${directory.replaceAll("'", "'\"'\"'")}'` : lane.command;
+          const command = lanePhase ? `${lane.command} ${lanePhase} '${directory.replaceAll("'", "'\"'\"'")}'` : lane.command;
           result = run("timeout", ["--kill-after=10s", `${(deadline - now()) / 1000}s`, "bash", "-c", command],
             { stdio: ["ignore", stdout, stderr] });
         } catch (error) {
@@ -100,7 +118,7 @@ export function runDesktopOutcomes(spec, plan, directory, {
       closeSync(stderr);
     }
     if (lane.desktopMutation && result?.status !== 0) {
-      const detail = /^CLOUD_(?:DESKTOP_PREPARATION|PROOF_BASE_UNAVAILABLE): [^\r\n]+$/m.exec(readFileSync(base + ".stderr", "utf8"))?.[0];
+      const detail = preparationFailure(readFileSync(base + ".stderr", "utf8"));
       if (detail) { setupError = detail; result = undefined; }
     }
     let diagnosis;
@@ -118,11 +136,11 @@ export function runDesktopOutcomes(spec, plan, directory, {
     }
     const exitCode = diagnosis ? null : result.status;
     let seconds = Math.ceil((now() - started) / 1000);
-    if (phase === "mutant" && exitCode === 0) {
+    if (lanePhase === "mutant" && exitCode === 0) {
       writeFileSync(base + ".mutant-seconds", String(seconds), { mode: 0o600, flag: "wx" });
       return null;
     }
-    if (phase === "restored") seconds += Number(readFileSync(base + ".mutant-seconds", "utf8"));
+    if (lanePhase === "restored") seconds += Number(readFileSync(base + ".mutant-seconds", "utf8"));
     if (result && exitCode !== 0) copyPlaywrightReport(lane.playwrightReport, base + ".playwright-0.json");
     writeFileSync(base + ".json", JSON.stringify({ name: lane.name, exitCode, seconds,
       ...(diagnosis ? { diagnosis, notRun: stopped ?? diagnosis } : {}) }), { mode: 0o600, flag: "wx" });

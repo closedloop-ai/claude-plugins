@@ -10,6 +10,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { firstLine } from "./captured-json.mjs";
 import { readSessionRecord } from "./session-record.mjs";
+import { untrackedTicket } from "./recorded-ticket.mjs";
 import { readReviewReceipts, gatePath, handoffGateProblem } from "../../handoff/scripts/handoff-gate-check.mjs";
 import { decisionTableProblems } from "../../handoff/scripts/decision-table-gate.mjs";
 import { REVIEW_ROLES, reviewReceiptProblems, verifiedReviewModel } from "../../handoff/scripts/review-receipts.mjs";
@@ -385,13 +386,14 @@ export function verifyCloudImportPlacement(worktree, ticket, requestFile, laneRe
 /** Refresh the exact-source witness when handoff evidence exists, preserving usable imports without it. */
 export function refreshImportWitness(worktree, { bodyFile, title, base = defaultBranchName((...args) => git(worktree, args)), gate = handoffGateProblem, reviews = reviewRuntimes } = {}) {
   const record = readSessionRecord(worktree);
-  if (!record?.liveTicket) throw new Error("cloud import requires a Vibe ticket");
-  requireVibeSession(worktree, record.liveTicket);
+  const ticket = record?.liveTicket ?? untrackedTicket(worktree, record);
+  if (!ticket) throw new Error("cloud import requires a Vibe ticket");
+  requireVibeSession(worktree, ticket);
   const witness = JSON.parse(readFileSync(importWitnessPath(worktree), "utf8"));
-  const receiptFile = receiptPath(worktree, record.liveTicket);
+  const receiptFile = receiptPath(worktree, ticket);
   const receiptBytes = readFileSync(receiptFile);
   const receipt = JSON.parse(receiptBytes);
-  if (!importMatchesReceipt(witness, receipt, record.liveTicket, receiptBytes)) throw new Error("cloud import witness does not match the completed provider result");
+  if (!importMatchesReceipt(witness, receipt, ticket, receiptBytes)) throw new Error("cloud import witness does not match the completed provider result");
   const current = sourceIdentity(worktree);
   verifyAuthor(worktree, current.head, record.operator);
   const { handoffGateSha256, advisories } = cloudHandoffEvidence(worktree, witness.provider, { base, bodyFile, title, gate, reviews });
@@ -408,7 +410,7 @@ export function refreshImportWitness(worktree, { bodyFile, title, base = default
 export function cloudPrProblem(worktree, { base = defaultBranchName((...args) => git(worktree, args)), bodyFile, title, gate = handoffGateProblem, reviews = reviewRuntimes, advisories = [] } = {}) {
   try {
     const record = readSessionRecord(worktree);
-    const ticket = record?.liveTicket;
+    const ticket = record?.liveTicket ?? untrackedTicket(worktree, record);
     if (!ticket) return existsSync(importWitnessPath(worktree)) || readdirSync(gitDir(worktree)).some((file) => /^cloud-worker-.+\.json$/.test(file)) ? "cloud result has no recorded Vibe ticket" : null;
     const receiptFile = receiptPath(worktree, ticket);
     const witnessFile = importWitnessPath(worktree);

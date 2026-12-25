@@ -30,7 +30,7 @@ test("the session's last output line is named, redacted, or reported as absent",
 test("a refusal that names no step gains the session's last output line", () => {
   assert.equal(withLastOutput(new Error("no publication record."), "assistant: starting lanes\nrunning lane 0: pnpm lint").message,
     "no publication record. The session's last output line: running lane 0: pnpm lint");
-  assert.equal(withLastOutput(new Error("no publication record."), "").message, "no publication record. The session printed nothing.");
+  assert.equal(withLastOutput(new Error("no publication record."), "").message, "no publication record. The cause is unknown: the session printed nothing.");
 });
 
 test("validate prints one first-failure line per failed lane that names its test", () => {

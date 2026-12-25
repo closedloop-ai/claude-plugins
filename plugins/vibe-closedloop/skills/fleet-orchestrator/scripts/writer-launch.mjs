@@ -8,6 +8,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { ADD_VIBE_CORE, APPROVE_HOOKS, approveHooksStep, HookApproval, runningHookApproval, UNKNOWN_METHOD } from '../../vibe/scripts/vibe-core-hooks.mjs';
 import { issueKey, requirementsKey, trackerBound, workItemKey } from "../../vibe/scripts/tracker-key.mjs";
+import { LINK_REFERENCE } from "../../../lib/vibe/scripts/recorded-ticket.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 export const { briefProviderProblem, briefWithProviderLine, providerLine } = await vibeCore("lib/vibe/scripts/provider-brief.mjs");
@@ -20,11 +21,18 @@ export const VIBE_PROMPT = /^\s*\$vibe\b/;
  */
 export const vibeBriefTicket = () => new RegExp(String.raw`^\s*\$vibe[^\r\n]*?(?<![\w#])(${trackerBound() ? `${issueKey()}|${requirementsKey()}` : workItemKey()})\b`);
 
+/** The words of a brief's first line, without the punctuation that ends them. */
+export const briefWords = prompt => prompt.trimStart().split(/\r?\n/, 1)[0].split(/\s+/).map(word => word.replace(/[.,;:]+$/, ""));
+
 /** Read a brief's ticket for bookkeeping, even when its provider is still connecting. */
 export function briefTicket(prompt) {
   if (!VIBE_PROMPT.test(prompt)) return undefined;
   let ticket;
-  try { ticket = vibeBriefTicket().exec(prompt)?.[1]; }
+  try {
+    // With no tracker connected the brief can open with a link: its key names the ticket, else the whole link does.
+    const link = trackerBound() ? null : briefWords(prompt).slice(1, 2).find(word => LINK_REFERENCE.test(word));
+    ticket = vibeBriefTicket().exec(link ? `$vibe ${link}` : prompt)?.[1] ?? link;
+  }
   catch (error) { if (!isProviderBroken(error)) throw error; }
   return ticket ?? /^\s*\$vibe[^\S\r\n]+(#\d+|[A-Z][A-Z0-9_]*-\d+)\b/.exec(prompt)?.[1];
 }

@@ -4,6 +4,29 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.244
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.244 has the same number of instruction words as v1.1.243. The count excludes the generated edition.
+
+#### Changed
+
+- The cloud Desktop brief carries the same waiting rule as every other cloud lane: a command that passes 10 minutes and moves to the background is waited for until it exits and its result is printed. The brief grows by 424 characters. No other cloud brief changes.
+- A cloud run that ended without a result is explained by the last real error of the session itself, or by its final message. An error vibe names counts before one a later command prints. With neither, the cause is given as unknown.
+- Changed test expectations with no current source never stop a merge. An uncited or stale expectation, or a check that could not run, is one warning that lists each location, and the merge goes on. The person sees it in Claude Code and in Codex. A Bitbucket merge returns it in its result. The refusals for another author's pull request, missing visual QA and an unclear repository stay, and opening a pull request still checks the sources.
+
+#### Fixed
+
+- A cloud Desktop mutation proof that is split over two calls works when the request also has setup lanes. Both calls used to end with "invalid Desktop mutation phase". The setup lanes now run once, in the first call, and the second call runs only the mutation lane. The published result holds every lane once. A setup lane that fails is published with its exit code, and the mutation lane is recorded as not run with that reason.
+- The second call of a split proof can publish when the cloud session runs as root. The first call opens the private results folder to the proof's own user, and the reporter then refused the folder.
+- The cause of a failed cloud run no longer quotes vibe's own instructions. A sentence of the prompt that names an error, or a command that repeats one, was reported as the error.
+- Cloud coding works in a session with no tracker connected. The dispatch accepts the work item the session recorded, in any form the session accepts, such as `ENG-123`, `#42` or a link. The evidence, brief, receipt, follow-up, import, abandon and pull request check use that same reference, and `fleet.sh cloud session turn` reads it from the brief. The session still names no live tracker ticket. With a tracker connected nothing changes.
+- A cloud Desktop mutation proof installs its isolated dependencies the way other cloud installs do. Root fetches the pinned pnpm first, and the install and both test runs get the host's proxy and certificate settings, without proxy credentials and with a readable copy of a certificate only root can read. The restricted user had neither, and two real runs spent about 2,225 seconds in that step.
+- The isolated install stops after 10 minutes. A failed or stopped install publishes its exit code or the limit it reached, with its last output, and its whole output is kept in the lane's stream. The output used to be lost.
+- A cloud Desktop mutation proof reads its isolated checkout as the user that owns it, in both calls, so Git has no other owner to refuse. The host's own Git variables no longer reach these reads. A real run stopped there with "detected dubious ownership". The earlier trust setting is lost on Node 26.11 to 26.13, and when a host setting resets the trusted folders; which of the two that run had was not recorded. If Git still refuses, the result names the Git and Node versions and the host's Git variables, without their values.
+- The mutant and the original of the target file are written by the checkout's owner too, so the file keeps its owner.
+- A cloud Desktop proof imports whatever file mask its host uses. A stricter mask dropped executable bits in the isolated checkout, and the import then refused the finished proof as tampered.
+- A cloud receipt for a link or `#42` has a safe file name that no other reference shares. A plain key keeps its file name.
+
 ### vibe v1.1.243
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.243 has the same number of instruction words as v1.1.242. The count excludes the generated edition.
