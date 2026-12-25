@@ -732,24 +732,20 @@ export const marker: Missing | undefined = undefined;
     }
   });
 
-  it("ISS-16226 AC-110 AC-111 cloud preparation runs the app's own Desktop client script, and a refusal names a missing file", () => {
+  it("ISS-16226 AC-110 cloud preparation runs the app's own Desktop client script and reproduces the capture", () => {
     const value = setup();
     const generated = desktopPrismaInputFixture(value);
     const { producer, witness, captured } = leadInputs(value);
     expect(captured.files.map(file => file.path)).toContain(generated.fingerprint);
     const recipe = { commands: bindCheckBudgets([{ argv: ["pnpm", "vibe"] }]), e2eLimitations: [] };
     const request = { ...recipe, mainSha: value.baseCommit, witness: { ...witness, recipeSha256: recipeIdentity(recipe) },
-      recipeReserves: {}, pristineProducers: [producer.id], expectedInputs: expectedInputs(captured, { paths: true }) };
+      recipeReserves: {}, pristineProducers: [producer.id], expectedInputs: expectedInputs(captured) };
     // A cloud checkout starts without generated outputs.
     rmSync(join(value.worktree, producer.roots[0]!), { recursive: true });
     vi.stubEnv("PATH", `${value.bin}:${process.env.PATH}`);
     try { prepareExactTreeCloudInputs(request, value.worktree); } finally { vi.unstubAllEnvs(); }
     const run = vi.fn(() => ({ exitCode: 0, logText: "checked" }));
-    const report = () => exactTreeReport(request, { dir: value.worktree, verify: () => {}, run });
-    expect(report().validation.inputSha256).toBe(witness.inputSha256);
-    expect(run).toHaveBeenCalledTimes(1);
-    rmSync(join(value.worktree, generated.fingerprint));
-    expect(report).toThrow(`Changed producer ${producer.id} (${producer.roots[0]}): missing ${generated.fingerprint}.`);
+    expect(exactTreeReport(request, { dir: value.worktree, verify: () => {}, run }).validation.inputSha256).toBe(witness.inputSha256);
     expect(run).toHaveBeenCalledTimes(1);
   });
 

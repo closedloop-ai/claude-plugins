@@ -58,7 +58,8 @@ export function exactTreeRequest(gitDir: string, witness: unknown, { cloud = fal
   verifyRecipeWitness(receipt.recipe, checked, receipt.transactionId);
   return { mainSha: receipt.mainSha, witness: checked, commands: receipt.recipe.commands,
     e2eLimitations: receipt.recipe.e2eLimitations,
-    ...(receipt.inputs ? { expectedInputs: expectedInputs(receipt.inputs, { paths: true }) } : {}),
+    // A cloud brief quotes its request twice, so it carries the producer digests without the file names.
+    ...(receipt.inputs ? { expectedInputs: expectedInputs(receipt.inputs, { paths: !cloud }) } : {}),
     ...(cloud ? { recipeReserves: { recovery: receipt.recipe.recovery, comparison: receipt.recipe.comparison },
       pristineProducers: receipt.inputs?.producers.map(row => row.id) ?? [] } : {}) };
 }
@@ -142,12 +143,6 @@ function assertRecipeDigest(request: ExactTreeRequest) {
 /** The request as the one shell-safe argument `main-sync --request-base64` takes. */
 export function requestArgument(request: ExactTreeRequest) {
   return Buffer.from(JSON.stringify(request), "utf8").toString("base64");
-}
-
-/** The same request for `main-sync-cloud-inputs`. That step compares nothing, so a brief quotes the captured file names once. */
-export function preparationArgument(argument: string) {
-  const { expectedInputs: _unused, ...request } = requestSchema.parse(JSON.parse(Buffer.from(argument, "base64").toString("utf8")));
-  return requestArgument(request);
 }
 
 /** Extract only the portable binding fields the shipped checker needs to resolve repository recipes. */

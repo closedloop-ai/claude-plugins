@@ -19165,7 +19165,8 @@ function exactTreeRequest(gitDir, witness, { cloud = false } = {}) {
     witness: checked,
     commands: receipt.recipe.commands,
     e2eLimitations: receipt.recipe.e2eLimitations,
-    ...receipt.inputs ? { expectedInputs: expectedInputs(receipt.inputs, { paths: true }) } : {},
+    // A cloud brief quotes its request twice, so it carries the producer digests without the file names.
+    ...receipt.inputs ? { expectedInputs: expectedInputs(receipt.inputs, { paths: !cloud }) } : {},
     ...cloud ? {
       recipeReserves: { recovery: receipt.recipe.recovery, comparison: receipt.recipe.comparison },
       pristineProducers: receipt.inputs?.producers.map((row) => row.id) ?? []
@@ -19247,10 +19248,6 @@ function assertRecipeDigest(request) {
 }
 function requestArgument(request) {
   return Buffer.from(JSON.stringify(request), "utf8").toString("base64");
-}
-function preparationArgument(argument) {
-  const { expectedInputs: _unused, ...request } = requestSchema2.parse(JSON.parse(Buffer.from(argument, "base64").toString("utf8")));
-  return requestArgument(request);
 }
 function exactTreeLeadProvider(raw) {
   return requestSchema2.parse(raw).leadProvider ?? null;
@@ -20350,7 +20347,6 @@ export {
   mainSyncFailure,
   pathFilteredPullRequestWorkflows,
   portableLeadProvider,
-  preparationArgument,
   prepareExactTreeCloudInputs,
   prepareMainSync,
   prepareMainSyncInputs,

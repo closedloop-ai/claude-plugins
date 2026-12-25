@@ -19,8 +19,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.245 has the
 - A test title, mutation text or command that only looks like a secret no longer blocks an import. The import puts back the wording its own case list holds, and the record's checksum has to match.
 - A record that had a real secret removed is refused for that reason. It was reported as tampered.
 - The record of a pre-PR batch gets the same treatment. A case title such as `keeps the auth token: shelf` used to break the record.
-- When a cloud main sync refuses captured inputs, the result names the files that are missing, extra or changed: up to five of each, then a count. It named only the folder and two file counts. The request carries the captured file names once, in the command that compares them. A list too large for one command is still left out.
-- That refusal is saved whole. It was cut at 400 characters, before the part that says what differs.
+- When a cloud main sync refuses captured inputs, the saved report keeps the whole message. It was cut at 400 characters, before the part that says which folder differs. The message still names the folder and the file counts, not the files.
 
 ### vibe-closedloop-provider v1.0.44
 
