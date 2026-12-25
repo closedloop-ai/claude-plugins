@@ -17,7 +17,8 @@ import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { exactOperatorRuling } from "../../handoff/scripts/rulings-check.mjs";
-import { workItem } from "../../vibe/scripts/tracker-key.mjs";
+import { LINK_REFERENCE } from "../../../lib/vibe/scripts/recorded-ticket.mjs";
+import { trackerBound, workItem } from "../../vibe/scripts/tracker-key.mjs";
 
 const { verifyCloudImportPlacement } = await vibeCore("lib/vibe/scripts/cloud-import.mjs");
 const { decideCloudPlacement } = await vibeCore("lib/fleet-orchestrator/scripts/cloud-placement.mjs");
@@ -35,9 +36,12 @@ export function readPlacementEvidence(file) {
   return parsed?.placement && typeof parsed.placement === "object" ? parsed.placement : parsed;
 }
 
+/** A work item a placement can name: the board's form, or with no tracker connected a link. */
+const placeable = ticket => workItem().test(ticket) || (!trackerBound() && LINK_REFERENCE.test(ticket));
+
 /** Records the check's decision for `ticket` from `evidence`, or the operator's `keepLocal` reason against a cloud decision. */
 export function recordPlacement(placements, ticket, { evidence, keepLocal, rulingSource, rulings, imported, directory }, at) {
-  if (!workItem().test(ticket ?? "")) throw new Error("placement needs a work item: a tracker slug or a GitHub issue number.");
+  if (!placeable(ticket ?? "")) throw new Error("placement needs a work item: a tracker slug or a GitHub issue number.");
   if (evidence === undefined && keepLocal === undefined && !imported) {
     throw new Error("placement needs --evidence <file> (the check runs on it) or --keep-local <the operator's reason>.");
   }
@@ -82,7 +86,7 @@ export function recordLaunchPlacements(placements, tickets, brief, at) {
   const input = fleetBriefField(brief, "Placement");
   for (const ticket of tickets) {
     let known;
-    try { known = workItem().test(ticket); }
+    try { known = placeable(ticket); }
     catch { known = /^(?:#\d+|[A-Z][A-Z0-9_]*-\d+)$/.test(ticket); }
     if (!known) continue;
     const previous = placements[ticket];
@@ -135,7 +139,7 @@ export function writerPlacementProblem(placements, writer, tickets, { rulings, w
   if (tickets.length === 0) {
     return `writer ${writer} names no ticket: pass --tickets <slug,slug> (or record its unit with --writer ${writer}) so its placement is checked.`;
   }
-  const bad = tickets.filter((ticket) => !workItem().test(ticket));
+  const bad = tickets.filter((ticket) => !placeable(ticket));
   if (bad.length > 0) return `--tickets takes work items (the tracker's ticket slugs, or #numbers with no tracker), got ${bad.join(", ")}.`;
   const problems = tickets.flatMap((ticket) => {
     const decision = placements[ticket];

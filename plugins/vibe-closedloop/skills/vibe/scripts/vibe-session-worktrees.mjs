@@ -22,6 +22,7 @@ import { pathCitationAuthority } from "../../handoff/scripts/path-citations.mjs"
 
 const { assertOwnedSessionLocation, git, readSessionRecord, sessionLiveTicket, sessionRecordPath, writeSessionRecord } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { bindForRepository, installedProviders, ProviderState, providerDataOr, providerProbeProblem, sessionBinding, UNPROBED_REFUSAL, isProviderBroken } = await vibeCore("lib/vibe/scripts/provider.mjs");
+const { recordedTicketOk } = await vibeCore("lib/vibe/scripts/recorded-ticket.mjs");
 const { checkoutBitbucket } = await vibeCore("lib/vibe/scripts/code-host.mjs");
 const { githubRepository } = await vibeCore("lib/vibe/scripts/github-remote.mjs");
 const { registerWorktreeRetirement, sweepOwnedCleanups } = await vibeCore("lib/vibe/scripts/owned-cleanup.mjs");
@@ -32,8 +33,6 @@ const WORKTREE_DIR = ".claude/worktrees";
 const WORKTREE_NAME_PREFIX = "vibe-";
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const TRACKER_OPERATOR_REQUIRED = "--operator-id and --operator-email are required: the person running the session, from the bound tracker's user lookup.";
-// A bug reference with no tracker bound: a URL, `#123`, or another token without spaces.
-const GENERIC_REFERENCE = /^[A-Za-z0-9#][A-Za-z0-9#._:/?=&%+-]{0,299}$/;
 // Vercel's per-branch preview aliases are `<project>-git-vibe-<slug>`, and a
 // DNS label longer than 63 characters gets truncated and hashed, which would
 // make the session's URLs unpredictable.
@@ -923,12 +922,6 @@ function requireTrackerSlug(worktree, value, option, capability, key) {
   if (!pattern.test(value)) {
     throw new Error(`--${option} must be a slug of the form ${pattern.source}.`);
   }
-}
-
-/** A recorded ticket reference: the bound tracker's slug form, else any reference without spaces. */
-export function recordedTicketOk(worktree, ticket) {
-  const pattern = trackerPattern(worktree, "tickets", "slugPattern");
-  return typeof ticket === "string" && (pattern ? pattern.test(ticket) : GENERIC_REFERENCE.test(ticket));
 }
 
 /**

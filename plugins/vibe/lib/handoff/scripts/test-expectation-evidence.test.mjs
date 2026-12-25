@@ -6,13 +6,21 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import test from "node:test";
 import { bindProviderInProcess } from "../../../skills/vibe/scripts/test-fixtures.mjs";
-import { mergeProblem } from "../../../hooks/merge-guard.mjs";
+import { bitbucketMergeProblem, mergeProblem } from "../../../hooks/merge-guard.mjs";
 import { recordWriterApprovalClaims } from "../../../hooks/questions-desk-stop.mjs";
 import { pushExpectationAdvice } from "../../../hooks/pre-tool-use.mjs";
 import { ProviderBroken } from "../../vibe/scripts/provider.mjs";
-import { advisePushExpectations, approvalClaimWarnings, expectationRulings, mergeExpectationProblem, pushExpectationEvidence, pushPullRequest, pushReviewEvidence, recordedExpectationLines, testExpectationEvidence } from "./test-expectation-evidence.mjs";
+import { advisePushExpectations, approvalClaimWarnings, expectationRulings, mergeExpectationProblem, mergeExpectationWarning, pushExpectationEvidence, pushPullRequest, pushReviewEvidence, recordedExpectationLines, testExpectationEvidence } from "./test-expectation-evidence.mjs";
 
 const file = "restore.integration.test.ts";
+
+/** The warnings a merge prints; the citation check never refuses one. */
+function mergeWarnings(command, gh, options) {
+  const warnings = [];
+  assert.equal(mergeProblem(command, gh, { ...options, warn: line => warnings.push(line) }), null);
+  return warnings;
+}
+
 test("handoff formats recorded criterion and ruling sources only for the exact changed expectations", () => {
   const criterionFile = "src/visibility.test.ts", rulingFile = "src/order.test.ts";
   const lines = recordedExpectationLines([
@@ -115,7 +123,7 @@ test("a verbatim file move is silent, but a widened matcher and disabling a test
   assert.ok(found.some(row => row.path === moved && row.line === 8 && row.kind === "disabled-test"));
 });
 
-test("the existing merge guard blocks merge and auto-arm with an unsourced expectation, and accepts a path-specific authority", t => {
+test("the merge guard lets a merge and an auto-arm with an unsourced expectation go on with one warning (ISS-16226 AC-98)", t => {
   const { dir, git, put, commit, base } = fixture(t);
   put(file, after.join("\n") + "\n");
   const head = commit("Implement the changed readiness");
@@ -124,11 +132,41 @@ test("the existing merge guard blocks merge and auto-arm with an unsourced expec
     if (args[0] === "api") return "owner";
     return JSON.stringify({ author: { login: "owner" }, number: 7, headRefName: "vibe/fixture", baseRefOid: base, headRefOid: head, body });
   };
-  assert.match(mergeProblem("gh pr merge 7 --squash", gh, { cwd: dir }), /unsourced test-expectation changes at restore.integration.test.ts:1/);
-  assert.match(mergeProblem("gh pr merge 7 --auto", gh, { cwd: dir }), /unsourced test-expectation changes/);
-  assert.equal(mergeProblem("gh pr merge 7 --disable-auto", gh, { cwd: dir }), null);
+  const uncited = [`Merge warning: test expectations changed with no current source at ${[1, 5, 7].map(line => `${file}:${line}`).join(", ")}. The merge goes on.`];
+  const merge = command => mergeWarnings(command, gh, { cwd: dir });
+  assert.deepEqual(merge("gh pr merge 7 --squash"), uncited);
+  assert.deepEqual(merge("gh pr merge 7 --auto"), uncited);
+  assert.deepEqual(merge("gh pr merge 7 --disable-auto"), []);
   body = [1, 5, 7].map(line => "Test expectation source: " + file + ":" + line + " — ISS-55 AC-2").join("\n");
-  assert.match(mergeProblem("gh pr merge 7 --auto", gh, { cwd: dir }), /unsourced test-expectation changes/);
+  assert.deepEqual(merge("gh pr merge 7 --auto"), uncited, "the pull request body is not a source");
+  git("commit", "--allow-empty", "-m", "Cite the authority\n\n" + body);
+  const cited = git("rev-parse", "HEAD");
+  assert.equal(mergeExpectationWarning(dir, { number: 7, baseRefOid: base, headRefOid: cited }), null);
+  put(file, after.join("\n").replace("port).toBe(port)", "port).toBe(secondPort)") + "\n");
+  const changed = commit("Change a cited assertion again");
+  assert.equal(mergeExpectationWarning(dir, { number: 7, baseRefOid: base, headRefOid: changed }),
+    `Merge warning: test expectations changed with no current source at ${file}:1. The merge goes on.`, "a citation that a later change made stale is the same warning");
+});
+
+test("ISS-16226 AC-98 a Bitbucket merge goes on with the same warning and refuses only for its other checks", t => {
+  const { dir, git, put, commit, base } = fixture(t);
+  git("remote", "add", "origin", "https://bitbucket.org/example/product.git");
+  put(file, after.join("\n") + "\n");
+  const head = commit("Implement the changed readiness");
+  const merge = login => {
+    const warnings = [];
+    const problem = bitbucketMergeProblem({ repository: "example/product", identity: () => "owner", changedFiles: () => [file],
+      pullRequest: () => ({ number: 7, state: "OPEN", author: { login }, headRefName: "vibe/fixture", baseRefOid: base, headRefOid: head }) },
+    { worktree: dir, number: 7, expectedHead: head, environment: {}, warn: line => warnings.push(line) });
+    return { problem, warnings };
+  };
+  const { problem, warnings } = merge("owner");
+  assert.equal(problem, null);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /^Merge warning: test expectations changed with no current source at restore\.integration\.test\.ts:1, .*The merge goes on\.$/);
+  const refused = merge("teammate");
+  assert.match(refused.problem, /belongs to teammate/);
+  assert.deepEqual(refused.warnings, []);
 });
 
 test("literal strings, multiline tolerances, and a non-ASCII test path retain exact locations", t => {
@@ -317,6 +355,27 @@ test("merge expectation failures distinguish missing commits from provider repai
   }), /without connection states.*plugin-version\.mjs check --connection/);
 });
 
+test("ISS-16226 AC-98 a merge expectation check that cannot run is one warning and never throws", t => {
+  const { dir, git, put, commit, base } = fixture(t);
+  put(file, 'expect(result).toBe("ready");\n');
+  const view = { number: 7, baseRefOid: base, headRefOid: commit("Change the assertion") };
+  const broken = () => { throw new ProviderBroken("the plugin version check ran without connection states", "example"); };
+  const cases = [
+    mergeExpectationWarning(dir, { ...view, baseRefOid: "0".repeat(40) }),
+    mergeExpectationWarning(dir, { ...view, headRefOid: undefined }),
+    mergeExpectationWarning(null, view, () => { throw new Error("the writer's computer did not answer"); }),
+    mergeExpectationWarning(dir, view, () => ({ rulings: [], remoteGit: (...args) => args[0] === "log" ? broken() : git(...args) })),
+    mergeExpectationWarning(dir, view, broken),
+  ];
+  for (const warning of cases) {
+    assert.match(warning, /^Merge warning: test expectations could not be checked \([^\n]+\)\. The merge goes on\.$/);
+    assert.doesNotMatch(warning, /override|re-cite|\?/i);
+  }
+  assert.match(cases[2], /did not answer/);
+  assert.match(cases[4], /without connection states/);
+  assert.equal(mergeExpectationWarning(dir, {}), null, "a merge that names no pull request has nothing to compare");
+});
+
 test("ruling citations can use the date heading of a recorded human decision", () => {
   const rulings = expectationRulings(null, () => ["## 2026-12-16\n\n- Ruling (operator): retain the gate until verified"]);
   assert.deepEqual(rulings.map(row => row.date), ["2026-12-16"]);
@@ -324,7 +383,7 @@ test("ruling citations can use the date heading of a recorded human decision", (
   assert.equal(approvalClaimWarnings("The operator explicitly approved the gate change.", rulings).length, 1);
 });
 
-test("the merge guard accepts extracted fixture reads and still requires a source for a changed expected value", t => {
+test("the merge guard accepts extracted fixture reads and still warns about a changed expected value with no source (ISS-16226 AC-98)", t => {
   const { dir, put, commit } = fixture(t);
   const spec = "orchard.test.mjs";
   const imports = 'import test from "node:test";\nimport assert from "node:assert/strict";\n\n';
@@ -364,27 +423,28 @@ test("replays a second fixture", () => {
     .replace("const packets =", "const packetReads =").replace("expect(packets)", "expect(packetReads)");
   put(spec, updated);
   let head = commit("Extract orchard fixture");
-  const merge = body => mergeProblem("gh pr merge 7 --squash", args => args[0] === "api" ? "orchard-owner"
+  const merge = body => mergeWarnings("gh pr merge 7 --squash", args => args[0] === "api" ? "orchard-owner"
     : JSON.stringify({ author: { login: "orchard-owner" }, number: 7, headRefName: "vibe/fixture",
       baseRefOid: base, headRefOid: head, body }), { cwd: dir });
-  assert.equal(merge(""), null);
+  assert.deepEqual(merge(""), []);
 
   put(spec, updated.replace("'cedar'", "'birch'"));
   head = commit("Alter a reviewed expectation");
   const changedLine = updated.split("\n").findIndex(line => line.includes("'cedar'")) + 1;
-  const refusal = merge(`Test expectation source: ${spec}:${changedLine}: product requirements PRD-9`);
-  assert.ok(refusal.includes(`unsourced test-expectation changes at ${spec}:${changedLine}.`));
-  assert.match(refusal, /branch commit messages.*session's ticket criteria.*program rulings.*does not read the PR body/);
+  assert.deepEqual(merge(`Test expectation source: ${spec}:${changedLine}: product requirements PRD-9`),
+    [`Merge warning: test expectations changed with no current source at ${spec}:${changedLine}. The merge goes on.`]);
+  assert.match(mergeExpectationProblem(dir, { number: 7, baseRefOid: base, headRefOid: head }),
+    /branch commit messages.*session's ticket criteria.*program rulings.*does not read the PR body/);
   put(spec, updated.replace("packetReads = readPackets()", 'packetReads = readPackets("willow")'));
   head = commit("Change the orchard packet producer");
-  assert.match(merge(""), /unsourced test-expectation changes at orchard\.test\.mjs:/);
+  assert.match(merge("").join(), /changed with no current source at orchard\.test\.mjs:/);
 
   put(spec, updated.replace('    .toEqual(["fern"]);', '    .not\n    .toEqual(["fern"]);'));
   head = commit("Change the orchard packet matcher");
-  assert.match(merge(""), /unsourced test-expectation changes at orchard\.test\.mjs:/);
+  assert.match(merge("").join(), /changed with no current source at orchard\.test\.mjs:/);
 });
 
-test("a sourced expectation passes an outside-Git merge using the registered remote checkout", t => {
+test("an outside-Git merge reads the registered remote checkout for its expectation warning (ISS-16226 AC-98)", t => {
   const { dir, git, put, commit, base } = fixture(t);
   git("remote", "add", "origin", "https://github.com/org/example");
   put(file, after.join("\n") + "\n");
@@ -397,7 +457,7 @@ test("a sourced expectation passes an outside-Git merge using the registered rem
   writeFileSync(path.join(program, "board.json"), JSON.stringify({ writers: {
     fixture: { repo: "org/example", branch: "vibe/fixture", where: "remote", worktree: dir },
   } }));
-  const merge = body => mergeProblem("gh pr merge --repo org/example 7 --auto", args => {
+  const merge = body => mergeWarnings("gh pr merge --repo org/example 7 --auto", args => {
     if (args[0] === "api") return "owner";
     if (args.includes("files,changedFiles,headRefOid,body")) {
       return JSON.stringify({ files: [{ path: file }], changedFiles: 1, headRefOid: head, body });
@@ -409,18 +469,18 @@ test("a sourced expectation passes an outside-Git merge using the registered rem
     assert.equal(cmd, "git");
     return git(...args.slice(2));
   } });
-  assert.match(merge(""), /unsourced test-expectation changes at/);
+  assert.match(merge("").join(), /changed with no current source at/);
   const body = [1, 5, 7].map(line => "Test expectation source: " + file + ":" + line + " — product requirements PRD-9").join("\n");
-  assert.match(merge(body), /unsourced test-expectation changes/);
+  assert.match(merge(body).join(), /changed with no current source at/);
   const ruling = [1, 5, 7].map(line =>
     `Test expectation source: ${file}:${line} — Ruling 2026-12-16 "retain the gate"`).join("\n");
-  assert.match(merge(ruling), /unsourced test-expectation changes/);
+  assert.match(merge(ruling).join(), /changed with no current source at/);
   git("commit", "--amend", "-m", "Change the reviewed expectations", "-m", body);
   head = git("rev-parse", "HEAD");
-  assert.equal(merge("## Summary\nUpdate the readiness behavior.\n"), null, "criterion 2: merge uses the recorded provenance");
+  assert.deepEqual(merge("## Summary\nUpdate the readiness behavior.\n"), [], "criterion 2: merge uses the recorded provenance");
   git("commit", "--allow-empty", "-m", "Apply review fixes");
   head = git("rev-parse", "HEAD");
-  assert.equal(merge("## Summary\n"), null, "a later commit keeps the provenance an earlier branch commit recorded");
+  assert.deepEqual(merge("## Summary\n"), [], "a later commit keeps the provenance an earlier branch commit recorded");
 });
 
 test("a bound provider supplies its unqualified requirements-document key", t => {

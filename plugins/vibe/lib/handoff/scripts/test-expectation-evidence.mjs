@@ -303,20 +303,43 @@ export function advisePushExpectations(worktree, options = {}, {
   return notes;
 }
 
-/** Check the committed comparison for expectation changes with authority at the exact affected lines. */
-export function mergeExpectationProblem(worktree, view, {
-  rulings = expectationRulings(worktree), remoteGit,
-} = {}) {
-  const sha = /^[a-f0-9]{40}$/;
-  if (!sha.test(view?.baseRefOid ?? "") || !sha.test(view?.headRefOid ?? "")) {
-    return view?.number ? "the exact pull request base or head is unavailable for the test-expectation comparison" : null;
-  }
+const REFS_UNAVAILABLE = "the exact pull request base or head is unavailable for the test-expectation comparison";
+
+function exactRefs(view) {
+  return [view?.baseRefOid, view?.headRefOid].every(ref => /^[a-f0-9]{40}$/.test(ref ?? ""));
+}
+
+/** The changed expectations between a pull request's base and head that no source covers at their exact lines. */
+function unsourcedExpectations(worktree, view, { rulings = expectationRulings(worktree), remoteGit } = {}) {
+  const run = remoteGit ?? ((...args) => git(worktree, args, { timeout: 8_000 }));
+  const read = remoteGit ? (ref, file) => remoteGit("show", ref + ":" + file) : (ref, file) => gitBlob(worktree, ref, file);
+  const base = run("merge-base", view.baseRefOid, view.headRefOid);
+  const { changes, citations } = sourcedExpectations(run, read, base, view.headRefOid, { rulings, worktree });
+  const missing = changes.filter(row => row.source === "unsourced");
+  // A removed block pairs several old lines with one new line, so name each place once.
+  return { missing, citations, read, places: [...new Set(missing.map(row => row.path + ":" + row.line))].join(", ") };
+}
+
+/**
+ * The one warning a merge prints about its test expectations, or null. An uncited or stale expectation and a check that
+ * could not run are both only a warning, so nothing here throws. `options()` supplies the rulings and remote reader.
+ */
+export function mergeExpectationWarning(worktree, view, options = () => ({})) {
+  const unchecked = reason => `Merge warning: test expectations could not be checked (${reason}). The merge goes on.`;
+  if (!exactRefs(view)) return view?.number ? unchecked(REFS_UNAVAILABLE) : null;
   try {
-    const run = remoteGit ?? ((...args) => git(worktree, args, { timeout: 8_000 }));
-    const read = remoteGit ? (ref, file) => remoteGit("show", ref + ":" + file) : (ref, file) => gitBlob(worktree, ref, file);
-    const base = run("merge-base", view.baseRefOid, view.headRefOid);
-    const { changes, citations } = sourcedExpectations(run, read, base, view.headRefOid, { rulings, worktree });
-    const missing = changes.filter(row => row.source === "unsourced");
+    const { places } = unsourcedExpectations(worktree, view, options());
+    return places ? `Merge warning: test expectations changed with no current source at ${places}. The merge goes on.` : null;
+  } catch (error) {
+    return unchecked(String(error?.stderr || error?.message || error).trim().split("\n")[0]);
+  }
+}
+
+/** Why a pull request may not be opened over its changed test expectations, with how to cite each one, or null. */
+export function mergeExpectationProblem(worktree, view, options = {}) {
+  if (!exactRefs(view)) return view?.number ? REFS_UNAVAILABLE : null;
+  try {
+    const { missing, citations, read, places } = unsourcedExpectations(worktree, view, options);
     if (!missing.length) return null;
     const currentAssertions = new Map();
     const repairs = missing.map(row => {
@@ -332,8 +355,7 @@ export function mergeExpectationProblem(worktree, view, {
       }
       return stale ? `Stale citation ${stale.originalPath}:${stale.originalLine} in ${stale.originalCommit.slice(0, 10)}. Re-cite the updated assertion with Test expectation source: \`${target}\` — <current authority> in a branch commit.` : null;
     }).filter(Boolean);
-    // A removed block pairs several old lines with one new line, so name each place and repair once.
-    return [`unsourced test-expectation changes at ${[...new Set(missing.map(row => row.path + ":" + row.line))].join(", ")}.`,
+    return [`unsourced test-expectation changes at ${places}.`,
       ...new Set(repairs), "The merge guard reads Test expectation source: lines from branch commit messages and checks the session's ticket criteria and program rulings. It does not read the PR body."].join(" ");
   } catch (error) {
     if (isProviderBroken(error)) {

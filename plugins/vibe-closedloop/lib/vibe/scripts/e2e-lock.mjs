@@ -64,7 +64,7 @@ import { readProcessIdentity } from "../../../shared/process-identity.mjs";
 import { testedSource, sameSource, withStableSource } from "./tested-head.mjs";
 
 import { buildsComposeImages, certifiesComposeImages, explicitComposeProject, isContainerizedBuild, isContainerizedStack, measureDockerDisk, requireDockerDisk } from './docker-disk-admission.mjs';
-import { installOwnedBuildShim, ownedBuildArguments, ownedBuildEnvironment, prepareRunOwnedBuild, recordBuiltTags } from './owned-builder.mjs';
+import { installOwnedBuildShim, ownedBuildEnvironment, prepareRunOwnedBuild, recordBuiltTags } from './owned-builder.mjs';
 import { recordCreatedWorktree } from './created-worktrees.mjs';
 import { boardRepos, branchPrs, cleanupRequests, discoverWorktreeRetirements, primaryVerdicts, verdictReaders } from './worktree-sweep.mjs';
 import { hasPendingOwnedCleanups, lastKeptReason, pendingOwnedCleanups, registerFleetWriterRetirements,
@@ -489,7 +489,6 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
         return { exitCode: 1, executed: false };
       }
       let childEnv = { ...process.env, COMPOSE_PROJECT_NAME: composeProject };
-      let childArgs = args;
       if (containerizedBuild) {
         prepareRunOwnedBuild(cleanupRecord, { home: managedHome });
         const docker = process.env.VIBE_E2E_DOCKER || "docker";
@@ -497,10 +496,9 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
           : execFileSync("which", [docker], { encoding: "utf8", timeout: 10_000 }).trim();
         installOwnedBuildShim(cleanupRecord, dockerBinary);
         childEnv = ownedBuildEnvironment(cleanupRecord, childEnv);
-        childArgs = ownedBuildArguments(command, args);
       }
       invalidateImages(images);
-      return { exitCode: await runCommand(command, childArgs, childEnv, commandRecord), executed: true };
+      return { exitCode: await runCommand(command, args, childEnv, commandRecord), executed: true };
     }, { head: tested });
     if (cleanupRecord) cleanupRecord.buildFinished = outcome.executed && outcome.exitCode === 0;
     if (containerizedBuild && outcome.executed) {

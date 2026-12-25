@@ -75,9 +75,10 @@ function run() {
   const expectedHead = required("head");
   if (!/^[a-f0-9]{40}$/.test(expectedHead)) throw new Error("--head must be the verified full commit SHA");
   const findings = values.findings ?? process.env.VISUAL_QA_FINDINGS;
-  const refusal = bitbucketMergeProblem(host, { worktree, number, expectedHead, findings });
+  let warning;
+  const refusal = bitbucketMergeProblem(host, { worktree, number, expectedHead, findings, warn: line => { warning = line; } });
   if (refusal) throw new Error(refusal);
-  return host.mergePullRequest(number, { expectedHead, strategy: values.strategy });
+  return { ...host.mergePullRequest(number, { expectedHead, strategy: values.strategy }), ...(warning ? { warning } : {}) };
 }
 
 try {

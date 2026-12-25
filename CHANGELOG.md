@@ -12,13 +12,15 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.244 has the
 
 - The cloud Desktop brief carries the same waiting rule as every other cloud lane: a command that passes 10 minutes and moves to the background is waited for until it exits and its result is printed. The brief grows by 424 characters. No other cloud brief changes.
 - A cloud run that ended without a result is explained by the last real error of the session itself, or by its final message. An error vibe names counts before one a later command prints. With neither, the cause is given as unknown.
+- Changed test expectations with no current source never stop a merge. An uncited or stale expectation, or a check that could not run, is one warning that lists each location, and the merge goes on. The person sees it in Claude Code and in Codex. A Bitbucket merge returns it in its result. The refusals for another author's pull request, missing visual QA and an unclear repository stay, and opening a pull request still checks the sources.
 
 #### Fixed
 
 - A cloud Desktop mutation proof that is split over two calls works when the request also has setup lanes. Both calls used to end with "invalid Desktop mutation phase". The setup lanes now run once, in the first call, and the second call runs only the mutation lane. The published result holds every lane once. A setup lane that fails is published with its exit code, and the mutation lane is recorded as not run with that reason.
 - The second call of a split proof can publish when the cloud session runs as root. The first call opens the private results folder to the proof's own user, and the reporter then refused the folder.
 - The cause of a failed cloud run no longer quotes vibe's own instructions. A sentence of the prompt that names an error, or a command that repeats one, was reported as the error.
-- A containerized e2e build started through a login shell, such as `zsh -lic` or `bash -lc`, uses vibe's own image builder. The shell's startup files used to put the machine's Docker ahead of vibe's wrapper, so the images were built in Docker's shared builder. The e2e slot also recognizes a containerized command when the shell's options are given separately, such as `bash --login -c`.
+- Cloud coding works in a session with no tracker connected. The dispatch accepts the work item the session recorded, in any form the session accepts, such as `ENG-123`, `#42` or a link. The evidence, brief, receipt, follow-up, import, abandon and pull request check use that same reference, and `fleet.sh cloud session turn` reads it from the brief. The session still names no live tracker ticket. With a tracker connected nothing changes.
+- A cloud receipt for a link or `#42` has a safe file name that no other reference shares. A plain key keeps its file name.
 
 ### vibe v1.1.243
 

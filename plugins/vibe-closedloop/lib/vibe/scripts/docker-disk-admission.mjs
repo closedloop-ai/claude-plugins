@@ -29,23 +29,10 @@ function output(binary, args, run) {
   return String(result.stdout ?? '').trim();
 }
 
-/** Where in `args` the script of a `sh -c` command is, whatever shell options come before it, or -1. */
-export function shellScriptIndex(command, args) {
-  if (!["sh", "bash", "zsh"].includes(path.basename(command ?? ""))) return -1;
-  let index = 0, runsScript = false;
-  while (/^[-+]./.test(args[index] ?? "")) {
-    const option = args[index++];
-    if (option === "--") break;
-    if (/^-[a-z]+$/i.test(option)) runsScript ||= option.includes("c");
-    if (/^[-+][a-z]*o$/i.test(option)) index++;
-  }
-  return runsScript && typeof args[index] === "string" ? index : -1;
-}
-
 /** Resolve the commands executed by a shell lane while retaining the original argv for direct callers. */
 function invocationSegments(command, args) {
-  const script = shellScriptIndex(command, args);
-  if (script >= 0) return commandSegments(args[script], { expandShellPayloads: true }).filter(entry=>!entry.unreachable);
+  const shell = ["sh", "bash", "zsh"].includes(path.basename(command ?? "")) && /^-[a-z]*c$/.test(args[0] ?? "") && typeof args[1] === "string";
+  if (shell) return commandSegments(args[1], { expandShellPayloads: true }).filter(entry=>!entry.unreachable);
   const raw = [command,...args];
   const {index,...prefix} = commandPrefix(raw);
   return [{words:raw.slice(index),scope:"root",substitutions:[],...prefix}];

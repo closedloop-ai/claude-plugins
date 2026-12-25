@@ -19,6 +19,9 @@
 // ...`. A user-visible PR was reported ready to merge with no visual QA on any
 // head.
 //
+// Changed test expectations with no source never stop a merge. They print one warning
+// that the person sees, and the merge goes on.
+//
 // Runs from pre-tool-use.mjs. MERGE_GUARD_GH overrides the gh binary.
 
 import { capturedJson } from "../lib/vibe/scripts/captured-json.mjs";
@@ -35,7 +38,7 @@ import { sessionDecisionTable } from "../lib/vibe/scripts/session-artifact-paths
 import { comparisonStoryReader, STORY_MODULE } from "../lib/vibe/scripts/validation-diff.mjs";
 import { bitbucketCiDefinition, pipelineEvidenceProblem } from "../lib/vibe/scripts/bitbucket-ci.mjs";
 import { gatePath } from "../lib/handoff/scripts/handoff-gate-check.mjs";
-import { expectationRulings, mergeExpectationProblem } from "../lib/handoff/scripts/test-expectation-evidence.mjs";
+import { expectationRulings, mergeExpectationWarning } from "../lib/handoff/scripts/test-expectation-evidence.mjs";
 import { fleetWriterRegistrations } from "../lib/vibe/scripts/capture-ledger.mjs";
 import { checkoutCodeHost } from "../lib/vibe/scripts/code-host.mjs";
 import { githubRepository } from "../lib/vibe/scripts/github-remote.mjs";
@@ -97,9 +100,9 @@ export function mergeCalls(command, { cwd = process.cwd(), environment = process
 /**
  * The deny reason for `command` run from `cwd`, or null. `gh(args, { cwd })` returns gh's stdout
  * for a lookup run in `cwd`; `environment` is the session's; `binding` is the session's provider binding,
- * whose UI paths decide whether the pull request needs visual QA.
+ * whose UI paths decide whether the pull request needs visual QA. `warn(line)` receives each merge's test expectation warning.
  */
-export function mergeProblem(command, gh, { cwd, environment = process.env, binding = null, readRemote = readWriterHost }) {
+export function mergeProblem(command, gh, { cwd, environment = process.env, binding = null, readRemote = readWriterHost, warn = () => {} }) {
   const calls = mergeCalls(command, { cwd, environment });
   if (calls.length === 0) return null;
   for (const call of calls) {
@@ -119,23 +122,14 @@ export function mergeProblem(command, gh, { cwd, environment = process.env, bind
     }
     // `--disable-auto` only turns auto-merge off, so it never needs visual QA findings; the author check still applies.
     if (call.disableAuto) continue;
-    const location = view.number ? headBranchCheckout(call, headRefName, environment) : {};
-    let testProblem;
-    if (location.remote) {
-      try {
-        const remoteGit = remoteMergeGit(location.remote, headRefName, view.headRefOid, readRemote);
-        const rulings = expectationRulings(null, () => [
-          readFileSync(path.join(location.remote.program, "rulings.md"), "utf8"),
-        ]);
-        testProblem = mergeExpectationProblem(null, view, { remoteGit, rulings });
-      } catch (error) {
-        if (isProviderBroken(error)) throw error;
-        testProblem = "the registered remote checkout could not verify the pull request head for the test-expectation comparison";
-      }
-    } else testProblem = mergeExpectationProblem(location.checkout ?? call.cwd, view);
-    if (testProblem) return "gh pr merge refused: " + testProblem;
     const visual = mergeVisualQaProblem(call, gh, binding, headRefName, environment, readRemote);
     if (visual) return visual;
+    const { checkout, remote } = view.number ? headBranchCheckout(call, headRefName, environment) : {};
+    const warning = remote ? mergeExpectationWarning(null, view, () => ({
+      remoteGit: remoteMergeGit(remote, headRefName, view.headRefOid, readRemote),
+      rulings: expectationRulings(null, () => [readFileSync(path.join(remote.program, "rulings.md"), "utf8")]),
+    })) : mergeExpectationWarning(checkout ?? call.cwd, view);
+    if (warning) warn(warning);
   }
   return null;
 }
@@ -376,8 +370,8 @@ function headBranchCheckout(call, branch, environment) {
   return { unresolved: localRegistrations > 0 || remote.size > 0 };
 }
 
-/** Check authorship, visual QA, and required exact-head Pipelines before a Bitbucket merge. */
-export function bitbucketMergeProblem(host, { worktree, number, expectedHead, findings, environment = process.env }) {
+/** Check authorship, visual QA, and required exact-head Pipelines before a Bitbucket merge. `warn(line)` receives its test expectation warning. */
+export function bitbucketMergeProblem(host, { worktree, number, expectedHead, findings, environment = process.env, warn = () => {} }) {
   const pr = host.pullRequest(number);
   if (pr.state !== "OPEN") return `Bitbucket PR #${number} is ${pr.state}`;
   if (!expectedHead || pr.headRefOid !== expectedHead) return "The Bitbucket pull request head changed or no expected head was supplied";
@@ -388,12 +382,14 @@ export function bitbucketMergeProblem(host, { worktree, number, expectedHead, fi
   }
   const call = { cwd: worktree, kind: "bitbucket", repo: host.repository, target: number, findings };
   const binding = recordedBinding({ worktree, conversation: harnessActor(environment)?.id ?? null });
-  return mergeExpectationProblem(worktree, pr)
-    ?? mergeVisualQaProblem(call, null, binding, pr.headRefName, environment, null, { host, pullRequest: pr })
+  const problem = mergeVisualQaProblem(call, null, binding, pr.headRefName, environment, null, { host, pullRequest: pr })
     ?? pipelineEvidenceProblem(host, bitbucketCiDefinition(worktree, expectedHead), expectedHead, pr.headRefName, number);
+  const warning = problem ? null : mergeExpectationWarning(worktree, pr);
+  if (warning) warn(warning);
+  return problem;
 }
 
-/** The PreToolUse result for a Bash call: a deny for `gh pr merge` on another author's pull request, or null. Throws when gh cannot answer. */
+/** The PreToolUse result for a Bash call: a deny for a merge mergeProblem refuses, its warnings, or null. Throws when gh cannot answer. */
 export function mergeGuard(event) {
   const command = event?.tool_input?.command;
   if (typeof command !== "string") return null;
@@ -406,8 +402,13 @@ export function mergeGuard(event) {
   const { GH_REPO: _sessionRepo, ...env } = process.env;
   const gh = (args, options) => execFileSync(process.env.MERGE_GUARD_GH || "gh", args, { cwd: options.cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 20_000 });
   try {
-    const problem = mergeProblem(command, gh, { cwd, binding: recordedBinding({ worktree: cwd, conversation: event?.session_id ?? null }) });
-    return problem ? deny(problem) : null;
+    const warnings = [];
+    const problem = mergeProblem(command, gh, { cwd, binding: recordedBinding({ worktree: cwd, conversation: event?.session_id ?? null }),
+      warn: line => warnings.push(line) });
+    if (problem) return deny(problem);
+    // Codex shows the person only a systemMessage; context alone reaches just the agent in both harnesses.
+    const text = warnings.join("\n");
+    return text ? { systemMessage: text, context: text } : null;
   } catch (error) {
     if (!isProviderBroken(error)) throw error;
     return { ...deny(`gh pr merge refused: ${error.message}`), repairRequired: true };

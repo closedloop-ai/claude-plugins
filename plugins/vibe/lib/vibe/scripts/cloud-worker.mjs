@@ -76,6 +76,7 @@ import { recordRun, runIdentity } from "../../fleet-orchestrator/scripts/run-led
 import { resolveWorkDir } from "../../codex-fleet-monitor/scripts/work-dir.mjs";
 import { decideCloudPlacement } from "../../fleet-orchestrator/scripts/cloud-placement.mjs";
 import { assertVibeCreatedWorktree, readSessionRecord, sessionLiveTicket } from "./session-record.mjs";
+import { recordedTicketPattern, trackerConnected, untrackedTicket } from "./recorded-ticket.mjs";
 import { policyAdvisory } from "./policy-advisory.mjs";
 import { sameSource, sourceIdentity } from "./tested-head.mjs";
 import { checkEnvironmentPin, checkOrganizationPin, currentClaudeIdentity, currentClaudeAccountIdentity, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
@@ -227,21 +228,23 @@ export function runCodex(args, { run = runCommand, cwd, timeout = COMMAND_MS } =
 /** Refuse an arbitrary checkout or a fabricated Vibe record before reading its operator. */
 export function requireVibeSession(worktree, ticket) {
   const record = assertVibeCreatedWorktree(worktree);
-  if (record.ticket !== ticket || sessionLiveTicket(record) !== ticket || typeof record.liveTicketCreatedBySession !== "boolean") throw new Error("Vibe session ticket and ownership provenance do not match the request");
+  if (record.ticket !== ticket || (sessionLiveTicket(record) ?? untrackedTicket(worktree, record)) !== ticket || typeof record.liveTicketCreatedBySession !== "boolean") throw new Error("Vibe session ticket and ownership provenance do not match the request");
   if (!record.operator?.name) throw new Error("Vibe operator name is required for cloud commit attribution");
   return record;
 }
 
 /**
  * What a dispatch takes from the session's provider: the tracker's issue key (`data.tickets.issueKey`; with no
- * tracker no ticket matches, so implementation dispatch needs one), the connectors a cloud routine may attach
+ * tracker, any reference a session can record), the connectors a cloud routine may attach
  * (`data.tickets.cloudConnectors`; none without a provider), and the graph tools whose research the request carries
  * (`data.graph.cloudEvidenceTools`; without a graph the research fields are optional).
  */
 export function cloudRules(binding) {
   const issueKey = providerDataOr(binding, "tickets", "issueKey", null);
+  const tracked = trackerConnected(binding);
   return {
-    ticket: issueKey ? new RegExp(`^(?:${issueKey})$`) : null,
+    tracked,
+    ticket: issueKey ? new RegExp(`^(?:${issueKey})$`) : tracked ? null : recordedTicketPattern(binding),
     connectors: new Set(providerDataOr(binding, "tickets", "cloudConnectors", [])),
     graphTools: providerDataOr(binding, "graph", "cloudEvidenceTools", null),
     graphLabel: connectionLabel(binding, "graph", "graph"),
@@ -264,7 +267,7 @@ function cloudWriterModel(request) {
 /** Validate all inputs the cloud sandbox cannot discover on its own. */
 export function validateRequest(request, rules = requestRules(request)) {
   if (!request || typeof request !== "object") throw new Error("structured cloud request is required");
-  if (!rules.ticket?.test(request.ticket ?? "")) throw new Error("a live tracker ticket is required");
+  if (!rules.ticket?.test(request.ticket ?? "")) throw new Error(rules.tracked === false ? "the work item this session recorded is required" : "a live tracker ticket is required");
   if (!["claude", "codex"].includes(request.provider)) throw new Error("provider must be claude or codex");
   const model = cloudWriterModel(request);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]+$/.test(model ?? "")) throw new Error("a pinned model is required");
