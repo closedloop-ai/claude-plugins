@@ -1,3 +1,8 @@
+# @vibe-test-reads plugins/vibe/skills/codex-fleet-monitor/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/codex-fleet-monitor/scripts/snapshot.sh
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/references/templates.md
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/scripts/board.mjs
 """Contracts for the vibe 1.0.84 release: mid-run scope changes are acknowledged and watched (ISS-13096)."""
 
 from __future__ import annotations

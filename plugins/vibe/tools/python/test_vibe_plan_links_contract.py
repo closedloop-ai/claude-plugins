@@ -1,3 +1,4 @@
+# @vibe-test-reads plugins/vibe/skills/vibe/scripts/vibe-sessions.mjs
 """Contract checks for the 2026-10-19 operator ruling on vibe session plans and links.
 
 The live ticket links back to the document the session started from (source

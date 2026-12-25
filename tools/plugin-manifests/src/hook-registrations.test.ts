@@ -1,3 +1,5 @@
+// @vibe-test-reads plugins/*/hooks/*.json
+// @vibe-test-reads plugins/*/.claude-plugin/plugin.json
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";

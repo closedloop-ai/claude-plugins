@@ -1,3 +1,6 @@
+# @vibe-test-reads plugins/vibe*/**/*.md
+# @vibe-test-reads plugins/vibe-closedloop-provider/build.json
+# @vibe-test-reads plugins/vibe-closedloop-provider/provider.json
 """Contract checks for how the handoff skill routes the person's answers (ISS-12135).
 
 A handoff answer that decides what the product does must reach the change worker,

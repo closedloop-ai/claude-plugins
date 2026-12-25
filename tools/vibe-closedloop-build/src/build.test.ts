@@ -1,3 +1,5 @@
+// @vibe-test-reads plugins/vibe/
+// @vibe-test-reads plugins/vibe-closedloop-provider/
 import { execFileSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

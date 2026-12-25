@@ -8,7 +8,7 @@
 // record (runtime "claude", fleet-orchestrator's claude-session.mjs) is read from its own logs by claude-turns.mjs
 // into the same line, before and without the daemon, so a host whose Codex is down still reports its Claude writers.
 import { capturedJson } from "../../vibe/scripts/captured-json.mjs";
-import { claudeThreadState, isClaudeState, readState, retiredThread } from './claude-turns.mjs';
+import { claudeThreadState, inboxEntries, isClaudeState, readState, retiredThread } from './claude-turns.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -362,7 +362,8 @@ export function claudeSessionLine(dir, spec) {
   if (!isClaudeState(state) || (id !== undefined && id !== state.threadId && !retiredThread(dir, name, id, state))) return null;
   try {
     const { thread, turn, progress, lastItem } = claudeThreadState(dir, name);
-    return summarize(name, thread, turn, progress, lastItem);
+    const waiting = inboxEntries(dir, name).length;
+    return `${summarize(name, thread, turn, progress, lastItem)}${waiting ? ` WAITING(${waiting})` : ''}`;
   } catch {
     return `${name} unreadable 0 READFAIL`;
   }

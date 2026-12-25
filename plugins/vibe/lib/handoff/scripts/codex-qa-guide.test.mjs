@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/**/*.md
 // The read-only QA guide on the managed launcher: its dispatch, brief, skills and running product number checks.
 import assert from "node:assert/strict";
 import test from "node:test";

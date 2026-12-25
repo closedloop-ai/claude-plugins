@@ -1,3 +1,11 @@
+# @vibe-test-reads plugins/vibe-core/hooks/dispatch.mjs
+# @vibe-test-reads plugins/vibe-core/hooks/hooks.json
+# @vibe-test-reads plugins/vibe/hooks/pre-tool-use.mjs
+# @vibe-test-reads plugins/vibe/hooks/runtime.mjs
+# @vibe-test-reads plugins/vibe/skills/codex-fleet-monitor/scripts/*.mjs
+# @vibe-test-reads plugins/vibe/skills/codex-fleet-monitor/scripts/*.sh
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/scripts/*.mjs
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/scripts/*.sh
 """Contract coverage for the vibe 1.0.78 release."""
 
 import re

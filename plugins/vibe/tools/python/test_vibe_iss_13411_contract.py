@@ -1,3 +1,5 @@
+# @vibe-test-reads plugins/vibe/skills/handoff/scripts/live-ticket-check.mjs
+# @vibe-test-reads plugins/vibe/skills/handoff/scripts/pr-facts.mjs
 """Contract checks for ISS-13411.
 
 The prose scan is a heuristic backstop, not a proof that every possible

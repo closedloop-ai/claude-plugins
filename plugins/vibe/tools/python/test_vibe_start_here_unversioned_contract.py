@@ -1,3 +1,4 @@
+# @vibe-test-reads plugins/vibe-closedloop-provider/provider.json
 """Contract checks for the unversioned Start Here root (design ruling, 2026-10-06).
 
 1. Story files under the `Start Here/` root are exempt from the v1.0 freeze

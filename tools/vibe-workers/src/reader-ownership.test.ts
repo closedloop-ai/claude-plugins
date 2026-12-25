@@ -1,3 +1,6 @@
+// @vibe-test-reads plugins/vibe/
+// @vibe-test-reads tools/vibe-workers/src/
+// @vibe-test-reads tools/vibe-closedloop-build/src/
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

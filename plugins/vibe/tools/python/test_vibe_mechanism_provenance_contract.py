@@ -1,3 +1,8 @@
+# @vibe-test-reads plugins/vibe-closedloop-provider/build.json
+# @vibe-test-reads plugins/vibe-closedloop-provider/provider.json
+# @vibe-test-reads plugins/vibe/skills/handoff/references/handoff-pr.md
+# @vibe-test-reads plugins/vibe/skills/handoff/references/handoff-ui.md
+# @vibe-test-reads plugins/vibe/skills/vibe/references/*.md
 """Contract checks for named mechanisms and decision provenance in vibe sessions.
 
 1. Only the outcome a ticket or PRD asks for binds the session. A mechanism it

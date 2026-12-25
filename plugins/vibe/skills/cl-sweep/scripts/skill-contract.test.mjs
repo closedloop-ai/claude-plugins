@@ -1,3 +1,5 @@
+// @vibe-test-reads plugins/vibe/skills/**/*.md
+// @vibe-test-reads plugins/vibe/skills/cl-execute/
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';

@@ -1,3 +1,6 @@
+// @vibe-test-reads plugins/vibe/
+// @vibe-test-reads plugins/vibe-closedloop-provider/
+// @vibe-test-reads plugins/vibe-core/
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

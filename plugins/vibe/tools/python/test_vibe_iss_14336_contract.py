@@ -1,3 +1,4 @@
+# @vibe-test-reads plugins/vibe-closedloop-provider/build.json
 """Prevention contract for the nine ISS-14336 handoff-review misses."""
 
 from pathlib import Path

@@ -1,3 +1,4 @@
+# @vibe-test-reads plugins/vibe*/**/*.md
 """Contract checks for role-neutral vibe text (ISS-13292, operator ruling, 2026-10-28).
 
 vibe is for executives, designers, product managers and engineers. Plain words stay the default for

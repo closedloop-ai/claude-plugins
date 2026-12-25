@@ -1,3 +1,6 @@
+# @vibe-test-reads plugins/vibe/agents/*.md
+# @vibe-test-reads plugins/vibe/skills/vibe/scripts/commit-worktree.mjs
+# @vibe-test-reads plugins/vibe/skills/vibe/scripts/local-plans.mjs
 """Contract checks for how vibe places shared behavior, uses closedloop-graph,
 commits, and treats tests.
 

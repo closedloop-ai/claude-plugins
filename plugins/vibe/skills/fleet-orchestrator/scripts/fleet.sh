@@ -28,8 +28,8 @@
 # immutable generation behind <REMOTE_STATE_DIR>/.fleet-orchestrator.current and pins each call to that generation.
 # on REMOTE_HOST over ssh and runs them there in REMOTE_SHELL.
 # An ordinary heavy slot accepts argv or a single quoted shell command.
-# --installed-plugin-script runs a script of the vibe plugin installed on the target (remote: the one its Codex lists,
-# refused with 78 unless it is this plugin's version), for a script that needs more of the plugin than one shipped file.
+# --installed-plugin-script runs a script of the vibe plugin installed on the target (remote: the one its Codex or its
+# Claude lists, refused with 78 unless one of them is this plugin's version), for a script that needs more of the plugin than one shipped file.
 set -euo pipefail
 
 usage() {
@@ -48,10 +48,22 @@ if [ "$where" = local ] && [ "$action" = stop-owned ]; then
   orch=$(cd "$orch" && pwd -P)
   exec node "$skills/../hooks/kill-guard.mjs" stop "$1" "$orch"
 fi
-# The remote host runs the vibe of this one's own name (vibe or vibe-generic), as its Codex lists it.
+# The remote host runs the vibe of this one's own name (vibe or vibe-generic), as its Codex or Claude lists it.
 own_plugin=$(jq -er '.name' "$skills/../.codex-plugin/plugin.json") || exit 2
 [[ "$own_plugin" =~ ^[a-z0-9-]+$ ]] || { echo "fleet: unexpected plugin name $own_plugin" >&2; exit 2; }
 remote_vibe_root='$(codex plugin list --json | jq -er '\''.installed[] | select(.name == "'"$own_plugin"'" and .installed == true and .enabled == true) | .source.path'\'' | head -n 1)'
+# Prints the remote shell line that sets remote_root to an enabled install of version $1, Codex's first, then Claude's.
+# When neither matches it says which versions it found, ends with "$2" and runs $3.
+remote_root_gate() {
+  local codex_query='.installed[] | select(.name == $plugin and .installed == true and .enabled == true) | "Codex " + .source.path'
+  local claude_query='.[] | select((.id // "" | startswith($plugin + "@")) and .enabled != false) | "Claude " + (.installPath // "")'
+  local query found
+  query="jq -r --arg plugin $own_plugin"
+  found='awk '\''NF { printf "%s%s %s", (n++ ? ", " : ""), $1, $2 } END { if (!n) printf "no enabled install" }'\'
+  printf '%s' "remote_installs=\$({ codex plugin list --json </dev/null 2>/dev/null | $query $(printf %q "$codex_query") 2>/dev/null; claude plugin list --json </dev/null 2>/dev/null | $query $(printf %q "$claude_query") 2>/dev/null; } | while read -r harness root; do printf '%s %s %s\\n' \"\$harness\" \"\$(jq -er .version \"\$root/.codex-plugin/plugin.json\" 2>/dev/null || echo unknown)\" \"\$root\"; done); "
+  printf '%s' "remote_root=\$(printf '%s\\n' \"\$remote_installs\" | awk -v version=$(printf %q "$1") '\$2 == version { sub(/^[^ ]+ [^ ]+ /, \"\"); print; exit }'); "
+  printf '%s' "test -n \"\$remote_root\" || { printf 'fleet: remote vibe plugin is missing or not version %s (found %s); %s\\n' $(printf %q "$1") \"\$(printf '%s\\n' \"\$remote_installs\" | $found)\" $(printf %q "$2") >&2; $3; }; "
+}
 env_lines=$(node "$skills/codex-fleet-monitor/scripts/work-dir.mjs" sh "$orch") || exit 2
 eval "$env_lines"
 orch=$W
@@ -1045,7 +1057,8 @@ slot() {
     local installed_version
     installed_version=$(jq -er '.version' "$skills/../.codex-plugin/plugin.json")
     # remote_root is exported so the script path resolves where slot-lock starts the command.
-    present+="command -v codex >/dev/null 2>&1 && remote_root=$remote_vibe_root && test -n \"\$remote_root\" && test \"\$(jq -er .version \"\$remote_root/.codex-plugin/plugin.json\")\" = $(printf %q "$installed_version") && export remote_root || { printf 'fleet: remote vibe plugin is missing or not version %s; %s not started\\n' $(printf %q "$installed_version") $(printf %q "$installed_entry") >&2; $refusal_action 78; }; "
+    present+=$(remote_root_gate "$installed_version" "$installed_entry not started" "$refusal_action 78")
+    present+=" export remote_root; "
     present+="test -f \"\$remote_root\"/$(printf %q "$installed_entry") || { printf 'fleet: remote vibe plugin is missing %s; lane not started\\n' $(printf %q "$installed_entry") >&2; $refusal_action 78; }; "
     remote_command_args=(sh -c 'exec node "$remote_root/$0" "$@"' "$installed_entry" "$@")
   fi
@@ -1074,10 +1087,8 @@ slot() {
     remote_command_args=(node "$remote_scripts/capture-command.mjs" "$capture_timing" "$capture_remote_pid" "${remote_command_args[@]}")
   fi
   if [ -n "$lock_option" ]; then
-    local expected_version remote_root remote_gate
-    expected_version=$(jq -er '.version' "$skills/../.codex-plugin/plugin.json")
-    remote_root=$remote_vibe_root
-    remote_gate="command -v codex >/dev/null 2>&1 && remote_root=$remote_root && test -n \"\$remote_root\" && test \"\$(jq -er .version \"\$remote_root/.codex-plugin/plugin.json\")\" = $(printf %q "$expected_version") || { printf 'fleet: remote vibe plugin is missing or not version %s; heavy build not started\\n' $(printf %q "$expected_version") >&2; exit 78; }; "
+    local remote_gate
+    remote_gate="$(remote_root_gate "$(jq -er '.version' "$skills/../.codex-plugin/plugin.json")" "heavy build not started" "exit 78") "
     remote_line="${remote_pid_first}${present}${remote_gate}cd $(printf %q "$dir") && $gate${remote_pid_part}$(printf '%q ' bash "$remote_scripts/slot-lock.sh" ${slot_args[@]+"${slot_args[@]}"})$lock_option \"\$remote_root/skills/vibe/scripts/e2e-lock.mjs\" $(printf '%q ' "$slot_name" "$owner" "${remote_command_args[@]}")"
   else
     if [ -n "$cloud_route" ]; then

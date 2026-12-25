@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/vibe/skills/**/*.md
 // vibe's own skill text for the loaded-release check vibe-core's skill-freshness.mjs enforces
 // (moved from vibe-core's skill-freshness.test.mjs: the words it pins are vibe's).
 import assert from "node:assert/strict";

@@ -13,7 +13,7 @@ import { inspectInputInventory, trackedInputs } from "./main-sync-checks.js";
 import { inputProducers, producerFiles, producerOwnerInputs, producerPackage, verifyProducerInputs, type InputProducer } from "./main-sync-input-catalog.js";
 import { refreshInputProducer } from "./main-sync-input-origin.js";
 import { holdsOutput, originIdentity } from "./main-sync-input-files.js";
-import { expectedInputs, expectedInputsSchema, inputDifferences, type MeasuredProducer } from "./main-sync-input-differences.js";
+import { expectedInputs, expectedInputsSchema, inputDifferences, markedFiles, nameMarkedFiles, type MeasuredProducer } from "./main-sync-input-differences.js";
 import { captureCheckRestoration, removeCreatedOutputs } from "./main-sync-proof-restoration.js";
 import { packPackageOwner } from "./main-sync-package-owner.js";
 import { isRefreshable, refreshPureOutput } from "./main-sync-input-pure.js";
@@ -45,22 +45,36 @@ const requestSchema = z.object({
 }).strict();
 type ExactTreeRequest = z.infer<typeof requestSchema>;
 
-/**
- * The heavy-host request for `witness` from the receipt main-sync readiness saved in `gitDir`. The stored recipe must be
- * this witness's transaction, head, tree, inputs and recipe digest, checked by the canonical verifyRecipeWitness.
- */
-export function exactTreeRequest(gitDir: string, witness: unknown, { cloud = false } = {}): ExactTreeRequest {
+/** The receipt in `gitDir` whose stored recipe is this witness's own. */
+function witnessReceipt(gitDir: string, witness: unknown) {
   const state = mainSyncStateSchema.parse(readPrivateJson(join(gitDir, MAIN_SYNC_FILE)));
   requirePortableOrigin(state.inputs);
   const receipt = state.phase === "input-readiness" ? state.previous : state;
   if (!receipt?.recipe) throw new MainSyncError("The main-sync receipt holds no stored recipe; run main-sync-inputs first", "NEEDS_CHANGE");
   const checked = validationWitnessSchema.parse(witness);
   verifyRecipeWitness(receipt.recipe, checked, receipt.transactionId);
-  return { mainSha: receipt.mainSha, witness: checked, commands: receipt.recipe.commands,
-    e2eLimitations: receipt.recipe.e2eLimitations,
+  return { receipt, recipe: receipt.recipe, checked };
+}
+
+/** A cloud run's log with the differing captured files named, or unchanged when this checkout holds another receipt. */
+export function nameCloudDifferences(gitDir: string, witness: unknown, log: string) {
+  try {
+    const { inputs } = witnessReceipt(gitDir, witness).receipt;
+    return inputs ? nameMarkedFiles(log, inputs) : log;
+  } catch { return log; }
+}
+
+/**
+ * The heavy-host request for `witness` from the receipt main-sync readiness saved in `gitDir`. The stored recipe must be
+ * this witness's transaction, head, tree, inputs and recipe digest, checked by the canonical verifyRecipeWitness.
+ */
+export function exactTreeRequest(gitDir: string, witness: unknown, { cloud = false } = {}): ExactTreeRequest {
+  const { receipt, recipe, checked } = witnessReceipt(gitDir, witness);
+  return { mainSha: receipt.mainSha, witness: checked, commands: recipe.commands,
+    e2eLimitations: recipe.e2eLimitations,
     // A cloud brief quotes its request twice, so it carries the producer digests without the file names.
     ...(receipt.inputs ? { expectedInputs: expectedInputs(receipt.inputs, { paths: !cloud }) } : {}),
-    ...(cloud ? { recipeReserves: { recovery: receipt.recipe.recovery, comparison: receipt.recipe.comparison },
+    ...(cloud ? { recipeReserves: { recovery: recipe.recovery, comparison: recipe.comparison },
       pristineProducers: receipt.inputs?.producers.map(row => row.id) ?? [] } : {}) };
 }
 
@@ -235,7 +249,8 @@ function assertProofInputs(inputs: ProofInputs, { witness, expectedInputs: expec
     : refreshed.length || remaining.length || missing.length
       ? `. Refreshed producers: ${describe(refreshed)}. Remaining present producers: ${describe(remaining)}.${absent} The combined witness cannot identify individual differences.`
       : "";
-  throw new MainSyncError(`The proof worktree does not reproduce the witness's validation inputs. For an older receipt, capture inputs again with main-sync-inputs${details}`);
+  throw Object.assign(new MainSyncError(`The proof worktree does not reproduce the witness's validation inputs. For an older receipt, capture inputs again with main-sync-inputs${details}`),
+    { markedFiles: expected && inputs.measured ? markedFiles(expected, inputs.measured) : undefined });
 }
 
 function producerLabel(producer: InputProducer) {

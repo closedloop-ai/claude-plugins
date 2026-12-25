@@ -277,7 +277,10 @@ test('a remote Claude turn runs on the remote host, is steered there and read ba
   const steered = f.run(['remote', 'session', 'steer', 'w1', '--runtime', 'claude', '--prompt-file', f.brief('w1-steer.md', 'Also cover the empty state.\n')]);
   assert.equal(steered.status, 0, steered.stderr);
   assert.match(steered.stdout, new RegExp(`^w1 steer ${sessionId} \\S+$`, 'm'));
-  assert.match(f.run(['remote', 'session', 'last', 'w1', '--runtime', 'claude']).stdout, /^w1 inProgress /m);
+  assert.match(steered.stderr, /a turn is running, .*this steer is queued until that turn ends/);
+  const during = f.run(['remote', 'session', 'last', 'w1', '--runtime', 'claude']).stdout;
+  assert.match(during, /^w1 inProgress /m);
+  assert.match(during, /^--- waiting steer queued \d{4}-\S+Z, not delivered yet: Also cover the empty state\.$/m);
   writeFileSync(f.gate, '');
   await waitForExits(remoteState, 'w1', 2);
   const [first, second] = f.claudeCalls();
@@ -289,6 +292,7 @@ test('a remote Claude turn runs on the remote host, is steered there and read ba
   assert.equal(read.status, 0, read.stderr);
   assert.match(read.stdout, /^w1 completed 3 - NEEDS-REPLY "Pushed the fix\. Should I open the PR\?"$/m);
   assert.equal(read.stdout.match(/^--- turn \S+ completed$/gm).length, 2);
+  assert.doesNotMatch(read.stdout, /waiting/, 'a delivered steer is no longer listed');
   const ended = f.run(['remote', 'session', 'end', 'w1', '--runtime', 'claude', '--reason', 'stopped']);
   assert.equal(ended.status, 0, ended.stderr);
   assert.match(ended.stdout, new RegExp(`^w1 ended ${sessionId} stopped$`, 'm'));

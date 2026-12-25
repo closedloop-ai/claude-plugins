@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/closedloop-core/skills/guided-manual-qa/
 /**
  * Contract checks for the guided-manual-qa skill text. The skill is loaded by
  * both Claude Code and Codex from plugins/closedloop-core/skills/guided-manual-qa, so

@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/closedloop-core/skills/erd-diagram/
 /**
  * Contract checks for the erd-diagram skill text and payload, so the rules the user set
  * for it (code only, update in place, stop on a missing path, two styles) cannot drift.

@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/vibe/
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";

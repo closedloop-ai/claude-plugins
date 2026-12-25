@@ -1,3 +1,9 @@
+// @vibe-test-reads plugins/vibe/
+// @vibe-test-reads plugins/vibe-closedloop-provider/
+// @vibe-test-reads plugins/vibe-core/
+// @vibe-test-reads tools/vibe-workers/src/
+// @vibe-test-reads tools/shared/
+// @vibe-test-reads .github/workflows/ci.yml
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

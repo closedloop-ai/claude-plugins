@@ -1,3 +1,5 @@
+# @vibe-test-reads plugins/*/hooks/*.json
+# @vibe-test-reads plugins/*/.claude-plugin/plugin.json
 """Monitor, routing, setup and permission-hook tests. No test starts, signals or kills a process it did not spawn.
 
 Run: python3 -m pytest plugins/vibe/skills/fleetops/scripts (or python3 -m unittest discover -s <this dir>)."""

@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/vibe/skills/**/*.md
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

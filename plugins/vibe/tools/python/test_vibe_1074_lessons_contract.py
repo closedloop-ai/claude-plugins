@@ -1,3 +1,12 @@
+# @vibe-test-reads plugins/vibe/README.md
+# @vibe-test-reads plugins/vibe/agents/vibe-change-worker.md
+# @vibe-test-reads plugins/vibe/skills/codex-fleet-monitor/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/references/state.md
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/references/templates.md
+# @vibe-test-reads plugins/vibe/skills/handoff/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/vibe/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/vibe/references/*.md
 """Contract coverage for the combined vibe 1.0.74 lessons release."""
 
 import json

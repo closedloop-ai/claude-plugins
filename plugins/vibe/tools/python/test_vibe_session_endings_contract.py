@@ -1,3 +1,4 @@
+# @vibe-test-reads plugins/vibe*/**/*.md
 """Contract checks for how a vibe session ends (operator ruling, 2026-10-15).
 
 1. Plain words that say the person will take the work through review and merge

@@ -1,3 +1,5 @@
+// @vibe-test-reads plugins/vibe/
+// @vibe-test-reads plugins/vibe-closedloop-provider/
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";

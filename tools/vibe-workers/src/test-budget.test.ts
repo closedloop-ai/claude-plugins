@@ -1,3 +1,4 @@
+// @vibe-test-reads tools/vibe-workers/src/*.test.ts
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

@@ -1,3 +1,11 @@
+# @vibe-test-reads plugins/vibe-core/hooks/dispatch.mjs
+# @vibe-test-reads plugins/vibe-core/hooks/hooks.json
+# @vibe-test-reads plugins/vibe/agents/vibe-environment-worker.md
+# @vibe-test-reads plugins/vibe/hooks/*.mjs
+# @vibe-test-reads plugins/vibe/skills/codex-fleet-monitor/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/SKILL.md
+# @vibe-test-reads plugins/vibe/skills/fleet-orchestrator/references/templates.md
+# @vibe-test-reads plugins/vibe/skills/handoff/SKILL.md
 """Contract coverage for the vibe 1.0.77 release: question ids and acknowledgements, and the foreground guard."""
 
 from pathlib import Path

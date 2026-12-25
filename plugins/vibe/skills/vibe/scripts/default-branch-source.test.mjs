@@ -1,3 +1,5 @@
+// @vibe-test-reads plugins/vibe/
+// @vibe-test-reads tools/vibe-workers/src/
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";

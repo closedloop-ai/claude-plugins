@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/vibe/
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";

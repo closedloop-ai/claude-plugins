@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/vibe/
 import assert from "node:assert/strict";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -111,7 +111,7 @@ import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-pro
 import { cleanImportedResultBranch, cleanUnimportedResultBranch, cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, retireUncreatedDispatch, unconfirmed } from "./cloud-import.mjs";
 import { declaredWorkflowLanes } from "../../handoff/scripts/full-ci-check.mjs";
 import { publishWorkflowReceipt } from "../../handoff/scripts/native-lane-evidence.mjs";
-import { cloudMainSyncInstruction, cloudMainSyncLane } from "./cloud-main-sync.mjs";
+import { cloudMainSyncInstruction, cloudMainSyncLane, namedCloudLog } from "./cloud-main-sync.mjs";
 import { defaultClaudeAgentModel, resolveWorkerModel } from "../../../skills/vibe/scripts/agent-models.mjs";
 import { ticketOwnerModel } from "../../../skills/cl-sweep/scripts/model-policy.mjs";
 import { branchName, defaultBranchName } from "./fetched-default.mjs";
@@ -694,7 +694,7 @@ function validationPollFailure(error, receipt, resume, budgetExhausted) {
 }
 
 /** Retry only reads of the existing run. A later invocation can still reconcile an overdue receipt with one read attempt. */
-function validationPollReader(receipt, request, { remote, resume, sleep = delay, now = Date.now,
+export function validationPollReader(receipt, request, { remote, resume, sleep = delay, now = Date.now,
   deadline = Date.parse(receipt.startedAt) + (request.maxWallMs ?? DEFAULT_WALL_MS) }) {
   const enteredAt = now();
   const readDeadline = enteredAt >= deadline ? enteredAt + COMMAND_MS : deadline;
@@ -703,7 +703,8 @@ function validationPollReader(receipt, request, { remote, resume, sleep = delay,
     if (remaining < 0) {
       throw Object.assign(new Error("the validation wall budget expired before the provider read"), { code: CloudCallError.Timeout });
     }
-    return remote(action, payload, { timeout: Math.max(1, Math.min(RETRIED_MS, remaining)), retryTimeouts: false });
+    const answer = remote(action, payload, { timeout: Math.max(1, Math.min(RETRIED_MS, remaining)), retryTimeouts: false });
+    return action === "get_run_log" ? namedCloudLog(request, answer) : answer;
   };
   return async (read) => {
     let backoff = 1000;
@@ -1657,7 +1658,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     desktop ? null : LANE_DISCIPLINE,
     ...finish,
     "Do not open a pull request or trigger a review.",
-    legacyArtifact ? validationReportInstruction(artifact, resolved.lanes.length) : outcomeInstruction(subject, resolved.lanes, requestKey, attachedReporter,
+    legacyArtifact ? validationReportInstruction(artifact, resolved.lanes.length, mainSync?.name) : outcomeInstruction(subject, resolved.lanes, requestKey, attachedReporter,
       compact, portable || Boolean(managedHost && !attachedReporter), reporterCommit, desktop),
   ].filter(Boolean).join("\n\n") + "\n";
 }
@@ -1881,7 +1882,8 @@ function reportedLane(lane, reported, structured, index, managedHost, advise, co
   if (reported === undefined || reported === null) {
     return { name: lane.name, command: lane.command, exitCode: null, passed: false, verification: "unverified", notRun: "lane outcome is missing" };
   }
-  if (reported?.name !== lane.name) throw new Error(`cloud validation reported lane ${redactedLine(String(reported?.name ?? "none")).slice(0, 80)} where ${lane.name} was requested; result refused`);
+  // A main sync request has one lane, and its report is bound to the commit, the inputs and the file hash, not to this name.
+  if (!lane.mainSync && reported?.name !== lane.name) throw new Error(`cloud validation reported lane ${redactedLine(String(reported?.name ?? "none")).slice(0, 80)} where ${lane.name} was requested; result refused`);
   const clean = (value, limit) => structured ? redactedLine(value, true) : redactedLine(value).slice(...limit);
   const incomplete = structured && (!Number.isInteger(reported.exitCode) && (reported.exitCode !== null || typeof reported.notRun !== "string" || !reported.notRun.trim())
     || reported.exitCode !== 0 && ["stdoutTail", "stderrTail", "diagnosis"].some((field) => typeof reported[field] !== "string"));

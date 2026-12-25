@@ -1,3 +1,4 @@
+# @vibe-test-reads plugins/vibe/skills/vibe-seed-refresh/SKILL.md
 """Contract checks for the 2026-10-19 operator ruling on Codex budget, after vibe sessions exhausted two
 accounts' weekly Codex limits.
 

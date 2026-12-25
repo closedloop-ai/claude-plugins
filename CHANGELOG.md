@@ -4,6 +4,27 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.247
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.247 has the same number of instruction words as v1.1.246. The count excludes the generated edition.
+
+#### Added
+
+- When the cloud refuses captured inputs because a producer's files differ, the refusal names the files (the first five, then a count). Before, it gave only two counts. The cloud prints two bytes for each file it has, up to 320 files, and this checkout works out the names from the inputs it captured, so the launch request does not grow. A line that the log cut short names nothing, and the message then keeps the counts.
+- `session last` lists each message that waits for a running Claude turn to end, and the status line of that session shows `WAITING(n)`.
+- A test can declare what it reads with several `@vibe-test-reads` comments. Each one names a file, a directory with a trailing slash, or a pattern such as `docs/**/*.md`.
+
+#### Changed
+
+- A steer sent to a Claude worker during its turn says that it is queued until the turn ends. Claude takes no message in the middle of a turn, so the message does not reach it earlier.
+- A remote web test build or stack run starts when the matching vibe version is installed for Claude or for Codex on that machine. It used to look only at the Codex install. When neither matches, the refusal gives the version found for each. Slot cleanup on that machine still runs only from the Codex install.
+
+#### Fixed
+
+- A containerized web test build that starts through a fleet slot builds with vibe's own image builder. The slot wraps the command, and the lock did not recognize the wrapped command as an image build, so its layers went to Docker's shared builder.
+- A finished cloud main sync check is read whatever name the cloud worker gave its lane. The brief did not say what the lane is called, so a worker made up a name and the finished run was refused. The brief now names the lane, which adds 9 characters to the launch request, and a main sync request takes its single reported lane as the requested one. A report for another commit, for other inputs or with another file hash is still refused, and so is more than one lane. Every other cloud validation keeps the exact name check.
+- Test selection for this repository includes the tests that read or scan a changed file without importing it. Those tests now declare what they read. Selection also honors a declared single file, which only one of its three readers did before. The list of tests a pull request shows includes them too. That list uses only imports and declarations, so 20 more scanning tests now declare what they scan, such as the one that checks the time limits of the worker tests.
+
 ### vibe v1.1.246
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.246 has 2 fewer instruction words than v1.1.245. The count excludes the generated edition.

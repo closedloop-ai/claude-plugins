@@ -1,3 +1,5 @@
+# @vibe-test-reads plugins/vibe-closedloop-provider/build.json
+# @vibe-test-reads plugins/vibe/skills/vibe/references/*.md
 """Writer self-review, parser matrices, browser-claim evidence, docs contracts and the live-ticket read (ISS-14374, ISS-14394)."""
 
 from pathlib import Path

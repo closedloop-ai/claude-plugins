@@ -1,3 +1,4 @@
+// @vibe-test-reads plugins/vibe/evals/
 import "./no-model-overrides.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";

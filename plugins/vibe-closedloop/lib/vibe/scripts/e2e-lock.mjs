@@ -85,6 +85,7 @@ export { hasPendingOwnedCleanups, pendingOwnedCleanups, registerFleetWriterRetir
 export { captureOwnedDockerResources, plannedLocalTags, reconcileGeneratedE2E, recordE2EChild,
   removeOwnedDockerResources, reserveGeneratedE2E } from './owned-docker.mjs';
 
+import { slotPayloadCommand } from './slot-payload-argv.mjs';
 import { claimMachineSlot, machineSlotHolder, MACHINE_SLOT, releaseMachineSlot, shellSlotOwner } from './machine-stack-slot.mjs';
 
 export const BUSY_EXIT = 75;
@@ -321,6 +322,16 @@ export function originatingStackTicket(worktree) {
   } catch { return null; }
 }
 
+/** The payload to judge a run by. A wrapped one whose Compose project or files cannot be read is judged as before, by its wrapper. */
+function classifiedPayload(argv) {
+  const payload = slotPayloadCommand(argv);
+  try {
+    explicitComposeProject(payload[0], payload.slice(1));
+    isContainerizedBuild(payload[0], payload.slice(1));
+  } catch { return argv; }
+  return payload;
+}
+
 /** Run one local E2E command; only fixture callers inject a disposable machine slot. */
 export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
   const { action, values, command, args } = parseCommandLine(argv);
@@ -360,8 +371,12 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
       suggest: "pass --ticket <slug> or record the session's ticket so the shared stack names its owner" });
     ticket = "unticketed";
   }
-  const helper = runHelper(values, explicitComposeProject(command,args) ?? process.env.COMPOSE_PROJECT_NAME);
-  const selectedProject = helper?.project ?? explicitComposeProject(command,args) ?? process.env.COMPOSE_PROJECT_NAME;
+  // Everything below judges the run by its payload; only the launch itself uses the wrapped command.
+  const payload = classifiedPayload([command, ...args]);
+  const [payloadCommand, ...payloadArgs] = payload;
+  const explicitProject = explicitComposeProject(payloadCommand, payloadArgs) ?? process.env.COMPOSE_PROJECT_NAME;
+  const helper = runHelper(values, explicitProject);
+  const selectedProject = helper?.project ?? explicitProject;
   const composeProject = composeProjectFor({COMPOSE_PROJECT_NAME:selectedProject}, token);
   const owner = {
     pid: process.pid,
@@ -437,7 +452,7 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
   }
   // Admission follows the queue: another build can consume space while this
   // run waits. Caller-owned projects and verified --no-build runs are exempt.
-  if (!selectedProject && isContainerizedBuild(command, args)) {
+  if (!selectedProject && isContainerizedBuild(payloadCommand, payloadArgs)) {
     try { requireDockerDisk(); }
     catch (error) { releaseRun(); throw error; }
   }
@@ -452,8 +467,8 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
   }
   catch (error) { releaseRun(); throw error; }
   const generatedProject = !selectedProject;
-  const buildsImages = certifiesComposeImages(command, args, owner.worktree, owner.cwd);
-  const containerizedBuild = generatedProject && buildsComposeImages(command, args);
+  const buildsImages = certifiesComposeImages(payloadCommand, payloadArgs, owner.worktree, owner.cwd);
+  const containerizedBuild = generatedProject && buildsComposeImages(payloadCommand, payloadArgs);
   const dockerReady = generatedProject && spawnSync(process.env.VIBE_E2E_DOCKER || "docker", ["version"],
     { encoding: "utf8", timeout: 10_000 }).status === 0;
   if (containerizedBuild && !dockerReady) { releaseRun(); throw new Error("Owned E2E build needs Docker."); }
@@ -464,7 +479,7 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
     try {
       const docker = process.env.VIBE_E2E_DOCKER || "docker";
       cleanupRecord = reserveGeneratedE2E({ token: owner.token.replace(/-/g, ""), project: composeProject, owner,
-        startedAt: new Date().toISOString(), plannedTags: plannedLocalTags(docker, composeProject, worktree, command, args),
+        startedAt: new Date().toISOString(), plannedTags: plannedLocalTags(docker, composeProject, worktree, payloadCommand, payloadArgs),
         discoverImages: generatedProject, file: cleanupFile },
       { home: managedHome });
       if (containerizedBuild) cleanupRecord.requiredBuiltTags = [];
@@ -477,7 +492,7 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
   const commandRecord = cleanupRecord ?? { kind: 'e2e', owner, token: owner.token.replace(/-/g, ''),
     file: path.join(path.dirname(lockDir), `e2e-command-${owner.token}.json`) };
   process.stderr.write(`e2e-lock: compose project ${composeProject}\ne2e-lock: testing ${tested}\ne2e-lock: source ${JSON.stringify(source)}\n`);
-  const images = { project: composeProject, worktree: owner.worktree, cwd:owner.cwd, head: tested, source, argv:[command,...args], command: [command, ...args].join(" "),
+  const images = { project: composeProject, worktree: owner.worktree, cwd:owner.cwd, head: tested, source, argv: payload, command: [command, ...args].join(" "),
     records: path.join(path.dirname(lockDir), "e2e-images") };
   let outcome;
   try {
