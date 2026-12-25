@@ -12,6 +12,7 @@ import {
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { databaseIntegrationArgv } from "./cloud-database-integration.mjs";
 import { desktopMutationBudget, INSTALL_STEP } from "./cloud-desktop-outcomes.mjs";
+import { withGitOwner } from "./git-owner.mjs";
 
 export const MUTATION_STREAM = { name: "mutation-proof", start: "VIBE_MUTATION_PROOF_BEGIN", end: "VIBE_MUTATION_PROOF_END" };
 export const MUTATION_CLOUD_SCRIPT = "lib/vibe/scripts/cloud-mutation-proof.mjs";
@@ -53,6 +54,14 @@ export function cloudMutationLane(lane, input, { commit, tree, tools, argv, desk
   };
 }
 
+/** What the host runs when Git still refuses a checkout's owner. The host's GIT_ variables go by name, never by value. */
+function ownershipRefusal(error) {
+  if (!error.message.includes("dubious ownership")) return null;
+  const version = spawnSync("git", ["--version"], { encoding: "utf8" }).stdout?.trim() || "git version unknown";
+  const names = Object.keys(process.env).filter(name => name.startsWith("GIT_")).sort().join(", ") || "none";
+  return new Error(`CLOUD_DESKTOP_PREPARATION: Git refused the checkout's owner: ${version}, Node ${process.version}, GIT_ variables: ${names}`);
+}
+
 /** Run the repository's database lifecycle around the same CLI used for local and fleet proofs. */
 export function runCloudMutationProof({ binding, manifest, argv, setup, desktop }, worktree = process.cwd(), { phase, parent, installLimit = INSTALL_LIMIT_MS } = {}) {
   if (phase && (!desktop || !["mutant", "restored"].includes(phase) || !path.isAbsolute(parent ?? "") ||
@@ -62,8 +71,11 @@ export function runCloudMutationProof({ binding, manifest, argv, setup, desktop 
   const directory = phase ? path.join(parent, "mutation") : mkdtempSync(path.join(tmpdir(), "vibe-mutation-"));
   const artifact = path.join(directory, "mutation.json");
   let cleanup = !phase;
+  let mask;
   try {
     if (desktop) {
+      // The import compares each file's executable bits with the commit's, and a stricter host mask would drop some.
+      mask = process.umask(0o022);
       if (process.platform !== "linux" || process.env.CLAUDE_CODE_REMOTE !== "true") {
         throw new Error("Desktop mutation proof requires the displayless Claude cloud host");
       }
@@ -127,13 +139,9 @@ export function runCloudMutationProof({ binding, manifest, argv, setup, desktop 
         cleanup = true;
         phaseState = { previous: saved.run };
       }
-      // The coordinator retains ownership of the evidence, while Git trusts only this exact actor checkout.
-      const previous = process.env;
-      let result;
-      try {
-        process.env = rootSetupGitEnvironment(previous, checkout);
-        result = runDetachedMutations(checkout, binding, manifest, artifact, { desktop, actor, phase: phaseState });
-      } finally { process.env = previous; }
+      // The coordinator keeps the evidence and reads the checkout as its owner, without the host's own GIT_ variables.
+      const result = withGitOwner({ ...actor, env: rootSetupGitEnvironment(actor.env, checkout) }, () =>
+        runDetachedMutations(checkout, binding, manifest, artifact, { desktop, actor, phase: phaseState }));
       if (phase === "mutant") { cleanup = false; return 0; }
       process.stdout.write(`${MUTATION_STREAM.start}\n${JSON.stringify(result)}\n${MUTATION_STREAM.end}\n`);
       return result.mutationLog.every(run => run.outcome === "killed") ? 0 : 1;
@@ -150,7 +158,10 @@ export function runCloudMutationProof({ binding, manifest, argv, setup, desktop 
     const result = JSON.parse(readFileSync(artifact, "utf8"));
     process.stdout.write(`${MUTATION_STREAM.start}\n${JSON.stringify(result)}\n${MUTATION_STREAM.end}\n`);
     return 0;
+  } catch (error) {
+    throw ownershipRefusal(error) ?? error;
   } finally {
+    if (mask !== undefined) process.umask(mask);
     if (cleanup) rmSync(directory, { recursive: true, force: true });
   }
 }

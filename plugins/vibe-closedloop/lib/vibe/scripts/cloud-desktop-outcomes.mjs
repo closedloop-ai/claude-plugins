@@ -45,12 +45,12 @@ function lastStep(file) {
   return [...bytes.toString("utf8").matchAll(/^CLOUD_E2E_STEP ([^\r\n]{1,150})$/gm)].at(-1)?.[1];
 }
 
-/** The preparation failure a mutation lane named, with the install's last output on the same line. */
+/** The preparation failure a mutation lane named; a failed install has its last output on the same line. */
 function preparationFailure(text) {
   const failure = /^CLOUD_(?:DESKTOP_PREPARATION|PROOF_BASE_UNAVAILABLE): [^\r\n]+$/m.exec(text);
   if (!failure) return null;
   const started = text.lastIndexOf(INSTALL_STEP + "\n", failure.index);
-  if (started < 0) return failure[0];
+  if (started < 0 || !failure[0].includes(": pnpm install ")) return failure[0];
   // The published diagnosis keeps 320 bytes. The lane's whole stream is published beside it.
   const output = redactSecrets(stripVTControlCharacters(text.slice(started + INSTALL_STEP.length, failure.index))
     .replaceAll("CLOUD_HOST_LANE_TIMEOUT", "")).replace(/[^\x21-\x7e]+/g, " ").trim();

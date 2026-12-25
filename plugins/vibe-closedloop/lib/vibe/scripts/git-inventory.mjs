@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { gitOwner } from "./git-owner.mjs";
 
 const INVENTORY_COMMANDS = new Set(["ls-tree", "ls-files"]);
 const MAX_INVENTORY_BYTES = 128 * 1024 * 1024;
@@ -6,7 +7,7 @@ const DEFAULT_INVENTORY_TIMEOUT_MS = 30_000;
 
 function executeInventory(command, args, { encoding, timeoutMs, maxBuffer }) {
   return execFileSync(command, args, {
-    encoding, timeout: timeoutMs, maxBuffer, stdio: ["ignore", "pipe", "pipe"],
+    encoding, timeout: timeoutMs, maxBuffer, stdio: ["ignore", "pipe", "pipe"], ...gitOwner(),
   });
 }
 

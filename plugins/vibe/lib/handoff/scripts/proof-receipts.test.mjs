@@ -77,17 +77,20 @@ const gate = (f, { inventory = true, ...options } = {}) => {
   return proofGateProblems(f.worktree, { base: f.parent, ticketText: TICKET, bodyText: "", ...options });
 };
 
-function detachedFixture(t, { testSource = ADD_TEST, testCase = "adds two numbers", files = {}, summary } = {}) {
+function detachedFixture(t, { testSource = ADD_TEST, testCase = "adds two numbers", target = "src/add.mjs", files = {}, summary } = {}) {
   const f = fixture(t, { summary });
   writeFileSync(path.join(f.worktree, "src", "add.test.mjs"), testSource);
-  for (const [file, source] of Object.entries(files)) writeFileSync(path.join(f.worktree, file), source);
+  for (const [file, source] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(f.worktree, file)), { recursive: true });
+    writeFileSync(path.join(f.worktree, file), source, { mode: file.endsWith(".sh") ? 0o755 : 0o644 });
+  }
   const sessionFile = path.join(f.gitDir, "vibe-session.json");
   writeFileSync(sessionFile, JSON.stringify({ ...JSON.parse(readFileSync(sessionFile)), slug: "fix" }));
   f.commit();
   const detached = path.join(f.root, "detached");
   f.git("worktree", "add", "--detach", detached, "HEAD");
   const binding = exportProofSession(f.worktree);
-  const spec = { path: "src/add.test.mjs", case: testCase, target: "src/add.mjs",
+  const spec = { path: "src/add.test.mjs", case: testCase, target,
     mutation: "subtract instead", find: "a + b", replace: "a - b", command: "node --test src/add.test.mjs",
     grant: AUTHORING.grant, requestId: AUTHORING.request };
   const cli = (...args) => {
@@ -108,8 +111,8 @@ function detachedFixture(t, { testSource = ADD_TEST, testCase = "adds two number
 }
 
 /** The real Desktop runner through both calls; `pnpm`, the selected test and the Linux platform are local stand-ins. */
-function desktopFixture(t, { pnpm = "[ \"$*\" = 'install --frozen-lockfile' ]", preload = "", observe = "", files } = {}) {
-  const f = detachedFixture(t, { testSource: "test('adds two numbers', () => {});\n", files });
+function desktopFixture(t, { pnpm = "[ \"$*\" = 'install --frozen-lockfile' ]", preload = "", observe = "", files, target } = {}) {
+  const f = detachedFixture(t, { testSource: "test('adds two numbers', () => {});\n", files, target });
   const root = realpathSync(f.root);
   chmodSync(root, 0o755);
   const bin = path.join(root, "bin");
@@ -126,7 +129,7 @@ function desktopFixture(t, { pnpm = "[ \"$*\" = 'install --frozen-lockfile' ]", 
     assert.equal(git("rev-parse", "HEAD"), ${JSON.stringify(f.binding.head)});
     assert.match(process.cwd(), /vibe-lane-results-[a-zA-Z0-9]{6}\\/mutation\\/checkout$/);
     console.log("Running 1 test using 1 worker");
-    if (readFileSync("src/add.mjs", "utf8").includes("a - b")) {
+    if (readFileSync(${JSON.stringify(f.spec.target)}, "utf8").includes("a - b")) {
       console.log("not ok 1 - adds two numbers");
       process.exitCode = 1;
     } else console.log("  1 passed");
@@ -166,24 +169,39 @@ test("the isolated Desktop phases produce one importable checkpoint", (t) => {
   assert.deepEqual(f.importBatch(), { ok: true, result: { imported: 1 } });
 });
 
+/**
+ * A root cloud host. This suite cannot change users, so each call keeps its requested user in `seen` and runs as this
+ * one. Once the checkout is handed over, a Git call that does not ask for its owner sees another user's folder.
+ * `inherited` is the environment of a child whose caller passes none.
+ */
+const rootHost = (seen, inherited = "process.env") => `
+  import child from "node:child_process";
+  import fs from "node:fs";
+  import { syncBuiltinESMExports } from "node:module";
+  const started = process.env;
+  let handedOver = process.argv.includes("restored");
+  process.getuid = process.getgid = () => 0;
+  fs.lchownSync = () => { handedOver = true; };
+  for (const name of ["spawnSync", "execFileSync"]) {
+    const start = child[name];
+    child[name] = (command, args, { uid, gid, ...options } = {}) => {
+      const shell = command === "/bin/sh";
+      const requested = args.includes("install") ? args.at(-5) : shell && args.length === 2 ? String(uid) : undefined;
+      const git = command === "git" && handedOver ? args[args[0] === "-C" ? 2 : 0] : undefined;
+      const written = shell && args.length === 4 ? args[3] : undefined;
+      if (requested || git || written) fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ requested, git, written, uid }) + "\\n");
+      const env = options.env ?? ${inherited};
+      return start(command, args.map(value => value === "65534" ? "" : value),
+        { ...options, env: git && uid === undefined ? { ...env, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" } : env });
+    };
+  }
+  syncBuiltinESMExports();`;
+
 for (const asRoot of [false, true]) {
   test(`ISS-16226 AC-100: the isolated install and both Desktop test runs get the ${asRoot ? "root" : "non-root"} host's proxy and CA settings`, (t) => {
     const seen = path.join(mkdtempSync(path.join(realpathSync(tmpdir()), "vibe-network-")), "seen");
     t.after(() => rmSync(path.dirname(seen), { recursive: true, force: true }));
-    // This suite cannot change users. A root host's calls keep their requested uid in `seen` and run as this user.
-    const preload = asRoot ? `
-      import child from "node:child_process";
-      import fs from "node:fs";
-      import { syncBuiltinESMExports } from "node:module";
-      const spawnSync = child.spawnSync;
-      process.getuid = process.getgid = () => 0;
-      fs.lchownSync = () => {};
-      child.spawnSync = (command, args, { uid, gid, ...options } = {}) => {
-        const requested = args.includes("install") ? args.at(-5) : command === "/bin/sh" ? String(uid) : null;
-        if (requested) fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ requested }) + "\\n");
-        return spawnSync(command, args.map(value => value === "65534" ? "" : value), options);
-      };
-      syncBuiltinESMExports();` : "";
+    const preload = asRoot ? rootHost(seen) : "";
     const report = `appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ run: process.argv[2] ?? "test", env: process.env,
       ca: readFileSync(process.env.SSL_CERT_FILE, "utf8"), mode: (statSync(process.env.SSL_CERT_FILE).mode & 0o777).toString(8) }) + "\\n");`;
     const recorder = path.join(path.dirname(seen), "record.mjs");
@@ -220,6 +238,45 @@ for (const asRoot of [false, true]) {
     assert.equal(existsSync(path.join(f.parent, "mutation")), false, "the CA copies go with the proof's directory");
   });
 }
+
+const printedProof = (stdout) => /^VIBE_MUTATION_PROOF_BEGIN\n(.*)\nVIBE_MUTATION_PROOF_END$/m.exec(stdout)?.[1] ?? "";
+
+// cse_01H58iae249himFXtm1cEzoJ stopped with "detected dubious ownership" at the first of these reads.
+for (const [host, inherited, environment] of [
+  ["whose Node ignores a replaced process.env, as 26.11 to 26.13 do", "started", {}],
+  ["with a Git setting that resets the trusted folders", "process.env", { GIT_CONFIG_PARAMETERS: "'safe.directory='" }],
+]) test(`ISS-16226 AC-101: both calls use the isolated checkout as its owner on a root host ${host}`, (t) => {
+  const scratch = mkdtempSync(path.join(realpathSync(tmpdir()), "vibe-owner-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const seen = path.join(scratch, "seen");
+  // GitHub's runners trust every folder in their system settings, so this account's settings reset that first.
+  const settings = path.join(scratch, "gitconfig");
+  writeFileSync(settings, "[safe]\n\tdirectory =\n");
+  // A changed test helper as the target adds the reads of the session's own diff.
+  const target = "src/fixtures/add.mjs";
+  const f = desktopFixture(t, { preload: rootHost(seen, inherited), target, files: { [target]: "export const add = (a, b) => a + b;\n" } });
+  for (const phase of ["mutant", "restored"]) {
+    writeFileSync(seen, "");
+    const result = f.phase(phase, { GIT_CONFIG_GLOBAL: settings, ...environment });
+    assert.equal(result.status, 0, result.stderr);
+    const calls = readFileSync(seen, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(({ git, written }) => git || written);
+    assert.deepEqual([...new Set(calls.flatMap(({ git }) => git ?? []))].sort(), ["cat-file", "diff", "ls-files", "ls-tree", "merge-base", "rev-parse", "status"]);
+    assert.equal(calls.filter(({ written }) => written?.endsWith("/checkout/" + target)).length, phase === "mutant" ? 2 : 0, "the mutant and the original");
+    assert.deepEqual(calls.filter(({ uid }) => uid !== 65534), [], "nothing else uses the checkout as root");
+    if (phase === "restored") writeFileSync(f.out, printedProof(result.stdout));
+  }
+  assert.deepEqual(f.importBatch(), { ok: true, result: { imported: 1 } });
+});
+
+test("ISS-16226 AC-101: a proof made on a host with a strict file mask still imports", (t) => {
+  const f = desktopFixture(t, { preload: "process.umask(0o077);", files: { "run.sh": "#!/bin/sh\n" } });
+  const mutant = f.phase("mutant");
+  assert.equal(mutant.status, 0, mutant.stderr);
+  const restored = f.phase("restored");
+  assert.equal(restored.status, 0, restored.stderr);
+  writeFileSync(f.out, printedProof(restored.stdout));
+  assert.deepEqual(f.importBatch(), { ok: true, result: { imported: 1 } });
+});
 
 test("detached mutation checkpoints resume and the gate credits each imported run", (t) => {
   const f = detachedFixture(t);

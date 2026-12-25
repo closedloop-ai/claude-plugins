@@ -1550,13 +1550,14 @@ test("ISS-16226 AC-95: a setup lane that fails in the mutant call is published w
 });
 
 /** The shipped isolated install in a split proof, with a local `pnpm` and a short limit in place of ten minutes. */
-const isolatedInstall = (pnpm, installLimit) => ({ bin, directory, spec }) => {
+const isolatedInstall = (pnpm, installLimit, environment = {}) => ({ bin, directory, spec }) => {
   writeFileSync(join(bin, "pnpm"), `#!/bin/sh\n${pnpm}\n`, { mode: 0o755 });
   const file = join(directory, "isolated-install.mjs");
   const request = { binding: { sessionId: "fixture-lead", head: spec.commit, tree: spec.tree }, manifest: { cases: [] }, desktop: "true" };
   writeFileSync(file, `
     import { runCloudMutationProof } from ${JSON.stringify(new URL("./cloud-mutation-proof.mjs", import.meta.url).href)};
     Object.defineProperty(process, "platform", { value: "linux" });
+    Object.assign(process.env, ${JSON.stringify(environment)});
     try { runCloudMutationProof(${JSON.stringify(request)}, process.cwd(), { phase: process.argv[2], parent: process.argv[3], installLimit: ${installLimit} }); }
     catch (error) { console.error(error.message); process.exitCode = 1; }
   `);
@@ -1581,6 +1582,32 @@ for (const [name, pnpm, limit, reason] of [
   const diagnosis = lanes.result.diagnostics.lane5.join("\n");
   assert.ok(diagnosis.includes("CLOUD_DESKTOP_PREPARATION: " + reason + "\n"), diagnosis);
   assert.doesNotMatch(JSON.stringify(lanes.result.diagnostics) + Buffer.from(lanes.result.streams.lane5.stderr.data, "base64"), /hunter2/);
+});
+
+test("ISS-16226 AC-101: a checkout Git still refuses publishes both versions and the names of the host's Git variables", async (t) => {
+  const install = isolatedInstall('echo "Done in 29.3s using pnpm"', 60_000,
+    { GIT_CONFIG_PARAMETERS: "'safe.directory='", GIT_SSH_COMMAND: "ssh -i private-path" });
+  const { run, published } = desktopPhases(t, setupLanes, (fixture) => {
+    const git = join(fixture.bin, "git");
+    writeFileSync(git, readFileSync(git, "utf8").replace("#!/bin/sh\n", `#!/bin/sh
+case "$PWD $*" in *"/mutation/checkout rev-parse --absolute-git-dir")
+  echo "fatal: detected dubious ownership in repository at '$PWD'" >&2; exit 128 ;;
+esac
+`));
+    return install(fixture);
+  });
+  const mutant = run("mutant");
+  assert.equal(mutant.status, 0, mutant.stderr);
+  const restored = run("restored");
+  assert.equal(restored.status, 0, restored.stderr);
+  const lanes = await published();
+  assert.deepEqual(lanes.map(({ exitCode }) => exitCode), [0, 0, 0, 0, 0, null]);
+  const diagnosis = lanes.result.diagnostics.lane5.join("\n");
+  const version = spawnSync("git", ["--version"], { encoding: "utf8" }).stdout.trim();
+  assert.ok(diagnosis.includes(`CLOUD_DESKTOP_PREPARATION: Git refused the checkout's owner: ${version}, Node ${process.version}, GIT_ variables: `), diagnosis);
+  assert.match(diagnosis, /GIT_ variables: (?:GIT_\w+, )*GIT_CONFIG_PARAMETERS, (?:GIT_\w+, )*GIT_SSH_COMMAND(?:, GIT_\w+)*(?:\n|$)/);
+  assert.doesNotMatch(JSON.stringify(lanes.result.diagnostics) + Buffer.from(lanes.result.streams.lane5.stderr.data, "base64"),
+    /private-path|safe\.directory=/, "a value never leaves the host");
 });
 
 test("ISS-16226 AC-95: a split plan holds only setup lanes before its one mutation lane", (t) => {
