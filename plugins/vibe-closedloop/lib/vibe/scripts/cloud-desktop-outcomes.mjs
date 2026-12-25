@@ -56,6 +56,8 @@ function copyPlaywrightReport(relative, target) {
 /**
  * Run the already-resolved Desktop workflow and its prerequisites in the reporter's own process lifetime.
  * A shared deadline leaves time for Git publication before the provider ends its background task.
+ * A proof split over two calls runs its setup lanes in the mutant call only; the restored call adds to the mutation
+ * lane's own streams and record.
  */
 export function runDesktopOutcomes(spec, plan, directory, {
   run = spawnSync, now = Date.now, emit = console.error, budgetMs = DESKTOP_WORK_MS, phase,
@@ -69,15 +71,17 @@ export function runDesktopOutcomes(spec, plan, directory, {
   const deadline = now() + (mutation ? budgets[phase === "restored" ? 1 : 0] * 1000 : budgetMs);
   let stopped, stop;
   for (const [index, lane] of plan.entries()) {
+    const lanePhase = lane === mutation ? phase : undefined;
+    if (phase === "restored" && !lanePhase) continue;
     const base = path.join(directory, String(index));
-    const mode = phase === "restored" ? "a" : "wx";
+    const mode = lanePhase === "restored" ? "a" : "wx";
     const stdout = openSync(base + ".stdout", mode, 0o600);
     const stderr = openSync(base + ".stderr", mode, 0o600);
     const started = now();
     let result, setupError;
     try {
       const remaining = deadline - started;
-      if (!stopped && remaining > 0 && lane.desktopMutationSetup && phase !== "restored") {
+      if (!stopped && remaining > 0 && lane.desktopMutationSetup && lanePhase !== "restored") {
         const setup = installMutationTool(lane.desktopMutationSetup, { cwd: process.cwd(), env: process.env }, (binary, argv, options) => {
           const result = run(binary, argv, { ...options, encoding: "utf8", timeout: Math.max(1, deadline - now()) });
           return { exitCode: result.status ?? 1, stderrTail: result.stderr, diagnosis: result.error?.code };
@@ -88,7 +92,7 @@ export function runDesktopOutcomes(spec, plan, directory, {
         let restore;
         try {
           restore = stagePlaywrightReporter(realpathSync(process.cwd()), lane.playwrightConfig);
-          const command = phase ? `${lane.command} ${phase} '${directory.replaceAll("'", "'\"'\"'")}'` : lane.command;
+          const command = lanePhase ? `${lane.command} ${lanePhase} '${directory.replaceAll("'", "'\"'\"'")}'` : lane.command;
           result = run("timeout", ["--kill-after=10s", `${(deadline - now()) / 1000}s`, "bash", "-c", command],
             { stdio: ["ignore", stdout, stderr] });
         } catch (error) {
@@ -118,11 +122,11 @@ export function runDesktopOutcomes(spec, plan, directory, {
     }
     const exitCode = diagnosis ? null : result.status;
     let seconds = Math.ceil((now() - started) / 1000);
-    if (phase === "mutant" && exitCode === 0) {
+    if (lanePhase === "mutant" && exitCode === 0) {
       writeFileSync(base + ".mutant-seconds", String(seconds), { mode: 0o600, flag: "wx" });
       return null;
     }
-    if (phase === "restored") seconds += Number(readFileSync(base + ".mutant-seconds", "utf8"));
+    if (lanePhase === "restored") seconds += Number(readFileSync(base + ".mutant-seconds", "utf8"));
     if (result && exitCode !== 0) copyPlaywrightReport(lane.playwrightReport, base + ".playwright-0.json");
     writeFileSync(base + ".json", JSON.stringify({ name: lane.name, exitCode, seconds,
       ...(diagnosis ? { diagnosis, notRun: stopped ?? diagnosis } : {}) }), { mode: 0o600, flag: "wx" });

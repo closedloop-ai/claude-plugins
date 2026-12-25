@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { parseValidationResult, validateValidationRequest, validationBrief, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
-import { outcomeInstruction, outcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-outcome-instruction.mjs";
+import { LANE_DISCIPLINE, outcomeInstruction, outcomeSpec } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-outcome-instruction.mjs";
 import { hostOutcomeSpec, runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
 import { cloudRecipe } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-recipes.mjs";
 import { resolveCloudE2ELane } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-e2e.mjs";
@@ -931,6 +931,19 @@ test("the Desktop brief publishes from the second of two budgeted tool calls", (
   assert.match(brief, /separate Bash tool calls.*Wait for the mutant call to finish.*second call publishes/);
   assert.deepEqual(brief.split("\n").filter(line => line.startsWith("node report.mjs ")).map(line => line.split(" ").at(-1)),
     ["mutant", "restored"]);
+});
+
+test("ISS-16226 AC-96: both Desktop briefs keep the session waiting past 10 minutes with the lanes' own rule", (t) => {
+  const split = desktopMutationRequest(t);
+  const plain = { ...fixture(t).request(desktop), repository: "example/pottery" };
+  const waiting = /The Bash tool stops waiting after 10 minutes.*?never start the lane again\./.exec(LANE_DISCIPLINE)[0]
+    .replaceAll("a lane", "a command").replaceAll("the lane", "the command");
+  for (const request of [split, plain]) {
+    const brief = validationBrief(request);
+    // cse_01H58iagUF3rSYWsg2fPG9zr moved to the background at 600 seconds, promised a later report and published nothing.
+    assert.ok(brief.includes("Never end your turn before the last command has exited and printed its result line. " + waiting));
+    assert.ok(brief.indexOf(waiting) < brief.indexOf(" --desktop "), "the rule comes before the command");
+  }
 });
 
 test("a Desktop mutation whose executions fill the request wall time is refused", (t) => {

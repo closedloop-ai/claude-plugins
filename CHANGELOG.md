@@ -4,6 +4,22 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.244
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.244 has the same number of instruction words as v1.1.243. The count excludes the generated edition.
+
+#### Changed
+
+- The cloud Desktop brief carries the same waiting rule as every other cloud lane: a command that passes 10 minutes and moves to the background is waited for until it exits and its result is printed. The brief grows by 424 characters. No other cloud brief changes.
+- A cloud run that ended without a result is explained by the last real error of the session itself, or by its final message. An error vibe names counts before one a later command prints. With neither, the cause is given as unknown.
+
+#### Fixed
+
+- A cloud Desktop mutation proof that is split over two calls works when the request also has setup lanes. Both calls used to end with "invalid Desktop mutation phase". The setup lanes now run once, in the first call, and the second call runs only the mutation lane. The published result holds every lane once. A setup lane that fails is published with its exit code, and the mutation lane is recorded as not run with that reason.
+- The second call of a split proof can publish when the cloud session runs as root. The first call opens the private results folder to the proof's own user, and the reporter then refused the folder.
+- The cause of a failed cloud run no longer quotes vibe's own instructions. A sentence of the prompt that names an error, or a command that repeats one, was reported as the error.
+- A containerized e2e build started through a login shell, such as `zsh -lic` or `bash -lc`, uses vibe's own image builder. The shell's startup files used to put the machine's Docker ahead of vibe's wrapper, so the images were built in Docker's shared builder. The e2e slot also recognizes a containerized command when the shell's options are given separately, such as `bash --login -c`.
+
 ### vibe v1.1.243
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.243 has the same number of instruction words as v1.1.242. The count excludes the generated edition.

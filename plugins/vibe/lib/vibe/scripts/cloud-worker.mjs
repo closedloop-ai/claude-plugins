@@ -49,7 +49,7 @@
  * `check` reports the environment, the API and its fixes; exit 1 on a failure.
  */
 import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, partitionPrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
-import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_PERMISSION_DENIED, CODEX_ENV_READ_ONLY, CODEX_ENV_STARTING, codexEnvironmentReadOnly, codexEnvironmentStarting, HOST_BATCH_UNAVAILABLE, logText, permissionDenial } from "./cloud-validation-log.mjs";
+import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_PERMISSION_DENIED, CODEX_ENV_READ_ONLY, CODEX_ENV_STARTING, codexEnvironmentReadOnly, codexEnvironmentStarting, HOST_BATCH_UNAVAILABLE, logText, permissionDenial, sessionOutput } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { APPROVAL_REFUSED, keepTriggerStream, redactedLine, refusedForApproval, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, OUTCOMES_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
@@ -1661,12 +1661,13 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     suggest: "recover the outcome from the same cloud session or rerun the missing validation at the requested commit" });
   const withoutReport = (error) => {
     const problem = unpublishedResult(error, text);
-    if (batchToolingFailure(text)) throw problem;
+    const session = sessionOutput(text);
+    if (batchToolingFailure(session)) throw problem;
     const observed = readHostLaneProgress(text, requestKey, resolved.lanes);
-    const setupFailure = cloudHostSetupFailure(text);
+    const setupFailure = cloudHostSetupFailure(session);
     const refused = !observed.some(row => !row.name.startsWith("setup:")) && (managedHost || hostSha || setupFailure)
-      ? setupFailure ?? PERMISSION_DENIAL.exec(text)?.[0] : null;
-    const lastStep = [...String(text).matchAll(/\bCLOUD_E2E_STEP ([^\r\n]{1,150})/g)].at(-1)?.[1];
+      ? setupFailure ?? PERMISSION_DENIAL.exec(session)?.[0] : null;
+    const lastStep = [...session.matchAll(/\bCLOUD_E2E_STEP ([^\r\n]{1,150})/g)].at(-1)?.[1];
     const stop = desktopStop(text, requestKey) ??
       (lastStep ? { step: lastStep, reason: cloudFailureDetail(text) || "provider ended before publishing" } : null);
     if (!observed.length && !finalHostLanes(text, resolved.lanes.length, request.provider) && !stop) {
@@ -1920,7 +1921,7 @@ export function readValidationArtifact(request, artifact, { run = runCommand, gi
 
 /** An ended validation's status, session and recorded init error, for its refusal. */
 function endedDetail(receipt) {
-  const reason = receipt.initError || receipt.failureDetail;
+  const reason = receipt.initError || receipt.failureDetail || (TERMINAL.has(receipt.status) ? "the cause is unknown" : null);
   return `${receipt.status}${receipt.sessionId ? ` (session ${receipt.sessionId})` : ""}${reason ? `: ${reason}` : ""}`;
 }
 
@@ -1970,7 +1971,7 @@ function validationCompletion(log, status, laneCount) {
   const text = logText(log);
   return hasValidationPublication(text, laneCount) || settledValidationTranscript(text) ||
     (status === "completed" && (finalHostLanes(text, laneCount) ||
-      (!validationToolPending(text) && (PERMISSION_DENIAL.test(text) || cloudFailureDetail(text)))));
+      (!validationToolPending(text) && (PERMISSION_DENIAL.test(sessionOutput(text)) || cloudFailureDetail(text)))));
 }
 
 /** Preserve result identity checks and put the cause of an absent publication ahead of the transport symptom. */
@@ -1983,7 +1984,7 @@ function unpublishedResult(error, log) {
   }
   const detail = cloudFailureDetail(log);
   if (detail) error.message += ` Cloud session failure: ${detail}`;
-  else withLastOutput(error, log);
+  else withLastOutput(error, sessionOutput(log));
   return error;
 }
 

@@ -3036,7 +3036,7 @@ test('ISS-14116 item 24: an archived validation names its session and the init e
   assert.match(JSON.parse(readFileSync(path.join(worktree, '.git', receipt), 'utf8')).initError, /^Setup script failed with exit code 100/);
   const other = checkout(t);
   await assert.rejects(validateCommit(validationRequest(other), { remote: archivedRemote(() => { throw new Error('log read failed'); }), sleep: async () => {}, home: homeOf(other) }),
-    /^Error: cloud validation ended archived \(session session_v\)$/);
+    /^Error: cloud validation ended archived \(session session_v\): the cause is unknown$/);
   const missingExit = checkout(t);
   await assert.rejects(validateCommit(validationRequest(missingExit), {
     remote: archivedRemote(() => ({ log: archivedLog.split('\n').slice(0, -1).join('\n') })),

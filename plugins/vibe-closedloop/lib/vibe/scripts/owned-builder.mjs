@@ -5,6 +5,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { shellScriptIndex } from './docker-disk-admission.mjs';
 import { cleanupDir, dockerResult, dockerRun, regularJson, writeAtomic } from './owned-state.mjs';
 
 const BUILDER_NAME = 'vibe-build';
@@ -170,7 +171,17 @@ export function prepareRunOwnedBuild(record, { run = dockerRun, home, buildInten
 export function ownedBuildEnvironment(record, env = process.env) {
   if (!record?.builder?.container || !record?.runState?.path) throw new Error('Owned build environment needs exact builder and run-state witnesses');
   return { ...env, BUILDX_BUILDER: record.builder.name,
-    ...(record.builder.shimDir ? { PATH: record.builder.shimDir + path.delimiter + (env.PATH ?? '') } : {}) };
+    ...(record.builder.shimDir ? { PATH: record.builder.shimDir + path.delimiter + (env.PATH ?? ''),
+      VIBE_DOCKER_SHIM_DIR: record.builder.shimDir } : {}) };
+}
+
+/**
+ * The arguments that run `command` under ownedBuildEnvironment. The startup files of `zsh -lic` or `bash -lc` put
+ * their own folders ahead of the Docker shim before the script runs, so the script itself puts the shim first again.
+ */
+export function ownedBuildArguments(command, args) {
+  const script = shellScriptIndex(command, args);
+  return args.map((arg, index) => index === script ? 'export PATH="$VIBE_DOCKER_SHIM_DIR:$PATH"\n' + arg : arg);
 }
 
 /** A child-only Docker adapter pins every Compose build wave with --builder. */

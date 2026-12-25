@@ -483,8 +483,9 @@ if (process.argv[2] === 'child-gate') {
   assert.equal(existsSync(lock), false);
 });
 
-test("generated runner removes its locally built Compose tag after a successful command", () => {
-  const dir = path.join(root, "owned-local-image-fixture");
+/** A stand-in docker that refuses a Compose build outside vibe's own builder, and a containerized runner that asks for one. */
+function localBuildFixture(name) {
+  const dir = path.join(root, name);
   mkdirSync(dir);
   const imageFile = path.join(dir, "image-tag");
   const builderFile = path.join(dir, "builder-name");
@@ -548,10 +549,33 @@ if(result.status!==0) process.exit(result.status||6);
   writeFileSync(path.join(dir, "df"), "#!/bin/sh\nprintf '%s\\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' '/dev/disk 100000000 1 62500000 1% /'\n", { mode: 0o700 });
   const env = { ...process.env, VIBE_E2E_DOCKER: docker, PATH: dir + path.delimiter + process.env.PATH };
   delete env.COMPOSE_PROJECT_NAME;
-  const result = spawnSync(process.execPath, [SCRIPT, "run", "--head", SHA, "--lock-dir", path.join(dir, "lock"), runner],
+  const run = (command) => spawnSync(process.execPath, [SCRIPT, "run", "--head", SHA, "--lock-dir", path.join(dir, "lock"), ...command],
     { encoding: "utf8", env });
+  return { dir, imageFile, runner, env, run };
+}
+
+test("generated runner removes its locally built Compose tag after a successful command", () => {
+  const { imageFile, runner, run } = localBuildFixture("owned-local-image-fixture");
+  const result = run([runner]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(imageFile), false, "the exact generated tag is removed");
+});
+
+test("ISS-16226 AC-94: a build wrapped in a real login shell still uses vibe's own builder", () => {
+  const shells = [["bash", "--login", "-o", "pipefail", "-c"], ...(rawSpawnSync("zsh", ["--version"]).status === 0 ? [["zsh", "-lic"]] : [])];
+  for (const [index, shell] of shells.entries()) {
+    const { dir, imageFile, runner, env, run } = localBuildFixture(`login-shell-build-${index}`);
+    // The person's startup files put the folder of the machine's docker first, as a package manager's do.
+    env.HOME = env.ZDOTDIR = path.join(dir, "home");
+    mkdirSync(env.HOME);
+    for (const file of [".bash_profile", ".zprofile", ".zshrc"]) writeFileSync(path.join(env.HOME, file), `export PATH="${dir}:$PATH"\n`);
+    const seen = path.join(dir, "docker-path");
+    const result = run([...shell, `command -v docker > "${seen}"; "${runner}"`]);
+    const label = shell.join(" ");
+    assert.match(readFileSync(seen, "utf8"), /\/run-state\/[a-f0-9]{32}\/bin\/docker\n$/, label);
+    assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+    assert.equal(existsSync(imageFile), false, `${label}: the exact generated tag is removed`);
+  }
 });
 
 test('generated projects discover images from direct scripts, pnpm wrappers, and node wrappers', () => {

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -611,8 +612,11 @@ function desktopStreams(spec, encoded, phase) {
       githubRepository(git("remote", "get-url", "origin"))?.toLowerCase() !== spec.repository.toLowerCase() ||
       git("status", "--porcelain")) deny("unverified Desktop cloud checkout");
   const plan = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+  const last = plan.length - 1;
+  // A split proof is its setup lanes, then the one mutation lane.
   if (phase && (!["mutant", "restored"].includes(phase) || !/^[a-f0-9]{64}$/.test(spec.key) ||
-      plan.length !== 1 || !plan[0]?.desktopMutation || plan[0].desktopMutationBudget?.length !== 2)) deny("invalid Desktop mutation phase");
+      !plan[last]?.desktopMutation || plan[last].desktopMutationBudget?.length !== 2 ||
+      plan.slice(0, last).some(lane => !lane.prerequisite || lane.desktopMutation))) deny("invalid Desktop mutation phase");
   const root = realpathSync(tmpdir());
   const pointer = phase && path.join(git("rev-parse", "--absolute-git-dir"), `vibe-desktop-${spec.key}.json`);
   const saved = phase === "restored" && JSON.parse(readFileSync(pointer, "utf8"));
@@ -624,12 +628,16 @@ function desktopStreams(spec, encoded, phase) {
     : outcomeFileStep("creating the private Desktop stream directory", () => mkdtempSync(path.join(root, "vibe-lane-results-")));
   const stop = saved?.finished ? saved.stop : runDesktopOutcomes(spec, plan, directory, { phase });
   if (phase === "mutant") {
-    const finished = existsSync(path.join(directory, "0.json"));
+    const finished = existsSync(path.join(directory, `${last}.json`));
     writeFileSync(pointer, JSON.stringify({ directory: path.basename(directory), plan: encoded, finished, stop }), { mode: 0o600, flag: "wx" });
     console.log("Desktop mutant call finished. Run the supplied restored call to publish the combined outcome.");
     return null;
   }
-  if (pointer) unlinkSync(pointer);
+  if (pointer) {
+    unlinkSync(pointer);
+    // A root session's mutant call lets the proof's own user pass through this directory, and the reporter reads only a private one.
+    chmodSync(directory, 0o700);
+  }
   return { directory, stop };
 }
 

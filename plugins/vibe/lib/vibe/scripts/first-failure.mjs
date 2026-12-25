@@ -36,7 +36,7 @@ export function lastOutputLine(log) {
 /** `error` with where the session stopped appended, for a refusal that otherwise names no step. */
 export function withLastOutput(error, log) {
   const last = lastOutputLine(log);
-  error.message += last ? ` The session's last output line: ${last}` : " The session printed nothing.";
+  error.message += last ? ` The session's last output line: ${last}` : " The cause is unknown: the session printed nothing.";
   return error;
 }
 

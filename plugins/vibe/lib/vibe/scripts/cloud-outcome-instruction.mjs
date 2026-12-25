@@ -286,6 +286,19 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
 /** Capability probe and Chromium preflight failures reach the run log as the last line. */
 const copyFinalFailures = (label) => `When the reporter's output has a ${label} line after its first line, copy that line exactly as the last line of your final message, directly after the complete result line. It counts toward the 1,800 characters.`;
 
+/** What to do when the Bash tool stops waiting for a long lane or command, for every brief that runs one. */
+const keepWaiting = (noun) =>
+  "The Bash tool stops waiting after 10 minutes and moves a longer command to the background itself: when it does that " +
+  `to a ${noun}, keep waiting in this turn with a foreground \`until\` loop that checks whether the ${noun} has exited and ` +
+  "ends within one Bash call, repeated until it has, then take the exit code from that task's completion notification; " +
+  `never start the ${noun} again.`;
+
+/**
+ * A Desktop session whose command moved to the background ended its turn after saying it would report later, and
+ * published nothing (cse_01H58iagUF3rSYWsg2fPG9zr).
+ */
+const DESKTOP_WAIT = "Never end your turn before the last command has exited and printed its result line. " + keepWaiting("command");
+
 /** Install the shipped reporter into Git's private state, including application checkouts without Vibe source. */
 export function outcomeInstruction(request, lanes, key, managedHost, compact = null, portable = false, verifiedCommit, desktop = false) {
   const artifact = outcomeArtifact(request) ? request.resultArtifact : null;
@@ -320,12 +333,12 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
     const split = lanes.some(lane => lane.desktopMutationBudget?.length === 2);
     return [
       ...(split ? [
-        "Install the verified reporter. Run the mutant and restored commands in separate Bash tool calls, each with a 600000 ms foreground timeout. Wait for the mutant call to finish before running the restored call. The second call publishes the verified combined result; keep waiting if either call backgrounds.",
+        "Install the verified reporter. Run the mutant and restored commands in separate Bash tool calls, each with a 600000 ms foreground timeout. Wait for the mutant call to finish before running the restored call. The second call publishes the verified combined result. " + DESKTOP_WAIT,
         reporter.install,
         run + " mutant",
         run + " restored",
       ] : [
-        "Install the verified reporter, then run the second command once with a 600000 ms foreground timeout. It runs the committed displayless workflow, records exits and publishes before ending. Keep waiting if the tool backgrounds it.",
+        "Install the verified reporter, then run the second command once with a 600000 ms foreground timeout. It runs the committed displayless workflow, records exits and publishes before ending. " + DESKTOP_WAIT,
         reporter.install,
         run,
       ]),
@@ -374,11 +387,8 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
 export const LANE_DISCIPLINE =
   "Run every lane in the foreground and wait for it to exit, however long it takes: never " +
   "background a command yourself, never hand a lane to a monitor or a later turn, and never end your turn before " +
-  "every lane has an exit code or a recorded reason it has none. Capture full output in a private file outside the checkout and print a compact status under 400 characters; read that file for redacted report parts. Give each lane's Bash call the 600000 ms timeout. The Bash " +
-  "tool stops waiting after 10 minutes and moves a longer command to the background itself: when it does that to a lane, " +
-  "keep waiting in this turn with a foreground `until` loop that checks whether the lane has exited and ends within one Bash " +
-  "call, repeated until it has, then take the exit code from that task's completion notification; never start the lane " +
-  "again. Never kill or restart a started lane or its runner. Report any killed or restarted lane as not-run, with the reason, even if another attempt exited successfully. Read each exit code from the command itself (`echo EXIT=$?` right after it, never after a pipe such as `| tail`) " +
+  "every lane has an exit code or a recorded reason it has none. Capture full output in a private file outside the checkout and print a compact status under 400 characters; read that file for redacted report parts. Give each lane's Bash call the 600000 ms timeout. " +
+  keepWaiting("lane") + " Never kill or restart a started lane or its runner. Report any killed or restarted lane as not-run, with the reason, even if another attempt exited successfully. Read each exit code from the command itself (`echo EXIT=$?` right after it, never after a pipe such as `| tail`) " +
   "and never infer one from the output. A lane that never finished, or whose exit code you could not read, is reported " +
   'with "exitCode": null and "notRun": the reason. Print the result line only after every lane has finished. In the private session evidence, ' +
   "list every failing test of each failed lane by name, as its runner printed it. Your " +
