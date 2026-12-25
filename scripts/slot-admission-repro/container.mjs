@@ -29,7 +29,7 @@ if (!ready) {
     && step("unpack npm node", run("tar", ["-xzf", path.join(out, `node-linux-${arch}-${NODE}.tgz`), "-C", out, "--strip-components=2", "package/bin/node"]));
 }
 if (!ready && process.version.startsWith("v22.")) { copyFileSync(process.execPath, path.join(out, "node")); ready = true; }
-const env = { ...process.env, ALONE: "600", SECONDS_ALONE: "240", LOADED: "150", SECONDS_LOADED: "120" };
+const env = { ...process.env, ALONE: "600", SECONDS_ALONE: "240", LOADED: "450", SECONDS_LOADED: "240" };
 const image = "ubuntu:26.04";
 if (ready && existsSync(path.join(out, "node"))) {
   chmodSync(path.join(out, "node"), 0o755);
