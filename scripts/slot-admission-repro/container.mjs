@@ -29,7 +29,7 @@ if (!ready) {
     && step("unpack npm node", run("tar", ["-xzf", path.join(out, `node-linux-${arch}-${NODE}.tgz`), "-C", out, "--strip-components=2", "package/bin/node"]));
 }
 if (!ready && process.version.startsWith("v22.")) { copyFileSync(process.execPath, path.join(out, "node")); ready = true; }
-const env = { ...process.env, ALONE: "600", SECONDS_ALONE: "240", LOADED: "450", SECONDS_LOADED: "240" };
+const env = { ...process.env, ALONE: "600", SECONDS_ALONE: "240", LOADED: "150", SECONDS_LOADED: "120" };
 const image = "ubuntu:26.04";
 if (ready && existsSync(path.join(out, "node"))) {
   chmodSync(path.join(out, "node"), 0o755);
@@ -38,17 +38,24 @@ if (ready && existsSync(path.join(out, "node"))) {
     "--env", "LOADED", "--env", "SECONDS_LOADED", "--volume", `${repo}:/src:ro`, "--volume", `${out}:/out`, image, "bash", "/src/scripts/slot-admission-repro/inner.sh"],
   { env, timeout: 900_000 }));
 }
+const hostMkdir = run("bash", [path.join(here, "mkdir-race.sh"), run("bash", ["-c", "command -v mkdir"]).stdout.trim(), "1000"]).stdout?.trim();
 const digest = run("docker", ["image", "inspect", "--format", "{{join .RepoDigests \" \"}}", image]).stdout?.trim();
-const loads = Object.fromEntries(readdirSync(out).filter(name => name.startsWith("load-")).map(name => [name, text(name)?.slice(-3000)]));
+const loads = Object.fromEntries(readdirSync(out).filter(name => name.startsWith("load-")).map(name => [name, text(name)?.slice(-900)]));
 const alone = json("alone.json"), loaded = json("loaded.json");
-const result = { hostVersions: hostVersions.split("\n"), containerVersions: text("versions-container.txt")?.split("\n") ?? null, image: digest,
+const failures = [alone, loaded].flatMap(report => report?.failures ?? []);
+// Small enough to publish: the first calls of a few refusals, without the tests' own output.
+for (const report of [alone, loaded]) {
+  if (!report) continue;
+  report.failures = report.failures.slice(0, 6).map(({ trace, ...failure }) => ({ ...failure, ppid: trace?.ppid, slotsAtExit: trace?.slotsAtExit, calls: trace?.calls.slice(0, 7) }));
+}
+const result = { hostMkdir, containerMkdir: text("mkdir.txt")?.split("\n"), hostVersions: hostVersions.split("\n"), containerVersions: text("versions-container.txt")?.split("\n") ?? null, image: digest,
   steps, alone, aloneText: text("alone.txt")?.slice(-1500), loaded, loadedText: text("loaded.txt")?.slice(-1500), loads,
   setupTail: alone ? undefined : [text("apt.log")?.slice(-1500), text("clone.log")?.slice(-600)] };
 writeFileSync(path.join(here, "result.json"), `${JSON.stringify(result, null, 1)}\n`);
 const say = (name, report) => { const s = report?.summaries.find(({ kind }) => kind === "lane"); return s ? `${name} ${s.pairs} pairs ${s.refused} refused ${s.errors} errors` : `${name} missing`; };
 console.log(result.hostVersions.concat(result.containerVersions ?? []).join("\n"));
 console.log(`RESULT ${say("alone", alone)}; ${say("loaded", loaded)}`);
-const failures = [alone, loaded].flatMap(report => report?.failures ?? []);
 const parts = Object.entries(Object.groupBy(failures, ({ part }) => part)).map(([part, list]) => `${part}=${list.length}`).join(" ");
+console.log(`MKDIR host ${hostMkdir}; container ${text("mkdir.txt")?.replaceAll("\n", "; ")}`);
 console.log(`PARTS ${parts || "none"} ${String(failures[0]?.warning ?? "").replace(/^.*slot admission /, "").slice(0, 180)}`);
 // The numbers are the result. A refusal must not stop the publication of the result file.

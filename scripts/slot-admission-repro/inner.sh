@@ -14,6 +14,7 @@ chown -R runner:runner /home/runner/work
 cd /home/runner/work || exit 6
 as bash scripts/slot-admission-repro/versions.sh >"$out/versions-container.txt" 2>&1
 r=scripts/slot-admission-repro
+{ as bash $r/mkdir-race.sh "$(command -v mkdir)" 1000; gnu=$(command -v gnumkdir) && as bash $r/mkdir-race.sh "$gnu" 1000; } >"$out/mkdir.txt" 2>&1
 as node $r/run.mjs --check 0 --lane "$ALONE" --at-once 6 --seconds "$SECONDS_ALONE" --out "$out/alone.json" >"$out/alone.txt" 2>&1
 echo "alone exit $?" >>"$out/alone.txt"
 scripts=plugins/vibe/skills
