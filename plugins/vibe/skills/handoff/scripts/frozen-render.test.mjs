@@ -173,7 +173,7 @@ exit 43
   }
 });
 
-test("the configured heavy slot wait wraps the bounded Storybook build", (t) => {
+test("the configured heavy slot wait wraps the bounded Storybook build", async (t) => {
   const fixture = makeHome("vibe-frozen-slot-shape-");
   t.after(fixture.cleanup);
   const worktree = path.join(fixture.root, "head");
@@ -196,7 +196,7 @@ test("the configured heavy slot wait wraps the bounded Storybook build", (t) => 
     writeFileSync(path.join(staging, "index.html"), "fresh");
     return { status: 0, stdout: "", stderr: "" };
   };
-  rebuildStatic(worktree, { run, env: { HEAVY_SLOTS: "3" } });
+  await rebuildStatic(worktree, { run, env: { HEAVY_SLOTS: "3" } });
   assert.equal(calls.length, 1);
   assert.equal(readFileSync(path.join(output, "index.html"), "utf8"), "fresh");
 });

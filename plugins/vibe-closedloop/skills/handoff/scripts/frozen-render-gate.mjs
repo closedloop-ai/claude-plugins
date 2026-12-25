@@ -13,6 +13,8 @@
 //   FROZEN ERROR <reason>                                        exit 2, a usage or setup error, including no bound
 //                                                                vibe provider layout to select with
 //   FROZEN BUSY <reason>                                         exit 2, no heavy slot before admission expired
+// Stopping it (SIGHUP, SIGINT or SIGTERM) also stops the slot wait, build or bootstrap it started and removes the base
+// worktree it made; it then prints FROZEN ERROR stopped by <signal> and exits 129, 130 or 143.
 //
 // Usage:
 //   frozen-render-gate.mjs --repo <session worktree> [--base <pinned SHA>] [--base-dir <prepared base worktree>] [--fleet-dir <local fleet program>]
@@ -44,6 +46,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { chromiumLauncher, frozenInputs, FrozenSlotBusy, prepareBase, renderOptions, runOwnedFrozenComparison, selectFrozenStoryFiles } from "./frozen-render.mjs";
+import { runOwnedCommand, StoppedBySignal, throwIfStopped, withStopSignal } from "./owned-command.mjs";
 import { localFixPaths } from "../../../lib/vibe/scripts/local-fix-paths.mjs";
 import { frozenStoryMoves } from "./frozen-story-moves.mjs";
 import { frozenLayout } from "../../vibe/scripts/area-paths.mjs";
@@ -66,10 +69,11 @@ const BOOTSTRAP_OK = "OK";
 /**
  * Runs the gate and returns its one line and exit code, handing them to `onVerdict` first. `dependencies` replace
  * selection, the accepted frozen story moves, the comparison, the input digest, the browser launcher and the base
- * worktree's preparation, bootstrap and removal in tests.
+ * worktree's preparation, bootstrap and removal in tests. Aborting `signal` stops the commands it started, removes its
+ * base worktree and rejects with the abort reason.
  */
 export async function frozenGate({ repo, base, baseDir, out, changeLog, onVerdict = () => {}, emitRemoteResult = false,
-  remoteSelection, host = os.hostname(), ...render }, {
+  remoteSelection, signal, host = os.hostname(), ...render }, {
   select = selectFrozenStoryFiles, moves = frozenStoryMoves, compare = runOwnedFrozenComparison, inputsOf = frozenInputs, launch = () => chromiumLauncher(repo),
   prepare = prepareBase, bootstrap = bootstrapWorktree, removeWorktree = detachWorktree, record = readSessionRecord, layout = frozenLayout,
 } = {}) {
@@ -78,7 +82,7 @@ export async function frozenGate({ repo, base, baseDir, out, changeLog, onVerdic
   const available = layout(repo);
   if (!available.value) return layoutError(available);
   const dependencies = { select, moves, compare, inputsOf, launch, prepare, bootstrap, removeWorktree, record };
-  const args = { repo, base, baseDir, out, changeLog, onVerdict, render, remoteSelection, keepLine: emitRemoteResult };
+  const args = { repo, base, baseDir, out, changeLog, onVerdict, render: { ...render, ...(signal ? { signal } : {}) }, signal, remoteSelection, keepLine: emitRemoteResult };
   if (!emitRemoteResult) return selectAndCompare(args, dependencies);
   // A heavy-host run binds its pass to the tree it rendered, so the caller can accept it only for that exact tree.
   const before = treeOf(repo);
@@ -129,7 +133,7 @@ function sessionSelection(repo, base, { select, moves, record }) {
   return { accepted, storyFiles };
 }
 
-async function selectAndCompare({ repo, base, baseDir, out, changeLog, onVerdict, render, keepLine, remoteSelection },
+async function selectAndCompare({ repo, base, baseDir, out, changeLog, onVerdict, render, keepLine, remoteSelection, signal },
   { select, moves, compare, inputsOf, launch, prepare, bootstrap, removeWorktree, record }) {
   let storyFiles;
   if (remoteSelection) {
@@ -140,6 +144,7 @@ async function selectAndCompare({ repo, base, baseDir, out, changeLog, onVerdict
     storyFiles = remoteSelection;
   } else {
     const selection = sessionSelection(repo, base, { select, moves, record });
+    await throwIfStopped(signal);
     recordMoves(changeLog, selection.accepted);
     storyFiles = selection.storyFiles;
   }
@@ -147,22 +152,33 @@ async function selectAndCompare({ repo, base, baseDir, out, changeLog, onVerdict
     if (render.baseBroken?.size) return gateError("no frozen stories to check for a base-only failure");
     return { exitCode: GateExit.Pass, line: `FROZEN PASS 0 files 0 stories inputs ${inputsOf(repo, base, [])}` };
   }
-  render.withCleanBase = async (action) => {
+  const cleanBases = [];
+  const onCleanBase = async (action) => {
     const main = disposableBasePath();
-    prepare({ repo, base, storyFiles: [], dir: main });
     try {
-      const bootstrapped = bootstrap(main);
+      prepare({ repo, base, storyFiles: [], dir: main });
+      const bootstrapped = await bootstrap(main, { signal });
       if (bootstrapped.status !== BOOTSTRAP_OK) throw new Error(`clean main Storybook bootstrap did not finish (${bootstrapped.status})`);
       return await action(main);
     } finally {
       removeWorktree(repo, main);
     }
   };
-  if (baseDir) return compareAndRecord({ repo, base, baseDir, out, changeLog, storyFiles, render, compare, launch, keepLine });
+  render.withCleanBase = (action) => {
+    const work = onCleanBase(action);
+    cleanBases.push(work);
+    return work;
+  };
+  // A stopped comparison ends before the clean base it asked for has cleaned up, so the gate waits for that too.
+  const finished = () => Promise.allSettled(cleanBases);
+  if (baseDir) {
+    try { return await compareAndRecord({ repo, base, baseDir, out, changeLog, storyFiles, render, compare, launch, keepLine }); }
+    finally { await finished(); }
+  }
   const ownBase = disposableBasePath();
-  prepare({ repo, base, storyFiles, dir: ownBase });
   try {
-    const bootstrapped = bootstrap(ownBase);
+    prepare({ repo, base, storyFiles, dir: ownBase });
+    const bootstrapped = await bootstrap(ownBase, { signal });
     const verdict = bootstrapped.status === BOOTSTRAP_OK
       ? await compareAndRecord({ repo, base, baseDir: ownBase, out, changeLog, storyFiles, render, compare, launch, keepLine })
       : gateError(`the base worktree's bootstrap did not finish (${bootstrapped.status}): ${bootstrapped.reason ?? bootstrapped.error ?? ""}`);
@@ -170,6 +186,7 @@ async function selectAndCompare({ repo, base, baseDir, out, changeLog, onVerdict
     if (!keepLine) onVerdict(verdict);
     return verdict;
   } finally {
+    await finished();
     removeWorktree(repo, ownBase);
   }
 }
@@ -218,10 +235,10 @@ function recordMoves(changeLog, accepted) {
 }
 
 /** The repository's bootstrap for `worktree` through setup-ctl.mjs, as its one JSON result line. */
-function bootstrapWorktree(worktree, lead = null) {
+async function bootstrapWorktree(worktree, { signal, lead = null } = {}) {
   const args = [SETUP_CTL, "bootstrap", "--worktree", worktree];
   if (lead) args.push("--lead-provider", JSON.stringify(lead));
-  const result = spawnSync(process.execPath, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const result = await runOwnedCommand(process.execPath, args, { signal, stdio: ["ignore", "pipe", "ignore"] });
   if (result.error) return { status: "unreadable", reason: `setup-ctl.mjs did not run: ${result.error.message}` };
   // setup-ctl.mjs prints its JSON result line whatever its exit status, so the line, not the status, is the verdict.
   try {
@@ -285,7 +302,7 @@ export function frozenComparisonBase(repo, supplied, readFreshness = freshness) 
     { encoding: "utf8", timeout: 2500, stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-async function main(argv, onVerdict) {
+async function main(argv, onVerdict, signal) {
   const { values } = parseArgs({ args: argv, options: {
     repo: { type: "string" }, base: { type: "string" }, "base-dir": { type: "string" }, out: { type: "string" },
     "fleet-dir": { type: "string" },
@@ -320,6 +337,7 @@ async function main(argv, onVerdict) {
     if (!available.value) return layoutError(available);
     const base = frozenComparisonBase(repo, values.base);
     const expected = selectionFor(base);
+    await throwIfStopped(signal);
     const result = acceptRemoteResult({ repo, changeLog, result: JSON.parse(readFileSync(values["remote-result"], "utf8")),
       expected: { base, storyFiles: expected.storyFiles } });
     if (result.exitCode === GateExit.Pass) recordMoves(changeLog, expected.accepted);
@@ -334,9 +352,9 @@ async function main(argv, onVerdict) {
   else if (lead) useLeadBinding(lead);
   try {
     const result = await frozenGate({ repo, base, baseDir: values["base-dir"] && path.resolve(values["base-dir"]), onVerdict, fleetDir: values["fleet-dir"],
-      out: path.resolve(values.out ?? frozenOutDir(gitDir)), changeLog, emitRemoteResult: Boolean(values["emit-remote-result"]),
+      out: path.resolve(values.out ?? frozenOutDir(gitDir)), changeLog, signal, emitRemoteResult: Boolean(values["emit-remote-result"]),
       remoteSelection: request?.storyFiles, ...(ids.length ? { baseBroken: new Map(ids.map((id) => [id, reason])) } : {}),
-      ...renderOptions(values) }, request ? { bootstrap: (directory) => bootstrapWorktree(directory, lead) } : undefined);
+      ...renderOptions(values) }, request ? { bootstrap: (directory, options) => bootstrapWorktree(directory, { ...options, lead }) } : undefined);
     if (request && result.exitCode === GateExit.Pass) useProofBinding(repo, request.identity, lead);
     return result;
   } finally {
@@ -360,9 +378,10 @@ if (isEntryPoint(import.meta.url)) {
     process.exitCode = emitFrozenVerdict(result);
   };
   try {
-    print(await main(process.argv.slice(2), print));
+    print(await withStopSignal((signal) => main(process.argv.slice(2), print, signal)));
   } catch (error) {
     print(gateError(error instanceof Error ? error.message : String(error)));
+    if (error instanceof StoppedBySignal) process.exitCode = error.exitCode;
   }
 }
 

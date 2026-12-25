@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { processTree, runningProcesses } from "../../../lib/vibe/scripts/process-group.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
 const { ledgerFile, recordedOwn, startTimeOf } = await vibeCore("hooks/kill-guard.mjs");
@@ -124,21 +125,6 @@ export function captureSessionProcessIdentities(worktree, stack, { read = proces
   return next;
 }
 
-/** `pid` and every process under it, deepest first, so children stop before the parent that would restart them. */
-function tree(pid) {
-  let rows = [];
-  try {
-    rows = execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" }).trim().split("\n")
-      .map((line) => line.trim().split(/\s+/).map(Number));
-  } catch { return [pid]; }
-  const found = [];
-  const walk = (parent) => {
-    for (const [child, ppid] of rows) if (ppid === parent && !found.includes(child)) { walk(child); found.push(child); }
-  };
-  walk(pid);
-  return [...found, pid];
-}
-
 /**
  * Stops each recorded process the session owns and returns, per kind, what happened and the stack with the
  * stopped or already gone entries cleared. Never signals a process it cannot prove is the session's.
@@ -165,7 +151,8 @@ export async function stopSessionProcesses(worktree, stack, { read = processInfo
       if (!info) spec.clear.forEach((key) => delete next[key]);
       continue;
     }
-    for (const member of tree(pid)) {
+    const rows = runningProcesses();
+    for (const member of rows?.has(pid) ? processTree(pid, rows) : [pid]) {
       const current = read(member);
       // Descendants can run another ticket's command. Signal only those still in this session's worktree.
       if (!current || (member === pid ? !ownership(kind, current, worktree).owned || !matches(current)

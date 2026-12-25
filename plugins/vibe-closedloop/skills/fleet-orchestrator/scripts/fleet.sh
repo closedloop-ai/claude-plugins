@@ -25,8 +25,9 @@
 # <orchDir> is a fleet home (its active program) or a program dir; codex-fleet-monitor/scripts/work-dir.mjs
 # resolves it and loads config.env (references/setup.md); without the REMOTE_* keys only `local` works.
 # `remote` publishes the scripts it needs, and a session's prompt file (with its <prompt>.evidence/ folder), as one
-# immutable generation behind <REMOTE_STATE_DIR>/.fleet-orchestrator.current and pins each call to that generation.
-# on REMOTE_HOST over ssh and runs them there in REMOTE_SHELL.
+# immutable generation behind <REMOTE_STATE_DIR>/.fleet-orchestrator.current, pins each call to that generation
+# on REMOTE_HOST over ssh and runs them there in REMOTE_SHELL. Each call also clears a few old generations that no
+# process or session record names (fleet-atomic-install.sh).
 # An ordinary heavy slot accepts argv or a single quoted shell command.
 # --installed-plugin-script runs a script of the vibe plugin installed on the target (remote: the one its Codex or its
 # Claude lists, refused with 78 unless one of them is this plugin's version), for a script that needs more of the plugin than one shipped file.

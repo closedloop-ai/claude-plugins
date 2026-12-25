@@ -105,18 +105,21 @@ export async function withVerifyStorybook(worktree, port, action, options = {}) 
       try { stopOwnedSync(worktree, port); stoppedOnSignal = true; }
       catch { /* The async finally retries and retains a refused private record. */ }
     }
-    setExitCode(name === "SIGINT" ? 130 : 143);
+    setExitCode({ SIGHUP: 129, SIGINT: 130, SIGTERM: 143 }[name]);
     controller.abort();
     rejectInterrupt(new Error(`Owned Storybook run interrupted by ${name}.`));
   };
   const onInt = () => onSignal("SIGINT");
   const onTerm = () => onSignal("SIGTERM");
+  const onHup = () => onSignal("SIGHUP");
   // The caller may have a signal handler that exits immediately. Hold it until
   // the owned server is stopped, including while startup is still pending.
-  const prior = new Map([["SIGINT", signalEmitter.rawListeners("SIGINT")], ["SIGTERM", signalEmitter.rawListeners("SIGTERM")]]);
+  const prior = new Map([["SIGINT", signalEmitter.rawListeners("SIGINT")], ["SIGTERM", signalEmitter.rawListeners("SIGTERM")],
+    ["SIGHUP", signalEmitter.rawListeners("SIGHUP")]]);
   for (const name of prior.keys()) signalEmitter.removeAllListeners(name);
   signalEmitter.on("SIGINT", onInt);
   signalEmitter.on("SIGTERM", onTerm);
+  signalEmitter.on("SIGHUP", onHup);
   try {
     started = await startOwned(worktree, port, options);
     if (interrupted) throw new Error(`Owned Storybook run interrupted by ${interrupted}.`);
@@ -129,6 +132,7 @@ export async function withVerifyStorybook(worktree, port, action, options = {}) 
     } finally {
       signalEmitter.off("SIGINT", onInt);
       signalEmitter.off("SIGTERM", onTerm);
+      signalEmitter.off("SIGHUP", onHup);
       for (const [name, listeners] of prior) for (const listener of listeners) signalEmitter.on(name, listener);
       if (interrupted) {
         for (const listener of prior.get(interrupted) ?? []) listener.call(signalEmitter);
@@ -215,6 +219,6 @@ if (isEntryPoint(import.meta.url)) {
     }
   } catch (error) {
     process.stdout.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) })}\n`);
-    if (process.exitCode !== 130 && process.exitCode !== 143) process.exitCode = 1;
+    if (![129, 130, 143].includes(process.exitCode)) process.exitCode = 1;
   }
 }
