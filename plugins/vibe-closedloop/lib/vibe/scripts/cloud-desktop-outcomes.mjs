@@ -4,6 +4,7 @@ import { stagePlaywrightReporter } from "./cloud-playwright-reporter.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { hostLaneProgress, INTERRUPTED_LANE, UNSTARTED_LANE } from "./cloud-host-lifecycle.mjs";
 
 export const DESKTOP_STOP = "CLOUD_DESKTOP_STOP";
@@ -14,6 +15,7 @@ export const DESKTOP_WORK_MS = 510_000;
 // 1,800 seconds after auto-backgrounding. Keep 90 seconds for cleanup/publication.
 const DESKTOP_CALL_SECONDS = 600 + 1800 - 90;
 const MUTATION_DEFAULT_SECONDS = 600;
+export const INSTALL_STEP = "CLOUD_E2E_STEP Install isolated Desktop dependencies";
 
 /** Budget each execution separately and keep cold preparation in the first call. */
 export function desktopMutationBudget(expectedMinutes, timeoutSeconds = MUTATION_DEFAULT_SECONDS) {
@@ -41,6 +43,18 @@ function lastStep(file) {
   try { readSync(fd, bytes, 0, bytes.length, end - bytes.length); }
   finally { closeSync(fd); }
   return [...bytes.toString("utf8").matchAll(/^CLOUD_E2E_STEP ([^\r\n]{1,150})$/gm)].at(-1)?.[1];
+}
+
+/** The preparation failure a mutation lane named, with the install's last output on the same line. */
+function preparationFailure(text) {
+  const failure = /^CLOUD_(?:DESKTOP_PREPARATION|PROOF_BASE_UNAVAILABLE): [^\r\n]+$/m.exec(text);
+  if (!failure) return null;
+  const started = text.lastIndexOf(INSTALL_STEP + "\n", failure.index);
+  if (started < 0) return failure[0];
+  // The published diagnosis keeps 320 bytes. The lane's whole stream is published beside it.
+  const output = redactSecrets(stripVTControlCharacters(text.slice(started + INSTALL_STEP.length, failure.index))
+    .replaceAll("CLOUD_HOST_LANE_TIMEOUT", "")).replace(/[^\x21-\x7e]+/g, " ").trim();
+  return `${failure[0]}; last output: ${output.slice(-180) || "none"}`;
 }
 
 function copyPlaywrightReport(relative, target) {
@@ -104,7 +118,7 @@ export function runDesktopOutcomes(spec, plan, directory, {
       closeSync(stderr);
     }
     if (lane.desktopMutation && result?.status !== 0) {
-      const detail = /^CLOUD_(?:DESKTOP_PREPARATION|PROOF_BASE_UNAVAILABLE): [^\r\n]+$/m.exec(readFileSync(base + ".stderr", "utf8"))?.[0];
+      const detail = preparationFailure(readFileSync(base + ".stderr", "utf8"));
       if (detail) { setupError = detail; result = undefined; }
     }
     let diagnosis;

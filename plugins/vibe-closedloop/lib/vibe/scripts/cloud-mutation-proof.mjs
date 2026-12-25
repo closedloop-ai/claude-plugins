@@ -5,13 +5,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runDetachedMutations } from "../../handoff/scripts/proof-receipts.mjs";
-import { cloudHostEnvironment, ownTree, rootSetupGitEnvironment, stageProofBases, validationHostActor } from "./cloud-validation-host.mjs";
+import {
+  actorNetworkEnvironment, cloudHostEnvironment, fetchActorPnpm, HOST_SETUP_WARNING, laneGroupSpawn, ownTree, pinnedPnpmVersion,
+  prepareActorPnpm, rootSetupGitEnvironment, stageProofBases, validationHostActor,
+} from "./cloud-validation-host.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
 import { databaseIntegrationArgv } from "./cloud-database-integration.mjs";
-import { desktopMutationBudget } from "./cloud-desktop-outcomes.mjs";
+import { desktopMutationBudget, INSTALL_STEP } from "./cloud-desktop-outcomes.mjs";
 
 export const MUTATION_STREAM = { name: "mutation-proof", start: "VIBE_MUTATION_PROOF_BEGIN", end: "VIBE_MUTATION_PROOF_END" };
 export const MUTATION_CLOUD_SCRIPT = "lib/vibe/scripts/cloud-mutation-proof.mjs";
+// cse_01H58iag9Badv64Nh5o3EKLe's root install downloaded all 2,231 packages in 20.8 s and its isolated install then hung
+// for 2,229 s. Ten minutes leaves a slow registry room and stays far below the mutant call's 2,310 s.
+const INSTALL_LIMIT_MS = 600_000;
 const SHA = /^[a-f0-9]{40}$/;
 const SESSION = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -48,7 +54,7 @@ export function cloudMutationLane(lane, input, { commit, tree, tools, argv, desk
 }
 
 /** Run the repository's database lifecycle around the same CLI used for local and fleet proofs. */
-export function runCloudMutationProof({ binding, manifest, argv, setup, desktop }, worktree = process.cwd(), { phase, parent } = {}) {
+export function runCloudMutationProof({ binding, manifest, argv, setup, desktop }, worktree = process.cwd(), { phase, parent, installLimit = INSTALL_LIMIT_MS } = {}) {
   if (phase && (!desktop || !["mutant", "restored"].includes(phase) || !path.isAbsolute(parent ?? "") ||
       !/^vibe-lane-results-[a-zA-Z0-9]{6}$/.test(path.basename(parent)))) {
     throw new Error("invalid private Desktop phase directory");
@@ -68,26 +74,47 @@ export function runCloudMutationProof({ binding, manifest, argv, setup, desktop 
       };
       const home = path.join(directory, "actor-home");
       const identity = validationHostActor();
-      const actor = { ...identity, env: cloudHostEnvironment(process.env, home, home) };
+      const asRoot = process.getuid() === 0;
       if (phase !== "restored") {
         if (phase) {
           mkdirSync(directory, { mode: 0o700 });
           cleanup = true;
           // The actor must traverse the generated private root to reach its own checkout.
-          if (process.getuid() === 0) chmodSync(parent, 0o711);
+          if (asRoot) chmodSync(parent, 0o711);
         }
         git(["clone", "--quiet", "--no-hardlinks", "--no-checkout", worktree, checkout]);
         git(["-C", checkout, "checkout", "--quiet", "--detach", binding.head]);
         if (manifest.base !== undefined) stageProofBases(worktree, checkout, [manifest.base]);
         mkdirSync(home, { mode: 0o700 });
-        if (process.getuid() === 0) {
-          chmodSync(directory, 0o711);
-          ownTree(home, identity);
-          ownTree(checkout, identity);
+      }
+      const pin = pinnedPnpmVersion(checkout);
+      if (asRoot && phase !== "restored") {
+        chmodSync(directory, 0o711);
+        // As this user, pnpm's own install of its pinned version once stalled for 39 minutes (r17), so root fetches it.
+        if (pin) {
+          process.stderr.write(`CLOUD_E2E_STEP Fetch pnpm ${pin} for the isolated Desktop checkout\n`);
+          const fetched = fetchActorPnpm(pin, { checkout, home, environment: process.env });
+          if (fetched.exitCode !== 0) throw new Error(`CLOUD_DESKTOP_PREPARATION: pnpm ${pin} was not fetched: ${fetched.detail}`);
         }
-        process.stderr.write("CLOUD_E2E_STEP Install isolated Desktop dependencies\n");
-        const install = spawnSync("pnpm", ["install", "--frozen-lockfile"], { cwd: checkout, ...actor, encoding: "utf8" });
-        if (install.status !== 0) throw new Error(`CLOUD_DESKTOP_PREPARATION: pnpm install exited ${install.status}: ${redactSecrets(install.stderr || install.stdout || install.error?.code).trim().slice(-480)}`);
+        ownTree(home, identity);
+        ownTree(checkout, identity);
+      }
+      // The install and both test runs get the settings every other command of this user gets. Each call stages its own
+      // CA copies, because both calls share this directory.
+      const actor = { ...identity, env: { ...cloudHostEnvironment(process.env, home, home),
+        ...actorNetworkEnvironment(process.env, path.join(directory, `ca-${phase ?? "run"}`), identity, asRoot) } };
+      const pnpm = prepareActorPnpm(pin, { cwd: checkout, ...actor, timeout: 15_000 },
+        { onWarning: warning => process.stderr.write(`${HOST_SETUP_WARNING} ${JSON.stringify(warning)}\n`) });
+      if (pnpm.path) actor.env.PATH = pnpm.path;
+      if (phase !== "restored") {
+        process.stderr.write(INSTALL_STEP + "\n");
+        // The output goes straight to the lane's own stream, so it survives whichever limit ends the install.
+        const install = spawnSync(...laneGroupSpawn("pnpm", ["install", "--frozen-lockfile"],
+          { cwd: checkout, ...actor, stdio: ["ignore", 2, 2] }, { timeout: installLimit }));
+        if (install.status !== 0) {
+          throw new Error(`CLOUD_DESKTOP_PREPARATION: pnpm install ${install.status === 124
+            ? `stopped at its ${installLimit / 1000} s limit` : `exited ${install.status ?? install.signal ?? install.error?.code}`}`);
+        }
       }
       const checkpoint = path.join(directory, "mutant.json");
       const key = createHash("sha256").update(JSON.stringify({ binding, manifest, desktop })).digest("hex");

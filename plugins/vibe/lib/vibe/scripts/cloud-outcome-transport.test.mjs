@@ -1421,7 +1421,7 @@ function outcomeStreamFixture(t) {
 }
 
 /** Both calls of a split Desktop proof through the real writer and runner; only `timeout` and the remote are local. */
-function desktopPhases(t, setup = []) {
+function desktopPhases(t, setup = [], proof) {
   const { checkout, origin, directory, spec } = outcomeStreamFixture(t);
   const bin = join(directory, "bin");
   mkdirSync(bin);
@@ -1455,7 +1455,7 @@ exec "${realGit}" "$@"
   const setupRuns = join(directory, "setup-runs");
   const plan = [...setup.map(({ name, exitCode = 0 }) => ({ name, prerequisite: true,
     command: `recorded() { echo "${name} $#" >> "${setupRuns}"; return ${exitCode}; }; recorded` })),
-  { name: spec.names[0], command: `"${process.execPath}" "${runner}"`, desktopMutation: true, desktopMutationBudget: [10, 10] }];
+  { name: spec.names[0], command: `"${process.execPath}" "${proof?.({ bin, directory, spec }) ?? runner}"`, desktopMutation: true, desktopMutationBudget: [10, 10] }];
   const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
   const linux = "data:text/javascript," + encodeURIComponent('Object.defineProperty(process, "platform", { value: "linux" })');
   const writer = new URL("./cloud-outcome-writer.mjs", import.meta.url);
@@ -1472,7 +1472,8 @@ exec "${realGit}" "$@"
     const { decodeOutcomes } = await import("./cloud-outcome-artifact.mjs");
     const shown = spawnSync(realGit, ["-C", origin, "show", `${artifact.branch}:${artifact.path}`], { encoding: "utf8" });
     assert.equal(shown.status, 0, shown.stderr);
-    return decodeOutcomes(JSON.parse(shown.stdout).encoded, request).lanes;
+    const result = JSON.parse(shown.stdout);
+    return Object.assign(decodeOutcomes(result.encoded, request).lanes, { result });
   };
   return { directory, spec, plan, encode, run, pointer, results, published, setupRuns: () => readFileSync(setupRuns, "utf8").trim().split("\n") };
 }
@@ -1546,6 +1547,40 @@ test("ISS-16226 AC-95: a setup lane that fails in the mutant call is published w
   assert.equal(JSON.parse(readFileSync(join(lanes, "5.json"), "utf8")).notRun, "prerequisite setup:generate failed");
   assert.equal(readFileSync(join(lanes, "5.stdout"), "utf8"), "", "the mutation lane never started");
   assert.deepEqual((await published()).map(({ exitCode }) => exitCode), [0, 3, null, null, null, null]);
+});
+
+/** The shipped isolated install in a split proof, with a local `pnpm` and a short limit in place of ten minutes. */
+const isolatedInstall = (pnpm, installLimit) => ({ bin, directory, spec }) => {
+  writeFileSync(join(bin, "pnpm"), `#!/bin/sh\n${pnpm}\n`, { mode: 0o755 });
+  const file = join(directory, "isolated-install.mjs");
+  const request = { binding: { sessionId: "fixture-lead", head: spec.commit, tree: spec.tree }, manifest: { cases: [] }, desktop: "true" };
+  writeFileSync(file, `
+    import { runCloudMutationProof } from ${JSON.stringify(new URL("./cloud-mutation-proof.mjs", import.meta.url).href)};
+    Object.defineProperty(process, "platform", { value: "linux" });
+    try { runCloudMutationProof(${JSON.stringify(request)}, process.cwd(), { phase: process.argv[2], parent: process.argv[3], installLimit: ${installLimit} }); }
+    catch (error) { console.error(error.message); process.exitCode = 1; }
+  `);
+  return file;
+};
+
+// Both real runs (cse_0197q289TkSgABB1BdqsAhaB, cse_01H58iag9Badv64Nh5o3EKLe) published the step and no line of pnpm's output.
+for (const [name, pnpm, limit, reason] of [
+  ["stopped", 'echo "Progress: resolved 2247, downloaded 12"; echo "retry through http://operator:hunter2@proxy.internal:3128" >&2; sleep 60 & wait', 1000,
+    "pnpm install stopped at its 1 s limit; last output: Progress: resolved 2247, downloaded 12 retry through http://<redacted>@proxy.internal:3128"],
+  ["silent", "sleep 60 & wait", 1000, "pnpm install stopped at its 1 s limit; last output: none"],
+  ["failed", 'echo "Progress: resolved 2247"; echo "ERR_PNPM_FETCH_403 GET registry" >&2; exit 7', 60_000,
+    "pnpm install exited 7; last output: Progress: resolved 2247 ERR_PNPM_FETCH_403 GET registry"],
+]) test(`ISS-16226 AC-100: a ${name} isolated install publishes its last output and why it ended`, async (t) => {
+  const { run, published } = desktopPhases(t, setupLanes, isolatedInstall(pnpm, limit));
+  const mutant = run("mutant");
+  assert.equal(mutant.status, 0, mutant.stderr);
+  const restored = run("restored");
+  assert.equal(restored.status, 0, restored.stderr);
+  const lanes = await published();
+  assert.deepEqual(lanes.map(({ exitCode }) => exitCode), [0, 0, 0, 0, 0, null]);
+  const diagnosis = lanes.result.diagnostics.lane5.join("\n");
+  assert.ok(diagnosis.includes("CLOUD_DESKTOP_PREPARATION: " + reason + "\n"), diagnosis);
+  assert.doesNotMatch(JSON.stringify(lanes.result.diagnostics) + Buffer.from(lanes.result.streams.lane5.stderr.data, "base64"), /hunter2/);
 });
 
 test("ISS-16226 AC-95: a split plan holds only setup lanes before its one mutation lane", (t) => {

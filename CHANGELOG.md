@@ -20,6 +20,8 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.244 has the
 - The second call of a split proof can publish when the cloud session runs as root. The first call opens the private results folder to the proof's own user, and the reporter then refused the folder.
 - The cause of a failed cloud run no longer quotes vibe's own instructions. A sentence of the prompt that names an error, or a command that repeats one, was reported as the error.
 - Cloud coding works in a session with no tracker connected. The dispatch accepts the work item the session recorded, in any form the session accepts, such as `ENG-123`, `#42` or a link. The evidence, brief, receipt, follow-up, import, abandon and pull request check use that same reference, and `fleet.sh cloud session turn` reads it from the brief. The session still names no live tracker ticket. With a tracker connected nothing changes.
+- A cloud Desktop mutation proof installs its isolated dependencies the way other cloud installs do. Root fetches the pinned pnpm first, and the install and both test runs get the host's proxy and certificate settings, without proxy credentials and with a readable copy of a certificate only root can read. The restricted user had neither, and two real runs spent about 2,225 seconds in that step.
+- The isolated install stops after 10 minutes. A failed or stopped install publishes its exit code or the limit it reached, with its last output, and its whole output is kept in the lane's stream. The output used to be lost.
 - A cloud receipt for a link or `#42` has a safe file name that no other reference shares. A plain key keeps its file name.
 
 ### vibe v1.1.243
