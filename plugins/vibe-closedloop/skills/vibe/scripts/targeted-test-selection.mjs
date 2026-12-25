@@ -94,7 +94,7 @@ function addIndirectTests({ selected, present, changedPaths, imports, sources, r
   return warning;
 }
 
-/** Select changed tests, direct importers and tests that declare they read a changed file, then tests that reach a change through other modules, in one PR time budget. */
+/** Select changed tests, direct importers and tests that declare or show they scan a changed file, then tests that reach a change through other modules, in one PR time budget. */
 export function directPrTests({ files, changed, readMany, aliases, now = Date.now, timeout = SELECTION_TIMEOUT_MS }) {
   const deadline = now() + timeout;
   const present = new Set(files);
@@ -109,7 +109,7 @@ export function directPrTests({ files, changed, readMany, aliases, now = Date.no
     for (let offset = 0; changedPaths.size && offset < candidates.length; offset += READ_BATCH) {
       for (const [file, source] of readMany(candidates.slice(offset, offset + READ_BATCH), checkDeadline(now, deadline))) {
         checkDeadline(now, deadline);
-        for (const reason of declaredReadReasons(source ?? "", changed)) {
+        for (const reason of [...declaredReadReasons(source ?? "", changed), ...directoryReadReasons(fileReadDependencies(file, source ?? ""), changed)]) {
           if (!selected.has(file)) selected.set(file, new Set());
           selected.get(file).add(reason);
         }

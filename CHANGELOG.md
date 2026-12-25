@@ -4,6 +4,28 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.250
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.250 has the same number of instruction words as v1.1.249. The count excludes the generated edition.
+
+#### Fixed
+
+- On Ubuntu 26.04 two fleet watchers that start for one folder at the same moment can no longer both take its lock. The `mkdir` of that release can report success for a folder that another process created, so `watch.sh` now takes its lock only when `mkdir` says that it created the folder. This is the same check that the lane slots got in v1.1.249. The machine-wide end-to-end test slot and the log cleanup of self-learning get it too, see their entries below.
+- A Claude cloud lane that starts Docker returns its result file, as other lanes do. The instructions for the cloud machine left the path of the file out, so it stayed in a temporary checkout and never came back.
+- The list of tests that a pull request shows includes the tests that scan the repository's files, also when they do not declare what they read. It now recognizes a scan in the same way as the selection before a pull request. Before, a changed file could break such a test while the list did not name it.
+
+### vibe-closedloop-provider v1.0.45
+
+#### Fixed
+
+- On Ubuntu 26.04 a run that waits for the machine-wide end-to-end test slot no longer takes it at the moment another program does. `e2e-slot.sh` takes the slot only when `mkdir` says that it created the folder.
+
+### self-learning v1.2.8
+
+#### Fixed
+
+- On Ubuntu 26.04 two cleanups that run at the same moment no longer shorten the same log file together. `prune-learnings.sh` takes its lock only when `mkdir` says that it created the folder.
+
 ### vibe v1.1.249
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.249 has the same number of instruction words as v1.1.248. The count excludes the generated edition.

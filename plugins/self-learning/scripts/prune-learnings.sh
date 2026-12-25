@@ -178,9 +178,10 @@ rotate_log() {
 
     log_info "Rotating $log_file ($line_count lines > $MAX_LOG_LINES)"
 
-    # Atomic rotation using lock directory
+    # Atomic rotation using lock directory. The mkdir of Rust coreutils 0.10 (Ubuntu 26.04) can exit 0 for a directory
+    # that another process created at the same moment, so the line that -v prints for a created one decides.
     local lock_dir="$log_file.lock"
-    if ! mkdir "$lock_dir" 2>/dev/null; then
+    if [[ -z "$(mkdir -v "$lock_dir" 2>/dev/null)" ]]; then
         log_warn "Could not acquire lock for $log_file rotation"
         return 1
     fi

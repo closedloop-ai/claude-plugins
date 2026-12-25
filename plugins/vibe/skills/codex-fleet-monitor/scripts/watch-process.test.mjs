@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { watcherState } from './watcher.mjs';
 import { workDir } from './test-support.mjs';
+import { lostRaceMkdirPath } from '../../fleet-orchestrator/scripts/fleet-test-support.mjs';
 
 const WATCH = fileURLToPath(new URL('./watch.sh', import.meta.url));
 
@@ -219,6 +220,18 @@ for (const [name, writesPid] of [['is still being taken by another start', true]
     assert.equal(readFileSync(join(lock, 'pid'), 'utf8').trim(), String(child.pid));
   });
 }
+
+test('a watch lock that another start created at the same moment is not shared', { timeout: 30_000 }, (t) => {
+  const dir = workDir(t);
+  writeFileSync(join(dir, 'last-snapshot.txt'), 'session local a RUN\n');
+  mkdirSync(join(dir, 'watch.lock'));
+  writeFileSync(join(dir, 'watch.lock', 'pid'), `${process.pid}\n`);
+  const start = spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8', timeout: 10_000,
+    env: { ...process.env, HEARTBEAT_SECONDS: '1', PATH: lostRaceMkdirPath(dir) } });
+  assert.equal(start.status, 3, start.stdout + start.stderr);
+  assert.match(start.stderr, new RegExp(`watcher pid ${process.pid} already runs`));
+  assert.equal(readFileSync(join(dir, 'watch.lock', 'pid'), 'utf8'), `${process.pid}\n`);
+});
 
 test('several starts that find the same dead lock leave exactly one watcher', { timeout: 60_000 }, async (t) => {
   const dir = workDir(t);

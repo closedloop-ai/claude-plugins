@@ -232,6 +232,26 @@ test("AC-66 a lock whose process ID is not written yet is left to its holder", L
   }
 });
 
+test("a lock that another program created at the same moment is not shared", LIMIT, async (t) => {
+  const f = fixture(t);
+  // Rust coreutils' mkdir can exit 0 when another process creates the directory first. It then prints no line for -v.
+  writeFileSync(path.join(f.file("bin"), "mkdir"), `#!/bin/sh
+for last; do :; done
+[ "$last" = '${f.lock}' ] && [ -d "$last" ] && exit 0
+exec /bin/mkdir "$@"
+`, { mode: 0o755 });
+  mkdirSync(f.lock);
+  writeFileSync(path.join(f.lock, "pid"), `${process.pid}`);
+  writeFileSync(path.join(f.lock, "owner"), "first-holder");
+  const job = f.start("--head", f.head, "waiter", "echo", "RAN");
+  await until(() => /waiting|RAN/.test(job.text));
+  assert.match(job.text, /e2e slot busy: first-holder;/);
+  assert.equal(readFileSync(path.join(f.lock, "pid"), "utf8"), `${process.pid}`);
+  rmSync(f.lock, { recursive: true });
+  assert.equal(await job.exited, 0);
+  assert.match(job.text, /^RAN$/m);
+});
+
 test("AC-66 a lock left without a process ID is cleared after the grace period", LIMIT, async (t) => {
   const f = fixture(t);
   for (const empty of [true, false]) {
