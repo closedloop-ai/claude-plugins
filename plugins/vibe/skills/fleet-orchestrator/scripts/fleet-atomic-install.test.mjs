@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -129,4 +129,207 @@ test("an interrupted lock waiter leaves no ownerless ship lock", async () => {
     }
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+const DAY = 86_400;
+const now = () => Math.floor(Date.now() / 1000);
+
+/** A target whose generations were created `ages` seconds ago, oldest first, the last one current. */
+function copies(t, ages) {
+  const root = mkdtempSync(path.join(realpathSync(tmpdir()), "fleet-atomic-cleanup-"));
+  t.after(() => {
+    spawnSync("chmod", ["-R", "u+rwx", root]);
+    rmSync(root, { recursive: true, force: true });
+  });
+  const target = path.join(root, "target");
+  const folder = `${target}.generations`;
+  // Another run of this file at the same time would see equal names in the process list and count them as in use.
+  const names = ages.map((age, index) => `generation-${now() - age}-${process.pid * 100 + index}`);
+  for (const [index, name] of names.entries()) {
+    const file = path.join(folder, name, RELATIVES[0]);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, `copy ${index}\n`);
+  }
+  symlinkSync(path.join(folder, names.at(-1)), `${target}.current`);
+  const run = (token, searchPath = process.env.PATH) => {
+    const result = spawnSync("bash", [INSTALL, staged(root, token), target], { encoding: "utf8", env: { ...process.env, PATH: searchPath } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), readlinkSync(`${target}.current`), "stdout names only the installed copy");
+    return result;
+  };
+  const kept = () => readdirSync(folder).filter((name) => name.startsWith("generation-")).sort();
+  const waiting = () => (existsSync(path.join(folder, ".removed")) ? readdirSync(path.join(folder, ".removed")).sort() : []);
+  return { root, target, folder, names, run, kept, waiting };
+}
+
+/** Eight copies weeks old. An install adds one, so the four oldest are past both the newest few and the minimum age. */
+const OLD = [30, 29, 28, 27, 26, 25, 24, 23].map((days) => days * DAY);
+
+test("an install moves unused old copies aside, the next one deletes them, and the current and newest copies stay", (t) => {
+  const f = copies(t, OLD);
+  f.run("A");
+  assert.deepEqual(f.kept().slice(0, 4), f.names.slice(4), "the new copy and the four before it stay");
+  assert.equal(f.kept().length, 5);
+  assert.deepEqual(f.waiting(), f.names.slice(0, 4), "nothing is deleted while the lock is held");
+  f.run("A");
+  assert.deepEqual(f.waiting(), [], "an install of the same tree also deletes them");
+  assert.equal(f.kept().length, 5);
+});
+
+test("a copy stays for a day after a newer one replaced it, however long ago it was made", (t) => {
+  // The second copy was current for weeks and was replaced an hour ago by the first of six quick ones.
+  const f = copies(t, [40 * DAY, 39 * DAY, 3600, 3500, 3400, 3300, 3200, 3100]);
+  f.run("A");
+  assert.deepEqual(f.waiting(), [f.names[0]]);
+  assert.ok(f.kept().includes(f.names[1]), "a command that read the pointer just before the switch keeps its copy");
+});
+
+test("old copies a running command or a session record names stay", async (t) => {
+  const f = copies(t, OLD);
+  writeFileSync(path.join(f.folder, f.names[0], "wait.sh"), "read -r _\n");
+  // It runs until its input closes.
+  const user = spawn("bash", [path.join(f.folder, f.names[0], "wait.sh")], { stdio: ["pipe", "ignore", "ignore"] });
+  t.after(() => user.stdin.end());
+  await new Promise((resolve) => user.once("spawn", resolve));
+  writeFileSync(path.join(f.root, "writer.json"), JSON.stringify({ promptFile: path.join(f.folder, f.names[1], "brief.md") }));
+  f.run("A");
+  assert.deepEqual(f.waiting(), f.names.slice(2, 4));
+  assert.ok(f.kept().includes(f.names[0]) && f.kept().includes(f.names[1]));
+});
+
+test("a damaged session record still protects the copy it names", (t) => {
+  const f = copies(t, OLD);
+  const names = (index) => Buffer.from(path.join(f.folder, f.names[index], "brief.md"));
+  writeFileSync(path.join(f.root, "zero.json"), Buffer.concat([Buffer.from([0]), names(0)]));
+  writeFileSync(path.join(f.root, "invalid.json"), Buffer.concat([Buffer.from([0xff, 0xfe]), names(1)]));
+  f.run("A");
+  assert.deepEqual(f.waiting(), f.names.slice(2, 4));
+});
+
+test("copies in use cost no process each, so many of them never hold the lock for long", (t) => {
+  const f = copies(t, Array.from({ length: 80 }, (_, index) => (90 - index) * DAY));
+  writeFileSync(path.join(f.root, "writer.json"), JSON.stringify(f.names.slice(0, 70)));
+  const bin = path.join(f.root, "bin");
+  const calls = path.join(f.root, "calls");
+  mkdirSync(bin);
+  for (const tool of ["grep", "awk", "sed"]) {
+    const real = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+    writeFileSync(path.join(bin, tool), `#!/bin/sh\necho ${tool} >>"${calls}"\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  }
+  f.run("A", `${bin}${path.delimiter}${process.env.PATH}`);
+  assert.deepEqual(f.waiting(), f.names.slice(70, 76), "the copies behind the ones in use are reached");
+  const started = readFileSync(calls, "utf8").trim().split("\n").length;
+  assert.ok(started < 20, `${started} tools started for 70 copies in use`);
+});
+
+for (const [what, script] of [["fails", "exit 1"], ["is empty", "exit 0"], ["leaves out this very process", "echo '    1 init'"]]) {
+  test(`every old copy stays, with one line, when the process list ${what}`, (t) => {
+    const f = copies(t, OLD);
+    const bin = path.join(f.root, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "ps"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    const result = f.run("A", `${bin}${path.delimiter}${process.env.PATH}`);
+    assert.equal(f.kept().length, OLD.length + 1);
+    assert.match(result.stderr, /^fleet atomic install: old copies were kept: the process list could not be read[^\n]*\n$/);
+  });
+}
+
+test("every old copy stays, with one line, when a session record cannot be read", (t) => {
+  const f = copies(t, OLD);
+  mkdirSync(path.join(f.root, "writer.json"));
+  const result = f.run("A");
+  assert.equal(f.kept().length, OLD.length + 1);
+  assert.match(result.stderr, /^fleet atomic install: old copies were kept: a session record could not be read[^\n]*\n$/);
+});
+
+test("a cleanup that fails leaves one line and the install succeeds", (t) => {
+  const f = copies(t, OLD);
+  writeFileSync(path.join(f.folder, ".removed"), "in the way");
+  assert.match(f.run("A").stderr, /^fleet atomic install: old copies were kept: they could not be moved aside[^\n]*\n$/);
+  assert.equal(f.kept().length, OLD.length + 1);
+  rmSync(path.join(f.folder, ".removed"));
+  f.run("A");
+  if (process.getuid?.() === 0) return; // root can delete from a read-only folder
+  chmodSync(path.join(f.folder, ".removed", f.names[0], path.dirname(RELATIVES[0])), 0o555);
+  assert.match(f.run("A").stderr, /^fleet atomic install: 1 old copies could not be deleted[^\n]*\n$/);
+  assert.deepEqual(f.waiting(), [f.names[0]], "the others are deleted");
+});
+
+test("one install moves a limited number of copies, oldest first, and later ones do the rest", (t) => {
+  const f = copies(t, Array.from({ length: 50 }, (_, index) => (90 - index) * DAY));
+  f.run("A");
+  assert.deepEqual(f.waiting(), f.names.slice(0, 20));
+  f.run("A");
+  assert.deepEqual(f.waiting(), f.names.slice(20, 40));
+  f.run("A");
+  f.run("A");
+  assert.deepEqual(f.waiting(), []);
+  assert.deepEqual(f.kept().slice(0, 4), f.names.slice(46));
+});
+
+test("symlinks and names the installer does not create are never touched", (t) => {
+  const f = copies(t, OLD);
+  const outside = path.join(f.root, "outside");
+  const link = `generation-${now() - 50 * DAY}-1`;
+  mkdirSync(path.join(f.folder, ".removed", "notes"), { recursive: true });
+  mkdirSync(outside);
+  writeFileSync(path.join(outside, "keep"), "");
+  symlinkSync(outside, path.join(f.folder, link));
+  symlinkSync(outside, path.join(f.folder, ".removed", "generation-1-1"));
+  for (const name of ["generation-1-2.bak", "generation-old-3", "notes"]) mkdirSync(path.join(f.folder, name));
+  f.run("A");
+  f.run("A");
+  assert.equal(existsSync(path.join(f.folder, f.names[0])), false, "the cleanup did run");
+  for (const name of [link, "generation-1-2.bak", "generation-old-3", "notes", ".removed/notes", ".removed/generation-1-1/keep"]) {
+    assert.ok(existsSync(path.join(f.folder, name)), name);
+  }
+
+  // A folder of copies that is itself a link leads somewhere this installer does not own.
+  const linked = copies(t, OLD);
+  spawnSync("mv", [linked.folder, `${linked.root}/elsewhere`]);
+  symlinkSync(`${linked.root}/elsewhere`, linked.folder);
+  assert.match(linked.run("A").stderr, /their folder is a symlink/);
+  assert.equal(linked.kept().length, OLD.length + 1);
+});
+
+test("a staging folder whose shell is gone is removed; a live, recent or differently named one stays", (t) => {
+  const f = copies(t, [2 * DAY]);
+  const gone = spawnSync("true").pid;
+  const stage = (suffix, minutes) => {
+    const dir = `${f.target}.ship.${suffix}`;
+    mkdirSync(dir);
+    utimesSync(dir, now() - minutes * 60, now() - minutes * 60);
+    return dir;
+  };
+  const abandoned = stage(gone, 90);
+  const others = [stage(process.pid, 90), stage(`0${gone}`, 5), stage(`${gone}.notes`, 90)];
+  f.run("A");
+  assert.equal(existsSync(abandoned), false);
+  assert.deepEqual(others.map((dir) => existsSync(dir)), [true, true, true]);
+  f.run("A");
+  assert.deepEqual(f.waiting(), []);
+
+  // The folder that holds the target may itself be reached through a link.
+  mkdirSync(abandoned);
+  utimesSync(abandoned, now() - 5400, now() - 5400);
+  symlinkSync(f.root, path.join(f.root, "linked"));
+  const result = spawnSync("bash", [INSTALL, staged(f.root, "B"), path.join(f.root, "linked", "target")], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(abandoned), false);
+});
+
+test("two installs at once both succeed while old copies are cleared", async (t) => {
+  const f = copies(t, Array.from({ length: 30 }, (_, index) => (90 - index) * DAY));
+  f.run("A");
+  const start = (token) => new Promise((resolve) => {
+    const child = spawn("bash", [INSTALL, staged(f.root, token), f.target], { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.once("close", (code) => resolve({ code, stderr }));
+  });
+  assert.deepEqual((await Promise.all([start("B"), start("C")])).map(({ code }) => code), [0, 0]);
+  f.run("D");
+  f.run("D");
+  assert.deepEqual(f.waiting(), []);
+  assert.deepEqual(f.kept().filter((name) => f.names.includes(name)), f.names.slice(29), "the four installs and the copy before them");
 });

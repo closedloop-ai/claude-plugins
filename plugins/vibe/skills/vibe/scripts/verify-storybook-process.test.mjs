@@ -26,24 +26,26 @@ test("an owned static Storybook build server closes after success and failure", 
   assert.equal(existsSync(path.join(path.dirname(record), "vibe-verify-storybook-6124.json")), false);
 });
 
-test("SIGINT stops a pending owned base server before another handler can exit 130", async () => {
-  const signals = new EventEmitter();
-  const events = [];
-  signals.on("SIGINT", () => events.push("caller exit"));
-  const ready = new Promise(() => {});
-  const running = withVerifyStorybook("fake-base", 6125, async () => {}, {
-    signalEmitter: signals,
-    startOwned: async () => { events.push("base started"); return { pid: 2_147_480_000 }; },
-    waitReady: async () => ready,
-    stopOwnedSync: () => { events.push("base stopped"); },
-    stopOwned: async () => { events.push("base stopped"); },
-    setExitCode: (code) => { events.push(`exit ${code}`); },
+for (const [name, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
+  test(`${name} stops a pending owned base server before another handler can exit ${code}`, async () => {
+    const signals = new EventEmitter();
+    const events = [];
+    signals.on(name, () => events.push("caller exit"));
+    const ready = new Promise(() => {});
+    const running = withVerifyStorybook("fake-base", 6125, async () => {}, {
+      signalEmitter: signals,
+      startOwned: async () => { events.push("base started"); return { pid: 2_147_480_000 }; },
+      waitReady: async () => ready,
+      stopOwnedSync: () => { events.push("base stopped"); },
+      stopOwned: async () => { events.push("base stopped"); },
+      setExitCode: (value) => { events.push(`exit ${value}`); },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    signals.emit(name);
+    await assert.rejects(running, new RegExp(name));
+    assert.deepEqual(events, ["base started", "base stopped", `exit ${code}`, "caller exit"]);
   });
-  await new Promise((resolve) => setImmediate(resolve));
-  signals.emit("SIGINT");
-  await assert.rejects(running, /SIGINT/);
-  assert.deepEqual(events, ["base started", "base stopped", "exit 130", "caller exit"]);
-});
+}
 
 test("SIGINT during base startup waits for its owned stop before replaying exit", async () => {
   const signals = new EventEmitter();

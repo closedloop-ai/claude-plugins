@@ -51,7 +51,7 @@ test("a subset config reuses .storybook's main and preview and collects only the
   assert.throws(() => writeSubsetConfig(bare, [FIRST], "t"), /has no main file/);
 });
 
-test("both checkouts build at once in one heavy slot, each from its own subset config, removed afterwards (ISS-14395)", (t) => {
+test("both checkouts build at once in one heavy slot, each from its own subset config, removed afterwards (ISS-14395)", async (t) => {
   const { root, cleanup } = makeHome("vibe-frozen-subset-build-");
   t.after(cleanup);
   // The base lacks the shared story file, so its subset holds only the first.
@@ -84,14 +84,14 @@ test("both checkouts build at once in one heavy slot, each from its own subset c
     assert.deepEqual(rest, []);
     return { status: 0, stdout: "", stderr: "" };
   };
-  rebuildStatics([base, head], { run, env: {}, storyFiles: [FIRST, SHARED] });
+  await rebuildStatics([base, head], { run, env: {}, storyFiles: [FIRST, SHARED] });
   assert.equal(calls.length, 1);
   for (const dir of [base, head]) {
     assert.equal(readFileSync(path.join(dir, "apps", "storybook", "storybook-static", "index.html"), "utf8"), `built ${path.basename(dir)}`);
     assert.deepEqual(subsetDirs(dir), [], "the subset config is removed after the build");
   }
   const failing = () => ({ status: 1, stdout: "", stderr: "build failed" });
-  assert.throws(() => rebuildStatics([base, head], { run: failing, env: {}, storyFiles: [FIRST] }), /Storybook static build failed/);
+  await assert.rejects(rebuildStatics([base, head], { run: failing, env: {}, storyFiles: [FIRST] }), /Storybook static build failed/);
   for (const dir of [base, head]) {
     assert.deepEqual(subsetDirs(dir), [], "and after a failed one");
     assert.deepEqual(readdirSync(path.join(dir, "apps", "storybook")).filter((name) => name.includes(".vibe-build-")), []);
@@ -99,7 +99,7 @@ test("both checkouts build at once in one heavy slot, each from its own subset c
   }
 });
 
-test("single and parallel builds stream noisy output to private logs and keep bounded failure tails", (t) => {
+test("single and parallel builds stream noisy output to private logs and keep bounded failure tails", async (t) => {
   const { root, cleanup } = makeHome("vibe-frozen-subset-parallel-");
   t.after(cleanup);
   const base = worktree(root, "base", [FIRST]);
@@ -137,7 +137,7 @@ printf '{"v":5,"entries":{"s--0":{"type":"story","importPath":"./stories/first.s
     for (const name of readdirSync(marks)) rmSync(path.join(marks, name));
     if (dirs.length > 1) writeFileSync(path.join(root, "parallel"), "");
     const options = { run, env, storyFiles: [FIRST] };
-    rebuildStatics(dirs, options);
+    await rebuildStatics(dirs, options);
     for (const dir of dirs) {
       assert.equal(readFileSync(path.join(dir, "apps", "storybook", "storybook-static", "index.html"), "utf8"), "fresh");
     }
@@ -148,14 +148,14 @@ printf '{"v":5,"entries":{"s--0":{"type":"story","importPath":"./stories/first.s
     for (const name of readdirSync(marks)) rmSync(path.join(marks, name));
     if (dirs.length > 1) writeFileSync(path.join(root, "parallel"), "");
     else rmSync(path.join(root, "parallel"), { force: true });
-    assert.throws(() => rebuildStatics(dirs, { run, env, storyFiles: [FIRST] }),
+    await assert.rejects(rebuildStatics(dirs, { run, env, storyFiles: [FIRST] }),
       (error) => /last stdout line.*last stderr line/s.test(error.message) &&
         !error.message.includes("discard this leading output") && error.message.length < 4_200);
   }
   assert.equal(readFileSync(path.join(base, "apps", "storybook", "storybook-static", "index.html"), "utf8"), "fresh", "no output is replaced when either build fails");
 });
 
-test("a subset build whose index lacks a story file it was given fails, leaving both prior outputs in place (ISS-14395)", (t) => {
+test("a subset build whose index lacks a story file it was given fails, leaving both prior outputs in place (ISS-14395)", async (t) => {
   const { root, cleanup } = makeHome("vibe-frozen-subset-index-");
   t.after(cleanup);
   const base = worktree(root, "base", [FIRST, SHARED]);
@@ -177,7 +177,7 @@ test("a subset build whose index lacks a story file it was given fails, leaving 
     }
     return { status: 0, stdout: "", stderr: "" };
   };
-  assert.throws(() => rebuildStatics([base, head], { run, env: {}, storyFiles: [FIRST, SHARED] }),
+  await assert.rejects(rebuildStatics([base, head], { run, env: {}, storyFiles: [FIRST, SHARED] }),
     new RegExp(`did not index ${SHARED.replaceAll(".", "\\.")} \\(head\\)`));
   for (const dir of [base, head]) {
     assert.equal(readFileSync(path.join(dir, "apps", "storybook", "storybook-static", "index.html"), "utf8"), "prior");
@@ -185,7 +185,7 @@ test("a subset build whose index lacks a story file it was given fails, leaving 
   }
 });
 
-test("ISS-13900: single and parallel static build timeouts name the deadline and retry", (t) => {
+test("ISS-13900: single and parallel static build timeouts name the deadline and retry", async (t) => {
   const { root, cleanup } = makeHome("vibe-frozen-build-timeout-");
   t.after(cleanup);
   const base = worktree(root, "base", [FIRST]);
@@ -196,7 +196,7 @@ test("ISS-13900: single and parallel static build timeouts name the deadline and
   writeFileSync(path.join(bin, "pnpm"), "#!/bin/sh\ncase \"$PWD\" in */head/*) exit 124;; *) exit 1;; esac\n", { mode: 0o700 });
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, SLOT_LOCK_DIR: path.join(root, "locks") };
   for (const dirs of [[head], [base, head], [head, base]]) {
-    assert.throws(() => rebuildStatics(dirs, { env }),
+    await assert.rejects(rebuildStatics(dirs, { env }),
       /Storybook static build timed out after 600 s\. Retry the same frozen-render command\./);
   }
 });
@@ -212,19 +212,19 @@ test("a heavy-slot admission timeout is reported as busy, and a failed build nam
     writeFileSync(options.stdio[2], "slot-lock: admission deadline exceeded for heavy after 900 s\n");
     return { status: 75 };
   };
-  assert.throws(() => rebuildStatics([dir], { run: busy, env: {} }), (error) => error instanceof FrozenSlotBusy && /waiting for a heavy slot/.test(error.message));
+  await assert.rejects(rebuildStatics([dir], { run: busy, env: {} }), (error) => error instanceof FrozenSlotBusy && /waiting for a heavy slot/.test(error.message));
   // The build's own 600 s bound starts inside the admitted command, so time spent waiting for a slot never shortens it.
   const [argv] = calls;
   const admitted = argv.indexOf("heavy") + 2;
   assert.ok(argv[1].endsWith("slot-lock.sh") && argv.indexOf("heavy") > 0, argv.join(" "));
   assert.deepEqual([argv[admitted + 1].endsWith("run-bounded.mjs"), argv[admitted + 2], argv[admitted + 3]], [true, "600", "pnpm"], argv.join(" "));
   const other75 = () => ({ status: 75, stdout: "", stderr: "a different temporary failure" });
-  assert.throws(() => rebuildStatics([dir], { run: other75, env: {} }), (error) => !(error instanceof FrozenSlotBusy) && /Storybook static build failed/.test(error.message));
+  await assert.rejects(rebuildStatics([dir], { run: other75, env: {} }), (error) => !(error instanceof FrozenSlotBusy) && /Storybook static build failed/.test(error.message));
   const failed = (_command, _args, options) => {
     writeFileSync(options.stdio[1], "vite built 3 chunks\nlast stdout line");
     writeFileSync(options.stdio[2], "Error: cannot resolve ./missing\nlast stderr line");
     return { status: 1 };
   };
-  assert.throws(() => rebuildStatics([dir], { run: failed, env: {} }),
+  await assert.rejects(rebuildStatics([dir], { run: failed, env: {} }),
     (error) => /stdout: [^|]*last stdout line \| stderr: [^|]*last stderr line$/.test(error.message));
 });

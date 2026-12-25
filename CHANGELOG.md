@@ -4,6 +4,20 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.248
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.248 has the same number of instruction words as v1.1.247. The count excludes the generated edition.
+
+#### Changed
+
+- `session-processes.mjs` and the frozen render check read a process tree through one shared function.
+
+#### Fixed
+
+- A remote fleet command removes old copies of the shipped plugin files on that machine. Each remote command with changed files left a full copy there, and nothing removed it. A copy stays when it is the current one or one of the newest five, when a newer one replaced it less than 24 hours ago, or when a running process or a session record names it. When the process list or a session record cannot be read, every copy stays. One command moves at most 20 folders aside while it holds the install lock, and the next command deletes them before it asks for the lock, for about 3 seconds at most. A failed cleanup prints one line and does not change the result of the command. Staging folders older than an hour whose shell is gone are removed in the same way.
+- Stopping the frozen render check with SIGTERM, SIGINT or SIGHUP also stops the slot wait, Storybook build or bootstrap that it started, and removes the base checkout that it made. Before, only the check itself ended: its slot waiter or build kept running, and the checkout stayed on disk. The check stops only processes from its own process tree, each matched by its start time, and ends one that ignores the stop after 5 seconds. It then exits with 143, 130 or 129. A stop that arrives during a Git step takes effect when that step ends. A hard kill (SIGKILL) still leaves them behind.
+- SIGHUP during a Storybook verification run stops the server that the run started, as SIGINT and SIGTERM already did.
+
 ### vibe v1.1.247
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.247 has the same number of instruction words as v1.1.246. The count excludes the generated edition.

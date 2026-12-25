@@ -61,3 +61,18 @@ test("the gate reports its verdict before it removes the base worktree it made (
   assert.equal(result.exitCode, GateExit.Block);
   assert.deepEqual(events, ["prepare", "compare", `verdict ${GateExit.Block}`, "remove"]);
 });
+
+test("a comparison that ends early keeps the gate waiting until the clean base it asked for is removed too", async () => {
+  const events = [];
+  const gate = frozenGate({ repo: "/repo", base: "abc", out: "/out", changeLog: "/log" }, {
+    record: () => null, select: () => ["a.stories.tsx"], launch: () => "launcher",
+    prepare: ({ storyFiles }) => events.push(storyFiles.length ? "prepare base" : "prepare clean base"), bootstrap: () => ({ status: "OK" }),
+    compare: async ({ withCleanBase }) => {
+      withCleanBase(async () => { await delay(100); events.push("clean base work ended"); }).catch(() => {});
+      throw new Error("stopped");
+    },
+    removeWorktree: () => events.push("remove"),
+  });
+  await assert.rejects(gate, /stopped/);
+  assert.deepEqual(events, ["prepare base", "prepare clean base", "clean base work ended", "remove", "remove"]);
+});

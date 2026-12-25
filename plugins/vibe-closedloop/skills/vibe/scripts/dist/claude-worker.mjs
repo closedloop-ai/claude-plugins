@@ -6373,7 +6373,7 @@ function checkSharedHostGuards(worktree, { env = process.env, home = homedir2() 
 // vibe-core:lib/vibe/scripts/process-group.mjs
 init_vibe_core();
 var module20 = await vibeCore("lib/vibe/scripts/process-group.mjs");
-var { groupRunning } = module20;
+var { groupRunning, processTree, runningProcesses } = module20;
 
 // src/owned-process.ts
 var OwnedCleanupError = class extends Error {

@@ -69,7 +69,7 @@
 
 import { CreationKind, noteCreatedWorktree } from "../../../lib/vibe/scripts/created-worktrees.mjs";
 import { parseNameStatus, readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -89,6 +89,7 @@ import { semanticSourceText } from "./qa-impact.mjs";
 import { createImportClosure, SOURCE_FILE } from "./source-imports.mjs";
 import { lockfileChangesImporterResolution } from "./lockfile-manifest.mjs";
 import { frozenLocalInputPredicate, gitBaseReader, PNPM_LOCKFILE, renderRelevantManifest, renderRelevantPackageFields, SELECTION_MAX_BUFFER, storybookImporters } from "./frozen-render-base.mjs";
+import { runOwnedCommand, StoppedBySignal, withStopSignal } from "./owned-command.mjs";
 import { installStaticBuild, subsetFilesMissing, writeSubsetConfig } from "./frozen-build-output.mjs";
 import { baseRenderCache, defaultCacheDir, environmentDigest } from "./frozen-render-cache.mjs";
 import { confirmParallelFrozenBlocks, describePlay, FrozenOutcome, playOutcome, repeatedFailureLines, repeatedFailureState } from "./frozen-parallel-confirmation.mjs";
@@ -225,8 +226,8 @@ async function freePort(exclude) {
 }
 
 /** Rebuild a static Storybook under the fleet heavy lock, preserving the prior output until success. */
-export function rebuildStatic(worktree, options = {}) {
-  rebuildStatics([worktree], options);
+export async function rebuildStatic(worktree, options = {}) {
+  await rebuildStatics([worktree], options);
 }
 
 /** The frozen-render callers share the fleet program's host-local slot and heavy-work policy. */
@@ -250,9 +251,10 @@ export class FrozenSlotBusy extends Error {}
  * Rebuild the static Storybook of every worktree in `worktrees` side by side under one fleet heavy slot, each
  * preserving its prior output until its build succeeds. With `storyFiles`, each build collects only those of them its
  * worktree has, through a generated config directory beside `.storybook` that reuses its main and preview
- * (`writeSubsetConfig`); story IDs come from the files' own titles, so they match a full build's.
+ * (`writeSubsetConfig`); story IDs come from the files' own titles, so they match a full build's. Aborting `signal` stops
+ * the slot wait or build it started and rejects with the abort reason.
  */
-export function rebuildStatics(worktrees, { run = spawnSync, env = process.env, storyFiles = null, fleetDir, worktree = worktrees.at(-1) } = {}) {
+export async function rebuildStatics(worktrees, { run = runOwnedCommand, env = process.env, storyFiles = null, fleetDir, worktree = worktrees.at(-1), signal } = {}) {
   const slots = frozenHeavySlots(env, fleetDir, worktree);
   const jobs = worktrees.map((worktree) => {
     const storybook = path.join(worktree, "apps", "storybook");
@@ -274,11 +276,11 @@ export function rebuildStatics(worktrees, { run = spawnSync, env = process.env, 
     mkdirSync(slotRoot, { recursive: true, mode: 0o700 });
     logs = mkdtempSync(path.join(slotRoot, "vibe-storybook-build-"));
     for (const channel of ["stdout", "stderr"]) descriptors.push(openSync(path.join(logs, channel), "wx+", 0o600));
-    const options = { cwd: jobs[0].storybook, env, stdio: ["ignore", ...descriptors] };
+    const options = { cwd: jobs[0].storybook, env, stdio: ["ignore", ...descriptors], ...(signal ? { signal } : {}) };
     result = jobs.length === 1
-      ? run("bash", [...admission, process.execPath, RUN_BOUNDED, BUILD_SECONDS, "pnpm", ...buildArgs(jobs[0])],
+      ? await run("bash", [...admission, process.execPath, RUN_BOUNDED, BUILD_SECONDS, "pnpm", ...buildArgs(jobs[0])],
         options)
-      : run("bash", [...admission, "bash", "-c", PARALLEL_BUILDS, "frozen-render-builds", process.execPath, RUN_BOUNDED,
+      : await run("bash", [...admission, "bash", "-c", PARALLEL_BUILDS, "frozen-render-builds", process.execPath, RUN_BOUNDED,
         ...jobs.flatMap((job) => [job.storybook, String(buildArgs(job).length), ...buildArgs(job)])], options);
     if (result.error || result.status !== 0 || jobs.some((job) => !existsSync(path.join(job.staging, "index.html")))) {
       diagnostics = { stdout: readTail(descriptors[0], DIAGNOSTIC_TAIL), stderr: readTail(descriptors[1], DIAGNOSTIC_TAIL) };
@@ -292,6 +294,7 @@ export function rebuildStatics(worktrees, { run = spawnSync, env = process.env, 
   }
   if (result.error || result.status !== 0 || jobs.some((job) => !existsSync(path.join(job.staging, "index.html")))) {
     for (const job of jobs) rmSync(job.staging, { recursive: true, force: true });
+    signal?.throwIfAborted();
     if (result.status === 75 && diagnostics.stderr?.includes("slot-lock: admission deadline exceeded for heavy")) {
       throw new FrozenSlotBusy("the Storybook build is waiting for a heavy slot; retry when one is free");
     }
@@ -325,7 +328,7 @@ function resolveCommit(worktree, ref) {
 }
 
 /** Own both comparison servers and the `workers` browsers for the whole render, including failures. */
-export async function runOwnedFrozenComparison({ repo, baseDir, base, storyFiles, out, viewport, timeoutMs, now, workers = 1, staticBuild = false, cacheDir = null, fleetDir, baseBroken, withCleanBase },
+export async function runOwnedFrozenComparison({ repo, baseDir, base, storyFiles, out, viewport, timeoutMs, now, workers = 1, staticBuild = false, cacheDir = null, fleetDir, baseBroken, withCleanBase, signal },
   { withServer = withVerifyStorybook, nextPort = freePort, launch, compare = frozenStoryFiles,
     headOf = currentHead, resolveCommit: resolve = resolveCommit, buildStatic = rebuildStatics } = {}) {
   const basePort = await nextPort();
@@ -342,19 +345,23 @@ export async function runOwnedFrozenComparison({ repo, baseDir, base, storyFiles
     const baseHead = headOf(baseDir);
     const head = headOf(repo);
     if (baseHead !== comparisonBase) throw new Error("Prepared base checkout does not match the named base commit.");
-    await buildStatic([baseDir, repo], { storyFiles, worktree: repo, ...(fleetDir ? { fleetDir } : {}) });
+    await buildStatic([baseDir, repo], { storyFiles, worktree: repo, ...(fleetDir ? { fleetDir } : {}), ...(signal ? { signal } : {}) });
     if (headOf(baseDir) !== baseHead || headOf(repo) !== head) {
       throw new Error("Storybook checkout head moved during its static build; comparison refused.");
     }
   }
+  // From here withVerifyStorybook takes the stop signals; one that arrived before must not start a server.
+  signal?.throwIfAborted();
   return withServer(baseDir, basePort, (baseUrl) => withServer(repo, headPort, async (headUrl) => {
     const browsers = [];
     try {
       for (let n = 0; n < workers; n++) browsers.push(await launch());
       const renderMain = withCleanBase && ((stories) => withCleanBase(async (clean) => {
         if (headOf(clean) !== comparisonBase) throw new Error("Clean Storybook checkout does not match the comparison commit");
-        await buildStatic([clean], { storyFiles: stories.map((story) => story.overlay), worktree: repo, ...(fleetDir ? { fleetDir } : {}) });
-        return withServer(clean, await nextPort(headPort), async (mainUrl) => {
+        await buildStatic([clean], { storyFiles: stories.map((story) => story.overlay), worktree: repo, ...(fleetDir ? { fleetDir } : {}), ...(signal ? { signal } : {}) });
+        const mainPort = await nextPort(headPort);
+        signal?.throwIfAborted();
+        return withServer(clean, mainPort, async (mainUrl) => {
           const outcomes = new Map();
           for (const story of stories) {
             try {
@@ -974,7 +981,7 @@ export function defaultWorkers(cores = availableParallelism()) {
   return Math.max(1, Math.min(MAX_DEFAULT_WORKERS, Math.floor(cores / 2)));
 }
 
-async function main(argv) {
+async function main(argv, signal) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     repo: { type: "string" }, base: { type: "string" }, "base-dir": { type: "string" },
     "story-file": { type: "string", multiple: true }, out: { type: "string" }, viewport: { type: "string" }, "timeout-ms": { type: "string" },
@@ -994,7 +1001,7 @@ async function main(argv) {
     throw new Error("Usage: frozen-render.mjs --repo <worktree> --base <commit> --base-dir <prepared worktree> --story-file <path> [--story-file ...] --out <dir> [--viewport WxH] [--timeout-ms N] [--now <ISO time>] [--workers N] [--cache-dir <dir> | --no-cache]");
   }
   return runOwnedFrozenComparison({ repo: values.repo, baseDir: values["base-dir"], base: values.base,
-    storyFiles: values["story-file"], out: path.resolve(values.out), ...renderOptions(values) }, { launch: chromiumLauncher(values.repo) });
+    storyFiles: values["story-file"], out: path.resolve(values.out), signal, ...renderOptions(values) }, { launch: chromiumLauncher(values.repo) });
 }
 
 /** The parsed `--viewport`, `--timeout-ms`, `--now`, `--workers`, `--cache-dir` and `--no-cache` values, with their defaults. */
@@ -1022,11 +1029,11 @@ export function chromiumLauncher(repo) {
 
 if (isEntryPoint(import.meta.url)) {
   try {
-    const summary = await main(process.argv.slice(2));
+    const summary = await withStopSignal((signal) => main(process.argv.slice(2), signal));
     process.stdout.write(`${[...summary.lines, ...(summary.changeLogLine ? [summary.changeLogLine] : [])].join("\n")}\n`);
     process.exitCode = summary.ok ? 0 : 1;
   } catch (error) {
     process.stdout.write(`error: ${error instanceof Error ? error.message : String(error)}\n`);
-    if (process.exitCode !== 130 && process.exitCode !== 143) process.exitCode = scriptExitCode(error, 2);
+    process.exitCode = error instanceof StoppedBySignal ? error.exitCode : scriptExitCode(error, 2);
   }
 }

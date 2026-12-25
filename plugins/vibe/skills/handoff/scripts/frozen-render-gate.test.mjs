@@ -397,7 +397,7 @@ test("AC-9 AC-12: a host whose fleet config bars heavy work refuses frozen rende
     /bars heavy work on this host.*remote slot frozen .*--shipped-plugin-script handoff\/scripts\/frozen-render-gate\.mjs.*--emit-remote-result.*--remote-result <file>/);
 });
 
-test("AC-1: frozen rendering in a writer's chat is barred by the program whose board registers the rendered worktree", t => {
+test("AC-1: frozen rendering in a writer's chat is barred by the program whose board registers the rendered worktree", async t => {
   const root = mkdtempSync(path.join(tmpdir(), "frozen-writer-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, "fleet"), program = path.join(home, "programs", "p"), repo = path.join(root, "repo"), base = path.join(root, "base");
@@ -408,10 +408,10 @@ test("AC-1: frozen rendering in a writer's chat is barred by the program whose b
   const board = path.join(program, "board.json");
   const env = { HOME: root, CODEX_THREAD_ID: "writer-chat" };
   writeFileSync(board, JSON.stringify({ writers: { w: { worktree: repo } } }));
-  assert.throws(() => rebuildStatics([base, repo], { env, run: () => assert.fail("started a build") }), /bars heavy work on this host/);
-  assert.throws(() => rebuildStatics([base], { env, worktree: repo, run: () => assert.fail("started a build") }), /bars heavy work on this host/);
+  await assert.rejects(rebuildStatics([base, repo], { env, run: () => assert.fail("started a build") }), /bars heavy work on this host/);
+  await assert.rejects(rebuildStatics([base], { env, worktree: repo, run: () => assert.fail("started a build") }), /bars heavy work on this host/);
   writeFileSync(board, JSON.stringify({ writers: {} }));
-  assert.throws(() => rebuildStatics([base, repo], { env, run: () => ({ status: 1, stdout: "", stderr: "ran" }) }), /Storybook static build failed/);
+  await assert.rejects(rebuildStatics([base, repo], { env, run: () => ({ status: 1, stdout: "", stderr: "ran" }) }), /Storybook static build failed/);
 });
 
 test("ISS-14682 AC1: the gate records an authorized frozen story move with its ticket and criterion and does not select it", async (t) => {
