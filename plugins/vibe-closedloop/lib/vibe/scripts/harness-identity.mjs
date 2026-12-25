@@ -29,6 +29,9 @@ export function harnessOfCommand(command) {
   return null;
 }
 
+/** Why a child process failed: its error code, the signal that ended it, or its exit status. */
+export const failureCause = ({ code, signal, status }) => code ?? signal ?? `exit ${status}`;
+
 /** Process IDs and command lines of this process's ancestors, nearest first. `stopped` is told why a walk ended early. */
 export function processAncestorRecords(pid = process.ppid, { ps = "ps", stopped = () => {} } = {}) {
   const records = [];
@@ -48,7 +51,7 @@ export function processAncestorRecords(pid = process.ppid, { ps = "ps", stopped 
     }
   } catch (error) {
     // A sandbox that refuses `ps` leaves the ancestry it read so far.
-    stopped(`ps failed for process ${current} (${error.code ?? error.signal ?? `exit ${error.status}`})`);
+    stopped(`ps failed for process ${current} (${failureCause(error)})`);
   }
   return records;
 }

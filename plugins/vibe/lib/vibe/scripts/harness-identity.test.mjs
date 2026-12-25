@@ -3,7 +3,7 @@ import test from "node:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Harness, harnessActor, harnessOfCommand, processAncestorRecords, processAncestry } from "./harness-identity.mjs";
+import { failureCause, Harness, harnessActor, harnessOfCommand, processAncestorRecords, processAncestry } from "./harness-identity.mjs";
 
 const CLAUDE_ID = "1bc84ae5-e27b-4e2c-b779-34be38c3a70b";
 const CODEX_ID = "01a1b313-e78f-7951-afd9-b55267389d9b";
@@ -72,6 +72,12 @@ test("an ancestor walk that ends early says why", (t) => {
   const missing = [];
   processAncestorRecords(4321, { ps, stopped: (reason) => missing.push(reason) });
   assert.deepEqual(missing, ["ps failed for process 4321 (ENOENT)"]);
+});
+
+test("a failed child process is named by its error code, its signal or its exit status", () => {
+  assert.equal(failureCause({ code: "ETIMEDOUT", signal: "SIGTERM", status: null }), "ETIMEDOUT");
+  assert.equal(failureCause({ signal: "SIGTERM", status: null }), "SIGTERM");
+  assert.equal(failureCause({ signal: null, status: 3 }), "exit 3");
 });
 
 test("the real ancestry walk reads this process's parents", () => {
