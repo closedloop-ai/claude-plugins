@@ -10,15 +10,16 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.250 has the
 
 #### Fixed
 
-- On Ubuntu 26.04 two fleet watchers that start for one folder at the same moment can no longer both take its lock. The `mkdir` of that release can report success for a folder that another process created, so `watch.sh` now takes its lock only when `mkdir` says that it created the folder. This is the same check that the lane slots got in v1.1.249. The machine-wide end-to-end test slot and the log cleanup of self-learning get it too, see their entries below.
-- A Claude cloud lane that starts Docker returns its result file, as other lanes do. The instructions for the cloud machine left the path of the file out, so it stayed in a temporary checkout and never came back.
-- The list of tests that a pull request shows includes the tests that scan the repository's files, also when they do not declare what they read. It now recognizes a scan in the same way as the selection before a pull request. Before, a changed file could break such a test while the list did not name it.
+- The fleet watcher's lock follows the same rule as the lane slots since v1.1.249: `watch.sh` takes it only when `mkdir` says that it created the folder. On Ubuntu 26.04 `mkdir` can report success for a folder that another process created. A second lock around the start already kept two watchers apart, so no double start is known. The machine-wide end-to-end test slot and the log cleanup of self-learning get the same check, see their entries below.
+- A Claude cloud lane that starts Docker returns its result file, as other lanes do. The instructions for the cloud machine left the path of the file out, so it stayed in a temporary checkout and never came back. For every lane, the file may now also be in a folder that the commit does not have, or replace a committed file. Before, the run then ended without any results.
+- The list of tests that a pull request shows includes the tests that scan the repository's files, also when they do not declare what they read. Before, a changed file could break such a test while the list did not name it. A test that scans only through a helper module it imports is still named only by the selection before the pull request.
 
 ### vibe-closedloop-provider v1.0.45
 
 #### Fixed
 
 - On Ubuntu 26.04 a run that waits for the machine-wide end-to-end test slot no longer takes it at the moment another program does. `e2e-slot.sh` takes the slot only when `mkdir` says that it created the folder.
+- A waiting run no longer takes the end-to-end test slot from a running vibe test after 60 seconds. Vibe names its process in its own file, and `e2e-slot.sh` now reads that file.
 
 ### self-learning v1.2.8
 

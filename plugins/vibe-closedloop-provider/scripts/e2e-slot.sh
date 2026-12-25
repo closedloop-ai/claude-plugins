@@ -109,7 +109,7 @@ create_once() { [ -n "$(mkdir -v "$1" 2>/dev/null)" ]; }
 # run that is about to write it: it is cleared only when it still has none two polls (60 seconds) later.
 ownerless_lock= ownerless_polls=0
 take_slot() {
-  local guard pid lock
+  local guard pid lock lease
   : >> "$L.guard"
   zsystem flock -t 5 -f guard "$L.guard" || return 1
   {
@@ -118,6 +118,9 @@ take_slot() {
       if [ -n "$pid" ]; then
         kill -0 $pid 2>/dev/null && return 1
       else
+        # Vibe's own e2e lock takes the same directory and names its process only in this file.
+        lease=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' $L/vibe-lease.json 2>/dev/null)
+        [ -n "$lease" ] && kill -0 $lease 2>/dev/null && return 1
         lock=$(ls -di $L 2>/dev/null) || return 1
         if [ "$lock" != "$ownerless_lock" ]; then ownerless_lock=$lock ownerless_polls=0; return 1; fi
         (( ++ownerless_polls >= 2 )) || return 1

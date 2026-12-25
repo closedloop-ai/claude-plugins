@@ -252,6 +252,23 @@ exec /bin/mkdir "$@"
   assert.match(job.text, /^RAN$/m);
 });
 
+test("a lock whose process is named only in a lease file is left to that process while it runs", LIMIT, async (t) => {
+  const f = fixture(t);
+  const owner = spawn("sleep", ["60"], { stdio: "ignore" });
+  t.after(() => owner.kill());
+  mkdirSync(f.lock);
+  // What claimMachineSlot in machine-stack-slot.mjs writes: a lease and an owner record, never a pid file.
+  writeFileSync(path.join(f.lock, "vibe-lease.json"), JSON.stringify({ token: "t", pid: owner.pid, lockDir: f.dir }));
+  writeFileSync(path.join(f.lock, "owner"), "lease-holder");
+  const job = f.start("--head", f.head, "waiter", "echo", "RAN");
+  await until(() => job.text.split("busy: lease-holder").length > 5 || /^RAN$/m.test(job.text));
+  assert.doesNotMatch(job.text, /^RAN$/m);
+  assert.ok(existsSync(path.join(f.lock, "vibe-lease.json")));
+  owner.kill();
+  assert.equal(await job.exited, 0);
+  assert.match(job.text, /^RAN$/m);
+});
+
 test("AC-66 a lock left without a process ID is cleared after the grace period", LIMIT, async (t) => {
   const f = fixture(t);
   for (const empty of [true, false]) {
