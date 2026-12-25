@@ -13,6 +13,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.250 has the
 - The fleet watcher's lock follows the same rule as the lane slots since v1.1.249: `watch.sh` takes it only when `mkdir` says that it created the folder. On Ubuntu 26.04 `mkdir` can report success for a folder that another process created. A second lock around the start already kept two watchers apart, so no double start is known. The machine-wide end-to-end test slot and the log cleanup of self-learning get the same check, see their entries below.
 - A Claude cloud lane that starts Docker returns its result file, as other lanes do. The instructions for the cloud machine left the path of the file out, so it stayed in a temporary checkout and never came back. For every lane, the file may now also be in a folder that the commit does not have, or replace a committed file. Before, the run then ended without any results.
 - The list of tests that a pull request shows includes the tests that scan the repository's files, also when they do not declare what they read. Before, a changed file could break such a test while the list did not name it. A test that scans only through a helper module it imports is still named only by the selection before the pull request.
+- A test of the fleet install no longer fails by chance when two tests of its file start in the same second. They gave their old copies the same name.
 
 ### vibe-closedloop-provider v1.0.45
 
