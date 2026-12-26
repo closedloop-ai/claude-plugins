@@ -12,6 +12,7 @@ import { conversationSkill } from "./hook-session-scope.mjs";
 import { awayProtocol } from "./away-protocol.mjs";
 import { mergeResults, runGuards, runHookScript } from "./hook-dispatch.mjs";
 import { observeSkillPrompt } from "./skill-start.mjs";
+import { operatorPrompt } from "./operator-prompt.mjs";
 import { programChange } from "./program-change.mjs";
 import { isEntryPoint } from "../shared/plugin-roots.mjs";
 
@@ -47,7 +48,7 @@ export function userPromptSubmit(event, report, afterOutput, options) {
   const routed = options?.runtime ? guards.map(guard => guard.run === observeSkillPrompt ? {
     ...guard, run: input => observeSkillPrompt(input, undefined, options.runtime),
   } : guard) : guards;
-  const results = runGuards(routed, event, report);
+  const results = runGuards(routed, { ...event, prompt: operatorPrompt(event?.prompt) }, report);
   const receipt = results.find(result => result.settle);
   if (receipt) afterOutput(receipt.settle);
   return mergeResults("UserPromptSubmit", results);

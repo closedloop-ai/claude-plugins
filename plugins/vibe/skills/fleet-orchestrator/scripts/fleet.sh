@@ -52,7 +52,6 @@ fi
 # The remote host runs the vibe of this one's own name (vibe or vibe-generic), as its Codex or Claude lists it.
 own_plugin=$(jq -er '.name' "$skills/../.codex-plugin/plugin.json") || exit 2
 [[ "$own_plugin" =~ ^[a-z0-9-]+$ ]] || { echo "fleet: unexpected plugin name $own_plugin" >&2; exit 2; }
-remote_vibe_root='$(codex plugin list --json | jq -er '\''.installed[] | select(.name == "'"$own_plugin"'" and .installed == true and .enabled == true) | .source.path'\'' | head -n 1)'
 # Prints the remote shell line that sets remote_root to an enabled install of version $1, Codex's first, then Claude's.
 # When neither matches it says which versions it found, ends with "$2" and runs $3.
 remote_root_gate() {
@@ -1256,14 +1255,11 @@ cleanup() {
     exec node "$skills/vibe/scripts/e2e-lock.mjs" cleanup-sweep sweep --orch-dir "$orch" --where local --state-dir "${LOCAL_STATE_DIR:-$orch/sessions}"
   fi
   # Inventory comes from Git on the owning host. Only this host queries GitHub.
-  local verdict_dir status=0 expected_version remote_root remote_sweep
+  local verdict_dir status=0 expected_version remote_sweep
   verdict_dir=$(mktemp -d "${TMPDIR:-/tmp}/fleet-cleanup.XXXXXX")
   extra+=("-C" "$orch" "board.json")
   expected_version=$(jq -er '.version' "$skills/../.codex-plugin/plugin.json")
-  remote_root=$remote_vibe_root
-  # Only the enabled Codex installation runs the sweep. Claude is reported for diagnosis.
-  local claude_query='[.[] | select((.id // "" | startswith($plugin + "@")) and .enabled != false) | .version | strings | select(test("^[0-9]+[.][0-9]+[.][0-9]+([+.-][a-zA-Z0-9.+-]+)?$"))] | unique | select(length == 1) | .[0]'
-  remote_sweep="command -v codex >/dev/null 2>&1 && remote_root=$remote_root; if test -z \"\$remote_root\"; then echo \"fleet: remote cleanup skipped: no enabled Codex $own_plugin installation\" >&2; exit 1; fi; remote_version=\$(jq -er .version \"\$remote_root/.codex-plugin/plugin.json\" 2>/dev/null); if test \"\$remote_version\" != $(printf %q "$expected_version"); then claude_version=\$(claude plugin list --json 2>/dev/null | jq -er --arg plugin $(printf %q "$own_plugin") $(printf %q "$claude_query") 2>/dev/null); echo \"fleet: remote cleanup skipped: remote Codex \${remote_version:-unknown}, remote Claude \${claude_version:-unknown}, local sweep $(printf %q "$expected_version")\" >&2; exit 1; fi; node \"\$remote_root/skills/vibe/scripts/e2e-lock.mjs\" cleanup-sweep"
+  remote_sweep="$(remote_root_gate "$expected_version" "remote cleanup skipped" "exit 1")node \"\$remote_root/skills/vibe/scripts/e2e-lock.mjs\" cleanup-sweep"
   run_remote "$remote_sweep requests --orch-dir $(printf %q "$remote_dir") --where remote" > "$verdict_dir/requests.json" || status=$?
   if [ "$status" -eq 0 ]; then
     node "$skills/vibe/scripts/e2e-lock.mjs" cleanup-sweep verdicts --requests "$verdict_dir/requests.json" > "$verdict_dir/cleanup-verdicts.json" || printf '{}\n' > "$verdict_dir/cleanup-verdicts.json"

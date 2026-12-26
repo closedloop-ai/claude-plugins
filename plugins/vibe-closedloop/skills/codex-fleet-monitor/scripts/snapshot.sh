@@ -55,8 +55,20 @@ retired=""
 retired_writers=$(printf '%s\n' "$retired" | awk '$1=="writer"{print $2}')
 retired_prs=$(printf '%s\n' "$retired" | awk '$1=="pr"{print $2" "$3}')
 # "<where> <name>" reads <stateDir>/<name>.json; "<where> <label> <threadId>" names the thread directly.
-L=$(awk -v skip="$retired_writers" 'BEGIN{n=split(skip,a,"\n");for(i=1;i<=n;i++)old[a[i]]=1} $1=="local"&&!old[$2]{print (NF>=3 ? $2"="$3 : $2)}' $W/sessions.txt 2>/dev/null | tr '\n' ' ')
-R=$(awk -v skip="$retired_writers" 'BEGIN{n=split(skip,a,"\n");for(i=1;i<=n;i++)old[a[i]]=1} $1=="remote"&&!old[$2]{print (NF>=3 ? $2"="$3 : $2)}' $W/sessions.txt 2>/dev/null | tr '\n' ' ')
+# Finished board rows can still have session files. Keep them out of recovery and liveness.
+if [ -f "$W/board.json" ]; then
+  done_writers=$(jq -r '(.writers // {}) | to_entries[] |
+    select((.value.status // "" | ascii_upcase | gsub("^\\s+|\\s+$"; "")) == "DONE") | .key' "$W/board.json") || exit 2
+  retired_writers+=$'\n'"$done_writers"
+fi
+selected_sessions() {
+  [ -f "$W/sessions.txt" ] || return 0
+  skip="$retired_writers" side="$1" awk '
+    BEGIN { n=split(ENVIRON["skip"], a, "\n"); for (i=1; i<=n; i++) old[a[i]]=1 }
+    $1==ENVIRON["side"] && !old[$2] { printf "%s ", (NF>=3 ? $2"="$3 : $2) }
+  ' "$W/sessions.txt"
+}
+L=$(selected_sessions local) && R=$(selected_sessions remote) || exit 2
 if [ "${RECOVER:-}" = 1 ]; then
   [ -n "${L// }" ] && AUTO_RESTART_DAEMON=${AUTO_RESTART_DAEMON:-} RECOVERY_BACKOFF_SECONDS=${RECOVERY_BACKOFF_SECONDS:-} \
     RESTART_COOLDOWN_SECONDS=${RESTART_COOLDOWN_SECONDS:-} CONTINUE_PROMPT_FILE=${CONTINUE_PROMPT_FILE:-} \

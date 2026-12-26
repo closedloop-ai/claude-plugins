@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.256
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.255. The count excludes the generated edition.
+
+#### Fixed
+
+- Keep the last good watcher snapshot on a failed read and preserve the running session list on macOS. Cover remote recovery with a loopback transport (ISS-16226 AC146).
+- Use operator text for away, skill-start and program-change reminders. Keep automated notices and pasted envelopes out of transcript-backed replies (ISS-16226 AC144).
+- Run remote cleanup with a matching enabled installation from either tool (ISS-16226 AC145).
+
 ### closedloop-core v1.6.7
 
 #### Changed
