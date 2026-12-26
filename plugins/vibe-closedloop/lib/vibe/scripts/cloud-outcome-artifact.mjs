@@ -800,8 +800,8 @@ export const outcomeLine = (encoded) => MARKER + encoded;
 const CHECKSUM_MARKER = "VIBE_OUTCOMES_SHA256 ";
 
 /** Bind the transport's final message to the inline outcome bytes and their requested tree. */
-export function inlineOutcomeChecksum(encoded, tree) {
-  return CHECKSUM_MARKER + createHash("sha256").update(tree + "\n" + encoded).digest("hex");
+export function inlineOutcomeChecksum(encoded, tree, report = outcomeLine(encoded)) {
+  return CHECKSUM_MARKER + createHash("sha256").update(tree + "\n" + report).digest("hex");
 }
 
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -941,12 +941,19 @@ export function readOutcomeReport(log, request, context, artifactReader) {
     return { ...decodeOutcomes(encoded, context), diagnostics: boundedDiagnostics(stored.diagnostics), failureWindows: boundedFailureWindows(stored.diagnostics),
       testFailures: boundedTestFailures(stored.testFailures), playwrightReports: boundedPlaywrightReports(stored.playwrightReports), streams: stored.streams, stop: stored.stop, artifact };
   } else {
-    encoded = inlineOutcome(log, context, inlineOutcomeLimit(request));
-    if (!encoded) return null;
     if (request.provider === "codex") {
-      const checksums = log.split(/\r?\n/).map(line => line.trim()).filter(line => line.startsWith(CHECKSUM_MARKER));
-      if (!/^[a-f0-9]{40}$/.test(context.tree ?? "") || checksums.length !== 1 ||
-          checksums[0] !== inlineOutcomeChecksum(encoded, context.tree)) fail("inline outcome checksum or tree differs");
+      const lines = String(log ?? "").split(/\r?\n/);
+      const start = lines.findIndex(line => line.startsWith(MARKER));
+      if (start < 0) return null;
+      const end = lines.findIndex((line, index) => index > start && line.startsWith(CHECKSUM_MARKER));
+      if (end < 0) fail("inline outcome checksum or tree differs");
+      log = lines.slice(start, end).join("\n");
+      encoded = inlineOutcome(log, context, inlineOutcomeLimit(request));
+      if (!encoded || !/^[a-f0-9]{40}$/.test(context.tree ?? "") ||
+          lines[end] !== inlineOutcomeChecksum(encoded, context.tree, log)) fail("inline outcome checksum or tree differs");
+    } else {
+      encoded = inlineOutcome(log, context, inlineOutcomeLimit(request));
+      if (!encoded) return null;
     }
   }
   return { ...decodeOutcomes(encoded, context), diagnostics: readDiagnosticLine(log, encoded),

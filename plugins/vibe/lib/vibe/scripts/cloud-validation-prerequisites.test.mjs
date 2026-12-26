@@ -56,6 +56,14 @@ test("ISS-14476 adds committed Desktop build dependencies in topological order w
   assert.match(brief, /If a prerequisite fails, report its exit code/);
 });
 
+test("AC10 Codex uses an explicit install in place of the automatic bootstrap", t => {
+  const request = checkout(t, true);
+  const codex = { ...request, provider: "codex", install: "pnpm --filter desktop install --frozen-lockfile" };
+  assert.deepEqual(validationLanes(codex).lanes.map(({ command }) => command),
+    [`pnpm --filter ${BASE} build`, `pnpm --filter ${TARGET} build`, LANE.command, "pnpm --filter desktop test:renderer"]);
+  assert.equal(validationLanes({ ...request, install: codex.install }).lanes[0].name, "setup:repo-bootstrap");
+});
+
 test("ISS-14476 preserves distinct prerequisite evidence and refuses a Desktop lane after missing dist build fails", (t) => {
   const request = checkout(t, false);
   const plans = validationLanes(request).lanes;
