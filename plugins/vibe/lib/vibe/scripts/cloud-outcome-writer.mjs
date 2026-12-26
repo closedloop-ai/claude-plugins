@@ -606,11 +606,11 @@ export function publishOutcomes(artifact, parent, encoded, diagnostics, failures
 
 /**
  * Publish the report that a main sync wrote into its checkout, byte for byte, then remove it. The checkout's hooks can
- * repeat a check that failed in the sync, so a commit there could lose the report of that failure (ISS-16226 AC-130).
+ * repeat a check that failed in the sync, so a commit there could lose the report of that failure.
  * It takes no other file and no branch outside proof/.
  */
 function publishReport(branch, commit, requestKey) {
-  if (!/^proof\/\w[\w.-]*$/.test(branch ?? "") || branch.includes("..") || !/^[0-9a-f]{40}$/.test(commit ?? "") || !/^[0-9a-f]{64}$/.test(requestKey ?? ""))
+  if (!/^proof\/[\w.-]+$/.test(branch ?? "") || branch.includes("..") || !/^[0-9a-f]{40}$/.test(commit ?? "") || !/^[0-9a-f]{64}$/.test(requestKey ?? ""))
     deny("a main sync report needs its own proof/<name> branch, the validated commit and its request key");
   if (process.env.CLAUDE_CODE_REMOTE !== "true" || git("rev-parse", "HEAD") !== commit) deny("unverified cloud checkout");
   const artifact = { path: MAIN_SYNC_ARTIFACT, branch };
@@ -722,4 +722,4 @@ function main() {
 }
 
 // Node resolves links in import.meta.url, not in argv: a checkout reached through a link would otherwise run nothing and exit 0.
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();
+if (existsSync(process.argv[1] ?? "") && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();
