@@ -1579,7 +1579,7 @@ function validationProvider(request, home) {
     try {
       const codex = { ...request, provider: "codex", codexEnvironment: codexEnvironment(request, home) };
       const { lanes } = validationLanes(withRepository(codex));
-      if (codexHostLanes(codex, lanes) && !lanes.some(lane => lane.name === "setup:repo-bootstrap")) return codex;
+      if (codexHostLanes(codex, lanes) && !lanes.some(lane => lane.capabilityProbe || lane.name === "setup:repo-bootstrap")) return codex;
     } catch (error) {
       if (error.code !== CloudRepoError.CodexEnvMissing) throw error;
     }
@@ -2657,23 +2657,17 @@ function readCodexValidationReport(receipt, subject, digest) {
   return report;
 }
 
+const codexMayHaveStarted = receipt => receipt?.commandExecutionObserved !== false ||
+  [CODEX_HOST_STARTED, OUTCOMES_MARKER, ARTIFACT_MARKER, "VIBE_VALIDATION_RESULT", "VIBE_OUTCOMES_SHA256"]
+    .some(marker => receipt.finalMessage?.includes(marker));
+
 /** The CLI omits tool events even on successful runs. Require an explicit fast non-execution response. */
-function codexRetryReason(receipt, subject, digest) {
-  if (!receipt || receipt.commandExecutionObserved !== false || !(receipt.turnSettled ?? receipt.completionConfirmed) ||
+function codexRetryReason(receipt) {
+  if (codexMayHaveStarted(receipt) || !(receipt.turnSettled ?? receipt.completionConfirmed) ||
       codexReadOnly(receipt) || codexSetupFailure(receipt) || receipt.failureCode === CODEX_MODEL_UNAVAILABLE) return null;
-  const text = receipt.finalMessage ?? "";
-  if (text.includes(CODEX_HOST_STARTED)) return null;
-  const hasRecord = [OUTCOMES_MARKER, ARTIFACT_MARKER, "VIBE_VALIDATION_RESULT", "VIBE_OUTCOMES_SHA256"].some(marker => text.includes(marker));
-  if (codexStillStarting(receipt)) {
-    if (!hasRecord) return "starting";
-    try {
-      const report = readCodexValidationReport(receipt, subject, digest);
-      return !report.partial && report.lanes.every(lane => lane.exitCode === null &&
-        (lane.notRun === UNSTARTED_LANE || codexEnvironmentStarting(lane.notRun))) ? "starting" : null;
-    } catch { return null; }
-  }
-  if (receipt.completionConfirmed && receipt.agentMessages === 1 && receipt.wallMs <= 10_000 && !hasRecord &&
-      /\b(?:validation was not executed|I (?:did not run|haven['’]t executed|can['’]t execute)\b)/i.test(text)) {
+  if (codexStillStarting(receipt)) return "starting";
+  if (receipt.completionConfirmed && receipt.agentMessages === 1 && receipt.wallMs <= 10_000 &&
+      /\b(?:validation was not executed|I (?:did not run|haven['’]t executed|can['’]t execute)\b)/i.test(receipt.finalMessage ?? "")) {
     return "command-skipped";
   }
   return null;
@@ -2726,7 +2720,7 @@ async function launchCodexValidation(subject, digest, { launchCodex, save, sleep
         failureCode: error.code, failureDetail: redactedLine(error.message) });
       throw error;
     }
-    retry = codexRetryReason(receipt, subject, digest);
+    retry = codexRetryReason(receipt);
     if (!retry) break;
     if (retry === "command-skipped") continue;
     const pause = CODEX_STARTUP_PAUSES_MS[attempt - 1];
@@ -2760,9 +2754,10 @@ async function validateCodexCommit(request, options = {}) {
     let receipt = existsSync(file) ? regularJson(file) : null;
     if (receipt && (receipt.requestDigest !== digest || receipt.provider !== "codex" || receipt.tree !== tree))
       throw new Error("saved Codex cloud validation receipt differs from the exact request");
-    const retryableStartup = receipt && !receipt.validationReport && codexRetryReason(receipt, subject, digest) === "starting" &&
+    const retryableStartup = receipt && !receipt.validationReport && codexRetryReason(receipt) === "starting" &&
       !receipt.attempts?.some(attempt => attempt.reason === "command-skipped");
-    if (rerun && !retryableStartup && !codexReadOnly(receipt)) throw new Error("Codex cloud validation does not automatically retry a finished request");
+    const retryReadOnly = rerun && codexReadOnly(receipt) && !codexMayHaveStarted(receipt);
+    if (rerun && !retryableStartup && !retryReadOnly) throw new Error("Codex cloud validation does not automatically retry a finished request");
     if (receipt?.validationReport) return receipt.validationReport;
     if (!receipt && !saved && usesPortableHost(subject, lanes, null)) {
       const { refusesCommas } = verifyPortableHost(subject, lanes, portableToolSources(subject, lanes).host,
@@ -2770,12 +2765,12 @@ async function validateCodexCommit(request, options = {}) {
       const settled = await settleRefusedLanes(request, cloudHostArgvAdvisories(lanes, { commas: !refusesCommas }), options, launchNotice);
       if (settled) return settled;
     }
-    if (!receipt || retryableStartup || (rerun && codexReadOnly(receipt))) {
+    if (!receipt || retryableStartup || retryReadOnly) {
       receipt = await launchCodexValidation(subject, digest, { launchCodex, save, sleep, now, launchNotice });
     }
     if (receipt.failureCode === CODEX_MODEL_UNAVAILABLE)
       throw cloudSetupError(CODEX_MODEL_UNAVAILABLE, receipt.failureDetail);
-    if (codexRetryReason(receipt, subject, digest) === "command-skipped") {
+    if (codexRetryReason(receipt) === "command-skipped") {
       const problem = cloudSetupError(CODEX_COMMAND_NOT_RUN,
         `The Codex cloud task never ran the validation command (${receipt.attempts?.length ?? 1} attempt(s)).`);
       save({ ...receipt, status: "not-run", failureCode: problem.code, failureDetail: problem.message });
@@ -2791,7 +2786,7 @@ async function validateCodexCommit(request, options = {}) {
       { code: CODEX_ENV_READ_ONLY })
         : setupFailure ? new Error(`Codex cloud validation setup failed: ${setupFailure}`)
         : cloudSetupError(CODEX_ENV_STARTING, `The assigned Codex cloud environment is still starting. Environment not ready after ${count} attempt(s), ${receipt.waitedMs ?? 0} ms waited.`);
-      const retryable = codexRetryReason(receipt, subject, digest) === "starting";
+      const retryable = codexRetryReason(receipt) === "starting";
       save({ ...receipt, ...(readOnly ? { status: "not-run" } : retryable ? { status: "not-ready" } : {}),
         ...(problem.code ? { failureCode: problem.code } : {}), failureDetail: problem.message });
       throw problem;

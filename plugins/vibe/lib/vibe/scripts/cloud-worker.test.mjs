@@ -1714,6 +1714,19 @@ test("AC10 reports a read-only managed environment without retrying", async t =>
   assert.equal(launches, 1);
 });
 
+test("AC10 preserves a host-started receipt even after a read-only failure", async t => {
+  const { request, receipt } = codexValidation(t);
+  let launches = 0;
+  const options = { launchCodex: async () => {
+    launches++;
+    return { ...receipt("VIBE_CODEX_HOST_STARTED\nerror: read-only file system"),
+      agentMessages: 1, commandExecutionObserved: false };
+  } };
+  await assert.rejects(validateCommit(request, options), { code: "CLOUD_CODEX_ENV_READ_ONLY" });
+  await assert.rejects(validateCommit(request, { ...options, rerun: true }), /does not automatically retry a finished request/);
+  assert.equal(launches, 1);
+});
+
 test("AC10 the Codex inline digest covers diagnostic output", t => {
   const { request, tree, record } = codexValidation(t);
   const encoded = record();
@@ -1741,6 +1754,7 @@ test("AC10 a pinned direct request defaults to Codex and explicit Claude wins", 
   assert.equal(selected.provider, "codex");
   assert.equal(selected.model, "gpt-6.2-sol");
   assert.equal(validateValidationRequest({ ...direct, provider: "claude", model }).provider, "claude");
+  assert.equal(validateValidationRequest({ ...direct, model, lanes: [{ name: "cloud-capabilities" }] }).provider, "claude");
 });
 
 test("AC10 a direct validation brief contains one runnable command and names the checkout", t => {
