@@ -117,10 +117,67 @@ answer about `main`, never about anyone's uncommitted or branch-local work.
 `code_projects` reports the `head_sha`, `branch` and `status` it is answering
 at; quote them when freshness matters.
 
+Which tests to run for a change is the one question a checkout answers better:
+if you hold the checkout, run this rather than `code_tests_for`. It reads your
+working tree, uncommitted edits included, and prints a short text: the
+statuses, the lanes to run whole, and each lane with its command.
+
+- A checkout that has `tools/tests-for/` (symphony-alpha) carries the
+  selector: `node tools/tests-for/launch.mjs`. It needs Node and Python 3.12
+  or newer, with no repository dependency install. `pnpm tests-for` invokes
+  the same selector; use the direct Node launcher in a checkout without
+  `node_modules`.
+- Elsewhere, where closedloop-intel is installed:
+  `clgraph tests-for --root <checkout> --changed-since <base>`.
+- Failing both, use the repository's own runner (`vitest related <file>`).
+
+On a stacked branch add `--changed-since <parent>`. Any exit code other than 0
+means no answer: run the full lanes. So does `unit_status UNKNOWN`.
+
+**Run every command from the checkout's root.** A command that fits is printed
+at the end of its lane's line: run it as it is. Where the line says
+`--command <lane>` instead, the list is too long to print. Repeat your call with
+the same selection flags (including `--changed-since` if supplied), add
+`--command` and the `page_pin` from the top of the text, and run the result
+in this form (shown with the default base):
+
+    cmd=$(node tools/tests-for/launch.mjs --page-pin <pin> --command <lane>) && eval "$cmd"
+
+Leave out `--json`, `--max-chars`, `--section`, `--verify` and `--out` when
+asking for a command. If a lane has two different E2E lists, the summary
+points to `--json --section e2e`; read both lists with the same selection
+flags and pin. Follow `budget.next_offset` with `--offset` until the
+command entries have `complete: true`, or run the lane whole if a complete
+entry is unavailable.
+
+Never pipe that call to a shell: a refusal prints nothing, and a shell given
+nothing succeeds with no test run. "The runner's own selection" on a line is
+`vitest related`: it can leave out a listed test, so prefer the exact list.
+Tests "that no lane runs" have no command here.
+
+**After any edit, call again before running more lanes.** With `--page-pin`,
+`--command` refuses when the checkout or the question has changed since the
+text was printed, but a command already printed is never checked, and a lane
+the edit newly selects is not in the old text. After a pin refusal, use the pin
+of the new text; do not drop `--page-pin`. A test that leaves a non-ignored
+untracked file moves the pin too.
+
+**The list can miss tests at any status**, `KNOWN` included, and does not
+replace the tests the repository's own rules require. To save the JSON reply,
+add `--json --out <file>`, with the file outside the checkout or in an ignored
+folder such as `.cache`. Tier 2 and tier 3 show up to 20 rows by default;
+raise `--limit` to cover their candidate counts, use `--chains` for all
+available tier 1 chains, and raise `--evidence` above its default of 3
+to see more evidence per row. The reply can pass hundreds of thousands of
+characters, so never print it. The protocol's `tests-for-file` row covers
+the no-checkout route.
+
 One boundary that bites hardest on machines that ALSO hold a checkout of
 closedloop-intel: that checkout is a different deployment, not a window into
 this one. Never run its `just` commands, open its `ledger.db`, or read its
 mirrors to answer or diagnose questions here; evidence comes over this
-connection, and host remedies belong to the host operator. If you deliberately
+connection, and host remedies belong to the host operator. `clgraph tests-for`
+is not such a command: it reads your checkout of the repository you are
+changing, not this deployment. If you deliberately
 compare against local source anyway, say so and state both commits, the
 mirror's `head_sha` and your checkout's HEAD.
