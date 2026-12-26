@@ -11,6 +11,7 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.254 has one
 #### Changed
 
 - The fleet launcher's default compaction window is 400,000 tokens instead of 300,000. An existing `context-guard.json` keeps its own value.
+- The fleet instructions start a Claude writer that will wait for background work as a headless session or a pane teammate, not with the Agent tool. The Agent tool's prompt cache lasts 5 minutes, so such a writer paid for its whole context again after each longer wait. Short helpers and reviewers stay on the Agent tool.
 - The setup check says that Codex uses its own default (at most 90% of the model's window) when no compaction limit is set in its configuration. Before, it printed "unknown". A configuration file that cannot be read, or a limit that is not a usable number, still prints "unknown".
 - When a pull request check finds new or changed tests without a current red proof, its warning names every one of them. Before, it named the first five.
 
