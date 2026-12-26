@@ -140,3 +140,28 @@ test('ISS-16226 AC-74 the usage probe loads settings only when the launches with
   writeFileSync(join(dir, '.claude', 'settings.json'), JSON.stringify({ apiKeyHelper: 'helper' }));
   assert.deepEqual(probe('third'), [[false, false]], 'a setting that decides the sign-in is kept');
 });
+
+test('ISS-16226 AC-141 keeps exact weekly usage below HIGH without changing the watch line', async t => {
+  const { watchUsageEvents } = await import('./watch-usage-state.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'claude-week-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fake = join(dir, 'usage');
+  const script = fileURLToPath(new URL('./claude-usage.mjs', import.meta.url));
+  const status = fileURLToPath(new URL('./usage-state.mjs', import.meta.url));
+  const probe = (percent, resets = 'Sunday') => {
+    rmSync(join(dir, 'claude-usage.txt'), { force: true });
+    writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' 'Current week (all models): ${percent}% used · resets ${resets}'\n`,
+      { mode: 0o700 });
+    const env = { ...process.env, HOME: dir, CLAUDE_BIN: fake };
+    const result = spawnSync(process.execPath, [script, dir], { encoding: 'utf8', env });
+    assert.equal(result.status, 0, result.stderr);
+    const report = spawnSync(process.execPath, [status, 'status', dir], { encoding: 'utf8', env });
+    assert.match(report.stdout, new RegExp(`week-used=${percent}% week-resets=${resets}`));
+    return result.stdout;
+  };
+  const initial = probe(48);
+  const later = probe(58);
+  assert.deepEqual(watchUsageEvents(dir, initial, later), []);
+  assert.match(watchUsageEvents(dir, later, probe(88)).join('\n'), /HIGH\(80%\)/);
+  probe(2, 'Next-Sunday');
+});

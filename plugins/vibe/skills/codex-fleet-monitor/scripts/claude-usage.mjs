@@ -113,7 +113,7 @@ function main() {
     const readAt = new Date().toISOString();
     const source = values.source ?? 'claude-usage';
     const raw = claudeUsageLine(label, usage, highUsagePercent(), { readAt, source });
-    reading = { runtime: 'claude', machine: label, source, status: usage ? 'ok' : 'readfail', readAt, line: raw };
+    reading = { runtime: 'claude', machine: label, source, status: usage ? 'ok' : 'readfail', readAt, line: raw, weekUsed: usage?.week?.used, weekResets: usage?.week?.resets };
     line = recordUsageReading(resolved, reading,
       (entry) => {
         const fallback = claudeFallback(entry, interval);

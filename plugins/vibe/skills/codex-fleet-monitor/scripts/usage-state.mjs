@@ -126,7 +126,10 @@ export function formatUsageStatus(row) {
   const good = row.status === "readfail"
     ? ` last-good=${row.lastGoodAt ?? "none"} last-good-age=${row.lastGoodAgeSeconds === null ? "unknown" : formatAge(row.lastGoodAgeSeconds)}${row.lastGoodSource ? ` last-good-source=${row.lastGoodSource}` : ""}`
     : "";
-  return `${current}${good}${row.stale ? ` STALE(>${row.staleSeconds}s)` : ""}`;
+  const week = row.runtime === "claude" && row.status === "ok"
+    ? ` week-used=${row.weekUsed === undefined ? "unknown" : `${row.weekUsed}%`} week-resets=${row.weekResets?.replace(/\s+/g, "_") ?? "unknown"}`
+    : "";
+  return `${current}${good}${week}${row.stale ? ` STALE(>${row.staleSeconds}s)` : ""}`;
 }
 
 /** Stable watcher flags. Read attempt times are deliberately absent so a failed retry is not an event every tick. */
@@ -204,7 +207,10 @@ function normalizeReading(reading) {
   if (!STATUSES.has(status)) throw new Error("status must be ok or readfail");
   if (!Number.isFinite(Date.parse(readAt))) throw new Error("readAt must be an ISO timestamp");
   if (!line) throw new Error("line must be non-empty");
-  return { runtime, machine, source, status, readAt: new Date(readAt).toISOString(), line };
+  const week = runtime === "claude" && status === "ok" && Number.isFinite(reading.weekUsed) && reading.weekUsed >= 0
+    ? { weekUsed: reading.weekUsed, weekResets: typeof reading.weekResets === "string" ? reading.weekResets.trim() || null : null }
+    : {};
+  return { runtime, machine, source, status, readAt: new Date(readAt).toISOString(), line, ...week };
 }
 
 function emptyUsageState() {
