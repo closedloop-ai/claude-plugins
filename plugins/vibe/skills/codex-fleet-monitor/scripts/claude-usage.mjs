@@ -50,7 +50,7 @@ export function claudeUsageLine(label, usage, high = highUsagePercent(), metadat
   const high_ = (part) => part && part.used >= high;
   const when = high_(usage.session) ? usage.session.resets : high_(usage.week) ? usage.week.resets : null;
   const resets = when ? ` resets=${when.replace(/\s+/g, '_')}` : '';
-  return `claude-usage ${label} session=${band(usage.session)} week=${band(usage.week)}${resets}${suffix}`;
+  return `claude-usage ${label} session=${usage.session ? band(usage.session) : "not-reported"} week=${band(usage.week)}${resets}${suffix}`;
 }
 
 /** Convert the documented timeout to Node timer milliseconds. */
@@ -113,7 +113,7 @@ function main() {
     const readAt = new Date().toISOString();
     const source = values.source ?? 'claude-usage';
     const raw = claudeUsageLine(label, usage, highUsagePercent(), { readAt, source });
-    reading = { runtime: 'claude', machine: label, source, status: usage ? 'ok' : 'readfail', readAt, line: raw };
+    reading = { runtime: 'claude', machine: label, source, status: usage ? 'ok' : 'readfail', readAt, line: raw, weekUsed: usage?.week?.used, weekResets: usage?.week?.resets };
     line = recordUsageReading(resolved, reading,
       (entry) => {
         const fallback = claudeFallback(entry, interval);

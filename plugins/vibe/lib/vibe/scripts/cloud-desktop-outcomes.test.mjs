@@ -170,10 +170,26 @@ test("ISS-16226 AC-102: a marked record keeps its JSON and loses its secrets, an
   const secret = retained({ ...kept, output: `first line\nsent ${token} to the shelf`, authoring: "Basic", note: "session known-value-7",
     api_token: { value: "hunter2", parts: [31337] }, [token]: "named by it" }, { secrets: ["known-value-7"] });
   assert.deepEqual(JSON.parse(secret.inside), { ...kept, output: "first line\nsent <redacted> to the shelf", authoring: "<redacted>",
-    note: "session <redacted>", api_token: { value: "<redacted>", parts: ["<redacted>"] }, "<redacted>": "named by it" });
+    note: "session <redacted>", api_token: { value: "<redacted>", parts: [31337] }, "<redacted>": "named by it" });
 
   const repeated = retained(`{"api_token":"hunter2","api_token":null,"exit":0}`);
   assert.deepEqual(JSON.parse(repeated.inside), { api_token: null, exit: 0 }, "a repeated name hides no value");
   assert.doesNotMatch(repeated.inside, /hunter2/);
   assert.equal(retained(`{"api_token":"hunter2", cut`).inside, '{"api_token":<redacted>, cut', "a damaged line gets the ordinary filter");
+});
+
+test("ISS-16226 AC-133 marked mutation proof keeps numeric counts and hides numeric secrets", t => {
+  const directory = mkdtempSync(path.join(tmpdir(), "private-count-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const marker = { name: "proof", start: "BEGIN PROOF", end: "END PROOF" };
+  const record = { verdict: "killed", stats: { tokenCount: 103, auth: [42, "secret text", 31337] } };
+  const output = [marker.start, JSON.stringify(record), marker.end, ""].join("\n");
+  const file = path.join(directory, "proof.stdout");
+  writeFileSync(file, output);
+  const retained = retainPrivateStream({ file, bytes: Buffer.byteLength(output), sha256: createHash("sha256").update(output).digest("hex") },
+    { markers: [marker], secrets: ["31337"] });
+  const text = Buffer.from(retained.data, "base64").toString("utf8");
+  assert.deepEqual(JSON.parse(markedLine(text, marker)), {
+    verdict: "killed", stats: { tokenCount: 103, auth: [42, "<redacted>", "<redacted>"] },
+  });
 });

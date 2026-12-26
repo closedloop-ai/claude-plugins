@@ -31,11 +31,12 @@ test('ISS-14476 snapshot excludes retired writer state and exact PR before sched
 test('ISS-14476 the watcher does not wake merely because previously tracked rows retired', TIMEOUT, () => {
   const f = fixture({ fleetHome: true });
   const fake = join(f.root, 'next-snapshot.sh');
-  writeFileSync(fake, 'printf "%s\\n" "pr acme/app#43 OPEN"\n', { mode: 0o700 });
+  const current = 'pr acme/app#43 OPEN\nsession local active RUN\n';
+  writeFileSync(fake, `printf '%s' '${current}'\n`, { mode: 0o700 });
   writeFileSync(join(f.work, 'board.json'), JSON.stringify({ writers: {
     done: { pr: '42', repo: 'acme/app', retiredAt: '2026-11-20T00:10:00Z', retiredReason: 'verified merge' },
   } }));
-  const prior = 'session local done active\nboard PUSH-READY-UNKNOWN done\npr acme/app#42 MERGED\npr acme/app#43 OPEN\n';
+  const prior = 'session local done active\nboard PUSH-READY-UNKNOWN done\npr acme/app#42 MERGED\n' + current;
   writeFileSync(join(f.work, 'last-snapshot.txt'), prior);
   const watch = fileURLToPath(new URL('./watch.sh', import.meta.url));
   const result = spawnSync('zsh', [watch, f.work, '1'], {
@@ -44,5 +45,5 @@ test('ISS-14476 the watcher does not wake merely because previously tracked rows
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^HEARTBEAT/);
   assert.doesNotMatch(result.stdout, /^EVENT/m);
-  assert.equal(readFileSync(join(f.work, 'last-snapshot.txt'), 'utf8'), 'pr acme/app#43 OPEN\n');
+  assert.equal(readFileSync(join(f.work, 'last-snapshot.txt'), 'utf8'), current);
 });

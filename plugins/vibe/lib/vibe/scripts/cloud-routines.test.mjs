@@ -96,6 +96,37 @@ test("a second process launches while a provider slot check is blocked", async (
   assert.deepEqual(readLedger(home).launchClaims, []);
 });
 
+for (const program of ["fleet-a", null]) {
+  test(`standing validation records the program on its claim and run (${program ?? "no holder"})`, async (t) => {
+    const home = await seedRunningSlot(t);
+    let prepared = false;
+    const run = await runOnStanding({
+      ...launchOptions(home, 2), account: () => identity,
+      ...(program ? { holder: { program } } : {}),
+      beforeRun(launch) {
+        assert.equal(launch.program, program);
+        assert.equal(launch.routineId, "routine-2");
+        const [claim] = readLedger(home).launchClaims;
+        assert.equal(claim.program, program);
+        assert.equal(claim.slot.slot, 2);
+        prepared = true;
+      },
+      remote(action, input) {
+        if (action === "list_runs" && input.trigger_id === "routine-1") {
+          return { data: [{ id: "run-long", status: "active", worker_status: "busy" }], has_more: false };
+        }
+        if (action === "create" || action === "update") return { trigger: { id: "routine-2", mcp_connections: [] } };
+        assert.equal(action, "run");
+        assert.equal(prepared, true, "the launch claim is recorded before the provider starts the run");
+        return { run_id: "run-new" };
+      },
+    });
+    assert.equal(run.slot, 2);
+    assert.equal(readLedger(home).runs.find(row => row.runId === run.runId)?.program, program);
+    assert.deepEqual(readLedger(home).launchClaims, []);
+  });
+}
+
 test("a launcher waiting for admission leaves the routine ledger lock free for its peer", async (t) => {
   const home = fixtureHome(t);
   await recordEnvironmentPin({ home, environmentId: environment.id, accountUuid: identity.accountUuid });

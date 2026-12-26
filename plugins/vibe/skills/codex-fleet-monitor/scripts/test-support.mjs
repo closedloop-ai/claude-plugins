@@ -25,6 +25,8 @@ export function gapFixture(t, { flat = false, unsetFleetHome = flat, defaultFlee
   const bin = join(home, 'bin');
   mkdirSync(program, { recursive: true });
   mkdirSync(bin);
+  // Gap tests model a live fleet even while its session status is temporarily empty or settled.
+  writeFileSync(join(program, 'board.json'), '{"writers":{"fixture":{"status":"working"}}}\n');
   if (!flat) writeFileSync(join(fleetHome, 'current'), 'active\n');
   // The program's recurring worker check is running (fleet-home.mjs schedules it), so watch.sh has no heartbeat line to add.
   if (!flat) writeFileSync(join(program, 'worker-check.json'), JSON.stringify({ at: new Date().toISOString(), pid: 1, intervalSeconds: 900 }));

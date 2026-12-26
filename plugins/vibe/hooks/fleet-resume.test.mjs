@@ -33,6 +33,8 @@ test("after a compaction an orchestrator gets the resume reading list and the la
   const event = { hook_event_name: "SessionStart", source: "compact", transcript_path: transcript };
   const context = fleetResume(event, { FLEET_HOME: home })?.context ?? "";
   assert.match(context, /fleet-home\.mjs" resume/);
+  assert.match(context, /all READ files in one request/);
+  assert.match(context, /Read long append-only files from the end/);
   assert.ok(context.includes(`READ ${path.join(program, "resume-log.md")}`), context);
   assert.ok(context.includes(`READ ${path.join(program, "rulings.md")}`), context);
   assert.match(context, /## 2026-10-22 18:55\n- Ruling \(operator\): "I don't want to build anything yet"\n- Program: PRD-800 design from scratch/);

@@ -29,7 +29,7 @@ const MAX_ENTRY_CHARS = 3000;
 // Claude Code re-attaches only the first 5,000 tokens of each invoked skill after compaction
 // (code.claude.com/docs/en/skills, "Skill content lifecycle"); invoking it again appends the full copy.
 export function reinvokeLine(cwd = process.cwd()) {
-  return `First invoke the fleet-orchestrator skill again (the Skill tool with \`${vibeSkill("fleet-orchestrator", cwd)}\` in Claude Code, \`$fleet-orchestrator\` in Codex): after compaction only the first 5,000 tokens of it are left in context.`;
+  return `Reload the fleet-orchestrator skill (the Skill tool with \`${vibeSkill("fleet-orchestrator", cwd)}\` in Claude Code, \`$fleet-orchestrator\` in Codex): after compaction only the first 5,000 tokens of it are left in context.`;
 }
 
 /** Restore explicit skill names from the standing and program rulings after compaction. */
@@ -65,7 +65,7 @@ export function fleetResume(event, env = process.env) {
     context: [
       reinvokeLine(event.cwd),
       ...ruledSkillLines(home, programDir),
-      `Your context was just compacted, and the summary may be wrong or incomplete. Then run \`node "${vibeScriptPath(FLEET_HOME_SCRIPT)}" resume\` and read each READ file in order; it printed:`,
+      `The compaction summary may be incomplete or wrong. Combine the skill reload and all READ files in one request where possible. Run \`node "${vibeScriptPath(FLEET_HOME_SCRIPT)}" resume\` to bind the program. Read long append-only files from the end. The reading list:`,
       ...lines,
       ...(entry ? ["", "The newest resume-log entry:", entry] : []),
     ].join("\n"),

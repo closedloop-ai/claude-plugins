@@ -30,7 +30,7 @@ Alert kinds:
 2. Run `scripts/fleetops-monitor.py <dir> --dry-run --show` and confirm every probe is ok against a known positive (a live slot holder, a writer you know is editing).
 3. Run `scripts/fleetops-setup.py launchagents <dir> --label-prefix <prefix>` to review the three agents (monitor, ci, health), then again with `--out <LaunchAgents dir>`. It copies the scripts to `<dir>/bin` and prints the `launchctl bootstrap` lines; loading them is the operator's step. Rerun it after a plugin update.
 4. Optional: `scripts/fleetops-setup.py permission-hook <dir>` prints an observe-only PermissionRequest hook that feeds PERMISSION_WAIT. It is off unless the operator adds it to a settings file; the plugin never registers it.
-5. The orchestrator keeps one tracked `fleetops-inbox.py <dir> wait --timeout 3600` armed at all times, and records jobs with `fleet_job.py` and CI runs with `ci_verdict.py watch` when it assigns them.
+5. The orchestrator keeps one tracked `fleetops-inbox.py <dir> wait` armed at all times, and records jobs with `fleet_job.py` and CI runs with `ci_verdict.py watch` when it assigns them.
 
 ## On-demand reviewer
 

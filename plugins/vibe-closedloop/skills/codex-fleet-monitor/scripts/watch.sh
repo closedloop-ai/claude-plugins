@@ -1,7 +1,6 @@
 #!/bin/zsh
 # Usage: watch.sh <workDir> [intervalSeconds]. Exits with the diff on the first change, or with HEARTBEAT
-# after HEARTBEAT_SECONDS (config.env or environment, default 1800) with none, so an armed watcher wakes its
-# orchestrator at least that often to read teammate messages: writers' questions once sat unread for 7 hours.
+# after HEARTBEAT_SECONDS (default 1800) without change while program work is live.
 # <workDir> resolves through work-dir.mjs, so a fleet home watches its active program's dir.
 # The watch loop uses zsh glob qualifiers even when the caller invokes this file with bash.
 if [ -z "${ZSH_VERSION:-}" ]; then exec zsh "$0" "$@"; fi
@@ -45,6 +44,12 @@ snapshot() {
   # A gap the host's load explains is held as a note: shown in the full snapshot, never an EVENT by itself.
   if [[ -s $W/watch-load-gap ]]; then fleet+=${fleet:+$'\n'}$(<"$W/watch-load-gap"); fi
   for event in $W/events/*(.N); do
+    if [[ ${event:t} == worktree-cleanup.md ]]; then
+      while IFS= read -r finding; do
+        [[ $finding == '- '*': CLEANUP-FAILED '* ]] && fleet+=$'\n'"event worktree-cleanup.md ${finding#- }"
+      done < "$event"
+      continue
+    fi
     digest=$(cksum < "$event")
     fleet+=$'\n'"event ${event:t} ${digest%% *}"
     [[ ${event:t} == worker-check(|-error).md ]] || continue
@@ -54,8 +59,10 @@ snapshot() {
   done
   # A program's recurring worker check (fleet-home.mjs schedules it) whose heartbeat is missing, stale or failing is a line
   # too; watcher.mjs prints it with no age, so it changes only with the state.
-  worker_check=$(node "$K/watcher.mjs" "$W" --worker-check 2>/dev/null)
-  if [[ -n $worker_check ]]; then fleet+=$'\n'"$worker_check"; fi
+  if [[ -n $FLEET_HOME ]]; then
+    worker_check=$(node "$K/watcher.mjs" "$W" --worker-check 2>/dev/null)
+    if [[ -n $worker_check ]]; then fleet+=$'\n'"$worker_check"; fi
+  fi
   read_gap "$recover"
 }
 read_gap() {
@@ -83,14 +90,45 @@ sample_final_gap() {
   sample_tick "$start" "$end" || return 2
   read_gap 1
 }
-# Read times, sources, Docker free bytes and held load-gap notes belong in the full snapshot, outside the comparison
-# key: a docker-disk line raises an event only when its ok, LOW or UNREADABLE state changes.
+# Keep telemetry in the full snapshot while comparing only material changes.
 snapshot_key() {
-  print -r -- "$1" | sed -E -e '/^codex-usage /s/ read=[^ ]+ source=[^ ]+//' -e '/^docker-disk /s/ free=[^ ]+//' \
-    -e '/^watch-load-gap /d'
+  print -r -- "$1" | LC_ALL=C sed -E \
+    -e '/^(watch-load-gap |work-active |event worktree-cleanup\.md [0-9]+$)/d' \
+    -e '/^(claude-usage|usage claude)( |$)/d' \
+    -e '/^usage [^ ]+ [^ ]+ READFAIL /d' \
+    -e '/^usage codex [^ ]+ READFAIL,STALE last-good=none$/d' \
+    -e '/^codex-usage [^ ]+ (unreadable READFAIL|[^ ]+ unknown|under[^ ]+ ok)( |$)/d' \
+    -e '/^codex-usage /s/ read=[^ ]+ source=[^ ]+//' \
+    -e '/^docker-disk /s/ free=[^ ]+//' \
+    -e '/^docker-disk [^ ]+ (ok|UNREADABLE.*)( |$)/{/ consecutive=2$/!d;}'
 }
-without_claude_usage() {
-  print -r -- "$1" | sed -E '/^(claude-usage|usage claude)( |$)/d'
+# Preserve material bands through transient misses and mark the second consecutive disk miss.
+probe_failures() {
+  local previous=$1
+  awk -v previous="$previous" 'BEGIN {
+    count=split(previous, lines, "\n")
+    for (i=1; i<=count; i++) {
+      if (lines[i] ~ /^codex-usage [^ ]+ [^ ]+ [^ ]+/ && lines[i] !~ /^codex-usage [^ ]+ (unreadable READFAIL|[^ ]+ unknown)/) {
+        split(lines[i], fields, " "); codex[fields[2]]=lines[i]
+      }
+      if (lines[i] ~ /^docker-disk [^ ]+ (UNREADABLE|LOW)/) {
+        split(lines[i], fields, " ")
+        if (fields[3] == "LOW") low[fields[2]]=lines[i]
+        else missed[fields[2]]=1
+      }
+    }
+  } /^codex-usage [^ ]+ (unreadable READFAIL|[^ ]+ unknown)/ && ($2 in codex) { print codex[$2] }
+  /^docker-disk [^ ]+ UNREADABLE/ && missed[$2] {
+    print $0 " consecutive=2"; next
+  } /^docker-disk [^ ]+ UNREADABLE/ && ($2 in low) { print low[$2] }
+  { print }'
+}
+short_gap() { [[ $1 =~ ' WATCH-GAP [1-9]m$' ]]; }
+heartbeat_due() {
+  [[ $1 -ge $T ]] || return 1
+  # Unknown activity still gets a heartbeat. A process read failure must never hide work.
+  node "$K/watch-activity.mjs" "$W" <<< "$2"
+  [[ $? != 1 ]]
 }
 watch_usage() {
   local before=$1 current=$2
@@ -98,9 +136,24 @@ watch_usage() {
   printf '%s\0%s' "$before" "$current" | node "$K/watch-usage-state.mjs" "$W" "$@"
 }
 watch_visible() {
+  local visible=$1
   if [ -f "$W/board.json" ]; then
-    print -r -- "$1" | node "$K/../../fleet-orchestrator/scripts/writer-retirement.mjs" "$W/board.json"
-  else print -r -- "$1"; fi
+    visible=$(print -r -- "$visible" | node "$K/../../fleet-orchestrator/scripts/writer-retirement.mjs" "$W/board.json")
+  fi
+  if [[ $visible != *'board UNREADY-COMMIT '* ]]; then
+    print -r -- "$visible"
+    return
+  fi
+  print -r -- "$visible" | awk '
+    { lines[NR]=$0 }
+    $1=="session" && $2=="local" && ($4=="RUN" || $4 ~ /^STALLED\(/) { running[$3]=1 }
+    END {
+      for (i=1; i<=NR; i++) {
+        split(lines[i], fields, " ")
+        if (fields[1]=="board" && fields[2]=="UNREADY-COMMIT" && running[fields[3]]) continue
+        print lines[i]
+      }
+    }'
 }
 # One watcher per work dir. A second copy (one started with `&` in a foreground shell, then started again)
 # double-reports every event and outlives the turn that started it, so it is refused, not run.
@@ -171,32 +224,45 @@ fi
 } < "$gap_ack" || exit 1
 if [[ -n $prepared_gap && $written_gap == "$prepared_gap" ]]; then base_gap=$written_gap; fi
 # First-arm incidents and pre-payload failures stay pending until their diff reaches the operator.
-initial_baseline() { sed -e '/^board INCIDENT /d' -e '/^slot .* before payload: /d'; }
+initial_baseline() {
+  sed -E -e '/^board (INCIDENT|QUESTION-UNANSWERED) /d' -e '/^slot .* before payload: /d' \
+    -e '/^event worktree-cleanup\.md .*: CLEANUP-FAILED /d' \
+    -e '/^codex-usage .*(HIGH\(| LIMIT)/d' -e '/^claude-usage .*=(HIGH\()/d' \
+    -e '/^docker-disk [^ ]+ LOW/d'
+}
 # Compare against the last snapshot the previous run saw, so a change between runs is still reported.
 if [ -s $W/last-snapshot.txt ]; then
   base_fleet=$(sed '/^watch-gap /d' "$W/last-snapshot.txt")
 else
   snapshot; base_fleet=$(printf "%s\n" "$fleet" | initial_baseline)
-  if [ ! -e $W/last-snapshot.txt ]; then watch_usage "$fleet" "" reset || exit 2; fi
+  if [ ! -e $W/last-snapshot.txt ]; then watch_usage "$base_fleet" "" reset || exit 2; fi
   acknowledge "$(printf "%s\n" "$now" | initial_baseline)" || exit 1
 fi
-base_key=$(snapshot_key "$base_fleet")
-for tick_number in $(seq 1 $T); do
+tick_number=0
+while true; do
+  (( tick_number += 1 ))
   iteration_start=$tick_start; sampled_gap=0
   sleep $I
   # Each tick runs a recovery pass first (recover.mjs), so a transient failure is resumed without you.
   snapshot 1
+  if [[ $fleet == *'codex-usage '* || $fleet == *'docker-disk '* ]]; then
+    fleet=$(print -r -- "$fleet" | probe_failures "$base_fleet")
+  fi
+  now=$fleet
+  if [[ -n $gap ]]; then now+=${now:+$'\n'}"$gap"; fi
   before_visible=$(watch_visible "$base_fleet"); now_visible=$(watch_visible "$fleet")
   usage_events=""
   if [[ -n $fleet ]]; then usage_events=$(watch_usage "$before_visible" "$now_visible") || exit 2; fi
-  before_other=$(without_claude_usage "$before_visible"); now_other=$(without_claude_usage "$now_visible")
-  base_key=$(snapshot_key "$before_other"); now_key=$(snapshot_key "$now_other")
+  base_key=$(snapshot_key "$before_visible"); now_key=$(snapshot_key "$now_visible")
   fleet_changed=0; gap_changed=0; key_changed=0
-  [[ -n $fleet && $now_key != "$base_key" ]] && key_changed=1
+  [[ -n $fleet && $now_key != "$base_key" && $(print -r -- "$now_key" | LC_ALL=C sort) != $(print -r -- "$base_key" | LC_ALL=C sort) ]] && key_changed=1
   (( key_changed )) || [[ -n $usage_events ]] && fleet_changed=1
   [[ -n $gap && $gap != "$base_gap" ]] && gap_changed=1
   beat
-  if (( fleet_changed || gap_changed || tick_number == T )); then
+  heartbeat=0
+  heartbeat_due "$tick_number" "$now_visible" && heartbeat=1
+  (( tick_number >= T )) && tick_number=0
+  if (( fleet_changed || gap_changed || heartbeat )); then
     beat exited
     snapshot_saved=1
     if ! acknowledge "$now"; then
@@ -249,10 +315,21 @@ for tick_number in $(seq 1 $T); do
         gap_changed=0
       fi
     fi
+    if (( gap_changed )) && short_gap "$acknowledged_gap"; then
+      zf_mv -f -- "$delivered" "$gap_ack" || print -r -- "$acknowledged_gap" >> "$gap_ack" || exit 1
+      base_gap=$acknowledged_gap
+      prepared_gap=$base_gap; written_gap=$base_gap
+      gap_changed=0
+      (( fleet_changed || heartbeat )) || { base_fleet=$fleet; beat; continue; }
+    fi
+    if (( !fleet_changed && !gap_changed )); then
+      echo "HEARTBEAT no change for ${H}s: read every teammate message and each idle writer's question, then re-arm"; echo "$fleet"
+      exit 0
+    fi
     # Once the gap event starts, finish its output and retirement before a catchable stop can end this arm.
     if (( gap_changed )); then trap '' TERM HUP INT; fi
     echo EVENT || exit 1
-    if (( key_changed )); then diff <(echo "$before_other") <(echo "$now_other") | grep '^[<>]' | sed '/^< board INCIDENT /d'; fi
+    if (( key_changed )); then diff <(echo "$base_key") <(echo "$now_key") | grep '^[<>]' | sed '/^< board INCIDENT /d'; fi
     if (( fleet_changed )) && [[ -n $usage_events ]]; then print -r -- "$usage_events"; fi
     if (( gap_changed )); then
       # A successful gap write only needs a same-filesystem rename. A failed write leaves the preparation in place.
@@ -266,5 +343,5 @@ for tick_number in $(seq 1 $T); do
     sample_final_gap
     exit 1
   fi
-  base_fleet=$fleet; base_gap=$gap; base_key=$now_key
+  base_fleet=$fleet; base_gap=$gap
 done

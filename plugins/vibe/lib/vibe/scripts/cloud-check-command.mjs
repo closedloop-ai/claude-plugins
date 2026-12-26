@@ -92,7 +92,7 @@ export function directValidationLanes(request, { readCommitted, currentHead, ali
       throw Object.assign(new Error(dockerRequestDiagnostic(lane.name)), { code: DOCKER_REQUIRED });
     }
     if (!isCheckCommand(lane.command) && !(lane.docker && /^docker(?:-compose)? [\w@./:, +%=\[\]-]+$/.test(lane.command))) {
-      throw new Error(`Lane ${lane.name} command is not a documented check entry point without shell control: ${redactSecrets(lane.command)}`);
+      throw new Error(`Lane ${lane.name} command is not a documented check entry point without shell control: ${redactSecrets(lane.command)}${/^bash\s+[^-]/.test(lane.command) ? ". Use a committed node script or pnpm script as its own lane. Set docker: true if it starts containers, and give expectedMinutes." : ""}`);
     }
     // Preserve a provider's repository-owned equivalent before resolving a generic managed CI step.
     const cloudCommand = request.provider === "codex" ? null : serviceLaneAlias(lane.command, readCommitted, aliases);

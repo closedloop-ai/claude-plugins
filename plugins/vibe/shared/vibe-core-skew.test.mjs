@@ -291,5 +291,5 @@ test("the slim loader in this checkout runs this vibe's real runtime: its guards
   assert.equal(away.status, 0, away.stderr);
   assert.equal(back.status, 0, back.stderr);
   assert.match(JSON.parse(away.stdout).hookSpecificOutput.additionalContext, /attention\.md/);
-  assert.match(JSON.parse(back.stdout).hookSpecificOutput.additionalContext, /Delete the away schedule/);
+  assert.match(JSON.parse(back.stdout).hookSpecificOutput.additionalContext, /Keep the watcher armed and re-arm it if missing/);
 });

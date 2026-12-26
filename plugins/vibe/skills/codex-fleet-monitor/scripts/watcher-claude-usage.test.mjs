@@ -14,7 +14,7 @@ const good = (time, { week = 'HIGH(90%)', source = 'snapshot', resets = '18:00' 
   `claude-usage local session=under80% week=${week} resets=${resets} read=${at(time)} source=${source}`;
 const failed = (time, lastGood = at(0)) =>
   `claude-usage local unreadable READFAIL read=${at(time)} source=snapshot\nusage claude local READFAIL last-good=${lastGood}`;
-const snapshot = (usage, ordinary = pr) => [usage, ordinary].filter(Boolean).join('\n');
+const snapshot = (usage, ordinary = pr) => [usage, ordinary, 'session local a RUN'].filter(Boolean).join('\n');
 const timeout = { timeout: 30_000 };
 
 function sequence(t, initial = snapshot(good(0))) {
@@ -126,6 +126,17 @@ test('ISS-14476 treats deleting the baseline as a fresh start and counts only di
   rmSync(fixture.baseline);
   const cold = fixture.run([snapshot(failed(2, 'none')), snapshot(failed(2, 'none')), snapshot(failed(3, 'none'))], 2);
   event(cold, 3);
+});
+
+test('ISS-16226 AC-137 watches stable cold Codex failures once per episode', t => {
+  const fixture = sequence(t, snapshot(''));
+  const miss = time => snapshot(`codex-usage local unreadable READFAIL read=${at(time)} source=snapshot
+usage codex local READFAIL,STALE last-good=none`);
+  quiet(fixture.run([miss(1)]), 1);
+  const persistent = fixture.run([miss(1), miss(2)]);
+  event(persistent, 2);
+  assert.match(persistent.stdout, /^> usage codex local READFAIL,STALE last-good=none$/m);
+  quiet(fixture.run([miss(3)]), 1);
 });
 
 test('ISS-14476 restores the earlier good band from telemetry on legacy re-arm with an unsupported checkpoint', timeout, (t) => {

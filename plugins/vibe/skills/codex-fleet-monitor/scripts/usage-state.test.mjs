@@ -131,3 +131,15 @@ test("ISS-15852 the route command prints its advice and exits 0 even when every 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^usage-route WARN claude remote READFAIL,STALE .*the move goes ahead\nusage-route recommend re-reading usage/);
 });
+
+test("ISS-16226 AC-135 checks both runtimes before recommending a move", () => {
+  const codex = { ...reading("2026-12-11T20:59:00.000Z"), line: "codex-usage local HIGH(80%) ok resets=0" };
+  const claude = { ...codex, runtime: "claude", line: "claude-usage local session=unknown week=HIGH(90%) resets=Monday" };
+  const advise = (readings, runtime) => routeAdvice(usageStatuses(readings, { now: Date.parse(codex.readAt) }),
+    { runtime, machine: "local" }).join("\n");
+  for (const runtime of ["codex", "claude"]) {
+    assert.match(advise([codex, claude], runtime), /WARN.*both runtimes.*keep writers/);
+  }
+  assert.match(advise([codex, { ...claude, line: "claude-usage local session=unknown week=under80%" }], "claude"), /claude local OK/);
+  assert.match(advise([codex], "codex"), /WARN.*other runtime.*proceed/);
+});

@@ -32,6 +32,10 @@ Marks: **vibe** (vibe's own choice, with its constant), **provider** (documented
 - A workflow lane: twice its CI job's time (`CLOUD_SLOWDOWN`), at most 25 minutes (`CLOUD_LANE_MAX_MINUTES`).
 - Any other lane, or a group of short lanes: 25 minutes (`HOST_BATCH_MS`).
 
+## Repository scripts
+
+Use a committed `node` script or `pnpm` script as one lane. Set `docker: true` for containers it starts, supply `expectedMinutes`, and keep secrets out of scripts and arguments. A checkpointed command has 25 minutes. The older runner allows 60. Use `databaseSetup` only to wrap selected integration tests in the repository's database setup and teardown.
+
 ## Long jobs
 
 Split a job that exceeds those limits into lanes or runs. vibe splits a pre-PR batch itself: 12 test files a run (`FILES_PER_SHARD`), 2 runs at a time (`SHARDS_AT_ONCE`).
