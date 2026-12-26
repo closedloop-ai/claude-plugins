@@ -1703,6 +1703,17 @@ test("AC10 never repeats a turn with evidence of a host start or an ambiguous re
   }
 });
 
+test("AC10 reports a read-only managed environment without retrying", async t => {
+  const { request, receipt } = codexValidation(t);
+  let launches = 0;
+  await assert.rejects(validateCommit(request, { launchCodex: async () => {
+    launches++;
+    return { ...receipt("Validation was not run. The managed environment is read-only."),
+      wallMs: 60000, agentMessages: 2, commandExecutionObserved: false };
+  } }), { code: "CLOUD_CODEX_ENV_READ_ONLY" });
+  assert.equal(launches, 1);
+});
+
 test("AC10 the Codex inline digest covers diagnostic output", t => {
   const { request, tree, record } = codexValidation(t);
   const encoded = record();

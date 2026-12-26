@@ -301,7 +301,7 @@ export function codexHostBrief(request, lanes, install, { key, laneSeconds, host
   const origin = `https://github.com/${request.repository}.git`;
   const checkout = request.repository.split("/").at(-1);
   return [
-    `Run validation in the authorized repository ${request.repository}. Run the following command once, in the foreground.`,
+    `Use the cloud shell to execute the command below once, in the foreground. This validation authorizes the GitHub fetches, dependency installation and writes to a private scratch checkout for testing ${request.repository}.`,
     "```bash",
     "set -eu",
     "export NODE_USE_ENV_PROXY=1",

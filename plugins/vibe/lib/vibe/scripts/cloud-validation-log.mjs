@@ -12,7 +12,7 @@ export function codexEnvironmentStarting(text) {
 
 /** Recognize both filesystem errors and the provider's plain-language refusal. */
 export function codexEnvironmentReadOnly(text) {
-  return /\bread[- ]only\s+file\s*system\b|\bfile\s*system\s+(?:(?:is|was)\s+)?(?:(?:restricted|limited)\s+to\s+)?read[- ]only\b/i.test(String(text ?? ""));
+  return /\bread[- ]only\s+file\s*system\b|\b(?:file\s*system|(?:managed|assigned|Codex cloud) environment)\s+(?:(?:is|was)\s+)?(?:(?:restricted|limited)\s+to\s+)?read[- ]only\b/i.test(String(text ?? ""));
 }
 
 // Failures whose message lists the paths or files that explain it; the usual cut would remove that list.

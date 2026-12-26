@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
-- Return request-bound, per-file test results from the Codex cloud host. Name unavailable models and retry fast turns that explicitly skipped the command (ISS-16226 AC10).
+- Return request-bound, per-file test results from the Codex cloud host. Name unavailable models and read-only environments, and retry fast turns that explicitly skipped the command (ISS-16226 AC10).
 
 #### Changed
 
