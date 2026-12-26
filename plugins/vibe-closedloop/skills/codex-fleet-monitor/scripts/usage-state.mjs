@@ -111,9 +111,6 @@ export function usageStatuses(readings, { now = Date.now(), staleSeconds = DEFAU
       lastGoodAgeSeconds: goodAgeSeconds,
       usingClaudeFallback: Boolean(claudeFallback({ latest, lastGood, recent: readings },
         claudeIntervalSeconds, now)),
-      firstFailureWithoutBaseline: lastGood === null && latest.status === "readfail"
-        && new Set(readings.filter(row => row.runtime === latest.runtime && row.machine === latest.machine
-          && row.status === "readfail").map(row => row.readAt)).size < 2,
       stale: goodAgeSeconds === null || goodAgeSeconds > staleSeconds,
       staleSeconds,
     };
@@ -132,12 +129,12 @@ export function formatUsageStatus(row) {
   const week = row.runtime === "claude" && row.status === "ok"
     ? ` week-used=${row.weekUsed === undefined ? "unknown" : `${row.weekUsed}%`} week-resets=${row.weekResets?.replace(/\s+/g, "_") ?? "unknown"}`
     : "";
-  return `${current}${good}${bands ? ` ${bands}` : ""}${week}${row.stale ? ` STALE(>${row.staleSeconds}s)` : ""}`;
+  return `${current}${row.stale ? ` STALE(>${row.staleSeconds}s)` : ""}${good}${bands ? ` ${bands}` : ""}${week}`;
 }
 
 /** Stable watcher flags. Read attempt times are deliberately absent so a failed retry is not an event every tick. */
 export function usageWatchLines(rows) {
-  return rows.filter((row) => (row.stale && !row.firstFailureWithoutBaseline) || (row.status === "readfail" && !row.usingClaudeFallback && !row.stale)).map((row) => {
+  return rows.filter((row) => row.stale || (row.status === "readfail" && !row.usingClaudeFallback)).map((row) => {
     const flags = [row.status === "readfail" ? "READFAIL" : null, row.stale ? "STALE" : null].filter(Boolean).join(",");
     return `usage ${row.runtime} ${row.machine} ${flags} last-good=${row.lastGoodAt ?? "none"}`;
   });

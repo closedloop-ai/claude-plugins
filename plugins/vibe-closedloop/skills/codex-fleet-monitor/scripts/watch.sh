@@ -59,8 +59,10 @@ snapshot() {
   done
   # A program's recurring worker check (fleet-home.mjs schedules it) whose heartbeat is missing, stale or failing is a line
   # too; watcher.mjs prints it with no age, so it changes only with the state.
-  worker_check=$(node "$K/watcher.mjs" "$W" --worker-check 2>/dev/null)
-  if [[ -n $worker_check ]]; then fleet+=$'\n'"$worker_check"; fi
+  if [[ -n $FLEET_HOME ]]; then
+    worker_check=$(node "$K/watcher.mjs" "$W" --worker-check 2>/dev/null)
+    if [[ -n $worker_check ]]; then fleet+=$'\n'"$worker_check"; fi
+  fi
   read_gap "$recover"
 }
 read_gap() {
@@ -92,7 +94,9 @@ sample_final_gap() {
 snapshot_key() {
   print -r -- "$1" | LC_ALL=C sed -E \
     -e '/^(watch-load-gap |work-active |event worktree-cleanup\.md [0-9]+$)/d' \
+    -e '/^(claude-usage|usage claude)( |$)/d' \
     -e '/^usage [^ ]+ [^ ]+ READFAIL /d' \
+    -e '/^usage codex [^ ]+ READFAIL,STALE last-good=none$/d' \
     -e '/^codex-usage [^ ]+ (unreadable READFAIL|[^ ]+ unknown|under[^ ]+ ok)( |$)/d' \
     -e '/^codex-usage /s/ read=[^ ]+ source=[^ ]+//' \
     -e '/^docker-disk /s/ free=[^ ]+//' \
@@ -126,18 +130,21 @@ heartbeat_due() {
   node "$K/watch-activity.mjs" "$W" <<< "$2"
   [[ $? != 1 ]]
 }
-without_claude_usage() {
-  print -r -- "$1" | sed -E '/^(claude-usage|usage claude)( |$)/d'
-}
 watch_usage() {
   local before=$1 current=$2
   shift 2
   printf '%s\0%s' "$before" "$current" | node "$K/watch-usage-state.mjs" "$W" "$@"
 }
 watch_visible() {
+  local visible=$1
   if [ -f "$W/board.json" ]; then
-    print -r -- "$1" | node "$K/../../fleet-orchestrator/scripts/writer-retirement.mjs" "$W/board.json"
-  else print -r -- "$1"; fi | awk '
+    visible=$(print -r -- "$visible" | node "$K/../../fleet-orchestrator/scripts/writer-retirement.mjs" "$W/board.json")
+  fi
+  if [[ $visible != *'board UNREADY-COMMIT '* ]]; then
+    print -r -- "$visible"
+    return
+  fi
+  print -r -- "$visible" | awk '
     { lines[NR]=$0 }
     $1=="session" && $2=="local" && ($4=="RUN" || $4 ~ /^STALLED\(/) { running[$3]=1 }
     END {
@@ -231,7 +238,6 @@ else
   if [ ! -e $W/last-snapshot.txt ]; then watch_usage "$base_fleet" "" reset || exit 2; fi
   acknowledge "$(printf "%s\n" "$now" | initial_baseline)" || exit 1
 fi
-base_key=$(snapshot_key "$base_fleet")
 tick_number=0
 while true; do
   (( tick_number += 1 ))
@@ -239,16 +245,17 @@ while true; do
   sleep $I
   # Each tick runs a recovery pass first (recover.mjs), so a transient failure is resumed without you.
   snapshot 1
-  fleet=$(print -r -- "$fleet" | probe_failures "$base_fleet")
+  if [[ $fleet == *'codex-usage '* || $fleet == *'docker-disk '* ]]; then
+    fleet=$(print -r -- "$fleet" | probe_failures "$base_fleet")
+  fi
   now=$fleet
   if [[ -n $gap ]]; then now+=${now:+$'\n'}"$gap"; fi
   before_visible=$(watch_visible "$base_fleet"); now_visible=$(watch_visible "$fleet")
   usage_events=""
   if [[ -n $fleet ]]; then usage_events=$(watch_usage "$before_visible" "$now_visible") || exit 2; fi
-  before_other=$(without_claude_usage "$before_visible"); now_other=$(without_claude_usage "$now_visible")
-  base_key=$(snapshot_key "$before_other"); now_key=$(snapshot_key "$now_other")
+  base_key=$(snapshot_key "$before_visible"); now_key=$(snapshot_key "$now_visible")
   fleet_changed=0; gap_changed=0; key_changed=0
-  [[ -n $fleet && $(print -r -- "$now_key" | LC_ALL=C sort) != $(print -r -- "$base_key" | LC_ALL=C sort) ]] && key_changed=1
+  [[ -n $fleet && $now_key != "$base_key" && $(print -r -- "$now_key" | LC_ALL=C sort) != $(print -r -- "$base_key" | LC_ALL=C sort) ]] && key_changed=1
   (( key_changed )) || [[ -n $usage_events ]] && fleet_changed=1
   [[ -n $gap && $gap != "$base_gap" ]] && gap_changed=1
   beat
@@ -336,5 +343,5 @@ while true; do
     sample_final_gap
     exit 1
   fi
-  base_fleet=$fleet; base_gap=$gap; base_key=$now_key
+  base_fleet=$fleet; base_gap=$gap
 done
