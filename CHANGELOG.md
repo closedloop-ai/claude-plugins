@@ -15,6 +15,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 #### Changed
 
 - Prefer a pinned Codex environment for direct cloud tests, including Docker lanes. Keep explicit provider selection and the Claude route for managed lanes.
+- Use a direct Codex request’s install command in place of its automatic bootstrap and retain derived workspace builds.
 
 ### vibe v1.1.256
 
