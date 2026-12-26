@@ -743,9 +743,9 @@ export async function pollTask(receipt, request, { codex = codexStatus, remote =
 }
 
 /** One bounded look: a log that cannot be read leaves the run to the ordinary poll. */
-function earlySetupFailure(remote, sessionId) {
+function earlySetupFailure(remote, sessionId, remaining) {
   try {
-    const log = remote("get_run_log", { session_id: sessionId });
+    const log = remote("get_run_log", { session_id: sessionId }, { timeout: Math.max(1, Math.min(COMMAND_MS, remaining)), retryTimeouts: false });
     return log?.session_id === undefined || log.session_id === sessionId ? setupFailure(log?.log) : null;
   } catch { return null; }
 }
@@ -774,9 +774,10 @@ async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitF
       } else idleEvent = undefined;
       const age = now() - started;
       if (!looked && sessionId && !TERMINAL.has(state.status) && age >= SETUP_LOOK.from && age < SETUP_LOOK.until) {
-        looked = true;
-        const initError = earlySetupFailure(remote, sessionId);
-        if (initError) state = { ...state, status: "archived", initError };
+        const initError = earlySetupFailure(remote, sessionId, deadline - now());
+        // The line with the exit code can follow the failure: only then is the log read again, at the next poll.
+        looked = !initError || /^Setup script failed with exit code \d/i.test(initError);
+        if (initError && looked) state = { ...state, status: "archived", initError };
       }
     }
     if (TERMINAL.has(state.status)) {

@@ -580,6 +580,7 @@ export function claudeRootEnvironment(executable: string,
   const env: NodeJS.ProcessEnv = { ...base,
     PATH: [dirname(executable), base.PATH].filter(Boolean).join(":") };
   delete env.CLAUDE_CONFIG_DIR;
+  delete env.CLAUDE_CODE_REMOTE;
   return env;
 }
 

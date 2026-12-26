@@ -20,10 +20,10 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.253 has 14 
 
 #### Fixed
 
-- A Claude cloud run whose setup script fails is reported within about two minutes of its start. Before, vibe waited until the provider marked the run as ended, which took about nine minutes. vibe reads the run's log once in the first minutes and does not poll faster.
+- A Claude cloud run whose setup script fails in about the first minute is reported within about two minutes of its start. Before, vibe waited until the provider marked the run as ended, which took about nine minutes in one run. vibe reads the run's log once, about 75 seconds after the start, and does not poll faster. A setup that fails later is still reported when the provider ends the run.
 - When the provider's log cuts the setup output, the message says so and names the run's page as the place with the full text.
-- A Desktop lane in the cloud gets the time that its request expects (`expectedMinutes`), up to 38.5 minutes. Before, every Desktop lane was stopped after 8.5 minutes.
-- The eval runner no longer passes the cloud session's marker to the Claude it starts. With the marker, Claude Code runs without its command sandbox.
+- A Desktop lane in the cloud gets the time that its request expects (`expectedMinutes`), up to 38.5 minutes. Before, every Desktop lane except a mutation proof was stopped after 8.5 minutes.
+- The eval runner no longer passes the cloud session's marker to the Claude it starts. With the marker, Claude Code runs without its command sandbox. The model processes also no longer get the session's AWS variables and its `ANTHROPIC_BASE_URL`.
 
 ### vibe-closedloop-provider v1.0.46
 
