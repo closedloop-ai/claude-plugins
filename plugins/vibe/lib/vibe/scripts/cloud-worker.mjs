@@ -1460,9 +1460,10 @@ export function validationLanes(request) {
   if (request.laneSource === undefined) {
     const lanes = directValidationLanes(request, { readCommitted: read, currentHead: () => git(request.worktree, ["rev-parse", "HEAD"]) });
     if (request.frozenRender !== undefined && !lanes.some((lane) => lane.cloudFrozen)) throw new Error("frozenRender requires the documented direct frozen-render gate lane");
+    const explicitInstall = request.provider === "codex" && validationInstallOverride(request);
     const setup = validationPrerequisites(lanes.filter((lane) => !lane.capabilityProbe && !lane.cloudFrozen && !syntaxOnlyLane(lane.command)), {
       read, files: () => readGitInventory(request.worktree, ["ls-tree", "-r", "--name-only", request.commit]).trim().split("\n"),
-    });
+    }).filter(lane => !explicitInstall || !["setup:repo-bootstrap", "setup:lockfile"].includes(lane.name));
     const desktopProof = lanes.some(lane => isDesktopLane(lane) &&
       request.lanes.some(input => input.name === lane.name && input.mutationProof !== undefined));
     if (desktopProof && lanes.length !== 1) throw new Error("Submit the Desktop mutation proof in its own request.");
@@ -1572,12 +1573,13 @@ export function validationWorkflowWarnings(request) {
 /** Keep provider selection in one place; the portable runner handles direct tests, including Docker. */
 function validationProvider(request, home) {
   if (request.provider !== undefined) return request;
-  if (request.claudeEnvironment === undefined && !request.laneSource && !request.batch &&
+  if (!request.laneSource && !request.batch &&
       !request.resultArtifact && !request.cloudProof && !request.mainSync && !request.frozenRender &&
       Array.isArray(request.lanes) && request.lanes.length > 0) {
     try {
       const codex = { ...request, provider: "codex", codexEnvironment: codexEnvironment(request, home) };
-      if (codexHostLanes(codex, validationLanes(withRepository(codex)).lanes)) return codex;
+      const { lanes } = validationLanes(withRepository(codex));
+      if (codexHostLanes(codex, lanes) && !lanes.some(lane => lane.name === "setup:repo-bootstrap")) return codex;
     } catch (error) {
       if (error.code !== CloudRepoError.CodexEnvMissing) throw error;
     }
