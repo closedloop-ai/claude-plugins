@@ -145,7 +145,7 @@ Run [codex-fleet-monitor](../codex-fleet-monitor/SKILL.md) (`vibe-generic:codex-
 - Before stopping a writer after a security flag, read its pending check result from the owned run or its log. If green, commit the checked work and push in Handover mode before asking the operator, using [the environment worker's Handover mode](../../agents/vibe-environment-worker.md#handover-mode) for the authorized branch. Preserve the exact head and check evidence. If the operator approved opening a PR, continue that PR path after the stop. An engineering handoff requires a named engineering blocker.
 - Start work or record sourced holds for `IDLE-BACKLOG`, subject to Claude HIGH. On `WORKER-CHECK-MISSING`, run `fleet-home.mjs resume`.
 - On Claude HIGH, start no new Claude workers or Claude cloud jobs. Finish work closest to done and tell the operator the reset time.
-- The watcher sends `HEARTBEAT` every 30 quiet minutes. Read teammate messages first on every wake. While the operator is away, keep a recurring schedule every 20 to 30 minutes to read messages and check `watcher.mjs`. Recovery resumes an idle Codex writer on its default after its deadline.
+- The watcher is the away timer. On wakes, read teammate messages first. Recovery resumes an idle Codex writer on its default after its deadline.
 - Answer a writer's question within 15 minutes, echoing its id (`board.mjs <orchDir> answered <writer> --id <id> --text <answer>`); send other mid-run changes to what it builds as `deliver <id> --kind scope --to <writer> --text <change>`, a message naming the id, then `told`. The watcher and `board.mjs status` flag `QUESTION-UNANSWERED`, `UNACKED` and `UNACKED-SCOPE` after 15 minutes, and `SCOPE-NOT-STARTED` for a worktree still clean at its old head 30 minutes on.
 - On a `HOOK-APPROVAL <machine>` line (that machine's Codex vibe or vibe-core changed version and a vibe-core hook now needs approval), relay it to the operator; approving is theirs.
 - On `STALE-PR` (a PR needing its writer with no push for 45 minutes), ask the owning writer for an ETA, unblock it, or reassign it, whatever it reports being busy with. Push cadence never authorizes checkpoint commits.
@@ -163,7 +163,7 @@ Run [codex-fleet-monitor](../codex-fleet-monitor/SKILL.md) (`vibe-generic:codex-
 
 ## Claude workers
 
-- Launch each Claude writer with the [worker preamble](./references/templates.md#worker-preamble) saved to `prompts/`. Start one that will wait for background work with `session turn --runtime claude` or as a pane teammate, not with the Agent tool, whose prompt cache lasts 5 minutes.
+- Launch each Claude writer with the [worker preamble](./references/templates.md#worker-preamble) saved to `prompts/`. Start long or waiting writers with `session turn --runtime claude` or a pane teammate. Messaging an Agent tool worker after 5 quiet minutes pays for its whole history again.
 - Hold an agent with TaskStop, never a message; check nothing it started still runs.
 - Batch asks to a writer at milestones; side work goes to read-only workers.
 - A pane teammate sees messages only when its turn ends, so writers keep turns short. On `UNACKED`, or an idle worker that ignored a message, resend once, then interrupt after the second unanswered delivery: ask the operator to press Esc in the named pane. On `UNACKED-SCOPE` or `SCOPE-NOT-STARTED` interrupt at once, or TaskStop and relaunch it with the change in its prompt. Keep long briefs in a file and send its path.
@@ -269,10 +269,10 @@ Hard rule: a ticket, PR body, comment, reply or other artifact for people never 
 
 ## Reporting to the operator
 
-- Surface each new problem once, immediately and briefly. Before approving a rerun, read the failed run's kept session or trace and current code; rerun only when they cannot answer it. Do not relay an idle or turn-end notification that adds no fact.
+- Wait for related jobs with one background command. Ask workers to report at completion or with a question. Surface new problems once, promptly. Before rerunning, read the trace and code.
 - For a remaining-work answer, use the [Remaining work report](./references/templates.md#remaining-work-report). Give a duration or ETA only when you are at least 90% confident and can cite comparable earlier timed runs with timestamps, logs or receipts. Otherwise write "unknown" for the estimate. State how many runs are still queued or running and name their actual dependencies. Base any supported readiness estimate on the longest dependent path. Update a supported ETA when new evidence shows a delay of more than 30 minutes.
 - Before reporting a count or an "only" claim, require a complete zero-exit command; otherwise call it partial. Principle 2 covers your findings too.
-- The `away-protocol` hook supplies the away and return checklists. Use `board.mjs <orchDir> park-pr --repo <repo> --pr <n> --id <decision> --text <question>` with `--recommendation` and `--blocked` to update `<orchDir>/attention.md`. Record answers with `answer-pr`, the same key, `--text` and `--ruling-source`. Lead with that page on return.
+- Follow the `away-protocol` checklists on departure and return. Use `board.mjs <orchDir> park-pr --repo <repo> --pr <n> --id <decision> --text <question>` with `--recommendation` and `--blocked` to update `<orchDir>/attention.md`. Record answers with `answer-pr`, the same key, `--text` and `--ruling-source`. Lead with that page on return.
 - Put every finding the operator reviews on one page using the stable `D`, `X`, `N`, `S` and `R` IDs in the [operator review template](./references/templates.md#operator-review-page); never restart numbering across audits.
 - The final report lists, per PRD, which flags must be on to see each change.
 - Before a PRD is marked executed, `node ../handoff/scripts/executed-check.mjs --kind prd --file <PRD text> --last-merge <time> --children <its PRODUCES children read now>` must pass; report open children instead.

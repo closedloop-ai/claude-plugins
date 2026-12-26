@@ -26,7 +26,8 @@ test("the hook adds the checklist as context and stays silent otherwise", (t) =>
   const away = JSON.parse(run("stepping away. brb.")).hookSpecificOutput;
   assert.equal(away.hookEventName, "UserPromptSubmit");
   assert.match(away.additionalContext, /attention\.md/);
-  assert.match(away.additionalContext, /every 20 to 30 minutes/);
-  assert.match(JSON.parse(run("I'm back")).hookSpecificOutput.additionalContext, /Delete the away schedule/);
+  assert.match(away.additionalContext, /heartbeat as the only away timer/);
+  assert.match(away.additionalContext, /tickets waiting for the operator and whether the requested list can be finished/);
+  assert.match(JSON.parse(run("I'm back")).hookSpecificOutput.additionalContext, /re-arm it if missing/);
   assert.equal(run("go back to the PR"), "");
 });
