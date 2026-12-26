@@ -1,4 +1,4 @@
-import { exactTreeRequest, nameCloudDifferences, portableLeadProvider, requestArgument } from "../../../skills/vibe/scripts/dist/main-sync.mjs";
+import { exactTreeRequest, nameCloudDifferences, portableLeadProvider, requestArgument, verifyRemoteReport } from "../../../skills/vibe/scripts/dist/main-sync.mjs";
 import { absoluteGitDir, git } from "./session-record.mjs";
 import { sessionBinding } from "./provider.mjs";
 import { validTool, TOOL_REPO } from "./cloud-validation-environment.mjs";
@@ -36,6 +36,19 @@ export function cloudMainSyncInstruction(lane) {
     `node ${entry} main-sync-artifact --request-base64 ${request}`,
     `The shipped command writes ${MAIN_SYNC_ARTIFACT} after all bound checks finish. Use its process exit status. Do not edit the report or run replacement checks.`,
   ].join("\n");
+}
+
+/**
+ * The lane's outcome from the pushed report, under the checks that import it. A check that failed fails the lane; a
+ * report that is damaged or belongs to another commit, witness or matrix is refused.
+ */
+export function cloudMainSyncOutcome(lane, report) {
+  try { verifyRemoteReport(report, JSON.parse(Buffer.from(lane.mainSync.request, "base64").toString("utf8"))); }
+  catch (error) {
+    if (!error.failedCheck) throw error;
+    return { name: lane.name, exitCode: error.failedCheck.exitCode, stdoutTail: error.failedCheck.logText, stderrTail: "", diagnosis: error.message };
+  }
+  return { name: lane.name, exitCode: 0 };
 }
 
 /** Name the files a cloud refusal could only count, from the inputs this checkout captured. */

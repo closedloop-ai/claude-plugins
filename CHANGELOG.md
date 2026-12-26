@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.252
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.252 has the same number of instruction words as v1.1.251. The count excludes the generated edition.
+
+#### Fixed
+
+- `main-sync-validate --cloud-request` takes the outcome from the report that the cloud run pushes, under the same checks that import it. Before, the outcome came only from a message that the cloud session had to write, and a run without that message was refused with "lane outcome is missing", also when every check had passed. The cloud session is no longer asked for the message, so its instructions are shorter. A saved run that was refused for this reason is read again and accepted, without a new cloud run.
+- A pushed report is still refused when it is missing or damaged, or when it belongs to another commit, another transaction or another set of checks. When a check in it failed or was killed, the error names that check, its exit code and its last output.
+- A test of the time limit for a proof push no longer fails by chance on macOS. The system checks a new program on its first start, and that could take longer than the limit in the test.
+
 ### vibe v1.1.251
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.251 has the same number of instruction words as v1.1.250. The count excludes the generated edition.

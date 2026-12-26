@@ -12,6 +12,7 @@ import { requireSyncReceipt, syncContext } from "./main-sync-state.js";
 import { recipeIdentity } from "./main-sync-validation-recipe.js";
 import { admitMainSyncRequest, prepareMainSyncInputs, pushMainSync, readFleetMainSyncReport, recordRemoteMainSync, remotePreviewEvidence, runCloudMainSync, runFleetMainSync, validateMainSync } from "./main-sync.js";
 import { prismaInputFixture } from "./main-sync-input-test-fixtures.js";
+import { verifyRemoteReport } from "./main-sync-remote-report.js";
 import { REPORT_PREFIX } from "./main-sync-exact-tree.js";
 import type { ValidationWitness } from "./main-sync-validation-contracts.js";
 
@@ -24,7 +25,7 @@ function fleetHome(config: string) {
   writeFileSync(join(dir, "config.env"), config);
   return dir;
 }
-/** Runs the real cloud reader on a request file. The cloud answers with a log that holds each lane line twice: printed, then repeated. */
+/** Runs the real cloud reader on a request file. The cloud answers with a log of the given lane lines and, when given, the result line. */
 const CLOUD_READER = String.raw`
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -33,11 +34,11 @@ import { validateCommit } from "./plugins/vibe/lib/vibe/scripts/cloud-worker.mjs
 const { file, home, published, records, summary } = JSON.parse(readFileSync(0, "utf8"));
 const line = (kind, marker, value) => "[2026-11-19T21:30:00Z] " + kind + ": " + marker + " " + JSON.stringify(value);
 const log = [...["tool_result", "assistant"].flatMap(kind => records.map(record => line(kind, "VIBE_VALIDATION_LANE", record))),
-  line("assistant", "VIBE_VALIDATION_RESULT", summary)].join("\n");
-const request = { ...JSON.parse(readFileSync(file, "utf8")), repository: "closedloop-ai/symphony-alpha", claudeEnvironment: "env_01Fixture", pollMs: 1000 };
+  summary ? line("assistant", "VIBE_VALIDATION_RESULT", summary) : "[2026-11-19T21:30:00Z] assistant: The report is pushed."].join("\n");
+const request = JSON.parse(readFileSync(file, "utf8"));
 const publish = () => execFileSync("git", ["push", "--quiet", "origin", published + ":refs/heads/" + request.resultArtifact.branch], { cwd: request.worktree });
-const remote = (action) => (action === "run" && publish(), { create: { trigger: { id: "standing", mcp_connections: [] } }, update: { trigger: { id: "standing", mcp_connections: [] } },
-  run: { run_id: "run-1", session_id: "session-1" }, list_runs: { data: [{ id: "run-1", status: "active", worker_status: "idle", session_id: "session-1" }] },
+const remote = (action) => (action === "run" && published && publish(), { create: { trigger: { id: "standing", mcp_connections: [] } }, update: { trigger: { id: "standing", mcp_connections: [] } },
+  run: { run_id: "run-1", session_id: "session-1" }, list_runs: { data: [{ id: "run-1", status: summary ? "active" : "completed", worker_status: "idle", session_id: "session-1" }] },
   get_run_log: { session_id: "session-1", log } })[action];
 console.log(JSON.stringify(await validateCommit(request, { remote, home, executor: NO_EXECUTOR, sleep: async () => {} })));
 `;
@@ -78,6 +79,9 @@ describe("the remote report file", () => {
 describe("ISS-15803 cloud main-sync import", () => {
   let value: ReturnType<typeof syncFixture>;
   let witness: ValidationWitness;
+  type Report = ReturnType<typeof remoteSlotReport> & { witness: ValidationWitness };
+  /** The report the cloud publishes for this witness, every check passing. */
+  let report: Report;
   beforeAll(() => {
     value = syncFixture();
     value.git(["push", "origin", "HEAD:refs/heads/vibe/test"]);
@@ -88,16 +92,19 @@ describe("ISS-15803 cloud main-sync import", () => {
       if (!measured) throw new Error("fixture produced no validation witness");
       witness = measured;
     } finally { readiness.finish(); }
+    const turn = value.sourceTurn("build", undefined, { validation: witness });
+    try {
+      const { host, validation } = remoteSlotReport(value, turn.context);
+      report = { host, witness, validation: { ...validation, headSha: witness.headSha,
+        commands: validation.commands.map((command, index) => ({ ...command, logText: `remote log ${index}` })) } };
+    } finally { turn.finish(); }
   });
   afterAll(() => value?.cleanup());
 
   it.each([false, true])("imports only a Claude validate result bound to the current witness (match=%s)", (matches) => {
     const turn = value.sourceTurn("build", undefined, { validation: witness });
     try {
-      const sample = remoteSlotReport(value, turn.context);
-      const report = { ...sample, witness: matches ? witness : { ...witness, recipeSha256: "0".repeat(64) },
-        validation: { ...sample.validation, headSha: witness.headSha,
-          commands: sample.validation.commands.map((command, index) => ({ ...command, logText: `remote log ${index}` })) } };
+      const result = { ...report, witness: matches ? witness : { ...witness, recipeSha256: "0".repeat(64) } };
       const opts = { branch: "vibe/test", model: "fixture-model", resultBranch: "proof/cloud-main-sync",
         tool: { commit: "a".repeat(40), ref: "refs/heads/main" } };
       const worker = ((_: string, argv: string[]) => {
@@ -113,7 +120,7 @@ describe("ISS-15803 cloud main-sync import", () => {
         expect(JSON.parse(Buffer.from(plan.request, "base64").toString()).witness).toEqual(witness);
         return { status: 0, stdout: JSON.stringify({ provider: "claude", commit: witness.headSha, sessionId: "fixture", passed: true,
           lanes: [{ name: "main-sync", ranOn: "claude-cloud", exitCode: 0 }],
-          artifact: { ...request.resultArtifact, result: report } }) };
+          artifact: { ...request.resultArtifact, result } }) };
       }) as unknown as typeof spawnSync;
       const validate = () => runCloudMainSync({ context: turn.context }, opts, worker);
       if (!matches) expect(validate).toThrow(/another validation witness/);
@@ -125,49 +132,111 @@ describe("ISS-15803 cloud main-sync import", () => {
     } finally { turn.finish(); }
   });
 
-  type Change = { record?: object; summary?: object; artifact?: object };
-  /** The real cloud reader on this witness's request. The finished run published a report and called its lane main-sync-artifact; `change` alters its log. */
+  type Change = { records?: object[]; summary?: object; artifact?: object; body?: (report: Report) => string | null; line?: boolean; pushed?: boolean };
+  /**
+   * The real cloud reader on this witness's request. As in a run that finished with every check passing, the log holds a
+   * complete result line and no lane line; `change` alters the log or the published file (null publishes none).
+   */
   function readCloudRun(branch: string, change: Change = {}) {
     const file = join(fleetHome(""), "request.json");
     writeFileSync(file, JSON.stringify({ provider: "claude", worktree: value.worktree, commit: witness.headSha, branch: "vibe/test", model: "fixture-model",
       lanes: [{ name: "main-sync" }], mainSync: { witness, tool: { commit: "a".repeat(40), ref: "refs/heads/main" } },
-      resultArtifact: { path: "vibe-main-sync-report.json", branch } }));
-    const body = JSON.stringify({ witness });
+      resultArtifact: { path: "vibe-main-sync-report.json", branch }, repository: "closedloop-ai/symphony-alpha", claudeEnvironment: "env_01Fixture", pollMs: 1000 }));
+    const body = change.body ? change.body(report) : JSON.stringify(report);
     const git = (args: string[], input: string) => execFileSync("git", args, { cwd: value.worktree, encoding: "utf8", input }).trim();
-    const blob = git(["hash-object", "-w", "--stdin"], body);
-    const tree = git(["mktree"], `${value.git(["ls-tree", "HEAD"])}\n100644 blob ${blob}\tvibe-main-sync-report.json\n`);
-    const published = git(["commit-tree", tree, "-p", witness.headSha, "-m", "Cloud report"], "");
-    const lane = Buffer.from(JSON.stringify({ name: "main-sync-artifact", exitCode: 0 })).toString("base64");
-    const records = [{ commit: witness.headSha, index: 0, part: 0, parts: 1, data: lane, ...change.record }];
+    const added = body === null ? "" : `\n100644 blob ${git(["hash-object", "-w", "--stdin"], body)}\tvibe-main-sync-report.json`;
+    const tree = git(["mktree"], `${value.git(["ls-tree", "HEAD"])}${added}\n`);
+    const published = git(["commit-tree", tree, "-p", witness.headSha, "-m",
+      `chore(vibe): record cloud eval result\n\nVibe-Publication: ${createHash("sha256").update(readFileSync(file, "utf8")).digest("hex")}`], "");
     const summary = { commit: witness.headSha, provenance: { host: "vm", remote: "true", origin: "https://github.com/closedloop-ai/symphony-alpha",
       commit: witness.headSha, gitTree: witness.treeSha }, laneCount: 1, status: [], ...change.summary,
-      artifact: { path: "vibe-main-sync-report.json", branch, commit: published, sha256: createHash("sha256").update(body).digest("hex"), ...change.artifact } };
+      artifact: { path: "vibe-main-sync-report.json", branch, commit: published, sha256: createHash("sha256").update(body ?? "").digest("hex"), ...change.artifact } };
     return spawnSync(process.execPath, ["--input-type=module", "-e", CLOUD_READER], { encoding: "utf8", timeout: 20_000,
-      cwd: join(bundleDirectory, "../../../../../../"), input: JSON.stringify({ file, home: fleetHome(""), published, records, summary }) });
+      cwd: join(bundleDirectory, "../../../../../../"), input: JSON.stringify({ file, home: fleetHome(""), published: change.pushed === false ? null : published, records: change.records ?? [], ...(change.line === false ? {} : { summary }) }) });
   }
+  const withCommands = (change: (commands: Report["validation"]["commands"]) => object[]) => (report: Report) =>
+    JSON.stringify({ ...report, validation: { ...report.validation, commands: change(report.validation.commands) } });
+  const lastCheck = (change: (command: Report["validation"]["commands"][number]) => object) => withCommands((commands) =>
+    commands.map((command, index) => index === commands.length - 1 ? { ...command, ...change(command) } : command));
+  const ended = (exitCode: number, logText: string) => lastCheck(() => ({ exitCode, logText, sha256: createHash("sha256").update(logText).digest("hex") }));
 
-  it("AC-118: a finished cloud check is read whatever name the worker gave its lane", () => {
-    const run = readCloudRun("proof/renamed-lane");
+  it("ISS-16226 AC-127: a finished run whose checks all passed is accepted without a lane message", () => {
+    const run = readCloudRun("proof/no-lane-message");
     expect(run.status, run.stderr).toBe(0);
     // The fields the import above requires of a passed run.
-    expect(JSON.parse(run.stdout)).toMatchObject({ provider: "claude", commit: witness.headSha, sessionId: "session-1", passed: true,
-      lanes: [{ name: "main-sync", ranOn: "claude-cloud", exitCode: 0 }],
-      artifact: { path: "vibe-main-sync-report.json", branch: "proof/renamed-lane", result: { witness } } });
+    const result = JSON.parse(run.stdout);
+    expect(result).toMatchObject({ provider: "claude", commit: witness.headSha, sessionId: "session-1", passed: true,
+      lanes: [{ name: "main-sync", ranOn: "claude-cloud", exitCode: 0, passed: true }],
+      artifact: { path: "vibe-main-sync-report.json", branch: "proof/no-lane-message", result: report } });
+    expect(result.verification).toBeUndefined();
+    expect(run.stderr).not.toContain("CLOUD_VALIDATION_UNVERIFIED");
+  });
+
+  it("ISS-16226 AC-127: what the worker says about its lane decides nothing", () => {
+    const lane = (exitCode: number) => ({ commit: "b".repeat(40), index: 0, part: 0, parts: 1,
+      data: Buffer.from(JSON.stringify({ name: "main-sync-artifact", exitCode })).toString("base64") });
+    const passed = readCloudRun("proof/wrong-lane-message", { records: [lane(1)], summary: { laneCount: 4 } });
+    expect(passed.status, passed.stderr).toBe(0);
+    expect(JSON.parse(passed.stdout).passed).toBe(true);
+    const failed = readCloudRun("proof/claimed-pass", { records: [lane(0)], body: ended(1, "two stories differ") });
+    expect(failed.status, failed.stderr).toBe(0);
+    expect(JSON.parse(failed.stdout).passed).toBe(false);
+  }, 20_000);
+
+  it("ISS-16226 AC-127: the pushed report also stands in for a missing result line", () => {
+    const read = (branch: string, change: Change = {}) => readCloudRun(branch, { ...change, line: false });
+    const run = read("proof/no-result-line");
+    expect(run.status, run.stderr).toBe(0);
+    expect(JSON.parse(run.stdout)).toMatchObject({ passed: true, recoveredPublication: true, lanes: [{ name: "main-sync", exitCode: 0, passed: true }] });
+    const failed = read("proof/no-result-line-failed", { body: ended(3, "two stories differ") });
+    expect(JSON.parse(failed.stdout)).toMatchObject({ passed: false, lanes: [{ exitCode: 3, passed: false, firstError: expect.stringMatching(/failing check: .+ \(exit 3\)$/) }] });
+    const foreign = read("proof/no-result-line-foreign", { body: (report) => JSON.stringify({ ...report, witness: { ...witness, recipeSha256: "0".repeat(64) } }) });
+    expect(foreign.status).toBe(1);
+    expect(foreign.stderr).toMatch(/another validation witness/);
+  }, 30_000);
+
+  it("ISS-16226 AC-127: a report that holds fewer checks than the recipe is refused", () => {
+    const [command] = report.validation.commands;
+    const expected = { witness, commands: [command!, { argv: ["pnpm", "second-check"] }], e2eLimitations: report.validation.e2eLimitations };
+    expect(() => verifyRemoteReport(report, expected)).toThrow(/ran another matrix/);
+    expect(() => verifyRemoteReport(report, { ...expected, commands: [command!] })).not.toThrow();
   });
 
   it.each<[string, Change, RegExp]>([
-    ["a lane record for another commit", { record: { commit: "b".repeat(40) } }, /lane record belongs to another commit/],
+    ["a report that was never pushed", { pushed: false }, /result branch proof\/a-report-that-was-never-pushed is missing[\s\S]+Retry with/],
+    ["a missing report file", { body: () => null }, /changes files outside the requested artifact/],
+    ["a report that is cut off", { body: (report) => JSON.stringify(report).slice(0, -40) }, /artifact is not JSON/],
+    ["a report with a damaged field", { body: lastCheck(() => ({ exitCode: null })) }, /Remote check report is damaged: validation\.commands\.\d+\.exitCode/],
+    ["a check log that was changed", { body: lastCheck(() => ({ logText: "edited" })) }, /log does not match its digest/],
+    ["a report for another commit", { body: (report) => JSON.stringify({ ...report, validation: { ...report.validation, headSha: "b".repeat(40) } }) }, /ran another commit/],
+    ["a report for another tree", { body: (report) => JSON.stringify({ ...report, validation: { ...report.validation, treeSha: "b".repeat(40) } }) }, /names another tree/],
+    ["a report for other inputs", { body: (report) => JSON.stringify({ ...report, validation: { ...report.validation, inputSha256: "0".repeat(64) } }) }, /other committed inputs/],
+    ["a report for another witness", { body: (report) => JSON.stringify({ ...report, witness: { ...witness, transactionId: "22222222-2222-4222-8222-222222222222" } }) }, /another validation witness/],
+    ["a report with a check that did not finish", { body: withCommands((commands) => commands.slice(0, -1)) }, /is damaged: validation\.commands/],
     ["a result for another commit", { summary: { commit: "b".repeat(40) } }, /ran commit b{40}, not the requested/],
     ["a report file from another commit", { artifact: { commit: "b".repeat(40) } }, /not the requested commit's direct child/],
     ["a report file with another hash", { artifact: { sha256: "c".repeat(64) } }, /artifact SHA-256 differs/],
-    ["more than one lane", { summary: { laneCount: 2 } }, /reported 2 lanes where 1 was requested/],
-  ])("AC-118: %s is still refused", (name, change, refusal) => {
+  ])("ISS-16226 AC-127: %s is refused", (name, change, refusal) => {
     const run = readCloudRun(`proof/${name.replaceAll(" ", "-")}`, change);
-    expect(run.status).toBe(1);
+    expect(run.status, run.stdout).toBe(1);
     expect(run.stderr).toMatch(refusal);
+    expect(run.stderr).toContain("session-1");
   });
 
-  it("AC-118: the brief names the main sync lane and grows by no more than that name", () => {
+  it.each<[string, number, string]>([
+    ["failed", 3, "story one\n2 stories differ"],
+    ["was killed", 1, "story one\nspawnSync pnpm ETIMEDOUT"],
+  ])("ISS-16226 AC-127: a report with a check that %s does not pass, and names that check", (name, exitCode, logText) => {
+    const run = readCloudRun(`proof/check-${name.replaceAll(" ", "-")}`, { body: ended(exitCode, logText) });
+    expect(run.status, run.stderr).toBe(0);
+    const command = report.validation.commands.at(-1)!.argv.join(" ");
+    const result = JSON.parse(run.stdout);
+    expect(result).toMatchObject({ passed: false, lanes: [{ name: "main-sync", exitCode, passed: false,
+      firstError: `Remote check report has a failing check: ${command} (exit ${exitCode})`, stdoutTail: logText }] });
+    expect(result.verification).toBeUndefined();
+  });
+
+  it("ISS-16226 AC-127: the brief asks for the report file and no lane message", () => {
     const run = spawnSync(process.execPath, ["--input-type=module", "-e",
       "import { readFileSync } from 'node:fs'; import { validationBrief } from './plugins/vibe/lib/vibe/scripts/cloud-worker.mjs'; console.log(JSON.stringify(validationBrief(JSON.parse(readFileSync(0, 'utf8')))));"],
     { cwd: join(bundleDirectory, "../../../../../../"), encoding: "utf8", timeout: 60_000, input: JSON.stringify({ provider: "claude", worktree: value.worktree,
@@ -175,9 +244,9 @@ describe("ISS-15803 cloud main-sync import", () => {
       lanes: [{ name: "main-sync" }], mainSync: { witness, tool: { commit: "a".repeat(40), ref: "refs/heads/main" } },
       resultArtifact: { path: "vibe-main-sync-report.json", branch: "proof/brief" } }) });
     expect(run.status, run.stderr).toBe(0);
-    const [named, unnamed] = ['Each object has "name":"main-sync", "exitCode".', 'Each object has "name" and "exitCode".'];
-    expect(JSON.parse(run.stdout)).toContain(named);
-    expect(named.length - unnamed.length).toBeLessThanOrEqual("main-sync".length);
+    const brief = JSON.parse(run.stdout);
+    expect(brief).not.toMatch(/VIBE_VALIDATION_LANE|lane object|laneCount/);
+    for (const kept of ["VIBE_VALIDATION_RESULT", '"provenance"', '"status"', '"artifact" ({"path":"vibe-main-sync-report.json","branch":"proof/brief"']) expect(brief).toContain(kept);
   });
 
   it("a failed cloud check reaches the caller with its run, command and last output", () => {

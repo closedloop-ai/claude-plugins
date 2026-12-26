@@ -19411,6 +19411,47 @@ ${result.error.message}
   return { exitCode: result.status ?? 1, logText };
 }
 
+// src/main-sync-remote-report.ts
+function commandIdentity(item) {
+  return { argv: item.argv, ...item.bindings ? { bindings: item.bindings } : {}, ...item.cwd ? { cwd: item.cwd } : {} };
+}
+function sameMatrix(expected, actual) {
+  return JSON.stringify(expected.commands.map(commandIdentity)) === JSON.stringify(actual.commands.map(commandIdentity)) && JSON.stringify(expected.e2eLimitations) === JSON.stringify(actual.e2eLimitations);
+}
+function verifyReportScope({ validation }, { witness, commands, e2eLimitations }) {
+  if (validation.treeSha !== witness.treeSha) throw new MainSyncError("Remote check report names another tree than committed HEAD", "NEEDS_CHANGE");
+  if (validation.inputSha256 !== witness.inputSha256) throw new MainSyncError("Remote check report names other committed inputs", "NEEDS_CHANGE");
+  if (!sameMatrix({ commands, e2eLimitations }, validation)) {
+    throw new MainSyncError("Remote check report ran another matrix than this session's recipe", "NEEDS_CHANGE");
+  }
+  const failedCheck = validation.commands.find((command) => command.exitCode !== 0);
+  if (failedCheck) {
+    throw Object.assign(
+      new MainSyncError(`Remote check report has a failing check: ${failedCheck.argv.join(" ")} (exit ${failedCheck.exitCode})`, "NEEDS_CHANGE"),
+      { failedCheck }
+    );
+  }
+}
+function verifyReportProof(report, { witness: expected }) {
+  const { validation, witness } = report;
+  if (validation.headSha !== expected.headSha) throw new MainSyncError("Remote check report ran another commit than committed HEAD", "NEEDS_CHANGE");
+  if (!witness || Object.keys(expected).some((key) => witness[key] !== expected[key])) {
+    throw new MainSyncError("Remote check report is bound to another validation witness", "NEEDS_CHANGE");
+  }
+  if (validation.commands.some((command) => command.logText === void 0 || digest(Buffer.from(command.logText)) !== command.sha256)) {
+    throw new MainSyncError("Remote command log does not match its digest", "NEEDS_CHANGE");
+  }
+}
+function verifyRemoteReport(raw, expected) {
+  const parsed = remoteCheckReportSchema.safeParse(raw);
+  if (!parsed.success) {
+    const [issue] = parsed.error.issues;
+    throw new MainSyncError(`Remote check report is damaged: ${issue ? `${issue.path.join(".")}: ${issue.message}` : "unreadable"}`, "NEEDS_CHANGE");
+  }
+  verifyReportProof(parsed.data, expected);
+  verifyReportScope(parsed.data, expected);
+}
+
 // src/pull-request-workflows.ts
 var import_picomatch3 = __toESM(require_picomatch2(), 1);
 var import_yaml5 = __toESM(require_dist(), 1);
@@ -19963,40 +20004,28 @@ function validateMainSync(raw, fleet = {}) {
 function recordRemoteMainSync(raw, transport = "fleet") {
   const { report, ...input } = mainSyncRemoteInputSchema.parse(raw);
   const remote = report.validation;
-  const failing = remote.commands.find((command) => command.exitCode !== 0);
-  if (failing) throw new MainSyncError(`Remote check report has a failing check: ${failing.argv.join(" ")}`, "NEEDS_CHANGE");
   const value = syncContext(input, "validate");
   const receipt = requireSyncReceipt(value);
   if (!isAncestor2(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
   const identity = committedInputs(value.place.root);
-  if (remote.treeSha !== identity.treeSha) throw new MainSyncError("Remote check report names another tree than committed HEAD", "NEEDS_CHANGE");
-  if (remote.inputSha256 !== identity.inputSha256) throw new MainSyncError("Remote check report names other committed inputs", "NEEDS_CHANGE");
   const recipe = selectedRecipe(value, receipt, identity);
-  if (JSON.stringify(recipe.commands.map(commandIdentity)) !== JSON.stringify(remote.commands.map(commandIdentity)) || JSON.stringify(recipe.e2eLimitations) !== JSON.stringify(remote.e2eLimitations)) {
-    throw new MainSyncError("Remote check report ran another matrix than this session's recipe", "NEEDS_CHANGE");
-  }
-  if (transport === "fleet" && !heavyWorkBarred(process.env, value.place.root)) {
-    throw new MainSyncError(
-      "Remote check report has no authenticated command artifacts; run canonical validation in this checkout",
-      "NEEDS_CHANGE"
-    );
-  }
-  if (remote.headSha !== identity.headSha) throw new MainSyncError("Remote check report ran another commit than committed HEAD", "NEEDS_CHANGE");
-  const expected = {
+  const { commands: matrix, e2eLimitations } = recipe;
+  const expected = { commands: matrix, e2eLimitations, witness: {
     operation: "main-sync-validate",
     transactionId: receipt.transactionId,
     headSha: identity.headSha,
     treeSha: identity.treeSha,
     inputSha256: identity.inputSha256,
     recipeSha256: recipeIdentity(recipe)
-  };
-  const witness = report.witness;
-  if (!witness || Object.keys(expected).some((key) => witness[key] !== expected[key])) {
-    throw new MainSyncError("Remote check report is bound to another validation witness", "NEEDS_CHANGE");
+  } };
+  verifyReportScope(report, expected);
+  if (transport === "fleet" && !heavyWorkBarred(process.env, value.place.root)) {
+    throw new MainSyncError(
+      "Remote check report has no authenticated command artifacts; run canonical validation in this checkout",
+      "NEEDS_CHANGE"
+    );
   }
-  if (remote.commands.some((command) => command.logText === void 0 || digest(Buffer.from(command.logText)) !== command.sha256)) {
-    throw new MainSyncError("Remote command log does not match its digest", "NEEDS_CHANGE");
-  }
+  verifyReportProof(report, expected);
   syncContext(input, "validate");
   const commands = remote.commands.map(({ logText, ...command }, index) => {
     const log = join25(value.place.dir, `vibe-main-sync-${receipt.transactionId}-remote-${index}.log`);
@@ -20242,9 +20271,7 @@ function validationMatches(value, receipt, identity) {
   const expected = checkRecipe(value, receipt);
   const remote = proof.commands.filter((command) => command.remote).length;
   if (remote && (remote !== proof.commands.length || proof.commands.some((command) => command.remote.commit !== identity.headSha))) return false;
-  if (JSON.stringify(expected.commands.map(commandIdentity)) !== JSON.stringify(proof.commands.map(commandIdentity)) || JSON.stringify(expected.e2eLimitations) !== JSON.stringify(proof.e2eLimitations)) {
-    return false;
-  }
+  if (!sameMatrix(expected, proof)) return false;
   for (const [index, command] of proof.commands.entries()) {
     const prefix = `vibe-main-sync-${receipt.transactionId}-`;
     const permitted = command.remote ? [join25(value.place.dir, `${prefix}remote-${index}.log`)] : [`${prefix}${index}.log`, ...[0, 1].flatMap((attempt) => ["", "-rerun", "-main"].map((suffix) => `${prefix}${attempt}-${index}${suffix}.log`)), `${prefix}main-bootstrap.log`].map((name) => join25(value.place.dir, name));
@@ -20258,9 +20285,6 @@ function validationMatches(value, receipt, identity) {
     if (command.comparison && command.comparison.mainSha !== receipt.mainSha) throw new MainSyncError("Main comparison names another main", "NEEDS_CHANGE");
   }
   return true;
-}
-function commandIdentity(item) {
-  return { argv: item.argv, ...item.bindings ? { bindings: item.bindings } : {}, ...item.cwd ? { cwd: item.cwd } : {} };
 }
 function publicationTurn(value) {
   const { runtime, workerId, requestId, lease } = value.context;
@@ -20427,5 +20451,6 @@ export {
   runFleetPristineInputs,
   runLeftovers,
   validateMainSync,
+  verifyRemoteReport,
   workflowLaneDefinitions
 };

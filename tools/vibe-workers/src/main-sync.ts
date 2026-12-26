@@ -28,6 +28,7 @@ export { pristineInputReport } from "./main-sync-input-origin.js";
 import { storedRecipe, verifyRecipeWitness, recipeIdentity, validationEnvelopeMs } from "./main-sync-validation-recipe.js";
 import type { ValidationWitness } from "./main-sync-validation-contracts.js";
 import { REPORT_PREFIX, portableLeadProvider, requestArgument } from "./main-sync-exact-tree.js";
+import { sameMatrix, verifyReportProof, verifyReportScope } from "./main-sync-remote-report.js";
 import { expectedInputs } from "./main-sync-input-differences.js";
 import { importedFileFacts } from "./main-sync-preparation.js";
 import { commitSchema, MainSyncError, REMOTE_REPORT_MAX_BYTES, mainSyncInputSchema, mainSyncReceiptSchema, mainSyncRemoteInputSchema, mainSyncStateSchema, type MainSyncReceipt, type MainSyncSession } from "./main-sync-contracts.js";
@@ -45,6 +46,7 @@ export { pathFilteredPullRequestWorkflows } from "./pull-request-workflows.js";
 export { mainSyncFailure } from "./main-sync-failure.js";
 export { runLeftovers } from "./main-sync-checks.js";
 export { exactTreeLeadProvider, exactTreeReport, exactTreeRequest, gitLines, nameCloudDifferences, portableLeadProvider, prepareExactTreeCloudInputs, reportLine, requestArgument } from "./main-sync-exact-tree.js";
+export { verifyRemoteReport } from "./main-sync-remote-report.js";
 
 /** Reuses bounded stdin input rather than source authority or success claims supplied in argv/task text. */
 export async function readMainSyncInput(worktree: string, stream: NodeJS.ReadableStream = process.stdin) {
@@ -422,36 +424,23 @@ export function validateMainSync(raw: unknown, fleet: Partial<FleetRoute> = {}) 
 export function recordRemoteMainSync(raw: unknown, transport: "fleet" | "own-fleet-call" | "claude-cloud" = "fleet") {
   const { report, ...input } = mainSyncRemoteInputSchema.parse(raw);
   const remote = report.validation;
-  const failing = remote.commands.find((command) => command.exitCode !== 0);
-  if (failing) throw new MainSyncError(`Remote check report has a failing check: ${failing.argv.join(" ")}`, "NEEDS_CHANGE");
   // Only the registered writer may present the report; caller identity does not authenticate its command artifacts.
   const value = syncContext(input, "validate");
   const receipt = requireSyncReceipt(value);
   if (!isAncestor(value.place.root, receipt.mainSha)) throw new MainSyncError("Captured main is not merged into the result", "NEEDS_CHANGE");
   const identity = committedInputs(value.place.root);
-  if (remote.treeSha !== identity.treeSha) throw new MainSyncError("Remote check report names another tree than committed HEAD", "NEEDS_CHANGE");
-  if (remote.inputSha256 !== identity.inputSha256) throw new MainSyncError("Remote check report names other committed inputs", "NEEDS_CHANGE");
   const recipe = selectedRecipe(value, receipt, identity);
-  if (JSON.stringify(recipe.commands.map(commandIdentity)) !== JSON.stringify(remote.commands.map(commandIdentity))
-    || JSON.stringify(recipe.e2eLimitations) !== JSON.stringify(remote.e2eLimitations)) {
-    throw new MainSyncError("Remote check report ran another matrix than this session's recipe", "NEEDS_CHANGE");
-  }
+  const { commands: matrix, e2eLimitations } = recipe;
+  const expected = { commands: matrix, e2eLimitations, witness: { operation: "main-sync-validate" as const, transactionId: receipt.transactionId,
+    headSha: identity.headSha, treeSha: identity.treeSha, inputSha256: identity.inputSha256, recipeSha256: recipeIdentity(recipe) } };
+  verifyReportScope(report, expected);
   if (transport === "fleet" && !heavyWorkBarred(process.env, value.place.root)) {
     throw new MainSyncError(
       "Remote check report has no authenticated command artifacts; run canonical validation in this checkout",
       "NEEDS_CHANGE",
     );
   }
-  if (remote.headSha !== identity.headSha) throw new MainSyncError("Remote check report ran another commit than committed HEAD", "NEEDS_CHANGE");
-  const expected = { operation: "main-sync-validate", transactionId: receipt.transactionId, headSha: identity.headSha,
-    treeSha: identity.treeSha, inputSha256: identity.inputSha256, recipeSha256: recipeIdentity(recipe) };
-  const witness = report.witness;
-  if (!witness || (Object.keys(expected) as (keyof typeof expected)[]).some((key) => witness[key] !== expected[key])) {
-    throw new MainSyncError("Remote check report is bound to another validation witness", "NEEDS_CHANGE");
-  }
-  if (remote.commands.some((command) => command.logText === undefined || digest(Buffer.from(command.logText)) !== command.sha256)) {
-    throw new MainSyncError("Remote command log does not match its digest", "NEEDS_CHANGE");
-  }
+  verifyReportProof(report, expected);
   // Recheck the current source owner before the receipt changes, as canonical validation does.
   syncContext(input, "validate");
   const commands = remote.commands.map(({ logText, ...command }, index) => {
@@ -658,10 +647,7 @@ function validationMatches(value: Pick<ReturnType<typeof syncContext>, "place" |
   // A barred host's remote receipt counts only when every command ran remotely on this exact commit (AC-1).
   const remote = proof.commands.filter((command) => command.remote).length;
   if (remote && (remote !== proof.commands.length || proof.commands.some((command) => command.remote!.commit !== identity.headSha))) return false;
-  if (JSON.stringify(expected.commands.map(commandIdentity)) !== JSON.stringify(proof.commands.map(commandIdentity))
-    || JSON.stringify(expected.e2eLimitations) !== JSON.stringify(proof.e2eLimitations)) {
-    return false;
-  }
+  if (!sameMatrix(expected, proof)) return false;
   for (const [index, command] of proof.commands.entries()) {
     const prefix = `vibe-main-sync-${receipt.transactionId}-`;
     // Canonical local validation logs, or the remote logs a barred host's receipt stored, are admissible.
@@ -679,10 +665,6 @@ function validationMatches(value: Pick<ReturnType<typeof syncContext>, "place" |
     if (command.comparison && command.comparison.mainSha !== receipt.mainSha) throw new MainSyncError("Main comparison names another main", "NEEDS_CHANGE");
   }
   return true;
-}
-
-function commandIdentity(item: { argv: string[]; bindings?: Record<string, string>; cwd?: string }) {
-  return { argv: item.argv, ...(item.bindings ? { bindings: item.bindings } : {}), ...(item.cwd ? { cwd: item.cwd } : {}) };
 }
 
 function publicationTurn(value: ReturnType<typeof syncContext>) {
