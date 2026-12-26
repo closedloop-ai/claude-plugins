@@ -50,7 +50,7 @@ export function claudeUsageLine(label, usage, high = highUsagePercent(), metadat
   const high_ = (part) => part && part.used >= high;
   const when = high_(usage.session) ? usage.session.resets : high_(usage.week) ? usage.week.resets : null;
   const resets = when ? ` resets=${when.replace(/\s+/g, '_')}` : '';
-  return `claude-usage ${label} session=${band(usage.session)} week=${band(usage.week)}${resets}${suffix}`;
+  return `claude-usage ${label} session=${usage.session ? band(usage.session) : "not-reported"} week=${band(usage.week)}${resets}${suffix}`;
 }
 
 /** Convert the documented timeout to Node timer milliseconds. */

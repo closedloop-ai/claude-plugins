@@ -7,7 +7,7 @@ import { latestUsageReadings, readUsageReadings } from './usage-state.mjs';
 const CHECKPOINT = 'watch-usage-state.json';
 const FAILURE_LIMIT = 2;
 const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/;
-const BAND = /^(?:unknown|\?%|under\d+(?:\.\d+)?%|HIGH\(\d+%\))$/;
+const BAND = /^(?:unknown|not-reported|\?%|under\d+(?:\.\d+)?%|HIGH\(\d+%\))$/;
 
 function readTime(value) {
   if (typeof value !== 'string' || !ISO.test(value) || !Number.isFinite(Date.parse(value))) return null;
@@ -17,7 +17,7 @@ function readTime(value) {
 }
 
 function validBand(band) {
-  return typeof band?.session === 'string' && typeof band.week === 'string' && BAND.test(band.session) && BAND.test(band.week);
+  return typeof band?.session === 'string' && typeof band.week === 'string' && BAND.test(band.session) && band.week !== "not-reported" && BAND.test(band.week);
 }
 
 function parseProbe(line) {
@@ -100,7 +100,10 @@ export function watchUsageEvents(workDir, before, current, { reset = false } = {
     if (prior.lastProbeAt === null || readAt > prior.lastProbeAt) {
       next.lastProbeAt = readAt;
       if (band) {
-        if (prior.lastGoodBand && (band.session !== prior.lastGoodBand.session || band.week !== prior.lastGoodBand.week)) {
+        // A saved "unknown" session and the new "not-reported" name mean the same thing.
+        const sessionBand = value => value === 'unknown' ? 'not-reported' : value;
+        if (prior.lastGoodBand && (sessionBand(band.session) !== sessionBand(prior.lastGoodBand.session)
+          || band.week !== prior.lastGoodBand.week)) {
           events.push(`< ${bandLine(machine, prior.lastGoodBand)}`, `> ${bandLine(machine, band)}`);
         }
         next.lastGoodBand = band;

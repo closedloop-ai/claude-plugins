@@ -35,9 +35,9 @@ test('ISS-16226 AC-77 reads the percentage and the reset time whatever parts sta
   assert.equal(parseUsage(WITH_DAY.split('\n')[1]), null, 'only a per-model week');
   assert.deepEqual(parseUsage(WITH_DAY.replace('day 4 of 7', 'day 4 of 7 · on pace')), { week });
   assert.deepEqual(parseUsage(`Current session: 51% used · hour 2 of 5\n${WITH_DAY}`), { session: { used: 51, resets: null }, week });
-  assert.equal(claudeUsageLine('local', parseUsage(WITH_DAY), 80), 'claude-usage local session=unknown week=under80%');
+  assert.equal(claudeUsageLine('local', parseUsage(WITH_DAY), 80), 'claude-usage local session=not-reported week=under80%');
   assert.equal(claudeUsageLine('local', parseUsage(WITH_DAY.replace('4%', '92%')), 80),
-    'claude-usage local session=unknown week=HIGH(90%) resets=Dec_27_at_8am_(America/Chicago)');
+    'claude-usage local session=not-reported week=HIGH(90%) resets=Dec_27_at_8am_(America/Chicago)');
 });
 
 test('the line uses the Codex bands: one band below the threshold, HIGH with the reset time from it', () => {
@@ -80,7 +80,7 @@ test('an expired cache reuses one recent success, with the original read time, t
   writeFileSync(fake, "#!/bin/sh\nprintf '%s\\n' 'Current week (all models): 69% used'\n", { mode: 0o700 });
   const good = run();
   assert.equal(good.status, 0, good.stderr);
-  assert.match(good.stdout, /session=unknown week=under80%/);
+  assert.match(good.stdout, /session=not-reported week=under80%/);
   writeFileSync(fake, '#!/bin/sh\nexec sleep 5\n');
   assert.equal(run().stdout, good.stdout, 'the current mtime avoids another probe');
   expire();
@@ -101,7 +101,7 @@ test('a good reading already older than twice the interval cannot mask a failure
   const fake = join(dir, 'claude');
   const cache = join(dir, 'claude-usage.txt');
   const old = new Date(Date.now() - 61_000);
-  const line = `claude-usage local session=unknown week=under80% read=${old.toISOString()} source=cli`;
+  const line = `claude-usage local session=not-reported week=under80% read=${old.toISOString()} source=cli`;
   recordUsageReading(dir, { runtime: 'claude', machine: 'local', status: 'ok', source: 'cli', readAt: old.toISOString(), line });
   writeFileSync(cache, line);
   utimesSync(cache, old, old);
@@ -161,7 +161,7 @@ test('ISS-16226 AC-141 keeps exact weekly usage below HIGH without changing the 
   };
   const initial = probe(48);
   const later = probe(58);
-  assert.deepEqual(watchUsageEvents(dir, initial, later), []);
+  assert.deepEqual(watchUsageEvents(dir, initial.replace("not-reported", "unknown"), later), []);
   assert.match(watchUsageEvents(dir, later, probe(88)).join('\n'), /HIGH\(80%\)/);
   probe(2, 'Next-Sunday');
 });
