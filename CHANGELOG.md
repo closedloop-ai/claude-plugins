@@ -14,6 +14,12 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - Use operator text for away, skill-start and program-change reminders. Keep automated notices and pasted envelopes out of transcript-backed replies (ISS-16226 AC144).
 - Run remote cleanup with a matching enabled installation from either tool (ISS-16226 AC145).
 
+### closedloop-core v1.6.7
+
+#### Changed
+
+- The `closedloop-intel` skill directs agents to the checkout-local test selector for change-based test selection, with pinned command retrieval, full-lane fallbacks, and guidance for saving detailed results.
+
 ### vibe v1.1.255
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 8 words shorter than v1.1.254. The count excludes the generated edition.
