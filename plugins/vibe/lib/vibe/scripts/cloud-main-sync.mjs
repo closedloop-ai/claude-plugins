@@ -2,9 +2,9 @@ import { exactTreeRequest, nameCloudDifferences, portableLeadProvider, requestAr
 import { absoluteGitDir, git } from "./session-record.mjs";
 import { sessionBinding } from "./provider.mjs";
 import { validTool, TOOL_REPO } from "./cloud-validation-environment.mjs";
+import { MAIN_SYNC_ARTIFACT } from "./cloud-outcome-artifact.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 
-export const MAIN_SYNC_ARTIFACT = "vibe-main-sync-report.json";
 export const MAIN_SYNC_LANE = "main-sync";
 
 /** The owned transaction determines every check. The cloud request may name only the witness and immutable tooling. */
@@ -24,10 +24,12 @@ export function cloudMainSyncLane(request) {
     mainSync: { tool: input.tool, request: requestArgument({ ...plan, leadProvider: portableLeadProvider(sessionBinding(request.worktree)) }) } };
 }
 
+const toolCheckout = ({ commit }) => `.git/vibe-main-sync-tool-${commit.slice(0, 12)}`;
+
 /** Fetch trusted tool code by commit and run only the transaction's command matrix. */
 export function cloudMainSyncInstruction(lane) {
   const { tool, request } = lane.mainSync;
-  const owner = `.git/vibe-main-sync-tool-${tool.commit.slice(0, 12)}`;
+  const owner = toolCheckout(tool);
   const entry = `${owner}/${toolingRoot}/skills/fleet-orchestrator/scripts/exact-tree-check.mjs`;
   return [
     "Run these commands in separate Bash calls. If the tool checkout or setup fails, report that the validation lane did not start.",
@@ -36,6 +38,15 @@ export function cloudMainSyncInstruction(lane) {
     `node ${entry} main-sync-artifact --request-base64 ${request}`,
     `The shipped command writes ${MAIN_SYNC_ARTIFACT} after all bound checks finish. Use its process exit status. Do not edit the report or run replacement checks.`,
   ].join("\n");
+}
+
+/** The same tool code publishes the report. No commit is made in the checkout, whose hooks can refuse what the sync just found. */
+export function cloudMainSyncPublication(lane, artifact, commit, requestKey) {
+  return [
+    `Then run this command once, also when a check failed. It publishes only ${artifact.path}, on ${artifact.branch}, and prints the "artifact" object for your final message. Never commit or push that file yourself. If it refuses, report its output.`,
+    `node ${toolCheckout(lane.mainSync.tool)}/${toolingRoot}/lib/vibe/scripts/cloud-outcome-writer.mjs --report ${artifact.branch} ${commit} ${requestKey}`,
+    "Then run `git status --porcelain`; it must be empty.",
+  ];
 }
 
 /**

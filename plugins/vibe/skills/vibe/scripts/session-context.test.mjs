@@ -61,10 +61,10 @@ test("ISS-15023 3c a window /autocompact saved for the session's model counts al
   assert.deepEqual(contextLines(alias).filter((line) => line.includes("400000")), [], "so no 400k recommendation is printed");
 });
 
-test("ISS-15023 3c Codex: max context and autocompact come from config.toml, the active profile first, else print unknown", (t) => {
+test("ISS-15023 3c Codex: max context and autocompact come from config.toml, the active profile first; ISS-16226 with no autocompact limit set, Codex uses its own default", (t) => {
   const { home, cwd } = fixture(t);
   const absent = sessionContext("codex", { env: {}, home, cwd });
-  assert.match(contextLines(absent).join("\n"), /Codex context: max unknown, autocompact unknown/);
+  assert.match(contextLines(absent).join("\n"), /Codex context: max unknown, autocompact Codex's own default \(at most 90% of the model's window\)$/m);
   mkdirSync(path.join(home, ".codex"), { recursive: true });
   writeFileSync(path.join(home, ".codex", "config.toml"), [
     "# fixture", "model = \"gpt-5\"", "model_context_window = 272000", "model_auto_compact_token_limit = 220_000 # tokens",
@@ -76,6 +76,10 @@ test("ISS-15023 3c Codex: max context and autocompact come from config.toml, the
   writeFileSync(path.join(home, ".codex", "config.toml"), "profile = \"small\"\n[profiles.small]\nmodel_auto_compact_token_limit = 150000\n");
   const profiled = sessionContext("codex", { env: {}, home, cwd });
   assert.deepEqual([profiled.maxContext.tokens, profiled.autoCompact.tokens], [null, 150_000]);
+  for (const value of ["+400_000", "-1", "'200000'", "\"200000\""]) {
+    writeFileSync(path.join(home, ".codex", "config.toml"), `model_auto_compact_token_limit = ${value}\n`);
+    assert.match(contextLines(sessionContext("codex", { env: {}, home, cwd })).join("\n"), /Codex context: max unknown, autocompact unknown$/m, `${value} is set, so it is not Codex's default`);
+  }
   const elsewhere = path.join(home, "codex-home");
   mkdirSync(elsewhere);
   writeFileSync(path.join(elsewhere, "config.toml"), "model_context_window = 400000\n");
@@ -113,5 +117,5 @@ test("ISS-15023 3a 3c the startup setup check block carries the context lines th
   mkdirSync(path.join(home, ".codex"), { recursive: true });
   writeFileSync(path.join(home, ".codex", "config.toml"), "model_context_window = 272000\n");
   const codexRun = await run(home, ["status", "--runtime", "codex", "--conversation", "codex-thread"], { CODEX_THREAD_ID: "codex-thread", CLAUDE_CODE_SESSION_ID: "" });
-  assert.match(codexRun.result.block, /- Codex context: max 272k \(model_context_window\), autocompact unknown/);
+  assert.match(codexRun.result.block, /- Codex context: max 272k \(model_context_window\), autocompact Codex's own default \(at most 90% of the model's window\)/);
 });

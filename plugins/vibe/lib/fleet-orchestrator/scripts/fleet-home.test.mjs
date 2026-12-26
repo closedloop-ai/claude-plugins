@@ -266,11 +266,11 @@ test('resume writes the editable context-guard file once and never overwrites an
   const guardFile = path.join(home, 'context-guard.json');
   assert.equal(run(['resume', '--home', home]).status, 0);
   const seeded = JSON.parse(readFileSync(guardFile, 'utf8'));
-  assert.deepEqual([seeded.enabled, seeded.compactWindowTokens, seeded.flushAtPercent], [true, 300000, 85]);
+  assert.deepEqual([seeded.enabled, seeded.compactWindowTokens, seeded.flushAtPercent], [true, 400000, 85]);
   assert.equal(run(['check', '--home', home]).status, 0, run(['check', '--home', home]).stdout);
-  writeFileSync(guardFile, JSON.stringify({ compactWindowTokens: 400000 }));
+  writeFileSync(guardFile, JSON.stringify({ compactWindowTokens: 300000 }));
   run(['resume', '--home', home]);
-  assert.deepEqual(JSON.parse(readFileSync(guardFile, 'utf8')), { compactWindowTokens: 400000 }, 'an edited file is never overwritten');
+  assert.deepEqual(JSON.parse(readFileSync(guardFile, 'utf8')), { compactWindowTokens: 300000 }, 'an existing file is never overwritten');
   for (const broken of ['{broken', JSON.stringify({ compactWindowTokens: 2000000 })]) {
     writeFileSync(guardFile, broken);
     assert.match(run(['resume', '--home', home]).stdout, new RegExp(`^CONTEXT-GUARD-INVALID ${guardFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: `, 'm'), broken);
@@ -330,7 +330,7 @@ test('two chats bound to two programs in one home each resolve their own program
     assert.equal(shell.stdout, `${own}\n`, `scripts given the home path resolve ${chat}'s program`);
 
     const env = { HOME: TEST_HOME };
-    usage(root, chat, 290_000);
+    usage(root, chat, 390_000);
     const flush = contextGuard(hookEvent(root, chat), env)?.context ?? '';
     assert.ok(flush.includes(`state files in ${own} current`), `${chat}'s flush prompt names its own program: ${flush}`);
     assert.ok(!flush.includes(other));
@@ -372,7 +372,7 @@ test('a chat with no binding is told how to bind, never handed the program anoth
   assert.doesNotMatch(resumed.stdout, /^(ACTIVE|BOUND) /m);
   assert.ok(!resumed.stdout.includes(programA));
 
-  usage(root, 'chat-c', 290_000);
+  usage(root, 'chat-c', 390_000);
   const flush = contextGuard(hookEvent(root, 'chat-c'), env)?.context ?? '';
   assert.match(flush, /no fleet program of its own to bring current\. UNBOUND: /);
   assert.ok(!flush.includes(programA), flush);
@@ -402,7 +402,7 @@ test('a chat bound in a second home finds it with no FLEET_HOME, and FLEET_HOME 
   assert.equal(run(['start', 'prog-x', '--shape', 'fleet', '--home', second], chatEnv('chat-x')).status, 0);
   const resumed = run(['resume'], chatEnv('chat-x')).stdout;
   assert.match(resumed, new RegExp(`^ACTIVE prog-x ${path.join(second, 'programs', 'prog-x')}$`, 'm'), 'the bound home is used with no environment variable');
-  const flush = (usage(root, 'chat-x', 290_000), contextGuard(hookEvent(root, 'chat-x'), { HOME: TEST_HOME })?.context ?? '');
+  const flush = (usage(root, 'chat-x', 390_000), contextGuard(hookEvent(root, 'chat-x'), { HOME: TEST_HOME })?.context ?? '');
   assert.ok(flush.includes(path.join(second, 'programs', 'prog-x')), flush);
   const overridden = run(['resume'], { ...chatEnv('chat-x'), FLEET_HOME: first }).stdout;
   assert.match(overridden, /^UNBOUND: .*prog-a is bound to chat chat-a /m, 'FLEET_HOME picks the home; the chat has no program of its own there');
@@ -443,7 +443,7 @@ test('fleet-claude uses the machine default and follows an explicit home without
   assert.equal(launch({ FLEET_HOME: otherHome }).stdout, 'window=600000 args=--resume s-1\n', 'FLEET_HOME still overrides the home');
   assert.equal(launch({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' }).stdout, 'window=200000 args=--resume s-1\n', 'a window set by hand wins');
   writeFileSync(path.join(home, 'context-guard.json'), '{broken');
-  assert.equal(launch({}).stdout, 'window=300000 args=--resume s-1\n', 'an unreadable file falls back to the default window');
+  assert.equal(launch({}).stdout, 'window=400000 args=--resume s-1\n', 'an unreadable file falls back to the default window');
   writeFileSync(path.join(bin, 'fleet-claude'), '#!/bin/sh\necho mine\n');
   const foreign = run(['launcher', '--install', '--bin', bin, '--home', home]);
   assert.equal(foreign.status, 2);

@@ -117,6 +117,10 @@ test("the PR check warns for missed direct tests and requires the parent collect
   assert.equal(gaps.proofWarnings.length, 2);
   assert.match(gaps.proofWarnings[0], /^1 new or changed tests have no current red proof: test .*golden\.test\.ts case "keeps one result" has no mutation proof/);
   assert.match(gaps.proofWarnings[1], /subagent-scanner\.ts:1 changes how a parser merges .*: without a timestamp, unequal$/);
+  const many = Array.from({ length: 7 }, (_, at) => `guards line ${at + 1}`);
+  writeFileSync(path.join(worktree, tests[0]), `import { test } from 'node:test';\nimport '../src/main/collectors/parsing/subagent-scanner.js';\n${many.map(name => `test('${name}', () => {});\n`).join("")}`);
+  head = commit();
+  for (const name of many) assert.ok(decide([])?.proofWarnings[0].includes(`"${name}"`), `${name} is named`);
   assert.equal(decide(["timestamped result, then an equal one without a timestamp", "two unequal results"]).proofWarnings.length, 1);
 });
 

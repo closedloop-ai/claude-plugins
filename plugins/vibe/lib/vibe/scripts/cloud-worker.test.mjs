@@ -1237,7 +1237,7 @@ test('ISS-14355 validation returns the complete JSON result from a result-only b
   assert.deepEqual(read, [COMMIT, artifact]);
   assert.deepEqual(result.artifact.result, full, 'the caller receives the full result, not log excerpts or exit codes alone');
   const brief = calls[1].payload.body.job_config.ccr.events[0].data.message.content;
-  assert.match(brief, /commit only that file/);
+  assert.match(brief, /`git add -- eval-results\/claude-result\.json && git commit -m /);
   assert.match(brief, /HEAD:refs\/heads\/vibe-eval-results\/iss-14355/);
   assert.match(brief, /sha256/);
   assert.throws(() => validateValidationRequest({ ...request, resultArtifact: { path: 'auth.json', branch: 'result/x' } }), /never auth\.json/);

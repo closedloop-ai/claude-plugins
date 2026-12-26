@@ -69,6 +69,27 @@ const sessionEvents = text => logEvents(text).filter(({ kind }) => !["user", "to
 /** The run log without vibe's own text, for every reader that looks for a cause. */
 export const sessionOutput = text => sessionEvents(text).map(({ raw }) => raw).join("\n");
 
+/** The shell command a tool call ran; undefined for another event or a call the provider clipped. */
+function typedCommand(entry) {
+  if (entry?.label === "tool_use Bash") {
+    try {
+      const { command } = JSON.parse(entry.text);
+      return typeof command === "string" ? command : undefined;
+    } catch { return undefined; }
+  }
+  if (entry?.kind !== "tool_use") return undefined;
+  return /^Bash\s+([\s\S]+)$/i.exec(entry.text)?.[1]?.replace(/\s+\(timeout=\d+\)\s*$/, "");
+}
+
+/** The shell commands the session typed, in order. A call the provider clipped gives the part that is left. */
+export function typedCommands(text) {
+  return logEvents(text).flatMap((entry) => {
+    const command = typedCommand(entry) ?? (entry.label === "tool_use Bash"
+      ? /"command":\s*"((?:[^"\\]|\\.)*)/.exec(entry.text)?.[1].replaceAll("\\n", "\n").replace(/\\(["\\])/g, "$1") : undefined);
+    return command ? [command] : [];
+  });
+}
+
 /** Pair an explicit permission result with its immediately preceding tool call in the provider transcript. */
 export function permissionDenial(text) {
   const entries = logEvents(text);
@@ -79,14 +100,7 @@ export function permissionDenial(text) {
     const next = entries[index + 1];
     const detail = entry.kind === "permission_denied" && next?.kind === "tool_result" && CLASSIFIER.test(next.text)
       ? next.text : entry.text;
-    let command;
-    if (input?.label === "tool_use Bash") {
-      try { command = JSON.parse(input.text).command; }
-      catch { /* The provider may have clipped the tool event. */ }
-    } else if (input?.kind === "tool_use") {
-      command = /^Bash\s+([\s\S]+)$/i.exec(input.text)?.[1]?.replace(/\s+\(timeout=\d+\)\s*$/, "");
-    }
-    return { command: completeField(typeof command === "string" ? command : null), classifierMessage: completeField(detail) };
+    return { command: completeField(typedCommand(input) ?? null), classifierMessage: completeField(detail) };
   }
   return null;
 }

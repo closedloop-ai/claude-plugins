@@ -71,10 +71,26 @@ const BODY_ONLY = [
 ];
 const TAG = new RegExp(`(^|\\s)[([](?:(?:with|by|via|using) ${TOOL}|(?!cursor|gemini|devin)${TOOL})[)\\]](?!:)`, "gi");
 
+const attributed = (line, index) => [...TRAILER, ...(index ? BODY_ONLY : [])].some(pattern => pattern.test(line));
+const NAMES_TOOL = new RegExp(`\\b${TOOL}`, "i");
+const BY_LINE = /^\s*[\w-]+-by:?\s+([^<]*)/i;
+const TOOL_ALONE = new RegExp(`^${TOOL}(?: (?:agent|bot))?(?: \\([^)]*\\))?\\s*$`, "i");
+const TOOL_MAIL = /@(?:[\w-]+\.)*(?:anthropic|openai)\.com\b/i;
+/** A by line credits a tool when the tool is the whole name, because a person can be called Claude or Devin. */
+const creditsTool = line => {
+  const name = BY_LINE.exec(line)?.[1];
+  return name === undefined ? NAMES_TOOL.test(line) : TOOL_ALONE.test(name) || TOOL_MAIL.test(line);
+};
+
+/** The lines of a commit message that credit an AI tool, such as a co-author trailer or a session link. */
+export function aiAttribution(message) {
+  return message.trim().split(/\r?\n/).filter((line, index) => attributed(line, index) && creditsTool(line));
+}
+
 /** A cloud commit's message without co-author and tool attribution. Its subject goes only when it is nothing else. */
 export function importedMessage(message) {
   const lines = message.trim().split(/\r?\n/);
-  const kept = lines.filter((line, index) => ![...TRAILER, ...(index ? BODY_ONLY : [])].some(pattern => pattern.test(line)))
+  const kept = lines.filter((line, index) => !attributed(line, index))
     .map(line => line.replace(TAG, "").trimEnd());
   return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim() || "Apply the cloud change";
 }

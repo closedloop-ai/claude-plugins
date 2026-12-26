@@ -157,7 +157,7 @@ function proofWarnings(worktree, base, head, runs) {
   return [
     ...report("Red proofs", () => {
       const problems = unprovenTests(worktree, { base, head, runs });
-      return problems.length ? [`${problems.length} new or changed tests have no current red proof: ${problems.slice(0, 5).join("; ")}${problems.length > 5 ? "; and others" : ""}`] : [];
+      return problems.length ? [`${problems.length} new or changed tests have no current red proof: ${problems.join("; ")}`] : [];
     }),
     ...report("Parser input cases", () => parserMergeCaseGaps(
       parseDiff(execFileSync("git", ["-C", worktree, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", base, head, "--"],

@@ -876,6 +876,9 @@ export function checkOutcomeArtifact({ resultArtifact }, { required = false } = 
     fail("received " + outcomeArtifactTarget(resultArtifact) +
       "; needs an owned vibe-validation-results/<fresh-name> branch and .vibe-validation-outcomes-<8–64 hex digits>.json path");
 }
+/** The report file a main sync leaves in its cloud checkout, and the message of every commit that holds one result file. */
+export const MAIN_SYNC_ARTIFACT = "vibe-main-sync-report.json";
+export const resultMessage = (requestKey) => ["chore(vibe): record cloud eval result", `Vibe-Publication: ${requestKey}`];
 export const outcomeArtifact = (request) => request.resultArtifact?.kind === "validation-outcomes";
 
 /** Some published machine outcomes use the full validation request key as their JSON filename. */

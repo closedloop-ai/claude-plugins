@@ -111,12 +111,13 @@ import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-pro
 import { cleanImportedResultBranch, cleanUnimportedResultBranch, cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, retireUncreatedDispatch, unconfirmed } from "./cloud-import.mjs";
 import { declaredWorkflowLanes } from "../../handoff/scripts/full-ci-check.mjs";
 import { publishWorkflowReceipt } from "../../handoff/scripts/native-lane-evidence.mjs";
-import { cloudMainSyncInstruction, cloudMainSyncLane, cloudMainSyncOutcome, namedCloudLog } from "./cloud-main-sync.mjs";
+import { cloudMainSyncInstruction, cloudMainSyncLane, cloudMainSyncOutcome, cloudMainSyncPublication, namedCloudLog } from "./cloud-main-sync.mjs";
 import { defaultClaudeAgentModel, resolveWorkerModel } from "../../../skills/vibe/scripts/agent-models.mjs";
 import { ticketOwnerModel } from "../../../skills/cl-sweep/scripts/model-policy.mjs";
 import { branchName, defaultBranchName } from "./fetched-default.mjs";
 import { cloudBranchPrefix, declaredFiles, isCloudBranch, isSafeResultBranch, PREFIX_KEY, resolveDispatchBase } from "./cloud-branch.mjs";
 import { withoutIdentity } from "./cloud-identity.mjs";
+import { isResultMessage, resultCommitInstruction, skippedHooks } from "./cloud-result-commit.mjs";
 import { codexCloudCanResume, codexCloudEvents, codexCloudSurface, runCodexCloud } from "./codex-cloud-exec.mjs";
 import { markedLine, materializePrivateStreams, streamMarkers } from "./cloud-private-streams.mjs";
 import { DESKTOP_LANE_MINUTES, desktopLaneSeconds, desktopStop } from "./cloud-desktop-outcomes.mjs";
@@ -340,7 +341,7 @@ export function generateBrief(request, record, rules = requestRules(request)) {
       `Check that origin is ${requireRepository(request)}. Fetch refs/heads/${base} from origin and confirm ${request.baseCommit} is an ancestor of FETCH_HEAD. Check out ${request.baseCommit} before making changes. Report the initial branch and checkout commit, then the result branch and commit.`,
     ] : []),
     `Cloud result branch: ${request.branch}. Push your commits to that branch. Never force-push, merge or rebase.`,
-    "Commit under the identity this environment already has. Make as many commits as the work needs.",
+    "Commit under the identity this environment already has. Make as many commits as the work needs. Let the repository's commit hooks run on every commit, and commit the changes a hook makes. A commit message has no line that credits an AI tool or links to a session.",
     ...(files ? [files] : []),
     "Do not open a pull request or trigger a review.",
     rules.graphLabel
@@ -792,6 +793,8 @@ async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitF
         finished.logFetched = true;
         const failureDetail = cloudFailureDetail(logText(log));
         if (failureDetail) finished.failureDetail = failureDetail;
+        const skipped = skippedHooks(logText(log));
+        if (skipped) finished.skippedHooks = skipped;
         if (state.status === "completed" && confirmCompletion) {
           if (confirmCompletion(log, state.remoteStatus)) return { ...finished, completionConfirmed: true };
           state.status = "running";
@@ -1640,10 +1643,10 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
   const nested = nestedInstalls(resolved.lanes, file => committedFile(request.worktree, request.commit, file));
   const portableBrief = portable ? portableHostInstruction(subject, resolved.lanes, request.batch ? null : validationInstallOverride(request) ?? installScript(nested),
     legacyArtifact ? artifact.path : undefined, { key: requestKey, laneSeconds, host }) : null;
-  const finish = legacyArtifact
+  const finish = mainSync ? cloudMainSyncPublication(mainSync, artifact, request.commit, requestKey) : legacyArtifact
     ? [
       `The full eval result must exist at \`${artifact.path}\`. It is the only tracked file this validation may change. Refuse if it is missing, malformed JSON, or named auth.json.`,
-      `Run \`git add -- ${artifact.path}\`, commit only that file with subject \`chore(vibe): record cloud eval result\` and trailer \`Vibe-Publication: ${requestKey}\`, then push \`HEAD:refs/heads/${artifact.branch}\`. Record the result commit and \`shasum -a 256 ${artifact.path}\`.`,
+      ...resultCommitInstruction(artifact, requestKey),
       "After that commit, run `git status --porcelain`; it must be empty.",
     ]
     : outcomeArtifact(request) ? [] : [request.provider === "codex"
@@ -2025,11 +2028,9 @@ export function readValidationArtifact(request, artifact, { run = runCommand, gi
     const diff = gitRead(request.worktree, ["diff-tree", "--no-commit-id", "--no-renames", "--name-status", "-r", "-z", commit]);
     const blob = gitRead(request.worktree, ["ls-tree", "-z", commit, "--", published]);
     const message = gitRead(request.worktree, ["show", "-s", "--format=%B", commit]);
-    const expected = `chore(vibe): record cloud eval result\n\nVibe-Publication: ${requestKey}`;
-    const legacy = !legacyRecovery.keyed && message === "chore(vibe): record cloud eval result";
     if (parents !== `${commit} ${request.commit}` || diff !== `A\0${published}\0` ||
         !blob.endsWith(`\t${published}\0`) || !/^100644 blob [a-f0-9]{40}\t/.test(blob) ||
-        (!legacy && message !== expected)) throw new Error("cloud eval artifact does not match the recorded publication identity");
+        !isResultMessage(message, requestKey, legacyRecovery)) throw new Error("cloud eval artifact does not match the recorded publication identity");
   } else {
     const files = gitRead(request.worktree, ["diff-tree", "--no-commit-id", "--name-only", "-r", commit]).split("\n").filter(Boolean);
     if (files.length !== 1 || files[0] !== published) throw new Error("cloud validation result commit changes files outside the requested artifact");

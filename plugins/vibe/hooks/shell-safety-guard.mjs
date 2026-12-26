@@ -124,9 +124,9 @@ export function forcePushProblem(command) {
 /** Parse Git invocations with the same scope and static argument resolution as PR commands. */
 function gitCalls(command) {
   return commandCalls(command, process.cwd(), { trackArguments: true, inspectShellStdin: true })
-    .flatMap(({ words = [], valueAt }) => {
+    .flatMap(({ words = [], valueAt, exported }) => {
       const call = gitCall(words.map((word, index) => valueAt(index) ?? word));
-      return call ? [call] : [];
+      return call ? [{ ...call, exported }] : [];
     });
 }
 
@@ -139,18 +139,26 @@ function forcesPush(call) {
   return false;
 }
 
-/** The refusal for a git call that skips its hooks (--no-verify, commit or am -n, or a core.hooksPath override), or null. */
-function noVerifyProblem(command) {
-  for (const call of gitCalls(command)) {
+/** Whether a command runs a git call that skips its hooks (--no-verify, commit or am -n, or a core.hooksPath override). */
+export function skipsHooks(command) {
+  return gitCalls(command).some((call) => {
     const grammar = Object.hasOwn(GIT_OPTIONS, call.command ?? "") ? GIT_OPTIONS[call.command] : null;
-    const skips = call.settings.some((setting) => HOOKS_PATH.test(setting)) || (grammar !== null
+    return call.settings.some((setting) => HOOKS_PATH.test(setting)) || (grammar !== null
       && [...gitOptions(call.args, grammar)].some(({ short, long }) => (short !== undefined && short === grammar.skipShort)
         || (long?.length >= NO_VERIFY_ABBREVIATION && NO_VERIFY.startsWith(long))));
-    if (skips) {
-      return "hook bypass refused (--no-verify, commit or am -n, core.hooksPath): a failing hook means the commit is not ready; fix the hook failure, then run the same git command with its hooks";
-    }
-  }
-  return null;
+  });
+}
+
+/** Whether a command turns a commit's or push's hooks off through a variable, such as HUSKY=0 or SKIP=<hook>. Reported only, never refused. */
+export function silencesHooks(command) {
+  return gitCalls(command).some((call) => ["commit", "push", "am", "merge"].includes(call.command)
+    && Object.entries(call.exported).some(([name, value]) => (name === "HUSKY" && value === "0") || (/^SKIP(?:_|$)/.test(name) && typeof value === "string" && value !== "")));
+}
+
+/** The refusal for a git call that skips its hooks, or null. */
+function noVerifyProblem(command) {
+  return skipsHooks(command)
+    ? "hook bypass refused (--no-verify, commit or am -n, core.hooksPath): a failing hook means the commit is not ready; fix the hook failure, then run the same git command with its hooks" : null;
 }
 
 /** A git call's subcommand and the words after it, with each `-c`/`--config-env` setting it passes; null when `words` run no git. */

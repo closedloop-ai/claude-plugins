@@ -4,6 +4,25 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.254
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.254 has one instruction word fewer than v1.1.253. The count excludes the generated edition.
+
+#### Changed
+
+- The fleet launcher's default compaction window is 400,000 tokens instead of 300,000. An existing `context-guard.json` keeps its own value.
+- The fleet instructions start a Claude writer that will wait for background work as a headless session or a pane teammate, not with the Agent tool. The Agent tool's prompt cache lasts 5 minutes, so such a writer paid for its whole context again after each longer wait. Short helpers and reviewers stay on the Agent tool.
+- The setup check says that Codex uses its own default (at most 90% of the model's window) when no compaction limit is set in its configuration. Before, it printed "unknown". A configuration file that cannot be read, or a limit that is not a usable number, still prints "unknown".
+- When a pull request check finds new or changed tests without a current red proof, its warning names every one of them. Before, it named the first five.
+
+#### Fixed
+
+- The report of a main sync that ran in the cloud always arrives, also when a check failed. The cloud session no longer commits it in the application's checkout, where the application's hooks could refuse the commit for the same failure, or a formatter could change a file whose hash was already taken. One command from the pinned vibe tooling publishes only that file, byte for byte, on the request's own new `proof/` branch, in the way that the other validation results are published: from a separate repository without hooks, so no hook of the checkout is switched off. The commit has a fixed message without an AI co-author line. The request's `tool` must be this release or a later one.
+- A Claude eval result, which the cloud session commits itself, gets two complete commands with a fixed message. The repository's hooks run, a formatter may change the file, and the hash is of the file as committed.
+- The cloud coding brief says that the commit hooks run on every commit, that the changes they make are committed, and that no message credits an AI tool or links to a session.
+- When vibe reads a pushed result back and a commit was made with skipped hooks or credits an AI tool, it gives a warning that names the command or the line. The result is kept. Before, a result with an AI co-author line could be refused as not matching its request.
+- The outcome reporter also runs when its folder is reached through a link. Before, it did nothing and reported no error.
+
 ### vibe v1.1.253
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.253 has 14 fewer instruction words than v1.1.252. The count excludes the generated edition.
