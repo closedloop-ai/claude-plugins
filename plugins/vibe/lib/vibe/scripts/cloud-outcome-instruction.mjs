@@ -233,7 +233,7 @@ export function codexHostBrief(request, lanes, install, { key, laneSeconds, host
   const input = Buffer.from(JSON.stringify({ repository: request.repository, branch: request.branch, plan, spec, runner })).toString("base64url");
   const root = toolingRoot + "/lib/vibe/scripts";
   const files = [...new Set([CODEX_HOST_MODULE, ...(runner ? [] : hostModules(request, lanes).keys()), ...reporterFiles()])];
-  const bundled = host?.codexEntry ? null : packedTools(files, "vibe-codex-host");
+  const bundled = host?.codexEntry ? null : packedTools(files, "vibe-codex-host", '"$tool"');
   const module = bundled ? bundled.dir + "/" + CODEX_HOST_MODULE : `"$tool/${root}/${CODEX_HOST_MODULE}"`;
   const checkout = request.repository.split("/").at(-1);
   return [
@@ -241,8 +241,8 @@ export function codexHostBrief(request, lanes, install, { key, laneSeconds, host
     "```bash",
     "set -eu",
     `if ! git rev-parse --show-toplevel >/dev/null 2>&1; then cd '/workspace/${checkout}'; fi`,
+    'tool=$(mktemp -d "$(git rev-parse --absolute-git-dir)/vibe-codex-host-XXXXXX" || mktemp -d)',
     ...(bundled ? [bundled.install, ...(prepare ?? [])] : [
-      'tool=$(mktemp -d "$(git rev-parse --absolute-git-dir)/vibe-codex-host-XXXXXX" || mktemp -d)',
       'git -C "$tool" init -q',
       `git -C "$tool" fetch -q --no-tags '${TOOL_REPO}' '${host.ref}'`,
       `git -C "$tool" merge-base --is-ancestor ${host.commit} FETCH_HEAD`,
