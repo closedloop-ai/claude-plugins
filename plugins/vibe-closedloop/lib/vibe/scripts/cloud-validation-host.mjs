@@ -931,6 +931,21 @@ export function copyLegacyResult({ checkout, target, file, actor }) {
 
 function skipped(name, why) { return { name, exitCode: null, notRun: why, stdoutTail: "", stderrTail: "", diagnosis: why }; }
 
+/** A lane receipt is a regular file with a single shell exit code. */
+function readDatabaseExit(file) {
+  if (!file) return undefined;
+  let fd;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return undefined;
+    const bytes = Buffer.alloc(5);
+    const size = readSync(fd, bytes, 0, bytes.length, 0);
+    const value = bytes.toString("utf8", 0, size);
+    return /^\d{1,3}\n$/.test(value) && Number(value) <= 255 ? Number(value) : undefined;
+  } catch { return undefined; }
+  finally { if (fd !== undefined) closeSync(fd); }
+}
+
 /** Snapshot only Playwright JSON written by this lane, before another lane can replace it. */
 function webReportSnapshot(root, before, streams) {
   const reports = {};
@@ -1443,10 +1458,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
           : runCommand(...validCommand, options, findTracer, command === "pnpm" && program === "test:lint", command);
       } finally {
         try {
-          if (witness && existsSync(witness)) {
-            const recorded = readFileSync(witness, "utf8").trim();
-            if (/^\d{1,3}$/.test(recorded)) testExit = Number(recorded);
-          }
+          testExit = readDatabaseExit(witness);
         } finally {
           try { services?.release(); } finally {
             try { releaseDocker?.(); } finally { if (witnessDir) rmSync(witnessDir, { recursive: true, force: true }); }
@@ -1456,8 +1468,9 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       if (witness && !failedPreflight && testExit === undefined) {
         const notRun = "no selected test result was seen in the database setup lane";
         onWarning(`Warning [CLOUD_DATABASE_TEST_UNSEEN]: ${lane.name}: ${notRun}`);
-        return { name: lane.name, ...includingBrowser, exitCode: null, notRun,
+        const unrun = { ...includingBrowser, exitCode: null, notRun,
           diagnosis: [includingBrowser.diagnosis, notRun].filter(Boolean).join("\n") };
+        return { name: lane.name, ...(clean ? scrubCiOutcome(unrun, clean) : unrun) };
       }
       if (witness && includingBrowser.exitCode === 0 && testExit !== undefined) includingBrowser.exitCode = testExit;
       if (includingBrowser.exitCode !== 0 && !lane.docker && !runtime?.services &&

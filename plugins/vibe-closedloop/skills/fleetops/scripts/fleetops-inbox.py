@@ -3,7 +3,7 @@
 
   fleetops-inbox.py <fleetops dir> pending            open (unacknowledged) alerts, most severe first
   fleetops-inbox.py <fleetops dir> ack <id> [<id>...] [--by NAME]
-  fleetops-inbox.py <fleetops dir> wait [--timeout S] wait across idle intervals until an alert needs action.
+  fleetops-inbox.py <fleetops dir> wait              wait across idle intervals until an alert needs action.
                                                        Run it as a tracked background command so its exit wakes you;
                                                        it writes state/consumer.json so the health check can tell
                                                        the operator when nobody is reading alerts.

@@ -93,25 +93,28 @@ snapshot_key() {
   print -r -- "$1" | LC_ALL=C sed -E \
     -e '/^(watch-load-gap |work-active |event worktree-cleanup\.md [0-9]+$)/d' \
     -e '/^usage [^ ]+ [^ ]+ READFAIL /d' \
-    -e '/^codex-usage [^ ]+ (unreadable READFAIL|under[^ ]+ ok)( |$)/d' \
+    -e '/^codex-usage [^ ]+ (unreadable READFAIL|[^ ]+ unknown|under[^ ]+ ok)( |$)/d' \
     -e '/^codex-usage /s/ read=[^ ]+ source=[^ ]+//' \
     -e '/^docker-disk /s/ free=[^ ]+//' \
-    -e '/^docker-disk [^ ]+ (ok|UNREADABLE.*)( |$)/{/ consecutive=2$/!d;}' |
-    cat
+    -e '/^docker-disk [^ ]+ (ok|UNREADABLE.*)( |$)/{/ consecutive=2$/!d;}'
 }
-# Persist the second miss in the acknowledged snapshot so later misses do not wake again.
-disk_failures() {
+# Preserve material bands through transient misses and mark the second consecutive disk miss.
+probe_failures() {
   local previous=$1
   awk -v previous="$previous" 'BEGIN {
     count=split(previous, lines, "\n")
     for (i=1; i<=count; i++) {
+      if (lines[i] ~ /^codex-usage [^ ]+ [^ ]+ [^ ]+/ && lines[i] !~ /^codex-usage [^ ]+ (unreadable READFAIL|[^ ]+ unknown)/) {
+        split(lines[i], fields, " "); codex[fields[2]]=lines[i]
+      }
       if (lines[i] ~ /^docker-disk [^ ]+ (UNREADABLE|LOW)/) {
         split(lines[i], fields, " ")
         if (fields[3] == "LOW") low[fields[2]]=lines[i]
         else missed[fields[2]]=1
       }
     }
-  } /^docker-disk [^ ]+ UNREADABLE/ && missed[$2] {
+  } /^codex-usage [^ ]+ (unreadable READFAIL|[^ ]+ unknown)/ && ($2 in codex) { print codex[$2] }
+  /^docker-disk [^ ]+ UNREADABLE/ && missed[$2] {
     print $0 " consecutive=2"; next
   } /^docker-disk [^ ]+ UNREADABLE/ && ($2 in low) { print low[$2] }
   { print }'
@@ -214,13 +217,18 @@ fi
 } < "$gap_ack" || exit 1
 if [[ -n $prepared_gap && $written_gap == "$prepared_gap" ]]; then base_gap=$written_gap; fi
 # First-arm incidents and pre-payload failures stay pending until their diff reaches the operator.
-initial_baseline() { sed -e '/^board INCIDENT /d' -e '/^slot .* before payload: /d'; }
+initial_baseline() {
+  sed -E -e '/^board (INCIDENT|QUESTION-UNANSWERED) /d' -e '/^slot .* before payload: /d' \
+    -e '/^event worktree-cleanup\.md .*: CLEANUP-FAILED /d' \
+    -e '/^codex-usage .*(HIGH\(| LIMIT)/d' -e '/^claude-usage .*=(HIGH\()/d' \
+    -e '/^docker-disk [^ ]+ LOW/d'
+}
 # Compare against the last snapshot the previous run saw, so a change between runs is still reported.
 if [ -s $W/last-snapshot.txt ]; then
   base_fleet=$(sed '/^watch-gap /d' "$W/last-snapshot.txt")
 else
   snapshot; base_fleet=$(printf "%s\n" "$fleet" | initial_baseline)
-  if [ ! -e $W/last-snapshot.txt ]; then watch_usage "$fleet" "" reset || exit 2; fi
+  if [ ! -e $W/last-snapshot.txt ]; then watch_usage "$base_fleet" "" reset || exit 2; fi
   acknowledge "$(printf "%s\n" "$now" | initial_baseline)" || exit 1
 fi
 base_key=$(snapshot_key "$base_fleet")
@@ -231,7 +239,7 @@ while true; do
   sleep $I
   # Each tick runs a recovery pass first (recover.mjs), so a transient failure is resumed without you.
   snapshot 1
-  fleet=$(print -r -- "$fleet" | disk_failures "$base_fleet")
+  fleet=$(print -r -- "$fleet" | probe_failures "$base_fleet")
   now=$fleet
   if [[ -n $gap ]]; then now+=${now:+$'\n'}"$gap"; fi
   before_visible=$(watch_visible "$base_fleet"); now_visible=$(watch_visible "$fleet")
@@ -303,6 +311,7 @@ while true; do
     if (( gap_changed )) && short_gap "$acknowledged_gap"; then
       zf_mv -f -- "$delivered" "$gap_ack" || print -r -- "$acknowledged_gap" >> "$gap_ack" || exit 1
       base_gap=$acknowledged_gap
+      prepared_gap=$base_gap; written_gap=$base_gap
       gap_changed=0
       (( fleet_changed || heartbeat )) || { base_fleet=$fleet; beat; continue; }
     fi

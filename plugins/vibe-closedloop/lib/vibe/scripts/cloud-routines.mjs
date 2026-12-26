@@ -830,7 +830,7 @@ async function runOnRoutine(ledger, standing, options, slot) {
   const owner = slot ?? ledger.environmentPin;
   const binding = owner ? { accountUuid: owner.accountUuid, environmentId: environment.id,
     ...(owner.organizationUuid ? { organizationUuid: owner.organizationUuid } : {}) } : {};
-  const launch = beforeRun ? {launchToken:randomUUID(), startedAt:new Date().toISOString(),...binding} : null;
+  const launch = beforeRun ? {launchToken:randomUUID(), startedAt:new Date().toISOString(), program: holder?.program ?? null, ...binding} : null;
   if (launch) brief = brief.replace(/^[^\n]*/, opening =>
     opening + "\nRecord this exact line at the start of the run log:\nVIBE_VALIDATION_LAUNCH " + launch.launchToken);
   const updateStanding = () => {
@@ -884,7 +884,7 @@ async function runOnRoutine(ledger, standing, options, slot) {
       delete row.unacknowledgedAt;
       delete row.adopting;
       current.runs.push({ runId, sessionId, routineId: standing.id, ...(slot ? { poolSlot: slot.slot } : {}),
-        ...binding, ...(launch ? {launchToken:launch.launchToken} : {}), label: label ?? null,
+        ...binding, ...(launch ? {launchToken:launch.launchToken} : {}), label: label ?? null, program: holder?.program ?? null,
         startedAt: new Date().toISOString(), status: "started", maxWallMs: waitMs, ...(requestKey ? { requestKey } : {}) });
     });
   } catch (error) { error.launchUncertain = true; throw error; }

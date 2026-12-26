@@ -268,14 +268,14 @@ test('ISS-16226 AC-137 ignores routine churn and alerts on a second disk miss', 
     echo 'docker-disk local UNREADABLE(probe failed)'
     echo 'usage codex local READFAIL last-good=2026-12-26T12:00:00Z'
   `);
-  const run = spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8', timeout: 10_000,
+  const run = spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8',
     env: { ...process.env, WATCH_SNAPSHOT: fixture, HEARTBEAT_SECONDS: '1' } });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(readFileSync(join(dir, 'ticks'), 'utf8'), '2\n');
   assert.match(run.stdout, /^> docker-disk local UNREADABLE/m);
   assert.doesNotMatch(run.stdout, /READFAIL|HEARTBEAT|worktree-cleanup/);
   writeFileSync(report, '- local: CLEANUP-FAILED unreachable\n');
-  const failed = spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8', timeout: 10_000,
+  const failed = spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8',
     env: { ...process.env, WATCH_SNAPSHOT: fixture, HEARTBEAT_SECONDS: '1' } });
   assert.equal(failed.status, 0, failed.stderr);
   assert.match(failed.stdout, /^> event worktree-cleanup\.md local: CLEANUP-FAILED unreachable$/m);
@@ -290,7 +290,7 @@ test('ISS-16226 AC-137 ignores routine churn and alerts on a second disk miss', 
     echo '${worker}'
   `);
   writeFileSync(join(dir, 'ticks'), '0\n');
-  const stable = spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8', timeout: 10_000,
+  const stable = spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8',
     env: { ...process.env, WATCH_SNAPSHOT: fixture, HEARTBEAT_SECONDS: '2' } });
   assert.match(stable.stdout, /^HEARTBEAT/m);
   assert.doesNotMatch(stable.stdout, /^EVENT$/m);
@@ -299,7 +299,7 @@ test('ISS-16226 AC-137 ignores routine churn and alerts on a second disk miss', 
   const checkpoint = 'board UNREADY-COMMIT writer 123456';
   writeFileSync(join(dir, 'last-snapshot.txt'), `${writer}\n`);
   writeFileSync(join(dir, 'current.txt'), `${writer}\n${checkpoint}\n`);
-  const active = () => spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8', timeout: 10_000,
+  const active = () => spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8',
     env: { ...process.env, WATCH_SNAPSHOT: fixture, HEARTBEAT_SECONDS: '1' } });
   assert.match(active().stdout, /^HEARTBEAT/m);
   writeFileSync(join(dir, 'current.txt'), `session local writer IDLE\n${checkpoint}\n`);

@@ -13,7 +13,7 @@ export const AWAY_CHECKLIST = [
   "1. Record each PR decision with board.mjs <orchDir> park-pr and include the recommendation and what is blocked. The board updates attention.md.",
   "2. Check watcher.mjs and re-arm a missing watcher. Use its heartbeat as the only away timer.",
   "3. Reply with tickets waiting for the operator and whether the requested list can be finished. Work only on that list, closest to done first.",
-  "4. Note the exact all-models weekly Claude reading from usage-state.mjs status. At a rise of 10 percentage points, finish running work and start no new Claude workers or cloud jobs. Leave both readings for the operator. Use their override until changed. Start counting again after a weekly reset. If unreadable, note it and continue.",
+  "4. Note the exact all-models weekly Claude reading from usage-state.mjs status. At a rise of 10 percentage points, finish running work and start no new Claude workers or cloud jobs. Leave both readings for the operator. Use their override until changed. After a weekly reset, use the new reading as the baseline. If unreadable, note it and continue.",
 ].join("\n");
 
 export const BACK_CHECKLIST = [

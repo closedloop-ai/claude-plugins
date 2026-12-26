@@ -34,7 +34,7 @@ Marks: **vibe** (vibe's own choice, with its constant), **provider** (documented
 
 ## Repository scripts
 
-Use a committed `node` script or `pnpm` script as one lane. Set `docker: true` for containers it starts, supply `expectedMinutes`, and keep secrets out of scripts and arguments. One ordinary command has 25 minutes. Use `databaseSetup` only to wrap selected integration tests in the repository's database setup and teardown.
+Use a committed `node` script or `pnpm` script as one lane. Set `docker: true` for containers it starts, supply `expectedMinutes`, and keep secrets out of scripts and arguments. A checkpointed command has 25 minutes. The older runner allows 60. Use `databaseSetup` only to wrap selected integration tests in the repository's database setup and teardown.
 
 ## Long jobs
 
