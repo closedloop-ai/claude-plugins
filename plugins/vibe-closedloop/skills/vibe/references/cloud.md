@@ -1,14 +1,14 @@
 # How cloud runs work
 
-Marks: **vibe** (vibe's own choice, with its constant), **provider** (documented), **measured** (real runs), **unknown**.
+Labels distinguish vibe defaults, provider documentation, measurements and unknowns.
 
 | | Claude cloud | Codex cloud |
 |---|---|---|
-| Runs at once | vibe: no limit. Provider's limit: unknown. Seven ran together (measured). | vibe: no limit. Provider's limit: unknown. |
+| Runs at once | vibe: no limit. Provider limit unknown. Seven ran together. | vibe: no limit. Provider limit unknown. |
 | Starts | 30 an hour per routine (`ROUTINE_RUNS_PER_HOUR`), 100 per account (provider). | unknown |
 | Usage | Counts toward the plan (provider). | Shared with local Codex work (provider). |
 | One command | Moves to the background after 10 minutes, ends at about 30 (measured). | unknown |
-| Good for | Tests, package lanes, web and displayless Desktop e2e. | Code changes that need no running app. |
+| Good for | Tests, package lanes, web and displayless Desktop e2e. | Direct tests and code changes. |
 
 ## Approval to launch
 
@@ -48,9 +48,9 @@ vibe reuses free routines. Only `CLOUD_CLAUDE_ROUTINE_POOL_SIZE` (fleet home con
 
 ## Gotchas
 
-- A run sees only pushed commits, on Linux, without local environment files.
+- Runs see pushed commits on Linux without local environment files.
 - Protected lanes need a `cloud-capabilities` proof under 8 hours old (`PROOF_MAX_MS`) from the same account, environment and tooling commit. After a plugin update, run `validate` from the pushed tooling checkout with `lanes: [{"name":"cloud-capabilities"}]` and set `runtimeTool` to the commit and ref it records.
 - After an interrupted wait, resend the same `validate` request; it rejoins the run.
-- Codex cloud `validate` returns no usable per-file results yet; test in Claude cloud.
+- `validate` prefers pinned Codex for direct tests. Explicit provider wins. Managed lanes use Claude. Codex checks host reports and retries fast, explicit non-starts.
 
 Sources, read December 2026: [Claude routines](https://code.claude.com/docs/en/routines), [Claude Code on the web](https://code.claude.com/docs/en/claude-code-on-the-web), [tools](https://code.claude.com/docs/en/tools-reference), [permission modes](https://code.claude.com/docs/en/permission-modes), [Codex cloud](https://learn.chatgpt.com/docs/cloud).

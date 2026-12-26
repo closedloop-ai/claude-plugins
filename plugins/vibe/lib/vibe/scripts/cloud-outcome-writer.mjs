@@ -712,8 +712,9 @@ function main() {
       const detail = inline && diagnosticLine(diagnostics, budget, { attached: true });
       // Keep ordinary lane excerpts on the required result line. Probe and preflight failures keep their existing line.
       const record = [line, detail, publication].filter(Boolean).join(" ");
-      const checksum = spec.provider === "codex" ? inlineOutcomeChecksum(encoded, spec.tree) : null;
-      process.stdout.write([record, checksum, tests, failures, window].filter(Boolean).join("\n") + "\n");
+      const report = [record, tests, failures, window].filter(Boolean).join("\n");
+      const checksum = spec.provider === "codex" ? inlineOutcomeChecksum(encoded, spec.tree, report) : null;
+      process.stdout.write([report, checksum].filter(Boolean).join("\n") + "\n");
     }
   } catch (e) {
     process.stderr.write(outcomeErrorMessage(e) + ". Lane outcomes were not recorded.\n");

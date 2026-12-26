@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { pluginInstall, pluginMarketplace } from "../../../shared/plugin-roots.mjs";
 import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, inlineOutcomeLimit, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
-import { cloudHostCommands, HOST_MODULE, hostToolUnavailable, supportsHostBatches, supportsInterruptedOutput, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
+import { cloudHostCommands, cloudHostSteps, HOST_MODULE, hostToolUnavailable, supportsHostBatches, supportsInterruptedOutput, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
 import { cloudRecipe, e2eRecipe, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { e2eIdentityKeys } from "./cloud-e2e-identity.mjs";
 import { hostLaneBatches } from "./cloud-host-lifecycle.mjs";
@@ -146,12 +146,12 @@ function commitUnderTest(request, files = reporterFiles()) {
  * bytes. The inline payload (about 20 KB of base64) was one Sonnet could not copy, so a Desktop run whose five lanes
  * all exited 0 returned no result (session cse_01H58iagT4c64SNRaKLqBbgw).
  */
-function fetchedReporter(spec, commit) {
+function fetchedReporter(spec, commit, ref = commit) {
   const root = toolingRoot + "/lib/vibe/scripts";
   const modules = reporterFiles();
   const sha = createHash("sha256").update(Buffer.concat(modules.map((name) => readFileSync(new URL(name, import.meta.url))))).digest("hex");
   const dir = ".git/vibe-outcomes-" + commit.slice(0, 16);
-  const install = pinnedToolSetup({ dir, commit, sha256: sha, remote: TOOL_REPO, root, files: modules });
+  const install = pinnedToolSetup({ dir, commit, ref, sha256: sha, remote: TOOL_REPO, root, files: modules });
   const packed = Buffer.from(JSON.stringify(spec)).toString("base64url");
   return { install, reporter: "node " + dir + "/cloud-outcome-writer.mjs " + packed + ' "$d"' };
 }
@@ -261,8 +261,7 @@ export function codexScratchCommand(variable, prefix) {
   return `gitdir=$(git rev-parse --absolute-git-dir) && ${variable}=$(mktemp -d "$gitdir/${template}") || { printf 'CLOUD_HOST_SETUP_UNAVAILABLE: cannot create %s/${template}\\n' "$gitdir" >&2; exit 78; }`;
 }
 
-/** Install the same host runner for portable direct lanes that need no specialized capability proof. */
-export function portableHostInstruction(request, lanes, install, legacyPath, { key, laneSeconds, host } = {}) {
+function portableHostPlan(request, lanes, install, legacyPath, { key, laneSeconds, host } = {}) {
   const batches = hostLaneBatches(lanes, laneSeconds);
   const recoverInterrupted = host?.recoverInterrupted ?? !host?.commit;
   const batched = batches.length > 1 || batches[0]?.length > 1 ||
@@ -273,18 +272,58 @@ export function portableHostInstruction(request, lanes, install, legacyPath, { k
   const codex = request.provider === "codex";
   const scratch = codex ? ".git" : "/tmp";
   const dir = scratch + "/vibe-validation-host-" + (key ?? request.commit).slice(0, 16);
-  const target = commit ? dir + "/" + files[0] : null;
-  const prepare = commit
-    ? pinnedToolSetup({ dir, commit, ref: host.ref, sha256: host.sha256, remote: TOOL_REPO, root, files })
-    : null;
   const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup, ciRuntime, capabilityProbe, docker, proofBase }) =>
     ({ name, command, prerequisite, databaseSetup, proofBase, ...(docker === true ? { docker: true } : {}), ...(codex ? { ciRuntime, capabilityProbe } : {}) })),
     install: codex && lanes.every(lane => lane.capabilityProbe) ? null : install, legacyPath,
     ...(codex ? { provider: request.provider, tree: request.tree } : {}),
     ...(batched ? { batches, batchKey: key } : {}) };
-  if (prepare) return cloudHostCommands(target, plan, [prepare], { hostSha: commit, planFile: host.planFile });
-  const packed = packedTools(files, "vibe-validation-host", scratch);
-  return cloudHostCommands(packed.dir + "/" + files[0], plan, [packed.install]);
+  const tooling = commit
+    ? { dir, install: pinnedToolSetup({ dir, commit, ref: host.ref, sha256: host.sha256, remote: TOOL_REPO, root, files }) }
+    : packedTools(files, "vibe-validation-host", scratch);
+  return { target: tooling.dir + "/" + files[0], plan, prepare: [tooling.install], options: { hostSha: commit, planFile: host?.planFile } };
+}
+
+/** Render the shared runner for existing staged validation routes. */
+export function portableHostInstruction(request, lanes, install, legacyPath, options) {
+  const { target, plan, prepare, options: rendering } = portableHostPlan(request, lanes, install, legacyPath, options);
+  return cloudHostCommands(target, plan, prepare, rendering);
+}
+
+export const CODEX_HOST_STARTED = "VIBE_CODEX_HOST_STARTED";
+
+/** Run the staged runner and reporter in one foreground shell. Only the reporter writes the final result. */
+export function codexHostBrief(request, lanes, install, { key, laneSeconds, host }) {
+  const { target, plan, prepare, options } = portableHostPlan(request, lanes, install, undefined, { key, laneSeconds, host });
+  const { setup, lanes: phases } = cloudHostSteps(target, plan, options.planFile);
+  const spec = outcomeSpec(request, lanes, key, false);
+  const commit = reporterCommit(request);
+  const reporter = commit ? fetchedReporter(spec, commit, request.runtimeTool?.ref) : portableReporter(spec);
+  const origin = `https://github.com/${request.repository}.git`;
+  const checkout = request.repository.split("/").at(-1);
+  return [
+    `Run validation in the authorized repository ${request.repository}. Run the following command once, in the foreground.`,
+    "```bash",
+    "set -eu",
+    "export NODE_USE_ENV_PROXY=1",
+    `trap 'status=$?; if [ "$status" -ne 0 ]; then printf "${CODEX_HOST_STARTED} ${key} (exit %s)\\n" "$status" >&2; fi' EXIT`,
+    `if ! git rev-parse --show-toplevel >/dev/null 2>&1; then cd '/workspace/${checkout}'; fi`,
+    codexCheckoutScratchCommand(),
+    'git clone --quiet --no-hardlinks --no-checkout . "$scratch/checkout"',
+    'cd "$scratch/checkout"',
+    `git remote set-url origin '${origin}'`,
+    `git fetch origin refs/heads/${request.branch}`,
+    `git checkout --detach ${request.commit}`,
+    `test "$(git rev-parse HEAD)" = ${request.commit}`,
+    `test "$(git rev-parse HEAD^{tree})" = ${request.tree}`,
+    ...prepare,
+    reporter.install,
+    ...setup,
+    ...phases,
+    `d=$(node -e 'const line=require("node:fs").readFileSync(process.argv[1],"utf8").split("\\n").find(row=>row.startsWith("CLOUD_HOST_LANES "));process.stdout.write(JSON.parse(line.slice("CLOUD_HOST_LANES ".length)).directory)' ${target}.out)`,
+    reporter.reporter,
+    "```",
+    "Wait for the command to exit. Return only the report, including VIBE_OUTCOMES_SHA256, verbatim. On setup failure return the exact error and the host-start line.",
+  ].join("\n");
 }
 
 /** Capability probe and Chromium preflight failures reach the run log as the last line. */

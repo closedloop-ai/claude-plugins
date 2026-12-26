@@ -568,14 +568,28 @@ export function cloudHostInstruction({ tool, affected, recoverInterrupted, ciRun
   return cloudHostCommands(target, plan, prepare, { managedWeb, hostSha: tool.commit, planFile });
 }
 
-/** Run the phases of the same non-root host plan regardless of how the runner was installed. */
-export function cloudHostCommands(target, plan, prepare, { managedWeb = false, hostSha = null, planFile = true } = {}) {
-  const batches = plan.batches?.map((_, index) => `lanes-${index}`);
-  const phases = batches ? [...batches, "report"] : ["lanes"];
+/** Build setup and lane phase commands for either transport. */
+export function cloudHostSteps(target, plan, planFile = true) {
+  const phases = plan.batches ? [...plan.batches.map((_, index) => `lanes-${index}`), "report"] : ["lanes"];
   const input = target + ".input.json";
   const codex = plan.provider === "codex";
   // Older pinned runners also use os.tmpdir(). Point their existing temp contract at writable Git state.
   const invoke = codex ? 'gitdir=$(git rev-parse --absolute-git-dir) && TMPDIR="$gitdir" node' : "node";
+  const setup = [
+    ...(planFile ? [
+      `node -e 'require("node:fs").writeFileSync(process.argv[1],process.argv[2],{flag:"wx",mode:0o600})' ${input} '${JSON.stringify(plan, null, 2).replaceAll("'", "'\"'\"'")}'`,
+      `${invoke} ${target} --plan ${input}`,
+    ] : [`${invoke} ${target} '${JSON.stringify(plan).replaceAll("'", "'\"'\"'")}'`]),
+  ];
+  return { setup, lanes: phases.map(phase => `${invoke} ${target} ${phase}`), invoke };
+}
+
+/** Render the host plan for the prose-based cloud transport. */
+export function cloudHostCommands(target, plan, prepare, { managedWeb = false, hostSha = null, planFile = true } = {}) {
+  const batches = plan.batches;
+  const steps = cloudHostSteps(target, plan, planFile);
+  const { invoke } = steps;
+  const codex = plan.provider === "codex";
   const toolingDirectory = path.posix.dirname(target);
   const setup = command => codex
     // Keep the plan writer's JSON argument on its own command so readers can recover the exact plan.
@@ -589,11 +603,8 @@ export function cloudHostCommands(target, plan, prepare, { managedWeb = false, h
     ...prepare.map(setup),
     // Run as its own call with its output visible. It writes its own output and exit files, since it usually outlasts the
     // Bash tool's 10-minute wait, and a shell redirect that hid a fetched runner's output was refused as undermining oversight.
-    ...(planFile ? [
-      setup(`node -e 'require("node:fs").writeFileSync(process.argv[1],process.argv[2],{flag:"wx",mode:0o600})' ${input} '${JSON.stringify(plan, null, 2).replaceAll("'", "'\"'\"'")}'`),
-      `${invoke} ${target} --plan ${input}`,
-    ] : [`${invoke} ${target} '${JSON.stringify(plan).replaceAll("'", "'\"'\"'")}'`]),
-    ...phases.map(phase => `${invoke} ${target} ${phase}`),
+    ...steps.setup.map((command, index) => planFile && index === 0 ? setup(command) : command),
+    ...steps.lanes,
     `Keep setup warnings in the run log. If the runner output mentions ${HOST_SETUP_WARNING}, read the matching lines alone from its .out files.`,
     ...(batches ? [
       `Run each command above as its own Bash call, in order. If the tooling check fails, stop and preserve its exact stderr and exit code in your final message. Setup writes ${target}.setup.exit, each lanes-N call writes ${target}.lanes-N.exit, and report writes ${target}.exit. If the Bash tool backgrounds a call, wait for its exit file with a foreground \`until\` loop before starting the next call. After each lane batch, use grep to read just the ${HOST_LANE_PROGRESS} lines from its .out file in a separate tool call, so every finished lane has a checkpoint in the run log.`,

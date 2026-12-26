@@ -26,6 +26,7 @@ export function codexCloudCanResume(run, cwd) {
 export function codexCloudEvents(onThread = () => {}) {
   let threadId, started = false, completed = false, failed = false, failure, finalMessage, setupFailure;
   let commandExecutionObserved = false;
+  let agentMessages = 0;
   return {
     read(line) {
       let parsed;
@@ -46,13 +47,13 @@ export function codexCloudEvents(onThread = () => {}) {
         if (threadId && parsed.type === "item.completed" && parsed.item.exit_code !== 0) {
           setupFailure ??= cloudHostSetupFailure(parsed.item.aggregated_output) ?? undefined;
         }
-      } else if (threadId && parsed.type === "item.completed" && parsed.item?.type === "agent_message" &&
-        (parsed.item.phase === undefined || parsed.item.phase === "final_answer")) {
-        finalMessage = parsed.item.text;
+      } else if (threadId && parsed.type === "item.completed" && parsed.item?.type === "agent_message") {
+        agentMessages++;
+        if (parsed.item.phase === undefined || parsed.item.phase === "final_answer") finalMessage = parsed.item.text;
       }
     },
     result(status) { return { taskId: started ? threadId : undefined, completed: status === 0 && completed && !failure,
-      settled: completed || failed, failure, finalMessage, commandExecutionObserved, ...(setupFailure ? { setupFailure } : {}) }; },
+      settled: completed || failed, failure, finalMessage, commandExecutionObserved, agentMessages, ...(setupFailure ? { setupFailure } : {}) }; },
   };
 }
 
