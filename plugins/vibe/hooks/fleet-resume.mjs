@@ -65,7 +65,7 @@ export function fleetResume(event, env = process.env) {
     context: [
       reinvokeLine(event.cwd),
       ...ruledSkillLines(home, programDir),
-      `Combine the skill reload and all READ files in one request where possible. Run \`node "${vibeScriptPath(FLEET_HOME_SCRIPT)}" resume\` to bind the program. Read long append-only files from the end. The reading list:`,
+      `The compaction summary may be incomplete or wrong. Combine the skill reload and all READ files in one request where possible. Run \`node "${vibeScriptPath(FLEET_HOME_SCRIPT)}" resume\` to bind the program. Read long append-only files from the end. The reading list:`,
       ...lines,
       ...(entry ? ["", "The newest resume-log entry:", entry] : []),
     ].join("\n"),

@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.255
 
-Across plugin instructions, this release is about 121 words shorter than v1.1.254. The count excludes the generated edition.
+Across plugin instructions, this release is about 8 words shorter than v1.1.254. The count excludes the generated edition.
 
 #### Changed
 
