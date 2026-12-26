@@ -148,22 +148,35 @@ export function usageProblems(rows) {
   });
 }
 
-/**
- * Advice for sending a writer to `runtime` on `machine`. A fresh good reading is OK. Otherwise the lines warn and
- * recommend the first fresh good reading in this order: the same runtime on another machine, the other runtime on
- * the same machine, then the other runtime elsewhere, a HIGH or LIMIT band last; with none, a re-read.
- */
+/** A fresh, successful reading with either a high band or a reached limit. */
+export function usageIsHigh(row) {
+  return row?.status === "ok" && !row.stale && /(?:^|[ =])(?:HIGH\(\d+%\)|LIMIT(?:-[A-Z-]+)?)(?= |$)/.test(row.line);
+}
+
+/** Advise a writer move without preventing it, using fresh readings for both runtimes. */
 export function routeAdvice(rows, { runtime, machine }) {
   const usable = (row) => row.status === "ok" && !row.stale;
   const target = rows.find((row) => row.runtime === runtime && row.machine === machine);
+  const other = rows.filter((row) => row.runtime !== runtime && usable(row));
+  if (usageIsHigh(target)) {
+    const evidence = (row) => `${row.line.replace(/ read=\S+ source=\S+/, "")} read=${row.readAt} source=${row.source}`;
+    if (!other.length) {
+      return [`usage-route WARN ${evidence(target)}; no fresh reading for the other runtime; warn and proceed`];
+    }
+    const best = other.find((row) => !usageIsHigh(row) && row.machine === machine) ?? other.find((row) => !usageIsHigh(row));
+    if (!best) {
+      return [`usage-route WARN both runtimes are high; keep writers in place: ${[target, ...other].map(evidence).join("; ")}`];
+    }
+    return [`usage-route WARN ${evidence(target)}; recommend ${best.runtime} on ${best.machine}: ${evidence(best)}`];
+  }
   if (target && usable(target)) return [`usage-route ${runtime} ${machine} OK read=${target.readAt} source=${target.source}`];
   const found = target ? `${[target.status === "readfail" ? "READFAIL" : null, target.stale ? "STALE" : null].filter(Boolean).join(",")} read=${target.readAt} source=${target.source} last-good=${target.lastGoodAt ?? "none"}` : "UNREAD no reading recorded";
-  const rank = (row) => (row.runtime === runtime ? 0 : row.machine === machine ? 1 : 2) + (/\b(?:HIGH|LIMIT)/.test(row.line) ? 3 : 0);
-  const [best] = rows.filter((row) => usable(row) && row !== target)
+  const rank = (row) => (row.runtime === runtime ? 0 : row.machine === machine ? 1 : 2);
+  const [best] = rows.filter((row) => usable(row) && row !== target && !usageIsHigh(row))
     .sort((a, b) => rank(a) - rank(b) || Date.parse(b.readAt) - Date.parse(a.readAt));
   const advice = best
     ? `usage-route recommend ${best.runtime} on ${best.machine}: ${best.line.replace(/ read=\S+ source=\S+/, "")} read=${best.readAt} source=${best.source}`
-    : "usage-route recommend re-reading usage with snapshot.sh <orchDir>; no machine has a fresh good reading";
+    : `usage-route recommend re-reading usage with snapshot.sh <orchDir>; no machine has a fresh good reading${rows.some(usageIsHigh) ? " below HIGH" : ""}`;
   return [`usage-route WARN ${runtime} ${machine} ${found}; the move goes ahead`, advice];
 }
 

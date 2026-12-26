@@ -13,6 +13,8 @@ import { CLEANUP_EVENT, runCleanupPass } from './cleanup-pass.mjs';
 import { acquireLoopLock, foldProblem, runWorkerCheck, unitFoldProblem, workerCheckFindings, workerCheckLoop } from './worker-check.mjs';
 import { admitMeasurement, recordMeasurementStart, setMeasurementBudget } from '../../../lib/fleet-orchestrator/scripts/run-ledger.mjs';
 
+import { recordUsageReading } from '../../codex-fleet-monitor/scripts/usage-state.mjs';
+
 const SCRIPT = fileURLToPath(new URL('./worker-check.mjs', import.meta.url));
 const NOW = Date.parse('2026-11-30T12:00:00Z');
 const ago = (minutes) => new Date(NOW - minutes * 60_000).toISOString();
@@ -87,8 +89,8 @@ test('worker check replays the assigned weekend backlog and reports a failed ref
   assert.ok(existsSync(path.join(home, 'locks')));
 });
 
-for (const exclusion of ['a staffed ticket', 'a cited hold', 'an open BLOCKS link']) {
-  test(`idle backlog stays quiet for ${exclusion}`, t => {
+for (const exclusion of ['a staffed ticket', 'a cited hold', 'an open BLOCKS link', 'high usage guidance']) {
+  test(`idle backlog handles ${exclusion}`, t => {
     const { dir, env } = program(t, { config: 'HEAVY_SLOTS=2\n' });
     const scope = { namespace: 'orchard', operatorId: 'lark', repositories: ['flock/nest'], tickets: [], roots: ['ROOT-1'] };
     const board = { scope };
@@ -107,6 +109,14 @@ for (const exclusion of ['a staffed ticket', 'a cited hold', 'an open BLOCKS lin
       return cli(env, 'run', dir, '--tracker-fixture', file, '--now', new Date(NOW).toISOString());
     };
     assert.match(run().stdout, /^IDLE-BACKLOG flock\/nest:TASK-1$/m);
+    if (exclusion === 'high usage guidance') {
+      const reading = { machine: 'local', runtime: 'claude', status: 'ok', source: 'fixture', readAt: ago(1) };
+      recordUsageReading(dir, { ...reading, line: 'claude-usage local session=unknown week=HIGH(90%) resets=Monday' });
+      assert.match(run().stdout, /^IDLE-BACKLOG flock\/nest:TASK-1 .*Claude HIGH.*resets=Monday.*Monitoring/m);
+      recordUsageReading(dir, { ...reading, readAt: ago(0), line: 'claude-usage local session=unknown week=under80%' });
+      assert.match(run().stdout, /^IDLE-BACKLOG flock\/nest:TASK-1$/m);
+      return;
+    }
     if (exclusion === 'a staffed ticket') {
       const cwd = path.join(dir, 'checkout');
       board.writers = { finch: { repo: 'flock/nest', tickets: ['TASK-1'], worktree: cwd, runtime: 'claude', where: 'local' } };
