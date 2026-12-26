@@ -223,7 +223,7 @@ describe("ISS-15803 cloud main-sync import", () => {
     expect(JSON.parse(run.stdout)).toMatchObject({ passed: true, runs: 1, lanes: [{ name: "main-sync", exitCode: 0, passed: true }] });
   });
 
-  it("ISS-16226 AC-127: a report that holds fewer checks than the recipe is refused", () => {
+  it("ISS-16226 AC-127: a report with a check that did not finish is refused", () => {
     const [command] = report.validation.commands;
     const expected = { witness, commands: [command!, { argv: ["pnpm", "second-check"] }], e2eLimitations: report.validation.e2eLimitations };
     expect(() => verifyRemoteReport(report, expected)).toThrow(/ran another matrix/);
@@ -240,7 +240,7 @@ describe("ISS-15803 cloud main-sync import", () => {
     ["a report for another tree", { body: (report) => JSON.stringify({ ...report, validation: { ...report.validation, treeSha: "b".repeat(40) } }) }, /names another tree/],
     ["a report for other inputs", { body: (report) => JSON.stringify({ ...report, validation: { ...report.validation, inputSha256: "0".repeat(64) } }) }, /other committed inputs/],
     ["a report for another witness", { body: (report) => JSON.stringify({ ...report, witness: { ...witness, transactionId: "22222222-2222-4222-8222-222222222222" } }) }, /another validation witness/],
-    ["a report with a check that did not finish", { body: withCommands((commands) => commands.slice(0, -1)) }, /is damaged: validation\.commands/],
+    ["a report with no finished check", { body: withCommands((commands) => commands.slice(0, -1)) }, /is damaged: validation\.commands/],
     ["a result for another commit", { summary: { commit: "b".repeat(40) } }, /ran commit b{40}, not the requested/],
     ["a report file from another commit", { artifact: { commit: "b".repeat(40) } }, /not the requested commit's direct child/],
     ["a report file with another hash", { artifact: { sha256: "c".repeat(64) } }, /artifact SHA-256 differs/],
