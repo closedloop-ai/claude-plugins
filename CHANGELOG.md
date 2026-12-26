@@ -21,6 +21,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - A database lane without a selected test result reports it as unrun and retains the output.
 - Mutation proof reports retain numeric counts while filtering known secrets.
 - Later cloud phases reuse the setup checkout and retain the root failure if the runner never starts. Cloud launches carry their fleet program into the launch and run records.
+- The cloud launch recovery test no longer depends on machine speed.
 
 ### vibe v1.1.254
 
