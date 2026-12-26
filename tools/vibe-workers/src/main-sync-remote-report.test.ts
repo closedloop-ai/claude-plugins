@@ -34,9 +34,9 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { NO_EXECUTOR } from "./plugins/vibe/lib/vibe/scripts/cloud-routines.mjs";
 import { validateCommit } from "./plugins/vibe/lib/vibe/scripts/cloud-worker.mjs";
-const { file, home, published, records, summary, saved } = JSON.parse(readFileSync(0, "utf8"));
+const { file, home, published, records, summary, saved, commands } = JSON.parse(readFileSync(0, "utf8"));
 const line = (kind, marker, value) => "[2026-11-19T21:30:00Z] " + kind + ": " + marker + " " + JSON.stringify(value);
-const log = [...["tool_result", "assistant"].flatMap(kind => records.map(record => line(kind, "VIBE_VALIDATION_LANE", record))),
+const log = [...commands.map(command => "[2026-11-19T21:29:00Z] tool_use Bash: " + JSON.stringify({ command })), ...["tool_result", "assistant"].flatMap(kind => records.map(record => line(kind, "VIBE_VALIDATION_LANE", record))),
   summary ? line("assistant", "VIBE_VALIDATION_RESULT", summary) : "[2026-11-19T21:30:00Z] assistant: The report is pushed."].join("\n");
 const request = JSON.parse(readFileSync(file, "utf8"));
 const publish = () => execFileSync("git", ["push", "--quiet", "origin", published + ":refs/heads/" + request.resultArtifact.branch], { cwd: request.worktree });
@@ -144,7 +144,7 @@ describe("ISS-15803 cloud main-sync import", () => {
     } finally { turn.finish(); }
   });
 
-  type Change = { records?: object[]; summary?: object; artifact?: object; body?: (report: Report) => string | null; line?: boolean; pushed?: boolean; saved?: object };
+  type Change = { records?: object[]; summary?: object; artifact?: object; body?: (report: Report) => string | null; line?: boolean; pushed?: boolean; saved?: object; trailer?: string; commands?: string[] };
   /**
    * The real cloud reader on this witness's request. As in a run that finished with every check passing, the log holds a
    * complete result line and no lane line; `change` alters the log or the published file (null publishes none).
@@ -159,12 +159,12 @@ describe("ISS-15803 cloud main-sync import", () => {
     const added = body === null ? "" : `\n100644 blob ${git(["hash-object", "-w", "--stdin"], body)}\tvibe-main-sync-report.json`;
     const tree = git(["mktree"], `${value.git(["ls-tree", "HEAD"])}${added}\n`);
     const published = git(["commit-tree", tree, "-p", witness.headSha, "-m",
-      `chore(vibe): record cloud eval result\n\nVibe-Publication: ${createHash("sha256").update(readFileSync(file, "utf8")).digest("hex")}`], "");
+      `chore(vibe): record cloud eval result\n\nVibe-Publication: ${createHash("sha256").update(readFileSync(file, "utf8")).digest("hex")}${change.trailer ?? ""}`], "");
     const summary = { commit: witness.headSha, provenance: { host: "vm", remote: "true", origin: "https://github.com/closedloop-ai/symphony-alpha",
       commit: witness.headSha, gitTree: witness.treeSha }, laneCount: 1, status: [], ...change.summary,
       artifact: { path: "vibe-main-sync-report.json", branch, commit: published, sha256: createHash("sha256").update(body ?? "").digest("hex"), ...change.artifact } };
     return spawnSync(process.execPath, ["--input-type=module", "-e", CLOUD_READER], { encoding: "utf8", timeout: 20_000,
-      cwd: join(bundleDirectory, "../../../../../../"), input: JSON.stringify({ file, home: fleetHome(""), published: change.pushed === false ? null : published, records: change.records ?? [], saved: change.saved, ...(change.line === false ? {} : { summary }) }) });
+      cwd: join(bundleDirectory, "../../../../../../"), input: JSON.stringify({ file, home: fleetHome(""), published: change.pushed === false ? null : published, records: change.records ?? [], commands: change.commands ?? [], saved: change.saved, ...(change.line === false ? {} : { summary }) }) });
   }
   const withCommands = (change: (commands: Report["validation"]["commands"]) => object[]) => (report: Report) =>
     JSON.stringify({ ...report, validation: { ...report.validation, commands: change(report.validation.commands) } });
@@ -182,6 +182,20 @@ describe("ISS-15803 cloud main-sync import", () => {
       artifact: { path: "vibe-main-sync-report.json", branch: "proof/no-lane-message", result: report } });
     expect(result.verification).toBeUndefined();
     expect(run.stderr).not.toContain("CLOUD_VALIDATION_UNVERIFIED");
+  });
+
+  it.each([true, false])("ISS-16226 AC-130: a report committed without hooks or with an AI co-author line is accepted with one warning for each (result line=%s)", (line) => {
+    const run = readCloudRun(`proof/unhooked-${line}`, { line, trailer: "\nCo-Authored-By: Claude <noreply@anthropic.com>",
+      commands: ["git commit --no-verify -m 'chore(vibe): record cloud eval result'"] });
+    expect(run.status, run.stderr).toBe(0);
+    expect(JSON.parse(run.stdout).passed).toBe(true);
+    const warnings = run.stderr.split("\n").filter((text) => text.startsWith("Warning [CLOUD_RESULT_COMMIT]"));
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toMatch(/skipped the repository's hooks: git commit --no-verify/);
+    expect(warnings[1]).toMatch(/result commit [0-9a-f]{12} credits an AI tool: Co-Authored-By: /);
+  });
+  it("ISS-16226 AC-130: a report committed with the brief's commands gets no warning", () => {
+    expect(readCloudRun("proof/hooked", { commands: ["git add -- vibe-main-sync-report.json && git commit -m result"] }).stderr).not.toContain("CLOUD_RESULT_COMMIT");
   });
 
   const lane = (exitCode: number) => ({ commit: "b".repeat(40), index: 0, part: 0, parts: 1,

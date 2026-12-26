@@ -4,6 +4,22 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.254
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.254 has the same number of instruction words as v1.1.253. The count excludes the generated edition.
+
+#### Changed
+
+- The fleet launcher's default compaction window is 400,000 tokens instead of 300,000. An existing `context-guard.json` keeps its own value.
+- The setup check says that Codex uses its own default (at most 90% of the model's window) when no compaction limit is set in its configuration. Before, it printed "unknown". A configuration file that cannot be read, or a limit that is not a usable number, still prints "unknown".
+- When a pull request check finds new or changed tests without a current red proof, its warning names every one of them. Before, it named the first five.
+
+#### Fixed
+
+- The cloud run that pushes a main sync report or a Claude eval result commits it with the repository's hooks on and with a fixed message. The brief now gives the two complete commands, and the hash is of the file as committed, so a formatter in a commit hook can change the file without making the result wrong. Before, the session had to keep the hashed bytes unchanged, and one run used `--no-verify` for that and added an AI co-author line.
+- The cloud coding brief asks for the same: the commit hooks run, the changes they make are committed, and no message credits an AI tool or links to a session.
+- When vibe reads a pushed result back and a commit was made with skipped hooks or credits an AI tool, it gives a warning that names the command or the line. The result is kept. Before, a main sync report with such a co-author line could be refused as not matching its request.
+
 ### vibe v1.1.253
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.253 has 14 fewer instruction words than v1.1.252. The count excludes the generated edition.

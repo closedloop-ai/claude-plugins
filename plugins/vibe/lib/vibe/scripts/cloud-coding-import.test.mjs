@@ -4,12 +4,13 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { cloudPrProblem, dispatchBrief, generateBrief, importResult, importWitnessPath, requireVibeSession, runCloudDispatch } from "./cloud-worker.mjs";
+import { cloudPrProblem, dispatchBrief, generateBrief, importFromGit, importResult, importWitnessPath, receiptPath, requireVibeSession, runCloudDispatch } from "./cloud-worker.mjs";
 import { overlappingFiles } from "./cloud-branch.mjs";
 import { BOARD, dispatch, FOOTER, job, log, OPERATOR, program, push, repository, REVIEWED, SESSIONS, step } from "./cloud-coding-test-fixture.mjs";
 import { importedMessage, withoutIdentity } from "./cloud-identity.mjs";
 import { defaultBranchName } from "./fetched-default.mjs";
 import { git, readSessionRecord } from "./session-record.mjs";
+import { capturePolicyStderr } from "../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs";
 
 test("AC-105 cloud jobs share a ticket when their files differ; an overlap names the files and the other job", t => {
   const repo = repository(t);
@@ -166,6 +167,33 @@ test("AC-108 nothing sent names the operator, and imported commits carry the con
   importResult(request, receipt, { keep: true });
   assert.equal(repo.at(made.worktree, "log", "-1", "--format=%an <%ae>|%cn <%ce>|%B"), "Release Bot <release@example.test>|Release Bot <release@example.test>|Parse two");
   assert.equal(cloudPrProblem(made.worktree, REVIEWED), null);
+});
+
+test("AC-130 an imported commit that credits an AI tool or skipped the hooks is imported with a warning for each", async t => {
+  const repo = repository(t);
+  const printed = capturePolicyStderr(t);
+  const warned = async (slug, message, extra = {}, byGit = false) => {
+    const before = printed().length;
+    const made = job(repo, slug);
+    const { receipt, sent, request } = await dispatch(made, [step("parser.txt", "two", message)]);
+    assert.match(sent[0], /Let the repository's commit hooks run on every commit/);
+    assert.match(sent[0], /no line that credits an AI tool/);
+    const saved = { ...receipt, ...extra };
+    writeFileSync(receiptPath(made.worktree, request.ticket), JSON.stringify(saved));
+    if (byGit) {
+      repo.at(made.worktree, "fetch", "--quiet", "origin", receipt.resultBranch);
+      repo.at(made.worktree, "merge", "--quiet", "--ff-only", "FETCH_HEAD");
+      importFromGit(request, saved, { commit: repo.at(made.worktree, "rev-parse", "HEAD"), confirm: true });
+      assert.ok(existsSync(importWitnessPath(made.worktree)));
+    } else assert.equal(importResult(request, saved, { keep: true }).commits.length, 1);
+    return printed().slice(before).split("\n").filter(line => line.startsWith("Warning [CLOUD_RESULT_COMMIT]"));
+  };
+  const both = await warned("credited", `Parse two${FOOTER}`, { skippedHooks: "git commit --no-verify -m two" });
+  assert.equal(both.length, 2);
+  assert.match(both[0], /skipped the repository's hooks: git commit --no-verify -m two/);
+  assert.match(both[1], /credits an AI tool: .*Co-Authored-By: /);
+  assert.equal((await warned("by-git", `Parse two${FOOTER}`, { skippedHooks: "git commit --no-verify -m two" }, true)).length, 2);
+  assert.deepEqual(await warned("clean", "Parse two"), []);
 });
 
 test("AC-108 kept messages lose tool attribution and keep what the change is about", () => {

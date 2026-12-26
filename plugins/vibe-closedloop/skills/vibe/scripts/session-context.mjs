@@ -11,7 +11,8 @@
 // The 400k line shows only when every source was read and none sets a window. The max context is known only from a
 // model name carrying its size ("[1m]").
 // Codex: `model_context_window` and `model_auto_compact_token_limit` in CODEX_HOME's config.toml (default ~/.codex),
-// from the active `profile` table first, then the top level.
+// from the active `profile` table first, then the top level. With no limit set there, Codex compacts at its own default,
+// 90% of the model's window or its lower built-in limit, so the setup check says that instead of unknown.
 
 import { readFileSync } from "node:fs";
 import os from "node:os";
@@ -27,6 +28,7 @@ const MODEL_SIZE = /\[(\d+)([km])\]\s*$/i;
 const TOML_LINE = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.+?)\s*$/;
 const TOML_TABLE = /^\s*\[([^\]]+)\]\s*$/;
 const unknown = Object.freeze({ tokens: null, source: null, entries: [], unreadable: [] });
+const codexDefault = Object.freeze({ ...unknown, unset: "Codex's own default (at most 90% of the model's window)" });
 
 /**
  * `{ runtime, maxContext, autoCompact }` for `runtime` ("claude" or "codex"); null for any other runtime. Each size is
@@ -109,16 +111,18 @@ function codexContext(env, home) {
   try {
     tables = tomlTables(readFileSync(file, "utf8"));
   } catch (error) {
-    const unread = error?.code === "ENOENT" ? unknown : { ...unknown, unreadable: ["config.toml"] };
+    if (error?.code === "ENOENT") return { runtime: "codex", maxContext: unknown, autoCompact: codexDefault };
+    const unread = { ...unknown, unreadable: ["config.toml"] };
     return { runtime: "codex", maxContext: unread, autoCompact: unread };
   }
   const top = tables.get("") ?? {};
   const profile = typeof top.profile === "string" ? tables.get(`profiles.${top.profile}`) ?? {} : {};
-  const read = (key) => {
+  const read = (key, unset = unknown) => {
     const value = profile[key] ?? top[key];
+    if (value === undefined) return unset;
     return Number.isSafeInteger(value) && value > 0 ? sizeOf([{ value, source: key }]) : unknown;
   };
-  return { runtime: "codex", maxContext: read("model_context_window"), autoCompact: read("model_auto_compact_token_limit") };
+  return { runtime: "codex", maxContext: read("model_context_window"), autoCompact: read("model_auto_compact_token_limit", codexDefault) };
 }
 
 /** The integer and quoted-string keys of each table in a TOML document; other values are skipped. */
@@ -170,9 +174,9 @@ function readJson(file) {
 const nonEmpty = (value) => (typeof value === "string" && value.trim() !== "" ? value.trim() : null);
 const tokensText = (value) => (Number.isFinite(value) ? `${Math.round(value / 1000)}k` : JSON.stringify(value));
 
-/** One size as the setup check prints it: every value with its source, or unknown (naming any source it could not read). */
-function sized({ entries, unreadable }) {
+/** One size as the setup check prints it: every value with its source, the harness's own default when none is set, or unknown (naming any source it could not read). */
+function sized({ entries, unreadable, unset }) {
   if (unreadable.length) return `unknown (${unreadable.join(", ")} could not be read)`;
-  if (entries.length === 0) return "unknown";
+  if (entries.length === 0) return unset ?? "unknown";
   return entries.map((entry) => `${tokensText(entry.value)} (${entry.source})`).join(" or ");
 }

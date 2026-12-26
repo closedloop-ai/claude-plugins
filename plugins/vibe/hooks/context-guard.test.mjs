@@ -55,7 +55,7 @@ test("launched without the window variable, the operator is told once how to rel
   const { env, event, request, fleetHome } = fixture(t);
   request(50_000);
   const first = contextGuard(event, env);
-  assert.equal(first.systemMessage, `This fleet-orchestrator chat has no usable ${WINDOW_VARIABLE}, so it compacts where Claude Code's own settings put it. To compact at 300k (set in ${path.join(fleetHome, "context-guard.json")}), relaunch it with fleet-claude, which sets ${WINDOW_VARIABLE}=300000 from that file: fleet-claude --resume s-1 (install fleet-claude once with: node ${FLEET_HOME_CLI} launcher --install)`);
+  assert.equal(first.systemMessage, `This fleet-orchestrator chat has no usable ${WINDOW_VARIABLE}, so it compacts where Claude Code's own settings put it. To compact at 400k (set in ${path.join(fleetHome, "context-guard.json")}), relaunch it with fleet-claude, which sets ${WINDOW_VARIABLE}=400000 from that file: fleet-claude --resume s-1 (install fleet-claude once with: node ${FLEET_HOME_CLI} launcher --install)`);
   assert.equal(first.context, undefined, "below the flush point there is nothing to flush");
   request(60_000);
   assert.equal(contextGuard(event, env), null, "the notice is not repeated");
@@ -90,7 +90,7 @@ test("at flushAtPercent of the window the model is told once per compaction cycl
 });
 
 test("with no window variable the flush names no compaction point and repeats at each step of growth", (t) => {
-  const { env, event, request } = fixture(t);
+  const { env, event, request } = fixture(t, { config: { compactWindowTokens: 300_000 } });
   request(50_000);
   assert.ok(contextGuard(event, env).systemMessage, "the one window notice");
   request(256_000);
@@ -223,7 +223,7 @@ test("both hook scripts exit 0 with no output on malformed input or config, and 
   const result = runScript(POST_TOOL_USE, JSON.stringify(event), env);
   assert.equal(result.status, 0, result.stderr);
   const output = JSON.parse(result.stdout);
-  assert.match(output.systemMessage, /relaunch it with fleet-claude, which sets CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 from that file: fleet-claude --resume s-1 /);
+  assert.match(output.systemMessage, /relaunch it with fleet-claude, which sets CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000 from that file: fleet-claude --resume s-1 /);
   assert.equal(output.hookSpecificOutput.hookEventName, "PostToolUse");
   assert.match(output.hookSpecificOutput.additionalContext, /CONTEXT GUARD \(flush\)/);
 });

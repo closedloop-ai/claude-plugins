@@ -480,7 +480,7 @@ function resumeProgram(home, slug, chat, env, takeover, onTakeover) {
 
 /** The compaction limits file, read by vibe's PostToolUse and PreCompact hooks on every call. */
 const CONTEXT_GUARD_FILE = "context-guard.json";
-const CONTEXT_GUARD_DEFAULTS = Object.freeze({ enabled: true, compactWindowTokens: 300_000, flushAtPercent: 85 });
+const CONTEXT_GUARD_DEFAULTS = Object.freeze({ enabled: true, compactWindowTokens: 400_000, flushAtPercent: 85 });
 
 /** The limits: the defaults overlaid by `<home>/context-guard.json`; throws on a malformed file. */
 export function contextGuardConfig(home) {

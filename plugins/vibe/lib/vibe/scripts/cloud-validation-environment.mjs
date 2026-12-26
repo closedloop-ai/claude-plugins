@@ -19,6 +19,7 @@ import { isManagedWebLane } from "./cloud-validation-container.mjs";
 import { isClaudeEvalCommand } from "./cloud-session-eval.mjs";
 import { HOST_LANE_PROGRESS, hostLaneBatches } from "./cloud-host-lifecycle.mjs";
 import { policyAdvisory } from "./policy-advisory.mjs";
+import { reportResultCommits } from "./cloud-result-commit.mjs";
 import { CLOUD_PERMISSION_DENIED, HOST_BATCH_UNAVAILABLE } from "./cloud-validation-log.mjs";
 import { cloudToolModules, pinnedToolSetup } from "./cloud-tool-modules.mjs";
 
@@ -777,6 +778,7 @@ export async function executeCloudValidation({ file, digest, originalRequestDige
       }
       throw error;
     }
+    if (artifact?.commit) reportResultCommits(request.worktree, [artifact.commit], finished.skippedHooks);
     // Routing advice accompanies the actual lane result and does not change where it ran.
     const lanesWhere = Array.isArray(result.lanes) ? { lanes: result.lanes.map(lane => ({
       ...annotate(finished.outcomeTransport === MACHINE_OUTCOMES ? withFailureDiagnosticStatus(lane, finished.sessionId) : lane), ranOn: "claude-cloud",

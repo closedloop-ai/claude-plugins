@@ -28,6 +28,7 @@ import { COMMAND_MS, MAX_WALL_MS, dispatchResultBranch, evidencePath, git, gitDi
   runCommand, saveReceipt, sha256, verifyRepository } from "./cloud-worker.mjs";
 import { isSafeResultBranch } from "./cloud-branch.mjs";
 import { keepCommits } from "./cloud-commits.mjs";
+import { reportResultCommits } from "./cloud-result-commit.mjs";
 import { verifyAuthor } from "./cloud-identity.mjs";
 import { isAncestor } from "./git-inventory.mjs";
 
@@ -51,6 +52,7 @@ export function importResult(request, receipt, { run = runCommand, gitRead = git
   }
   const branch = verifiedCloudBranch(request, receipt, { run, gitRead });
   const result = { commit: branch.tip, diffSha256: sha256(branch.patch) };
+  reportResultCommits(request.worktree, branch.commits, receipt.skippedHooks);
   if (keep) {
     const merge = gitRead(request.worktree, ["rev-list", "--merges", "--max-count=1", `${branch.base}..${branch.tip}`]);
     if (merge) throw new Error(`cloud commit ${merge} is a merge, which cannot be kept as one commit; import without --keep-commits`);
@@ -201,6 +203,7 @@ export function importFromGit(request, receipt, { commit, confirm = false, run =
   if (sha256(local.stdout) !== sha256(branch.patch)) throw new Error(`the worktree's diff from ${base} is not ${commit}'s diff; bring in exactly that commit (staged or committed) and nothing else`);
   const result = { commit, diffSha256: sha256(branch.patch) };
   if (!confirm) return unconfirmed("import-from-git", { witness: importWitnessPath(request.worktree), base, result });
+  reportResultCommits(request.worktree, branch.commits, receipt.skippedHooks);
   writeImportWitness(request, receipt, result, { importedBy: "git" });
   return importedResult(request, gitRead);
 }

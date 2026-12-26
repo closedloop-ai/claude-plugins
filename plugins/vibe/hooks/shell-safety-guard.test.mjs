@@ -48,7 +48,7 @@ test("force push is refused for every remote, including a remote laptop and proo
 test("the PreToolUse hook denies unsafe Bash and is registered", (t) => {
   const chat = activatedChat(t);
   const run = (command) => spawnSync(process.execPath, [GUARD], {
-    input: JSON.stringify(chat.payload({ tool_name: "Bash", tool_input: { command } })), encoding: "utf8", env: chat.env,
+    input: JSON.stringify(chat.payload({ tool_name: "Bash", tool_input: { command } })), encoding: "utf8", cwd: chat.home, env: chat.env,
   });
   for (const command of ["GH_TOKEN=$token DOCKER_CONFIG=/tmp/x docker pull ghcr.io/acme/app:sha", "git push -f primary HEAD:proof/a-1"]) {
     const result = run(command);
