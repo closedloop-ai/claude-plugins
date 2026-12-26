@@ -1572,3 +1572,21 @@ test("ISS-16226 AC-131 a database setup exit is not evidence that its selected t
     }
   }
 });
+
+test("ISS-16226 AC-134 later phases use the setup checkout from any directory", async t => {
+  const { cloudHostCheckout } = await import("./cloud-validation-host.mjs");
+  const { cloudFailureDetail } = await import("./cloud-validation-log.mjs");
+  const f = makeHome("vibe-host-checkout-");
+  t.after(f.cleanup);
+  const checkout = path.join(f.root, "source");
+  makeCheckout({ ...f, checkout, remoteUrl: "https://github.com/example/widgets", files: { "source.txt": "fixture" } });
+  const plan = { commit: git(checkout, ["rev-parse", "HEAD"], f.home) };
+  const runner = path.join(checkout, "tools", "runner.mjs");
+  mkdirSync(path.dirname(runner));
+  assert.equal(cloudHostCheckout(runner, plan, "setup", f.root), realpathSync(checkout));
+  assert.equal(cloudHostCheckout(runner, plan, "lanes", f.root), realpathSync(checkout));
+  git(checkout, ["commit", "--allow-empty", "-m", "different commit"], f.home);
+  assert.throws(() => cloudHostCheckout(runner, plan, "lanes", f.root), /differs from the exact validation commit/);
+  const cause = "CLOUD_HOST_UNAVAILABLE: cloud host plan checkout differs from the exact validation commit";
+  assert.equal(cloudFailureDetail(`tool_result: ${cause}\ntool_result: CLOUD_HOST_UNAVAILABLE: the managed lanes runner never started`), cause);
+});
