@@ -279,12 +279,26 @@ test('ISS-16226 AC-137 ignores routine churn and alerts on a second disk miss', 
     env: { ...process.env, WATCH_SNAPSHOT: fixture, HEARTBEAT_SECONDS: '1' } });
   assert.equal(failed.status, 0, failed.stderr);
   assert.match(failed.stdout, /^> event worktree-cleanup\.md local: CLEANUP-FAILED unreachable$/m);
+  const high = 'codex-usage local HIGH(90%) ok resets=1';
+  const worker = 'session local writer RUN';
+  rmSync(report);
+  writeFileSync(join(dir, 'last-snapshot.txt'), `${high}\n${worker}\n`);
+  writeFileSync(fixture, `
+    n=$(cat "$1/ticks" 2>/dev/null || echo 0)
+    echo $(( n + 1 )) > "$1/ticks"
+    if (( n == 0 )); then echo 'codex-usage local ?% unknown resets=0'; else echo '${high}'; fi
+    echo '${worker}'
+  `);
+  writeFileSync(join(dir, 'ticks'), '0\n');
+  const stable = spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8', timeout: 10_000,
+    env: { ...process.env, WATCH_SNAPSHOT: fixture, HEARTBEAT_SECONDS: '2' } });
+  assert.match(stable.stdout, /^HEARTBEAT/m);
+  assert.doesNotMatch(stable.stdout, /^EVENT$/m);
   writeFileSync(fixture, `cat "$1/current.txt"\n`);
   const writer = 'session local writer RUN';
   const checkpoint = 'board UNREADY-COMMIT writer 123456';
   writeFileSync(join(dir, 'last-snapshot.txt'), `${writer}\n`);
   writeFileSync(join(dir, 'current.txt'), `${writer}\n${checkpoint}\n`);
-  rmSync(report);
   const active = () => spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8', timeout: 10_000,
     env: { ...process.env, WATCH_SNAPSHOT: fixture, HEARTBEAT_SECONDS: '1' } });
   assert.match(active().stdout, /^HEARTBEAT/m);

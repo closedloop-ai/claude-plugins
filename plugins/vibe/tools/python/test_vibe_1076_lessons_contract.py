@@ -35,7 +35,7 @@ def _text(path: Path) -> str:
 def test_questions_carry_a_default_and_the_fleet_keeps_a_heartbeat() -> None:
     assert "--default" in _text(VIBE / "SKILL.md") and "--deadline-minutes" in _text(VIBE / "SKILL.md")
     fleet = _text(FLEET / "SKILL.md")
-    for wired in ("`HEARTBEAT`", "`WATCHER-MISSING`", "recurring schedule", "resumes an idle Codex writer on its default"):
+    for wired in ("`HEARTBEAT`", "`WATCHER-MISSING`", "only away timer", "resumes an idle Codex writer on its default"):
         assert wired in fleet, wired
     assert "If no answer by" in _text(FLEET / "references" / "templates.md")
     monitor = _text(MONITOR / "SKILL.md")

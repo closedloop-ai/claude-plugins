@@ -105,6 +105,8 @@ export function watchUsageEvents(workDir, before, current, { reset = false } = {
         if (prior.lastGoodBand && (sessionBand(band.session) !== sessionBand(prior.lastGoodBand.session)
           || band.week !== prior.lastGoodBand.week)) {
           events.push(`< ${bandLine(machine, prior.lastGoodBand)}`, `> ${bandLine(machine, band)}`);
+        } else if (!prior.lastGoodBand && [band.session, band.week].some(value => value.startsWith('HIGH('))) {
+          events.push(`> ${bandLine(machine, band)}`);
         }
         next.lastGoodBand = band;
         next.consecutiveFailures = 0;

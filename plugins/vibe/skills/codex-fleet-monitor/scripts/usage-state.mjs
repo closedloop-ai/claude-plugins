@@ -126,10 +126,13 @@ export function formatUsageStatus(row) {
   const good = row.status === "readfail"
     ? ` last-good=${row.lastGoodAt ?? "none"} last-good-age=${row.lastGoodAgeSeconds === null ? "unknown" : formatAge(row.lastGoodAgeSeconds)}${row.lastGoodSource ? ` last-good-source=${row.lastGoodSource}` : ""}`
     : "";
+  const bands = row.status === "ok"
+    ? row.line.replace(/^\S+ \S+ ?/, "").replace(/ (?:read|source)=\S+/g, "").trim()
+    : "";
   const week = row.runtime === "claude" && row.status === "ok"
     ? ` week-used=${row.weekUsed === undefined ? "unknown" : `${row.weekUsed}%`} week-resets=${row.weekResets?.replace(/\s+/g, "_") ?? "unknown"}`
     : "";
-  return `${current}${good}${week}${row.stale ? ` STALE(>${row.staleSeconds}s)` : ""}`;
+  return `${current}${good}${bands ? ` ${bands}` : ""}${week}${row.stale ? ` STALE(>${row.staleSeconds}s)` : ""}`;
 }
 
 /** Stable watcher flags. Read attempt times are deliberately absent so a failed retry is not an event every tick. */
