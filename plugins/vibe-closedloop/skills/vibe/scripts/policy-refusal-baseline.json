@@ -62,6 +62,51 @@
    "reason": "A failed clear could leave old connectors attached to the run."
   },
   {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-session-eval.mjs:349ea532c1c4",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Another lane's code could reach the eval that holds the session's sign-in."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-session-eval.mjs:3c9b1a13dfa5",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Code of an unchecked commit could read the session's sign-in."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-session-eval.mjs:539edf7bc9ae",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The eval must never run on a user's own model key."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-session-eval.mjs:5e28d2266dd6",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Any other command could use or read the session's sign-in."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-session-eval.mjs:87d9f57efa8a",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Outside a Claude cloud session there is no session user to run the eval as."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-session-eval.mjs:8a7016e549f7",
+   "class": "ALLOWED-SAFETY",
+   "reason": "A request setting must not change what runs with the session's sign-in."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-session-eval.mjs:a575747adcbc",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Changed or added files are unreviewed code that could read the session's sign-in."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-session-eval.mjs:bec0a6cd8870",
+   "class": "ALLOWED-SAFETY",
+   "reason": "Without a fresh main nothing proves that the commit is reviewed code."
+  },
+  {
+   "key": "plugins/vibe/lib/vibe/scripts/cloud-session-eval.mjs:d851fc957d5e",
+   "class": "ALLOWED-SAFETY",
+   "reason": "The commit checked against main must be the commit that runs."
+  },
+  {
    "key": "plugins/vibe/lib/vibe/scripts/cloud-validation-admission.mjs:abfe0dcfdaf0",
    "class": "ALLOWED-SAFETY",
    "reason": "A different admission token means launch metadata would overwrite another request."
