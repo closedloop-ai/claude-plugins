@@ -249,11 +249,14 @@ test("ordinary captured JSON documents reject trailing input",()=>{
 });
 
 test("a lost provider acknowledgement is found by retrying the exact request with its launch marker", async t => {
-  const f=fixture(t), identity={routineId:"standing",launchToken:"123e4567-e89b-42d3-a456-426614174000",startedAt:new Date().toISOString()};
+  const f = fixture(t);
+  let clock = Date.now();
+  const timed = { now: () => clock, wait: async (ms) => { clock += ms; } };
+  const identity = { routineId: "standing", launchToken: "123e4567-e89b-42d3-a456-426614174000", startedAt: new Date(clock).toISOString() };
   await assert.rejects(f.execute("lost",async ({launching})=>{
     await launching(identity);
     throw Object.assign(new Error("acknowledgement lost"),{code:"CLOUD_CALL_TIMEOUT"});
-  }),/acknowledgement lost/);
+  }, timed),/acknowledgement lost/);
   const remote=(action,input)=>{
     if(action==="list_runs") return {data:[
       {id:"sibling",session_id:"other",status:"completed"},
@@ -262,7 +265,10 @@ test("a lost provider acknowledgement is found by retrying the exact request wit
     if(action==="get_run_log") return {log:input.session_id==="owned" ? "[2026-11-23T12:00:00Z] assistant: VIBE_VALIDATION_LAUNCH "+identity.launchToken : "VIBE_VALIDATION_LAUNCH another"};
     assert.fail(action);
   };
-  assert.equal(await f.execute("lost",()=> "admitted",{recover:entry=>recoverValidationReservation(entry,{ledger:{runs:[]},remote}),timeoutMs:80}),"admitted");
+  assert.equal(await f.execute("lost", () => "admitted", {
+    ...timed, timeoutMs: 80,
+    recover: entry => recoverValidationReservation(entry, { ledger: { runs: [] }, remote }),
+  }), "admitted");
   assert.equal(regularJson(f.receipt("lost")).runId,"launched");
 });
 
