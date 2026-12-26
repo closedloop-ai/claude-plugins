@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const CODEX_HOST_STARTED = "VIBE_CODEX_HOST_STARTED";
+import { CODEX_HOST_STARTED } from "./cloud-validation-log.mjs";
 
 /** Allocate only after a write/delete probe and a free-space check. */
 export function selectCodexCheckoutScratch(load, cwd = process.cwd(), env = process.env) {
@@ -81,7 +81,7 @@ export function selectCodexCheckoutScratch(load, cwd = process.cwd(), env = proc
 }
 
 /** Run the committed tool without asking the agent to transcribe the plan or any lane result. */
-function runCodexHost({ repository, branch, plan, spec, runner }) {
+function runCodexHost({ repository, branch, plan, spec, runner }, staging) {
   const tooling = path.dirname(fileURLToPath(import.meta.url));
   const execute = (program, args, cwd, env = process.env, capture = false) => {
     const result = spawnSync(program, args, { cwd, env, encoding: "utf8", stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"] });
@@ -110,7 +110,7 @@ function runCodexHost({ repository, branch, plan, spec, runner }) {
   }
   const gitDir = execute("git", ["rev-parse", "--absolute-git-dir"], checkout, process.env, true);
   const env = { ...process.env, NODE_USE_ENV_PROXY: "1", TMPDIR: gitDir };
-  const host = runner ? path.resolve(source, runner.entry) : path.join(tooling, "cloud-validation-host.mjs");
+  const host = runner ? path.resolve(staging, runner.entry) : path.join(tooling, "cloud-validation-host.mjs");
   const input = host + ".input.json";
   const contents = JSON.stringify(plan);
   if (runner?.planFile === false) execute(process.execPath, [host, contents], checkout, env);
@@ -137,7 +137,7 @@ if (isEntryPoint()) {
     const input = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
     start += " " + input.spec.key;
     process.stderr.write(start + "\n");
-    runCodexHost(input);
+    runCodexHost(input, process.argv[3]);
   } catch (error) {
     process.stderr.write(`CLOUD_HOST_SETUP_UNAVAILABLE: ${error.message}\n${start}\n`);
     process.exitCode = 1;

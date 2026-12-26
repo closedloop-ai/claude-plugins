@@ -7,7 +7,7 @@ import { git, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/script
 import { admitCloudEnvironment, cloudHostArgvAdvisories, cloudHostInstruction, confirmCloudEnvironment, describeCloudLanes, verifyCloudHostProtocol } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-environment.mjs";
 import { directValidationLanes } from "./cloud-check-command.mjs";
 import { runCloudHostPlan } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-validation-host.mjs";
-import { validateCommit, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
+import { validateCommit, validateValidationRequest, validationLanes } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-worker.mjs";
 import { ledgerPath, NO_EXECUTOR, readLedger } from "../../../../vibe-closedloop/lib/vibe/scripts/cloud-routines.mjs";
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
 import { encodeOutcomes, outcomeLine } from "./cloud-outcome-artifact.mjs";
@@ -344,6 +344,18 @@ test("ISS-14476 validate names unsupported lanes in a warning before any cloud c
 });
 
 const API_COMMAND = "pnpm --filter api test";
+test("AC10 implicit Codex selection keeps managed API tests on Claude", t => {
+  const f = makeHome("vibe-cloud-managed-route-");
+  t.after(f.cleanup);
+  const worktree = path.join(f.root, "checkout");
+  makeCheckout({ ...f, checkout: worktree, remoteUrl: "https://github.com/example/widgets.git" });
+  const request = { worktree, repository: "example/widgets", branch: "main", commit: git(worktree, ["rev-parse", "HEAD"], f.home),
+    model: "fixture", install: "true", codexEnvironment: "01234567-89ab-cdef-0123-456789abcdef~asenvcfg_fixture",
+    lanes: [{ name: "api", command: API_COMMAND }] };
+  assert.equal(validateValidationRequest(request).provider, "claude");
+  assert.equal(validateValidationRequest({ ...request, provider: "codex" }).provider, "codex");
+});
+
 // What the provider CI step gives the API tests (pr-test.yml "Run tests"): both blank, and no AWS credential at all.
 const CI_API_VALUES = { AWS_REGION: "", AWS_EXECUTION_ENV: "" };
 const STALE_FIXTURE = ["AWS_ACCESS_KEY_ID=test-access-key-id", "AWS_SECRET_ACCESS_KEY=test-secret-key", "AWS_REGION=us-west-2"].join("\n") + "\n";

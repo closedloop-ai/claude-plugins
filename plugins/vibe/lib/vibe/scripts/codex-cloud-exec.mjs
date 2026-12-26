@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { devNull } from "node:os";
 import { createInterface } from "node:readline";
-import { cloudHostSetupFailure } from "./cloud-validation-log.mjs";
+import { cloudHostSetupFailure, codexHostEvidence } from "./cloud-validation-log.mjs";
 
 const THREAD = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
@@ -27,6 +27,7 @@ export function codexCloudEvents(onThread = () => {}) {
   let threadId, started = false, completed = false, failed = false, failure, finalMessage, setupFailure;
   let commandExecutionObserved = false;
   let agentMessages = 0;
+  let hostStartObserved = false;
   return {
     read(line) {
       let parsed;
@@ -47,13 +48,15 @@ export function codexCloudEvents(onThread = () => {}) {
         if (threadId && parsed.type === "item.completed" && parsed.item.exit_code !== 0) {
           setupFailure ??= cloudHostSetupFailure(parsed.item.aggregated_output) ?? undefined;
         }
-      } else if (threadId && parsed.type === "item.completed" && parsed.item?.type === "agent_message") {
+      } else if (threadId && parsed.item?.type === "agent_message") {
+        hostStartObserved ||= codexHostEvidence(parsed.item.text);
+        if (parsed.type !== "item.completed") return;
         agentMessages++;
         if (parsed.item.phase === undefined || parsed.item.phase === "final_answer") finalMessage = parsed.item.text;
       }
     },
     result(status) { return { taskId: started ? threadId : undefined, completed: status === 0 && completed && !failure,
-      settled: completed || failed, failure, finalMessage, commandExecutionObserved, agentMessages, ...(setupFailure ? { setupFailure } : {}) }; },
+      settled: completed || failed, failure, finalMessage, commandExecutionObserved, agentMessages, ...(hostStartObserved ? { hostStartObserved } : {}), ...(setupFailure ? { setupFailure } : {}) }; },
   };
 }
 

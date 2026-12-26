@@ -1726,6 +1726,23 @@ test("AC10 preserves a host-started receipt even after a read-only failure", asy
   assert.equal(launches, 1);
 });
 
+test("AC10 an earlier Codex progress message prevents a startup retry", async t => {
+  const { request } = codexValidation(t);
+  let launches = 0;
+  const events = [
+    { type: "thread.started", thread_id: "01234567-89ab-cdef-0123-456789abcdef" },
+    { type: "item.completed", item: { type: "agent_message", phase: "commentary", text: "VIBE_CODEX_HOST_STARTED" } },
+    { type: "item.completed", item: { type: "agent_message", phase: "final_answer", text: "The environment is still starting." } },
+    { type: "turn.completed" },
+  ].map(row => JSON.stringify(row)).join("\n");
+  await assert.rejects(validateCommit(request, { sleep: async () => {}, launchCodex: (subject, brief, options) => {
+    launches++;
+    return startCodex(subject, brief, { ...options,
+      run: (_, args) => ({ status: 0, stderr: "", stdout: args.includes("--help") ? "  --cloud" : events }) });
+  } }), { code: "CLOUD_CODEX_ENV_STARTING" });
+  assert.equal(launches, 1);
+});
+
 test("AC10 the Codex inline digest covers diagnostic output", t => {
   const { request, tree, record } = codexValidation(t);
   const encoded = record();
@@ -1775,6 +1792,11 @@ test("AC10 a direct validation brief contains one runnable command and names the
   });
   assert.ok(Buffer.byteLength(pinned) < 3500);
   assert.match(pinned, /archive .*\| tar -x/);
+  const older = codexHostBrief({ ...request, tree }, request.lanes, null, {
+    key: "d".repeat(64), host: { commit: request.commit, ref: "refs/heads/main", planFile: true, files: ["cloud-validation-host.mjs"] },
+  });
+  assert.match(older, /cd "\$tool" && node -e/);
+  assert.doesNotMatch(older, /'\.git\/vibe-validation-host-/);
 });
 
 test('ISS-16118 Codex validation refuses wrong or missing final evidence without retrying', async (t) => {
@@ -3333,6 +3355,18 @@ test('a validate whose every lane is refused starts nothing and names each word 
   assert.match(result.firstError, /No cloud run started.*plain text.*Approve cloud lanes [a-f0-9]{40} \[shelf, drawer\]: <reason>.*gate-override/s);
   assert.doesNotMatch(result.firstError + lines.join('\n'), /managed runner/);
   assert.deepEqual(readLedger(homeOf(worktree)).runs, []);
+});
+
+test("AC10 the CLI checks organization enrollment after implicit Claude selection", t => {
+  const { request } = codexValidation(t);
+  const { provider, codexEnvironment, ...implicit } = request;
+  const home = homeOf(request.worktree);
+  const file = path.join(path.dirname(request.worktree), "implicit-provider.json");
+  writeFileSync(file, JSON.stringify({ ...implicit, claudeEnvironment: "env_fixture" }));
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL("./cloud-worker.mjs", import.meta.url)), "validate", "--request", file],
+    { encoding: "utf8", env: { ...process.env, HOME: home, PATH: home } });
+  assert.equal(run.status, 2, run.stderr);
+  assert.match(run.stderr, /CLOUD_ACCOUNT_PIN_REQUIRED/);
 });
 
 test('the validate command exits 1 for Codex too when every lane is refused', async (t) => {

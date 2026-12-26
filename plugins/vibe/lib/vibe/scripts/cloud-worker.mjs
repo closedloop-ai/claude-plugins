@@ -50,7 +50,7 @@
  * `check` reports the environment, the API and its fixes; exit 1 on a failure.
  */
 import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, partitionPrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
-import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_PERMISSION_DENIED, CODEX_ENV_READ_ONLY, CODEX_ENV_STARTING, codexEnvironmentReadOnly, codexEnvironmentStarting, HOST_BATCH_UNAVAILABLE, logText, permissionDenial, sessionOutput } from "./cloud-validation-log.mjs";
+import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_PERMISSION_DENIED, CODEX_ENV_READ_ONLY, CODEX_ENV_STARTING, codexEnvironmentReadOnly, codexEnvironmentStarting, codexHostEvidence, HOST_BATCH_UNAVAILABLE, logText, permissionDenial, sessionOutput } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { APPROVAL_REFUSED, keepTriggerStream, redactedLine, refusedForApproval, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
 import { ARTIFACT_MARKER, OUTCOMES_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
@@ -59,7 +59,7 @@ import { bindHelperCost, recordHelperCall, withHelperCost } from "./cloud-helper
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { mutationToolDirectory, HOST_SETUP_WARNING, HOST_TIMEOUT, pnpmLauncherCause, redactSecrets, routeArgv } from "./cloud-validation-host.mjs";
 import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
-import { CODEX_HOST_STARTED, codexCheckoutScratchCommand, codexHostBrief, hostReporter, outcomeInstruction, portableHostInstruction, portableToolSources, verifyPortableHost, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
+import { codexCheckoutScratchCommand, codexHostBrief, hostReporter, outcomeInstruction, portableHostInstruction, portableToolSources, verifyPortableHost, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
 export { LANE_DISCIPLINE };
 import { readGitInventory } from "./git-inventory.mjs";
 import { spawnSync } from "node:child_process";
@@ -87,7 +87,7 @@ import { claudeRunState, dispatchReceiptName, RECEIPT_NAME, TERMINAL, validation
 import { CLOUD_CAPABILITIES_COMMAND, CLOUD_CAPABILITIES_LANE, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { renewableTool, renewToolProof, toolCheckout } from "./cloud-proof-renewal.mjs";
-import { boundProbeReceipt, cloudHostArgvAdvisories, cloudHostInstruction, cloudRepositoryProof, describeCloudLanes, executeCloudValidation, localTime, recordCloudRepository, recordRuntimeFromValidation, requireCloudRepository, syntaxOnlyLane, TOOL_REPO, toolProofLock, validationRuntimeAdmission, validTool, verifyCloudHostProtocol } from "./cloud-validation-environment.mjs";
+import { boundProbeReceipt, cloudHostArgvAdvisories, cloudHostInstruction, cloudRepositoryProof, describeCloudLanes, executeCloudValidation, localTime, recordCloudRepository, recordRuntimeFromValidation, requireCloudRepository, requiredCloudEnvironment, syntaxOnlyLane, TOOL_REPO, toolProofLock, validationRuntimeAdmission, validTool, verifyCloudHostProtocol } from "./cloud-validation-environment.mjs";
 import { toolingRoot } from "./cloud-validation-recipes.mjs";
 import { validationPrerequisites, validatePrerequisiteOutcomes } from "./cloud-validation-prerequisites.mjs";
 import { checkStreamDirectories, privateStreamEvidence, validationReportInstruction, validationReportLanes, validationReportSummary, withFailureDiagnosticStatus, withValidationReportLock } from "./cloud-validation-report.mjs";
@@ -676,6 +676,7 @@ export async function startCodex(request, brief, { run = runCommand, stream = ru
     return { ...receipt(outcome.taskId), status: outcome.completed ? "completed" : "failed", completionConfirmed: outcome.completed,
       finishedAt: new Date().toISOString(), wallMs: Date.now() - Date.parse(startedAt),
       turnSettled: outcome.settled && !timedOut, commandExecutionObserved: outcome.commandExecutionObserved, agentMessages: outcome.agentMessages,
+      ...(outcome.hostStartObserved ? { hostStartObserved: true } : {}),
       ...(finalMessage ? { finalMessage: redactSecrets(finalMessage).slice(0, 256 * 1024) } : {}),
       ...(outcome.setupFailure ? { setupFailure: outcome.setupFailure } : {}),
       ...((unsupported ?? readiness) ? { failureCode: (unsupported ?? readiness).code } : {}),
@@ -1289,11 +1290,12 @@ async function main(argv) {
   const raw = JSON.parse(readFileSync(values.request, "utf8"));
   if (action === "publish-workflow-receipt") return publishCompletedWorkflow(raw);
   if (action === "validate" || action === "collect") {
+    const request = validationProvider(raw);
     const collect = action === "collect";
-    if (collect && raw.batch === undefined) throw new Error("collect needs the saved pre-PR batch request.");
-    if (raw.provider === "claude") requireOrganizationPin(raw);
+    if (collect && request.batch === undefined) throw new Error("collect needs the saved pre-PR batch request.");
+    if (request.provider === "claude") requireOrganizationPin(request);
     let program = boundProgramDir();
-    const selectedProgram = values["fleet-dir"] ?? (!program ? programSelection(raw.worktree) : null);
+    const selectedProgram = values["fleet-dir"] ?? (!program ? programSelection(request.worktree) : null);
     if (selectedProgram) {
       try { program = resolveWorkDir(selectedProgram).dir; }
       catch (error) {
@@ -1301,23 +1303,23 @@ async function main(argv) {
           suggest: "identify the fleet program for the next validation; this run continues" });
       }
     }
-    if (raw.batch !== undefined) {
-      if (raw.batch?.shard !== undefined) return { passed: false, advisory: "Validation assigns its own shard identities." };
-      const checked = inspectPrePrRequest(raw, { requirePushed: !collect });
+    if (request.batch !== undefined) {
+      if (request.batch?.shard !== undefined) return { passed: false, advisory: "Validation assigns its own shard identities." };
+      const checked = inspectPrePrRequest(request, { requirePushed: !collect });
       if (checked.problem) return { passed: false, advisory: checked.problem };
       const run = async (plan, { launchDeadline } = {}) => {
-        const result = await validateCommit(prePrMember(raw, plan),
+        const result = await validateCommit(prePrMember(request, plan),
           { rerun: false, accountIdentity: currentClaudeAccountIdentity, program, retainStreams: true, launchDeadline, collect });
         const stdout = result.lanes?.find(({ name }) => name === BATCH_LANE)?.streamAttachments?.stdout;
         const batch = readPrePrReceipt(stdout, plan);
-        if (result.artifact && result.verification !== "unverified" && batch) recordCloudBatchProofs(raw.worktree, batch);
+        if (result.artifact && result.verification !== "unverified" && batch) recordCloudBatchProofs(request.worktree, batch);
         return batch ? { ...result, batch } : { ...result, passed: false, advisory: "A complete receipt for this batch was not available." };
       };
-      if (raw.batch.edition === "prepare" && checked.plan.tests.length === 0) return run(checked.plan);
-      return runPrePrShards(checked.plan, resolveClaudeRoutinePoolSize(), run, { timeoutMs: raw.maxWallMs ?? DEFAULT_WALL_MS, collect,
+      if (request.batch.edition === "prepare" && checked.plan.tests.length === 0) return run(checked.plan);
+      return runPrePrShards(checked.plan, resolveClaudeRoutinePoolSize(), run, { timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, collect,
         notice: line => process.stderr.write(`CLOUD_BATCH_WINDOW: ${line}.\n`) });
     }
-    return validateCommit(raw, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity,
+    return validateCommit(request, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity,
       requestFile: values.request, program, retainStreams: true });
   }
   if (action === "followup" && raw.commit !== undefined) {
@@ -1579,7 +1581,10 @@ function validationProvider(request, home) {
     try {
       const codex = { ...request, provider: "codex", codexEnvironment: codexEnvironment(request, home) };
       const { lanes } = validationLanes(withRepository(codex));
-      if (codexHostLanes(codex, lanes) && !lanes.some(lane => lane.capabilityProbe || lane.name === "setup:repo-bootstrap")) return codex;
+      const managed = requiredCloudEnvironment(lanes).some(({ env, capabilities }) =>
+        env || capabilities.some(name => name !== "workspace" && name !== "dockerBootstrap"));
+      if (!managed && codexHostLanes(codex, lanes) &&
+          !lanes.some(lane => lane.capabilityProbe || lane.name === "setup:repo-bootstrap" || lane.ciRuntime)) return codex;
     } catch (error) {
       if (error.code !== CloudRepoError.CodexEnvMissing) throw error;
     }
@@ -2658,8 +2663,7 @@ function readCodexValidationReport(receipt, subject, digest) {
 }
 
 const codexMayHaveStarted = receipt => receipt?.commandExecutionObserved !== false ||
-  [CODEX_HOST_STARTED, OUTCOMES_MARKER, ARTIFACT_MARKER, "VIBE_VALIDATION_RESULT", "VIBE_OUTCOMES_SHA256"]
-    .some(marker => receipt.finalMessage?.includes(marker));
+  receipt.hostStartObserved || codexHostEvidence(receipt.finalMessage);
 
 /** The CLI omits tool events even on successful runs. Require an explicit fast non-execution response. */
 function codexRetryReason(receipt) {

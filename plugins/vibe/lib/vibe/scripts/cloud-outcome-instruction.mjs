@@ -1,4 +1,4 @@
-import { CODEX_HOST_STARTED, selectCodexCheckoutScratch } from "./cloud-codex-host.mjs";
+import { selectCodexCheckoutScratch } from "./cloud-codex-host.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { brotliCompressSync } from "node:zlib";
@@ -17,7 +17,7 @@ import { cloudToolModules, pinnedToolSetup } from "./cloud-tool-modules.mjs";
 import { MUTATION_STREAM } from "./cloud-mutation-proof.mjs";
 import { streamMarkers } from "./cloud-private-streams.mjs";
 
-export { CODEX_HOST_STARTED, selectCodexCheckoutScratch };
+export { selectCodexCheckoutScratch };
 
 const SHA = /^[a-f0-9]{40}$/;
 const installedSource = name => readFileSync(new URL(name, import.meta.url), "utf8");
@@ -195,7 +195,7 @@ export function codexScratchCommand(variable, prefix) {
   return `gitdir=$(git rev-parse --absolute-git-dir) && ${variable}=$(mktemp -d "$gitdir/${template}") || { printf 'CLOUD_HOST_SETUP_UNAVAILABLE: cannot create %s/${template}\\n' "$gitdir" >&2; exit 78; }`;
 }
 
-function portableHostPlan(request, lanes, install, legacyPath, { key, laneSeconds, host, stage = true } = {}) {
+function portableHostPlan(request, lanes, install, legacyPath, { key, laneSeconds, host, stage = true, staging } = {}) {
   const batches = hostLaneBatches(lanes, laneSeconds);
   const recoverInterrupted = host?.recoverInterrupted ?? !host?.commit;
   const batched = batches.length > 1 || batches[0]?.length > 1 ||
@@ -204,7 +204,7 @@ function portableHostPlan(request, lanes, install, legacyPath, { key, laneSecond
   const commit = host?.commit;
   const root = toolingRoot + "/lib/vibe/scripts";
   const codex = request.provider === "codex";
-  const scratch = codex ? ".git" : "/tmp";
+  const scratch = staging ?? (codex ? ".git" : "/tmp");
   const dir = scratch + "/vibe-validation-host-" + (key ?? request.commit).slice(0, 16);
   const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup, ciRuntime, capabilityProbe, docker, proofBase }) =>
     ({ name, command, prerequisite, databaseSetup, proofBase, ...(docker === true ? { docker: true } : {}), ...(codex ? { ciRuntime, capabilityProbe } : {}) })),
@@ -227,12 +227,12 @@ export function portableHostInstruction(request, lanes, install, legacyPath, opt
 /** Dispatch the pinned host with data-only arguments in one fenced command. */
 export function codexHostBrief(request, lanes, install, { key, laneSeconds, host }) {
   const stage = Boolean(host?.commit && !host.codexEntry);
-  const { plan, target, prepare } = portableHostPlan(request, lanes, install, undefined, { key, laneSeconds, host, stage });
+  const { plan, target, prepare } = portableHostPlan(request, lanes, install, undefined, { key, laneSeconds, host, stage, staging: "." });
   const runner = target ? { entry: target, planFile: host.planFile } : undefined;
   const spec = outcomeSpec(request, lanes, key, false);
   const input = Buffer.from(JSON.stringify({ repository: request.repository, branch: request.branch, plan, spec, runner })).toString("base64url");
   const root = toolingRoot + "/lib/vibe/scripts";
-  const files = [...new Set([CODEX_HOST_MODULE, ...(runner ? [] : hostModules(request, lanes).keys()), ...reporterFiles()])];
+  const files = [...new Set([...cloudToolModules([CODEX_HOST_MODULE], installedSource).keys(), ...(runner ? [] : hostModules(request, lanes).keys()), ...reporterFiles()])];
   const bundled = host?.codexEntry ? null : packedTools(files, "vibe-codex-host", '"$tool"');
   const module = bundled ? bundled.dir + "/" + CODEX_HOST_MODULE : `"$tool/${root}/${CODEX_HOST_MODULE}"`;
   const checkout = request.repository.split("/").at(-1);
@@ -242,14 +242,14 @@ export function codexHostBrief(request, lanes, install, { key, laneSeconds, host
     "set -eu",
     `if ! git rev-parse --show-toplevel >/dev/null 2>&1; then cd '/workspace/${checkout}'; fi`,
     'tool=$(mktemp -d "$(git rev-parse --absolute-git-dir)/vibe-codex-host-XXXXXX" || mktemp -d)',
-    ...(bundled ? [bundled.install, ...(prepare ?? [])] : [
+    ...(bundled ? [bundled.install, ...(runner ? ['git -C "$tool" init -q', `(cd "$tool" && ${prepare[0]})`] : [])] : [
       'git -C "$tool" init -q',
       `git -C "$tool" fetch -q --no-tags '${TOOL_REPO}' '${host.ref}'`,
       `git -C "$tool" merge-base --is-ancestor ${host.commit} FETCH_HEAD`,
       "set -o pipefail",
       `git -C "$tool" archive ${host.commit} '${root}' | tar -x -C "$tool"`,
     ]),
-    `node ${module} ${input}`,
+    `node ${module} ${input}${runner ? ' "$tool"' : ""}`,
     "```",
     "Wait for the command to exit. Return only the report, including VIBE_OUTCOMES_SHA256, verbatim. On setup failure return the exact error and the host-start line.",
   ].join("\n");

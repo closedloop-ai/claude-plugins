@@ -5,6 +5,13 @@ export const CLOUD_PERMISSION_DENIED = "CLOUD_PERMISSION_DENIED";
 export const CODEX_ENV_STARTING = "CLOUD_CODEX_ENV_STARTING";
 export const CODEX_ENV_READ_ONLY = "CLOUD_CODEX_ENV_READ_ONLY";
 
+export const CODEX_HOST_STARTED = "VIBE_CODEX_HOST_STARTED";
+
+/** Any observed host marker or machine report is enough to preserve the exact turn. */
+export function codexHostEvidence(text) {
+  return /VIBE_CODEX_HOST_STARTED|VIBE_OUTCOMES_V1|VIBE_OUTCOME_ARTIFACT|VIBE_VALIDATION_RESULT|VIBE_OUTCOMES_SHA256/.test(String(text ?? ""));
+}
+
 /** Recognize the provider's setup report even when it supplies no machine outcomes. */
 export function codexEnvironmentStarting(text) {
   return /\b(?:(?:assigned|Codex cloud)\s+)*environment\s+(?:(?:is|was)\s+)?still\s+starting\b/i.test(String(text ?? ""));
