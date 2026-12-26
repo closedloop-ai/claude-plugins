@@ -145,9 +145,8 @@ test("a refused main-sync report still names its run and the cloud's own error",
   assert.match(validationReportInstruction(undefined, 1), /"laneCount" \(1, the number of requested lanes, never the number of checks a lane ran\)/);
 });
 
-test("ISS-16226 AC-118: only a brief with one named lane carries a name, and an ordinary lane is read by its exact name", () => {
+test("ISS-16226 AC-118: an ordinary lane is asked for and read by its exact name", () => {
   assert.match(validationReportInstruction(undefined, 1), /Each object has "name" and "exitCode"\./);
-  assert.match(validationReportInstruction(undefined, 1, "one-lane"), /Each object has "name":"one-lane", "exitCode"\./);
   const req = { ...request(), lanes: SPECS.slice(0, 1) };
   const read = (name) => parseValidationResult(log(transcript(req, [{ name, exitCode: 0 }], { count: 1 })), req);
   assert.equal(read("lane-1").passed, true);

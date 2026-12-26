@@ -11,12 +11,14 @@ const RESULT_LINE = /VIBE_VALIDATION_RESULT (\{.*\})\s*$/gm;
 const LANE_LINE = /VIBE_VALIDATION_LANE (\{.*\})\s*$/gm;
 const CUT_RESULT_LINE = /VIBE_VALIDATION_RESULT \{[^\n]*… \[\+\d+ chars\]\s*$/m;
 
-/** The validation worker emits indexed UTF-8 lane parts and one compact final record. */
-export function validationReportInstruction(artifact, count, lane) {
+/** The validation worker emits indexed UTF-8 lane parts and one compact final record; without `lanes` the artifact holds the outcome. */
+export function validationReportInstruction(artifact, count, { lanes = true } = {}) {
   return [
-    "Record one lane object per requested lane in the given order. Each object has \"name\"" + (lane ? `:"${lane}", ` : " and ") + "\"exitCode\". For failure or an unfinished lane, include \"stdoutTail\" and \"stderrTail\" (empty when the stream was empty), \"diagnosis\", and any combined \"tail\". Keep recorded \"seconds\" and \"timeoutBudgetSeconds\". An unfinished lane needs \"notRun\".",
-    `After the lanes finish, UTF-8 encode each lane's JSON with Node Buffer.from(JSON.stringify(lane), "utf8"). Split those bytes into chunks of at most ${CHUNK_BYTES}, base64-encode each chunk, and emit each chunk in a separate assistant text message as one line: ${LANE_MARKER} then a space and a JSON object with "commit" (the validated commit), "index" (zero-based lane position), "part" (zero-based chunk position), "parts" (chunk count for that lane) and "data" (base64 for that chunk). Include every chunk exactly once.`,
-    `Your final message ends with one line: ${RESULT_MARKER} then a space and a JSON object with "commit" (the validated commit, before any result commit), "provenance" ({"host", "remote", "origin", "commit", "gitTree"}, each the exact output value from its line of the provenance command), "laneCount" (${count ? `${count}, ` : ""}the number of requested lanes, never the number of checks a lane ran), and "status" (the final git status --porcelain lines, an empty list when there are none)${artifact ? `, plus "artifact" ({"path":"${artifact.path}","branch":"${artifact.branch}","commit":"<full result commit>","sha256":"<full file SHA-256>"})` : ""}.`,
+    ...(lanes ? [
+      'Record one lane object per requested lane in the given order. Each object has "name" and "exitCode". For failure or an unfinished lane, include "stdoutTail" and "stderrTail" (empty when the stream was empty), "diagnosis", and any combined "tail". Keep recorded "seconds" and "timeoutBudgetSeconds". An unfinished lane needs "notRun".',
+      `After the lanes finish, UTF-8 encode each lane's JSON with Node Buffer.from(JSON.stringify(lane), "utf8"). Split those bytes into chunks of at most ${CHUNK_BYTES}, base64-encode each chunk, and emit each chunk in a separate assistant text message as one line: ${LANE_MARKER} then a space and a JSON object with "commit" (the validated commit), "index" (zero-based lane position), "part" (zero-based chunk position), "parts" (chunk count for that lane) and "data" (base64 for that chunk). Include every chunk exactly once.`,
+    ] : []),
+    `Your final message ends with one line: ${RESULT_MARKER} then a space and a JSON object with "commit" (the validated commit, before any result commit), "provenance" ({"host", "remote", "origin", "commit", "gitTree"}, each the exact output value from its line of the provenance command),${lanes ? ` "laneCount" (${count ? `${count}, ` : ""}the number of requested lanes, never the number of checks a lane ran),` : ""} and "status" (the final git status --porcelain lines, an empty list when there are none)${artifact ? `, plus "artifact" ({"path":"${artifact.path}","branch":"${artifact.branch}","commit":"<full result commit>","sha256":"<full file SHA-256>"})` : ""}.`,
   ].join("\n\n");
 }
 

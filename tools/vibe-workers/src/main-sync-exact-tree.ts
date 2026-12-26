@@ -271,5 +271,6 @@ function runCommand(command: CheckCommand, cwd: string, env: NodeJS.ProcessEnv) 
   const result = spawnSync(command.argv[0]!, command.argv.slice(1), { cwd, env, encoding: "utf8", maxBuffer: LOG_LIMIT,
     timeout: command.timeoutMs ?? MAX_CHECK_MS });
   const logText = `${result.stdout ?? ""}${result.stderr ?? ""}${result.error ? `\n${result.error.message}\n` : ""}`.slice(-LOG_LIMIT);
-  return { exitCode: result.status ?? 1, logText };
+  // A check stopped at its time limit can still exit 0; it did not finish.
+  return { exitCode: result.error ? result.status || 1 : result.status ?? 1, logText };
 }

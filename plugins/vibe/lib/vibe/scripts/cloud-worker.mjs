@@ -111,7 +111,7 @@ import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-pro
 import { cleanImportedResultBranch, cleanUnimportedResultBranch, cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, retireUncreatedDispatch, unconfirmed } from "./cloud-import.mjs";
 import { declaredWorkflowLanes } from "../../handoff/scripts/full-ci-check.mjs";
 import { publishWorkflowReceipt } from "../../handoff/scripts/native-lane-evidence.mjs";
-import { cloudMainSyncInstruction, cloudMainSyncLane, namedCloudLog } from "./cloud-main-sync.mjs";
+import { cloudMainSyncInstruction, cloudMainSyncLane, cloudMainSyncOutcome, namedCloudLog } from "./cloud-main-sync.mjs";
 import { defaultClaudeAgentModel, resolveWorkerModel } from "../../../skills/vibe/scripts/agent-models.mjs";
 import { ticketOwnerModel } from "../../../skills/cl-sweep/scripts/model-policy.mjs";
 import { branchName, defaultBranchName } from "./fetched-default.mjs";
@@ -1658,7 +1658,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
     desktop ? null : LANE_DISCIPLINE,
     ...finish,
     "Do not open a pull request or trigger a review.",
-    legacyArtifact ? validationReportInstruction(artifact, resolved.lanes.length, mainSync?.name) : outcomeInstruction(subject, resolved.lanes, requestKey, attachedReporter,
+    legacyArtifact ? validationReportInstruction(artifact, resolved.lanes.length, { lanes: !mainSync }) : outcomeInstruction(subject, resolved.lanes, requestKey, attachedReporter,
       compact, portable || Boolean(managedHost && !attachedReporter), reporterCommit, desktop),
   ].filter(Boolean).join("\n\n") + "\n";
 }
@@ -1724,6 +1724,8 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   const resolved = validationLanes(request);
   const expected = request.resultArtifact && !outcomeArtifact(request) ? "eval-artifact" : MACHINE_OUTCOMES;
   if (outcomeTransport !== undefined && outcomeTransport !== expected) throw new Error("saved validation transport differs from the request; result refused");
+  // A main sync lane's outcome is its pushed report; no message of the worker is read for it.
+  const mainSync = resolved.lanes.find(lane => lane.mainSync);
   const runner = expected === "eval-artifact" ? runnerOutcomes(text, requestKey, resolved.lanes) : new Map();
   const known = index => runner.has(resolved.lanes[index]?.name);
   const advise = (found) => policyAdvisory({ code: "CLOUD_VALIDATION_UNVERIFIED", worktree: request.worktree, found,
@@ -1771,11 +1773,11 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       if (error.code !== "MISSING_VALIDATION_REPORT") throw error;
       if (legacyRecovery && expected === "eval-artifact" && request.resultArtifact?.branch === legacyRecovery.branch) {
         try {
-          const { result: _payload, ...artifact } = artifactReader(request, { ...request.resultArtifact }, { requestKey, legacyRecovery });
-          const report = validationReportLanes(text, { laneCount: resolved.lanes.length }, request.commit, resolved.lanes.length, advise, known);
+          const { result: payload, ...artifact } = artifactReader(request, { ...request.resultArtifact }, { requestKey, legacyRecovery });
+          const report = mainSync ? { lanes: [cloudMainSyncOutcome(mainSync, payload)] } : validationReportLanes(text, { laneCount: resolved.lanes.length }, request.commit, resolved.lanes.length, advise, known);
           const lanes = resolved.lanes.map((lane, index) => {
             const outcome = reportedLane(lane, report.lanes[index], true, index, managedHost, advise, { runner: runner.get(lane.name) });
-            return managedHost ? outcome : { ...outcome, passed: false, verification: "unverified" };
+            return managedHost || mainSync ? outcome : { ...outcome, passed: false, verification: "unverified" };
           });
           const complete = lanes.every(lane => lane.verification !== "unverified");
           return { commit: request.commit, branch: request.branch, repository: request.repository, hostSha, artifact,
@@ -1800,7 +1802,9 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     : result.status.length ? `cloud validation changed files (${result.status.join(", ")})` : null;
   const reportGaps = [unproven, statusProblem].filter(Boolean);
   for (const gap of reportGaps) advise(gap);
-  const report = machine ? {structured:true,lanes:machine.lanes} : validationReportLanes(text, result, request.commit, resolved.lanes.length, advise, known);
+  const report = machine ? {structured:true,lanes:machine.lanes}
+    : mainSync ? { structured: true, lanes: [cloudMainSyncOutcome(mainSync, pushedResult(request, resultArtifact(request, result, requestKey, text), { artifactReader, requestKey, text }))] }
+    : validationReportLanes(text, result, request.commit, resolved.lanes.length, advise, known);
   const setupWarnings = [...new Set([...text.matchAll(new RegExp(`\\b${HOST_SETUP_WARNING} `, "g"))]
     .map(match => jsonValueAt(text, match.index + match[0].length))
     .filter(value => typeof value === "string")
@@ -1839,7 +1843,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
       if (window || notice) result.failureWindow = { stdout: window?.[0] ?? "", stderr: window?.[1] ?? "", ...(notice ? { notice } : {}) };
       const windowError = window?.flatMap(channel => channel.split("\n").slice(0, 1))
         .find(line => /(?:^|[\s|\]])error\s*:/iu.test(line));
-      const reason = first?.error || windowError || cloudFailureDetail(output) || result.notRun || firstLine(output) || result.diagnosis;
+      const reason = result.firstError || first?.error || windowError || cloudFailureDetail(output) || result.notRun || firstLine(output) || result.diagnosis;
       const dockerError = ordinaryLane(lane) && !lane.docker && !lane.ciRuntime?.services &&
         missingDockerDaemon([output, ...(window ?? [])].join("\n")) ? dockerRequestDiagnostic(lane.name) : null;
       if (dockerError || reason) result.firstError = dockerError ?? reason;
@@ -1855,24 +1859,10 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     }
     return result;
   });
-  let artifact;
   if (machine) for (const [index, row] of machine.lanes.entries()) if (row.combinedOutput) lanes[index].combinedOutput = row.combinedOutput;
   // The runner hands over a plain result file only when every lane exited 0, so a failed lane has none to publish.
   const withheld = !result.artifact?.commit && [...runner.values()].some(({ exitCode }) => exitCode !== 0);
-  if (!withheld && request.resultArtifact && (!outcomeArtifact(request) || result.artifact)) {
-    artifact = result.artifact;
-    if (!artifact) {
-      const missing = Object.assign(new Error("cloud validation reported its lanes without a result artifact publication record"),
-        { code: MISSING_RESULT_BRANCH, missingPublication: true });
-      throw unpublishedResult(missing, text);
-    }
-    const pathMatches = outcomeArtifact(request) ? matchesOutcomePath(request.resultArtifact.path, artifact?.path, requestKey)
-      : artifact?.path === request.resultArtifact.path;
-    if (!pathMatches || artifact?.branch !== request.resultArtifact.branch
-      || !/^[0-9a-f]{40}$/.test(artifact?.commit ?? "") || !/^[0-9a-f]{64}$/.test(artifact?.sha256 ?? "")) {
-      throw new Error("cloud validation result artifact identity is missing or differs from the request");
-    }
-  } else if (!withheld && result.artifact !== undefined) throw new Error("cloud validation returned an unrequested result artifact");
+  const artifact = withheld ? undefined : resultArtifact(request, result, requestKey, text);
   if (managedHost) checkStreamDirectories(lanes);
   validatePrerequisiteOutcomes(resolved.lanes, lanes, advise);
   const { host, remote, origin, gitTree } = provenance ?? {};
@@ -1896,6 +1886,38 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     ...(artifact ? { artifact } : {}), ...(machine?.publication ? { publication: machine.publication } : {}) };
 }
 
+const MISSING_OUTCOME = "lane outcome is missing";
+/** A main sync receipt from before the pushed report gave the outcome: its run holds an answer that was never read. */
+const reportUnread = (request, receipt) => Boolean(request.mainSync) && receipt.validationReport?.lanes?.some(({ notRun }) => notRun === MISSING_OUTCOME) === true;
+
+/** The artifact record of the result line, bound to the requested path and branch. */
+function resultArtifact(request, { artifact }, requestKey, text) {
+  if (!request.resultArtifact || (outcomeArtifact(request) && !artifact)) {
+    if (artifact !== undefined) throw new Error("cloud validation returned an unrequested result artifact");
+    return undefined;
+  }
+  if (!artifact) {
+    throw unpublishedResult(Object.assign(new Error("cloud validation reported its lanes without a result artifact publication record"),
+      { code: MISSING_RESULT_BRANCH, missingPublication: true }), text);
+  }
+  const pathMatches = outcomeArtifact(request) ? matchesOutcomePath(request.resultArtifact.path, artifact.path, requestKey)
+    : artifact.path === request.resultArtifact.path;
+  if (!pathMatches || artifact.branch !== request.resultArtifact.branch
+    || !/^[0-9a-f]{40}$/.test(artifact.commit ?? "") || !/^[0-9a-f]{64}$/.test(artifact.sha256 ?? "")) {
+    throw new Error("cloud validation result artifact identity is missing or differs from the request");
+  }
+  return artifact;
+}
+
+/** The pushed file's contents. A result branch that is gone counts as unpublished, so a retry can run again. */
+function pushedResult(request, artifact, { artifactReader, requestKey, text }) {
+  try { return artifactReader(request, artifact, { requestKey }).result; }
+  catch (error) {
+    if (error.code !== MISSING_RESULT_BRANCH) throw error;
+    throw unpublishedResult(Object.assign(error, { missingPublication: true }), text);
+  }
+}
+
 /**
  * One requested lane as the worker reported it. A lane with no integer exit code did not run to its end: it is kept as
  * not run, with the worker's reason, so the other lanes' results stand and the whole result never reads as passed.
@@ -1905,10 +1927,9 @@ function reportedLane(lane, reported, structured, index, managedHost, advise, { 
   if (runner && (!reported || runner.exitCode !== 0) && reported?.exitCode !== runner.exitCode) reported = runner;
   const recorded = runner !== undefined && reported.exitCode === runner.exitCode;
   if (reported === undefined || reported === null) {
-    return { name: lane.name, command: lane.command, exitCode: null, passed: false, verification: "unverified", notRun: "lane outcome is missing" };
+    return { name: lane.name, command: lane.command, exitCode: null, passed: false, verification: "unverified", notRun: MISSING_OUTCOME };
   }
-  // A main sync request has one lane, and its report is bound to the commit, the inputs and the file hash, not to this name.
-  if (!lane.mainSync && reported?.name !== lane.name) throw new Error(`cloud validation reported lane ${redactedLine(String(reported?.name ?? "none")).slice(0, 80)} where ${lane.name} was requested; result refused`);
+  if (reported?.name !== lane.name) throw new Error(`cloud validation reported lane ${redactedLine(String(reported?.name ?? "none")).slice(0, 80)} where ${lane.name} was requested; result refused`);
   const clean = (value, limit) => structured ? redactedLine(value, true) : redactedLine(value).slice(...limit);
   const incomplete = !recorded && structured && (!Number.isInteger(reported.exitCode) && (reported.exitCode !== null || typeof reported.notRun !== "string" || !reported.notRun.trim())
     || reported.exitCode !== 0 && ["stdoutTail", "stderrTail", "diagnosis"].some((field) => typeof reported[field] !== "string"));
@@ -1933,7 +1954,8 @@ function reportedLane(lane, reported, structured, index, managedHost, advise, { 
     : null;
   const evidence = { ...(measurement ? { timeout: measurement, measurements: "incomplete" } : {}),
     ...privateStreamEvidence(reported.privateStreams, index, false, { codexMachine }),
-    ...tails, ...(tail ? { tail } : {}), ...(diagnosis ? { diagnosis } : {}) };
+    ...tails, ...(tail ? { tail } : {}), ...(diagnosis ? { diagnosis } : {}),
+    ...(lane.mainSync && diagnosis ? { firstError: diagnosis } : {}) }; // The failing check, which a tail of its output may not name.
   if (!Number.isInteger(reported.exitCode)) {
     const notRun = clean(reported.notRun, [0, DIAGNOSIS_CHARS]) || "the worker reported no exit code";
     return { name: lane.name, command: lane.command, exitCode: null, passed: false, notRun, ...verification, ...evidence };
@@ -2233,7 +2255,7 @@ function validationAttempt(request, lanes, state, env, key = sha256(JSON.stringi
     if (receipt?.requestDigest !== key || !identity || (sessionId && receipt.sessionId === sessionId)) return { ...attempt, previous };
     const recoverLegacy = receipt.resultArtifact && !outcomeArtifact(receipt) && !receipt.legacyRecoveryRead && receipt.status === "completed";
     const retry = existsSync(selected + ".abandoned") || receipt.abandonedAt || (TERMINAL.has(receipt.status) && receipt.status !== "completed")
-      || (receipt.missingPublication && !recoverLegacy) || receipt.validationReport?.retryIncomplete
+      || (receipt.missingPublication && !recoverLegacy) || (receipt.validationReport?.retryIncomplete && !reportUnread(request, receipt))
       || (receipt.validationReport?.passed === false && receipt.validationReport.verification !== "unverified" && !receipt.validationReport.recoveredPublication);
     if (!retry || receipt.validationReport?.retryLanes?.length) return { ...attempt, previous };
     previous = attempt;
@@ -2243,11 +2265,15 @@ function validationAttempt(request, lanes, state, env, key = sha256(JSON.stringi
 }
 
 /** Keep an incomplete observation on its original receipt while the executor re-imports the bound session. */
-async function reopenPartialValidation(file, digest) {
+async function reopenPartialValidation(file, digest, request) {
   return withValidationReportLock(file, () => {
     const receipt = regularJson(file);
     if (receipt.requestDigest !== digest || receipt.status !== "completed" || !receipt.sessionId) return false;
     const { validationReport, ...rest } = receipt;
+    if (reportUnread(request, receipt)) {
+      writeAtomic(file, { ...rest, completionConfirmed: true, previousValidationReport: validationReport });
+      return true;
+    }
     if (validationReport?.recoveredPublication) return false;
     if (receipt.missingPublication && validationReport && receipt.resultArtifact && !outcomeArtifact(receipt) && !receipt.legacyRecoveryRead) {
       writeAtomic(file, { ...rest, completionConfirmed: true, previousValidationReport: validationReport });
@@ -2859,7 +2885,7 @@ async function validateCommitResult(request, options) {
     ? `node ${shellArg(fileURLToPath(import.meta.url))} validate${rerun ? " --rerun" : ""} --request ${shellArg(path.resolve(requestFile))}`
     : `${command} <same request file>`;
   const refreshed = receipt && (receipt.validationReport?.verification === "unverified" || receipt.previousValidationReport)
-    ? await reopenPartialValidation(selected, digest) : false;
+    ? await reopenPartialValidation(selected, digest, request) : false;
   let fallback, launchPayload;
   const launchRemote = validationLaunchTransport(remote, { file: selected, requestDigest: digest, commit: request.commit,
     environmentId: env.id, maxWallMs: request.maxWallMs ?? DEFAULT_WALL_MS,

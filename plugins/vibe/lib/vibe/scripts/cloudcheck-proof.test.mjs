@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { git, gitEnv, makeCheckout, makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
@@ -155,15 +155,17 @@ test("a real proof push waits for the repository pre-push hook beyond the ordina
 });
 
 test("a timed-out proof push keeps the trailing hook output", async (t) => {
-  const { mkdirSync, writeFileSync } = await import("node:fs");
   const { git: push } = await import("./cloud-worker.mjs");
   const home = makeHome("proof-push-budget-");
   t.after(home.cleanup);
   const bin = path.join(home.root, "bin");
   mkdirSync(bin);
-  writeFileSync(path.join(bin, "git"), "#!/bin/sh\nprintf 'hook began\\nhook still running\\n' >&2\nexec sleep 5\n", { mode: 0o700 });
+  const hook = path.join(bin, "git");
+  writeFileSync(hook, "#!/bin/sh\n[ \"$1\" = started ] && exit 0\nprintf 'hook began\\nhook still running\\n' >&2\nexec sleep 5\n", { mode: 0o700 });
+  // The system checks a new program on its first start, which can outlast a short limit. That start happens here, untimed.
+  assert.equal(spawnSync(hook, ["started"]).status, 0);
   const original = process.env.PATH;
   t.after(() => { process.env.PATH = original; });
   process.env.PATH = bin + path.delimiter + original;
-  assert.throws(() => push(home.root, ["push", "origin", "fixture"], { timeout: 100 }), /timed out[\s\S]+hook still running/);
+  assert.throws(() => push(home.root, ["push", "origin", "fixture"], { timeout: 1000 }), /timed out after 1 seconds[\s\S]+hook began\nhook still running/);
 });
