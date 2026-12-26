@@ -788,38 +788,59 @@ test('remote cleanup requests the owning host inventory and returns verdicts wit
     'this host makes PR verdicts from the owning host requests and ships them beside the board');
 });
 
-test('remote cleanup on a host with another vibe version says so in one line', TIMEOUT, () => {
-  const f = fixture();
-  writeFileSync(join(f.orch, 'config.env'), remoteConfig(f.root));
-  writeFileSync(join(f.orch, 'board.json'), JSON.stringify({ writers: {} }));
-  const remoteRoot = join(f.root, 'remote-vibe-old');
-  remotePlugin(remoteRoot, '0.0.1', true);
-  const version = JSON.parse(readFileSync(join(PLUGIN_ROOT, '.codex-plugin', 'plugin.json'))).version;
-  const result = f.run(['remote', 'cleanup'], { FAKE_REMOTE_PLUGIN_ROOT: remoteRoot });
-  assert.equal(result.status, 1);
-  assert.deepEqual(f.argv(result), [], 'no sweep runs on a mismatched install');
-  assert.equal(result.stderr.trim(), `fleet: remote cleanup skipped: remote Codex 0.0.1, remote Claude unknown, local sweep ${version}`);
-});
-
-test("cleanup reports each harness's version and uses Codex compatibility", TIMEOUT, (t) => {
+test("remote cleanup uses either enabled matching installation and reports mismatches", TIMEOUT, (t) => {
   const f = fixture();
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   writeFileSync(join(f.orch, "config.env"), remoteConfig(f.root));
   writeFileSync(join(f.orch, "board.json"), JSON.stringify({ writers: {} }));
-  const root = join(f.root, "old-remote-vibe");
-  remotePlugin(root, "0.0.1", true);
   const version = JSON.parse(readFileSync(join(PLUGIN_ROOT, ".codex-plugin", "plugin.json"))).version;
-  const claude = join(f.root, "bin", "claude");
-  writeFileSync(claude, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify([{ id: `${OWN_PLUGIN}@fixture-marketplace`, version, enabled: true }])}'\n`, { mode: 0o755 });
-  chmodSync(claude, 0o755);
-  const mismatched = f.run(["remote", "cleanup"], { FAKE_REMOTE_PLUGIN_ROOT: root });
-  assert.equal(mismatched.status, 1);
-  assert.match(mismatched.stderr, new RegExp(`remote Codex 0[.]0[.]1, remote Claude ${version.replaceAll(".", "[.]")}`));
-  const codex = join(f.root, "bin", "codex");
-  writeFileSync(codex, "#!/bin/sh\nprintf '%s\\n' '{\"installed\":[]}'\n");
-  const missing = f.run(["remote", "cleanup"]);
-  assert.equal(missing.status, 1);
-  assert.match(missing.stderr, /no enabled Codex .* installation/);
+  const oldCodex = join(f.root, "old Codex");
+  const matchingCodex = join(f.root, "matching Codex");
+  const oldClaude = join(f.root, "old Claude");
+  const matchingClaude = join(f.root, "matching Claude");
+  for (const [root, ver] of [[oldCodex, "0.0.1"], [oldClaude, "0.0.2"], [matchingClaude, version], [matchingCodex, version]]) {
+    remotePlugin(root, ver, true);
+  }
+
+  const calls = join(f.root, "cleanup-calls");
+  const node = join(f.root, "bin", "node");
+  const shim = readFileSync(node, "utf8");
+  writeFileSync(node, shim.replace("#!/usr/bin/env bash\n", `#!/usr/bin/env bash
+if [[ "$1" == */e2e-lock.mjs && "$2" == cleanup-sweep && "$3" != verdicts ]]; then
+  printf '%s %s\\n' "$3" "$1" >> ${JSON.stringify(calls)}
+fi
+`));
+  const run = (installPath, enabled = true, codexRoot = oldCodex) => {
+    writeFileSync(calls, "");
+    const entries = [{ id: `${OWN_PLUGIN}@fixture-marketplace`, installPath, enabled }];
+    writeFileSync(join(f.root, "bin", "claude"), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(entries)}'\n`);
+    return f.run(["remote", "cleanup"], { FAKE_REMOTE_PLUGIN_ROOT: codexRoot });
+  };
+
+  const matching = run(matchingClaude);
+  assert.equal(matching.status, 0, matching.stderr);
+  const helper = join(matchingClaude, "skills", "vibe", "scripts", "e2e-lock.mjs");
+  assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), [`requests ${helper}`, `sweep ${helper}`]);
+
+  const bothMatch = run(matchingClaude, true, matchingCodex);
+  assert.equal(bothMatch.status, 0, bothMatch.stderr);
+  const codexHelper = join(matchingCodex, "skills", "vibe", "scripts", "e2e-lock.mjs");
+  assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), [`requests ${codexHelper}`, `sweep ${codexHelper}`]);
+
+  const neither = run(oldClaude);
+  assert.equal(neither.status, 1);
+  assert.equal(readFileSync(calls, "utf8"), "");
+  assert.match(neither.stderr, /found Codex 0[.]0[.]1, Claude 0[.]0[.]2/);
+
+  const disabled = run(matchingClaude, false);
+  assert.equal(disabled.status, 1);
+  assert.equal(readFileSync(calls, "utf8"), "");
+  assert.match(disabled.stderr, /found Codex 0[.]0[.]1\)/);
+
+  writeFileSync(join(f.root, "bin", "codex"), "#!/bin/sh\nprintf '%s\\n' '{\"installed\":[]}'\n");
+  const onlyClaude = run(matchingClaude);
+  assert.equal(onlyClaude.status, 0, onlyClaude.stderr);
+  assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), [`requests ${helper}`, `sweep ${helper}`]);
 });
 
 test('remote preflight uses the target host plugin and target actor state', TIMEOUT, () => {

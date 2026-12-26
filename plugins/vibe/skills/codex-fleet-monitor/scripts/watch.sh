@@ -34,11 +34,23 @@ snapshot() {
     read_status=$?
     read_clock
     sample_tick "$tick_start" "$timestamp"
-    if (( read_status )) && [[ -z $current && -n $base_fleet ]]; then
-      current=$(print -r -- "$base_fleet" | sed -e '/^event /d' -e '/^watch-load-gap /d' -e '/^WORKER-CHECK-/d')
-    fi
   else
     current=$(zsh $S $W)
+    read_status=$?
+  fi
+  snapshot_ok=1
+  if (( read_status )) || [[ -z ${current//[[:space:]]/} ]]; then
+    print -u2 "watch.sh: snapshot check failed (exit $read_status or empty output); keeping the last good snapshot"
+    snapshot_ok=0
+  elif (( recover )) && [[ $current == *'codex-usage '* || $current == *'docker-disk '* ]]; then
+    if ! current=$(print -r -- "$current" | probe_failures "$base_fleet") || [[ -z $current ]]; then
+      print -u2 "watch.sh: probe check failed; keeping the last good snapshot"
+      snapshot_ok=0
+    fi
+  fi
+  # Refresh independent signals even when the snapshot itself cannot be trusted.
+  if (( !snapshot_ok )); then
+    current=$(print -r -- "$base_fleet" | sed -e '/^event /d' -e '/^watch-load-gap /d' -e '/^WORKER-CHECK-/d')
   fi
   fleet=$current
   # A gap the host's load explains is held as a note: shown in the full snapshot, never an EVENT by itself.
@@ -104,9 +116,8 @@ snapshot_key() {
 }
 # Preserve material bands through transient misses and mark the second consecutive disk miss.
 probe_failures() {
-  local previous=$1
-  awk -v previous="$previous" 'BEGIN {
-    count=split(previous, lines, "\n")
+  previous="$1" awk 'BEGIN {
+    count=split(ENVIRON["previous"], lines, "\n")
     for (i=1; i<=count; i++) {
       if (lines[i] ~ /^codex-usage [^ ]+ [^ ]+ [^ ]+/ && lines[i] !~ /^codex-usage [^ ]+ (unreadable READFAIL|[^ ]+ unknown)/) {
         split(lines[i], fields, " "); codex[fields[2]]=lines[i]
@@ -230,13 +241,22 @@ initial_baseline() {
     -e '/^codex-usage .*(HIGH\(| LIMIT)/d' -e '/^claude-usage .*=(HIGH\()/d' \
     -e '/^docker-disk [^ ]+ LOW/d'
 }
+seed_baseline() {
+  base_fleet=$(printf "%s\n" "$fleet" | initial_baseline)
+  if [ ! -e "$W/last-snapshot.txt" ]; then watch_usage "$base_fleet" "" reset || exit 2; fi
+  baseline_pending=0
+}
 # Compare against the last snapshot the previous run saw, so a change between runs is still reported.
+baseline_pending=0
 if [ -s $W/last-snapshot.txt ]; then
   base_fleet=$(sed '/^watch-gap /d' "$W/last-snapshot.txt")
 else
-  snapshot; base_fleet=$(printf "%s\n" "$fleet" | initial_baseline)
-  if [ ! -e $W/last-snapshot.txt ]; then watch_usage "$base_fleet" "" reset || exit 2; fi
-  acknowledge "$(printf "%s\n" "$now" | initial_baseline)" || exit 1
+  baseline_pending=1
+  snapshot
+  if (( snapshot_ok )); then
+    seed_baseline
+    acknowledge "$(printf "%s\n" "$now" | initial_baseline)" || exit 1
+  fi
 fi
 tick_number=0
 while true; do
@@ -245,9 +265,7 @@ while true; do
   sleep $I
   # Each tick runs a recovery pass first (recover.mjs), so a transient failure is resumed without you.
   snapshot 1
-  if [[ $fleet == *'codex-usage '* || $fleet == *'docker-disk '* ]]; then
-    fleet=$(print -r -- "$fleet" | probe_failures "$base_fleet")
-  fi
+  if (( snapshot_ok && baseline_pending )); then seed_baseline; fi
   now=$fleet
   if [[ -n $gap ]]; then now+=${now:+$'\n'}"$gap"; fi
   before_visible=$(watch_visible "$base_fleet"); now_visible=$(watch_visible "$fleet")
@@ -265,7 +283,7 @@ while true; do
   if (( fleet_changed || gap_changed || heartbeat )); then
     beat exited
     snapshot_saved=1
-    if ! acknowledge "$now"; then
+    if (( snapshot_ok )) && ! acknowledge "$now"; then
       # The rename may have succeeded. Report the in-memory fleet diff and leave the gap pending.
       sample_final_gap
       (( fleet_changed )) || exit 1
@@ -292,7 +310,7 @@ while true; do
       esac
       beat exited
       if [[ $gap != "$acknowledged_gap" ]]; then
-        if ! acknowledge "$now"; then
+        if (( snapshot_ok )) && ! acknowledge "$now"; then
           # An ordinary change may already be acknowledged. Emit only that change; the new gap stays pending.
           sample_final_gap
           (( fleet_changed || gap_changed )) || exit 1
@@ -320,7 +338,11 @@ while true; do
       base_gap=$acknowledged_gap
       prepared_gap=$base_gap; written_gap=$base_gap
       gap_changed=0
-      (( fleet_changed || heartbeat )) || { base_fleet=$fleet; beat; continue; }
+      if (( !fleet_changed && !heartbeat )); then
+        if (( snapshot_ok )); then base_fleet=$fleet; fi
+        beat
+        continue
+      fi
     fi
     if (( !fleet_changed && !gap_changed )); then
       echo "HEARTBEAT no change for ${H}s: read every teammate message and each idle writer's question, then re-arm"; echo "$fleet"
@@ -339,9 +361,10 @@ while true; do
     fi
     exit 0
   fi
-  if ! acknowledge "$now"; then
+  if (( snapshot_ok )) && ! acknowledge "$now"; then
     sample_final_gap
     exit 1
   fi
-  base_fleet=$fleet; base_gap=$gap
+  if (( snapshot_ok )); then base_fleet=$fleet; fi
+  base_gap=$gap
 done

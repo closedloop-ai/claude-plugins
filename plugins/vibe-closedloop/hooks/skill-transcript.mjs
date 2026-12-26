@@ -5,6 +5,7 @@
 
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { VIBE_NAME_PATTERN, vibeSkillOf } from "../shared/plugin-roots.mjs";
+import { operatorPrompt } from "./operator-prompt.mjs";
 import { assertIsolatedTestRead } from "../lib/vibe/scripts/test-state-isolation.mjs";
 
 /**
@@ -136,7 +137,9 @@ export function* userReplyRecords(file, position, chat, runtime, { interactiveOn
     }
     // A queued message is saved after rows newer than it, so its place cannot show which question it answers.
     const reply = (queued && queuedHumanReply(row)) || row;
-    for (const text of verifiedReplyText(reply, chat, runtime)) {
+    for (const candidate of verifiedReplyText(reply, chat, runtime)) {
+      const text = operatorPrompt(candidate, { standalone: true });
+      if (!text) continue;
       if (question && !asked) continue;
       if (question) asked = false;
       yield { text, timestamp, recordRef };
