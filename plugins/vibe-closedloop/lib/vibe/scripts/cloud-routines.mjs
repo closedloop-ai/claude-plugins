@@ -690,7 +690,7 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
     writeLedger(home, ledger);
     return result;
   }, holder);
-  const input = { ...options, home, remote, environment, waitMs, mutate, capped };
+  const input = { ...options, home, remote, environment, waitMs, mutate, capped, program: owner.program };
   for (;;) {
     const { ledger, selection, standingClaim } = await withRoutineLock(home, pool ? waitMs : Math.max(0, deadline - Date.now()), () => {
       const ledger = readLedger(home);
@@ -788,7 +788,7 @@ export async function runOnStanding({ remote, home = os.homedir(), environment, 
 }
 
 async function runOnRoutine(ledger, standing, options, slot) {
-  const { remote, mutate, environment, ccr, brief: originalBrief, allowlist = [], label, waitMs, requestKey, beforeRun, afterRun } = options;
+  const { remote, mutate, environment, ccr, brief: originalBrief, allowlist = [], label, waitMs, requestKey, beforeRun, afterRun, program } = options;
   let brief = originalBrief;
   const wanted = connectorsKey(allowlist);
   // A launch that starts with one look on record adds the second.
@@ -830,7 +830,7 @@ async function runOnRoutine(ledger, standing, options, slot) {
   const owner = slot ?? ledger.environmentPin;
   const binding = owner ? { accountUuid: owner.accountUuid, environmentId: environment.id,
     ...(owner.organizationUuid ? { organizationUuid: owner.organizationUuid } : {}) } : {};
-  const launch = beforeRun ? {launchToken:randomUUID(), startedAt:new Date().toISOString(), program: holder?.program ?? null, ...binding} : null;
+  const launch = beforeRun ? {launchToken:randomUUID(), startedAt:new Date().toISOString(), program, ...binding} : null;
   if (launch) brief = brief.replace(/^[^\n]*/, opening =>
     opening + "\nRecord this exact line at the start of the run log:\nVIBE_VALIDATION_LAUNCH " + launch.launchToken);
   const updateStanding = () => {
@@ -884,7 +884,7 @@ async function runOnRoutine(ledger, standing, options, slot) {
       delete row.unacknowledgedAt;
       delete row.adopting;
       current.runs.push({ runId, sessionId, routineId: standing.id, ...(slot ? { poolSlot: slot.slot } : {}),
-        ...binding, ...(launch ? {launchToken:launch.launchToken} : {}), label: label ?? null, program: holder?.program ?? null,
+        ...binding, ...(launch ? {launchToken:launch.launchToken} : {}), label: label ?? null, program,
         startedAt: new Date().toISOString(), status: "started", maxWallMs: waitMs, ...(requestKey ? { requestKey } : {}) });
     });
   } catch (error) { error.launchUncertain = true; throw error; }

@@ -20,7 +20,7 @@ Across plugin instructions, this release is about 8 words shorter than v1.1.254.
 - Fleet alerts stay quiet on routine readings, short watch gaps and clean sweeps. Persistent failures, active work heartbeats and actionable changes still surface.
 - A database lane without a selected test result reports it as unrun and retains the output.
 - Mutation proof reports retain numeric counts while filtering known secrets.
-- Later cloud phases reuse the setup checkout and retain the root failure if the runner never starts.
+- Later cloud phases reuse the setup checkout and retain the root failure if the runner never starts. Cloud launches carry their fleet program into the launch and run records.
 
 ### vibe v1.1.254
 
