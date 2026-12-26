@@ -109,7 +109,7 @@ test('an armed watcher with no change exits with HEARTBEAT after HEARTBEAT_SECON
 test('new usage read times do not emit an event when the usage band is unchanged', { timeout: 30_000 }, (t) => {
   const dir = workDir(t);
   const snapshot = join(dir, 'fake-usage-snapshot.sh');
-  writeFileSync(snapshot, 'print "codex-usage local under80% ok resets=0 read=$(date -u +%Y-%m-%dT%H:%M:%SZ) source=snapshot"\n');
+  writeFileSync(snapshot, 'print "session local a RUN"\nprint "codex-usage local under80% ok resets=0 read=$(date -u +%Y-%m-%dT%H:%M:%SZ) source=snapshot"\n');
   writeFileSync(join(dir, 'config.env'), 'HEARTBEAT_SECONDS=2\n');
   const run = spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8', timeout: 20_000, env: { ...process.env, WATCH_SNAPSHOT: snapshot } });
   assert.equal(run.status, 0, run.stderr);
@@ -123,7 +123,7 @@ test('AC-7 AC-8: changing Docker free bytes alone is no event; a machine droppin
   const snapshot = join(dir, 'fake-disk-snapshot.sh');
   // Each read reports one more free byte, so only the comparison key can keep the line quiet.
   writeFileSync(snapshot, 'n=$(( $(cat ${0:h}/reads 2>/dev/null || print 0) + 1 )); print $n > ${0:h}/reads\n'
-    + 'print "docker-disk local $(cat ${0:h}/state) free=$(( 90000000000 + n ))"\n');
+    + 'print "session local a RUN"\nprint "docker-disk local $(cat ${0:h}/state) free=$(( 90000000000 + n ))"\n');
   writeFileSync(join(dir, 'state'), 'ok');
   writeFileSync(join(dir, 'config.env'), 'HEARTBEAT_SECONDS=2\n');
   const env = { ...process.env, WATCH_SNAPSHOT: snapshot };
@@ -136,7 +136,7 @@ test('AC-7 AC-8: changing Docker free bytes alone is no event; a machine droppin
     const changed = spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8', timeout: 20_000, env });
     assert.equal(changed.status, 0, changed.stderr);
     assert.match(changed.stdout, /^EVENT$/m);
-    assert.ok(changed.stdout.split('\n').some((line) => line.startsWith(`> docker-disk local ${state} free=`)), changed.stdout);
+    assert.ok(changed.stdout.split('\n').some((line) => line === (state === "LOW" ? "> docker-disk local LOW" : "> docker-disk local UNREADABLE(no daemon) consecutive=2")), changed.stdout);
   }
 });
 
@@ -253,4 +253,30 @@ test('several starts that find the same dead lock leave exactly one watcher', { 
   for (const start of starts) start.on('exit', (code) => refused.push(code));
   for (let i = 0; i < 300 && refused.length < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
   assert.deepEqual(refused, [3, 3, 3, 3, 3]);
+});
+
+test('ISS-16226 AC-137 ignores routine churn and alerts on a second disk miss', t => {
+  const dir = workDir(t);
+  const fixture = join(dir, 'snapshot.sh');
+  const report = join(dir, 'events', 'worktree-cleanup.md');
+  mkdirSync(join(dir, 'events'));
+  writeFileSync(join(dir, 'last-snapshot.txt'), 'docker-disk local ok free=99\n');
+  writeFileSync(report, '- local: KEPT finished\n');
+  writeFileSync(fixture, `
+    n=$(cat "$1/ticks" 2>/dev/null || echo 0)
+    echo $(( n + 1 )) > "$1/ticks"
+    echo 'docker-disk local UNREADABLE(probe failed)'
+    echo 'usage codex local READFAIL last-good=2026-12-26T12:00:00Z'
+  `);
+  const run = spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8', timeout: 10_000,
+    env: { ...process.env, WATCH_SNAPSHOT: fixture, HEARTBEAT_SECONDS: '1' } });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(readFileSync(join(dir, 'ticks'), 'utf8'), '2\n');
+  assert.match(run.stdout, /^> docker-disk local UNREADABLE/m);
+  assert.doesNotMatch(run.stdout, /READFAIL|HEARTBEAT|worktree-cleanup/);
+  writeFileSync(report, '- local: CLEANUP-FAILED unreachable\n');
+  const failed = spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8', timeout: 10_000,
+    env: { ...process.env, WATCH_SNAPSHOT: fixture, HEARTBEAT_SECONDS: '1' } });
+  assert.equal(failed.status, 0, failed.stderr);
+  assert.match(failed.stdout, /^> event worktree-cleanup\.md local: CLEANUP-FAILED unreachable$/m);
 });

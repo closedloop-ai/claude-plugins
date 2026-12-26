@@ -14,7 +14,7 @@ const good = (time, { week = 'HIGH(90%)', source = 'snapshot', resets = '18:00' 
   `claude-usage local session=under80% week=${week} resets=${resets} read=${at(time)} source=${source}`;
 const failed = (time, lastGood = at(0)) =>
   `claude-usage local unreadable READFAIL read=${at(time)} source=snapshot\nusage claude local READFAIL last-good=${lastGood}`;
-const snapshot = (usage, ordinary = pr) => [usage, ordinary].filter(Boolean).join('\n');
+const snapshot = (usage, ordinary = pr) => [usage, ordinary, 'session local a RUN'].filter(Boolean).join('\n');
 const timeout = { timeout: 30_000 };
 
 function sequence(t, initial = snapshot(good(0))) {

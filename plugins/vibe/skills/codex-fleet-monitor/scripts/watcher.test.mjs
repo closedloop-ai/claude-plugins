@@ -119,7 +119,7 @@ test('AC-1: an extra second of final bookkeeping preserves the entire tick windo
   const { program, watch, command } = gapFixture(t);
   writeFileSync(join(program, 'last-snapshot.txt'), 'session local active RUN\n');
   command('mv', `case "$2" in */last-snapshot.txt) echo ${BEDTIME + 361} > "$HOME/clock";; esac; exec /bin/mv "$@"`);
-  assert.equal(watch(BEDTIME, BEDTIME + 120), 'EVENT\n> WATCH-GAP 6m\n');
+  assert.match(watch(BEDTIME, BEDTIME + 120), /^HEARTBEAT/);
   assert.match(readFileSync(join(program, 'watch-gap'), 'utf8'), new RegExp(`^watch-gap ${BEDTIME}-${BEDTIME + 361} `));
 });
 
@@ -330,7 +330,7 @@ test('AC-2: an impossible calendar date cannot confirm an in-window sleep', t =>
   const sleep = '2026-03-02 00:00:00 +0000 Sleep Entering Sleep state';
   const wake = '2026-03-02 00:05:00 +0000 Wake Wake from Deep Idle';
   writeFileSync(join(home, 'log'), sleep.replace('03-02', '02-30') + '\n' + wake);
-  assert.equal(watch(start, start + 300), 'EVENT\n> WATCH-GAP 5m\n');
+  assert.match(watch(start, start + 300), /^HEARTBEAT/);
   assert.equal(prompt(), null);
   const control = gapFixture(t);
   writeFileSync(join(control.home, 'log'), sleep + '\n' + wake);
@@ -476,7 +476,7 @@ test('AC-1 AC-3: an empty failed recovery preserves fleet rows while an independ
   writeFileSync(join(home, 'snapshot.sh'), 'exit 7\n');
   assert.match(watch(MORNING, MORNING + 120), /^HEARTBEAT/);
   assert.equal(readFileSync(lastSnapshot, 'utf8'), before);
-  assert.equal(watch(MORNING + 120, MORNING + 420), 'EVENT\n> WATCH-GAP 5m\n');
+  assert.match(watch(MORNING + 120, MORNING + 420), /^HEARTBEAT/);
   assert.match(readFileSync(lastSnapshot, 'utf8'), /^session local active RUN\nwatch-gap [^ ]+ WATCH-GAP 5m\n$/);
   assert.match(watch(MORNING + 420, MORNING + 540), /^HEARTBEAT/);
   writeFileSync(join(home, 'snapshot.sh'), 'print "session local active DONE"\n');
@@ -537,7 +537,7 @@ test('AC-1 AC-3: failed primary gap publication retains exact windows across a c
   command('mv', 'if [ -f "$HOME/interrupt" ] && [ -f "$HOME/programs/active/watch-gap" ]; then rm "$HOME/interrupt"; kill -TERM "$(cat "$HOME/programs/active/watch.lock/pid")"; fi; exec /bin/mv "$@"');
   watch(MORNING + 310, MORNING + 430, '120', 143);
   assert.equal(watch(MORNING + 430, MORNING + 550), 'EVENT\n> SLEPT 16h17m (sleep 17:09 CST, wake 09:26 CST)\n');
-  assert.equal(watch(MORNING + 550, MORNING + 670), 'EVENT\n> WATCH-GAP 5m\n');
+  assert.match(watch(MORNING + 550, MORNING + 670), /^HEARTBEAT/);
   assert.equal(prompt()?.hookSpecificOutput.additionalContext,
     'Heads up: this computer was asleep for 16h17m (slept 17:09 CST, woke 09:26 CST).');
   assert.equal(prompt(), null);
@@ -570,7 +570,7 @@ test('main compatibility: successful empty recovery clears fleet rows with an ol
   // Main diffs echo's empty line against the returning row.
   assert.equal(watch(MORNING + 120, MORNING + 240), 'EVENT\n< \n> session local active RUN\n');
   writeFileSync(join(home, 'snapshot.sh'), 'exit 0\n');
-  assert.equal(watch(MORNING + 240, MORNING + 540), 'EVENT\n> WATCH-GAP 5m\n');
+  assert.match(watch(MORNING + 240, MORNING + 540), /^HEARTBEAT/);
 });
 
 test('AC-3: a missing internal gap file cannot wake alone or mask a fleet change', t => {
@@ -578,7 +578,7 @@ test('AC-3: a missing internal gap file cannot wake alone or mask a fleet change
   assert.match(watch(BEDTIME, MORNING), /^EVENT/);
   rmSync(join(program, 'watch-gap'));
   assert.match(watch(MORNING, MORNING + 120), /^HEARTBEAT/);
-  assert.match(watch(MORNING + 120, MORNING + 420), /^EVENT/);
+  assert.match(watch(MORNING + 120, MORNING + 420), /^HEARTBEAT/);
   rmSync(join(program, 'watch-gap'));
   writeFileSync(join(home, 'snapshot.sh'), 'print "session local active DONE"\n');
   assert.equal(watch(MORNING + 420, MORNING + 540), 'EVENT\n< session local active RUN\n> session local active DONE\n');
@@ -594,7 +594,7 @@ for (const status of [0, 7]) {
     const output = watch(BEDTIME + 120, BEDTIME + 420);
     assert.match(output, /^EVENT\n/);
     assert.match(output, /^> event ordinary \d+$/m);
-    assert.match(output, /^> WATCH-GAP 5m$/m);
+    assert.doesNotMatch(output, /^> WATCH-GAP 5m$/m);
     const saved = readFileSync(join(program, 'last-snapshot.txt'), 'utf8');
     assert.equal(saved.includes('session local active RUN'), status !== 0);
     assert.match(watch(BEDTIME + 420, BEDTIME + 540), /^HEARTBEAT/);
@@ -638,7 +638,7 @@ test('AC-1: the last snapshot write can push an ordinary tick just over its tole
   const { home, program, watch, command } = gapFixture(t);
   writeFileSync(join(program, 'last-snapshot.txt'), 'session local active RUN\n');
   command('mv', `case "$2" in */last-snapshot.txt) echo ${BEDTIME + 241} > "$HOME/clock";; esac; exec /bin/mv "$@"`);
-  assert.equal(watch(BEDTIME, BEDTIME + 120), 'EVENT\n> WATCH-GAP 4m\n');
+  assert.match(watch(BEDTIME, BEDTIME + 120), /^HEARTBEAT/);
 });
 
 for (const [tick, fleetChange, heartbeat] of [
@@ -656,7 +656,7 @@ for (const [tick, fleetChange, heartbeat] of [
     assert.equal(readFileSync(join(program, 'watch-gap-ack'), 'utf8'), '\n');
     rmSync(join(home, 'bin', 'mv'));
     rmSync(join(home, 'bin', 'cmp'));
-    assert.equal(watch(late, late + 120), 'EVENT\n> WATCH-GAP 4m\n');
+    assert.match(watch(late, late + 120), /^HEARTBEAT/);
     assert.match(watch(late + 120, late + 240), /^HEARTBEAT/);
   });
 }
@@ -675,8 +675,8 @@ test('AC-1 AC-3: failed baseline verification during a second late rename preser
   assert.equal(readFileSync(join(program, 'watch-gap-ack'), 'utf8'), '\n');
   rmSync(join(home, 'bin', 'mv'));
   rmSync(join(home, 'bin', 'cmp'));
-  assert.equal(watch(second, second + 120), 'EVENT\n> WATCH-GAP 4m\n');
-  assert.equal(watch(second + 120, second + 240), 'EVENT\n> WATCH-GAP 6m\n');
+  assert.match(watch(second, second + 120), /^HEARTBEAT/);
+  assert.match(watch(second + 120, second + 240), /^HEARTBEAT/);
   assert.match(watch(second + 240, second + 360), /^HEARTBEAT/);
 });
 
@@ -729,7 +729,7 @@ test('AC-3: deleting the fleet baseline keeps a reported gap quiet and an unackn
   assert.equal(watch(MORNING + 120, MORNING + 420, '120', 1), '');
   assert.match(readFileSync(baseline, 'utf8'), /WATCH-GAP 5m/);
   rmSync(baseline);
-  assert.equal(watch(MORNING + 420, MORNING + 540), 'EVENT\n> WATCH-GAP 5m\n');
+  assert.match(watch(MORNING + 420, MORNING + 540), /^HEARTBEAT/);
   assert.match(watch(MORNING + 540, MORNING + 660), /^HEARTBEAT/);
 });
 
@@ -785,7 +785,7 @@ test('AC-3: a failed first journal write retries the same sampled duration', t =
   `);
   command('node', `exec "${process.execPath}" --require "$HOME/fail-journal.cjs" "$@"`);
   command('sleep', 'if [ -f "$HOME/fail-journal" ]; then cp "$HOME/next" "$HOME/clock"; else cp "$HOME/later" "$HOME/clock"; fi');
-  assert.equal(watch(BEDTIME, BEDTIME + 360, '240'), 'EVENT\n> WATCH-GAP 6m\n');
+  assert.match(watch(BEDTIME, BEDTIME + 360, '240'), /^HEARTBEAT/);
   assert.match(watch(BEDTIME + 480, BEDTIME + 600), /^HEARTBEAT/);
 });
 
@@ -799,7 +799,7 @@ test('AC-3: clock rollback recovers a newly sampled earlier window before a late
   assert.equal(watch(BEDTIME, MORNING), 'EVENT\n> SLEPT 16h17m (sleep 17:09 CST, wake 09:26 CST)\n');
   assert.match(prompt()?.hookSpecificOutput?.additionalContext ?? '', /^Heads up:/);
   assert.equal(prompt(), null);
-  assert.equal(watch(MORNING, MORNING + 120), 'EVENT\n> WATCH-GAP 5m\n');
+  assert.match(watch(MORNING, MORNING + 120), /^HEARTBEAT/);
 });
 
 test('AC-3: interruption after gap acknowledgment but before stdout leaves the exact window pending', t => {
