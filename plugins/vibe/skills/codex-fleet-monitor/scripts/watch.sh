@@ -39,8 +39,8 @@ snapshot() {
     read_status=$?
   fi
   snapshot_ok=1
-  if (( read_status )) || [[ -z ${current//[[:space:]]/} ]]; then
-    print -u2 "watch.sh: snapshot check failed (exit $read_status or empty output); keeping the last good snapshot"
+  if (( read_status )); then
+    print -u2 "watch.sh: snapshot check failed (exit $read_status); keeping the last good snapshot"
     snapshot_ok=0
   elif (( recover )) && [[ $current == *'codex-usage '* || $current == *'docker-disk '* ]]; then
     if ! current=$(print -r -- "$current" | probe_failures "$base_fleet") || [[ -z $current ]]; then
@@ -283,7 +283,9 @@ while true; do
   if (( fleet_changed || gap_changed || heartbeat )); then
     beat exited
     snapshot_saved=1
-    if (( snapshot_ok )) && ! acknowledge "$now"; then
+    # On a failed read, only acknowledge independently observed alerts or
+    # gaps. The fleet rows in now still come from the last good snapshot.
+    if (( snapshot_ok || (!baseline_pending && (fleet_changed || gap_changed)) )) && ! acknowledge "$now"; then
       # The rename may have succeeded. Report the in-memory fleet diff and leave the gap pending.
       sample_final_gap
       (( fleet_changed )) || exit 1
@@ -310,7 +312,7 @@ while true; do
       esac
       beat exited
       if [[ $gap != "$acknowledged_gap" ]]; then
-        if (( snapshot_ok )) && ! acknowledge "$now"; then
+        if (( snapshot_ok || !baseline_pending )) && ! acknowledge "$now"; then
           # An ordinary change may already be acknowledged. Emit only that change; the new gap stays pending.
           sample_final_gap
           (( fleet_changed || gap_changed )) || exit 1

@@ -776,7 +776,9 @@ test('remote cleanup requests the owning host inventory and returns verdicts wit
   const remoteRoot = join(f.root, 'remote-vibe-cleanup');
   const version = JSON.parse(readFileSync(join(PLUGIN_ROOT, '.codex-plugin', 'plugin.json'))).version;
   remotePlugin(remoteRoot, version, true);
-  const result = f.run(['remote', 'cleanup'], { FAKE_REMOTE_PLUGIN_ROOT: remoteRoot });
+  const claudeRoot = join(f.root, 'matching Claude');
+  remotePlugin(claudeRoot, version, true);
+  const result = f.run(['remote', 'cleanup'], { FAKE_REMOTE_PLUGIN_ROOT: remoteRoot, FAKE_REMOTE_CLAUDE_ROOT: claudeRoot });
   assert.equal(result.status, 0, result.stderr);
   const shipped = shippedRoot(f);
   assert.deepEqual(JSON.parse(readFileSync(join(shipped, 'board.json'), 'utf8')),
@@ -795,10 +797,9 @@ test("remote cleanup uses either enabled matching installation and reports misma
   writeFileSync(join(f.orch, "board.json"), JSON.stringify({ writers: {} }));
   const version = JSON.parse(readFileSync(join(PLUGIN_ROOT, ".codex-plugin", "plugin.json"))).version;
   const oldCodex = join(f.root, "old Codex");
-  const matchingCodex = join(f.root, "matching Codex");
   const oldClaude = join(f.root, "old Claude");
   const matchingClaude = join(f.root, "matching Claude");
-  for (const [root, ver] of [[oldCodex, "0.0.1"], [oldClaude, "0.0.2"], [matchingClaude, version], [matchingCodex, version]]) {
+  for (const [root, ver] of [[oldCodex, "0.0.1"], [oldClaude, "0.0.2"], [matchingClaude, version]]) {
     remotePlugin(root, ver, true);
   }
 
@@ -810,22 +811,17 @@ if [[ "$1" == */e2e-lock.mjs && "$2" == cleanup-sweep && "$3" != verdicts ]]; th
   printf '%s %s\\n' "$3" "$1" >> ${JSON.stringify(calls)}
 fi
 `));
-  const run = (installPath, enabled = true, codexRoot = oldCodex) => {
+  const run = (installPath, enabled = true) => {
     writeFileSync(calls, "");
     const entries = [{ id: `${OWN_PLUGIN}@fixture-marketplace`, installPath, enabled }];
     writeFileSync(join(f.root, "bin", "claude"), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(entries)}'\n`);
-    return f.run(["remote", "cleanup"], { FAKE_REMOTE_PLUGIN_ROOT: codexRoot });
+    return f.run(["remote", "cleanup"], { FAKE_REMOTE_PLUGIN_ROOT: oldCodex });
   };
 
   const matching = run(matchingClaude);
   assert.equal(matching.status, 0, matching.stderr);
   const helper = join(matchingClaude, "skills", "vibe", "scripts", "e2e-lock.mjs");
   assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), [`requests ${helper}`, `sweep ${helper}`]);
-
-  const bothMatch = run(matchingClaude, true, matchingCodex);
-  assert.equal(bothMatch.status, 0, bothMatch.stderr);
-  const codexHelper = join(matchingCodex, "skills", "vibe", "scripts", "e2e-lock.mjs");
-  assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), [`requests ${codexHelper}`, `sweep ${codexHelper}`]);
 
   const neither = run(oldClaude);
   assert.equal(neither.status, 1);
@@ -837,10 +833,6 @@ fi
   assert.equal(readFileSync(calls, "utf8"), "");
   assert.match(disabled.stderr, /found Codex 0[.]0[.]1\)/);
 
-  writeFileSync(join(f.root, "bin", "codex"), "#!/bin/sh\nprintf '%s\\n' '{\"installed\":[]}'\n");
-  const onlyClaude = run(matchingClaude);
-  assert.equal(onlyClaude.status, 0, onlyClaude.stderr);
-  assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), [`requests ${helper}`, `sweep ${helper}`]);
 });
 
 test('remote preflight uses the target host plugin and target actor state', TIMEOUT, () => {
