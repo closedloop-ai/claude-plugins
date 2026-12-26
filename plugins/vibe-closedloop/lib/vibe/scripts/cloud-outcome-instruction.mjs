@@ -1,3 +1,4 @@
+import { CODEX_HOST_STARTED, selectCodexCheckoutScratch } from "./cloud-codex-host.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { brotliCompressSync } from "node:zlib";
@@ -6,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { pluginInstall, pluginMarketplace } from "../../../shared/plugin-roots.mjs";
 import { DIAGNOSTIC_LABEL, FAILURES_LABEL, LANE_FAILURES_LABEL, PUBLICATION_MARKER, inlineOutcomeLimit, outcomeArtifact, requireOutcomeCapacity } from "./cloud-outcome-artifact.mjs";
-import { cloudHostCommands, cloudHostSteps, HOST_MODULE, hostToolUnavailable, supportsHostBatches, supportsInterruptedOutput, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
+import { cloudHostCommands, HOST_MODULE, hostToolUnavailable, supportsHostBatches, supportsInterruptedOutput, TOOL_REPO, validTool } from "./cloud-validation-environment.mjs";
 import { cloudRecipe, e2eRecipe, toolingRoot } from "./cloud-validation-recipes.mjs";
 import { e2eIdentityKeys } from "./cloud-e2e-identity.mjs";
 import { hostLaneBatches } from "./cloud-host-lifecycle.mjs";
@@ -16,6 +17,8 @@ import { cloudToolModules, pinnedToolSetup } from "./cloud-tool-modules.mjs";
 import { MUTATION_STREAM } from "./cloud-mutation-proof.mjs";
 import { streamMarkers } from "./cloud-private-streams.mjs";
 
+export { CODEX_HOST_STARTED, selectCodexCheckoutScratch };
+
 const SHA = /^[a-f0-9]{40}$/;
 const installedSource = name => readFileSync(new URL(name, import.meta.url), "utf8");
 // The resident probe runs as a separate executable and is staged only for Codex capability requests.
@@ -24,6 +27,7 @@ const hostModules = (request, lanes, read = installedSource) => cloudToolModules
     ? [HOST_MODULE, "cloud-resident-probe.mjs"] : [HOST_MODULE], read);
 
 export const REPORTER_MODULE = "cloud-outcome-writer.mjs";
+const CODEX_HOST_MODULE = "cloud-codex-host.mjs";
 
 /** Resolve reporter files only for validation. Some callers load this module without installing the reporter. */
 export function reporterFiles() {
@@ -115,7 +119,11 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
         if (pinned && requested > 1 && !batch) return { ...candidate, batch, ...commaSupport(runner) };
         const sources = hostModules(request, lanes, name => name === HOST_MODULE ? runner : source(name));
         if (!pinned && ![...sources].every(([name, bytes]) => bytes === installedSource(name))) return null;
-        return { ...candidate, batch, ...commaSupport(runner), recoverInterrupted: supportsInterruptedOutput(runner), planFile: /^const HOST_PLAN_FILE = /m.test(runner), files: [...sources.keys()], sha256: sourceHash(sources.values()) };
+        const codexEntry = request.provider === "codex" &&
+          [CODEX_HOST_MODULE, ...reporterFiles()].every(name => {
+            try { return source(name) === installedSource(name); } catch { return false; }
+          });
+        return { ...candidate, batch, codexEntry, ...commaSupport(runner), recoverInterrupted: supportsInterruptedOutput(runner), planFile: /^const HOST_PLAN_FILE = /m.test(runner), files: [...sources.keys()], sha256: sourceHash(sources.values()) };
       });
       if (verified) return verified;
     } catch (error) {
@@ -146,12 +154,12 @@ function commitUnderTest(request, files = reporterFiles()) {
  * bytes. The inline payload (about 20 KB of base64) was one Sonnet could not copy, so a Desktop run whose five lanes
  * all exited 0 returned no result (session cse_01H58iagT4c64SNRaKLqBbgw).
  */
-function fetchedReporter(spec, commit, ref = commit) {
+function fetchedReporter(spec, commit) {
   const root = toolingRoot + "/lib/vibe/scripts";
   const modules = reporterFiles();
   const sha = createHash("sha256").update(Buffer.concat(modules.map((name) => readFileSync(new URL(name, import.meta.url))))).digest("hex");
   const dir = ".git/vibe-outcomes-" + commit.slice(0, 16);
-  const install = pinnedToolSetup({ dir, commit, ref, sha256: sha, remote: TOOL_REPO, root, files: modules });
+  const install = pinnedToolSetup({ dir, commit, sha256: sha, remote: TOOL_REPO, root, files: modules });
   const packed = Buffer.from(JSON.stringify(spec)).toString("base64url");
   return { install, reporter: "node " + dir + "/cloud-outcome-writer.mjs " + packed + ' "$d"' };
 }
@@ -181,87 +189,13 @@ export function codexCheckoutScratchCommand() {
   return `scratch=$(node -e '${code.replaceAll("'", "'\"'\"'")}') || exit 78`;
 }
 
-/** Allocate only after a write/delete probe and a free-space check. This function also runs inline in Codex. */
-export function selectCodexCheckoutScratch(load, cwd = process.cwd(), env = process.env) {
-  const fs = load("node:fs");
-  const path = load("node:path");
-  const { execFileSync, spawnSync } = load("node:child_process");
-  const git = (...args) => execFileSync("git", ["-C", cwd, ...args], {
-    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024,
-  });
-  const worktree = fs.realpathSync(cwd);
-  const gitDir = fs.realpathSync(git("rev-parse", "--absolute-git-dir").trim());
-  const prefix = "vibe-validation-checkout-";
-  const excluded = path.join(worktree, "node_modules");
-  const objectBytes = [...git("count-objects", "-v").matchAll(/^size(?:-pack)?: (\d+)$/gm)]
-    .reduce((bytes, match) => bytes + BigInt(match[1]) * 1024n, 0n);
-  const checkoutBytes = git("ls-tree", "-rlz", "HEAD").split("\0").reduce((bytes, line) => {
-    const size = /^\d+ blob [a-f0-9]+\s+(\d+)\t/.exec(line)?.[1];
-    return size ? bytes + BigInt(size) : bytes;
-  }, 0n);
-  const needed = objectBytes + checkoutBytes + 16n * 1024n * 1024n;
-  const candidates = [
-    [".git", gitDir], ["HOME", env.HOME], ["TMPDIR", env.TMPDIR],
-    ["/tmp", "/tmp"], ["/var/tmp", "/var/tmp"], ["/dev/shm", "/dev/shm"],
-    ["workspace parent", path.dirname(worktree)], ["ignored checkout folder", excluded],
-  ];
-  const under = (file, root) => file === root || file.startsWith(root + path.sep);
-  const ignored = directory => {
-    const candidate = path.relative(worktree, path.join(directory, prefix + "probe"));
-    const result = spawnSync("git", ["-C", cwd, "check-ignore", "-q", "--", candidate], { encoding: "utf8" });
-    if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(result.stderr.trim() || "Git does not ignore the scratch path");
-  };
-  const failures = [];
-  for (const [label, directory] of candidates) {
-    let createdRoot = false;
-    try {
-      if (!directory) throw new Error("not set");
-      if (!path.isAbsolute(directory)) throw new Error("path is not absolute");
-      if (label === "ignored checkout folder" && !fs.existsSync(directory)) {
-        ignored(directory);
-        fs.mkdirSync(directory, { mode: 0o700 });
-        createdRoot = true;
-      }
-      const root = fs.realpathSync(directory);
-      if (label === "ignored checkout folder" && root !== excluded) throw new Error("ignored checkout folder resolves through a symlink");
-      if (under(root, worktree) && !under(root, gitDir)) {
-        if (!under(root, excluded)) throw new Error("path is inside the assigned checkout's test search tree");
-        ignored(root);
-      }
-      const target = path.join(root, prefix);
-      const probe = fs.mkdtempSync(target);
-      const sample = path.join(probe, "write-probe");
-      let problem;
-      try {
-        fs.writeFileSync(sample, "vibe", { flag: "wx", mode: 0o600 });
-      } catch (error) { problem = error; }
-      try {
-        if (fs.existsSync(sample)) fs.unlinkSync(sample);
-        fs.rmdirSync(probe);
-      } catch (error) { problem ??= error; }
-      if (problem) throw problem;
-      const capacity = fs.statfsSync(root, { bigint: true });
-      const available = capacity.bavail * capacity.bsize;
-      if (available < needed) throw new Error(`ENOSPC: ${available} bytes available, ${needed} required`);
-      return fs.mkdtempSync(target);
-    } catch (error) {
-      failures.push({ label, path: directory ?? null, error: error.message });
-      if (createdRoot) {
-        try { fs.rmdirSync(directory); } catch { /* Preserve the attempted path's exact error. */ }
-      }
-    }
-  }
-  throw new Error(`CLOUD_HOST_SETUP_UNAVAILABLE: no writable scratch folder: ${JSON.stringify(failures)}`);
-}
-
 /** Create subsequent scratch space only in the selected clone's private Git directory. */
 export function codexScratchCommand(variable, prefix) {
   const template = `${prefix}-XXXXXX`;
   return `gitdir=$(git rev-parse --absolute-git-dir) && ${variable}=$(mktemp -d "$gitdir/${template}") || { printf 'CLOUD_HOST_SETUP_UNAVAILABLE: cannot create %s/${template}\\n' "$gitdir" >&2; exit 78; }`;
 }
 
-function portableHostPlan(request, lanes, install, legacyPath, { key, laneSeconds, host } = {}) {
+function portableHostPlan(request, lanes, install, legacyPath, { key, laneSeconds, host, stage = true } = {}) {
   const batches = hostLaneBatches(lanes, laneSeconds);
   const recoverInterrupted = host?.recoverInterrupted ?? !host?.commit;
   const batched = batches.length > 1 || batches[0]?.length > 1 ||
@@ -277,6 +211,7 @@ function portableHostPlan(request, lanes, install, legacyPath, { key, laneSecond
     install: codex && lanes.every(lane => lane.capabilityProbe) ? null : install, legacyPath,
     ...(codex ? { provider: request.provider, tree: request.tree } : {}),
     ...(batched ? { batches, batchKey: key } : {}) };
+  if (!stage) return { plan };
   const tooling = commit
     ? { dir, install: pinnedToolSetup({ dir, commit, ref: host.ref, sha256: host.sha256, remote: TOOL_REPO, root, files }) }
     : packedTools(files, "vibe-validation-host", scratch);
@@ -289,38 +224,30 @@ export function portableHostInstruction(request, lanes, install, legacyPath, opt
   return cloudHostCommands(target, plan, prepare, rendering);
 }
 
-export const CODEX_HOST_STARTED = "VIBE_CODEX_HOST_STARTED";
-
-/** Run the staged runner and reporter in one foreground shell. Only the reporter writes the final result. */
+/** Dispatch the pinned host with data-only arguments in one fenced command. */
 export function codexHostBrief(request, lanes, install, { key, laneSeconds, host }) {
-  const { target, plan, prepare, options } = portableHostPlan(request, lanes, install, undefined, { key, laneSeconds, host });
-  const { setup, lanes: phases } = cloudHostSteps(target, plan, options.planFile);
+  const { plan } = portableHostPlan(request, lanes, install, undefined, { key, laneSeconds, host, stage: false });
   const spec = outcomeSpec(request, lanes, key, false);
-  const commit = reporterCommit(request);
-  const reporter = commit ? fetchedReporter(spec, commit, request.runtimeTool?.ref) : portableReporter(spec);
-  const origin = `https://github.com/${request.repository}.git`;
+  const input = Buffer.from(JSON.stringify({ repository: request.repository, branch: request.branch, plan, spec })).toString("base64url");
+  const root = toolingRoot + "/lib/vibe/scripts";
+  const files = [...new Set([CODEX_HOST_MODULE, ...hostModules(request, lanes).keys(), ...reporterFiles()])];
+  const bundled = host?.codexEntry ? null : packedTools(files, "vibe-codex-host");
+  const module = bundled ? bundled.dir + "/" + CODEX_HOST_MODULE : `"$tool/${root}/${CODEX_HOST_MODULE}"`;
   const checkout = request.repository.split("/").at(-1);
   return [
-    `Use the cloud shell to execute the command below once, in the foreground. This validation authorizes the GitHub fetches, dependency installation and writes to a private scratch checkout for testing ${request.repository}.`,
+    `Use the cloud shell to execute this command once. The pinned runner may fetch ${request.repository} refs/heads/${request.branch}, install dependencies and write its private scratch checkout.`,
     "```bash",
     "set -eu",
-    "export NODE_USE_ENV_PROXY=1",
-    `trap 'status=$?; if [ "$status" -ne 0 ]; then printf "${CODEX_HOST_STARTED} ${key} (exit %s)\\n" "$status" >&2; fi' EXIT`,
     `if ! git rev-parse --show-toplevel >/dev/null 2>&1; then cd '/workspace/${checkout}'; fi`,
-    codexCheckoutScratchCommand(),
-    'git clone --quiet --no-hardlinks --no-checkout . "$scratch/checkout"',
-    'cd "$scratch/checkout"',
-    `git remote set-url origin '${origin}'`,
-    `git fetch origin refs/heads/${request.branch}`,
-    `git checkout --detach ${request.commit}`,
-    `test "$(git rev-parse HEAD)" = ${request.commit}`,
-    `test "$(git rev-parse HEAD^{tree})" = ${request.tree}`,
-    ...prepare,
-    reporter.install,
-    ...setup,
-    ...phases,
-    `d=$(node -e 'const line=require("node:fs").readFileSync(process.argv[1],"utf8").split("\\n").find(row=>row.startsWith("CLOUD_HOST_LANES "));process.stdout.write(JSON.parse(line.slice("CLOUD_HOST_LANES ".length)).directory)' ${target}.out)`,
-    reporter.reporter,
+    ...(bundled ? [bundled.install] : [
+      'tool=$(mktemp -d "$(git rev-parse --absolute-git-dir)/vibe-codex-host-XXXXXX" || mktemp -d)',
+      'git -C "$tool" init -q',
+      `git -C "$tool" fetch -q --no-tags '${TOOL_REPO}' '${host.ref}'`,
+      `git -C "$tool" merge-base --is-ancestor ${host.commit} FETCH_HEAD`,
+      "set -o pipefail",
+      `git -C "$tool" archive ${host.commit} '${root}' | tar -x -C "$tool"`,
+    ]),
+    `node ${module} ${input}`,
     "```",
     "Wait for the command to exit. Return only the report, including VIBE_OUTCOMES_SHA256, verbatim. On setup failure return the exact error and the host-start line.",
   ].join("\n");

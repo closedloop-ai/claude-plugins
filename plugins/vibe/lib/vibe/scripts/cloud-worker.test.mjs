@@ -20,7 +20,7 @@ import { cloudHostSetupFailure } from './cloud-validation-log.mjs';
 import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
 import { cloudMutationLane, MUTATION_CLOUD_SCRIPT, MUTATION_STREAM } from './cloud-mutation-proof.mjs';
 import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER } from './cloud-pre-pr-batch.mjs';
-import { codexScratchCommand, selectCodexCheckoutScratch, portableHostInstruction, verifyPortableHost } from './cloud-outcome-instruction.mjs';
+import { codexCheckoutScratchCommand, codexHostBrief, codexScratchCommand, selectCodexCheckoutScratch, portableHostInstruction, verifyPortableHost } from './cloud-outcome-instruction.mjs';
 import { verifyCloudHostProtocol } from './cloud-validation-environment.mjs';
 import { privateStreamEvidence } from './cloud-validation-report.mjs';
 import { fixtureGateOverride } from '../../handoff/scripts/gate-override-test-fixture.mjs';
@@ -1321,11 +1321,10 @@ test("Codex stages the checkout, portable host and lane streams in Git state whe
     assert.equal(run.status, 0, run.stderr);
     return run.stdout.trim();
   };
-  const lines = validationBrief(request).split("\n");
-  const clone = lines.slice(lines.findIndex(line => line.startsWith("scratch=")), lines.findIndex(line => line.startsWith("git remote set-url")));
-  clone.push("pwd");
-  const checkout = shell(clone.join("\n"), request.worktree);
+  const clone = codexCheckoutScratchCommand() + '\ngit clone --quiet --no-hardlinks --no-checkout . "$scratch/checkout"\nprintf "%s\\n" "$scratch/checkout"';
+  const checkout = shell(clone, request.worktree);
   assert.ok(checkout.startsWith(path.join(request.worktree, ".git", "vibe-validation-checkout-")));
+  git(checkout, ["remote", "set-url", "origin", `https://github.com/${request.repository}.git`], homeOf(request.worktree));
   git(checkout, ["checkout", "--detach", commit], homeOf(request.worktree));
   const host = portableHostInstruction({ ...request, tree }, request.lanes, null, undefined, { key });
   const pack = host.split("\n").find(line => line.includes("brotliDecompressSync"));
@@ -1619,9 +1618,9 @@ test('ISS-16118 Codex validation keeps verified lane results on the requested ch
     launches++;
     assert.equal(launch.codexEnvironment, codexEnvironment);
     assert.equal(launch.baseCommit, commit);
-    assert.match(brief, /export NODE_USE_ENV_PROXY=1/);
-    assert.match(brief, /git clone --quiet --no-hardlinks --no-checkout/);
-    assert.ok(brief.includes(`test "$(git rev-parse HEAD^{tree})" = ${tree}`));
+    assert.match(brief, /private scratch checkout/);
+    const input = brief.split("\n").find(line => /^node .*cloud-codex-host\.mjs/.test(line)).split(" ").at(-1);
+    assert.equal(JSON.parse(Buffer.from(input, "base64url")).plan.tree, tree);
     assert.match(brief, /VIBE_OUTCOMES_SHA256/);
     recordDispatch({ provider: 'codex', status: 'running', sessionId: 'codex-turn' });
     return receipt(finalMessage);
@@ -1754,7 +1753,7 @@ test("AC10 a pinned direct request defaults to Codex and explicit Claude wins", 
   assert.equal(selected.provider, "codex");
   assert.equal(selected.model, "gpt-6.2-sol");
   assert.equal(validateValidationRequest({ ...direct, provider: "claude", model }).provider, "claude");
-  assert.equal(validateValidationRequest({ ...direct, model, lanes: [{ name: "cloud-capabilities" }] }).provider, "claude");
+  assert.equal(validateValidationRequest({ ...direct, model, resultArtifact: { path: "results.json", branch: "results" } }).provider, "claude");
 });
 
 test("AC10 a direct validation brief contains one runnable command and names the checkout", t => {
@@ -1763,11 +1762,19 @@ test("AC10 a direct validation brief contains one runnable command and names the
   const blocks = [...brief.matchAll(/```bash\n([\s\S]+?)\n```/g)];
   assert.equal(blocks.length, 1);
   assert.ok(brief.includes(request.repository));
-  assert.ok(blocks[0][1].includes(`git fetch origin refs/heads/${request.branch}`));
-  assert.ok(blocks[0][1].includes(tree));
+  assert.ok(brief.includes(`${request.repository} refs/heads/${request.branch}`));
+  const launch = blocks[0][1].split("\n").at(-1);
+  const input = JSON.parse(Buffer.from(launch.split(" ").at(-1), "base64url"));
+  assert.equal(input.plan.tree, tree);
+  assert.deepEqual(input.plan.lanes.map(({ command }) => command), [request.lanes[0].command]);
   assert.match(brief, /only the report/i);
   const syntax = spawnSync("bash", ["-n"], { input: blocks[0][1], encoding: "utf8" });
   assert.equal(syntax.status, 0, syntax.stderr);
+  const pinned = codexHostBrief({ ...request, tree }, request.lanes, null, {
+    key: "d".repeat(64), host: { commit: request.commit, ref: "refs/heads/main", codexEntry: true },
+  });
+  assert.ok(Buffer.byteLength(pinned) < 3500);
+  assert.match(pinned, /archive .*\| tar -x/);
 });
 
 test('ISS-16118 Codex validation refuses wrong or missing final evidence without retrying', async (t) => {
