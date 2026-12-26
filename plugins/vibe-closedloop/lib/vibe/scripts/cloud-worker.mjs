@@ -1886,6 +1886,10 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     ...(artifact ? { artifact } : {}), ...(machine?.publication ? { publication: machine.publication } : {}) };
 }
 
+const MISSING_OUTCOME = "lane outcome is missing";
+/** A main sync receipt from before the pushed report gave the outcome: its run holds an answer that was never read. */
+const reportUnread = (request, receipt) => Boolean(request.mainSync) && receipt.validationReport?.lanes?.some(({ notRun }) => notRun === MISSING_OUTCOME) === true;
+
 /** The artifact record of the result line, bound to the requested path and branch. */
 function resultArtifact(request, { artifact }, requestKey, text) {
   if (!request.resultArtifact || (outcomeArtifact(request) && !artifact)) {
@@ -1923,7 +1927,7 @@ function reportedLane(lane, reported, structured, index, managedHost, advise, { 
   if (runner && (!reported || runner.exitCode !== 0) && reported?.exitCode !== runner.exitCode) reported = runner;
   const recorded = runner !== undefined && reported.exitCode === runner.exitCode;
   if (reported === undefined || reported === null) {
-    return { name: lane.name, command: lane.command, exitCode: null, passed: false, verification: "unverified", notRun: "lane outcome is missing" };
+    return { name: lane.name, command: lane.command, exitCode: null, passed: false, verification: "unverified", notRun: MISSING_OUTCOME };
   }
   if (reported?.name !== lane.name) throw new Error(`cloud validation reported lane ${redactedLine(String(reported?.name ?? "none")).slice(0, 80)} where ${lane.name} was requested; result refused`);
   const clean = (value, limit) => structured ? redactedLine(value, true) : redactedLine(value).slice(...limit);
@@ -2251,7 +2255,7 @@ function validationAttempt(request, lanes, state, env, key = sha256(JSON.stringi
     if (receipt?.requestDigest !== key || !identity || (sessionId && receipt.sessionId === sessionId)) return { ...attempt, previous };
     const recoverLegacy = receipt.resultArtifact && !outcomeArtifact(receipt) && !receipt.legacyRecoveryRead && receipt.status === "completed";
     const retry = existsSync(selected + ".abandoned") || receipt.abandonedAt || (TERMINAL.has(receipt.status) && receipt.status !== "completed")
-      || (receipt.missingPublication && !recoverLegacy) || receipt.validationReport?.retryIncomplete
+      || (receipt.missingPublication && !recoverLegacy) || (receipt.validationReport?.retryIncomplete && !reportUnread(request, receipt))
       || (receipt.validationReport?.passed === false && receipt.validationReport.verification !== "unverified" && !receipt.validationReport.recoveredPublication);
     if (!retry || receipt.validationReport?.retryLanes?.length) return { ...attempt, previous };
     previous = attempt;
@@ -2261,11 +2265,15 @@ function validationAttempt(request, lanes, state, env, key = sha256(JSON.stringi
 }
 
 /** Keep an incomplete observation on its original receipt while the executor re-imports the bound session. */
-async function reopenPartialValidation(file, digest) {
+async function reopenPartialValidation(file, digest, request) {
   return withValidationReportLock(file, () => {
     const receipt = regularJson(file);
     if (receipt.requestDigest !== digest || receipt.status !== "completed" || !receipt.sessionId) return false;
     const { validationReport, ...rest } = receipt;
+    if (reportUnread(request, receipt)) {
+      writeAtomic(file, { ...rest, completionConfirmed: true, previousValidationReport: validationReport });
+      return true;
+    }
     if (validationReport?.recoveredPublication) return false;
     if (receipt.missingPublication && validationReport && receipt.resultArtifact && !outcomeArtifact(receipt) && !receipt.legacyRecoveryRead) {
       writeAtomic(file, { ...rest, completionConfirmed: true, previousValidationReport: validationReport });
@@ -2877,7 +2885,7 @@ async function validateCommitResult(request, options) {
     ? `node ${shellArg(fileURLToPath(import.meta.url))} validate${rerun ? " --rerun" : ""} --request ${shellArg(path.resolve(requestFile))}`
     : `${command} <same request file>`;
   const refreshed = receipt && (receipt.validationReport?.verification === "unverified" || receipt.previousValidationReport)
-    ? await reopenPartialValidation(selected, digest) : false;
+    ? await reopenPartialValidation(selected, digest, request) : false;
   let fallback, launchPayload;
   const launchRemote = validationLaunchTransport(remote, { file: selected, requestDigest: digest, commit: request.commit,
     environmentId: env.id, maxWallMs: request.maxWallMs ?? DEFAULT_WALL_MS,

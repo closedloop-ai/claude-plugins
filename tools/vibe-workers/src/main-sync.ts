@@ -291,7 +291,7 @@ export function runCloudMainSync(raw: unknown, cloudOptions: unknown, execute = 
     const exported = z.object({ provider: z.literal("claude"), commit: z.literal(witness.headSha), sessionId: z.string().min(1),
       passed: z.literal(true), lanes: z.array(z.object({ name: z.literal("main-sync"), ranOn: z.literal("claude-cloud"),
         exitCode: z.literal(0) })).length(1),
-      artifact: z.object({ path: z.literal(request.resultArtifact.path), branch: z.literal(options.resultBranch), result: z.unknown() }) });
+      artifact: z.object({ path: z.literal(request.resultArtifact.path), branch: z.string().regex(/^proof\/[\w.-]+$/), result: z.unknown() }) });
     const result = exported.safeParse(capturedJson(String(execution.stdout)));
     if (!result.success) {
       throw new MainSyncError("Claude did not export the exact main-sync validation artifact", "NEEDS_CHANGE");

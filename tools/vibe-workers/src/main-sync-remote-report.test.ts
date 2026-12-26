@@ -25,22 +25,33 @@ function fleetHome(config: string) {
   writeFileSync(join(dir, "config.env"), config);
   return dir;
 }
-/** Runs the real cloud reader on a request file. The cloud answers with a log of the given lane lines and, when given, the result line. */
+/**
+ * Runs the real cloud reader on a request file. The cloud answers with a log of the given lane lines and, when given, the
+ * result line. With `saved`, the receipt gets those fields and the same request is read again.
+ */
 const CLOUD_READER = String.raw`
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { NO_EXECUTOR } from "./plugins/vibe/lib/vibe/scripts/cloud-routines.mjs";
 import { validateCommit } from "./plugins/vibe/lib/vibe/scripts/cloud-worker.mjs";
-const { file, home, published, records, summary } = JSON.parse(readFileSync(0, "utf8"));
+const { file, home, published, records, summary, saved } = JSON.parse(readFileSync(0, "utf8"));
 const line = (kind, marker, value) => "[2026-11-19T21:30:00Z] " + kind + ": " + marker + " " + JSON.stringify(value);
 const log = [...["tool_result", "assistant"].flatMap(kind => records.map(record => line(kind, "VIBE_VALIDATION_LANE", record))),
   summary ? line("assistant", "VIBE_VALIDATION_RESULT", summary) : "[2026-11-19T21:30:00Z] assistant: The report is pushed."].join("\n");
 const request = JSON.parse(readFileSync(file, "utf8"));
 const publish = () => execFileSync("git", ["push", "--quiet", "origin", published + ":refs/heads/" + request.resultArtifact.branch], { cwd: request.worktree });
-const remote = (action) => (action === "run" && published && publish(), { create: { trigger: { id: "standing", mcp_connections: [] } }, update: { trigger: { id: "standing", mcp_connections: [] } },
+let runs = 0;
+const remote = (action) => (action === "run" && ++runs && published && publish(), { create: { trigger: { id: "standing", mcp_connections: [] } }, update: { trigger: { id: "standing", mcp_connections: [] } },
   run: { run_id: "run-1", session_id: "session-1" }, list_runs: { data: [{ id: "run-1", status: summary ? "active" : "completed", worker_status: "idle", session_id: "session-1" }] },
   get_run_log: { session_id: "session-1", log } })[action];
-console.log(JSON.stringify(await validateCommit(request, { remote, home, executor: NO_EXECUTOR, sleep: async () => {} })));
+const validate = () => validateCommit(request, { remote, home, executor: NO_EXECUTOR, sleep: async () => {} });
+let result = await validate();
+if (saved) {
+  const receipt = JSON.parse(readFileSync(result.receipt, "utf8"));
+  writeFileSync(result.receipt, JSON.stringify({ ...receipt, ...saved }));
+  result = await validate();
+}
+console.log(JSON.stringify({ ...result, runs }));
 `;
 const LONG_LOG = "x".repeat(200 * 1024);
 const fileReport = { host: "fleet-remote", validation: { headSha: "a".repeat(40), treeSha: "b".repeat(40), inputSha256: "c".repeat(64),
@@ -101,7 +112,8 @@ describe("ISS-15803 cloud main-sync import", () => {
   });
   afterAll(() => value?.cleanup());
 
-  it.each([false, true])("imports only a Claude validate result bound to the current witness (match=%s)", (matches) => {
+  // A second attempt of the same request publishes to its own branch.
+  it.each([[false, "proof/cloud-main-sync"], [true, "proof/cloud-main-sync"], [true, "proof/second-attempt"]])("imports only a Claude validate result bound to the current witness (match=%s, branch=%s)", (matches, branch) => {
     const turn = value.sourceTurn("build", undefined, { validation: witness });
     try {
       const result = { ...report, witness: matches ? witness : { ...witness, recipeSha256: "0".repeat(64) } };
@@ -120,7 +132,7 @@ describe("ISS-15803 cloud main-sync import", () => {
         expect(JSON.parse(Buffer.from(plan.request, "base64").toString()).witness).toEqual(witness);
         return { status: 0, stdout: JSON.stringify({ provider: "claude", commit: witness.headSha, sessionId: "fixture", passed: true,
           lanes: [{ name: "main-sync", ranOn: "claude-cloud", exitCode: 0 }],
-          artifact: { ...request.resultArtifact, result } }) };
+          artifact: { ...request.resultArtifact, branch, result } }) };
       }) as unknown as typeof spawnSync;
       const validate = () => runCloudMainSync({ context: turn.context }, opts, worker);
       if (!matches) expect(validate).toThrow(/another validation witness/);
@@ -132,7 +144,7 @@ describe("ISS-15803 cloud main-sync import", () => {
     } finally { turn.finish(); }
   });
 
-  type Change = { records?: object[]; summary?: object; artifact?: object; body?: (report: Report) => string | null; line?: boolean; pushed?: boolean };
+  type Change = { records?: object[]; summary?: object; artifact?: object; body?: (report: Report) => string | null; line?: boolean; pushed?: boolean; saved?: object };
   /**
    * The real cloud reader on this witness's request. As in a run that finished with every check passing, the log holds a
    * complete result line and no lane line; `change` alters the log or the published file (null publishes none).
@@ -152,7 +164,7 @@ describe("ISS-15803 cloud main-sync import", () => {
       commit: witness.headSha, gitTree: witness.treeSha }, laneCount: 1, status: [], ...change.summary,
       artifact: { path: "vibe-main-sync-report.json", branch, commit: published, sha256: createHash("sha256").update(body ?? "").digest("hex"), ...change.artifact } };
     return spawnSync(process.execPath, ["--input-type=module", "-e", CLOUD_READER], { encoding: "utf8", timeout: 20_000,
-      cwd: join(bundleDirectory, "../../../../../../"), input: JSON.stringify({ file, home: fleetHome(""), published: change.pushed === false ? null : published, records: change.records ?? [], ...(change.line === false ? {} : { summary }) }) });
+      cwd: join(bundleDirectory, "../../../../../../"), input: JSON.stringify({ file, home: fleetHome(""), published: change.pushed === false ? null : published, records: change.records ?? [], saved: change.saved, ...(change.line === false ? {} : { summary }) }) });
   }
   const withCommands = (change: (commands: Report["validation"]["commands"]) => object[]) => (report: Report) =>
     JSON.stringify({ ...report, validation: { ...report.validation, commands: change(report.validation.commands) } });
@@ -172,28 +184,44 @@ describe("ISS-15803 cloud main-sync import", () => {
     expect(run.stderr).not.toContain("CLOUD_VALIDATION_UNVERIFIED");
   });
 
-  it("ISS-16226 AC-127: what the worker says about its lane decides nothing", () => {
-    const lane = (exitCode: number) => ({ commit: "b".repeat(40), index: 0, part: 0, parts: 1,
-      data: Buffer.from(JSON.stringify({ name: "main-sync-artifact", exitCode })).toString("base64") });
-    const passed = readCloudRun("proof/wrong-lane-message", { records: [lane(1)], summary: { laneCount: 4 } });
-    expect(passed.status, passed.stderr).toBe(0);
-    expect(JSON.parse(passed.stdout).passed).toBe(true);
-    const failed = readCloudRun("proof/claimed-pass", { records: [lane(0)], body: ended(1, "two stories differ") });
-    expect(failed.status, failed.stderr).toBe(0);
-    expect(JSON.parse(failed.stdout).passed).toBe(false);
-  }, 20_000);
+  const lane = (exitCode: number) => ({ commit: "b".repeat(40), index: 0, part: 0, parts: 1,
+    data: Buffer.from(JSON.stringify({ name: "main-sync-artifact", exitCode })).toString("base64") });
+  it.each<[string, Change, boolean]>([
+    ["a failed lane", { records: [lane(1)], summary: { laneCount: 4 } }, true],
+    ["a passed lane", { records: [lane(0)], body: ended(1, "two stories differ") }, false],
+  ])("ISS-16226 AC-127: a worker's message about %s decides nothing", (name, change, passed) => {
+    const run = readCloudRun(`proof/says-${name.replaceAll(" ", "-")}`, change);
+    expect(run.status, run.stderr).toBe(0);
+    expect(JSON.parse(run.stdout).passed).toBe(passed);
+  });
 
   it("ISS-16226 AC-127: the pushed report also stands in for a missing result line", () => {
-    const read = (branch: string, change: Change = {}) => readCloudRun(branch, { ...change, line: false });
-    const run = read("proof/no-result-line");
+    const run = readCloudRun("proof/no-result-line", { line: false });
     expect(run.status, run.stderr).toBe(0);
     expect(JSON.parse(run.stdout)).toMatchObject({ passed: true, recoveredPublication: true, lanes: [{ name: "main-sync", exitCode: 0, passed: true }] });
-    const failed = read("proof/no-result-line-failed", { body: ended(3, "two stories differ") });
-    expect(JSON.parse(failed.stdout)).toMatchObject({ passed: false, lanes: [{ exitCode: 3, passed: false, firstError: expect.stringMatching(/failing check: .+ \(exit 3\)$/) }] });
-    const foreign = read("proof/no-result-line-foreign", { body: (report) => JSON.stringify({ ...report, witness: { ...witness, recipeSha256: "0".repeat(64) } }) });
-    expect(foreign.status).toBe(1);
-    expect(foreign.stderr).toMatch(/another validation witness/);
-  }, 30_000);
+  });
+  it("ISS-16226 AC-127: a failed check without a result line does not pass", () => {
+    const run = readCloudRun("proof/no-result-line-failed", { line: false, body: ended(3, "two stories differ") });
+    expect(JSON.parse(run.stdout)).toMatchObject({ passed: false, lanes: [{ exitCode: 3, passed: false, firstError: expect.stringMatching(/failing check: .+ \(exit 3\)$/) }] });
+  });
+  it("ISS-16226 AC-127: a report for another witness without a result line is refused", () => {
+    const run = readCloudRun("proof/no-result-line-foreign", { line: false,
+      body: (published) => JSON.stringify({ ...published, witness: { ...witness, recipeSha256: "0".repeat(64) } }) });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(/another validation witness/);
+  });
+
+  // What earlier versions saved for a run whose lane message was missing.
+  const refused = { passed: false, verification: "unverified", lanes: [{ name: "main-sync", exitCode: null, passed: false, verification: "unverified", notRun: "lane outcome is missing" }] };
+  it.each<[string, object, boolean]>([
+    ["once", { validationReport: refused }, true],
+    ["twice", { validationReport: { ...refused, retryIncomplete: true }, previousValidationReport: refused }, true],
+    ["without a result line", { validationReport: { ...refused, recoveredPublication: true, partial: true } }, false],
+  ])("ISS-16226 AC-127: a saved run that was refused %s is read again and starts no run", (name, saved, line) => {
+    const run = readCloudRun(`proof/saved-${name.replaceAll(" ", "-")}`, { saved, line });
+    expect(run.status, run.stderr).toBe(0);
+    expect(JSON.parse(run.stdout)).toMatchObject({ passed: true, runs: 1, lanes: [{ name: "main-sync", exitCode: 0, passed: true }] });
+  });
 
   it("ISS-16226 AC-127: a report that holds fewer checks than the recipe is refused", () => {
     const [command] = report.validation.commands;

@@ -52,6 +52,12 @@ function host(trees: string[][], statuses: string[][] = []) {
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 describe("heavy-host main-sync at the exact tree", () => {
+  it("ISS-16226 AC-127: a check stopped at its time limit is a failed check, also when it exits 0", () => {
+    const fake = host([[HEAD, TREE], [HEAD, TREE]]);
+    const stopped = { argv: ["/bin/sh", "-c", "trap 'exit 0' TERM; while :; do sleep 0.1; done"], timeoutMs: 1000 };
+    const report = exactTreeReport(request([stopped]), { dir: tmpdir(), git: (_dir, args) => fake.git(PROOF, args), measure: fake.measure, verify: fake.verify });
+    expect(report.validation.commands[0]).toMatchObject({ exitCode: 1, logText: expect.stringContaining("ETIMEDOUT") });
+  });
   it("AC-1 AC-2: runs the recipe only at the exact head and tree and reports head, tree and log digests", () => {
     const fake = host([[HEAD, TREE], [HEAD, TREE]]);
     const report = exactTreeReport(request(), { dir: PROOF, git: fake.git, measure: fake.measure, run: fake.run, verify: fake.verify, env: {},

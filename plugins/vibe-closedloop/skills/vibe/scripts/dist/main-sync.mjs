@@ -19408,7 +19408,7 @@ function runCommand(command, cwd, env) {
   const logText = `${result.stdout ?? ""}${result.stderr ?? ""}${result.error ? `
 ${result.error.message}
 ` : ""}`.slice(-LOG_LIMIT);
-  return { exitCode: result.status ?? 1, logText };
+  return { exitCode: result.error ? result.status || 1 : result.status ?? 1, logText };
 }
 
 // src/main-sync-remote-report.ts
@@ -19865,7 +19865,7 @@ function runCloudMainSync(raw, cloudOptions, execute = spawnSync10) {
         ranOn: external_exports.literal("claude-cloud"),
         exitCode: external_exports.literal(0)
       })).length(1),
-      artifact: external_exports.object({ path: external_exports.literal(request.resultArtifact.path), branch: external_exports.literal(options.resultBranch), result: external_exports.unknown() })
+      artifact: external_exports.object({ path: external_exports.literal(request.resultArtifact.path), branch: external_exports.string().regex(/^proof\/[\w.-]+$/), result: external_exports.unknown() })
     });
     const result = exported.safeParse(capturedJson(String(execution.stdout)));
     if (!result.success) {
