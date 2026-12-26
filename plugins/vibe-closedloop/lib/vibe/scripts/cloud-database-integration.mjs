@@ -10,8 +10,10 @@ function relativeFile(file) {
   return typeof file === "string" && PATH.test(file) && !file.split("/").some(part => part === "..");
 }
 
+const quote = word => "'" + word.replaceAll("'", "'\\''") + "'";
+
 /** Compile an inline invocation around the checkout's own database lifecycle. */
-export function databaseIntegrationScript(source, { run, verdict }, args, execute) {
+export function databaseIntegrationScript(source, { run, verdict }, args, execute, witness) {
   if (typeof run !== "string" || (verdict !== undefined && typeof verdict !== "string")) return null;
   const lines = source.split("\n");
   const positions = line => lines.flatMap((text, index) => text.trim() === line ? [index] : []);
@@ -25,8 +27,11 @@ export function databaseIntegrationScript(source, { run, verdict }, args, execut
       || !selected.every(file => relativeFile(file) && !file.startsWith("-") && SUITE_FILE.test(file))) return null;
   // Mutation runs replace the selected runner within the same database lifecycle.
   // Each argument is literal even if its filename or manifest contains shell syntax.
-  lines[testLine] = execute ? execute.map(word => "'" + word.replaceAll("'", "'\\''") + "'").join(" ")
-    : lines[testLine] + " " + selected.join(" ");
+  const command = execute ? execute.map(quote).join(" ") : lines[testLine] + " " + selected.join(" ");
+  // Save the test command's own exit before teardown can replace it or the shell can exit on error.
+  lines[testLine] = witness
+    ? `{ if ${command.trim()}; then vibe_test_exit=0; else vibe_test_exit=$?; fi; printf '%s\\n' "$vibe_test_exit" > ${quote(witness)}; (exit "$vibe_test_exit"); }`
+    : command;
   if (verdictLine !== undefined) lines.splice(verdictLine, 1);
   return lines.join("\n");
 }
@@ -43,11 +48,11 @@ export function databaseIntegrationSetup(setup, argv, readCommitted) {
 }
 
 /** Read the same script again in the host checkout so the lane uses the pinned bytes. */
-export function databaseIntegrationArgv(setup, argv, readCheckout, execute) {
+export function databaseIntegrationArgv(setup, argv, readCheckout, execute, witness) {
   try {
     const source = readCheckout(setup.script);
     if (digest(source) !== setup.sha256) return null;
-    const command = databaseIntegrationScript(source, setup, argv, execute);
+    const command = databaseIntegrationScript(source, setup, argv, execute, witness);
     return command === null ? null : ["bash", ["-c", command, setup.script]];
   } catch { return null; }
 }

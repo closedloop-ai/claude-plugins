@@ -157,7 +157,9 @@ export function cloudFailureDetail(text) {
   const spoken = ({ kind }) => kind === "assistant" || kind === "result";
   const failures = events.filter(event => !spoken(event)).map(eventFailure).filter(({ detail }) => detail);
   const final = events.filter(spoken).at(-1)?.text.replace(RESULT_HEADER, "");
-  const failure = failures.findLast(({ named }) => named) ?? failures.findLast(({ refused }) => refused) ?? failures.at(-1);
+  const substantive = failures.filter(({ detail }) => !/the managed lanes runner never started[.!]?$/i.test(detail));
+  const failure = substantive.findLast(({ named }) => named) ?? substantive.findLast(({ refused }) => refused)
+    ?? substantive.at(-1) ?? failures.at(-1);
   const detail = failure?.detail ?? final?.split("\n").find(line => EXIT.test(line));
   return detail ? redactSecrets(detail).trim().slice(0, failureLimit(detail)) : null;
 }

@@ -3,7 +3,7 @@
 
   fleetops-inbox.py <fleetops dir> pending            open (unacknowledged) alerts, most severe first
   fleetops-inbox.py <fleetops dir> ack <id> [<id>...] [--by NAME]
-  fleetops-inbox.py <fleetops dir> wait [--timeout S] block until an alert is new or re-notified, print it, exit.
+  fleetops-inbox.py <fleetops dir> wait [--timeout S] wait across idle intervals until an alert needs action.
                                                        Run it as a tracked background command so its exit wakes you;
                                                        it writes state/consumer.json so the health check can tell
                                                        the operator when nobody is reading alerts.
@@ -27,12 +27,11 @@ def pending(cfg):
     return Alerts(cfg).pending()
 
 
-def cmd_wait(cfg, timeout):
+def cmd_wait(cfg):
     cons_path = os.path.join(cfg.state_dir, "consumer.json")
     seen_path = os.path.join(cfg.state_dir, "consumer-seen.json")
     seen = load_json(seen_path, {})
-    end = time.time() + timeout
-    while time.time() < end:
+    while True:
         save_json(cons_path, {"pid": os.getpid(), "last_poll": now_iso(), "started_by": os.environ.get("USER", "?")})
         fresh = [a for a in pending(cfg) if seen.get(a["alert_id"]) != a["notify_count"]]
         if fresh:
@@ -44,8 +43,6 @@ def cmd_wait(cfg, timeout):
                 print(fmt(a))
             return 0
         time.sleep(5)
-    print(f"fleetops inbox {human()}: no new alerts in {int(timeout / 60)} min; re-arm the wait")
-    return 0
 
 
 def main():
@@ -67,8 +64,7 @@ def main():
                 due = ok and al.state[i]["kind"] in Alerts.OBLIGATIONS
                 print(f"{i}: {'acked' if ok else 'not open'}" + ("; still outstanding until fleet_job.py started or decline" if due else ""))
     elif cmd == "wait":
-        t = float(rest[rest.index("--timeout") + 1]) if "--timeout" in rest else 3600
-        return cmd_wait(cfg, t)
+        return cmd_wait(cfg)
     elif cmd == "history":
         n = int(rest[0]) if rest else 20
         path = os.path.join(cfg.state_dir, "alerts.jsonl")

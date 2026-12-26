@@ -133,7 +133,10 @@ function events(program, root) {
   for (const id of candidates.filter(name => RUN_ID.test(name))) {
     const dir = join(root, id);
     const result = reconcileOrphan(dir);
-    if (!result) continue;
+    if (!result) {
+      if (readStatus(dir, 'input')?.context?.program?.split('/').at(-1) === basename(program)) console.log('work-active slot');
+      continue;
+    }
     if (result.eventError) {
       publishFailure(dir, readStatus(dir, 'input').context, result);
       if (result.eventError) continue;

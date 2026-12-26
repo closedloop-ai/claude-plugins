@@ -61,7 +61,7 @@ export function compactionInstructions(event, env = process.env) {
     if (!dirs?.programDir) return null;
     const { programDir, home } = dirs;
     return [
-      "Make this the summary's FIRST next step: reload the fleet-orchestrator skill, run `fleet-home.mjs resume` and read every READ file in order, then follow the program's handover reload steps. Only then resume the last task.",
+      "Make this the summary's FIRST next step: reload the fleet-orchestrator skill and read all READ files together, tailing long append-only files. Bind with `fleet-home.mjs resume` and follow the handover before resuming.",
       "Program state is saved in:",
       ...PROGRAM_READING.map((name) => `- ${path.join(programDir, name)}`),
       `- ${path.join(home, "lessons.md")} and ${path.join(home, "standing-rulings.md")}`,

@@ -55,6 +55,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
+import { configuredStaleSeconds, readUsageReadings, usageIsHigh, usageStatuses } from "../../codex-fleet-monitor/scripts/usage-state.mjs";
 import { slotHolders, within } from "./turn-end-check.mjs";
 import { worktreeState } from "./board-view.mjs";
 import { readBoard } from "./board.mjs";
@@ -468,7 +469,13 @@ export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waite
         });
         const unowned = queue.tickets.filter(ticket => ticket.assigned && !ticket.excluded && ticket.startable && staffing.ticket(ticket) === "unstaffed");
         if (unowned.length && (staffing.idle || available.some(Boolean))) {
-          findings.push(`IDLE-BACKLOG ${unowned.map(({ repo, slug }) => `${repo}:${slug}`).join(", ")}`);
+          let guidance = "";
+          try {
+            const high = usageStatuses(readUsageReadings(orchDir), { now, staleSeconds: configuredStaleSeconds(orchDir) })
+              .find((row) => row.runtime === "claude" && usageIsHigh(row));
+            if (high) guidance = ` (Claude HIGH, ${/\bresets=\S+/.exec(high.line)?.[0] ?? "reset unknown"}; follow Monitoring's Claude HIGH rule)`;
+          } catch { /* Keep reporting unstaffed work if the usage reading is unavailable. */ }
+          findings.push(`IDLE-BACKLOG ${unowned.map(({ repo, slug }) => `${repo}:${slug}`).join(", ")}${guidance}`);
         }
       }
     }

@@ -111,6 +111,9 @@ export function usageStatuses(readings, { now = Date.now(), staleSeconds = DEFAU
       lastGoodAgeSeconds: goodAgeSeconds,
       usingClaudeFallback: Boolean(claudeFallback({ latest, lastGood, recent: readings },
         claudeIntervalSeconds, now)),
+      firstFailureWithoutBaseline: lastGood === null && latest.status === "readfail"
+        && new Set(readings.filter(row => row.runtime === latest.runtime && row.machine === latest.machine
+          && row.status === "readfail").map(row => row.readAt)).size < 2,
       stale: goodAgeSeconds === null || goodAgeSeconds > staleSeconds,
       staleSeconds,
     };
@@ -123,12 +126,15 @@ export function formatUsageStatus(row) {
   const good = row.status === "readfail"
     ? ` last-good=${row.lastGoodAt ?? "none"} last-good-age=${row.lastGoodAgeSeconds === null ? "unknown" : formatAge(row.lastGoodAgeSeconds)}${row.lastGoodSource ? ` last-good-source=${row.lastGoodSource}` : ""}`
     : "";
-  return `${current}${good}${row.stale ? ` STALE(>${row.staleSeconds}s)` : ""}`;
+  const week = row.runtime === "claude" && row.status === "ok"
+    ? ` week-used=${row.weekUsed === undefined ? "unknown" : `${row.weekUsed}%`} week-resets=${row.weekResets?.replace(/\s+/g, "_") ?? "unknown"}`
+    : "";
+  return `${current}${good}${week}${row.stale ? ` STALE(>${row.staleSeconds}s)` : ""}`;
 }
 
 /** Stable watcher flags. Read attempt times are deliberately absent so a failed retry is not an event every tick. */
 export function usageWatchLines(rows) {
-  return rows.filter((row) => row.stale || (row.status === "readfail" && !row.usingClaudeFallback)).map((row) => {
+  return rows.filter((row) => (row.stale && !row.firstFailureWithoutBaseline) || (row.status === "readfail" && !row.usingClaudeFallback && !row.stale)).map((row) => {
     const flags = [row.status === "readfail" ? "READFAIL" : null, row.stale ? "STALE" : null].filter(Boolean).join(",");
     return `usage ${row.runtime} ${row.machine} ${flags} last-good=${row.lastGoodAt ?? "none"}`;
   });
@@ -148,22 +154,35 @@ export function usageProblems(rows) {
   });
 }
 
-/**
- * Advice for sending a writer to `runtime` on `machine`. A fresh good reading is OK. Otherwise the lines warn and
- * recommend the first fresh good reading in this order: the same runtime on another machine, the other runtime on
- * the same machine, then the other runtime elsewhere, a HIGH or LIMIT band last; with none, a re-read.
- */
+/** A fresh, successful reading with either a high band or a reached limit. */
+export function usageIsHigh(row) {
+  return row?.status === "ok" && !row.stale && /(?:^|[ =])(?:HIGH\(\d+%\)|LIMIT(?:-[A-Z-]+)?)(?= |$)/.test(row.line);
+}
+
+/** Advise a writer move without preventing it, using fresh readings for both runtimes. */
 export function routeAdvice(rows, { runtime, machine }) {
   const usable = (row) => row.status === "ok" && !row.stale;
   const target = rows.find((row) => row.runtime === runtime && row.machine === machine);
+  const other = rows.filter((row) => row.runtime !== runtime && usable(row));
+  if (usageIsHigh(target)) {
+    const evidence = (row) => `${row.line.replace(/ read=\S+ source=\S+/, "")} read=${row.readAt} source=${row.source}`;
+    if (!other.length) {
+      return [`usage-route WARN ${evidence(target)}; no fresh reading for the other runtime; warn and proceed`];
+    }
+    const best = other.find((row) => !usageIsHigh(row) && row.machine === machine) ?? other.find((row) => !usageIsHigh(row));
+    if (!best) {
+      return [`usage-route WARN both runtimes are high; keep writers in place: ${[target, ...other].map(evidence).join("; ")}`];
+    }
+    return [`usage-route WARN ${evidence(target)}; recommend ${best.runtime} on ${best.machine}: ${evidence(best)}`];
+  }
   if (target && usable(target)) return [`usage-route ${runtime} ${machine} OK read=${target.readAt} source=${target.source}`];
   const found = target ? `${[target.status === "readfail" ? "READFAIL" : null, target.stale ? "STALE" : null].filter(Boolean).join(",")} read=${target.readAt} source=${target.source} last-good=${target.lastGoodAt ?? "none"}` : "UNREAD no reading recorded";
-  const rank = (row) => (row.runtime === runtime ? 0 : row.machine === machine ? 1 : 2) + (/\b(?:HIGH|LIMIT)/.test(row.line) ? 3 : 0);
-  const [best] = rows.filter((row) => usable(row) && row !== target)
+  const rank = (row) => (row.runtime === runtime ? 0 : row.machine === machine ? 1 : 2);
+  const [best] = rows.filter((row) => usable(row) && row !== target && !usageIsHigh(row))
     .sort((a, b) => rank(a) - rank(b) || Date.parse(b.readAt) - Date.parse(a.readAt));
   const advice = best
     ? `usage-route recommend ${best.runtime} on ${best.machine}: ${best.line.replace(/ read=\S+ source=\S+/, "")} read=${best.readAt} source=${best.source}`
-    : "usage-route recommend re-reading usage with snapshot.sh <orchDir>; no machine has a fresh good reading";
+    : `usage-route recommend re-reading usage with snapshot.sh <orchDir>; no machine has a fresh good reading${rows.some(usageIsHigh) ? " below HIGH" : ""}`;
   return [`usage-route WARN ${runtime} ${machine} ${found}; the move goes ahead`, advice];
 }
 
@@ -188,7 +207,10 @@ function normalizeReading(reading) {
   if (!STATUSES.has(status)) throw new Error("status must be ok or readfail");
   if (!Number.isFinite(Date.parse(readAt))) throw new Error("readAt must be an ISO timestamp");
   if (!line) throw new Error("line must be non-empty");
-  return { runtime, machine, source, status, readAt: new Date(readAt).toISOString(), line };
+  const week = runtime === "claude" && status === "ok" && Number.isFinite(reading.weekUsed) && reading.weekUsed >= 0
+    ? { weekUsed: reading.weekUsed, weekResets: typeof reading.weekResets === "string" ? reading.weekResets.trim() || null : null }
+    : {};
+  return { runtime, machine, source, status, readAt: new Date(readAt).toISOString(), line, ...week };
 }
 
 function emptyUsageState() {

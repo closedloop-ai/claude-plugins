@@ -4,6 +4,24 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.255
+
+Across plugin instructions, this release is about 130 words shorter than v1.1.254. The count excludes the generated edition.
+
+#### Changed
+
+- Fleet recovery checks usage on both runtimes before moving writers and leaves them in place when both are high.
+- Away work follows the requested ticket list, uses one timer, and pauses new work on the affected runtime after the configured weekly usage increase. Exact weekly readings are available in usage status.
+- The monitor explains when no session limit is reported. Compaction reloads group required reads and start long logs from the end.
+- The cloud guide describes committed script lanes and when database setup applies.
+
+#### Fixed
+
+- Fleet alerts stay quiet on routine readings, short watch gaps and clean sweeps. Persistent failures, active work heartbeats and actionable changes still surface.
+- A database lane without a selected test result reports it as unrun and retains the output.
+- Mutation proof reports retain numeric counts while filtering known secrets.
+- Later cloud phases reuse the setup checkout and retain the root failure if the runner never starts.
+
 ### vibe v1.1.254
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.254 has one instruction word fewer than v1.1.253. The count excludes the generated edition.
