@@ -1,7 +1,7 @@
 // watch.sh as a process: its pid record, single-copy lock, heartbeat exit, event wake and owned TERM exit.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -279,4 +279,16 @@ test('ISS-16226 AC-137 ignores routine churn and alerts on a second disk miss', 
     env: { ...process.env, WATCH_SNAPSHOT: fixture, HEARTBEAT_SECONDS: '1' } });
   assert.equal(failed.status, 0, failed.stderr);
   assert.match(failed.stdout, /^> event worktree-cleanup\.md local: CLEANUP-FAILED unreachable$/m);
+  writeFileSync(fixture, `cat "$1/current.txt"\n`);
+  const writer = 'session local writer RUN';
+  const checkpoint = 'board UNREADY-COMMIT writer 123456';
+  writeFileSync(join(dir, 'last-snapshot.txt'), `${writer}\n`);
+  writeFileSync(join(dir, 'current.txt'), `${writer}\n${checkpoint}\n`);
+  rmSync(report);
+  const active = () => spawnSync('zsh', [WATCH, dir, '1'], { encoding: 'utf8', timeout: 10_000,
+    env: { ...process.env, WATCH_SNAPSHOT: fixture, HEARTBEAT_SECONDS: '1' } });
+  assert.match(active().stdout, /^HEARTBEAT/m);
+  writeFileSync(join(dir, 'current.txt'), `session local writer IDLE\n${checkpoint}\n`);
+  assert.match(active().stdout, /^> board UNREADY-COMMIT writer 123456$/m);
+
 });

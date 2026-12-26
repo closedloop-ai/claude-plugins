@@ -134,7 +134,16 @@ watch_usage() {
 watch_visible() {
   if [ -f "$W/board.json" ]; then
     print -r -- "$1" | node "$K/../../fleet-orchestrator/scripts/writer-retirement.mjs" "$W/board.json"
-  else print -r -- "$1"; fi
+  else print -r -- "$1"; fi | awk '
+    { lines[NR]=$0 }
+    $1=="session" && $2=="local" && ($4=="RUN" || $4 ~ /^STALLED\(/) { running[$3]=1 }
+    END {
+      for (i=1; i<=NR; i++) {
+        split(lines[i], fields, " ")
+        if (fields[1]=="board" && fields[2]=="UNREADY-COMMIT" && running[fields[3]]) continue
+        print lines[i]
+      }
+    }'
 }
 # One watcher per work dir. A second copy (one started with `&` in a foreground shell, then started again)
 # double-reports every event and outlives the turn that started it, so it is refused, not run.
