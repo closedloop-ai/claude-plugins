@@ -1,6 +1,6 @@
 # How cloud runs work
 
-Labels distinguish vibe defaults, provider documentation, measurements and unknowns.
+Labels distinguish defaults, documentation, measurements and unknowns.
 
 | | Claude cloud | Codex cloud |
 |---|---|---|
@@ -51,6 +51,6 @@ vibe reuses free routines. Only `CLOUD_CLAUDE_ROUTINE_POOL_SIZE` (fleet home con
 - Runs see pushed commits on Linux without local environment files.
 - Protected lanes need a `cloud-capabilities` proof under 8 hours old (`PROOF_MAX_MS`) from the same account, environment and tooling commit. After a plugin update, run `validate` from the pushed tooling checkout with `lanes: [{"name":"cloud-capabilities"}]` and set `runtimeTool` to the commit and ref it records.
 - After an interrupted wait, resend the same `validate` request; it rejoins the run.
-- `validate` prefers pinned Codex for direct tests. Explicit provider wins. Managed lanes use Claude. Codex checks host reports and retries fast, explicit non-starts.
+- `validate` prefers pinned Codex for direct tests. Explicit provider wins. Managed lanes use Claude. Codex retries short turns without start evidence. `--rerun` retries missing reports.
 
 Sources, read December 2026: [Claude routines](https://code.claude.com/docs/en/routines), [Claude Code on the web](https://code.claude.com/docs/en/claude-code-on-the-web), [tools](https://code.claude.com/docs/en/tools-reference), [permission modes](https://code.claude.com/docs/en/permission-modes), [Codex cloud](https://learn.chatgpt.com/docs/cloud).

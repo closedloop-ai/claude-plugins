@@ -14,7 +14,7 @@ import { release, tryAcquire } from './e2e-lock.mjs';
 import { helperState } from './cloud-helper-launch.mjs';
 import { answered, listedRun, runsText } from './cloud-validation-queue-test-fixture.mjs';
 import { machineTestReport, readHostPlan, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
-import { decodeOutcomes, diagnosticLine, encodeOutcomes, inlineOutcomeChecksum, outcomeLine, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
+import { decodeOutcomes, diagnosticLine, encodeOutcomes, inlineOutcomeChecksum, inlineTestFailureLine, outcomeLine, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
 import { cloudHostSetupFailure } from './cloud-validation-log.mjs';
 import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
@@ -1428,7 +1428,7 @@ test("Codex validation names a starting environment instead of reporting missing
   let launches = 0;
   const validate = () => validateCommit(request, { launchCodex: async (_subject, brief) => {
     launches++;
-    assert.match(brief, /On setup failure return the exact error/);
+    assert.match(brief, /return the exact error/i);
     return receipt(message);
   } });
   const expected = { code: "CLOUD_CODEX_ENV_STARTING", message: /assigned Codex cloud environment is still starting/ };
@@ -1666,21 +1666,24 @@ test('ISS-16226 Codex verifies a two-file inline receipt with Git-private stream
 test("AC10 resumes a skipped command once, then makes one fresh attempt", async t => {
   const { request, receipt } = codexValidation(t);
   const launches = [];
+  const replies = ["Validation was not run.", "I have not executed the command.", "I haven't run the command.",
+    "I cannot execute the command here.", "The command was not executed.", "I didn't run it."];
   const options = { launchCodex: async (_subject, brief, { resumeSessionId }) => {
     launches.push({ brief, resumeSessionId });
-    return { ...receipt("Validation was not executed. No lane outcomes are available."),
-      wallMs: 8000, agentMessages: 1, commandExecutionObserved: false, sessionId: `turn-${launches.length}` };
+    return { ...receipt(replies[launches.length - 1]),
+      wallMs: 29000, agentMessages: 1, commandExecutionObserved: false, sessionId: `turn-${launches.length}` };
   } };
   const expected = { code: "CLOUD_CODEX_COMMAND_NOT_RUN", message: /never ran the validation command/ };
   await assert.rejects(validateCommit(request, options), expected);
   await assert.rejects(validateCommit(request, options), expected);
-  assert.deepEqual(launches.map(row => row.resumeSessionId), [undefined, "turn-1", undefined]);
+  await assert.rejects(validateCommit(request, { ...options, rerun: true }), expected);
+  assert.deepEqual(launches.map(row => row.resumeSessionId), [undefined, "turn-1", undefined, undefined, "turn-4", undefined]);
   assert.match(launches[1].brief, /run the command/i);
   assert.equal(launches[0].brief, launches[2].brief);
   const directory = gitDir(request.worktree);
   const file = readdirSync(directory).find(name => name.startsWith("cloud-validate-"));
   const saved = JSON.parse(readFileSync(path.join(directory, file), "utf8"));
-  assert.deepEqual(saved.attempts.map(row => row.mode), ["fresh", "resume", "fresh"]);
+  assert.deepEqual(saved.attempts.map(row => row.mode), ["fresh", "resume", "fresh", "fresh", "resume", "fresh"]);
 });
 
 test("AC10 never repeats a turn with evidence of a host start or an ambiguous result", async t => {
@@ -1688,8 +1691,8 @@ test("AC10 never repeats a turn with evidence of a host start or an ambiguous re
     { commandExecutionObserved: true },
     { finalMessage: "VIBE_CODEX_HOST_STARTED\nValidation was not executed." },
     { finalMessage: "VIBE_OUTCOMES_V1 incomplete\nValidation was not executed." },
-    { finalMessage: "The task is complete." },
-    { wallMs: 11000 }, { agentMessages: 2 }, { completionConfirmed: false },
+    { hostStartObserved: true },
+    { wallMs: 30001 }, { wallMs: undefined }, { agentMessages: 2 }, { completionConfirmed: false }, { turnSettled: false },
   ]) {
     const { request, receipt } = codexValidation(t);
     let launches = 0;
@@ -1713,17 +1716,24 @@ test("AC10 reports a read-only managed environment without retrying", async t =>
   assert.equal(launches, 1);
 });
 
-test("AC10 preserves a host-started receipt even after a read-only failure", async t => {
-  const { request, receipt } = codexValidation(t);
+test("AC10 explicitly reruns a host-started failure and retains both attempts", async t => {
+  const { request, receipt, tree, record } = codexValidation(t);
   let launches = 0;
-  const options = { launchCodex: async () => {
+  const encoded = record();
+  const options = { launchCodex: async (_request, _brief, { resumeSessionId }) => {
     launches++;
-    return { ...receipt("VIBE_CODEX_HOST_STARTED\nerror: read-only file system"),
-      agentMessages: 1, commandExecutionObserved: false };
+    assert.equal(resumeSessionId, undefined);
+    return launches === 1 ? { ...receipt("VIBE_CODEX_HOST_STARTED\nerror: read-only file system"),
+      sessionId: "before-repair", agentMessages: 1, commandExecutionObserved: false }
+      : { ...receipt(`${outcomeLine(encoded)}\n${inlineOutcomeChecksum(encoded, tree)}`), sessionId: "after-repair" };
   } };
   await assert.rejects(validateCommit(request, options), { code: "CLOUD_CODEX_ENV_READ_ONLY" });
-  await assert.rejects(validateCommit(request, { ...options, rerun: true }), /does not automatically retry a finished request/);
-  assert.equal(launches, 1);
+  await assert.rejects(validateCommit(request, options), { code: "CLOUD_CODEX_ENV_READ_ONLY" });
+  const result = await validateCommit(request, { ...options, rerun: true });
+  assert.equal(result.lanes[0].exitCode, 1);
+  assert.deepEqual(result.attempts.map(row => row.sessionId), ["before-repair", "after-repair"]);
+  assert.deepEqual(await validateCommit(request, { ...options, rerun: true }), result);
+  assert.equal(launches, 2);
 });
 
 test("AC10 an earlier Codex progress message prevents a startup retry", async t => {
@@ -1747,12 +1757,27 @@ test("AC10 the Codex inline digest covers diagnostic output", t => {
   const { request, tree, record } = codexValidation(t);
   const encoded = record();
   const diagnostic = diagnosticLine({ lane0: ['', 'expected test failure'] }, 1200, { attached: true });
-  const full = `${outcomeLine(encoded)} ${diagnostic}`;
+  const first = `${outcomeLine(encoded)} ${diagnostic}`;
+  const inner = inlineTestFailureLine({ lane0: { failed: 1, total: 1, failures: [{ test: "fixture failure" }] } }, encoded);
+  assert.ok(inner);
+  const full = [first, inner].join("\n");
   const checksum = inlineOutcomeChecksum(encoded, tree, full);
-  const read = text => parseValidationResult(`${text}
-${checksum}`, { ...request, tree }, { outcomeTransport: 'machine-v2' });
-  assert.equal(read(full).lanes[0].stderrTail, "expected test failure");
-  assert.throws(() => read(outcomeLine(encoded)), /checksum or tree differs/);
+  const read = text => parseValidationResult(text, { ...request, tree }, { outcomeTransport: "machine-v2" });
+  const report = `${full}\n${checksum}`;
+  for (const reply of [report, `\`\`\`text\n${report}\n\`\`\``,
+    `Here is the outcome.\n${report}`, `${report}\nExit status: 0`,
+    `VIBE_CODEX_HOST_STARTED\n\`\`\`text\n${report}\n\`\`\`\nExit status: 0`.replaceAll("\n", "\r\n"),
+    `${report}\n${outcomeLine(encoded.slice(0, -1))}`]) {
+    assert.equal(read(reply).lanes[0].stderrTail, "expected test failure");
+    assert.equal(read(reply).lanes[0].testFailures.failures[0].test, "fixture failure");
+  }
+  for (const body of [first, `${first}\n${inner.slice(0, -1)}`, `${first}\n${inner.slice(0, -1)}A!`,
+    `${first}\n\n${inner}`, full.replace(diagnostic, "")]) {
+    assert.throws(() => read(`${body}\n${checksum}`), /checksum or tree differs/);
+  }
+  assert.throws(() => read(full), /checksum or tree differs/);
+  const basic = `${first}\n${inlineOutcomeChecksum(encoded, tree, first)}`;
+  assert.equal(read(`${basic}\n${inner}`).lanes[0].testFailures, undefined);
 });
 
 test("AC10 returns model unavailability before a turn opens", async t => {
@@ -1784,7 +1809,7 @@ test("AC10 a direct validation brief contains one runnable command and names the
   const input = JSON.parse(Buffer.from(launch.split(" ").at(-1), "base64url"));
   assert.equal(input.plan.tree, tree);
   assert.deepEqual(input.plan.lanes.map(({ command }) => command), [request.lanes[0].command]);
-  assert.match(brief, /only the report/i);
+  assert.match(brief, /VIBE_CODEX_HOST_STARTED line.*whenever the command starts/i);
   const syntax = spawnSync("bash", ["-n"], { input: blocks[0][1], encoding: "utf8" });
   assert.equal(syntax.status, 0, syntax.stderr);
   const pinned = codexHostBrief({ ...request, tree }, request.lanes, null, {
@@ -3367,6 +3392,14 @@ test("AC10 the CLI checks organization enrollment after implicit Claude selectio
     { encoding: "utf8", env: { ...process.env, HOME: home, PATH: home } });
   assert.equal(run.status, 2, run.stderr);
   assert.match(run.stderr, /CLOUD_ACCOUNT_PIN_REQUIRED/);
+  const pin = path.join(home, ".codex", "vibe", "cloud", "codex-environments",
+    encodeURIComponent(implicit.repository.toLowerCase()) + ".json");
+  mkdirSync(path.dirname(pin), { recursive: true });
+  writeFileSync(pin, "{broken-json");
+  const fallback = spawnSync(process.execPath, [fileURLToPath(new URL("./cloud-worker.mjs", import.meta.url)), "validate", "--request", file],
+    { encoding: "utf8", env: { ...process.env, HOME: home, PATH: home } });
+  assert.equal(fallback.status, 2, fallback.stderr);
+  assert.match(fallback.stderr, /CLOUD_ACCOUNT_PIN_REQUIRED/);
 });
 
 test('the validate command exits 1 for Codex too when every lane is refused', async (t) => {

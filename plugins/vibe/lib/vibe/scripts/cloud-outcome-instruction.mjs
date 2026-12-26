@@ -1,3 +1,4 @@
+import { CODEX_HOST_STARTED } from "./cloud-validation-log.mjs";
 import { selectCodexCheckoutScratch } from "./cloud-codex-host.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -240,6 +241,7 @@ export function codexHostBrief(request, lanes, install, { key, laneSeconds, host
     `Use the cloud shell to execute this command once. The pinned runner may fetch ${request.repository} refs/heads/${request.branch}, install dependencies and write its private scratch checkout.`,
     "```bash",
     "set -eu",
+    `printf '%s\\n' '${CODEX_HOST_STARTED} ${key}' >&2`,
     `if ! git rev-parse --show-toplevel >/dev/null 2>&1; then cd '/workspace/${checkout}'; fi`,
     'tool=$(mktemp -d "$(git rev-parse --absolute-git-dir)/vibe-codex-host-XXXXXX" || mktemp -d)',
     ...(bundled ? [bundled.install, ...(runner ? ['git -C "$tool" init -q', `(cd "$tool" && ${prepare[0]})`] : [])] : [
@@ -251,7 +253,7 @@ export function codexHostBrief(request, lanes, install, { key, laneSeconds, host
     ]),
     `node ${module} ${input}${runner ? ' "$tool"' : ""}`,
     "```",
-    "Wait for the command to exit. Return only the report, including VIBE_OUTCOMES_SHA256, verbatim. On setup failure return the exact error and the host-start line.",
+    `Wait for the command to exit. Return the ${CODEX_HOST_STARTED} line whenever the command starts, even on failure. Put it before the verbatim report ending in VIBE_OUTCOMES_SHA256. On failure without a report, return the exact error.`,
   ].join("\n");
 }
 

@@ -10,11 +10,11 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
-- Return request-bound, per-file test results from a pinned Codex cloud host command. Name unavailable models and read-only environments, and retry fast turns that explicitly skipped the command before host start (ISS-16226 AC10).
+- Return request-bound, per-file test results from a pinned Codex cloud host command. Accept fenced reports and surrounding prose while checking the report digest. Retry short turns without start evidence, and preserve earlier attempts on explicit reruns (ISS-16226 AC10).
 
 #### Changed
 
-- Prefer a pinned Codex environment for direct cloud tests, including Docker lanes. Keep explicit provider selection and the Claude route for managed lanes.
+- Prefer a pinned Codex environment for direct cloud tests, including Docker lanes. Keep explicit provider selection and fall back to Claude when an implicit Codex route is unavailable or requires managed lanes.
 - Use a direct Codex request’s install command in place of its automatic bootstrap and retain derived workspace builds. Existing host pins still select their pinned runner. Keep each staged invocation in writable scratch storage and retain host-start evidence across messages.
 
 ### vibe v1.1.256
