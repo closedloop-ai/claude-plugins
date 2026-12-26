@@ -39,6 +39,7 @@ import { privateReplyDestination, privateReplyProblem, writePrivateReply } from 
 import { splitCodexArms } from "./eval-codex-arms.ts";
 import type { CodexArm, CodexArmRun } from "./eval-codex-arms.ts";
 import { evalCaseInputText, failPrivateReplyCases } from "./eval-private-reply.ts";
+import { USER_MODEL_KEYS } from "../../../plugins/vibe/lib/vibe/scripts/cloud-session-eval.mjs";
 import type { PrivateReplyRejection } from "./eval-private-reply.ts";
 import { applyClaudeReplyCheckers, deterministicClaudeRecord,
   hasMappedReplyCheckers } from "./reply-checker.ts";
@@ -90,16 +91,15 @@ export interface EvalCommands {
 /** Give model and grader processes only the documented local-runtime environment. */
 export function evalModelProcessEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const cloudSession = env.CLAUDE_CODE_REMOTE === "true";
-  const alwaysForbidden = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY",
-    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+  // A cloud session sets these for itself. They are recognized there, and the model gets them nowhere.
   const cloudInfrastructure = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "ANTHROPIC_BASE_URL"];
-  const forbidden = [...alwaysForbidden, ...(cloudSession ? [] : cloudInfrastructure)];
+  const forbidden = [...USER_MODEL_KEYS, ...(cloudSession ? [] : cloudInfrastructure)];
   const present = forbidden.find((name) => env[name]?.trim());
   if (present) throw new Error(`eval-model-api-credential-forbidden:${present}`);
+  // Never CLAUDE_CODE_REMOTE: a Claude Code that sees it runs its commands without its own sandbox.
   const allowed = ["HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "TMP", "TEMP", "SHELL",
     "LANG", "LC_ALL", "LC_CTYPE", "TERM", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
-    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
-    ...(cloudSession ? ["CLAUDE_CODE_REMOTE", ...cloudInfrastructure] : [])];
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"];
   return Object.fromEntries(allowed.flatMap((name) => env[name] === undefined
     ? [] : [[name, env[name]]])) as NodeJS.ProcessEnv;
 }

@@ -14,8 +14,16 @@ export const DESKTOP_WORK_MS = 510_000;
 // Observed on the pinned cloud route: 600 seconds foreground and another
 // 1,800 seconds after auto-backgrounding. Keep 90 seconds for cleanup/publication.
 const DESKTOP_CALL_SECONDS = 600 + 1800 - 90;
+/** The longest one Desktop lane can run, setup included. */
+export const DESKTOP_LANE_MINUTES = DESKTOP_CALL_SECONDS / 60;
 const MUTATION_DEFAULT_SECONDS = 600;
 export const INSTALL_STEP = "CLOUD_E2E_STEP Install isolated Desktop dependencies";
+
+/** A Desktop lane's seconds from its request's expected minutes: never less than the default, never more than one call. */
+export function desktopLaneSeconds(expectedMinutes) {
+  const expected = Number.isFinite(expectedMinutes) ? Math.ceil(expectedMinutes * 60) : 0;
+  return Math.min(DESKTOP_CALL_SECONDS, Math.max(DESKTOP_WORK_MS / 1000, expected));
+}
 
 /** Budget each execution separately and keep cold preparation in the first call. */
 export function desktopMutationBudget(expectedMinutes, timeoutSeconds = MUTATION_DEFAULT_SECONDS) {
@@ -80,9 +88,12 @@ export function runDesktopOutcomes(spec, plan, directory, {
     typeof lane.command !== "string" || lane.name !== spec.names[index])) throw new Error("Desktop lanes differ from the outcome specification");
   const mutation = plan.find(lane => lane.desktopMutation);
   const budgets = mutation?.desktopMutationBudget;
-  if (mutation && (!Array.isArray(budgets) || budgets.some(seconds => !Number.isSafeInteger(seconds) || seconds < 1 || seconds > DESKTOP_CALL_SECONDS) ||
+  const valid = seconds => Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= DESKTOP_CALL_SECONDS;
+  const laneSeconds = plan.flatMap(lane => lane.desktopSeconds === undefined ? [] : [lane.desktopSeconds]);
+  if (!laneSeconds.every(valid)) throw new Error("Desktop plan has no valid execution budget");
+  if (mutation && (!Array.isArray(budgets) || !budgets.every(valid) ||
       budgets.length !== (phase ? 2 : 1))) throw new Error("Desktop mutation plan has no valid execution budget");
-  const deadline = now() + (mutation ? budgets[phase === "restored" ? 1 : 0] * 1000 : budgetMs);
+  const deadline = now() + (mutation ? budgets[phase === "restored" ? 1 : 0] * 1000 : laneSeconds.length ? Math.max(...laneSeconds) * 1000 : budgetMs);
   let stopped, stop;
   for (const [index, lane] of plan.entries()) {
     const lanePhase = lane === mutation ? phase : undefined;

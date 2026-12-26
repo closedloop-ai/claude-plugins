@@ -296,6 +296,33 @@ test("ISS-16226 AC-72 polls every 30 seconds at first, then every minute, and st
   assert.ok(short.gaps.every((gap) => gap === 30_000));
 });
 
+test("ISS-16226 AC-128 a run that ends in the environment's setup is reported within two minutes, for one more log read", async () => {
+  const setup = '[2026-12-26T02:23:31Z] env[error]: Setup script failed\n[2026-12-26T02:23:31Z] assistant: Setup script failed with exit code 1. Script output: Get:1';
+  // cse_01H58iaftKNNUcEHG64NefZf: the setup failed after 35 s and the provider kept calling the run active for 9 minutes.
+  const poll = async (log, { from = 0 } = {}) => {
+    let now = from;
+    const logs = [];
+    const finished = await pollTask({ provider: "claude", routineId: "trig_a", runId: "run-a", taskId: "run-a", startedAt: new Date(0).toISOString() },
+      { repository: "closedloop-ai/claude-plugins" }, { now: () => now, sleep: async (ms) => { now += ms; }, remote: (action) => {
+        now += 12_000;
+        if (action === "get_run_log") { logs.push(now); return log(now); }
+        return { data: [{ id: "run-a", session_id: "cse_a", status: now >= 9 * MINUTE ? "archived" : "active", worker_status: "running" }] };
+      } });
+    return { finished, now, logs };
+  };
+  const failed = await poll(() => ({ session_id: "cse_a", log: setup }));
+  assert.equal(failed.finished.status, "archived");
+  assert.match(failed.finished.initError, /^Setup script failed with exit code 1\./);
+  assert.ok(failed.now <= 2 * MINUTE, `${failed.now} ms`);
+  const quoted = '[2026-12-26T02:23:31Z] tool_result: the notes say env[error]: Setup script failed';
+  for (const log of [() => ({ session_id: "cse_a", log: quoted }), () => ({ session_id: "cse_other", log: setup }), () => { throw new Error("log read failed"); }]) {
+    const working = await poll(log);
+    assert.ok(working.now >= 9 * MINUTE, "a run that is still working is polled to its end");
+    assert.equal(working.logs.length, 1, "one early look, not a second polling loop");
+  }
+  assert.deepEqual((await poll(() => ({ session_id: "cse_a", log: setup }), { from: 6 * MINUTE })).logs, [], "a poll resumed later takes no early look");
+});
+
 test("ISS-16226 AC-72 a run that finishes shortly before the deadline is still read as finished", async () => {
   // Reads drift off the whole minute, so every offset of the read times is tried against every finish.
   for (let offset = 0; offset < MINUTE; offset += 10_000) for (let before = 65_000; before <= 150_000; before += 5_000) {

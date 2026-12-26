@@ -923,6 +923,15 @@ test("direct lane selection refuses two committed Desktop workflows", (t) => {
     /Desktop lanes shelf, drawer .*each lane in its own request/);
 });
 
+test("ISS-16211 AC-10 a plain Desktop lane's brief carries the time its request expects", (t) => {
+  const request = { ...fixture(t).request(desktop), repository: "example/pottery" };
+  const planned = expectedMinutes => {
+    const brief = validationBrief({ ...request, lanes: request.lanes.map(lane => ({ ...lane, expectedMinutes })) });
+    return JSON.parse(Buffer.from(/ --desktop (\S+)/.exec(brief)[1], "base64url").toString("utf8")).at(-1).desktopSeconds;
+  };
+  assert.deepEqual([undefined, 5, 15, 60].map(planned), [510, 510, 900, 2310]);
+});
+
 test("the Desktop brief publishes from the second of two budgeted tool calls", (t) => {
   const request = desktopMutationRequest(t);
   const { lanes } = validationLanes(request);
