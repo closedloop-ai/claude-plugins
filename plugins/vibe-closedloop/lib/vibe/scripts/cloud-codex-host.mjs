@@ -81,10 +81,10 @@ export function selectCodexCheckoutScratch(load, cwd = process.cwd(), env = proc
 }
 
 /** Run the committed tool without asking the agent to transcribe the plan or any lane result. */
-export function runCodexHost({ repository, branch, plan, spec }, run = spawnSync) {
+function runCodexHost({ repository, branch, plan, spec, runner }) {
   const tooling = path.dirname(fileURLToPath(import.meta.url));
   const execute = (program, args, cwd, env = process.env, capture = false) => {
-    const result = run(program, args, { cwd, env, encoding: "utf8", stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"] });
+    const result = spawnSync(program, args, { cwd, env, encoding: "utf8", stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"] });
     if (result.status !== 0) throw new Error(`${program} ${args[0]} failed (${result.error?.message ?? result.signal ?? result.status})`);
     return capture ? result.stdout.trim() : null;
   };
@@ -94,7 +94,7 @@ export function runCodexHost({ repository, branch, plan, spec }, run = spawnSync
     throw new Error("the Codex host needs the exact validation repository, commit and tree");
   }
   const cwd = process.cwd();
-  const assigned = run("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" });
+  const assigned = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" });
   const source = assigned.status === 0 ? assigned.stdout.trim() : "/workspace/" + repository.split("/").at(-1);
   const scratch = selectCodexCheckoutScratch(createRequire(import.meta.url), source);
   // The non-root lane actor must be able to reach its own nested checkout.
@@ -110,10 +110,14 @@ export function runCodexHost({ repository, branch, plan, spec }, run = spawnSync
   }
   const gitDir = execute("git", ["rev-parse", "--absolute-git-dir"], checkout, process.env, true);
   const env = { ...process.env, NODE_USE_ENV_PROXY: "1", TMPDIR: gitDir };
-  const host = path.join(tooling, "cloud-validation-host.mjs");
+  const host = runner ? path.resolve(source, runner.entry) : path.join(tooling, "cloud-validation-host.mjs");
   const input = host + ".input.json";
-  writeFileSync(input, JSON.stringify(plan), { flag: "wx", mode: 0o600 });
-  execute(process.execPath, [host, "--plan", input], checkout, env);
+  const contents = JSON.stringify(plan);
+  if (runner?.planFile === false) execute(process.execPath, [host, contents], checkout, env);
+  else {
+    writeFileSync(input, contents, { flag: "wx", mode: 0o600 });
+    execute(process.execPath, [host, "--plan", input], checkout, env);
+  }
   const phases = plan.batches ? [...plan.batches.map((_, index) => `lanes-${index}`), "report"] : ["lanes"];
   for (const phase of phases) execute(process.execPath, [host, phase], checkout, env);
   const marker = "CLOUD_HOST_LANES ";
