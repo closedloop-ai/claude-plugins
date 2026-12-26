@@ -10,7 +10,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 #### Fixed
 
-- Keep the last good watcher snapshot on a failed read and preserve the running session list on macOS (ISS-16226 AC146).
+- Keep the last good watcher snapshot on a failed read and preserve the running session list on macOS. Cover remote recovery with a loopback transport (ISS-16226 AC146).
 - Use operator text for away, skill-start and program-change reminders. Keep automated notices and pasted envelopes out of transcript-backed replies (ISS-16226 AC144).
 - Run remote cleanup with a matching enabled installation from either tool (ISS-16226 AC145).
 

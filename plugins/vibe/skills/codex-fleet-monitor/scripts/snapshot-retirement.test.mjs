@@ -182,8 +182,13 @@ session local steady RUN'
     } }));
     const remote = join(f.root, 'remote');
     mkdirSync(remote);
+    const ssh = join(f.bin, 'ssh');
+    const transportErrors = join(f.root, 'ssh-errors');
+    writeFileSync(transportErrors, '');
     writeLoopbackSsh(f.bin, join(f.root, 'ssh-args'));
-    chmodSync(join(f.bin, 'ssh'), 0o755);
+    writeFileSync(ssh, readFileSync(ssh, 'utf8').replace('exec bash -c',
+      `exec 2>>${JSON.stringify(transportErrors)}\nexec bash -c`));
+    chmodSync(ssh, 0o755);
     writeRemoteCodexStub(f.bin, PLUGIN_ROOT);
     writeFileSync(join(f.work, 'sessions.txt'),
       'local old1\nlocal old2\nlocal finished\nlocal running\nremote old1\nremote old2\nremote finished\nremote remoteRunning\n');
@@ -191,17 +196,24 @@ session local steady RUN'
       `REMOTE_HOST=loopback\nREMOTE_STATE_DIR=${remote}\nREMOTE_SHELL="bash -c"\nCLAUDE_USAGE=0\n`);
     writeFileSync(join(f.work, 'prs.txt'), '');
     const calls = join(f.root, 'calls');
+    // The shipper takes liveness.mjs as its first argument. Only stub the
+    // script Node is executing, leaving shipment and archive creation real.
     writeFileSync(join(f.bin, 'node'), `#!/bin/sh
-case "$1 $2" in
-  *recover.mjs*--report) exit 0 ;;
-  *recover.mjs*) shift 2; printf 'recover %s\\n' "$@" >> "${calls}"; exit 0 ;;
-  *liveness.mjs*) shift 2; printf '%s active 0\\n' "$@"; exit 0 ;;
+case "\${1##*/}" in
+  recover.mjs)
+    [ "$2" = --report ] && exit 0
+    shift 2
+    printf 'recover %s\\n' "$@" >> "${calls}"
+    exit 0
+    ;;
+  liveness.mjs) shift 2; printf '%s active 0\\n' "$@"; exit 0 ;;
 esac
 exec "${process.execPath}" "$@"
 `, { mode: 0o755 });
     f.env.RECOVER = '1';
-    f.run('ok');
-    assert.equal(readFileSync(calls, 'utf8'), 'recover running\nrecover remoteRunning\n');
-    assert.equal(readFileSync(join(f.work, 'live.txt'), 'utf8'), 'local running active 0\nremote remoteRunning active 0\n');
+    const snapshot = f.run('ok');
+    const diagnostic = `Snapshot:\n${snapshot}\nLoopback transport stderr:\n${readFileSync(transportErrors, 'utf8')}`;
+    assert.equal(readFileSync(calls, 'utf8'), 'recover running\nrecover remoteRunning\n', diagnostic);
+    assert.equal(readFileSync(join(f.work, 'live.txt'), 'utf8'), 'local running active 0\nremote remoteRunning active 0\n', diagnostic);
   });
 }
