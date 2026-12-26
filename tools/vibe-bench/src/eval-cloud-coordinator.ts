@@ -13,6 +13,7 @@ import type { EvalRuntime } from "./eval-policy.ts";
 import { EVAL_POLICY } from "./eval-policy.ts";
 import { runOwnedProcess } from "./owned-process.ts";
 import { acquireLedgerLock } from "../../../plugins/vibe/lib/fleet-orchestrator/scripts/helpers.mjs";
+import { evalHalfCommand } from "../../../plugins/vibe/lib/vibe/scripts/cloud-session-eval.mjs";
 
 const DISPATCH_DEADLINE_MS = 100 * 60_000;
 
@@ -32,19 +33,8 @@ export interface CloudNightlyDispatch {
 
 type Dispatch = (request: CloudNightlyDispatch) => Promise<CloudNightlyHalf | undefined>;
 
-/** The same pinned, single-runtime command is used by either provider adapter. */
-export function cloudNightlyHalfCommand(runtime: EvalRuntime, commit: string,
-  artifact: string, cases: readonly string[]): string {
-  if (!/^[a-f0-9]{40}$/.test(commit) || !/^vibe-nightly-half-[a-z0-9-]+\.json$/.test(artifact) ||
-      !cases.length || new Set(cases).size !== cases.length ||
-      (cases.join(" ") !== "--all" && cases.some((id) => !/^[a-z0-9][a-z0-9-]+$/.test(id)))) {
-    throw new Error("eval-cloud-half-input-invalid");
-  }
-  const command = ["node", "--experimental-strip-types", "tools/vibe-bench/src/cli.ts", "eval-cloud-half",
-    runtime, commit, artifact, ...cases].join(" ");
-  if (command.length > 1000) throw new Error("eval-cloud-half-arguments-too-long");
-  return command;
-}
+/** The same pinned, single-runtime command is used by either provider adapter. The cloud host accepts only this text. */
+export const cloudNightlyHalfCommand = evalHalfCommand;
 
 /** Claude validation can return the exact result as a verified result-only commit. */
 export function claudeNightlyRequest(worktree: string, branch: string, commit: string,

@@ -64,6 +64,7 @@ repositories' own needs:
 - `gnome-keyring` for symphony-alpha's Desktop E2E keyring session.
 - `libnotify4` and `libxss1`, Electron libraries the passing symphony-alpha Desktop E2E cloud run installed, and
   `libsecret-1-0`, which symphony-alpha's Desktop E2E job installs with `gnome-keyring`.
+- `bubblewrap` and `socat`, which Claude Code's command sandbox needs for the Claude evals.
 - The pinned Chromium headless shell 1254 in `/opt/pw-browsers` (the browser lanes).
 
 ## Publishing a validation receipt
@@ -89,13 +90,9 @@ Native package and E2E runs use the repository's native receipt producer and its
     SUDO=sudo
   fi
 
-  # zsh (CI's node-tests lane). In a cached environment, dpkg stopped at a
-  # conffile prompt with no input and left zsh and zsh-common unpacked but not
-  # configured, a state `command -v zsh` accepts. The package repair (the
-  # same lines as PACKAGE_REPAIR in cloud-validation-host.mjs, which cloud
-  # validation also runs before any lane) finishes any interrupted
-  # configuration keeping existing conffiles and requires no package partly
-  # installed; then zsh and zsh-common must both be configured.
+  # zsh (CI's node-tests lane). The package repair (PACKAGE_REPAIR in
+  # cloud-validation-host.mjs) finishes an interrupted dpkg configuration with
+  # no prompt; then zsh and zsh-common must both be configured.
   ZSH_OK="$(printf 'install ok installed\ninstall ok installed')"
   zsh_state() { dpkg-query -W -f='${Status}\n' zsh zsh-common 2>/dev/null; }
   (
@@ -165,11 +162,18 @@ Native package and E2E runs use the repository's native receipt producer and its
   # BEGIN display stack
   # The virtual display and Electron's runtime: Xvfb, xvfb-run and xauth for displayless Desktop E2E lanes
   # (cloud-validation-e2e.mjs) and the capability probe's Electron window, D-Bus for a suite's session bus, and GTK 3,
-  # which Electron needs and Chromium's own dependencies do not include. Without them a fresh environment measured
-  # display, electronVersion and electronWindow NO.
+  # which Electron needs and Chromium's own dependencies do not include.
   apt_install() {
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" </dev/null
+  }
+  # The npm registry can refuse for a short while (HTTP 429).
+  with_retries() {
+    for wait in 10 30 0; do
+      "$@" </dev/null && return 0
+      [ "$wait" = 0 ] || { echo "a download failed; trying again in $wait s" >&2; sleep "$wait"; }
+    done
+    return 1
   }
   $SUDO apt-get update </dev/null || echo "apt update failed; trying cached package indexes" >&2
   apt_install xvfb xauth dbus || echo "Xvfb, xauth and D-Bus install failed" >&2
@@ -179,21 +183,21 @@ Native package and E2E runs use the repository's native receipt producer and its
     command -v "$tool" >/dev/null || echo "$tool is missing after install" >&2
   done
   # Chromium's (and so Electron's) system libraries and fonts, as Playwright installs them for this distribution.
-  $SUDO env PATH="$PATH" npx --yes playwright@1.65.0 install-deps chromium </dev/null \
+  with_retries $SUDO env PATH="$PATH" npx --yes playwright@1.65.0 install-deps chromium \
     || echo "Chromium system dependencies install failed" >&2
   # END display stack
 
-  # symphony-alpha's Desktop E2E job runs its suite inside `dbus-run-session` with an unlocked
-  # `gnome-keyring-daemon`, so specs that use safe storage behave as in CI.
+  # Specs that use safe storage need an unlocked `gnome-keyring-daemon`, as in CI.
   apt_install gnome-keyring || echo "gnome-keyring install failed" >&2
   command -v gnome-keyring-daemon >/dev/null || echo "gnome-keyring-daemon is missing after install" >&2
-  # Electron's notification and screen-saver libraries, which the only passing symphony-alpha Desktop E2E cloud run
-  # installed beside Xvfb and xauth, and libsecret, which symphony-alpha's Desktop E2E job installs with gnome-keyring.
   apt_install libnotify4 libxss1 libsecret-1-0 || echo "libnotify4, libxss1 and libsecret-1-0 install failed" >&2
 
-  # Install the shared browser required by the pinned browser lanes.
+  apt_install bubblewrap socat || echo "bubblewrap and socat install failed; the Claude evals cannot run" >&2
+
+  # Install the shared browser. Without a pnpm version, corepack asks the registry for the latest one.
   $SUDO mkdir -p /opt/pw-browsers
-  $SUDO env PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers PATH="$PATH" pnpm --package=playwright@1.65.0 dlx playwright install chromium \
+  with_retries $SUDO env PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers COREPACK_ENABLE_DOWNLOAD_PROMPT=0 PATH="$PATH" \
+    corepack pnpm@12.14.0 --package=playwright@1.65.0 dlx playwright install chromium \
     || echo "Chromium install failed" >&2
   test -x /opt/pw-browsers/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell \
     || echo "pinned Chromium headless shell is missing after install" >&2

@@ -3192,6 +3192,10 @@ test('a declared direct measurement routes against the actual batch or lane budg
   ]);
   assert.match(directLaneRouting(request, 60)[0].suggest, /remote slot heavy/);
   assert.equal(directLaneRouting(request, 60).length, 1);
+  const desktop = [{ name: 'cost', desktopSeconds: 2310 }];
+  assert.deepEqual(directLaneRouting(request, 60, desktop).map(({ found }) => found), [
+    'lane cost expects 40 min; the cloud budget is 38.5 min', 'lane seed has an unbounded database measurement; the cloud budget is 60 min',
+  ], 'a Desktop lane is stopped at the limit of its one call');
   const instructions = readFileSync(new URL('../../../skills/fleet-orchestrator/SKILL.md', import.meta.url), 'utf8');
   assert.match(instructions, /database costs in a heavy slot on a disposable production-scale database/);
   assert.match(instructions, /Keep the workload manifest and cost receipt/);

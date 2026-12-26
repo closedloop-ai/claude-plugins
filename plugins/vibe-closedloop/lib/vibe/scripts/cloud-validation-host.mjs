@@ -11,6 +11,7 @@ import { dockerRequestDiagnostic, dockerStartCommand, isManagedWebLane, missingD
 import { databaseIntegrationArgv } from "./cloud-database-integration.mjs";
 import { installMutationTool, mutationToolDirectory } from "./cloud-mutation-install.mjs";
 import { PLAYWRIGHT_FILE, stagePlaywrightReporter } from "./cloud-playwright-reporter.mjs";
+import { isClaudeEvalCommand, sessionEvalEnvironment, sessionEvalProblem } from "./cloud-session-eval.mjs";
 export { TOOL_REPO, validTool, mutationToolDirectory } from "./cloud-mutation-install.mjs";
 export { redactSecrets, redactUserinfo } from "./cloud-redaction.mjs";
 
@@ -38,6 +39,7 @@ export const HOST_MUTATION_SETUP_PROTOCOL = 1;
 export const HOST_PROOF_BASE_PROTOCOL = 1;
 export const HOST_PLAYWRIGHT_REPORT_PROTOCOL = 1;
 export const HOST_COMMA_ARGV_PROTOCOL = 1;
+export const HOST_SESSION_EVAL_PROTOCOL = 1;
 const E2E_IDENTITY_MISSING = "CLOUD_E2E_IDENTITY_MISSING";
 const WEB_REPORT_FILES = ["playwright-results.json", "playwright-results-quarantine.json"];
 const REPORT_MAX_BYTES = 32 * 1024 * 1024;
@@ -917,10 +919,10 @@ export function copyLegacyResult({ checkout, target, file, actor }) {
   if (!source.startsWith(target + path.sep) || realpathSync(present) !== present) {
     throw new Error("the legacy result artifact leaves its checkout");
   }
-  // Parse the authorized file as the actor before sending its bytes across the process boundary.
+  // Parse the authorized file as the user that ran the lane before sending its bytes across the process boundary.
   const readJson = 'const body = require("node:fs").readFileSync(process.argv[1], "utf8"); JSON.parse(body); process.stdout.write(body)';
   const artifact = execFile("node", ["-e", readJson, "--", source], { cwd: target, ...actor });
-  if (artifact.exitCode !== 0) throw new Error("the non-root runner could not read a valid legacy JSON result artifact");
+  if (artifact.exitCode !== 0) throw new Error("the runner could not read a valid legacy JSON result artifact");
   mkdirSync(folder, { recursive: true });
   // Remove a committed copy or link first, so the exclusive write never follows a link.
   rmSync(output, { force: true });
@@ -1185,7 +1187,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
   install = null, provisioned = false, onLane = () => {}, onLaneStart = () => {}, onWarning = () => {}, now = Date.now, laneLimits,
   containerCommand, containerResult, workflowSuiteSteps,
   startDocker = () => dockerStartCommand(contract?.data?.recipes?.cloudValidation), dockerSocket = "/var/run/docker.sock", repair = run === execFile ? repairHostPackages : () => null, deadline = Infinity, startServices = true,
-  residentProbe = null, privateTemp = false,
+  residentProbe = null, privateTemp = false, session = null,
   traceExecutable = process.platform === "linux" ? "/usr/bin/strace" : null,
 }) {
   const actor = validationHostActor({ uid, gid });
@@ -1289,6 +1291,15 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
     const runOne = (lane, index, streamFiles) => {
       if (prerequisiteFailure) return skipped(lane.name, `prerequisite ${prerequisiteFailure} failed${prerequisiteDetail ? ": " + prerequisiteDetail : ""}`);
       if (now() >= deadline) return skipped(lane.name, "the cloud lane batch reached its execution budget");
+      // Never the lane user: a refused eval does not run at all, and nothing but this exact command gets the session's user.
+      if (isClaudeEvalCommand(lane.command)) {
+        const problem = sessionEvalProblem({ lane, session, target: root, environment, run: boundedRun });
+        if (problem) return skipped(lane.name, problem);
+        const [command, ...args] = literalArgv(lane.command, lane.name);
+        const options = { cwd: root, env: sessionEvalEnvironment(environment, cloudHostEnvironment(environment, home, home).PATH) };
+        const result = streamFiles ? runLane(command, args, options, streamFiles, limits(), command) : boundedRun(command, args, options);
+        return { name: lane.name, ...result, runtime: { uid: process.getuid?.() } };
+      }
       if (lane.prerequisite && lane.mutationSetup) {
         const result = installMutationTool(lane.mutationSetup, { cwd: root, env: environment }, boundedRun);
         if (result.exitCode !== 0) prerequisiteFailure = lane.name;
@@ -1725,6 +1736,9 @@ export function hostPhaseLanes(plan, phase) {
   return plan.lanes.filter((lane) => (lane.prerequisite === true) === (phase === "setup"));
 }
 
+/** A Claude eval alone in its plan: its checkout stays the session's, so no code of the lane user ever writes in it. */
+const onlySessionEval = (plan) => plan.lanes.length === 1 && isClaudeEvalCommand(plan.lanes[0].command);
+
 /** Every lane's result in plan order; a failed setup lane leaves each requested lane not run, naming it. */
 export function mergeHostPhases(plan, setupResults, runRequested) {
   const failed = setupResults.find((lane) => lane.exitCode !== 0);
@@ -1848,7 +1862,7 @@ if (runsAsScript(import.meta.url)) {
         prepareLaneCheckout(plan, checkout, directory);
         const setupLanes = hostPhaseLanes(plan, "setup");
         const probeOnly = codex && plan.lanes.every(lane => lane.capabilityProbe);
-        const results = runCloudHostPlan({ checkout: target, directory, lanes: setupLanes, leaseDirectory: ports, contract,
+        const results = onlySessionEval(plan) ? [] : runCloudHostPlan({ checkout: target, directory, lanes: setupLanes, leaseDirectory: ports, contract,
           onLane, onWarning, install: plan.install, deadline, startServices: !probeOnly, provisioned: probeOnly, privateTemp: codex });
         writeFileSync(setupResults, JSON.stringify(results), { mode: 0o600 });
         emit("CLOUD_HOST_SETUP_DONE " + JSON.stringify({ lanes: results.length, failed: results.filter((lane) => lane.exitCode !== 0).map((lane) => lane.name) }));
@@ -1861,7 +1875,8 @@ if (runsAsScript(import.meta.url)) {
       const workflowSuiteSteps = ciRuntime ? (await import("./workflow-lane-definitions.mjs")).workflowSuiteSteps : null;
       const ciContainer = ciRuntime ? await import("./cloud-validation-container.mjs") : null;
       const runRequested = (lanes, callbacks = {}) => runCloudHostPlan({ checkout: target, directory, lanes,
-        leaseDirectory: ports, contract, provisioned: true, deadline, startServices: !phases, workflowSuiteSteps, privateTemp: codex,
+        leaseDirectory: ports, contract, provisioned: true, deadline, startServices: !phases && !onlySessionEval(plan), workflowSuiteSteps,
+        privateTemp: codex, session: { checkout, plan },
         residentProbe: codex ? fileURLToPath(new URL("./cloud-resident-probe.mjs", import.meta.url)) : null,
         ...(ciContainer ? { startDocker: () => ciContainer.dockerStartCommand(contract?.data?.recipes?.cloudValidation) } : {}),
         onLane, onWarning, containerCommand: container?.managedWebContainerCommand, containerResult: lifecycle?.containerLaneResult, ...callbacks });
@@ -1900,7 +1915,8 @@ if (runsAsScript(import.meta.url)) {
             onLane: (result, seconds) => { if (requestedNames.has(result.name)) lifecycle?.recordManagedLaneEnd(directory, result); onLane(result, seconds); },
           }));
         if (phase !== "report-interrupted" && plan.legacyPath && lanes.every(lane => lane.exitCode === 0)) {
-          copyLegacyResult({ checkout, target, file: plan.legacyPath, actor: validationHostActor() });
+          copyLegacyResult({ checkout, target, file: plan.legacyPath,
+            actor: onlySessionEval(plan) ? {} : validationHostActor() });
         }
         const planned = new Map(plan.lanes.map(lane => [lane.name, lane]));
         const laneDirectory = writeHostLaneFiles(os.tmpdir(), lanes, name => {

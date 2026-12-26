@@ -81,7 +81,7 @@ import { recordedTicketPattern, trackerConnected, untrackedTicket } from "./reco
 import { policyAdvisory } from "./policy-advisory.mjs";
 import { sameSource, sourceIdentity } from "./tested-head.mjs";
 import { checkEnvironmentPin, checkOrganizationPin, currentClaudeIdentity, currentClaudeAccountIdentity, REPIN_CLAUDE_ENV } from "./cloud-account-pin.mjs";
-import { checkCloudSetup, cloudSetupError, CloudSetupError, createRefusal, githubTokenMissing, resolveClaudeEnvironment, resolveClaudeRoutinePoolSize, runNotCreated, sessionInitError } from "./cloud-environment.mjs";
+import { checkCloudSetup, cloudSetupError, CloudSetupError, createRefusal, githubTokenMissing, resolveClaudeEnvironment, resolveClaudeRoutinePoolSize, runNotCreated, sessionInitError, setupFailure } from "./cloud-environment.mjs";
 import { adoptStanding, chromeRemoval, hasIntent, markRun, NO_EXECUTOR, NOT_CHECKED, pendingCount, pendingLine, poolBusy, poolInspection, readLedger, recordEnvironmentPin, retireRoutine, runOnStanding, sweepRemovals } from "./cloud-routines.mjs";
 import { claudeRunState, dispatchReceiptName, RECEIPT_NAME, TERMINAL, validationCommandKey, validationReceiptName } from "./cloud-receipts.mjs";
 import { CLOUD_CAPABILITIES_COMMAND, CLOUD_CAPABILITIES_LANE, directValidationLanes, isCheckCommand } from "./cloud-check-command.mjs";
@@ -119,7 +119,8 @@ import { cloudBranchPrefix, declaredFiles, isCloudBranch, isSafeResultBranch, PR
 import { withoutIdentity } from "./cloud-identity.mjs";
 import { codexCloudCanResume, codexCloudEvents, codexCloudSurface, runCodexCloud } from "./codex-cloud-exec.mjs";
 import { markedLine, materializePrivateStreams, streamMarkers } from "./cloud-private-streams.mjs";
-import { desktopStop } from "./cloud-desktop-outcomes.mjs";
+import { DESKTOP_LANE_MINUTES, desktopLaneSeconds, desktopStop } from "./cloud-desktop-outcomes.mjs";
+import { sessionEvalRequestProblem } from "./cloud-session-eval.mjs";
 import { HOST_BATCH_MS, hostLaneBatches, INTERRUPTED_LANE, readHostLaneProgress, UNSTARTED_LANE } from "./cloud-host-lifecycle.mjs";
 
 // The pinned environment sustained a 117-minute session. Bound runs and queue waits below that observation.
@@ -130,6 +131,11 @@ const DEFAULT_POLL_MS = 30 * 1000;
 /** A run this old has settled in: it is read once a minute, unless the request sets `pollMs`. */
 const SETTLED_AFTER_MS = 10 * 60 * 1000;
 const SETTLED_POLL_MS = 60 * 1000;
+/**
+ * The provider can call a run active for minutes after its setup failed (cse_01H58iaftKNNUcEHG64NefZf: 9 minutes), and
+ * only the run's log says so. The first poll in this window reads that log once.
+ */
+const SETUP_LOOK = { from: 75 * 1000, until: 5 * 60 * 1000 };
 export const COMMAND_MS = 90 * 1000;
 // A 34.5 KB routine update took up to 222 s to write. Allow about 345 s for that size.
 const VALIDATION_UPDATE_MS_PER_BYTE = 10;
@@ -736,11 +742,19 @@ export async function pollTask(receipt, request, { codex = codexStatus, remote =
   catch (error) { throw pollTimeout(error, receipt, resume); }
 }
 
+/** One bounded look: a log that cannot be read leaves the run to the ordinary poll. */
+function earlySetupFailure(remote, sessionId, remaining) {
+  try {
+    const log = remote("get_run_log", { session_id: sessionId }, { timeout: Math.max(1, Math.min(COMMAND_MS, remaining)), retryTimeouts: false });
+    return log?.session_id === undefined || log.session_id === sessionId ? setupFailure(log?.log) : null;
+  } catch { return null; }
+}
+
 async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitForVisibility, read, confirmCompletion, observeLog, noteSession, deadline }) {
   const started = Date.parse(receipt.startedAt);
   if (!Number.isFinite(started)) throw new Error("task receipt has no valid start time");
   deadline ??= started + (request.maxWallMs ?? DEFAULT_WALL_MS);
-  let idleEvent = receipt.idleEventAt, sessionId = receipt.sessionId;
+  let idleEvent = receipt.idleEventAt, sessionId = receipt.sessionId, looked = false;
   for (;;) {
     let state;
     if (receipt.provider === "codex") state = codex(receipt);
@@ -758,9 +772,17 @@ async function pollUntilEnd(receipt, request, { codex, remote, sleep, now, waitF
         idleEvent = state.lastEventAt;
         if (!stable) state.status = "running";
       } else idleEvent = undefined;
+      const age = now() - started;
+      if (!looked && sessionId && !TERMINAL.has(state.status) && age >= SETUP_LOOK.from && age < SETUP_LOOK.until) {
+        const initError = earlySetupFailure(remote, sessionId, deadline - now());
+        // The line with the exit code can follow the failure: only then is the log read again, at the next poll.
+        looked = !initError || /^Setup script failed with exit code \d/i.test(initError);
+        if (initError && looked) state = { ...state, status: "archived", initError };
+      }
     }
     if (TERMINAL.has(state.status)) {
       const finished = { ...receipt, status: state.status, finishedAt: new Date(now()).toISOString(), wallMs: now() - started,
+        ...(state.initError ? { initError: state.initError } : {}),
         ...(state.detail ? { failureDetail: redactedLine(state.detail).slice(0, 400) } : {}),
         ...(sessionId ? { sessionId } : {}), ...(state.lastEventAt ? { lastEventAt: state.lastEventAt } : {}) };
       if (receipt.provider === "claude" && state.status !== "archived") {
@@ -1054,7 +1076,7 @@ export async function runCloudDispatch(action, request, { sessionId, message, st
     }
     if (startOnly && (saved.provider !== "codex" || !TERMINAL.has(saved.status))) return saved;
     const finished = saved.provider === "codex" && TERMINAL.has(saved.status) ? { ...saved } : await poll(saved);
-    if (finished.status === "archived" && finished.sessionId) finished.initError = archivedProblem?.(finished.sessionId);
+    if (finished.status === "archived" && finished.sessionId) finished.initError ??= archivedProblem?.(finished.sessionId);
     if (finished.status === "completed" && !hasResult(request, finished)) {
       finished.missingResult = true;
       finished.failureDetail ??= "the cloud session published no result commit";
@@ -1412,6 +1434,8 @@ function mutationTool(request) {
   } };
 }
 
+const isDesktopLane = lane => Boolean(lane.cloudE2E) && !lane.containerPnpm && !isManagedWebLane(lane);
+
 export function validationLanes(request) {
   if (request.batch !== undefined) {
     const { plan, problem } = inspectPrePrRequest(request, { requirePushed: false });
@@ -1428,17 +1452,18 @@ export function validationLanes(request) {
     const setup = validationPrerequisites(lanes.filter((lane) => !lane.capabilityProbe && !lane.cloudFrozen && !syntaxOnlyLane(lane.command)), {
       read, files: () => readGitInventory(request.worktree, ["ls-tree", "-r", "--name-only", request.commit]).trim().split("\n"),
     });
-    const desktopProof = lanes.some(lane => lane.cloudE2E && !lane.containerPnpm && !isManagedWebLane(lane) &&
+    const desktopProof = lanes.some(lane => isDesktopLane(lane) &&
       request.lanes.some(input => input.name === lane.name && input.mutationProof !== undefined));
     if (desktopProof && lanes.length !== 1) throw new Error("Submit the Desktop mutation proof in its own request.");
     if (tool?.setup && !desktopProof) setup.unshift(tool.setup);
     if (setup.some(({ name }) => lanes.some((lane) => lane.name === name))) throw new Error("a lane name conflicts with a derived prerequisite");
     // A container wrapper writes its summary into its own stream file, so it needs its final position.
     const ordered = [...setup, ...lanes].map((lane, index) => lane.containerPnpm ? { ...lane, cloudE2E: lane.cloudE2E.replaceAll(LANE_INDEX, String(index)) } : lane);
-    const described = describeCloudLanes(ordered, { read, commit: request.commit });
+    const inputs = new Map(request.lanes.map(lane => [lane.name, lane]));
+    const described = describeCloudLanes(ordered, { read, commit: request.commit }).map(lane => isDesktopLane(lane) && !desktopProof
+      ? { ...lane, desktopSeconds: desktopLaneSeconds(inputs.get(lane.name)?.expectedMinutes) } : lane);
     if (!tool) return { lanes: described, laneSource: null };
     const tree = git(request.worktree, ["rev-parse", `${request.commit}^{tree}`]);
-    const inputs = new Map(request.lanes.map(lane => [lane.name, lane]));
     return { lanes: described.map(lane => {
       const input = inputs.get(lane.name);
       if (input?.mutationProof === undefined) return lane;
@@ -1552,7 +1577,8 @@ export function validateValidationRequest(request) {
     if (!Array.isArray(request.lanes) || request.lanes.length === 0) throw new Error("at least one lane is required");
     if (new Set(request.lanes.map((lane) => lane.name)).size !== request.lanes.length) throw new Error("lane names must be unique");
   }
-  validationLanes(withRepository(request));
+  const sessionEval = sessionEvalRequestProblem(withRepository(request), validationLanes(withRepository(request)).lanes);
+  if (sessionEval) throw new Error(sessionEval);
   if (request.resultArtifact !== undefined) {
     const artifact = request.resultArtifact;
     if (!artifact || typeof artifact !== "object" || typeof artifact.path !== "string"
@@ -2527,9 +2553,11 @@ function validationLaunchTransport(remote, { file, requestDigest, commit, enviro
 }
 
 /** Direct lane metadata is advisory. The actual host plan supplies its batch budget. */
-export function directLaneRouting(request, budgetMinutes) {
+export function directLaneRouting(request, hostMinutes, lanes = []) {
   if (request.laneSource || request.batch !== undefined) return [];
   return request.lanes.flatMap(({ name, expectedMinutes, intent }) => {
+    const desktop = lanes.some(lane => lane.name === name && lane.desktopSeconds);
+    const budgetMinutes = desktop ? DESKTOP_LANE_MINUTES : hostMinutes;
     const overBudget = Number.isFinite(expectedMinutes) && expectedMinutes > budgetMinutes;
     if (!overBudget && !(intent === "database-measurement" && !(expectedMinutes > 0 && expectedMinutes <= budgetMinutes))) return [];
     const workload = overBudget ? `expects ${expectedMinutes} min` : "has an unbounded database measurement";
@@ -2929,7 +2957,7 @@ async function validateCommitResult(request, options) {
       const host = managedHost ?? revisions.portableHost;
       const batches = hostLaneBatches(lanes, seconds);
       const checkpointed = batches.length > 1 || batches[0]?.length > 1 || (batches.length > 0 && host?.recoverInterrupted);
-      for (const advisory of directLaneRouting(routed, (checkpointed ? HOST_BATCH_MS : HOST_TIMEOUT) / 60_000)) {
+      for (const advisory of directLaneRouting(routed, (checkpointed ? HOST_BATCH_MS : HOST_TIMEOUT) / 60_000, lanes)) {
         advise(advisory);
         warnings.push(`${advisory.code}: ${advisory.found}. ${advisory.suggest}.`);
       }

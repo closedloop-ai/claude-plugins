@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { desktopStop, runDesktopOutcomes } from "./cloud-desktop-outcomes.mjs";
+import { desktopLaneSeconds, desktopStop, runDesktopOutcomes } from "./cloud-desktop-outcomes.mjs";
 import { INTERRUPTED_LANE, readHostLaneProgress } from "./cloud-host-lifecycle.mjs";
 import { markedLine, materializePrivateStreams, retainPrivateStream } from "./cloud-private-streams.mjs";
 import { unfinishedValidation } from "./cloud-worker.mjs";
@@ -67,6 +67,23 @@ test("a Desktop mutation uses the declared deadline and separates executions tha
   runDesktopOutcomes(spec, split, directory, { ...options, phase: "restored" });
   assert.deepEqual(calls.slice(1).map(args => [args[1], args.at(-1).split(" ").at(-2)]), [["1900s", "mutant"], ["1100s", "restored"]]);
   assert.throws(() => resolved(92), /5520 seconds.*4620 seconds total.*2310 seconds per call/);
+});
+
+test("ISS-16211 AC-10 a Desktop lane's deadline follows its expected minutes, from the default up to one call's limit", t => {
+  assert.deepEqual([undefined, 3, 15, 38.5, 60, Infinity, "15"].map(desktopLaneSeconds), [510, 510, 900, 2310, 2310, 510, 510]);
+  const limit = (lane) => {
+    const directory = mkdtempSync(path.join(tmpdir(), "desktop-outcomes-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const limits = [];
+    let time = 0;
+    const lanes = [{ name: "setup", command: "setup", prerequisite: true }, { name: "desktop", command: "desktop", ...lane }];
+    runDesktopOutcomes({ key: "a".repeat(64), names: ["setup", "desktop"] }, lanes, directory, { now: () => time, emit: () => {},
+      run: (_, args) => { limits.push(args[1]); time += 100_000; return { status: 0 }; } });
+    return limits;
+  };
+  assert.deepEqual(limit({}), ["510s", "410s"]);
+  assert.deepEqual(limit({ desktopSeconds: 900 }), ["900s", "800s"], "setup and the suite share the lane's time");
+  for (const desktopSeconds of [0, 2311, "900"]) assert.throws(() => limit({ desktopSeconds }), /no valid execution budget/);
 });
 
 test("a provider stop before publication retains completed, timed-out and unfinished Desktop lanes", t => {

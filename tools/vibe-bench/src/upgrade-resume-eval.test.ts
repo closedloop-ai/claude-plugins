@@ -964,9 +964,10 @@ test("ISS-13563 AC3 Claude root gives the released launcher its CLI on PATH", ()
     base: NodeJS.ProcessEnv) => NodeJS.ProcessEnv };
   assert.equal(typeof api.claudeRootEnvironment, "function");
   const env = api.claudeRootEnvironment!("/fixture/cli-bin/claude",
-    { PATH: "/usr/bin", CLAUDE_CONFIG_DIR: "/unrelated/config" });
+    { PATH: "/usr/bin", CLAUDE_CONFIG_DIR: "/unrelated/config", CLAUDE_CODE_REMOTE: "true" });
   assert.equal(env.PATH, "/fixture/cli-bin:/usr/bin");
   assert.equal(env.CLAUDE_CONFIG_DIR, undefined);
+  assert.equal("CLAUDE_CODE_REMOTE" in env, false, "with the marker Claude Code runs without its command sandbox");
 });
 
 test("ISS-13563 AC3 Claude first-turn terminal reason classifies missing graph as infrastructure", () => {

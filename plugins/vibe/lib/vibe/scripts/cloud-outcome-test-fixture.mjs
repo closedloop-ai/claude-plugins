@@ -29,13 +29,13 @@ export function readHostPlan(brief) {
   return JSON.parse(legacy[1].replaceAll("'\"'\"'", "'"));
 }
 
-/** Put a Linux `timeout`, and a `git` whose GitHub remote is the local `origin`, in a cloud session's `bin`. */
-export function cloudSessionTools(bin, { origin, repository }) {
+/** Put a Linux `timeout`, and a `git` whose GitHub remote is the local `origin` for `verbs`, in a cloud session's `bin`. */
+export function cloudSessionTools(bin, { origin, repository, verbs = "ls-remote|push" }) {
   const git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   writeFileSync(path.join(bin, "timeout"), '#!/bin/sh\nshift 2\nexec "$@"\n', { mode: 0o755 });
   writeFileSync(path.join(bin, "git"), `#!/bin/sh
 for word in "$@"; do
-  case "$word" in ls-remote|push) exec "${git}" -c "url.${origin}.insteadOf=https://github.com/${repository}.git" "$@" ;; esac
+  case "$word" in ${verbs}) exec "${git}" -c "url.${origin}.insteadOf=https://github.com/${repository}.git" "$@" ;; esac
 done
 exec "${git}" "$@"
 `, { mode: 0o755 });

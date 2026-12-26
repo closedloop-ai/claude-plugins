@@ -92,6 +92,7 @@ test("ISS-14023 an apt mirror outage does not abort either setup script", (t) =>
   fake("apt-get", 'echo "HTTP 503: mirror unavailable" >&2; exit 100');
   fake("sudo", 'case "$1" in apt-get|env) exec "$@";; *) exit 1;; esac');
   for (const name of ["curl", "uv", "corepack", "npx", "pnpm"]) fake(name, "exit 1");
+  fake("sleep", "exit 0");
   const scripts = [cloudSetupScript({ recipe: {} }).text, providerSetup().text];
   for (const script of scripts) {
     const ran = spawnSync("bash", [], { input: script, encoding: "utf8", env: { HOME: f.home, PATH: `${bin}:/usr/bin:/bin` } });
@@ -189,11 +190,49 @@ test("ISS-14874 AC-1 AC-5 the provider installs the Desktop libraries after the 
   const passed = setup();
   assert.equal(passed.status, 0, passed.stderr);
   assert.equal(passed.stdout, "done\n");
-  assert.deepEqual(passed.installs.slice(-2), ["apt-get install -y --no-install-recommends gnome-keyring", "apt-get install -y --no-install-recommends libnotify4 libxss1 libsecret-1-0"]);
+  assert.deepEqual(passed.installs.slice(-3), ["gnome-keyring", "libnotify4 libxss1 libsecret-1-0", "bubblewrap socat"].map(names => `apt-get install -y --no-install-recommends ${names}`));
   const failed = setup({ LIBS_FAIL: "1" });
   assert.equal(failed.status, 0);
   assert.equal(failed.stdout, "done\n", "the setup can still start the session");
   assert.match(failed.stderr, /libnotify4, libxss1 and libsecret-1-0 install failed/);
+});
+
+test("ISS-16226 AC-129 a short refusal by the npm registry does not lose the browser, and a longer one or missing sandbox tools never fail the setup", (t) => {
+  const provider = providerSetup().text;
+  const f = makeHome("vibe-registry-setup-");
+  t.after(f.cleanup);
+  const bin = path.join(f.root, "bin"), log = path.join(f.root, "log");
+  mkdirSync(bin);
+  const fake = (name, body) => writeFileSync(path.join(bin, name), `#!/bin/bash\necho "${name} $*" >> "$LOG"\n${body}\n`, { mode: 0o755 });
+  for (const name of ["dpkg", "dpkg-query", "curl", "uv", "pnpm", "sleep"]) fake(name, "exit 0");
+  fake("id", "echo 1000");
+  fake("sudo", 'case "$1" in apt-get|env) exec "$@";; mkdir) exit 0;; *) exit 1;; esac');
+  fake("apt-get", 'case " $* " in *" $APT_REFUSES "*) exit 100;; esac');
+  // The registry refuses each download REFUSALS times with HTTP 429, then answers.
+  const registry = 'case " $* " in *" enable "*) exit 0;; esac\ncount=$(grep -c "^$(basename "$0") .*playwright" "$LOG")\n[ "$count" -gt "$REFUSALS" ] || { echo "HTTP 429" >&2; exit 1; }';
+  for (const name of ["npx", "corepack"]) fake(name, registry);
+  const setup = (refusals, refusedPackage = "none") => {
+    writeFileSync(log, "");
+    const ran = spawnSync("bash", [], { input: provider, encoding: "utf8",
+      env: { HOME: f.home, PATH: `${bin}:/usr/bin:/bin`, LOG: log, REFUSALS: String(refusals), APT_REFUSES: refusedPackage } });
+    assert.equal(ran.status, 0, ran.stderr);
+    return { ...ran, calls: readFileSync(log, "utf8").trim().split("\n") };
+  };
+  const download = "corepack pnpm@12.14.0 --package=playwright@1.65.0 dlx playwright install chromium";
+  const count = ({ calls }, call) => calls.filter(line => line === call).length;
+  const short = setup(2);
+  assert.equal(count(short, download), 3, "the third try gets the browser");
+  assert.equal(count(short, "npx --yes playwright@1.65.0 install-deps chromium"), 3);
+  assert.deepEqual(short.calls.filter(line => line.startsWith("sleep")), ["sleep 10", "sleep 30", "sleep 10", "sleep 30"]);
+  assert.doesNotMatch(short.stderr, /Chromium install failed/);
+  assert.equal(count(setup(0), download), 1);
+  const long = setup(9);
+  assert.equal(count(long, download), 3);
+  assert.match(long.stderr, /Chromium install failed/);
+  assert.ok(short.calls.some(line => /^apt-get install .* bubblewrap socat$/.test(line)));
+  const without = setup(0, "bubblewrap");
+  assert.match(without.stderr, /bubblewrap and socat install failed/);
+  assert.equal(count(without, download), 1, "the steps after it still run");
 });
 
 test("AC-102 completion cannot rebind an unpinned, repinned or old run", (t) => {

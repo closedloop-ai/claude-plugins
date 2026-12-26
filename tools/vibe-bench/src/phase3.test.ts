@@ -115,8 +115,7 @@ test("model processes inherit only the explicit environment allow-list", () => {
     /eval-model-api-credential-forbidden:ANTHROPIC_API_KEY/);
   const cloud = evalModelProcessEnv({ PATH: "/bin", CLAUDE_CODE_REMOTE: "true", AWS_ACCESS_KEY_ID: "session-access",
     AWS_SECRET_ACCESS_KEY: "session-secret", AWS_SESSION_TOKEN: "session-token", ANTHROPIC_BASE_URL: "https://cloud.invalid" });
-  assert.deepEqual(cloud, { PATH: "/bin", CLAUDE_CODE_REMOTE: "true", AWS_ACCESS_KEY_ID: "session-access",
-    AWS_SECRET_ACCESS_KEY: "session-secret", AWS_SESSION_TOKEN: "session-token", ANTHROPIC_BASE_URL: "https://cloud.invalid" });
+  assert.deepEqual(cloud, { PATH: "/bin" }, "the session is recognized, and the model gets none of its variables or its marker");
   assert.throws(() => evalModelProcessEnv({ CLAUDE_CODE_REMOTE: "true", AWS_ACCESS_KEY_ID: "session-access", ANTHROPIC_API_KEY: "user-key" }),
     /eval-model-api-credential-forbidden:ANTHROPIC_API_KEY/);
   assert.throws(() => evalModelProcessEnv({ CLAUDE_CODE_REMOTE: "false", AWS_ACCESS_KEY_ID: "user-access" }),

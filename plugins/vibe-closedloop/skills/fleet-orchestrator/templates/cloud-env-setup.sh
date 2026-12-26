@@ -27,11 +27,18 @@
   # BEGIN display stack
   # The virtual display and Electron's runtime: Xvfb, xvfb-run and xauth for displayless Desktop E2E lanes
   # (cloud-validation-e2e.mjs) and the capability probe's Electron window, D-Bus for a suite's session bus, and GTK 3,
-  # which Electron needs and Chromium's own dependencies do not include. Without them a fresh environment measured
-  # display, electronVersion and electronWindow NO.
+  # which Electron needs and Chromium's own dependencies do not include.
   apt_install() {
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" </dev/null
+  }
+  # The npm registry can refuse for a short while (HTTP 429).
+  with_retries() {
+    for wait in 10 30 0; do
+      "$@" </dev/null && return 0
+      [ "$wait" = 0 ] || { echo "a download failed; trying again in $wait s" >&2; sleep "$wait"; }
+    done
+    return 1
   }
   $SUDO apt-get update </dev/null || echo "apt update failed; trying cached package indexes" >&2
   apt_install xvfb xauth dbus || echo "Xvfb, xauth and D-Bus install failed" >&2
@@ -41,7 +48,7 @@
     command -v "$tool" >/dev/null || echo "$tool is missing after install" >&2
   done
   # Chromium's (and so Electron's) system libraries and fonts, as Playwright installs them for this distribution.
-  $SUDO env PATH="$PATH" npx --yes playwright@1.65.0 install-deps chromium </dev/null \
+  with_retries $SUDO env PATH="$PATH" npx --yes playwright@1.65.0 install-deps chromium \
     || echo "Chromium system dependencies install failed" >&2
   # END display stack
 

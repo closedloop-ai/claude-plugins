@@ -16,6 +16,7 @@ import { checkEnvironmentPin, checkOrganizationPin, claudeIdentity } from "./clo
 import { cloudcheckProofIdentity } from "./cloudcheck-proof.mjs";
 import { regularJson, writeAtomic } from "./owned-state.mjs";
 import { isManagedWebLane } from "./cloud-validation-container.mjs";
+import { isClaudeEvalCommand } from "./cloud-session-eval.mjs";
 import { HOST_LANE_PROGRESS, hostLaneBatches } from "./cloud-host-lifecycle.mjs";
 import { policyAdvisory } from "./policy-advisory.mjs";
 import { CLOUD_PERMISSION_DENIED, HOST_BATCH_UNAVAILABLE } from "./cloud-validation-log.mjs";
@@ -479,6 +480,9 @@ export function verifyCloudHostProtocol(tool, lanes, { reporter, read }) {
   }
   if (lanes.some(lane => lane.docker === true) && !protocol("HOST_DOCKER_BOOTSTRAP_PROTOCOL")) {
     fail('the host cannot apply the validate lane "docker" field');
+  }
+  if (lanes.some(lane => isClaudeEvalCommand(lane.command)) && !protocol("HOST_SESSION_EVAL_PROTOCOL")) {
+    fail("the host cannot run the Claude eval as the session's signed-in user");
   }
   const batch = supportsHostBatches(host);
   const recoverInterrupted = supportsInterruptedOutput(host);

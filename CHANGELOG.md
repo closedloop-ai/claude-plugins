@@ -4,6 +4,33 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.253
+
+Across all plugin Markdown, including eval prompts and graders, v1.1.253 has 14 fewer instruction words than v1.1.252. The count excludes the generated edition.
+
+#### Added
+
+- The Claude eval that `eval-cloud-claude-request` builds can run in a Claude cloud session. It runs as the session's own signed-in user, because the locked-down user that runs every other lane has no Claude sign-in, so the eval always ended with `auth_failed`. This applies only when all of the following is true, and the cloud host checks it itself before the command starts: the command is exactly the one vibe builds, the commit is on a freshly fetched `main` of `closedloop-ai/claude-plugins`, the checkout is that commit with no changed or extra file, and the eval is the only lane.
+- When a condition is not met, the eval is refused with the reason and what to do. It never runs as the other user instead, and no setting in a request can ask for the session's user. A pinned host that does not know this rule is refused before the launch.
+- The eval gets only the variables it needs to find its programs, its home folder and its certificates. A session that carries a user's own model key is refused, and only the key's name is shown.
+
+#### Changed
+
+- The published cloud setup scripts try a download from the npm registry three times, with a wait between the tries, so a short refusal (HTTP 429) no longer loses the browser. The ClosedLoop script names the pnpm version, so corepack does not ask the registry for the latest one, and it installs `bubblewrap` and `socat` for the Claude evals. A failure of these two does not stop the setup. Paste the new script into the cloud environment to use it.
+
+#### Fixed
+
+- A Claude cloud run whose setup script fails in about the first minute is reported within about two minutes of its start. Before, vibe waited until the provider marked the run as ended, which took about nine minutes in one run. vibe reads the run's log once, about 75 seconds after the start, and does not poll faster. A setup that fails later is still reported when the provider ends the run.
+- When the provider's log cuts the setup output, the message says so and names the run's page as the place with the full text.
+- A Desktop lane in the cloud gets the time that its request expects (`expectedMinutes`), up to 38.5 minutes. Before, every Desktop lane except a mutation proof was stopped after 8.5 minutes.
+- The eval runner no longer passes the cloud session's marker to the Claude it starts. With the marker, Claude Code runs without its command sandbox. The model processes also no longer get the session's AWS variables and its `ANTHROPIC_BASE_URL`.
+
+### vibe-closedloop-provider v1.0.46
+
+#### Changed
+
+- The ClosedLoop cloud setup script retries npm downloads, names its pnpm version and installs `bubblewrap` and `socat`.
+
 ### vibe v1.1.252
 
 Across all plugin Markdown, including eval prompts and graders, v1.1.252 has the same number of instruction words as v1.1.251. The count excludes the generated edition.

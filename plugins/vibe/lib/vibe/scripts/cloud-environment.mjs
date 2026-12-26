@@ -228,8 +228,15 @@ export function sessionInitError(log) {
   const tail = Array.from(text.matchAll(/\benv\[(?:stdout|stderr)\]: ([^\n]+)/g), match => match[1]).slice(-3).join(" | ") || inlineOutput;
   const clean = value => redactSecrets(value).replace(/[\x00-\x1f\x7f]+/g, " ");
   const exit = /\bexit code \d+\b/i.test(summary) ? "" : "; exit code unavailable in the provider log";
+  const cut = /\[\+\d+ chars\]\s*$/.test(tail ?? "")
+    ? "; the provider's log cuts the setup output, so the real error may be missing; the run's page at https://claude.ai/code has the full text" : "";
   const output = tail ? `setup output tail: ${clean(tail).slice(-281)}` : "setup output tail unavailable in the provider log";
-  return clean(summary).slice(0, 300) + exit + "; " + output;
+  return clean(summary).slice(0, 300) + exit + cut + "; " + output;
+}
+
+/** The setup failure a run's log already records while the provider still calls the run active, or null. */
+export function setupFailure(log) {
+  return /^\[[^\]\n]+\] env\[error\]: Setup script failed/m.test(typeof log === "string" ? log : "") ? sessionInitError(log) : null;
 }
 
 /** The api check for a failed call: a too-large reply is named as itself, never with sign-in or CLI advice. */

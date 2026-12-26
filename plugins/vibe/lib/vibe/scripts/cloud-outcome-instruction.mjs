@@ -11,6 +11,7 @@ import { cloudRecipe, e2eRecipe, toolingRoot } from "./cloud-validation-recipes.
 import { e2eIdentityKeys } from "./cloud-e2e-identity.mjs";
 import { hostLaneBatches } from "./cloud-host-lifecycle.mjs";
 import { redactSecrets } from "./cloud-redaction.mjs";
+import { isClaudeEvalCommand } from "./cloud-session-eval.mjs";
 import { cloudToolModules, pinnedToolSetup } from "./cloud-tool-modules.mjs";
 import { MUTATION_STREAM } from "./cloud-mutation-proof.mjs";
 import { streamMarkers } from "./cloud-private-streams.mjs";
@@ -105,6 +106,9 @@ export function verifyPortableHost(request, lanes, candidate, inspect) {
         }
         if (lanes.some(lane => lane.proofBase !== undefined) && !/^export const HOST_PROOF_BASE_PROTOCOL = 1;$/m.test(runner)) {
           throw new Error("the host cannot stage proof bases in the lane checkout");
+        }
+        if (lanes.some(lane => isClaudeEvalCommand(lane.command)) && !/^export const HOST_SESSION_EVAL_PROTOCOL = 1;$/m.test(runner)) {
+          throw new Error("the host cannot run the Claude eval as the session's signed-in user");
         }
         const batch = supportsHostBatches(runner);
         // A split request verifies its own single-lane files before launching.
@@ -325,8 +329,8 @@ export function outcomeInstruction(request, lanes, key, managedHost, compact = n
   const commit = compact ? null : verifiedCommit === undefined ? reporterCommit(request) : verifiedCommit;
   const reporter=compact ?? (commit ? fetchedReporter(spec(), commit) : portableReporter(spec()));
   if (desktop) {
-    const plan = Buffer.from(JSON.stringify(lanes.map(({ name, command, cloudE2E, prerequisite, desktopMutation, desktopMutationSetup, desktopMutationBudget }) =>
-      ({ name, command: cloudE2E ?? command, prerequisite, desktopMutation, desktopMutationSetup, desktopMutationBudget,
+    const plan = Buffer.from(JSON.stringify(lanes.map(({ name, command, cloudE2E, prerequisite, desktopMutation, desktopMutationSetup, desktopMutationBudget, desktopSeconds }) =>
+      ({ name, command: cloudE2E ?? command, prerequisite, desktopMutation, desktopMutationSetup, desktopMutationBudget, desktopSeconds,
         ...(cloudE2E && !desktopMutation && cloudRecipe.desktopPlaywrightConfig ? { playwrightConfig: cloudRecipe.desktopPlaywrightConfig } : {}),
         ...(cloudE2E && cloudRecipe.desktopPlaywrightReport ? { playwrightReport: cloudRecipe.desktopPlaywrightReport } : {}) })))).toString("base64url");
     const run = reporter.reporter.replace(/ "\$d"$/, ` --desktop ${plan}`);

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { CLAUDE_ENV_VAR, checkCloudSetup, CloudSetupError, createRefusal, resolveClaudeEnvironment, resolveClaudeRoutinePoolSize } from './cloud-environment.mjs';
+import { CLAUDE_ENV_VAR, checkCloudSetup, CloudSetupError, createRefusal, resolveClaudeEnvironment, resolveClaudeRoutinePoolSize, sessionInitError } from './cloud-environment.mjs';
 import { measureE2eIdentity } from './cloud-e2e-identity.mjs';
 import { confirmCloudEnvironment } from './cloud-validation-environment.mjs';
 import { pollTask, remoteTrigger, startClaude } from './cloud-worker.mjs';
@@ -425,4 +425,13 @@ test('cloud check reports key presence only from a fresh matching hosted identit
   assert.deepEqual(read({ identityKey: 'FIXTURE_PASSWORD' }).presence, { FIXTURE_PASSWORD: null });
   record(Date.now() - 9 * 60 * 60_000);
   assert.deepEqual(read().presence, { FIXTURE_CLERK_KEY: null, FIXTURE_PASSWORD: null });
+});
+
+test("ISS-16226 AC-128 a setup error whose output the provider cut says so and names the run's page", () => {
+  const line = (kind, text) => `[2026-12-26T02:23:31Z] ${kind}: ${text}`;
+  const whole = [line("env[stderr]", "ERR_PNPM_FETCH_429"), line("env[error]", "Setup script failed with exit code 1.")].join("\n");
+  assert.equal(sessionInitError(whole), "Setup script failed with exit code 1.; setup output tail: ERR_PNPM_FETCH_429");
+  const cut = [line("env[error]", "Setup script failed with exit code 1."),
+    line("assistant", "Setup script failed with exit code 1. Script output: Fetched 25.6 kB in 0s Selecting previous\u2026 [+2117 chars]")].join("\n");
+  assert.match(sessionInitError(cut), /^Setup script failed with exit code 1\.; the provider's log cuts the setup output, so the real error may be missing; the run's page at https:\/\/claude\.ai\/code has the full text; setup output tail: .*Selecting previous/);
 });
