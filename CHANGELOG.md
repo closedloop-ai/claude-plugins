@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### vibe v1.1.254
 
-Across all plugin Markdown, including eval prompts and graders, v1.1.254 has the same number of instruction words as v1.1.253. The count excludes the generated edition.
+Across all plugin Markdown, including eval prompts and graders, v1.1.254 has one instruction word fewer than v1.1.253. The count excludes the generated edition.
 
 #### Changed
 
@@ -16,9 +16,11 @@ Across all plugin Markdown, including eval prompts and graders, v1.1.254 has the
 
 #### Fixed
 
-- The cloud run that pushes a main sync report or a Claude eval result commits it with the repository's hooks on and with a fixed message. The brief now gives the two complete commands, and the hash is of the file as committed, so a formatter in a commit hook can change the file without making the result wrong. Before, the session had to keep the hashed bytes unchanged, and one run used `--no-verify` for that and added an AI co-author line.
-- The cloud coding brief asks for the same: the commit hooks run, the changes they make are committed, and no message credits an AI tool or links to a session.
-- When vibe reads a pushed result back and a commit was made with skipped hooks or credits an AI tool, it gives a warning that names the command or the line. The result is kept. Before, a main sync report with such a co-author line could be refused as not matching its request.
+- The report of a main sync that ran in the cloud always arrives, also when a check failed. The cloud session no longer commits it in the application's checkout, where the application's hooks could refuse the commit for the same failure, or a formatter could change a file whose hash was already taken. One command from the pinned vibe tooling publishes only that file, byte for byte, on the request's own new `proof/` branch, in the way that the other validation results are published: from a separate repository without hooks, so no hook of the checkout is switched off. The commit has a fixed message without an AI co-author line. The request's `tool` must be this release or a later one.
+- A Claude eval result, which the cloud session commits itself, gets two complete commands with a fixed message. The repository's hooks run, a formatter may change the file, and the hash is of the file as committed.
+- The cloud coding brief says that the commit hooks run on every commit, that the changes they make are committed, and that no message credits an AI tool or links to a session.
+- When vibe reads a pushed result back and a commit was made with skipped hooks or credits an AI tool, it gives a warning that names the command or the line. The result is kept. Before, a result with an AI co-author line could be refused as not matching its request.
+- The outcome reporter also runs when its folder is reached through a link. Before, it did nothing and reported no error.
 
 ### vibe v1.1.253
 

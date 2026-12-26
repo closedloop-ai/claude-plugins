@@ -501,8 +501,8 @@ Offload the pristine producer measurement with
 The lead verifies its installed package owner and outputs before recording readiness.
 
 For Claude, use `main-sync-validate --cloud-request <file>` with the issued readiness witness.
-The file supplies the exact head's `branch`, `model`, fresh `resultBranch` under `proof/`,
-and pinned `tool.ref` and `tool.commit`. Validate checks the imported report against the saved transaction and recipe.
+The file supplies the head's `branch`, `model`, fresh `resultBranch` under `proof/`,
+`tool.ref` and `tool.commit` (vibe 1.1.254+). Validate checks the imported report against the saved transaction and recipe.
 
 - A request or environment run fails: the worker reads the failed step's log
   and reports it in one or two lines.

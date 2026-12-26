@@ -47,6 +47,7 @@ import {
   inlineTestFailureLine,
   inlineFailureWindowLine,
   laneFailureLine,
+  MAIN_SYNC_ARTIFACT,
   mergeTestFailures,
   observeProbeLine,
   probeFailureLine,
@@ -56,6 +57,7 @@ import {
   inlineOutcomeChecksum,
   inlineOutcomeLimit,
   requireOutcomeCapacity,
+  resultMessage,
   ARTIFACT_MARKER,
   OUTCOME_LOG_LIMIT,
   PUBLICATION_MARKER,
@@ -552,24 +554,15 @@ function hookFreeRepository() {
 }
 
 /**
- * Publish only the sanitized outcome document to its expressly requested fresh result ref. The commit is built with
- * plumbing (hash-object, mktree, commit-tree) in a hook-free repository (hookFreeRepository) and pushed from there to
- * the checkout's own push URL, so no hook of the checkout runs and none is bypassed. The checkout's HEAD, index,
- * working tree and object store stay as they were.
+ * Push one file as a one-file child commit of `parent` to its own fresh result ref. The commit is built with plumbing
+ * (hash-object, mktree, commit-tree) in a hook-free repository (hookFreeRepository) and pushed from there to the
+ * checkout's own push URL, so no hook of the checkout runs and none is bypassed. The checkout's HEAD, index, working
+ * tree and object store stay as they were; `status` is the only state its files may be in.
  */
-export function publishOutcomes(artifact, parent, encoded, diagnostics, failures, playwright, streams = {}, stop) {
-  checkOutcomeArtifact({ resultArtifact: artifact }, { required: true });
+function publishFile(artifact, parent, bytes, message, status = "") {
   const ref = "refs/heads/" + artifact.branch;
   if (git("ls-remote", "--refs", "origin", ref))
     deny("result reference already exists for " + outcomeArtifactTarget(artifact) + "; authorize a new proof ref");
-  const safe = { ...boundedDiagnostics(diagnostics), ...boundedFailureWindows(diagnostics) };
-  const tests = boundedTestFailures(failures);
-  const reports = boundedPlaywrightReports(playwright);
-  const bytes = JSON.stringify({ version: 1, encoded, ...(Object.keys(safe).length ? { diagnostics: safe } : {}),
-    ...(Object.keys(tests).length ? { testFailures: tests } : {}),
-    ...(Object.keys(reports).length ? { playwrightReports: reports } : {}),
-    ...(Object.keys(streams).length ? { streams } : {}), ...(stop ? { stop } : {}) }) + "\n",
-    hash = createHash("sha256").update(bytes).digest("hex");
   const url = git("remote", "get-url", "--push", "origin");
   const publisher = hookFreeRepository();
   try {
@@ -580,20 +573,55 @@ export function publishOutcomes(artifact, parent, encoded, diagnostics, failures
     const blob = gitOutput(["hash-object", "-w", "--stdin"], bytes, publisher).trim();
     const tree = gitOutput(["mktree", "-z"], entries + "100644 blob " + blob + "\t" + artifact.path + "\0", publisher).trim();
     const child = at("-c", "user.name=Validation outcomes", "-c", "user.email=validation@fixture.invalid",
-      "commit-tree", tree, "-p", parent, "-m", "chore(vibe): record validation outcomes");
+      "commit-tree", tree, "-p", parent, ...message.flatMap((paragraph) => ["-m", paragraph]));
     if (
       at("rev-list", "--parents", "-n", "1", child) !== child + " " + parent ||
       at("diff-tree", "--no-commit-id", "--name-only", "-r", child) !== artifact.path ||
-      git("status", "--porcelain")
+      git("status", "--porcelain") !== status
     )
       deny("unexpected outcome parent, tree or status for " + outcomeArtifactTarget(artifact));
     at("push", "--porcelain", "--force-with-lease=" + ref + ":", url, child + ":" + ref);
     if (git("ls-remote", "--refs", "origin", ref).split(/\s+/)[0] !== child)
       throw Object.assign(new Error("cloud outcome writer: result reference was not verified at the outcome commit for " + outcomeArtifactTarget(artifact)), { publication: "push-failed" });
-    return ARTIFACT_MARKER + " " + child + ":" + hash;
+    return child;
   } finally {
     rmSync(publisher, { recursive: true, force: true });
   }
+}
+
+/** Publish only the sanitized outcome document to its expressly requested fresh result ref. */
+export function publishOutcomes(artifact, parent, encoded, diagnostics, failures, playwright, streams = {}, stop) {
+  checkOutcomeArtifact({ resultArtifact: artifact }, { required: true });
+  const safe = { ...boundedDiagnostics(diagnostics), ...boundedFailureWindows(diagnostics) };
+  const tests = boundedTestFailures(failures);
+  const reports = boundedPlaywrightReports(playwright);
+  const bytes = JSON.stringify({ version: 1, encoded, ...(Object.keys(safe).length ? { diagnostics: safe } : {}),
+    ...(Object.keys(tests).length ? { testFailures: tests } : {}),
+    ...(Object.keys(reports).length ? { playwrightReports: reports } : {}),
+    ...(Object.keys(streams).length ? { streams } : {}), ...(stop ? { stop } : {}) }) + "\n",
+    hash = createHash("sha256").update(bytes).digest("hex");
+  const child = publishFile(artifact, parent, bytes, ["chore(vibe): record validation outcomes"]);
+  return ARTIFACT_MARKER + " " + child + ":" + hash;
+}
+
+/**
+ * Publish the report that a main sync wrote into its checkout, byte for byte, then remove it. The checkout's hooks can
+ * repeat a check that failed in the sync, so a commit there could lose the report of that failure (ISS-16226 AC-130).
+ * It takes no other file and no branch outside proof/.
+ */
+function publishReport(branch, commit, requestKey) {
+  if (!/^proof\/\w[\w.-]*$/.test(branch ?? "") || branch.includes("..") || !/^[0-9a-f]{40}$/.test(commit ?? "") || !/^[0-9a-f]{64}$/.test(requestKey ?? ""))
+    deny("a main sync report needs its own proof/<name> branch, the validated commit and its request key");
+  if (process.env.CLAUDE_CODE_REMOTE !== "true" || git("rev-parse", "HEAD") !== commit) deny("unverified cloud checkout");
+  const artifact = { path: MAIN_SYNC_ARTIFACT, branch };
+  const bytes = outcomeFileStep("reading the report", () => {
+    if (!lstatSync(artifact.path).isFile()) deny("the report is not a regular file");
+    return readFileSync(artifact.path);
+  });
+  try { JSON.parse(bytes.toString("utf8")); } catch { deny("the report is not JSON"); }
+  const child = publishFile(artifact, commit, bytes, resultMessage(requestKey), "?? " + artifact.path);
+  rmSync(artifact.path);
+  return { ...artifact, commit: child, sha256: createHash("sha256").update(bytes).digest("hex") };
 }
 
 /** Keep authored errors within the outcome diagnostic budget and hide raw Git and filesystem errors. */
@@ -642,6 +670,14 @@ function desktopStreams(spec, encoded, phase) {
 }
 
 function main() {
+  if (process.argv[2] === "--report") {
+    try { console.log(JSON.stringify(publishReport(...process.argv.slice(3)))); }
+    catch (error) {
+      process.stderr.write(outcomeErrorMessage(error) + ". The report was not published.\n");
+      process.exitCode = 1;
+    }
+    return;
+  }
   try {
     const spec = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
     let directory = process.argv[3], stop;
@@ -685,4 +721,5 @@ function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+// Node resolves links in import.meta.url, not in argv: a checkout reached through a link would otherwise run nothing and exit 0.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();

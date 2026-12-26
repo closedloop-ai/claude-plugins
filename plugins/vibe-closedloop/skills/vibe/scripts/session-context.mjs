@@ -142,6 +142,7 @@ function tomlTables(text) {
     const [, key, value] = pair;
     if (/^\d[\d_]*$/.test(value)) current[key] = Number(value.replaceAll("_", ""));
     else if (/^"[^"]*"$/.test(value)) current[key] = value.slice(1, -1);
+    else current[key] = NaN; // Set, but in a form this reader does not know.
   }
   return tables;
 }

@@ -111,7 +111,7 @@ import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-pro
 import { cleanImportedResultBranch, cleanUnimportedResultBranch, cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, retireUncreatedDispatch, unconfirmed } from "./cloud-import.mjs";
 import { declaredWorkflowLanes } from "../../handoff/scripts/full-ci-check.mjs";
 import { publishWorkflowReceipt } from "../../handoff/scripts/native-lane-evidence.mjs";
-import { cloudMainSyncInstruction, cloudMainSyncLane, cloudMainSyncOutcome, namedCloudLog } from "./cloud-main-sync.mjs";
+import { cloudMainSyncInstruction, cloudMainSyncLane, cloudMainSyncOutcome, cloudMainSyncPublication, namedCloudLog } from "./cloud-main-sync.mjs";
 import { defaultClaudeAgentModel, resolveWorkerModel } from "../../../skills/vibe/scripts/agent-models.mjs";
 import { ticketOwnerModel } from "../../../skills/cl-sweep/scripts/model-policy.mjs";
 import { branchName, defaultBranchName } from "./fetched-default.mjs";
@@ -1643,7 +1643,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
   const nested = nestedInstalls(resolved.lanes, file => committedFile(request.worktree, request.commit, file));
   const portableBrief = portable ? portableHostInstruction(subject, resolved.lanes, request.batch ? null : validationInstallOverride(request) ?? installScript(nested),
     legacyArtifact ? artifact.path : undefined, { key: requestKey, laneSeconds, host }) : null;
-  const finish = legacyArtifact
+  const finish = mainSync ? cloudMainSyncPublication(mainSync, artifact, request.commit, requestKey) : legacyArtifact
     ? [
       `The full eval result must exist at \`${artifact.path}\`. It is the only tracked file this validation may change. Refuse if it is missing, malformed JSON, or named auth.json.`,
       ...resultCommitInstruction(artifact, requestKey),

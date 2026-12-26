@@ -1,9 +1,10 @@
 // ISS-16226 AC-130: the commit a cloud session makes of its result file, and the read of that commit afterwards.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { git, makeHome } from "../../../skills/vibe/scripts/test-fixtures.mjs";
 import { skippedHooks } from "./cloud-result-commit.mjs";
 import { aiAttribution } from "./cloud-identity.mjs";
@@ -63,6 +64,47 @@ test("AC-130 the brief's own commands publish the result with the hooks on, and 
   assert.deepEqual(read.result, JSON.parse(written));
 });
 
+test("AC-130 a main sync report is published with its exact bytes from a checkout whose hooks refuse every commit and push", (t) => {
+  const { home, root, worktree, at, base, hooks } = hookedCheckout(t);
+  for (const name of ["pre-commit", "pre-push"]) writeFileSync(path.join(worktree, ".git", "hooks", name), `#!/bin/sh\necho ${name} >> "${path.join(root, "hooks.txt")}"\nexit 1\n`, { mode: 0o755 });
+  const file = path.join(worktree, "vibe-main-sync-report.json");
+  const written = JSON.stringify({ failed: "a check exited 1", log: "café" });
+  const publish = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL("./cloud-outcome-writer.mjs", import.meta.url)), "--report", ...args],
+    { cwd: worktree, encoding: "utf8", env: { ...process.env, HOME: home, CLAUDE_CODE_REMOTE: "true" } });
+  const key = "c".repeat(64), branch = "proof/sync";
+  const refused = (reason, ...args) => {
+    const run = publish(...args);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stderr, reason);
+    assert.equal(at("ls-remote", "origin"), "", "nothing was pushed");
+  };
+  refused(/reading the report failed \(missing file/, branch, base, key);
+  writeFileSync(file, written.slice(1));
+  refused(/the report is not JSON/, branch, base, key);
+  writeFileSync(file, written);
+  for (const name of ["main", "vibe/work", "proof/../main", "proof/a/b"]) refused(/its own proof\/<name> branch/, name, base, key);
+  refused(/unverified cloud checkout/, branch, "a".repeat(40), key);
+  writeFileSync(path.join(worktree, "extra.txt"), "x");
+  refused(/unexpected outcome parent, tree or status/, branch, base, key);
+  at("add", "extra.txt");
+  refused(/unexpected outcome parent, tree or status/, branch, base, key);
+  at("rm", "--quiet", "--cached", "extra.txt");
+  at("clean", "--quiet", "--force", "extra.txt");
+  const run = publish(branch, base, key);
+  assert.equal(run.status, 0, run.stderr);
+  const artifact = JSON.parse(run.stdout);
+  assert.deepEqual({ ...artifact, commit: null }, { path: "vibe-main-sync-report.json", branch, commit: null, sha256: sha256(written) });
+  assert.deepEqual([at("rev-parse", "HEAD"), at("status", "--porcelain"), existsSync(file)], [base, "", false]);
+  assert.equal(existsSync(path.join(root, "hooks.txt")), false, "no hook of the checkout ran");
+  assert.equal(readValidationArtifact({ worktree, commit: base }, artifact).sha256, sha256(written));
+  assert.equal(at("show", "-s", "--format=%B", artifact.commit), `chore(vibe): record cloud eval result\n\nVibe-Publication: ${key}`);
+  assert.equal(at("diff-tree", "--no-commit-id", "--name-status", "-r", artifact.commit), "A\tvibe-main-sync-report.json");
+  writeFileSync(file, written);
+  const again = publish(branch, base, key);
+  assert.match(again.stderr, /result reference already exists/);
+  assert.equal(existsSync(file), true, "a report that was not published stays");
+});
+
 test("AC-130 a result commit with an AI co-author line is still recovered", () => {
   const commit = "b".repeat(40), parent = "a".repeat(40), requestKey = "c".repeat(64);
   const artifact = { path: RESULT, branch: "proof/result" };
@@ -80,17 +122,23 @@ test("AC-130 a result commit with an AI co-author line is still recovered", () =
 test("AC-130 only an AI tool's credit counts as an attribution line", () => {
   assert.deepEqual(aiAttribution(`Fix it\n\nSigned-off-by: Ada Person <ada@example.com>\n${FOOTER}`), [FOOTER]);
   assert.deepEqual(aiAttribution("Fix the Codex login\n\nCo-authored-by: Ada Person <ada@example.com>"), []);
+  assert.deepEqual(aiAttribution("Fix it\n\nCo-authored-by: Claude Martin <claude@example.com>\nReviewed-by: Devin Fox <devin@example.com>"), [], "a person can share a tool's name");
+  for (const line of ["Co-authored-by: Claude Opus 4.5 (1M context) <noreply@anthropic.com>", "Co-authored-by: Cursor Agent <agent@example.com>", "Co-authored-by: Copilot", "Generated with Claude Code"]) {
+    assert.deepEqual(aiAttribution(`Fix it\n\n${line}`), [line]);
+  }
 });
 
 test("AC-130 a skipped hook is read from the session's own commands, never from text that mentions one", () => {
   const at = "[2026-12-25T21:10:00Z] ";
   const typed = (command) => `${at}tool_use Bash: ${JSON.stringify({ command })}`;
   for (const command of ["git commit --no-verify -m result", "git add r.json && git commit -nm result", "HUSKY=0 git push origin HEAD:refs/heads/x",
-    "git -c core.hooksPath=/dev/null commit -m result", "git push --no-verify origin HEAD:refs/heads/x"]) {
+    "git -c core.hooksPath=/dev/null commit -m result", "git push --no-verify origin HEAD:refs/heads/x",
+    "export HUSKY=0 && git commit -m result", "SKIP_PREPUSH_GATES=1 git push origin HEAD:refs/heads/x", "SKIP=format git commit -m result"]) {
     assert.equal(skippedHooks([typed("git status"), typed(command)].join("\n")), command);
   }
   const clipped = typed("git commit --no-verify -m 'record the result'").slice(0, -12);
   assert.match(skippedHooks(clipped), /^git commit --no-verify/);
   for (const log of [`${at}user: never run git commit --no-verify`, `${at}tool_result: Or skip every hook:\n  git commit --no-verify …`,
-    typed("git push -n origin main"), typed("git commit -m 'explain --no-verify'"), ""]) assert.equal(skippedHooks(log), null, log);
+    typed("git push -n origin main"), typed("git commit -m 'explain --no-verify'"),
+    typed("git commit -m 'document HUSKY=0 for git'"), typed("HUSKY=1 git commit -m result"), typed("SKIP_CACHE=1 git status"), ""]) assert.equal(skippedHooks(log), null, log);
 });

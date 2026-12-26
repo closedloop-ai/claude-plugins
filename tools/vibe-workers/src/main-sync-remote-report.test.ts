@@ -30,20 +30,25 @@ function fleetHome(config: string) {
  * result line. With `saved`, the receipt gets those fields and the same request is read again.
  */
 const CLOUD_READER = String.raw`
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { NO_EXECUTOR } from "./plugins/vibe/lib/vibe/scripts/cloud-routines.mjs";
 import { validateCommit } from "./plugins/vibe/lib/vibe/scripts/cloud-worker.mjs";
-const { file, home, published, records, summary, saved, commands } = JSON.parse(readFileSync(0, "utf8"));
+const { file, home, published, records, summary, saved, commands, session } = JSON.parse(readFileSync(0, "utf8"));
 const line = (kind, marker, value) => "[2026-11-19T21:30:00Z] " + kind + ": " + marker + " " + JSON.stringify(value);
-const log = [...commands.map(command => "[2026-11-19T21:29:00Z] tool_use Bash: " + JSON.stringify({ command })), ...["tool_result", "assistant"].flatMap(kind => records.map(record => line(kind, "VIBE_VALIDATION_LANE", record))),
+const log = () => [...commands.map(command => "[2026-11-19T21:29:00Z] tool_use Bash: " + JSON.stringify({ command })), ...["tool_result", "assistant"].flatMap(kind => records.map(record => line(kind, "VIBE_VALIDATION_LANE", record))),
   summary ? line("assistant", "VIBE_VALIDATION_RESULT", summary) : "[2026-11-19T21:30:00Z] assistant: The report is pushed."].join("\n");
 const request = JSON.parse(readFileSync(file, "utf8"));
-const publish = () => execFileSync("git", ["push", "--quiet", "origin", published + ":refs/heads/" + request.resultArtifact.branch], { cwd: request.worktree });
-let runs = 0;
-const remote = (action) => (action === "run" && ++runs && published && publish(), { create: { trigger: { id: "standing", mcp_connections: [] } }, update: { trigger: { id: "standing", mcp_connections: [] } },
+let runs = 0, brief;
+/** With session, a cloud checkout runs the publication command of the brief that this launch really sent. */
+const publish = () => {
+  if (!session) return execFileSync("git", ["push", "--quiet", "origin", published + ":refs/heads/" + request.resultArtifact.branch], { cwd: request.worktree });
+  const command = brief.split("\n").find(text => text.startsWith("node ") && text.includes(" --report "));
+  summary.artifact = JSON.parse(execSync(command, { cwd: session, encoding: "utf8", env: { ...process.env, CLAUDE_CODE_REMOTE: "true" } }));
+};
+const remote = (action, payload) => (brief = payload?.body?.job_config?.ccr.events[0].data.message.content ?? brief, action === "run" && ++runs && published && publish(), { create: { trigger: { id: "standing", mcp_connections: [] } }, update: { trigger: { id: "standing", mcp_connections: [] } },
   run: { run_id: "run-1", session_id: "session-1" }, list_runs: { data: [{ id: "run-1", status: summary ? "active" : "completed", worker_status: "idle", session_id: "session-1" }] },
-  get_run_log: { session_id: "session-1", log } })[action];
+  get_run_log: { session_id: "session-1", log: action === "get_run_log" ? log() : "" } })[action];
 const validate = () => validateCommit(request, { remote, home, executor: NO_EXECUTOR, sleep: async () => {} });
 let result = await validate();
 if (saved) {
@@ -144,7 +149,7 @@ describe("ISS-15803 cloud main-sync import", () => {
     } finally { turn.finish(); }
   });
 
-  type Change = { records?: object[]; summary?: object; artifact?: object; body?: (report: Report) => string | null; line?: boolean; pushed?: boolean; saved?: object; trailer?: string; commands?: string[] };
+  type Change = { records?: object[]; summary?: object; artifact?: object; body?: (report: Report) => string | null; line?: boolean; pushed?: boolean; saved?: object; trailer?: string; commands?: string[]; session?: string };
   /**
    * The real cloud reader on this witness's request. As in a run that finished with every check passing, the log holds a
    * complete result line and no lane line; `change` alters the log or the published file (null publishes none).
@@ -164,7 +169,7 @@ describe("ISS-15803 cloud main-sync import", () => {
       commit: witness.headSha, gitTree: witness.treeSha }, laneCount: 1, status: [], ...change.summary,
       artifact: { path: "vibe-main-sync-report.json", branch, commit: published, sha256: createHash("sha256").update(body ?? "").digest("hex"), ...change.artifact } };
     return spawnSync(process.execPath, ["--input-type=module", "-e", CLOUD_READER], { encoding: "utf8", timeout: 20_000,
-      cwd: join(bundleDirectory, "../../../../../../"), input: JSON.stringify({ file, home: fleetHome(""), published: change.pushed === false ? null : published, records: change.records ?? [], commands: change.commands ?? [], saved: change.saved, ...(change.line === false ? {} : { summary }) }) });
+      cwd: join(bundleDirectory, "../../../../../../"), input: JSON.stringify({ file, home: fleetHome(""), published: change.pushed === false ? null : published, records: change.records ?? [], commands: change.commands ?? [], session: change.session, saved: change.saved, ...(change.line === false ? {} : { summary }) }) });
   }
   const withCommands = (change: (commands: Report["validation"]["commands"]) => object[]) => (report: Report) =>
     JSON.stringify({ ...report, validation: { ...report.validation, commands: change(report.validation.commands) } });
@@ -193,6 +198,28 @@ describe("ISS-15803 cloud main-sync import", () => {
     expect(warnings).toHaveLength(2);
     expect(warnings[0]).toMatch(/skipped the repository's hooks: git commit --no-verify/);
     expect(warnings[1]).toMatch(/result commit [0-9a-f]{12} credits an AI tool: Co-Authored-By: /);
+  });
+  it("ISS-16226 AC-130: a sync whose checks fail delivers its report from a checkout whose hooks refuse every commit", () => {
+    const branch = "proof/refusing-hooks";
+    const session = join(fleetHome(""), "checkout");
+    value.git(["clone", "--quiet", "--no-checkout", value.git(["remote", "get-url", "origin"]), session]);
+    const at = (...args: string[]) => execFileSync("git", args, { cwd: session, encoding: "utf8" });
+    at("checkout", "--quiet", "--detach", witness.headSha);
+    for (const name of ["pre-commit", "pre-push"]) writeFileSync(join(session, ".git", "hooks", name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    // The brief fetches this pinned tool checkout.
+    symlinkSync(join(bundleDirectory, "../../../../../.."), join(session, `.git/vibe-main-sync-tool-${"a".repeat(12)}`));
+    const failed = ended(1, "two stories differ")(report);
+    writeFileSync(join(session, "vibe-main-sync-report.json"), failed);
+    const run = readCloudRun(branch, { session });
+    expect(run.stdout, run.stderr).not.toBe("");
+    const result = JSON.parse(run.stdout);
+    expect(result.lanes[0], run.stderr).toMatchObject({ exitCode: 1, passed: false, stdoutTail: "two stories differ" });
+    expect(run.stderr).not.toContain("CLOUD_RESULT_COMMIT");
+    const pushed = value.git(["ls-remote", "origin", `refs/heads/${branch}`]).split(/\s/)[0]!;
+    at("fetch", "--quiet", "origin", branch);
+    expect(at("show", `${pushed}:vibe-main-sync-report.json`)).toBe(failed);
+    expect(at("show", "-s", "--format=%B", pushed)).not.toMatch(/co-authored-by/i);
+    expect(at("status", "--porcelain")).toBe("");
   });
   it("ISS-16226 AC-130: a report committed with the brief's commands gets no warning", () => {
     expect(readCloudRun("proof/hooked", { commands: ["git add -- vibe-main-sync-report.json && git commit -m result"] }).stderr).not.toContain("CLOUD_RESULT_COMMIT");

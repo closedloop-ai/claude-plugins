@@ -76,6 +76,10 @@ test("ISS-15023 3c Codex: max context and autocompact come from config.toml, the
   writeFileSync(path.join(home, ".codex", "config.toml"), "profile = \"small\"\n[profiles.small]\nmodel_auto_compact_token_limit = 150000\n");
   const profiled = sessionContext("codex", { env: {}, home, cwd });
   assert.deepEqual([profiled.maxContext.tokens, profiled.autoCompact.tokens], [null, 150_000]);
+  for (const value of ["+400_000", "-1", "'200000'", "\"200000\""]) {
+    writeFileSync(path.join(home, ".codex", "config.toml"), `model_auto_compact_token_limit = ${value}\n`);
+    assert.match(contextLines(sessionContext("codex", { env: {}, home, cwd })).join("\n"), /Codex context: max unknown, autocompact unknown$/m, `${value} is set, so it is not Codex's default`);
+  }
   const elsewhere = path.join(home, "codex-home");
   mkdirSync(elsewhere);
   writeFileSync(path.join(elsewhere, "config.toml"), "model_context_window = 400000\n");

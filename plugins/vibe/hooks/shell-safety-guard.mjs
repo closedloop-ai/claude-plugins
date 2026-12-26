@@ -124,9 +124,9 @@ export function forcePushProblem(command) {
 /** Parse Git invocations with the same scope and static argument resolution as PR commands. */
 function gitCalls(command) {
   return commandCalls(command, process.cwd(), { trackArguments: true, inspectShellStdin: true })
-    .flatMap(({ words = [], valueAt }) => {
+    .flatMap(({ words = [], valueAt, exported }) => {
       const call = gitCall(words.map((word, index) => valueAt(index) ?? word));
-      return call ? [call] : [];
+      return call ? [{ ...call, exported }] : [];
     });
 }
 
@@ -147,6 +147,12 @@ export function skipsHooks(command) {
       && [...gitOptions(call.args, grammar)].some(({ short, long }) => (short !== undefined && short === grammar.skipShort)
         || (long?.length >= NO_VERIFY_ABBREVIATION && NO_VERIFY.startsWith(long))));
   });
+}
+
+/** Whether a command turns a commit's or push's hooks off through a variable, such as HUSKY=0 or SKIP=<hook>. Reported only, never refused. */
+export function silencesHooks(command) {
+  return gitCalls(command).some((call) => ["commit", "push", "am", "merge"].includes(call.command)
+    && Object.entries(call.exported).some(([name, value]) => (name === "HUSKY" && value === "0") || (/^SKIP(?:_|$)/.test(name) && typeof value === "string" && value !== "")));
 }
 
 /** The refusal for a git call that skips its hooks, or null. */
