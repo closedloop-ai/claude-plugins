@@ -1541,3 +1541,34 @@ test("managed web identity rejects missing and empty required keys before the co
   assert.match(result[1].diagnosis, /lane web requires FIXTURE_MISSING, FIXTURE_EMPTY before stack startup/);
   assert.doesNotMatch(JSON.stringify(result), /FIXTURE_OPTIONAL|private-fixture-value/);
 });
+
+test("ISS-16226 AC-131 a database setup exit is not evidence that its selected test ran", async t => {
+  const { databaseIntegrationSetup } = await import("./cloud-database-integration.mjs");
+  const f = fixture(t);
+  const runLine = "node test.cjs";
+  const command = runLine + " selected.test.js";
+  writeFileSync(path.join(f.checkout, "test.cjs"), 'console.log(process.argv[2]); process.exitCode = Number(process.argv[3] || 0);\n');
+  for (const [condition, expected] of [["false", null], ["true", 0]]) {
+    const source = `if ${condition}; then\n  ${runLine}\nfi\necho teardown\n`;
+    writeFileSync(path.join(f.checkout, "setup.sh"), source);
+    const databaseSetup = databaseIntegrationSetup({ script: "setup.sh", run: runLine }, command.split(" "), () => source);
+    const warnings = [];
+    const [result] = runCloudHostPlan({ ...f, lanes: [{ name: "integration", command, databaseSetup }], startServices: false,
+      onWarning: line => warnings.push(line),
+      run(binary, args, options) {
+        if (binary !== "bash") return PASS;
+        const output = spawnSync(binary, args, { cwd: options.cwd, env: options.env, encoding: "utf8" });
+        return { exitCode: output.status, stdoutTail: output.stdout, stderrTail: output.stderr, diagnosis: "" };
+      },
+    });
+    assert.equal(result.exitCode, expected);
+    assert.match(result.stdoutTail, /teardown/);
+    if (expected === null) {
+      assert.match(result.notRun, /no selected test result was seen/);
+      assert.match(warnings.join("\n"), /CLOUD_DATABASE_TEST_UNSEEN/);
+    } else {
+      assert.match(result.stdoutTail, /selected\.test\.js/);
+      assert.deepEqual(warnings, []);
+    }
+  }
+});

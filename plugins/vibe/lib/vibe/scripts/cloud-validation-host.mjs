@@ -1395,8 +1395,13 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       const preflight = lane.browser ? browser(root, { environment: env, run: boundedRun, actor, home }) : null;
       let validCommand = runtime && !["bash", "sh"].includes(runtime.shell)
         ? ciShellCommand(root, runtime.shell, "exec " + ciQuotedArgv(command, args)) : [command, args];
+      let witness;
+      let witnessDir;
       if (lane.databaseSetup) {
-        const withDatabase = databaseIntegrationArgv(lane.databaseSetup, [command, ...args], read);
+        witnessDir = mkdtempSync(path.join(home, "database-result-"));
+        witness = path.join(witnessDir, "exit");
+        if (asRoot && !rootSetup) provision(witnessDir, actor);
+        const withDatabase = databaseIntegrationArgv(lane.databaseSetup, [command, ...args], read, undefined, witness);
         if (withDatabase) validCommand = withDatabase;
         else onWarning(`Warning [CLOUD_DATABASE_SETUP_MISSING]: lane ${lane.name} needs the pinned repository database setup.`);
       }
@@ -1406,7 +1411,7 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
       const runCommand = (binary, args, options, tracer, traceFirst = false, requestedCommand = binary) => streamFiles
         ? runLane(binary, args, options, streamFiles, limits(), requestedCommand, tracer, traceFirst, clean)
         : boundedRun(binary, args, options);
-      let includingBrowser, services, releaseDocker;
+      let includingBrowser, services, releaseDocker, testExit;
       try {
         if (lane.docker === true && !failedPreflight) {
           const setup = boundedRun("bash", ["-c", startDocker()], {
@@ -1437,8 +1442,24 @@ export function runCloudHostPlan({ checkout, directory, lanes, uid, gid, environ
           ? { ...preflight, stderrTail:redactSecrets([preflight.stderrTail,preflight.diagnosis].filter(Boolean).join("\n")), diagnosis: "Chromium preflight failed" }
           : runCommand(...validCommand, options, findTracer, command === "pnpm" && program === "test:lint", command);
       } finally {
-        try { services?.release(); } finally { releaseDocker?.(); }
+        try {
+          if (witness && existsSync(witness)) {
+            const recorded = readFileSync(witness, "utf8").trim();
+            if (/^\d{1,3}$/.test(recorded)) testExit = Number(recorded);
+          }
+        } finally {
+          try { services?.release(); } finally {
+            try { releaseDocker?.(); } finally { if (witnessDir) rmSync(witnessDir, { recursive: true, force: true }); }
+          }
+        }
       }
+      if (witness && !failedPreflight && testExit === undefined) {
+        const notRun = "no selected test result was seen in the database setup lane";
+        onWarning(`Warning [CLOUD_DATABASE_TEST_UNSEEN]: ${lane.name}: ${notRun}`);
+        return { name: lane.name, ...includingBrowser, exitCode: null, notRun,
+          diagnosis: [includingBrowser.diagnosis, notRun].filter(Boolean).join("\n") };
+      }
+      if (witness && includingBrowser.exitCode === 0 && testExit !== undefined) includingBrowser.exitCode = testExit;
       if (includingBrowser.exitCode !== 0 && !lane.docker && !runtime?.services &&
           missingDockerDaemon([includingBrowser.stderrTail, includingBrowser.stdoutTail].join("\n"))) {
         const diagnostic = dockerRequestDiagnostic(lane.name);
