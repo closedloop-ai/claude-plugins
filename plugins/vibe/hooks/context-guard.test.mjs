@@ -135,7 +135,7 @@ test("PreCompact puts the fleet reload first and leaves saved state out of the s
   writeFileSync(path.join(fleetHome, "current"), "prog-a\n");
   const preCompact = { ...event, hook_event_name: "PreCompact", trigger: "auto", custom_instructions: null };
   const text = compactionInstructions(preCompact, env);
-  assert.match(text.split("\n")[0], /FIRST next step: reload the fleet-orchestrator skill, run `fleet-home\.mjs resume` and read every READ file in order, then follow the program's handover reload steps\. Only then resume the last task\./);
+  assert.match(text.split("\n")[0], /reload the fleet-orchestrator skill and read all READ files together, tailing long append-only files/);
   for (const name of ["rulings.md", "attention.md", "resume-log.md", "board.md"]) assert.ok(text.includes(path.join(program, name)), name);
   assert.match(text, /Do not restate what those files hold/);
   assert.match(text, /every open operator question, with its number and exact wording/);
