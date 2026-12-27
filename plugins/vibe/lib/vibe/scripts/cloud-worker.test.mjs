@@ -79,7 +79,13 @@ function proofBatchFixture(t) {
     codexEnvironment: "01234567-89ab-cdef-0123-456789abcdef~asenvcfg_fixture",
     batch: { tree, base: { release: "1.0.0", commit: base }, tests: [testFile], reverts: [revert] },
   };
-  return { ...fixture, request, testFile, revert };
+  const markedStdout = [BATCH_MARKER.start, JSON.stringify({ commit, tree, base: request.batch.base, steps: [
+    { kind: "test", file: testFile, outcome: "pass" },
+    { kind: "revert", ...revert, outcome: "expected-failure", attributed: true },
+    { kind: "restoration", outcome: "pass" },
+  ] }), BATCH_MARKER.end].join("\n");
+  return { ...fixture, request, testFile, revert, markedStdout,
+    expectedRevert: { head: commit, tree, path: testFile, case: revert.case, target: revert.file } };
 }
 
 test("the batch base reaches the portable host plan", (t) => {
@@ -118,16 +124,10 @@ test("a direct mutation carries its proof base on the host lane", () => {
 });
 
 test("the Codex batch collect command credits the named revert from its saved inline report", (t) => {
-  const { home, root, request, testFile, revert } = proofBatchFixture(t);
-  const { worktree, commit, batch } = request;
-  const { tree, base } = batch;
+  const { home, root, request, markedStdout, expectedRevert } = proofBatchFixture(t);
+  const { worktree, commit, batch: { tree } } = request;
   const requestFile = path.join(root, "batch-request.json");
   writeFileSync(requestFile, JSON.stringify(request));
-  const markedStdout = [BATCH_MARKER.start, JSON.stringify({ commit, tree, base, steps: [
-    { kind: "test", file: testFile, outcome: "pass" },
-    { kind: "revert", ...revert, outcome: "expected-failure", attributed: true },
-    { kind: "restoration", outcome: "pass" },
-  ] }), BATCH_MARKER.end].join("\n");
   const subject = { ...request, maxWallMs: 12 * 60_000, streamMarkers: [BATCH_MARKER], tree };
   const digest = sha256(JSON.stringify(subject));
   const report = { passed: true, markedStdout, lanes: [{ name: BATCH_LANE }] };
@@ -142,9 +142,27 @@ test("the Codex batch collect command credits the named revert from its saved in
   });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout).passed, true, result.stderr || result.stdout);
-  assert.deepEqual(readProofReceipt(worktree).cloudReverts, [
-    { head: commit, tree, path: testFile, case: revert.case, target: revert.file },
-  ]);
+  assert.deepEqual(readProofReceipt(worktree).cloudReverts, [expectedRevert]);
+});
+
+test("the Claude batch collect command credits the named revert from a verified artifact", async t => {
+  const { root, request, markedStdout, expectedRevert } = proofBatchFixture(t);
+  const stdout = path.join(root, "artifact-stdout");
+  writeFileSync(stdout, markedStdout);
+  const artifact = { commit: "d".repeat(40) };
+  const result = await validatePrePrBatch({ ...request, provider: "claude" }, {
+    collect: true,
+    checkClaude: subject => assert.equal(subject.provider, "claude"),
+    execute(member, options) {
+      assert.equal(member.provider, "claude");
+      assert.equal(options.collect, true);
+      assert.deepEqual(member.streamMarkers, [BATCH_MARKER, BATCH_PATCH_MARKER]);
+      return { passed: true, artifact, lanes: [{ name: BATCH_LANE, streamAttachments: { stdout: { file: stdout } } }] };
+    },
+  });
+  assert.equal(result.passed, true);
+  assert.deepEqual(result.shards[0].artifact, artifact);
+  assert.deepEqual(readProofReceipt(request.worktree).cloudReverts, [expectedRevert]);
 });
 
 test("ISS-16226 AC-147 batches default to Codex and keep an explicitly selected provider", async (t) => {
@@ -1871,7 +1889,9 @@ test("AC10 a direct validation brief contains one runnable command and names the
   const pinned = codexHostBrief({ ...request, tree }, request.lanes, null, {
     key: "d".repeat(64), host: { commit: request.commit, ref: "refs/heads/main", codexEntry: true },
   });
-  assert.ok(Buffer.byteLength(pinned) < 3500);
+  assert.ok(Buffer.byteLength(pinned) < 4200);
+  assert.match(pinned, /for root in "\$gitdir" "\$\{HOME:-\}" "\$\{TMPDIR:-\}" \/tmp \/var\/tmp \/dev\/shm/);
+  assert.ok(pinned.indexOf('no writable Codex tooling directory') < pinned.indexOf('git -C "$tool" init'));
   assert.match(pinned, /archive .*\| tar -x/);
   const older = codexHostBrief({ ...request, tree }, request.lanes, null, {
     key: "d".repeat(64), host: { commit: request.commit, ref: "refs/heads/main", planFile: true, files: ["cloud-validation-host.mjs"] },

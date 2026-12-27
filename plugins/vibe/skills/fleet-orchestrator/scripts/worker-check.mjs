@@ -65,8 +65,10 @@ import { parkedFindings } from "./pr-decisions.mjs";
 import { budgetFindings } from "../../../lib/fleet-orchestrator/scripts/run-ledger.mjs";
 import { observeStaffing } from "./board-staffing.mjs";
 import { leadWorkerFindings, liveLeadThreads } from "./lead-worker-advisory.mjs";
-import { ownMergedPull, remoteWriterRead } from "./writer-retirement.mjs";
+import { ownMergedPull, remoteWriterRead, worktreePresence } from "./writer-retirement.mjs";
 import { runCleanupPass } from "./cleanup-pass.mjs";
+import { worktreeOwnerCheckout } from "./writer-launch.mjs";
+import { githubRepository } from "../../../lib/vibe/scripts/github-remote.mjs";
 import { LANE_RECORDS_FILE, LANE_RUNS_DIR, laneWaste } from "../../vibe/scripts/lane-outcomes.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { policyAdvisory } from "../../../lib/vibe/scripts/policy-advisory.mjs";
@@ -275,11 +277,34 @@ function remoteState(read) {
   }
 }
 
+/** Verify a removed writer has no surviving local branch commits beyond the merged PR head. */
+function removedMergedWorktree(row, merged, { name, host, remoteStateDir } = {}) {
+  if (worktreePresence(row, host, { name, remoteStateDir }) !== "absent") return false;
+  const remote = row.where === "remote";
+  const checkout = remote ? path.resolve(row.worktree, "../../..") : worktreeOwnerCheckout(row.worktree);
+  if (!checkout || (remote && path.dirname(row.worktree) !== path.join(checkout, ".claude", "worktrees")) ||
+      !merged.branch || !/^[a-f0-9]{40}$/.test(merged.head)) return false;
+  const git = (...args) => {
+    const argv = ["-C", checkout, ...args];
+    return remote ? remoteWriterRead(host, ["git", ...argv], MERGE_READ_TIMEOUT_MS)
+      : execFileSync("git", argv, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: MERGE_READ_TIMEOUT_MS }).trim();
+  };
+  try {
+    if (githubRepository(git("remote", "get-url", "origin"))?.toLowerCase() !== row.repo.toLowerCase()) return false;
+    const ref = `refs/heads/${merged.branch}`;
+    const tip = git("for-each-ref", "--format=%(refname) %(objectname)", ref).split("\n")
+      .find(line => line.startsWith(ref + " "))?.slice(ref.length + 1);
+    if (tip && tip !== merged.head) git("merge-base", "--is-ancestor", tip, merged.head);
+    // Recheck absence in case a writer recreated the checkout during the branch read.
+    return worktreePresence(row, host, { name, remoteStateDir }) === "absent";
+  } catch { return false; }
+}
+
 /**
  * Observe terminal merges once per process. Open or failed reads expire and never count as delivered.
  * Every pass rechecks a merged writer's actual worktree before excluding it.
  */
-export function mergedIdleWriters(board, { now, cache, tree, remote, readPull = readMergedPull }) {
+export function mergedIdleWriters(board, { now, cache, tree, remote, readPull = readMergedPull, host, remoteStateDir }) {
   const candidates = Object.entries(board.writers).filter(([, row]) => isLive(row) && row.worktree &&
     /^[\w.-]+\/[\w.-]+$/.test(row.repo ?? "") && /^[1-9]\d*$/.test(String(row.pr)));
   const key = row => `${row.repo.toLowerCase()}#${row.pr}`;
@@ -301,13 +326,14 @@ export function mergedIdleWriters(board, { now, cache, tree, remote, readPull = 
       catch { /* Unreadable GitHub state leaves the writer in the check. */ }
       cache.set(identity, { at: now, merged });
     }
-    if (!merged?.head || !Number.isFinite(Date.parse(merged.mergedAt)) ||
+    if (!merged?.head || (merged.state && merged.state !== "MERGED") || !Number.isFinite(Date.parse(merged.mergedAt)) ||
         (row.branch && merged.branch !== row.branch) ||
         (row.resumedAt && !(Date.parse(merged.mergedAt) > Date.parse(row.resumedAt)))) continue;
-    try {
-      const work = row.where === "remote" ? remote(row) : tree(row.worktree);
-      if (work?.clean === true && work.head === merged.head) idle.add(name);
-    } catch { /* Unreadable worktree state leaves the writer in the check. */ }
+    let work;
+    try { work = row.where === "remote" ? remote(row) : tree(row.worktree); }
+    catch { /* A distinct presence read is required to establish that the checkout is gone. */ }
+    if ((work?.clean === true && work.head === merged.head) ||
+        (!work && removedMergedWorktree(row, merged, { name, host, remoteStateDir }))) idle.add(name);
   }
   return idle;
 }
@@ -487,7 +513,8 @@ export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waite
     const tree = remember(worktreeState, file => file);
     const remote = remember(row => remoteWorktree(host, row), row => row.worktree);
     if (!mergeReadsByProgram.has(orchDir)) mergeReadsByProgram.set(orchDir, new Map());
-    const idle = mergedIdleWriters(board, { now, cache: mergeReadsByProgram.get(orchDir), tree, remote, readPull });
+    const idle = mergedIdleWriters(board, { now, cache: mergeReadsByProgram.get(orchDir), tree, remote, readPull,
+      host, remoteStateDir: config.REMOTE_STATE_DIR });
     const live = Object.entries(board.writers).filter(([name, row]) => isLive(row) && !idle.has(name));
     let remoteSlots = null;
     if (host && (board.scope || live.some(([, row]) => row.where !== "remote" && row.worktree))) {

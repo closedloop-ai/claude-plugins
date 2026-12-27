@@ -243,7 +243,14 @@ export function codexHostBrief(request, lanes, install, { key, laneSeconds, host
     "set -eu",
     `printf '%s\\n' '${CODEX_HOST_STARTED} ${key}' >&2`,
     `if ! git rev-parse --show-toplevel >/dev/null 2>&1; then cd '/workspace/${checkout}'; fi`,
-    'tool=$(mktemp -d "$(git rev-parse --absolute-git-dir)/vibe-codex-host-XXXXXX" || mktemp -d)',
+    'gitdir=$(git rev-parse --absolute-git-dir); checkout=$(git rev-parse --show-toplevel); tool=',
+    // Tool staging needs a writable directory. The host separately sizes its isolated checkout.
+    'for root in "$gitdir" "${HOME:-}" "${TMPDIR:-}" /tmp /var/tmp /dev/shm; do',
+    '  [ -n "$root" ] && root=$(cd "$root" 2>/dev/null && pwd -P) || continue',
+    '  case "$root" in "$checkout"|"$checkout"/*) [ "$root" = "$gitdir" ] || continue ;; esac',
+    '  tool=$(mktemp -d "$root/vibe-codex-host-XXXXXX" 2>/dev/null) && break',
+    'done',
+    'if [ -z "$tool" ]; then echo "CLOUD_HOST_SETUP_UNAVAILABLE: no writable Codex tooling directory" >&2; exit 78; fi',
     ...(bundled ? [bundled.install, ...(runner ? ['git -C "$tool" init -q', `(cd "$tool" && ${prepare[0]})`] : [])] : [
       'git -C "$tool" init -q',
       `git -C "$tool" fetch -q --no-tags '${TOOL_REPO}' '${host.ref}'`,

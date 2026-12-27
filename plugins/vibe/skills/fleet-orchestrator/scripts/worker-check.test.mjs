@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -272,7 +272,7 @@ test('AC 18 retired and DONE writers are not checked', () => {
   assert.deepEqual(findings({ board: board({ writers: { w1: { ...stale, retiredAt: ago(1) }, w2: { ...stale, status: 'done' } } }), activity: () => 0 }), []);
 });
 
-test('ISS-16226 AC-148 only skips a merged writer with a readable, clean worktree at the merged head', () => {
+test('AC-148 only skips a merged writer with a readable, clean worktree at the merged head', () => {
   const repo = 'example/widgets';
   const head = 'f'.repeat(40);
   const merged = { repo, head, branch: 'topic', mergedAt: ago(30) };
@@ -301,13 +301,46 @@ test('ISS-16226 AC-148 only skips a merged writer with a readable, clean worktre
   };
   const idle = mergedIdleWriters(input, options);
   assert.deepEqual(idle, new Set(['idle', 'remote']));
-  assert.deepEqual(findings({ board: input, idle, remote: () => null }).map(line => /^SCOPE-FREEZE (\w+):/.exec(line)?.[1]).filter(Boolean),
-    ['dirty', 'noPull', 'unreadable', 'unreadableTree', 'unpushed']);
+  const checked = findings({ board: input, idle, remote: () => null })
+    .map(line => /^SCOPE-FREEZE (\w+):/.exec(line)?.[1]).filter(Boolean);
+  assert.deepEqual(checked, ['dirty', 'noPull', 'unpushed', 'unreadable', 'unreadableTree']);
   assert.deepEqual(mergedIdleWriters(input, { ...options, now: NOW + INTERVAL * 1000 }), idle);
   assert.deepEqual(calls, [1, 2, 3, 4, 6]);
 });
 
-test('ISS-16226 AC-148 bounds merge reads and gives unchecked PRs the next pass', () => {
+test('AC-148 checks a removed worktree for newer commits in the retained checkout', t => {
+  const { dir } = program(t);
+  const repo = 'example/widgets';
+  const git = (...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
+  git('init', '--quiet');
+  git('remote', 'add', 'origin', `https://github.com/${repo}.git`);
+  const commit = subject => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--quiet', '--allow-empty', '-m', subject);
+  commit('Merged head');
+  const head = git('rev-parse', 'HEAD');
+  const root = path.join(dir, '.claude', 'worktrees');
+  mkdirSync(root, { recursive: true });
+  const removed = path.join(root, 'removed');
+  git('worktree', 'add', '--quiet', '-b', 'removed', removed);
+  git('worktree', 'remove', removed);
+  commit('Unpushed change');
+  git('branch', 'ahead');
+  const row = (branch, pr, extra = {}) => working({ repo, branch, pr, worktree: path.join(root, branch), ...extra });
+  const present = path.join(root, 'unreadable');
+  mkdirSync(present);
+  const input = board({ writers: {
+    removed: row('removed', 1), deletedBranch: row('deleted-branch', 2), ahead: row('ahead', 3),
+    unreadable: row('unreadable', 4), remote: row('removed', 5, { where: 'remote' }),
+    closed: row('closed', 6),
+  } });
+  const idle = mergedIdleWriters(input, {
+    now: NOW, cache: new Map(), tree: () => null, remote: () => { throw new Error('host unreadable'); },
+    readPull: row => row.pr === 6 ? null : { ...row, head, mergedAt: ago(30), state: 'MERGED' },
+  });
+  assert.deepEqual(idle, new Set(['removed', 'deletedBranch']));
+});
+
+test('AC-148 bounds merge reads and gives unchecked PRs the next pass', () => {
   const writers = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`w${i}`, working({ repo: 'example/widgets', pr: i + 1 })]));
   const calls = [];
   const options = { now: NOW, cache: new Map(), readPull: ({ pr }) => { calls.push(pr); return null; } };
