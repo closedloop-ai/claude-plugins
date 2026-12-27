@@ -13,6 +13,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 - Make the Claude stand-in and its detached runner exit when the owning test process stops.
 - Check whether timed-out lane descendants are still running, and release an E2E lock held by a dead wrapper once its recorded command group has exited.
 - Use a matching published runner for readable Codex cloud requests. If no matching runner is available, explain the options before dispatch and use Claude cloud when the request leaves the provider open.
+- Resolve the published runner from the tooling repository's default branch, including repositories with a custom default branch name.
 
 ### vibe v1.1.258
 

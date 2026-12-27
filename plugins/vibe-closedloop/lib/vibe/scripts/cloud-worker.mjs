@@ -114,7 +114,7 @@ import { publishWorkflowReceipt } from "../../handoff/scripts/native-lane-eviden
 import { cloudMainSyncInstruction, cloudMainSyncLane, cloudMainSyncOutcome, cloudMainSyncPublication, namedCloudLog } from "./cloud-main-sync.mjs";
 import { defaultClaudeAgentModel, resolveWorkerModel } from "../../../skills/vibe/scripts/agent-models.mjs";
 import { ticketOwnerModel } from "../../../skills/cl-sweep/scripts/model-policy.mjs";
-import { branchName, defaultBranchName } from "./fetched-default.mjs";
+import { branchName, defaultBranchName, fetchedDefaultBranch } from "./fetched-default.mjs";
 import { cloudBranchPrefix, declaredFiles, isCloudBranch, isSafeResultBranch, PREFIX_KEY, resolveDispatchBase } from "./cloud-branch.mjs";
 import { withoutIdentity } from "./cloud-identity.mjs";
 import { isResultMessage, resultCommitInstruction, skippedHooks } from "./cloud-result-commit.mjs";
@@ -1720,23 +1720,25 @@ function localPortableHost(request, lanes, { home, toolInspector = inspectPinned
   if (host.commit || request.provider !== "codex") return host;
   const self = pluginInstall(import.meta.url);
   const marketplace = self.layout === Layout.Codex ? path.join(self.home, ".tmp", "marketplaces", self.marketplace) : null;
-  const main = "refs/remotes/origin/main";
   for (const cwd of new Set([request.worktree, self.root, marketplace].filter(Boolean))) {
-    const readGit = args => runCommand("git", args, { cwd, timeout: 3000 }).stdout.trim();
+    const readGit = (...args) => runCommand("git", args, { cwd, timeout: 3000 }).stdout.trim();
     let repository;
-    try { repository = resolveRepository(undefined, readGit(["remote", "get-url", "origin"])); }
+    try { repository = resolveRepository(undefined, readGit("remote", "get-url", "origin")); }
     catch { continue; }
     if (`https://github.com/${repository.toLowerCase()}.git` !== TOOL_REPO) continue;
-    const verify = (commit) => /^[a-f0-9]{40}$/.test(commit)
-      ? verifyPortableHost(request, lanes, { commit, ref: "refs/heads/main" }, (tool, read) => toolInspector(cwd, tool, read))
+    const fetched = fetchedDefaultBranch(readGit, { useConfigured: false });
+    if (!fetched) continue;
+    const ref = `refs/heads/${branchName(fetched.ref)}`;
+    const verify = (commit) => validTool({ commit, ref })
+      ? verifyPortableHost(request, lanes, { commit, ref }, (tool, read) => toolInspector(cwd, tool, read))
       : null;
-    const published = verify(readGit(["rev-parse", "--verify", `${main}^{commit}`]));
+    const published = verify(fetched.oid);
     if (published?.codexEntry) return published;
     if (cwd !== marketplace || !self.version) continue;
     // The latest version change can introduce this release or replace it. Check both sides.
-    const change = readGit(["log", "-1", "--format=%H", "-S", `"version": "${self.version}"`, main, "--", `${toolingRoot}/.codex-plugin/plugin.json`]);
+    const change = readGit("log", "-1", "--format=%H", "-S", `"version": "${self.version}"`, fetched.oid, "--", `${toolingRoot}/.codex-plugin/plugin.json`);
     if (!change) continue;
-    for (const commit of [change, readGit(["rev-parse", "--verify", `${change}^1`])]) {
+    for (const commit of [change, readGit("rev-parse", "--verify", `${change}^1`)]) {
       const installed = verify(commit);
       if (installed?.codexEntry) return installed;
     }

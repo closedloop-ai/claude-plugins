@@ -2072,6 +2072,24 @@ test("unpublished tooling routes automatic validation to Claude and keeps an exp
   assert.ok(stub.calls.some(({ action }) => action === "run"));
 });
 
+test("portable tooling uses the repository default branch instead of the app's chosen base", t => {
+  const { request, toolCommit } = codexValidation(t);
+  const { worktree, commit } = request;
+  const home = homeOf(worktree);
+  git(worktree, ["update-ref", "refs/remotes/origin/tooling-trunk", toolCommit], home);
+  git(worktree, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/tooling-trunk"], home);
+  for (const branch of ["main", "configured-base", "session-base"]) {
+    git(worktree, ["update-ref", `refs/remotes/origin/${branch}`, commit], home);
+  }
+  git(worktree, ["config", "vibe.baseRef", "configured-base"], home);
+  writeFileSync(path.join(gitDir(worktree), "vibe-session.json"), JSON.stringify({ baseBranch: "session-base" }));
+
+  const brief = validationBrief(request);
+  assert.match(brief, /fetch -q --no-tags .* 'refs\/heads\/tooling-trunk'/);
+  assert.ok(brief.includes(`merge-base --is-ancestor ${toolCommit} FETCH_HEAD`));
+  assert.ok(brief.includes(`archive ${toolCommit}`));
+});
+
 test("AC10 a direct validation brief contains one runnable command and names the checkout", t => {
   const { request, tree, toolCommit } = codexValidation(t, [{ name: "unit", command: "node --test suite.test.mjs" }]);
   const brief = validationBrief(request);
