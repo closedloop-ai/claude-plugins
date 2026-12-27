@@ -12,6 +12,8 @@ import { captureOwnedDockerResources, plannedLocalTags, removeOwnedDockerResourc
   reserveGeneratedE2E } from "./owned-docker.mjs";
 import { sourceIdentity } from './tested-head.mjs';
 import { readProcessIdentity } from "../../../shared/process-identity.mjs";
+import { groupRunning } from "./process-group.mjs";
+import { unreapedGroup } from "../../../skills/vibe/scripts/process-gone-test-support.mjs";
 import "./test-slot-isolation.mjs";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "e2e-lock.mjs");
@@ -894,6 +896,23 @@ test('a dead wrapper cannot yield the lock while its recorded command group is a
   const attempt = tryAcquire(lockDir, owner(process.pid, 'new-owner'));
   assert.equal(attempt.acquired, false);
   assert.equal(readHolder(lockDir).token, token);
+});
+
+test("an invisible command group keeps the lock after an EPERM probe", () => {
+  const signal = () => { throw Object.assign(new Error("denied"), { code: "EPERM" }); };
+  const run = () => ({ status: 0, stdout: "112 S\n" });
+  assert.equal(groupRunning(113, { signal, run }), true);
+});
+
+test("a zombie-only command group releases the dead wrapper's lock", async (t) => {
+  const zombie = await unreapedGroup();
+  t.after(zombie.release);
+  const dir = path.join(root, 'zombie-child-lock');
+  const lockDir = path.join(dir, 'e2e-stack');
+  const token = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  assert.equal(tryAcquire(lockDir, owner(DEAD_PID, token)).acquired, true);
+  writeFileSync(path.join(dir, `e2e-cleanup-${token}.json`), JSON.stringify({ owner: { token }, child: { pgid: zombie.pid } }));
+  assert.equal(tryAcquire(lockDir, owner(process.pid, 'new-owner')).acquired, true);
 });
 
 test("a lock folder whose owner is still writing its record is not taken; an old ownerless one is", () => {

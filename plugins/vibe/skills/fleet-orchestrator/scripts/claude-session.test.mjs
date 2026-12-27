@@ -16,6 +16,7 @@ import { parseCli as parseCodexCli, run as runCodex } from './codex-session.mjs'
 import { processInfo } from '../../vibe/scripts/session-processes.mjs';
 import { activeClaudeProcess, runnerState } from '../../../lib/codex-fleet-monitor/scripts/claude-turns.mjs';
 import { endClient, linkedVibeWorktreeFixture } from './codex-session-test-support.mjs';
+import { readProcessIdentity } from '../../../shared/process-identity.mjs';
 
 const SCRIPTS = fileURLToPath(new URL('.', import.meta.url));
 const LIVENESS = join(PLUGIN_ROOT, 'lib', 'codex-fleet-monitor', 'scripts', 'liveness.mjs');
@@ -23,7 +24,10 @@ const LONG = { timeout: 60_000 };
 
 // A fake Claude Code: `plugin list --json` names this vibe; a `-p` run logs its argv, stdin and cwd, prints a
 // stream-json init, then holds until <gate> exists and prints an assistant message and a successful result.
-const FAKE_CLAUDE = `#!${process.execPath}
+function fakeClaude(ownerPid) {
+  const identity = readProcessIdentity(ownerPid);
+  assert.ok(identity, 'the test process has a readable identity');
+  return `#!${process.execPath}
 const fs = require('fs');
 const args = process.argv.slice(2);
 if (args.join(' ') === 'plugin list --json') {
@@ -32,7 +36,14 @@ if (args.join(' ') === 'plugin list --json') {
 }
 let input = '';
 process.stdin.on('data', (chunk) => { input += chunk; });
-process.stdin.on('end', () => {
+process.stdin.on('end', async () => {
+  // The production runner is detached. Only the stand-in follows the test's lifetime.
+  const { processIdentityStatus } = await import(${JSON.stringify(new URL('../../../shared/process-identity.mjs', import.meta.url).href)});
+  const stopIfTestEnded = () => {
+    if (processIdentityStatus(${ownerPid}, ${JSON.stringify(identity)}) === 'dead') process.exit(1);
+  };
+  stopIfTestEnded();
+  setInterval(stopIfTestEnded, 250).unref();
   const session = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];
   const out = (event) => process.stdout.write(JSON.stringify(event) + '\\n');
   out({ type: 'system', subtype: 'init', session_id: session });
@@ -58,6 +69,7 @@ process.stdin.on('end', () => {
   release();
 });
 `;
+}
 
 /** Subscribe before reading the witness. Watch an existing ancestor while the runner creates a directory. */
 function waitForFixture(directory, ready, description) {
@@ -96,8 +108,8 @@ function waitForFixture(directory, ready, description) {
 function claudeFixture(t, config) {
   const f = fixture(config);
   const bin = join(f.root, 'bin');
-  writeFileSync(join(bin, 'claude'), FAKE_CLAUDE);
-  chmodSync(join(bin, 'claude'), 0o755);
+  const installClaude = ownerPid => writeFileSync(join(bin, 'claude'), fakeClaude(ownerPid), { mode: 0o755 });
+  installClaude(process.pid);
   // Only the board and provider admission stay recorded; everything the Claude path runs is real.
   writeFileSync(join(bin, 'node'), `#!/usr/bin/env bash\ncase "$1" in *board.mjs) printf "arg:%s\\n" "$@" >&2; exit 0;; esac\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
   chmodSync(join(bin, 'node'), 0o755);
@@ -135,7 +147,7 @@ function claudeFixture(t, config) {
       () => existsSync(gate + '.' + pid + '.released') || !processInfo(pid), 'Claude child release')));
     rmSync(f.root, { recursive: true, force: true });
   });
-  Object.assign(f, { worktree, gate, run, brief, claudeCalls, waitForCalls, env });
+  Object.assign(f, { worktree, gate, run, brief, claudeCalls, waitForCalls, installClaude, env });
   return f;
 }
 
@@ -196,6 +208,40 @@ test('a local Claude turn starts a headless writer in the worktree, returns whil
   assert.equal(liveness(f, state, 'w1'), 'w1 completed 3 - NEEDS-REPLY "Pushed the fix. Should I open the PR?"');
   const final = f.run(['local', 'session', 'last', 'w1', '--runtime', 'claude']);
   assert.equal(final.stdout.trim(), `w1 completed 3 - NEEDS-REPLY "Pushed the fix. Should I open the PR?"\n--- turn ${turnId} completed\nPushed the fix. Should I open the PR?`);
+});
+
+test('killing the test process releases its detached runner and stand-in', LONG, async t => {
+  const f = claudeFixture(t);
+  const stateDir = join(f.orch, 'sessions');
+  const script = `
+    import { readFileSync } from 'node:fs';
+    import { test } from 'node:test';
+    import { runClaude } from ${JSON.stringify(new URL('./claude-session.mjs', import.meta.url).href)};
+    const [stateDir, cwd, promptFile] = process.argv.slice(1);
+    test('hold a fixture turn', async () => {
+      readFileSync(0);
+      await runClaude({ command: 'turn', stateDir, name: 'probe', cwd, promptFile });
+      await new Promise(() => { setInterval(() => {}, 1000); });
+    });
+  `;
+  const testProcess = spawn(process.execPath, ['--input-type=module', '-e', script,
+    stateDir, f.worktree, f.prompt], { env: { ...process.env, ...f.bound, ...f.env }, stdio: ['pipe', 'ignore', 'ignore'] });
+  const stopped = once(testProcess, 'exit');
+  try {
+    f.installClaude(testProcess.pid);
+    testProcess.stdin.end();
+    await f.waitForCalls(1);
+    const { owner, status } = runnerState(stateDir, 'probe');
+    const [{ pid }] = f.claudeCalls();
+    assert.equal(status, 'live');
+    assert.ok(processInfo(pid), 'the stand-in was running before the test stopped');
+    assert.equal(testProcess.kill('SIGKILL'), true);
+    assert.deepEqual(await stopped, [null, 'SIGKILL']);
+    await waitFor(() => !processInfo(pid) && !processInfo(owner.pid), 5000);
+  } finally {
+    if (testProcess.exitCode === null && testProcess.signalCode === null) testProcess.kill('SIGKILL');
+    await stopped;
+  }
 });
 
 test('a Claude writer started through fleet.sh is listed for the watcher, may read the bound graph and tracker without a prompt, and is told to end its turn to ask', LONG, async (t) => {

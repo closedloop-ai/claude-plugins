@@ -11,6 +11,8 @@ import { actorNetworkEnvironment, canonicalGitTimestamp, cloudHostEnvironment, c
 import { installPnpmHelpFixture } from "./pnpm-help-test-fixture.mjs";
 import { readHostPlan } from "./cloud-outcome-test-fixture.mjs";
 import { cloudToolModules } from "./cloud-tool-modules.mjs";
+import { runningProcesses } from "./process-group.mjs";
+import { unreapedGroup } from "../../../skills/vibe/scripts/process-gone-test-support.mjs";
 
 installPnpmHelpFixture();
 
@@ -612,7 +614,15 @@ const child = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); s
 require("node:fs").writeFileSync("grandchild.pid", String(child.pid));
 setInterval(() => {}, 1000);
 `;
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
+// An unreaped process still answers signal 0. A failed process listing cannot prove it ended.
+const alive = pid => runningProcesses()?.has(pid) ?? true;
+
+test("a running process and an unreaped exit have different liveness", async t => {
+  const zombie = await unreapedGroup();
+  t.after(zombie.release);
+  assert.equal(alive(process.pid), true);
+  assert.equal(alive(zombie.pid), false);
+});
 
 test("AC-101 a lane timeout ends the lane's whole process group, its SIGTERM-ignoring grandchild included", async t=>{
   const f=fixture(t);
