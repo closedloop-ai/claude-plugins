@@ -272,7 +272,7 @@ test('AC 18 retired and DONE writers are not checked', () => {
   assert.deepEqual(findings({ board: board({ writers: { w1: { ...stale, retiredAt: ago(1) }, w2: { ...stale, status: 'done' } } }), activity: () => 0 }), []);
 });
 
-test('AC-148 only skips a merged writer with a readable, clean worktree at the merged head', () => {
+test('AC 148 only skips a merged writer with a readable, clean worktree at the merged head', () => {
   const repo = 'example/widgets';
   const head = 'f'.repeat(40);
   const merged = { repo, head, branch: 'topic', mergedAt: ago(30) };
@@ -308,13 +308,13 @@ test('AC-148 only skips a merged writer with a readable, clean worktree at the m
   assert.deepEqual(calls, [1, 2, 3, 4, 6]);
 });
 
-test('AC-148 checks a removed worktree for newer commits in the retained checkout', t => {
+test('AC 148 checks a removed worktree for newer commits in the retained checkout', t => {
   const { dir } = program(t);
   const repo = 'example/widgets';
   const git = (...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
   git('init', '--quiet');
   git('remote', 'add', 'origin', `https://github.com/${repo}.git`);
-  const commit = subject => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+  const commit = subject => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@fixture',
     'commit', '--quiet', '--allow-empty', '-m', subject);
   commit('Merged head');
   const head = git('rev-parse', 'HEAD');
@@ -340,7 +340,7 @@ test('AC-148 checks a removed worktree for newer commits in the retained checkou
   assert.deepEqual(idle, new Set(['removed', 'deletedBranch']));
 });
 
-test('AC-148 bounds merge reads and gives unchecked PRs the next pass', () => {
+test('AC 148 bounds merge reads and gives unchecked PRs the next pass', () => {
   const writers = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`w${i}`, working({ repo: 'example/widgets', pr: i + 1 })]));
   const calls = [];
   const options = { now: NOW, cache: new Map(), readPull: ({ pr }) => { calls.push(pr); return null; } };
