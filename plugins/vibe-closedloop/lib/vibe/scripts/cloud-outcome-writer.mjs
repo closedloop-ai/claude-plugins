@@ -22,7 +22,7 @@ import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
-import { retainPrivateStream, streamMarkers } from "./cloud-private-streams.mjs";
+import { markedLine, retainPrivateStream, streamMarkers } from "./cloud-private-streams.mjs";
 import { jsonValueAt } from "./captured-json.mjs";
 import { PLAYWRIGHT_FAILURE, PLAYWRIGHT_FILE } from "./cloud-playwright-reporter.mjs";
 import { runDesktopOutcomes } from "./cloud-desktop-outcomes.mjs";
@@ -56,6 +56,8 @@ import {
   outcomeLine,
   inlineOutcomeChecksum,
   inlineOutcomeLimit,
+  inlineMarkedStdout,
+  MARKED_STDOUT_UNAVAILABLE,
   requireOutcomeCapacity,
   resultMessage,
   ARTIFACT_MARKER,
@@ -427,6 +429,8 @@ export function machineOutcomes(spec, directory) {
   const records = [];
   const streams = {};
   const markers = streamMarkers(spec.streamMarkers);
+  let markedStdout;
+  if (codex && markers.length && spec.names.length !== 1) deny("inline marked stdout requires one lane");
   const diagnostics = {};
   const failureWindows = {};
   const testFailures = {};
@@ -497,6 +501,18 @@ export function machineOutcomes(spec, directory) {
         channel, retainPrivateStream(stream, { markers, secrets: capture ?? secrets, count: spec.names.length }),
       ]));
     }
+    if (codex && markers.length && rec.exitCode !== null) {
+      const retained = retainPrivateStream(evidence.privateStreams.stdout, { markers, secrets: capture ?? secrets });
+      const section = marker => {
+        const part = retained.sections?.find(({ name }) => name === marker.name);
+        const text = Buffer.from(part?.data ?? retained.data, "base64").toString("utf8");
+        const line = markedLine(text, marker);
+        return line === null ? "" : [marker.start, line, marker.end].join("\n");
+      };
+      const text = markers.map(section).filter(Boolean).join("\n");
+      if (text) markedStdout = inlineMarkedStdout(text);
+      else if (retained.truncated) deny(`${MARKED_STDOUT_UNAVAILABLE}: the marked section did not fit in the retained stream`);
+    }
     const playwright = capture ? [0, 1].map(position => playwrightEvidence(path.join(directory, `${index}.playwright-${position}.json`), capture)) : [];
     if (playwright.some(Boolean)) playwrightReports[laneKey] = playwright;
     const failedTests = mergeTestFailures([...Object.values(streamTests), ...playwright], rec.exitCode === null || timedOut);
@@ -526,7 +542,7 @@ export function machineOutcomes(spec, directory) {
   return { encoded: encodeOutcomes({ ...spec, directory: (gitPrivate ? ".git/" : "/tmp/") + path.basename(directory), host: hostname(), lanes }),
     failures: failures || laneFailureLine(records),
     diagnostics: { ...boundedDiagnostics(diagnostics), ...boundedFailureWindows(failureWindows) },
-    testFailures: boundedTestFailures(testFailures), playwrightReports: boundedPlaywrightReports(playwrightReports), streams };
+    testFailures: boundedTestFailures(testFailures), playwrightReports: boundedPlaywrightReports(playwrightReports), streams, markedStdout };
 }
 /**
  * A new bare repository with no hooks installed (`--template=` copies none) that reads the checkout's objects through
@@ -686,7 +702,7 @@ function main() {
       if (!desktop) return;
       ({ directory, stop } = desktop);
     }
-    const { encoded, failures, diagnostics, testFailures, playwrightReports, streams } = machineOutcomes(spec, directory);
+    const { encoded, failures, diagnostics, testFailures, playwrightReports, streams, markedStdout } = machineOutcomes(spec, directory);
     let line = outcomeLine(encoded);
     let publication = "";
     if (spec.artifact) {
@@ -712,7 +728,7 @@ function main() {
       const detail = inline && diagnosticLine(diagnostics, budget, { attached: true });
       // Keep ordinary lane excerpts on the required result line. Probe and preflight failures keep their existing line.
       const record = [line, detail, publication].filter(Boolean).join(" ");
-      const report = [record, tests, failures, window].filter(Boolean).join("\n");
+      const report = [record, tests, failures, window, markedStdout].filter(Boolean).join("\n");
       const checksum = spec.provider === "codex" ? inlineOutcomeChecksum(encoded, spec.tree, report) : null;
       process.stdout.write([report, checksum].filter(Boolean).join("\n") + "\n");
     }

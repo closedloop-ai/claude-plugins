@@ -23,7 +23,7 @@ export function codexCloudCanResume(run, cwd) {
 }
 
 /** A thread can be allocated before its first turn is submitted. Publish only an observed turn. */
-export function codexCloudEvents(onThread = () => {}) {
+export function codexCloudEvents(onThread = () => {}, requestKey) {
   let threadId, started = false, completed = false, failed = false, failure, finalMessage, setupFailure;
   let commandExecutionObserved = false;
   let agentMessages = 0;
@@ -45,11 +45,12 @@ export function codexCloudEvents(onThread = () => {}) {
         failure = parsed.error?.message;
       } else if (parsed.item?.type === "command_execution") {
         commandExecutionObserved = true;
+        hostStartObserved ||= codexHostEvidence(parsed.item.aggregated_output, requestKey);
         if (threadId && parsed.type === "item.completed" && parsed.item.exit_code !== 0) {
           setupFailure ??= cloudHostSetupFailure(parsed.item.aggregated_output) ?? undefined;
         }
       } else if (threadId && parsed.item?.type === "agent_message") {
-        hostStartObserved ||= codexHostEvidence(parsed.item.text);
+        hostStartObserved ||= codexHostEvidence(parsed.item.text, requestKey);
         if (parsed.type !== "item.completed") return;
         agentMessages++;
         if (parsed.item.phase === undefined || parsed.item.phase === "final_answer") finalMessage = parsed.item.text;

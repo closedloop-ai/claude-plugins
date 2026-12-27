@@ -94,6 +94,19 @@ function addIndirectTests({ selected, present, changedPaths, imports, sources, r
   return warning;
 }
 
+/** Readers and directory scanners imported by a test contribute the same evidence to both selectors. */
+function importedReadReasons(source, targets, module, changed) {
+  const helpers = [...targets].filter(file => SCRIPT_FILE.test(file)).map(module).filter(Boolean);
+  return new Set([
+    ...helperReadReasons(sourceNames(source), helpers, changed),
+    ...helpers.flatMap(helper => directoryReadReasons(helper.dependencies, changed)
+      .filter(reason => reason.startsWith("scans directory "))
+      .map(reason => `${reason} through ${helper.file}`)),
+  ]);
+}
+
+const moduleReader = (file, source) => ({ file, ...sourceNames(source), dependencies: fileReadDependencies(file, source) });
+
 /** Select changed tests, direct importers and tests that declare or show they scan a changed file, then tests that reach a change through other modules, in one PR time budget. */
 export function directPrTests({ files, changed, readMany, aliases, now = Date.now, timeout = SELECTION_TIMEOUT_MS }) {
   const deadline = now() + timeout;
@@ -104,11 +117,13 @@ export function directPrTests({ files, changed, readMany, aliases, now = Date.no
   const resolve = createImportResolver(new Set([...present, ...changedPaths]), aliases && (() => aliases));
   const imports = new Map();
   const sources = new Map();
+  const testSources = new Map();
   let warning;
   try {
     for (let offset = 0; changedPaths.size && offset < candidates.length; offset += READ_BATCH) {
       for (const [file, source] of readMany(candidates.slice(offset, offset + READ_BATCH), checkDeadline(now, deadline))) {
         checkDeadline(now, deadline);
+        testSources.set(file, source ?? "");
         for (const reason of [...declaredReadReasons(source ?? "", changed), ...directoryReadReasons(fileReadDependencies(file, source ?? ""), changed)]) {
           if (!selected.has(file)) selected.set(file, new Set());
           selected.get(file).add(reason);
@@ -128,11 +143,37 @@ export function directPrTests({ files, changed, readMany, aliases, now = Date.no
         }
       }
     }
+    const helpers = [...new Set([...imports.values()].flatMap(targets => [...targets]))]
+      .filter(file => present.has(file) && SCRIPT_FILE.test(file));
+    const modules = new Map();
+    const readBy = deadline - timeout / 5;
+    for (let offset = 0; offset < helpers.length; offset += READ_BATCH) {
+      for (const [file, source] of readMany(helpers.slice(offset, offset + READ_BATCH), checkDeadline(now, readBy))) {
+        checkDeadline(now, readBy);
+        modules.set(file, moduleReader(file, source ?? ""));
+        if (!imports.has(file)) {
+          sources.set(file, source ?? "");
+          imports.set(file, possibleTargets(file, source ?? "", resolve));
+        }
+      }
+    }
+    for (const [file, source] of testSources) {
+      checkDeadline(now, readBy);
+      const module = target => modules.get(target);
+      if (!importedReadReasons(source, imports.get(file), module, changed).size) continue;
+      const targets = exactTargets(file, source, resolve);
+      sources.delete(file);
+      imports.set(file, targets);
+      for (const reason of importedReadReasons(source, targets, module, changed)) {
+        if (!selected.has(file)) selected.set(file, new Set());
+        selected.get(file).add(reason);
+      }
+    }
   } catch (error) {
     warning = cutShort(error, timeout);
   }
-  warning ??= addIndirectTests({ selected, present, changedPaths, imports, sources, readMany, resolve, now, deadline, timeout });
-  return { tests: sortedSelection(selected), warning };
+  const indirectWarning = addIndirectTests({ selected, present, changedPaths, imports, sources, readMany, resolve, now, deadline, timeout });
+  return { tests: sortedSelection(selected), warning: warning ?? indirectWarning };
 }
 
 /**
@@ -149,10 +190,9 @@ export function selectTargetedTests({ files, changed, read, importers = {}, alia
   const targets = new Map();
   const modules = new Map();
   const moduleNames = (file) => {
-    if (!modules.has(file)) modules.set(file, { file, ...sourceNames(read(file)) });
+    if (!modules.has(file)) modules.set(file, moduleReader(file, read(file)));
     return modules.get(file);
   };
-  const changesData = changed.some(file => !SCRIPT_FILE.test(file));
   const add = (test, reason) => {
     if (!tests.has(test)) tests.set(test, new Set());
     tests.get(test).add(reason);
@@ -170,10 +210,7 @@ export function selectTargetedTests({ files, changed, read, importers = {}, alia
     for (const file of targets.get(test)) {
       if (changedSet.has(file)) add(test, `imports ${file}`);
     }
-    if (changesData) {
-      const helpers = [...targets.get(test)].filter(file => SCRIPT_FILE.test(file)).map(moduleNames);
-      for (const reason of helperReadReasons(sourceNames(source), helpers, changedSet)) add(test, reason);
-    }
+    for (const reason of importedReadReasons(source, targets.get(test), moduleNames, changed)) add(test, reason);
     for (const file of pathReaderFiles(source, test, paths, changedSet, [], imports)) add(test, `reads path ${file}`);
     const dependencies = fileReadDependencies(test, source);
     for (const reason of directoryReadReasons(dependencies, changed)) add(test, reason);

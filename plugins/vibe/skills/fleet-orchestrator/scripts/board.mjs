@@ -233,7 +233,7 @@ function isMergedPull(pull, repo, pr) {
 }
 
 /** The writer's own pull in the shape `mergedPulls` keeps, or null unless GitHub verified that it merged. Throws when it cannot be read. */
-function readMergedPull(row, repo, timeout) {
+export function readMergedPull(row, repo, timeout) {
   if (!repositoryKey(repo) || !/^[1-9]\d*$/.test(String(row.pr))) return null;
   const pull = readPull({ ...row, repo }, false, timeout);
   if (!isMergedPull(pull, repo, row.pr)) return null;

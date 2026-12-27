@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { actorNetworkEnvironment, ownTree, prepareLaneCheckout, prepareValidationCheckout, stageLaneGit, stageLaneGitTrust, validationHostActor } from "./cloud-validation-host.mjs";
-import { BATCH_MARKER, batchEdition, batchInstalls, batchTestInvocation, batchTestResult, criterionRevert, encodePrePrPlan, partitionPrePrPlan, prePrRequest, readPrePrReceipt, runPrePrBatch, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
+import { BATCH_MARKER, batchEdition, batchInstalls, batchTestInvocation, batchTestResult, codexBatchLimit, criterionRevert, encodePrePrPlan, partitionPrePrPlan, prePrRequest, readPrePrReceipt, runPrePrBatch, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
 import { materializePrivateStreams, retainPrivateStream } from "./cloud-private-streams.mjs";
 import { cloudToolModules } from "./cloud-tool-modules.mjs";
 
@@ -18,6 +18,16 @@ const file = "plugins/example/check.test.mjs";
 const inputs = { tree, baseExists: true, tracked: new Set([file]) };
 const request = { commit, batch: { tree, base, tests: [file] } };
 const workflow = new URL("../../../../../.github/workflows/ci.yml", import.meta.url);
+
+test("AC-147 quoted paths reach the test runner as one literal argument", () => {
+  const file = `plugins/example/a "quote" and '$HOME'.test.mjs`;
+  const tracked = new Set([file]);
+  const request = { commit, batch: { tree, base, tests: [file] } };
+  const { plan } = prePrRequest(request, { tree, tracked, baseExists: true });
+  assert.deepEqual(plan.tests, [file]);
+  const invoked = batchTestInvocation({ key: "node", directory: "." }, file, () => "", argv => argv);
+  assert.equal(invoked.at(-1), "./" + file);
+});
 
 test("only the committed tree and tracked test file identities enter a cloud plan", () => {
   assert.deepEqual(prePrRequest(request, inputs).plan?.tests, [file]);
@@ -430,6 +440,20 @@ test("a failed fixture release fetch is reported as unrun with its Git error", (
   const result = batchTestResult("vitest", { exitCode: 1, stderrTail: `Error: test-release-fetch-failed:${commit}:fatal: could not read from remote repository` });
   assert.equal(result.outcome, "unrun");
   assert.match(result.firstError, /fatal: could not read from remote repository/);
+});
+
+test("ISS-16226 AC-147 keeps Codex turns small and preserves the baseline with its reverts", () => {
+  const tests = Array.from({ length: 7 }, (_, i) => `plugins/example/check-${i}.test.mjs`);
+  const reverts = [{ file: "plugins/example/implementation.mjs", test: tests[0], case: "the regression" }];
+  const plan = { commit, tree, base, tests, reverts, edition: "verify", sourceReaders: [tests[0]] };
+  const parts = partitionPrePrPlan(plan, "codex");
+  assert.equal(parts[0].edition, "verify");
+  assert.deepEqual(parts[0].tests, []);
+  assert.deepEqual(parts.flatMap(part => part.tests), tests);
+  assert.deepEqual(parts.flatMap(part => part.sourceReaders), [tests[0]]);
+  assert.ok(parts.every(part => (part.tests.length + part.reverts.length) * 90 <= 360));
+  assert.deepEqual(parts.find(part => part.tests.includes(tests[0])).reverts, reverts);
+  assert.match(codexBatchLimit({ ...parts[1], reverts: Array(5).fill(reverts[0]) }), /exceed the Codex turn budget/);
 });
 
 test("collecting shards also reads finished parts after an unfinished part", async () => {
