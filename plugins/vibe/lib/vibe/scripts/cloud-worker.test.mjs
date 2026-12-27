@@ -1767,6 +1767,9 @@ test("AC-147 an explicit rerun dispatches after a saved command decline", async 
 
 test("AC-147 the batch validate command passes an explicit rerun to Codex", t => {
   const { home, root, request } = proofBatchFixture(t);
+  // Pin the runner under test so this fixture exercises the readable CLI brief.
+  const tooling = fileURLToPath(new URL(".", import.meta.url));
+  request.runtimeTool = { commit: git(tooling, ["rev-parse", "HEAD"], home), ref: "refs/heads/main" };
   git(request.worktree, ["push", "--quiet", "origin", request.branch], home);
   const requestFile = path.join(root, "rerun-request.json");
   writeFileSync(requestFile, JSON.stringify(request));
@@ -1778,10 +1781,17 @@ test("AC-147 the batch validate command passes an explicit rerun to Codex", t =>
     { type: "item.completed", item: { type: "agent_message", text: payloadDeclineReply } },
     { type: "turn.completed" },
   ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  // Match the per-argument limit on the 4 KiB-page Linux CI runner.
   writeFileSync(path.join(bin, "codex"), `#!/bin/sh
 case "$2" in
   --help) printf '%s\\n' '  --cloud'; exit ;;
 esac
+for arg do
+  if [ "\${#arg}" -ge 131072 ]; then
+    printf '%s\\n' "fixture argument too large for Linux: \${#arg} bytes" >&2
+    exit 7
+  fi
+done
 bin=$(dirname "$0")
 printf 'launch\\n' >> "$bin/calls"
 cat "$bin/events"
@@ -1792,7 +1802,7 @@ cat "$bin/events"
       encoding: "utf8", timeout: 15_000,
     });
     assert.equal(result.status, 1, result.stderr);
-    assert.equal(JSON.parse(result.stdout).shards[0].advisory, payloadDeclineReply);
+    assert.equal(JSON.parse(result.stdout).shards[0].advisory, payloadDeclineReply, result.stdout);
   };
   invoke();
   invoke();

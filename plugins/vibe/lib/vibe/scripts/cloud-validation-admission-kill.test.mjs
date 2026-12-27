@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { makeHome } from "../../../../vibe/skills/vibe/scripts/test-fixtures.mjs";
 import { recoverValidationReservation, withCloudValidationAdmission } from "./cloud-validation-admission.mjs";
@@ -59,16 +60,22 @@ async function killedLauncher(t, signal, acknowledged) {
  * Request `key` asking for admission 15 minutes after the launch, past LAUNCH_WINDOW_MS, with `remote` as the provider.
  * The killed launcher's receipt remains owned by its exact request.
  */
-const admitLater = (f, key, receipt, remote, action) => withCloudValidationAdmission({ home: f.home, key, receipt, metadata: {}, timeoutMs: 300, sleepMs: 20,
-  now: () => Date.now() + 15 * 60 * 1000, recover: (entry) => recoverValidationReservation(entry, { ledger: { runs: [] }, remote }) }, action);
+const admitLater = (f, key, receipt, remote, action, { timeoutMs = 10_000, recoveryDelayMs = 0 } = {}) => withCloudValidationAdmission({
+  home: f.home, key, receipt, metadata: {}, timeoutMs, sleepMs: 20,
+  now: () => Date.now() + 15 * 60 * 1000, recover: async (entry) => {
+    if (recoveryDelayMs) await delay(recoveryDelayMs);
+    return recoverValidationReservation(entry, { ledger: { runs: [] }, remote });
+  } }, action);
 const BUSY = { code: "CLOUD_VALIDATION_QUEUE_TIMEOUT" };
 
 test("ISS-14476 DT-156R a killed launcher whose launch no provider run acknowledged holds while the provider cannot be read and is reclaimed past its window once reads prove nothing", { timeout: 60_000 }, async (t) => {
   const f = await killedLauncher(t, "SIGTERM", false);
   assert.deepEqual([f.held.launch.runId, existsSync(f.receipt)], [undefined, false]);
-  await assert.rejects(admitLater(f, "A", f.receipt, unreadableProvider, () => assert.fail("A launched again while the provider could not be read")), BUSY);
+  await assert.rejects(admitLater(f, "A", f.receipt, unreadableProvider,
+    () => assert.fail("A launched again while the provider could not be read"), { timeoutMs: 300 }), BUSY);
   assert.deepEqual([queueState(f.home).active.token, queueState(f.home).abandoned], [f.held.token, []]);
-  assert.equal(await admitLater(f, "A", f.receipt, markerlessProvider, async () => "A admitted"), "A admitted");
+  // Let inventory recovery outlast the BUSY test's budget before the next pass claims the freed slot.
+  assert.equal(await admitLater(f, "A", f.receipt, markerlessProvider, async () => "A admitted", { recoveryDelayMs: 450 }), "A admitted");
   assert.deepEqual(queueState(f.home).abandoned, [{ key: "A", reason: "launcher exited during launch; no provider run was proven" }]);
 });
 
