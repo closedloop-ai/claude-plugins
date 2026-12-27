@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.259
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.258. The count excludes the generated edition.
+
+#### Fixed
+
+- Make the Claude stand-in and its detached runner exit when the owning test process stops.
+- Check whether timed-out lane descendants are still running, and release an E2E lock held by a dead wrapper once its recorded command group has exited.
+- Use a matching published runner for readable Codex cloud requests. If no matching runner is available, explain the options before dispatch and use Claude cloud when the request leaves the provider open.
+
 ### vibe v1.1.258
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.257. The count excludes the generated edition.

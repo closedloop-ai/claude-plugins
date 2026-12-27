@@ -59,7 +59,7 @@ import { bindHelperCost, recordHelperCall, withHelperCost } from "./cloud-helper
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
 import { mutationToolDirectory, HOST_SETUP_WARNING, HOST_TIMEOUT, pnpmLauncherCause, redactSecrets, routeArgv } from "./cloud-validation-host.mjs";
 import { firstFailure, firstFailureLines, withLastOutput } from "./first-failure.mjs";
-import { codexCheckoutScratchCommand, codexHostBrief, hostReporter, outcomeInstruction, portableHostInstruction, portableToolSources, verifyPortableHost, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
+import { CODEX_TOOLING_UNPUBLISHED, codexCheckoutScratchCommand, codexHostBrief, codexToolingUnavailable, hostReporter, outcomeInstruction, portableHostInstruction, portableToolSources, verifyPortableHost, LANE_DISCIPLINE } from "./cloud-outcome-instruction.mjs";
 export { LANE_DISCIPLINE };
 import { readGitInventory } from "./git-inventory.mjs";
 import { spawnSync } from "node:child_process";
@@ -105,7 +105,7 @@ import { CLOUD_LANE_ROUTED, workflowLaneLimit } from "./cloud-workflow-runner.mj
 import { databaseIntegrationWarning } from "./cloud-database-integration.mjs";
 import { cloudMutationLane, MUTATION_CLOUD_SCRIPT, MUTATION_STREAM } from "./cloud-mutation-proof.mjs";
 import { connectionLabel, failScript, providerDataOr, sessionBinding } from "./provider.mjs";
-import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
+import { isEntryPoint, Layout, pluginInstall } from "../../../shared/plugin-roots.mjs";
 import { isTransientNetworkError } from "../../../shared/transient-network.mjs";
 import { checkCloudcheckRequest, prepareCloudcheckProof } from "./cloudcheck-proof.mjs";
 import { cleanImportedResultBranch, cleanUnimportedResultBranch, cloudPrProblem, completeFromCommit, importFromGit, importResult, readyForPr, refreshImportWitness, retireUncreatedDispatch, unconfirmed } from "./cloud-import.mjs";
@@ -129,6 +129,7 @@ export const MAX_WALL_MS = 100 * 60 * 1000;
 const DEFAULT_WALL_MS = MAX_WALL_MS;
 const CODEX_STARTUP_PAUSES_MS = [10_000, 20_000];
 const CODEX_SKIP_WINDOW_MS = 30_000;
+const NO_VALIDATION_RECEIPT = "This shard has no saved dispatch receipt.";
 const CODEX_MODEL_UNAVAILABLE = "CLOUD_CODEX_MODEL_UNAVAILABLE";
 const CODEX_COMMAND_DECLINED = "CLOUD_CODEX_COMMAND_DECLINED";
 const CODEX_COMMAND_NOT_RUN = "CLOUD_CODEX_COMMAND_NOT_RUN";
@@ -1304,7 +1305,7 @@ async function main(argv) {
       }
     }
     if (raw.batch !== undefined) return validatePrePrBatch(raw, { program, collect, rerun: values.rerun === true });
-    const request = validationProvider(raw);
+    const request = validationProvider(raw, { stderr: line => process.stderr.write(line + "\n") });
     if (request.provider === "claude") requireOrganizationPin(request);
     return validateCommit(request, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity,
       requestFile: values.request, program, retainStreams: true });
@@ -1405,12 +1406,18 @@ export async function validatePrePrBatch(raw, { program, collect = false, rerun 
         try {
           codexReport = await submit(request);
           const timedOut = codexReport.batch?.steps.some(({ outcome }) => outcome === "timeout");
-          if (raw.provider !== undefined || !timedOut) return codexReport;
-          fallbackReason = "a batch step exceeded the Codex execution budget";
+          if (raw.provider !== undefined) return codexReport;
+          if (collect && codexReport.firstError === NO_VALIDATION_RECEIPT) {
+            fallbackReason = "no saved Codex dispatch receipt";
+          } else if (timedOut) {
+            fallbackReason = "a batch step exceeded the Codex execution budget";
+          } else {
+            return codexReport;
+          }
         } catch (error) {
           // A test failure is a result. Only a known provider limitation can choose another provider.
           if (!/CLOUD_PROOF_BASE_UNAVAILABLE|CLOUD_MARKED_STDOUT_UNAVAILABLE/.test(error.message) &&
-              ![CODEX_MODEL_UNAVAILABLE, CODEX_COMMAND_DECLINED, CODEX_COMMAND_NOT_RUN, CODEX_ENV_READ_ONLY, CODEX_ENV_STARTING].includes(error.code)) throw error;
+              ![CODEX_MODEL_UNAVAILABLE, CODEX_COMMAND_DECLINED, CODEX_COMMAND_NOT_RUN, CODEX_ENV_READ_ONLY, CODEX_ENV_STARTING, CODEX_TOOLING_UNPUBLISHED].includes(error.code)) throw error;
           if (error.code === CODEX_COMMAND_DECLINED) codexStatus = "declined";
           fallbackReason = codexStatus ? error.message : redactedLine(firstLine(error.message));
         }
@@ -1634,7 +1641,7 @@ export function validationWorkflowWarnings(request) {
 
 /** Check a validation-only request before either provider is contacted. */
 /** Keep provider selection in one place; the portable runner handles direct tests, including Docker. */
-function validationProvider(request, home) {
+function validationProvider(request, { home, toolInspector, stderr = () => {} } = {}) {
   if (request.provider !== undefined) return request;
   if (request.batch) return batchProvider(request, home).request;
   if (!request.laneSource &&
@@ -1642,13 +1649,16 @@ function validationProvider(request, home) {
       Array.isArray(request.lanes) && request.lanes.length > 0) {
     try {
       const codex = { ...request, provider: "codex", codexEnvironment: codexEnvironment(request, home) };
-      const { lanes } = validationLanes(withRepository(codex));
+      const subject = withRepository(codex);
+      const { lanes } = validationLanes(subject);
       const managed = requiredCloudEnvironment(lanes).some(({ env, capabilities }) =>
         env || capabilities.some(name => name !== "workspace" && name !== "dockerBootstrap"));
       if (!managed && codexHostLanes(codex, lanes) &&
           !lanes.some(lane => lane.capabilityProbe || lane.name === "setup:repo-bootstrap" || lane.ciRuntime)) {
         requireOutcomeCapacity(lanes, null, [], inlineOutcomeLimit(codex));
-        return codex;
+        if (localPortableHost(subject, lanes, { home, toolInspector }).commit) return codex;
+        const problem = codexToolingUnavailable();
+        stderr(`${problem.code}: ${problem.message}`);
       }
     } catch {
       // This is an optional provider probe. The selected path still validates the original request.
@@ -1703,6 +1713,37 @@ const usesPortableHost = (request, lanes, managedHost) => !request.laneSource &&
   (request.provider === "codex" && codexHostLanes(request, lanes) || lanes.some(lane => (request.provider === "codex" && lane.capabilityProbe) ||
     (ordinaryLane(lane) && (lane.docker === true || !syntaxOnlyLane(lane.command)))));
 
+/** Reuse published tooling only if its Codex runner and reporter match the loaded files. */
+function localPortableHost(request, lanes, { home, toolInspector = inspectPinnedTool } = {}) {
+  const inspect = (tool, read) => toolInspector(request.worktree, tool, read);
+  const host = verifyPortableHost(request, lanes, portableToolSources(request, lanes, { home }).host, inspect);
+  if (host.commit || request.provider !== "codex") return host;
+  const self = pluginInstall(import.meta.url);
+  const marketplace = self.layout === Layout.Codex ? path.join(self.home, ".tmp", "marketplaces", self.marketplace) : null;
+  const main = "refs/remotes/origin/main";
+  for (const cwd of new Set([request.worktree, self.root, marketplace].filter(Boolean))) {
+    const readGit = args => runCommand("git", args, { cwd, timeout: 3000 }).stdout.trim();
+    let repository;
+    try { repository = resolveRepository(undefined, readGit(["remote", "get-url", "origin"])); }
+    catch { continue; }
+    if (`https://github.com/${repository.toLowerCase()}.git` !== TOOL_REPO) continue;
+    const verify = (commit) => /^[a-f0-9]{40}$/.test(commit)
+      ? verifyPortableHost(request, lanes, { commit, ref: "refs/heads/main" }, (tool, read) => toolInspector(cwd, tool, read))
+      : null;
+    const published = verify(readGit(["rev-parse", "--verify", `${main}^{commit}`]));
+    if (published?.codexEntry) return published;
+    if (cwd !== marketplace || !self.version) continue;
+    // The latest version change can introduce this release or replace it. Check both sides.
+    const change = readGit(["log", "-1", "--format=%H", "-S", `"version": "${self.version}"`, main, "--", `${toolingRoot}/.codex-plugin/plugin.json`]);
+    if (!change) continue;
+    for (const commit of [change, readGit(["rev-parse", "--verify", `${change}^1`])]) {
+      const installed = verify(commit);
+      if (installed?.codexEntry) return installed;
+    }
+  }
+  return host;
+}
+
 /** The validation-only brief: exact checkout, install, lanes, no changes, one bound result line. */
 export function validationBrief(raw, managedHost = null, provedBranch = null, requestKey = sha256(JSON.stringify(raw)), laneSeconds, { portableHost, portableReporterCommit } = {}) {
   const request = withRepository(validateValidationRequest(raw));
@@ -1733,8 +1774,7 @@ export function validationBrief(raw, managedHost = null, provedBranch = null, re
       && !(request.provider === "codex" && lane.capabilityProbe))) {
     throw new Error("Submit portable tests separately from cloud E2E, frozen and capability lanes.");
   }
-  const host = portable && (portableHost ?? verifyPortableHost(subject, resolved.lanes,
-    portableToolSources(subject, resolved.lanes).host, (tool, inspect) => inspectPinnedTool(request.worktree, tool, inspect)));
+  const host = portable && (portableHost ?? localPortableHost(subject, resolved.lanes));
   if (host?.batch === false && resolved.lanes.filter(lane => !lane.prerequisite).length > 1) {
     throw Object.assign(new Error(`${HOST_BATCH_UNAVAILABLE}: runtimeTool ${host.commit} lacks HOST_BATCH_PROTOCOL = 1. Submit one requested lane per session.`),
       { code: HOST_BATCH_UNAVAILABLE });
@@ -2678,7 +2718,7 @@ export async function validateCommit(request, options = {}) {
   const command = "cloud-worker.mjs validate";
   const commit = request.commit;
   try {
-    request = validationProvider(request, options.home);
+    request = validationProvider(request, { ...options, stderr: options.stderr ?? (line => process.stderr.write(line + "\n")) });
     let candidate = request;
     if (options.rerun && request.provider !== "codex") {
       const validated = withRepository(request);
@@ -2759,10 +2799,10 @@ function codexRetryReason(receipt, subject, key) {
 }
 
 /** Bound startup attempts and their pauses by one deadline. Persist every observed turn under the same request. */
-async function launchCodexValidation(subject, digest, { launchCodex, save, sleep, now, launchNotice, previous }) {
+async function launchCodexValidation(subject, digest, { launchCodex, save, sleep, now, launchNotice, previous, portableHost }) {
   const deadline = now() + (subject.maxWallMs ?? DEFAULT_WALL_MS);
   const maxAttempts = CODEX_STARTUP_PAUSES_MS.length + 1;
-  const brief = validationBrief(subject, null, null, digest);
+  const brief = validationBrief(subject, null, null, digest, undefined, { portableHost });
   let receipt;
   let waitedMs = 0;
   const attempts = previous?.attempts ? [...previous.attempts] : previous ? [{
@@ -2849,17 +2889,17 @@ async function validateCodexCommit(request, options = {}) {
     if (receipt && (receipt.requestDigest !== digest || receipt.provider !== "codex" || receipt.tree !== tree))
       throw new Error("saved Codex cloud validation receipt differs from the exact request");
     if (receipt?.validationReport) return receipt.validationReport;
-    if (collect && !receipt) return { passed: false, firstError: "This shard has no saved dispatch receipt." };
-    if (!receipt && !saved && usesPortableHost(subject, lanes, null)) {
-      const { refusesCommas } = verifyPortableHost(subject, lanes, portableToolSources(subject, lanes).host,
-        (tool, inspect) => inspectPinnedTool(request.worktree, tool, inspect));
-      const settled = await settleRefusedLanes(request, cloudHostArgvAdvisories(lanes, { commas: !refusesCommas }), options, launchNotice);
+    if (collect && !receipt) return { passed: false, firstError: NO_VALIDATION_RECEIPT };
+    const portableHost = (!receipt || rerun) && usesPortableHost(subject, lanes, null)
+      ? localPortableHost(subject, lanes, options) : undefined;
+    if (!receipt && !saved && portableHost) {
+      const settled = await settleRefusedLanes(request, cloudHostArgvAdvisories(lanes, { commas: !portableHost.refusesCommas }), options, launchNotice);
       if (settled) return settled;
     }
     const previousDecline = receipt && codexDeclined(receipt, subject, digest);
     if (previousDecline && !rerun) throw Object.assign(new Error(previousDecline), { code: CODEX_COMMAND_DECLINED });
     if (!receipt || rerun) {
-      receipt = await launchCodexValidation(subject, digest, { launchCodex, save, sleep, now, launchNotice, previous: receipt });
+      receipt = await launchCodexValidation(subject, digest, { launchCodex, save, sleep, now, launchNotice, previous: receipt, portableHost });
     }
     const decline = codexDeclined(receipt, subject, digest);
     if (decline) throw Object.assign(new Error(decline), { code: CODEX_COMMAND_DECLINED });
@@ -2943,7 +2983,7 @@ async function validateCommitResult(request, options) {
   }
   const { key: digest, file, selected, receipt } = attempt;
   bindHelperCost(selected, receipt);
-  if (collect && !receipt) return { passed: false, firstError: "This shard has no saved dispatch receipt." };
+  if (collect && !receipt) return { passed: false, firstError: NO_VALIDATION_RECEIPT };
   // The CLI returns local attachments. Preserve inline transport for callers
   // that only request lane outcomes, except where an artifact is already needed.
   const playwright = lanes.some(lane => isManagedWebLane(lane) || (lane.cloudE2E && !lane.containerPnpm));

@@ -61,6 +61,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { imageProblem, invalidateImages, recordImages } from "./image-head.mjs";
 import { readSessionRecord, sessionLiveTicket } from "./session-record.mjs";
 import { readProcessIdentity } from "../../../shared/process-identity.mjs";
+import { groupRunning } from "./process-group.mjs";
 import { testedSource, sameSource, withStableSource } from "./tested-head.mjs";
 
 import { buildsComposeImages, certifiesComposeImages, explicitComposeProject, isContainerizedBuild, isContainerizedStack, measureDockerDisk, requireDockerDisk } from './docker-disk-admission.mjs';
@@ -129,8 +130,7 @@ function pendingChildGroupAlive(lockDir, holder) {
     const file = existsSync(command) ? command : path.join(directory, `e2e-cleanup-${holder.token}.json`);
     const record = JSON.parse(readFileSync(file, 'utf8'));
     if (record.owner?.token !== holder.token || !Number.isSafeInteger(record.child?.pgid) || record.child.pgid <= 1) return false;
-    process.kill(-record.child.pgid, 0);
-    return true;
+    return groupRunning(record.child.pgid);
   } catch (error) {
     return error?.code === 'EPERM';
   }

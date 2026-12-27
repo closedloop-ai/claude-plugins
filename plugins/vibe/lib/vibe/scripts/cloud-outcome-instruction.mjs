@@ -28,6 +28,13 @@ const hostModules = (request, lanes, read = installedSource) => cloudToolModules
     ? [HOST_MODULE, "cloud-resident-probe.mjs"] : [HOST_MODULE], read);
 
 export const REPORTER_MODULE = "cloud-outcome-writer.mjs";
+export const CODEX_TOOLING_UNPUBLISHED = "CLOUD_CODEX_TOOLING_UNPUBLISHED";
+
+/** Explain why the portable request cannot start and how to use a supported route. */
+export function codexToolingUnavailable() {
+  return Object.assign(new Error("Codex cloud validation needs a published revision with matching Vibe runner files. Use an installed release, publish the tooling revision, or use Claude cloud."),
+    { code: CODEX_TOOLING_UNPUBLISHED });
+}
 const CODEX_HOST_MODULE = "cloud-codex-host.mjs";
 
 /** Resolve reporter files only for validation. Some callers load this module without installing the reporter. */
@@ -233,22 +240,20 @@ function literalFile(target, contents) {
 
 /** Dispatch the pinned host with data-only arguments in one fenced command. */
 export function codexHostBrief(request, lanes, install, { key, laneSeconds, host }) {
-  const stage = Boolean(host?.commit && !host.codexEntry);
-  const { plan, target, prepare } = portableHostPlan(request, lanes, install, undefined, { key, laneSeconds, host, stage, staging: ".", readableBatch: true });
+  if (!host?.commit) throw codexToolingUnavailable();
+  const legacy = !host.codexEntry;
+  const { plan, target, prepare } = portableHostPlan(request, lanes, install, undefined, { key, laneSeconds, host, stage: legacy, staging: ".", readableBatch: true });
   const runner = target ? { entry: target, planFile: host.planFile } : undefined;
   const spec = outcomeSpec(request, lanes, key, false);
   const input = JSON.stringify({ repository: request.repository, branch: request.branch, plan, spec, runner }, null, 2) + "\n";
   const inputHash = createHash("sha256").update(input).digest("hex");
   const root = toolingRoot + "/lib/vibe/scripts";
-  const files = [...new Set([...cloudToolModules([CODEX_HOST_MODULE], installedSource).keys(), ...(runner ? [] : hostModules(request, lanes).keys()), ...reporterFiles()])];
   // An older pin can still supply the lane runner. Its compatibility launcher and reporter are visible source.
-  const legacy = host?.commit && !host.codexEntry;
-  const bundled = host?.commit ? null : packedTools(files, "vibe-codex-host", '"$tool"');
   const bridge = legacy ? "$tool/bridge" : `$tool/${root}`;
-  const module = bundled ? bundled.dir + "/" + CODEX_HOST_MODULE : `"${bridge}/${CODEX_HOST_MODULE}"`;
-  const provenance = host?.commit
-    ? `The runner from ${TOOL_REPO} at commit ${host.commit} is ${legacy ? `"$tool/${target}", called by the readable launcher ${module}` : `${module}, which you can read after the archive step`}.`
-    : `The shipped runner entry point is ${module}.`;
+  const module = `"${bridge}/${CODEX_HOST_MODULE}"`;
+  const files = legacy ? new Set([...cloudToolModules([CODEX_HOST_MODULE], installedSource).keys(), ...reporterFiles()]) : [];
+  const entry = legacy ? `"$tool/${target}", called by the readable launcher ${module}` : `${module}, which you can read after the archive step`;
+  const provenance = `The runner from ${TOOL_REPO} at commit ${host.commit} is ${entry}.`;
   const operation = `It validates ${request.repository} ${"refs/heads/" + request.branch} at commit ${request.commit} in a private scratch checkout, ${install || request.batch ? "installs the required dependencies and " : ""}runs the listed ${request.batch ? "tests" : "commands"}, and pushes nothing.`;
   const checkout = request.repository.split("/").at(-1);
   return [
@@ -266,10 +271,10 @@ export function codexHostBrief(request, lanes, install, { key, laneSeconds, host
     'done',
     'if [ -z "$tool" ]; then echo "CLOUD_HOST_SETUP_UNAVAILABLE: no writable Codex tooling directory" >&2; exit 78; fi',
     'umask 077',
-    ...(bundled ? [bundled.install] : legacy ? [
+    ...(legacy ? [
       'git -C "$tool" init -q', `(cd "$tool" && ${prepare[0]})`,
       'mkdir "$tool/bridge"',
-      ...files.flatMap(name => literalFile(`"${bridge}/${name}"`, installedSource(name))),
+      ...[...files].flatMap(name => literalFile(`"${bridge}/${name}"`, installedSource(name))),
     ] : [
       'git -C "$tool" init -q',
       `git -C "$tool" fetch -q --no-tags '${TOOL_REPO}' '${host.ref}'`,

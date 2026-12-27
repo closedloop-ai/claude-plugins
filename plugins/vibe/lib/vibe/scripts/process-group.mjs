@@ -1,16 +1,25 @@
 import { spawnSync } from "node:child_process";
 
-/** Zombies can keep a process group addressable after its last runnable process has stopped; macOS then answers EPERM. */
-export function groupRunning(pid) {
+/** Test whether a group still runs, keeping it live when the probe is denied and its members are hidden. */
+export function groupRunning(pid, { run = spawnSync, signal = process.kill } = {}) {
   if (!(pid > 1)) return false;
-  try { process.kill(-pid, 0); }
-  catch (error) { if (error.code === "ESRCH") return false; if (error.code !== "EPERM") throw error; }
-  const ps = spawnSync("ps", ["-Ao", "pgid=,stat="], { encoding: "utf8", timeout: 500 });
+  let denied = false;
+  try { signal(-pid, 0); }
+  catch (error) {
+    if (error.code === "ESRCH") return false;
+    if (error.code !== "EPERM") throw error;
+    denied = true;
+  }
+  const ps = run("ps", ["-Ao", "pgid=,stat="], { encoding: "utf8", timeout: 500 });
   if (ps.status !== 0) return true;
-  return ps.stdout.split("\n").some((line) => {
+  let visible = false;
+  for (const line of ps.stdout.split("\n")) {
     const [group, state] = line.trim().split(/\s+/, 2);
-    return Number(group) === pid && state && !state.startsWith("Z");
-  });
+    if (Number(group) !== pid || !state) continue;
+    if (!state.startsWith("Z")) return true;
+    visible = true;
+  }
+  return denied && !visible;
 }
 
 /** Every running process by id, with its parent and the birth time that tells it from a later one, or null when unreadable. */

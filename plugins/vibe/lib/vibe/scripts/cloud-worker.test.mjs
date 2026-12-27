@@ -211,6 +211,24 @@ test("ISS-16226 AC-147 batch collection recovers the saved fallback after a Code
   assert.match(report.shards[0].fallbackReason, /exceeded the Codex execution budget/);
 });
 
+test("collection finds an automatic Claude fallback when Codex never dispatched", async t => {
+  const { root, request: { provider: _provider, ...request }, markedStdout } = proofBatchFixture(t);
+  const stdout = path.join(root, "fallback-stdout");
+  writeFileSync(stdout, markedStdout);
+  const reads = [];
+  const report = await validatePrePrBatch(request, {
+    collect: true, checkClaude() {},
+    execute(member, options) {
+      reads.push([member.provider, options.collect]);
+      return member.provider === "codex" ? { passed: false, firstError: "This shard has no saved dispatch receipt." }
+        : { passed: true, lanes: [{ name: BATCH_LANE, streamAttachments: { stdout: { file: stdout } } }] };
+    },
+  });
+  assert.deepEqual(reads, [["codex", true], ["claude", true]]);
+  assert.equal(report.passed, true);
+  assert.equal(report.shards[0].provider, "claude");
+});
+
 test("ISS-16226 stop and follow-up find a pre-PR batch from its original request", async (t) => {
   const { home, request: { codexEnvironment: _codex, ...rest } } = proofBatchFixture(t);
   const request = { ...rest, provider: "claude", claudeEnvironment: "env_fixture" };
@@ -1351,6 +1369,22 @@ test('validate refuses an unconfigured provider, a short commit and a lane with 
   assert.doesNotThrow(() => validationBrief(validationRequest()));
 });
 
+/** Give the synthetic remote main the shipped runner files without changing the subject tree. */
+function publishFixtureTooling(worktree, commit) {
+  const entries = ["cloud-validation-host.mjs", "cloud-codex-host.mjs", "cloud-outcome-writer.mjs", "cloud-resident-probe.mjs"];
+  const sources = cloudToolModules(entries, name => readFileSync(new URL(name, import.meta.url), "utf8"));
+  const directory = path.join(worktree, toolingRoot, "lib", "vibe", "scripts");
+  mkdirSync(directory, { recursive: true });
+  for (const [name, bytes] of sources) writeFileSync(path.join(directory, name), bytes);
+  const home = homeOf(worktree);
+  git(worktree, ["add", toolingRoot], home);
+  git(worktree, ["commit", "-qm", "published tooling"], home);
+  const toolCommit = git(worktree, ["rev-parse", "HEAD"], home);
+  git(worktree, ["update-ref", "refs/remotes/origin/main", toolCommit], home);
+  git(worktree, ["reset", "--hard", commit], home);
+  return toolCommit;
+}
+
 function codexValidation(t, lanes = [{ name: 'syntax', command: 'node --check fixture.mjs' }]) {
   const worktree = checkout(t);
   git(worktree, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
@@ -1359,6 +1393,7 @@ function codexValidation(t, lanes = [{ name: 'syntax', command: 'node --check fi
   const tree = git(worktree, ['rev-parse', 'HEAD^{tree}'], homeOf(worktree));
   const codexEnvironment = '01234567-89ab-cdef-0123-456789abcdef~asenvcfg_fixture';
   const request = { ...validationRequest(worktree), provider: 'codex', model: 'fixture', codexEnvironment, commit, lanes };
+  const toolCommit = publishFixtureTooling(worktree, commit);
   const stream = { bytes: 0, sha256: sha256('') };
   const record = (identity = {}) => encodeOutcomes({
     key: sha256(JSON.stringify({ ...request, tree })), commit, repository: request.repository, host: 'fixture',
@@ -1369,7 +1404,7 @@ function codexValidation(t, lanes = [{ name: 'syntax', command: 'node --check fi
   });
   const receipt = finalMessage => ({ provider: 'codex', status: 'completed', completionConfirmed: true,
     sessionId: 'codex-turn', wallMs: 1500, finalMessage });
-  return { request, commit, tree, codexEnvironment, record, receipt, streams: { stdout: stream, stderr: stream } };
+  return { request, commit, tree, toolCommit, codexEnvironment, record, receipt, streams: { stdout: stream, stderr: stream } };
 }
 
 test("Codex stages the checkout, portable host and lane streams in Git state when the temp directory is unusable", t => {
@@ -2006,13 +2041,47 @@ test("AC10 a pinned direct request defaults to Codex and explicit Claude wins", 
   assert.equal(validateValidationRequest({ ...direct, model, resultArtifact: { path: "results.json", branch: "results" } }).provider, "claude");
 });
 
+test("Codex names unpublished tooling before building an encoded request", t => {
+  const { request } = codexValidation(t);
+  assert.throws(() => validationBrief(request, null, null, undefined, undefined, { portableHost: { commit: null } }), {
+    code: "CLOUD_CODEX_TOOLING_UNPUBLISHED",
+    message: /Codex cloud.*published revision.*installed release.*Claude cloud/,
+  });
+});
+
+test("unpublished tooling routes automatic validation to Claude and keeps an explicit Codex selection", async t => {
+  const { request } = codexValidation(t);
+  const { provider, ...implicit } = request;
+  const { codexEnvironment, ...claude } = implicit;
+  const stub = fakeRemote(machineTestReport({ ...implicit, provider: "claude" }, [0]));
+  const lines = [];
+  const options = {
+    home: homeOf(request.worktree), sleep: async () => {}, executor: NO_EXECUTOR,
+    toolInspector() { throw new Error("no matching published runner files"); },
+    stderr: line => lines.push(line),
+    launchCodex: () => assert.fail("unpublished tooling must not start a Codex turn"),
+    remote(action, input) {
+      assert.ok(lines.some(line => /CLOUD_CODEX_TOOLING_UNPUBLISHED.*installed release/.test(line)), "fallback is named before launch");
+      return stub.remote(action, input);
+    },
+  };
+  await assert.rejects(validateCommit(request, options), { code: "CLOUD_CODEX_TOOLING_UNPUBLISHED" });
+  assert.equal(stub.calls.length, 0);
+  const report = await validateCommit({ ...claude, codexEnvironment }, options);
+  assert.equal(report.passed, true);
+  assert.ok(stub.calls.some(({ action }) => action === "run"));
+});
+
 test("AC10 a direct validation brief contains one runnable command and names the checkout", t => {
-  const { request, tree } = codexValidation(t, [{ name: "unit", command: "node --test suite.test.mjs" }]);
+  const { request, tree, toolCommit } = codexValidation(t, [{ name: "unit", command: "node --test suite.test.mjs" }]);
   const brief = validationBrief(request);
   const blocks = [...brief.matchAll(/```bash\n([\s\S]+?)\n```/g)];
   assert.equal(blocks.length, 1);
   assert.ok(brief.includes(request.repository));
   assert.ok(brief.includes(`${request.repository} refs/heads/${request.branch}`));
+  assert.ok(brief.includes(`archive ${toolCommit}`), "the identical published runner serves a different subject commit");
+  assert.doesNotMatch(brief, /brotliDecompressSync/);
+  assert.ok(Buffer.byteLength(brief) < 4200);
   const input = readableBriefRequest(brief);
   assert.equal(input.plan.tree, tree);
   assert.deepEqual(input.plan.lanes.map(({ command }) => command), [request.lanes[0].command]);
