@@ -10,6 +10,27 @@ export const OUTCOMES_MARKER = MARKER.trim();
 const LIMIT = 400;
 export const OUTCOME_LOG_LIMIT = LIMIT;
 export const inlineOutcomeLimit = (request) => request.provider === "codex" ? 1200 : LIMIT;
+const MARKED_STDOUT = "VIBE_OUTCOMES_MARKED_STDOUT ";
+const MARKED_STDOUT_MAX = 8 * 1024;
+export const MARKED_STDOUT_UNAVAILABLE = "CLOUD_MARKED_STDOUT_UNAVAILABLE";
+
+/** A bounded, redacted section of stdout covered by the existing Codex report checksum. */
+export function inlineMarkedStdout(text) {
+  const data = deflateRawSync(text).toString("base64url");
+  if (data.length > MARKED_STDOUT_MAX)
+    throw new Error(`${MARKED_STDOUT_UNAVAILABLE}: marked stdout exceeds the inline report budget`);
+  return MARKED_STDOUT + data;
+}
+
+function readMarkedStdout(log) {
+  const lines = log.split("\n").filter(line => line.startsWith(MARKED_STDOUT));
+  if (!lines.length) return undefined;
+  const data = lines[0].slice(MARKED_STDOUT.length);
+  if (lines.length !== 1 || data.length > MARKED_STDOUT_MAX || !/^[\w-]+$/.test(data))
+    fail("invalid inline marked stdout");
+  return inflateRawSync(Buffer.from(data, "base64url"), { maxOutputLength: 256 * 1024 }).toString("utf8");
+}
+
 const HEX = /^[a-f0-9]{64}$/;
 const DIRECTORY = /^(\/tmp|\.git)\/vibe-lane-results-([a-zA-Z0-9]{6})$/;
 const REQUIRED_CHECKS = [
@@ -957,5 +978,6 @@ export function readOutcomeReport(log, request, context, artifactReader) {
     }
   }
   return { ...decodeOutcomes(encoded, context), diagnostics: readDiagnosticLine(log, encoded),
-    testFailures: readInlineTestFailures(log, encoded), failureWindows: readInlineFailureWindows(log, encoded) };
+    testFailures: readInlineTestFailures(log, encoded), failureWindows: readInlineFailureWindows(log, encoded),
+    ...(request.provider === "codex" && request.streamMarkers?.length ? { markedStdout: readMarkedStdout(log) } : {}) };
 }

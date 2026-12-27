@@ -253,6 +253,23 @@ test("ISS-16226 AC-116: a test that declares a file or a scan is selected when a
   assert.deepEqual(select(["docs/a.mjs", "tools/ab/x.ts"]), []);
 });
 
+test("ISS-16226 AC-149 selects a test that scans a directory only through an imported helper", () => {
+  const sources = {
+    "tests/support/scanner.mjs": "export const list = () => readdirSync(new URL('../../docs/', import.meta.url));",
+    "tests/folder.test.mjs": "import { list } from './support/scanner.mjs'; list();",
+    "tests/unrelated.test.mjs": "// import { list } from './support/scanner.mjs';",
+  };
+  const read = file => sources[file] ?? "";
+  for (const changed of [["docs/readme.md"], ["docs/sample.mjs"], ["other/readme.md"]]) {
+    const input = { files: Object.keys(sources), changed };
+    const beforePr = selectTargetedTests({ ...input, read });
+    assert.deepEqual(directPrTests({ ...input, readMany: batch => batch.map(file => [file, read(file)]) }).tests, beforePr);
+    assert.deepEqual(beforePr, changed[0].startsWith("docs/")
+      ? [{ test: "tests/folder.test.mjs", reasons: ["scans directory docs through tests/support/scanner.mjs"] }]
+      : []);
+  }
+});
+
 test("a test whose source scans a folder is selected without a declaration, before a pull request and at one", () => {
   const sources = {
     "tests/test_all.py": "for path in ROOT.rglob('*'):\n    path.read_text()\n",

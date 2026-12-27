@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.258
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.257. The count excludes the generated edition.
+
+#### Fixed
+
+- Run combined pre-PR batches in Codex cloud with verified per-file results and revert evidence. Keep explicit provider choices and report when a batch needs the Claude artifact route (ISS-16226 AC147).
+- Keep checking writers with newer work or unreadable state, and quiet idle writers after their own pull requests merge (ISS-16226 AC148).
+- Use the same imported-helper scan evidence for pre-PR selection and pull request test lists (ISS-16226 AC149).
+
 ### vibe v1.1.257
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.256. The count excludes the generated edition.

@@ -8,13 +8,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test, { after } from 'node:test';
-import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, programSelection, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, retryValidationLaunch, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
+import { abandonValidation, directLaneRouting, stopValidation, CloudCallError, cloudRules, codexStatus, dispatchResultBranch, evidencePath, followupClaude, followupValidation, generateBrief, gitDir, hydrateCloudRequest, importAndSweep, importWitnessPath, parseValidationResult, pollTask, programSelection, readValidationArtifact, receiptPath, recordCloudEvidence, remoteTrigger, requestDigest, retryValidationLaunch, runCloudDispatch, routinesCommand, saveReceipt, sha256, startClaude, startCodex, validateCommit, validatePrePrBatch, validateRequest, validateValidationRequest, validationBrief, validationLanes } from './cloud-worker.mjs';
 import { chromeRemoval, ledgerPath, markRun, NO_EXECUTOR, readLedger, recordEnvironmentPin, routineLockDir, sweepRemovals } from './cloud-routines.mjs';
 import { release, tryAcquire } from './e2e-lock.mjs';
 import { helperState } from './cloud-helper-launch.mjs';
 import { answered, listedRun, runsText } from './cloud-validation-queue-test-fixture.mjs';
 import { machineTestReport, readHostPlan, seedArchivedValidation } from './cloud-outcome-test-fixture.mjs';
-import { decodeOutcomes, diagnosticLine, encodeOutcomes, inlineOutcomeChecksum, inlineTestFailureLine, outcomeLine, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
+import { decodeOutcomes, diagnosticLine, encodeOutcomes, inlineMarkedStdout, inlineOutcomeChecksum, inlineTestFailureLine, outcomeLine, MISSING_RESULT_BRANCH } from './cloud-outcome-artifact.mjs';
 import { validationReceiptName } from './cloud-receipts.mjs';
 import { cloudHostSetupFailure } from './cloud-validation-log.mjs';
 import { databaseIntegrationArgv } from './cloud-database-integration.mjs';
@@ -117,22 +117,20 @@ test("a direct mutation carries its proof base on the host lane", () => {
   assert.equal(lane.proofBase, base);
 });
 
-test("the batch collect command credits the named revert from a verified artifact", (t) => {
+test("the Codex batch collect command credits the named revert from its saved inline report", (t) => {
   const { home, root, request, testFile, revert } = proofBatchFixture(t);
   const { worktree, commit, batch } = request;
   const { tree, base } = batch;
   const requestFile = path.join(root, "batch-request.json");
-  const stdout = path.join(root, "batch-output.txt");
   writeFileSync(requestFile, JSON.stringify(request));
-  writeFileSync(stdout, [BATCH_MARKER.start, JSON.stringify({ commit, tree, base, steps: [
+  const markedStdout = [BATCH_MARKER.start, JSON.stringify({ commit, tree, base, steps: [
     { kind: "test", file: testFile, outcome: "pass" },
     { kind: "revert", ...revert, outcome: "expected-failure", attributed: true },
     { kind: "restoration", outcome: "pass" },
-  ] }), BATCH_MARKER.end].join("\n"));
-  const subject = { ...request, streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER], tree };
+  ] }), BATCH_MARKER.end].join("\n");
+  const subject = { ...request, maxWallMs: 12 * 60_000, streamMarkers: [BATCH_MARKER], tree };
   const digest = sha256(JSON.stringify(subject));
-  const report = { passed: true, artifact: { commit: "d".repeat(40) },
-    lanes: [{ name: BATCH_LANE, streamAttachments: { stdout: { file: stdout } } }] };
+  const report = { passed: true, markedStdout, lanes: [{ name: BATCH_LANE }] };
   const receipt = path.join(gitDir(worktree), validationReceiptName(commit, digest));
   writeFileSync(receipt, JSON.stringify({ provider: "codex", requestDigest: digest, tree, validationReport: report }));
   const bin = path.join(root, "bin");
@@ -147,6 +145,51 @@ test("the batch collect command credits the named revert from a verified artifac
   assert.deepEqual(readProofReceipt(worktree).cloudReverts, [
     { head: commit, tree, path: testFile, case: revert.case, target: revert.file },
   ]);
+});
+
+test("ISS-16226 AC-147 batches default to Codex and keep an explicitly selected provider", async (t) => {
+  const { request, home } = proofBatchFixture(t);
+  const { provider: _provider, ...implicit } = request;
+  const checked = validationLanes(request);
+  assert.equal(checked.lanes[0].name, BATCH_LANE);
+  const launches = [];
+  const options = {
+    home, collect: true, checkClaude() {},
+    execute(member) {
+      launches.push(member.provider);
+      return { passed: false, lanes: [], firstError: "fixture lane" };
+    },
+  };
+  const run = subject => validatePrePrBatch(subject, options);
+  assert.equal((await run(implicit)).shards[0].provider, "codex");
+  assert.equal((await run({ ...implicit, provider: "claude" })).shards[0].provider, "claude");
+  const prepare = { ...implicit, batch: { ...implicit.batch, tests: [], reverts: [], edition: "prepare" } };
+  assert.match((await run(prepare)).fallbackReason, /edition prepare.*patch/);
+  assert.match((await run({ ...prepare, provider: "codex" })).advisory, /edition prepare.*patch/);
+  assert.deepEqual(launches, ["codex", "claude", "claude"]);
+});
+
+test("ISS-16226 AC-147 batch collection recovers the saved fallback after a Codex timeout", async t => {
+  const { root, request: { provider: _provider, ...request }, testFile } = proofBatchFixture(t);
+  const stdout = path.join(root, "fallback-stdout");
+  const marked = outcome => [BATCH_MARKER.start, JSON.stringify({
+    commit: request.commit, tree: request.batch.tree, base: request.batch.base,
+    steps: [{ kind: "test", file: testFile, outcome }],
+  }), BATCH_MARKER.end].join("\n");
+  writeFileSync(stdout, marked("pass"));
+  const reads = [];
+  const report = await validatePrePrBatch(request, {
+    collect: true, checkClaude() {},
+    execute(member, options) {
+      reads.push([member.provider, options.collect]);
+      return member.provider === "codex" ? { passed: false, markedStdout: marked("timeout") }
+        : { passed: true, lanes: [{ name: BATCH_LANE, streamAttachments: { stdout: { file: stdout } } }] };
+    },
+  });
+  assert.deepEqual(reads, [["codex", true], ["claude", true]]);
+  assert.equal(report.passed, true);
+  assert.equal(report.shards[0].provider, "claude");
+  assert.match(report.shards[0].fallbackReason, /exceeded the Codex execution budget/);
 });
 
 test("ISS-16226 stop and follow-up find a pre-PR batch from its original request", async (t) => {
@@ -1778,6 +1821,19 @@ test("AC10 the Codex inline digest covers diagnostic output", t => {
   assert.throws(() => read(full), /checksum or tree differs/);
   const basic = `${first}\n${inlineOutcomeChecksum(encoded, tree, first)}`;
   assert.equal(read(`${basic}\n${inner}`).lanes[0].testFailures, undefined);
+});
+
+test("ISS-16226 AC-147 marked stdout returns through the same Codex checksum", t => {
+  const { request, tree, record } = codexValidation(t);
+  const markedRequest = { ...request, tree, streamMarkers: [BATCH_MARKER] };
+  const encoded = record({ key: sha256(JSON.stringify(markedRequest)) });
+  const marked = [BATCH_MARKER.start, '{"steps":[]}', BATCH_MARKER.end].join("\n");
+  const line = inlineMarkedStdout(marked);
+  const report = [outcomeLine(encoded), line].join("\n");
+  const checksum = inlineOutcomeChecksum(encoded, tree, report);
+  const read = text => parseValidationResult(text, markedRequest, { outcomeTransport: "machine-v2" });
+  assert.equal(read(`${report}\n${checksum}`).markedStdout, marked);
+  assert.throws(() => read(`${report.replace(line, inlineMarkedStdout(marked + "!"))}\n${checksum}`), /checksum or tree differs/);
 });
 
 test("AC10 returns model unavailability before a turn opens", async t => {

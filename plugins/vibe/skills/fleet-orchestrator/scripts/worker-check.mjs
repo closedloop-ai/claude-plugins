@@ -58,14 +58,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { configuredStaleSeconds, readUsageReadings, usageIsHigh, usageStatuses } from "../../codex-fleet-monitor/scripts/usage-state.mjs";
 import { slotHolders, within } from "./turn-end-check.mjs";
 import { worktreeState } from "./board-view.mjs";
-import { readBoard } from "./board.mjs";
+import { readBoard, readMergedPull } from "./board.mjs";
 import { progressFiles, refreshProgramQueue, trackerFixture } from "./status-audit.mjs";
 import { recordSnapshot } from "./progress-report.mjs";
 import { parkedFindings } from "./pr-decisions.mjs";
 import { budgetFindings } from "../../../lib/fleet-orchestrator/scripts/run-ledger.mjs";
 import { observeStaffing } from "./board-staffing.mjs";
 import { leadWorkerFindings, liveLeadThreads } from "./lead-worker-advisory.mjs";
-import { remoteWriterRead } from "./writer-retirement.mjs";
+import { ownMergedPull, remoteWriterRead } from "./writer-retirement.mjs";
 import { runCleanupPass } from "./cleanup-pass.mjs";
 import { LANE_RECORDS_FILE, LANE_RUNS_DIR, laneWaste } from "../../vibe/scripts/lane-outcomes.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
@@ -92,6 +92,10 @@ const POLL_MS = 5_000;
 const LOCK_WRITE_MS = 30_000;
 const REPLACEMENT_START_MS = 30_000;
 const ACTIVITY_FILES = 200;
+const MERGE_READS_PER_PASS = 6;
+const MERGE_READ_TIMEOUT_MS = 3_000;
+const MERGE_RECHECK_MS = 60 * 60_000;
+const mergeReadsByProgram = new Map();
 const FLEET_SCRIPT = fileURLToPath(new URL("./fleet.sh", import.meta.url));
 
 /** The program's caps: `{ cap, days }` from config.env (FLEET_FIX_CAP, FLEET_PUSH_READY_DAYS). */
@@ -128,8 +132,8 @@ function ticketsOf(board, name) {
 }
 
 /** The live writer delivering `ticket`, or null. */
-function writerOf(board, ticket) {
-  return Object.keys(board.writers).sort().find((name) => isLive(board.writers[name]) && ticketsOf(board, name).includes(ticket)) ?? null;
+function writerOf(board, ticket, live = name => isLive(board.writers[name])) {
+  return Object.keys(board.writers).sort().find((name) => live(name) && ticketsOf(board, name).includes(ticket)) ?? null;
 }
 
 /** A ticket's recorded fix count; a ticket with none counts as one fix. */
@@ -139,19 +143,19 @@ function fixesOf(state, ticket) {
 }
 
 /** Open tickets the program filed or holds; a ticket a retired or DONE writer or a closed unit delivered is finished. */
-function openTickets(board, state) {
+function openTickets(board, state, live) {
   const finished = new Set([
     ...Object.values(board.units).filter((unit) => unit.closed).flatMap((unit) => unit.tickets ?? []),
-    ...Object.entries(board.writers).filter(([, row]) => !isLive(row)).flatMap(([, row]) => row.tickets ?? []),
+    ...Object.entries(board.writers).filter(([name]) => !live(name)).flatMap(([, row]) => row.tickets ?? []),
     ...Object.entries(state.tickets).filter(([, record]) => record.closed).map(([slug]) => slug),
   ]);
   const held = [
     ...Object.entries(state.tickets).filter(([, record]) => record.filed).map(([slug]) => slug),
     ...Object.keys(board.placements),
     ...Object.values(board.units).filter((unit) => !unit.closed).flatMap((unit) => unit.tickets ?? []),
-    ...Object.entries(board.writers).filter(([, row]) => isLive(row)).flatMap(([name]) => ticketsOf(board, name)),
+    ...Object.entries(board.writers).filter(([name]) => live(name)).flatMap(([name]) => ticketsOf(board, name)),
   ];
-  return [...new Set(held)].filter((slug) => !finished.has(slug) || writerOf(board, slug)).sort();
+  return [...new Set(held)].filter((slug) => !finished.has(slug) || writerOf(board, slug, live)).sort();
 }
 
 /** When `name` started: its board row's startedAt, else its recorded start, else its earliest open unit, else null. */
@@ -209,7 +213,7 @@ const logs = present(() => readdirSync(path.join(gitDir, runsDir)), []).filter((
   return { at: statSync(file).mtimeMs, text: readFileSync(file, "utf8").split("\\n").filter((line) => line.startsWith("REFUSED-LANE ")).join("\\n") };
 }).filter(({ text }) => text);
 const holders = slotHolders(machineSlotLockDir(), alive).map(({ owner, cwd }) => ({ owner, inside: within(cwd, worktree) }));
-console.log("\\n${REMOTE_REPLY}" + JSON.stringify({ activity: worktreeActivity(worktree), clean: worktreeState(worktree)?.clean, records, logs, holders }));
+console.log("\\n${REMOTE_REPLY}" + JSON.stringify({ activity: worktreeActivity(worktree), ...worktreeState(worktree), records, logs, holders }));
 `;
 
 /** What `row`'s worktree and slots show on its remote `host`; throws when any of it cannot be read. */
@@ -272,20 +276,58 @@ function remoteState(read) {
 }
 
 /**
+ * Observe terminal merges once per process. Open or failed reads expire and never count as delivered.
+ * Every pass rechecks a merged writer's actual worktree before excluding it.
+ */
+export function mergedIdleWriters(board, { now, cache, tree, remote, readPull = readMergedPull }) {
+  const candidates = Object.entries(board.writers).filter(([, row]) => isLive(row) && row.worktree &&
+    /^[\w.-]+\/[\w.-]+$/.test(row.repo ?? "") && /^[1-9]\d*$/.test(String(row.pr)));
+  const key = row => `${row.repo.toLowerCase()}#${row.pr}`;
+  const keys = new Set(candidates.map(([, row]) => key(row)));
+  for (const identity of cache.keys()) {
+    if (!keys.has(identity)) cache.delete(identity);
+  }
+  let reads = 0;
+  const idle = new Set();
+  const lastRead = row => cache.get(key(row))?.at ?? -1;
+  candidates.sort(([, a], [, b]) => lastRead(a) - lastRead(b));
+  for (const [name, row] of candidates) {
+    const identity = key(row);
+    const cached = cache.get(identity);
+    let merged = ownMergedPull(row) ?? cached?.merged;
+    if (!merged && reads < MERGE_READS_PER_PASS && (!cached || now - cached.at >= MERGE_RECHECK_MS)) {
+      reads++;
+      try { merged = readPull(row, row.repo, MERGE_READ_TIMEOUT_MS); }
+      catch { /* Unreadable GitHub state leaves the writer in the check. */ }
+      cache.set(identity, { at: now, merged });
+    }
+    if (!merged?.head || !Number.isFinite(Date.parse(merged.mergedAt)) ||
+        (row.branch && merged.branch !== row.branch) ||
+        (row.resumedAt && !(Date.parse(merged.mergedAt) > Date.parse(row.resumedAt)))) continue;
+    try {
+      const work = row.where === "remote" ? remote(row) : tree(row.worktree);
+      if (work?.clean === true && work.head === merged.head) idle.add(name);
+    } catch { /* Unreadable worktree state leaves the writer in the check. */ }
+  }
+  return idle;
+}
+
+/**
  * The findings of one pass, in order: writers by name, then tickets by slug. Every input is passed in, so a
  * pass is the same function in the loop and in tests: `holders` are live slot holders ({owner, cwd}),
  * `activity(worktree)` the newest change time, `tree(worktree)` its `{ head, clean }`, `waste(worktree)` its lane reruns and retries.
  * `remote(row)` is the same for a remote writer, read on its host. `remoteHolders` are heavy-slot owners from that host.
  * `waiters` are observations of live heavy queue entries with spare capacity on their target.
  */
-export function workerCheckFindings({ board, state, now, intervalSeconds, cap, days, holders = [], remoteHolders = [], waiters = [], activity = worktreeActivity, tree = worktreeState, waste = worktreeLaneWaste, remote = () => null }) {
+export function workerCheckFindings({ board, state, now, intervalSeconds, cap, days, holders = [], remoteHolders = [], waiters = [], activity = worktreeActivity, tree = worktreeState, waste = worktreeLaneWaste, remote = () => null, idle = new Set() }) {
+  const live = name => isLive(board.writers[name]) && !idle.has(name);
   const interval = intervalSeconds * 1000;
   const lines = [];
   const waiting = new Set(Object.values(board.questions ?? {}).filter(question =>
     question.waitingOnOperator === true && !question.answeredAt).map(question => question.writer));
   for (const name of Object.keys(board.writers).sort()) {
     const row = board.writers[name];
-    if (!isLive(row)) continue;
+    if (!live(name)) continue;
     const local = row.worktree && row.where !== "remote";
     let away = null;
     if (row.where === "remote") {
@@ -328,8 +370,8 @@ export function workerCheckFindings({ board, state, now, intervalSeconds, cap, d
     if (started === null) lines.push(`START-UNKNOWN ${name}: record when it started with worker-check.mjs writer <orchDir> ${name} --started <iso>`);
     else if (!row.ready && now - started > days * 86_400_000) lines.push(`SCOPE-FREEZE ${name}: over ${days} days without a push-ready head; freeze its scope and file the rest as new tickets`);
   }
-  for (const ticket of openTickets(board, state)) {
-    const writer = writerOf(board, ticket);
+  for (const ticket of openTickets(board, state, live)) {
+    const writer = writerOf(board, ticket, live);
     const start = state.tickets[ticket]?.start;
     if (!writer && !start) lines.push(`UNWORKED ${ticket}: no live writer and no recorded start time; start a writer or record one with worker-check.mjs ticket <orchDir> ${ticket} --start <iso>`);
     else if (!writer && now > Date.parse(start)) lines.push(`UNWORKED ${ticket}: no live writer and its recorded start ${start} has passed; start a writer`);
@@ -416,7 +458,7 @@ async function observeProgram(orchDir, board, tracker, now) {
 
 /** One pass over `orchDir`: findings, heartbeat and event file. Returns the findings. */
 export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waiters, passes = 1, problem = null,
-  tracker, readRemoteSlots = remoteHeavyHolders } = {}) {
+  tracker, readRemoteSlots = remoteHeavyHolders, readPull } = {}) {
   let intervalSeconds = DEFAULT_WORKER_CHECK_SECONDS;
   let findings = [];
   let error = problem;
@@ -429,8 +471,26 @@ export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waite
     const host = config.REMOTE_HOST;
     const queues = waiters === undefined ? slotQueues(orchDir) : { waiters, errors: [] };
     const board = boardOf(orchDir);
+    const remember = (read, key) => {
+      const values = new Map();
+      return input => {
+        const identity = key(input);
+        if (!values.has(identity)) {
+          try { values.set(identity, { result: read(input) }); }
+          catch (error) { values.set(identity, { error }); }
+        }
+        const { result, error } = values.get(identity);
+        if (error) throw error;
+        return result;
+      };
+    };
+    const tree = remember(worktreeState, file => file);
+    const remote = remember(row => remoteWorktree(host, row), row => row.worktree);
+    if (!mergeReadsByProgram.has(orchDir)) mergeReadsByProgram.set(orchDir, new Map());
+    const idle = mergedIdleWriters(board, { now, cache: mergeReadsByProgram.get(orchDir), tree, remote, readPull });
+    const live = Object.entries(board.writers).filter(([name, row]) => isLive(row) && !idle.has(name));
     let remoteSlots = null;
-    if (host && (board.scope || Object.values(board.writers).some(row => isLive(row) && row.where !== "remote" && row.worktree))) {
+    if (host && (board.scope || live.some(([, row]) => row.where !== "remote" && row.worktree))) {
       try { remoteSlots = readRemoteSlots(host); }
       catch { queues.errors.push("could not read remote heavy-slot holders"); }
     }
@@ -438,7 +498,7 @@ export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waite
     sampledState = readWorkerCheckState(orchDir);
     holders ??= slotHolders();
     findings = workerCheckFindings({ board, state: sampledState, now, intervalSeconds, cap, days, holders,
-      remoteHolders: remoteSlots?.holders, waiters: queues.waiters, remote: (row) => remoteWorktree(host, row) });
+      remoteHolders: remoteSlots?.holders, waiters: queues.waiters, remote, tree, idle });
     try {
       findings.push(...parkedFindings(orchDir, { now, ageMinutes: board.parkedMinutes }));
     } catch (failure) {
@@ -479,14 +539,13 @@ export async function runWorkerCheck(orchDir, { now = Date.now(), holders, waite
         }
       }
     }
-    const live = Object.entries(board.writers).filter(([, row]) => isLive(row));
     const local = live.filter(([, row]) => row.where !== "remote").map(([name]) => name);
     const localLeads = [...(resolved.home ? programChats(resolved.home, resolved.program) : []),
       ...liveLeadThreads(config.LOCAL_STATE_DIR ?? path.join(orchDir, "sessions"), local)];
     findings.push(...await leadWorkerFindings(localLeads, { explorerModel: config.CODEX_EXPLORER_MODEL }));
-    const remote = live.filter(([, row]) => row.where === "remote" && row.runtime !== "claude").map(([name]) => name);
-    if (host && config.REMOTE_STATE_DIR && remote.length) {
-      findings.push(...remoteLeadFindings(host, config.REMOTE_STATE_DIR, config.CODEX_EXPLORER_MODEL, remote));
+    const remoteNames = live.filter(([, row]) => row.where === "remote" && row.runtime !== "claude").map(([name]) => name);
+    if (host && config.REMOTE_STATE_DIR && remoteNames.length) {
+      findings.push(...remoteLeadFindings(host, config.REMOTE_STATE_DIR, config.CODEX_EXPLORER_MODEL, remoteNames));
     }
     findings.push(...uncheckedLaunches(orchDir, { board, helpers: readHelpers(orchDir), now }));
   } catch (failure) {

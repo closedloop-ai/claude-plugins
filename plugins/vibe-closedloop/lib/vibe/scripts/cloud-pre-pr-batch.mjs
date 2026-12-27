@@ -24,6 +24,10 @@ const MAX_FILES = 250;
 export const FILES_PER_SHARD = 12;
 export const SHARDS_AT_ONCE = 2;
 const SHARD_RUN_BUDGET_SECONDS = 18 * 60;
+const CODEX_SHARD_RUN_BUDGET_SECONDS = 6 * 60;
+const CODEX_FILES_PER_SHARD = 4;
+const CODEX_BATCH_MS = 8 * 60_000;
+export const CODEX_BATCH_TURN_MS = 12 * 60_000;
 const LANE_MS = 360_000;
 const BATCH_MS = 23 * 60_000;
 const SAFE = /^(?:[\w.-]+\/)*[\w.-]+$/;
@@ -32,6 +36,7 @@ const testFile = file => typeof file === "string" && SAFE.test(file) && path.pos
   !file.split("/").some(part => [".", ".."].includes(part)) && isCollectedTestFile(file) && !isE2ePath(file);
 
 const unsupported = problem => ({ problem });
+const batchTestSeconds = route => ({ node: 90, python: 30, benchmark: 120, vitest: 120 })[route.key];
 
 /** Resolve the pushed candidate and bound inputs before creating a hosted session. */
 export function prePrRequest(request, { tree, tracked, baseExists, ci }) {
@@ -73,18 +78,21 @@ export function prePrRequest(request, { tree, tracked, baseExists, ci }) {
  * Keep CI installs with their owning files. Budget the recorded regression tests
  * and their reverts together so a shard always sees its own passing baseline.
  */
-export function partitionPrePrPlan(plan) {
+export function partitionPrePrPlan(plan, provider) {
+  const codex = provider === "codex";
+  const budget = codex ? CODEX_SHARD_RUN_BUDGET_SECONDS : SHARD_RUN_BUDGET_SECONDS;
+  const fileLimit = codex ? CODEX_FILES_PER_SHARD : FILES_PER_SHARD;
   const parts = [];
   const routes = Map.groupBy(plan.tests, file => JSON.stringify(batchTestRoute(file)));
   for (const [key, files] of routes) {
     const route = JSON.parse(key);
-    const seconds = { node: 90, python: 30, benchmark: 120, vitest: 120 }[route.key];
+    const seconds = batchTestSeconds(route);
     let part = { tests: [], reverts: [] };
     let weight = 0;
     for (const file of files) {
       const reverts = plan.reverts.filter(pair => pair.test === file);
       const cost = seconds * (1 + reverts.length);
-      if (part.tests.length && (part.tests.length >= FILES_PER_SHARD || weight + cost > SHARD_RUN_BUDGET_SECONDS)) {
+      if (part.tests.length && (part.tests.length >= fileLimit || weight + cost > budget)) {
         parts.push(part);
         part = { tests: [], reverts: [] };
         weight = 0;
@@ -95,13 +103,26 @@ export function partitionPrePrPlan(plan) {
     }
     if (part.tests.length) parts.push(part);
   }
-  if (parts.length < 2) return [plan];
+  if (parts.length < 2 && !(codex && plan.edition && parts.length)) return [plan];
   // Edition and size evidence do not compete with the test runs for their wall budget.
   parts.unshift({ tests: [], reverts: [] });
   return parts.map((part, index) => ({
     ...plan, ...part, ...(plan.sourceReaders ? { sourceReaders: plan.sourceReaders.filter(file => part.tests.includes(file)) } : {}), edition: index === 0 ? plan.edition : undefined,
     shard: { index, total: parts.length },
   }));
+}
+
+/** Reasons the Codex turn or its inline result cannot carry a batch member. */
+export function codexBatchLimit(plan) {
+  if (plan.edition === "prepare") return "edition prepare returns a patch through the Claude result artifact";
+  for (const file of plan.tests) {
+    const route = batchTestRoute(file);
+    const runs = 1 + plan.reverts.filter(pair => pair.test === file).length;
+    if (batchTestSeconds(route) * runs > CODEX_SHARD_RUN_BUDGET_SECONDS) {
+      return `${file} and its reverts exceed the Codex turn budget`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -117,12 +138,12 @@ export function shardParallelism(shards, poolSize, timeoutMs) {
 }
 
 /** Use the provisioned pool concurrently and retain every member's receipt in plan order. */
-export async function runPrePrShards(plan, poolSize, execute, { timeoutMs = Infinity, now = Date.now, collect = false, notice = () => {} } = {}) {
-  const shards = partitionPrePrPlan(plan);
+export async function runPrePrShards(plan, poolSize, execute, { timeoutMs = Infinity, now = Date.now, collect = false, notice = () => {}, provider } = {}) {
+  const shards = partitionPrePrPlan(plan, provider);
   const ordered = new Array(shards.length);
   const pending = shards.entries();
   const launchDeadline = now() + timeoutMs;
-  const { parallel, short } = shardParallelism(shards.length, poolSize, timeoutMs);
+  const { parallel, short } = provider === "codex" ? { parallel: SHARDS_AT_ONCE } : shardParallelism(shards.length, poolSize, timeoutMs);
   if (short && !collect) notice(short);
   let firstRed = null;
   const workers = Array.from({ length: Math.min(shards.length, parallel) }, async () => {
@@ -141,7 +162,7 @@ export async function runPrePrShards(plan, poolSize, execute, { timeoutMs = Infi
   await Promise.all(workers);
   return {
     passed: ordered.every(result => result.passed && result.batch),
-    commit: plan.commit, shards: ordered,
+    commit: plan.commit, ...(provider ? { provider } : {}), shards: ordered,
     batch: { commit: plan.commit, tree: plan.tree, base: plan.base,
       ...(plan.sourceReaders ? { sourceReaders: plan.sourceReaders } : {}),
       steps: ordered.flatMap((result, index) => result.batch?.steps.map(step => ({ shard: index + 1, ...step })) ??
@@ -157,8 +178,9 @@ export function encodePrePrPlan(plan) {
 /** Read the identity-bound receipt from the validation host's retained stream. */
 export function readPrePrReceipt(stream, plan) {
   try {
-    const source = stream.sections?.find(({ name }) => name === BATCH_MARKER.name)?.file ?? stream.file;
-    const receipt = JSON.parse(markedLine(readFileSync(source, "utf8"), BATCH_MARKER));
+    const text = typeof stream === "string" ? stream : readFileSync(
+      stream.sections?.find(({ name }) => name === BATCH_MARKER.name)?.file ?? stream.file, "utf8");
+    const receipt = JSON.parse(markedLine(text, BATCH_MARKER));
     const identity = step => JSON.stringify([step.file, step.test, step.case]);
     const allowed = new Set(plan.reverts.map(identity));
     const steps = receipt.steps.filter(step => step.kind === "revert");
@@ -334,7 +356,7 @@ export function batchTestInvocation(route, file, read, execute, reportPath, case
 /** Run the batch inside the existing non-root validation host and emit one private receipt. */
 export function runPrePrBatch(plan, root = process.cwd(), now = Date.now) {
   const started = now();
-  const deadline = started + BATCH_MS;
+  const deadline = started + (plan.provider === "codex" ? CODEX_BATCH_MS : BATCH_MS);
   const initialMask = process.umask(0o022);
   // A nested Node suite must report as its own test run, including when the batch is itself under test.
   const { NODE_TEST_CONTEXT: _parentTest, ...standalone } = process.env;

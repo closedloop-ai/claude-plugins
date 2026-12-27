@@ -49,11 +49,11 @@
  * the fleet home's config.env) and is refused with a named error without one.
  * `check` reports the environment, the API and its fixes; exit 1 on a failure.
  */
-import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, encodePrePrPlan, partitionPrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
+import { BATCH_LANE, BATCH_MARKER, BATCH_PATCH_MARKER, BATCH_SCRIPT, CODEX_BATCH_TURN_MS, codexBatchLimit, encodePrePrPlan, partitionPrePrPlan, prePrRequest, readPrePrReceipt, runPrePrShards } from "./cloud-pre-pr-batch.mjs";
 import { batchToolingFailure, cloudFailureDetail, cloudHostSetupFailure, CLOUD_PERMISSION_DENIED, CODEX_ENV_READ_ONLY, CODEX_ENV_STARTING, codexEnvironmentReadOnly, codexEnvironmentStarting, codexHostEvidence, HOST_BATCH_UNAVAILABLE, logText, permissionDenial, sessionOutput } from "./cloud-validation-log.mjs";
 import { capturedJson, firstLine, jsonValueAt } from "./captured-json.mjs";
 import { APPROVAL_REFUSED, keepTriggerStream, redactedLine, refusedForApproval, rejectedBeforeRun, remoteTriggerPrompt, remoteTriggerStream, TOOL_NOT_EXECUTED } from "./cloud-trigger-stream.mjs";
-import { ARTIFACT_MARKER, OUTCOMES_MARKER, MACHINE_OUTCOMES, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
+import { ARTIFACT_MARKER, OUTCOMES_MARKER, MACHINE_OUTCOMES, MARKED_STDOUT_UNAVAILABLE, measuredProbeTranscript, withCarriedFailures, outcomeArtifact, checkOutcomeArtifact, OUTCOME_LOG_LIMIT, MISSING_RESULT_BRANCH, inlineOutcomeLimit, inlineOutcomeRecords, matchesOutcomePath, outcomeRecords, outcomeTransportBytes, publicationFailure, requireOutcomeCapacity, readOutcomeReport } from "./cloud-outcome-artifact.mjs";
 import { helperLaunches, nextLaunch, noteLaunch, processHelpers } from "./cloud-helper-launch.mjs";
 import { bindHelperCost, recordHelperCall, withHelperCost } from "./cloud-helper-cost.mjs";
 import { compactWorkflowBrief } from "./cloud-workflow-brief.mjs";
@@ -1291,12 +1291,10 @@ async function main(argv) {
   const raw = JSON.parse(readFileSync(values.request, "utf8"));
   if (action === "publish-workflow-receipt") return publishCompletedWorkflow(raw);
   if (action === "validate" || action === "collect") {
-    const request = validationProvider(raw);
     const collect = action === "collect";
-    if (collect && request.batch === undefined) throw new Error("collect needs the saved pre-PR batch request.");
-    if (request.provider === "claude") requireOrganizationPin(request);
+    if (collect && raw.batch === undefined) throw new Error("collect needs the saved pre-PR batch request.");
     let program = boundProgramDir();
-    const selectedProgram = values["fleet-dir"] ?? (!program ? programSelection(request.worktree) : null);
+    const selectedProgram = values["fleet-dir"] ?? (!program ? programSelection(raw.worktree) : null);
     if (selectedProgram) {
       try { program = resolveWorkDir(selectedProgram).dir; }
       catch (error) {
@@ -1304,22 +1302,9 @@ async function main(argv) {
           suggest: "identify the fleet program for the next validation; this run continues" });
       }
     }
-    if (request.batch !== undefined) {
-      if (request.batch?.shard !== undefined) return { passed: false, advisory: "Validation assigns its own shard identities." };
-      const checked = inspectPrePrRequest(request, { requirePushed: !collect });
-      if (checked.problem) return { passed: false, advisory: checked.problem };
-      const run = async (plan, { launchDeadline } = {}) => {
-        const result = await validateCommit(prePrMember(request, plan),
-          { rerun: false, accountIdentity: currentClaudeAccountIdentity, program, retainStreams: true, launchDeadline, collect });
-        const stdout = result.lanes?.find(({ name }) => name === BATCH_LANE)?.streamAttachments?.stdout;
-        const batch = readPrePrReceipt(stdout, plan);
-        if (result.artifact && result.verification !== "unverified" && batch) recordCloudBatchProofs(request.worktree, batch);
-        return batch ? { ...result, batch } : { ...result, passed: false, advisory: "A complete receipt for this batch was not available." };
-      };
-      if (request.batch.edition === "prepare" && checked.plan.tests.length === 0) return run(checked.plan);
-      return runPrePrShards(checked.plan, resolveClaudeRoutinePoolSize(), run, { timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, collect,
-        notice: line => process.stderr.write(`CLOUD_BATCH_WINDOW: ${line}.\n`) });
-    }
+    if (raw.batch !== undefined) return validatePrePrBatch(raw, { program, collect });
+    const request = validationProvider(raw);
+    if (request.provider === "claude") requireOrganizationPin(request);
     return validateCommit(request, { rerun: values.rerun === true, accountIdentity: currentClaudeAccountIdentity,
       requestFile: values.request, program, retainStreams: true });
   }
@@ -1387,10 +1372,80 @@ async function main(argv) {
   throw new Error("action must be brief, dispatch, poll, import, import-from-git, complete-from-commit, followup, ready, validate, publish-workflow-receipt, stop, abandon, retire-uncreated, routines or check");
 }
 
+/** Run the same checked batch plan with either provider, retaining the reason for any automatic fallback. */
+export async function validatePrePrBatch(raw, { program, collect = false, checkClaude = requireOrganizationPin,
+  execute = validateCommit, inspect = inspectPrePrRequest, home } = {}) {
+  if (raw.batch?.shard !== undefined || raw.streamMarkers !== undefined)
+    return { passed: false, advisory: "Validation assigns its own shard identities and report markers." };
+  const checked = inspect(raw, { requirePushed: !collect });
+  if (checked.problem) return { passed: false, advisory: checked.problem };
+  const routing = batchProvider(raw, home);
+  const { request } = routing;
+  if (!["claude", "codex"].includes(request.provider)) throw new Error("provider must be claude or codex");
+  const run = async (plan, { launchDeadline } = {}) => {
+    const submit = async (subject, fallbackReason) => {
+      const { provider } = subject;
+      if (provider === "claude") checkClaude(subject);
+      const result = await execute(prePrMember(subject, plan),
+        { accountIdentity: currentClaudeAccountIdentity, program, retainStreams: true, launchDeadline, collect, home });
+      const { markedStdout, environmentId: _environmentId, ...report } = result;
+      const stdout = provider === "codex" ? markedStdout : result.lanes?.find(({ name }) => name === BATCH_LANE)?.streamAttachments?.stdout;
+      const batch = result.verification !== "unverified" ? readPrePrReceipt(stdout, plan) : null;
+      if (batch && (result.artifact || provider === "codex")) recordCloudBatchProofs(raw.worktree, batch);
+      return { ...report, provider, ...(fallbackReason ? { fallbackReason } : {}),
+        ...(batch ? { batch } : { passed: false, advisory: result.firstError ?? "A complete receipt for this batch was not available." }) };
+    };
+    let fallbackReason = routing.reason;
+    let codexReport;
+    if (request.provider === "codex") {
+      fallbackReason = codexBatchLimit(plan);
+      if (!fallbackReason) {
+        try {
+          codexReport = await submit(request);
+          const timedOut = codexReport.batch?.steps.some(({ outcome }) => outcome === "timeout");
+          if (raw.provider !== undefined || !timedOut) return codexReport;
+          fallbackReason = "a batch step exceeded the Codex execution budget";
+        } catch (error) {
+          // A test failure is a result. Only a known provider limitation can choose another provider.
+          if (!/CLOUD_PROOF_BASE_UNAVAILABLE|CLOUD_MARKED_STDOUT_UNAVAILABLE/.test(error.message) &&
+              ![CODEX_MODEL_UNAVAILABLE, CODEX_COMMAND_NOT_RUN, CODEX_ENV_READ_ONLY, CODEX_ENV_STARTING].includes(error.code)) throw error;
+          fallbackReason = redactedLine(firstLine(error.message));
+        }
+      }
+      if (raw.provider !== undefined) return { provider: request.provider, passed: false, advisory: fallbackReason };
+    }
+    try {
+      const fallback = await submit({ ...raw, provider: "claude" }, fallbackReason);
+      if (collect && codexReport && !fallback.batch) return { ...codexReport, fallbackReason, fallbackIssue: fallback.advisory };
+      return { ...fallback, ...(codexReport ? { codexAttempts: codexReport.attempts } : {}) };
+    } catch (error) {
+      if (!fallbackReason) throw error;
+      const firstError = redactedLine(firstLine(error.message));
+      if (collect && codexReport) return { ...codexReport, fallbackReason, fallbackIssue: firstError };
+      return { provider: "claude", passed: false, fallbackReason, firstError };
+    }
+  };
+  if (request.batch.edition === "prepare" && !checked.plan.tests.length) return run(checked.plan);
+  return runPrePrShards(checked.plan, request.provider === "claude" ? resolveClaudeRoutinePoolSize() : null, run, {
+    provider: request.provider, timeoutMs: request.maxWallMs ?? DEFAULT_WALL_MS, collect,
+    notice: line => process.stderr.write(`CLOUD_BATCH_WINDOW: ${line}.\n`),
+  });
+}
+
+/** Prefer Codex for a normal batch, keeping explicit choices and the patch artifact route. */
+function batchProvider(request, home) {
+  if (request.provider !== undefined) return { request };
+  if (request.batch.edition === "prepare") return { request: { ...request, provider: "claude" },
+    reason: codexBatchLimit(request.batch) };
+  try { return { request: { ...request, provider: "codex", codexEnvironment: codexEnvironment(request, home) } }; }
+  catch (error) { return { request: { ...request, provider: "claude" }, reason: error.code ?? "No Codex cloud environment is pinned" }; }
+}
+
 /** The request a pre-PR batch submits for one part of its plan. Its receipt and reservation are keyed by this. */
 function prePrMember(request, { tests, sourceReaders, reverts, edition, shard }) {
   return { ...request, batch: { ...request.batch, tests, sourceReaders, reverts, edition, shard },
-    streamMarkers: [BATCH_MARKER, BATCH_PATCH_MARKER] };
+    ...(request.provider === "codex" ? { maxWallMs: Math.min(request.maxWallMs ?? CODEX_BATCH_TURN_MS, CODEX_BATCH_TURN_MS) } : {}),
+    streamMarkers: request.provider === "codex" ? [BATCH_MARKER] : [BATCH_MARKER, BATCH_PATCH_MARKER] };
 }
 
 /** Every request a saved pre-PR batch request submits, or null for a request that is not a whole batch. */
@@ -1398,7 +1453,7 @@ function prePrMembers(request) {
   if (request.batch === undefined || request.batch.shard !== undefined || request.streamMarkers) return null;
   const { plan, problem } = inspectPrePrRequest(request, { requirePushed: false });
   if (problem) throw new Error(problem);
-  return partitionPrePrPlan(plan).map(part => prePrMember(request, part));
+  return partitionPrePrPlan(plan, batchProvider(request).request.provider).map(part => prePrMember(request, part));
 }
 
 /** Resolve caller-safe commands or immutable, repository-owned workflow lane recipes. */
@@ -1454,7 +1509,7 @@ export function validationLanes(request) {
   if (request.batch !== undefined) {
     const { plan, problem } = inspectPrePrRequest(request, { requirePushed: false });
     if (problem) throw new Error(problem);
-    return { lanes: [{ name: BATCH_LANE, command: `node ${BATCH_SCRIPT} ${encodePrePrPlan(plan)}`, proofBase: plan.base.commit }], laneSource: null };
+    return { lanes: [{ name: BATCH_LANE, command: `node ${BATCH_SCRIPT} ${encodePrePrPlan(request.provider === "codex" ? { ...plan, provider: "codex" } : plan)}`, proofBase: plan.base.commit }], laneSource: null };
   }
   const mainSync = cloudMainSyncLane(request);
   if (mainSync) return { lanes: [mainSync], laneSource: null };
@@ -1576,7 +1631,8 @@ export function validationWorkflowWarnings(request) {
 /** Keep provider selection in one place; the portable runner handles direct tests, including Docker. */
 function validationProvider(request, home) {
   if (request.provider !== undefined) return request;
-  if (!request.laneSource && !request.batch &&
+  if (request.batch) return batchProvider(request, home).request;
+  if (!request.laneSource &&
       !request.resultArtifact && !request.cloudProof && !request.mainSync && !request.frozenRender &&
       Array.isArray(request.lanes) && request.lanes.length > 0) {
     try {
@@ -1805,7 +1861,7 @@ export function parseValidationResult(text, request, {managedHost = false, outco
   const withoutReport = (error) => {
     const problem = unpublishedResult(error, text);
     const session = sessionOutput(text);
-    if (batchToolingFailure(session)) throw problem;
+    if (batchToolingFailure(session) || session.includes(MARKED_STDOUT_UNAVAILABLE)) throw problem;
     const observed = readHostLaneProgress(text, requestKey, resolved.lanes);
     const setupFailure = cloudHostSetupFailure(session);
     const refused = !observed.some(row => !row.name.startsWith("setup:")) && (managedHost || hostSha || setupFailure)
@@ -1955,7 +2011,8 @@ export function parseValidationResult(text, request, {managedHost = false, outco
     ...(interrupted ? { partial: true, ...unfinishedValidation(request, resolved.lanes, lanes, stop) } : {}),
     ...(resolved.laneSource ? { laneSource: resolved.laneSource } : {}), hostSha,
     passed: reportGaps.length === 0 && !report.incomplete && returned.every((lane) => lane.passed),
-    ...(artifact ? { artifact } : {}), ...(machine?.publication ? { publication: machine.publication } : {}) };
+    ...(artifact ? { artifact } : {}), ...(machine?.publication ? { publication: machine.publication } : {}),
+    ...(machine?.markedStdout ? { markedStdout: machine.markedStdout } : {}) };
 }
 
 const MISSING_OUTCOME = "lane outcome is missing";
@@ -2703,9 +2760,13 @@ async function launchCodexValidation(subject, digest, { launchCodex, save, sleep
     const mustResume = retry === "command-skipped" && !skipped;
     const prompt = mustResume ? "Run the command in the previous request now. Return the VIBE_CODEX_HOST_STARTED line even on failure after it starts, then the verbatim report or exact error." : brief;
     const mode = resumeSessionId ? "resume" : "fresh";
+    const briefBytes = Buffer.byteLength(prompt);
+    const briefForm = mustResume ? "continuation" : prompt.includes("\n```bash\n") ? "fenced shell" : "instructions";
     const retain = row => {
       const { sessionId, status, wallMs, failureCode, failureDetail } = row;
-      attempts[offset + attempt - 1] = { status, mode, ...(retry ? { reason: retry } : {}), ...(sessionId === undefined ? {} : { sessionId }),
+      attempts[offset + attempt - 1] = { status, mode, briefBytes, briefForm, submission: "positional",
+        hostStartObserved: String(row.finalMessage ?? "").includes(`VIBE_CODEX_HOST_STARTED ${digest}`) ||
+          Boolean(row.hostStartObserved), ...(retry ? { reason: retry } : {}), ...(sessionId === undefined ? {} : { sessionId }),
         ...(wallMs === undefined ? {} : { wallMs }), ...(failureCode === undefined ? {} : { failureCode }),
         ...(failureDetail === undefined ? {} : { failureDetail }) };
       receipt = { ...row, attempts, attemptCount: attempt, waitedMs };
@@ -2746,7 +2807,7 @@ async function launchCodexValidation(subject, digest, { launchCodex, save, sleep
 
 /** The synchronous transport uses a single exact-request receipt for all startup attempts. */
 async function validateCodexCommit(request, options = {}) {
-  const { launchCodex = startCodex, rerun = false, sleep = delay, now = Date.now,
+  const { launchCodex = startCodex, rerun = false, collect = false, sleep = delay, now = Date.now,
     launchNotice = line => process.stderr.write(`${line}\n`) } = options;
   request = validateValidationRequest(request);
   const repository = verifyRepository(request.worktree, request.repository);
@@ -2765,6 +2826,7 @@ async function validateCodexCommit(request, options = {}) {
     if (receipt && (receipt.requestDigest !== digest || receipt.provider !== "codex" || receipt.tree !== tree))
       throw new Error("saved Codex cloud validation receipt differs from the exact request");
     if (receipt?.validationReport) return receipt.validationReport;
+    if (collect && !receipt) return { passed: false, firstError: "This shard has no saved dispatch receipt." };
     if (!receipt && !saved && usesPortableHost(subject, lanes, null)) {
       const { refusesCommas } = verifyPortableHost(subject, lanes, portableToolSources(subject, lanes).host,
         (tool, inspect) => inspectPinnedTool(request.worktree, tool, inspect));
