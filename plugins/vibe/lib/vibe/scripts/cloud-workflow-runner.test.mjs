@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { unreapedGroup } from "../../../skills/vibe/scripts/process-gone-test-support.mjs";
 import { spawnSync } from "node:child_process";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -247,6 +248,23 @@ test("AC-68 a grant first removes each lane entry whose runner is gone, and keep
     "vibe-workflow-lane-1-00000001", "vibe-workflow-lane-4343-c0ffee00", `vibe-workflow-lane-${process.pid}-00000002`, "vibe-workflow-lane-x-00000004"].sort());
   assert.deepEqual(probed.sort(), [4242, 4242, 4343], "only a runner pid above 1, never this runner's, is probed");
   release();
+});
+
+test("a sudo grant clears the stale entry for an unreaped runner", async (t) => {
+  const f = makeHome("sudoers-unreaped-");
+  t.after(f.cleanup);
+  const directory = path.join(f.root, "sudoers.d");
+  mkdirSync(directory);
+  const zombie = await unreapedGroup();
+  t.after(zombie.release);
+  const stale = path.join(directory, `vibe-workflow-lane-${zombie.pid}-0badf00d`);
+  const live = path.join(directory, `vibe-workflow-lane-${process.ppid}-c0ffee00`);
+  for (const file of [stale, live]) writeFileSync(file, "");
+  const release = grantActorSudo({ actor: { uid: 65534, gid: 65534 }, run: () => PASS, cwd: f.root, env: {}, directory,
+    check: () => ({ exitCode: 0, detail: "" }) });
+  t.after(release);
+  assert.equal(existsSync(stale), false);
+  assert.equal(existsSync(live), true);
 });
 
 test("AC-68 setup-node and setup-uv install the host's tools into the lane, first on its PATH, and refuse a version the host lacks", (t) => {

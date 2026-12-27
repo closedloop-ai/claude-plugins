@@ -133,7 +133,6 @@ const NO_VALIDATION_RECEIPT = "This shard has no saved dispatch receipt.";
 const CODEX_MODEL_UNAVAILABLE = "CLOUD_CODEX_MODEL_UNAVAILABLE";
 const CODEX_COMMAND_DECLINED = "CLOUD_CODEX_COMMAND_DECLINED";
 const CODEX_COMMAND_NOT_RUN = "CLOUD_CODEX_COMMAND_NOT_RUN";
-const CODEX_RESUME_UNAVAILABLE = "CLOUD_CODEX_RESUME_UNAVAILABLE";
 const CODEX_VALIDATION_MODEL = "gpt-6.2-sol";
 const DEFAULT_POLL_MS = 30 * 1000;
 /** A run this old has settled in: it is read once a minute, unless the request sets `pollMs`. */
@@ -638,17 +637,21 @@ export async function startClaude(request, brief, { remote = remoteTrigger, env 
   return saved;
 }
 
+/** Codex can report a compact environment ID in addition to the configured environment reference. */
+function redactCodexReply(text, environment) {
+  return redactSecrets(String(text ?? "").replaceAll(environment, "<redacted>"))
+    .replace(/(\b(?:selected )?environment(?: id)?[:=]?\s+)[`"']?[a-f0-9]{32}[`"']?(?![\w-])/gi, "$1<redacted>");
+}
+
 /** Launch the streaming Cloud CLI and preserve the thread once its turn starts. */
 export async function startCodex(request, brief, { run = runCommand, stream = run === runCommand ? runCodexCloud : null,
-  cwd = request.worktree, recordDispatch = () => {}, resumeSessionId, deadline, requireResume = false, requestKey } = {}) {
+  cwd = request.worktree, recordDispatch = () => {}, resumeSessionId, deadline, requestKey } = {}) {
   const cli = (_, args) => runCodex(args, { run, cwd,
     timeout: deadline === undefined ? COMMAND_MS : Math.max(1, Math.min(COMMAND_MS, deadline - Date.now())) });
   const environment = codexEnvironment(request);
   const surface = codexCloudSurface(cli, cwd);
   if (!surface.ok) throw new Error(surface.detail);
   const resume = resumeSessionId && codexCloudCanResume(cli, cwd);
-  if (requireResume && !resume)
-    throw cloudSetupError(CODEX_RESUME_UNAVAILABLE, "This Codex CLI cannot resume the Cloud thread.");
   const cleanup = stream ? codexLogCleanup(cwd) : () => {};
   const startedAt = new Date().toISOString();
   const baseCommit = request.baseCommit;
@@ -672,7 +675,7 @@ export async function startCodex(request, brief, { run = runCommand, stream = ru
       ? cloudSetupError(CODEX_ENV_STARTING, "The assigned Codex cloud environment is still starting.") : null;
     const failure = timedOut
       ? `dispatch timed out at its ${timeout} ms deadline ${outcome.taskId ? "after" : "before"} a turn started`
-      : outcome.setupFailure || outcome.failure || result.stderr || result.error?.message;
+      : redactCodexReply(outcome.setupFailure || outcome.failure || result.stderr || result.error?.message, environment);
     const unsupported = !outcome.completed && /\bmodelNotFound\b|\bmodel[_ -]not[_ -](?:found|supported)\b|\bmodel\b[^\n]*\b(?:is not supported|does not exist)\b/i.test(failure ?? "")
       ? cloudSetupError(CODEX_MODEL_UNAVAILABLE, `Codex cloud model ${request.model} is unavailable to this account.`) : null;
     if (!outcome.taskId) throw unsupported ?? readiness ?? new Error(`Codex cloud did not start a turn: ${redactedLine(firstLine(failure || "no turn.started or turn.completed event"))}`);
@@ -680,8 +683,8 @@ export async function startCodex(request, brief, { run = runCommand, stream = ru
       finishedAt: new Date().toISOString(), wallMs: Date.now() - Date.parse(startedAt),
       turnSettled: outcome.settled && !timedOut, commandExecutionObserved: outcome.commandExecutionObserved, agentMessages: outcome.agentMessages,
       ...(outcome.hostStartObserved ? { hostStartObserved: true, hostStartKey: requestKey } : {}),
-      ...(finalMessage ? { finalMessage: redactSecrets(finalMessage).slice(0, 256 * 1024) } : {}),
-      ...(outcome.setupFailure ? { setupFailure: outcome.setupFailure } : {}),
+      ...(finalMessage ? { finalMessage: redactCodexReply(finalMessage, environment).slice(0, 256 * 1024) } : {}),
+      ...(outcome.setupFailure ? { setupFailure: redactCodexReply(outcome.setupFailure, environment) } : {}),
       ...((unsupported ?? readiness) ? { failureCode: (unsupported ?? readiness).code } : {}),
       ...(!outcome.completed ? { failureDetail: unsupported?.message ?? readiness?.message ?? redactedLine(firstLine(failure || "CLI exited before turn.completed")) } : {}) };
   } finally {
@@ -2800,32 +2803,37 @@ function codexRetryReason(receipt, subject, key) {
   return null;
 }
 
+/** Keep a short turn's own diagnostic without copying long validation output into its attempt row. */
+function codexAttemptMessage(row, environment) {
+  if (!row.finalMessage || !Number.isFinite(row.wallMs) || row.wallMs < 0 || row.wallMs > CODEX_SKIP_WINDOW_MS) return {};
+  return { finalMessage: redactCodexReply(row.finalMessage, environment).slice(0, 256 * 1024) };
+}
+
 /** Bound startup attempts and their pauses by one deadline. Persist every observed turn under the same request. */
 async function launchCodexValidation(subject, digest, { launchCodex, save, sleep, now, launchNotice, previous, portableHost }) {
   const deadline = now() + (subject.maxWallMs ?? DEFAULT_WALL_MS);
   const maxAttempts = CODEX_STARTUP_PAUSES_MS.length + 1;
   const brief = validationBrief(subject, null, null, digest, undefined, { portableHost });
+  const briefBytes = Buffer.byteLength(brief);
+  const briefForm = brief.includes("\n```bash\n") ? "fenced shell" : "instructions";
   let receipt;
   let waitedMs = 0;
   const attempts = previous?.attempts ? [...previous.attempts] : previous ? [{
     status: previous.status, mode: "fresh", sessionId: previous.sessionId, wallMs: previous.wallMs,
     failureCode: previous.failureCode, failureDetail: previous.failureDetail,
+    ...codexAttemptMessage(previous, subject.codexEnvironment),
   }] : [];
   const offset = attempts.length;
   let retry = null;
-  let skipped = false;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const remaining = deadline - now();
     if (remaining <= 0) {
       if (!receipt) throw new Error("Codex cloud validation deadline elapsed before dispatch");
       break;
     }
-    const resumeSessionId = retry === "command-skipped" && skipped ? undefined : receipt?.sessionId;
-    const mustResume = retry === "command-skipped" && !skipped;
-    const prompt = mustResume ? "Run the command in the previous request now. Return the VIBE_CODEX_HOST_STARTED line even on failure after it starts, then the verbatim report or exact error." : brief;
+    // Only an explicitly starting environment keeps its session. A skipped command gets a fresh turn.
+    const resumeSessionId = retry === "starting" ? receipt?.sessionId : undefined;
     const mode = resumeSessionId ? "resume" : "fresh";
-    const briefBytes = Buffer.byteLength(prompt);
-    const briefForm = mustResume ? "continuation" : prompt.includes("\n```bash\n") ? "fenced shell" : "instructions";
     const retain = row => {
       const decline = codexDeclined(row, subject, digest);
       if (decline) row = { ...row, status: "declined", failureCode: CODEX_COMMAND_DECLINED, failureDetail: decline };
@@ -2833,25 +2841,16 @@ async function launchCodexValidation(subject, digest, { launchCodex, save, sleep
       attempts[offset + attempt - 1] = { status, mode, briefBytes, briefForm, submission: "positional",
         hostStartObserved: codexKeyedStart(row, digest), ...(retry ? { reason: retry } : {}), ...(sessionId === undefined ? {} : { sessionId }),
         ...(wallMs === undefined ? {} : { wallMs }), ...(failureCode === undefined ? {} : { failureCode }),
-        ...(failureDetail === undefined ? {} : { failureDetail }) };
+        ...(failureDetail === undefined ? {} : { failureDetail }), ...codexAttemptMessage(row, subject.codexEnvironment) };
       receipt = { ...row, attempts, attemptCount: attempt, waitedMs };
       save(receipt);
     };
     launchNotice(`Codex cloud validation attempt ${attempt}/${maxAttempts} (${waitedMs} ms waited).`);
     try {
-      retain(await launchCodex({ ...subject, baseCommit: subject.commit, maxWallMs: remaining }, prompt, {
-        resumeSessionId, deadline, requireResume: mustResume, requestKey: digest, recordDispatch: retain }));
-      if (mustResume) skipped = true;
+      retain(await launchCodex({ ...subject, baseCommit: subject.commit, maxWallMs: remaining }, brief, {
+        resumeSessionId, deadline, requestKey: digest, recordDispatch: retain }));
     } catch (error) {
-      if (mustResume && error.code === CODEX_RESUME_UNAVAILABLE) {
-        const original = receipt;
-        retain({ ...original, status: "resume-unavailable", failureCode: error.code });
-        receipt = { ...original, attempts };
-        save(receipt);
-        skipped = true;
-        continue;
-      }
-      // Keep a refused continuation alongside the previous task. A first invocation that never dispatched stays reusable.
+      // Retain failed follow-ups. A first invocation that never dispatched stays reusable.
       if (attempt > 1 && attempts.length < offset + attempt) retain({ provider: "codex", status: "failed",
         failureCode: error.code, failureDetail: redactedLine(error.message) });
       throw error;

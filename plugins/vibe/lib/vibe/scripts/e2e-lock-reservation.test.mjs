@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { unreapedGroup } from "../../../skills/vibe/scripts/process-gone-test-support.mjs";
+import { exclusiveReservation, EXCLUSIVE_RESERVATION } from "./owned-state.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -36,6 +38,17 @@ test("a live exclusive heavy reservation keeps the stack free and lets only a ru
   const inside = spawnSync(process.execPath, args, { encoding: "utf8", env: Object.assign({}, vars, { SLOT_LOCK_EXCLUSIVE_PID: String(process.pid) }) });
   assert.equal(inside.status, 0, inside.stderr);
   assert.equal(readFileSync(marker, "utf8"), "ran");
+});
+
+test("an unreaped exclusive owner no longer reserves the stack", async (t) => {
+  const zombie = await unreapedGroup();
+  t.after(zombie.release);
+  const slots = path.join(root, "unreaped-slots");
+  const fence = path.join(slots, EXCLUSIVE_RESERVATION);
+  mkdirSync(fence, { recursive: true });
+  writeFileSync(path.join(fence, "pid"), String(zombie.pid));
+  assert.equal(exclusiveReservation(slots, {}), null);
+  assert.equal(existsSync(fence), true, "reading admission does not remove the fence");
 });
 
 test("heavy-wait reports a held e2e stack only when asked for the stack", () => {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { unreapedGroup } from "../../../skills/vibe/scripts/process-gone-test-support.mjs";
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -351,6 +352,21 @@ test('an unacknowledged gate cannot run Docker; a surviving command tree blocks 
   const pending = g.reserve();
   pending.child = { pid: 98765, pgid: 98765, identity: 'original leader birth' };
   assert.throws(() => g.reconcile(pending, { childAlive: () => true }), /command tree/);
+});
+
+test('an unreaped command no longer retains Docker resources with or without a recorded group', async (t) => {
+  const zombie = await unreapedGroup();
+  t.after(zombie.release);
+  for (const [version, group] of [["group", { pgid: zombie.pid }], ["legacy PID", {}]]) {
+    await t.test(version, (t) => {
+      const f = fixture(t);
+      const record = f.reserve();
+      record.child = { pid: zombie.pid, ...group };
+      f.addResources();
+      f.reconcile(record);
+      assert.equal(f.resources.size, 0);
+    });
+  }
 });
 
 test('a surviving descendant in the isolated command group blocks cleanup after its leader exits', async (t) => {

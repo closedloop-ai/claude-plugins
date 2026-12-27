@@ -7,6 +7,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readProcessIdentity, readProcessStart } from '../../../shared/process-identity.mjs';
 import { isEntryPoint } from '../../../shared/plugin-roots.mjs';
+import { processRunning } from './process-group.mjs';
 import { processAncestorRecords } from './harness-identity.mjs';
 
 export const OWNERSHIP_VERSION = 1;
@@ -30,9 +31,7 @@ export function exclusiveReservation(root = machineSlotLockDir(), env = process.
   const pid = Number(text.trim());
   if (!Number.isSafeInteger(pid) || pid <= 1) return { pid: null };
   if (String(pid) === env.SLOT_LOCK_EXCLUSIVE_PID) return null;
-  try { process.kill(pid, 0); }
-  catch (error) { if (error.code !== 'EPERM') return null; }
-  return { pid };
+  return processRunning(pid) ? { pid } : null;
 }
 
 /** Physical Git worktree root (including .git files), or the physical directory for a non-Git job. */

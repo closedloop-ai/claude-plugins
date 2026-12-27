@@ -1,3 +1,5 @@
+/** Whether a PID is running or unreadable, excluding zombies. */
+export const processRunning: typeof groupRunning;
 /** Whether any member of this process group still runs; exited, unreaped members do not count. */
 export function groupRunning(pid: number, options?: {
   run?: typeof import("node:child_process").spawnSync;

@@ -78,6 +78,7 @@ const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/s
 const { DEFAULT_WORKER_CHECK_SECONDS, positiveConfig, workerCheckSeconds, WORKER_CHECK_HEARTBEAT, WORKER_CHECK_LOCK, WORKER_CHECK_RELEASE, workerCheckHandoff, workerCheckLock, newerWorkerCheck, spawnWorkerCheckLoop } = await vibeCore("lib/fleet-orchestrator/scripts/worker-check-schedule.mjs");
 const { currentProgram, programChats, pruneChatBindings, reclaimStaleLock } = await vibeCore("lib/fleet-orchestrator/scripts/chat-binding.mjs");
 const { processStartStatus, readProcessStart } = await vibeCore("shared/process-identity.mjs");
+const { processRunning } = await vibeCore("lib/vibe/scripts/process-group.mjs");
 const { exclusiveReservation, EXCLUSIVE_RESERVATION, machineSlotLockDir } = await vibeCore("lib/vibe/scripts/owned-state.mjs");
 const { acquire, release } = await vibeCore("lib/vibe/scripts/e2e-lock.mjs");
 const { uncheckedLaunches } = await vibeCore("lib/fleet-orchestrator/scripts/rulings-lookup.mjs");
@@ -194,8 +195,9 @@ const REMOTE_REPLY = "VIBE-WORKER-CHECK ";
 const REMOTE_SLOTS = `
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
 const { readdirSync, readFileSync, existsSync } = fs, SLOT_LOCK = /^(.+)-\\d+\\.lock$/;
+const { spawnSync } = require("node:child_process");
 const EXCLUSIVE_RESERVATION = ${JSON.stringify(EXCLUSIVE_RESERVATION)};
-${[machineSlotLockDir, slotHolders, exclusiveReservation].join("\n")}
+${[machineSlotLockDir, slotHolders, processRunning, exclusiveReservation].join("\n")}
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code !== "ESRCH"; } };
 `;
 // Runs on a remote writer's host with this file's own readers; only lane reruns and refusal lines leave the host.
