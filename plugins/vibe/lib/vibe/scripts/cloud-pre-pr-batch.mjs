@@ -32,8 +32,11 @@ const LANE_MS = 360_000;
 const BATCH_MS = 23 * 60_000;
 const SAFE = /^(?:[\w.-]+\/)*[\w.-]+$/;
 const setupError = firstError => ({ outcome: "setup-error", firstError });
-const testFile = file => typeof file === "string" && SAFE.test(file) && path.posix.normalize(file) === file &&
-  !file.split("/").some(part => [".", ".."].includes(part)) && isCollectedTestFile(file) && !isE2ePath(file);
+// These paths go to Git and test runners as literal argv, never to a shell.
+const batchPath = file => typeof file === "string" && /^[\w./ '$"-]+$/.test(file) &&
+  !path.posix.isAbsolute(file) && path.posix.normalize(file) === file &&
+  !file.split("/").some(part => [".", "..", ""].includes(part));
+const testFile = file => batchPath(file) && isCollectedTestFile(file) && !isE2ePath(file);
 
 const unsupported = problem => ({ problem });
 const batchTestSeconds = route => ({ node: 90, python: 30, benchmark: 120, vitest: 120 })[route.key];
@@ -66,7 +69,7 @@ export function prePrRequest(request, { tree, tracked, baseExists, ci }) {
     }
   }
   if (!Array.isArray(reverts) || reverts.length > 40 || reverts.some(pair => !pair || !tracked.has(pair.file) ||
-      !SAFE.test(pair.file) || pair.file === pair.test || !tests.includes(pair.test) ||
+      !batchPath(pair.file) || pair.file === pair.test || !tests.includes(pair.test) ||
       (pair.case !== undefined && (typeof pair.case !== "string" || !pair.case.trim() || pair.case.length > 500)) ||
       Object.keys(pair).some(key => !["file", "test", "case"].includes(key)))) return unsupported("Each revert needs a tracked path and one selected test.");
   return { plan: { commit: request.commit, tree, base: batch.base, tests: [...new Set(tests)].sort(),

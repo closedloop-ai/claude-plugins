@@ -196,7 +196,7 @@ export function codexScratchCommand(variable, prefix) {
   return `gitdir=$(git rev-parse --absolute-git-dir) && ${variable}=$(mktemp -d "$gitdir/${template}") || { printf 'CLOUD_HOST_SETUP_UNAVAILABLE: cannot create %s/${template}\\n' "$gitdir" >&2; exit 78; }`;
 }
 
-function portableHostPlan(request, lanes, install, legacyPath, { key, laneSeconds, host, stage = true, staging } = {}) {
+function portableHostPlan(request, lanes, install, legacyPath, { key, laneSeconds, host, stage = true, staging, readableBatch = false } = {}) {
   const batches = hostLaneBatches(lanes, laneSeconds);
   const recoverInterrupted = host?.recoverInterrupted ?? !host?.commit;
   const batched = batches.length > 1 || batches[0]?.length > 1 ||
@@ -207,8 +207,8 @@ function portableHostPlan(request, lanes, install, legacyPath, { key, laneSecond
   const codex = request.provider === "codex";
   const scratch = staging ?? (codex ? ".git" : "/tmp");
   const dir = scratch + "/vibe-validation-host-" + (key ?? request.commit).slice(0, 16);
-  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup, ciRuntime, capabilityProbe, docker, proofBase }) =>
-    ({ name, command, prerequisite, databaseSetup, proofBase, ...(docker === true ? { docker: true } : {}), ...(codex ? { ciRuntime, capabilityProbe } : {}) })),
+  const plan = { commit: request.commit, lanes: lanes.map(({ name, command, prerequisite, databaseSetup, ciRuntime, capabilityProbe, docker, proofBase, batchPlan }) =>
+    ({ name, ...(readableBatch && batchPlan ? { command: command.split(" ").slice(0, 2).join(" "), batchPlan } : { command }), prerequisite, databaseSetup, proofBase, ...(docker === true ? { docker: true } : {}), ...(codex ? { ciRuntime, capabilityProbe } : {}) })),
     install: codex && lanes.every(lane => lane.capabilityProbe) ? null : install, legacyPath,
     ...(codex ? { provider: request.provider, tree: request.tree } : {}),
     ...(batched ? { batches, batchKey: key } : {}) };
@@ -225,20 +225,34 @@ export function portableHostInstruction(request, lanes, install, legacyPath, opt
   return cloudHostCommands(target, plan, prepare, rendering);
 }
 
+/** A quoted heredoc passes bytes literally, including quotes, whitespace and dollar signs. */
+function literalFile(target, contents) {
+  const end = "VIBE_FILE_" + createHash("sha256").update(contents).digest("hex");
+  return [`cat >${target} <<'${end}'`, contents.endsWith("\n") ? contents.slice(0, -1) : contents, end];
+}
+
 /** Dispatch the pinned host with data-only arguments in one fenced command. */
 export function codexHostBrief(request, lanes, install, { key, laneSeconds, host }) {
   const stage = Boolean(host?.commit && !host.codexEntry);
-  const { plan, target, prepare } = portableHostPlan(request, lanes, install, undefined, { key, laneSeconds, host, stage, staging: "." });
+  const { plan, target, prepare } = portableHostPlan(request, lanes, install, undefined, { key, laneSeconds, host, stage, staging: ".", readableBatch: true });
   const runner = target ? { entry: target, planFile: host.planFile } : undefined;
   const spec = outcomeSpec(request, lanes, key, false);
-  const input = Buffer.from(JSON.stringify({ repository: request.repository, branch: request.branch, plan, spec, runner })).toString("base64url");
+  const input = JSON.stringify({ repository: request.repository, branch: request.branch, plan, spec, runner }, null, 2) + "\n";
+  const inputHash = createHash("sha256").update(input).digest("hex");
   const root = toolingRoot + "/lib/vibe/scripts";
   const files = [...new Set([...cloudToolModules([CODEX_HOST_MODULE], installedSource).keys(), ...(runner ? [] : hostModules(request, lanes).keys()), ...reporterFiles()])];
-  const bundled = host?.codexEntry ? null : packedTools(files, "vibe-codex-host", '"$tool"');
-  const module = bundled ? bundled.dir + "/" + CODEX_HOST_MODULE : `"$tool/${root}/${CODEX_HOST_MODULE}"`;
+  // An older pin can still supply the lane runner. Its compatibility launcher and reporter are visible source.
+  const legacy = host?.commit && !host.codexEntry;
+  const bundled = host?.commit ? null : packedTools(files, "vibe-codex-host", '"$tool"');
+  const bridge = legacy ? "$tool/bridge" : `$tool/${root}`;
+  const module = bundled ? bundled.dir + "/" + CODEX_HOST_MODULE : `"${bridge}/${CODEX_HOST_MODULE}"`;
+  const provenance = host?.commit
+    ? `The runner from ${TOOL_REPO} at commit ${host.commit} is ${legacy ? `"$tool/${target}", called by the readable launcher ${module}` : `${module}, which you can read after the archive step`}.`
+    : `The shipped runner entry point is ${module}.`;
+  const operation = `It validates ${request.repository} ${"refs/heads/" + request.branch} at commit ${request.commit} in a private scratch checkout, ${install || request.batch ? "installs the required dependencies and " : ""}runs the listed ${request.batch ? "tests" : "commands"}, and pushes nothing.`;
   const checkout = request.repository.split("/").at(-1);
   return [
-    `Use the cloud shell to execute this command once. The pinned runner may fetch ${request.repository} refs/heads/${request.branch}, install dependencies and write its private scratch checkout.`,
+    `${provenance} ${operation}`,
     "```bash",
     "set -eu",
     `printf '%s\\n' '${CODEX_HOST_STARTED} ${key}' >&2`,
@@ -251,14 +265,20 @@ export function codexHostBrief(request, lanes, install, { key, laneSeconds, host
     '  tool=$(mktemp -d "$root/vibe-codex-host-XXXXXX" 2>/dev/null) && break',
     'done',
     'if [ -z "$tool" ]; then echo "CLOUD_HOST_SETUP_UNAVAILABLE: no writable Codex tooling directory" >&2; exit 78; fi',
-    ...(bundled ? [bundled.install, ...(runner ? ['git -C "$tool" init -q', `(cd "$tool" && ${prepare[0]})`] : [])] : [
+    'umask 077',
+    ...(bundled ? [bundled.install] : legacy ? [
+      'git -C "$tool" init -q', `(cd "$tool" && ${prepare[0]})`,
+      'mkdir "$tool/bridge"',
+      ...files.flatMap(name => literalFile(`"${bridge}/${name}"`, installedSource(name))),
+    ] : [
       'git -C "$tool" init -q',
       `git -C "$tool" fetch -q --no-tags '${TOOL_REPO}' '${host.ref}'`,
       `git -C "$tool" merge-base --is-ancestor ${host.commit} FETCH_HEAD`,
       "set -o pipefail",
       `git -C "$tool" archive ${host.commit} '${root}' | tar -x -C "$tool"`,
     ]),
-    `node ${module} ${input}${runner ? ' "$tool"' : ""}`,
+    ...literalFile('"$tool/request.json"', input),
+    `node ${module} --request "$tool/request.json" ${inputHash}`,
     "```",
     `Wait for the command to exit. Return the ${CODEX_HOST_STARTED} line whenever the command starts, even on failure. Put it before the verbatim report ending in VIBE_OUTCOMES_SHA256. On failure without a report, return the exact error.`,
   ].join("\n");

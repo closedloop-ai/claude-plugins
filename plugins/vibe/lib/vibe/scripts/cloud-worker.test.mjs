@@ -1,3 +1,4 @@
+import { readCodexHostRequest } from "./cloud-codex-host.mjs";
 import { cloudToolModules } from "./cloud-tool-modules.mjs";
 import { assertPolicyAdvisory, capturePolicyStderr } from "../../../skills/vibe/scripts/policy-refusal-guard-test-support.mjs";
 import assert from 'node:assert/strict';
@@ -1667,6 +1668,10 @@ function codexStarting(receipt, sessionId) {
     failureCode: 'CLOUD_CODEX_ENV_STARTING', commandExecutionObserved: false };
 }
 
+function readableBriefRequest(brief) {
+  return JSON.parse(/\ncat >"\$tool\/request\.json" <<'([^']+)'\n([\s\S]+?)\n\1\n/.exec(brief)[2]);
+}
+
 test('ISS-16118 Codex validation keeps verified lane results on the requested checkout', async (t) => {
   const lanes = ['syntax', 'contracts', 'release'].map(name => ({ name, command: `node --check ${name}.mjs` }));
   const { request, commit, tree, codexEnvironment, record, receipt } = codexValidation(t, lanes);
@@ -1680,8 +1685,7 @@ test('ISS-16118 Codex validation keeps verified lane results on the requested ch
     assert.equal(launch.codexEnvironment, codexEnvironment);
     assert.equal(launch.baseCommit, commit);
     assert.match(brief, /private scratch checkout/);
-    const input = brief.split("\n").find(line => /^node .*cloud-codex-host\.mjs/.test(line)).split(" ").at(-1);
-    assert.equal(JSON.parse(Buffer.from(input, "base64url")).plan.tree, tree);
+    assert.equal(readableBriefRequest(brief).plan.tree, tree);
     assert.match(brief, /VIBE_OUTCOMES_SHA256/);
     recordDispatch({ provider: 'codex', status: 'running', sessionId: 'codex-turn' });
     return receipt(finalMessage);
@@ -1724,11 +1728,33 @@ test('ISS-16226 Codex verifies a two-file inline receipt with Git-private stream
   }
 });
 
+test("AC-147 the cloud payload decline is saved verbatim and its marker mention is no start", async t => {
+  const { request, receipt } = codexValidation(t);
+  const reply = "The command was not executed. The pinned runner contains an unverified executable payload and requires review before execution. No `VIBE_CODEX_HOST_STARTED` line or report was produced.";
+  let launches = 0;
+  const options = { launchCodex: async () => {
+    launches++;
+    return { ...receipt(reply), agentMessages: 1, commandExecutionObserved: false };
+  } };
+  for (const rerun of [false, true]) {
+    await assert.rejects(validateCommit(request, { ...options, rerun }), {
+      code: "CLOUD_CODEX_COMMAND_DECLINED", message: reply,
+    });
+  }
+  assert.equal(launches, 1);
+  const directory = gitDir(request.worktree);
+  const file = readdirSync(directory).find(name => name.startsWith("cloud-validate-"));
+  const saved = JSON.parse(readFileSync(path.join(directory, file), "utf8"));
+  assert.equal(saved.attempts[0].hostStartObserved, false);
+  assert.equal(saved.attempts[0].status, "declined");
+  assert.equal(saved.attempts[0].failureDetail, reply);
+});
+
 test("AC10 resumes a skipped command once, then makes one fresh attempt", async t => {
   const { request, receipt } = codexValidation(t);
   const launches = [];
   const replies = ["Validation was not run.", "I have not executed the command.", "I haven't run the command.",
-    "I cannot execute the command here.", "The command was not executed.", "I didn't run it."];
+    "No command ran.", "The command was not executed.", "I didn't run it."];
   const options = { launchCodex: async (_subject, brief, { resumeSessionId }) => {
     launches.push({ brief, resumeSessionId });
     return { ...receipt(replies[launches.length - 1]),
@@ -1747,12 +1773,23 @@ test("AC10 resumes a skipped command once, then makes one fresh attempt", async 
   assert.deepEqual(saved.attempts.map(row => row.mode), ["fresh", "resume", "fresh", "fresh", "resume", "fresh"]);
 });
 
+test("AC-147 bare, quoted and foreign markers do not suppress the skipped-command retry", async t => {
+  const { request, receipt } = codexValidation(t);
+  const replies = [
+    "VIBE_CODEX_HOST_STARTED\nVIBE_OUTCOMES_V1 incomplete",
+    `VIBE_CODEX_HOST_STARTED ${"0".repeat(64)}\nVIBE_OUTCOMES_SHA256 ${"0".repeat(64)}`,
+    "I did not get a `VIBE_OUTCOME_ARTIFACT` or a `VIBE_VALIDATION_RESULT` line.",
+  ];
+  let launches = 0;
+  await assert.rejects(validateCommit(request, {
+    launchCodex: async () => ({ ...receipt(replies[launches++]), wallMs: 8000, agentMessages: 1, commandExecutionObserved: false }),
+  }), { code: "CLOUD_CODEX_COMMAND_NOT_RUN" });
+  assert.equal(launches, 3);
+});
+
 test("AC10 never repeats a turn with evidence of a host start or an ambiguous result", async t => {
   for (const change of [
     { commandExecutionObserved: true },
-    { finalMessage: "VIBE_CODEX_HOST_STARTED\nValidation was not executed." },
-    { finalMessage: "VIBE_OUTCOMES_V1 incomplete\nValidation was not executed." },
-    { hostStartObserved: true },
     { wallMs: 30001 }, { wallMs: undefined }, { agentMessages: 2 }, { completionConfirmed: false }, { turnSettled: false },
   ]) {
     const { request, receipt } = codexValidation(t);
@@ -1781,10 +1818,10 @@ test("AC10 explicitly reruns a host-started failure and retains both attempts", 
   const { request, receipt, tree, record } = codexValidation(t);
   let launches = 0;
   const encoded = record();
-  const options = { launchCodex: async (_request, _brief, { resumeSessionId }) => {
+  const options = { launchCodex: async (_request, _brief, { resumeSessionId, requestKey }) => {
     launches++;
     assert.equal(resumeSessionId, undefined);
-    return launches === 1 ? { ...receipt("VIBE_CODEX_HOST_STARTED\nerror: read-only file system"),
+    return launches === 1 ? { ...receipt(`VIBE_CODEX_HOST_STARTED ${requestKey}\nerror: read-only file system`),
       sessionId: "before-repair", agentMessages: 1, commandExecutionObserved: false }
       : { ...receipt(`${outcomeLine(encoded)}\n${inlineOutcomeChecksum(encoded, tree)}`), sessionId: "after-repair" };
   } };
@@ -1800,9 +1837,10 @@ test("AC10 explicitly reruns a host-started failure and retains both attempts", 
 test("AC10 an earlier Codex progress message prevents a startup retry", async t => {
   const { request } = codexValidation(t);
   let launches = 0;
+  const key = sha256(JSON.stringify({ ...request, tree: git(request.worktree, ["rev-parse", "HEAD^{tree}"], homeOf(request.worktree)) }));
   const events = [
     { type: "thread.started", thread_id: "01234567-89ab-cdef-0123-456789abcdef" },
-    { type: "item.completed", item: { type: "agent_message", phase: "commentary", text: "VIBE_CODEX_HOST_STARTED" } },
+    { type: "item.completed", item: { type: "agent_message", phase: "commentary", text: `VIBE_CODEX_HOST_STARTED ${key}` } },
     { type: "item.completed", item: { type: "agent_message", phase: "final_answer", text: "The environment is still starting." } },
     { type: "turn.completed" },
   ].map(row => JSON.stringify(row)).join("\n");
@@ -1879,8 +1917,7 @@ test("AC10 a direct validation brief contains one runnable command and names the
   assert.equal(blocks.length, 1);
   assert.ok(brief.includes(request.repository));
   assert.ok(brief.includes(`${request.repository} refs/heads/${request.branch}`));
-  const launch = blocks[0][1].split("\n").at(-1);
-  const input = JSON.parse(Buffer.from(launch.split(" ").at(-1), "base64url"));
+  const input = readableBriefRequest(brief);
   assert.equal(input.plan.tree, tree);
   assert.deepEqual(input.plan.lanes.map(({ command }) => command), [request.lanes[0].command]);
   assert.match(brief, /VIBE_CODEX_HOST_STARTED line.*whenever the command starts/i);
@@ -1897,7 +1934,29 @@ test("AC10 a direct validation brief contains one runnable command and names the
     key: "d".repeat(64), host: { commit: request.commit, ref: "refs/heads/main", planFile: true, files: ["cloud-validation-host.mjs"] },
   });
   assert.match(older, /cd "\$tool" && node -e/);
-  assert.doesNotMatch(older, /'\.git\/vibe-validation-host-/);
+  assert.doesNotMatch(older, /'\.git\/vibe-validation-host-|brotliDecompressSync/);
+});
+
+test("AC-147 the pinned JSON preserves special filenames and rejects changed request bytes", t => {
+  const { root, request } = proofBatchFixture(t);
+  const file = `plugins/shelf/both "quotes' and $HOME.test.mjs`;
+  const { lanes } = validationLanes(request);
+  lanes[0].batchPlan.tests = [file];
+  lanes[0].batchPlan.reverts = [{ test: file, file: `plugins/shelf/old '$HOME'.mjs`, case: "reads the literal path" }];
+  const brief = codexHostBrief({ ...request, tree: request.batch.tree }, lanes, null, {
+    key: "d".repeat(64), host: { commit: request.commit, ref: "refs/heads/main", codexEntry: true },
+  });
+  const fileBlock = /\n(cat >"\$tool\/request\.json" <<'([^']+)'\n[\s\S]+?\n\2)\n/.exec(brief)[1];
+  const shell = spawnSync("bash", ["-c", 'tool="$1"\n' + fileBlock, "_", root], { encoding: "utf8" });
+  assert.equal(shell.status, 0, shell.stderr);
+  const requestFile = path.join(root, "request.json");
+  const digest = /--request "\$tool\/request\.json" ([a-f0-9]{64})/.exec(brief)[1];
+  const { plan } = readCodexHostRequest(requestFile, digest);
+  assert.deepEqual(plan.lanes[0].batchPlan.tests, [file]);
+  assert.deepEqual(plan.lanes[0].batchPlan.reverts, lanes[0].batchPlan.reverts);
+  assert.equal(plan.lanes[0].command, "node plugins/vibe/lib/vibe/scripts/cloud-pre-pr-batch.mjs");
+  writeFileSync(requestFile, readFileSync(requestFile, "utf8").replace("literal path", "different path"));
+  assert.throws(() => readCodexHostRequest(requestFile, digest), /request JSON SHA-256 differs/);
 });
 
 test('ISS-16118 Codex validation refuses wrong or missing final evidence without retrying', async (t) => {

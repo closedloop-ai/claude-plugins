@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { deflateRawSync } from "node:zlib";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -112,7 +114,11 @@ function runCodexHost({ repository, branch, plan, spec, runner }, staging) {
   const env = { ...process.env, NODE_USE_ENV_PROXY: "1", TMPDIR: gitDir };
   const host = runner ? path.resolve(staging, runner.entry) : path.join(tooling, "cloud-validation-host.mjs");
   const input = host + ".input.json";
-  const contents = JSON.stringify(plan);
+  // Preserve the existing batch runner's argv contract inside the verified host.
+  const lanes = plan.lanes.map(({ batchPlan, ...lane }) => batchPlan
+    ? { ...lane, command: lane.command + " " + deflateRawSync(JSON.stringify(batchPlan)).toString("base64url") }
+    : lane);
+  const contents = JSON.stringify({ ...plan, lanes });
   if (runner?.planFile === false) execute(process.execPath, [host, contents], checkout, env);
   else {
     writeFileSync(input, contents, { flag: "wx", mode: 0o600 });
@@ -127,19 +133,26 @@ function runCodexHost({ repository, branch, plan, spec, runner }, staging) {
     Buffer.from(JSON.stringify(spec)).toString("base64url"), JSON.parse(pointer.slice(marker.length)).directory], checkout, env);
 }
 
+/** Verify the exact readable bytes before allowing the command to act on them. */
+export function readCodexHostRequest(file, expected) {
+  const bytes = readFileSync(file);
+  if (!/^[a-f0-9]{64}$/.test(expected ?? "") || createHash("sha256").update(bytes).digest("hex") !== expected)
+    throw new Error("Codex host request JSON SHA-256 differs");
+  return JSON.parse(bytes.toString("utf8"));
+}
+
 function isEntryPoint() {
   try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
   catch { return false; }
 }
 if (isEntryPoint()) {
-  let start = CODEX_HOST_STARTED;
   try {
-    const input = JSON.parse(Buffer.from(process.argv[2], "base64url").toString("utf8"));
-    start += " " + input.spec.key;
-    process.stderr.write(start + "\n");
-    runCodexHost(input, process.argv[3]);
+    if (process.argv.length !== 5 || process.argv[2] !== "--request") throw new Error("expected --request, a JSON file and its SHA-256");
+    const input = readCodexHostRequest(process.argv[3], process.argv[4]);
+    process.stderr.write(`${CODEX_HOST_STARTED} ${input.spec.key}\n`);
+    runCodexHost(input, path.dirname(path.resolve(process.argv[3])));
   } catch (error) {
-    process.stderr.write(`CLOUD_HOST_SETUP_UNAVAILABLE: ${error.message}\n${start}\n`);
+    process.stderr.write(`CLOUD_HOST_SETUP_UNAVAILABLE: ${error.message}\n`);
     process.exitCode = 1;
   }
 }

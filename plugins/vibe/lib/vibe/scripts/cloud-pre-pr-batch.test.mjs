@@ -19,6 +19,16 @@ const inputs = { tree, baseExists: true, tracked: new Set([file]) };
 const request = { commit, batch: { tree, base, tests: [file] } };
 const workflow = new URL("../../../../../.github/workflows/ci.yml", import.meta.url);
 
+test("AC-147 quoted paths reach the test runner as one literal argument", () => {
+  const file = `plugins/example/a "quote" and '$HOME'.test.mjs`;
+  const tracked = new Set([file]);
+  const request = { commit, batch: { tree, base, tests: [file] } };
+  const { plan } = prePrRequest(request, { tree, tracked, baseExists: true });
+  assert.deepEqual(plan.tests, [file]);
+  const invoked = batchTestInvocation({ key: "node", directory: "." }, file, () => "", argv => argv);
+  assert.equal(invoked.at(-1), "./" + file);
+});
+
 test("only the committed tree and tracked test file identities enter a cloud plan", () => {
   assert.deepEqual(prePrRequest(request, inputs).plan?.tests, [file]);
   assert.match(prePrRequest(request, { ...inputs, tree: commit }).problem, /exact Git tree/);

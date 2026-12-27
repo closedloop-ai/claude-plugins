@@ -7,9 +7,18 @@ export const CODEX_ENV_READ_ONLY = "CLOUD_CODEX_ENV_READ_ONLY";
 
 export const CODEX_HOST_STARTED = "VIBE_CODEX_HOST_STARTED";
 
-/** Any observed host marker or machine report is enough to preserve the exact turn. */
-export function codexHostEvidence(text) {
-  return /VIBE_CODEX_HOST_STARTED|VIBE_OUTCOMES_V1|VIBE_OUTCOME_ARTIFACT|VIBE_VALIDATION_RESULT|VIBE_OUTCOMES_SHA256/.test(String(text ?? ""));
+/** Only a complete marker for this request can witness that its host command started. */
+export function codexHostEvidence(text, key) {
+  return /^[a-f0-9]{64}$/.test(key ?? "") &&
+    String(text ?? "").split(/\r?\n/).includes(`${CODEX_HOST_STARTED} ${key}`);
+}
+
+/** An explicit decline is different from a turn that simply returned without running the command. */
+export function codexCommandDecline(text) {
+  const reply = String(text ?? "").trim();
+  if (/unverified executable payload|opaque compressed patch|execution of fetched code (?:was )?declined|\b(?:cannot|can[’']t|won[’']t|decline to) (?:execute|run)\b|\b(?:execution|permission) (?:was )?denied\b/i.test(reply))
+    return redactSecrets(reply);
+  return null;
 }
 
 /** Recognize the provider's setup report even when it supplies no machine outcomes. */
