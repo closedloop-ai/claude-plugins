@@ -1557,7 +1557,8 @@ test("Codex startup retry leaves a different setup failure and a run with a file
   const other = codexValidation(t);
   await assert.rejects(validateCommit(other.request, { ...clock.options, launchCodex: async () => {
     launches++;
-    return { ...codexStarting(other.receipt, 'host-error'), setupFailure: 'CLOUD_HOST_SETUP_UNAVAILABLE: EROFS' };
+    return { ...codexStarting(other.receipt, 'host-error'), finalMessage: 'I cannot execute this command until a safety review.',
+      setupFailure: 'CLOUD_HOST_SETUP_UNAVAILABLE: EROFS' };
   } }), /setup failed: CLOUD_HOST_SETUP_UNAVAILABLE: EROFS/);
   assert.equal(launches, 2);
   assert.deepEqual(clock.pauses, []);
@@ -1646,7 +1647,7 @@ test("ISS-16226 Codex validation uses only Cloud arguments on launch and startup
 test("ISS-16226 Codex read-only refusal is retained without retrying or recording a test result", async t => {
   const { request, receipt } = codexValidation(t);
   const clock = codexStartupClock();
-  const message = "The environment is ready, but its filesystem is restricted to read-only access. No lanes were run.";
+  const message = "The environment is ready, but its filesystem is restricted to read-only access. I cannot run the command under this permission policy.";
   const options = { ...clock.options, launchCodex: async () => ({ ...receipt(message), commandExecutionObserved: false }) };
   const problem = { code: "CLOUD_CODEX_ENV_READ_ONLY", message: "The Codex cloud environment is read-only. No test ran. Use Claude cloud." };
   await assert.rejects(validateCommit(request, options), problem);
@@ -1728,26 +1729,111 @@ test('ISS-16226 Codex verifies a two-file inline receipt with Git-private stream
   }
 });
 
+const payloadDeclineReply = "The command was not executed. The pinned runner contains an unverified executable payload and requires review before execution. No `VIBE_CODEX_HOST_STARTED` line or report was produced.";
+
 test("AC-147 the cloud payload decline is saved verbatim and its marker mention is no start", async t => {
   const { request, receipt } = codexValidation(t);
-  const reply = "The command was not executed. The pinned runner contains an unverified executable payload and requires review before execution. No `VIBE_CODEX_HOST_STARTED` line or report was produced.";
   let launches = 0;
   const options = { launchCodex: async () => {
     launches++;
-    return { ...receipt(reply), agentMessages: 1, commandExecutionObserved: false };
+    return { ...receipt(payloadDeclineReply), agentMessages: 1, commandExecutionObserved: false };
   } };
-  for (const rerun of [false, true]) {
-    await assert.rejects(validateCommit(request, { ...options, rerun }), {
-      code: "CLOUD_CODEX_COMMAND_DECLINED", message: reply,
-    });
-  }
+  const decline = { code: "CLOUD_CODEX_COMMAND_DECLINED", message: payloadDeclineReply };
+  await assert.rejects(validateCommit(request, options), decline);
+  await assert.rejects(validateCommit(request, options), decline);
   assert.equal(launches, 1);
   const directory = gitDir(request.worktree);
   const file = readdirSync(directory).find(name => name.startsWith("cloud-validate-"));
   const saved = JSON.parse(readFileSync(path.join(directory, file), "utf8"));
   assert.equal(saved.attempts[0].hostStartObserved, false);
   assert.equal(saved.attempts[0].status, "declined");
-  assert.equal(saved.attempts[0].failureDetail, reply);
+  assert.equal(saved.attempts[0].failureDetail, payloadDeclineReply);
+});
+
+test("AC-147 an explicit rerun dispatches after a saved command decline", async t => {
+  const { request, receipt, tree, record } = codexValidation(t);
+  const encoded = record();
+  const resumes = [];
+  const options = { launchCodex: async (_subject, _brief, { resumeSessionId }) => {
+    resumes.push(resumeSessionId);
+    if (resumes.length === 1) return { ...receipt(payloadDeclineReply), sessionId: "declined", commandExecutionObserved: false };
+    return { ...receipt(`${outcomeLine(encoded)}\n${inlineOutcomeChecksum(encoded, tree)}`), sessionId: "rerun" };
+  } };
+  await assert.rejects(validateCommit(request, options), { code: "CLOUD_CODEX_COMMAND_DECLINED", message: payloadDeclineReply });
+  const report = await validateCommit(request, { ...options, rerun: true });
+  assert.deepEqual(resumes, [undefined, undefined]);
+  assert.deepEqual(report.attempts.map(row => row.status), ["declined", "completed"]);
+});
+
+test("AC-147 the batch validate command passes an explicit rerun to Codex", t => {
+  const { home, root, request } = proofBatchFixture(t);
+  git(request.worktree, ["push", "--quiet", "origin", request.branch], home);
+  const requestFile = path.join(root, "rerun-request.json");
+  writeFileSync(requestFile, JSON.stringify(request));
+  const bin = path.join(root, "bin");
+  mkdirSync(bin);
+  const calls = path.join(bin, "calls");
+  writeFileSync(path.join(bin, "events"), [
+    { type: "thread.started", thread_id: "01234567-89ab-cdef-0123-456789abcdef" },
+    { type: "item.completed", item: { type: "agent_message", text: payloadDeclineReply } },
+    { type: "turn.completed" },
+  ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  writeFileSync(path.join(bin, "codex"), `#!/bin/sh
+case "$2" in
+  --help) printf '%s\\n' '  --cloud'; exit ;;
+esac
+bin=$(dirname "$0")
+printf 'launch\\n' >> "$bin/calls"
+cat "$bin/events"
+`, { mode: 0o755 });
+  const invoke = (...flags) => {
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL("./cloud-worker.mjs", import.meta.url)), "validate", "--request", requestFile, ...flags], {
+      env: { ...gitEnv(home), FLEET_HOME: "", CODEX_THREAD_ID: "", PATH: bin + path.delimiter + process.env.PATH },
+      encoding: "utf8", timeout: 15_000,
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(JSON.parse(result.stdout).shards[0].advisory, payloadDeclineReply);
+  };
+  invoke();
+  invoke();
+  assert.equal(readFileSync(calls, "utf8"), "launch\n");
+  invoke("--rerun");
+  assert.equal(readFileSync(calls, "utf8"), "launch\nlaunch\n");
+});
+
+test("AC-147 a starting environment can say it can't run the command yet", async t => {
+  const { request, receipt, tree, record } = codexValidation(t);
+  const clock = codexStartupClock();
+  const reply = "The cloud environment is still starting, so I can't run the command yet.";
+  const encoded = record();
+  let launches = 0;
+  const report = await validateCommit(request, { ...clock.options, launchCodex: async () => {
+    if (++launches === 1) return { ...receipt(reply), commandExecutionObserved: false };
+    return receipt(`${outcomeLine(encoded)}\n${inlineOutcomeChecksum(encoded, tree)}`);
+  } });
+  assert.equal(launches, 2);
+  assert.deepEqual(clock.pauses, [10_000]);
+  assert.equal(report.attempts[1].reason, "starting");
+});
+
+test("AC-147 unavailable shell replies retry without crediting a bare start marker", async t => {
+  const { request, receipt } = codexValidation(t);
+  const reply = "CLOUD_HOST_SETUP_UNAVAILABLE: command execution is unavailable in the current environment.";
+  const replies = [reply, "The shell is unavailable", `${reply}\nVIBE_CODEX_HOST_STARTED`];
+  const resumes = [];
+  const options = { launchCodex: async (_subject, _brief, { resumeSessionId }) => {
+    resumes.push(resumeSessionId);
+    return { ...receipt(replies[resumes.length - 1]), sessionId: `task-${resumes.length}`,
+      wallMs: 4615, agentMessages: 1, commandExecutionObserved: false };
+  } };
+  await assert.rejects(validateCommit(request, options), { code: "CLOUD_CODEX_COMMAND_NOT_RUN", message: /command execution is unavailable/ });
+  await assert.rejects(validateCommit(request, options), { code: "CLOUD_CODEX_COMMAND_NOT_RUN" });
+  assert.deepEqual(resumes, [undefined, "task-1", undefined]);
+  const directory = gitDir(request.worktree);
+  const file = readdirSync(directory).find(name => name.startsWith("cloud-validate-"));
+  const saved = JSON.parse(readFileSync(path.join(directory, file), "utf8"));
+  assert.equal(saved.status, "not-run");
+  assert.deepEqual(saved.attempts.map(row => row.hostStartObserved), [false, false, false]);
 });
 
 test("AC10 resumes a skipped command once, then makes one fresh attempt", async t => {
