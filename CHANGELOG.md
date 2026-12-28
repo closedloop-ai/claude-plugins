@@ -12,6 +12,7 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 
 - Start a fresh Codex cloud turn immediately when a short turn skips its command, and retain the redacted final message from each short turn.
 - Recover reservations, locks and cleanup when their recorded processes have exited but are still unreaped.
+- Finish releasing fleet slots and clearing queue records when a late signal arrives during cleanup.
 
 ### vibe v1.1.259
 
