@@ -25,6 +25,9 @@
     "agents/vibe-verify-worker.md": "Read-only validation and coverage advisor for a vibe session. Runs existing checks and Storybook footprint, reports failures and the missing tests engineering must write, drives the running web app and Desktop with the repo's control skill at handoff, and returns evidence to the same persistent implementation writer. Never writes or fixes source or tests.",
     "skills/vibe/SKILL.md": "Start or resume a vibe-coding session in symphony-alpha for anyone (an executive, designer, product manager or engineer) working in Codex Desktop or Claude Code; it applies to every turn of a vibe session, including mid-session build turns. For a pure mockup or fake-data exploration, invokes the repository's canonical prototype skill itself in an owned prototype session, always shares on Vercel, and returns the immutable preview URL, full deployed commit SHA, and slug; handoff preserves the same live ticket and next-owner assignment, opening a PR only when the person asks for one. Use when someone says \"vibe\", \"let's build\", \"start a vibe session\", \"pick up where I left off\", or wants to change the product UI without touching git or the backend. Hand the finished work off with the handoff skill."
   },
+  "nativeAgentTools": {
+    "agents/vibe-ticket-worker.md": ["mcp__closedloop__*"]
+  },
   "cold": {
     "vibe-skill.md": [
       [

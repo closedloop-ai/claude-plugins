@@ -72,6 +72,7 @@ export const EXCLUDED: readonly { pattern: RegExp; why: string }[] = [
 interface BuildData {
   manifests: Record<string, Record<string, unknown>>;
   descriptions: Record<string, string>;
+  nativeAgentTools?: Record<string, string[]>;
   /** Per provider reference file, groups of block ids; each group, and the text between its blocks, moves to one file. */
   cold: Record<string, string[][]>;
   coldPointer: string;
@@ -278,6 +279,10 @@ export class ClosedLoopBuild {
     let text = assembled.recipes ? withNote(assembled.text, this.data.recipesNote) : assembled.text;
     const description = this.data.descriptions[relative];
     if (description !== undefined) text = replaceFrontmatterDescription(text, description);
+    const nativeTools = this.data.nativeAgentTools?.[relative] ?? [];
+    if (nativeTools.length) {
+      text = text.replace(/^(---[\s\S]*?^tools: [^\r\n]+)$/m, (_line, tools: string) => `${tools}, ${nativeTools.join(", ")}`);
+    }
     return this.finish(text, target);
   }
 

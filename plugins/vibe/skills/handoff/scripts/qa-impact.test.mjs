@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { QaImpact, classifyQaImpact, lockfileUiPackage, qaImpact, qaImpactRequest, semanticSourceText } from "./qa-impact.mjs";
+import { QaImpact, captureCarryReason, classifyQaImpact, lockfileUiPackage, qaImpact, qaImpactRequest, semanticSourceText } from "./qa-impact.mjs";
 import { git, makeHome, mutateSourceRead } from "../../vibe/scripts/test-fixtures.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
@@ -570,4 +570,25 @@ test("backend source with no rendered importer is at least Lanes only", (t) => {
 
 test("screen evidence refuses commit identity fields", () => {
   assert.throws(() => qaImpact({ worktree: ".", since: "HEAD", evidence: { screens: [{ id: "screen", states: ["loaded"], flagArms: [], commit: "abc" }] }, graphImporters: {}, featureMap: FEATURE_MAP }), /screen and state based/);
+});
+
+
+test("a capture carries across a readme sync but needs a new capture after uncertain product changes", t => {
+  const { root, cleanup } = makeHome("capture-carry-");
+  t.after(cleanup);
+  const run = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  run("init", "-q", "-b", "base");
+  run("config", "user.email", "test@example.invalid");
+  run("config", "user.name", "Fixture");
+  writeFileSync(path.join(root, "card.tsx"), "export const Card = () => <p />;\n");
+  run("add", ".");
+  run("commit", "-qm", "base");
+  const from = run("rev-parse", "HEAD");
+  writeFileSync(path.join(root, "README.md"), "Updated instructions\n");
+  run("add", ".");
+  run("commit", "-qm", "documentation sync");
+  assert.match(captureCarryReason(root, from, run("rev-parse", "HEAD"), ["card.tsx"]), /cannot affect/);
+  writeFileSync(path.join(root, "card.tsx"), "export const Card = () => <button />;\n");
+  run("commit", "-qam", "product sync");
+  assert.equal(captureCarryReason(root, from, run("rev-parse", "HEAD"), ["card.tsx"]), null);
 });

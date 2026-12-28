@@ -58,6 +58,7 @@ test("both checkouts build at once in one heavy slot, each from its own subset c
   const base = worktree(root, "base", [FIRST]);
   const head = worktree(root, "head", [FIRST, SHARED]);
   const calls = [];
+  const stagingPaths = [];
   const run = (command, args, options) => {
     calls.push({ command, args, options });
     const slot = args.findIndex((arg) => path.basename(arg) === "slot-lock.sh");
@@ -73,10 +74,12 @@ test("both checkouts build at once in one heavy slot, each from its own subset c
       rest = more.slice(Number(count));
       assert.equal(cwd, path.join(dir, "apps", "storybook"));
       const configDir = buildArgs[buildArgs.indexOf("--config-dir") + 1];
-      assert.ok(configDir.startsWith(path.join(dir, "apps", "storybook", ".storybook-frozen-")));
+      assert.ok(!configDir.startsWith(dir + path.sep));
       const main = readFileSync(path.join(configDir, "main.ts"), "utf8");
       assert.equal(main.includes("second.stories.tsx"), dir === head, "a story file a checkout lacks is left out of its subset");
       const staging = buildArgs.at(-1);
+      assert.ok(!staging.startsWith(dir + path.sep));
+      stagingPaths.push(staging);
       mkdirSync(staging, { recursive: true });
       writeFileSync(path.join(staging, "index.html"), `built ${path.basename(dir)}`);
       writeIndex(staging, dir === head ? [FIRST, SHARED] : [FIRST]);
@@ -86,6 +89,7 @@ test("both checkouts build at once in one heavy slot, each from its own subset c
   };
   await rebuildStatics([base, head], { run, env: {}, storyFiles: [FIRST, SHARED] });
   assert.equal(calls.length, 1);
+  assert.ok(stagingPaths.every(staging => !existsSync(path.dirname(staging))));
   for (const dir of [base, head]) {
     assert.equal(readFileSync(path.join(dir, "apps", "storybook", "storybook-static", "index.html"), "utf8"), `built ${path.basename(dir)}`);
     assert.deepEqual(subsetDirs(dir), [], "the subset config is removed after the build");

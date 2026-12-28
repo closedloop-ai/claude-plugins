@@ -6,7 +6,7 @@
 //
 // Usage:
 //   commit-worktree.mjs --worktree <path> --subject <text> [--body <text>] [--exclude <path>]...
-//   commit-worktree.mjs --worktree <path> --amend
+//   commit-worktree.mjs --worktree <path> --amend [--subject <text>] [--body <text>]
 //
 // Stages everything, then leaves out the session's `localFixes` (from the
 // vibe session record, when the worktree has one), files that never belong
@@ -21,7 +21,7 @@
 // merged it, so main's own change to that file is kept.
 // Hooks always run; a refused commit commits nothing and reports the end of
 // the hook output. `--amend` is only for a repaired commit that no remote
-// contains yet; it preserves the message and still runs hooks. Never squashes
+// contains yet and still runs hooks. Never squashes
 // or skips hooks.
 // Prints one JSON object on stdout. Errors print {"ok":false,"error":...} and
 // exit non-zero.
@@ -85,11 +85,17 @@ function commitWorktree() {
   }
   const worktree = path.resolve(values.worktree);
   const amend = values.amend;
-  const subject = amend ? git(worktree, ['log', '-1', '--format=%s']) : requireSubject(values.subject);
+  const editMessage = amend && (values.subject !== undefined || values.body !== undefined);
+  const previousSubject = amend ? git(worktree, ["log", "-1", "--format=%s"]) : "";
+  const subject = !amend || values.subject !== undefined ? requireSubject(values.subject) : previousSubject;
   if (amend && publishedHead(worktree)) {
     throw new Error('Refusing to amend a commit already published on a remote branch.');
   }
-  const localFixes = [...localFixPaths(readSessionRecord(worktree)).keys()];
+  const session = readSessionRecord(worktree);
+  if (editMessage && (!session || (session.branch && session.branch !== git(worktree, ["branch", "--show-current"])))) {
+    throw new Error("Changing a commit message requires the session's own branch.");
+  }
+  const localFixes = [...localFixPaths(session).keys()];
 
   const planPrefix = sessionLocalPlanPrefix(worktree);
   const committedPlans = committedLocalPlans(worktree, planPrefix);
@@ -114,13 +120,16 @@ function commitWorktree() {
     const scope = verifySeedWalkWorktree(worktree, { staged: true });
     if (scope.status !== "CONTINUE") throw new Error(`${scope.status}: ${scope.reason}`);
   }
-  if (files.length === 0 && !merging) {
+  if (files.length === 0 && !merging && !editMessage) {
     return { committed: false, reason: "Nothing to commit.", excluded };
   }
 
   const messageFile = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), "vibe-commit-message.txt");
-  if (!amend) writeFileSync(messageFile, values.body ? `${subject}\n\n${values.body.trim()}\n` : `${subject}\n`);
-  const result = spawnSync("git", amend ? ["commit", "--amend", "--no-edit"] : ["commit", "-F", messageFile], {
+  const body = values.body ?? (editMessage ? git(worktree, ["log", "-1", "--format=%b"]) : "");
+  if (!amend || editMessage) writeFileSync(messageFile, body.trim() ? `${subject}\n\n${body.trim()}\n` : `${subject}\n`);
+  const args = amend ? ["commit", "--amend"] : ["commit"];
+  args.push(...(amend && !editMessage ? ["--no-edit"] : ["-F", messageFile]));
+  const result = spawnSync("git", args, {
     cwd: worktree,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,

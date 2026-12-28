@@ -7,6 +7,8 @@
 
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 
+const { committedFile } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
+const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 const { providerDataOr, repositoryRecipe, sessionBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
 
 /** Paths that cannot change what an environment builds: root docs, root Markdown files and the plugin and agent folders. A change outside this list is deploy-relevant (a shared package, the lockfile and root package.json included). */
@@ -43,6 +45,14 @@ export function sessionAreas(worktree = null) {
 /** The repository layout the bound provider's recipe names (`data.recipes.layout`), or `fallback`'s keys only. */
 export function repositoryLayout(binding = sessionBinding(null)) {
   return providerDataOr(binding, "recipes", "layout", {});
+}
+
+/** A repository may commit {"retired": true} in .vibe/frozen-render.json when it retires its frozen stories. */
+export function frozenRenderRetired(worktree) {
+  try {
+    const head = git(worktree, ["rev-parse", "HEAD"]);
+    return JSON.parse(committedFile(worktree, head, ".vibe/frozen-render.json").toString("utf8")).retired === true;
+  } catch { return false; }
 }
 
 /** Frozen rendering gets a repository-specific layout or the exact binding problem. */

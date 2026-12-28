@@ -7,6 +7,7 @@
 // Importer JSON shape: {"importers":{"changed/file":["importer/file"]}}.
 // Evidence JSON shape: {"screens":[{"id":"screen","states":[],"flagArms":[]}]}.
 
+import { committedFile } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { documentationOnlyMainMerge } from "../../../lib/vibe/scripts/main-merge-evidence.mjs";
 import { execFileSync } from "node:child_process";
@@ -414,6 +415,27 @@ export function classifyQaImpact({ files, before, after, changes = new Map(), im
       reason: "changed files are not proven safe for local functional coverage" }, warnings);
   }
   return { outcome: QaImpact.None, lanes: [], screens: [], changedFiles: files, reason: "every changed file is explicitly proven safe" };
+}
+
+/**
+ * A capture survives an ancestor-to-head change when the delta is proven
+ * non-rendering. Paths the capture covers still need a fresh run if edited.
+ */
+export function captureCarryReason(worktree, from, to, paths) {
+  try {
+    if (!/^[a-f0-9]{40}$/.test(from) || !/^[a-f0-9]{40}$/.test(to)) return null;
+    git(worktree, ["merge-base", "--is-ancestor", from, to]);
+    const captured = new Set(paths);
+    let config = null;
+    try { config = committedFile(worktree, from, CONFIG_DEFAULT); } catch { /* No committed documentation policy. */ }
+    const docs = config ? configuredPaths(JSON.parse(UTF8.decode(config)), "docs") : [];
+    const safe = changedEntries(worktree, from, to).every(({ path: file, oldMode, newMode }) => {
+      if (captured.has(file) || [oldMode, newMode].some(mode => !["000000", "100644"].includes(mode))) return false;
+      if (CI_CONFIG.test(file) || SAFE_ROOT_FILES.has(file) || (DOC_FILE.test(file) && inConfiguredPath(file, docs))) return true;
+      return isTestFile(file) && !BARE_FIXTURE.test(file) && !(/(?:^|\/)__(?:fixtures|mocks)__\//.test(file));
+    });
+    return safe ? "the intervening changes cannot affect the captured surface" : null;
+  } catch { return null; }
 }
 
 /** Classify the current working tree against a recorded QA boundary, with exact input evidence. */

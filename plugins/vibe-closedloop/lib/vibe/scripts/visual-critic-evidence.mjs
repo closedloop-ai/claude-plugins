@@ -1,5 +1,7 @@
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { readdirSync } from "node:fs";
+import { captureCarryReason } from "../../../skills/handoff/scripts/qa-impact.mjs";
 import { absoluteGitDir } from "./session-record.mjs";
 import { documentationOnlyMainMerge } from "./main-merge-evidence.mjs";
 import { writeAtomic } from "./owned-state.mjs";
@@ -45,14 +47,22 @@ export function acceptedCriticFindings(worktree, head) {
   const gitDir = absoluteGitDir(worktree);
   const exact = acceptedCriticAt(gitDir, head);
   if (exact) return exact;
-  let parent;
+  let saved;
+  let ancestors;
   try {
-    parent = execFileSync("git", ["-C", worktree, "rev-parse", "--verify", `${head}^1`],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    saved = new Set(readdirSync(path.dirname(acceptanceFile(gitDir, head))));
+    if (!saved.size) return undefined;
+    ancestors = execFileSync("git", ["-C", worktree, "rev-list", "--first-parent", head],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 }).trim().split("\n").slice(1);
   } catch { return undefined; }
-  if (!documentationOnlyMainMerge(worktree, parent, head)) return undefined;
-  const earlier = acceptedCriticAt(gitDir, parent);
-  return earlier && { ...earlier, carriedFrom: parent };
+  for (const [index, ancestor] of ancestors.entries()) {
+    if (!saved.has(ancestor + ".json")) continue;
+    if (!captureCarryReason(worktree, ancestor, head, [])
+        && (index !== 0 || !documentationOnlyMainMerge(worktree, ancestor, head))) continue;
+    const earlier = acceptedCriticAt(gitDir, ancestor);
+    if (earlier) return { ...earlier, carriedFrom: ancestor };
+  }
+  return undefined;
 }
 
 function acceptedCriticAt(gitDir, head) {

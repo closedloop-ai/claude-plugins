@@ -35,6 +35,7 @@ import { spawn } from "node:child_process";
 import { parseArgs } from "node:util";
 import { execCommand, parseJson, printedStdout, stdoutOf, tailLines } from "./ws3-exec.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { recordSessionChild } from "../../../hooks/kill-guard.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { parseLeadBinding, providerDataOr, sessionBinding, useLeadBinding } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -149,6 +150,7 @@ export function createSetupCtl({
   now = () => Date.now(),
   isPortFree = portIsFree,
   detach = startDetached,
+  registerServer = recordSessionChild,
   probe = async (url) => { try { return (await fetch(url)).ok; } catch { return false; } },
   alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
   readFile = (file) => readFileSync(file, "utf8"),
@@ -242,6 +244,7 @@ export function createSetupCtl({
     const logFile = path.join(gitDir(worktree), "vibe-storybook.log");
     const served = storybookCommand(worktree, port);
     const pid = detach(served.command, served.args, { cwd: worktree, logFile });
+    registerServer(pid, worktree);
     const url = `http://localhost:${port}`;
     const up = await waitFor(async () => (exists(logFile) && /Local:/.test(readFile(logFile))) && await probe(url), LIMITS.storybookWaitMs);
     if (!up) {

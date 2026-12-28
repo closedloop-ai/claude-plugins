@@ -37,6 +37,34 @@ test("an isolated main documentation merge keeps the accepted visual QA evidence
   assert.ok(verdict.fingerprint);
 });
 
+test("the visual gate carries a capture over safe upstream changes and records why", (t) => {
+  const { worktree, git, heads, findings } = fixture(t, ["apps/app/header.tsx"]);
+  const old = heads[0];
+  const captured = findings({ head: old, findings: [] });
+  git("switch", "-qc", "upstream-ci", "origin/main");
+  mkdirSync(path.join(worktree, ".github/workflows"), { recursive: true });
+  writeFileSync(path.join(worktree, ".github/workflows/check.yml"), "name: Check\n");
+  git("add", ".github");
+  git("commit", "-qm", "upstream check");
+  const upstream = git("rev-parse", "HEAD");
+  git("switch", "-q", "vibe/visual");
+  git("merge", "--no-edit", upstream);
+  writeFileSync(path.join(worktree, "README.md"), "Documentation\n");
+  git("add", "README.md");
+  git("commit", "-qm", "branch documentation");
+  const head = git("rev-parse", "HEAD");
+  const accepted = visualQaGate(worktree, upstream, head, captured);
+  assert.deepEqual(accepted.problems, []);
+  assert.deepEqual(accepted.carriedCaptures, [{ round: "fixture", surface: "web", target: "/", from: old, to: head,
+    reason: "the intervening changes cannot affect the captured surface" }]);
+  writeFileSync(path.join(worktree, "shared.ts"), "export const value = 1;\n");
+  git("add", "shared.ts");
+  git("commit", "-qm", "uncertain shared code");
+  const refused = visualQaGate(worktree, upstream, git("rev-parse", "HEAD"), captured);
+  assert.match(refused.problems.join("\n"), /ran on .*not the current source/);
+  assert.equal(refused.carriedCaptures, undefined);
+});
+
 /** A vibe worktree whose branch changes `changed` over a pushed main, with review receipts for that source. */
 function fixture(t, changed) {
   const worktree = mkdtempSync(path.join(tmpdir(), "vibe-gate-visual-qa-"));

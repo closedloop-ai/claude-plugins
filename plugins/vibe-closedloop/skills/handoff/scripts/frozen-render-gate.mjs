@@ -49,7 +49,7 @@ import { chromiumLauncher, frozenInputs, FrozenSlotBusy, prepareBase, renderOpti
 import { runOwnedCommand, StoppedBySignal, throwIfStopped, withStopSignal } from "./owned-command.mjs";
 import { localFixPaths } from "../../../lib/vibe/scripts/local-fix-paths.mjs";
 import { frozenStoryMoves } from "./frozen-story-moves.mjs";
-import { frozenLayout } from "../../vibe/scripts/area-paths.mjs";
+import { frozenLayout, frozenRenderRetired } from "../../vibe/scripts/area-paths.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
 import { freshness } from "../../vibe/scripts/freshness.mjs";
@@ -79,6 +79,7 @@ export async function frozenGate({ repo, base, baseDir, out, changeLog, onVerdic
 } = {}) {
   // Without the provider's layout, import aliases, the Storybook preview and render manifests are unknown, so an
   // empty selection would be a false pass.
+  if (frozenRenderRetired(repo)) return { exitCode: GateExit.Pass, line: "FROZEN RETIRED by repository declaration" };
   const available = layout(repo);
   if (!available.value) return layoutError(available);
   const dependencies = { select, moves, compare, inputsOf, launch, prepare, bootstrap, removeWorktree, record };

@@ -80,6 +80,7 @@ test("the PR-open check refuses a diff naming desktop-renderer with no recorded 
   assert.match(waived.stdout, /^SKIPPED-LANE DESKTOP_E2E_SPECS=.* \(deadline mode, operator, 2026-10-22, rulings.md\)$/m);
   const rulings = path.join(root, "rulings.md");
   writeFileSync(rulings, "## R-TARGETED-TESTS (operator, 2026-10-23)\n- Run the diff-targeted tests and carry other test lanes to CI.\n");
+  writeFileSync(path.join(worktree, ".git", "vibe-session.json"), JSON.stringify({ branch: "main" }));
   const targeted = run("check", "--worktree", worktree, "--report", report, "--targeted", "@repo/app",
     "--targeted-ruling-id", "R-TARGETED-TESTS", "--targeted-ruling-source", "rulings", "--rulings", rulings);
   assert.equal(targeted.status, 1);
@@ -89,6 +90,12 @@ test("the PR-open check refuses a diff naming desktop-renderer with no recorded 
   const ruledRecords = JSON.parse(readFileSync(path.join(worktree, ".git", "vibe-lane-results.json"), "utf8"));
   assert.ok(ruledRecords.some((row) => row.command === "pnpm test:desktop-renderer" && row.result === "not-run"
     && row.ruling === "R-TARGETED-TESTS" && row.rulingSource === "rulings"));
+  git(worktree, ["commit", "--allow-empty", "--quiet", "-m", "sync to a new head"], home);
+  const carried = run("check", "--worktree", worktree, "--report", report);
+  assert.match(carried.stdout, /^RULED-LANE pnpm test:desktop-renderer .*left to CI/m);
+  assert.doesNotMatch(carried.stdout, /^MISSING-LANE pnpm test:desktop-renderer:/m);
+  writeFileSync(rulings, "## R-TARGETED-TESTS (operator, 2026-10-23)\nWithdrawn.\n");
+  assert.match(run("check", "--worktree", worktree, "--report", report).stdout, /^MISSING-LANE pnpm test:desktop-renderer:/m);
   writeFileSync(rulings, "## R-TARGETED-TESTS (orchestrator, 2026-10-23)\n- Run targeted tests.\n");
   const unruled = run("check", "--worktree", worktree, "--report", report, "--targeted", "@repo/app",
     "--targeted-ruling-id", "R-TARGETED-TESTS", "--targeted-ruling-source", "rulings", "--rulings", rulings);
@@ -97,6 +104,12 @@ test("the PR-open check refuses a diff naming desktop-renderer with no recorded 
   assert.match(unruled.stdout, /^MISSING-LANE pnpm test:desktop-renderer:/m);
   assert.match(readFileSync(skipAdvisories, "utf8"), /"code":"LANE_TARGETED_RULING_UNVERIFIED"/);
   assert.match(unruled.stderr, /orchestrator direction, not an operator ruling/);
+  writeFileSync(rulings, "## R-TARGETED-TESTS (operator, 2026-10-23)\nSkip the frozen story check.\n");
+  const frozenOnly = run("check", "--worktree", worktree, "--report", report, "--targeted", "@repo/app",
+    "--targeted-ruling-id", "R-TARGETED-TESTS", "--targeted-ruling-source", "rulings", "--rulings", rulings);
+  assert.doesNotMatch(frozenOnly.stdout, /^RULED-LANE/m);
+  assert.match(frozenOnly.stdout, /^MISSING-LANE pnpm test:desktop-renderer:/m);
+
   const head = git(worktree, ["rev-parse", "HEAD"], home).trim();
   for (const args of [
     [],

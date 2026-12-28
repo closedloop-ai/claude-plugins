@@ -41,7 +41,7 @@
 //   proof-receipts.mjs refresh   --worktree <wt>   (reruns every recorded command and expired mutant on the current source)
 //   proof-receipts.mjs inventory --worktree <wt>   (writes the decision table's Mutant Inventory from the mutation log)
 //   proof-receipts.mjs show      --worktree <wt>
-//   proof-receipts.mjs check     --worktree <wt> --base <sha> --body <file> --ticket <file> [--member <file> ...] [--runs <file>] [--head <sha>]
+//   proof-receipts.mjs check     --worktree <wt> --base <sha> --body <file> --ticket <file> [--member <file> ...] [--rulings <file>] [--runs <file>] [--head <sha>]
 // Every command prints one JSON object; a refusal exits 1.
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -57,10 +57,14 @@ import { gitOwner } from "../../vibe/scripts/git-owner.mjs";
 import { REDACTED, redactLines } from "../../vibe/scripts/secret-redaction.mjs";
 import { committedFile, committedSourceIdentity, sameSource, sourceIdentity } from "../../vibe/scripts/tested-head.mjs";
 import { evidenceFingerprint } from "./handoff-evidence.mjs";
-import { addedLineNumbers, canonicalCaseTitle, caseDependencies, caseFailed, caseText, caseTitles, changedTestCases, mutantInventoryRows, operatorCommands, parameterizedCase, unreadableTest, withMutantInventory } from "./proof-parsers.mjs";
+import { addedLineNumbers, canonicalCaseTitle, caseDependencies, caseFailed, caseText, caseTitles, changedTestCases, mutantInventoryRows, operatorCommands, parameterizedCase, unreadableTest, vitestEvidence, withMutantInventory } from "./proof-parsers.mjs";
 import { localPlanPaths, sessionDecisionTable } from "../../vibe/scripts/session-artifact-paths.mjs";
-import { isCollectedTestFile, isSnapshot, isTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
+import { STORY_FILE, isCollectedTestFile, isSnapshot, isTestFile } from "../../../skills/vibe/scripts/test-files.mjs";
 import { flagKeyProblems } from "../../../skills/vibe/scripts/flag-keys.mjs";
+import { desktopProofLeftByRuling, targetedTestsRuling } from "../../../skills/handoff/scripts/targeted-tests-ruling.mjs";
+import { providerDataOr, sessionBinding } from "../../vibe/scripts/provider.mjs";
+import { storyTestCommand } from "./changed-test-lanes.mjs";
+import { registeredStoryNames } from "../../../skills/vibe/scripts/dist/qa-impact-parser.mjs";
 import { testIntegrityCandidates, testIntegrityProblems } from "../../../skills/handoff/scripts/test-integrity.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 import { acceptedSnapshots, outsideCutoff, ProofExemption, proofExemptions } from "./proof-scope.mjs";
@@ -335,12 +339,14 @@ function activeTurn(worktree) {
 }
 
 function caseHash(file, source, name) {
+  if (STORY_FILE.test(file)) return storyCaseNames(String(source), name).length ? sha256(source) : null;
   const text = caseText(file, source, name);
   return text === null ? null : sha256(text);
 }
 
 /** The hash of what the case's proof depends on in its test file (caseDependencies), or null when the file has no such case. */
 function testHash(file, source, name) {
+  if (STORY_FILE.test(file)) return caseHash(file, source, name);
   const text = caseDependencies(file, source, name);
   return text === null ? null : sha256(text);
 }
@@ -394,28 +400,57 @@ function changedTestSupport(worktree, target, recordedBase = readSessionRecord(w
   return changedFiles(worktree, base, null, target).files.includes(target);
 }
 
+/** A story may be named by its export, configured label, or runtime display name. */
+function storyCaseNames(source, name) {
+  return registeredStoryNames(source).flatMap((exportName) => {
+    const [label] = registeredStoryNames(source, [exportName], true);
+    if (!label) return [];
+    const title = label === exportName ? label
+      .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ") : label;
+    return [exportName, title].includes(name) ? [title] : [];
+  });
+}
+
 /** Resolve the exact files, edit and command shared by local runs, detached runs and imports. */
-function mutationInputs(worktree, { path: testPath, case: caseName, target, mutation, find, replace, command }, detached) {
+function mutationInputs(worktree, { path: testPath, case: caseName, target, mutation, find, replace, command, candidate }, detached) {
   const file = repoPath(testPath, "path");
   const code = repoPath(target, "target");
-  if (!isTestFile(file) && !isCollectedTestFile(file)) throw new Error(`${file} is not a test file`);
-  if (code === file || isCollectedTestFile(code) || isSnapshot(code)
-      || (isTestFile(code) && !changedTestSupport(worktree, code, detached?.base))) {
+  const story = STORY_FILE.test(file);
+  if (!story && !isTestFile(file) && !isCollectedTestFile(file)) throw new Error(`${file} is not a test file`);
+  if (code === file || STORY_FILE.test(code) || isCollectedTestFile(code) || isSnapshot(code)
+      || (!story && isTestFile(code) && !changedTestSupport(worktree, code, detached?.base))) {
     throw new Error("mutate the code under test, not the test; test support is eligible only when changed in this session");
   }
-  const named = { case: required(caseName, "case"), mutation: required(mutation, "mutation"), command: required(command, "command") };
+  if (candidate !== undefined && (typeof candidate !== "string" || !/^(?:absence|responsive|layout|value):.+:\d+(?::\d+)?$/.test(candidate))) {
+    throw new Error("candidate must name a test-integrity assertion");
+  }
+  if (candidate !== undefined && !candidate.slice(candidate.indexOf(":") + 1).startsWith(`${file}:`)) {
+    throw new Error("candidate must name its test path");
+  }
+  const named = { case: required(caseName, "case"), mutation: required(mutation, "mutation"), command: required(command ?? (story ? storyTestCommand(worktree, detached?.head, file) : null), "command") };
   if (typeof find !== "string" || !find || typeof replace !== "string" || find === replace) throw new Error("find and replace must be different, non-empty text");
   const read = (name) => detached ? committedFile(worktree, detached.head, name) : readFileSync(path.join(worktree, name));
   const testSource = read(file).toString("utf8");
-  const runtimeTitle = canonicalCaseTitle(file, testSource, named.case);
+  const runtimeTitle = story ? storyCaseNames(testSource, named.case)[0] : canonicalCaseTitle(file, testSource, named.case);
   const caseSha256 = caseHash(file, testSource, named.case);
-  if (caseSha256 === null) throw new Error(`${file} has no case named "${named.case}"`);
+  if (!runtimeTitle || caseSha256 === null) throw new Error(`${file} has no case named "${named.case}"`);
   const original = read(code);
   if (original.toString("utf8").split(find).length !== 2) throw new Error(`the find text must occur exactly once in ${code}`);
   // A case run once per row is proven as a whole: its failing run cannot name the row the mutant broke.
   const hashes = { caseSha256, testSha256: testHash(file, testSource, named.case), targetSha256: sha256(original),
     ...(parameterizedCase(file, testSource, named.case) ? { parameterized: true } : {}) };
-  return { identity: { path: file, ...named, target: code, find, replace }, hashes, original, runtimeTitle, titles: caseTitles(file, testSource) };
+  return { identity: { path: file, ...named, target: code, find, replace, ...(candidate === undefined ? {} : { candidate }) }, hashes, original, runtimeTitle, titles: story ? [] : caseTitles(file, testSource) };
+}
+
+/** Require the failed story's reporter row; a command filter alone is not execution evidence. */
+function provedCaseFailure(output, identity, title, siblings) {
+  if (!STORY_FILE.test(identity.path)) return caseFailed(output, title, identity.command, siblings);
+  return vitestEvidence(output).cases.some(row => {
+    const file = row.file.replace(/^\.\//, "");
+    return row.status === "failed"
+      && (row.title === title || row.name === title || row.name.endsWith(` > ${title}`))
+      && (file === identity.path || file.endsWith(`/${identity.path}`) || identity.path.endsWith(`/${file}`));
+  });
 }
 
 /** Run and restore one named mutant. Both runners produce the same log and proof entries. */
@@ -444,12 +479,12 @@ function runMutant(worktree, spec, detached) {
   const onlyOne = output => /(?:^|\n)Running 1 test using /m.test(output);
   const restoredPass = restored.exitCode === 0 && (!detached?.desktop ||
     (onlyOne(restored.output) && /^\s*1 passed\b/m.test(restored.output)));
-  const failedCase = (!detached?.desktop || onlyOne(mutated.output)) && caseFailed(mutated.output, runtimeTitle, command, titles);
+  const failedCase = (!detached?.desktop || onlyOne(mutated.output)) && provedCaseFailure(mutated.output, identity, runtimeTitle, titles);
   const restoredExit = restoredPass ? 0 : restored.exitCode || 1;
   const restoredOutputSha256 = detached?.desktop ? sha256(restored.output) : null;
   const desktopWitness = restoredOutputSha256 ? { restoredOutputSha256, observedRestore: tail(restored.output) } : {};
   const outcome = !restoredPass ? "restore-failed" : mutated.exitCode === 0 ? "survived" : failedCase ? "killed" : "unattributed";
-  detached?.observe?.({ mutated, restored, identity, original });
+  detached?.observe?.({ mutated, restored, identity, original, runtimeTitle });
   const run = { ...identity, findSha256: sha256(find),
     replaceSha256: sha256(replace), treeSha256: source.treeSha256, outcome, mutatedExit: mutated.exitCode, restoredExit,
     ...desktopWitness,
@@ -463,10 +498,12 @@ function runMutant(worktree, spec, detached) {
 /** Record an assertion's actual runner outputs in the exact proof checkout. */
 export function recordValueProof(worktree, binding, { candidate, ...spec }) {
   proofSession(worktree, binding);
-  if (!required(candidate, "candidate").startsWith(`value:${spec.path}:`)) throw new Error("a value candidate must name its test path");
+  const kind = required(candidate, "candidate").split(":")[0];
+  if (!(kind === "value" || STORY_FILE.test(spec.path) && ["absence", "layout", "responsive"].includes(kind))
+      || !candidate.startsWith(`${kind}:${spec.path}:`)) throw new Error("the assertion candidate must name its test path");
   let raw;
-  const proof = runMutant(worktree, spec, { head: binding.head, observe({ mutated, restored, identity, original }) {
-    raw = { candidate, head: binding.head, command: identity.command, target: identity.target,
+  const proof = runMutant(worktree, spec, { head: binding.head, observe({ mutated, restored, identity, original, runtimeTitle }) {
+    raw = { candidate, head: binding.head, command: identity.command, target: identity.target, ...(STORY_FILE.test(spec.path) ? { case: runtimeTitle } : {}),
       mutationEdit: { old: identity.find, new: identity.replace }, beforeSha256: sha256(original),
       mutatedSha256: sha256(original.toString("utf8").replace(identity.find, () => identity.replace)),
       mutationExit: mutated.exitCode, restoredExit: restored.exitCode, mutationOutput: mutated.output, restoredOutput: restored.output };
@@ -532,8 +569,10 @@ export function importRunnerEvidence(worktree, artifact) {
   return { commands: bundle.commands.length, values: bundle.values.length };
 }
 
+/** Keep old case-wide receipts and one current receipt for each named assertion. */
 function replaceProof(receipt, entry) {
-  receipt.mutations = [...receipt.mutations.filter((saved) => saved.path !== entry.path || saved.case !== entry.case), entry];
+  receipt.mutations = [...receipt.mutations.filter((saved) =>
+    saved.path !== entry.path || saved.case !== entry.case || saved.candidate !== entry.candidate), entry];
 }
 
 function storeProof(worktree, entry) {
@@ -559,11 +598,11 @@ function mutationManifest(manifest) {
       || !Number.isSafeInteger(offset + cases.length)) throw new Error("mutation manifest needs cases and a valid offset");
   if (base !== undefined && !/^[a-f0-9]{40}$/.test(base)) throw new Error("mutation manifest base must be an exact commit");
   return { base, offset, cases: cases.map((spec) => {
-    const { path, case: name, target, mutation, find, replace, command, grant, requestId, timeoutSeconds } = spec ?? {};
+    const { path, case: name, target, mutation, find, replace, command, candidate, grant, requestId, timeoutSeconds } = spec ?? {};
     if (timeoutSeconds !== undefined && (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds <= 0)) {
       throw new Error("mutation timeoutSeconds must be a positive integer");
     }
-    return { path, case: name, target, mutation, find, replace, command, grant, request: required(requestId, "mutation requestId"), timeoutSeconds };
+    return { path, case: name, target, mutation, find, replace, command, candidate, grant, request: required(requestId, "mutation requestId"), timeoutSeconds };
   }) };
 }
 
@@ -636,7 +675,7 @@ function checkedMutationBatch(worktree, artifact, binding, manifest) {
         throw new Error(`${label}: malformed failure evidence`);
       }
       if (observedFailure.length < OUTPUT_TAIL
-          && (sha256(observedFailure) !== outputSha256 || !caseFailed(observedFailure, runtimeTitle, identity.command, titles))) {
+          && (sha256(observedFailure) !== outputSha256 || !provedCaseFailure(observedFailure, identity, runtimeTitle, titles))) {
         throw new Error(`${label}: failure evidence differs`);
       }
       checkFields(proof, { ...identity, ...hashes, mutatedExit, observedFailure, outputSha256, restoredPass: true, ...restoredWitness,
@@ -755,12 +794,12 @@ export function refreshProofs(worktree) {
   if (!receipt.mutations.every(exists)) update(worktree, (saved) => { saved.mutations = saved.mutations.filter(exists); });
   receipt.mutations = receipt.mutations.filter(exists);
   for (const entry of receipt.commands) if (!entry.imported) recordCommandRun(worktree, { command: entry.command });
-  const proofs = new Map(receipt.mutations.map((proof) => [JSON.stringify([proof.path, proof.case]), proof]));
+  const proofs = Map.groupBy(receipt.mutations, proof => JSON.stringify([proof.path, proof.case]));
   const view = sourceView(worktree, null, sourceIdentity(worktree));
   const held = heldRuns(receipt, view);
   const rerun = receipt.mutationLog.filter((run) => {
-    const proof = proofs.get(JSON.stringify([run.path, run.case]));
-    return (proof && runsWithProof(run, proof)) || (run.restoredExit !== 0 && held.get(mutantKey(run)) === run);
+    const own = proofs.get(JSON.stringify([run.path, run.case])) ?? [];
+    return own.some(proof => runsWithProof(run, proof)) || (run.restoredExit !== 0 && held.get(mutantKey(run)) === run);
   });
   const latest = new Map(rerun.map((run) => [mutantKey(run), run]));
   // A run that did not pass once restored has no outcome to compare with.
@@ -776,15 +815,15 @@ export function refreshProofs(worktree) {
       reported.add(label);
       continue;
     }
-    const proof = receipt.mutations.find((entry) => mutantKey(entry) === mutantKey(run));
-    if (stillHolds(run, view) && run.restoredExit === 0 && (!proof || loggedProof(receipt, proof, view))) continue;
+    const matching = receipt.mutations.filter(entry => mutantKey(entry) === mutantKey(run));
+    if (stillHolds(run, view) && run.restoredExit === 0 && matching.every(proof => loggedProof(receipt, proof, view))) continue;
     try {
       const result = runMutant(worktree, run);
       const before = settled.get(mutantKey(run)) ?? result.outcome;
       if (result.restoredExit !== 0) problems.push(`${label}: mutant "${run.mutation}": the test does not pass once the mutation is restored (exit ${result.restoredExit})`);
       else if (result.outcome !== before) problems.push(`${label}: mutant "${run.mutation}" was ${before} and is now ${result.outcome}`);
-      else if (proof && result.outcome !== "killed") problems.push(`${label}: mutant "${run.mutation}" is ${result.outcome}, so it proves nothing; record a new mutation proof`);
-      else if (proof) storeProof(worktree, result.entry);
+      else if (matching.length && result.outcome !== "killed") problems.push(`${label}: mutant "${run.mutation}" is ${result.outcome}, so it proves nothing; record a new mutation proof`);
+      else for (const { candidate } of matching) storeProof(worktree, { ...result.entry, ...(candidate === undefined ? { candidate: undefined } : { candidate }) });
     } catch (error) { problems.push(`${label}: ${error.message}`); }
   }
   return { ...readProofReceipt(worktree), problems };
@@ -895,7 +934,7 @@ function integritySubstitute(worktree, head, changed, runs, current) {
   });
 }
 
-function testProofProblems(worktree, base, head, receipt, current, runs, view, snapshots) {
+function testProofProblems(worktree, base, head, receipt, current, runs, view, snapshots, rulingId) {
   const changed = changedTests(worktree, base, head);
   const exempt = proofExemptions(worktree, { snapshots, head, tests: changed });
   const substitutes = integritySubstitute(worktree, head, changed, runs, current);
@@ -907,7 +946,9 @@ function testProofProblems(worktree, base, head, receipt, current, runs, view, s
   const cloudCases = new Set((receipt.cloudReverts ?? []).filter(proof => exactCommit && proof.head === checkedHead)
     .map(proof => JSON.stringify([proof.path, proof.case])));
   const problems = [];
+  const desktopPrefix = rulingId ? providerDataOr(sessionBinding(worktree), "recipes", "prEvidence", {})?.desktopSpecs : null;
   for (const { file, source, added, deleted } of changed) {
+    if (desktopProofLeftByRuling(runs, desktopPrefix, rulingId, file)) continue;
     const changes = changedTestCases(file, source, added, deleted);
     if (!changes) {
       if (!exempt.file(file)) problems.push(unreadableTest(file));
@@ -917,7 +958,8 @@ function testProofProblems(worktree, base, head, receipt, current, runs, view, s
     for (const name of cases) {
       const exemption = exempt.testCase(file, source, name);
       if (outsideCutoff(exemption) || substitutes(file, name) || cloudCases.has(JSON.stringify([file, name]))) continue;
-      const proof = receipt.mutations.find((entry) => entry.path === file && canonicalCaseTitle(file, source, entry.case) === name);
+      const candidates = receipt.mutations.filter(entry => entry.path === file && canonicalCaseTitle(file, source, entry.case) === name);
+      const proof = candidates.find(entry => holds(entry) && authored(entry) && loggedProof(receipt, entry, view)) ?? candidates.at(-1);
       const label = `test ${file} case "${name}"`;
       if (exemption === ProofExemption.Passed) {
         if (proof && !holds(proof)) problems.push(expired(label, proof));
@@ -1051,7 +1093,7 @@ const quotedIn = (entry) => entry.in ?? "ticket";
  * branch. With `head` the committed tree is checked. Otherwise the check reads the worktree.
  * `accepted.passed` names heads that already passed the handoff gate.
  */
-export function proofGateProblems(worktree, { base, head, bodyText = "", ticketText: suppliedTicket, runs = {}, accepted = {} } = {}) {
+export function proofGateProblems(worktree, { base, head, bodyText = "", ticketText: suppliedTicket, rulingsText, runs = {}, accepted = {} } = {}) {
   const record = readSessionRecord(worktree);
   const problems = flagKeyProblems(record).map((problem) => `flag keys: ${problem}`);
   const ticket = sessionLiveTicket(record ?? {});
@@ -1073,7 +1115,8 @@ export function proofGateProblems(worktree, { base, head, bodyText = "", ticketT
   const view = sourceView(worktree, fullHead, current);
   const snapshots = acceptedSnapshots(worktree, { comparisonBase, head: fullHead, ...accepted });
   const cutoffSnapshots = snapshots.filter(({ exemption }) => outsideCutoff(exemption));
-  problems.push(...testProofProblems(worktree, comparisonBase, fullHead, receipt, current, runs, view, snapshots),
+  problems.push(...testProofProblems(worktree, comparisonBase, fullHead, receipt, current, runs, view, snapshots,
+      targetedTestsRuling(runs, { ticketText, rulingsText }).id),
     ...mutantInventoryProblems(worktree, receipt, view, { head: fullHead, cutoffSnapshots }));
   return problems;
 }
@@ -1128,7 +1171,7 @@ if (isEntryPoint(import.meta.url)) {
   const [action] = process.argv.slice(2);
   const { values } = parseArgs({ args: process.argv.slice(3), options: { ...Object.fromEntries(["worktree", "kind", "source", "parent", "surface", "data", "steps",
     "parent-evidence", "fix-evidence", "parent-command", "fix-command", "missing", "reason", "by", "run", "timeout", "path", "case", "target", "mutation",
-    "find", "replace", "command", "request", "grant", "base", "head", "body", "ticket", "runs", "ruling", "for", "in",
+    "find", "replace", "command", "request", "grant", "base", "head", "body", "ticket", "runs", "ruling", "rulings", "for", "in",
     "proof-session", "candidate", "cases", "cases-json", "from", "out"].map((name) => [name, { type: "string" }])),
     member: { type: "string", multiple: true } } });
   try {
@@ -1166,7 +1209,7 @@ if (isEntryPoint(import.meta.url)) {
       inventory: () => writeMutantInventory(worktree),
       check: () => {
         const problems = proofGateProblems(worktree, { base: required(values.base, "--base"), head: values.head, bodyText: read(values.body),
-          ticketText: proofTicketText(values.ticket, values.member ?? []), runs: values.runs ? JSON.parse(read(values.runs)) : {},
+          ticketText: proofTicketText(values.ticket, values.member ?? []), rulingsText: values.rulings ? read(values.rulings) : undefined, runs: values.runs ? JSON.parse(read(values.runs)) : {},
           accepted: { passed: passedGateHeads(worktree) } });
         return { ok: problems.length === 0, problems };
       },

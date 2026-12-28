@@ -16,7 +16,7 @@
 // `storybook-plays` run in vibe-pr-evidence.json.
 
 import { readFileSync } from "node:fs";
-import { parseArgs } from "node:util";
+import { parseArgs, stripVTControlCharacters } from "node:util";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const FAILURE_EVENTS = new Set(["storyThrewException", "storyErrored", "playFunctionThrewException", "storyMissing", "unhandledErrorsWhilePlaying"]);
@@ -32,8 +32,13 @@ export const PLAY_EVENT_RECORDER = `(() => {
     const channel = window.__STORYBOOK_ADDONS_CHANNEL__;
     if (!channel) return setTimeout(attach, 50);
     for (const type of events) {
-      channel.on(type, (payload) => window.__vibePlayEvents.push({ type, storyId: payload?.storyId ?? payload?.id ?? null, status: payload?.status ?? null,
-        message: typeof payload?.message === "string" ? payload.message.replace(${ANSI_CSI}, "").slice(0, 500) : null }));
+      channel.on(type, (payload) => {
+        const directId = typeof payload === "string" && (type === "storyRendered" || type === "storyMissing") ? payload : null;
+        const messages = Array.isArray(payload) ? payload.map(error => error?.message).filter(message => typeof message === "string") : [];
+        const message = typeof payload?.message === "string" ? payload.message : messages.join("\\n");
+        window.__vibePlayEvents.push({ type, storyId: payload?.storyId ?? payload?.id ?? directId, status: payload?.status ?? null,
+          message: message ? message.replace(${ANSI_CSI}, "").slice(0, 500) : null });
+      });
     }
   };
   attach();
@@ -41,11 +46,19 @@ export const PLAY_EVENT_RECORDER = `(() => {
 
 /** One verdict per story id from the recorded events. */
 export function playVerdicts(events, storyIds) {
+  const unattributed = events.filter((event) => !event?.storyId && FAILURE_EVENTS.has(event?.type));
   return storyIds.map((storyId) => {
     const own = events.filter((event) => event?.storyId === storyId);
-    const failure = own.find((event) => FAILURE_EVENTS.has(event.type));
-    if (failure) {
-      return { storyId, verdict: "FAIL", reason: `${failure.type} fired` };
+    const attributed = own.filter(event => FAILURE_EVENTS.has(event.type));
+    if (unattributed.length && storyIds.length > 1) {
+      return { storyId, verdict: "FAIL", reason: `${unattributed[0].type} fired without a story id` };
+    }
+    const failures = [...attributed, ...unattributed];
+    if (failures.length) {
+      const messages = [...new Set(failures.map(({ message }) => typeof message === "string" ? stripVTControlCharacters(message).trim() : ""))];
+      const assertions = messages.every(Boolean) ? messages : [];
+      return { storyId, verdict: "FAIL", reason: `${failures[0].type} fired`,
+        ...(assertions.length === 1 ? { assertion: assertions[0] } : assertions.length ? { assertions } : {}) };
     }
     if (!own.some((event) => COMPLETION_EVENTS.has(event.type))) {
       return { storyId, verdict: "FAIL", reason: "no completion was observed" };
@@ -55,12 +68,28 @@ export function playVerdicts(events, storyIds) {
 }
 
 /** Problems with the `playVerdicts` a storybook-plays run records. */
-export function playVerdictProblems(run) {
+export function playVerdictProblems(run, verifiedMainComparison = false) {
   const verdicts = Array.isArray(run?.playVerdicts) ? run.playVerdicts : [];
   if (verdicts.length === 0) {
     return ["storybook-plays: no playVerdicts; judge each play with story-play-verdict.mjs, never by storyFinished's status"];
   }
-  return verdicts.filter((entry) => entry?.verdict !== "PASS").map((entry) => `storybook-plays: ${entry?.storyId ?? "a story"} is ${entry?.verdict ?? "unjudged"}${entry?.reason ? ` (${entry.reason})` : ""}`);
+  const compared = verifiedMainComparison && Array.isArray(run.failures) ? run.failures : [];
+  const matched = new Set();
+  const passes = (entry) => {
+    if (entry?.verdict === "PASS") return true;
+    const assertions = entry?.assertions ?? (entry?.assertion ? [entry.assertion] : []);
+    if (entry?.verdict !== "FAIL" || !entry.storyId || !Array.isArray(assertions) || !assertions.length) return false;
+    const found = [];
+    for (const assertion of assertions) {
+      const index = compared.findIndex((failure, i) => !matched.has(i) && !found.includes(i)
+        && failure.id === entry.storyId && failure.assertion === assertion);
+      if (index === -1) return false;
+      found.push(index);
+    }
+    for (const index of found) matched.add(index);
+    return true;
+  };
+  return verdicts.filter((entry) => !passes(entry)).map((entry) => `storybook-plays: ${entry?.storyId ?? "a story"} is ${entry?.verdict ?? "unjudged"}${entry?.reason ? ` (${entry.reason})` : ""}`);
 }
 
 function main(argv) {

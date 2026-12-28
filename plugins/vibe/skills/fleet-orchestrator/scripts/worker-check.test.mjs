@@ -875,6 +875,8 @@ test('the loop runs the cleanup sweep on every configured host and reports remov
   assert.equal(await workerCheckLoop(dir, { passes: 1, env, cleanup }), 0);
   assert.deepEqual(hosts, ['local', 'remote']);
   const event = path.join(dir, CLEANUP_EVENT);
+  assert.doesNotMatch(readFileSync(event, 'utf8'), /CLEANUP-FAILED/, 'one isolated failure leaves the event quiet');
+  runCleanupPass(dir, { run });
   const first = readFileSync(event, 'utf8');
   assert.match(first, /^- local: REMOVED \/w\/done: PR 1 is merged and the worktree is clean and idle$/m);
   assert.match(first, /^- local: KEPT \/w\/dirty: Git worktree has changes$/m);

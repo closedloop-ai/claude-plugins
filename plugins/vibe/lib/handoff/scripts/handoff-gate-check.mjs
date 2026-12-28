@@ -145,6 +145,7 @@ export function handoffGateProblem(worktree, { base, bodyFile, title, creatingPu
       // A pushed head never counts as accepted proof here. Read only the passed heads bound into this witness.
       const proofs = proofGateProblems(worktree, { base: record.base?.oid, bodyText: readFileSync(bodyFile, "utf8"),
         ticketText: proofTicketText(record.evidence?.ticket?.path, (record.evidence?.members ?? []).map((saved) => saved.path)), runs: JSON.parse(readFileSync(record.evidence.runs.path, "utf8")),
+        rulingsText: record.evidence?.rulings ? readEvidence(record.evidence.rulings.path).text : undefined,
         accepted: { passed: Array.isArray(record.proofAccepted?.passed) ? record.proofAccepted.passed : [] } });
       if (proofs.length) return `handoff proof receipts: ${proofs.join("; ")}`;
     }

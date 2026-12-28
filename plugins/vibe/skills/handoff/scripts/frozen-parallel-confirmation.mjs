@@ -17,7 +17,7 @@ export function playFailureMessage(render) {
 
 /** One frozen play identity shared by historical and post-drain comparisons. */
 export function playOutcome(render) {
-  return JSON.stringify([render.verdict, render.reason, render.failure?.type ?? null, playFailureMessage(render)]);
+  return JSON.stringify([render.verdict, stripVTControlCharacters(render.reason ?? ""), render.failure?.type ?? null, playFailureMessage(render)]);
 }
 
 function fingerprint(render) {

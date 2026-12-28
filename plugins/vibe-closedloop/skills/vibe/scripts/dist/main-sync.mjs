@@ -13289,6 +13289,8 @@ var module8 = await vibeCore("lib/vibe/scripts/provider.mjs");
 var { BUNDLED_PROVIDER_DIR, CONTRACT_FILE, Capability, PROVIDER_PROTOCOL, ProviderBroken, ProviderState, ProviderUnavailable, UNPROBED_REFUSAL, assembleProviderText, bindForRepository, boundWith, connectionLabel, exitOnProviderBroken, failScript, installedProviders, isProviderBroken, knownProviderContracts, optInProblem, parseLeadBinding, probeProvider, providerBlock, providerCandidate, providerConnectionArguments, providerData, providerDataOr, providerGuardRule, providerPath, providerProbeProblem, providerStubs, readContract, recordedBinding, repositoryRecipe, requireProvider, scriptExitCode, sessionBinding, ticketReference, unprobedBinding, useLeadBinding, useProofBinding, useSessionWorktree } = module8;
 
 // ../../plugins/vibe/skills/vibe/scripts/area-paths.mjs
+var { committedFile } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
+var { git: git2 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 var { providerDataOr: providerDataOr2, repositoryRecipe: repositoryRecipe2, sessionBinding: sessionBinding2 } = await vibeCore("lib/vibe/scripts/provider.mjs");
 var GENERIC_BACKEND = /(?:^|\/)(?:prisma|migrations)\/|\.sql$|schema\.prisma$/;
 var GENERIC_AREAS = Object.freeze({ ui: [], desktopHost: [], desktopRelevant: [], prototype: null, backend: GENERIC_BACKEND });
@@ -13297,7 +13299,7 @@ function prototypeRecipe(binding = sessionBinding2(null)) {
 }
 
 // ../../plugins/vibe/skills/vibe/scripts/prototype-session.mjs
-var { git: git2, readSessionRecord: readSessionRecord2, writeSessionRecord: writeSessionRecord2 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+var { git: git3, readSessionRecord: readSessionRecord2, writeSessionRecord: writeSessionRecord2 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 var LEGACY_PROTOTYPE_BRANCH_PREFIX = "prototype/";
 var SESSION_BRANCH_PREFIX = "vibe/";
 var SLUG = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
@@ -13590,7 +13592,6 @@ var builtins = /* @__PURE__ */ new Set([
   "Glob",
   "Bash",
   "Skill",
-  "ToolSearch",
   "WebSearch",
   "WebFetch",
   "SendMessage",
@@ -13609,7 +13610,8 @@ function readDefinition(agentRoot, agentName, capabilityInput) {
   const metadata = metadataSchema.parse(fields);
   if (metadata.name !== agentName) throw new Error("Agent name does not match canonical file");
   const tools = asList(metadata.tools);
-  if (tools.some((tool) => !builtins.has(tool))) throw new Error("Unrecognized canonical built-in tool");
+  const nativeTool = (tool) => tool === "ToolSearch" || /^mcp__[\w-]+__\*$/.test(tool);
+  if (tools.some((tool) => !builtins.has(tool) && !nativeTool(tool))) throw new Error("Unrecognized canonical built-in tool");
   const capabilities = capabilitiesSchema.parse(capabilityInput).sort((a, b) => a.name.localeCompare(b.name));
   const digest2 = createHash("sha256").update(source).update(JSON.stringify(capabilities)).digest("hex");
   return {
@@ -13618,7 +13620,7 @@ function readDefinition(agentRoot, agentName, capabilityInput) {
     name: `${manifest.name}:${agentName}`,
     metadata,
     prompt,
-    tools,
+    tools: tools.filter((tool) => builtins.has(tool)),
     skills: asList(metadata.skills),
     binding: { agentRoot: root, agentName, digest: digest2, capabilities }
   };
@@ -13677,9 +13679,9 @@ var WorkerRefusal = class extends Error {
 
 // src/ledger.ts
 function checkoutLocation(worktree) {
-  const root = realpathSync4(git3(worktree, ["rev-parse", "--show-toplevel"]));
+  const root = realpathSync4(git4(worktree, ["rev-parse", "--show-toplevel"]));
   if (realpathSync4(worktree) !== root) throw new Error("Use the session's exact worktree root");
-  const metadata = git3(root, ["rev-parse", "--absolute-git-dir", "--abbrev-ref", "HEAD"]);
+  const metadata = git4(root, ["rev-parse", "--absolute-git-dir", "--abbrev-ref", "HEAD"]);
   const separator = metadata.lastIndexOf("\n");
   if (separator < 0) throw new Error("Missing native checkout metadata boundary");
   const [dir, branch] = external_exports.tuple([external_exports.string().min(1).refine(isAbsolute), external_exports.string().min(1)]).parse([metadata.slice(0, separator).trim(), metadata.slice(separator + 1).trim()]);
@@ -13758,7 +13760,7 @@ function isNewerRelease(current, previous) {
 function inputDigest(input) {
   return createHash2("sha256").update(input).digest("hex");
 }
-function git3(cwd, args) {
+function git4(cwd, args) {
   return execFileSync("git", args, {
     cwd,
     encoding: "utf8",
@@ -14919,7 +14921,7 @@ var module16 = await vibeCore("lib/vibe/scripts/local-plan-arguments.mjs");
 var { localPlanArguments } = module16;
 
 // ../../plugins/vibe/skills/vibe/scripts/local-plans.mjs
-var { absoluteGitDir: absoluteGitDir2, git: git4, readSessionRecord: readSessionRecord3, readSessionRecordFile: readSessionRecordFile2 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+var { absoluteGitDir: absoluteGitDir2, git: git5, readSessionRecord: readSessionRecord3, readSessionRecordFile: readSessionRecordFile2 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 var { harnessActor } = await vibeCore("lib/vibe/scripts/harness-identity.mjs");
 var { launcherWorker } = await vibeCore("lib/vibe/scripts/worker-scope.mjs");
 var { sessionBinding: sessionBinding3, scriptExitCode: scriptExitCode2 } = await vibeCore("lib/vibe/scripts/provider.mjs");
@@ -14950,7 +14952,7 @@ function belongsToAnotherSession(worktree, conversation) {
       return true;
     }
   }
-  const common = git4(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  const common = git5(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   const linked = path3.join(common, "worktrees");
   const gitDirs = existsSync5(linked) ? readdirSync3(linked).map((name) => path3.join(linked, name)) : [];
   return [common, ...gitDirs].some((gitDir) => sessionNames(gitDir, conversation));
@@ -15012,7 +15014,7 @@ if (isEntryPoint(import.meta.url)) {
     if (!values.worktree) throw new Error("--worktree is required.");
     if (positionals[0] === "write" || positionals[0] === "append") {
       const worktreeOptions = tokens.filter((token) => token.kind === "option" && token.name === "worktree");
-      if (worktreeOptions.length !== 1 || realpathSync7(values.worktree) !== realpathSync7(git4(process.cwd(), ["rev-parse", "--show-toplevel"]))) {
+      if (worktreeOptions.length !== 1 || realpathSync7(values.worktree) !== realpathSync7(git5(process.cwd(), ["rev-parse", "--show-toplevel"]))) {
         throw new Error(`local-plans.mjs ${positionals[0]} must name this session's own worktree.`);
       }
       const conversation = harnessActor()?.id;
@@ -19257,7 +19259,7 @@ function prepareExactTreeCloudInputs(raw, dir) {
 }
 function exactTreeReport(raw, {
   dir,
-  git: git5 = gitLines,
+  git: git6 = gitLines,
   run = runCommand,
   env = process.env,
   select,
@@ -19270,11 +19272,11 @@ function exactTreeReport(raw, {
   const request = requestSchema2.parse(raw);
   if (request.recipeReserves) assertRecipeDigest(request);
   const { witness } = request;
-  const before = treeOf(git5, dir);
+  const before = treeOf(git6, dir);
   if (before.head !== witness.headSha) throw new MainSyncError(`The proof worktree is at another head (${before.head}) than the witness (${witness.headSha})`);
   if (before.tree !== witness.treeSha) throw new MainSyncError(`The proof worktree has another tree (${before.tree}) than the witness (${witness.treeSha})`);
-  assertCleanProof(git5, dir);
-  const { inputs, refreshed } = measure ? { inputs: measure(dir), refreshed: [] } : refreshProofInputs(dir, git5, witness);
+  assertCleanProof(git6, dir);
+  const { inputs, refreshed } = measure ? { inputs: measure(dir), refreshed: [] } : refreshProofInputs(dir, git6, witness);
   const assertInputs = (current, when) => assertProofInputs(current, request, refreshed, when, dir);
   assertInputs(inputs, "before any check ran");
   const commands = request.commands.map((command, index) => {
@@ -19283,13 +19285,13 @@ function exactTreeReport(raw, {
     assertInputs((measure ?? proofInputs)(dir), `before ${command.argv.join(" ")} ran`);
     const restore = captureCheckRestoration(dir, inputs.producers ?? [], command, selection);
     const { exitCode, logText } = run(command, checkCwd(dir, command), checkEnvironment(env, command));
-    assertCleanProof(git5, dir);
+    assertCleanProof(git6, dir);
     restore();
     if (inputs.producers) removeCreatedOutputs(dir, inputs.producers, command);
     assertInputs((measure ?? proofInputs)(dir), `after ${command.argv.join(" ")} ran`);
     return { ...command, exitCode, log: `remote-${index}.log`, sha256: digest(logText), logText };
   });
-  const after = treeOf(git5, dir);
+  const after = treeOf(git6, dir);
   if (after.head !== before.head || after.tree !== before.tree) throw new MainSyncError("The proof worktree moved while the checks ran");
   return { host, witness, validation: {
     headSha: before.head,
@@ -19314,7 +19316,7 @@ function exactTreeLeadProvider(raw) {
 function portableLeadProvider(raw) {
   return leadProviderSchema.parse(raw ?? { state: "none" });
 }
-function refreshProofInputs(dir, git5, witness) {
+function refreshProofInputs(dir, git6, witness) {
   const before = inspectInputInventory(dir);
   assertProofSource(before, witness);
   const refreshed = before.producers.filter(isProofRefreshable);
@@ -19330,7 +19332,7 @@ function refreshProofInputs(dir, git5, witness) {
       throw new MainSyncError(`Could not refresh proof producer ${producerLabel(producer)}: ${reason}`, "NEEDS_CHANGE");
     }
   }
-  if (refreshed.length) assertCleanProof(git5, dir);
+  if (refreshed.length) assertCleanProof(git6, dir);
   const inventory = refreshed.length ? inspectInputInventory(dir) : before;
   assertProofSource(inventory, witness);
   return { inputs: proofInputs(dir, inventory), refreshed };
@@ -19354,12 +19356,12 @@ function proofInputs(root, before = inspectInputInventory(root)) {
 function reportLine(report) {
   return `${REPORT_PREFIX} ${JSON.stringify(report)}`;
 }
-function treeOf(git5, dir) {
-  const [head, tree2] = git5(dir, ["rev-parse", "HEAD", "HEAD^{tree}"]);
+function treeOf(git6, dir) {
+  const [head, tree2] = git6(dir, ["rev-parse", "HEAD", "HEAD^{tree}"]);
   return { head, tree: tree2 };
 }
-function assertCleanProof(git5, dir) {
-  if (git5(dir, ["status", "--porcelain", "--untracked-files=normal"]).some(Boolean)) {
+function assertCleanProof(git6, dir) {
+  if (git6(dir, ["status", "--porcelain", "--untracked-files=normal"]).some(Boolean)) {
     throw new MainSyncError("The proof worktree has changes outside the witness's committed tree");
   }
 }

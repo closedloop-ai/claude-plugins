@@ -1,6 +1,7 @@
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { committedFile } from "../../../lib/vibe/scripts/tested-head.mjs";
 import { pathFilteredPullRequestWorkflows } from "../../vibe/scripts/dist/main-sync.mjs";
+import { leftByRuling } from "./targeted-tests-ruling.mjs";
 import { verifiedMainFailureEvidence } from "../../vibe/scripts/pre-pr-lanes-failures.mjs";
 
 /**
@@ -45,7 +46,9 @@ export function workflowsAt(worktree, commit) {
  */
 export function pathWorkflowProblems(runsFile, changed, workflows, commit, options) {
   const declared = runsFile?.targetedInventory?.laneReport?.source?.path;
-  const onCommit = [...(runsFile?.runs ?? []), ...(runsFile?.testRuns ?? [])].filter((run) => Boolean(commit) && run?.commit === commit);
+  const runs = [...(runsFile?.runs ?? []), ...(runsFile?.testRuns ?? [])];
+  const onCommit = runs.filter((run) => Boolean(commit) && run?.commit === commit);
+  const ruled = new Set(runs.filter(run => leftByRuling(run, options?.rulingId)).map(run => run.command));
   const ran = new Set(onCommit.filter(passedOrMainPreexisting).map((run) => run.command).filter(hasEvidenceText).map((command) => command.trim()));
   const leftNotRun = new Set(onCommit.filter((run) => run.status === "not-run" && hasEvidenceText(run.reason)).map((run) => run.command).filter(hasEvidenceText).map((command) => command.trim()));
   return workflows.filter((file) => file.path !== declared).flatMap((file) => {
@@ -55,7 +58,7 @@ export function pathWorkflowProblems(runsFile, changed, workflows, commit, optio
     return matched.flatMap((workflow) => workflow.jobChecks.flatMap(({ job, command }) => {
       const name = command ?? `${workflow.path} job ${job}`;
       if (command !== null && isSetupCommand(command)) return [];
-      if (ran.has(name) || ((command === null || RUNNER_BOUND.test(command)) && leftNotRun.has(name))) return [];
+      if (ran.has(name) || ruled.has(name) || ((command === null || RUNNER_BOUND.test(command)) && leftNotRun.has(name))) return [];
       const how = command === null || RUNNER_BOUND.test(command) ? "a passing run, or a not-run row with its reason," : "a passing run";
       const relevance = options?.includeUnfiltered ? "can run on" : "runs on";
       return [`${workflow.path} job ${job} ${relevance} this pull request (changed paths: ${workflow.matchedFiles.slice(0, 3).join(", ")}); record ${how} on the tested commit for \`${name}\``];

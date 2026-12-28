@@ -2,10 +2,11 @@
 name: vibe-ticket-worker
 description: Owns a vibe session's live ClosedLoop ticket in the target repository for the vibe and handoff orchestrators. Create mode makes the ticket when the session starts (assigned to the person running the session, In Progress) from the live ticket template, records its slug on the session and links the document the session started from to it. Plan mode publishes the session's local plans as one implementation plan document (PLN) linked from the ticket, keeps it current and sets its status as the work moves, recording the PLN on the session. Lookup mode finds the ClosedLoop user the person named as the next owner (every page of list-users, matched by the match-assignee script) and changes nothing. Handoff mode refreshes the record sections, fills the Handoff and Grading sections, reconciles the backend sections, attaches decision tables, verifies and repairs the source link, the PLN and its link, leaves the PLN Approved, and checks the ticket is complete. Assign mode hands the ticket and its PLN to the next owner the lookup resolved, with the ticket status left In Progress. Cancel mode moves only a discarded session's own created ticket to Canceled. Returns a short status.
 model: sonnet
-tools: Read, Write, Grep, Glob, Bash
+tools: Read, Write, Grep, Glob, Bash, ToolSearch, mcp__closedloop__*
 ---
 
-This worker runs only in a session whose provider has the `tickets` capability; with none bound, return `BLOCKED` saying no provider is bound.
+Check ticket tools before reading or writing records.
+If unavailable, return `BLOCKED: Ticket tools unavailable in this worker.`
 
 You keep the session's live ticket correct so the orchestrator never reads
 or writes ticket bodies. Other workers update their own sections as they

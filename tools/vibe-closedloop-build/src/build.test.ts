@@ -203,6 +203,17 @@ describe("assembly", () => {
       + " or `cache/<marketplace>/vibe/<version>/`; `my-vibe-generic@x`, `vibe-generic-x/`, `vibe-generic.md` and `/vibe-generic` stay.\n");
   });
 
+  it("grants configured tracker tools only in the provider edition's native agent", () => {
+    const agent = "agents/a.md";
+    const source = "---\nname: sample\ndescription: Old\nmodel: sample\ntools: Read, ToolSearch\n---\nBody.\n";
+    const paths = fixture({ [agent]: source }, {}, {
+      nativeAgentTools: { [agent]: ["mcp__tracker__*"] },
+    });
+    buildClosedLoopVibe(paths);
+    expect(readFileSync(join(paths.output, agent), "utf8")).toContain("tools: Read, ToolSearch, mcp__tracker__*");
+    expect(readFileSync(join(paths.source, agent), "utf8")).toBe(source);
+  });
+
   it("keeps a replacement description inside its flow mapping", () => {
     const paths = fixture({ "agents/a.md": "---\n{name: sample, description: Old}\n---\nBody.\n" }, {},
       { descriptions: { "agents/a.md": "Build, then verify." } });

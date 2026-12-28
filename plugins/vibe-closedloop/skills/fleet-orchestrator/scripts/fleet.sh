@@ -105,7 +105,11 @@ run_remote() {
   if [ -n "$mirror" ]; then mirror="mkdir -p $(printf %q "$remote_store") && (cd \"\$FLEET_SHIPPED_ROOT\" && cp -R$mirror $(printf %q "$remote_store")/) || exit 74; "; fi
   outer="stage=$remote_stage_prefix.\$\$; rm -rf \"\$stage\" && mkdir -p \"\$stage\" && tar -C \"\$stage\" -xf - && FLEET_SHIPPED_ROOT=\$(bash \"\$stage/plugins/vibe/skills/fleet-orchestrator/scripts/fleet-atomic-install.sh\" \"\$stage\" $(printf %q "$remote_store")) || exit 74; export FLEET_SHIPPED_ROOT; $mirror${REMOTE_SHELL:-zsh -lic} $(printf %q "$pinned_command")"
   # The shipped scripts go laid out as a checkout (plugins/vibe), which shared/ship-plugins.mjs stages.
-  stage=$(node "$skills/../shared/ship-plugins.mjs" "${ship[@]}") || return 2
+  if [ -n "${3:-}" ]; then
+    stage=$(node "$skills/vibe/scripts/run-bounded.mjs" "$3" node "$skills/../shared/ship-plugins.mjs" "${ship[@]}") || return $?
+  else
+    stage=$(node "$skills/../shared/ship-plugins.mjs" "${ship[@]}") || return 2
+  fi
   files=$(cat "$stage/files")
   # shellcheck disable=SC2086 # plugin file paths have no spaces; each line is one path
   COPYFILE_DISABLE=1 tar -chf - -C "$stage" files $files ${extra[@]+"${extra[@]}"} |
@@ -1254,20 +1258,28 @@ cleanup() {
   if [ "$where" = local ]; then
     exec node "$skills/vibe/scripts/e2e-lock.mjs" cleanup-sweep sweep --orch-dir "$orch" --where local --state-dir "${LOCAL_STATE_DIR:-$orch/sessions}"
   fi
-  # Inventory comes from Git on the owning host. Only this host queries GitHub.
-  local verdict_dir status=0 expected_version remote_sweep
+  # Budget separately for inventory, pull request lookup and the remote sweep,
+  # including each SSH connection. Keep these limits below cleanup-pass's guard.
+  local verdict_dir status=0 expected_version remote_sweep step
   verdict_dir=$(mktemp -d "${TMPDIR:-/tmp}/fleet-cleanup.XXXXXX")
+  trap 'rm -f "$verdict_dir/requests.json" "$verdict_dir/cleanup-verdicts.json"; rmdir "$verdict_dir"' RETURN
   extra+=("-C" "$orch" "board.json")
   expected_version=$(jq -er '.version' "$skills/../.codex-plugin/plugin.json")
   remote_sweep="$(remote_root_gate "$expected_version" "remote cleanup skipped" "exit 1")node \"\$remote_root/skills/vibe/scripts/e2e-lock.mjs\" cleanup-sweep"
-  run_remote "$remote_sweep requests --orch-dir $(printf %q "$remote_dir") --where remote" > "$verdict_dir/requests.json" || status=$?
+  step="remote inventory"
+  run_remote "$remote_sweep requests --orch-dir $(printf %q "$remote_dir") --where remote" 40 8 > "$verdict_dir/requests.json" || status=$?
   if [ "$status" -eq 0 ]; then
-    node "$skills/vibe/scripts/e2e-lock.mjs" cleanup-sweep verdicts --requests "$verdict_dir/requests.json" > "$verdict_dir/cleanup-verdicts.json" || printf '{}\n' > "$verdict_dir/cleanup-verdicts.json"
-    extra+=("-C" "$verdict_dir" "cleanup-verdicts.json")
-    run_remote "$remote_sweep sweep --orch-dir $(printf %q "$remote_dir") --where remote --state-dir $(printf %q "$REMOTE_STATE_DIR") --verdicts $(printf %q "$remote_dir/cleanup-verdicts.json")" || status=$?
+    step="pull request lookup"
+    node "$skills/vibe/scripts/run-bounded.mjs" 50 node "$skills/vibe/scripts/e2e-lock.mjs" cleanup-sweep verdicts --requests "$verdict_dir/requests.json" > "$verdict_dir/cleanup-verdicts.json" || status=$?
   fi
-  rm -f "$verdict_dir/requests.json" "$verdict_dir/cleanup-verdicts.json"
-  rmdir "$verdict_dir"
+  if [ "$status" -eq 0 ]; then
+    step="remote sweep"
+    extra+=("-C" "$verdict_dir" "cleanup-verdicts.json")
+    run_remote "$remote_sweep sweep --orch-dir $(printf %q "$remote_dir") --where remote --state-dir $(printf %q "$REMOTE_STATE_DIR") --verdicts $(printf %q "$remote_dir/cleanup-verdicts.json")" 75 8 || status=$?
+  fi
+  if [ "$status" -eq 124 ]; then printf 'cleanup timed out during %s\n' "$step" >&2
+  elif [ "$status" -ne 0 ]; then printf 'cleanup failed during %s (exit %s)\n' "$step" "$status" >&2
+  fi
   return "$status"
 }
 

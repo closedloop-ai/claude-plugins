@@ -451,3 +451,19 @@ test("frozen comparisons pin the merge base by default even when verified main h
   assert.equal(frozenComparisonBase(checkout, undefined, read), baseSha);
   assert.equal(frozenComparisonBase(checkout, main, read), main);
 });
+
+test("a committed retirement declaration skips frozen rendering without preparing a build", async t => {
+  const { root, cleanup, home } = makeHome("frozen-retired-");
+  t.after(cleanup);
+  git(root, ["init", "-q"], home);
+  mkdirSync(path.join(root, ".vibe"));
+  writeFileSync(path.join(root, ".vibe", "frozen-render.json"), '{"retired":true}\n');
+  git(root, ["add", "."], home);
+  git(root, ["commit", "-qm", "retire frozen render"], home);
+  const result = await frozenGate({ repo: root }, {
+    layout: () => assert.fail("does not need a rendering layout"),
+    prepare: () => assert.fail("does not need a base checkout"),
+  });
+  assert.equal(result.exitCode, GateExit.Pass);
+  assert.match(result.line, /FROZEN RETIRED/);
+});

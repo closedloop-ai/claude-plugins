@@ -17,7 +17,9 @@ const { readConfig, resolveWorkDir } = await vibeCore("lib/codex-fleet-monitor/s
 
 export const CLEANUP_EVENT = path.join("events", "worktree-cleanup.md");
 const STATE = "cleanup-pass.json";
-const HOST_TIMEOUT_MS = 120_000;
+const LOCAL_TIMEOUT_MS = 120_000;
+// Remote cleanup gets 40, 50 and 75 seconds per step plus two 8-second shipments and shutdown time.
+const REMOTE_TIMEOUT_MS = 205_000;
 // A line some passes leave out (a sweep visits a bounded part of the board) stays this many passes, about a day.
 const MISSED_PASSES = 96;
 const REMEMBERED_REMOVALS = 500;
@@ -43,7 +45,7 @@ const FLEET_SCRIPT = fileURLToPath(new URL("./fleet.sh", import.meta.url));
 /** Runs `fleet.sh <orchDir> <host> cleanup` and returns `{ status, stdout, stderr }`. */
 export function fleetCleanup(orchDir, host) {
   const result = spawnSync("bash", [FLEET_SCRIPT, orchDir, host, "cleanup"],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: HOST_TIMEOUT_MS, maxBuffer: 1024 * 1024 });
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: host === "remote" ? REMOTE_TIMEOUT_MS : LOCAL_TIMEOUT_MS, maxBuffer: 1024 * 1024 });
   return { status: result.error ? null : result.status, stdout: result.stdout ?? "", stderr: result.error ? result.error.message : (result.stderr ?? "") };
 }
 
@@ -102,6 +104,7 @@ class CleanupReport {
     this.failures = saved.failures ?? {};
     this.gone = saved.gone ?? [];
     this.failing = {};
+    this.lastFailures = saved.lastFailures ?? Object.fromEntries(Object.keys(this.failures).map(host => [host, 1]));
     this.mentioned = new Set();
     this.changed = false;
   }
@@ -130,7 +133,7 @@ class CleanupReport {
 
   hostFailed(host, line) {
     this.failing[host] = line;
-    if (this.failures[host] !== line) this.changed = true;
+    if ((this.lastFailures[host] ?? 0) >= 1 && this.failures[host] !== line) this.changed = true;
   }
 
   finish(removed) {
@@ -145,12 +148,15 @@ class CleanupReport {
         if (entry.missed >= MISSED_PASSES) this.kept.delete(subject);
       }
     }
+    const lastFailures = Object.fromEntries(Object.keys(this.failing).map(host => [host, (this.lastFailures[host] ?? 0) + 1]));
+    const reported = Object.fromEntries(Object.entries(this.failing).filter(([host]) => lastFailures[host] >= 2));
+    this.failing = reported;
     if (this.changed) {
       mkdirSync(path.dirname(this.event), { recursive: true });
       const text = this.text();
       if (!existsSync(this.event) || readFileSync(this.event, "utf8") !== text) writeText(this.event, text);
     }
-    writeText(this.stateFile, `${JSON.stringify({ removed: this.removed, kept: Object.fromEntries(this.kept), failures: this.failing, gone: this.gone })}\n`);
+    writeText(this.stateFile, `${JSON.stringify({ removed: this.removed, kept: Object.fromEntries(this.kept), failures: this.failing, lastFailures, gone: this.gone })}\n`);
   }
 
   text() {

@@ -4644,7 +4644,6 @@ var builtins = /* @__PURE__ */ new Set([
   "Glob",
   "Bash",
   "Skill",
-  "ToolSearch",
   "WebSearch",
   "WebFetch",
   "SendMessage",
@@ -4663,7 +4662,8 @@ function readDefinition(agentRoot, agentName, capabilityInput) {
   const metadata = metadataSchema.parse(fields);
   if (metadata.name !== agentName) throw new Error("Agent name does not match canonical file");
   const tools = asList(metadata.tools);
-  if (tools.some((tool) => !builtins.has(tool))) throw new Error("Unrecognized canonical built-in tool");
+  const nativeTool = (tool) => tool === "ToolSearch" || /^mcp__[\w-]+__\*$/.test(tool);
+  if (tools.some((tool) => !builtins.has(tool) && !nativeTool(tool))) throw new Error("Unrecognized canonical built-in tool");
   const capabilities = capabilitiesSchema.parse(capabilityInput).sort((a, b) => a.name.localeCompare(b.name));
   const digest2 = createHash("sha256").update(source).update(JSON.stringify(capabilities)).digest("hex");
   return {
@@ -4672,7 +4672,7 @@ function readDefinition(agentRoot, agentName, capabilityInput) {
     name: `${manifest.name}:${agentName}`,
     metadata,
     prompt,
-    tools,
+    tools: tools.filter((tool) => builtins.has(tool)),
     skills: asList(metadata.skills),
     binding: { agentRoot: root, agentName, digest: digest2, capabilities }
   };
@@ -6011,12 +6011,14 @@ init_vibe_core();
 
 // ../../plugins/vibe/skills/vibe/scripts/area-paths.mjs
 init_vibe_core();
+var { committedFile } = await vibeCore("lib/vibe/scripts/tested-head.mjs");
+var { git: git3 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 var { providerDataOr: providerDataOr2, repositoryRecipe: repositoryRecipe2, sessionBinding: sessionBinding2 } = await vibeCore("lib/vibe/scripts/provider.mjs");
 var GENERIC_BACKEND = /(?:^|\/)(?:prisma|migrations)\/|\.sql$|schema\.prisma$/;
 var GENERIC_AREAS = Object.freeze({ ui: [], desktopHost: [], desktopRelevant: [], prototype: null, backend: GENERIC_BACKEND });
 
 // ../../plugins/vibe/skills/vibe/scripts/prototype-session.mjs
-var { git: git3, readSessionRecord: readSessionRecord2, writeSessionRecord: writeSessionRecord2 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
+var { git: git4, readSessionRecord: readSessionRecord2, writeSessionRecord: writeSessionRecord2 } = await vibeCore("lib/vibe/scripts/session-record.mjs");
 
 // src/native-record.ts
 var grantSchema = recordContextSchema.extend({
@@ -6086,13 +6088,13 @@ function checkPreparationResult(output, dir, grant, lease) {
   const compact = importedFileFacts(receipt.data.importedFiles);
   if (output.data?.mainSyncResult === void 0 && grant.publicationStep === "prepare") {
     const { worktree, transactionId, startingHead, mainSha, originalBase } = receipt.data;
-    const git4 = (...args) => execFileSync2(
+    const git5 = (...args) => execFileSync2(
       "git",
       ["-C", worktree, ...args],
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }
     ).trim();
     try {
-      if (git4("rev-parse", "--absolute-git-dir") === dir && git4("rev-parse", "HEAD") === startingHead && git4("rev-parse", "--verify", "MERGE_HEAD") === mainSha && !git4("diff", "--name-only", "--diff-filter=U")) {
+      if (git5("rev-parse", "--absolute-git-dir") === dir && git5("rev-parse", "HEAD") === startingHead && git5("rev-parse", "--verify", "MERGE_HEAD") === mainSha && !git5("diff", "--name-only", "--diff-filter=U")) {
         output.status = "NEEDS_COMMIT";
         output.data = { ...output.data, mainSyncResult: {
           status: "NEEDS_COMMIT",

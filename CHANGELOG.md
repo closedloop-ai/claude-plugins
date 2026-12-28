@@ -4,6 +4,20 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.261
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 2 words shorter than v1.1.260. The count excludes the generated edition.
+
+#### Fixed
+
+- Score unattributed Storybook exceptions as failures and accept comparisons that show the same play fails on the base branch.
+- Keep mutation receipts per assertion and run Storybook proofs against the component or fixture the play renders.
+- Honor recorded frozen-render and test-lane rulings across branch updates. Report Desktop mutation proofs left to CI.
+- Keep frozen build staging outside the checkout and reuse captures when intervening changes cannot affect them. Repositories can retire the check by committing `{"retired": true}` to `.vibe/frozen-render.json`.
+- Give ticket workers the provider tools, record ownership when a session starts Storybook, and allow message-only amends with the normal Git hooks.
+- Preserve moved Storybook history during release merges and let pre-push run within its documented time limit.
+- Name timed-out cleanup steps, wait for a repeated failure before notifying the orchestrator, and report watcher step timings.
+
 ### vibe v1.1.260
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.259. The count excludes the generated edition.

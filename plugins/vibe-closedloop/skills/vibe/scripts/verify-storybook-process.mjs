@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { captureSessionProcessIdentities, stopSessionProcesses } from "./session-processes.mjs";
 import { vibeCore } from "../../../shared/vibe-core.mjs";
+import { recordSessionChild } from "../../../hooks/kill-guard.mjs";
 import { isEntryPoint } from "../../../shared/plugin-roots.mjs";
 
 const { git } = await vibeCore("lib/vibe/scripts/session-record.mjs");
@@ -42,6 +43,7 @@ export async function startVerifyStorybook(worktree, port, { staticDir } = {}) {
     });
     child.on("error", () => {});
     if (!child.pid) throw new Error("Storybook did not start; no process was recorded.");
+    recordSessionChild(child.pid, root);
     // pnpm's shell shim may exec into node after spawn. Wait for that command
     // transition before taking the immutable birth and command witness.
     await new Promise((resolve) => setTimeout(resolve, 500));

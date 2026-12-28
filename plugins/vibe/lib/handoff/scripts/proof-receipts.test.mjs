@@ -71,6 +71,18 @@ function proveAddTest(f) {
     mutation: "add subtracts", find: "a + b", replace: "a - b", command: "node --test src/add.test.mjs", ...AUTHORING });
 }
 
+test("assertion receipts for the same case coexist with a legacy case receipt", (t) => {
+  const f = fixture(t);
+  const legacy = proveAddTest(f);
+  const spec = { ...legacy, ...AUTHORING };
+  const first = `value:${legacy.path}:6:1`;
+  const second = `value:${legacy.path}:6:2`;
+  recordMutationProof(f.worktree, { ...spec, candidate: first });
+  recordMutationProof(f.worktree, { ...spec, candidate: second });
+  recordMutationProof(f.worktree, { ...spec, candidate: first });
+  assert.deepEqual(readProofReceipt(f.worktree).mutations.map(({ candidate }) => candidate), [undefined, second, first]);
+});
+
 /** The gate as handoff runs it, after the writer records the table's mutant inventory from the log (inventory: false keeps a hand-written table). */
 const gate = (f, { inventory = true, ...options } = {}) => {
   if (inventory) writeMutantInventory(f.worktree);
@@ -1951,4 +1963,56 @@ test("a Desktop mutation records a survived mutant", async (t) => {
 test("a Desktop mutation records a failed restore", async (t) => {
   const run = await desktopMutationFixture(t, "exit 1");
   assert.equal(run.outcome, "restore-failed");
+});
+
+test("a Storybook proof mutates its rendered component and records the exact failed assertion", async (t) => {
+  const { exportRunnerEvidence, importRunnerEvidence, recordValueProof } = await import("./proof-receipts.mjs");
+  const story = "src/cells.stories.mjs";
+  const storySource = [
+    'import { add } from "./add.mjs";',
+    'export default { title: "Cells" };',
+    'export const Empty = { play: () => {',
+    '  expect(add(1, 2) === 3 ? null : "Wrong cell").toBeNull();',
+    '} };',
+    '',
+  ].join("\n");
+  const f = detachedFixture(t, { files: { [story]: storySource,
+    "src/play-report.mjs": `import { readFileSync } from "node:fs";
+import { Empty } from "./cells.stories.mjs";
+globalThis.expect = (value) => ({ toBeNull() { if (value !== null) { const error = new Error("expected null");
+  error.name = "AssertionError"; throw error;
+} } });
+try { Empty.play(); console.log("Test Files 1 passed"); }
+catch (error) {
+  console.log("FAIL src/cells.stories.mjs > Empty");
+  console.log(error.toString());
+  const frame = error.stack.split("\\n").find(line => line.includes("cells.stories.mjs:"));
+  const [line, column] = frame.slice(frame.indexOf("cells.stories.mjs:") + "cells.stories.mjs:".length).replace(/\\)$/, "").split(":");
+  console.log(" ❯ Object.play src/cells.stories.mjs:" + line + ":" + column);
+  console.log(" " + line + " | " + readFileSync(new URL("./cells.stories.mjs", import.meta.url), "utf8").split("\\n")[Number(line) - 1]);
+  process.exitCode = 1;
+}
+` } });
+  const read = file => { try { return readFileSync(path.join(f.worktree, file), "utf8"); } catch { return null; } };
+  const files = [{ path: story, status: "M", added: [{ line: 4, text: storySource.split("\n")[3] }] }];
+  const [candidate] = testIntegrityCandidates(files, read);
+  assert.equal(candidate.kind, "value");
+  const command = "node src/play-report.mjs";
+  const spec = { ...f.spec, path: story, case: "Empty", candidate: candidate.id, command, request: f.spec.requestId };
+  const value = recordValueProof(f.detached, f.binding, spec);
+  assert.throws(() => recordValueProof(f.detached, f.binding, { ...spec, target: story,
+    find: "Wrong cell", replace: "Fake cell" }), /mutate the code under test/);
+  const bundle = exportRunnerEvidence(f.detached, f.binding);
+  importRunnerEvidence(f.worktree, bundle);
+  const raw = JSON.parse(bundle.values[0].bytes);
+  assert.equal(raw.target, "src/add.mjs");
+  assert.equal(read(story), storySource);
+  assert.match(raw.mutationOutput, /FAIL src\/cells.stories.mjs > Empty/);
+  const proof = { ...value, candidate: candidate.id, path: story, case: candidate.case, class: candidate.kind,
+    assertionLine: candidate.assertionLine, assertionLocation: candidate.assertionLocation,
+    mutation: spec.mutation, command, observedFailure: raw.mutationOutput, restoredPass: true, commit: f.binding.head,
+    mutationRun: { command, exitCode: value.mutationExit, assertionFailure: raw.mutationOutput } };
+  assert.deepEqual(testIntegrityProblems({ testIntegrityProofs: [proof] }, files, read, f.binding.head, f.gitDir), []);
+  const tampered = { ...proof, rawReceiptSha256: "0".repeat(64) };
+  assert.match(testIntegrityProblems({ testIntegrityProofs: [tampered] }, files, read, f.binding.head, f.gitDir).join("\n"), /receipt hash differs/);
 });

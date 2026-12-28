@@ -5,6 +5,7 @@
 import { repositoryLayout } from "./area-paths.mjs";
 
 export const ROOT_TEST_PREFIXES = ["e2e/"];
+export const STORY_FILE = /\.stories\.[cm]?[jt]sx?$/;
 export const TEST_SPEC_PATTERN = /\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
 // A pytest module: test_*.py or *_test.py.
 const PYTHON_TEST_PATTERN = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;

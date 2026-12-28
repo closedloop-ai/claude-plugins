@@ -105,6 +105,7 @@ sample_final_gap() {
 # Keep telemetry in the full snapshot while comparing only material changes.
 snapshot_key() {
   print -r -- "$1" | LC_ALL=C sed -E \
+    -e '/^snapshot-step /d' \
     -e '/^(watch-load-gap |work-active |event worktree-cleanup\.md [0-9]+$)/d' \
     -e '/^(claude-usage|usage claude)( |$)/d' \
     -e '/^usage [^ ]+ [^ ]+ READFAIL /d' \

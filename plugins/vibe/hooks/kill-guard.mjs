@@ -171,6 +171,7 @@ function recordOwn(pids, cwd, file = ledgerFile()) {
     if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) {
       throw new Error(`refusing to record ${text}: only a pid above 1 that this session started`);
     }
+    if (parentPid(pid) !== process.ppid) throw new Error(`pid ${pid} was not started by this shell`);
     const started = startTimeOf(pid);
     if (started === null) throw new Error(`pid ${pid} is not running`);
     ledger[String(pid)] = { cwd, started };
@@ -178,6 +179,19 @@ function recordOwn(pids, cwd, file = ledgerFile()) {
   for (const key of Object.keys(ledger)) if (startTimeOf(Number(key)) !== ledger[key].started) delete ledger[key];
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, `${JSON.stringify(ledger, null, 2)}\n`);
+}
+
+function parentPid(pid) {
+  try { return Number(execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).trim()); }
+  catch { return null; }
+}
+
+/** Register only a process spawned by the current launcher. */
+export function recordSessionChild(pid, worktree) {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || parentPid(pid) !== process.pid) {
+    throw new Error("The process was not started by this session launcher.");
+  }
+  recordFleetPid(pid, realpathSync(worktree));
 }
 
 /** Record a fleet launcher or its child independently of other concurrent launches. */
@@ -195,7 +209,7 @@ export function recordFleetPid(pid, cwd, file = ledgerFile()) {
 function stopLedger(pid, file = ledgerFile(), program) {
   const ledger = readLedger(file);
   const fleet = readLedger(path.join(file + ".d", String(pid)));
-  if (program && fleet.cwd === program) return { ...ledger, [pid]: fleet };
+  if (typeof fleet.cwd === "string" && (!program || fleet.cwd === program)) return { ...ledger, [pid]: fleet };
   return ledger;
 }
 
@@ -219,7 +233,7 @@ function readPs(args) {
  * A recorded process and what it started, one `pid ppid elapsed` line each. No command line or environment is read,
  * of this session's processes or anyone else's.
  */
-export function ownTree(pid, { cwd = process.cwd(), ledger = readLedger(ledgerFile()), startOf = startTimeOf, ps = readPs } = {}) {
+export function ownTree(pid, { cwd = process.cwd(), ledger = stopLedger(pid), startOf = startTimeOf, ps = readPs } = {}) {
   if (!recordedOwn(ledger, pid, cwd, startOf)) throw new Error("tree needs one live PID this session started and recorded");
   const rows = ps(["-axo", "pid=,ppid=,etime="]).trim().split("\n").map((line) => line.trim().split(/\s+/));
   const tree = rows.filter(([id]) => Number(id) === pid);
@@ -266,10 +280,9 @@ function applyApproved(program, file, command) {
   const record = JSON.parse(readFileSync(approval, "utf8"));
   const rulings = readFileSync(path.join(directory, "rulings.md"), "utf8");
   const board = JSON.parse(readFileSync(path.join(directory, "board.json"), "utf8"));
-  const ledger = readLedger(ledgerFile());
   const roots = Object.values(board.writers ?? {}).filter((writer) => !writer.retiredAt && writer.worktree).map((writer) => writer.worktree);
   const owns = ({ pid, cwd }) => typeof cwd === "string" && roots.some((root) => cwd === root || cwd.startsWith(root + path.sep))
-    && recordedOwn(ledger, pid, cwd);
+    && recordedOwn(stopLedger(pid), pid, cwd);
   const targets = approvedSignalTargets(record, { command, rulings, owns });
   renameSync(approval, `${approval}.used`);
   for (const { pid, started } of targets) {
@@ -282,9 +295,8 @@ function applyApproved(program, file, command) {
 export function killGuard(event) {
   const command = event?.tool_input?.command;
   if (typeof command !== "string") return null;
-  const ledger = readLedger(ledgerFile());
   const cwd = eventCwd(event);
-  const problems = killProblems(command, (pid) => recordedOwn(ledger, pid, cwd));
+  const problems = killProblems(command, (pid) => recordedOwn(stopLedger(pid), pid, cwd));
   return problems.length === 0 ? null : deny(`Signal only processes this session started and recorded: ${problems.join("; ")}`);
 }
 

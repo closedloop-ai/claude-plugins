@@ -11,7 +11,7 @@ const metadataSchema = z.object({ name: z.string(), description: z.string().min(
   model: z.string().min(1), tools: z.union([z.string(), z.array(z.string())]),
   skills: z.union([z.string(), z.array(z.string())]).optional(),
 }).passthrough();
-const builtins = new Set(["Read", "Write", "Edit", "Grep", "Glob", "Bash", "Skill", "ToolSearch", "WebSearch", "WebFetch",
+const builtins = new Set(["Read", "Write", "Edit", "Grep", "Glob", "Bash", "Skill", "WebSearch", "WebFetch",
   "SendMessage", "Agent"]);
 
 /** Reads the canonical own-plugin agent once, preserving its prompt, model and declared built-ins. */
@@ -28,10 +28,12 @@ export function readDefinition(agentRoot: string, agentName: string, capabilityI
   const metadata = metadataSchema.parse(fields);
   if (metadata.name !== agentName) throw new Error("Agent name does not match canonical file");
   const tools = asList(metadata.tools);
-  if (tools.some((tool) => !builtins.has(tool))) throw new Error("Unrecognized canonical built-in tool");
+  // Native Claude can discover MCP tools. Managed workers receive the parent's explicit capabilities instead.
+  const nativeTool = (tool: string) => tool === "ToolSearch" || /^mcp__[\w-]+__\*$/.test(tool);
+  if (tools.some((tool) => !builtins.has(tool) && !nativeTool(tool))) throw new Error("Unrecognized canonical built-in tool");
   const capabilities = capabilitiesSchema.parse(capabilityInput).sort((a, b) => a.name.localeCompare(b.name));
   const digest = createHash("sha256").update(source).update(JSON.stringify(capabilities)).digest("hex");
-  return { root, version: manifest.version, name: `${manifest.name}:${agentName}`, metadata, prompt, tools,
+  return { root, version: manifest.version, name: `${manifest.name}:${agentName}`, metadata, prompt, tools: tools.filter(tool => builtins.has(tool)),
     skills: asList(metadata.skills), binding: { agentRoot: root, agentName, digest, capabilities } };
 }
 

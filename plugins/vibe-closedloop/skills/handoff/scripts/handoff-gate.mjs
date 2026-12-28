@@ -196,7 +196,7 @@ export function visualQaGate(worktree, baseOid, head, findings, binding = sessio
   // Later checks without the repository or the decision table read this gate's verdict on the dispositions, bound
   // into the witness (recordHandoffGate); a run that does not pass withdraws it.
   const dispositions = recordVerifiedDispositions(findings, { ...checked, problems: [...problems, ...checked.problems] });
-  return { ...verdict, fingerprint: checked.fingerprint, dispositions, problems: [...problems, ...checked.problems] };
+  return { ...verdict, fingerprint: checked.fingerprint, dispositions, carriedCaptures: checked.carriedCaptures, problems: [...problems, ...checked.problems] };
 }
 
 /** Recover accepted fleet evidence, preferring this source and including earlier team passes on this branch. */
@@ -305,7 +305,7 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   try {
     proofAccepted = { passed: passedGateHeads(worktree) };
     proofs = proofGateProblems(worktree, { base: targets.base.oid, bodyText,
-      ticketText: proofTicketText(ticket, members.map((member) => member.slice(member.indexOf("=") + 1))), runs: runsEvidence, accepted: proofAccepted });
+      ticketText: proofTicketText(ticket, members.map((member) => member.slice(member.indexOf("=") + 1))), rulingsText: rulings ? readEvidence(rulings).text : undefined, runs: runsEvidence, accepted: proofAccepted });
   } catch (error) {
     proofs = [`could not check proof evidence: ${error.message}`];
   }
@@ -413,14 +413,15 @@ export function recordHandoffGate({ worktree, body, runs, ticket, rulings, base,
   const citationProblem = pathCitationProblem(worktree, inventory.pathCitations, inventory.pathCitationEvidence);
   if (citationProblem) throw new Error(citationProblem);
   const frozenRenderDisposition = inventory.diffRules?.frozenRenderDisposition;
-  const frozenRender = frozenRenderDisposition?.verdict ? { frozenRenderDisposition } : {};
+  const frozenRender = frozenRenderDisposition?.verdict || frozenRenderDisposition?.disclosure ? { frozenRenderDisposition } : {};
   const rejected = inventory.diffRules?.rejected;
   const rejectedFindings = rejected?.length ? { rejectedFindings: rejected } : {};
   writeFileSync(witness, `${JSON.stringify({ branch, source, base: targets.base, main: targets.main, evidence, receipts: boundReceipts, verifiedReviewReceipts,
     ...(inventory.pathCitations?.length ? { pathCitations: inventory.pathCitations, pathCitationEvidence: inventory.pathCitationEvidence } : {}),
     reviewCarry: [...reusableRoles].sort(), memberTickets, unitReviewPassed: Boolean(review) && criteriaProblems.length === 0,
     ...(criteriaProblems.length ? { criteriaProblems } : {}),
-    visualQa: { required: visual.required, reason: visual.reason, findings: visual.fingerprint ?? null, ...(visual.override ? { override: visual.override } : {}), ...(visual.dispositions ? { dispositions: visual.dispositions } : {}) }, inventoryPassed: true,
+    visualQa: { required: visual.required, reason: visual.reason, findings: visual.fingerprint ?? null, ...(visual.override ? { override: visual.override } : {}), ...(visual.dispositions ? { dispositions: visual.dispositions } : {}),
+      ...(visual.carriedCaptures?.length ? { carriedCaptures: visual.carriedCaptures } : {}) }, inventoryPassed: true,
     prBodyPassed: true, prEvidencePassed: true, reviewPassed, ...(reviewWarnings.length ? { reviewWarnings } : {}),
     ...frozenRender, ...rejectedFindings, proofAccepted, ...(overridden ? { inventoryOverride: "diffRulesClear" } : {}) })}\n`, { mode: 0o600 });
   if (!proofs.length && !criteriaProblems.length) recordGatePass(worktree, source);

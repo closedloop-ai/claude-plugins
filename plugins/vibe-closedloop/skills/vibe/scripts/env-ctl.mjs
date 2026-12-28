@@ -378,7 +378,11 @@ export function createEnvCtl({
     if (migrationProblem) return migrationProblem;
     const left = uncommittedDeliverables(stdoutOf(run("git", ["-C", worktree, "status", "--porcelain", "--untracked-files=all"]), "git status"), [...localFixPaths(session).keys()], planPrefixFor(worktree));
     if (left.length > 0) return { status: Status.NeedsCommit, files: left };
-    const child = sessions(["main-sync-push", "--worktree", worktree], { input: stdin });
+    const child = sessions(["main-sync-push", "--worktree", worktree], { input: stdin, timeoutMs: MAIN_SYNC_REQUEST_TIMEOUT_MS });
+    if (child.status === 124) {
+      return failureStatus({ code: "MAIN_SYNC_PUSH_TIMEOUT", exitCode: child.status,
+        error: "The push, including the pre-push hook, timed out. Check the branch on the remote before retrying." });
+    }
     const pushed = parseJson(child.stdout, {});
     if (pushed?.ok !== true || child.status !== 0) {
       const redact = ciSecretRedactor(env);
@@ -413,7 +417,8 @@ export function createEnvCtl({
     if (published.alreadyPublished) return { ...published, requested: false };
     const record = parseJson(sessions(["show", "--worktree", worktree]).stdout, {});
     const session = record.session ?? record;
-    if (!session.lastRequestId) return { ...published, requested: false, progress: "pushed" };
+    if (!session.lastRequestId) return { ...published, requested: false, progress: "pushed",
+      reason: "This session has no preview to redeploy. Use create mode to take the flag snapshot and request its first preview." };
     const since_ = changesSinceDeploy(worktree, session);
     if (since_ && since_.files.every((file) => NON_BUILD_PATH.test(file))) {
       return { ...published, requested: false, progress: "pushed", skippedRedeploy: { since: since_.deployed, files: since_.files.length } };
