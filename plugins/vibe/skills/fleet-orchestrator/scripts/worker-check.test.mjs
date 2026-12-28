@@ -13,6 +13,9 @@ import { CLEANUP_EVENT, runCleanupPass } from './cleanup-pass.mjs';
 import { acquireLoopLock, foldProblem, mergedIdleWriters, runWorkerCheck, unitFoldProblem, workerCheckFindings, workerCheckLoop } from './worker-check.mjs';
 import { admitMeasurement, recordMeasurementStart, setMeasurementBudget } from '../../../lib/fleet-orchestrator/scripts/run-ledger.mjs';
 
+import { unreapedGroup } from '../../vibe/scripts/process-gone-test-support.mjs';
+import { EXCLUSIVE_RESERVATION } from '../../../lib/vibe/scripts/owned-state.mjs';
+
 import { recordUsageReading } from '../../codex-fleet-monitor/scripts/usage-state.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./worker-check.mjs', import.meta.url));
@@ -689,6 +692,30 @@ test('AC 18 a pass reads a remote writer through its configured host', (t) => {
   assert.match(run().stdout, /^REMOTE-UNREADABLE w1: /m);
   writeFileSync(path.join(bin, 'ssh'), '#!/bin/sh\nexit 255\n');
   assert.match(run().stdout, /^REMOTE-UNREADABLE w1: its worktree could not be read on its host \(exit 255\)/m);
+});
+
+test('the loopback remote probe reads live and unreaped exclusive owners', async t => {
+  const { home, dir, env } = program(t, { config: 'REMOTE_HOST=box\n' });
+  const fence = path.join(env.SLOT_LOCK_DIR, EXCLUSIVE_RESERVATION);
+  const bin = path.join(home, 'bin');
+  const reply = path.join(home, 'remote-reply');
+  mkdirSync(fence, { recursive: true });
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, 'ssh'), `#!/usr/bin/env bash
+set -o pipefail
+command="\${@: -1}"
+eval "bash -c \${command#zsh -lic }" | tee "${reply}"
+`, { mode: 0o755 });
+  const now = ago(0);
+  writeBoard(dir, { writers: { w1: { where: 'local', worktree: home, startedAt: now, updatedAt: now, tickets: [] } } });
+  const zombie = await unreapedGroup();
+  t.after(zombie.release);
+  for (const [pid, reserved] of [[process.pid, true], [zombie.pid, false]]) {
+    writeFileSync(path.join(fence, 'pid'), String(pid));
+    const result = cli({ ...env, PATH: `${bin}:${env.PATH}` }, 'run', dir, '--now', now);
+    assert.doesNotMatch(result.stdout + result.stderr, /could not read remote heavy-slot holders/);
+    assert.match(readFileSync(reply, 'utf8'), new RegExp(`"reserved":${reserved}`));
+  }
 });
 
 test('AC 18, AC 19 a pass that fails keeps the earlier findings, writes an event that names the error and reports it failing', async (t) => {

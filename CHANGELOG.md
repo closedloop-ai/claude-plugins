@@ -4,6 +4,16 @@ All notable changes to the claude-plugins project will be documented in this fil
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries are listed newest-first; each plugin section is treated as released when merged to `main`.
 
+### vibe v1.1.260
+
+Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.259. The count excludes the generated edition.
+
+#### Fixed
+
+- Start a fresh Codex cloud turn immediately when a short turn skips its command, and retain the redacted final message from each short turn.
+- Recover reservations, locks and cleanup when their recorded processes have exited but are still unreaped.
+- Finish releasing fleet slots and clearing queue records when a late signal arrives during cleanup.
+
 ### vibe v1.1.259
 
 Across all plugin Markdown, including eval prompts and graders, this release is about 0 words longer than v1.1.258. The count excludes the generated edition.

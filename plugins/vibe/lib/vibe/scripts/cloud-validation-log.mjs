@@ -7,10 +7,11 @@ export const CODEX_ENV_READ_ONLY = "CLOUD_CODEX_ENV_READ_ONLY";
 
 export const CODEX_HOST_STARTED = "VIBE_CODEX_HOST_STARTED";
 
-/** Only a complete marker for this request can witness that its host command started. */
+/** A complete request marker witnesses the host start, including a trailing Markdown line break. */
 export function codexHostEvidence(text, key) {
-  return /^[a-f0-9]{64}$/.test(key ?? "") &&
-    String(text ?? "").split(/\r?\n/).includes(`${CODEX_HOST_STARTED} ${key}`);
+  if (!/^[a-f0-9]{64}$/.test(key ?? "")) return false;
+  const marker = `${CODEX_HOST_STARTED} ${key}`;
+  return String(text ?? "").split(/\r?\n/).some(line => line.replace(/[ \t]+$/, "") === marker);
 }
 
 /** An explicit decline is different from a turn that simply returned without running the command. */

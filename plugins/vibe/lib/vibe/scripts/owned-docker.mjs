@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { readProcessIdentity } from '../../../shared/process-identity.mjs';
+import { groupRunning, processRunning } from './process-group.mjs';
 import { dockerResult, dockerRun, e2eLockDir, markPending, OWNERSHIP_VERSION as VERSION, refreshMarker, regularJson,
   writeAtomic } from './owned-state.mjs';
 import { assertOwnedRunStateContents, pruneOwnedBuilder, recordBuiltTags, removeOwnedRunState, verifiedBuilder,
@@ -208,13 +209,11 @@ function defaultChildAlive(child) {
     if (!Number.isSafeInteger(child.pgid) || child.pgid <= 1) return true;
     // The gate and every non-detached descendant share this isolated group.
     // A reused group ID may delay cleanup, but can never authorize deletion.
-    try { process.kill(-child.pgid, 0); return true; }
-    catch (error) { if (error?.code === 'EPERM') return true; if (error?.code !== 'ESRCH') return true; }
+    if (groupRunning(child.pgid)) return true;
   }
+  if (!processRunning(child.pid)) return false;
   const identity = readProcessIdentity(child.pid);
-  if (identity) return !child.identity || identity === child.identity;
-  try { process.kill(child.pid, 0); return true; }
-  catch (error) { return error?.code === 'EPERM'; }
+  return !identity || !child.identity || identity === child.identity;
 }
 
 function inspectContainersForImage(image, project, run) {

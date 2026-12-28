@@ -1802,10 +1802,11 @@ test("AC-147 an explicit rerun dispatches after a saved command decline", async 
 
 test("AC-147 the batch validate command passes an explicit rerun to Codex", t => {
   const { home, root, request } = proofBatchFixture(t);
-  // Pin the runner under test so this fixture exercises the readable CLI brief.
-  const tooling = fileURLToPath(new URL(".", import.meta.url));
-  request.runtimeTool = { commit: git(tooling, ["rev-parse", "HEAD"], home), ref: "refs/heads/main" };
-  git(request.worktree, ["push", "--quiet", "origin", request.branch], home);
+  // Publish the loaded runner in the fixture, including source changes still under test.
+  const commit = publishFixtureTooling(request.worktree, request.commit);
+  const ref = "refs/heads/tooling";
+  request.runtimeTool = { commit, ref };
+  git(request.worktree, ["push", "--quiet", "origin", request.branch, `${commit}:${ref}`], home);
   const requestFile = path.join(root, "rerun-request.json");
   writeFileSync(requestFile, JSON.stringify(request));
   const bin = path.join(root, "bin");
@@ -1864,7 +1865,9 @@ test("AC-147 a starting environment can say it can't run the command yet", async
 test("AC-147 unavailable shell replies retry without crediting a bare start marker", async t => {
   const { request, receipt } = codexValidation(t);
   const reply = "CLOUD_HOST_SETUP_UNAVAILABLE: command execution is unavailable in the current environment.";
-  const replies = [reply, "The shell is unavailable", `${reply}\nVIBE_CODEX_HOST_STARTED`];
+  const replies = [reply, `The shell is unavailable. TOKEN=private-placeholder
+Environment: ${request.codexEnvironment}
+Selected environment \`${"abc0".repeat(8)}\` is unavailable.`, `${reply}\nVIBE_CODEX_HOST_STARTED`];
   const resumes = [];
   const options = { launchCodex: async (_subject, _brief, { resumeSessionId }) => {
     resumes.push(resumeSessionId);
@@ -1873,15 +1876,18 @@ test("AC-147 unavailable shell replies retry without crediting a bare start mark
   } };
   await assert.rejects(validateCommit(request, options), { code: "CLOUD_CODEX_COMMAND_NOT_RUN", message: /command execution is unavailable/ });
   await assert.rejects(validateCommit(request, options), { code: "CLOUD_CODEX_COMMAND_NOT_RUN" });
-  assert.deepEqual(resumes, [undefined, "task-1", undefined]);
+  assert.deepEqual(resumes, [undefined, undefined, undefined]);
   const directory = gitDir(request.worktree);
   const file = readdirSync(directory).find(name => name.startsWith("cloud-validate-"));
   const saved = JSON.parse(readFileSync(path.join(directory, file), "utf8"));
   assert.equal(saved.status, "not-run");
   assert.deepEqual(saved.attempts.map(row => row.hostStartObserved), [false, false, false]);
+  assert.deepEqual(saved.attempts.map(row => row.finalMessage), [
+    reply, "The shell is unavailable. TOKEN=<redacted>\nEnvironment: <redacted>\nSelected environment <redacted> is unavailable.", replies[2],
+  ]);
 });
 
-test("AC10 resumes a skipped command once, then makes one fresh attempt", async t => {
+test("a skipped command uses only fresh retries within the attempt cap", async t => {
   const { request, receipt } = codexValidation(t);
   const launches = [];
   const replies = ["Validation was not run.", "I have not executed the command.", "I haven't run the command.",
@@ -1895,13 +1901,33 @@ test("AC10 resumes a skipped command once, then makes one fresh attempt", async 
   await assert.rejects(validateCommit(request, options), expected);
   await assert.rejects(validateCommit(request, options), expected);
   await assert.rejects(validateCommit(request, { ...options, rerun: true }), expected);
-  assert.deepEqual(launches.map(row => row.resumeSessionId), [undefined, "turn-1", undefined, undefined, "turn-4", undefined]);
-  assert.match(launches[1].brief, /run the command/i);
-  assert.equal(launches[0].brief, launches[2].brief);
+  assert.deepEqual(launches.map(row => row.resumeSessionId), Array(replies.length).fill(undefined));
+  assert.equal(new Set(launches.map(row => row.brief)).size, 1);
   const directory = gitDir(request.worktree);
   const file = readdirSync(directory).find(name => name.startsWith("cloud-validate-"));
   const saved = JSON.parse(readFileSync(path.join(directory, file), "utf8"));
-  assert.deepEqual(saved.attempts.map(row => row.mode), ["fresh", "resume", "fresh", "fresh", "resume", "fresh"]);
+  assert.deepEqual(saved.attempts.map(row => row.mode), Array(replies.length).fill("fresh"));
+});
+
+test("a fresh cloud turn can recover a skipped command with one attempt to spare", async t => {
+  const { request, tree, record, receipt, streams } = codexValidation(t);
+  const clock = codexStartupClock();
+  const encoded = record({ lanes: [{ exitCode: 0, privateStreams: streams }] });
+  const launches = [];
+  const report = await validateCommit(request, { ...clock.options, launchCodex: async (_subject, brief, { resumeSessionId }) => {
+    launches.push({ brief, resumeSessionId });
+    if (launches.length === 1 || resumeSessionId) {
+      return { ...receipt("The command did not run."), sessionId: `skip-${launches.length}`,
+        wallMs: 5000, agentMessages: 1, commandExecutionObserved: false };
+    }
+    return { ...receipt(`${outcomeLine(encoded)}\n${inlineOutcomeChecksum(encoded, tree)}`), sessionId: "ran" };
+  } });
+  assert.equal(report.passed, true);
+  assert.equal(launches.length, 2);
+  assert.deepEqual(launches.map(row => row.resumeSessionId), [undefined, undefined]);
+  assert.equal(launches[1].brief, launches[0].brief);
+  assert.deepEqual(clock.pauses, []);
+  assert.equal(report.attempts[1].reason, "command-skipped");
 });
 
 test("AC-147 bare, quoted and foreign markers do not suppress the skipped-command retry", async t => {
@@ -1916,6 +1942,17 @@ test("AC-147 bare, quoted and foreign markers do not suppress the skipped-comman
     launchCodex: async () => ({ ...receipt(replies[launches++]), wallMs: 8000, agentMessages: 1, commandExecutionObserved: false }),
   }), { code: "CLOUD_CODEX_COMMAND_NOT_RUN" });
   assert.equal(launches, 3);
+});
+
+test("a keyed cloud start with a Markdown line break prevents a retry", async t => {
+  const { request, receipt } = codexValidation(t);
+  let launches = 0;
+  await assert.rejects(validateCommit(request, { launchCodex: async (_subject, _brief, { requestKey }) => {
+    launches++;
+    return { ...receipt(`VIBE_CODEX_HOST_STARTED ${requestKey}  \nThe command ended before it could report outcomes.`),
+      wallMs: 5000, agentMessages: 1, commandExecutionObserved: false };
+  } }));
+  assert.equal(launches, 1);
 });
 
 test("AC10 never repeats a turn with evidence of a host start or an ambiguous result", async t => {

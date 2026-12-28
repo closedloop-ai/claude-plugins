@@ -61,7 +61,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { imageProblem, invalidateImages, recordImages } from "./image-head.mjs";
 import { readSessionRecord, sessionLiveTicket } from "./session-record.mjs";
 import { readProcessIdentity } from "../../../shared/process-identity.mjs";
-import { groupRunning } from "./process-group.mjs";
+import { groupRunning, processRunning } from "./process-group.mjs";
 import { testedSource, sameSource, withStableSource } from "./tested-head.mjs";
 
 import { buildsComposeImages, certifiesComposeImages, explicitComposeProject, isContainerizedBuild, isContainerizedStack, measureDockerDisk, requireDockerDisk } from './docker-disk-admission.mjs';
@@ -110,7 +110,7 @@ export function tryAcquire(lockDir, owner, { createParent = true } = {}) {
     return { acquired: true, holder: owner };
   }
   const holder = readHolder(lockDir);
-  if (holder ? isAlive(holder.pid) || pendingChildGroupAlive(lockDir, holder) : isRecent(lockDir)) {
+  if (holder ? holderRunning(lockDir, holder) : isRecent(lockDir)) {
     return { acquired: false, holder };
   }
   // Remove only the stale lock that was just read, never one a peer took in the meantime.
@@ -136,6 +136,11 @@ function pendingChildGroupAlive(lockDir, holder) {
   }
 }
 
+/** The wrapper or its detached command can keep the same ownership record live. */
+function holderRunning(lockDir, holder) {
+  return processRunning(holder.pid) || pendingChildGroupAlive(lockDir, holder);
+}
+
 /** Releases the lock only when this owner still holds it. */
 export function release(lockDir, owner) {
   if (readHolder(lockDir)?.token === owner.token) {
@@ -158,9 +163,11 @@ export async function acquire(lockDir, owner, { waitSeconds = DEFAULT_WAIT_SECON
 
 /** A live holder or waiter of the lock started from `worktree`, or null. */
 export function sameWorktreeEntry(lockDir, worktree) {
-  const entries = [readHolder(lockDir), ...readE2eWaiters(lockDir).map(record => record.owner)
-    .filter(waiter => Number.isSafeInteger(waiter?.pid))];
-  return entries.find((entry) => entry && (entry.worktree ?? entry.cwd) === worktree && isAlive(entry.pid)) ?? null;
+  const matches = entry => (entry.worktree ?? entry.cwd) === worktree;
+  const holder = readHolder(lockDir);
+  if (holder && matches(holder) && holderRunning(lockDir, holder)) return holder;
+  return readE2eWaiters(lockDir).map(record => record.owner)
+    .find(waiter => Number.isSafeInteger(waiter?.pid) && matches(waiter) && processRunning(waiter.pid)) ?? null;
 }
 
 function worktreeOf(cwd) {
@@ -200,16 +207,6 @@ function isRecent(lockDir) {
     return Date.now() - statSync(lockDir).mtimeMs < OWNERLESS_GRACE_MS;
   } catch {
     return false;
-  }
-}
-
-function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // EPERM: the process exists but belongs to someone else.
-    return error?.code === "EPERM";
   }
 }
 
@@ -339,7 +336,7 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
   if (action === 'machine-owner') return shellSlotOwner(command, args[0]);
   if (action === "status") {
     const holder = readHolder(lockDir);
-    const held = holder && (isAlive(holder.pid) || pendingChildGroupAlive(lockDir, holder));
+    const held = holder && holderRunning(lockDir, holder);
     const current = held ? holder : machineSlotHolder(machineSlot);
     process.stdout.write(`${JSON.stringify(current ? { status: "held", holder: current } : { status: "free" })}\n`);
     return 0;
@@ -424,7 +421,7 @@ export async function runE2e(argv, machineSlot = MACHINE_SLOT) {
       if (!attempt.acquired) {
         break;
       }
-      const machineHolder = claimMachineSlot(machineSlot, lockDir, owner, lease => isAlive(lease.pid) || pendingChildGroupAlive(lockDir, lease));
+      const machineHolder = claimMachineSlot(machineSlot, lockDir, owner, lease => holderRunning(lockDir, lease));
       const busyProject = machineHolder ? null : runningForeignCompose(foreign);
       // Checked again after taking the stack, so a reservation published meanwhile is never crossed.
       const reservedNow = machineHolder || busyProject ? null : exclusiveReservation();
@@ -727,7 +724,7 @@ function heavyWait(argv, machineSlot) {
     const lockDir = defaultLockDir();
     const holder = readHolder(lockDir);
     const machine = machineSlotHolder(machineSlot);
-    if (holder && (isAlive(holder.pid) || pendingChildGroupAlive(lockDir, holder))) reason = `the e2e stack is held by ${holder.label ?? holder.pid}`;
+    if (holder && holderRunning(lockDir, holder)) reason = `the e2e stack is held by ${holder.label ?? holder.pid}`;
     else if (machine) reason = `the machine e2e slot is held by ${machine.label ?? machine.ticket}`;
   }
   process.stdout.write(reason ? `BUSY ${reason}\n` : "FREE\n");

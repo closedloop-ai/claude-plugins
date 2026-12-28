@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -28,8 +28,8 @@ function runSync(root, args, input, extra = {}) {
 }
 
 /** Spawns the script and resolves `waitFor(stream, text)` once that text appears on the stream. */
-function start(root, args, extra = {}) {
-  const child = spawn('bash', [SCRIPT, ...args], { env: { ...env(root), ...extra } });
+function start(root, args, extra = {}, bash = 'bash') {
+  const child = spawn(bash, [SCRIPT, ...args], { env: { ...env(root), ...extra } });
   const seen = { stdout: '', stderr: '' };
   const waiters = [];
   for (const stream of ['stdout', 'stderr']) {
@@ -110,6 +110,141 @@ test('unqualified status shows both tiers', TIMEOUT, (t) => {
   const status = runSync(root, ['--status']);
   assert.equal(status.status, 0, status.stderr);
   assert.equal(status.stdout, 'heavy: full suite\nmedium: targeted Vitest\n');
+});
+
+/** Hold one filesystem step of release until the test has signalled its own slot process. */
+function pauseRelease(root, command, duringRelease) {
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const go = join(root, 'continue-release');
+  writeFileSync(join(bin, command), `#!/bin/bash
+if ${duringRelease}; then
+  echo release-paused >&2
+  deadline=$((SECONDS + 10))
+  while [ ! -e "$SLOT_LOCK_DIR/continue-release" ]; do
+    [ "$SECONDS" -lt "$deadline" ] || exit 10
+    sleep 0.02
+  done
+fi
+exec /bin/${command} "$@"
+`, { mode: 0o755 });
+  return { go, extra: { PATH: `${bin}:${process.env.PATH}` } };
+}
+
+const releaseShells = process.platform === 'darwin' ? ['/bin/bash', 'bash'] : ['bash'];
+for (const bash of releaseShells) test(`slot release under ${bash}`, async (t) => {
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    await t.test(`late ${signal} during slot release preserves the payload exit code and clears its lock`, TIMEOUT, async (t) => {
+      const root = lockRoot();
+      const lock = join(root, 'heavy-1.lock');
+      const { go, extra } = pauseRelease(root, 'date', '[ "$1" = +%s ] && [ -e "$SLOT_LOCK_DIR/heavy-1.lock/released-at" ]');
+      const lane = start(root, ['--slots', '1', 'heavy', 'release', 'sh', '-c', 'exit 7'], extra, bash);
+      t.after(async () => {
+        writeFileSync(go, '');
+        await lane.exited;
+        rmSync(root, { recursive: true, force: true });
+      });
+      await lane.waitFor('stderr', 'release-paused');
+      assert.equal(existsSync(lock), true);
+      assert.equal(lane.child.kill(signal), true);
+      writeFileSync(go, '');
+      assert.deepEqual({ ...await lane.exited, locked: existsSync(lock) }, { code: 7, signal: null, locked: false });
+    });
+
+    await t.test(`late ${signal} during a queued capture's release clears its waiter and fence`, TIMEOUT, async (t) => {
+      const root = lockRoot();
+      const held = holdSlot(root, 'heavy', 1);
+      const fence = join(root, 'heavy-capture.fence');
+      const { go, extra } = pauseRelease(root, 'rm', '[ "$1" = -rf ] && [ "$2" = "$SLOT_LOCK_DIR/heavy-capture.fence" ]');
+      const lane = start(root, ['--slots', '1', '--exclusive', '--wait-seconds', '15', 'heavy', 'release', 'true'], extra, bash);
+      const waiters = () => readdirSync(root).filter(name => name.endsWith('.wait'));
+      t.after(async () => {
+        writeFileSync(go, '');
+        await lane.exited;
+        rmSync(root, { recursive: true, force: true });
+      });
+      await lane.waitFor('stderr', 'heavy busy');
+      assert.equal(waiters().length, 1);
+      // A different signal avoids Bash deferring re-entry into the first signal's trap.
+      const first = signal === 'SIGTERM' ? 'SIGHUP' : 'SIGTERM';
+      assert.equal(lane.child.kill(first), true);
+      await lane.waitFor('stderr', 'release-paused');
+      assert.equal(lane.child.kill(signal), true);
+      writeFileSync(go, '');
+      assert.deepEqual({ ...await lane.exited, waiters: waiters(), fenced: existsSync(fence) }, {
+        code: first === 'SIGTERM' ? 143 : 129, signal: null, waiters: [], fenced: false,
+      });
+      assert.equal(existsSync(held), true, 'the other owner keeps its slot');
+    });
+  }
+
+  await t.test('a signal during the drain retains the slot until the payload exits', TIMEOUT, async (t) => {
+    const root = lockRoot();
+    const lock = join(root, 'heavy-1.lock');
+    const fence = join(root, 'heavy-capture.fence');
+    const held = holdSlot(root, 'heavy', 1);
+    const finish = join(root, 'finish-drain');
+    const hook = join(root, 'wait-fixture.sh');
+    writeFileSync(hook, `wait_calls=0
+wait() {
+  # Admission and payload waits come first. Later calls belong to release.
+  wait_calls=$((wait_calls+1))
+  if [ "$wait_calls" -ge 3 ]; then printf 'waiting for drain %s\\n' "$wait_calls"; fi
+  builtin wait "$@"
+}
+`);
+    const lane = start(root, ['--slots', '1', '--exclusive', '--drain-command', '--wait-seconds', '15', 'heavy', 'release', 'sh', '-c', `
+      trap 'echo child-draining' TERM
+      echo child-started
+      deadline=$(($(date +%s) + 10))
+      while [ ! -e "$SLOT_LOCK_DIR/finish-drain" ]; do
+        [ "$(date +%s)" -lt "$deadline" ] || exit 10
+        sleep 0.02
+      done
+      echo child-finished
+    `], { BASH_ENV: hook }, bash);
+    t.after(async () => {
+      writeFileSync(finish, '');
+      await lane.exited;
+      rmSync(root, { recursive: true, force: true });
+    });
+    const waiters = () => readdirSync(root).filter(name => name.endsWith('.wait'));
+    const awaitLive = (stream, marker) => Promise.race([
+      lane.waitFor(stream, marker),
+      lane.exited.then(({ code, signal }) => { throw new Error(`slot exited (${code ?? signal}) before ${marker}: ${lane.seen.stdout}${lane.seen.stderr}`); }),
+    ]);
+    await awaitLive('stderr', 'heavy busy');
+    assert.equal(waiters().length, 1);
+    rmSync(held, { recursive: true });
+    await awaitLive('stdout', 'child-started');
+    assert.equal(lane.child.kill('SIGTERM'), true);
+    await awaitLive('stdout', 'child-draining');
+    await awaitLive('stdout', 'waiting for drain 3');
+
+    // Some Bash versions defer traps in an EXIT wait. Either way the payload still owns the slot.
+    const signal = () => lane.child.kill('SIGHUP');
+    const repeated = setInterval(signal, 50);
+    try {
+      signal();
+      const state = await Promise.race([
+        lane.waitFor('stdout', 'waiting for drain 4').then(() => 'waiting'),
+        lane.exited.then(() => 'exited'),
+        new Promise(resolve => setTimeout(resolve, 250, 'deferred')),
+      ]);
+      assert.notEqual(state, 'exited');
+    } finally {
+      clearInterval(repeated);
+    }
+    assert.doesNotMatch(lane.seen.stdout, /child-finished/);
+    assert.equal(existsSync(lock), true);
+    assert.equal(existsSync(fence), true);
+    writeFileSync(finish, '');
+    assert.deepEqual(await lane.exited, { code: 143, signal: null });
+    await lane.waitFor('stdout', 'child-finished');
+    assert.equal(existsSync(lock), false);
+    assert.equal(existsSync(fence), false);
+    assert.deepEqual(waiters(), []);
+  });
 });
 
 test('the queue lists both programs, detects a free host slot and admits the promoted waiter first', TIMEOUT, async (t) => {

@@ -422,9 +422,18 @@ acquire() {
 child=
 admitting=
 release() {
+  trap 'drain_interrupted=1' INT TERM HUP
   [ -n "$child" ] && kill "$child" 2>/dev/null
-  # Fence admission handles the signal and exits promptly; reap it before removing its record.
-  [ -n "$child" ] && [ -n "$admitting$draining" ] && wait "$child" 2>/dev/null
+  # A trapped signal can interrupt wait before the child exits. Keep the slot until the drain finishes.
+  if [ -n "$child" ] && [ -n "$admitting$draining" ]; then
+    while :; do
+      drain_interrupted=
+      wait "$child" 2>/dev/null
+      [ -n "$drain_interrupted" ] || break
+    done
+  fi
+  # Preserve the original exit status while removing ownership records.
+  trap '' INT TERM HUP
   if [ -n "$lock" ]; then
     if [ "$name" = heavy ]; then
       date +%s >"$lock/released-at" && mv "$lock/released-at" "${lock%.lock}.free"

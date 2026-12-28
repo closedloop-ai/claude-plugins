@@ -12,7 +12,7 @@ import { captureOwnedDockerResources, plannedLocalTags, removeOwnedDockerResourc
   reserveGeneratedE2E } from "./owned-docker.mjs";
 import { sourceIdentity } from './tested-head.mjs';
 import { readProcessIdentity } from "../../../shared/process-identity.mjs";
-import { groupRunning } from "./process-group.mjs";
+import { groupRunning, processRunning } from "./process-group.mjs";
 import { unreapedGroup } from "../../../skills/vibe/scripts/process-gone-test-support.mjs";
 import "./test-slot-isolation.mjs";
 
@@ -885,23 +885,44 @@ test('a dead wrapper cannot yield the lock while its recorded command group is a
   const dir = path.join(root, 'live-child-lock');
   const lockDir = path.join(dir, 'e2e-stack');
   mkdirSync(lockDir, { recursive: true });
+  const zombie = await unreapedGroup();
+  t.after(zombie.release);
   const child = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
   t.after(() => {
     const group = child.pid;
     if (group > 1) { try { process.kill(-group, 'SIGKILL'); } catch { /* Group already exited. */ } }
   });
   const token = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-  writeFileSync(path.join(lockDir, 'owner.json'), JSON.stringify({ pid: DEAD_PID, token }));
+  writeFileSync(path.join(lockDir, 'owner.json'), JSON.stringify({ pid: zombie.pid, token, worktree: dir }));
   writeFileSync(path.join(dir, `e2e-cleanup-${token}.json`), JSON.stringify({ owner: { token }, child: { pgid: child.pid } }));
   const attempt = tryAcquire(lockDir, owner(process.pid, 'new-owner'));
   assert.equal(attempt.acquired, false);
   assert.equal(readHolder(lockDir).token, token);
+  assert.equal(sameWorktreeEntry(lockDir, dir)?.token, token, "the live command still counts as this worktree's run");
 });
 
 test("an invisible command group keeps the lock after an EPERM probe", () => {
   const signal = () => { throw Object.assign(new Error("denied"), { code: "EPERM" }); };
   const run = () => ({ status: 0, stdout: "112 S\n" });
   assert.equal(groupRunning(113, { signal, run }), true);
+});
+
+test("an unreadable process or command group retains ownership", () => {
+  const signal = () => {};
+  for (const run of [() => ({ status: 1 }), () => ({ status: 0, stdout: "" })]) {
+    assert.equal(processRunning(113, { signal, run }), true);
+    assert.equal(groupRunning(113, { signal, run }), true);
+  }
+});
+
+test("an unreaped wrapper no longer holds the stack lock", async (t) => {
+  const zombie = await unreapedGroup();
+  t.after(zombie.release);
+  const lockDir = path.join(root, "zombie-wrapper-lock");
+  assert.equal(tryAcquire(lockDir, owner(zombie.pid, "ended-owner")).acquired, true);
+  assert.equal(tryAcquire(lockDir, owner(process.pid, "live-owner")).acquired, true);
+  assert.equal(readHolder(lockDir).token, "live-owner");
+  assert.equal(tryAcquire(lockDir, owner(process.pid, "other-owner")).acquired, false);
 });
 
 test("a zombie-only command group releases the dead wrapper's lock", async (t) => {

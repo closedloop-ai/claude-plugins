@@ -118,6 +118,19 @@ test("an interrupted ordinary batch preserves its published checkpoint and leave
     [["api", 0, false], ["integration", null, true], ["lint", null, true]]);
 });
 
+test("an unreaped managed runner allows an interrupted report", async (t) => {
+  const { claimInterruptedReport, claimManagedPhase } = await import("./cloud-host-lifecycle.mjs");
+  const { directory } = fixture(t);
+  const runner = path.join(directory, "runner");
+  claimManagedPhase(runner, "lanes", process.pid);
+  assert.throws(() => claimInterruptedReport(runner), /may still be running/);
+  const zombie = await unreapedGroup();
+  t.after(zombie.release);
+  writeFileSync(`${runner}.lanes.started`, JSON.stringify({ pid: zombie.pid }));
+  claimInterruptedReport(runner);
+  assert.equal(existsSync(`${runner}.report-interrupted.started`), true);
+});
+
 test("the runner CLI saves each batch and publishes completed lanes after a later batch stops", async (t) => {
   const { decodeOutcomes, readOutcomeReport } = await import("./cloud-outcome-artifact.mjs");
   const { reporterFiles } = await import("./cloud-outcome-instruction.mjs");

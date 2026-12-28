@@ -7,6 +7,7 @@
 // writes the lane's record, <index>.json, into the results directory itself (writeLaneRecord).
 import { defaultBranchName } from "./fetched-default.mjs";
 import { spawnSync } from "node:child_process";
+import { processRunning } from "./process-group.mjs";
 import { randomBytes } from "node:crypto";
 import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -86,7 +87,7 @@ function visudoCheck(file) {
  * (no sudo, no include of the directory, a "no new privileges" flag), the lane is refused by name and no step runs: a
  * lane never falls back to root.
  */
-export function grantActorSudo({ actor, run, cwd, env, directory = SUDOERS_DIRECTORY, check = visudoCheck, alive = processAlive }) {
+export function grantActorSudo({ actor, run, cwd, env, directory = SUDOERS_DIRECTORY, check = visudoCheck, alive = processRunning }) {
   const unavailable = (why) => refuse(`root setup: the actor's passwordless sudo is unavailable: ${why}`);
   if (!existsSync(directory)) unavailable(`${directory} does not exist`);
   // The stale-entry sweep: a runner killed before its lane ended left its entry, and this grant removes it (ADV-R11-4).
@@ -115,11 +116,6 @@ export function grantActorSudo({ actor, run, cwd, env, directory = SUDOERS_DIREC
 /** The actor's sudoers entry: passwordless sudo, keeping the host's CA and proxy settings through sudo's reset. */
 export function actorSudoers(uid) {
   return `#${uid} ALL=(ALL:ALL) NOPASSWD: ALL\nDefaults:#${uid} env_keep += "${HOST_NETWORK.join(" ")}"\n`;
-}
-
-/** Whether a process lives, by a probe that sends no signal; one this process may not signal (EPERM) lives. */
-function processAlive(pid) {
-  try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
 }
 
 /** A job or step condition for a pull request validation; one with no status function implies success(), as in CI. */

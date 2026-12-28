@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { processRunning } from "./process-group.mjs";
 
 export const INTERRUPTED_LANE = "the managed lane was killed or interrupted before it completed";
 export const UNSTARTED_LANE = "the managed runner stopped before this lane started";
@@ -65,13 +66,8 @@ export function claimManagedPhase(runner, phase, pid = process.pid) {
   }
 }
 
-function running(pid) {
-  try { process.kill(pid, 0); return true; }
-  catch (error) { if (error.code !== "ESRCH") throw error; return false; }
-}
-
 /** Recovery may only summarize a stopped run whose normal result was never written. */
-export function claimInterruptedReport(runner, isRunning = running, phases = ["lanes"]) {
+export function claimInterruptedReport(runner, isRunning = processRunning, phases = ["lanes"]) {
   const started = phases.filter((phase) => existsSync(startFile(runner, phase)));
   const unsettled = started.filter((phase) => !existsSync(`${runner}.${phase}.exit`));
   if (!started.length) throw new Error("the managed lanes runner never started");
