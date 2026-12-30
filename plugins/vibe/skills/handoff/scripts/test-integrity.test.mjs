@@ -1544,3 +1544,100 @@ test("ISS-14152 a plain function result is a value, not a UI absence or a card l
   delete elsewhere[0].assertionLocation;
   assert.match(problems(elsewhere).join("\n"), /assertionLocation must match the changed assertion/);
 });
+
+test("Storybook browser proof accepts real matcher diagnostics and still refuses a runtime query error", (t) => {
+  const fixtures = [
+    { line: 434, passes: true, assertion: "    await expect(targetBounds.height).toBeGreaterThan(32);", output: [
+      " FAIL   0 (chromium)  ../../packages/app/shared/components/generic-artifact-surface/artifact-board/artifact-board.stories.tsx > Drop Into Lane Whitespace",
+      "AssertionError:",
+      "Click to debug the error directly in Storybook: http://localhost:6006/?path=/story/composites-shared-artifact-list-artifact-board--drop-into-lane-whitespace&addonPanel=storybook/interactions/panel",
+      "",
+      "expected 19 to be greater than 32",
+      " ❯ Instrumenter.invoke node_modules/.cache/storybook/11.0.1/build/sb-vitest/vitest/build/deps/test.js:2219:20",
+      " ❯ Instrumenter.intercept node_modules/.cache/storybook/11.0.1/build/sb-vitest/vitest/build/deps/test.js:2122:138",
+      " ❯ Instrumenter.track node_modules/.cache/storybook/11.0.1/build/sb-vitest/vitest/build/deps/test.js:2113:83",
+      " ❯ Proxy.toBeGreaterThan node_modules/.cache/storybook/11.0.1/build/sb-vitest/vitest/build/deps/test.js:2091:151",
+      " ❯ play ../../packages/app/shared/components/generic-artifact-surface/artifact-board/artifact-board.stories.tsx:434:39",
+      "    432|       return;",
+      "    433|     }",
+      "    434|     await expect(targetBounds.height).toBeGreaterThan(32);",
+      "       |                                       ^",
+    ].join("\n") },
+    { line: 392, passes: true, assertion: "        expect(\n          canvas.getByRole(\"button\", {\n            name: `Download ${issueAttachmentFixture.filename}`,\n          })\n        ).toBeVisible(),", output: [
+      " FAIL   0 (chromium)  stories/surfaces-v2/v2-issue-detail.stories.tsx > Live With Attachments",
+      "Error:",
+      "Click to debug the error directly in Storybook: http://localhost:6006/?path=/story/surfaces-artifacts-issues-issue-detail--live-with-attachments&addonPanel=storybook/interactions/panel",
+      "",
+      "expect(element).toBeVisible()",
+      "",
+      "Received element is not visible:",
+      " ❯ Instrumenter.invoke node_modules/.cache/storybook/11.0.1/build/sb-vitest/vitest/build/deps/test.js:2219:20",
+      " ❯ Instrumenter.intercept node_modules/.cache/storybook/11.0.1/build/sb-vitest/vitest/build/deps/test.js:2122:138",
+      " ❯ Instrumenter.track node_modules/.cache/storybook/11.0.1/build/sb-vitest/vitest/build/deps/test.js:2113:83",
+      " ❯ Proxy.toBeVisible node_modules/.cache/storybook/11.0.1/build/sb-vitest/vitest/build/deps/test.js:2091:151",
+      " ❯ stories/surfaces-v2/v2-issue-detail.stories.tsx:396:11",
+      "    394|             name: `Download ${issueAttachmentFixture.filename}`,",
+      "    395|           })",
+      "    396|         ).toBeVisible(),",
+    ].join("\n") },
+    { line: 523, passes: false, assertion: "    await expect(canvas.getByRole(\"button\", { name: \"Sort\" })).toBeVisible();", output: [
+      " FAIL   0 (chromium)  stories/surfaces-v2/v2-project-detail.stories.tsx > Board View",
+      "TestingLibraryElementError:",
+      "Click to debug the error directly in Storybook: http://localhost:6006/?path=/story/surfaces-your-teams-project-detail--board-view&addonPanel=storybook/interactions/panel",
+      "",
+      "Unable to find an accessible element with the role \"button\" and name \"Sort\"",
+      "",
+      " ❯ node_modules/.cache/storybook/11.0.1/build/sb-vitest/vitest/build/deps/test.js:13229:16",
+      " ❯ Instrumenter.invoke node_modules/.cache/storybook/11.0.1/build/sb-vitest/vitest/build/deps/test.js:2219:20",
+      " ❯ Instrumenter.track node_modules/.cache/storybook/11.0.1/build/sb-vitest/vitest/build/deps/test.js:2113:83",
+      " ❯ Object.getByRole node_modules/.cache/storybook/11.0.1/build/sb-vitest/vitest/build/deps/test.js:2091:151",
+      " ❯ play stories/surfaces-v2/v2-project-detail.stories.tsx:523:25",
+      "    521|     ).toBeVisible();",
+      "    522|     await expect(canvas.getByRole(\"button\", { name: \"Filters\" })).toBe…",
+      "    523|     await expect(canvas.getByRole(\"button\", { name: \"Sort\" })).toBeVis…",
+      "       |                         ^",
+    ].join("\n") },
+  ];
+  const dir = mkdtempSync(path.join(tmpdir(), "storybook-nightly-proof-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const target = "src/rendered.tsx";
+  const before = "export const visible = true;\n";
+  const edit = { old: "true", new: "false" };
+  const restoredOutput = "Test Files 1 passed";
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+  const command = "pnpm --filter storybook test:storybook";
+  for (const { line, passes, assertion, output } of fixtures) {
+    const [, reportedPath, name] = /^ FAIL +0 \(chromium\) +(.+) > (.+)$/m.exec(output);
+    const story = path.posix.join("apps/storybook", reportedPath);
+    const source = "\n".repeat(line - 1) + assertion + "\n";
+    const read = file => file === story ? source : file === target ? before
+      : file === "apps/storybook/package.json" ? "{}" : null;
+    const kind = line === 434 ? "value" : "absence";
+    const column = assertion.indexOf("expect") + 1;
+    const candidate = { id: `${kind}:${story}:${line}`, case: name, kind,
+      assertionLine: assertion.slice(column - 1).replace(/\s+/g, " ").replace(/[;,]$/, ""),
+      assertionLocation: `${story}:${line}:${column}` };
+    const proofFor = (raw, suffix) => {
+      const receipt = { candidate: candidate.id, case: name, head: COMMIT, command, target, mutationEdit: edit,
+        beforeSha256: hash(before), mutatedSha256: hash(before.replace(edit.old, edit.new)),
+        mutationExit: 1, restoredExit: 0, mutationOutput: raw, restoredOutput };
+      const bytes = JSON.stringify(receipt);
+      const rawReceipt = `nightly-${line}-${suffix}.json`;
+      writeFileSync(path.join(dir, rawReceipt), bytes);
+      return { candidate: candidate.id, path: story, case: candidate.case, class: candidate.kind,
+        assertionLine: candidate.assertionLine, assertionLocation: candidate.assertionLocation,
+        mutation: "render a different state", command, observedFailure: raw, restoredPass: true, commit: COMMIT,
+        mountedSignal: "the component rendered", presentState: "the control rendered", ownerBoundary: "production",
+        rawReceipt, rawReceiptSha256: hash(bytes), restoredOutputSha256: hash(restoredOutput),
+        mutationRun: { command, exitCode: 1, assertionFailure: raw } };
+    };
+    const check = (raw, suffix) => testIntegrityProofShapeProblems({ testIntegrityProofs: [proofFor(raw, suffix)] }, dir, read);
+    const problems = check(output, "original");
+    if (passes) assert.deepEqual(problems, [], name);
+    else assert.match(problems.join("\n"), /not a setup or runtime error/, name);
+    if (line === 392) {
+      assert.match(check(output.replace(/Click to debug[^\n]+\n/, ""), "no-link").join("\n"), /primary assertion/);
+      assert.match(check(output.replace(":396:11", ":391:11"), "other-frame").join("\n"), /primary assertion/);
+    }
+  }
+});

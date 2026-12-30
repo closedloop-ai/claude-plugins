@@ -924,7 +924,7 @@ export function runDiffRules({ worktree, base, changeLog, exclude = new Set(), i
   reportStep("read diff rule inputs");
   const repo = gitRepo(worktree, base, isFrozenStory, storyReplacements,
     compileDiffRules(providerDataOr(binding, "recipes", "diffRules", null), binding), sessionInternalIds(worktree, log),
-    frozenRenderRetired(worktree) ? { retired: true } : frozenLayout(worktree, { binding }));
+    frozenRenderRetired(worktree, base) ? { retired: true } : frozenLayout(worktree, { binding }));
   repo.frozenStoryMoves = frozenStoryMoves;
   // Binary patches have no ---/+++ lines. Read their paths from the same name-status format the render CLI uses.
   if (/^Binary files .* differ$/m.test(diff)) {

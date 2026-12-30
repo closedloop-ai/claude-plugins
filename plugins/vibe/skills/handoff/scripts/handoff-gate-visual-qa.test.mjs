@@ -37,15 +37,20 @@ test("an isolated main documentation merge keeps the accepted visual QA evidence
   assert.ok(verdict.fingerprint);
 });
 
-test("the visual gate carries a capture over safe upstream changes and records why", (t) => {
-  const { worktree, git, heads, findings } = fixture(t, ["apps/app/header.tsx"]);
-  const old = heads[0];
+test("the visual gate carries a capture over unrelated upstream product changes and records why", (t) => {
+  const { worktree, git, findings } = fixture(t, ["apps/app/header.tsx"]);
+  writeFileSync(path.join(worktree, "apps/app/header.tsx"), 'export { style } from "../../render-fixture/header-style";\n');
+  mkdirSync(path.join(worktree, "render-fixture"));
+  writeFileSync(path.join(worktree, "render-fixture/header-style.ts"), 'export { style } from "./header-color";\n');
+  writeFileSync(path.join(worktree, "render-fixture/header-color.ts"), 'export const style = "blue";\n');
+  git("add", "apps", "render-fixture");
+  git("commit", "-qm", "render dependencies");
+  const old = git("rev-parse", "HEAD");
   const captured = findings({ head: old, findings: [] });
-  git("switch", "-qc", "upstream-ci", "origin/main");
-  mkdirSync(path.join(worktree, ".github/workflows"), { recursive: true });
-  writeFileSync(path.join(worktree, ".github/workflows/check.yml"), "name: Check\n");
-  git("add", ".github");
-  git("commit", "-qm", "upstream check");
+  git("switch", "-qc", "upstream-product", "origin/main");
+  writeFileSync(path.join(worktree, "unrelated.ts"), "export const unrelated = 1;\n");
+  git("add", "unrelated.ts");
+  git("commit", "-qm", "upstream product code");
   const upstream = git("rev-parse", "HEAD");
   git("switch", "-q", "vibe/visual");
   git("merge", "--no-edit", upstream);
@@ -56,13 +61,17 @@ test("the visual gate carries a capture over safe upstream changes and records w
   const accepted = visualQaGate(worktree, upstream, head, captured);
   assert.deepEqual(accepted.problems, []);
   assert.deepEqual(accepted.carriedCaptures, [{ round: "fixture", surface: "web", target: "/", from: old, to: head,
-    reason: "the intervening changes cannot affect the captured surface" }]);
-  writeFileSync(path.join(worktree, "shared.ts"), "export const value = 1;\n");
-  git("add", "shared.ts");
-  git("commit", "-qm", "uncertain shared code");
-  const refused = visualQaGate(worktree, upstream, git("rev-parse", "HEAD"), captured);
-  assert.match(refused.problems.join("\n"), /ran on .*not the current source/);
-  assert.equal(refused.carriedCaptures, undefined);
+    reason: "the intervening changes are outside the captured surface's imports and shared inputs" }]);
+  for (const [file, contents] of [["render-fixture/header-color.ts", 'export const style = "red";\n'],
+    ["globals.css", "body { color: red; }\n"]]) {
+    git("switch", "-qc", `check-${path.basename(file)}`, head);
+    writeFileSync(path.join(worktree, file), contents);
+    git("add", file);
+    git("commit", "-qm", `change ${file}`);
+    const refused = visualQaGate(worktree, upstream, git("rev-parse", "HEAD"), captured);
+    assert.match(refused.problems.join("\n"), /ran on .*not the current source/, file);
+    assert.equal(refused.carriedCaptures, undefined);
+  }
 });
 
 /** A vibe worktree whose branch changes `changed` over a pushed main, with review receipts for that source. */

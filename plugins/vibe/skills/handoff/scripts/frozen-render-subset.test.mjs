@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, fstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import test, { after } from "node:test";
 import { rebuildStatics, writeSubsetConfig } from "./frozen-render.mjs";
 import { bindProviderInProcess, makeHome } from "../../vibe/scripts/test-fixtures.mjs";
@@ -49,6 +50,30 @@ test("a subset config reuses .storybook's main and preview and collects only the
   const bare = path.join(root, "bare");
   mkdirSync(path.join(bare, "apps", "storybook", ".storybook"), { recursive: true });
   assert.throws(() => writeSubsetConfig(bare, [FIRST], "t"), /has no main file/);
+});
+
+test("an outside config restores the Vite root and early stylesheet search", async (t) => {
+  const { root, cleanup } = makeHome("vibe-frozen-vite-root-");
+  t.after(cleanup);
+  const dir = worktree(root, "wt", [FIRST]);
+  const storybook = path.join(dir, "apps", "storybook");
+  const original = path.join(storybook, ".storybook", "main.ts");
+  writeFileSync(original, `export default {
+    framework: { name: "@storybook/react-vite", options: { builder: { viteConfigPath: null, configLoader: "runner" } } },
+    core: { builder: { name: "@storybook/builder-vite", options: { viteConfigPath: "unused.vite.config.ts" } } },
+    async viteFinal(config, { configType }) {
+      return { ...config, originalRoot: config.root, configType, root: "/different" };
+    },
+  };\n`);
+  const configDir = writeSubsetConfig(dir, [FIRST], null, path.join(root, "outside"));
+  const { default: main } = await import(pathToFileURL(path.join(configDir, "main.ts")).href);
+  assert.deepEqual(await main.viteFinal({ root: root, base: "./" }, { configType: "PRODUCTION" }),
+    { root: storybook, originalRoot: storybook, configType: "PRODUCTION", base: "./" });
+  const { builder: options } = main.framework.options;
+  assert.equal(options.configLoader, "runner");
+  const { default: earlyConfig } = await import(pathToFileURL(options.viteConfigPath).href);
+  assert.deepEqual(await earlyConfig({ command: "build", mode: "production" }),
+    { publicDir: path.join(storybook, "public"), css: { postcss: storybook } });
 });
 
 test("both checkouts build at once in one heavy slot, each from its own subset config, removed afterwards (ISS-14395)", async (t) => {

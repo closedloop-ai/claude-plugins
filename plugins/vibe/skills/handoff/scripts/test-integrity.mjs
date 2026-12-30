@@ -10,6 +10,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { createImportClosure, escapeRegExp } from "./source-imports.mjs";
+import { providerDataOr, sessionBinding } from "../../../lib/vibe/scripts/provider.mjs";
 import { readGitInventory } from "../../../lib/vibe/scripts/git-inventory.mjs";
 import { workspacePackages } from "../../../lib/vibe/scripts/workflow-lane-definitions.mjs";
 import { caseFilter, caseSpans, reportedAs, vitestEvidence } from "../../../lib/handoff/scripts/proof-parsers.mjs";
@@ -479,7 +480,15 @@ function reporterCaseNames(proof, source) {
 }
 
 /** The first runner error must be the assertion itself. */
-function primaryRunnerAssertion(failure) {
+function primaryRunnerAssertion(failure, story = false) {
+  if (story) {
+    const first = /^[ \t]*\w*Error:[^\r\n]*/m.exec(failure);
+    if (!first) return -1;
+    if (/^(?:AssertionError:|Error:[ \t]*expect\s*\()/.test(first[0].trim())) return first.index;
+    // The instrumenter puts Jest DOM's matcher below its Storybook debug link.
+    return /^Error:[ \t]*\nClick to debug the error directly in Storybook: https?:\/\/\S+\n(?:[ \t]*\n)*expect\([^\r\n]+\)\.(?:not\.)?\w+\([^\r\n]*\)[ \t]*(?:\n|$)/.test(failure.slice(first.index).trimStart())
+      ? first.index : -1;
+  }
   const first = /^[ \t]*(?:AssertionError|TypeError|ReferenceError|SyntaxError|Error):[^\r\n]*/m.exec(failure);
   return first && /^(?:AssertionError:|Error:[ \t]*expect\s*\()/.test(first[0].trim()) ? first.index : -1;
 }
@@ -487,7 +496,7 @@ function primaryRunnerAssertion(failure) {
 /** Bind the runner's failure frame to the proof, retaining both paths for a reported mismatch. */
 function framedAssertionFailure(failure, proof, source, readSource) {
   if (!text(failure) || SETUP_FAILURE.test(failure) || !ASSERTION_FAILURE.test(failure)) return { bound: false };
-  const firstError = primaryRunnerAssertion(failure);
+  const firstError = primaryRunnerAssertion(failure, STORY_FILE.test(proof.path));
   if (firstError < 0) return { bound: false };
   const runner = /\bFAIL\s+.+\.(?:test|spec|stories)\.[cm]?[jt]sx?/m.test(failure)
     || /^\s*\d+\)\s+\[[^\]]+\]\s+›\s+.+\.spec\.[cm]?[jt]sx?/m.test(failure);
@@ -508,12 +517,24 @@ function exactAssertionFailure(proof, source, readSource) {
   const report = vitestEvidence(proof?.mutationRun?.assertionFailure ?? "");
   if (STORY_FILE.test(proof.path)) {
     const name = proof.storyCase;
+    // A browser run can report a workspace story relative to its declared runner package.
+    const fromStorybook = (file) => {
+      if (!file.startsWith("../")) return file;
+      const routes = providerDataOr(sessionBinding(), "recipes", "changedTests", []);
+      const proven = routes.some(({ kind, directory }) => kind === "story-play" && safeProofPath(directory)
+        && path.posix.join(directory, file) === proof.path
+        && typeof readSource?.(path.posix.join(directory, "package.json")) === "string");
+      return proven ? proof.path : file;
+    };
     const matches = report.cases.filter(row => row.status === "failed"
       && (row.name === name || row.name.endsWith(` > ${name}`))
-      && diagnosticPathMatches(row.file, proof.path, readSource).bound);
+      && diagnosticPathMatches(fromStorybook(row.file), proof.path, readSource).bound);
     // A failed play can contain several assertions. Keep the assertion frame.
-    return { bound: matches.length === 1
-      && framedAssertionFailure(`FAIL ${matches[0].file} > ${matches[0].name}\n${matches[0].detail}`, proof, source, readSource).bound };
+    if (matches.length !== 1) return { bound: false };
+    const [row] = matches;
+    const file = fromStorybook(row.file);
+    const detail = row.detail?.replaceAll(`${row.file}:`, `${file}:`);
+    return framedAssertionFailure(`FAIL ${file} > ${row.name}\n${detail}`, proof, source, readSource);
   }
   const identity = reporterCaseNames(proof, source);
   const expectedName = identity?.[report.json ? "json" : "text"];

@@ -580,7 +580,8 @@ test("a capture carries across a readme sync but needs a new capture after uncer
   run("init", "-q", "-b", "base");
   run("config", "user.email", "test@example.invalid");
   run("config", "user.name", "Fixture");
-  writeFileSync(path.join(root, "card.tsx"), "export const Card = () => <p />;\n");
+  writeFileSync(path.join(root, "card.tsx"), 'import { label } from "./card.test";\nexport const Card = () => <p>{label}</p>;\n');
+  writeFileSync(path.join(root, "card.test.ts"), 'export const label = "Card";\n');
   run("add", ".");
   run("commit", "-qm", "base");
   const from = run("rev-parse", "HEAD");
@@ -588,7 +589,7 @@ test("a capture carries across a readme sync but needs a new capture after uncer
   run("add", ".");
   run("commit", "-qm", "documentation sync");
   assert.match(captureCarryReason(root, from, run("rev-parse", "HEAD"), ["card.tsx"]), /cannot affect/);
-  writeFileSync(path.join(root, "card.tsx"), "export const Card = () => <button />;\n");
+  writeFileSync(path.join(root, "card.test.ts"), 'export const label = "Changed";\n');
   run("commit", "-qam", "product sync");
   assert.equal(captureCarryReason(root, from, run("rev-parse", "HEAD"), ["card.tsx"]), null);
 });

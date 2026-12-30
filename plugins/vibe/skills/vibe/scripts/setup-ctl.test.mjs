@@ -135,7 +135,7 @@ test("a free port is the first in the range that answers free, null when none", 
   assert.equal(await freePort(async () => true), STORYBOOK_PORTS.first);
 });
 
-function storybookCtl({ record, probes = {}, logs = "Local: http://localhost:6100", alive = () => true, extra = [] }) {
+function storybookCtl({ record, register = () => true, probes = {}, logs = "Local: http://localhost:6100", alive = () => true, extra = [] }) {
   const calls = [];
   const detached = [];
   const owned = [];
@@ -149,7 +149,7 @@ function storybookCtl({ record, probes = {}, logs = "Local: http://localhost:610
     ...clock(),
     isPortFree: async (port) => port === 6100,
     detach: (command, args, options) => { detached.push({ command, args, options }); return 4242; },
-    registerServer: (pid, cwd) => owned.push({ pid, cwd }),
+    registerServer: (pid, cwd) => { owned.push({ pid, cwd }); return register(pid, cwd); },
     probe: async (url) => probes[url] ?? false,
     alive,
     exists: () => true,
@@ -188,6 +188,14 @@ test("a Storybook that never answers is BLOCKED with the log tail and records no
   assert.equal(result.status, Status.Blocked);
   assert.match(result.evidenceTail, /port in use/);
   assert.ok(!calls.some((call) => call.line.includes("vibe-sessions.mjs touch")));
+});
+
+test("a Storybook that exits during registration reports its startup log", async () => {
+  const { ctl, calls } = storybookCtl({ record: {}, register: () => false, logs: "Error: port in use" });
+  const result = await ctl.storybook({ worktree: "/wt" });
+  assert.equal(result.status, Status.Blocked);
+  assert.match(result.evidenceTail, /port in use/);
+  assert.ok(!calls.some(call => call.line.includes("vibe-sessions.mjs touch")));
 });
 
 test("desktop profile: prepare, the claim line saved through desktop-auth, then the next step named", () => {

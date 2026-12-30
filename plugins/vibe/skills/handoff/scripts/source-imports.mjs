@@ -358,6 +358,8 @@ export function resolveImport(from, specifier, files, readAliases = workspaceAli
  */
 export function createImportClosure(files, readMany, include = () => true, options = {}) {
   const imports = new Map();
+  let aliases;
+  const readAliases = () => (aliases ??= workspaceAliases());
   return (roots) => {
     const closure = new Set();
     let frontier = [...new Set(roots)].filter((file) => files.has(file));
@@ -369,8 +371,10 @@ export function createImportClosure(files, readMany, include = () => true, optio
       for (const file of unread) {
         imports.set(file, importSpecifiers(file, texts.get(file), options)
           .map(specifier => {
-            const target = resolveImport(file, specifier, files);
-            if (!target && options.strictLocal && specifier.startsWith(".")) throw new Error("unresolved local import");
+            const target = resolveImport(file, specifier, files, readAliases);
+            if (!target && (options.strictLocal && specifier.startsWith(".")
+                || options.strictWorkspace && (specifier.startsWith("@/") || specifier.startsWith("/")
+                  || readAliases().some(alias => specifier.startsWith(alias.prefix))))) throw new Error("unresolved local import");
             return target;
           }).filter(Boolean));
       }

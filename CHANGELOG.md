@@ -11,10 +11,10 @@ Across all plugin Markdown, including eval prompts and graders, this release is 
 #### Fixed
 
 - Score unattributed Storybook exceptions as failures and accept comparisons that show the same play fails on the base branch.
-- Keep mutation receipts per assertion and run Storybook proofs against the component or fixture the play renders.
+- Keep mutation receipts per assertion and run Storybook proofs against the component or fixture the play renders. Accept browser matcher failures when the runner identifies the exact assertion.
 - Honor recorded frozen-render and test-lane rulings across branch updates. Report Desktop mutation proofs left to CI.
-- Keep frozen build staging outside the checkout and reuse captures when intervening changes cannot affect them. Repositories can retire the check by committing `{"retired": true}` to `.vibe/frozen-render.json`.
-- Give ticket workers the provider tools, record ownership when a session starts Storybook, and allow message-only amends with the normal Git hooks.
+- Keep frozen build staging outside the checkout while preserving Storybook’s Vite root and stylesheet processing. Reuse captures when their imports and shared inputs are unchanged. The frozen check honors `{"retired": true}` in `.vibe/frozen-render.json` on the comparison base.
+- Give ticket workers the provider tools, support registering a server across shell calls, and report Storybook startup failures with the server log. Allow message-only amends with the normal Git hooks.
 - Preserve moved Storybook history during release merges and let pre-push run within its documented time limit.
 - Name timed-out cleanup steps, wait for a repeated failure before notifying the orchestrator, and report watcher step timings.
 

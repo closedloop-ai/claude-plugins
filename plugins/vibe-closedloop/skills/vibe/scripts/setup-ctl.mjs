@@ -244,9 +244,9 @@ export function createSetupCtl({
     const logFile = path.join(gitDir(worktree), "vibe-storybook.log");
     const served = storybookCommand(worktree, port);
     const pid = detach(served.command, served.args, { cwd: worktree, logFile });
-    registerServer(pid, worktree);
+    const registered = registerServer(pid, worktree);
     const url = `http://localhost:${port}`;
-    const up = await waitFor(async () => (exists(logFile) && /Local:/.test(readFile(logFile))) && await probe(url), LIMITS.storybookWaitMs);
+    const up = registered !== false && await waitFor(async () => (exists(logFile) && /Local:/.test(readFile(logFile))) && await probe(url), LIMITS.storybookWaitMs);
     if (!up) {
       return { status: Status.Blocked, error: "Storybook did not answer in time", pid, evidenceTail: exists(logFile) ? tailLines(readFile(logFile), 12) : "" };
     }

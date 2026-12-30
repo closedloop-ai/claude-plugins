@@ -79,7 +79,7 @@ export async function frozenGate({ repo, base, baseDir, out, changeLog, onVerdic
 } = {}) {
   // Without the provider's layout, import aliases, the Storybook preview and render manifests are unknown, so an
   // empty selection would be a false pass.
-  if (frozenRenderRetired(repo)) return { exitCode: GateExit.Pass, line: "FROZEN RETIRED by repository declaration" };
+  if (frozenRenderRetired(repo, base)) return { exitCode: GateExit.Pass, line: "FROZEN RETIRED by repository declaration" };
   const available = layout(repo);
   if (!available.value) return layoutError(available);
   const dependencies = { select, moves, compare, inputsOf, launch, prepare, bootstrap, removeWorktree, record };

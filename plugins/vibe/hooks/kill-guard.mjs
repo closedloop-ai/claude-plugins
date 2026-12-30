@@ -171,7 +171,6 @@ function recordOwn(pids, cwd, file = ledgerFile()) {
     if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) {
       throw new Error(`refusing to record ${text}: only a pid above 1 that this session started`);
     }
-    if (parentPid(pid) !== process.ppid) throw new Error(`pid ${pid} was not started by this shell`);
     const started = startTimeOf(pid);
     if (started === null) throw new Error(`pid ${pid} is not running`);
     ledger[String(pid)] = { cwd, started };
@@ -186,18 +185,27 @@ function parentPid(pid) {
   catch { return null; }
 }
 
-/** Register only a process spawned by the current launcher. */
+/** Register a launcher child. An early exit leaves startup diagnostics to the caller. */
 export function recordSessionChild(pid, worktree) {
-  if (!Number.isSafeInteger(pid) || pid <= 1 || parentPid(pid) !== process.pid) {
-    throw new Error("The process was not started by this session launcher.");
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error("Expected a spawned process PID.");
+  const started = startTimeOf(pid);
+  if (!started) return false;
+  const parent = parentPid(pid);
+  if (startTimeOf(pid) !== started) return false;
+  if (parent !== process.pid) throw new Error("The process was not started by this session launcher.");
+  try {
+    recordFleetPid(pid, realpathSync(worktree), undefined, started);
+    return true;
+  } catch (error) {
+    if (startTimeOf(pid) !== started) return false;
+    throw error;
   }
-  recordFleetPid(pid, realpathSync(worktree));
 }
 
 /** Record a fleet launcher or its child independently of other concurrent launches. */
-export function recordFleetPid(pid, cwd, file = ledgerFile()) {
+export function recordFleetPid(pid, cwd, file = ledgerFile(), expectedStart) {
   const started = startTimeOf(pid);
-  if (!Number.isSafeInteger(pid) || pid <= 1 || !started) throw new Error('fleet process identity is unreadable');
+  if (!Number.isSafeInteger(pid) || pid <= 1 || !started || (expectedStart && started !== expectedStart)) throw new Error('fleet process identity is unreadable');
   const dir = file + ".d";
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const dest = path.join(dir, String(pid));

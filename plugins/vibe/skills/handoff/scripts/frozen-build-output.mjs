@@ -3,10 +3,31 @@ import path from "node:path";
 
 const STORYBOOK_CONFIG_FILE = /\.(?:[cm]?[jt]sx?)$/;
 
+/** Bridge the builder's early config load, before its framework and main viteFinal hooks run. */
+function writeViteBridge(configDir, storybook, originalMain) {
+  const bridge = path.join(configDir, "vite.frozen.mjs");
+  writeFileSync(bridge, `import { existsSync } from "node:fs";
+import path from "node:path";
+import config from ${originalMain};
+const root = ${JSON.stringify(storybook)};
+export default async (env) => {
+  const { viteConfigPath, configLoader } = config.framework?.options?.builder ?? config.core?.builder?.options ?? {};
+  const conventional = ["js", "mjs", "ts", "cjs", "mts", "cts"]
+    .map(ext => path.join(root, "vite.config." + ext)).find(existsSync);
+  const file = viteConfigPath == null ? conventional : path.resolve(root, viteConfigPath);
+  const user = viteConfigPath === null || !file ? {}
+    : (await (await import("vite")).loadConfigFromFile(env, file, root, undefined, undefined, configLoader))?.config ?? {};
+  const publicDir = user.publicDir === false || user.publicDir === "" ? user.publicDir : path.resolve(root, user.publicDir ?? "public");
+  const postcss = user.css?.postcss;
+  return { ...user, publicDir, css: { ...user.css, postcss: typeof postcss === "string" ? path.resolve(root, postcss) : postcss ?? root } };
+};
+`);
+  return bridge;
+}
+
 /**
- * Writes `.storybook-frozen-<token>` beside the worktree's `.storybook`: a main that spreads `.storybook`'s main with
- * its stories replaced by `storyFiles`, a preview re-exporting `.storybook`'s, and copies of its preview head and body
- * HTML. A sibling directory keeps every path `.storybook`'s main gives relative to its config directory the same.
+ * Reuse the repository's main and preview for the requested stories. When the generated
+ * config lives outside the checkout, restore the Storybook package's Vite root and paths.
  */
 export function writeSubsetConfig(worktree, storyFiles, token, outside) {
   const storybook = path.join(worktree, "apps", "storybook");
@@ -26,7 +47,26 @@ export function writeSubsetConfig(worktree, storyFiles, token, outside) {
   const staticDirs = outside ? `\n  staticDirs: config.staticDirs?.map((entry) => typeof entry === "string"
     ? path.resolve(${JSON.stringify(source)}, entry)
     : { ...entry, from: path.resolve(${JSON.stringify(source)}, entry.from) }),` : "";
-  writeFileSync(path.join(configDir, "main.ts"), `${outside ? 'import path from "node:path";\n' : ""}import config from ${sourceModule(main)};\n\nexport default { ...config,${staticDirs} stories: ${JSON.stringify(stories)} };\n`);
+  const viteRoot = outside ? `
+const root = ${JSON.stringify(storybook)};
+const builder = config.core?.builder;
+const builderName = typeof builder === "string" ? builder : builder?.name;
+const framework = typeof config.framework === "string" ? config.framework : config.framework?.name;
+const vite = builderName ? /(?:^|\\/)builder-vite$/.test(builderName) : /(?:-vite|\\/sveltekit)$/.test(framework ?? "");
+const frameworkBuilder = config.framework?.options?.builder;
+const options = { ...(frameworkBuilder ?? builder?.options),
+  viteConfigPath: ${JSON.stringify(writeViteBridge(configDir, storybook, sourceModule(main)))} };
+const viteOverrides = vite ? {
+  ...(frameworkBuilder ? { framework: { ...config.framework, options: { ...config.framework.options, builder: options } } }
+    : { core: { ...config.core, builder: { name: builderName ?? "@storybook/builder-vite", options } } }),
+  async viteFinal(candidate, options) {
+    const rooted = { ...candidate, root };
+    const final = config.viteFinal ? await config.viteFinal(rooted, options) : rooted;
+    return { ...final, root };
+  },
+} : {};
+` : "";
+  writeFileSync(path.join(configDir, "main.ts"), `${outside ? 'import path from "node:path";\n' : ""}import config from ${sourceModule(main)};\n${viteRoot}\nexport default { ...config,${outside ? " ...viteOverrides," : ""}${staticDirs} stories: ${JSON.stringify(stories)} };\n`);
   if (preview) {
     writeFileSync(path.join(configDir, preview), `export * from ${sourceModule(preview)};\nexport { default } from ${sourceModule(preview)};\n`);
   }

@@ -47,11 +47,12 @@ export function repositoryLayout(binding = sessionBinding(null)) {
   return providerDataOr(binding, "recipes", "layout", {});
 }
 
-/** A repository may commit {"retired": true} in .vibe/frozen-render.json when it retires its frozen stories. */
-export function frozenRenderRetired(worktree) {
+/** Only a retirement committed on the comparison base can disable the frozen check. */
+export function frozenRenderRetired(worktree, base) {
+  if (!base) return false;
   try {
-    const head = git(worktree, ["rev-parse", "HEAD"]);
-    return JSON.parse(committedFile(worktree, head, ".vibe/frozen-render.json").toString("utf8")).retired === true;
+    const commit = git(worktree, ["rev-parse", "--verify", "--end-of-options", `${base}^{commit}`]);
+    return JSON.parse(committedFile(worktree, commit, ".vibe/frozen-render.json").toString("utf8")).retired === true;
   } catch { return false; }
 }
 

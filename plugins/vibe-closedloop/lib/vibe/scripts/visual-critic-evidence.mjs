@@ -57,10 +57,17 @@ export function acceptedCriticFindings(worktree, head) {
   } catch { return undefined; }
   for (const [index, ancestor] of ancestors.entries()) {
     if (!saved.has(ancestor + ".json")) continue;
-    if (!captureCarryReason(worktree, ancestor, head, [])
-        && (index !== 0 || !documentationOnlyMainMerge(worktree, ancestor, head))) continue;
     const earlier = acceptedCriticAt(gitDir, ancestor);
-    if (earlier) return { ...earlier, carriedFrom: ancestor };
+    if (!earlier) continue;
+    if (captureCarryReason(worktree, ancestor, head, [])
+        || index === 0 && documentationOnlyMainMerge(worktree, ancestor, head)) return { ...earlier, carriedFrom: ancestor };
+    // Only nominate an old report if it still has a usable capture. The handoff
+    // validates each round and its covered paths against the candidate again.
+    const { text } = readEvidence(earlier.path, earlier);
+    const { rounds } = JSON.parse(text);
+    if (Array.isArray(rounds) && rounds.some(round => Array.isArray(round?.captures)
+        && round.captures.some(capture => Array.isArray(capture?.paths) && capture.paths.length > 0
+          && captureCarryReason(worktree, round.head, head, capture.paths)))) return { ...earlier, carriedFrom: ancestor };
   }
   return undefined;
 }
